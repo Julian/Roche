@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -61,6 +62,7 @@ import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.PodcastPlayerState
+import com.grayvines.roche.playback.SleepTimerMode
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.ui.components.CastIcon
 import com.grayvines.roche.ui.components.ChevronDownIcon
@@ -355,6 +357,7 @@ fun FullscreenPodcastPlayer(
                 onAction = onAction,
             )
             FullscreenPlayerTransportRow(
+                feed = feed,
                 playerState = playerState,
                 hasNextQueuedAudio = upNextAudioEntries.isNotEmpty(),
                 onAction = onAction,
@@ -506,8 +509,8 @@ private fun FullscreenPlayerTopBar(
             }
 
             PlayerSleepTimerMenuButton(
-                activeRemaining = playerState.sleepTimerRemainingMinutes,
-                onSelectMinutes = { mins -> onAction(MainAction.SetSleepTimerMinutes(mins)) },
+                playerState = playerState,
+                onSelectMode = { mode -> onAction(MainAction.SetSleepTimerMode(mode)) },
             )
 
             PlayerOverflowMenuButton(
@@ -564,27 +567,30 @@ private fun FullscreenCastBanner(
 
 @Composable
 private fun PlayerSleepTimerMenuButton(
-    activeRemaining: Int?,
-    onSelectMinutes: (Int?) -> Unit,
+    playerState: PodcastPlayerState,
+    onSelectMode: (SleepTimerMode) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     var showSleepMenu by rememberSaveable { mutableStateOf(false) }
+    val badgeLabel = playerState.sleepTimerBadgeLabel
+    val activeMode = playerState.sleepTimerMode
+    val activeMins = playerState.sleepTimerRemainingMinutes
 
     Box {
         RocheIconActionButton(
-            contentDescription =
-                activeRemaining?.let { "Sleep timer, $it minutes remaining" } ?: "Sleep timer",
+            contentDescription = playerState.sleepTimerContentDescription,
             outlined = false,
             onClick = { showSleepMenu = true },
             modifier = Modifier.testTag("player_sleep_btn"),
         ) {
-            if (activeRemaining != null) {
+            if (badgeLabel != null) {
                 Text(
-                    text = "${activeRemaining}m",
+                    text = badgeLabel,
                     color = colors.accentBlue,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             } else {
                 MoonSleepIcon(tint = colors.textSecondary, size = 17.dp)
@@ -594,23 +600,42 @@ private fun PlayerSleepTimerMenuButton(
             expanded = showSleepMenu,
             onDismissRequest = { showSleepMenu = false },
         ) {
-            listOf(
-                    null to "Sleep timer off",
-                    15 to "15 minutes",
-                    30 to "30 minutes",
-                    45 to "45 minutes",
-                    60 to "60 minutes",
+            RocheSelectMenuItem(
+                label = "Sleep timer off",
+                selected = activeMode == SleepTimerMode.Off,
+                onClick = {
+                    showSleepMenu = false
+                    onSelectMode(SleepTimerMode.Off)
+                },
+            )
+            listOf(15, 30, 45, 60).forEach { mins ->
+                RocheSelectMenuItem(
+                    label = "$mins minutes",
+                    selected = activeMode is SleepTimerMode.Countdown && activeMins == mins,
+                    onClick = {
+                        showSleepMenu = false
+                        onSelectMode(SleepTimerMode.Countdown(mins * 60))
+                    },
                 )
-                .forEach { (mins, label) ->
-                    RocheSelectMenuItem(
-                        label = label,
-                        selected = mins == activeRemaining,
-                        onClick = {
-                            showSleepMenu = false
-                            onSelectMinutes(mins)
-                        },
-                    )
-                }
+            }
+            if (playerState.chapters.isNotEmpty()) {
+                RocheSelectMenuItem(
+                    label = "End of chapter",
+                    selected = activeMode == SleepTimerMode.EndOfChapter,
+                    onClick = {
+                        showSleepMenu = false
+                        onSelectMode(SleepTimerMode.EndOfChapter)
+                    },
+                )
+            }
+            RocheSelectMenuItem(
+                label = "End of episode",
+                selected = activeMode == SleepTimerMode.EndOfEpisode,
+                onClick = {
+                    showSleepMenu = false
+                    onSelectMode(SleepTimerMode.EndOfEpisode)
+                },
+            )
         }
     }
 }
@@ -816,6 +841,7 @@ private fun FullscreenPlayerArtworkAndMeta(
             entry = entry,
             size = 240.dp,
             cornerRadius = RocheCornerRadius.Artwork,
+            artworkOverrideUrl = currentChapter?.imageUrl?.takeIf { it.isNotBlank() },
             modifier =
                 Modifier.clickable { onAction(MainAction.TogglePlayPause) }
                     .semantics {
@@ -973,6 +999,7 @@ private fun PlayerScrubberSection(
 
 @Composable
 private fun FullscreenPlayerTransportRow(
+    feed: FeedItem?,
     playerState: PodcastPlayerState,
     hasNextQueuedAudio: Boolean,
     onAction: (MainAction) -> Unit,
@@ -980,6 +1007,14 @@ private fun FullscreenPlayerTransportRow(
     val colors = LocalRocheColors.current
     val speedLabel = formatPlaybackSpeedLabel(playerState.playbackSpeed)
     val speedPillShape = RocheShapes.Control
+    val hasPodcastOverride =
+        feed != null &&
+            (feed.customPlaybackSpeed != null ||
+                feed.skipIntroSecs > 0 ||
+                feed.skipEndingSecs > 0 ||
+                feed.skipSilence != null)
+    val speedBorderColor =
+        if (hasPodcastOverride) colors.accentBlue.copy(alpha = 0.65f) else colors.border
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -995,17 +1030,21 @@ private fun FullscreenPlayerTransportRow(
                     .semantics {
                         role = Role.Button
                         contentDescription = "Playback speed $speedLabel"
+                        if (hasPodcastOverride) {
+                            stateDescription = "Podcast override active"
+                        }
                     }
                     .testTag("player_speed_btn"),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                 modifier =
                     Modifier.heightIn(min = 36.dp)
                         .widthIn(min = 52.dp)
                         .clip(speedPillShape)
                         .background(colors.surface)
-                        .border(1.dp, colors.border, speedPillShape)
+                        .border(1.dp, speedBorderColor, speedPillShape)
                         .padding(horizontal = 9.dp, vertical = 6.dp),
             ) {
                 Text(
@@ -1016,6 +1055,15 @@ private fun FullscreenPlayerTransportRow(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.clearAndSetSemantics {},
                 )
+                if (hasPodcastOverride) {
+                    Box(
+                        modifier =
+                            Modifier.size(5.dp)
+                                .clip(CircleShape)
+                                .background(colors.accentBlue)
+                                .testTag("player_speed_override_dot")
+                    )
+                }
             }
         }
 

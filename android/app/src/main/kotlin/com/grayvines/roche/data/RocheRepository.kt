@@ -221,6 +221,7 @@ internal constructor(
                     writeLock = db.writeLock,
                     isServerReachable = inputs.serverConnectivity::isServerEndpointReachable,
                     onServerTransportFailure = inputs.serverConnectivity::recordTransportFailure,
+                    networkTierProvider = inputs.networkTierProvider,
                 )
             val boardRegistry = BoardAdapterRegistry.default(inputs.publicWebFetcher)
             val sync =

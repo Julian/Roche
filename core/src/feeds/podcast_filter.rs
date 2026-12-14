@@ -4,12 +4,13 @@ use crate::domain::PodcastFeedSettings;
 
 /// Parses a podcast title filter string into normalized, deduplicated lowercase search terms.
 ///
-/// Supports two syntaxes matching Android and Web:
-/// - Comma/newline-separated: if the trimmed input contains `,`, `\n`, or `\r`, splits on those
-///   delimiters, trims each segment, strips one pair of matching surrounding `"..."` quotes if
-///   present, trims again, and drops empty segments.
-/// - Space/quoted (`AntennaPod`-style): otherwise tokenizes on whitespace while preserving
-///   `"quoted phrases"` together (an unclosed trailing quote treats the remainder as one phrase).
+/// Supports comma/newline-delimited terms, `AntennaPod`-style whitespace + `"quoted phrases"`,
+/// and mixed forms (e.g. `interview, "deep dive" bonus` and `"deep, dive", trailer`):
+/// - Splits outside double-quotes on `,`, `\n`, and `\r`.
+/// - Comma/newline-delimited segments without quotes stay intact as multi-word phrases.
+/// - Segments containing quotes (or inputs without comma/newline delimiters) are tokenized on
+///   whitespace while preserving `"quoted phrases"` together (an unclosed trailing quote treats
+///   the remainder as one phrase).
 #[must_use]
 pub fn parse_podcast_filter_terms(raw: &str) -> Vec<String> {
     let trimmed = raw.trim();
@@ -30,22 +31,42 @@ pub fn parse_podcast_filter_terms(raw: &str) -> Vec<String> {
         }
     };
 
-    if trimmed.contains([',', '\n', '\r']) {
-        for segment in trimmed.split([',', '\n', '\r']) {
-            let seg = segment.trim();
-            let unquoted = if seg.len() >= 2 && seg.starts_with('"') && seg.ends_with('"') {
-                &seg[1..seg.len() - 1]
-            } else {
-                seg
-            };
-            push_term(unquoted);
+    let mut segments: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut saw_delimiter = false;
+    for ch in trimmed.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            cur.push(ch);
+        } else if !in_quotes && matches!(ch, ',' | '\n' | '\r') {
+            saw_delimiter = true;
+            segments.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(ch);
         }
-        return terms;
+    }
+    segments.push(cur);
+
+    for seg in &segments {
+        let s = seg.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if saw_delimiter && !s.contains('"') {
+            push_term(s);
+        } else {
+            tokenize_space_and_quotes(s, &mut push_term);
+        }
     }
 
+    terms
+}
+
+fn tokenize_space_and_quotes(input: &str, push_term: &mut impl FnMut(&str)) {
     let mut in_quotes = false;
     let mut buf = String::new();
-    for ch in trimmed.chars() {
+    for ch in input.chars() {
         if ch == '"' {
             if !buf.is_empty() {
                 push_term(&buf);
@@ -64,8 +85,6 @@ pub fn parse_podcast_filter_terms(raw: &str) -> Vec<String> {
     if !buf.is_empty() {
         push_term(&buf);
     }
-
-    terms
 }
 
 /// Evaluates whether a newly polled podcast episode passes the feed's duration, include, and
@@ -132,6 +151,25 @@ mod tests {
             parse_podcast_filter_terms(r#"bonus "special guest episode"#),
             vec!["bonus", "special guest episode"]
         );
+
+        // Comma-separated multi-word phrases without quotes remain intact
+        assert_eq!(
+            parse_podcast_filter_terms("interview, deep dive"),
+            vec!["interview", "deep dive"]
+        );
+
+        // Mixed comma + quoted phrase + bare token
+        assert_eq!(
+            parse_podcast_filter_terms(r#"interview, "deep dive" bonus"#),
+            vec!["interview", "deep dive", "bonus"]
+        );
+
+        // Quoted term containing a comma stays intact
+        assert_eq!(
+            parse_podcast_filter_terms(r#""deep, dive", trailer"#),
+            vec!["deep, dive", "trailer"]
+        );
+        assert_eq!(parse_podcast_filter_terms(r#""deep, dive""#), vec!["deep, dive"]);
     }
 
     #[test]

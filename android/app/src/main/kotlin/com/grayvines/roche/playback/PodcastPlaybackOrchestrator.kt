@@ -56,6 +56,7 @@ class PodcastPlaybackOrchestrator(
                 playerController::updateSmartRewindEnabled
             )
             (latestSettings?.skipSilenceEnabled ?: fallbackSkipSilence)?.let { globalSkipSilence ->
+                playerController.updateGlobalSkipSilenceEnabled(globalSkipSilence)
                 playerController.syncSkipSilenceFromSettings(
                     resolveEffectiveSkipSilence(activeFeed?.skipSilence, globalSkipSilence)
                 )
@@ -85,6 +86,7 @@ class PodcastPlaybackOrchestrator(
         val effectiveSpeed = settings.customPlaybackSpeed ?: latestSettings.defaultPlaybackSpeed
         synchronized(playerController.settingsSyncLock) {
             playerController.setPlaybackSpeed(effectiveSpeed)
+            playerController.updateGlobalSkipSilenceEnabled(latestSettings.skipSilenceEnabled)
             playerController.updateSkipTrimSettings(
                 skipIntroSecs = settings.skipIntroSecs,
                 skipEndingSecs = settings.skipEndingSecs,
@@ -129,6 +131,7 @@ class PodcastPlaybackOrchestrator(
         playerController: PodcastPlayerController,
         entryId: String,
         toggleIfCurrent: Boolean = false,
+        announceIntroSkip: Boolean = true,
     ): Boolean {
         val latestSettings = settingsRepository.settings.first()
         val entry = repository.inbox.loadInboxEntry(entryId) ?: return false
@@ -164,6 +167,8 @@ class PodcastPlaybackOrchestrator(
             remoteAudioUrl = remoteAudioUrl,
             skipIntroSecs = feedTarget?.skipIntroSecs ?: 0,
             skipEndingSecs = feedTarget?.skipEndingSecs ?: 0,
+            globalSkipSilenceEnabled = currentSettings.skipSilenceEnabled,
+            announceIntroSkip = announceIntroSkip,
         )
         repository.inbox.recordEpisodePlaybackStarted(entryId)
         return true
@@ -227,6 +232,7 @@ class PodcastPlaybackOrchestrator(
         completedEntryId: String,
     ) {
         val skippedOutroSecs = playerController.consumeLastSkippedOutroSecs()
+        val pauseForSleepTimer = playerController.consumePauseAfterCompletion()
         repository.inbox.updateReadProgress(
             itemId = completedEntryId,
             progress = 1.0,
@@ -236,6 +242,25 @@ class PodcastPlaybackOrchestrator(
         )
         repository.inbox.markFeedItemFinished(completedEntryId)
         repository.audioQueue.remove(completedEntryId)
+        if (pauseForSleepTimer) {
+            playerController.stopAndClear()
+            playerController.emitUiMessage(
+                PodcastPlayerController.SLEEP_TIMER_END_OF_EPISODE_MESSAGE
+            )
+        } else {
+            advanceOrFinishAfterCompletion(
+                playerController = playerController,
+                completedEntryId = completedEntryId,
+                skippedOutroSecs = skippedOutroSecs,
+            )
+        }
+    }
+
+    private suspend fun advanceOrFinishAfterCompletion(
+        playerController: PodcastPlayerController,
+        completedEntryId: String,
+        skippedOutroSecs: Int?,
+    ) {
         val nextAudio = resolveNextQueuedAudioEntry(excludeEntryId = completedEntryId)
         if (nextAudio != null) {
             val started =
@@ -243,6 +268,7 @@ class PodcastPlaybackOrchestrator(
                     playerController = playerController,
                     entryId = nextAudio.id,
                     toggleIfCurrent = false,
+                    announceIntroSkip = false,
                 )
             if (started) {
                 val message =

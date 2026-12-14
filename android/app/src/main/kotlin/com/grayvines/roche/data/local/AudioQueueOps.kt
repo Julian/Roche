@@ -1,7 +1,6 @@
 package com.grayvines.roche.data.local
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
-import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
 import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
@@ -12,6 +11,7 @@ import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.isPlayablePodcastMedia
 
 enum class AudioQueuePlacement {
     END,
@@ -309,7 +309,7 @@ internal suspend fun RocheDao.isEligibleForAudioQueueInTx(resolvedId: String): B
     return playable && !isArchivedOrFinishedInTx(resolvedId)
 }
 
-private suspend fun RocheDao.isArchivedOrFinishedInTx(entryId: String): Boolean {
+internal suspend fun RocheDao.isArchivedOrFinishedInTx(entryId: String): Boolean {
     val state = getEntryStateById(entryId)
     val stateArchived =
         state != null &&
@@ -346,10 +346,12 @@ private suspend fun RocheDao.resolveLiveAudioEntryIdsInTx(rawIds: List<String>):
 
 internal fun isPlayableAudioContent(entryKind: String, content: EntryContentEntity?): Boolean =
     content != null &&
-        (content.contentType.equals("audio", ignoreCase = true) ||
-            !content.audioUrl.isNullOrBlank() ||
-            entryKind.equals(ENTRY_KIND_PODCAST_EPISODE, ignoreCase = true) &&
-                !content.videoUrl.isNullOrBlank())
+        isPlayablePodcastMedia(
+            entryKind = entryKind,
+            contentType = content.contentType,
+            audioUrl = content.audioUrl,
+            videoUrl = content.videoUrl,
+        )
 
 private fun computeBatchEnqueuedOrder(
     currentIds: List<String>,

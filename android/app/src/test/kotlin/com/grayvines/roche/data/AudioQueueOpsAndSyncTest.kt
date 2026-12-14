@@ -4,6 +4,7 @@ import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.data.local.AudioQueuePlacement
+import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
@@ -23,6 +24,7 @@ import com.grayvines.roche.data.remote.SyncCollectionEntryDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
+import com.grayvines.roche.data.sync.foldMergedDuplicateInDao
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -295,6 +297,61 @@ class AudioQueueOpsAndSyncTest {
                         ),
                 )
                 assertEquals(1.0, dao.getCollectionEntry(UP_NEXT_COLLECTION_ID, "ep-1")!!.position)
+            }
+        }
+
+    @Test
+    fun `foldMergedDuplicateInDao preserves newer dup Up Next position and skips finished or archived`() =
+        runTest {
+            ManagedTestDatabase().use { managed ->
+                val dao = managed.database.dao()
+                seedPodcastEpisodes(
+                    managed,
+                    listOf("canon-1", "dup-1", "canon-fin", "dup-fin", "canon-arch", "dup-arch"),
+                )
+                // 1. Newer-HLC dup membership preserves dup position (5.0 -> 2.0) on canonical
+                dao.enqueueAudioEntryInTx("canon-1", AudioQueuePlacement.END, nodeId = "local")
+                dao.upsertCollectionEntry(
+                    CollectionEntryEntity(
+                        collectionId = UP_NEXT_COLLECTION_ID,
+                        entryId = "canon-1",
+                        position = 5.0,
+                        addedAt = "2026-08-01T00:00:00Z",
+                        hlc = "000000000000010-0001-a",
+                    )
+                )
+                dao.upsertCollectionEntry(
+                    CollectionEntryEntity(
+                        collectionId = UP_NEXT_COLLECTION_ID,
+                        entryId = "dup-1",
+                        position = 2.0,
+                        addedAt = "2026-08-02T00:00:00Z",
+                        hlc = "000000000000020-0001-b",
+                    )
+                )
+                foldMergedDuplicateInDao(dao, "dup-1", "canon-1", "2026-08-03T00:00:00Z")
+                val mergedRow = dao.getCollectionEntry(UP_NEXT_COLLECTION_ID, "canon-1")!!
+                assertEquals(2.0, mergedRow.position)
+                assertEquals("000000000000020-0001-b", mergedRow.hlc)
+
+                // 2. Skip migrating UP_NEXT onto finished or archived canonicals
+                dao.upsertConsumptionLog(
+                    ConsumptionLogEntity(
+                        "log-cf",
+                        "canon-fin",
+                        "2026-08-01T00:00:00Z",
+                        "consumed",
+                        null,
+                        "2026-08-01T00:00:00Z",
+                    )
+                )
+                dao.setItemStatusAndReadAt("canon-arch", "archived", "2026-08-01T00:00:00Z")
+                dao.enqueueAudioEntryInTx("dup-fin", AudioQueuePlacement.END, nodeId = "local")
+                dao.enqueueAudioEntryInTx("dup-arch", AudioQueuePlacement.END, nodeId = "local")
+                foldMergedDuplicateInDao(dao, "dup-fin", "canon-fin", "2026-08-03T00:00:00Z")
+                foldMergedDuplicateInDao(dao, "dup-arch", "canon-arch", "2026-08-03T00:00:00Z")
+                assertNull(dao.getCollectionEntry(UP_NEXT_COLLECTION_ID, "canon-fin"))
+                assertNull(dao.getCollectionEntry(UP_NEXT_COLLECTION_ID, "canon-arch"))
             }
         }
 

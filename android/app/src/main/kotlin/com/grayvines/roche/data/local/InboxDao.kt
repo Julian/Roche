@@ -108,6 +108,7 @@ interface InboxDao {
             "es.readAt AS readAt, " +
             "COALESCE(es.progress, 0.0) AS readProgress, " +
             "ec.audioUrl AS audioUrl, " +
+            "ec.videoUrl AS videoUrl, " +
             "COALESCE(es.inboxState, 'none') AS inboxState, " +
             "e.kind AS entryKind, " +
             "$IS_FINISHED_EXPR AS isFinished " +
@@ -124,6 +125,7 @@ interface InboxDao {
             "es.readAt AS readAt, " +
             "es.progress AS readProgress, " +
             "ec.audioUrl AS audioUrl, " +
+            "ec.videoUrl AS videoUrl, " +
             "es.inboxState AS inboxState, " +
             "e.kind AS entryKind, " +
             "$IS_FINISHED_EXPR AS isFinished " +

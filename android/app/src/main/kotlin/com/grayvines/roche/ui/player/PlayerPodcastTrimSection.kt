@@ -33,6 +33,8 @@ import com.grayvines.roche.model.podcastSettings
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.formatPlaybackClock
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheSegmentedOption
+import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -84,69 +86,89 @@ internal fun PlayerSkipSilenceSection(
     playerState: PodcastPlayerState,
     onAction: (MainAction) -> Unit,
 ) {
-    val overrideFeed = feed?.takeIf { it.skipSilence != null }
-    val subtitle =
-        if (overrideFeed != null) {
-            "Podcast override · ${overrideFeed.title}"
-        } else {
-            "Global default · Shorten long silent pauses during podcast playback"
-        }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    if (feed == null) {
         SettingToggleRow(
             title = "Skip Silence",
-            subtitle = subtitle,
+            subtitle = "Global default · Shorten long silent pauses during podcast playback",
             checked = playerState.skipSilenceEnabled,
-            onCheckedChange = { enabled ->
-                onAction(buildSkipSilenceToggleAction(overrideFeed, enabled))
-            },
+            onCheckedChange = { enabled -> onAction(MainAction.SetSkipSilence(enabled)) },
         )
-        if (overrideFeed != null) {
-            PlayerSkipSilenceOverrideRow(feed = overrideFeed, onAction = onAction)
+        return
+    }
+    val colors = LocalRocheColors.current
+    val globalStateLabel = if (playerState.globalSkipSilenceEnabled) "On" else "Off"
+    val scopeSubtitle =
+        when (feed.skipSilence) {
+            null -> "Using global default ($globalStateLabel)"
+            true -> "Podcast override · On"
+            false -> "Podcast override · Off"
         }
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("player_skip_silence_section"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "SKIP SILENCE",
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = scopeSubtitle,
+                color = if (feed.skipSilence != null) colors.accentBlue else colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                modifier = Modifier.testTag("player_skip_silence_override_label"),
+            )
+        }
+        PlayerSkipSilenceSegmentedTrack(
+            feed = feed,
+            globalStateLabel = globalStateLabel,
+            onAction = onAction,
+        )
     }
 }
 
-private fun buildSkipSilenceToggleAction(overrideFeed: FeedItem?, enabled: Boolean): MainAction {
-    if (overrideFeed == null) return MainAction.SetSkipSilence(enabled)
-    val label = if (enabled) "on" else "off"
-    return MainAction.UpdatePodcastFeedSettings(
-        feedId = overrideFeed.id,
-        settings = overrideFeed.podcastSettings.copy(skipSilence = enabled),
-        statusMessage = "Skip silence $label for ${overrideFeed.title}",
-    )
-}
-
 @Composable
-private fun PlayerSkipSilenceOverrideRow(
+private fun PlayerSkipSilenceSegmentedTrack(
     feed: FeedItem,
+    globalStateLabel: String,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "Podcast override active",
-            color = colors.accentBlue,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-            modifier = Modifier.testTag("player_skip_silence_override_label"),
+    val applyChoice: (Boolean?, String) -> Unit = { value, msg ->
+        onAction(
+            MainAction.UpdatePodcastFeedSettings(
+                feedId = feed.id,
+                settings = feed.podcastSettings.copy(skipSilence = value),
+                statusMessage = msg,
+            )
         )
-        HeaderActionButton(
-            label = "Use global",
-            contentDescription = "Use global skip silence default for ${feed.title}",
-            onClick = {
-                onAction(
-                    MainAction.UpdatePodcastFeedSettings(
-                        feedId = feed.id,
-                        settings = feed.podcastSettings.copy(skipSilence = null),
-                        statusMessage = "Using global skip silence for ${feed.title}",
-                    )
-                )
-            },
-            modifier = Modifier.testTag("player_skip_silence_reset_global_btn"),
+    }
+    RocheSegmentedTrack(modifier = Modifier.fillMaxWidth()) {
+        RocheSegmentedOption(
+            label = "Global ($globalStateLabel)",
+            selected = feed.skipSilence == null,
+            onClick = { applyChoice(null, "Using global skip silence for ${feed.title}") },
+            modifier = Modifier.weight(1f).testTag("player_skip_silence_global"),
+        )
+        RocheSegmentedOption(
+            label = "Off",
+            selected = feed.skipSilence == false,
+            onClick = { applyChoice(false, "Skip silence off for ${feed.title}") },
+            modifier = Modifier.weight(1f).testTag("player_skip_silence_off"),
+        )
+        RocheSegmentedOption(
+            label = "On",
+            selected = feed.skipSilence == true,
+            onClick = { applyChoice(true, "Skip silence on for ${feed.title}") },
+            modifier = Modifier.weight(1f).testTag("player_skip_silence_on"),
         )
     }
 }
@@ -251,9 +273,9 @@ private fun PlayerPodcastTrimButtons(
         }
     val outroDescription =
         if (preview.canSetOutro) {
-            "Set skip ending for ${feed.title} to $outroLabel"
+            "Set skip outro for ${feed.title} to $outroLabel"
         } else {
-            "Set skip ending unavailable: ${preview.outroDisabledHint.orEmpty()}"
+            "Set skip outro unavailable: ${preview.outroDisabledHint.orEmpty()}"
         }
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -283,7 +305,7 @@ private fun PlayerPodcastTrimButtons(
                     MainAction.UpdatePodcastFeedSettings(
                         feedId = feed.id,
                         settings = feed.podcastSettings.copy(skipEndingSecs = preview.outroSecs),
-                        statusMessage = "Skip ending set to $outroLabel for ${feed.title}",
+                        statusMessage = "Skip outro set to $outroLabel for ${feed.title}",
                     )
                 )
             },

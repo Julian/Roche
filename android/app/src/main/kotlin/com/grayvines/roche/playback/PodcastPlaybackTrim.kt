@@ -10,6 +10,7 @@ import kotlin.math.roundToLong
 internal const val MIN_PLAYABLE_WINDOW_MS = 5_000L
 internal const val MAX_SKIP_TRIM_SECS = 3_600
 internal const val SKIP_ENDING_UPDATE_GRACE_MS = 1_000L
+private const val SECONDS_PER_MINUTE = 60
 private const val FRESH_START_PROGRESS_THRESHOLD = 0.01
 private const val RESUME_PROGRESS_MAX = 0.98
 private const val MS_PER_SECOND = 1_000L
@@ -17,6 +18,16 @@ private const val SMART_REWIND_SHORT_PAUSE_MS = 60_000L
 private const val SMART_REWIND_LONG_PAUSE_MS = 600_000L
 private const val SMART_REWIND_SHORT_MS = 3_000L
 private const val SMART_REWIND_LONG_MS = 10_000L
+
+sealed interface SleepTimerMode {
+    data object Off : SleepTimerMode
+
+    data class Countdown(val remainingSec: Int) : SleepTimerMode
+
+    data object EndOfEpisode : SleepTimerMode
+
+    data object EndOfChapter : SleepTimerMode
+}
 
 internal data class InitialPlaybackBounds(
     val estimatedDurationMs: Long,
@@ -164,20 +175,260 @@ internal fun shouldTriggerSkipEnding(
         durationMs > activeSkipEndingMs + MIN_PLAYABLE_WINDOW_MS &&
         positionMs >= durationMs - activeSkipEndingMs
 
+internal fun formatSkippedIntroMessage(introSecs: Int): String =
+    "Skipped ${formatCompactTrimDuration(introSecs)} intro"
+
 internal fun formatSkippedOutroMessage(
     outroSecs: Int,
     nextEpisodeTitle: String? = null,
     titleLimit: Int = 36,
 ): String {
-    val durationLabel =
-        if (outroSecs >= 60) {
-            formatPlaybackClock(outroSecs.toLong() * MS_PER_SECOND)
-        } else {
-            "${outroSecs}s"
-        }
+    val durationLabel = formatCompactTrimDuration(outroSecs)
     return if (nextEpisodeTitle.isNullOrBlank()) {
         "Skipped $durationLabel outro"
     } else {
         "Skipped $durationLabel outro · Up next · ${nextEpisodeTitle.take(titleLimit)}"
+    }
+}
+
+private fun formatCompactTrimDuration(seconds: Int): String =
+    if (seconds >= SECONDS_PER_MINUTE) {
+        formatPlaybackClock(seconds.toLong() * MS_PER_SECOND)
+    } else {
+        "${seconds}s"
+    }
+
+internal fun shouldPauseForEndOfChapter(
+    mode: SleepTimerMode,
+    armedChapterIndex: Int?,
+    chapters: List<PodcastChapter>,
+    positionMs: Long,
+): Boolean {
+    if (mode != SleepTimerMode.EndOfChapter || armedChapterIndex == null) return false
+    val currentIndex = chapters.lastOrNull { it.startMs <= positionMs }?.index ?: return false
+    return currentIndex > armedChapterIndex
+}
+
+internal fun formatSleepTimerBadge(mode: SleepTimerMode, remainingMinutes: Int?): String? =
+    when (mode) {
+        SleepTimerMode.Off -> null
+        is SleepTimerMode.Countdown -> remainingMinutes?.let { "${it}m" }
+        SleepTimerMode.EndOfEpisode -> "EoE"
+        SleepTimerMode.EndOfChapter -> "Ch"
+    }
+
+internal fun formatSleepTimerDescription(mode: SleepTimerMode, remainingMinutes: Int?): String =
+    when (mode) {
+        SleepTimerMode.Off -> "Sleep timer"
+        is SleepTimerMode.Countdown ->
+            remainingMinutes?.let { "Sleep timer, $it minutes remaining" } ?: "Sleep timer"
+        SleepTimerMode.EndOfEpisode -> "Sleep timer, pause at end of episode"
+        SleepTimerMode.EndOfChapter -> "Sleep timer, pause at end of chapter"
+    }
+
+internal fun formatSleepTimerToast(mode: SleepTimerMode): String =
+    when (mode) {
+        SleepTimerMode.Off -> "Sleep timer off"
+        is SleepTimerMode.Countdown -> formatCountdownSleepToast(mode.remainingSec)
+        SleepTimerMode.EndOfEpisode -> "Sleep timer: pause at end of episode"
+        SleepTimerMode.EndOfChapter -> "Sleep timer: pause at end of chapter"
+    }
+
+private fun formatCountdownSleepToast(remainingSec: Int): String {
+    val mins = ((remainingSec + 59) / SECONDS_PER_MINUTE).coerceAtLeast(1)
+    return "Sleep timer set for ${mins}m"
+}
+
+internal fun normalizeSleepTimerMode(mode: SleepTimerMode): Pair<SleepTimerMode, Int?> {
+    val remainingSec = (mode as? SleepTimerMode.Countdown)?.remainingSec?.takeIf { it > 0 }
+    val normalized =
+        if (mode is SleepTimerMode.Countdown && remainingSec == null) {
+            SleepTimerMode.Off
+        } else {
+            mode
+        }
+    return normalized to remainingSec
+}
+
+@Suppress("LongParameterList")
+internal fun buildPlayEntryState(
+    current: PodcastPlayerState,
+    entry: InboxEntry,
+    bounds: InitialPlaybackBounds,
+    resolvedArtworkUrl: String?,
+    clampedSpeed: Float,
+    skipSilenceEnabled: Boolean,
+    globalSkipSilenceEnabled: Boolean,
+    hasNextQueuedAudio: Boolean,
+    smartRewindEnabled: Boolean,
+    parsedChapters: List<PodcastChapter>,
+): PodcastPlayerState =
+    current.copy(
+        currentEntryId = entry.id,
+        currentEpisodeTitle = entry.title,
+        currentPodcastTitle = entry.feedTitle,
+        currentArtworkUrl = resolvedArtworkUrl,
+        hasNextQueuedAudio = hasNextQueuedAudio,
+        isPlaying = true,
+        isBuffering = true,
+        positionMs = bounds.initialPositionMs,
+        durationMs = bounds.estimatedDurationMs,
+        playbackSpeed = clampedSpeed,
+        skipSilenceEnabled = skipSilenceEnabled,
+        globalSkipSilenceEnabled = globalSkipSilenceEnabled,
+        smartRewindEnabled = smartRewindEnabled,
+        chapters = parsedChapters,
+    )
+
+@Suppress("LongParameterList")
+internal fun buildPlaybackLoadRequest(
+    entryId: String,
+    episodeTitle: String,
+    podcastTitle: String,
+    artworkUrl: String?,
+    publicArtworkUrl: String?,
+    source: String,
+    remoteAudioUrl: String?,
+    initialPositionMs: Long,
+    durationMs: Long,
+    speed: Float,
+    skipSilenceEnabled: Boolean,
+    hasNextQueuedAudio: Boolean,
+): AudioLoadRequest =
+    AudioLoadRequest(
+        source = source,
+        initialPositionMs = initialPositionMs,
+        fallbackDurationMs = durationMs,
+        speed = speed,
+        skipSilenceEnabled = skipSilenceEnabled,
+        hasNextQueuedAudio = hasNextQueuedAudio,
+        metadata =
+            AudioPlaybackMetadata(
+                entryId = entryId,
+                episodeTitle = episodeTitle,
+                podcastTitle = podcastTitle,
+                artworkUrl = artworkUrl,
+                durationMs = durationMs,
+            ),
+        playWhenReady = true,
+        remoteAudioUrl = remoteAudioUrl,
+        publicArtworkUrl = publicArtworkUrl,
+    )
+
+internal fun buildRetryLoadRequest(
+    state: PodcastPlayerState,
+    entryId: String,
+    source: String,
+    remoteAudioUrl: String?,
+    publicArtworkUrl: String?,
+): AudioLoadRequest =
+    buildPlaybackLoadRequest(
+        entryId = entryId,
+        episodeTitle = state.currentEpisodeTitle,
+        podcastTitle = state.currentPodcastTitle,
+        artworkUrl = state.currentArtworkUrl,
+        publicArtworkUrl = publicArtworkUrl,
+        source = source,
+        remoteAudioUrl = remoteAudioUrl,
+        initialPositionMs = state.positionMs,
+        durationMs = state.durationMs,
+        speed = state.playbackSpeed,
+        skipSilenceEnabled = state.skipSilenceEnabled,
+        hasNextQueuedAudio = state.hasNextQueuedAudio,
+    )
+
+internal fun shouldEmitTickState(
+    current: PodcastPlayerState,
+    nextPos: Long,
+    updatedDuration: Long,
+    nextSleep: Int?,
+): Boolean =
+    nextPos / MS_PER_SECOND != current.positionMs / MS_PER_SECOND ||
+        updatedDuration != current.durationMs ||
+        nextSleep != current.sleepTimerRemainingSec
+
+internal data class BackendPlayStateTransition(
+    val nextState: PodcastPlayerState,
+    val startTicker: Boolean = false,
+    val cancelTicker: Boolean = false,
+    val clearPausedAt: Boolean = false,
+    val becamePaused: Boolean = false,
+)
+
+internal fun computeBackendPlayStateTransition(
+    current: PodcastPlayerState,
+    isNowPlaying: Boolean,
+    isNowBuffering: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+): BackendPlayStateTransition? {
+    if (!current.hasActiveEpisode) return null
+    val safePos = positionMs.coerceAtLeast(0L)
+    val safeDur = if (durationMs > 0L) durationMs else current.durationMs
+    return when {
+        current.isPlaying == isNowPlaying && current.isBuffering == isNowBuffering ->
+            if (safeDur != current.durationMs) {
+                BackendPlayStateTransition(nextState = current.copy(durationMs = safeDur))
+            } else {
+                null
+            }
+        isNowPlaying ->
+            BackendPlayStateTransition(
+                nextState =
+                    current.copy(
+                        isPlaying = true,
+                        isBuffering = isNowBuffering,
+                        positionMs = safePos,
+                        durationMs = safeDur,
+                    ),
+                startTicker = true,
+                clearPausedAt = true,
+            )
+        else ->
+            BackendPlayStateTransition(
+                nextState =
+                    current.copy(
+                        isPlaying = false,
+                        isBuffering = isNowBuffering,
+                        positionMs = safePos,
+                        durationMs = safeDur,
+                    ),
+                cancelTicker = true,
+                becamePaused = current.isPlaying,
+            )
+    }
+}
+
+internal class ControllerBackendListener(private val controller: PodcastPlayerController) :
+    AudioBackendListener {
+    override fun onPrepared(durationMs: Long) {
+        val entryId = controller.state.value.currentEntryId ?: return
+        controller.handleBackendPrepared(entryId, durationMs)
+    }
+
+    override fun onPlayStateChanged(
+        isPlaying: Boolean,
+        isBuffering: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        controller.handleBackendPlayState(isPlaying, isBuffering, positionMs, durationMs)
+    }
+
+    override fun onPositionSeeked(positionMs: Long) {
+        controller.handleBackendPositionSeeked(positionMs)
+    }
+
+    override fun onSpeedChanged(speed: Float) {
+        controller.handleBackendSpeedChanged(speed)
+    }
+
+    override fun onCompletion() {
+        controller.handleActiveEpisodeFinished()
+    }
+
+    override fun onError() {
+        val entryId = controller.state.value.currentEntryId ?: return
+        controller.handleBackendError(entryId)
     }
 }

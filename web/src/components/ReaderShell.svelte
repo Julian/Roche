@@ -43,6 +43,9 @@
     onToggleStar: () => void | Promise<void>;
     isInQueue: boolean;
     queueDisabled?: boolean;
+    queueButtonLabel?: string;
+    inQueueButtonLabel?: string;
+    queueButtonTitle?: string;
     onToggleQueue: () => void | Promise<void>;
     isFinished: boolean;
     isDismissed: boolean;
@@ -99,6 +102,9 @@
     onToggleStar,
     isInQueue,
     queueDisabled = false,
+    queueButtonLabel = '+ Queue',
+    inQueueButtonLabel = '✓ In Queue',
+    queueButtonTitle,
     onToggleQueue,
     isFinished,
     isDismissed,
@@ -391,10 +397,11 @@
               type="button"
               class="btn btn-small btn-ghost"
               class:is-in-queue={isInQueue}
+              title={queueButtonTitle}
               disabled={queueDisabled}
               onclick={() => void onToggleQueue()}
             >
-              {isInQueue ? '✓ In Queue' : '+ Queue'}
+              {isInQueue ? inQueueButtonLabel : queueButtonLabel}
             </button>
           </div>
         </div>

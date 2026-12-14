@@ -139,7 +139,7 @@ private fun FeedPodcastPlaybackControls(
     )
     PodcastSkipSecondsRow(
         feedId = feed.id,
-        label = "Skip Ending",
+        label = "Skip Outro",
         seconds = currentSettings.skipEndingSecs,
         testTagPrefix = "podcast_skip_ending",
         onSecondsChange = { next -> onUpdateSettings(currentSettings.copy(skipEndingSecs = next)) },
@@ -253,13 +253,13 @@ private fun PodcastNewEpisodesControl(
                 modifier = Modifier.weight(1f).testTag("podcast_new_episodes_inbox"),
             )
             RocheSegmentedOption(
-                label = "Queue Top",
+                label = "Up Next Top",
                 selected = selected == NewEpisodesAction.QUEUE_TOP,
                 onClick = { onSelect(NewEpisodesAction.QUEUE_TOP) },
                 modifier = Modifier.weight(1f).testTag("podcast_new_episodes_queue_top"),
             )
             RocheSegmentedOption(
-                label = "Queue Bottom",
+                label = "Up Next End",
                 selected = selected == NewEpisodesAction.QUEUE_BOTTOM,
                 onClick = { onSelect(NewEpisodesAction.QUEUE_BOTTOM) },
                 modifier = Modifier.weight(1f).testTag("podcast_new_episodes_queue_bottom"),
@@ -354,6 +354,7 @@ private fun PodcastSkipStepperBar(
     onFocusChanged: (Boolean) -> Unit,
     onStep: (Int) -> Unit,
 ) {
+    val baseSeconds = (draft.trim().toIntOrNull() ?: seconds).coerceIn(0, MAX_PODCAST_SKIP_SECONDS)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -362,8 +363,8 @@ private fun PodcastSkipStepperBar(
         HeaderActionButton(
             label = "−15s",
             contentDescription = "Decrease $label by 15 seconds",
-            enabled = seconds > 0,
-            onClick = { onStep((seconds - SKIP_STEP_SECONDS).coerceAtLeast(0)) },
+            enabled = baseSeconds > 0,
+            onClick = { onStep((baseSeconds - SKIP_STEP_SECONDS).coerceAtLeast(0)) },
             modifier = Modifier.testTag("${testTagPrefix}_minus"),
         )
         RocheOutlinedTextField(
@@ -392,9 +393,9 @@ private fun PodcastSkipStepperBar(
         HeaderActionButton(
             label = "+15s",
             contentDescription = "Increase $label by 15 seconds",
-            enabled = seconds < MAX_PODCAST_SKIP_SECONDS,
+            enabled = baseSeconds < MAX_PODCAST_SKIP_SECONDS,
             onClick = {
-                onStep((seconds + SKIP_STEP_SECONDS).coerceAtMost(MAX_PODCAST_SKIP_SECONDS))
+                onStep((baseSeconds + SKIP_STEP_SECONDS).coerceAtMost(MAX_PODCAST_SKIP_SECONDS))
             },
             modifier = Modifier.testTag("${testTagPrefix}_plus"),
         )
@@ -633,8 +634,8 @@ private fun PodcastEpisodeFiltersBody(
     )
     Text(
         text =
-            "Case-insensitive; separate keywords with spaces or commas, " +
-                "and wrap multi-word phrases in \"quotes\".",
+            "Case-insensitive title match (any keyword). Separate with commas or spaces with " +
+                "\"quotes\". Exclude overrides include; applies to new episodes.",
         color = colors.textMuted,
         fontSize = 11.sp,
         lineHeight = 15.sp,

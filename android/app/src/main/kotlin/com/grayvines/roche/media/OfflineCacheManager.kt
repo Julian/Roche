@@ -23,11 +23,13 @@ import com.grayvines.roche.data.local.MAX_SQLITE_TEXT_CHARS
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.attachTagsLocally
 import com.grayvines.roche.data.local.upsertItem
+import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RemoteItemDto
 import com.grayvines.roche.data.remote.RemoteMediaDto
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.settings.SettingsRepository
+import com.grayvines.roche.data.sync.NetworkTierProvider
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
@@ -58,6 +60,7 @@ internal class OfflineCacheManager(
     private val maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
     private val isServerReachable: (String) -> Boolean = { true },
     private val onServerTransportFailure: () -> Unit = {},
+    private val networkTierProvider: NetworkTierProvider = NetworkTierProvider { NetworkTier.WIFI },
 ) {
     private val layout = MediaStorageLayout(cacheDir)
     private val activeFlights = ConcurrentHashMap<String, DownloadFlight>()
@@ -320,6 +323,7 @@ internal class OfflineCacheManager(
     }
 
     internal suspend fun autoDownloadNewEpisodes() {
+        if (networkTierProvider.currentNetworkTier() != NetworkTier.WIFI) return
         val autoDownloadFeedIds =
             dao.getAllFeeds().filter { it.isActive && it.autoDownloadEpisodes }.map { it.id }
         if (autoDownloadFeedIds.isEmpty()) return

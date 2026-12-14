@@ -4,6 +4,7 @@
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
+  import { formatRemainingListeningTime } from '../lib/utils/format';
   import { formatSpeedDisplay, formatTrimClock } from '../lib/utils/playbackTrim';
   import AudioQueueList from './AudioQueueList.svelte';
   import Icons from './Icons.svelte';
@@ -39,6 +40,15 @@
   );
   let castCurrentTime = $derived(player.track?.currentTime ?? chromecast.currentTime ?? 0);
   let castResetKey = $derived(`${player.track?.itemId ?? ''}:${chromecast.isConnected ? '1' : '0'}`);
+  let speedAdjustedRemaining = $derived.by(() => {
+    if (!player.track || Math.abs(player.rate - 1) < 0.005) return null;
+    if (!Number.isFinite(castDuration) || castDuration <= 0) return null;
+    const remRaw = Math.max(0, castDuration - castCurrentTime);
+    if (remRaw <= 0) return null;
+    const adjustedSecs = remRaw / player.rate;
+    const label = formatRemainingListeningTime(adjustedSecs);
+    return label ? `${label} at ${formatSpeedDisplay(player.rate)}` : null;
+  });
 
   $effect(() => {
     void player.track?.itemId;
@@ -147,8 +157,18 @@
       </div>
       {#if player.errorMessage}
         <div class="player-error" role="alert">{player.errorMessage}</div>
-      {:else if player.track?.feed}
-        <div class="player-sub">{player.track.feed}</div>
+      {:else if player.track?.feed || speedAdjustedRemaining}
+        <div class="player-sub">
+          {#if player.track?.feed}
+            <span>{player.track.feed}</span>
+          {/if}
+          {#if player.track?.feed && speedAdjustedRemaining}
+            <span aria-hidden="true"> · </span>
+          {/if}
+          {#if speedAdjustedRemaining}
+            <span class="player-speed-rem">{speedAdjustedRemaining}</span>
+          {/if}
+        </div>
       {/if}
     </div>
 
@@ -286,7 +306,7 @@
 
       {#if player.track}
         <a
-          class="btn btn-small btn-ghost"
+          class="btn btn-small btn-ghost player-open-link"
           href={`/reader/${encodeURIComponent(player.track.itemId)}`}
         >
           Open
@@ -345,7 +365,10 @@
     ontoggle={handleSettingsToggle}
   >
     {#if settingsOpen && player.track}
-      <PlaybackSettingsPopover onClose={() => closeSettings(true)} />
+      <PlaybackSettingsPopover
+        onClose={() => closeSettings(true)}
+        onNavigate={() => closeSettings(false)}
+      />
     {/if}
   </section>
 </aside>
@@ -466,6 +489,10 @@
     text-overflow: ellipsis;
   }
 
+  .player-speed-rem {
+    font-variant-numeric: tabular-nums;
+  }
+
   .player-error {
     font-size: 0.76rem;
     color: var(--accent);
@@ -513,6 +540,18 @@
 
   .cast-trigger-btn.is-casting :global(.icon) {
     color: currentColor;
+  }
+
+  @media (max-width: 640px) {
+    .player-open-link {
+      display: none;
+    }
+    .player-inner {
+      gap: 0.45rem 0.75rem;
+    }
+    .player-controls {
+      gap: 0.3rem;
+    }
   }
 
   @media (max-width: 600px) {

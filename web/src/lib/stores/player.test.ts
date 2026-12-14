@@ -718,4 +718,196 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     player.syncMediaSessionNextTrack();
     expect(handlers.get('nexttrack')).toBeNull();
   });
+
+  it('shows an undoable "Skipped <clock> intro" toast with "Start at 0:00" that seeks back to 0', async () => {
+    feedPrefs.syncFromFeeds([makePodcastFeed('feed-intro-toast', { skip_intro_secs: 45 })]);
+
+    const audio = createMockAudio(1800, 0);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.playOrToggle({
+      itemId: 'ep-intro-toast',
+      feedId: 'feed-intro-toast',
+      title: 'Intro Toast Episode',
+      durationSeconds: 0,
+      progress: 0,
+      skipAutoEnqueue: true,
+    });
+
+    audio.readyState = 1;
+    player.handleLoadedMetadata();
+    expect(audio.currentTime).toBe(45);
+
+    const introToast = toast.items.find((t) => t.message === 'Skipped 45s intro');
+    expect(introToast).toBeDefined();
+    expect(introToast?.undoLabel).toBe('Start at 0:00');
+    expect(introToast?.onUndo).toBeTypeOf('function');
+
+    await toast.triggerUndo(introToast!.id);
+    expect(audio.currentTime).toBe(0);
+    expect(player.track?.currentTime).toBe(0);
+  });
+
+  it('bypasses outro skip on restore() when sessionStorage restores inside the outro zone', async () => {
+    const storeMap = new Map<string, string>();
+    storeMap.set(
+      'roche_active_audio_v1',
+      JSON.stringify({
+        itemId: 'ep-restored-outro',
+        feedId: 'feed-restore',
+        title: 'Restored Outro Episode',
+        feed: 'Restore Show',
+        src: '/api/v1/items/ep-restored-outro/audio',
+        audioUrl: 'https://cdn.example/restore.mp3',
+        artworkUrl: null,
+        currentTime: 975,
+        duration: 1000,
+        rate: 1,
+      }),
+    );
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => storeMap.set(k, v),
+      removeItem: (k: string) => storeMap.delete(k),
+    });
+
+    // Simulate cold start where feedPrefs resolves asynchronously after restore()
+    vi.spyOn(api, 'get').mockResolvedValueOnce({
+      feeds: [makePodcastFeed('feed-restore', { skip_ending_secs: 30 })],
+    });
+
+    const audio = createMockAudio(1000, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.restore();
+
+    // Wait for async hydrateRestoredOutroBypass -> feedPrefs.ensureLoaded()
+    await Promise.resolve();
+    await Promise.resolve();
+
+    audio.currentTime = 976;
+    player.handleTimeUpdate();
+    // Must NOT snap-finish on Play after reload inside outro zone
+    expect(audio.paused).toBe(true);
+    expect(toast.items.some((t) => t.message.includes('Skipped 30s outro'))).toBe(false);
+  });
+
+  it('restores Up Next and clears auto-finish state on Undo after skip-ending auto-advance', async () => {
+    feedPrefs.syncFromFeeds([makePodcastFeed('feed-undo', { skip_ending_secs: 30 })]);
+
+    const ep1 = { ...makeQueuedEpisode('ep-u1', 'Undo Episode 1', 1000), feed_id: 'feed-undo' };
+    const ep2 = { ...makeQueuedEpisode('ep-u2', 'Undo Episode 2', 1200), feed_id: 'feed-undo' };
+    vi.spyOn(api, 'get').mockResolvedValueOnce(queueRes([ep1, ep2]));
+    vi.spyOn(api, 'delete').mockResolvedValueOnce(queueRes([ep2]));
+    await audioQueue.load();
+
+    const audio = createMockAudio(1000, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.playItem(ep1);
+
+    // Trigger skip ending while advancing to ep2
+    audio.currentTime = 975;
+    player.handleTimeUpdate();
+    await Promise.resolve();
+
+    expect(player.track?.itemId).toBe('ep-u2');
+    const skipToast = toast.items.find((t) => t.message.includes('Skipped 30s outro · Up next'));
+    expect(skipToast).toBeDefined();
+    expect(skipToast?.onUndo).toBeTypeOf('function');
+
+    const postSpy = vi
+      .spyOn(api, 'post')
+      .mockResolvedValueOnce(ep1) // unfinish
+      .mockResolvedValueOnce(queueRes([ep1, ep2])); // audioQueue.add('ep-u1', 'top', ...)
+
+    await toast.triggerUndo(skipToast!.id);
+
+    expect(postSpy).toHaveBeenNthCalledWith(1, '/api/v1/items/ep-u1/unfinish', { requeue: true });
+    expect(postSpy).toHaveBeenNthCalledWith(2, '/api/v1/audio-queue/items', {
+      entry_id: 'ep-u1',
+      placement: 'top',
+      active_entry_id: null,
+    });
+    expect(audioQueue.has('ep-u1')).toBe(true);
+  });
+
+  it('auto-enqueues unqueued playable episodes at top of Up Next on Play and skips finished/archived items', async () => {
+    const existing = makeQueuedEpisode('ep-already', 'Already Queued', 1000);
+    const fresh = makeQueuedEpisode('ep-fresh', 'Fresh Playable', 1200);
+    const finished = { ...makeQueuedEpisode('ep-done', 'Finished Ep', 1200), is_finished: true };
+    const archived = {
+      ...makeQueuedEpisode('ep-arch', 'Archived Ep', 1200),
+      status: 'archived' as const,
+    };
+
+    vi.spyOn(api, 'get').mockResolvedValueOnce(queueRes([existing]));
+    await audioQueue.load();
+
+    const postSpy = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue(queueRes([fresh, existing]));
+    const audio = createMockAudio(1200, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+
+    // 1. Already in queue -> does NOT re-enqueue
+    player.playItem(existing);
+    await Promise.resolve();
+    expect(postSpy).not.toHaveBeenCalled();
+
+    // 2. Unqueued active episode -> silently enqueued at top
+    player.playItem(fresh);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(postSpy).toHaveBeenCalledWith('/api/v1/audio-queue/items', {
+      entry_id: 'ep-fresh',
+      placement: 'top',
+      active_entry_id: null,
+    });
+    expect(toast.items.some((t) => t.message === 'Moved to top of Up Next')).toBe(false);
+
+    // 3. Finished & archived episodes -> never auto-enqueued (prevents 400)
+    postSpy.mockClear();
+    player.playItem(finished);
+    player.playItem(archived);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  it('bypasses skip-ending after clicking Undo on an empty-queue outro skip so user can finish listening', async () => {
+    feedPrefs.syncFromFeeds([makePodcastFeed('feed-solo-outro', { skip_ending_secs: 30 })]);
+
+    const audio = createMockAudio(1000, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.playOrToggle({
+      itemId: 'ep-solo-outro',
+      feedId: 'feed-solo-outro',
+      title: 'Solo Outro Episode',
+      durationSeconds: 1000,
+      skipAutoEnqueue: true,
+    });
+
+    // Cross into outro with empty Up Next -> pauses and shows undoable toast
+    audio.currentTime = 972;
+    player.handleTimeUpdate();
+    expect(audio.paused).toBe(true);
+
+    const skipToast = toast.items.find((t) =>
+      t.message.includes('Skipped 30s outro · Finished episode'),
+    );
+    expect(skipToast).toBeDefined();
+
+    vi.spyOn(api, 'post').mockResolvedValueOnce(makeQueuedEpisode('ep-solo-outro', 'Solo Outro Episode', 1000));
+    await toast.triggerUndo(skipToast!.id);
+
+    // User resumes playing inside the outro (973s -> 975s) -> must NOT immediately re-finish!
+    toast.items = [];
+    await audio.play();
+    expect(audio.paused).toBe(false);
+    audio.currentTime = 975;
+    player.handleTimeUpdate();
+
+    expect(audio.paused).toBe(false);
+    expect(player.track?.itemId).toBe('ep-solo-outro');
+    expect(toast.items.some((t) => t.message.includes('Skipped 30s outro'))).toBe(false);
+  });
 });
