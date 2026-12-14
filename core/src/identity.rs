@@ -359,6 +359,27 @@ pub fn collection_entry_natural_key(collection_id: &str, entry_id: &str) -> Stri
     format!("{}\0{}", collection_id.trim(), entry_id.trim())
 }
 
+/// Computes the canonical lowercase SHA-256 hex digest over `(collection_id, entry_id)` pairs
+/// ordered in UTF-8 binary order, matching the server anti-entropy snapshot digest byte-for-byte.
+#[must_use]
+pub fn compute_collection_memberships_digest(pairs: &[(String, String)]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hasher = Sha256::new();
+    for (collection_id, entry_id) in pairs {
+        hasher.update(collection_id.as_bytes());
+        hasher.update([0x1F]);
+        hasher.update(entry_id.as_bytes());
+        hasher.update(*b"\n");
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        out.push(HEX[usize::from(b >> 4)] as char);
+        out.push(HEX[usize::from(b & 0x0f)] as char);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,5 +594,14 @@ mod tests {
             .is_none()
         );
         assert_eq!(deterministic_video_enclosure_media_id("entry-1"), "enclosure:video:entry-1");
+        assert_eq!(
+            compute_collection_memberships_digest(&[]),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let d = compute_collection_memberships_digest(&[
+            ("col-a".to_owned(), "entry-1".to_owned()),
+            ("col-b".to_owned(), "entry-2".to_owned()),
+        ]);
+        assert_eq!(d.len(), 64);
     }
 }

@@ -17,11 +17,9 @@ import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.deterministicAutoLogId
 import com.grayvines.roche.core.deterministicComparisonId
 import com.grayvines.roche.core.deterministicConsumptionLogId
-import com.grayvines.roche.core.earlierIsoTimestamp
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.maxHlc
 import com.grayvines.roche.core.mergeEntryMetadataJson
-import com.grayvines.roche.core.newerIsoTimestamp
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.data.catalog.CatalogSyncPort
@@ -50,6 +48,8 @@ import com.grayvines.roche.data.remote.SyncConsumptionLogDto
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.ranking.EpRankingEngine
+import uniffi.roche_core_ffi.crdtMergeEntryStateForDuplicateFold
+import uniffi.roche_core_ffi.crdtRewriteOrderingAfterMerge
 
 internal suspend fun mergeIncomingGraphEdgesInTx(
     txCtx: SyncTransactionContext,
@@ -1045,35 +1045,23 @@ private suspend fun mergeFoldedEntryStateInDao(
 ) {
     val dupState = dao.getEntryStateById(dupId) ?: return
     val canonState = dao.getEntryStateById(canonId)
+    val folded =
+        crdtMergeEntryStateForDuplicateFold(
+            canonical = canonState?.toFfiEntryStateSnapshot(),
+            duplicate = dupState.toFfiEntryStateSnapshot(),
+        )
     val merged =
-        if (canonState == null) {
-            dupState.copy(entryId = canonId, updatedAt = nowIso)
-        } else {
-            val mergedInbox =
-                joinInboxState(
-                    normalizeInboxState(canonState.inboxState, fallback = "none"),
-                    normalizeInboxState(dupState.inboxState, fallback = "none"),
-                )
-            EntryStateEntity(
-                entryId = canonId,
-                inboxState = mergedInbox,
-                readAt = earlierIsoTimestamp(canonState.readAt, dupState.readAt),
-                progress =
-                    maxOf(
-                        clampFiniteProgress(canonState.progress),
-                        clampFiniteProgress(dupState.progress),
-                    ),
-                interactionUpdatedAt =
-                    newerIsoTimestamp(
-                        canonState.interactionUpdatedAt,
-                        dupState.interactionUpdatedAt,
-                    ),
-                updatedAt = nowIso,
-                isCachedOffline = canonState.isCachedOffline || dupState.isCachedOffline,
-                hlc = maxHlc(canonState.hlc, dupState.hlc),
-                isLocalDirty = canonState.isLocalDirty || dupState.isLocalDirty,
-            )
-        }
+        EntryStateEntity(
+            entryId = canonId,
+            inboxState = folded.inboxState,
+            readAt = folded.readAt,
+            progress = folded.progress,
+            interactionUpdatedAt = folded.interactionUpdatedAt,
+            updatedAt = nowIso,
+            isCachedOffline = canonState?.isCachedOffline == true || dupState.isCachedOffline,
+            hlc = folded.hlc,
+            isLocalDirty = canonState?.isLocalDirty == true || dupState.isLocalDirty,
+        )
     dao.upsertEntryState(merged)
     dao.deleteEntryStateById(dupId)
 }
@@ -1180,11 +1168,4 @@ internal fun rewriteOrderingAfterMerge(
     ordering: List<List<String>>,
     dupId: String,
     canonId: String,
-): List<List<String>> {
-    val seen = HashSet<String>()
-    return ordering.mapNotNull { group ->
-        val dedupGroup =
-            group.map { id -> if (id == dupId) canonId else id }.filter { seen.add(it) }
-        dedupGroup.takeIf { it.isNotEmpty() }
-    }
-}
+): List<List<String>> = crdtRewriteOrderingAfterMerge(ordering, dupId, canonId)

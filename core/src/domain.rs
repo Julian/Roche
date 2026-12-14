@@ -779,6 +779,27 @@ pub enum InboxState {
     Dismissed,
 }
 
+impl InboxState {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Unread => "unread",
+            Self::Dismissed => "dismissed",
+        }
+    }
+
+    #[must_use]
+    pub fn parse_or(raw: Option<&str>, fallback: Self) -> Self {
+        match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("dismissed") => Self::Dismissed,
+            Some("unread") => Self::Unread,
+            Some("none") => Self::None,
+            _ => fallback,
+        }
+    }
+}
+
 impl From<ItemStatus> for InboxState {
     fn from(status: ItemStatus) -> Self {
         match status {

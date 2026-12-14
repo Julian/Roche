@@ -1,8 +1,8 @@
 package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.coreJson
+import com.grayvines.roche.core.foldLatinDiacriticsLowercase
 import com.grayvines.roche.core.stripAlbumEditionSuffix
-import java.text.Normalizer
 import java.util.Locale
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -75,7 +75,6 @@ private val COMPILATION_PADDED_PHRASES =
     )
 private val COMPILATION_PREFIXES = listOf("the essential ", "essential ")
 
-private val COMBINING_MARKS_REGEX = Regex("""\p{M}+""")
 private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
 private val BRACKETED_LIVE_REGEX = Regex("""[(\[]live(?![\p{L}\p{N}])""")
 
@@ -118,10 +117,7 @@ private fun isCompilationTitle(tokens: String, padded: String): Boolean =
 
 internal fun normalizeDiscographyTitleKey(rawTitle: String): String {
     val clean = stripTitleAndExtractMarker(rawTitle.trim()).first
-    val folded =
-        COMBINING_MARKS_REGEX.replace(Normalizer.normalize(clean, Normalizer.Form.NFD), "")
-            .lowercase(Locale.ROOT)
-            .replace("&", " and ")
+    val folded = foldLatinDiacriticsLowercase(clean).replace("&", " and ")
     return tokenizeTitle(folded).removePrefix("the ").trim()
 }
 

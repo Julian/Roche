@@ -8,6 +8,21 @@ pub const MAX_CLOCK_DRIFT_MS: i64 = 3_600_000;
 const WALL_WIDTH: usize = 15;
 const COUNTER_WIDTH: usize = 4;
 
+/// Computes the maximum allowed wall-clock timestamp (`phys_ms + MAX_CLOCK_DRIFT_MS`), clamped
+/// to `[0, MAX_HLC_WALL_MS]`.
+#[must_use]
+pub const fn compute_max_allowed_wall(phys_ms: i64) -> i64 {
+    let clamped = if phys_ms < 0 {
+        0
+    } else if phys_ms > MAX_HLC_WALL_MS {
+        MAX_HLC_WALL_MS
+    } else {
+        phys_ms
+    };
+    let sum = clamped.saturating_add(MAX_CLOCK_DRIFT_MS);
+    if sum > MAX_HLC_WALL_MS { MAX_HLC_WALL_MS } else { sum }
+}
+
 const fn advance_on_counter_overflow(wall_ms: i64) -> (i64, u16) {
     if wall_ms < MAX_HLC_WALL_MS { (wall_ms + 1, 0) } else { (MAX_HLC_WALL_MS, u16::MAX) }
 }
@@ -16,11 +31,22 @@ const fn is_valid_hlc_node_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')
 }
 
+/// Converts epoch milliseconds to `DateTime<Utc>`, saturating out-of-range values to
+/// `DateTime::<Utc>::MIN_UTC` (for negative inputs) or `DateTime::<Utc>::MAX_UTC` (for
+/// non-negative inputs) instead of collapsing to 1970.
+#[must_use]
+pub(crate) fn epoch_millis_to_utc(ms: i64) -> DateTime<Utc> {
+    let fallback = if ms < 0 { DateTime::<Utc>::MIN_UTC } else { DateTime::<Utc>::MAX_UTC };
+    DateTime::from_timestamp_millis(ms).unwrap_or(fallback)
+}
+
 /// Clamps an incoming peer wall-clock timestamp into `[1970-01-01T00:00:00Z, now + MAX_CLOCK_DRIFT_MS]`.
 #[must_use]
 pub fn clamp_incoming_timestamp(ts: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
-    let max_ts =
-        (now + chrono::Duration::milliseconds(MAX_CLOCK_DRIFT_MS)).max(DateTime::<Utc>::UNIX_EPOCH);
+    let max_ts = now
+        .checked_add_signed(chrono::Duration::milliseconds(MAX_CLOCK_DRIFT_MS))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC)
+        .max(DateTime::<Utc>::UNIX_EPOCH);
     ts.clamp(DateTime::<Utc>::UNIX_EPOCH, max_ts)
 }
 
@@ -32,6 +58,28 @@ pub fn clamp_incoming_timestamp_opt(
     ts.map(|t| clamp_incoming_timestamp(t, now))
 }
 
+/// Clamps an incoming peer wall-clock RFC 3339 timestamp string into `[1970-01-01T00:00:00Z, now_ms + MAX_CLOCK_DRIFT_MS]`.
+///
+/// Preserves the trimmed original string when in-bounds and returns `None` for blank inputs.
+#[must_use]
+pub fn clamp_incoming_timestamp_iso(raw_iso: &str, now_ms: i64) -> Option<String> {
+    let clean = raw_iso.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let Ok(parsed) = DateTime::parse_from_rfc3339(clean) else {
+        return Some(clean.to_owned());
+    };
+    let parsed_utc = parsed.with_timezone(&Utc);
+    let now = epoch_millis_to_utc(now_ms);
+    let clamped = clamp_incoming_timestamp(parsed_utc, now);
+    if clamped == parsed_utc {
+        Some(clean.to_owned())
+    } else {
+        Some(clamped.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    }
+}
+
 /// Clamps historical domain dates into `[0001-01-01T00:00:00Z, now + MAX_CLOCK_DRIFT_MS]`.
 ///
 /// Preserves historical diary/comparison dates while rejecting BCE dates (which SQLite `strftime`
@@ -41,7 +89,10 @@ pub fn clamp_incoming_upper_timestamp(ts: DateTime<Utc>, now: DateTime<Utc>) -> 
     let min_ts = chrono::NaiveDate::from_ymd_opt(1, 1, 1)
         .and_then(|d| d.and_hms_opt(0, 0, 0))
         .map_or(DateTime::<Utc>::UNIX_EPOCH, |dt| dt.and_utc());
-    let max_ts = (now + chrono::Duration::milliseconds(MAX_CLOCK_DRIFT_MS)).max(min_ts);
+    let max_ts = now
+        .checked_add_signed(chrono::Duration::milliseconds(MAX_CLOCK_DRIFT_MS))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC)
+        .max(min_ts);
     ts.clamp(min_ts, max_ts)
 }
 
@@ -104,6 +155,19 @@ impl HlcTimestamp {
     pub fn encode(&self) -> String {
         format!("{:015}-{:04x}-{}", self.wall_ms, self.counter, self.node_id)
     }
+
+    /// Clamps this timestamp's wall clock to `[0, min(now_ms + MAX_CLOCK_DRIFT_MS, MAX_HLC_WALL_MS)]`,
+    /// resetting `counter` to `0` when future drift is clamped.
+    #[must_use]
+    pub fn clamp_for_drift(&self, now_ms: i64) -> Self {
+        let max_allowed = compute_max_allowed_wall(now_ms);
+        let clamped_wall = self.wall_ms.clamp(0, MAX_HLC_WALL_MS);
+        if clamped_wall > max_allowed {
+            Self::new(max_allowed, 0, self.node_id.clone())
+        } else {
+            Self::new(clamped_wall, self.counter, self.node_id.clone())
+        }
+    }
 }
 
 impl fmt::Display for HlcTimestamp {
@@ -113,7 +177,7 @@ impl fmt::Display for HlcTimestamp {
 }
 
 #[must_use]
-fn sanitize_hlc_node_id(raw: &str) -> String {
+pub fn sanitize_hlc_node_id(raw: &str) -> String {
     let filtered: String =
         raw.trim().chars().filter(|&c| is_valid_hlc_node_char(c)).take(64).collect();
     if filtered.is_empty() { "peer".to_owned() } else { filtered }
@@ -132,6 +196,13 @@ impl HlcClock {
         let clean_node = sanitize_hlc_node_id(&node_id.into());
         let parsed = initial.and_then(HlcTimestamp::parse);
         Self { node_id: clean_node, last: parsed }
+    }
+
+    #[must_use]
+    pub fn from_parts(node_id: impl Into<String>, last: Option<HlcTimestamp>) -> Self {
+        let clean_node = sanitize_hlc_node_id(&node_id.into());
+        let clean_last = last.map(|ts| HlcTimestamp::new(ts.wall_ms, ts.counter, ts.node_id));
+        Self { node_id: clean_node, last: clean_last }
     }
 
     #[must_use]
@@ -217,6 +288,39 @@ impl HlcClock {
     }
 }
 
+/// Compares two HLC strings with valid HLC timestamps strictly dominating invalid/empty strings
+/// and falling back to lexicographical ordering when neither parses as a valid HLC.
+#[must_use]
+pub fn compare_hlc(a: &str, b: &str) -> std::cmp::Ordering {
+    match (HlcTimestamp::parse(a), HlcTimestamp::parse(b)) {
+        (Some(pa), Some(pb)) => pa.cmp(&pb),
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (None, None) => a.cmp(b),
+    }
+}
+
+/// Returns the greater of two HLC strings under [`compare_hlc`], favoring `a` on ties.
+#[must_use]
+pub fn max_hlc<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if compare_hlc(a, b).is_ge() { a } else { b }
+}
+
+/// Normalizes an incoming HLC string or synthesizes a deterministic fallback from `fallback_ms`
+/// (falling back to `now_ms`) and `peer_id`, clamping future wall-clock drift to
+/// `now_ms + MAX_CLOCK_DRIFT_MS`.
+#[must_use]
+pub fn resolve_or_synthesize_hlc_ms(
+    raw_hlc: &str,
+    fallback_ms: Option<i64>,
+    now_ms: i64,
+    peer_id: &str,
+) -> String {
+    let ts = HlcTimestamp::parse(raw_hlc)
+        .unwrap_or_else(|| HlcTimestamp::new(fallback_ms.unwrap_or(now_ms), 0, peer_id));
+    ts.clamp_for_drift(now_ms).encode()
+}
+
 /// Normalizes an incoming HLC string or synthesizes a deterministic fallback from `fallback_ts`
 /// and `peer_id` when a client omits `hlc`, clamping future wall-clock drift to
 /// `now + MAX_CLOCK_DRIFT_MS`.
@@ -227,16 +331,87 @@ pub fn resolve_or_synthesize_hlc(
     now: DateTime<Utc>,
     peer_id: &str,
 ) -> String {
-    let max_allowed_wall = now
-        .timestamp_millis()
-        .clamp(0, MAX_HLC_WALL_MS)
-        .saturating_add(MAX_CLOCK_DRIFT_MS)
-        .min(MAX_HLC_WALL_MS);
-    let ts = HlcTimestamp::parse(raw_hlc)
-        .unwrap_or_else(|| HlcTimestamp::from_datetime(fallback_ts.unwrap_or(now), peer_id));
-    if ts.wall_ms > max_allowed_wall {
-        HlcTimestamp::new(max_allowed_wall, 0, ts.node_id).encode()
-    } else {
-        ts.encode()
+    resolve_or_synthesize_hlc_ms(
+        raw_hlc,
+        fallback_ts.map(|dt| dt.timestamp_millis()),
+        now.timestamp_millis(),
+        peer_id,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compare_max_clamp_and_synthesize_hlc() {
+        let older = "001750000000000-0000-peer-a";
+        let newer = "001750000000000-0001-peer-a";
+        assert_eq!(compare_hlc(older, newer), std::cmp::Ordering::Less);
+        assert_eq!(compare_hlc(newer, older), std::cmp::Ordering::Greater);
+        assert_eq!(compare_hlc(older, older), std::cmp::Ordering::Equal);
+        assert_eq!(compare_hlc(older, ""), std::cmp::Ordering::Greater);
+        assert_eq!(compare_hlc("", older), std::cmp::Ordering::Less);
+        assert_eq!(compare_hlc(older, "not-an-hlc"), std::cmp::Ordering::Greater);
+        assert_eq!(max_hlc(older, newer), newer);
+        assert_eq!(max_hlc(newer, older), newer);
+
+        let now_ms = 1_750_000_000_000_i64;
+        let max_allowed = compute_max_allowed_wall(now_ms);
+        assert_eq!(max_allowed, now_ms + MAX_CLOCK_DRIFT_MS);
+        assert_eq!(compute_max_allowed_wall(MAX_HLC_WALL_MS), MAX_HLC_WALL_MS);
+
+        let far_future = HlcTimestamp::new(now_ms + MAX_CLOCK_DRIFT_MS + 90_000, 42, "srv");
+        let clamped = far_future.clamp_for_drift(now_ms);
+        assert_eq!(clamped.wall_ms, max_allowed);
+        assert_eq!(clamped.counter, 0);
+        assert_eq!(clamped.node_id, "srv");
+
+        assert_eq!(
+            resolve_or_synthesize_hlc_ms("", Some(now_ms - 10_000), now_ms, "peer a!"),
+            "001749999990000-0000-peera"
+        );
+        assert_eq!(
+            resolve_or_synthesize_hlc_ms(&far_future.encode(), None, now_ms, "ignored"),
+            format!("{max_allowed:015}-0000-srv")
+        );
+
+        assert_eq!(
+            clamp_incoming_timestamp_iso("2026-06-01T10:00:00Z", 1_780_315_200_000).as_deref(),
+            Some("2026-06-01T10:00:00Z")
+        );
+        assert_eq!(
+            clamp_incoming_timestamp_iso("1960-01-01T00:00:00Z", 1_780_315_200_000).as_deref(),
+            Some("1970-01-01T00:00:00.000Z")
+        );
+        assert_eq!(clamp_incoming_timestamp_iso("   ", 1_780_315_200_000), None);
+        assert_eq!(
+            clamp_incoming_timestamp_iso("not-a-date", 1_780_315_200_000).as_deref(),
+            Some("not-a-date")
+        );
+    }
+
+    #[test]
+    fn test_clamp_incoming_timestamp_overflow_safe_extremes() {
+        let valid_iso = "2026-06-01T10:00:00Z";
+        let near_max_ms = 8_210_298_412_799_000_i64;
+        assert_eq!(
+            clamp_incoming_timestamp_iso(valid_iso, near_max_ms).as_deref(),
+            Some(valid_iso)
+        );
+        assert_eq!(clamp_incoming_timestamp_iso(valid_iso, i64::MAX).as_deref(), Some(valid_iso));
+        assert_eq!(
+            clamp_incoming_timestamp_iso(valid_iso, i64::MIN).as_deref(),
+            Some("1970-01-01T00:00:00.000Z")
+        );
+
+        let sample = DateTime::from_timestamp_millis(1_780_315_200_000)
+            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        assert_eq!(clamp_incoming_timestamp(sample, DateTime::<Utc>::MAX_UTC), sample);
+        assert_eq!(clamp_incoming_upper_timestamp(sample, DateTime::<Utc>::MAX_UTC), sample);
+        assert_eq!(
+            clamp_incoming_timestamp(sample, DateTime::<Utc>::MIN_UTC),
+            DateTime::<Utc>::UNIX_EPOCH
+        );
     }
 }

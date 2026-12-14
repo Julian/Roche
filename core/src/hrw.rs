@@ -27,6 +27,18 @@ pub enum NetworkTier {
     Offline,
 }
 
+impl NetworkTier {
+    #[must_use]
+    pub fn parse_flexible(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "wired" => Self::Wired,
+            "cellular" => Self::Cellular,
+            "offline" => Self::Offline,
+            _ => Self::Wifi,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeerNode {
     pub peer_id: String,
@@ -49,9 +61,8 @@ pub trait PollableFeed {
 }
 
 /// Plain value implementation of [`PollableFeed`] for pure tests and non-DB callers.
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct FeedPollState {
+pub struct FeedPollState {
     pub url: String,
     pub poll_interval: i64,
     pub is_active: bool,
@@ -62,7 +73,6 @@ pub(crate) struct FeedPollState {
     pub consecutive_failures: i64,
 }
 
-#[cfg(test)]
 impl PollableFeed for FeedPollState {
     fn url_str(&self) -> &str {
         self.url.as_str()
@@ -94,7 +104,7 @@ impl PollableFeed for FeedPollState {
 /// using the top 53 bits of SHA-256. Identical across Rust and Kotlin/JVM.
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
-fn rendezvous_uniform_unit(peer_id: &str, feed_url: &str, epoch: i64) -> f64 {
+pub fn rendezvous_uniform_unit(peer_id: &str, feed_url: &str, epoch: i64) -> f64 {
     let mut hasher = Sha256::new();
     hasher.update(b"roche:hrw:v1:");
     hasher.update(peer_id.as_bytes());
@@ -208,7 +218,7 @@ pub fn compute_throughput_weight(
     items_processed: usize,
     elapsed_secs: f64,
 ) -> f64 {
-    if feeds_completed == 0 {
+    if feeds_completed == 0 || !elapsed_secs.is_finite() {
         return DEFAULT_ONLINE_PEER_WEIGHT;
     }
     let safe_secs = elapsed_secs.max(0.05);
@@ -296,13 +306,17 @@ pub fn select_feed_poller<'a>(
         if let Some((boost_peer_id, factor)) = local_boost
             && peer.peer_id == boost_peer_id
         {
-            weight *= factor;
+            let safe_factor = if factor.is_finite() { factor } else { 1.0 };
+            weight *= safe_factor;
         }
         if !weight.is_finite() || weight <= 0.0 {
             continue;
         }
         let u = rendezvous_uniform_unit(&peer.peer_id, feed_url, epoch);
         let score = -weight / u.ln();
+        if !score.is_finite() {
+            continue;
+        }
         match best_peer {
             None => best_peer = Some((peer.peer_id.as_str(), score)),
             Some((best_id, best_score)) => {
@@ -316,6 +330,60 @@ pub fn select_feed_poller<'a>(
         }
     }
     best_peer.map(|(id, _)| id)
+}
+
+struct EvaluatedPollSchedule {
+    is_cross_peer_rescue: bool,
+    due_at_secs: i64,
+    interval_secs: i64,
+}
+
+fn evaluate_poll_schedule<F: PollableFeed>(
+    local_peer_id: &str,
+    feed: &F,
+    now_secs: i64,
+) -> EvaluatedPollSchedule {
+    let has_error = feed.last_error().is_some_and(|e| !e.trim().is_empty());
+    let effective_failures =
+        normalize_consecutive_failures(feed.last_error(), feed.consecutive_failures());
+
+    // Allow ONE immediate cross-peer rescue when a different peer hit failure #1.
+    // Once a second peer also fails (`effective_failures >= 2`), immediate rescue stops
+    // and exponential backoff applies to all peers (no ping-pong!).
+    let is_cross_peer_rescue = has_error
+        && effective_failures == 1
+        && feed
+            .last_error_by()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|err_peer| err_peer != local_peer_id);
+
+    let interval_secs = feed.poll_interval_mins().max(1).saturating_mul(60);
+    let due_at_secs = feed.last_polled().map_or(now_secs, |lp| {
+        next_scheduled_poll_epoch_secs(
+            feed.url_str(),
+            feed.poll_interval_mins(),
+            lp.timestamp(),
+            effective_failures,
+        )
+    });
+    EvaluatedPollSchedule { is_cross_peer_rescue, due_at_secs, interval_secs }
+}
+
+/// Returns `true` when `feed` is active and either normally due or eligible for immediate
+/// single-hop cross-peer rescue by `local_peer_id` at `now`.
+#[must_use]
+pub fn is_feed_due_or_rescue_for_peer<F: PollableFeed>(
+    local_peer_id: &str,
+    feed: &F,
+    now: DateTime<Utc>,
+) -> bool {
+    if !feed.is_active() {
+        return false;
+    }
+    let now_secs = now.timestamp();
+    let schedule = evaluate_poll_schedule(local_peer_id, feed, now_secs);
+    schedule.is_cross_peer_rescue || now_secs >= schedule.due_at_secs
 }
 
 /// Determines whether `local_peer_id` should poll `feed` at `now` given `active_peers`.
@@ -334,42 +402,18 @@ pub fn should_peer_poll_feed<F: PollableFeed>(
     if !feed.is_active() {
         return false;
     }
-    let has_error = feed.last_error().is_some_and(|e| !e.trim().is_empty());
-    let effective_failures =
-        normalize_consecutive_failures(feed.last_error(), feed.consecutive_failures());
-
-    // Allow ONE immediate cross-peer rescue when a different peer hit failure #1.
-    // Once a second peer also fails (`effective_failures >= 2`), immediate rescue stops
-    // and exponential backoff applies to all peers (no ping-pong!).
-    let is_cross_peer_rescue = has_error
-        && effective_failures == 1
-        && feed
-            .last_error_by()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .is_some_and(|err_peer| err_peer != local_peer_id);
-
-    let interval_secs = feed.poll_interval_mins().max(1).saturating_mul(60);
     let now_secs = now.timestamp();
-    let due_at_secs = feed.last_polled().map_or(now_secs, |lp| {
-        next_scheduled_poll_epoch_secs(
-            feed.url_str(),
-            feed.poll_interval_mins(),
-            lp.timestamp(),
-            effective_failures,
-        )
-    });
-
-    let is_normally_due = now_secs >= due_at_secs;
-    if !is_cross_peer_rescue && !is_normally_due {
+    let schedule = evaluate_poll_schedule(local_peer_id, feed, now_secs);
+    let is_normally_due = now_secs >= schedule.due_at_secs;
+    if !schedule.is_cross_peer_rescue && !is_normally_due {
         return false;
     }
 
-    let overdue_secs = now_secs.saturating_sub(due_at_secs).max(0);
+    let overdue_secs = now_secs.saturating_sub(schedule.due_at_secs).max(0);
 
     // If a feed is overdue by >= 1 full interval past `due_at_secs`, any active peer can rescue
     // it even if another peer won the initial allocation for the current epoch.
-    if feed.last_polled().is_some() && overdue_secs >= interval_secs {
+    if feed.last_polled().is_some() && overdue_secs >= schedule.interval_secs {
         return true;
     }
 
@@ -378,7 +422,7 @@ pub fn should_peer_poll_feed<F: PollableFeed>(
     }
 
     let local_steal_boost = if overdue_secs > 0 {
-        let overdue_ratio = (overdue_secs as f64) / (interval_secs as f64);
+        let overdue_ratio = (overdue_secs as f64) / (schedule.interval_secs as f64);
         (4.0 * overdue_ratio).mul_add(overdue_ratio, 1.0)
     } else {
         1.0
@@ -407,5 +451,175 @@ pub fn bound_peer_weight(network_tier: NetworkTier, raw_weight: Option<f64>) -> 
         NetworkTier::Wifi | NetworkTier::Wired => {
             finite.unwrap_or(DEFAULT_ONLINE_PEER_WEIGHT).clamp(MIN_PEER_WEIGHT, MAX_PEER_WEIGHT)
         }
+    }
+}
+
+/// Epoch-seconds representation of [`PeerNode`] for FFI callers without direct `chrono` types.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeerNodeEpoch {
+    pub peer_id: String,
+    pub device_name: String,
+    pub network_tier: NetworkTier,
+    pub weight: f64,
+    pub last_seen_epoch_secs: Option<i64>,
+}
+
+/// Epoch-seconds representation of [`FeedPollState`] for FFI callers without direct `chrono` types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedPollStateEpoch {
+    pub url: String,
+    pub poll_interval_mins: i64,
+    pub is_active: bool,
+    pub last_polled_epoch_secs: Option<i64>,
+    pub last_polled_by: Option<String>,
+    pub last_error: Option<String>,
+    pub last_error_by: Option<String>,
+    pub consecutive_failures: i64,
+}
+
+fn epoch_secs_to_utc(secs: i64) -> DateTime<Utc> {
+    let fallback = if secs < 0 { DateTime::<Utc>::MIN_UTC } else { DateTime::<Utc>::MAX_UTC };
+    DateTime::from_timestamp(secs, 0).unwrap_or(fallback)
+}
+
+impl PeerNodeEpoch {
+    fn to_peer_node(&self, now: DateTime<Utc>) -> PeerNode {
+        PeerNode {
+            peer_id: self.peer_id.clone(),
+            device_name: self.device_name.clone(),
+            network_tier: self.network_tier,
+            weight: self.weight,
+            last_seen_at: self.last_seen_epoch_secs.map_or(now, epoch_secs_to_utc),
+        }
+    }
+}
+
+impl FeedPollStateEpoch {
+    fn to_feed_poll_state(&self) -> FeedPollState {
+        FeedPollState {
+            url: self.url.clone(),
+            poll_interval: self.poll_interval_mins,
+            is_active: self.is_active,
+            last_polled: self.last_polled_epoch_secs.map(epoch_secs_to_utc),
+            last_polled_by: self.last_polled_by.clone(),
+            last_error: self.last_error.clone(),
+            last_error_by: self.last_error_by.clone(),
+            consecutive_failures: self.consecutive_failures,
+        }
+    }
+}
+
+#[must_use]
+pub fn effective_peer_weight_epoch(
+    peer: &PeerNodeEpoch,
+    last_polled_by: Option<&str>,
+    last_error: Option<&str>,
+    last_error_by: Option<&str>,
+) -> f64 {
+    let node = peer.to_peer_node(DateTime::<Utc>::UNIX_EPOCH);
+    effective_peer_weight(&node, last_polled_by, last_error, last_error_by)
+}
+
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn select_feed_poller_epoch(
+    peers: &[PeerNodeEpoch],
+    feed_url: &str,
+    poll_interval_mins: i64,
+    now_epoch_secs: i64,
+    last_polled_by: Option<&str>,
+    last_error: Option<&str>,
+    last_error_by: Option<&str>,
+    local_boost: Option<(&str, f64)>,
+) -> Option<String> {
+    let now = epoch_secs_to_utc(now_epoch_secs);
+    let nodes: Vec<PeerNode> = peers.iter().map(|p| p.to_peer_node(now)).collect();
+    select_feed_poller(
+        &nodes,
+        feed_url,
+        poll_interval_mins,
+        now,
+        last_polled_by,
+        last_error,
+        last_error_by,
+        local_boost,
+    )
+    .map(str::to_owned)
+}
+
+#[must_use]
+pub fn is_feed_due_or_rescue_epoch(
+    local_peer_id: &str,
+    feed: &FeedPollStateEpoch,
+    now_epoch_secs: i64,
+) -> bool {
+    let now = epoch_secs_to_utc(now_epoch_secs);
+    let state = feed.to_feed_poll_state();
+    is_feed_due_or_rescue_for_peer(local_peer_id, &state, now)
+}
+
+#[must_use]
+pub fn should_peer_poll_feed_epoch(
+    local_peer_id: &str,
+    active_peers: &[PeerNodeEpoch],
+    feed: &FeedPollStateEpoch,
+    now_epoch_secs: i64,
+    force_local_for_non_public: bool,
+) -> bool {
+    let now = epoch_secs_to_utc(now_epoch_secs);
+    let state = feed.to_feed_poll_state();
+    if force_local_for_non_public && crate::url_guard::parse_public_url(&state.url).is_err() {
+        return is_feed_due_or_rescue_for_peer(local_peer_id, &state, now);
+    }
+    let nodes: Vec<PeerNode> = active_peers.iter().map(|p| p.to_peer_node(now)).collect();
+    should_peer_poll_feed(local_peer_id, &nodes, &state, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compute_throughput_weight_non_finite_and_private_feed_override() {
+        assert!(
+            (compute_throughput_weight(0, 10, 1.0) - DEFAULT_ONLINE_PEER_WEIGHT).abs() <= 1e-12
+        );
+        assert!(
+            (compute_throughput_weight(3, 10, f64::NAN) - DEFAULT_ONLINE_PEER_WEIGHT).abs()
+                <= 1e-12
+        );
+        assert!(
+            (compute_throughput_weight(3, 10, f64::INFINITY) - DEFAULT_ONLINE_PEER_WEIGHT).abs()
+                <= 1e-12
+        );
+
+        let peers = vec![
+            PeerNodeEpoch {
+                peer_id: "server".to_owned(),
+                device_name: "Server".to_owned(),
+                network_tier: NetworkTier::Wired,
+                weight: 10.0,
+                last_seen_epoch_secs: None,
+            },
+            PeerNodeEpoch {
+                peer_id: "android-1".to_owned(),
+                device_name: "Pixel".to_owned(),
+                network_tier: NetworkTier::Wifi,
+                weight: 0.2,
+                last_seen_epoch_secs: None,
+            },
+        ];
+        let lan_feed = FeedPollStateEpoch {
+            url: "http://192.168.1.50/rss.xml".to_owned(),
+            poll_interval_mins: 30,
+            is_active: true,
+            last_polled_epoch_secs: None,
+            last_polled_by: None,
+            last_error: None,
+            last_error_by: None,
+            consecutive_failures: 0,
+        };
+        assert!(should_peer_poll_feed_epoch("android-1", &peers, &lan_feed, 1_700_000_000, true));
+        assert!(is_feed_due_or_rescue_epoch("android-1", &lan_feed, 1_700_000_000));
     }
 }

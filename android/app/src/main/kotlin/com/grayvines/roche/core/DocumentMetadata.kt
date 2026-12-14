@@ -12,6 +12,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import uniffi.roche_core_ffi.catalogNormalizeDoi
+import uniffi.roche_core_ffi.catalogNormalizeIsbn
 
 internal data class ParsedPublicationDate(
     val publishedAt: String?,
@@ -56,107 +58,9 @@ internal fun ExtractedDocumentMetadata.fillMissingFrom(
     )
 }
 
-internal fun normalizeDoi(raw: String): String? {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return null
-    val candidate = extractRawDoiCandidate(trimmed)
-    val cleaned = trimDoiToken(candidate)
-    return cleaned.lowercase(Locale.ROOT).takeIf { isValidDoi(cleaned) }
-}
+internal fun normalizeDoi(raw: String): String? = catalogNormalizeDoi(raw)
 
-private fun extractRawDoiCandidate(trimmed: String): String {
-    val parsed = runCatching { URI(trimmed.replace(" ", "%20")) }.getOrNull()
-    val host = parsed?.host?.trimEnd('.')?.lowercase(Locale.ROOT)
-    return when {
-        host in DOI_HOSTS -> decodePercentUtf8(parsed?.rawPath.orEmpty().trimStart('/'))
-        trimmed.startsWith(PREFIX_DOI_COLON, ignoreCase = true) ->
-            trimmed.substring(PREFIX_DOI_COLON.length).trim()
-        trimmed.startsWith(PREFIX_DOI_SPACE, ignoreCase = true) ->
-            trimmed.substring(PREFIX_DOI_SPACE.length).trim()
-        else -> trimmed
-    }
-}
-
-private fun trimDoiToken(raw: String): String {
-    var cur = raw.trim().trimStart('(', '[', '{', '<', '"', '\'')
-    while (cur.isNotEmpty() && shouldStripDoiTrailingChar(cur, cur.last())) {
-        cur = cur.substring(0, cur.length - 1)
-    }
-    return cur.trim()
-}
-
-private fun shouldStripDoiTrailingChar(cur: String, last: Char): Boolean =
-    when (last) {
-        '.',
-        ',',
-        ';',
-        ':',
-        '>',
-        '"',
-        '\'',
-        '!',
-        '?' -> true
-        ')' -> cur.count { it == ')' } > cur.count { it == '(' }
-        ']' -> cur.count { it == ']' } > cur.count { it == '[' }
-        '}' -> cur.count { it == '}' } > cur.count { it == '{' }
-        else -> false
-    }
-
-private fun isValidDoi(candidate: String): Boolean {
-    if (candidate.length !in MIN_DOI_LEN..MAX_DOI_LEN) return false
-    val slashIdx = candidate.indexOf('/')
-    if (slashIdx <= 0 || slashIdx >= candidate.lastIndex) return false
-    val prefix = candidate.substring(0, slashIdx)
-    val suffix = candidate.substring(slashIdx + 1)
-    val registrant =
-        if (prefix.startsWith(DOI_REGISTRANT_PREFIX)) {
-            prefix.substring(DOI_REGISTRANT_PREFIX.length)
-        } else {
-            return false
-        }
-    val firstSeg = registrant.substringBefore('.')
-    val regValid =
-        registrant.length in MIN_REGISTRANT_LEN..MAX_REGISTRANT_LEN &&
-            registrant.all { it in '0'..'9' || it == '.' } &&
-            firstSeg.length in MIN_REGISTRANT_LEN..MAX_REGISTRANT_FIRST_LEN
-    val charsValid =
-        ".." !in candidate &&
-            "://" !in candidate &&
-            candidate.none { it.isWhitespace() || it.isISOControl() }
-    return regValid && suffix.isNotEmpty() && charsValid
-}
-
-internal fun normalizeIsbn(raw: String): String? {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return null
-    val stripped = stripIsbnPrefix(trimmed)
-    val compact =
-        buildString(stripped.length) {
-            for (ch in stripped) {
-                if (ch !in ISBN_STRIP_CHARS) {
-                    append(ch.uppercaseChar())
-                }
-            }
-        }
-    val isIsbn13 =
-        compact.length == ISBN13_LEN &&
-            (compact.startsWith("978") || compact.startsWith("979")) &&
-            compact.all { it in '0'..'9' }
-    val isIsbn10 =
-        compact.length == ISBN10_LEN &&
-            compact.substring(0, ISBN10_DIGIT_COUNT).all { it in '0'..'9' } &&
-            (compact[ISBN10_DIGIT_COUNT] in '0'..'9' || compact[ISBN10_DIGIT_COUNT] == 'X')
-    return compact.takeIf { isIsbn13 || isIsbn10 }
-}
-
-private fun stripIsbnPrefix(trimmed: String): String {
-    for (prefix in ISBN_PREFIXES) {
-        if (trimmed.startsWith(prefix, ignoreCase = true)) {
-            return trimmed.substring(prefix.length)
-        }
-    }
-    return trimmed
-}
+internal fun normalizeIsbn(raw: String): String? = catalogNormalizeIsbn(raw)
 
 internal fun extractDoiFromText(text: String): String? {
     var i = 0
@@ -599,18 +503,9 @@ private fun stripSimpleXmlTags(raw: String): String {
 
 internal fun normalizeWhitespace(raw: String): String = raw.trim().replace(MULTI_SPACE_REGEX, " ")
 
-private const val PREFIX_DOI_COLON = "doi:"
-private const val PREFIX_DOI_SPACE = "doi "
 private const val PREFIX_ARXIV_COLON = "arxiv:"
 private const val DOI_REGISTRANT_PREFIX = "10."
 private const val MIN_DOI_LEN = 7
-private const val MAX_DOI_LEN = 256
-private const val MIN_REGISTRANT_LEN = 4
-private const val MAX_REGISTRANT_LEN = 20
-private const val MAX_REGISTRANT_FIRST_LEN = 9
-private const val ISBN13_LEN = 13
-private const val ISBN10_LEN = 10
-private const val ISBN10_DIGIT_COUNT = 9
 private const val ARXIV_YYMM_LEN = 4
 private const val ARXIV_MIN_NUM_LEN = 4
 private const val ARXIV_MAX_NUM_LEN = 5
@@ -640,10 +535,7 @@ private const val SECS_PER_MIN = 60
 private const val MAX_DATE_STR_LEN = 80
 private const val MAX_NATURAL_DATE_TOKENS = 5
 
-private val DOI_HOSTS = setOf("doi.org", "dx.doi.org", "www.doi.org")
 private val DOI_STOP_CHARS = setOf('<', '>', '"', '\'', ';', ',')
-private val ISBN_STRIP_CHARS = setOf('-', ' ', '\t', '\u2010', '\u2013')
-private val ISBN_PREFIXES = listOf("isbn-13:", "isbn-10:", "isbn:", "isbn ")
 private val ARXIV_TEXT_NEEDLES = listOf("arxiv:", "arxiv.org/abs/", "arxiv.org/pdf/")
 private val ARXIV_TOKEN_STOP_CHARS = setOf('[', ']', '(', ')', '<', '>', ',', ';', '"', '\'')
 private val PLACEHOLDER_EXACT_TITLES =

@@ -113,6 +113,12 @@ import java.util.Locale
 import java.util.UUID
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import uniffi.roche_core_ffi.FfiEntryStateSnapshot
+import uniffi.roche_core_ffi.crdtClampProgress
+import uniffi.roche_core_ffi.crdtJoinInboxState
+import uniffi.roche_core_ffi.crdtNormalizeInboxState
+import uniffi.roche_core_ffi.crdtResolveMergedEntryState
+import uniffi.roche_core_ffi.crdtShouldIncomingWinHlc
 
 private val INBOX_ONLY_METADATA_KEYS =
     setOf(
@@ -2503,15 +2509,12 @@ private suspend fun mergeEntryStateRowInDao(
     mergedEntry: EntryEntity,
     entryHlc: String,
 ) {
-    val dao = txCtx.dao
-    val existingState = dao.getEntryStateById(targetId)
+    val existingState = txCtx.dao.getEntryStateById(targetId)
     val stateHlc =
         txCtx.resolveHlc(
             stateDto.hlc.ifBlank { entryHlc },
             stateDto.interactionUpdatedAt ?: rec.updatedAt,
         )
-    val incProgress = clampFiniteProgress(stateDto.progress)
-    val incomingInbox = normalizeInboxState(stateDto.inboxState, fallback = INBOX_STATE_UNREAD)
     val hlcCmp =
         if (existingState == null || existingState.hlc.isBlank()) {
             1
@@ -2520,156 +2523,96 @@ private suspend fun mergeEntryStateRowInDao(
         }
     if (existingState != null && hlcCmp < 0) return
 
-    val fallbackCreatedAt = mergedEntry.createdAt.ifBlank { txCtx.nowIso }
+    val mergedUpdatedAt =
+        stateDto.interactionUpdatedAt ?: mergedEntry.updatedAt.ifBlank { txCtx.nowIso }
     val nextState =
-        if (existingState != null && hlcCmp == 0) {
-            mergeEqualHlcEntryState(
-                targetId = targetId,
-                existingState = existingState,
-                stateDto = stateDto,
-                incomingInbox = incomingInbox,
-                incProgress = incProgress,
-                mergedUpdatedAt =
-                    stateDto.interactionUpdatedAt ?: mergedEntry.updatedAt.ifBlank { txCtx.nowIso },
-                fallbackCreatedAt = fallbackCreatedAt,
-            )
-        } else {
-            buildIncomingEntryState(
-                targetId = targetId,
-                existingState = existingState,
-                stateDto = stateDto,
-                incomingInbox = incomingInbox,
-                incProgress = incProgress,
-                stateHlc = stateHlc,
-                mergedUpdatedAt =
-                    stateDto.interactionUpdatedAt ?: mergedEntry.updatedAt.ifBlank { txCtx.nowIso },
-                fallbackCreatedAt = fallbackCreatedAt,
-            )
-        }
-    dao.upsertEntryState(nextState)
+        buildMergedEntryStateEntity(
+            targetId = targetId,
+            existingState = existingState,
+            stateDto = stateDto,
+            stateHlc = stateHlc,
+            hlcCmp = hlcCmp,
+            mergedUpdatedAt = mergedUpdatedAt,
+            nowMs = txCtx.nowMs,
+        )
+    txCtx.dao.upsertEntryState(nextState)
 }
 
-private fun buildIncomingEntryState(
+private fun buildMergedEntryStateEntity(
     targetId: String,
     existingState: EntryStateEntity?,
     stateDto: SyncEntryStateDto,
-    incomingInbox: String,
-    incProgress: Double,
     stateHlc: String,
+    hlcCmp: Int,
     mergedUpdatedAt: String,
-    fallbackCreatedAt: String,
+    nowMs: Long,
 ): EntryStateEntity {
-    val mergedInteraction =
-        newerIsoTimestamp(stateDto.interactionUpdatedAt, existingState?.interactionUpdatedAt)
-    val resolvedReadAt =
-        resolveStateReadAt(
-            inboxState = incomingInbox,
-            primaryReadAt = stateDto.readAt?.takeIf { it.isNotBlank() },
-            existingReadAt = existingState?.readAt,
-            incomingReadAt = stateDto.readAt,
-            interactionUpdatedAt = mergedInteraction,
-            fallbackCreatedAt = fallbackCreatedAt,
+    val incomingSnap =
+        FfiEntryStateSnapshot(
+            inboxState = normalizeInboxState(stateDto.inboxState, fallback = INBOX_STATE_UNREAD),
+            readAt = stateDto.readAt,
+            progress = stateDto.progress,
+            interactionUpdatedAt = stateDto.interactionUpdatedAt,
+            hlc = stateHlc,
         )
+    val merged =
+        crdtResolveMergedEntryState(
+            existing = existingState?.toFfiEntryStateSnapshot(),
+            incoming = incomingSnap,
+            nowMs = nowMs,
+        )
+    val isLocalDirty =
+        existingState != null &&
+            hlcCmp == 0 &&
+            !equalHlcMatchesIncoming(merged, crdtResolveMergedEntryState(null, incomingSnap, nowMs))
+    val nextInteractionUpdatedAt =
+        if (existingState != null && hlcCmp > 0) {
+            newerIsoTimestamp(merged.interactionUpdatedAt, existingState.interactionUpdatedAt)
+        } else {
+            merged.interactionUpdatedAt
+        }
+    val nextHlc =
+        if (existingState != null && hlcCmp == 0) {
+            existingState.hlc
+        } else {
+            maxHlc(stateHlc, existingState?.hlc)
+        }
     return EntryStateEntity(
         entryId = targetId,
-        inboxState = incomingInbox,
-        readAt = resolvedReadAt,
-        progress = incProgress,
-        interactionUpdatedAt = mergedInteraction,
+        inboxState = merged.inboxState,
+        readAt = merged.readAt,
+        progress = merged.progress,
+        interactionUpdatedAt = nextInteractionUpdatedAt,
         updatedAt = mergedUpdatedAt,
         isCachedOffline = existingState?.isCachedOffline ?: false,
-        hlc = maxHlc(stateHlc, existingState?.hlc),
-        isLocalDirty = false,
+        hlc = nextHlc,
+        isLocalDirty = isLocalDirty,
     )
 }
 
-private fun mergeEqualHlcEntryState(
-    targetId: String,
-    existingState: EntryStateEntity,
-    stateDto: SyncEntryStateDto,
-    incomingInbox: String,
-    incProgress: Double,
-    mergedUpdatedAt: String,
-    fallbackCreatedAt: String,
-): EntryStateEntity {
-    val existingInbox = normalizeInboxState(existingState.inboxState, fallback = INBOX_STATE_NONE)
-    val mergedInbox = joinInboxState(existingInbox, incomingInbox)
-    val mergedProgress = maxOf(clampFiniteProgress(existingState.progress), incProgress)
-    val mergedRawReadAt = newerIsoTimestamp(existingState.readAt, stateDto.readAt)
-    val mergedInteraction =
-        newerIsoTimestamp(existingState.interactionUpdatedAt, stateDto.interactionUpdatedAt)
-    val resolvedReadAt =
-        resolveStateReadAt(
-            inboxState = mergedInbox,
-            primaryReadAt = mergedRawReadAt,
-            existingReadAt = existingState.readAt,
-            incomingReadAt = stateDto.readAt,
-            interactionUpdatedAt = mergedInteraction,
-            fallbackCreatedAt = fallbackCreatedAt,
-        )
-    val incomingEffectiveReadAt =
-        resolveStateReadAt(
-            inboxState = incomingInbox,
-            primaryReadAt = stateDto.readAt?.takeIf { it.isNotBlank() },
-            existingReadAt = null,
-            incomingReadAt = stateDto.readAt,
-            interactionUpdatedAt = stateDto.interactionUpdatedAt,
-            fallbackCreatedAt = fallbackCreatedAt,
-        )
-    val mergedMatchesIncoming =
-        mergedInbox == incomingInbox &&
-            mergedProgress == incProgress &&
-            sameOptionalTimestamp(resolvedReadAt, incomingEffectiveReadAt)
-    return EntryStateEntity(
-        entryId = targetId,
-        inboxState = mergedInbox,
-        readAt = resolvedReadAt,
-        progress = mergedProgress,
-        interactionUpdatedAt = mergedInteraction,
-        updatedAt = mergedUpdatedAt,
-        isCachedOffline = existingState.isCachedOffline,
-        hlc = existingState.hlc,
-        isLocalDirty = !mergedMatchesIncoming,
+private fun equalHlcMatchesIncoming(
+    merged: FfiEntryStateSnapshot,
+    incomingEffective: FfiEntryStateSnapshot,
+): Boolean =
+    merged.inboxState == incomingEffective.inboxState &&
+        merged.progress == incomingEffective.progress &&
+        sameOptionalTimestamp(merged.readAt, incomingEffective.readAt)
+
+internal fun EntryStateEntity.toFfiEntryStateSnapshot(): FfiEntryStateSnapshot =
+    FfiEntryStateSnapshot(
+        inboxState = normalizeInboxState(inboxState, fallback = INBOX_STATE_NONE),
+        readAt = readAt,
+        progress = progress,
+        interactionUpdatedAt = interactionUpdatedAt,
+        hlc = hlc,
     )
-}
 
-internal fun clampFiniteProgress(raw: Double): Double =
-    if (raw.isFinite()) raw.coerceIn(0.0, 1.0) else 0.0
+internal fun clampFiniteProgress(raw: Double): Double = crdtClampProgress(raw)
 
-internal fun normalizeInboxState(raw: String?, fallback: String): String {
-    val clean = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
-    return when (clean) {
-        INBOX_STATE_DISMISSED -> INBOX_STATE_DISMISSED
-        INBOX_STATE_UNREAD -> INBOX_STATE_UNREAD
-        INBOX_STATE_NONE -> INBOX_STATE_NONE
-        else -> fallback
-    }
-}
+internal fun normalizeInboxState(raw: String?, fallback: String): String =
+    crdtNormalizeInboxState(raw, fallback)
 
-internal fun joinInboxState(a: String, b: String): String =
-    when {
-        a == INBOX_STATE_DISMISSED || b == INBOX_STATE_DISMISSED -> INBOX_STATE_DISMISSED
-        a == INBOX_STATE_UNREAD || b == INBOX_STATE_UNREAD -> INBOX_STATE_UNREAD
-        else -> INBOX_STATE_NONE
-    }
-
-private fun resolveStateReadAt(
-    inboxState: String,
-    primaryReadAt: String?,
-    existingReadAt: String?,
-    incomingReadAt: String?,
-    interactionUpdatedAt: String?,
-    fallbackCreatedAt: String,
-): String? =
-    if (inboxState == INBOX_STATE_DISMISSED) {
-        primaryReadAt?.takeIf { it.isNotBlank() }
-            ?: existingReadAt?.takeIf { it.isNotBlank() }
-            ?: incomingReadAt?.takeIf { it.isNotBlank() }
-            ?: interactionUpdatedAt?.takeIf { it.isNotBlank() }
-            ?: fallbackCreatedAt
-    } else {
-        primaryReadAt?.takeIf { it.isNotBlank() }
-    }
+internal fun joinInboxState(a: String, b: String): String = crdtJoinInboxState(a, b)
 
 private fun resolveSyncedContentDuration(
     contentType: String,
@@ -2800,11 +2743,7 @@ internal fun shouldIncomingWinHlc(
     incomingHlc: String,
     localHlc: String?,
     localDirty: Boolean,
-): Boolean {
-    if (localHlc.isNullOrBlank()) return true
-    val cmp = compareHlc(incomingHlc, localHlc)
-    return if (localDirty) cmp > 0 else cmp >= 0
-}
+): Boolean = crdtShouldIncomingWinHlc(incomingHlc, localHlc, localDirty)
 
 internal fun isProtectedSpec(spec: CollectionSpecEntity): Boolean =
     spec.collectionId in PROTECTED_SYSTEM_COLLECTION_IDS ||

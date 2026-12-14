@@ -1306,15 +1306,11 @@ fn update_memberships_hasher(hasher: &mut Sha256, collection_id: &str, entry_id:
 
 /// Computes the canonical SHA-256 hex digest over sorted `(collection_id, entry_id)` pairs.
 ///
-/// Mirrors Android's `computeMembershipsDigest` byte-for-byte.
+/// Delegates to [`roche_core::identity::compute_collection_memberships_digest`].
 #[cfg(test)]
 #[must_use]
 pub(super) fn compute_collection_memberships_digest(pairs: &[(String, String)]) -> String {
-    let mut hasher = Sha256::new();
-    for (collection_id, entry_id) in pairs {
-        update_memberships_hasher(&mut hasher, collection_id, entry_id);
-    }
-    hex::encode(hasher.finalize())
+    roche_core::identity::compute_collection_memberships_digest(pairs)
 }
 
 fn empty_peer_sync_response(
