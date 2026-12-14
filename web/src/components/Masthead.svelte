@@ -154,9 +154,9 @@
         onclick={() => theme.toggle()}
       >
         {#if theme.mode === 'dark'}
-          <Icons name="sun" class="icon icon-sun" />
+          <Icons name="sun" />
         {:else}
-          <Icons name="moon" class="icon icon-moon" />
+          <Icons name="moon" />
         {/if}
       </button>
     </div>

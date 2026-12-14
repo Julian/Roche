@@ -412,7 +412,7 @@
         </a>
       {/if}
       {#if authorText}
-        <span class="byline-item byline-author">{authorText}</span>
+        <span class="byline-item">{authorText}</span>
       {/if}
       {#if durationText}
         <span class="byline-item">{durationText}</span>

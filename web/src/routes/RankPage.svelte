@@ -1046,6 +1046,13 @@
     flex-shrink: 0;
   }
 
+  @media (pointer: coarse) {
+    .rank-controls .btn-small {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+
   .rank-excluded-tray {
     margin-top: 1rem;
     padding: 0.7rem 0.9rem;

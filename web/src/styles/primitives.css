@@ -239,13 +239,6 @@
   background: var(--paper-deep);
 }
 
-@media (pointer: coarse) {
-  .btn.title-queue-btn {
-    min-width: 44px;
-    min-height: 44px;
-  }
-}
-
 button:disabled,
 .btn:disabled,
 .btn[aria-disabled="true"] {
@@ -905,5 +898,39 @@ li.board-row:focus-within .inbox-controls-subtle {
 @media (max-width: 600px) {
   .roche-modal-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Coarse-pointer 44px touch targets (placed after primitive rules to prevent cascade shadowing) */
+@media (pointer: coarse) {
+  .btn-small,
+  .pill {
+    min-height: 44px;
+  }
+  .btn.title-queue-btn,
+  .inbox-star-btn,
+  .player-icon-btn,
+  .btn-danger-quiet {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .field-check {
+    min-height: 44px;
+    gap: 0.6rem;
+  }
+  .field-check input[type="checkbox"] {
+    width: 1.25rem;
+    height: 1.25rem;
+    flex-shrink: 0;
+  }
+  .field-check label {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .reader-back-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
   }
 }

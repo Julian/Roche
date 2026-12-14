@@ -267,49 +267,108 @@ export function safeHttpHref(raw: string | null | undefined): string | null {
   }
 }
 
-const INTERNAL_HOST_SUFFIXES = [
-  '.local',
-  '.localhost',
-  '.internal',
-  '.lan',
-  '.home',
-  '.home.arpa',
-  '.ts.net',
-] as const;
+const ALLOWED_PUBLIC_PORTS = new Set([80, 443, 8080, 8443]);
 
-function parseIpv4Octets(host: string): [number, number, number, number] | null {
-  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (!m) return null;
-  const nums = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
-  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+const INTERNAL_HOST_TLDS = new Set(['localhost', 'local', 'internal', 'home', 'lan']);
+
+function hasAsciiControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Mirrors Rust `extract_strict_http_raw_host`: validates strict raw HTTP(S) authority syntax
+ * before WHATWG `new URL()` canonicalization so control characters, authority confusion (`\@`),
+ * embedded credentials (`@`), and malformed IPv6 brackets are rejected consistently.
+ */
+function extractStrictHttpRawHost(trimmed: string): string | null {
+  if (hasAsciiControlChar(trimmed)) return null;
+  const lower = trimmed.slice(0, 8).toLowerCase();
+  let afterScheme: string;
+  if (lower.startsWith('https://')) {
+    afterScheme = trimmed.slice(8);
+  } else if (lower.startsWith('http://')) {
+    afterScheme = trimmed.slice(7);
+  } else {
+    return null;
+  }
+  if (!afterScheme || afterScheme.startsWith('/') || afterScheme.startsWith('\\')) {
+    return null;
+  }
+  let authorityEnd = afterScheme.length;
+  for (let i = 0; i < afterScheme.length; i++) {
+    const ch = afterScheme[i];
+    if (ch === '/' || ch === '?' || ch === '#') {
+      authorityEnd = i;
+      break;
+    }
+  }
+  const authority = afterScheme.slice(0, authorityEnd);
+  if (!authority || authority.includes('@') || authority.includes('\\')) {
+    return null;
+  }
+  let rawHost: string;
+  if (authority.startsWith('[')) {
+    const closeIdx = authority.indexOf(']');
+    if (closeIdx === -1) return null;
+    rawHost = authority.slice(0, closeIdx + 1);
+  } else {
+    const colonIdx = authority.indexOf(':');
+    rawHost = colonIdx === -1 ? authority : authority.slice(0, colonIdx);
+  }
+  if (!rawHost || rawHost.includes('%')) {
+    return null;
+  }
+  return rawHost;
+}
+
+function parseStrictIpv4Octets(host: string): [number, number, number, number] | null {
+  const withoutTrailingDot = host.endsWith('.') ? host.slice(0, -1) : host;
+  const parts = withoutTrailingDot.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    nums.push(n);
+  }
   return nums as [number, number, number, number];
 }
 
-function isNonPublicIpv4Octets([a, b]: [number, number, number, number]): boolean {
-  if (a === 0 || a === 10 || a === 127) return true;
+function isNonPublicIpv4Octets([a, b, c]: [number, number, number, number]): boolean {
+  if (a === 0 || a === 10 || a === 127) return true; // Unspecified / RFC1918 / Loopback
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale 100.64.0.0/10
   if (a === 169 && b === 254) return true; // Link-local 169.254.0.0/16
   if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918 172.16.0.0/12
+  if (a === 192 && b === 0 && c === 0) return true; // RFC 6890 IETF Protocol Assignments 192.0.0.0/24
+  if (a === 192 && b === 0 && c === 2) return true; // RFC 5737 TEST-NET-1 192.0.2.0/24
+  if (a === 192 && b === 88 && c === 99) return true; // RFC 7526 6to4 Relay 192.88.99.0/24
   if (a === 192 && b === 168) return true; // RFC1918 192.168.0.0/16
-  if (a >= 224) return true; // Multicast / reserved
+  if (a === 198 && (b === 18 || b === 19)) return true; // RFC 2544 Benchmarking 198.18.0.0/15
+  if (a === 198 && b === 51 && c === 100) return true; // RFC 5737 TEST-NET-2 198.51.100.0/24
+  if (a === 203 && b === 0 && c === 113) return true; // RFC 5737 TEST-NET-3 203.0.113.0/24
+  if (a >= 224) return true; // Multicast (224.0.0.0/4) & Reserved/Broadcast (240.0.0.0/4)
   return false;
 }
 
 function parseIpv6Hextets(raw: string): number[] | null {
-  const withoutZone = raw.split('%', 1)[0] ?? '';
-  if (!withoutZone) return null;
-  const halves = withoutZone.split('::');
+  if (!raw || raw.includes('%')) return null; // Reject zone IDs
+  const halves = raw.split('::');
   if (halves.length > 2) return null;
 
-  const parsePart = (part: string): number[] | null => {
+  const parsePart = (part: string, allowEmbeddedIpv4: boolean): number[] | null => {
     if (!part) return [];
     const tokens = part.split(':');
     const out: number[] = [];
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i]!;
       if (tok.includes('.')) {
-        if (i !== tokens.length - 1) return null;
-        const octets = parseIpv4Octets(tok);
+        if (!allowEmbeddedIpv4 || i !== tokens.length - 1 || tok.endsWith('.')) return null;
+        const octets = parseStrictIpv4Octets(tok);
         if (!octets) return null;
         out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
       } else {
@@ -320,12 +379,14 @@ function parseIpv6Hextets(raw: string): number[] | null {
     return out;
   };
 
-  const left = parsePart(halves[0] ?? '');
-  if (!left) return null;
   if (halves.length === 1) {
-    return left.length === 8 ? left : null;
+    const groups = parsePart(halves[0] ?? '', true);
+    return groups && groups.length === 8 ? groups : null;
   }
-  const right = parsePart(halves[1] ?? '');
+
+  const left = parsePart(halves[0] ?? '', false);
+  if (!left) return null;
+  const right = parsePart(halves[1] ?? '', true);
   if (!right) return null;
   const fill = 8 - (left.length + right.length);
   if (fill < 1) return null;
@@ -339,51 +400,123 @@ function isNonPublicIpv6(rawBracketedOrBare: string): boolean {
       : rawBracketedOrBare;
   const groups = parseIpv6Hextets(bare);
   if (!groups) return true; // Unparseable IPv6 literal -> treat as unsafe
-  const isZeroPrefix5 = groups.slice(0, 5).every((g) => g === 0);
-  // :: (unspecified) and ::1 (loopback)
-  if (isZeroPrefix5 && groups[5] === 0 && groups[6] === 0 && (groups[7] === 0 || groups[7] === 1)) {
-    return true;
+
+  const s0 = groups[0]!;
+  const s1 = groups[1]!;
+  const s2 = groups[2]!;
+  const s3 = groups[3]!;
+  const s4 = groups[4]!;
+  const s5 = groups[5]!;
+  const s6 = groups[6]!;
+  const s7 = groups[7]!;
+
+  // Multicast ff00::/8
+  if ((s0 & 0xff00) === 0xff00) return true;
+
+  // IPv4-mapped IPv6 ::ffff:0:0/96 -> delegate to IPv4 global check
+  if (s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0 && s5 === 0xffff) {
+    return isNonPublicIpv4Octets([(s6 >> 8) & 0xff, s6 & 0xff, (s7 >> 8) & 0xff, s7 & 0xff]);
   }
-  // IPv4-mapped IPv6 ::ffff:*
-  if (isZeroPrefix5 && groups[5] === 0xffff) {
-    return true;
-  }
-  const first = groups[0]!;
-  if ((first & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
-  if ((first & 0xffc0) === 0xfe80) return true; // Link-local fe80::/10
-  if ((first & 0xff00) === 0xff00) return true; // Multicast ff00::/8
+
+  // Deprecated IPv4-compatible ::/96 (also covers :: unspecified and ::1 loopback)
+  if (s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0 && s5 === 0) return true;
+  // NAT64 Well-Known Prefix (64:ff9b::/96) & Local-Use NAT64 (64:ff9b:1::/48)
+  if (s0 === 0x0064 && s1 === 0xff9b) return true;
+  // SIIT IPv4-translated ::ffff:0:0:0/96
+  if (s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0xffff && s5 === 0) return true;
+  // Discard-Only 100::/64
+  if (s0 === 0x0100 && s1 === 0 && s2 === 0 && s3 === 0) return true;
+  // IETF Protocol Assignments 2001::/23 (Teredo 2001:0::/32, Benchmarking 2001:2::/48,
+  // ORCHIDv1 2001:10::/28, ORCHIDv2 2001:20::/28) & Documentation 2001:db8::/32
+  if (s0 === 0x2001 && (s1 < 0x0200 || s1 === 0x0db8)) return true;
+  // 6to4 2002::/16 (can embed private/loopback IPv4)
+  if (s0 === 0x2002) return true;
+  // Documentation RFC 9637 3fff::/20
+  if (s0 === 0x3fff && (s1 & 0xf000) === 0x0000) return true;
+  // SRv6 SIDs RFC 9602 5f00::/16
+  if (s0 === 0x5f00) return true;
+  // ULA fc00::/7
+  if ((s0 & 0xfe00) === 0xfc00) return true;
+  // Link-local fe80::/10
+  if ((s0 & 0xffc0) === 0xfe80) return true;
+  // Deprecated site-local fec0::/10
+  if ((s0 & 0xffc0) === 0xfec0) return true;
+
   return false;
 }
 
+function isLocalOrTailnetDomain(normalizedDomain: string): boolean {
+  if (
+    normalizedDomain === 'home.arpa' ||
+    normalizedDomain.endsWith('.home.arpa') ||
+    normalizedDomain.endsWith('.ts.net')
+  ) {
+    return true;
+  }
+  const lastDot = normalizedDomain.lastIndexOf('.');
+  if (lastDot === -1) return true;
+  const tld = normalizedDomain.slice(lastDot + 1);
+  return INTERNAL_HOST_TLDS.has(tld);
+}
+
 /**
- * SSRF-safe public HTTP(S) URL validator: rejects non-HTTP(S) schemes, credentialed URLs,
- * loopback/RFC1918/CGNAT/link-local/ULA/IPv4-mapped IP addresses, and internal host suffixes.
+ * Normalizes and validates a public multi-label DNS domain name (rejecting single-label hosts,
+ * empty labels, non-alphabetic TLDs, and local/tailnet namespaces).
  */
-export function safePublicHttpHref(raw?: string | null): string | null {
+function normalizePublicDomainHost(rawHost: string): string | null {
+  const lowered = rawHost.toLowerCase();
+  const normalized = lowered.endsWith('.') ? lowered.slice(0, -1) : lowered;
+  if (!normalized || !normalized.includes('.')) return null;
+  const labels = normalized.split('.');
+  if (labels.some((label) => !label)) return null;
+  const tld = labels[labels.length - 1]!;
+  if (!/^[a-z]/.test(tld)) return null;
+  if (isLocalOrTailnetDomain(normalized)) return null;
+  return normalized;
+}
+
+export interface SafePublicHttpOptions {
+  /** Restrict ports to `{80, 443, 8080, 8443}` (mirrors Rust `parse_public_url`). */
+  restrictPorts?: boolean;
+}
+
+/**
+ * SSRF-safe public HTTP(S) URL validator mirroring Rust `core::url_guard::sanitize_public_http_href`
+ * (and `parse_public_url` when `options.restrictPorts` is `true`): rejects non-HTTP(S) schemes,
+ * credentialed/malformed authorities, non-canonical IPv4 literals, non-global IPv4/IPv6 ranges,
+ * single-label hosts, and local/tailnet domains.
+ */
+export function safePublicHttpHref(
+  raw?: string | null,
+  options?: SafePublicHttpOptions,
+): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  const rawHost = extractStrictHttpRawHost(trimmed);
+  if (!rawHost) return null;
   try {
     const u = new URL(trimmed);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
     if (u.username || u.password) return null;
-    const host = u.hostname.toLowerCase().replace(/\.$/, '');
-    if (!host || host === 'localhost') return null;
+    if (options?.restrictPorts && u.port) {
+      const portNum = Number(u.port);
+      if (!Number.isInteger(portNum) || !ALLOWED_PUBLIC_PORTS.has(portNum)) return null;
+    }
+    const host = u.hostname.toLowerCase();
+    if (!host) return null;
 
     if (host.startsWith('[') || host.includes(':')) {
       return isNonPublicIpv6(host) ? null : u.href;
     }
 
-    const ipv4 = parseIpv4Octets(host);
+    const ipv4 = parseStrictIpv4Octets(host);
     if (ipv4) {
+      if (!parseStrictIpv4Octets(rawHost)) return null;
       return isNonPublicIpv4Octets(ipv4) ? null : u.href;
     }
 
-    if (!host.includes('.')) return null;
-    if (INTERNAL_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
-      return null;
-    }
-    return u.href;
+    return normalizePublicDomainHost(host) ? u.href : null;
   } catch {
     return null;
   }
@@ -401,25 +534,21 @@ export function isDynamicCollection(
 
 export function isPublicFaviconHost(rawUrl: string | null | undefined): string | null {
   if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const rawHost = extractStrictHttpRawHost(trimmed);
+  if (!rawHost) return null;
   try {
-    const u = new URL(rawUrl);
+    const u = new URL(trimmed);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    const host = u.hostname.toLowerCase().replace(/\.$/, '');
-    if (!host || !host.includes('.')) return null;
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) return null;
-    if (
-      host === 'localhost' ||
-      host.endsWith('.local') ||
-      host.endsWith('.localhost') ||
-      host.endsWith('.internal') ||
-      host.endsWith('.ts.net') ||
-      host.endsWith('.lan') ||
-      host.endsWith('.home') ||
-      host.endsWith('.arpa')
-    ) {
+    if (u.username || u.password) return null;
+    const host = u.hostname.toLowerCase();
+    if (!host || host.startsWith('[') || host.includes(':') || parseStrictIpv4Octets(host)) {
       return null;
     }
-    return host;
+    const domain = normalizePublicDomainHost(host);
+    if (!domain || domain.endsWith('.arpa')) return null;
+    return domain;
   } catch {
     return null;
   }

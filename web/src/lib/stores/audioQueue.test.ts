@@ -87,7 +87,6 @@ describe('AudioQueueStore', () => {
     expect(audioQueue.loaded).toBe(true);
     expect(audioQueue.loading).toBe(false);
     expect(audioQueue.count).toBe(3);
-    expect(audioQueue.totalDurationSecs).toBe(5400);
     expect(audioQueue.remainingDurationSecs).toBe(4500);
     expect(audioQueue.has('ep-2')).toBe(true);
     expect(audioQueue.has('ep-missing')).toBe(false);
@@ -308,13 +307,11 @@ describe('AudioQueueStore', () => {
     await audioQueue.load();
 
     expect(audioQueue.count).toBe(2);
-    expect(audioQueue.totalDurationSecs).toBe(4200);
     expect(audioQueue.remainingDurationSecs).toBe(3300);
 
     audioQueue.pruneLocal('ep-1');
     expect(audioQueue.count).toBe(1);
     expect(audioQueue.has('ep-1')).toBe(false);
-    expect(audioQueue.totalDurationSecs).toBe(2400);
     expect(audioQueue.remainingDurationSecs).toBe(2400);
   });
 

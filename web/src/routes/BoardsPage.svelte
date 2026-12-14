@@ -22,6 +22,7 @@
     shouldAutoLoadMore,
   } from '../lib/utils/infiniteScroll';
   import { handleListKeyDown } from '../lib/utils/listNav';
+  import { hidePopoverSafely } from '../lib/utils/popover';
   import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import Icons from '../components/Icons.svelte';
@@ -37,6 +38,14 @@
     { section: 'best', title: 'HN Best', desc: 'Highest-voted recent stories' },
     { section: 'ask', title: 'Ask HN', desc: 'Community questions & discussions' },
     { section: 'show', title: 'Show HN', desc: 'Projects shared by builders' },
+  ] as const;
+
+  const HN_SECTION_OPTIONS = [
+    { value: 'top', label: 'Top (Front Page)', shortLabel: 'Top' },
+    { value: 'best', label: 'Best', shortLabel: 'Best' },
+    { value: 'ask', label: 'Ask HN', shortLabel: 'Ask HN' },
+    { value: 'show', label: 'Show HN', shortLabel: 'Show HN' },
+    { value: 'new', label: 'Newest', shortLabel: 'Newest' },
   ] as const;
 
   let boards = $state<Board[]>([]);
@@ -58,7 +67,9 @@
 
   let searchQuery = $state('');
   let selectedIdx = $state(-1);
-  let settingsDetailsEl = $state<HTMLDetailsElement | null>(null);
+  let settingsPopoverEl = $state<HTMLElement | null>(null);
+  let settingsTriggerEl = $state<HTMLButtonElement | null>(null);
+  let settingsOpen = $state(false);
 
   // Add board form
   let addSection = $state('top');
@@ -277,6 +288,37 @@
     return () => controller.abort();
   });
 
+  $effect(() => {
+    void selectedBoard?.id;
+    untrack(() => closeSettings(false));
+  });
+
+  function handleSettingsBeforeToggle(e: ToggleEvent): void {
+    const isOpen = e.newState === 'open';
+    settingsOpen = isOpen;
+    if (isOpen && selectedBoard) {
+      editTitle = selectedBoard.title;
+      editOrderMode = selectedBoard.order_mode;
+      editPollInterval = String(selectedBoard.poll_interval);
+    }
+  }
+
+  function handleSettingsToggle(e: ToggleEvent): void {
+    if (e.newState === 'open' && settingsOpen) {
+      settingsPopoverEl?.focus();
+    } else if (e.newState === 'closed') {
+      settingsOpen = false;
+    }
+  }
+
+  function closeSettings(restoreFocus = false): void {
+    hidePopoverSafely(settingsPopoverEl);
+    settingsOpen = false;
+    if (restoreFocus) {
+      settingsTriggerEl?.focus();
+    }
+  }
+
   onMount(() => {
     const unsub = refresh.onRefreshComplete(() => {
       void loadBoardsAndItems();
@@ -293,13 +335,6 @@
           document
             .querySelector(`li.board-row[data-external-id="${CSS.escape(story.external_id)}"]`)
             ?.scrollIntoView({ block: 'nearest' });
-        },
-        onBeforeEscape: () => {
-          if (settingsDetailsEl?.open) {
-            settingsDetailsEl.open = false;
-            return true;
-          }
-          return false;
         },
         onOpen: (story) => {
           if (!selectedBoard) return;
@@ -327,19 +362,12 @@
         },
       });
     };
-    const onDocumentClick = (e: MouseEvent) => {
-      if (settingsDetailsEl?.open && !settingsDetailsEl.contains(e.target as Node)) {
-        settingsDetailsEl.open = false;
-      }
-    };
     window.addEventListener('keydown', onKeyDown);
-    document.addEventListener('click', onDocumentClick);
     return () => {
       unsub();
       loadController?.abort();
       loadMoreController?.abort();
       window.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('click', onDocumentClick);
     };
   });
 
@@ -388,7 +416,7 @@
       });
       selectedBoard = updated;
       boards = boards.map((b) => (b.id === updated.id ? updated : b));
-      if (settingsDetailsEl) settingsDetailsEl.open = false;
+      closeSettings(true);
       toast.show('Updated board settings');
       await loadBoardsAndItems();
     } catch (err) {
@@ -409,7 +437,7 @@
         : await endpoints.boards.unarchive(selectedBoard.id);
       selectedBoard = updated;
       boards = boards.map((b) => (b.id === updated.id ? updated : b));
-      if (settingsDetailsEl) settingsDetailsEl.open = false;
+      closeSettings(true);
       toast.show(updated.is_active ? `Resumed '${updated.title}'` : `Paused '${updated.title}'`);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update board.', {
@@ -427,7 +455,7 @@
     try {
       const id = selectedBoard.id;
       await endpoints.boards.delete(id);
-      if (settingsDetailsEl) settingsDetailsEl.open = false;
+      closeSettings(false);
       toast.show(`Deleted '${selectedBoard.title}'`);
       const remaining = boards.filter((b) => b.id !== id);
       if (remaining[0]) {
@@ -799,6 +827,65 @@
   }
 </script>
 
+{#snippet addBoardFields(idPrefix: string, sectionLabel: string, titlePlaceholder: string, compactLabels: boolean)}
+  <div class="field">
+    <label for={`${idPrefix}-section`}>{sectionLabel}</label>
+    <select id={`${idPrefix}-section`} bind:value={addSection}>
+      {#each HN_SECTION_OPTIONS as opt (opt.value)}
+        <option value={opt.value}>{compactLabels ? opt.shortLabel : opt.label}</option>
+      {/each}
+    </select>
+  </div>
+  <div class="field">
+    <label for={`${idPrefix}-title`}>Title (optional)</label>
+    <input
+      id={`${idPrefix}-title`}
+      type="text"
+      placeholder={titlePlaceholder}
+      bind:value={addTitle}
+    />
+  </div>
+{/snippet}
+
+{#snippet addBoardForm(opts: {
+  idPrefix: string;
+  formClass?: string;
+  gridClass?: string;
+  sectionLabel: string;
+  titlePlaceholder: string;
+  submitLabel: string;
+  compactLabels?: boolean;
+})}
+  <form
+    class={opts.formClass ? `rail-form ${opts.formClass}` : 'rail-form'}
+    onsubmit={(e) => {
+      e.preventDefault();
+      void handleQuickAdd(addSection, addTitle);
+    }}
+  >
+    {#if opts.gridClass}
+      <div class={opts.gridClass}>
+        {@render addBoardFields(
+          opts.idPrefix,
+          opts.sectionLabel,
+          opts.titlePlaceholder,
+          Boolean(opts.compactLabels),
+        )}
+      </div>
+    {:else}
+      {@render addBoardFields(
+        opts.idPrefix,
+        opts.sectionLabel,
+        opts.titlePlaceholder,
+        Boolean(opts.compactLabels),
+      )}
+    {/if}
+    <button type="submit" class="btn btn-primary btn-small" disabled={addBusy}>
+      {opts.submitLabel}
+    </button>
+  </form>
+{/snippet}
+
 {#if errorMsg}
   <div class="notice notice-error" role="alert">{errorMsg}</div>
 {/if}
@@ -831,36 +918,18 @@
 
     <details class="editorial-panel board-onboarding-custom">
       <summary>Custom Board</summary>
-      <form
-        class="rail-form"
-        onsubmit={(e) => {
-          e.preventDefault();
-          void handleQuickAdd(addSection, addTitle);
-        }}
-      >
-        <div class="form-grid">
-          <div class="field">
-            <label for="onboard-hn-section">Hacker News Section</label>
-            <select id="onboard-hn-section" bind:value={addSection}>
-              <option value="top">Top (Front Page)</option>
-              <option value="best">Best</option>
-              <option value="ask">Ask HN</option>
-              <option value="show">Show HN</option>
-              <option value="new">Newest</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="onboard-hn-title">Title (optional)</label>
-            <input id="onboard-hn-title" type="text" placeholder="Hacker News" bind:value={addTitle} />
-          </div>
-        </div>
-        <button type="submit" class="btn btn-primary btn-small" disabled={addBusy}>Add Board</button>
-      </form>
+      {@render addBoardForm({
+        idPrefix: 'onboard-hn',
+        gridClass: 'form-grid',
+        sectionLabel: 'Hacker News Section',
+        titlePlaceholder: 'Hacker News',
+        submitLabel: 'Add Board',
+      })}
     </details>
   </section>
 {:else if selectedBoard}
   <div class="layout-sidebar">
-    <aside class="inbox-sidebar boards-sidebar" aria-label="Boards navigation">
+    <aside class="boards-sidebar" aria-label="Boards navigation">
       <div class="sidebar-group">
         <div class="sidebar-heading">Boards ({boards.length})</div>
         <ul class="sidebar-list">
@@ -908,29 +977,14 @@
       <div class="sidebar-group">
         <details class="sidebar-add-board">
           <summary>+ Add Board</summary>
-          <form
-            class="rail-form mt-sm"
-            onsubmit={(e) => {
-              e.preventDefault();
-              void handleQuickAdd(addSection, addTitle);
-            }}
-          >
-            <div class="field">
-              <label for="sb-hn-section">Section</label>
-              <select id="sb-hn-section" bind:value={addSection}>
-                <option value="top">Top</option>
-                <option value="best">Best</option>
-                <option value="ask">Ask HN</option>
-                <option value="show">Show HN</option>
-                <option value="new">Newest</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="sb-hn-title">Title (optional)</label>
-              <input id="sb-hn-title" type="text" placeholder="Custom label" bind:value={addTitle} />
-            </div>
-            <button type="submit" class="btn btn-primary btn-small" disabled={addBusy}>Add</button>
-          </form>
+          {@render addBoardForm({
+            idPrefix: 'sb-hn',
+            formClass: 'mt-sm',
+            sectionLabel: 'Section',
+            titlePlaceholder: 'Custom label',
+            submitLabel: 'Add',
+            compactLabels: true,
+          })}
         </details>
       </div>
     </aside>
@@ -973,31 +1027,15 @@
 
         <details class="mobile-add-board">
           <summary>+ Add Board</summary>
-          <form
-            class="rail-form mt-sm"
-            onsubmit={(e) => {
-              e.preventDefault();
-              void handleQuickAdd(addSection, addTitle);
-            }}
-          >
-            <div class="form-grid mb-0">
-              <div class="field">
-                <label for="mobile-hn-section">Section</label>
-                <select id="mobile-hn-section" bind:value={addSection}>
-                  <option value="top">Top</option>
-                  <option value="best">Best</option>
-                  <option value="ask">Ask HN</option>
-                  <option value="show">Show HN</option>
-                  <option value="new">Newest</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="mobile-hn-title">Title (optional)</label>
-                <input id="mobile-hn-title" type="text" placeholder="Custom label" bind:value={addTitle} />
-              </div>
-            </div>
-            <button type="submit" class="btn btn-primary btn-small" disabled={addBusy}>Add Board</button>
-          </form>
+          {@render addBoardForm({
+            idPrefix: 'mobile-hn',
+            formClass: 'mt-sm',
+            gridClass: 'form-grid mb-0',
+            sectionLabel: 'Section',
+            titlePlaceholder: 'Custom label',
+            submitLabel: 'Add Board',
+            compactLabels: true,
+          })}
         </details>
       </div>
 
@@ -1037,9 +1075,28 @@
             <span>Refresh</span>
           </button>
 
-          <details bind:this={settingsDetailsEl} class="board-settings-details">
-            <summary class="btn btn-small btn-ghost">Settings</summary>
-            <div class="board-settings-panel">
+          <div class="board-settings-details">
+            <button
+              bind:this={settingsTriggerEl}
+              type="button"
+              class="btn btn-small btn-ghost board-settings-trigger"
+              class:is-open={settingsOpen}
+              aria-expanded={settingsOpen}
+              aria-controls="roche-board-settings-popover"
+              popovertarget="roche-board-settings-popover"
+            >
+              Settings
+            </button>
+            <section
+              bind:this={settingsPopoverEl}
+              id="roche-board-settings-popover"
+              popover="auto"
+              class="board-settings-panel"
+              tabindex="-1"
+              aria-label="Board settings"
+              onbeforetoggle={handleSettingsBeforeToggle}
+              ontoggle={handleSettingsToggle}
+            >
               <form class="rail-form" onsubmit={handleSaveSettings}>
                 <div class="field">
                   <label for="board-edit-title">Title</label>
@@ -1084,8 +1141,8 @@
                   </button>
                 </div>
               </form>
-            </div>
-          </details>
+            </section>
+          </div>
         </div>
       </div>
 
@@ -1433,26 +1490,51 @@
     position: relative;
   }
 
-  .board-settings-details > summary {
-    list-style: none;
+  .board-settings-trigger {
+    anchor-name: --board-settings-trigger;
+    transition: none;
   }
 
-  .board-settings-details > summary::-webkit-details-marker {
-    display: none;
+  .btn-ghost.board-settings-trigger.is-open,
+  .btn-ghost.board-settings-trigger.is-open:hover,
+  .btn-ghost.board-settings-trigger.is-open:focus-visible {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--paper);
   }
 
   .board-settings-panel {
-    position: absolute;
-    right: 0;
-    top: calc(100% + 0.35rem);
-    width: 19rem;
-    max-width: calc(100vw - 2.2rem);
-    z-index: 40;
+    position: fixed;
+    inset: 5.5rem var(--page-gutter) auto auto;
+    margin: 0;
+    width: min(19rem, calc(100vw - 1.5rem));
+    max-height: min(70dvh, calc(100dvh - 3rem));
+    overflow-y: auto;
+    color: var(--ink);
     background: var(--paper-deep);
     border: 1px solid var(--control-border);
     border-radius: 3px;
     padding: 0.85rem 0.95rem;
     box-shadow: 0 12px 32px var(--shadow-art);
+  }
+
+  @supports (anchor-name: --board-settings-trigger) and (top: anchor(bottom)) {
+    .board-settings-panel {
+      position-anchor: --board-settings-trigger;
+      inset: auto;
+      top: calc(anchor(bottom) + 0.35rem);
+      right: anchor(right);
+      position-try-fallbacks: flip-inline, flip-block;
+    }
+  }
+
+  .board-settings-panel:focus {
+    outline: none;
+  }
+
+  .board-settings-panel:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   ol.board-list {
@@ -1743,10 +1825,11 @@
       position: static;
     }
     .board-settings-panel {
-      left: 0;
-      right: 0;
+      left: 0.75rem;
+      right: 0.75rem;
       width: auto;
       max-width: none;
+      position-try-fallbacks: flip-block;
     }
   }
 

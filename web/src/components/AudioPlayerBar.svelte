@@ -6,6 +6,7 @@
   import { player } from '../lib/stores/player.svelte';
   import { formatRemainingListeningTime } from '../lib/utils/format';
   import { formatSpeedDisplay, formatTrimClock } from '../lib/utils/playbackTrim';
+  import { hidePopoverSafely } from '../lib/utils/popover';
   import AudioQueueList from './AudioQueueList.svelte';
   import Icons from './Icons.svelte';
   import MediaScrubber from './MediaScrubber.svelte';
@@ -58,17 +59,6 @@
       closeSettings(false);
     }
   });
-
-  function hidePopoverSafely(el: HTMLElement | null): void {
-    if (!el || typeof el.hidePopover !== 'function') return;
-    try {
-      if (el.matches(':popover-open')) {
-        el.hidePopover();
-      }
-    } catch {
-      // Ignore if popover is already closed or unsupported
-    }
-  }
 
   function handleDrawerBeforeToggle(e: ToggleEvent): void {
     const isOpen = e.newState === 'open';

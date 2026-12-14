@@ -114,4 +114,12 @@
     color: var(--ink-faint);
     margin-top: 0.25rem;
   }
+
+  @media (pointer: coarse) {
+    .log-edit-details summary {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+    }
+  }
 </style>

@@ -55,6 +55,7 @@ import type {
   ListDetailPayload,
   ListsOverviewPayload,
   LogConsumptionRequest,
+  MergeEntryRequest,
   OpmlImportResponse,
   PairTvDeviceRequest,
   PlayTvRequest,
@@ -66,6 +67,7 @@ import type {
   RankSubmitRequest,
   RankSubmitResponse,
   RefreshAllResponse,
+  ReorderAudioQueueRequest,
   ResolveAddListEntryOutcome,
   ResolveAddListEntryRequest,
   RichSearchPayload,
@@ -409,7 +411,8 @@ export const endpoints = {
       return api.post<AudioQueueResponse>('/api/v1/audio-queue/items', body);
     },
     reorder(entryIds: string[]): Promise<AudioQueueResponse> {
-      return api.put<AudioQueueResponse>('/api/v1/audio-queue/order', { entry_ids: entryIds });
+      const body: ReorderAudioQueueRequest = { entry_ids: entryIds };
+      return api.put<AudioQueueResponse>('/api/v1/audio-queue/order', body);
     },
     removeItem(entryId: string): Promise<AudioQueueResponse> {
       return api.delete<AudioQueueResponse>(`/api/v1/audio-queue/items/${enc(entryId)}`);
@@ -544,9 +547,8 @@ export const endpoints = {
       return api.post<EntryLogResponse>(`/api/v1/catalog/entries/${enc(id)}/log`, body);
     },
     mergeEntry(id: string, canonicalId: string): Promise<CatalogEntry> {
-      return api.post<CatalogEntry>(`/api/v1/catalog/entries/${enc(id)}/merge`, {
-        canonical_id: canonicalId,
-      });
+      const body: MergeEntryRequest = { canonical_id: canonicalId };
+      return api.post<CatalogEntry>(`/api/v1/catalog/entries/${enc(id)}/merge`, body);
     },
     diaryPage(params?: DiaryPageQueryParams, signal?: AbortSignal): Promise<DiaryPagePayload> {
       const qs = params

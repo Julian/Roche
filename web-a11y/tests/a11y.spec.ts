@@ -1287,7 +1287,7 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
     await assertNoHorizontalOverflow('/boards (populated)');
     await assertAccessible(page, '/boards (populated light)');
 
-    await page.locator('.board-settings-details > summary').click();
+    await page.locator('.board-settings-trigger').click();
     await expect(page.locator('.board-settings-panel')).toBeVisible();
     await assertNoHorizontalOverflow('/boards (settings popover open)');
     const settingsBox = await page.locator('.board-settings-panel').boundingBox();
