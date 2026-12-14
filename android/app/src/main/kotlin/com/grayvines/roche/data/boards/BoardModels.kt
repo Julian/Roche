@@ -2,18 +2,15 @@ package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.core.DiscussionLink
 import com.grayvines.roche.core.HACKER_NEWS_ITEM_URL_PREFIX
-import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.core.extractCleanDomain
-import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.model.formatRelativeTimestamp
-import java.net.URI
-import java.util.Locale
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
+import uniffi.roche_core_ffi.boardHnItemApiUrl
+import uniffi.roche_core_ffi.boardHnParseSectionFromConfig
+import uniffi.roche_core_ffi.boardHnParseSectionKey
+import uniffi.roche_core_ffi.boardHnParseSectionOrUrl
 
 const val BOARD_SNAPSHOT_BUFFER_LIMIT = 90
 const val BOARD_DEFAULT_PAGE_SIZE = 30
@@ -21,8 +18,6 @@ const val BOARD_STATE_GRACE_HOURS = 48L
 const val DEFAULT_BOARD_POLL_INTERVAL_MINUTES = 30
 
 private const val HN_FIREBASE_BASE_URL = "https://hacker-news.firebaseio.com/v0"
-private const val HN_WEB_HOST = "news.ycombinator.com"
-private val HN_ALLOWED_WEB_HOSTS = setOf(HN_WEB_HOST, "www.$HN_WEB_HOST")
 
 enum class HackerNewsSection(
     val sourceKey: String,
@@ -71,87 +66,24 @@ enum class HackerNewsSection(
         get() = """{"section":"$sourceKey"}"""
 
     companion object {
-        fun fromSectionKey(raw: String?): HackerNewsSection? {
-            val norm = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
-            return when (norm) {
-                "top",
-                "front",
-                "news",
-                "topstories" -> TOP
-                "best",
-                "beststories" -> BEST
-                "ask",
-                "askhn",
-                "ask_hn",
-                "askstories" -> ASK
-                "show",
-                "showhn",
-                "show_hn",
-                "shownew",
-                "showstories" -> SHOW
-                "new",
-                "newest",
-                "newstories" -> NEW
-                else -> null
-            }
-        }
+        fun fromSectionKey(raw: String?): HackerNewsSection? =
+            raw?.let(::boardHnParseSectionKey)?.let(::fromCanonicalKey)
 
-        fun fromSectionOrUrl(raw: String?): HackerNewsSection? {
-            val trimmed = raw?.trim().orEmpty()
-            if (trimmed.isEmpty()) return null
-            val direct = fromSectionKey(trimmed)
-            val lower = trimmed.lowercase(Locale.ROOT)
-            val urlCandidate =
-                when {
-                    direct != null -> null
-                    isHttpOrHttpsUrl(trimmed) -> trimmed
-                    "://" in trimmed -> null
-                    lower.startsWith(HN_WEB_HOST) || lower.startsWith("www.$HN_WEB_HOST") ->
-                        "https://$trimmed"
-                    else -> null
-                }
-            return direct ?: urlCandidate?.let(::parseHackerNewsSectionUrl)
-        }
+        fun fromSectionOrUrl(raw: String?): HackerNewsSection? =
+            raw?.let(::boardHnParseSectionOrUrl)?.let(::fromCanonicalKey)
 
         fun fromSourceConfigJson(
             sourceConfigJson: String?,
             fallbackSourceKey: String? = null,
-        ): HackerNewsSection? {
-            val fromConfig =
-                sourceConfigJson
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() && it != "{}" }
-                    ?.let { raw ->
-                        runCatching { coreJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
-                    }
-                    ?.get("section")
-                    ?.let { el -> runCatching { el.jsonPrimitive.contentOrNull }.getOrNull() }
-                    ?.let(::fromSectionKey)
-            return fromConfig ?: fromSectionKey(fallbackSourceKey)
-        }
+        ): HackerNewsSection? =
+            boardHnParseSectionFromConfig(
+                    sourceConfigJson = sourceConfigJson,
+                    fallbackSourceKey = fallbackSourceKey,
+                )
+                ?.let(::fromCanonicalKey)
 
-        private fun parseHackerNewsSectionUrl(url: String): HackerNewsSection? {
-            val uri = runCatching { URI(url.replace(" ", "%20")) }.getOrNull() ?: return null
-            val scheme = uri.scheme?.lowercase(Locale.ROOT)
-            val host = uri.host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT)
-            val validScheme = scheme == "http" || scheme == "https"
-            if (!validScheme || uri.rawUserInfo != null || host !in HN_ALLOWED_WEB_HOSTS) {
-                return null
-            }
-            val path = uri.rawPath.orEmpty().trim('/').lowercase(Locale.ROOT)
-            return when (path) {
-                "",
-                "news",
-                "front",
-                "active" -> TOP
-                "best" -> BEST
-                "ask" -> ASK
-                "show",
-                "shownew" -> SHOW
-                "newest",
-                "new" -> NEW
-                else -> null
-            }
+        private fun fromCanonicalKey(key: String): HackerNewsSection? = entries.firstOrNull {
+            it.sourceKey == key
         }
     }
 }
@@ -319,7 +251,7 @@ data class BoardPromoteResult(
 )
 
 internal fun buildHackerNewsItemApiUrl(itemId: String): String =
-    "$HN_FIREBASE_BASE_URL/item/${itemId.trim()}.json"
+    boardHnItemApiUrl(itemId) ?: "$HN_FIREBASE_BASE_URL/item/${itemId.trim()}.json"
 
 internal fun buildHackerNewsDiscussionUrl(itemId: String): String =
     "$HACKER_NEWS_ITEM_URL_PREFIX${itemId.trim()}"

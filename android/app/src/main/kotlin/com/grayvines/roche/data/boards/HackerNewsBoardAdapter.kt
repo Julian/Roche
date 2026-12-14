@@ -1,22 +1,15 @@
 package com.grayvines.roche.data.boards
 
-import com.grayvines.roche.core.canonicalArxivAbstractUrl
-import com.grayvines.roche.core.coreJson
-import com.grayvines.roche.core.decodeHtmlEntities
-import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.extractHackerNewsItemId
 import com.grayvines.roche.core.formatUtcMillisIso
-import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripHtmlTags
 import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
-import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.reader.sanitizeRocheHtml
 import java.time.Instant
-import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -24,18 +17,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
+import uniffi.roche_core_ffi.boardHnParseItemJson
+import uniffi.roche_core_ffi.boardHnParseStoryIds
 
 private const val HN_FETCH_CONCURRENCY = 16
 private const val HN_OVERFETCH_MIN_EXTRA = 40
 private const val MAX_BOARD_SUMMARY_CHARS = 512
-private val SKIPPED_HN_ITEM_TYPES = setOf("comment", "pollopt")
 
 class HackerNewsBoardAdapter(private val publicWebFetcher: PublicWebFetcher) : BoardAdapter {
     override val adapterType: BoardAdapterType = BoardAdapterType.HACKER_NEWS
@@ -145,58 +132,18 @@ class HackerNewsBoardAdapter(private val publicWebFetcher: PublicWebFetcher) : B
         HackerNewsSection.fromSourceConfigJson(sourceConfigJson, sourceKey) ?: HackerNewsSection.TOP
 
     companion object {
-        internal fun parseStoryIds(rawJson: String): List<Long> {
-            val trimmed = rawJson.trim()
-            if (trimmed.isEmpty()) return emptyList()
-            val arr =
-                runCatching { coreJson.parseToJsonElement(trimmed) as? JsonArray }.getOrNull()
-                    ?: return emptyList()
-            val seen = HashSet<Long>(arr.size)
-            val out = ArrayList<Long>(arr.size)
-            for (el in arr) {
-                val id = runCatching { el.jsonPrimitive.longOrNull }.getOrNull()
-                if (id != null && id > 0L && seen.add(id)) {
-                    out.add(id)
-                }
-            }
-            return out
-        }
+        internal fun parseStoryIds(rawJson: String): List<Long> = boardHnParseStoryIds(rawJson)
 
         internal fun parseStoryItem(
             rawJson: String,
             fallbackId: Long? = null,
             rank: Int = 1,
         ): BoardPollCandidate? {
-            val trimmed = rawJson.trim()
-            if (trimmed.isEmpty() || trimmed == "null") return null
-            val obj =
-                runCatching { coreJson.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
-                    ?: return null
-            return parseStoryObject(obj, fallbackId, rank)
-        }
-
-        private fun parseStoryObject(
-            obj: JsonObject,
-            fallbackId: Long?,
-            rank: Int,
-        ): BoardPollCandidate? {
-            if (obj.boolOrFalse("deleted") || obj.boolOrFalse("dead")) return null
-            val itemType = obj.stringOrNull("type")?.lowercase(Locale.ROOT)
-            if (itemType != null && itemType in SKIPPED_HN_ITEM_TYPES) return null
-            val id = obj.longOrNull("id")?.takeIf { it > 0L } ?: fallbackId?.takeIf { it > 0L }
-            val title =
-                obj.stringOrNull("title")?.let(::decodeHtmlEntities)?.trim()?.takeIf {
-                    it.isNotEmpty()
-                }
-            if (id == null || title == null) return null
-
-            val externalId = id.toString()
-            val discussionUrl = buildHackerNewsDiscussionUrl(externalId)
-            val (resolvedUrl, domain) =
-                resolveStoryUrlAndDomain(obj.stringOrNull("url"), discussionUrl) ?: return null
+            val parsed =
+                boardHnParseItemJson(rawJson = rawJson, fallbackId = fallbackId) ?: return null
             val selfTextHtml =
-                obj.stringOrNull("text")
-                    ?.let { sanitizeRocheHtml(it, discussionUrl) }
+                parsed.rawSelfText
+                    ?.let { sanitizeRocheHtml(it, parsed.discussionUrl) }
                     ?.takeIf { it.isNotBlank() }
                     ?.take(MAX_SQLITE_HTML_CHARS)
             val summary =
@@ -204,61 +151,23 @@ class HackerNewsBoardAdapter(private val publicWebFetcher: PublicWebFetcher) : B
                     ?.let { stripHtmlTags(it).take(MAX_BOARD_SUMMARY_CHARS) }
                     ?.takeIf { it.isNotBlank() }
             val publishedAt =
-                obj.longOrNull("time")
-                    ?.takeIf { it > 0L }
-                    ?.let { epochSecs -> formatUtcMillisIso(Instant.ofEpochSecond(epochSecs)) }
-
+                parsed.publishedAtEpochSecs?.let { secs ->
+                    formatUtcMillisIso(Instant.ofEpochSecond(secs))
+                }
             return BoardPollCandidate(
-                externalId = externalId,
+                externalId = parsed.externalId,
                 rank = rank.coerceAtLeast(1),
-                title = title,
-                url = resolvedUrl,
-                discussionUrl = discussionUrl,
-                author = obj.stringOrNull("by"),
-                domain = domain,
+                title = parsed.title,
+                url = parsed.url,
+                discussionUrl = parsed.discussionUrl,
+                author = parsed.author,
+                domain = parsed.domain,
                 publishedAt = publishedAt,
-                score = obj.intOrNull("score")?.takeIf { it >= 0 },
-                commentCount = obj.intOrNull("descendants")?.takeIf { it >= 0 },
+                score = parsed.score?.takeIf { it in 0L..Int.MAX_VALUE }?.toInt(),
+                commentCount = parsed.commentCount?.takeIf { it in 0L..Int.MAX_VALUE }?.toInt(),
                 summary = summary,
                 selfTextHtml = selfTextHtml,
             )
         }
-
-        private fun resolveStoryUrlAndDomain(
-            rawUrl: String?,
-            discussionUrl: String,
-        ): Pair<String, String?>? {
-            val clean = rawUrl?.trim().orEmpty()
-            if (clean.isEmpty()) return discussionUrl to null
-            val validPublic =
-                isHttpOrHttpsUrl(clean) &&
-                    runCatching { PublicUrlValidator.ensurePublicUrlSyntax(clean) }.isSuccess
-            return if (validPublic) {
-                val canonical = canonicalArxivAbstractUrl(clean) ?: clean
-                canonical to extractCleanDomain(canonical).takeIf { it.isNotBlank() }
-            } else {
-                null
-            }
-        }
     }
 }
-
-private fun JsonObject.stringOrNull(key: String): String? = runCatching {
-    this[key]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-}
-    .getOrNull()
-
-private fun JsonObject.boolOrFalse(key: String): Boolean = runCatching {
-    this[key]?.jsonPrimitive?.booleanOrNull == true
-}
-    .getOrDefault(false)
-
-private fun JsonObject.longOrNull(key: String): Long? = runCatching {
-    this[key]?.jsonPrimitive?.longOrNull
-}
-    .getOrNull()
-
-private fun JsonObject.intOrNull(key: String): Int? = runCatching {
-    this[key]?.jsonPrimitive?.intOrNull
-}
-    .getOrNull()

@@ -1,10 +1,10 @@
 package com.grayvines.roche.model
 
-import kotlin.math.roundToInt
+import uniffi.roche_core_ffi.FfiPodcastFeedSettings
+import uniffi.roche_core_ffi.podcastSanitizeFeedSettings
 
 internal const val MIN_PODCAST_PLAYBACK_SPEED = 0.50f
 internal const val MAX_PODCAST_PLAYBACK_SPEED = 3.50f
-private const val SPEED_ROUNDING_SCALE = 100f
 internal const val MAX_PODCAST_SKIP_SECONDS = 3_600
 internal const val MAX_PODCAST_FILTER_LENGTH = 1_024
 internal const val MAX_PODCAST_MIN_DURATION_SECONDS = 86_400
@@ -44,28 +44,45 @@ data class PodcastFeedSettings(
                 minDurationSecs != null
 }
 
-fun PodcastFeedSettings.normalized(): PodcastFeedSettings =
-    copy(
-        customPlaybackSpeed = sanitizePodcastPlaybackSpeed(customPlaybackSpeed),
-        skipIntroSecs = sanitizePodcastSkipSeconds(skipIntroSecs),
-        skipEndingSecs = sanitizePodcastSkipSeconds(skipEndingSecs),
-        includeFilter = sanitizePodcastFilter(includeFilter),
-        excludeFilter = sanitizePodcastFilter(excludeFilter),
-        minDurationSecs = sanitizePodcastMinDuration(minDurationSecs),
+fun PodcastFeedSettings.normalized(): PodcastFeedSettings {
+    val sanitized =
+        podcastSanitizeFeedSettings(
+            FfiPodcastFeedSettings(
+                autoDownloadEpisodes = autoDownloadEpisodes,
+                customPlaybackSpeed = customPlaybackSpeed?.toDouble(),
+                skipIntroSecs = skipIntroSecs.toLong(),
+                skipEndingSecs = skipEndingSecs.toLong(),
+                skipSilence = skipSilence,
+                newEpisodesAction = newEpisodesAction.wireValue,
+                includeFilter = includeFilter,
+                excludeFilter = excludeFilter,
+                minDurationSecs = minDurationSecs?.toLong(),
+            )
+        )
+    return PodcastFeedSettings(
+        autoDownloadEpisodes = sanitized.autoDownloadEpisodes,
+        customPlaybackSpeed = sanitized.customPlaybackSpeed?.toFloat(),
+        skipIntroSecs = sanitized.skipIntroSecs.toInt(),
+        skipEndingSecs = sanitized.skipEndingSecs.toInt(),
+        skipSilence = sanitized.skipSilence,
+        newEpisodesAction = NewEpisodesAction.fromWireValue(sanitized.newEpisodesAction),
+        includeFilter = sanitized.includeFilter,
+        excludeFilter = sanitized.excludeFilter,
+        minDurationSecs = sanitized.minDurationSecs?.toInt(),
     )
+}
 
 internal fun sanitizePodcastPlaybackSpeed(raw: Float?): Float? =
-    raw?.takeIf { it.isFinite() }
-        ?.coerceIn(MIN_PODCAST_PLAYBACK_SPEED, MAX_PODCAST_PLAYBACK_SPEED)
-        ?.let { (it * SPEED_ROUNDING_SCALE).roundToInt() / SPEED_ROUNDING_SCALE }
+    PodcastFeedSettings(customPlaybackSpeed = raw).normalized().customPlaybackSpeed
 
-internal fun sanitizePodcastSkipSeconds(raw: Int): Int = raw.coerceIn(0, MAX_PODCAST_SKIP_SECONDS)
+internal fun sanitizePodcastSkipSeconds(raw: Int): Int =
+    PodcastFeedSettings(skipIntroSecs = raw).normalized().skipIntroSecs
 
 internal fun sanitizePodcastFilter(raw: String?): String =
-    raw?.trim()?.take(MAX_PODCAST_FILTER_LENGTH).orEmpty()
+    PodcastFeedSettings(includeFilter = raw.orEmpty()).normalized().includeFilter
 
 internal fun sanitizePodcastMinDuration(raw: Int?): Int? =
-    raw?.takeIf { it > 0 }?.coerceAtMost(MAX_PODCAST_MIN_DURATION_SECONDS)
+    PodcastFeedSettings(minDurationSecs = raw).normalized().minDurationSecs
 
 val FeedItem.podcastSettings: PodcastFeedSettings
     get() =

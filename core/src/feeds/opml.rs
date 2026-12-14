@@ -14,14 +14,76 @@ use crate::{
 
 const MAX_OPML_OUTLINES: usize = 2_000;
 
+/// Single feed entry for OPML 2.0 XML export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpmlExportEntry {
+    pub feed_type: FeedType,
+    pub xml_url: String,
+    pub title: String,
+    pub html_url: Option<String>,
+}
+
+fn strip_illegal_xml_control_chars(raw: &str) -> String {
+    raw.chars().filter(|&ch| ch >= ' ' || matches!(ch, '\t' | '\n' | '\r')).collect()
+}
+
+/// Generates an OPML 2.0 XML document from feed entries, stripping XML 1.0 illegal control
+/// characters (`< 0x20` except `\t`, `\n`, `\r`) and preserving `rocheFeedType="podcast"` and
+/// optional `htmlUrl`.
+#[must_use]
+pub fn export_opml_xml(entries: &[OpmlExportEntry], head_title: &str) -> String {
+    let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
+    let _ = writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)));
+
+    let mut opml_start = BytesStart::new("opml");
+    opml_start.push_attribute(("version", "2.0"));
+    let _ = writer.write_event(Event::Start(opml_start));
+
+    let clean_head_title = strip_illegal_xml_control_chars(head_title);
+    let _ = writer.write_event(Event::Start(BytesStart::new("head")));
+    let _ = writer.write_event(Event::Start(BytesStart::new("title")));
+    let _ = writer.write_event(Event::Text(BytesText::new(&clean_head_title)));
+    let _ = writer.write_event(Event::End(BytesEnd::new("title")));
+    let _ = writer.write_event(Event::End(BytesEnd::new("head")));
+
+    let _ = writer.write_event(Event::Start(BytesStart::new("body")));
+    for item in entries {
+        let clean_title = strip_illegal_xml_control_chars(&item.title);
+        let clean_xml_url = strip_illegal_xml_control_chars(&item.xml_url);
+        let mut outline = BytesStart::new("outline");
+        outline.push_attribute(("type", "rss"));
+        if item.feed_type == FeedType::Podcast {
+            outline.push_attribute(("rocheFeedType", "podcast"));
+        }
+        outline.push_attribute(("text", clean_title.as_str()));
+        outline.push_attribute(("title", clean_title.as_str()));
+        outline.push_attribute(("xmlUrl", clean_xml_url.as_str()));
+        if let Some(html_url) = item.html_url.as_deref().filter(|s| !s.trim().is_empty()) {
+            let clean_html_url = strip_illegal_xml_control_chars(html_url);
+            outline.push_attribute(("htmlUrl", clean_html_url.as_str()));
+        }
+        let _ = writer.write_event(Event::Empty(outline));
+    }
+    let _ = writer.write_event(Event::End(BytesEnd::new("body")));
+    let _ = writer.write_event(Event::End(BytesEnd::new("opml")));
+
+    let mut out = String::from_utf8(writer.into_inner().into_inner()).unwrap_or_default();
+    out.push('\n');
+    out
+}
+
 pub struct OpmlDocument;
 
 impl OpmlDocument {
-    /// Parses `<outline>` elements from an OPML XML document using `quick-xml`.
+    /// Parses `<outline>` elements from an OPML XML document using `quick-xml`, stripping any
+    /// leading UTF-8 BOM and tolerating minor HTML/XML quirks such as unclosed `<meta>` tags or
+    /// mismatched end-tag casing.
     #[must_use]
     pub fn parse(opml: &str) -> Vec<OpmlOutline> {
-        let mut reader = Reader::from_str(opml);
+        let clean = opml.strip_prefix('\u{FEFF}').unwrap_or(opml);
+        let mut reader = Reader::from_str(clean);
         reader.config_mut().trim_text(true);
+        reader.config_mut().check_end_names = false;
         let mut results = Vec::new();
 
         loop {
@@ -76,38 +138,16 @@ impl OpmlDocument {
 
     #[must_use]
     pub fn to_xml(outlines: &[OpmlOutline]) -> String {
-        let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
-        let _ = writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)));
-
-        let mut opml_start = BytesStart::new("opml");
-        opml_start.push_attribute(("version", "2.0"));
-        let _ = writer.write_event(Event::Start(opml_start));
-
-        let _ = writer.write_event(Event::Start(BytesStart::new("head")));
-        let _ = writer.write_event(Event::Start(BytesStart::new("title")));
-        let _ = writer.write_event(Event::Text(BytesText::new("Roche Feeds")));
-        let _ = writer.write_event(Event::End(BytesEnd::new("title")));
-        let _ = writer.write_event(Event::End(BytesEnd::new("head")));
-
-        let _ = writer.write_event(Event::Start(BytesStart::new("body")));
-        for item in outlines {
-            let title = item.title.as_deref().unwrap_or_else(|| item.xml_url.as_str());
-            let mut outline = BytesStart::new("outline");
-            outline.push_attribute(("type", "rss"));
-            if item.feed_type == FeedType::Podcast {
-                outline.push_attribute(("rocheFeedType", "podcast"));
-            }
-            outline.push_attribute(("text", title));
-            outline.push_attribute(("title", title));
-            outline.push_attribute(("xmlUrl", item.xml_url.as_str()));
-            let _ = writer.write_event(Event::Empty(outline));
-        }
-        let _ = writer.write_event(Event::End(BytesEnd::new("body")));
-        let _ = writer.write_event(Event::End(BytesEnd::new("opml")));
-
-        let mut out = String::from_utf8(writer.into_inner().into_inner()).unwrap_or_default();
-        out.push('\n');
-        out
+        let entries: Vec<OpmlExportEntry> = outlines
+            .iter()
+            .map(|item| OpmlExportEntry {
+                feed_type: item.feed_type,
+                xml_url: item.xml_url.as_str().to_owned(),
+                title: item.title.clone().unwrap_or_else(|| item.xml_url.as_str().to_owned()),
+                html_url: None,
+            })
+            .collect();
+        export_opml_xml(&entries, "Roche Feeds")
     }
 
     fn normalize_outline_url(url: Url, requested_type: FeedType) -> Option<(FeedType, Url)> {
@@ -193,5 +233,41 @@ mod tests {
         let parsed_podcatcher = OpmlDocument::parse(podcatcher);
         assert_eq!(parsed_podcatcher.len(), 1);
         assert_eq!(parsed_podcatcher[0].feed_type, FeedType::Podcast);
+    }
+
+    #[test]
+    fn test_export_opml_xml_strips_control_chars_and_preserves_html_url() {
+        let xml = export_opml_xml(
+            &[OpmlExportEntry {
+                feed_type: FeedType::Podcast,
+                xml_url: "https://shows.example.com/feed.xml".to_owned(),
+                title: "Show\u{0000} &\u{0007} Tell".to_owned(),
+                html_url: Some("https://shows.example.com/".to_owned()),
+            }],
+            "Roche Feeds Export",
+        );
+        assert!(!xml.contains('\u{0000}'));
+        assert!(!xml.contains('\u{0007}'));
+        assert!(xml.contains("<title>Roche Feeds Export</title>"));
+        assert!(xml.contains(r#"rocheFeedType="podcast""#));
+        assert!(xml.contains(r#"htmlUrl="https://shows.example.com/""#));
+    }
+
+    #[test]
+    fn test_opml_parser_tolerates_utf8_bom_unclosed_head_meta_and_mismatched_end_tags() {
+        let quirky = "\u{FEFF}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+            <opml version=\"2.0\">\
+              <head><meta charset=\"utf-8\"><title>My Feeds</title></head>\
+              <body>\
+                <outline type=\"rss\" title=\"First\" xmlUrl=\"https://first.example.com/rss.xml\" />\
+                <outline type=\"podcast\" text=\"Pod\" xmlUrl=\"https://pod.example.com/feed.xml\" />\
+              </BODY>\
+            </opml>";
+        let outlines = OpmlDocument::parse(quirky);
+        assert_eq!(outlines.len(), 2);
+        assert_eq!(outlines[0].xml_url.as_str(), "https://first.example.com/rss.xml");
+        assert_eq!(outlines[0].title.as_deref(), Some("First"));
+        assert_eq!(outlines[1].feed_type, FeedType::Podcast);
+        assert_eq!(outlines[1].xml_url.as_str(), "https://pod.example.com/feed.xml");
     }
 }

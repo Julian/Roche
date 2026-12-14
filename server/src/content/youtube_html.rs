@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
+pub use roche_core::feeds::parse_iso8601_duration_secs;
 use roche_core::{
+    feeds::clean_youtube_channel_title,
     html_escape::push_escaped_html,
     url_guard::{parse_public_url, resolve_and_validate_thumbnail_url, validate_public_url},
 };
@@ -176,19 +178,6 @@ fn order_youtube_discovery_candidates(
     }
 }
 
-fn clean_discovered_youtube_channel_title(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let stripped = trimmed.strip_suffix(" - YouTube").unwrap_or(trimmed).trim();
-    if stripped.is_empty()
-        || stripped.eq_ignore_ascii_case("YouTube")
-        || stripped.eq_ignore_ascii_case("YouTube Channel")
-        || stripped.eq_ignore_ascii_case("YouTube Playlist")
-    {
-        return None;
-    }
-    Some(stripped.to_owned())
-}
-
 fn extract_youtube_discovered_channel_title(
     raw_html: &str,
     is_yt_video: bool,
@@ -203,17 +192,17 @@ fn extract_youtube_discovered_channel_title(
             .or_else(|| extract_json_string_for_key(raw_html, "ownerChannelName"));
         json_author
             .as_deref()
-            .and_then(clean_discovered_youtube_channel_title)
-            .or_else(|| link_author.and_then(clean_discovered_youtube_channel_title))
+            .and_then(clean_youtube_channel_title)
+            .or_else(|| link_author.and_then(clean_youtube_channel_title))
     } else {
         let json_title = slice_after_json_key(raw_html, "channelMetadataRenderer")
             .and_then(|s| extract_json_string_for_key(s, "title"));
         json_title
             .as_deref()
-            .and_then(clean_discovered_youtube_channel_title)
-            .or_else(|| og_title.and_then(clean_discovered_youtube_channel_title))
-            .or_else(|| itemprop_name.and_then(clean_discovered_youtube_channel_title))
-            .or_else(|| meta_title.and_then(clean_discovered_youtube_channel_title))
+            .and_then(clean_youtube_channel_title)
+            .or_else(|| og_title.and_then(clean_youtube_channel_title))
+            .or_else(|| itemprop_name.and_then(clean_youtube_channel_title))
+            .or_else(|| meta_title.and_then(clean_youtube_channel_title))
     }
 }
 
@@ -331,21 +320,21 @@ fn collect_meta_youtube_candidate(
         } else if capture_channel_avatar
             && k.eq_ignore_ascii_case("og:title")
             && yt_buckets.og_title.is_none()
-            && let Some(clean) = clean_discovered_youtube_channel_title(raw_content)
+            && let Some(clean) = clean_youtube_channel_title(raw_content)
         {
             yt_buckets.og_title = Some(clean);
         } else if capture_channel_avatar
             && attr == "itemprop"
             && k.eq_ignore_ascii_case("name")
             && yt_buckets.itemprop_name.is_none()
-            && let Some(clean) = clean_discovered_youtube_channel_title(raw_content)
+            && let Some(clean) = clean_youtube_channel_title(raw_content)
         {
             yt_buckets.itemprop_name = Some(clean);
         } else if capture_channel_avatar
             && attr == "name"
             && k.eq_ignore_ascii_case("title")
             && yt_buckets.meta_title.is_none()
-            && let Some(clean) = clean_discovered_youtube_channel_title(raw_content)
+            && let Some(clean) = clean_youtube_channel_title(raw_content)
         {
             yt_buckets.meta_title = Some(clean);
         }
@@ -499,54 +488,6 @@ fn extract_json_u64_for_key(haystack: &str, key: &str) -> Option<u64> {
         search_start = after_key;
     }
     None
-}
-
-/// Parses an ISO 8601 duration string such as `PT1H2M3S`, `PT15M33S`, `PT45S`, or `P1DT2H3M4S`
-/// into whole seconds, returning `None` for invalid or zero durations.
-#[must_use]
-pub fn parse_iso8601_duration_secs(raw: &str) -> Option<i64> {
-    let s = raw.trim().to_ascii_uppercase();
-    let rest = s.strip_prefix('P')?;
-    if rest.is_empty() {
-        return None;
-    }
-    let mut total: i64 = 0;
-    let mut in_time = false;
-    let mut saw_component = false;
-    let mut num_buf = String::new();
-
-    for ch in rest.chars() {
-        if ch == 'T' {
-            if in_time || !num_buf.is_empty() {
-                return None;
-            }
-            in_time = true;
-            continue;
-        }
-        if ch.is_ascii_digit() {
-            num_buf.push(ch);
-            continue;
-        }
-        if num_buf.is_empty() {
-            return None;
-        }
-        let val: i64 = num_buf.parse().ok()?;
-        num_buf.clear();
-        let mult: i64 = match (in_time, ch) {
-            (false, 'D') => 86_400,
-            (true, 'H') => 3_600,
-            (true, 'M') => 60,
-            (true, 'S') => 1,
-            _ => return None,
-        };
-        total = total.checked_add(val.checked_mul(mult)?)?;
-        saw_component = true;
-    }
-
-    if !num_buf.is_empty() || !saw_component || total <= 0 {
-        return None;
-    }
-    Some(total)
 }
 
 #[derive(Default)]

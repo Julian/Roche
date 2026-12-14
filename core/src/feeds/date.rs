@@ -11,7 +11,7 @@ const MAX_DATE_INPUT_LEN: usize = 128;
 /// years, `Mon DD, YYYY`, `DD-Mon-YYYY`, `AM`/`PM`, multi-word parenthesized timezone comments,
 /// and common US/EU/global timezone abbreviations).
 #[must_use]
-pub(super) fn parse_feed_date(raw: &str) -> Option<DateTime<Utc>> {
+pub fn parse_feed_date(raw: &str) -> Option<DateTime<Utc>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_DATE_INPUT_LEN {
         return None;
@@ -25,6 +25,13 @@ pub(super) fn parse_feed_date(raw: &str) -> Option<DateTime<Utc>> {
     }
 
     parse_lenient_iso8601(trimmed).or_else(|| parse_lenient_rfc2822(trimmed))
+}
+
+/// Parses a feed timestamp using [`parse_feed_date`] and formats it as a canonical UTC ISO-8601
+/// string (`YYYY-MM-DDTHH:MM:SSZ`).
+#[must_use]
+pub fn parse_feed_date_iso(raw: &str) -> Option<String> {
+    parse_feed_date(raw).map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 fn validate_and_truncate_utc<Tz: TimeZone>(dt: &DateTime<Tz>) -> Option<DateTime<Utc>> {

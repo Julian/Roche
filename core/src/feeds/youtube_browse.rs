@@ -2,7 +2,6 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
-use serde::Deserialize as _;
 use serde_json::Value;
 use url::Url;
 
@@ -13,6 +12,106 @@ use crate::{
 };
 
 const MAX_RELATIVE_TIME_UNITS: i64 = 100_000;
+const MAX_YT_API_KEY_LEN: usize = 256;
+const MAX_YT_CLIENT_VERSION_LEN: usize = 64;
+const MAX_YT_CONTINUATION_LEN: usize = 4_096;
+const MAX_JSON_SCAN_ATTEMPTS: usize = 32;
+const MAX_JSON_STRING_WINDOW_BYTES: usize = 4 * 1024;
+pub const DEFAULT_YOUTUBE_CLIENT_VERSION: &str = "2.20260101.00.00";
+
+/// Validates a `YouTube` `InnerTube` API key (`^[A-Za-z0-9_-]{1,256}$`).
+#[must_use]
+pub fn is_valid_youtube_api_key(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= MAX_YT_API_KEY_LEN
+        && trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// Validates a `YouTube` `InnerTube` client version (`^[A-Za-z0-9._-]{1,64}$`).
+#[must_use]
+pub fn is_valid_youtube_client_version(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= MAX_YT_CLIENT_VERSION_LEN
+        && trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Validates a `YouTube` browse continuation token (non-empty, `<= 4096` chars after trimming).
+#[must_use]
+pub fn is_valid_youtube_continuation_token(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && trimmed.chars().count() <= MAX_YT_CONTINUATION_LEN
+}
+
+/// Builds the `POST /youtubei/v1/browse?key=...` endpoint URL for a validated `InnerTube` API key.
+#[must_use]
+pub fn build_youtube_browse_continuation_url(api_key: &str) -> Option<String> {
+    let trimmed = api_key.trim();
+    is_valid_youtube_api_key(trimmed)
+        .then(|| format!("https://www.youtube.com/youtubei/v1/browse?key={trimmed}"))
+}
+
+/// Builds the JSON POST body for a `YouTube` `/youtubei/v1/browse` continuation request.
+#[must_use]
+pub fn build_youtube_browse_post_body(
+    continuation: &str,
+    client_version: Option<&str>,
+) -> Option<String> {
+    let clean_token = continuation.trim();
+    if !is_valid_youtube_continuation_token(clean_token) {
+        return None;
+    }
+    let clean_version = client_version
+        .map(str::trim)
+        .filter(|v| is_valid_youtube_client_version(v))
+        .unwrap_or(DEFAULT_YOUTUBE_CLIENT_VERSION);
+    let body = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": clean_version,
+                "hl": "en",
+                "gl": "US",
+            }
+        },
+        "continuation": clean_token,
+    });
+    Some(body.to_string())
+}
+
+/// Extracts the first valid `INNERTUBE_API_KEY` string from `YouTube` HTML.
+#[must_use]
+pub fn extract_innertube_api_key(html: &str) -> Option<String> {
+    extract_validated_json_string_for_key(html, "INNERTUBE_API_KEY", is_valid_youtube_api_key)
+}
+
+/// Extracts the first valid `INNERTUBE_CLIENT_VERSION` string from `YouTube` HTML.
+#[must_use]
+pub fn extract_innertube_client_version(html: &str) -> Option<String> {
+    extract_validated_json_string_for_key(
+        html,
+        "INNERTUBE_CLIENT_VERSION",
+        is_valid_youtube_client_version,
+    )
+}
+
+/// Extracts the raw balanced `ytInitialData` JSON object string from `YouTube` browse HTML.
+#[must_use]
+pub fn extract_yt_initial_data_json(html: &str) -> Option<String> {
+    let mut budget = html.len().saturating_mul(2).max(65_536);
+    for value_start in find_yt_initial_data_slices(html) {
+        if budget == 0 {
+            break;
+        }
+        let (maybe_obj, consumed) = scan_balanced_json_object_budgeted(value_start, budget);
+        budget = budget.saturating_sub(consumed);
+        if let Some(obj) = maybe_obj {
+            return Some(obj.to_owned());
+        }
+    }
+    None
+}
 
 /// Single video entry extracted from a `YouTube` channel `/videos` or `/playlist` browse payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,17 +141,26 @@ pub struct YouTubeBrowsePage {
 /// Extracts `ytInitialData`, `INNERTUBE_API_KEY`, `INNERTUBE_CLIENT_VERSION`, video items, and
 /// the continuation token (if more pages exist).
 pub fn parse_youtube_browse_html(html: &str, now: DateTime<Utc>) -> Result<YouTubeBrowsePage> {
+    parse_youtube_browse_html_with_options(html, now, false, None)
+}
+
+/// Parses an initial `YouTube` channel `/videos` or `/playlist?list=...` HTML page with explicit
+/// playlist mode and optional default author fallback (applied only when `!is_playlist`).
+pub fn parse_youtube_browse_html_with_options(
+    html: &str,
+    now: DateTime<Utc>,
+    is_playlist: bool,
+    default_author: Option<&str>,
+) -> Result<YouTubeBrowsePage> {
     let initial_data = extract_yt_initial_data(html)
         .context("Could not find valid ytInitialData JSON in YouTube browse HTML")?;
-    let api_key = extract_json_string_for_key(html, "INNERTUBE_API_KEY")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    let client_version = extract_json_string_for_key(html, "INNERTUBE_CLIENT_VERSION")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    let channel_title = extract_browse_page_title(&initial_data);
+    let api_key = extract_innertube_api_key(html);
+    let client_version = extract_innertube_client_version(html);
+    let channel_title = extract_browse_page_title(&initial_data, is_playlist);
 
-    let mut collector = BrowseCollector::new(now);
+    let effective_default =
+        if is_playlist { None } else { default_author.map(str::trim).filter(|s| !s.is_empty()) };
+    let mut collector = BrowseCollector::new(now, is_playlist, effective_default);
     collect_initial_browse_contents(&initial_data, &mut collector);
 
     Ok(YouTubeBrowsePage {
@@ -64,16 +172,54 @@ pub fn parse_youtube_browse_html(html: &str, now: DateTime<Utc>) -> Result<YouTu
     })
 }
 
+/// Like [`parse_youtube_browse_html_with_options`], accepting `now` as UTC Unix epoch seconds.
+pub fn parse_youtube_browse_html_at_epoch(
+    html: &str,
+    now_epoch_secs: i64,
+    is_playlist: bool,
+    default_author: Option<&str>,
+) -> Result<YouTubeBrowsePage> {
+    let now = DateTime::from_timestamp(now_epoch_secs, 0)
+        .context("Invalid UTC epoch timestamp for YouTube browse HTML parse")?;
+    parse_youtube_browse_html_with_options(html, now, is_playlist, default_author)
+}
+
 /// Parses a `POST /youtubei/v1/browse` continuation JSON response, extracting appended video items
 /// and the next continuation token (if more pages exist).
 pub fn parse_youtube_browse_continuation(
     json_body: &str,
     now: DateTime<Utc>,
 ) -> Result<YouTubeBrowsePage> {
+    parse_youtube_browse_continuation_with_options(json_body, now, false, None)
+}
+
+/// Like [`parse_youtube_browse_continuation_with_options`], accepting `now` as UTC Unix epoch
+/// seconds.
+pub fn parse_youtube_browse_continuation_at_epoch(
+    json_body: &str,
+    now_epoch_secs: i64,
+    is_playlist: bool,
+    default_author: Option<&str>,
+) -> Result<YouTubeBrowsePage> {
+    let now = DateTime::from_timestamp(now_epoch_secs, 0)
+        .context("Invalid UTC epoch timestamp for YouTube browse continuation parse")?;
+    parse_youtube_browse_continuation_with_options(json_body, now, is_playlist, default_author)
+}
+
+/// Like [`parse_youtube_browse_continuation`], accepting explicit playlist mode and optional
+/// default author fallback (applied only when `!is_playlist`).
+pub fn parse_youtube_browse_continuation_with_options(
+    json_body: &str,
+    now: DateTime<Utc>,
+    is_playlist: bool,
+    default_author: Option<&str>,
+) -> Result<YouTubeBrowsePage> {
     let root: Value = serde_json::from_str(json_body)
         .context("Invalid JSON in YouTube browse continuation response")?;
 
-    let mut collector = BrowseCollector::new(now);
+    let effective_default =
+        if is_playlist { None } else { default_author.map(str::trim).filter(|s| !s.is_empty()) };
+    let mut collector = BrowseCollector::new(now, is_playlist, effective_default);
     collect_continuation_actions(&root, &mut collector);
 
     Ok(YouTubeBrowsePage {
@@ -88,7 +234,7 @@ pub fn parse_youtube_browse_continuation(
 /// Parses a `YouTube` badge clock duration such as `"13:39"`, `"1:02:05"`, or `"45"` into whole
 /// seconds, ignoring non-numeric labels like `"SHORTS"`, `"LIVE"`, or `"UPCOMING"`.
 #[must_use]
-fn parse_clock_duration_secs(raw: &str) -> Option<i64> {
+pub fn parse_clock_duration_secs(raw: &str) -> Option<i64> {
     parse_clock_duration_parts(raw, false).map(|(secs, _)| secs).filter(|&total| total > 0)
 }
 
@@ -97,7 +243,7 @@ fn parse_clock_duration_secs(raw: &str) -> Option<i64> {
 /// Handles formats such as `"2 weeks ago"`, `"2w ago"`, `"3 months ago"`, `"1 year ago"`,
 /// `"Streamed 4 days ago"`, and `"Premiered 3 hours ago"` (truncated to whole seconds).
 #[must_use]
-fn parse_relative_published_at(raw: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+pub fn parse_relative_published_at(raw: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let base = now.trunc_subsecs(0);
     for segment in raw.split(['•', '·']) {
         if let Some(delta_secs) = parse_relative_segment_secs(segment)
@@ -108,6 +254,13 @@ fn parse_relative_published_at(raw: &str, now: DateTime<Utc>) -> Option<DateTime
         }
     }
     None
+}
+
+/// Epoch-second wrapper over [`parse_relative_published_at`] safe for FFI callers.
+#[must_use]
+pub fn parse_relative_published_at_epoch_secs(raw: &str, now_epoch_secs: i64) -> Option<i64> {
+    let now = DateTime::from_timestamp(now_epoch_secs, 0)?;
+    parse_relative_published_at(raw, now).map(|dt| dt.timestamp())
 }
 
 fn parse_relative_segment_secs(raw: &str) -> Option<i64> {
@@ -157,47 +310,152 @@ fn relative_unit_seconds(count: i64, unit: &str) -> Option<i64> {
     count.checked_mul(multiplier)
 }
 
-fn extract_yt_initial_data(html: &str) -> Option<Value> {
-    const MARKERS: [&str; 3] =
-        ["var ytInitialData", "window[\"ytInitialData\"]", "window['ytInitialData']"];
+fn find_yt_initial_data_slices(html: &str) -> Vec<&str> {
+    const NEEDLE: &str = "ytInitialData";
+    let mut slices = Vec::new();
+    let mut cursor = 0usize;
+    while slices.len() < MAX_JSON_SCAN_ATTEMPTS
+        && let Some(rel) = html[cursor..].find(NEEDLE)
+    {
+        let name_start = cursor + rel;
+        let name_end = name_start + NEEDLE.len();
+        cursor = name_end;
 
-    for marker in MARKERS {
-        let mut cursor = 0usize;
-        while let Some(rel) = html[cursor..].find(marker) {
-            let after_marker = cursor + rel + marker.len();
-            let rest = html[after_marker..].trim_start();
-            if let Some(after_eq) = rest.strip_prefix('=') {
-                let value_start = after_eq.trim_start();
-                if value_start.starts_with('{') {
-                    let mut de = serde_json::Deserializer::from_str(value_start);
-                    if let Ok(parsed) = Value::deserialize(&mut de)
-                        && parsed.is_object()
-                    {
-                        return Some(parsed);
+        let prefix = html[..name_start].trim_end();
+        let after_name = &html[name_end..];
+        let rest_after_target = if let Some(before_var) = prefix.strip_suffix("var")
+            && before_var
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+            && html[prefix.len()..name_start].chars().any(char::is_whitespace)
+        {
+            Some(after_name)
+        } else if let Some(quote) = prefix.chars().next_back().filter(|&c| c == '"' || c == '\'')
+            && prefix[..prefix.len() - 1].trim_end().ends_with("window[")
+            && let Some(after_q) = after_name.strip_prefix(quote)
+            && let Some(after_bracket) = after_q.trim_start().strip_prefix(']')
+        {
+            Some(after_bracket)
+        } else {
+            None
+        };
+
+        if let Some(after_target) = rest_after_target
+            && let Some(after_eq) = after_target.trim_start().strip_prefix('=')
+        {
+            let value_start = after_eq.trim_start();
+            if value_start.starts_with('{') {
+                slices.push(value_start);
+            }
+        }
+    }
+    slices
+}
+
+fn scan_balanced_json_object_budgeted(source: &str, max_bytes: usize) -> (Option<&str>, usize) {
+    let bytes = source.as_bytes();
+    if bytes.first() != Some(&b'{') || max_bytes == 0 {
+        return (None, 0);
+    }
+    let limit = bytes.len().min(max_bytes);
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, &b) in bytes.iter().enumerate().take(limit) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+        } else {
+            match b {
+                b'"' => in_string = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return (Some(&source[..=idx]), idx + 1);
                     }
                 }
+                _ => {}
             }
-            cursor = after_marker;
+        }
+    }
+    (None, limit)
+}
+
+fn scan_bounded_json_string(source: &str, max_bytes: usize) -> (Option<&str>, usize) {
+    let bytes = source.as_bytes();
+    if bytes.first() != Some(&b'"') {
+        return (None, 0);
+    }
+    let limit = bytes.len().min(max_bytes);
+    let mut escaped = false;
+    for (idx, &b) in bytes.iter().enumerate().take(limit).skip(1) {
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            return (Some(&source[..=idx]), idx + 1);
+        }
+    }
+    (None, source.floor_char_boundary(limit))
+}
+
+fn extract_yt_initial_data(html: &str) -> Option<Value> {
+    let mut budget = html.len().saturating_mul(2).max(65_536);
+    for value_start in find_yt_initial_data_slices(html) {
+        if budget == 0 {
+            break;
+        }
+        let (maybe_obj, consumed) = scan_balanced_json_object_budgeted(value_start, budget);
+        budget = budget.saturating_sub(consumed);
+        if let Some(obj_slice) = maybe_obj
+            && let Ok(parsed) = serde_json::from_str::<Value>(obj_slice)
+            && parsed.is_object()
+        {
+            return Some(parsed);
         }
     }
     None
 }
 
-fn extract_json_string_for_key(haystack: &str, key: &str) -> Option<String> {
+fn extract_validated_json_string_for_key(
+    haystack: &str,
+    key: &str,
+    validator: fn(&str) -> bool,
+) -> Option<String> {
     let needle = format!("\"{key}\"");
     let mut search_start = 0usize;
-    while let Some(rel) = haystack[search_start..].find(&needle) {
+    let mut attempts = 0usize;
+    while attempts < MAX_JSON_SCAN_ATTEMPTS
+        && search_start < haystack.len()
+        && let Some(rel) = haystack[search_start..].find(&needle)
+    {
+        attempts += 1;
         let after_key = search_start + rel + needle.len();
         let rest = haystack[after_key..].trim_start();
         if let Some(after_colon) = rest.strip_prefix(':') {
             let value_start = after_colon.trim_start();
             if value_start.starts_with('"') {
-                let mut de = serde_json::Deserializer::from_str(value_start);
-                if let Ok(decoded) = String::deserialize(&mut de)
-                    && !decoded.trim().is_empty()
+                let val_offset = haystack.len() - value_start.len();
+                let (maybe_lit, consumed) =
+                    scan_bounded_json_string(value_start, MAX_JSON_STRING_WINDOW_BYTES);
+                if let Some(lit) = maybe_lit
+                    && let Ok(decoded) = serde_json::from_str::<String>(lit)
                 {
-                    return Some(decoded);
+                    let trimmed = decoded.trim();
+                    if !trimmed.is_empty() && validator(trimmed) {
+                        return Some(trimmed.to_owned());
+                    }
                 }
+                search_start = (val_offset + consumed).max(after_key);
+                continue;
             }
         }
         search_start = after_key;
@@ -218,33 +476,55 @@ fn clean_browse_page_title(raw: &str) -> Option<String> {
     Some(stripped.to_owned())
 }
 
-fn extract_browse_page_title(root: &Value) -> Option<String> {
-    let candidates = [
-        root.pointer("/metadata/channelMetadataRenderer/title").and_then(Value::as_str),
-        root.pointer("/metadata/playlistMetadataRenderer/title").and_then(Value::as_str),
-        root.pointer("/header/pageHeaderRenderer/pageTitle").and_then(Value::as_str),
-        root.pointer("/header/c4TabbedHeaderRenderer/title").and_then(Value::as_str),
-        root.pointer("/header/playlistHeaderRenderer/title/simpleText").and_then(Value::as_str),
-        root.pointer("/microformat/microformatDataRenderer/title").and_then(Value::as_str),
-    ];
+fn extract_browse_page_title(root: &Value, is_playlist: bool) -> Option<String> {
+    let channel_meta =
+        root.pointer("/metadata/channelMetadataRenderer/title").and_then(Value::as_str);
+    let playlist_meta =
+        root.pointer("/metadata/playlistMetadataRenderer/title").and_then(Value::as_str);
+    let page_header = root.pointer("/header/pageHeaderRenderer/pageTitle").and_then(Value::as_str);
+    let c4_header = root.pointer("/header/c4TabbedHeaderRenderer/title").and_then(Value::as_str);
+    let playlist_header =
+        root.pointer("/header/playlistHeaderRenderer/title/simpleText").and_then(Value::as_str);
+    let microformat =
+        root.pointer("/microformat/microformatDataRenderer/title").and_then(Value::as_str);
+
+    let candidates = if is_playlist {
+        [playlist_meta, playlist_header, page_header, channel_meta, c4_header, microformat]
+    } else {
+        [channel_meta, playlist_meta, page_header, c4_header, playlist_header, microformat]
+    };
     candidates.into_iter().flatten().find_map(clean_browse_page_title)
 }
 
-struct BrowseCollector {
+struct BrowseCollector<'a> {
     now: DateTime<Utc>,
+    is_playlist: bool,
+    default_author: Option<&'a str>,
     items: Vec<YouTubeBrowseItem>,
     seen_ids: HashSet<String>,
     continuation: Option<String>,
 }
 
-impl BrowseCollector {
-    fn new(now: DateTime<Utc>) -> Self {
-        Self { now, items: Vec::new(), seen_ids: HashSet::new(), continuation: None }
+impl<'a> BrowseCollector<'a> {
+    fn new(now: DateTime<Utc>, is_playlist: bool, default_author: Option<&'a str>) -> Self {
+        Self {
+            now,
+            is_playlist,
+            default_author,
+            items: Vec::new(),
+            seen_ids: HashSet::new(),
+            continuation: None,
+        }
     }
 
-    fn push_item(&mut self, item: YouTubeBrowseItem) {
+    fn push_item(&mut self, mut item: YouTubeBrowseItem) {
         if self.items.len() >= MAX_PARSED_FEED_ENTRIES {
             return;
+        }
+        if item.author.is_none()
+            && let Some(fallback) = self.default_author
+        {
+            item.author = Some(fallback.to_owned());
         }
         if self.seen_ids.insert(item.video_id.clone()) {
             self.items.push(item);
@@ -253,13 +533,13 @@ impl BrowseCollector {
 
     fn record_continuation(&mut self, token: &str) {
         let trimmed = token.trim();
-        if self.continuation.is_none() && !trimmed.is_empty() {
+        if self.continuation.is_none() && is_valid_youtube_continuation_token(trimmed) {
             self.continuation = Some(trimmed.to_owned());
         }
     }
 }
 
-fn collect_initial_browse_contents(root: &Value, collector: &mut BrowseCollector) {
+fn collect_initial_browse_contents(root: &Value, collector: &mut BrowseCollector<'_>) {
     let tabs = root
         .pointer("/contents/twoColumnBrowseResultsRenderer/tabs")
         .or_else(|| root.pointer("/contents/singleColumnBrowseResultsRenderer/tabs"))
@@ -291,7 +571,7 @@ fn collect_initial_browse_contents(root: &Value, collector: &mut BrowseCollector
     }
 }
 
-fn collect_continuation_actions(root: &Value, collector: &mut BrowseCollector) {
+fn collect_continuation_actions(root: &Value, collector: &mut BrowseCollector<'_>) {
     let mut has_append_action = false;
     for key in ["onResponseReceivedActions", "onResponseReceivedEndpoints"] {
         let Some(actions) = root.get(key).and_then(Value::as_array) else {
@@ -334,19 +614,19 @@ fn collect_continuation_actions(root: &Value, collector: &mut BrowseCollector) {
     }
 }
 
-fn collect_content_array(nodes: &[Value], collector: &mut BrowseCollector) {
+fn collect_content_array(nodes: &[Value], collector: &mut BrowseCollector<'_>) {
     for node in nodes {
         collect_content_node(node, collector);
     }
 }
 
-fn collect_content_node(node: &Value, collector: &mut BrowseCollector) {
+fn collect_content_node(node: &Value, collector: &mut BrowseCollector<'_>) {
     let Some(obj) = node.as_object() else {
         return;
     };
 
     if let Some(lockup) = obj.get("lockupViewModel") {
-        if let Some(item) = parse_lockup_view_model(lockup, collector.now) {
+        if let Some(item) = parse_lockup_view_model(lockup, collector.now, collector.is_playlist) {
             collector.push_item(item);
         }
         return;
@@ -445,38 +725,83 @@ fn extract_continuation_token(cont_renderer: &Value) -> Option<&str> {
             cont_renderer.pointer("/button/buttonRenderer/command/continuationCommand/token")
         })
         .and_then(Value::as_str)
+        .or_else(|| {
+            cont_renderer
+                .pointer("/continuationEndpoint/commandExecutorCommand/commands")
+                .and_then(Value::as_array)
+                .and_then(|cmds| {
+                    cmds.iter().find_map(|cmd| {
+                        cmd.pointer("/continuationCommand/token").and_then(Value::as_str)
+                    })
+                })
+        })
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
 
-fn parse_lockup_view_model(lockup: &Value, now: DateTime<Utc>) -> Option<YouTubeBrowseItem> {
-    if let Some(content_type) = lockup.get("contentType").and_then(Value::as_str)
-        && matches!(
-            content_type,
-            "LOCKUP_CONTENT_TYPE_PLAYLIST"
-                | "LOCKUP_CONTENT_TYPE_CHANNEL"
-                | "LOCKUP_CONTENT_TYPE_RADIO"
-                | "LOCKUP_CONTENT_TYPE_PODCAST"
-        )
+fn is_non_video_nav_url(nav_url: &str) -> bool {
+    let trimmed = nav_url.trim();
+    let is_http = trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+    let lower_path = if is_http {
+        Url::parse(trimmed).map_or_else(|_| String::new(), |u| u.path().to_ascii_lowercase())
+    } else {
+        trimmed.to_ascii_lowercase()
+    };
+    lower_path.starts_with("/playlist")
+        || lower_path.starts_with("/channel/")
+        || lower_path.starts_with("/@")
+}
+
+fn extract_video_id_from_nav_url(nav_url: &str) -> Option<String> {
+    let trimmed = nav_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        Url::parse(trimmed).ok()?
+    } else {
+        let base = Url::parse("https://www.youtube.com/").ok()?;
+        base.join(trimmed).ok()?
+    };
+    media_urls::extract_youtube_video_id(&parsed)
+}
+
+fn parse_lockup_view_model(
+    lockup: &Value,
+    now: DateTime<Utc>,
+    is_playlist: bool,
+) -> Option<YouTubeBrowseItem> {
+    let content_type = lockup.get("contentType").and_then(Value::as_str).map(str::trim);
+    if let Some(ct) = content_type
+        && !ct.is_empty()
     {
+        let upper = ct.to_ascii_uppercase();
+        if !upper.contains("VIDEO") && !upper.contains("SHORT") {
+            return None;
+        }
+    }
+
+    let nav_url = lockup
+        .pointer("/rendererContext/commandContext/onTap/innertubeCommand/commandMetadata/webCommandMetadata/url")
+        .and_then(Value::as_str);
+    if nav_url.is_some_and(is_non_video_nav_url) {
         return None;
     }
 
-    let video_id = lockup.get("contentId").and_then(Value::as_str)?.trim().to_owned();
-    if !media_urls::is_valid_youtube_video_id(&video_id) {
-        return None;
-    }
+    let video_id = lockup
+        .get("contentId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| media_urls::is_valid_youtube_video_id(id))
+        .map(str::to_owned)
+        .or_else(|| nav_url.and_then(extract_video_id_from_nav_url))?;
     let watch_url =
         parse_public_url(&format!("https://www.youtube.com/watch?v={video_id}")).ok()?;
 
-    let has_short_type = lockup
-        .get("contentType")
-        .and_then(Value::as_str)
-        .is_some_and(|ct| ct.eq_ignore_ascii_case("LOCKUP_CONTENT_TYPE_SHORT"));
-    let has_short_command = lockup
-        .pointer("/rendererContext/commandContext/onTap/innertubeCommand/commandMetadata/webCommandMetadata/url")
-        .and_then(Value::as_str)
-        .is_some_and(is_shorts_url)
+    let has_short_type =
+        content_type.is_some_and(|ct| ct.eq_ignore_ascii_case("LOCKUP_CONTENT_TYPE_SHORT"));
+    let has_short_command = nav_url.is_some_and(is_shorts_url)
         || lockup
             .pointer("/rendererContext/commandContext/onTap/innertubeCommand/reelWatchEndpoint")
             .is_some();
@@ -492,7 +817,7 @@ fn parse_lockup_view_model(lockup: &Value, now: DateTime<Utc>) -> Option<YouTube
     let (row_author, published_at) = meta
         .and_then(|m| m.pointer("/metadata/contentMetadataViewModel/metadataRows"))
         .and_then(Value::as_array)
-        .map_or((None, None), |rows| extract_lockup_metadata_rows(rows, now));
+        .map_or((None, None), |rows| extract_lockup_metadata_rows(rows, now, is_playlist));
 
     let author = avatar_author.or(row_author);
 
@@ -532,6 +857,7 @@ fn parse_channel_from_a11y_label(raw: &str) -> Option<String> {
 fn extract_lockup_metadata_rows(
     rows: &[Value],
     now: DateTime<Utc>,
+    is_playlist: bool,
 ) -> (Option<String>, Option<DateTime<Utc>>) {
     let mut published_at: Option<DateTime<Utc>> = None;
     let mut author: Option<String> = None;
@@ -558,6 +884,7 @@ fn extract_lockup_metadata_rows(
                     part_idx,
                     rows.len(),
                     parts.len(),
+                    is_playlist,
                     part,
                     text,
                     now,
@@ -571,11 +898,13 @@ fn extract_lockup_metadata_rows(
     (author, published_at)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn is_candidate_lockup_author(
     row_idx: usize,
     part_idx: usize,
     total_rows: usize,
     parts_in_row: usize,
+    is_playlist: bool,
     part: &Value,
     text: &str,
     now: DateTime<Utc>,
@@ -596,9 +925,9 @@ fn is_candidate_lockup_author(
         return true;
     }
 
-    // On playlists, row 0 often carries the channel name (either alone when there are >= 2 rows,
-    // or as part 0 alongside views + relative time when parts_in_row >= 3).
-    row_idx == 0 && part_idx == 0 && (total_rows >= 2 || parts_in_row >= 3)
+    // On playlists, row 0 part 0 carries the channel name even in a single 2-part row;
+    // on channel pages, require >= 2 rows or >= 3 parts to avoid mistaking views/status.
+    row_idx == 0 && part_idx == 0 && (is_playlist || total_rows >= 2 || parts_in_row >= 3)
 }
 
 fn looks_like_views_or_status(raw: &str) -> bool {
@@ -610,9 +939,11 @@ fn looks_like_views_or_status(raw: &str) -> bool {
         || lower == "live"
         || lower == "upcoming"
         || lower == "premiere"
+        || lower == "premieres"
+        || lower == "scheduled"
         || lower == "new"
         || lower.starts_with("members only")
-        || lower.starts_with("scheduled")
+        || lower.starts_with("scheduled ")
         || lower.starts_with("premieres ")
 }
 
@@ -748,10 +1079,20 @@ fn parse_length_seconds_value(val: Option<&Value>) -> Option<i64> {
 }
 
 fn pick_largest_thumbnail_url(sources: &[Value], watch_url: &Url) -> Option<String> {
-    sources.iter().rev().find_map(|src| {
-        let raw = src.get("url").and_then(Value::as_str)?;
-        resolve_and_validate_thumbnail_url(raw, Some(watch_url))
-    })
+    let mut best: Option<(i64, String)> = None;
+    for src in sources {
+        let Some(raw) = src.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(resolved) = resolve_and_validate_thumbnail_url(raw, Some(watch_url)) else {
+            continue;
+        };
+        let width = src.get("width").and_then(Value::as_i64).unwrap_or(0);
+        if best.as_ref().is_none_or(|(best_w, _)| width >= *best_w) {
+            best = Some((width, resolved));
+        }
+    }
+    best.map(|(_, url)| url)
 }
 
 fn extract_yt_text(val: &Value) -> Option<String> {
@@ -1553,5 +1894,66 @@ mod tests {
         </script></body></html>"#;
         let page_generic = parse_youtube_browse_html(html_generic, now).unwrap();
         assert_eq!(page_generic.channel_title, None);
+    }
+
+    #[test]
+    fn test_playlist_title_priority_non_video_lockups_and_api_key_skip() {
+        let now = fixed_now();
+        let html = r#"<!DOCTYPE html><html><body><script>
+            ytcfg.set({"INNERTUBE_API_KEY": "bad key!", "INNERTUBE_CLIENT_VERSION": "bad ver"});
+            ytcfg.set({"INNERTUBE_API_KEY": "GOOD_KEY_123", "INNERTUBE_CLIENT_VERSION": "2.20260401.00.00"});
+            var ytInitialData = {
+                "metadata": {
+                    "channelMetadataRenderer": {"title": "Channel Title"},
+                    "playlistMetadataRenderer": {"title": "Playlist Title"}
+                },
+                "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {
+                    "selected": true,
+                    "content": {"richGridRenderer": {"contents": [
+                        {"richItemRenderer": {"content": {"lockupViewModel": {
+                            "contentId": "dQw4w9WgXcQ",
+                            "contentType": "LOCKUP_CONTENT_TYPE_GAME",
+                            "metadata": {"lockupMetadataViewModel": {"title": {"content": "Not A Video"}}}
+                        }}}},
+                        {"richItemRenderer": {"content": {"lockupViewModel": {
+                            "contentId": "aircAruvnKk",
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "metadata": {"lockupMetadataViewModel": {
+                                "title": {"content": "Real Video"},
+                                "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                                    {"metadataParts": [
+                                        {"text": {"content": "3Blue1Brown"}},
+                                        {"text": {"content": "2 weeks ago"}}
+                                    ]}
+                                ]}}
+                            }}
+                        }}}}
+                    ]}}
+                }}]}}
+            };
+        </script></body></html>"#;
+        let page = parse_youtube_browse_html_with_options(html, now, true, None).unwrap();
+        assert_eq!(page.channel_title.as_deref(), Some("Playlist Title"));
+        assert_eq!(page.api_key.as_deref(), Some("GOOD_KEY_123"));
+        assert_eq!(page.client_version.as_deref(), Some("2.20260401.00.00"));
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].video_id, "aircAruvnKk");
+        assert_eq!(page.items[0].author.as_deref(), Some("3Blue1Brown"));
+    }
+
+    #[test]
+    fn test_adversarial_linear_time_yt_initial_data_and_innertube_key() {
+        let nested_initial = "var ytInitialData={".repeat(5_000);
+        assert_eq!(extract_yt_initial_data_json(&nested_initial), None);
+        assert!(parse_youtube_browse_html(&nested_initial, fixed_now()).is_err());
+
+        let escaped_keys = "\"INNERTUBE_API_KEY\":\"\\\"INNERTUBE_API_KEY\":\"\\\"".repeat(2_000);
+        assert_eq!(extract_innertube_api_key(&escaped_keys), None);
+        let unclosed_keys =
+            format!("\"INNERTUBE_API_KEY\":\"{}", "\\\"INNERTUBE_API_KEY\\\":\\\"".repeat(2_000));
+        assert_eq!(extract_innertube_api_key(&unclosed_keys), None);
+
+        assert!(is_non_video_nav_url("HTTPS://WWW.YOUTUBE.COM/playlist?list=PL123"));
+        assert!(is_non_video_nav_url("HTTP://youtube.com/@handle"));
     }
 }

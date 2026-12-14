@@ -8,11 +8,13 @@ use crate::{document_meta::normalize_doi, media_urls, url_guard::parse_public_ur
 #[derive(Debug, Clone)]
 pub struct ArxivFeed {
     pub title: String,
+    pub site_url: Option<Url>,
     pub items: Vec<ArxivPaper>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ArxivPaper {
+    pub guid: Option<String>,
     pub title: String,
     pub authors: Vec<String>,
     pub abstract_url: Option<Url>,
@@ -25,8 +27,19 @@ pub struct ArxivParser;
 
 impl ArxivParser {
     pub fn parse(content: &str) -> Result<ArxivFeed> {
-        let raw_feed = parse_xml_feed(content, None)?;
-        let feed_base_url = select_feed_base_link(&raw_feed.links, None);
+        Self::parse_with_base(content, None)
+    }
+
+    pub fn parse_with_base_str(content: &str, feed_url: Option<&str>) -> Result<ArxivFeed> {
+        let parsed_base =
+            feed_url.map(str::trim).filter(|s| !s.is_empty()).and_then(|u| Url::parse(u).ok());
+        Self::parse_with_base(content, parsed_base.as_ref())
+    }
+
+    pub fn parse_with_base(content: &str, feed_url: Option<&Url>) -> Result<ArxivFeed> {
+        let raw_feed = parse_xml_feed(content, feed_url)?;
+        let site_url = select_preferred_link(&raw_feed.links, feed_url);
+        let feed_base_url = select_feed_base_link(&raw_feed.links, feed_url);
 
         let items = raw_feed
             .entries
@@ -54,11 +67,19 @@ impl ArxivParser {
                 let summary = entry.summary.or(entry.content_html).unwrap_or_default();
                 let doi = entry.arxiv_doi.as_deref().and_then(normalize_doi);
 
-                ArxivPaper { title, authors, abstract_url, published_at, summary, doi }
+                ArxivPaper {
+                    guid: entry.guid,
+                    title,
+                    authors,
+                    abstract_url,
+                    published_at,
+                    summary,
+                    doi,
+                }
             })
             .collect();
 
-        Ok(ArxivFeed { title: raw_feed.title, items })
+        Ok(ArxivFeed { title: raw_feed.title, site_url, items })
     }
 }
 
