@@ -10,6 +10,14 @@ pub struct ParsedPublicationDate {
     pub release_year: Option<i32>,
 }
 
+impl ParsedPublicationDate {
+    /// Formats `published_at` as a UTC RFC 3339 whole-seconds timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+    #[must_use]
+    pub fn published_at_iso(&self) -> Option<String> {
+        self.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+    }
+}
+
 /// Parses a PDF Info date (`D:YYYYMMDDHHmmSS+HH'mm'` or `YYYYMMDD`) into a UTC timestamp.
 #[must_use]
 pub(super) fn parse_pdf_date(raw: &str) -> Option<DateTime<Utc>> {

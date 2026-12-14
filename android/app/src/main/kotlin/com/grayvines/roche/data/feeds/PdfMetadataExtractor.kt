@@ -3,10 +3,12 @@ package com.grayvines.roche.data.feeds
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import com.grayvines.roche.core.ExtractedDocumentMetadata
+import com.grayvines.roche.core.encodeDoiUrlPath
 import com.grayvines.roche.core.encodeQueryValue
 import com.grayvines.roche.core.extractArxivIdFromText
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractDoiFromText
+import com.grayvines.roche.core.extractMetadataFromPlainText
 import com.grayvines.roche.core.extractPdfMetadataFromBytes
 import com.grayvines.roche.core.fillMissingFrom
 import com.grayvines.roche.core.isValidArxivId
@@ -22,9 +24,10 @@ import kotlinx.coroutines.withContext
 
 /**
  * Layered PDF bibliographic metadata discovery for Android:
- * 1. PDF `/Info` dictionary + embedded XMP packet
- * 2. Page-1 text via Android `PdfRenderer.Page.getTextContents()` (API 35+, minSdk 36), falling
- *    back cleanly to pure-Kotlin FlateDecode stream text extraction on JVM tests
+ * 1. `roche-core` PDF `/Info` dictionary, embedded XMP packet, and layout-aware FlateDecode content
+ *    stream extraction (per-font `ToUnicode` CMaps, WinAnsi, and math font runs)
+ * 2. Page-1 plain-text fallback via Android `PdfRenderer.Page.getTextContents()` (API 35+, minSdk
+ *     36) for PDFs with unsupported stream encodings or files exceeding the local read cap
  * 3. Authoritative arXiv / Crossref API lookup when an arXiv ID or DOI is found
  */
 internal suspend fun extractPdfMetadataOnDevice(
@@ -37,14 +40,16 @@ internal suspend fun extractPdfMetadataOnDevice(
         val rawBytes = pdfBytes ?: readBoundedPdfBytes(pdfFile)
         val page1Text = extractPage1ViaPdfRenderer(pdfFile, rawBytes)
         val localMeta =
-            if (rawBytes != null) {
-                extractPdfMetadataFromBytes(
-                    bytes = rawBytes,
-                    sourceUrl = sourceUrl,
-                    page1PlainText = page1Text,
-                )
-            } else {
-                ExtractedDocumentMetadata()
+            when {
+                rawBytes != null ->
+                    extractPdfMetadataFromBytes(
+                        bytes = rawBytes,
+                        sourceUrl = sourceUrl,
+                        page1PlainText = page1Text,
+                    )
+                !page1Text.isNullOrBlank() ->
+                    extractMetadataFromPlainText(page1Text, sourceUrl = sourceUrl)
+                else -> ExtractedDocumentMetadata()
             }
         val seeded = seedIdentifiersFromSourceUrl(localMeta, sourceUrl)
         if (publicWebFetcher != null) {
@@ -83,7 +88,7 @@ private suspend fun fetchArxivMetadata(
     val parsed = runCatching { LocalFeedPoller.parseFeedXml(xml, queryUrl, "arxiv") }.getOrNull()
     val candidate = parsed?.items?.firstOrNull() ?: return null
     val cleanTitle = normalizeWhitespace(candidate.title).takeIf { it.isNotEmpty() }
-    val authors = candidate.author?.let(::splitAuthorNames).orEmpty()
+    val authors = candidate.authors.ifEmpty { candidate.author?.let(::splitAuthorNames).orEmpty() }
     val cleanSummary = candidate.summary.trim().takeIf { it.isNotEmpty() && it != cleanTitle }
     return ExtractedDocumentMetadata(
         title = cleanTitle,
@@ -98,13 +103,11 @@ private suspend fun fetchCrossrefMetadata(
     doi: String,
     publicWebFetcher: PublicWebFetcher,
 ): ExtractedDocumentMetadata? {
-    val url = "https://api.crossref.org/works/${encodeDoiPath(doi)}"
+    val encodedPath = encodeDoiUrlPath(doi) ?: return null
+    val url = "https://api.crossref.org/works/$encodedPath"
     val json = publicWebFetcher.fetchJson(url).getOrNull() ?: return null
     return parseCrossrefWorkJson(json)
 }
-
-private fun encodeDoiPath(doi: String): String =
-    doi.split('/').joinToString("/") { segment -> encodeQueryValue(segment) }
 
 private fun seedIdentifiersFromSourceUrl(
     meta: ExtractedDocumentMetadata,

@@ -50,8 +50,28 @@ pub(super) fn parse_stream_at(bytes: &[u8], abs_kw: usize, dict_start: usize) ->
     };
     let raw = &bytes[data_start..data_start + end_rel];
     let next_offset = data_start + end_rel + b"endstream".len();
-    let dict = &bytes[dict_start..abs_kw];
+    let dict = trim_dict_to_object_boundary(&bytes[dict_start..abs_kw]);
     StreamParseAt::Found { stream: PdfRawStream { dict, raw }, next_offset }
+}
+
+fn rfind_pdf_keyword_end(slice: &[u8], keyword: &[u8]) -> Option<usize> {
+    let mut end = slice.len();
+    while let Some(pos) = memchr::memmem::rfind(&slice[..end], keyword) {
+        let after = pos + keyword.len();
+        let before_ok = pos == 0 || (is_pdf_delimiter(slice[pos - 1]) && slice[pos - 1] != b'/');
+        let after_ok = after == slice.len() || is_pdf_delimiter(slice[after]);
+        if before_ok && after_ok {
+            return Some(after);
+        }
+        end = pos;
+    }
+    None
+}
+
+pub(super) fn trim_dict_to_object_boundary(raw_dict: &[u8]) -> &[u8] {
+    let after_endobj = rfind_pdf_keyword_end(raw_dict, b"endobj").unwrap_or(0);
+    let after_endstream = rfind_pdf_keyword_end(raw_dict, b"endstream").unwrap_or(0);
+    &raw_dict[after_endobj.max(after_endstream)..]
 }
 
 /// Iterator over raw `stream`..`endstream` blocks in a PDF byte slice with bounded stream inspection.

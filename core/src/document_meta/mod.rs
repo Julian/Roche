@@ -23,7 +23,8 @@ pub use self::{
     },
     pdf::{
         LayoutLine, PdfMetadataExtraction, extract_pdf_metadata,
-        extract_pdf_metadata_with_front_text, extract_pdf_pages_lines,
+        extract_pdf_metadata_with_front_text, extract_pdf_metadata_with_options,
+        extract_pdf_pages_lines,
     },
     title::{is_auxiliary_document_title, is_placeholder_entry_title},
     verify::{
@@ -46,6 +47,12 @@ pub struct ExtractedDocumentMetadata {
 }
 
 impl ExtractedDocumentMetadata {
+    /// Formats `published_at` as a UTC RFC 3339 whole-seconds timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+    #[must_use]
+    pub fn published_at_iso(&self) -> Option<String> {
+        self.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+    }
+
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.title.is_none()
@@ -217,16 +224,21 @@ I have not checked most of the details.
         assert_eq!(split_author_names("by 🎉 Alice Smith"), vec!["🎉 Alice Smith"]);
         let _ = extract_metadata_from_plain_text("a🎉\nAbstract🎉\n🎉x\nBody text line.");
 
-        // Crossref titles containing JATS/HTML inline tags must be stripped cleanly
+        // Crossref titles containing JATS/HTML inline tags and entities must be cleaned safely
         let json = r#"{
             "message": {
                 "DOI": "10.1000/jats-title",
-                "title": ["Study of <italic>o(n log n)</italic> <sub>2</sub> bounds"],
+                "title": ["Study of <italic>o(n log n)</italic> &amp; <sub>2</sub> bounds"],
+                "abstract": "<jats:p>We prove x &lt; y &amp; &lt;script&gt; stays text &#x2014; QED.</jats:p>",
                 "published": {"date-parts": [[2025, 6, 1]]}
             }
         }"#;
         let meta = parse_crossref_work_json(json).unwrap();
-        assert_eq!(meta.title.as_deref(), Some("Study of o(n log n) 2 bounds"));
+        assert_eq!(meta.title.as_deref(), Some("Study of o(n log n) & 2 bounds"));
+        assert_eq!(
+            meta.summary.as_deref(),
+            Some("We prove x < y & <script> stays text \u{2014} QED.")
+        );
         assert_eq!(meta.release_year, Some(2025));
     }
 

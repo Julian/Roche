@@ -6,7 +6,7 @@ use crate::{
         collapse_whitespace, extract_all_arxiv_ids_from_text, extract_all_dois_from_text,
         extract_doi_from_text,
         heuristics::{is_junk_pdf_author, is_junk_pdf_title},
-        parse_publication_date_str,
+        is_placeholder_entry_title, parse_publication_date_str,
     },
     xml_util::{decode_entity, decode_text, find_non_empty_attr},
 };
@@ -91,12 +91,15 @@ pub(super) fn extract_xmp_packet(bytes: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes[start..end]).into_owned())
 }
 
-pub(super) fn parse_xmp_metadata(xmp: &str, out: &mut PdfInfoAndXmp) {
+pub(super) fn parse_xmp_metadata(xmp: &str, source_url: Option<&str>, out: &mut PdfInfoAndXmp) {
     let collected = parse_xmp_fields(xmp);
 
     if let Some(val) = collected.title_items.into_iter().next() {
         let clean = collapse_whitespace(&val);
-        if !clean.is_empty() && !is_junk_pdf_title(&clean) {
+        if !clean.is_empty()
+            && !is_junk_pdf_title(&clean)
+            && !is_placeholder_entry_title(&clean, source_url)
+        {
             out.title = Some(clean);
         }
     }
@@ -333,7 +336,7 @@ mod tests {
         </x:xmpmeta>"#;
 
         let mut out = PdfInfoAndXmp::default();
-        parse_xmp_metadata(xmp, &mut out);
+        parse_xmp_metadata(xmp, None, &mut out);
         assert_eq!(out.title.as_deref(), Some("Types & Proofs \u{2014} Part I"));
         assert_eq!(out.authors, vec!["Alice Smith", "Bob Jones"]);
         assert_eq!(
@@ -358,7 +361,7 @@ mod tests {
             </rdf:RDF>
         </x:xmpmeta>";
         let mut out = PdfInfoAndXmp::default();
-        parse_xmp_metadata(unclosed_xmp, &mut out);
+        parse_xmp_metadata(unclosed_xmp, None, &mut out);
         assert!(out.title.is_none());
         assert_eq!(out.authors, vec!["Ada Lovelace"]);
         assert!(out.creation_date.is_some());
@@ -375,7 +378,7 @@ mod tests {
             </rdf:RDF>
         </x:xmpmeta>";
         let mut out2 = PdfInfoAndXmp::default();
-        parse_xmp_metadata(empty_first_xmp, &mut out2);
+        parse_xmp_metadata(empty_first_xmp, None, &mut out2);
         assert_eq!(out2.title.as_deref(), Some("Recovered Paper Title"));
     }
 }

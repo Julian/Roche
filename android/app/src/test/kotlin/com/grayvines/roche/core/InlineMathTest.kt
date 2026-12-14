@@ -1,6 +1,7 @@
 package com.grayvines.roche.core
 
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -43,7 +44,7 @@ class InlineMathTest {
 
         // Fractions, accents, fences
         assertEquals(
-            "Ratio a+1/b and ⟨x̃, n̂⟩",
+            "Ratio a+1/b and ⟨x̃,n̂⟩",
             stripInlineMathDelimiters(
                 """Ratio ${'$'}\frac{a+1}{b}${'$'} and ${'$'}\langle\tilde{x}, \hat{n}\rangle${'$'}"""
             ),
@@ -102,5 +103,58 @@ class InlineMathTest {
         // Unclosed, attributed, nested, or unknown tags stay literal text.
         val literal = """<sub class="x">2</sub> <sub>unclosed <Markup>"""
         assertEquals(literal, formatInlineMathAnnotated(literal).text)
+    }
+
+    @Test
+    fun `formatInlineMathAnnotated preserves combined latex scripts, italic, and bold styles`() {
+        val annotated =
+            formatInlineMathAnnotated(
+                """Field ${'$'}\mathbb{F}_2^m${'$'} and ${'$'}\mathbf{v}${'$'}"""
+            )
+        assertEquals("Field 𝔽2m and v", annotated.text)
+        assertTrue(
+            annotated.spanStyles.any {
+                it.item.baselineShift == BaselineShift.Subscript &&
+                    annotated.text.substring(it.start, it.end) == "2"
+            }
+        )
+        assertTrue(
+            annotated.spanStyles.any {
+                it.item.baselineShift == BaselineShift.Superscript &&
+                    it.item.fontStyle == FontStyle.Italic &&
+                    annotated.text.substring(it.start, it.end) == "m"
+            }
+        )
+        assertTrue(
+            annotated.spanStyles.any {
+                it.item.fontWeight == FontWeight.Bold &&
+                    annotated.text.substring(it.start, it.end) == "v"
+            }
+        )
+    }
+
+    @Test
+    fun `formatInlineMathAnnotated spaces normal-script commas, binary ops, and escaped dollars in scripts`() {
+        assertEquals(
+            "⟨x̃, n̂⟩ and lcm(a, b)",
+            formatInlineMathAnnotated(
+                    """${'$'}\langle\tilde{x}, \hat{n}\rangle${'$'} and ${'$'}\lcm(a, b)${'$'}"""
+                )
+                .text,
+        )
+        assertEquals(
+            "a × b and c ± d",
+            formatInlineMathAnnotated("""${'$'}a \times b${'$'} and ${'$'}c \pm d${'$'}""").text,
+        )
+        assertEquals("ai,j", formatInlineMathAnnotated("""${'$'}a_{i,j}${'$'}""").text)
+
+        val subDollar = formatInlineMathAnnotated("""Price <sub>\${'$'}5</sub>""")
+        assertEquals("Price \$5", subDollar.text)
+        assertTrue(
+            subDollar.spanStyles.any {
+                it.item.baselineShift == BaselineShift.Subscript &&
+                    subDollar.text.substring(it.start, it.end) == "\$5"
+            }
+        )
     }
 }

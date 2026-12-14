@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use super::{
     cmap::{PdfFontResources, collect_pdf_font_resources},
+    find_pdf_header_offset,
     stream::{
         MAX_DECOMPRESSED_STREAM_BYTES, MAX_MULTI_PAGE_STREAMS, MAX_PDF_SCAN_BYTES,
         MAX_STREAMS_TO_INSPECT, PdfStreamIter, decode_winansi_byte, find_subslice,
@@ -63,10 +64,14 @@ pub struct LayoutLine {
 /// multi-page reflow when external PDF tools are unavailable.
 #[must_use]
 pub fn extract_pdf_pages_lines(pdf_bytes: &[u8], max_pages: usize) -> Vec<Vec<LayoutLine>> {
-    if max_pages == 0 || pdf_bytes.len() < 5 || !pdf_bytes.starts_with(b"%PDF-") {
+    if max_pages == 0 {
         return Vec::new();
     }
-    let bounded = &pdf_bytes[..pdf_bytes.len().min(MAX_PDF_SCAN_BYTES)];
+    let Some(header_offset) = find_pdf_header_offset(pdf_bytes) else {
+        return Vec::new();
+    };
+    let aligned = &pdf_bytes[header_offset..];
+    let bounded = &aligned[..aligned.len().min(MAX_PDF_SCAN_BYTES)];
     let fonts = collect_pdf_font_resources(bounded);
     let max_streams = if max_pages > 1 {
         (max_pages.saturating_mul(4).saturating_add(MAX_STREAMS_TO_INSPECT))
