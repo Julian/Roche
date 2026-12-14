@@ -2929,10 +2929,12 @@ dependencies = [
 name = "roche-core"
 version = "0.1.0"
 dependencies = [
+ "ammonia",
  "anyhow",
  "chrono",
  "encoding_rs",
  "flate2",
+ "html5ever",
  "ip_network",
  "memchr",
  "percent-encoding",
@@ -2964,7 +2966,6 @@ dependencies = [
 name = "roche-server"
 version = "0.1.0"
 dependencies = [
- "ammonia",
  "anyhow",
  "arborium",
  "axum",
@@ -2980,7 +2981,6 @@ dependencies = [
  "headers",
  "hex",
  "hmac",
- "html5ever",
  "mime_guess",
  "moka",
  "open",

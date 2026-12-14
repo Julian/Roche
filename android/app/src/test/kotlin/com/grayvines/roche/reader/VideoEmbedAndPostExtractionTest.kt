@@ -23,9 +23,17 @@ class VideoEmbedAndPostExtractionTest {
             assertFalse(body.contains(forbidden), "Unexpected boilerplate '$forbidden' in: $body")
         }
 
-        // Re-sanitization preserves <figure class="video-embed"> and semantic content cleanly.
+        // Re-sanitization preserves <figure class="video-embed">, privacy/loading img attrs,
+        // and semantic content idempotently (ignoring ammonia's HashMap order for injected img
+        // metadata attributes).
         val reCleaned = sanitizeRocheHtml(body, pageUrl)
-        assertEquals(normalizeHtmlWs(body), normalizeHtmlWs(reCleaned))
+        assertEquals(
+            normalizeHtmlWs(stripAmmoniaImgMeta(body)),
+            normalizeHtmlWs(stripAmmoniaImgMeta(reCleaned)),
+        )
+        assertTrue("""referrerpolicy="no-referrer"""" in reCleaned)
+        assertTrue("""loading="lazy"""" in reCleaned)
+        assertTrue("""decoding="async"""" in reCleaned)
     }
 
     @Test
@@ -81,7 +89,62 @@ class VideoEmbedAndPostExtractionTest {
         assertTrue(promoBody.contains("register allocation"))
         assertFalse(promoBody.contains("Short promo"))
     }
+
+    @Test
+    fun `sanitizeRocheHtml and extractWebPageSnapshot neutralize MathML and annotation-xml mXSS`() {
+        val pageUrl = "https://blog.example.org/math-mxss"
+        val payloads =
+            listOf(
+                "<math><mtext><table><mglyph><style><!--</style><img src=x onerror=alert(1)></math>",
+                """<p class="math-mxss"><math><mtext><table><mglyph><style><!--</style><img src=x onerror=alert(1)></math></p>""",
+                """<math><annotation-xml encoding="text/html"><img src=x onerror=alert(1)><script>alert(2)</script></annotation-xml></math>""",
+                """<p class="math-mxss"><math><annotation-xml encoding="text/html"><img src=x onerror=alert(1)><script>alert(2)</script></annotation-xml></math></p>""",
+            )
+        for (payload in payloads) {
+            val cleaned = sanitizeRocheHtml(payload, pageUrl)
+            val extracted = extractWebPageSnapshot(payload, pageUrl).contentHtml.orEmpty()
+            for (out in listOf(cleaned, extracted)) {
+                val lower = out.lowercase()
+                assertFalse("onerror" in lower, "onerror survived: $out")
+                assertFalse("<script" in lower, "script survived: $out")
+                assertFalse("alert(" in lower, "alert survived: $out")
+                assertFalse("annotation-xml" in lower, "annotation-xml survived: $out")
+            }
+        }
+    }
+
+    @Test
+    fun `parseHtmlArticleBlocks preserves inline latex and emoji img classes and strips hidden images`() {
+        val raw =
+            """<p>Solve <img class="latex" src="https://blog.example.org/math/eq1.png" alt="x^2 + 1">.</p>""" +
+                """<p>Hi <img class="wp-smiley" src="https://blog.example.org/assets/smile.png" alt="🙂"> """ +
+                """<img class="emoji" src="https://blog.example.org/assets/wave.png" alt="👋"></p>""" +
+                """<p><img class="hidden" src="https://blog.example.org/secret1.png" alt="h1">""" +
+                """<img style="display:none" src="https://blog.example.org/secret2.png" alt="h2"></p>"""
+
+        val blocks = parseHtmlArticleBlocks(raw, "https://blog.example.org/posts/math")
+        assertTrue(blocks.filterIsInstance<ArticleBlock.ImageBlock>().isEmpty(), "blocks=$blocks")
+        assertEquals(2, blocks.size, "blocks=$blocks")
+        assertEquals(
+            "Solve <em>x<sup>2</sup> + 1</em>.",
+            (blocks[0] as ArticleBlock.Paragraph).html,
+        )
+        assertEquals("Hi 🙂 👋", (blocks[1] as ArticleBlock.Paragraph).html)
+
+        val upperFigure =
+            """<figure class="VIDEO-EMBED"><a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">""" +
+                """<img src="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" alt="Demo"></a>""" +
+                """<figcaption><a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">Watch on YouTube</a></figcaption></figure>"""
+        val sanitized = sanitizeRocheHtml(upperFigure, "https://blog.example.org/posts/math")
+        assertTrue("""<figure class="video-embed">""" in sanitized, "sanitized=$sanitized")
+    }
 }
+
+private fun stripAmmoniaImgMeta(html: String): String =
+    html
+        .replace(""" referrerpolicy="no-referrer"""", "")
+        .replace(""" loading="lazy"""", "")
+        .replace(""" decoding="async"""", "")
 
 private fun normalizeHtmlWs(html: String): String =
     html.replace(HTML_WS_REGEX, " ").replace("> <", "><").trim()

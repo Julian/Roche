@@ -1,22 +1,20 @@
 use std::collections::HashMap;
 
-use roche_core::{
-    media_urls::is_valid_youtube_video_id, url_guard::resolve_and_validate_thumbnail_url,
-};
 use url::Url;
 
 use super::{
-    code_highlight::{extract_language_hint_from_element, is_supported_highlight_language},
-    html::MAX_SUMMARY_CHARS,
-    html_dom::{
+    MAX_SUMMARY_CHARS,
+    code_lang::{extract_language_hint_from_element, is_supported_highlight_language},
+    dom::{
         DomElement, DomNode, ParsedHtmlDocument, extract_first_paragraph_from_nodes,
-        extract_plain_text_excerpt, has_non_ws_text, parse_html_fragment, serialize_nodes,
-        walk_elements,
+        extract_plain_text_excerpt, has_non_ws_text, parse_html_document, parse_html_fragment,
+        serialize_nodes, walk_elements,
     },
-    html_policy::{
+    policy::{
         PROSE_CLEAN_CONTENT_TAGS, is_block_tag, is_void_tag, resolve_thumbnail_from_img_attrs,
     },
 };
+use crate::{media_urls::is_valid_youtube_video_id, url_guard::resolve_and_validate_thumbnail_url};
 
 /// Typographic styling flags lifted from stylesheet rules, semantic classes, or inline `style`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -140,11 +138,15 @@ fn element_content_score(el: &DomElement) -> usize {
     element_text_len(el).saturating_add(element_media_bonus(el))
 }
 
+const MAX_CSS_MEDIA_DEPTH: usize = 8;
+
 fn element_media_bonus(el: &DomElement) -> usize {
     let own = if el.tag == "img" {
         40
     } else if el.tag == "figure"
-        && el.attr("class").is_some_and(|c| c.split_whitespace().any(|t| t == "video-embed"))
+        && el
+            .attr("class")
+            .is_some_and(|c| c.split_whitespace().any(|t| t.eq_ignore_ascii_case("video-embed")))
     {
         80
     } else {
@@ -163,7 +165,7 @@ fn element_media_bonus(el: &DomElement) -> usize {
 /// collected, and `display: none` / `visibility: hidden` are only honored from top-level rules
 /// (never from responsive `@media` blocks).
 #[must_use]
-pub(super) fn parse_stylesheet_typographic_rules_from_dom(
+pub fn parse_stylesheet_typographic_rules_from_dom(
     doc: &ParsedHtmlDocument,
 ) -> HashMap<String, TypographicFlags> {
     let mut rules: HashMap<String, TypographicFlags> = HashMap::new();
@@ -171,7 +173,7 @@ pub(super) fn parse_stylesheet_typographic_rules_from_dom(
         if el.tag == "style" {
             let css = el.plain_text();
             if !css.trim().is_empty() {
-                parse_css_stylesheet_into(&css, false, &mut rules);
+                parse_css_stylesheet_into(&css, &mut rules);
             }
         }
         true
@@ -179,10 +181,9 @@ pub(super) fn parse_stylesheet_typographic_rules_from_dom(
     rules
 }
 
-#[cfg(test)]
 #[must_use]
 pub fn parse_stylesheet_typographic_rules(raw_html: &str) -> HashMap<String, TypographicFlags> {
-    let doc = super::html_dom::parse_html_document(raw_html);
+    let doc = parse_html_document(raw_html);
     parse_stylesheet_typographic_rules_from_dom(&doc)
 }
 
@@ -202,12 +203,20 @@ fn strip_css_comments(css: &str) -> String {
     out
 }
 
-fn parse_css_stylesheet_into(
-    raw_css: &str,
+fn parse_css_stylesheet_into(raw_css: &str, out: &mut HashMap<String, TypographicFlags>) {
+    let cleaned = strip_css_comments(raw_css);
+    parse_cleaned_css_into(&cleaned, false, 0, out);
+}
+
+fn parse_cleaned_css_into(
+    cleaned: &str,
     inside_media: bool,
+    depth: usize,
     out: &mut HashMap<String, TypographicFlags>,
 ) {
-    let cleaned = strip_css_comments(raw_css);
+    if depth >= MAX_CSS_MEDIA_DEPTH {
+        return;
+    }
     let bytes = cleaned.as_bytes();
     let mut i = 0usize;
 
@@ -231,7 +240,7 @@ fn parse_css_stylesheet_into(
         }
         let header = cleaned[header_start..i].trim();
         let body_start = i + 1;
-        let Some(body_end) = find_matching_brace(&cleaned, i) else {
+        let Some(body_end) = find_matching_brace(cleaned, i) else {
             break;
         };
         let body = &cleaned[body_start..body_end];
@@ -240,7 +249,7 @@ fn parse_css_stylesheet_into(
         if header.starts_with('@') {
             let header_lower = header.to_ascii_lowercase();
             if header_lower.starts_with("@media") && !header_lower.contains("print") {
-                parse_css_stylesheet_into(body, true, out);
+                parse_cleaned_css_into(body, true, depth + 1, out);
             }
             continue;
         }
@@ -489,24 +498,44 @@ pub(super) struct PreprocessedHtml {
     pub(super) plain_text_fallback: Option<String>,
 }
 
-/// Parses an HTML fragment via `html5ever`, lifts safe typographic `style`/`class` attributes into
-/// semantic HTML elements (`<em>`, `<strong>`, `<u>`, `<s>`, `<code>`, `<sup>`, `<sub>`,
-/// `<small>`), and rewrites recognized video embeds.
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)]
+pub(super) struct PreprocessDomOptions {
+    pub(super) extract_article: bool,
+    pub(super) find_first_image: bool,
+    pub(super) extract_summary_fallbacks: bool,
+    pub(super) preserve_img_class: bool,
+}
+
+#[derive(Clone, Copy)]
+struct TransformConfig<'a> {
+    css_rules: &'a HashMap<String, TypographicFlags>,
+    preserve_img_class: bool,
+}
+
+/// Parses an HTML fragment via `html5ever`, lifts typographic styles/classes into semantic HTML
+/// elements, and rewrites recognized video embeds.
 ///
 /// The returned HTML must still be passed through the final `ammonia` sanitizer pass.
 #[cfg(test)]
 #[must_use]
-pub fn preprocess_semantic_html(
+fn preprocess_semantic_html(
     raw_html: &str,
     css_rules: &HashMap<String, TypographicFlags>,
     extract_article: bool,
 ) -> String {
     let nodes = if extract_article {
-        super::html_dom::parse_html_document(raw_html).into_body_children()
+        parse_html_document(raw_html).into_body_children()
     } else {
         parse_html_fragment(raw_html)
     };
-    preprocess_parsed_dom(nodes, css_rules, extract_article, None, false, false).html
+    preprocess_parsed_dom(
+        nodes,
+        css_rules,
+        None,
+        PreprocessDomOptions { extract_article, ..PreprocessDomOptions::default() },
+    )
+    .html
 }
 
 /// Fast-path fragment preprocessor for [`super::HtmlSanitizer::clean_with_base`]: skips DOM parsing
@@ -520,11 +549,32 @@ pub(super) fn preprocess_semantic_fragment(raw_html: &str, base_url: Option<&Url
         && !contains_ascii_case_insensitive(raw_html, b"<iframe")
         && !contains_ascii_case_insensitive(raw_html, b"<lite-youtube")
         && !contains_ascii_case_insensitive(raw_html, b"<lite-vimeo")
+        && !contains_ascii_case_insensitive(raw_html, b"<annotation")
     {
         return raw_html.to_owned();
     }
     let root = parse_html_fragment(raw_html);
-    preprocess_parsed_dom(root, &HashMap::new(), false, base_url, false, false).html
+    preprocess_parsed_dom(root, &HashMap::new(), base_url, PreprocessDomOptions::default()).html
+}
+
+/// Full fragment preprocessor for reader DOM pipelines that are not followed by `ammonia`: always
+/// strips clean-content container tags (`<script>`, `<style>`, `<noscript>`, `<template>`, `<svg>`,
+/// `<object>`, `<embed>`, `<annotation-xml>`, etc.), rewrites recognized video embeds, removes
+/// unrecognized `<iframe>` elements, preserves `<img>` `class` attributes for downstream inline
+/// LaTeX/emoji detection, and lifts semantic styles/classes.
+#[must_use]
+pub(super) fn preprocess_reader_fragment(raw_html: &str, base_url: Option<&Url>) -> String {
+    if !raw_html.contains('<') {
+        return raw_html.to_owned();
+    }
+    let root = parse_html_fragment(raw_html);
+    preprocess_parsed_dom(
+        root,
+        &HashMap::new(),
+        base_url,
+        PreprocessDomOptions { preserve_img_class: true, ..PreprocessDomOptions::default() },
+    )
+    .html
 }
 
 /// Runs semantic HTML rewriting, optional readability extraction, thumbnail discovery, and
@@ -534,33 +584,32 @@ pub(super) fn preprocess_semantic_fragment(raw_html: &str, base_url: Option<&Url
 pub(super) fn preprocess_parsed_dom(
     mut root: Vec<DomNode>,
     css_rules: &HashMap<String, TypographicFlags>,
-    extract_article: bool,
     base_url: Option<&Url>,
-    find_first_image: bool,
-    extract_summary_fallbacks: bool,
+    options: PreprocessDomOptions,
 ) -> PreprocessedHtml {
     strip_clean_content_tags(&mut root);
-    if extract_article {
+    if options.extract_article {
         strip_page_boilerplate(&mut root, false);
     }
     rewrite_video_embeds(&mut root, base_url);
-    if extract_article {
+    if options.extract_article {
         root = select_primary_article_container(root);
     }
     let first_thumbnail =
-        find_first_image.then(|| find_first_thumbnail_in_dom(&root, base_url)).flatten();
+        options.find_first_image.then(|| find_first_thumbnail_in_dom(&root, base_url)).flatten();
+    let config = TransformConfig { css_rules, preserve_img_class: options.preserve_img_class };
     let mut transformed = Vec::with_capacity(root.len());
     for node in root {
         transform_node(
             node,
-            css_rules,
+            config,
             TypographicFlags::default(),
             AncestorContext::default(),
             None,
             &mut transformed,
         );
     }
-    let (first_paragraph, plain_text_fallback) = if extract_summary_fallbacks {
+    let (first_paragraph, plain_text_fallback) = if options.extract_summary_fallbacks {
         let first_p = extract_first_paragraph_from_nodes(&transformed);
         let fallback = if first_p.is_none() {
             let excerpt = extract_plain_text_excerpt(&transformed, MAX_SUMMARY_CHARS);
@@ -629,28 +678,20 @@ struct RecognizedVideoEmbed {
 }
 
 fn rewrite_video_embeds(nodes: &mut Vec<DomNode>, base_url: Option<&Url>) {
-    let mut idx = 0usize;
-    while idx < nodes.len() {
-        let should_handle = matches!(
-            &nodes[idx],
-            DomNode::Element(el) if matches!(el.tag.as_str(), "iframe" | "lite-youtube" | "lite-vimeo")
-        );
-        if should_handle {
-            if let DomNode::Element(el) = &nodes[idx]
-                && let Some(embed) = recognize_video_embed(el, base_url)
-            {
-                nodes[idx] = DomNode::Element(build_video_embed_figure(embed));
-                idx += 1;
-            } else {
-                nodes.remove(idx);
+    nodes.retain_mut(|node| {
+        let DomNode::Element(el) = node else {
+            return true;
+        };
+        if matches!(el.tag.as_str(), "iframe" | "lite-youtube" | "lite-vimeo") {
+            if let Some(embed) = recognize_video_embed(el, base_url) {
+                *el = build_video_embed_figure(embed);
+                return true;
             }
-            continue;
+            return false;
         }
-        if let DomNode::Element(el) = &mut nodes[idx] {
-            rewrite_video_embeds(&mut el.children, base_url);
-        }
-        idx += 1;
-    }
+        rewrite_video_embeds(&mut el.children, base_url);
+        true
+    });
 }
 
 fn recognize_video_embed(el: &DomElement, base_url: Option<&Url>) -> Option<RecognizedVideoEmbed> {
@@ -1190,32 +1231,39 @@ fn normalize_pre_code_children(children: &mut [DomNode], pre_lang: Option<&str>)
     }
 }
 
-fn preserved_class_for_element(el: &DomElement, own_code_lang: Option<&str>) -> Option<String> {
+fn preserved_class_for_element(
+    el: &DomElement,
+    own_code_lang: Option<&str>,
+    preserve_img_class: bool,
+) -> Option<String> {
     match el.tag.as_str() {
         "figure" => el.attr("class").and_then(|c| {
-            if c.split_whitespace().any(|t| t == "video-embed") {
+            if c.split_whitespace().any(|t| t.eq_ignore_ascii_case("video-embed")) {
                 Some("video-embed".to_owned())
-            } else if c.split_whitespace().any(|t| t == "paper-equation") {
+            } else if c.split_whitespace().any(|t| t.eq_ignore_ascii_case("paper-equation")) {
                 Some("paper-equation".to_owned())
             } else {
                 None
             }
         }),
         "span"
-            if el
-                .attr("class")
-                .is_some_and(|c| c.split_whitespace().any(|t| t == "paper-eqno")) =>
+            if el.attr("class").is_some_and(|c| {
+                c.split_whitespace().any(|t| t.eq_ignore_ascii_case("paper-eqno"))
+            }) =>
         {
             Some("paper-eqno".to_owned())
         }
         "code" => own_code_lang.map(|lang| format!("language-{lang}")),
+        "img" if preserve_img_class => {
+            el.attr("class").map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned)
+        }
         _ => None,
     }
 }
 
 fn transform_node(
     node: DomNode,
-    css_rules: &HashMap<String, TypographicFlags>,
+    config: TransformConfig<'_>,
     inherited: TypographicFlags,
     ctx: AncestorContext,
     inherited_code_lang: Option<&str>,
@@ -1226,7 +1274,7 @@ fn transform_node(
         return;
     };
 
-    let own = resolve_element_flags(&el, css_rules);
+    let own = resolve_element_flags(&el, config.css_rules);
     if own.hidden == Some(true) {
         return;
     }
@@ -1248,7 +1296,8 @@ fn transform_node(
     let mut effective = inherited;
     effective.merge_over(own);
 
-    let preserved_class = preserved_class_for_element(&el, own_code_lang.as_deref());
+    let preserved_class =
+        preserved_class_for_element(&el, own_code_lang.as_deref(), config.preserve_img_class);
 
     el.remove_attrs(&[
         "class",
@@ -1292,14 +1341,7 @@ fn transform_node(
         // down to leaf blocks rather than emitting invalid `<em><p>...</p></em>`.
         let mut new_children = Vec::with_capacity(el.children.len());
         for child in el.children {
-            transform_node(
-                child,
-                css_rules,
-                effective,
-                next_ctx,
-                next_code_lang,
-                &mut new_children,
-            );
+            transform_node(child, config, effective, next_ctx, next_code_lang, &mut new_children);
         }
         el.children = new_children;
         out.push(DomNode::Element(el));
@@ -1313,7 +1355,7 @@ fn transform_node(
     for child in el.children {
         transform_node(
             child,
-            css_rules,
+            config,
             TypographicFlags::default(),
             child_ctx,
             next_code_lang,
@@ -1484,5 +1526,65 @@ mod tests {
         assert!(out.contains("<strong><em>both</em></strong>"));
         assert!(out.contains("<s>removed</s>"));
         assert!(!out.contains("secret"));
+    }
+
+    #[test]
+    fn test_parse_stylesheet_caps_deeply_nested_media_without_stack_overflow() {
+        let nesting = 20_000usize;
+        let mut css = String::with_capacity(nesting * 8 + 128);
+        for _ in 0..nesting {
+            css.push_str("@media{");
+        }
+        css.push_str(".too-deep { font-style: italic; }");
+        for _ in 0..nesting {
+            css.push('}');
+        }
+        css.push_str("/* trailing comment */ .after-deep { font-weight: 700; }");
+        let html = format!("<html><head><style>{css}</style></head><body></body></html>");
+
+        let started = std::time::Instant::now();
+        let rules = parse_stylesheet_typographic_rules(&html);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "deeply nested @media CSS parsing took {:?}",
+            started.elapsed()
+        );
+        assert!(!rules.contains_key("too-deep"));
+        assert_eq!(rules.get("after-deep").and_then(|f| f.bold), Some(true));
+    }
+
+    #[test]
+    fn test_rewrite_video_embeds_handles_many_sibling_untrusted_iframes_linearly() {
+        let count = 10_000usize;
+        let mut html = String::with_capacity(count * 40 + 128);
+        for _ in 0..count {
+            html.push_str(r#"<iframe src="https://evil.example/ad"></iframe>"#);
+        }
+        html.push_str(r#"<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>"#);
+
+        let started = std::time::Instant::now();
+        let out = preprocess_semantic_html(&html, &HashMap::new(), false);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "rewriting {count} sibling iframes took {:?}",
+            started.elapsed()
+        );
+        assert!(!out.contains("<iframe"));
+        assert!(!out.contains("evil.example"));
+        assert!(out.contains(r#"<figure class="video-embed">"#));
+        assert!(out.contains("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    }
+
+    #[test]
+    fn test_preserved_classes_match_ascii_case_insensitively() {
+        let html = concat!(
+            r#"<figure class="VIDEO-EMBED extra"><img src="https://example.org/p.jpg" alt="p"></figure>"#,
+            r#"<figure class="PAPER-EQUATION"><math><mi>x</mi></math><span class="PAPER-EQNO">(1)</span></figure>"#,
+        );
+        let out = preprocess_semantic_html(html, &HashMap::new(), false);
+        assert!(out.contains(r#"<figure class="video-embed">"#), "got: {out}");
+        assert!(out.contains(r#"<figure class="paper-equation">"#), "got: {out}");
+        assert!(out.contains(r#"<span class="paper-eqno">(1)</span>"#), "got: {out}");
+        assert!(!out.contains("extra"), "unlisted class leaked: {out}");
     }
 }

@@ -17,12 +17,10 @@ internal data class ValidatedArticleImg(
 )
 
 internal fun parsePreprocessedHtmlBody(rawHtml: String, baseUrl: String? = null): Element {
-    val doc = Jsoup.parseBodyFragment(rawHtml, baseUrl.orEmpty())
+    val preprocessed = preprocessSemanticHtmlFragment(rawHtml, baseUrl)
+    val doc = Jsoup.parseBodyFragment(preprocessed, baseUrl.orEmpty())
     doc.outputSettings().prettyPrint(false)
     val body = doc.body()
-    rewriteVideoEmbeds(body, baseUrl.orEmpty())
-    body.select(STRIPPED_MEDIA_QUERY).remove()
-    liftSemanticStylesAndClasses(body)
     synthesizeFootnoteIds(body, baseUrl)
     val knownIds = collectLocalAnchorIds(body)
     transformInlineImages(body, baseUrl)
@@ -1032,8 +1030,6 @@ private const val DOUBLE_BR_HTML = "<br><br>"
 internal const val BR_XHTML = "<br/>"
 internal const val DOUBLE_BR_XHTML = "<br/><br/>"
 
-private const val STRIPPED_MEDIA_QUERY =
-    "svg, iframe, script, style, noscript, template, object, embed"
 private const val STRIPPED_INLINE_MEDIA_QUERY =
     "img, figure, svg, iframe, script, style, noscript, template, object, embed"
 private const val INLINE_UNWRAP_CONTAINERS_QUERY =

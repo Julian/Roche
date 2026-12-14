@@ -5,6 +5,7 @@ import com.grayvines.roche.data.feeds.MAX_PARSED_FEED_ENTRIES
 import com.grayvines.roche.data.feeds.extractFeedCandidatesFromHtml
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
 import com.grayvines.roche.data.feeds.resolveRelativeUrl
+import com.grayvines.roche.reader.preprocessSemanticHtmlFragment
 import com.grayvines.roche.reader.sanitizeRocheHtml
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -229,7 +230,8 @@ class SecurityParserMathParityTest {
                     """<mo stretchy="true">≤</mo><mn>2</mn>""",
                     "</mrow>",
                     """<annotation encoding="application/x-tex">x \le 2</annotation>""",
-                    """<annotation-xml encoding="application/xhtml+xml"><p>injected</p></annotation-xml>""",
+                    """<annotation-xml encoding="application/xhtml+xml"><span>injected</span></annotation-xml>""",
+                    """<annotation-xml encoding="MathML-Content"><ci>secret_content</ci></annotation-xml>""",
                     "</semantics></math>",
                     "<textarea>secret</textarea><xmp>secret2</xmp></p>",
                 )
@@ -250,6 +252,40 @@ class SecurityParserMathParityTest {
         assertFalse("99999em" in cleanedBare, "cleanedBare=$cleanedBare")
         assertFalse("evil" in cleanedBare, "cleanedBare=$cleanedBare")
         assertFalse("9999" in cleanedBare, "cleanedBare=$cleanedBare")
+    }
+
+    @Test
+    fun `sanitizeRocheHtml strips annotation-xml in div and neutralizes HTML5 p breakout mXSS`() {
+        val divAnnotation =
+            "<div><math><semantics><mi>x</mi>" +
+                """<annotation-xml encoding="application/xhtml+xml"><p>injected</p></annotation-xml>""" +
+                "</semantics></math></div>"
+        val cleanedDiv = sanitizeRocheHtml(divAnnotation, "https://example.org/paper")
+        assertFalse("annotation" in cleanedDiv || "injected" in cleanedDiv, "cleaned=$cleanedDiv")
+
+        val breakoutMxss =
+            "<p>Formula:<math><semantics><mi>x</mi>" +
+                """<annotation-xml encoding="application/xhtml+xml">""" +
+                "<p><img src=x onerror=alert(1)><script>alert(2)</script></p>" +
+                "</annotation-xml></semantics></math></p>"
+        val cleanedBreakout = sanitizeRocheHtml(breakoutMxss, "https://example.org/paper")
+        for (bad in listOf("onerror", "<script", "alert(", "annotation-xml")) {
+            assertFalse(bad in cleanedBreakout.lowercase(), "unexpected '$bad' in $cleanedBreakout")
+        }
+
+        val upperAnnotation =
+            "<div><math><semantics><mi>x</mi>" +
+                """<ANNOTATION-XML encoding="application/xhtml+xml"><p>upper_injected</p><script>alert(3)</script></ANNOTATION-XML>""" +
+                "</semantics></math></div>"
+        val cleanedUpper = sanitizeRocheHtml(upperAnnotation, "https://example.org/paper")
+        val preprocessedUpper =
+            preprocessSemanticHtmlFragment(upperAnnotation, "https://example.org/paper")
+        for (out in listOf(cleanedUpper, preprocessedUpper)) {
+            val lower = out.lowercase()
+            assertFalse("annotation-xml" in lower, "upper annotation-xml survived: $out")
+            assertFalse("upper_injected" in lower, "upper annotation content survived: $out")
+            assertFalse("<script" in lower || "alert(" in lower, "script survived: $out")
+        }
     }
 
     @Test

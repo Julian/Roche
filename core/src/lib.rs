@@ -11,6 +11,7 @@ pub mod external_links;
 pub mod feeds;
 pub mod hlc;
 pub mod hrw;
+pub mod html;
 pub mod html_escape;
 pub mod identity;
 pub mod identity_norm;

@@ -47,8 +47,7 @@ quick-xml = "0.42"
 # Validation
 url = { version = "2", features = ["serde"] }
 
-# HTML parsing, sanitization & server-side syntax highlighting
-ammonia = "4"
+# Server-side syntax highlighting (HTML parsing & sanitization live in roche-core)
 arborium = { version = "2.18", default-features = false, features = [
     "lang-bash",
     "lang-c",
@@ -71,7 +70,6 @@ arborium = { version = "2.18", default-features = false, features = [
     "lang-xml",
     "lang-yaml",
 ] }
-html5ever = "0.40"
 
 # Utilities
 encoding_rs = "0.8"

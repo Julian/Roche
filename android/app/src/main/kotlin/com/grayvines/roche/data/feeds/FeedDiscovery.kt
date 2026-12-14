@@ -51,9 +51,7 @@ import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.inferContentType
-import com.grayvines.roche.reader.parseStylesheetRules
-import com.grayvines.roche.reader.sanitizeRocheHtml
-import com.grayvines.roche.reader.selectArticleContainer
+import com.grayvines.roche.reader.extractRocheArticleHtml
 import java.io.File
 import java.net.URI
 import java.util.Locale
@@ -656,9 +654,7 @@ internal fun extractWebPageSnapshot(
             ?.takeIf { isSyncablePublicUrl(it) }
     val bodyHtml =
         if (includeBodyHtml) {
-            val cssRules = parseStylesheetRules(doc)
-            val container = selectArticleContainer(doc)
-            sanitizeRocheHtml(container.html(), pageUrl, cssRules)
+            extractRocheArticleHtml(rawHtml, pageUrl)
                 .takeIf { it.isNotBlank() }
                 ?.take(MAX_SQLITE_HTML_CHARS)
         } else {
