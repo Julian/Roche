@@ -149,6 +149,7 @@ internal constructor(
         val clockMs: () -> Long,
         val serverConnectivity: ServerConnectivityState,
         val localPeerIdProvider: suspend () -> String,
+        val beforeSnapshotLoad: (suspend () -> Unit)? = null,
     )
 
     private class CoreGraph(
@@ -182,6 +183,7 @@ internal constructor(
                     isVpnActive = networkTierProvider::isVpnTransportActive,
                     clockMs = clockMs,
                 ),
+            beforeSnapshotLoad: (suspend () -> Unit)? = null,
         ): RocheRepository {
             require(catalogStore == null || catalogStore.writeLock === database.writeLock) {
                 "CatalogStore must share database.writeLock"
@@ -202,6 +204,7 @@ internal constructor(
                     clockMs = clockMs,
                     serverConnectivity = serverConnectivity,
                     localPeerIdProvider = settings::currentLocalPeerId,
+                    beforeSnapshotLoad = beforeSnapshotLoad,
                 )
             return assembleRepositories(inputs, createCoreGraph(inputs))
         }
@@ -251,7 +254,13 @@ internal constructor(
         }
 
         private fun assembleRepositories(inputs: GraphInputs, core: CoreGraph): RocheRepository {
-            val snapshotStream = WorkspaceSnapshotStream(inputs.database, core.catalog, core.sync)
+            val snapshotStream =
+                WorkspaceSnapshotStream(
+                    database = inputs.database,
+                    catalog = core.catalog,
+                    syncManager = core.sync,
+                    beforeSnapshotLoad = inputs.beforeSnapshotLoad,
+                )
             val inbox =
                 InboxRepository(
                     database = inputs.database,

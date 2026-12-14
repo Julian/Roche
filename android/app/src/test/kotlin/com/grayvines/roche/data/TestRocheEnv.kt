@@ -58,6 +58,7 @@ fun mockRepository(
     albumStreamingResolver: AlbumStreamingResolver? = null,
     thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache(cacheDir),
     maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
+    beforeSnapshotLoad: (suspend () -> Unit)? = null,
 ): RocheRepository =
     RocheRepository.create(
         database = database,
@@ -70,6 +71,7 @@ fun mockRepository(
         albumStreamingResolver = albumStreamingResolver,
         thumbnailDiskCache = thumbnailDiskCache,
         maxOfflineCacheBytes = maxOfflineCacheBytes,
+        beforeSnapshotLoad = beforeSnapshotLoad,
     )
 
 @OptIn(ExperimentalCoroutinesApi::class)
