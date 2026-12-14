@@ -6,7 +6,10 @@ use crate::{
     boards::merge_discussions_json_arrays,
     document_meta::is_placeholder_entry_title,
     domain::{EntryKind, InboxState},
-    hlc::{clamp_incoming_timestamp, clamp_incoming_timestamp_opt},
+    hlc::{
+        clamp_incoming_timestamp, clamp_incoming_timestamp_iso, clamp_incoming_timestamp_opt,
+        compare_hlc, epoch_millis_to_utc,
+    },
     identity_norm::strip_album_edition_suffix,
 };
 
@@ -18,7 +21,7 @@ use crate::{
 /// idempotent no-ops unless an entity defines an explicit equal-HLC join.
 #[must_use]
 pub fn lww_incoming_wins(incoming_hlc: &str, existing_hlc: &str) -> bool {
-    incoming_hlc > existing_hlc
+    compare_hlc(incoming_hlc, existing_hlc).is_gt()
 }
 
 /// Delete-biased tombstone dominance check: returns `true` when `tombstone_hlc` suppresses or
@@ -29,6 +32,24 @@ pub fn lww_incoming_wins(incoming_hlc: &str, existing_hlc: &str) -> bool {
 #[must_use]
 pub fn tombstone_beats_record(tombstone_hlc: &str, record_hlc: &str) -> bool {
     !lww_incoming_wins(record_hlc, tombstone_hlc)
+}
+
+/// Returns `true` when an incoming sync record carrying `incoming_hlc` should overwrite a local
+/// row carrying `local_hlc` and dirty flag `local_dirty`.
+///
+/// Blank/absent `local_hlc` always yields `true`; dirty local rows require strict LWW superiority
+/// (`incoming > local`), whereas clean local rows accept same-HLC server echoes (`incoming >= local`).
+#[must_use]
+pub fn should_incoming_win_hlc(
+    incoming_hlc: &str,
+    local_hlc: Option<&str>,
+    local_dirty: bool,
+) -> bool {
+    let Some(local) = local_hlc.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let cmp = compare_hlc(incoming_hlc, local);
+    if local_dirty { cmp.is_gt() } else { cmp.is_ge() }
 }
 
 /// Pure value representation of an entry's reader/inbox state for CRDT merging.
@@ -43,7 +64,7 @@ pub struct EntryStateSnapshot {
 
 /// Clamps an incoming progress ratio into `[0.0, 1.0]`, replacing non-finite values with `0.0`.
 #[must_use]
-const fn clamp_progress(raw: f64) -> f64 {
+pub const fn clamp_progress(raw: f64) -> f64 {
     if raw.is_finite() { raw.clamp(0.0, 1.0) } else { 0.0 }
 }
 
@@ -62,12 +83,13 @@ pub fn resolve_merged_entry_state(
 ) -> EntryStateSnapshot {
     let ex_progress = clamp_progress(existing.progress);
     let inc_progress = clamp_progress(incoming.progress);
+    let ex_inter = existing.interaction_updated_at.map(|ts| ts.trunc_subsecs(3));
     let inc_inter = clamp_incoming_timestamp_opt(incoming.interaction_updated_at, now)
         .map(|ts| ts.trunc_subsecs(3));
     let inc_read_at = clamp_incoming_timestamp_opt(incoming.read_at, now);
 
     let (inbox_state, raw_read_at, progress, interaction_updated_at, hlc) =
-        match incoming.hlc.as_str().cmp(existing.hlc.as_str()) {
+        match compare_hlc(incoming.hlc.as_str(), existing.hlc.as_str()) {
             Ordering::Greater => {
                 (incoming.inbox_state, inc_read_at, inc_progress, inc_inter, incoming.hlc.clone())
             }
@@ -75,7 +97,7 @@ pub fn resolve_merged_entry_state(
                 join_inbox_state(existing.inbox_state, incoming.inbox_state),
                 existing.read_at.max(inc_read_at),
                 ex_progress.max(inc_progress),
-                existing.interaction_updated_at.max(inc_inter),
+                ex_inter.max(inc_inter),
                 existing.hlc.clone(),
             ),
             Ordering::Less => (
@@ -97,7 +119,7 @@ pub fn resolve_merged_entry_state(
 
 /// Monotonic join over `InboxState` (`Dismissed > Unread > None`).
 #[must_use]
-const fn join_inbox_state(a: InboxState, b: InboxState) -> InboxState {
+pub const fn join_inbox_state(a: InboxState, b: InboxState) -> InboxState {
     if matches!(a, InboxState::Dismissed) || matches!(b, InboxState::Dismissed) {
         InboxState::Dismissed
     } else if matches!(a, InboxState::Unread) || matches!(b, InboxState::Unread) {
@@ -197,7 +219,7 @@ pub fn resolve_merged_board_item_state(
     let inc_updated = clamp_incoming_timestamp(incoming.updated_at, now);
     let last_seen_in_snapshot_at = existing.last_seen_in_snapshot_at.max(inc_last_seen);
 
-    match incoming.hlc.as_str().cmp(existing.hlc.as_str()) {
+    match compare_hlc(incoming.hlc.as_str(), existing.hlc.as_str()) {
         Ordering::Greater => BoardItemStateSnapshot {
             seen_at: inc_seen,
             dismissed_at: inc_dismissed,
@@ -269,7 +291,7 @@ pub fn stamp_entry_edited_hlc(metadata_json: &str, hlc: &str) -> String {
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        if prev.is_none_or(|p| trimmed > p) {
+        if prev.is_none_or(|p| compare_hlc(trimmed, p).is_gt()) {
             obj.insert(
                 ENTRY_EDITED_HLC_META_KEY.to_owned(),
                 serde_json::Value::String(trimmed.to_owned()),
@@ -307,7 +329,7 @@ pub fn merge_entry_metadata_json(
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 if let Some(inc_s) = inc_val
-                    && cur_val.is_none_or(|cur_s| inc_s > cur_s)
+                    && cur_val.is_none_or(|cur_s| compare_hlc(inc_s, cur_s).is_gt())
                 {
                     cur_obj.insert(k.clone(), serde_json::Value::String(inc_s.to_owned()));
                 }
@@ -403,6 +425,346 @@ pub fn rewrite_ordering_after_merge(
         }
     }
     out
+}
+
+/// ISO-8601 string representation of [`BoardItemStateSnapshot`] for FFI callers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardItemStateIsoSnapshot {
+    pub seen_at: Option<String>,
+    pub dismissed_at: Option<String>,
+    pub last_seen_in_snapshot_at: String,
+    pub updated_at: String,
+    pub hlc: String,
+}
+
+/// ISO-8601 string representation of [`EntryStateSnapshot`] for FFI callers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntryStateIsoSnapshot {
+    pub inbox_state: InboxState,
+    pub read_at: Option<String>,
+    pub progress: f64,
+    pub interaction_updated_at: Option<String>,
+    pub hlc: String,
+}
+
+fn parse_rfc3339_utc(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(trimmed).ok().map(|dt| dt.with_timezone(&Utc))
+}
+
+fn parse_rfc3339_utc_opt(raw: Option<&str>) -> Option<DateTime<Utc>> {
+    raw.and_then(parse_rfc3339_utc)
+}
+
+fn format_preserving_iso(
+    chosen: DateTime<Utc>,
+    candidates: &[(Option<DateTime<Utc>>, Option<&str>)],
+) -> String {
+    for &(parsed, raw) in candidates {
+        if parsed == Some(chosen)
+            && let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty())
+        {
+            return trimmed.to_owned();
+        }
+    }
+    chosen.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn merge_max_iso_opt(
+    ex_parsed: Option<DateTime<Utc>>,
+    ex_raw: Option<&str>,
+    inc_parsed: Option<DateTime<Utc>>,
+    inc_raw: Option<&str>,
+    merged_core: Option<DateTime<Utc>>,
+    now_ms: i64,
+) -> Option<String> {
+    let ex_clean = ex_raw.map(str::trim).filter(|s| !s.is_empty());
+    let inc_clamped = inc_raw.and_then(|s| clamp_incoming_timestamp_iso(s, now_ms));
+    match (ex_parsed, inc_parsed) {
+        (Some(_), Some(_)) => merged_core
+            .map(|dt| format_preserving_iso(dt, &[(ex_parsed, ex_raw), (inc_parsed, inc_raw)])),
+        (Some(_), None) => ex_clean.map(str::to_owned),
+        (None, Some(_)) => inc_clamped,
+        (None, None) => match (ex_clean, inc_clamped) {
+            (Some(a), Some(b)) => Some(if a >= b.as_str() { a.to_owned() } else { b }),
+            (Some(a), None) => Some(a.to_owned()),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        },
+    }
+}
+
+/// ISO-8601 string wrapper over [`resolve_merged_board_item_state`] for FFI callers, preserving
+/// original ISO formatting when a chosen timestamp matches an input value unchanged.
+#[must_use]
+pub fn resolve_merged_board_item_state_iso(
+    existing: Option<&BoardItemStateIsoSnapshot>,
+    incoming: &BoardItemStateIsoSnapshot,
+    now_ms: i64,
+) -> BoardItemStateIsoSnapshot {
+    let inc_seen_clamped =
+        incoming.seen_at.as_deref().and_then(|s| clamp_incoming_timestamp_iso(s, now_ms));
+    let inc_dismissed_clamped =
+        incoming.dismissed_at.as_deref().and_then(|s| clamp_incoming_timestamp_iso(s, now_ms));
+    let inc_last_seen_clamped =
+        clamp_incoming_timestamp_iso(&incoming.last_seen_in_snapshot_at, now_ms)
+            .unwrap_or_else(|| incoming.last_seen_in_snapshot_at.clone());
+    let inc_updated_clamped = clamp_incoming_timestamp_iso(&incoming.updated_at, now_ms)
+        .unwrap_or_else(|| incoming.updated_at.clone());
+
+    let Some(ex) = existing else {
+        return BoardItemStateIsoSnapshot {
+            seen_at: inc_seen_clamped,
+            dismissed_at: inc_dismissed_clamped,
+            last_seen_in_snapshot_at: inc_last_seen_clamped,
+            updated_at: inc_updated_clamped,
+            hlc: incoming.hlc.clone(),
+        };
+    };
+
+    let now = epoch_millis_to_utc(now_ms);
+    let inc_seen_opt = parse_rfc3339_utc_opt(incoming.seen_at.as_deref());
+    let inc_dismissed_opt = parse_rfc3339_utc_opt(incoming.dismissed_at.as_deref());
+    let inc_last_seen_opt = parse_rfc3339_utc(&incoming.last_seen_in_snapshot_at);
+    let inc_updated_opt = parse_rfc3339_utc(&incoming.updated_at);
+
+    let ex_seen_opt = parse_rfc3339_utc_opt(ex.seen_at.as_deref());
+    let ex_dismissed_opt = parse_rfc3339_utc_opt(ex.dismissed_at.as_deref());
+    let ex_last_seen_opt = parse_rfc3339_utc(&ex.last_seen_in_snapshot_at);
+    let ex_updated_opt = parse_rfc3339_utc(&ex.updated_at);
+
+    let ex_snap = BoardItemStateSnapshot {
+        seen_at: ex_seen_opt,
+        dismissed_at: ex_dismissed_opt,
+        last_seen_in_snapshot_at: ex_last_seen_opt.unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+        updated_at: ex_updated_opt.unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+        hlc: ex.hlc.clone(),
+    };
+    let inc_snap = BoardItemStateSnapshot {
+        seen_at: inc_seen_opt,
+        dismissed_at: inc_dismissed_opt,
+        last_seen_in_snapshot_at: inc_last_seen_opt.unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+        updated_at: inc_updated_opt.unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+        hlc: incoming.hlc.clone(),
+    };
+    let merged = resolve_merged_board_item_state(&ex_snap, &inc_snap, now);
+
+    let last_seen_in_snapshot_at = merge_max_iso_opt(
+        ex_last_seen_opt,
+        Some(ex.last_seen_in_snapshot_at.as_str()),
+        inc_last_seen_opt,
+        Some(incoming.last_seen_in_snapshot_at.as_str()),
+        Some(merged.last_seen_in_snapshot_at),
+        now_ms,
+    )
+    .unwrap_or(inc_last_seen_clamped);
+
+    match compare_hlc(incoming.hlc.as_str(), ex.hlc.as_str()) {
+        Ordering::Greater => BoardItemStateIsoSnapshot {
+            seen_at: inc_seen_clamped,
+            dismissed_at: inc_dismissed_clamped,
+            last_seen_in_snapshot_at,
+            updated_at: inc_updated_clamped,
+            hlc: merged.hlc,
+        },
+        Ordering::Equal => BoardItemStateIsoSnapshot {
+            seen_at: merge_max_iso_opt(
+                ex_seen_opt,
+                ex.seen_at.as_deref(),
+                inc_seen_opt,
+                incoming.seen_at.as_deref(),
+                merged.seen_at,
+                now_ms,
+            ),
+            dismissed_at: merge_max_iso_opt(
+                ex_dismissed_opt,
+                ex.dismissed_at.as_deref(),
+                inc_dismissed_opt,
+                incoming.dismissed_at.as_deref(),
+                merged.dismissed_at,
+                now_ms,
+            ),
+            last_seen_in_snapshot_at,
+            updated_at: merge_max_iso_opt(
+                ex_updated_opt,
+                Some(ex.updated_at.as_str()),
+                inc_updated_opt,
+                Some(incoming.updated_at.as_str()),
+                Some(merged.updated_at),
+                now_ms,
+            )
+            .unwrap_or(inc_updated_clamped),
+            hlc: merged.hlc,
+        },
+        Ordering::Less => BoardItemStateIsoSnapshot {
+            seen_at: ex.seen_at.clone(),
+            dismissed_at: ex.dismissed_at.clone(),
+            last_seen_in_snapshot_at,
+            updated_at: ex.updated_at.clone(),
+            hlc: merged.hlc,
+        },
+    }
+}
+
+/// ISO-8601 string wrapper over [`resolve_merged_entry_state`] for FFI callers, handling optional
+/// existing state and preserving original ISO formatting when chosen timestamps are unchanged.
+#[must_use]
+pub fn resolve_merged_entry_state_iso(
+    existing: Option<&EntryStateIsoSnapshot>,
+    incoming: &EntryStateIsoSnapshot,
+    now_ms: i64,
+) -> EntryStateIsoSnapshot {
+    let now = epoch_millis_to_utc(now_ms);
+    let inc_read = parse_rfc3339_utc_opt(incoming.read_at.as_deref());
+    let inc_inter = parse_rfc3339_utc_opt(incoming.interaction_updated_at.as_deref());
+
+    let Some(ex) = existing else {
+        let clamped_prog = clamp_progress(incoming.progress);
+        let clamped_inter =
+            clamp_incoming_timestamp_opt(inc_inter, now).map(|ts| ts.trunc_subsecs(3));
+        let clamped_read = clamp_incoming_timestamp_opt(inc_read, now);
+        let final_read = if incoming.inbox_state == InboxState::Dismissed {
+            clamped_read.or(clamped_inter).or(Some(now))
+        } else {
+            clamped_read
+        };
+        return EntryStateIsoSnapshot {
+            inbox_state: incoming.inbox_state,
+            read_at: final_read.map(|dt| {
+                format_preserving_iso(
+                    dt,
+                    &[
+                        (inc_read, incoming.read_at.as_deref()),
+                        (inc_inter, incoming.interaction_updated_at.as_deref()),
+                    ],
+                )
+            }),
+            progress: clamped_prog,
+            interaction_updated_at: clamped_inter.map(|dt| {
+                format_preserving_iso(
+                    dt,
+                    &[(inc_inter, incoming.interaction_updated_at.as_deref())],
+                )
+            }),
+            hlc: incoming.hlc.clone(),
+        };
+    };
+
+    let ex_read = parse_rfc3339_utc_opt(ex.read_at.as_deref());
+    let ex_inter = parse_rfc3339_utc_opt(ex.interaction_updated_at.as_deref());
+
+    let ex_snap = EntryStateSnapshot {
+        inbox_state: ex.inbox_state,
+        read_at: ex_read,
+        progress: ex.progress,
+        interaction_updated_at: ex_inter,
+        hlc: ex.hlc.clone(),
+    };
+    let inc_snap = EntryStateSnapshot {
+        inbox_state: incoming.inbox_state,
+        read_at: inc_read,
+        progress: incoming.progress,
+        interaction_updated_at: inc_inter,
+        hlc: incoming.hlc.clone(),
+    };
+    let merged = resolve_merged_entry_state(&ex_snap, &inc_snap, now);
+
+    EntryStateIsoSnapshot {
+        inbox_state: merged.inbox_state,
+        read_at: merged.read_at.map(|dt| {
+            format_preserving_iso(
+                dt,
+                &[
+                    (ex_read, ex.read_at.as_deref()),
+                    (inc_read, incoming.read_at.as_deref()),
+                    (ex_inter, ex.interaction_updated_at.as_deref()),
+                    (inc_inter, incoming.interaction_updated_at.as_deref()),
+                ],
+            )
+        }),
+        progress: merged.progress,
+        interaction_updated_at: merged.interaction_updated_at.map(|dt| {
+            format_preserving_iso(
+                dt,
+                &[
+                    (ex_inter, ex.interaction_updated_at.as_deref()),
+                    (inc_inter, incoming.interaction_updated_at.as_deref()),
+                ],
+            )
+        }),
+        hlc: merged.hlc,
+    }
+}
+
+/// ISO-8601 string wrapper over [`merge_entry_state_for_duplicate_fold`] for FFI callers.
+#[must_use]
+pub fn merge_entry_state_for_duplicate_fold_iso(
+    canonical: Option<&EntryStateIsoSnapshot>,
+    duplicate: &EntryStateIsoSnapshot,
+) -> EntryStateIsoSnapshot {
+    let dup_read = parse_rfc3339_utc_opt(duplicate.read_at.as_deref());
+    let dup_inter = parse_rfc3339_utc_opt(duplicate.interaction_updated_at.as_deref());
+    let dup_snap = EntryStateSnapshot {
+        inbox_state: duplicate.inbox_state,
+        read_at: dup_read,
+        progress: duplicate.progress,
+        interaction_updated_at: dup_inter,
+        hlc: duplicate.hlc.clone(),
+    };
+    let canon_parsed = canonical.map(|c| {
+        (
+            c,
+            parse_rfc3339_utc_opt(c.read_at.as_deref()),
+            parse_rfc3339_utc_opt(c.interaction_updated_at.as_deref()),
+        )
+    });
+    let canon_snap = canon_parsed.as_ref().map(|(c, r, i)| EntryStateSnapshot {
+        inbox_state: c.inbox_state,
+        read_at: *r,
+        progress: c.progress,
+        interaction_updated_at: *i,
+        hlc: c.hlc.clone(),
+    });
+    let (inbox_state, read_at, progress, inter) =
+        merge_entry_state_for_duplicate_fold(canon_snap.as_ref(), &dup_snap);
+
+    let (canon_read_opt, canon_read_raw, canon_inter_opt, canon_inter_raw, merged_hlc) =
+        canon_parsed.map_or_else(
+            || (None, None, None, None, duplicate.hlc.clone()),
+            |(c, r, i)| {
+                (
+                    r,
+                    c.read_at.as_deref(),
+                    i,
+                    c.interaction_updated_at.as_deref(),
+                    crate::hlc::max_hlc(&c.hlc, &duplicate.hlc).to_owned(),
+                )
+            },
+        );
+
+    EntryStateIsoSnapshot {
+        inbox_state,
+        read_at: read_at.map(|dt| {
+            format_preserving_iso(
+                dt,
+                &[(canon_read_opt, canon_read_raw), (dup_read, duplicate.read_at.as_deref())],
+            )
+        }),
+        progress,
+        interaction_updated_at: inter.map(|dt| {
+            format_preserving_iso(
+                dt,
+                &[
+                    (canon_inter_opt, canon_inter_raw),
+                    (dup_inter, duplicate.interaction_updated_at.as_deref()),
+                ],
+            )
+        }),
+        hlc: merged_hlc,
+    }
 }
 
 #[cfg(test)]
@@ -592,5 +954,181 @@ mod tests {
         assert!(tombstone_beats_record(newer, older));
         assert!(tombstone_beats_record(older, older));
         assert!(!tombstone_beats_record(older, newer));
+
+        assert!(should_incoming_win_hlc(older, None, true));
+        assert!(should_incoming_win_hlc(older, Some(""), true));
+        assert!(should_incoming_win_hlc(newer, Some(older), true));
+        assert!(!should_incoming_win_hlc(older, Some(older), true));
+        assert!(should_incoming_win_hlc(older, Some(older), false));
+        assert!(!should_incoming_win_hlc(older, Some(newer), false));
+    }
+
+    #[test]
+    fn test_iso_crdt_wrappers_preserve_original_formatting_and_fold() {
+        let now_ms = 1_781_524_800_000_i64; // 2026-06-15T12:00:00Z
+        let shared = "001780000001000-0000-server".to_owned();
+        let ex_board = BoardItemStateIsoSnapshot {
+            seen_at: Some("2026-06-15T11:05:00Z".to_owned()),
+            dismissed_at: None,
+            last_seen_in_snapshot_at: "2026-06-15T11:00:00Z".to_owned(),
+            updated_at: "2026-06-15T11:05:00Z".to_owned(),
+            hlc: shared.clone(),
+        };
+        let inc_board = BoardItemStateIsoSnapshot {
+            seen_at: None,
+            dismissed_at: Some("2026-06-15T11:08:00Z".to_owned()),
+            last_seen_in_snapshot_at: "2026-06-15T11:00:00Z".to_owned(),
+            updated_at: "2026-06-15T11:08:00Z".to_owned(),
+            hlc: shared.clone(),
+        };
+        let merged_board = resolve_merged_board_item_state_iso(Some(&ex_board), &inc_board, now_ms);
+        assert_eq!(merged_board.seen_at.as_deref(), Some("2026-06-15T11:05:00Z"));
+        assert_eq!(merged_board.dismissed_at.as_deref(), Some("2026-06-15T11:08:00Z"));
+
+        let ex_entry = EntryStateIsoSnapshot {
+            inbox_state: InboxState::Dismissed,
+            read_at: Some("2026-06-15T11:50:00.000Z".to_owned()),
+            progress: 0.8,
+            interaction_updated_at: Some("2026-06-15T11:50:00.000Z".to_owned()),
+            hlc: shared.clone(),
+        };
+        let inc_entry = EntryStateIsoSnapshot {
+            inbox_state: InboxState::Unread,
+            read_at: Some("2026-06-15T11:55:00.000Z".to_owned()),
+            progress: 0.2,
+            interaction_updated_at: Some("2026-06-15T11:55:00.000Z".to_owned()),
+            hlc: shared,
+        };
+        let merged_entry = resolve_merged_entry_state_iso(Some(&ex_entry), &inc_entry, now_ms);
+        assert_eq!(merged_entry.inbox_state, InboxState::Dismissed);
+        assert!((merged_entry.progress - 0.8).abs() <= f64::EPSILON);
+        assert_eq!(merged_entry.read_at.as_deref(), Some("2026-06-15T11:55:00.000Z"));
+
+        let folded = merge_entry_state_for_duplicate_fold_iso(Some(&ex_entry), &inc_entry);
+        assert_eq!(folded.inbox_state, InboxState::Dismissed);
+        assert_eq!(folded.read_at.as_deref(), Some("2026-06-15T11:50:00.000Z"));
+        assert_eq!(folded.interaction_updated_at.as_deref(), Some("2026-06-15T11:55:00.000Z"));
+    }
+
+    #[test]
+    fn test_resolve_merged_board_item_state_iso_malformed_and_blank_timestamps() {
+        let now_ms = 1_781_524_800_000_i64; // 2026-06-15T12:00:00Z
+        let newer_hlc = "001780000002000-0000-peer-a".to_owned();
+        let stale_hlc = "001780000001000-0000-peer-b".to_owned();
+
+        let existing = BoardItemStateIsoSnapshot {
+            seen_at: Some("2026-06-15T11:05:00Z".to_owned()),
+            dismissed_at: None,
+            last_seen_in_snapshot_at: "2026-06-15T11:00:00Z".to_owned(),
+            updated_at: "2026-06-15T11:05:00Z".to_owned(),
+            hlc: newer_hlc.clone(),
+        };
+
+        // Stale HLC with malformed `last_seen_in_snapshot_at` must NEVER outrank valid existing
+        // timestamp or write `"not-a-date"` into storage.
+        let stale_malformed = BoardItemStateIsoSnapshot {
+            seen_at: None,
+            dismissed_at: Some("not-a-date".to_owned()),
+            last_seen_in_snapshot_at: "not-a-date".to_owned(),
+            updated_at: "not-a-date".to_owned(),
+            hlc: stale_hlc.clone(),
+        };
+        let merged_stale_bad =
+            resolve_merged_board_item_state_iso(Some(&existing), &stale_malformed, now_ms);
+        assert_eq!(merged_stale_bad, existing);
+
+        // Stale HLC with blank `last_seen_in_snapshot_at` must also preserve valid existing.
+        let stale_blank = BoardItemStateIsoSnapshot {
+            seen_at: None,
+            dismissed_at: None,
+            last_seen_in_snapshot_at: String::new(),
+            updated_at: String::new(),
+            hlc: stale_hlc,
+        };
+        let merged_stale_blank =
+            resolve_merged_board_item_state_iso(Some(&existing), &stale_blank, now_ms);
+        assert_eq!(merged_stale_blank, existing);
+
+        // Equal HLC with malformed `updated_at` must resolve commutatively to the valid timestamp.
+        let equal_malformed_updated = BoardItemStateIsoSnapshot {
+            seen_at: None,
+            dismissed_at: None,
+            last_seen_in_snapshot_at: "2026-06-15T11:00:00Z".to_owned(),
+            updated_at: "not-a-date".to_owned(),
+            hlc: newer_hlc.clone(),
+        };
+        let ab =
+            resolve_merged_board_item_state_iso(Some(&existing), &equal_malformed_updated, now_ms);
+        let ba =
+            resolve_merged_board_item_state_iso(Some(&equal_malformed_updated), &existing, now_ms);
+        assert_eq!(ab.updated_at, "2026-06-15T11:05:00Z");
+        assert_eq!(ab, ba);
+
+        // Equal HLC with unparseable `seen_at`/`dismissed_at` preserves raw strings consistently
+        // with `clamp_incoming_timestamp_iso` so equal-HLC echo checks do not get stuck dirty.
+        let bad_optional = BoardItemStateIsoSnapshot {
+            seen_at: Some("not-a-date".to_owned()),
+            dismissed_at: Some("also-bad".to_owned()),
+            last_seen_in_snapshot_at: "2026-06-15T11:00:00Z".to_owned(),
+            updated_at: "2026-06-15T11:05:00Z".to_owned(),
+            hlc: newer_hlc,
+        };
+        let fresh_bad = resolve_merged_board_item_state_iso(None, &bad_optional, now_ms);
+        assert_eq!(fresh_bad.seen_at.as_deref(), Some("not-a-date"));
+        assert_eq!(fresh_bad.dismissed_at.as_deref(), Some("also-bad"));
+        let echo_bad = resolve_merged_board_item_state_iso(Some(&fresh_bad), &bad_optional, now_ms);
+        assert_eq!(echo_bad, fresh_bad);
+
+        // Extreme `now_ms` values near chrono MAX_UTC, i64::MAX, and i64::MIN must never panic.
+        for extreme_ms in [8_210_298_412_799_000_i64, i64::MAX, i64::MIN] {
+            let res = resolve_merged_board_item_state_iso(Some(&existing), &existing, extreme_ms);
+            assert_eq!(res.hlc, existing.hlc);
+        }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_equal_hlc_entry_state_submillisecond_commutativity_and_idempotency() {
+        let base = Utc.with_ymd_and_hms(2026, 6, 15, 11, 50, 0).unwrap();
+        let t_micros_a = base + chrono::Duration::microseconds(123_456);
+        let t_micros_b = base + chrono::Duration::microseconds(123_789);
+        let t_millis = base + chrono::Duration::milliseconds(123);
+        let now = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
+        let hlc = "001781524200000-0001-peer-a".to_owned();
+
+        let a = EntryStateSnapshot {
+            inbox_state: InboxState::Unread,
+            read_at: None,
+            progress: 0.4,
+            interaction_updated_at: Some(t_micros_a),
+            hlc: hlc.clone(),
+        };
+        let b = EntryStateSnapshot {
+            inbox_state: InboxState::Unread,
+            read_at: None,
+            progress: 0.4,
+            interaction_updated_at: Some(t_micros_b),
+            hlc: hlc.clone(),
+        };
+
+        let ab = resolve_merged_entry_state(&a, &b, now);
+        let ba = resolve_merged_entry_state(&b, &a, now);
+        assert_eq!(ab, ba);
+        assert_eq!(ab.interaction_updated_at, Some(t_millis));
+        assert_eq!(resolve_merged_entry_state(&ab, &a, now), ab);
+        assert_eq!(resolve_merged_entry_state(&ab, &b, now), ab);
+
+        let now_ms = now.timestamp_millis();
+        let iso_a = EntryStateIsoSnapshot {
+            inbox_state: InboxState::Unread,
+            read_at: None,
+            progress: 0.4,
+            interaction_updated_at: Some("2026-06-15T11:50:00.123456Z".to_owned()),
+            hlc,
+        };
+        let iso_fresh = resolve_merged_entry_state_iso(None, &iso_a, now_ms);
+        let iso_echo = resolve_merged_entry_state_iso(Some(&iso_a), &iso_a, now_ms);
+        assert_eq!(iso_echo.interaction_updated_at.as_deref(), Some("2026-06-15T11:50:00.123Z"));
+        assert_eq!(iso_echo, iso_fresh);
     }
 }

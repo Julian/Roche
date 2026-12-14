@@ -248,27 +248,32 @@ const fn is_combining_mark(ch: char) -> bool {
     )
 }
 
-const fn fold_latin_char(ch: char) -> &'static str {
+const fn should_decompose_diacritics(ch: char) -> bool {
+    matches!(
+        ch,
+        // Latin-1 Supplement, Latin Extended-A/B, IPA Extensions, Spacing Modifier Letters
+        '\u{00C0}'..='\u{02AF}'
+            // Greek & Coptic, Cyrillic, Cyrillic Supplement
+            | '\u{0370}'..='\u{052F}'
+            // Cyrillic Extended-C, Phonetic Extensions, Latin Extended Additional, Greek Extended
+            | '\u{1C80}'..='\u{1FFF}'
+            // Angstrom sign (canonically decomposes to Latin A + combining ring)
+            | '\u{212B}'
+            // Latin Extended-C, Cyrillic Extended-B, Latin Extended-D, Latin Extended-E
+            | '\u{2C60}'..='\u{2C7F}'
+            | '\u{A640}'..='\u{A7FF}'
+            | '\u{AB30}'..='\u{AB6F}'
+    )
+}
+
+const fn fold_latin_special(ch: char) -> &'static str {
     match ch {
-        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' => "a",
-        'é' | 'è' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
-        'í' | 'ì' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
-        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o",
-        'ú' | 'ù' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
-        'ñ' | 'ń' | 'ņ' | 'ň' => "n",
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
-        'ý' | 'ÿ' | 'ŷ' => "y",
-        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => "s",
-        'ź' | 'ż' | 'ž' => "z",
-        'ł' | 'ĺ' | 'ļ' | 'ľ' => "l",
-        'ř' | 'ŕ' | 'ŗ' => "r",
-        'ď' | 'đ' | 'ð' => "d",
-        'ť' | 'ţ' | 'ŧ' | 'ț' => "t",
-        'ğ' | 'ĝ' | 'ġ' | 'ģ' => "g",
-        'ĥ' | 'ħ' => "h",
-        'ĵ' => "j",
-        'ķ' => "k",
-        'ŵ' => "w",
+        'ı' => "i",
+        'ø' => "o",
+        'ł' => "l",
+        'đ' | 'ð' => "d",
+        'ħ' => "h",
+        'ŧ' => "t",
         'ß' => "ss",
         'æ' => "ae",
         'œ' => "oe",
@@ -277,11 +282,25 @@ const fn fold_latin_char(ch: char) -> &'static str {
     }
 }
 
-/// Lowercases `raw` and folds Latin diacritics and ligatures into plain ASCII.
+fn push_folded_char(out: &mut String, ch: char) {
+    if is_combining_mark(ch) {
+        return;
+    }
+    let folded = fold_latin_special(ch);
+    if folded.is_empty() {
+        out.push(ch);
+    } else {
+        out.push_str(folded);
+    }
+}
+
+/// Lowercases `raw` and folds Latin, Greek, and Cyrillic diacritics plus common Latin ligatures
+/// (`ß` -> `"ss"`, `æ` -> `"ae"`, `œ` -> `"oe"`, `þ` -> `"th"`, `ø` -> `"o"`, `ł` -> `"l"`,
+/// `đ`/`ð` -> `"d"`).
 ///
-/// Strips Unicode combining diacritical marks (NFD), maps accented Latin characters and common
-/// ligatures (`ß` -> `"ss"`, `æ` -> `"ae"`, `œ` -> `"oe"`, `þ` -> `"th"`), and preserves
-/// non-Latin scripts and punctuation intact.
+/// Canonically decomposes Latin/Greek/Cyrillic letters to NFD and strips combining diacritical
+/// marks so `fold(NFC(s)) == fold(NFD(s))`, while keeping CJK, Japanese kana (e.g. `が`), Hangul,
+/// and punctuation intact.
 #[must_use]
 pub fn fold_latin_diacritics_lowercase(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -293,11 +312,12 @@ pub fn fold_latin_diacritics_lowercase(raw: &str) -> String {
             if is_combining_mark(lc) {
                 continue;
             }
-            let folded = fold_latin_char(lc);
-            if folded.is_empty() {
-                out.push(lc);
+            if should_decompose_diacritics(lc) {
+                unicode_normalization::char::decompose_canonical(lc, |d| {
+                    push_folded_char(&mut out, d);
+                });
             } else {
-                out.push_str(folded);
+                push_folded_char(&mut out, lc);
             }
         }
     }
@@ -342,11 +362,12 @@ pub fn strip_album_edition_suffix(title: &str) -> String {
     cur.to_owned()
 }
 
-/// Selects a canonical deterministic UUID for a catalog entry across Rust and Kotlin.
+/// Selects a canonical deterministic UUID for a catalog entry using a raw wire `kind` string,
+/// preserving unknown future `kind` wire values without coercing them to `"article"`.
 #[must_use]
-pub fn choose_deterministic_entry_id(
+pub fn choose_deterministic_entry_id_raw(
     explicit_id: Option<&str>,
-    kind: EntryKind,
+    kind_wire: &str,
     title: &str,
     creators: &[String],
     identifiers: &[EntryIdentifier],
@@ -360,7 +381,7 @@ pub fn choose_deterministic_entry_id(
             .filter(|i| i.scheme == preferred && !i.value.trim().is_empty())
             .min_by(|a, b| a.value.cmp(&b.value))
         {
-            return deterministic_catalog_entry_id(kind.as_str(), &ident.scheme, &ident.value);
+            return deterministic_catalog_entry_id(kind_wire, &ident.scheme, &ident.value);
         }
     }
     if let Some(best_ident) = identifiers
@@ -368,13 +389,9 @@ pub fn choose_deterministic_entry_id(
         .filter(|i| !i.scheme.trim().is_empty() && !i.value.trim().is_empty())
         .min_by(|a, b| a.scheme.cmp(&b.scheme).then_with(|| a.value.cmp(&b.value)))
     {
-        return deterministic_catalog_entry_id(
-            kind.as_str(),
-            &best_ident.scheme,
-            &best_ident.value,
-        );
+        return deterministic_catalog_entry_id(kind_wire, &best_ident.scheme, &best_ident.value);
     }
-    let normalized_title = if kind == EntryKind::Album {
+    let normalized_title = if kind_wire.trim().eq_ignore_ascii_case("album") {
         strip_album_edition_suffix(title)
     } else {
         title.trim().to_owned()
@@ -385,11 +402,25 @@ pub fn choose_deterministic_entry_id(
             format!("{}\0{}", primary_creator.to_lowercase(), normalized_title.to_lowercase())
         },
     );
-    deterministic_title_entry_id(kind.as_str(), &title_key)
+    deterministic_title_entry_id(kind_wire, &title_key)
+}
+
+/// Selects a canonical deterministic UUID for a catalog entry across Rust and Kotlin.
+#[must_use]
+pub fn choose_deterministic_entry_id(
+    explicit_id: Option<&str>,
+    kind: EntryKind,
+    title: &str,
+    creators: &[String],
+    identifiers: &[EntryIdentifier],
+) -> String {
+    choose_deterministic_entry_id_raw(explicit_id, kind.as_str(), title, creators, identifiers)
 }
 
 #[cfg(test)]
 mod tests {
+    use unicode_normalization::UnicodeNormalization;
+
     use super::*;
 
     #[test]
@@ -473,12 +504,37 @@ mod tests {
         assert_eq!(fold_latin_diacritics_lowercase("Æther & Cœur"), "aether & coeur");
         assert_eq!(fold_latin_diacritics_lowercase("Þór"), "thor");
 
-        // Non-Latin scripts and punctuation are preserved cleanly
+        // Non-Latin scripts and punctuation are preserved cleanly; Greek/Cyrillic diacritics fold
+        // identically in NFC and NFD, while Japanese dakuten stays intact.
         assert_eq!(fold_latin_diacritics_lowercase("Кино — Группа крови"), "кино — группа крови");
-        assert_eq!(fold_latin_diacritics_lowercase("Αθήνα"), "αθήνα");
+        assert_eq!(fold_latin_diacritics_lowercase("Αθήνα"), "αθηνα");
         assert_eq!(
             fold_latin_diacritics_lowercase("宇多田ヒカル (First Love)"),
             "宇多田ヒカル (first love)"
         );
+        assert_eq!(fold_latin_diacritics_lowercase("が"), "が");
+
+        // NFC == NFD parity across Latin Extended Additional, Pinyin caron vowels, Greek, Cyrillic,
+        // and Latin ligatures/stroked letters.
+        for (input, expected) in [
+            ("Tiếng Việt", "tieng viet"),
+            ("Hǎo", "hao"),
+            ("Ṣaḥīḥ", "sahih"),
+            ("Αθήνα", "αθηνα"),
+            ("Ёлка", "елка"),
+            ("Café", "cafe"),
+            ("Straße", "strasse"),
+            ("Strasse", "strasse"),
+            ("Œuvre", "oeuvre"),
+            ("Đà Nẵng", "da nang"),
+            ("Łódź", "lodz"),
+            ("Ǽ", "ae"),
+            ("Ǿ", "o"),
+        ] {
+            let nfc: String = input.nfc().collect();
+            let nfd: String = input.nfd().collect();
+            assert_eq!(fold_latin_diacritics_lowercase(&nfc), expected, "NFC mismatch for {input}");
+            assert_eq!(fold_latin_diacritics_lowercase(&nfd), expected, "NFD mismatch for {input}");
+        }
     }
 }

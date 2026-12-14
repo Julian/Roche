@@ -13,17 +13,12 @@ import com.grayvines.roche.data.local.SyncCollectionMembershipDigestRow
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.remote.SyncCollectionMembershipsSnapshotDto
 import com.grayvines.roche.data.settings.Settings
-import java.security.MessageDigest
+import uniffi.roche_core_ffi.FfiMembershipPair
+import uniffi.roche_core_ffi.entityComputeMembershipsDigest
 
 internal const val FLAG_RECONCILED_MEMBER_PAIR = "reconciled_member_digest_pair"
 
-private const val SHA256_ALGORITHM = "SHA-256"
-private const val DIGEST_SEPARATOR_BYTE: Byte = 0x1F
-private const val DIGEST_NEWLINE_BYTE: Byte = '\n'.code.toByte()
-private const val HEX_DIGITS = "0123456789abcdef"
 private const val BYTE_MASK = 0xFF
-private const val HIGH_NIBBLE_SHIFT = 4
-private const val LOW_NIBBLE_MASK = 0x0F
 
 private val PAIR_UTF8_COMPARATOR =
     Comparator<Pair<String, String>> { a, b ->
@@ -69,31 +64,13 @@ private data class PruneApplyResult(
 
 /**
  * Computes the canonical lowercase SHA-256 hex digest over `(collectionId, entryId)` pairs ordered
- * by `(collectionId, entryId)` in UTF-8 binary order. Mirrors the server's
- * `compute_collection_memberships_digest` byte-for-byte.
+ * by `(collectionId, entryId)` in UTF-8 binary order, delegating to
+ * `roche_core::identity::compute_collection_memberships_digest`.
  */
-internal fun computeMembershipsDigest(pairs: List<Pair<String, String>>): String {
-    val digest = MessageDigest.getInstance(SHA256_ALGORITHM)
-    val sep = byteArrayOf(DIGEST_SEPARATOR_BYTE)
-    val nl = byteArrayOf(DIGEST_NEWLINE_BYTE)
-    for ((collectionId, entryId) in pairs) {
-        digest.update(collectionId.toByteArray(Charsets.UTF_8))
-        digest.update(sep)
-        digest.update(entryId.toByteArray(Charsets.UTF_8))
-        digest.update(nl)
-    }
-    return toLowerHex(digest.digest())
-}
-
-private fun toLowerHex(bytes: ByteArray): String {
-    val chars = CharArray(bytes.size * 2)
-    for (idx in bytes.indices) {
-        val value = bytes[idx].toInt() and BYTE_MASK
-        chars[idx * 2] = HEX_DIGITS[value ushr HIGH_NIBBLE_SHIFT]
-        chars[idx * 2 + 1] = HEX_DIGITS[value and LOW_NIBBLE_MASK]
-    }
-    return String(chars)
-}
+internal fun computeMembershipsDigest(pairs: List<Pair<String, String>>): String =
+    entityComputeMembershipsDigest(
+        pairs.map { (collectionId, entryId) -> FfiMembershipPair(collectionId, entryId) }
+    )
 
 private fun compareUtf8Bytes(a: String, b: String): Int {
     val bytesA = a.toByteArray(Charsets.UTF_8)

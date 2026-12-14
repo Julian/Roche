@@ -48,6 +48,7 @@ import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
+import uniffi.roche_core_ffi.crdtPickRicherText
 
 internal const val MAX_PARSED_FEED_ENTRIES = 1_000
 private const val MAX_FULL_ARTICLE_ENRICH_PER_POLL = 15
@@ -789,15 +790,8 @@ internal fun extractAtomThumbnail(
         ?: sanitizedHtml?.let { extractFirstImgUrl(it, resolvedUrl) }
 }
 
-internal fun pickRicherString(first: String?, second: String?): String? {
-    val a = first?.trim()?.takeIf { it.isNotEmpty() }
-    val b = second?.trim()?.takeIf { it.isNotEmpty() }
-    return when {
-        a != null && b != null -> if (b.length > a.length) b else a
-        a != null -> a
-        else -> b
-    }
-}
+internal fun pickRicherString(first: String?, second: String?): String? =
+    crdtPickRicherText(first, second)
 
 internal fun resolveCandidateMediaType(
     feedType: String,

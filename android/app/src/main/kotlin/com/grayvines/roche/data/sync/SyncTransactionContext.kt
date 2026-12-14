@@ -12,6 +12,7 @@ import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
 import java.util.Locale
+import uniffi.roche_core_ffi.crdtTombstoneBeatsRecord
 
 private const val KNOWN_ID_BIND_CHUNK_SIZE = 450
 
@@ -88,7 +89,7 @@ internal class SyncTransactionContext(
         incomingHlc: String,
     ): Boolean {
         val tomb = tombstonesFor(entityType)[naturalKey] ?: return false
-        if (compareHlc(tomb.hlc, incomingHlc) >= 0) return true
+        if (crdtTombstoneBeatsRecord(tomb.hlc, incomingHlc)) return true
         deleteTombstone(entityType, naturalKey)
         return false
     }
@@ -102,7 +103,7 @@ internal class SyncTransactionContext(
         val staleKeys = ArrayList<String>(naturalKeys.size)
         for (key in naturalKeys) {
             val tomb = map[key] ?: continue
-            if (compareHlc(tomb.hlc, incomingHlc) >= 0) return true
+            if (crdtTombstoneBeatsRecord(tomb.hlc, incomingHlc)) return true
             staleKeys.add(key)
         }
         for (staleKey in staleKeys) {

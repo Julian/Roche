@@ -9,6 +9,7 @@ import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.maxHlc
 import com.grayvines.roche.core.newerIsoTimestamp
 import com.grayvines.roche.core.parseIsoInstant
+import com.grayvines.roche.core.toSafeEpochMilli
 import com.grayvines.roche.data.boards.BOARD_STATE_GRACE_HOURS
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
@@ -25,6 +26,9 @@ import com.grayvines.roche.model.BoardOrderMode
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import uniffi.roche_core_ffi.FfiBoardItemStateSnapshot
+import uniffi.roche_core_ffi.crdtResolveMergedBoardItemState
+import uniffi.roche_core_ffi.crdtTombstoneBeatsRecord
 
 internal suspend fun applyBoardTombstoneInTx(
     txCtx: SyncTransactionContext,
@@ -34,7 +38,7 @@ internal suspend fun applyBoardTombstoneInTx(
 ) {
     val (canonKey, match) = resolveBoardTombstoneTarget(txCtx.dao, rawKey)
     if (match != null) {
-        if (compareHlc(match.hlc, tombHlc) > 0) return
+        if (!crdtTombstoneBeatsRecord(tombHlc, match.hlc)) return
         txCtx.dao.deleteBoardById(match.id)
     }
     txCtx.upsertCleanTombstone(TOMBSTONE_TYPE_BOARD, canonKey, deletedAt, tombHlc)
@@ -475,52 +479,38 @@ internal data class BoardItemStateSnapshot(
 )
 
 /**
- * Pure CRDT LWW + equal-HLC commutative join for `board_item_states`, mirroring Rust
- * `core/src/crdt.rs::resolve_merged_board_item_state`.
+ * Pure CRDT LWW + equal-HLC commutative join for `board_item_states`, delegating to
+ * `roche_core::crdt::resolve_merged_board_item_state_iso`.
  */
 internal fun resolveMergedBoardItemState(
     existing: BoardItemStateSnapshot?,
     incoming: BoardItemStateSnapshot,
     nowInstant: Instant,
-): BoardItemStateSnapshot {
-    val incSeen = clampIncomingTimestampIso(incoming.seenAt, nowInstant)
-    val incDismissed = clampIncomingTimestampIso(incoming.dismissedAt, nowInstant)
-    val incLastSeen =
-        clampIncomingTimestampIso(incoming.lastSeenInSnapshotAt, nowInstant)
-            ?: incoming.lastSeenInSnapshotAt
-    val incUpdated = clampIncomingTimestampIso(incoming.updatedAt, nowInstant) ?: incoming.updatedAt
-    val mergedLastSeen =
-        newerIsoTimestamp(existing?.lastSeenInSnapshotAt, incLastSeen) ?: incLastSeen
-    if (existing == null) {
-        return BoardItemStateSnapshot(
-            seenAt = incSeen,
-            dismissedAt = incDismissed,
-            lastSeenInSnapshotAt = mergedLastSeen,
-            updatedAt = incUpdated,
-            hlc = incoming.hlc,
+): BoardItemStateSnapshot =
+    crdtResolveMergedBoardItemState(
+            existing = existing?.toFfi(),
+            incoming = incoming.toFfi(),
+            nowMs = nowInstant.toSafeEpochMilli(),
         )
-    }
-    val cmp = compareHlc(incoming.hlc, existing.hlc)
-    return when {
-        cmp > 0 ->
-            BoardItemStateSnapshot(
-                seenAt = incSeen,
-                dismissedAt = incDismissed,
-                lastSeenInSnapshotAt = mergedLastSeen,
-                updatedAt = incUpdated,
-                hlc = incoming.hlc,
-            )
-        cmp == 0 ->
-            BoardItemStateSnapshot(
-                seenAt = newerIsoTimestamp(existing.seenAt, incSeen),
-                dismissedAt = newerIsoTimestamp(existing.dismissedAt, incDismissed),
-                lastSeenInSnapshotAt = mergedLastSeen,
-                updatedAt = newerIsoTimestamp(existing.updatedAt, incUpdated) ?: incUpdated,
-                hlc = existing.hlc,
-            )
-        else -> existing.copy(lastSeenInSnapshotAt = mergedLastSeen)
-    }
-}
+        .toDomain()
+
+private fun BoardItemStateSnapshot.toFfi(): FfiBoardItemStateSnapshot =
+    FfiBoardItemStateSnapshot(
+        seenAt = seenAt,
+        dismissedAt = dismissedAt,
+        lastSeenInSnapshotAt = lastSeenInSnapshotAt,
+        updatedAt = updatedAt,
+        hlc = hlc,
+    )
+
+private fun FfiBoardItemStateSnapshot.toDomain(): BoardItemStateSnapshot =
+    BoardItemStateSnapshot(
+        seenAt = seenAt,
+        dismissedAt = dismissedAt,
+        lastSeenInSnapshotAt = lastSeenInSnapshotAt,
+        updatedAt = updatedAt,
+        hlc = hlc,
+    )
 
 private fun mergeSingleBoardItemState(
     boardId: String,
@@ -566,7 +556,7 @@ private fun mergeSingleBoardItemState(
                 clampedSeen = clampedSeen,
                 clampedDismissed = clampedDismissed,
             )
-        merged.lastSeenInSnapshotAt != existing.lastSeenInSnapshotAt ->
+        !sameOptionalTimestamp(merged.lastSeenInSnapshotAt, existing.lastSeenInSnapshotAt) ->
             existing.copy(lastSeenInSnapshotAt = merged.lastSeenInSnapshotAt)
         else -> null
     }

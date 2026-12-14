@@ -1,8 +1,11 @@
 package com.grayvines.roche.core
 
+import com.grayvines.roche.data.sync.BoardItemStateSnapshot
 import com.grayvines.roche.data.sync.normalizeInboxState
+import com.grayvines.roche.data.sync.resolveMergedBoardItemState
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.time.Instant
 import java.util.Locale
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -231,5 +234,41 @@ class IdentityUrlHlcParityTest {
         val witnessedBothMax = clockPrevBoundary.witness(remoteBoundary, BASE_NOW_MS)
         assertEquals(maxAllowed, witnessedBothMax.wallMs)
         assertEquals(MAX_HLC_COUNTER, witnessedBothMax.counter)
+    }
+
+    @Test
+    fun `extreme Instant MAX and MIN do not overflow across FFI timestamp clamping`() {
+        val sampleIso = "2026-06-15T11:05:00Z"
+        assertEquals(sampleIso, clampIncomingTimestampIso(sampleIso, Instant.MAX))
+        assertEquals(
+            "1970-01-01T00:00:00.000Z",
+            clampIncomingTimestampIso(sampleIso, Instant.MIN),
+        )
+
+        val snap =
+            BoardItemStateSnapshot(
+                seenAt = sampleIso,
+                dismissedAt = null,
+                lastSeenInSnapshotAt = sampleIso,
+                updatedAt = sampleIso,
+                hlc = "001781524200000-0001-peer-a",
+            )
+        val mergedAtMax = resolveMergedBoardItemState(null, snap, Instant.MAX)
+        assertEquals(sampleIso, mergedAtMax.lastSeenInSnapshotAt)
+        val mergedAtMin = resolveMergedBoardItemState(null, snap, Instant.MIN)
+        assertEquals("1970-01-01T00:00:00.000Z", mergedAtMin.lastSeenInSnapshotAt)
+
+        assertEquals(MAX_HLC_WALL_MS, HlcTimestamp.fromInstant(Instant.MAX, "android").wallMs)
+        assertEquals(0L, HlcTimestamp.fromInstant(Instant.MIN, "android").wallMs)
+        assertEquals(
+            "001750000000000-0001-peer-a",
+            resolveOrSynthesizeHlc(
+                rawHlc = "001750000000000-0001-peer-a",
+                fallbackIso = "not-a-date",
+                nowIso = "not-a-date",
+                peerId = "android",
+                nowMs = BASE_NOW_MS,
+            ),
+        )
     }
 }
