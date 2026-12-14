@@ -491,7 +491,7 @@ internal class ReaderPipelineAndMediaTest {
         val cleaned = parsed.items.single().contentHtml.orEmpty()
 
         assertTrue(
-            """<p><em><a href="https://www.jm-kantor.fr/">Jean-Michel Kantor</a>, Emeritus from IMJ</em></p>""" in
+            """<p><em><a href="https://www.jm-kantor.fr/" rel="noopener noreferrer">Jean-Michel Kantor</a>, Emeritus from IMJ</em></p>""" in
                 cleaned
         )
         assertTrue("<p><small><strong>In reply to</strong>" in cleaned)

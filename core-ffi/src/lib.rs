@@ -1,6 +1,7 @@
 pub mod boards;
 pub mod documents;
 pub mod feeds;
+pub mod html;
 pub mod identity;
 pub mod math;
 pub mod ranking;

@@ -1,12 +1,9 @@
 pub mod code_highlight;
 pub mod document;
 pub mod html;
-pub mod html_dom;
-pub mod html_policy;
 pub mod http;
 pub mod pdf_reflow;
 pub mod reader_html;
-pub mod semantic_html;
 pub mod youtube_html;
 
 pub use html::{HtmlSanitizer, MAX_SUMMARY_CHARS};
@@ -19,5 +16,6 @@ pub use reader_html::{
 };
 pub use roche_core::{
     classify::{self, classify_url, is_valid_pdf_bytes, resolve_pdf_url},
+    html::{dom as html_dom, policy as html_policy},
     xml_util,
 };

@@ -6,9 +6,9 @@ use html5ever::{
     parse_document, parse_fragment,
     tendril::{StrTendril, TendrilSink},
 };
-use roche_core::html_escape::push_escaped_html;
 
-use super::html_policy::{is_block_tag, is_void_tag};
+use super::policy::{is_block_tag, is_void_tag};
+use crate::html_escape::push_escaped_html;
 
 const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
 
@@ -22,7 +22,7 @@ pub enum DomNode {
     Element(DomElement),
     /// Decoded Unicode text node (escaped automatically during HTML serialization).
     Text(String),
-    /// Internally generated trusted HTML/MathML fragment (e.g., from `roche_core::math`).
+    /// Internally generated trusted HTML/MathML fragment (e.g., from `crate::math`).
     TrustedRawHtml(String),
 }
 

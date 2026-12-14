@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use url::Url;
 
-use crate::util::url_guard::validate_public_url;
+use crate::url_guard::{resolve_and_validate_thumbnail_url, validate_public_url};
 
 const MAX_PROSE_ID_LEN: usize = 128;
 
@@ -338,7 +338,7 @@ pub fn resolve_thumbnail_from_img_attrs(
         return None;
     }
 
-    roche_core::url_guard::resolve_and_validate_thumbnail_url(src?, base_url)
+    resolve_and_validate_thumbnail_url(src?, base_url)
 }
 
 fn is_small_thumbnail_dimension(raw: &str) -> bool {
