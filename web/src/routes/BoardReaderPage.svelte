@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { BoardReaderRichPayload } from '../lib/api/types';
@@ -150,13 +150,20 @@
     return () => controller.abort();
   });
 
+  let lastDataRevision = untrack(() => refresh.dataRevision);
+  $effect(() => {
+    const rev = refresh.dataRevision;
+    if (rev !== lastDataRevision) {
+      lastDataRevision = rev;
+      untrack(() => {
+        void loadBoardReader();
+      });
+    }
+  });
+
   onMount(() => {
-    const unsubInvalidated = refresh.onDataInvalidated(() => {
-      void loadBoardReader();
-    });
     return () => {
       destroyed = true;
-      unsubInvalidated();
       loadController?.abort();
     };
   });

@@ -1,0 +1,92 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PLAYBACK_SPEED_MAX } from '../../utils/playbackTrim';
+import {
+  clearPersistedTrack,
+  GLOBAL_RATE_KEY,
+  loadSavedGlobalRate,
+  loadSavedTrack,
+  persistTrack,
+  saveGlobalRate,
+  STORAGE_KEY,
+  type AudioTrack,
+} from './storage';
+
+describe('player storage helpers', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('persists and clamps global playback rate in localStorage', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+      },
+    });
+
+    expect(loadSavedGlobalRate()).toBe(1);
+    expect(saveGlobalRate(1.75)).toBe(1.75);
+    expect(store.get(GLOBAL_RATE_KEY)).toBe('1.75');
+    expect(loadSavedGlobalRate()).toBe(1.75);
+
+    // Clamps out-of-range stored values cleanly
+    store.set(GLOBAL_RATE_KEY, '9.9');
+    expect(loadSavedGlobalRate()).toBe(PLAYBACK_SPEED_MAX);
+    store.set(GLOBAL_RATE_KEY, 'not-a-number');
+    expect(loadSavedGlobalRate()).toBe(1);
+  });
+
+  it('restores valid persisted tracks, sanitizes URLs, and rejects invalid/unsafe entries', () => {
+    const sess = new Map<string, string>();
+    vi.stubGlobal('window', { location: { origin: 'https://roche.example' } });
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => sess.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        sess.set(k, v);
+      },
+      removeItem: (k: string) => {
+        sess.delete(k);
+      },
+    });
+
+    const track: AudioTrack = {
+      itemId: 'ep-1',
+      feedId: 'feed-1',
+      title: 'Episode 1',
+      feed: 'Show',
+      src: '/api/v1/items/ep-1/audio',
+      audioUrl: 'https://cdn.example/ep1.mp3',
+      artworkUrl: 'javascript:alert(1)',
+      currentTime: 42,
+      duration: 1200,
+      rate: 1.5,
+    };
+
+    persistTrack(track);
+    const restored = loadSavedTrack(1);
+    expect(restored).toEqual({
+      ...track,
+      artworkUrl: null,
+    });
+
+    // Rejects tampered non-API src paths
+    sess.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        itemId: 'ep-2',
+        src: 'https://evil.example/evil.mp3',
+      }),
+    );
+    expect(loadSavedTrack(1)).toBeNull();
+
+    // Rejects corrupt JSON cleanly
+    sess.set(STORAGE_KEY, '{bad json');
+    expect(loadSavedTrack(1)).toBeNull();
+
+    clearPersistedTrack();
+    expect(sess.has(STORAGE_KEY)).toBe(false);
+  });
+});

@@ -1,26 +1,21 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { refresh } from './refresh.svelte';
 
 describe('refresh data invalidation signal', () => {
-  it('increments dataRevision and notifies subscribed listeners without double-firing after unsubscribe', () => {
+  it('increments dataRevision monotonically on each invalidateData call', () => {
     const startRev = refresh.dataRevision;
-    const listenerA = vi.fn();
-    const listenerB = vi.fn();
-
-    const unsubA = refresh.onDataInvalidated(listenerA);
-    const unsubB = refresh.onDataInvalidated(listenerB);
 
     refresh.invalidateData();
     expect(refresh.dataRevision).toBe(startRev + 1);
-    expect(listenerA).toHaveBeenCalledTimes(1);
-    expect(listenerB).toHaveBeenCalledTimes(1);
 
-    unsubA();
     refresh.invalidateData();
     expect(refresh.dataRevision).toBe(startRev + 2);
-    expect(listenerA).toHaveBeenCalledTimes(1);
-    expect(listenerB).toHaveBeenCalledTimes(2);
 
-    unsubB();
+    refresh.invalidateData();
+    expect(refresh.dataRevision).toBe(startRev + 3);
+  });
+
+  it('exposes dataRevision as the single invalidation API without imperative listener hooks', () => {
+    expect('onDataInvalidated' in refresh).toBe(false);
   });
 });

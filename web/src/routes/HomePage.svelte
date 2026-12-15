@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints, type InboxQueryParams } from '../lib/api/endpoints';
   import type { Feed, HomePayload, Item, Tag } from '../lib/api/types';
@@ -550,17 +550,26 @@
     });
   }
 
+  function reloadInPlace(): void {
+    void loadHomeWidgets();
+    void loadFeedsAndTags();
+    void loadStream({ preserveSelection: true, preserveLoadedWindow: true });
+  }
+
+  let lastDataRevision = untrack(() => refresh.dataRevision);
+  $effect(() => {
+    const rev = refresh.dataRevision;
+    if (rev !== lastDataRevision) {
+      lastDataRevision = rev;
+      untrack(reloadInPlace);
+    }
+  });
+
   onMount(() => {
     void Promise.all([loadHomeWidgets(), loadFeedsAndTags()]).finally(() => {
       metaLoaded = true;
     });
-    const reloadInPlace = () => {
-      void loadHomeWidgets();
-      void loadFeedsAndTags();
-      void loadStream({ preserveSelection: true, preserveLoadedWindow: true });
-    };
     const unsub = refresh.onRefreshComplete(reloadInPlace);
-    const unsubInvalidated = refresh.onDataInvalidated(reloadInPlace);
     const onKeyDown = (e: KeyboardEvent) => {
       handleListKeyDown(e, {
         items: visibleStreamItems,
@@ -610,7 +619,6 @@
     window.addEventListener('keydown', onKeyDown);
     return () => {
       unsub();
-      unsubInvalidated();
       widgetsController?.abort();
       feedsTagsController?.abort();
       streamController?.abort();
