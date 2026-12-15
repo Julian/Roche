@@ -32,6 +32,7 @@
     resolveSkipIntroTarget,
     shouldTriggerSkipEnding,
   } from '../lib/utils/playbackTrim';
+  import { ProgressReporter } from '../lib/utils/progressReporter';
   import { computeScrollProgress, READER_SHORT_PAGE_MAX_SCROLL } from '../lib/utils/readerProgress';
   import {
     addItemToQueue,
@@ -87,6 +88,12 @@
   let fetchGen = 0;
   let destroyed = false;
   let pendingProgressBeacon: Promise<void> | null = null;
+  const videoProgress = new ProgressReporter({
+    source: 'video',
+    minIntervalMs: 5_000,
+    minPeriodicDelta: 0,
+    minFlushDelta: 0,
+  });
 
   function dismissAutoFinishToast(): void {
     if (autoFinishToastId !== null) {
@@ -342,7 +349,7 @@
     videoIntroApplied = false;
     pendingVideoIntroOnPlay = false;
     expectedVideoInternalSeek = null;
-    lastVideoPost = 0;
+    videoProgress.reset(0);
     abortFetchFull();
     shellRef?.clearShortDwell();
     dismissAutoFinishToast();
@@ -378,6 +385,7 @@
     videoError = false;
     pendingVideoSeekSec = null;
     videoAutoFinishSent = false;
+    videoProgress.reset(0);
     const initialView = untrack(() => router.route.query.get('view'));
     loadController?.abort();
     const controller = new AbortController();
@@ -397,22 +405,29 @@
     }
   });
 
+  let lastDataRevision = untrack(() => refresh.dataRevision);
+  $effect(() => {
+    const rev = refresh.dataRevision;
+    if (rev !== lastDataRevision) {
+      lastDataRevision = rev;
+      untrack(() => {
+        if (!fetchingFull) {
+          void loadReader(pdfMode);
+        }
+      });
+    }
+  });
+
   onMount(() => {
     const unsubAudio = player.onAudioAutoFinished((finishedId) => {
       if (data && data.detail.id === finishedId) {
         data = { ...data, triage_state: 'finished', is_consumed: true };
       }
     });
-    const unsubInvalidated = refresh.onDataInvalidated(() => {
-      if (!fetchingFull) {
-        void loadReader(pdfMode);
-      }
-    });
 
     return () => {
       destroyed = true;
       unsubAudio();
-      unsubInvalidated();
       loadController?.abort();
       abortFetchFull();
       dismissAutoFinishToast();
@@ -794,7 +809,7 @@
     const itemId = data.detail.id;
     const wasQueued = audioQueue.has(itemId);
     const snapGen = fetchGen;
-    sendProgressBeacon(itemId, 1, 'video', true);
+    videoProgress.force(itemId, 1, true);
     audioQueue.pruneLocal(itemId);
     data = {
       ...data,
@@ -933,15 +948,12 @@
       }
     }
   }
-
-  let lastVideoPost = 0;
   function handleVideoTimeUpdate(): void {
     if (!videoEl || !data) return;
     if (Number.isFinite(videoEl.currentTime)) {
       videoCurrentTime = videoEl.currentTime;
     }
     if (!Number.isFinite(videoEl.duration) || videoEl.duration <= 0) return;
-    const now = Date.now();
     if (
       isVideoPodcast &&
       !videoAutoFinishSent &&
@@ -952,27 +964,22 @@
         bypassed: videoSkipEndingBypassed,
       })
     ) {
-      lastVideoPost = now;
       markVideoEpisodeFinished({ skippedOutroSecs: videoSkipEndingSecs });
       return;
     }
     const frac = Math.max(0, Math.min(1, videoEl.currentTime / videoEl.duration));
     if (frac >= 0.98) {
       if (!videoAutoFinishSent) {
-        lastVideoPost = now;
         if (isVideoPodcast) {
           markVideoEpisodeFinished();
         } else {
           videoAutoFinishSent = true;
-          sendProgressBeacon(data.detail.id, frac, 'video', false);
+          videoProgress.force(data.detail.id, frac, false);
         }
       }
       return;
     }
-    if (now - lastVideoPost >= 5_000) {
-      lastVideoPost = now;
-      sendProgressBeacon(data.detail.id, frac, 'video', false);
-    }
+    videoProgress.reportPeriodic(data.detail.id, frac, false);
   }
 
   $effect(() => {

@@ -1,0 +1,112 @@
+import type {
+  CatalogEntry,
+  DiscographyAlbum,
+  EntryDetailRichPayload,
+  EntryKind,
+  TierLetter,
+} from '../api/types';
+import { releaseTypeLabel, releaseTypeSortRank } from './format';
+
+export interface UnifiedDiscogItem {
+  key: string;
+  source: 'library' | 'external';
+  title: string;
+  release_year: number | null;
+  release_type: string;
+  thumbnail_url: string | null;
+  child?: CatalogEntry;
+  tier?: TierLetter;
+  external?: DiscographyAlbum;
+}
+
+export function externalAlbumKey(album: DiscographyAlbum, idx: number): string {
+  if (album.apple_music_id) return `ext:am:${album.apple_music_id}:${idx}`;
+  return `ext:${album.release_type || 'album'}:${album.title.toLowerCase()}:${album.release_year ?? ''}:${idx}`;
+}
+
+export function formatReleaseMeta(
+  releaseType: string,
+  releaseYear: number | null,
+  fallbackKind?: EntryKind,
+): string {
+  const label = releaseTypeLabel(releaseType, fallbackKind);
+  return releaseYear ? `${label} · ${releaseYear}` : label;
+}
+
+export function buildUnifiedDiscography(
+  data: EntryDetailRichPayload,
+  artistMusicChildren: readonly CatalogEntry[],
+): UnifiedDiscogItem[] {
+  const items: UnifiedDiscogItem[] = [];
+  for (const child of artistMusicChildren) {
+    const rt = data.child_release_types?.[child.id] ?? 'album';
+    items.push({
+      key: `lib:${child.id}`,
+      source: 'library',
+      title: child.title,
+      release_year: child.release_year,
+      release_type: rt,
+      thumbnail_url: child.thumbnail_url,
+      child,
+      tier: data.child_tiers[child.id],
+    });
+  }
+  for (let idx = 0; idx < data.external_discography.length; idx++) {
+    const ext = data.external_discography[idx]!;
+    items.push({
+      key: externalAlbumKey(ext, idx),
+      source: 'external',
+      title: ext.title,
+      release_year: ext.release_year,
+      release_type: ext.release_type || 'album',
+      thumbnail_url: ext.thumbnail_url,
+      external: ext,
+    });
+  }
+  items.sort((a, b) => {
+    const ya = a.release_year ?? -1;
+    const yb = b.release_year ?? -1;
+    if (ya !== yb) return yb - ya;
+    const ra = releaseTypeSortRank(a.release_type);
+    const rb = releaseTypeSortRank(b.release_type);
+    if (ra !== rb) return ra - rb;
+    return a.title.toLowerCase().localeCompare(b.title.toLowerCase());
+  });
+  return items;
+}
+
+export function computeDiscogTypeCounts(
+  items: readonly UnifiedDiscogItem[],
+): Array<[string, number]> {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const rt = item.release_type || 'album';
+    counts.set(rt, (counts.get(rt) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort(
+    (a, b) => releaseTypeSortRank(a[0]) - releaseTypeSortRank(b[0]),
+  );
+}
+
+export function formatDiscogSummaryCount(
+  ownedCount: number,
+  totalCount: number,
+  hasExternal: boolean,
+): string {
+  if (totalCount === 0) return '';
+  if (hasExternal) {
+    return `${ownedCount} of ${totalCount} in library`;
+  }
+  return `${ownedCount} ${ownedCount === 1 ? 'release' : 'releases'} in library`;
+}
+
+export function trackSpotifyUrl(uri: string | null): string | null {
+  if (!uri) return null;
+  const tid = uri.replace(/^spotify:track:/, '');
+  return /^[A-Za-z0-9]{10,40}$/.test(tid) ? `https://open.spotify.com/track/${tid}` : null;
+}
+
+export function buildEntryReturnHref(entryId: string, returnPathname: string): string {
+  const base = `/entries/${encodeURIComponent(entryId)}`;
+  return returnPathname ? `${base}?return_to=${encodeURIComponent(returnPathname)}` : base;
+}

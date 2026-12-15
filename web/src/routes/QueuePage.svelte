@@ -291,6 +291,18 @@
     }
   }
 
+  let lastDataRevision = untrack(() => refresh.dataRevision);
+  $effect(() => {
+    const rev = refresh.dataRevision;
+    if (rev !== lastDataRevision) {
+      lastDataRevision = rev;
+      untrack(() => {
+        void audioQueue.load(true);
+        void loadQueues(sort, true);
+      });
+    }
+  });
+
   onMount(() => {
     router.setTitle('Queue');
     void loadQueues(sort);
@@ -301,13 +313,8 @@
         void loadQueues(sort, true);
       }
     });
-    const unsubInvalidated = refresh.onDataInvalidated(() => {
-      void audioQueue.load(true);
-      void loadQueues(sort, true);
-    });
     return () => {
       unsub();
-      unsubInvalidated();
       loadController?.abort();
     };
   });

@@ -1,4 +1,4 @@
-import { ApiError, sendProgressBeacon } from '../api/client';
+import { ApiError } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import type {
   TvControlAction,
@@ -7,6 +7,7 @@ import type {
   TvPlaybackStatus,
   TvStatusResponse,
 } from '../api/types';
+import { ProgressReporter } from '../utils/progressReporter';
 import {
   computeVideoResumeSeconds,
   extractYouTubeVideoId,
@@ -65,8 +66,12 @@ class SmartTubeStore {
   #pollTimer: ReturnType<typeof setInterval> | null = null;
   #visibilityHandler: (() => void) | null = null;
   #pollInFlight = false;
-  #lastPostedProgress = 0;
-  #lastPostTs = 0;
+  #progress = new ProgressReporter({
+    source: 'video',
+    minIntervalMs: PROGRESS_MIN_INTERVAL_MS,
+    minPeriodicDelta: PROGRESS_MIN_DELTA,
+    minFlushDelta: PROGRESS_MIN_DELTA,
+  });
   #queuedItemsByVideoId = new Map<string, QueuedVideoMeta>();
 
   constructor() {
@@ -246,9 +251,9 @@ class SmartTubeStore {
         duration: knownDuration,
       };
       this.deviceOnline = { ...this.deviceOnline, [device.id]: true };
-      this.#lastPostedProgress =
-        knownDuration > 0 && initialTime > 0 ? Math.min(1, initialTime / knownDuration) : 0;
-      this.#lastPostTs = 0;
+      this.#progress.reset(
+        knownDuration > 0 && initialTime > 0 ? Math.min(1, initialTime / knownDuration) : 0,
+      );
       this.#startPolling();
       toast.show(`Casting to ${device.name}`);
       return true;
@@ -367,13 +372,7 @@ class SmartTubeStore {
   flushProgress(keepalive: boolean): void {
     const pb = this.activePlayback;
     if (!pb || !pb.itemId || pb.duration <= 0 || pb.currentTime <= 0) return;
-    const frac = Math.max(0, Math.min(1, pb.currentTime / pb.duration));
-    if (Math.abs(frac - this.#lastPostedProgress) < PROGRESS_MIN_DELTA && this.#lastPostTs > 0) {
-      return;
-    }
-    this.#lastPostedProgress = frac;
-    this.#lastPostTs = Date.now();
-    sendProgressBeacon(pb.itemId, frac, 'video', keepalive);
+    this.#progress.flush(pb.itemId, pb.currentTime / pb.duration, keepalive);
   }
 
   reset(): void {
@@ -485,8 +484,7 @@ class SmartTubeStore {
       nextTitle = queued?.title ?? 'Playing on TV';
       nextChannel = queued?.channel ?? null;
       fallbackDuration = 0;
-      this.#lastPostedProgress = 0;
-      this.#lastPostTs = 0;
+      this.#progress.reset(0);
     }
 
     const nextDuration =
@@ -512,16 +510,7 @@ class SmartTubeStore {
     };
 
     if (playback.state !== 'idle' && nextItemId && nextDuration > 0 && nextTime > 0) {
-      const frac = Math.max(0, Math.min(1, nextTime / nextDuration));
-      const now = Date.now();
-      if (
-        now - this.#lastPostTs >= PROGRESS_MIN_INTERVAL_MS &&
-        Math.abs(frac - this.#lastPostedProgress) >= PROGRESS_MIN_DELTA
-      ) {
-        this.#lastPostTs = now;
-        this.#lastPostedProgress = frac;
-        sendProgressBeacon(nextItemId, frac, 'video', false);
-      }
+      this.#progress.reportPeriodic(nextItemId, nextTime / nextDuration, false);
     }
   }
 

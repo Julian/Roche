@@ -1,0 +1,172 @@
+import { describe, expect, it } from 'vitest';
+import {
+  clampCastPlaybackRate,
+  normalizeExplicitStartSeconds,
+  PlaybackSeekController,
+  planTrackStart,
+  resolveCastPendingSeek,
+  resolveEffectiveDurationAndTime,
+  resolveLoadedMetadataSeek,
+  shouldBypassSkipEndingOnSettingChange,
+} from './playbackPlan';
+
+describe('player playbackPlan helpers', () => {
+  it('plans track start for explicit chapter seek, fresh skip-intro, and saved progress resume', () => {
+    // Explicit chapter inside outro zone sets skipEndingBypassed
+    expect(
+      planTrackStart({
+        explicitStartSec: 980,
+        progress: 0.2,
+        estDuration: 1000,
+        skipIntroSecs: 30,
+        skipEndingSecs: 30,
+      }),
+    ).toEqual({
+      startSec: 980,
+      pendingSeekTime: 980,
+      pendingSeekFraction: null,
+      pendingSkipIntroSecs: null,
+      pendingFreshStartForPrefs: false,
+      skipEndingBypassed: true,
+      castImmediateIntroSkip: null,
+    });
+
+    // Fresh start with skipIntroSecs defers skip intro and computes preview start
+    expect(
+      planTrackStart({
+        explicitStartSec: null,
+        progress: 0,
+        estDuration: 1800,
+        skipIntroSecs: 45,
+        skipEndingSecs: 0,
+      }),
+    ).toEqual({
+      startSec: 45,
+      pendingSeekTime: null,
+      pendingSeekFraction: null,
+      pendingSkipIntroSecs: 45,
+      pendingFreshStartForPrefs: true,
+      skipEndingBypassed: false,
+      castImmediateIntroSkip: null,
+    });
+
+    // Resumable progress with unknown duration falls back to pendingSeekFraction
+    expect(
+      planTrackStart({
+        explicitStartSec: null,
+        progress: 0.5,
+        estDuration: 0,
+        skipIntroSecs: 45,
+        skipEndingSecs: 0,
+      }),
+    ).toEqual({
+      startSec: 0,
+      pendingSeekTime: null,
+      pendingSeekFraction: 0.5,
+      pendingSkipIntroSecs: null,
+      pendingFreshStartForPrefs: false,
+      skipEndingBypassed: false,
+      castImmediateIntroSkip: null,
+    });
+  });
+
+  it('resolves loadedmetadata and Chromecast pending seeks cleanly', () => {
+    expect(
+      resolveLoadedMetadataSeek({
+        durationSecs: 100,
+        pendingSeekTime: 120,
+        pendingSkipIntroSecs: null,
+        pendingSeekFraction: null,
+      }),
+    ).toEqual({ kind: 'seek', targetSec: 99, clearFreshStart: true });
+
+    expect(
+      resolveLoadedMetadataSeek({
+        durationSecs: 40,
+        pendingSeekTime: null,
+        pendingSkipIntroSecs: 45,
+        pendingSeekFraction: null,
+      }),
+    ).toEqual({ kind: 'intro_noop' });
+
+    expect(
+      resolveCastPendingSeek({
+        currentTimeSecs: 0.5,
+        durationSecs: 1200,
+        pendingSkipIntroSecs: 30,
+        pendingSeekFraction: null,
+      }),
+    ).toEqual({ kind: 'seek', targetSec: 30, clearSkipIntro: true, clearFraction: false });
+
+    expect(
+      resolveCastPendingSeek({
+        currentTimeSecs: 10,
+        durationSecs: 1200,
+        pendingSkipIntroSecs: 30,
+        pendingSeekFraction: null,
+      }),
+    ).toEqual({ kind: 'clear_only', clearSkipIntro: true, clearFraction: false });
+  });
+
+  it('clamps cast playback rates, validates explicit starts, and resolves effective time/duration', () => {
+    expect(clampCastPlaybackRate(0.25)).toBe(0.5);
+    expect(clampCastPlaybackRate(2.5)).toBe(2);
+    expect(normalizeExplicitStartSeconds(0)).toBe(0);
+    expect(normalizeExplicitStartSeconds(-5)).toBeNull();
+    expect(normalizeExplicitStartSeconds(Number.NaN)).toBeNull();
+
+    expect(
+      shouldBypassSkipEndingOnSettingChange({
+        nextSkipEndingSecs: 45,
+        currentTimeSecs: 955,
+        durationSecs: 1000,
+      }),
+    ).toBe(true);
+    expect(
+      shouldBypassSkipEndingOnSettingChange({
+        nextSkipEndingSecs: 20,
+        currentTimeSecs: 955,
+        durationSecs: 1000,
+      }),
+    ).toBe(false);
+
+    expect(
+      resolveEffectiveDurationAndTime({
+        isCasting: true,
+        trackCurrentTime: 620,
+        trackDuration: 0,
+        castDuration: 1000,
+        audioCurrentTime: 12,
+        audioDuration: 1000,
+      }),
+    ).toEqual({ currentTime: 620, duration: 1000 });
+  });
+
+  it('tracks seek, intro, and outro state transitions inside PlaybackSeekController', () => {
+    const ctrl = new PlaybackSeekController();
+    const { startSec, castImmediateIntroSkip } = ctrl.planNewTrack({
+      explicitStartSec: null,
+      progress: 0,
+      estDuration: 0,
+      skipIntroSecs: 0,
+      skipEndingSecs: 30,
+    });
+    expect(startSec).toBe(0);
+    expect(castImmediateIntroSkip).toBeNull();
+
+    // Late-hydrated skip_intro defers when duration is still unknown, then resolves on metadata
+    expect(ctrl.resolveLateHydratedIntro(30, 0.5, 0)).toBeNull();
+    expect(ctrl.resolveLocalLoadedMetadata(600)).toEqual({ kind: 'intro', targetSec: 30 });
+
+    // Internal programmatic seek is ignored when seeked fires near target
+    ctrl.markExpectedInternalSeek(30);
+    expect(ctrl.consumeInternalSeekedIfMatched(30.4)).toBe(true);
+    expect(ctrl.shouldTriggerOutro(575, 600, 30)).toBe(true);
+
+    // User scrubbing into outro zone bypasses outro until scrubbing back before threshold
+    ctrl.onUserSeek(580, 600, 30);
+    expect(ctrl.shouldTriggerOutro(582, 600, 30)).toBe(false);
+    ctrl.onUserSeek(500, 600, 30);
+    expect(ctrl.shouldTriggerOutro(575, 600, 30)).toBe(true);
+  });
+});

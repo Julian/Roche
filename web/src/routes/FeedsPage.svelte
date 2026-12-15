@@ -182,15 +182,25 @@
     }
   });
 
+  function reloadInPlace(): void {
+    void loadFeeds({ preserveOpenDrafts: true });
+  }
+
+  let lastDataRevision = untrack(() => refresh.dataRevision);
+  $effect(() => {
+    const rev = refresh.dataRevision;
+    if (rev !== lastDataRevision) {
+      lastDataRevision = rev;
+      untrack(reloadInPlace);
+    }
+  });
+
   onMount(() => {
     router.setTitle('Feeds');
     void loadFeeds();
-    const reloadInPlace = () => void loadFeeds({ preserveOpenDrafts: true });
     const unsub = refresh.onRefreshComplete(reloadInPlace);
-    const unsubInvalidated = refresh.onDataInvalidated(reloadInPlace);
     return () => {
       unsub();
-      unsubInvalidated();
       loadController?.abort();
     };
   });
