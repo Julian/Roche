@@ -2176,7 +2176,7 @@ mod tests {
             survivor.primary_open_url().as_deref(),
             Some("https://open.spotify.com/track/zzzzremaster")
         );
-        let web_links = crate::web::links::collect_web_external_links(&survivor, None);
+        let web_links = crate::api::views::links::collect_web_external_links(&survivor, None);
         assert_eq!(web_links.len(), 1);
         assert_eq!(web_links[0].href, "https://open.spotify.com/track/zzzzremaster");
     }

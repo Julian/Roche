@@ -7,12 +7,9 @@ use crate::{
     db::{
         DbResult as Result,
         entries_core::IS_UNREAD_INBOX_ENTRY_SQL,
-        query_util::{
-            exec_chunked_by_ids, exec_chunked_with_size, fetch_chunked_scalar_with_builder,
-            push_bound_id_list,
-        },
+        query_util::{exec_chunked_by_ids, fetch_chunked_scalar_with_builder, push_bound_id_list},
     },
-    domain::{ActivityAction, ActivityEntityType, ArchiveBatchScope},
+    domain::ArchiveBatchScope,
 };
 
 impl ItemRepo<'_> {
@@ -125,21 +122,6 @@ impl ItemRepo<'_> {
             qb.push_bind(now).push(" WHERE id IN (");
             push_bound_id_list(&mut qb, chunk);
             qb.push(")");
-            qb
-        })
-        .await?;
-
-        // Each row binds 4 parameters; cap at 200 rows (800 binds) to stay below SQLite's 999 limit.
-        exec_chunked_with_size(tx.conn(), &archived_ids, 200, |chunk| {
-            let mut qb = QueryBuilder::new(
-                "INSERT INTO activity_log (entity_type, entity_id, action, timestamp) ",
-            );
-            qb.push_values(chunk, |mut b, id| {
-                b.push_bind(ActivityEntityType::Item)
-                    .push_bind(id.clone())
-                    .push_bind(ActivityAction::Archive)
-                    .push_bind(now);
-            });
             qb
         })
         .await?;

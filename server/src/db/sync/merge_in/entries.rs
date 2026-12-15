@@ -28,9 +28,9 @@ use super::super::{
 };
 use super::{IndexedTag, MergeContext};
 use crate::db::{
-    ActivityAction, ActivityEntityType, CatalogRepo, CollectionRole, ContentType,
-    DbResult as Result, EntryIdentifier, EntryKind, FeedRepo, FeedType, HexColor, InboxState,
-    MediaRepo, PollItemCandidate, UpsertEntryInput, WriteTx,
+    ActivityEntityType, CatalogRepo, CollectionRole, ContentType, DbResult as Result,
+    EntryIdentifier, EntryKind, FeedRepo, FeedType, HexColor, InboxState, MediaRepo,
+    PollItemCandidate, UpsertEntryInput, WriteTx,
     entries_core::{self, resolve_dedup_entry_id},
     feeds::{NewFeedRow, entry_kind_for_feed_type},
 };
@@ -1029,14 +1029,6 @@ impl SyncRepo<'_> {
 
         entries_core::upsert_entry_identifier_in_tx(tx, &det_id, "tag", input.nat_key).await?;
 
-        Self::record_activity(
-            tx,
-            ActivityEntityType::Tag,
-            &det_id,
-            ActivityAction::Create,
-            ctx.now,
-        )
-        .await?;
         ctx.tag_index.insert_or_replace(IndexedTag {
             id: det_id.clone(),
             title: input.clean_name.to_owned(),

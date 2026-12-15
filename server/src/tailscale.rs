@@ -626,18 +626,13 @@ pub async fn probe_candidates(candidates: &[String]) -> Vec<DiscoveredServer> {
 
 async fn probe_single(client: &reqwest::Client, base_url: &str) -> Option<DiscoveredServer> {
     let health_url = format!("{base_url}/health");
-    let mut resp = client.get(&health_url).send().await.ok()?;
+    let resp = client.get(&health_url).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
 
-    let mut bytes = Vec::new();
-    while let Some(chunk) = resp.chunk().await.ok()? {
-        if bytes.len().saturating_add(chunk.len()) > MAX_HEALTH_BYTES {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes =
+        crate::content::http::read_bounded_response_bytes(resp, MAX_HEALTH_BYTES).await.ok()?;
 
     let body: HealthProbeResponse = serde_json::from_slice(&bytes).ok()?;
     if body.status != "ok" || body.service.as_deref() != Some("roche") {

@@ -21,7 +21,7 @@ use crate::{
         entries_core::{self, EntryStateUpsert},
         sync::SyncRepo,
     },
-    domain::{ActivityAction, ActivityEntityType, CollectionRole, InboxState},
+    domain::{ActivityEntityType, CollectionRole, InboxState},
 };
 
 impl CatalogRepo<'_> {
@@ -625,14 +625,6 @@ impl CatalogRepo<'_> {
                     now,
                 )
                 .await?;
-                SyncRepo::record_activity(
-                    tx.conn(),
-                    ActivityEntityType::CollectionGenerator,
-                    dup_resolved,
-                    ActivityAction::Delete,
-                    now,
-                )
-                .await?;
                 // Ensure canonical's existing generator HLC strictly exceeds `dup_resolved`'s
                 // tombstone HLC via the next causal HLC tick (same ms, counter + 1).
                 if canon_gen_exists.is_some() {
@@ -660,23 +652,6 @@ impl CatalogRepo<'_> {
             .bind(dup_resolved)
             .execute(tx.conn())
             .await?;
-
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Entry,
-            canon_resolved,
-            ActivityAction::Update,
-            now,
-        )
-        .await?;
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Entry,
-            dup_resolved,
-            ActivityAction::Delete,
-            now,
-        )
-        .await?;
 
         Ok(())
     }

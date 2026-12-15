@@ -141,7 +141,8 @@ impl WorkerManager {
     }
 
     async fn run_op_pruner(&self) -> Result<()> {
-        self.db.sync().prune_activity_older_than_days(self.op_log_prune_after_days).await?;
+        let _ =
+            self.db.sync().prune_tombstones_older_than_days(self.op_log_prune_after_days).await?;
         Ok(())
     }
 
@@ -187,17 +188,35 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn test_worker_manager_prunes_old_activity_logs_and_orphaned_media() {
+    async fn test_worker_manager_prunes_old_tombstones_and_orphaned_media() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
 
-        sqlx::query!(
-            "INSERT INTO activity_log (entity_type, entity_id, action, timestamp)
-             VALUES ('item', '1', 'archive', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 days')),
-                    ('item', '2', 'archive', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
+        sqlx::query(
+            "INSERT INTO sync_tombstones (entity_type, natural_key, deleted_at, recorded_at)
+             VALUES (
+                 'item',
+                 'stale-tombstone-1',
+                 strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 days'),
+                 strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 days')
+             ),
+             (
+                 'item',
+                 'fresh-tombstone-2',
+                 strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+                 strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             )",
         )
         .execute(db.pool())
         .await
         .unwrap();
+
+        let stale_seq: i64 = sqlx::query_scalar(
+            "SELECT sync_seq FROM sync_tombstones WHERE natural_key = 'stale-tombstone-1'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert!(stale_seq > 0);
 
         let item_url = Url::parse("https://example.com/media-item").unwrap();
         let item = db
@@ -225,19 +244,26 @@ mod tests {
             .await
             .unwrap();
         db.items().delete(&item.id).await.unwrap();
-        // Deleting the item also records a delete activity entry
         assert_eq!(db.media().find_orphaned().await.unwrap().len(), 1);
 
         let workers = WorkerManager::new(db.clone(), 30, "/tmp/roche-test-media");
         workers.run_once().await.unwrap();
 
-        let remaining: i64 = sqlx::query_scalar!(
-            "SELECT COUNT(*) AS \"count!: i64\" FROM activity_log WHERE entity_id IN ('1', '2')",
+        let remaining: Vec<String> = sqlx::query_scalar(
+            "SELECT natural_key FROM sync_tombstones
+             WHERE natural_key IN ('stale-tombstone-1', 'fresh-tombstone-2')",
         )
-        .fetch_one(db.pool())
+        .fetch_all(db.pool())
         .await
         .unwrap();
-        assert_eq!(remaining, 1);
+        assert_eq!(remaining, vec!["fresh-tombstone-2".to_owned()]);
+
+        let min_retained_seq: i64 =
+            sqlx::query_scalar("SELECT min_retained_seq FROM sync_clock WHERE id = 1")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(min_retained_seq, stale_seq);
         assert!(db.media().get(&media.id).await.unwrap().is_none());
     }
 
@@ -245,8 +271,13 @@ mod tests {
     async fn test_run_all_until_shutdown_exits_immediately_when_already_true() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
         sqlx::query(
-            "INSERT INTO activity_log (entity_type, entity_id, action, timestamp)
-             VALUES ('item', 'stale-1', 'archive', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 days'))",
+            "INSERT INTO sync_tombstones (entity_type, natural_key, deleted_at, recorded_at)
+             VALUES (
+                 'item',
+                 'stale-1',
+                 strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 days'),
+                 strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 days')
+             )",
         )
         .execute(db.pool())
         .await
@@ -262,11 +293,12 @@ mod tests {
         assert!(res.unwrap().is_ok());
 
         // Must exit before executing the initial maintenance tick.
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM activity_log WHERE entity_id = 'stale-1'")
-                .fetch_one(db.pool())
-                .await
-                .unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sync_tombstones WHERE natural_key = 'stale-1'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
         assert_eq!(count, 1);
     }
 

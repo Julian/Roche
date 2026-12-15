@@ -4,6 +4,7 @@ mod boards;
 mod catalog;
 mod error;
 mod feeds;
+pub mod http_auth;
 mod http_media;
 mod items;
 mod media;
@@ -14,13 +15,13 @@ mod tests;
 #[cfg(test)]
 mod ts_bindings;
 mod tv;
-mod views;
+pub mod views;
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Extension, Json, Router,
-    extract::{ConnectInfo, DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -28,6 +29,7 @@ use axum::{
 };
 use axum_extra::{TypedHeader, typed_header::TypedHeaderRejection};
 use headers::{Authorization, authorization::Bearer};
+use serde::Deserialize;
 use tokio::sync::Semaphore;
 use tower_http::{
     compression::{
@@ -49,6 +51,13 @@ const API_LARGE_BODY_LIMIT: usize = 64 * 1024 * 1024;
 const MAX_CONCURRENT_REQUESTS: usize = 256;
 const STANDARD_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const LONG_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Shared `?background=true` query parameter for async feed and board refresh endpoints.
+#[derive(Debug, Default, Deserialize)]
+struct BackgroundQuery {
+    #[serde(default)]
+    background: bool,
+}
 
 /// Deserializes a JSON PATCH field distinguishing omitted (`None`), explicit `null` (`Some(None)`),
 /// and explicit value (`Some(Some(val))`) when paired with `#[serde(default)]`.
@@ -378,10 +387,8 @@ impl ApiRoutes {
 
     fn handle_not_found(req: Request) -> std::future::Ready<Response> {
         let (parts, _body) = req.into_parts();
-        let path = parts.uri.path();
-        let is_api_path = path == "/api" || path.starts_with("/api/");
-        let resp = if !is_api_path && Self::accepts_html(&parts.headers) {
-            crate::web::render_not_found_html(&parts.headers)
+        let resp = if Self::is_html_browser_request(parts.uri.path(), &parts.headers) {
+            crate::web::render_not_found_html(http_auth::extract_theme_cookie(&parts.headers))
         } else {
             ApiError::not_found("The requested endpoint does not exist").into_response()
         };
@@ -403,17 +410,13 @@ impl ApiRoutes {
         req: Request,
         next: Next,
     ) -> Response {
-        let path = req.uri().path().to_owned();
-        let headers = req.headers().clone();
-        let is_html_browser = Self::is_html_browser_request(&path, &headers);
-
         let Ok(_permit) = permits.try_acquire_owned() else {
-            let mut resp = if is_html_browser {
+            let mut resp = if Self::is_html_browser_request(req.uri().path(), req.headers()) {
                 crate::web::render_status_html(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Server Busy",
                     "Too many concurrent requests are in flight. Please retry in a moment.",
-                    &headers,
+                    http_auth::extract_theme_cookie(req.headers()),
                 )
             } else {
                 ApiError::service_unavailable(
@@ -433,9 +436,9 @@ impl ApiRoutes {
         req: Request,
         next: Next,
     ) -> Response {
-        let path = req.uri().path().to_owned();
-        let headers = req.headers().clone();
-        let is_html_browser = Self::is_html_browser_request(&path, &headers);
+        let is_html_browser = Self::is_html_browser_request(req.uri().path(), req.headers());
+        let theme =
+            is_html_browser.then(|| http_auth::extract_theme_cookie(req.headers())).flatten();
 
         let resp = tokio::time::timeout(timeout_dur, next.run(req)).await.unwrap_or_else(|_| {
             if is_html_browser {
@@ -443,7 +446,7 @@ impl ApiRoutes {
                     StatusCode::REQUEST_TIMEOUT,
                     "Request Timed Out",
                     "The server took too long to complete this request. Please try again.",
-                    &headers,
+                    theme,
                 )
             } else {
                 ApiError::request_timeout("The request exceeded the server execution timeout")
@@ -460,16 +463,16 @@ impl ApiRoutes {
         resp
     }
 
-    async fn attach_security_headers(req: Request, next: Next) -> Response {
-        let peer_addr = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0);
-        let forwarded_https = crate::web::auth::is_forwarded_https(peer_addr, req.headers());
+    async fn attach_security_headers(mut req: Request, next: Next) -> Response {
+        let sec = http_auth::RequestSecurityContext::from_request(&req);
+        req.extensions_mut().insert(sec);
         let mut resp = next.run(req).await;
         let headers = resp.headers_mut();
         headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
         if !headers.contains_key(header::CACHE_CONTROL) {
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         }
-        if forwarded_https && !headers.contains_key(header::STRICT_TRANSPORT_SECURITY) {
+        if sec.forwarded_https && !headers.contains_key(header::STRICT_TRANSPORT_SECURITY) {
             headers.insert(
                 header::STRICT_TRANSPORT_SECURITY,
                 HeaderValue::from_static("max-age=31536000"),
@@ -496,10 +499,10 @@ impl ApiRoutes {
 
         // Otherwise accept a scoped browser `web_sessions` cookie (with strict CSRF verification
         // on all state-changing methods).
-        let peer_addr = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0);
-        let secure = crate::web::auth::is_forwarded_https(peer_addr, req.headers());
+        let sec = http_auth::RequestSecurityContext::from_request(&req);
         let Some(raw_token) =
-            crate::web::auth::authenticate_request_session(&service, req.headers(), secure).await
+            http_auth::authenticate_request_session(&service, req.headers(), sec.forwarded_https)
+                .await
         else {
             return Err(ApiError::unauthorized("Missing or invalid Authorization header"));
         };
@@ -509,12 +512,12 @@ impl ApiRoutes {
             axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
         );
         if !is_safe {
-            if !crate::web::auth::is_valid_same_origin_fetch_metadata(req.headers()) {
+            if !http_auth::is_valid_same_origin_fetch_metadata(req.headers()) {
                 return Err(ApiError::forbidden("Cross-site state-changing request blocked"));
             }
             let valid_csrf = req
                 .headers()
-                .get(crate::web::auth::CSRF_HEADER_NAME)
+                .get(http_auth::CSRF_HEADER_NAME)
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|hdr| service.auth().verify_csrf_token(&raw_token, hdr));
             if !valid_csrf {
@@ -522,7 +525,7 @@ impl ApiRoutes {
             }
         }
 
-        req.extensions_mut().insert(crate::web::auth::AuthenticatedWebSession { raw_token });
+        req.extensions_mut().insert(http_auth::AuthenticatedWebSession { raw_token });
         Ok(next.run(req).await)
     }
 

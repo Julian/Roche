@@ -9,7 +9,10 @@ use axum::{
 use roche_core::{identity::canonicalize_sync_url, math::render_inline_math_html};
 use serde::{Deserialize, Serialize};
 
-use super::{render_reader_content_html, resolve_entry_reader_rank_info};
+use super::{
+    links::{discussion_link_label, sanitize_non_local_href},
+    render_reader_content_html, resolve_entry_reader_rank_info,
+};
 use crate::{
     api::{
         error::{ApiError, OptionalProblemJson, ProblemPath, ProblemQuery},
@@ -22,7 +25,6 @@ use crate::{
         PodcastChapter, extract_podcast_metadata_from_value, parse_chapters_from_episode_notes,
     },
     service::{ItemDetail, RocheService},
-    web::links::sanitize_non_local_href,
 };
 
 #[derive(Debug, Default, Deserialize)]
@@ -113,18 +115,10 @@ fn merge_item_discussions(
         if !seen.insert(canonicalize_sync_url(safe_href)) {
             continue;
         }
-        let label = disc.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or_else(
-            || {
-                let src = disc.source.trim();
-                if src.is_empty() {
-                    "Discussion".to_owned()
-                } else {
-                    roche_core::external_links::external_identifier_label(src).to_owned()
-                }
-            },
-            ToOwned::to_owned,
-        );
-        out.push(ReaderDiscussionLink { label, url: safe_href.to_owned() });
+        out.push(ReaderDiscussionLink {
+            label: discussion_link_label(disc),
+            url: safe_href.to_owned(),
+        });
     }
     out
 }

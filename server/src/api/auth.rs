@@ -1,24 +1,24 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     Extension, Json,
-    extract::{ConnectInfo, State, rejection::ExtensionRejection},
+    extract::State,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 
-use super::error::{ApiError, ProblemJson};
-use crate::{
-    service::RocheService,
-    web::auth::{
-        AuthenticatedWebSession, HOST_SESSION_COOKIE_NAME, append_clear_logged_out_cookies,
-        append_clear_session_cookies, append_logged_out_cookie, append_session_set_cookies,
-        authenticate_request_session, extract_last_forwarded_for, extract_named_cookie,
-        extract_single_tailscale_login, is_forwarded_https, is_same_origin_post,
+use super::{
+    error::{ApiError, ProblemJson},
+    http_auth::{
+        AuthenticatedWebSession, HOST_SESSION_COOKIE_NAME, RequestSecurityContext,
+        append_clear_logged_out_cookies, append_clear_session_cookies, append_logged_out_cookie,
+        append_session_set_cookies, authenticate_request_session, extract_last_forwarded_for,
+        extract_named_cookie, extract_single_tailscale_login, is_same_origin_post,
         verified_tailscale_login,
     },
 };
+use crate::service::RocheService;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct PairRequest {
@@ -54,13 +54,26 @@ pub(super) struct WebLoginResponse {
     csrf_token: String,
 }
 
+fn build_web_login_response(
+    service: &RocheService,
+    req_headers: &HeaderMap,
+    raw_token: &str,
+    secure: bool,
+) -> Response {
+    let csrf_token = service.auth().csrf_token_for_session(raw_token);
+    let had_host_session = extract_named_cookie(req_headers, HOST_SESSION_COOKIE_NAME).is_some();
+    let mut resp = Json(WebLoginResponse { authenticated: true, csrf_token }).into_response();
+    append_session_set_cookies(&mut resp, raw_token, secure, had_host_session);
+    append_clear_logged_out_cookies(&mut resp, req_headers, secure);
+    resp
+}
+
 pub(super) async fn auth_pair(
     State(service): State<Arc<RocheService>>,
-    connect_info: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
+    sec: RequestSecurityContext,
     headers: HeaderMap,
     ProblemJson(req): ProblemJson<PairRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let peer_addr = connect_info.ok().map(|ConnectInfo(addr)| addr);
     let tailscale_user_login = extract_single_tailscale_login(&headers);
     let x_forwarded_for = extract_last_forwarded_for(&headers);
     let token = service
@@ -68,7 +81,7 @@ pub(super) async fn auth_pair(
         .pair_device_for_request(
             &req.device_name,
             &req.pairing_code,
-            peer_addr,
+            sec.peer_addr,
             tailscale_user_login,
             x_forwarded_for,
         )
@@ -86,13 +99,11 @@ pub(super) async fn auth_pair(
 /// HTML `GET` requests in the SPA shell handler.
 pub(super) async fn auth_session_get(
     State(service): State<Arc<RocheService>>,
-    connect_info: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
+    sec: RequestSecurityContext,
     headers: HeaderMap,
 ) -> Json<SessionStatusResponse> {
-    let peer_addr = connect_info.ok().map(|ConnectInfo(addr)| addr);
-    let secure = is_forwarded_https(peer_addr, &headers);
-    let raw_token = authenticate_request_session(&service, &headers, secure).await;
-    let tailscale_user = verified_tailscale_login(&service, peer_addr, &headers);
+    let raw_token = authenticate_request_session(&service, &headers, sec.forwarded_https).await;
+    let tailscale_user = verified_tailscale_login(&service, sec.peer_addr, &headers);
     let tailscale_enabled = service.config().tailscale.enabled;
 
     let (authenticated, csrf_token, is_refreshing, active_refresh_count, unread_items_count) =
@@ -118,12 +129,11 @@ pub(super) async fn auth_session_get(
 
 pub(super) async fn auth_login_post(
     State(service): State<Arc<RocheService>>,
-    connect_info: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
+    sec: RequestSecurityContext,
     headers: HeaderMap,
     ProblemJson(req): ProblemJson<WebLoginRequest>,
 ) -> Result<Response, ApiError> {
-    let peer_addr = connect_info.ok().map(|ConnectInfo(addr)| addr);
-    let secure = is_forwarded_https(peer_addr, &headers);
+    let secure = sec.forwarded_https;
     if !is_same_origin_post(&headers, secure) {
         return Err(ApiError::forbidden("Cross-site sign-in requests are not permitted."));
     }
@@ -137,54 +147,42 @@ pub(super) async fn auth_login_post(
         .pair_web_session_for_request(
             label,
             &req.pairing_code,
-            peer_addr,
+            sec.peer_addr,
             raw_ts_login_hdr,
             x_forwarded_for,
         )
         .await?;
 
-    let csrf_token = service.auth().csrf_token_for_session(&raw_token);
-    let had_host_session = extract_named_cookie(&headers, HOST_SESSION_COOKIE_NAME).is_some();
-    let mut resp = Json(WebLoginResponse { authenticated: true, csrf_token }).into_response();
-    append_session_set_cookies(&mut resp, &raw_token, secure, had_host_session);
-    append_clear_logged_out_cookies(&mut resp, &headers, secure);
-    Ok(resp)
+    Ok(build_web_login_response(&service, &headers, &raw_token, secure))
 }
 
 pub(super) async fn auth_login_tailscale_post(
     State(service): State<Arc<RocheService>>,
-    connect_info: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
+    sec: RequestSecurityContext,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let peer_addr = connect_info.ok().map(|ConnectInfo(addr)| addr);
-    let secure = is_forwarded_https(peer_addr, &headers);
+    let secure = sec.forwarded_https;
     if !is_same_origin_post(&headers, secure) {
         return Err(ApiError::forbidden("Cross-site sign-in requests are not permitted."));
     }
-    let Some(ts_login) = verified_tailscale_login(&service, peer_addr, &headers) else {
+    let Some(ts_login) = verified_tailscale_login(&service, sec.peer_addr, &headers) else {
         return Err(ApiError::unauthorized(
             "Tailscale automatic sign-in is not available for this connection.",
         ));
     };
     let minted = service.auth().mint_tailscale_web_session(&ts_login).await?;
-    let csrf_token = service.auth().csrf_token_for_session(&minted);
-    let had_host_session = extract_named_cookie(&headers, HOST_SESSION_COOKIE_NAME).is_some();
-    let mut resp = Json(WebLoginResponse { authenticated: true, csrf_token }).into_response();
-    append_session_set_cookies(&mut resp, &minted, secure, had_host_session);
-    append_clear_logged_out_cookies(&mut resp, &headers, secure);
-    Ok(resp)
+    Ok(build_web_login_response(&service, &headers, &minted, secure))
 }
 
 pub(super) async fn auth_logout_post(
     State(service): State<Arc<RocheService>>,
-    connect_info: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
+    sec: RequestSecurityContext,
     web_session: Option<Extension<AuthenticatedWebSession>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let Extension(session) = web_session
         .ok_or_else(|| ApiError::forbidden("Browser session cookie required for logout"))?;
-    let peer_addr = connect_info.ok().map(|ConnectInfo(addr)| addr);
-    let secure = is_forwarded_https(peer_addr, &headers);
+    let secure = sec.forwarded_https;
     let _ = service.auth().revoke_session_token(&session.raw_token).await;
     let mut resp = StatusCode::NO_CONTENT.into_response();
     append_clear_session_cookies(&mut resp, &headers, secure);

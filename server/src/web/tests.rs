@@ -17,12 +17,18 @@ use tower::ServiceExt as _;
 use url::Url;
 
 use crate::{
+    api::{
+        http_auth::{
+            CSRF_HEADER_NAME, is_same_origin_post, redirect_see_other, safe_local_redirect,
+            safe_login_return_to,
+        },
+        views::links::{WebLinkIcon, collect_web_external_links, sanitize_non_local_href},
+    },
     config::Config,
     db::{CatalogEntry, Db, EntryIdentifier, NewItem},
     domain::{ContentType, EntryKind, FeedType},
-    service::create_pairing_code,
     service::{
-        RocheService,
+        RocheService, create_pairing_code,
         enrich::{
             ArtistEnricher, EnrichAttemptCache, MAX_CONCURRENT_ENRICH_TASKS, WikipediaSearchHit,
             encode_wiki_path_segment, extract_spotify_artist_uri_from_album_html,
@@ -30,13 +36,6 @@ use crate::{
             parse_spotify_embed_tracks, parse_wikipedia_artist_summary_json,
             select_best_artist_wikipedia_slug,
         },
-    },
-    web::{
-        auth::{
-            CSRF_HEADER_NAME, is_same_origin_post, redirect_see_other, safe_local_redirect,
-            safe_login_return_to,
-        },
-        links::{WebLinkIcon, collect_web_external_links, sanitize_non_local_href},
     },
 };
 

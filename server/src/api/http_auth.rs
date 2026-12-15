@@ -1,7 +1,8 @@
 use std::net::SocketAddr;
 
 use axum::{
-    http::{HeaderMap, HeaderValue, StatusCode, header, uri::Authority},
+    extract::{ConnectInfo, FromRequestParts, Request},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts, uri::Authority},
     response::{IntoResponse, Response},
 };
 use cookie::{Cookie as SetCookie, SameSite, time::Duration as CookieDuration};
@@ -14,10 +15,48 @@ pub const HOST_SESSION_COOKIE_NAME: &str = "__Host-roche_session";
 pub const LOGGED_OUT_COOKIE_NAME: &str = "roche_logged_out";
 pub const HOST_LOGGED_OUT_COOKIE_NAME: &str = "__Host-roche_logged_out";
 pub const THEME_COOKIE_NAME: &str = "roche_theme";
-pub const RANK_K_COOKIE_NAME: &str = "roche_rank_k";
 pub const CSRF_HEADER_NAME: &str = "x-roche-csrf";
 const TAILSCALE_LOGIN_HEADER: &str = "tailscale-user-login";
-const PREF_COOKIE_MAX_AGE_SECS: u64 = 365 * 24 * 60 * 60;
+
+/// Per-request transport security context computed once in the outer security middleware
+/// and stored in `Request::extensions()`, avoiding repeated `ConnectInfo` / `X-Forwarded-Proto`
+/// inspection across auth middleware, API handlers, and SPA routes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestSecurityContext {
+    pub peer_addr: Option<SocketAddr>,
+    pub forwarded_https: bool,
+}
+
+impl RequestSecurityContext {
+    #[must_use]
+    pub fn from_parts(peer_addr: Option<SocketAddr>, headers: &HeaderMap) -> Self {
+        Self { peer_addr, forwarded_https: is_forwarded_https(peer_addr, headers) }
+    }
+
+    #[must_use]
+    pub fn from_request(req: &Request) -> Self {
+        if let Some(&ctx) = req.extensions().get::<Self>() {
+            return ctx;
+        }
+        let peer_addr = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0);
+        Self::from_parts(peer_addr, req.headers())
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for RequestSecurityContext {
+    type Rejection = std::convert::Infallible;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+        if let Some(&ctx) = parts.extensions.get::<Self>() {
+            return std::future::ready(Ok(ctx));
+        }
+        let peer_addr = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0);
+        std::future::ready(Ok(Self::from_parts(peer_addr, &parts.headers)))
+    }
+}
 
 /// Extension inserted into authenticated `/api/v1/*` requests that arrived with a valid
 /// browser `web_sessions` cookie (and valid `X-Roche-Csrf` header on state-changing methods).
@@ -27,7 +66,7 @@ pub struct AuthenticatedWebSession {
 }
 
 #[must_use]
-pub(super) fn urlencode(raw: &str) -> String {
+pub fn urlencode(raw: &str) -> String {
     url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
 }
 
@@ -59,7 +98,7 @@ pub fn safe_login_return_to(candidate: Option<&str>) -> String {
     }
 }
 
-pub(super) fn redirect_see_other(location: &str) -> Response {
+pub fn redirect_see_other(location: &str) -> Response {
     let safe_loc = safe_local_redirect(Some(location), "/");
     let mut resp = StatusCode::SEE_OTHER.into_response();
     let val = HeaderValue::from_str(&safe_loc).unwrap_or_else(|_| HeaderValue::from_static("/"));
@@ -121,30 +160,16 @@ pub fn has_logged_out_cookie(headers: &HeaderMap, secure: bool) -> bool {
 
 #[must_use]
 pub fn extract_theme_cookie(headers: &HeaderMap) -> Option<&'static str> {
-    match extract_named_cookie(headers, THEME_COOKIE_NAME).as_deref() {
-        Some("dark") => Some("dark"),
-        Some("light") => Some("light"),
-        _ => None,
-    }
-}
-
-#[must_use]
-pub fn extract_rank_k_cookie(headers: &HeaderMap) -> Option<usize> {
-    let raw = extract_named_cookie(headers, RANK_K_COOKIE_NAME)?;
-    let parsed = raw.parse::<usize>().ok()?;
-    (crate::ranking::MIN_K..=crate::ranking::MAX_K_DEFAULT).contains(&parsed).then_some(parsed)
-}
-
-pub fn append_rank_k_set_cookie(resp: &mut Response, rank_k: usize, secure: bool) {
-    let clamped = rank_k.clamp(crate::ranking::MIN_K, crate::ranking::MAX_K_DEFAULT);
-    let cookie = build_cookie(
-        RANK_K_COOKIE_NAME,
-        clamped.to_string(),
-        PREF_COOKIE_MAX_AGE_SECS,
-        false,
-        secure,
-    );
-    append_set_cookie(resp, &cookie.to_string());
+    headers.typed_get::<RequestCookies>()?.iter().find_map(|(name, value)| {
+        if name != THEME_COOKIE_NAME {
+            return None;
+        }
+        match value.trim_matches('"') {
+            "dark" => Some("dark"),
+            "light" => Some("light"),
+            _ => None,
+        }
+    })
 }
 
 /// Returns `Some` only when there is a single valid `Tailscale-User-Login` header value
@@ -231,7 +256,7 @@ pub fn is_valid_same_origin_fetch_metadata(headers: &HeaderMap) -> bool {
 }
 
 #[must_use]
-fn build_cookie<'a>(
+pub fn build_cookie<'a>(
     name: &'a str,
     value: impl Into<std::borrow::Cow<'a, str>>,
     max_age_secs: u64,
@@ -290,7 +315,7 @@ pub fn append_clear_logged_out_cookies(resp: &mut Response, req_headers: &Header
     append_set_cookie(resp, &build_named_cookie(LOGGED_OUT_COOKIE_NAME, "", 0, secure));
 }
 
-fn append_set_cookie(resp: &mut Response, cookie: &str) {
+pub fn append_set_cookie(resp: &mut Response, cookie: &str) {
     if let Ok(val) = HeaderValue::from_str(cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
@@ -412,5 +437,26 @@ mod tests {
         let mut spoofed = HeaderMap::new();
         spoofed.insert("x-forwarded-proto", HeaderValue::from_static("https, http"));
         assert!(!is_forwarded_https(Some(loopback_v4), &spoofed));
+    }
+
+    #[test]
+    fn test_request_security_context_prefers_cached_extension_and_falls_back() {
+        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345);
+        let mut req = Request::builder()
+            .uri("/test")
+            .header("x-forwarded-proto", "https")
+            .body(axum::body::Body::empty())
+            .expect("valid request");
+        req.extensions_mut().insert(ConnectInfo(loopback));
+
+        // Fallback extraction when outer middleware hasn't populated RequestSecurityContext
+        let derived = RequestSecurityContext::from_request(&req);
+        assert_eq!(derived.peer_addr, Some(loopback));
+        assert!(derived.forwarded_https);
+
+        // Cached extension is reused directly without recomputation
+        let cached = RequestSecurityContext { peer_addr: Some(loopback), forwarded_https: false };
+        req.extensions_mut().insert(cached);
+        assert_eq!(RequestSecurityContext::from_request(&req), cached);
     }
 }

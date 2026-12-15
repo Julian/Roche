@@ -8,8 +8,8 @@ use roche_core::{
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
 use super::{
-    ActivityAction, ActivityEntityType, CatalogRepo, DbError, DbResult, Item, ItemStatus, SyncRepo,
-    WriteLock, WriteTx,
+    ActivityEntityType, CatalogRepo, DbError, DbResult, Item, ItemStatus, SyncRepo, WriteLock,
+    WriteTx,
     entries_core::IS_IN_ANY_WANT_QUEUE_SQL_I,
     items::{ItemContentProjection, push_item_select_projection},
 };
@@ -21,8 +21,8 @@ pub const MAX_AUDIO_QUEUE_REORDER_IDS: usize = 2_000;
 pub const MAX_AUTO_QUEUE_PER_POLL: usize = 25;
 
 /// Removes `entry_id` from [`UP_NEXT_COLLECTION_ID`] inside `tx` and records a `collection_entry`
-/// tombstone + delete activity event when a row was actually removed so peer sync propagates the
-/// removal to Android and other peers.
+/// tombstone when a row was actually removed so peer sync propagates the removal to Android and
+/// other peers.
 pub async fn remove_entry_from_audio_queue_in_tx(
     tx: &mut WriteTx<'_>,
     entry_id: &str,
@@ -43,14 +43,6 @@ pub async fn remove_entry_from_audio_queue_in_tx(
     }
     let nat_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, trimmed);
     SyncRepo::record_tombstone(tx, ActivityEntityType::CollectionEntry, &nat_key, now).await?;
-    SyncRepo::record_activity(
-        tx.conn(),
-        ActivityEntityType::CollectionEntry,
-        &nat_key,
-        ActivityAction::Delete,
-        now,
-    )
-    .await?;
     Ok(true)
 }
 
@@ -258,14 +250,6 @@ impl<'a> AudioQueueRepo<'a> {
                 .bind(now)
                 .bind(&ce_hlc)
                 .execute(tx.conn())
-                .await?;
-                SyncRepo::record_activity(
-                    tx.conn(),
-                    ActivityEntityType::CollectionEntry,
-                    &nat_key,
-                    ActivityAction::Create,
-                    now,
-                )
                 .await?;
             } else {
                 let needs_update = existing_pos
@@ -502,14 +486,6 @@ impl<'a> AudioQueueRepo<'a> {
                     &mut tx,
                     ActivityEntityType::CollectionEntry,
                     &nat_key,
-                    now,
-                )
-                .await?;
-                SyncRepo::record_activity(
-                    tx.conn(),
-                    ActivityEntityType::CollectionEntry,
-                    &nat_key,
-                    ActivityAction::Delete,
                     now,
                 )
                 .await?;

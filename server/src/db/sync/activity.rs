@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
 use super::SyncRepo;
-use crate::db::{ActivityAction, ActivityEntityType, DbResult as Result, WriteTx};
+use crate::db::{ActivityEntityType, DbResult as Result, WriteTx};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct SyncTombstone {
@@ -14,37 +14,7 @@ pub struct SyncTombstone {
     pub hlc: String,
 }
 
-#[cfg(test)]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ActivityEntry {
-    pub id: i64,
-    pub entity_type: ActivityEntityType,
-    pub entity_id: String,
-    pub action: ActivityAction,
-    pub timestamp: DateTime<Utc>,
-}
-
 impl SyncRepo<'_> {
-    pub async fn record_activity(
-        conn: &mut SqliteConnection,
-        entity_type: ActivityEntityType,
-        entity_id: &str,
-        action: ActivityAction,
-        timestamp: DateTime<Utc>,
-    ) -> std::result::Result<(), sqlx::Error> {
-        sqlx::query!(
-            "INSERT INTO activity_log (entity_type, entity_id, action, timestamp)
-             VALUES (?, ?, ?, ?)",
-            entity_type as _,
-            entity_id,
-            action as _,
-            timestamp as _,
-        )
-        .execute(conn)
-        .await?;
-        Ok(())
-    }
-
     pub(crate) async fn record_tombstone(
         tx: &mut WriteTx<'_>,
         entity_type: ActivityEntityType,
@@ -144,39 +114,7 @@ impl SyncRepo<'_> {
         Ok(())
     }
 
-    pub async fn latest_activity_id(&self) -> Result<i64> {
-        Ok(sqlx::query_scalar!("SELECT COALESCE(MAX(id), 0) AS \"id!: i64\" FROM activity_log")
-            .fetch_one(self.pool)
-            .await?)
-    }
-
-    #[cfg(test)]
-    pub async fn list_changes_since(
-        &self,
-        since_id: i64,
-        limit: i64,
-    ) -> Result<Vec<ActivityEntry>> {
-        let clamped_since = since_id.max(0);
-        let clamped_limit = limit.clamp(1, 1001);
-        Ok(sqlx::query_as!(
-            ActivityEntry,
-            "SELECT id AS \"id!: i64\",
-                    entity_type AS \"entity_type: ActivityEntityType\",
-                    entity_id,
-                    action AS \"action: ActivityAction\",
-                    timestamp AS \"timestamp: DateTime<Utc>\"
-             FROM activity_log
-             WHERE id > ?
-             ORDER BY id ASC
-             LIMIT ?",
-            clamped_since,
-            clamped_limit,
-        )
-        .fetch_all(self.pool)
-        .await?)
-    }
-
-    pub async fn prune_activity_older_than_days(&self, days: i64) -> Result<u64> {
+    pub async fn prune_tombstones_older_than_days(&self, days: i64) -> Result<u64> {
         let cutoff = crate::util::clock::now_utc() - chrono::Duration::days(days.max(0));
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let pruned_max_seq: Option<i64> = sqlx::query_scalar(
@@ -198,14 +136,7 @@ impl SyncRepo<'_> {
             .await?;
         }
 
-        let result = sqlx::query!(
-            "DELETE FROM activity_log
-             WHERE strftime('%Y-%m-%dT%H:%M:%fZ', timestamp) < strftime('%Y-%m-%dT%H:%M:%fZ', ?)",
-            cutoff as _,
-        )
-        .execute(tx.conn())
-        .await?;
-        sqlx::query(
+        let result = sqlx::query(
             "DELETE FROM sync_tombstones
              WHERE strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(recorded_at, deleted_at))
                  < strftime('%Y-%m-%dT%H:%M:%fZ', ?)",

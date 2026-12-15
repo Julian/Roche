@@ -702,26 +702,9 @@ impl SafeHttpClient {
             req = req.header(header_name, header_value);
         }
 
-        let mut response = req.body(encoded_body).send().await?;
+        let response = req.body(encoded_body).send().await?;
         let status = response.status().as_u16();
-        if let Some(len) = response.content_length()
-            && usize::try_from(len).unwrap_or(usize::MAX) > MAX_FORM_RESPONSE_BYTES
-        {
-            return Err(HttpFetchError::ContentLengthExceeded {
-                actual: len,
-                max_bytes: MAX_FORM_RESPONSE_BYTES,
-            });
-        }
-
-        let mut buffer = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if buffer.len().saturating_add(chunk.len()) > MAX_FORM_RESPONSE_BYTES {
-                return Err(HttpFetchError::BodyLimitExceeded {
-                    max_bytes: MAX_FORM_RESPONSE_BYTES,
-                });
-            }
-            buffer.extend_from_slice(&chunk);
-        }
+        let buffer = read_bounded_response_bytes(response, MAX_FORM_RESPONSE_BYTES).await?;
 
         Ok((status, String::from_utf8_lossy(&buffer).into_owned()))
     }
@@ -748,7 +731,7 @@ impl SafeHttpClient {
 
     async fn read_validated_response_bytes(
         url: &Url,
-        mut response: reqwest::Response,
+        response: reqwest::Response,
         max_bytes: usize,
         validation: FetchValidation,
     ) -> Result<Vec<u8>, HttpFetchError> {
@@ -767,27 +750,19 @@ impl SafeHttpClient {
                 return Err(HttpFetchError::DisallowedContentType { url: url.to_string(), mime });
             }
         }
-        if let Some(len) = response.content_length()
-            && usize::try_from(len).unwrap_or(usize::MAX) > max_bytes
-        {
-            return Err(HttpFetchError::ContentLengthExceeded { actual: len, max_bytes });
-        }
 
         let require_pdf_magic = validation == FetchValidation::PdfMagic;
-        let mut buffer = Vec::new();
         let mut checked_pdf_magic = false;
-        while let Some(chunk) = response.chunk().await? {
-            if buffer.len().saturating_add(chunk.len()) > max_bytes {
-                return Err(HttpFetchError::BodyLimitExceeded { max_bytes });
-            }
-            buffer.extend_from_slice(&chunk);
-            if require_pdf_magic && !checked_pdf_magic && buffer.len() >= 5 {
-                if !is_valid_pdf_bytes(&buffer) {
+        let buffer = read_bounded_response_bytes_with(response, max_bytes, |buf| {
+            if require_pdf_magic && !checked_pdf_magic && buf.len() >= 5 {
+                if !is_valid_pdf_bytes(buf) {
                     return Err(HttpFetchError::InvalidPdfMagic { url: url.to_string() });
                 }
                 checked_pdf_magic = true;
             }
-        }
+            Ok(())
+        })
+        .await?;
         if require_pdf_magic && !is_valid_pdf_bytes(&buffer) {
             return Err(HttpFetchError::InvalidPdfMagic { url: url.to_string() });
         }
@@ -805,6 +780,40 @@ impl SafeHttpClient {
             attempt.follow()
         })
     }
+}
+
+async fn read_bounded_response_bytes_with<F>(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    mut on_chunk: F,
+) -> Result<Vec<u8>, HttpFetchError>
+where
+    F: FnMut(&[u8]) -> Result<(), HttpFetchError>,
+{
+    if let Some(len) = response.content_length()
+        && usize::try_from(len).unwrap_or(usize::MAX) > max_bytes
+    {
+        return Err(HttpFetchError::ContentLengthExceeded { actual: len, max_bytes });
+    }
+
+    let mut buffer = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if buffer.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(HttpFetchError::BodyLimitExceeded { max_bytes });
+        }
+        buffer.extend_from_slice(&chunk);
+        on_chunk(&buffer)?;
+    }
+    Ok(buffer)
+}
+
+/// Streams a `reqwest::Response` body into memory while enforcing a hard `max_bytes` ceiling
+/// via both the `Content-Length` pre-check and incremental chunk accounting.
+pub async fn read_bounded_response_bytes(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, HttpFetchError> {
+    read_bounded_response_bytes_with(response, max_bytes, |_| Ok(())).await
 }
 
 #[cfg(test)]
@@ -1175,5 +1184,55 @@ mod tests {
             .unwrap_err();
         assert!(!yt_lounge_err.is_retryable());
         assert!(format!("{:?}", anyhow::Error::from(yt_lounge_err)).contains("Refused live DNS"));
+    }
+
+    #[tokio::test]
+    async fn test_read_bounded_response_bytes_enforces_content_length_and_stream_limits() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        async fn serve_once(raw_http: &'static str) -> SocketAddr {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf).await;
+                    let _ = stream.write_all(raw_http.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+            addr
+        }
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Body at exact boundary succeeds
+        let ok_addr =
+            serve_once("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+                .await;
+        let ok_resp = client.get(format!("http://{ok_addr}/ok")).send().await.unwrap();
+        assert_eq!(read_bounded_response_bytes(ok_resp, 5).await.unwrap(), b"hello");
+
+        // 2. Oversized Content-Length fails before streaming
+        let cl_addr =
+            serve_once("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nhello!")
+                .await;
+        let cl_resp = client.get(format!("http://{cl_addr}/cl")).send().await.unwrap();
+        assert!(matches!(
+            read_bounded_response_bytes(cl_resp, 5).await.unwrap_err(),
+            HttpFetchError::ContentLengthExceeded { actual: 6, max_bytes: 5 }
+        ));
+
+        // 3. Oversized chunked/unbounded stream fails with BodyLimitExceeded
+        let chunked_addr = serve_once(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n",
+        )
+        .await;
+        let chunked_resp =
+            client.get(format!("http://{chunked_addr}/stream")).send().await.unwrap();
+        assert!(matches!(
+            read_bounded_response_bytes(chunked_resp, 5).await.unwrap_err(),
+            HttpFetchError::BodyLimitExceeded { max_bytes: 5 }
+        ));
     }
 }

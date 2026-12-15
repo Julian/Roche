@@ -471,15 +471,11 @@ pub(super) async fn run_diary_cmd(
     kind_raw: Option<&str>,
     limit: usize,
 ) -> anyhow::Result<()> {
-    let status = match status_raw.map(str::trim).filter(|s| !s.is_empty()) {
-        Some("consumed") => Some(ConsumptionStatus::Consumed),
-        Some("started") => Some(ConsumptionStatus::Started),
-        Some("abandoned") => Some(ConsumptionStatus::Abandoned),
-        Some(other) => {
-            anyhow::bail!("Unknown status '{other}'; expected consumed, started, or abandoned")
-        }
-        None => None,
-    };
+    let status = status_raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::parse::<ConsumptionStatus>)
+        .transpose()?;
     let kind_filter = DiaryKindFilter::parse_optional(kind_raw)?;
     let entries = db
         .catalog()

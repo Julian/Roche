@@ -17,7 +17,7 @@ use super::{
     },
     MergeContext,
 };
-use crate::db::{ActivityAction, ActivityEntityType, BoardRepo, DbResult as Result};
+use crate::db::{ActivityEntityType, BoardRepo, DbResult as Result};
 
 #[derive(sqlx::FromRow)]
 struct ExistingBoardRow {
@@ -240,15 +240,6 @@ impl SyncRepo<'_> {
             .bind(safe_updated)
             .bind(&config_hlc)
             .execute(&mut *conn)
-            .await?;
-
-            Self::record_activity(
-                &mut *conn,
-                ActivityEntityType::Board,
-                &target_id,
-                ActivityAction::Create,
-                ctx.now,
-            )
             .await?;
 
             (target_id, String::new())

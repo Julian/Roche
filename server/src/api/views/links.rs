@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use roche_core::identity::canonicalize_sync_url;
+use roche_core::{boards::DiscussionLink, identity::canonicalize_sync_url};
 
 pub use crate::util::url_guard::sanitize_public_http_href as sanitize_non_local_href;
 use crate::{db::CatalogEntry, domain::EntryKind, service::RocheService};
@@ -25,7 +25,7 @@ pub enum WebLinkIcon {
 
 impl WebLinkIcon {
     #[must_use]
-    pub(super) fn for_scheme(scheme: &str) -> Self {
+    fn for_scheme(scheme: &str) -> Self {
         match scheme {
             "wikipedia" => Self::Wikipedia,
             "spotify" => Self::Spotify,
@@ -146,6 +146,23 @@ fn build_standalone_url_link(
     }
 }
 
+/// Resolves the display label for a persisted [`DiscussionLink`], falling back from an explicit
+/// non-blank label to the canonical source label (or `"Discussion"` when the source is blank).
+#[must_use]
+pub fn discussion_link_label(disc: &DiscussionLink) -> String {
+    disc.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or_else(
+        || {
+            let src = disc.source.trim();
+            if src.is_empty() {
+                "Discussion".to_owned()
+            } else {
+                roche_core::external_links::external_identifier_label(src).to_owned()
+            }
+        },
+        ToOwned::to_owned,
+    )
+}
+
 /// Collects deduplicated external links to render in the web UI.
 ///
 /// Music entries (`Album`, `Song`, `Artist`) only display Wikipedia and Spotify; unused music
@@ -211,9 +228,7 @@ pub fn collect_web_external_links(
         && let Some(arr) = entry.metadata.get("discussions").and_then(serde_json::Value::as_array)
     {
         for raw in arr {
-            let Ok(disc) =
-                serde_json::from_value::<roche_core::boards::DiscussionLink>(raw.clone())
-            else {
+            let Ok(disc) = serde_json::from_value::<DiscussionLink>(raw.clone()) else {
                 continue;
             };
             let Some(safe_href) = sanitize_non_local_href(&disc.url) else {
@@ -222,19 +237,8 @@ pub fn collect_web_external_links(
             if !seen_urls.insert(canonicalize_sync_url(safe_href)) {
                 continue;
             }
-            let label = disc.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or_else(
-                || {
-                    let src = disc.source.trim();
-                    if src.is_empty() {
-                        "Discussion".to_owned()
-                    } else {
-                        roche_core::external_links::external_identifier_label(src).to_owned()
-                    }
-                },
-                ToOwned::to_owned,
-            );
             links.push(WebExternalLink {
-                label,
+                label: discussion_link_label(&disc),
                 href: safe_href.to_owned(),
                 icon: WebLinkIcon::Discussion,
             });

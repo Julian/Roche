@@ -76,7 +76,7 @@ export type WebLoginRequest = { pairing_code: string, device_name?: string | nul
 
 export type WebLoginResponse = { authenticated: boolean, csrf_token: string, };
 
-export type SyncStatus = { status: string, feeds_count: number, unread_items_count: number, archived_items_count: number, latest_activity_id: number, is_refreshing: boolean, active_refresh_count: number, timestamp: string, };
+export type SyncStatus = { status: string, feeds_count: number, unread_items_count: number, archived_items_count: number, is_refreshing: boolean, active_refresh_count: number, timestamp: string, };
 
 export type RefreshAllResponse = { feeds_refreshed: number, boards_refreshed: number, total: number, };
 
@@ -85,8 +85,6 @@ export type Tag = { id: string, name: string, color: HexColor | null, created_at
 export type TagsListResponse = { tags: Array<Tag>, };
 
 export type MediaAsset = { id: string, item_id: string, media_type: MediaType, file_size: number | null, duration: number | null, };
-
-export type ItemMediaListResponse = { media: Array<MediaAsset>, };
 
 export type Feed = { id: string, feed_type: FeedType, url: string, title: string | null, description: string | null, thumbnail_url: string | null, language: string | null, poll_interval: number, last_polled: string | null, last_polled_by: string | null, last_error: string | null, last_error_by: string | null, consecutive_failures: number, is_active: boolean, include_shorts: boolean, fetch_full_content: boolean, created_at: string, unread_count: number, auto_download_episodes: boolean, custom_playback_speed: number | null, skip_intro_secs: number, skip_ending_secs: number, skip_silence: boolean | null, new_episodes_action: NewEpisodesAction, include_filter: string, exclude_filter: string, min_duration_secs: number | null, };
 
@@ -105,8 +103,6 @@ export type FeedBackfillResponse = { feed_id: string, pages_fetched: number, vid
 export type Item = { id: string, entry_kind: EntryKind, feed_id: string | null, feed_url: string | null, feed_title: string | null, title: string, url: string, author: string | null, published_at: string | null, created_at: string, summary: string | null, content_html: string | null, thumbnail_url: string | null, audio_url: string | null, video_url?: string | null, content_type: ContentType, status: ItemStatus, inbox_state: InboxState, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, read_at: string | null, read_progress: number, interaction_updated_at: string | null, thumbnail_media_id: string | null, duration: number | null, tag_names: Array<string>, discussions: Array<DiscussionLink>, };
 
 export type ItemDetail = { tags: Array<Tag>, media: Array<MediaAsset>, metadata?: ItemMetadata | null, id: string, entry_kind: EntryKind, feed_id: string | null, feed_url: string | null, feed_title: string | null, title: string, url: string, author: string | null, published_at: string | null, created_at: string, summary: string | null, content_html: string | null, thumbnail_url: string | null, audio_url: string | null, video_url?: string | null, content_type: ContentType, status: ItemStatus, inbox_state: InboxState, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, read_at: string | null, read_progress: number, interaction_updated_at: string | null, thumbnail_media_id: string | null, duration: number | null, tag_names: Array<string>, discussions: Array<DiscussionLink>, };
-
-export type ItemPage = { items: Array<Item>, page: number, per_page: number, has_more: boolean, };
 
 export type InboxPagePayload = { title_html: { [key in string]: string }, items: Array<Item>, page: number, per_page: number, has_more: boolean, };
 
@@ -175,7 +171,7 @@ export type EntryQueueToggleRequest = { queue?: string | null, };
 
 export type EntryQueueToggleOutcome = { in_queue: boolean, queue_slug: string, queue_title: string, };
 
-export type EntryLogRequest = { status: string, notes?: string | null, rank_after?: boolean, };
+export type EntryLogRequest = { status: ConsumptionStatus, notes?: string | null, rank_after?: boolean, };
 
 export type EntryLogResponse = { logged: ConsumptionLogView, rank_slug: string | null, };
 

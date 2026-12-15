@@ -8,8 +8,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::error::{
-    ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery, ProblemString,
+use super::{
+    BackgroundQuery,
+    error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery, ProblemString},
 };
 use crate::{
     db::Feed,
@@ -84,12 +85,6 @@ pub(super) async fn feeds_list(
 ) -> Result<Json<FeedsListResponse>, ApiError> {
     let feeds = service.feeds().list().await?;
     Ok(Json(FeedsListResponse { feeds }))
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct BackgroundQuery {
-    #[serde(default)]
-    background: bool,
 }
 
 pub(super) async fn feeds_create(

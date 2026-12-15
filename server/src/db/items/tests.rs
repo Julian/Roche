@@ -3,8 +3,8 @@ use url::Url;
 
 use super::*;
 use crate::db::{
-    ActivityAction, ActivityEntityType, ArchiveBatchScope, ConsumptionStatus, ContentType, Db,
-    FeedType, ItemStatus, MediaType, ReadAtPatch,
+    ArchiveBatchScope, ConsumptionStatus, ContentType, Db, FeedType, ItemStatus, MediaType,
+    ReadAtPatch,
 };
 use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
 
@@ -243,24 +243,48 @@ async fn test_multi_token_search_across_tags_feed_title_and_backfill_activity() 
     assert_eq!(cross_tag_item.len(), 1);
     assert_eq!(cross_tag_item[0].id, feed_item.id);
 
-    let before_id = db.sync().latest_activity_id().await.unwrap();
+    let before_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let item_seq_before: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&feed_item.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
     items
         .backfill_metadata(&feed_item.id, Some("Updated Title"), Some("Niko"), Some("Deep dive"))
         .await
         .unwrap();
-    let changes = db.sync().list_changes_since(before_id, 10).await.unwrap();
-    assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].entity_type, ActivityEntityType::Item);
-    assert_eq!(changes[0].entity_id, feed_item.id);
-    assert_eq!(changes[0].action, ActivityAction::Update);
+    let after_first_seq: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let item_seq_after_first: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&feed_item.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(after_first_seq > before_seq);
+    assert!(item_seq_after_first > item_seq_before);
+    assert_eq!(item_seq_after_first, after_first_seq);
 
-    let after_first_backfill_id = db.sync().latest_activity_id().await.unwrap();
     items
         .backfill_metadata(&feed_item.id, Some("Updated Title"), Some("Niko"), Some("Deep dive"))
         .await
         .unwrap();
-    let noop_changes = db.sync().list_changes_since(after_first_backfill_id, 10).await.unwrap();
-    assert_eq!(noop_changes.len(), 0);
+    let after_noop_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let item_seq_after_noop: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&feed_item.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(after_noop_seq, after_first_seq);
+    assert_eq!(item_seq_after_noop, item_seq_after_first);
 }
 
 #[tokio::test]
@@ -406,7 +430,11 @@ async fn test_default_published_sort_and_archive_batch() {
     assert_eq!(restored_read.read_at, Some(custom_read_ts));
 
     // `AllUnread` / `Feed { unread_only: true }` archives items in Inbox even if `read_at` is set
-    let before_archive_id = db.sync().latest_activity_id().await.unwrap();
+    let before_archive_seq: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
     let scope =
         ArchiveBatchScope::from_request(&["   ".to_string()], Some(&feed.id), true).unwrap();
     let archived = items.archive_batch(&scope).await.unwrap();
@@ -416,9 +444,22 @@ async fn test_default_published_sort_and_archive_batch() {
     let still_in_wtr = items.get(&huge_item.id).await.unwrap().unwrap();
     assert!(still_in_wtr.in_want_to_read);
 
-    let archive_changes = db.sync().list_changes_since(before_archive_id, 10).await.unwrap();
-    assert_eq!(archive_changes.len(), 2);
-    assert!(archive_changes.iter().all(|c| c.action == ActivityAction::Archive));
+    let updated_archived_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM entries WHERE id IN (?, ?) AND sync_seq > ?")
+            .bind(&item_new.id)
+            .bind(&item_old.id)
+            .bind(before_archive_seq)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(updated_archived_count, 2);
+
+    let huge_seq: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&huge_item.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(huge_seq <= before_archive_seq, "manual want-to-read item must not be mutated");
 }
 
 #[tokio::test]

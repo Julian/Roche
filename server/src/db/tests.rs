@@ -477,7 +477,7 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
     .unwrap();
 
     // Advance activity_log sqlite_sequence to 77 and delete the high row so MAX(id) < seq.
-    sqlx::query!(
+    sqlx::query(
         "INSERT INTO activity_log (id, entity_type, entity_id, action)
              VALUES (1, 'item', 'strict-entry-1', 'create'),
                     (77, 'item', 'ephemeral-gap-row', 'delete')",
@@ -485,19 +485,29 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
     .execute(&pre_pool)
     .await
     .unwrap();
-    sqlx::query!("DELETE FROM activity_log WHERE id = 77").execute(&pre_pool).await.unwrap();
+    sqlx::query("DELETE FROM activity_log WHERE id = 77").execute(&pre_pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO maintenance_runs (task_name, completed_at)
+             VALUES ('legacy-task', '2026-06-01T12:00:00+00:00')",
+    )
+    .execute(&pre_pool)
+    .await
+    .unwrap();
 
-    // Apply 012_strict_tables.sql directly before Db::connect so we verify 012 itself
-    // preserved FTS rowid alignment without needing verify_and_heal_fts_index to rebuild.
-    sqlx::migrate!("./migrations").run(&pre_pool).await.unwrap();
+    // Apply 012_strict_tables.sql before later migrations (including 033, which drops
+    // activity_log and maintenance_runs) so we verify 012 itself preserved FTS rowid alignment
+    // and activity_log's sqlite_sequence high-water mark.
+    let mut migrator_v12 = sqlx::migrate!("./migrations");
+    migrator_v12.migrations.to_mut().retain(|m| m.version <= 12);
+    migrator_v12.run(&pre_pool).await.unwrap();
 
     assert!(
         !verify_and_heal_fts_index(&pre_pool).await.unwrap(),
         "012_strict_tables.sql must preserve entries.rowid <-> entries_fts alignment without rebuild"
     );
 
-    let seq_after_v12 = sqlx::query_scalar!(
-        "SELECT CAST(seq AS INTEGER) AS \"seq!: i64\"
+    let seq_after_v12: i64 = sqlx::query_scalar(
+        "SELECT CAST(seq AS INTEGER)
              FROM sqlite_sequence
              WHERE name = 'activity_log'",
     )
@@ -509,11 +519,31 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
         "012_strict_tables.sql must preserve sqlite_sequence high-water mark for activity_log"
     );
 
+    sqlx::query(
+        "INSERT INTO activity_log (entity_type, entity_id, action)
+             VALUES ('item', 'strict-entry-1', 'update')",
+    )
+    .execute(&pre_pool)
+    .await
+    .unwrap();
+    let next_activity_id: i64 =
+        sqlx::query_scalar("SELECT MAX(id) FROM activity_log").fetch_one(&pre_pool).await.unwrap();
+    assert_eq!(next_activity_id, 78);
+
+    // Apply all remaining migrations (including 033 dropping activity_log & maintenance_runs)
+    // and verify FTS rowid alignment remains intact without needing a rebuild.
+    sqlx::migrate!("./migrations").run(&pre_pool).await.unwrap();
+    assert!(
+        !verify_and_heal_fts_index(&pre_pool).await.unwrap(),
+        "migrations through latest must preserve entries.rowid <-> entries_fts alignment without rebuild"
+    );
+
     pre_pool.close().await;
     drop(pre_pool);
 
-    // 2. Connect via Db::connect and verify (a) all 24 regular tables end with STRICT,
-    //    (b) wrong storage class is rejected, and (c) FK check + FTS + sequence work end-to-end.
+    // 2. Connect via Db::connect and verify (a) all 22 remaining regular tables end with STRICT
+    //    and activity_log / maintenance_runs were dropped by 033, (b) wrong storage class is
+    //    rejected, and (c) FK check + FTS work end-to-end.
     let db = Db::connect(&db_path).await.unwrap();
 
     let regular_tables = sqlx::query!(
@@ -527,7 +557,13 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
     .fetch_all(db.pool())
     .await
     .unwrap();
-    assert_eq!(regular_tables.len(), 24, "Expected all 24 regular tables in schema");
+    assert_eq!(regular_tables.len(), 22, "Expected all 22 regular tables in schema");
+    assert!(
+        !regular_tables
+            .iter()
+            .any(|tbl| matches!(tbl.name.as_str(), "activity_log" | "maintenance_runs")),
+        "033 migration must drop activity_log and maintenance_runs"
+    );
     for tbl in &regular_tables {
         let trimmed_ddl = tbl.sql.trim().trim_end_matches(';').trim_end();
         assert!(
@@ -555,6 +591,23 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
         "PRAGMA foreign_key_check must return 0 rows after 012 migration"
     );
 
+    let integrity: String =
+        sqlx::query_scalar("PRAGMA integrity_check").fetch_one(db.pool()).await.unwrap();
+    assert_eq!(integrity, "ok", "PRAGMA integrity_check must report ok after migrations");
+
+    let leftover_objects: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE tbl_name IN ('activity_log', 'maintenance_runs')
+            OR (sql IS NOT NULL AND (sql LIKE '%activity_log%' OR sql LIKE '%maintenance_runs%'))",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        leftover_objects, 0,
+        "no indexes, triggers, or views should reference dropped activity_log or maintenance_runs"
+    );
+
     let fts_hits = db
         .items()
         .list_filtered_page(&ItemFilter {
@@ -565,16 +618,6 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
         .unwrap();
     assert_eq!(fts_hits.items.len(), 1);
     assert_eq!(fts_hits.items[0].id, "strict-entry-1");
-
-    sqlx::query!(
-        "INSERT INTO activity_log (entity_type, entity_id, action)
-             VALUES ('item', 'strict-entry-1', 'update')",
-    )
-    .execute(db.pool())
-    .await
-    .unwrap();
-    let next_activity_id = db.sync().latest_activity_id().await.unwrap();
-    assert_eq!(next_activity_id, 78);
 
     db.pool().close().await;
     drop(db);

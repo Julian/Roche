@@ -13,9 +13,7 @@ use sqlx::SqliteConnection;
 
 use super::super::{SyncRepo, activity::SyncTombstone};
 use super::MergeContext;
-use crate::db::{
-    ActivityAction, ActivityEntityType, DbResult as Result, FeedRepo, ItemRepo, WriteTx,
-};
+use crate::db::{ActivityEntityType, DbResult as Result, FeedRepo, ItemRepo, WriteTx};
 
 #[derive(sqlx::FromRow)]
 struct FeedTombstoneTarget {
@@ -65,10 +63,6 @@ impl SimpleTombstoneTable {
             Self::Comparison => ActivityEntityType::Comparison,
         }
     }
-
-    const fn record_delete_activity(self) -> bool {
-        matches!(self, Self::CollectionGenerator)
-    }
 }
 
 fn normalize_tombstone<'a>(
@@ -106,14 +100,8 @@ impl SyncRepo<'_> {
                         .await?;
                 }
                 ActivityEntityType::Board => {
-                    Self::apply_board_tombstone_in_tx(
-                        tx.conn(),
-                        key,
-                        safe_deleted_at,
-                        &tomb_hlc,
-                        ctx.now,
-                    )
-                    .await?;
+                    Self::apply_board_tombstone_in_tx(tx.conn(), key, safe_deleted_at, &tomb_hlc)
+                        .await?;
                 }
                 ActivityEntityType::Item => {
                     Self::apply_item_tombstone_in_tx(tx, key, safe_deleted_at, &tomb_hlc, ctx.now)
@@ -186,7 +174,6 @@ impl SyncRepo<'_> {
                         &col_id,
                         safe_deleted_at,
                         &tomb_hlc,
-                        ctx.now,
                     )
                     .await?;
                 }
@@ -197,7 +184,6 @@ impl SyncRepo<'_> {
                         key,
                         safe_deleted_at,
                         &tomb_hlc,
-                        ctx.now,
                     )
                     .await?;
                 }
@@ -208,7 +194,6 @@ impl SyncRepo<'_> {
                         key,
                         safe_deleted_at,
                         &tomb_hlc,
-                        ctx.now,
                     )
                     .await?;
                 }
@@ -295,14 +280,6 @@ impl SyncRepo<'_> {
                 return Ok(());
             }
             FeedRepo::delete_feed_preserving_history_in_tx(tx, &target.collection_id, now).await?;
-            Self::record_activity(
-                tx.conn(),
-                ActivityEntityType::Feed,
-                &target.collection_id,
-                ActivityAction::Delete,
-                now,
-            )
-            .await?;
         }
         Self::record_tombstone_with_hlc(
             tx.conn(),
@@ -320,7 +297,6 @@ impl SyncRepo<'_> {
         key: &str,
         deleted_at: DateTime<Utc>,
         tomb_hlc: &str,
-        now: DateTime<Utc>,
     ) -> Result<()> {
         let trimmed = key.trim();
         let lower_key = trimmed.to_ascii_lowercase();
@@ -345,14 +321,6 @@ impl SyncRepo<'_> {
                 .bind(&board_id)
                 .execute(&mut *conn)
                 .await?;
-            Self::record_activity(
-                &mut *conn,
-                ActivityEntityType::Board,
-                &board_id,
-                ActivityAction::Delete,
-                now,
-            )
-            .await?;
             board_natural_key(adapter_type.as_str(), &source_key)
         } else if let Some((adapter_part, source_part)) = trimmed.split_once('\0') {
             board_natural_key(adapter_part, source_part)
@@ -444,17 +412,8 @@ impl SyncRepo<'_> {
             return Ok(());
         }
         for cand in candidates {
-            if ItemRepo::delete_inbox_item_preserving_history_in_tx(tx, &cand.id, true, now).await?
-            {
-                Self::record_activity(
-                    tx.conn(),
-                    ActivityEntityType::Item,
-                    &cand.id,
-                    ActivityAction::Delete,
-                    now,
-                )
+            let _ = ItemRepo::delete_inbox_item_preserving_history_in_tx(tx, &cand.id, true, now)
                 .await?;
-            }
         }
         Self::record_tombstone_with_hlc(
             tx.conn(),
@@ -559,19 +518,12 @@ impl SyncRepo<'_> {
             let Some((nat_key, tomb_hlc)) = tomb_by_item_url.get(&item_url) else {
                 continue;
             };
-            if !tombstone_beats_record(tomb_hlc, &state_hlc) {
+            if tombstone_beats_record(tomb_hlc, &state_hlc) {
+                let _ =
+                    ItemRepo::delete_inbox_item_preserving_history_in_tx(tx, &entry_id, true, now)
+                        .await?;
+            } else {
                 Self::clear_tombstone(tx.conn(), ActivityEntityType::Item, nat_key).await?;
-            } else if ItemRepo::delete_inbox_item_preserving_history_in_tx(tx, &entry_id, true, now)
-                .await?
-            {
-                Self::record_activity(
-                    tx.conn(),
-                    ActivityEntityType::Item,
-                    &entry_id,
-                    ActivityAction::Delete,
-                    now,
-                )
-                .await?;
             }
         }
         Ok(())
@@ -597,14 +549,6 @@ impl SyncRepo<'_> {
                 .execute(&mut *conn)
                 .await?;
             ctx.tag_index.remove(&tag.id);
-            Self::record_activity(
-                &mut *conn,
-                ActivityEntityType::Tag,
-                &tag.id,
-                ActivityAction::Delete,
-                ctx.now,
-            )
-            .await?;
         }
         Self::record_tombstone_with_hlc(
             &mut *conn,
@@ -722,19 +666,14 @@ impl SyncRepo<'_> {
         key: &str,
         deleted_at: DateTime<Utc>,
         tomb_hlc: &str,
-        now: DateTime<Utc>,
     ) -> Result<()> {
         let existing_hlc: Option<String> =
             sqlx::query_scalar(table.select_hlc_sql()).bind(key).fetch_optional(&mut *conn).await?;
         if existing_hlc.as_deref().is_some_and(|h| !tombstone_beats_record(tomb_hlc, h)) {
             return Ok(());
         }
-        let res = sqlx::query(table.delete_sql()).bind(key).execute(&mut *conn).await?;
+        sqlx::query(table.delete_sql()).bind(key).execute(&mut *conn).await?;
         let entity_type = table.entity_type();
-        if table.record_delete_activity() && res.rows_affected() > 0 {
-            Self::record_activity(&mut *conn, entity_type, key, ActivityAction::Delete, now)
-                .await?;
-        }
         Self::record_tombstone_with_hlc(&mut *conn, entity_type, key, deleted_at, tomb_hlc).await?;
         Ok(())
     }

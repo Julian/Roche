@@ -4,7 +4,10 @@ use axum::{Json, extract::State, http::StatusCode};
 use roche_core::boards::BoardOrderMode;
 use serde::{Deserialize, Serialize};
 
-use super::error::{ApiError, ProblemJson, ProblemPath, ProblemQuery};
+use super::{
+    BackgroundQuery,
+    error::{ApiError, ProblemJson, ProblemPath, ProblemQuery},
+};
 use crate::{
     db::{Board, BoardItemState},
     service::{BoardItemsPage, CreateBoardInput, RocheService},
@@ -100,16 +103,10 @@ pub(super) async fn boards_unarchive(
     Ok(Json(unarchived))
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct BoardRefreshQuery {
-    #[serde(default)]
-    background: bool,
-}
-
 pub(super) async fn boards_refresh(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
-    ProblemQuery(q): ProblemQuery<BoardRefreshQuery>,
+    ProblemQuery(q): ProblemQuery<BackgroundQuery>,
 ) -> Result<Json<Board>, ApiError> {
     if q.background {
         let board = service.boards().refresh_in_background(&id).await?;

@@ -1,33 +1,54 @@
 use std::{
     collections::{HashMap, HashSet},
-    net::SocketAddr,
     sync::Arc,
 };
 
 use axum::{
     Json,
-    extract::{ConnectInfo, State, rejection::ExtensionRejection},
+    extract::State,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 
-use super::ViewHydrationInput;
+use super::{ViewHydrationInput, links::web_primary_open_url};
 use crate::{
-    api::error::{ApiError, ProblemJson, ProblemPath, ProblemQuery},
+    api::{
+        error::{ApiError, ProblemJson, ProblemPath, ProblemQuery},
+        http_auth::{
+            RequestSecurityContext, append_set_cookie, build_cookie, extract_named_cookie,
+        },
+    },
     db::{CatalogEntry, CollectionSummary, ComparisonRecord},
     ranking::{MAX_FOCUSED_ROUNDS, MAX_K_DEFAULT, MIN_K},
     service::{RankedEntryRow, RocheService},
-    web::{
-        auth::{append_rank_k_set_cookie, extract_rank_k_cookie},
-        links::web_primary_open_url,
-    },
 };
 
+const RANK_K_COOKIE_NAME: &str = "roche_rank_k";
+const PREF_COOKIE_MAX_AGE_SECS: u64 = 365 * 24 * 60 * 60;
 const MAX_CUSTOM_ROUNDS: usize = 50;
 const MAX_COVERED_CLUSTERS: usize = 12;
 const MAX_COVERED_TOKENS_PER_CLUSTER: usize = MAX_K_DEFAULT * 2;
 const MAX_EXCLUDED_TOKENS: usize = 24;
+
+#[must_use]
+fn extract_rank_k_cookie(headers: &HeaderMap) -> Option<usize> {
+    let raw = extract_named_cookie(headers, RANK_K_COOKIE_NAME)?;
+    let parsed = raw.parse::<usize>().ok()?;
+    (MIN_K..=MAX_K_DEFAULT).contains(&parsed).then_some(parsed)
+}
+
+fn append_rank_k_set_cookie(resp: &mut Response, rank_k: usize, secure: bool) {
+    let clamped = rank_k.clamp(MIN_K, MAX_K_DEFAULT);
+    let cookie = build_cookie(
+        RANK_K_COOKIE_NAME,
+        clamped.to_string(),
+        PREF_COOKIE_MAX_AGE_SECS,
+        false,
+        secure,
+    );
+    append_set_cookie(resp, &cookie.to_string());
+}
 
 #[derive(Debug, Default, Deserialize)]
 pub(in crate::api) struct RankSessionApiQuery {
@@ -275,13 +296,11 @@ pub(in crate::api) struct RankSubmitResponse {
 
 pub(in crate::api) async fn rank_session_submit(
     State(service): State<Arc<RocheService>>,
-    connect_info: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
-    headers: HeaderMap,
+    sec: RequestSecurityContext,
     ProblemPath(slug): ProblemPath<String>,
     ProblemJson(req): ProblemJson<RankSubmitRequest>,
 ) -> Result<Response, ApiError> {
-    let peer_addr = connect_info.ok().map(|ConnectInfo(addr)| addr);
-    let secure = crate::web::auth::is_forwarded_https(peer_addr, &headers);
+    let secure = sec.forwarded_https;
     let total_cards: usize = req.ordering.iter().map(Vec::len).sum();
     if total_cards < MIN_K {
         return Err(ApiError::bad_request("Invalid comparison ordering"));

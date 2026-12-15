@@ -9,10 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
-use super::{
-    ActivityAction, ActivityEntityType, DbResult as Result, MediaType, SyncRepo, WriteLock,
-    entries_core,
-};
+use super::{DbResult as Result, MediaType, WriteLock, entries_core};
 use crate::util::clock::now_utc;
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -73,15 +70,6 @@ impl<'a> MediaRepo<'a> {
             .execute(&mut *tx)
             .await?;
 
-            SyncRepo::record_activity(
-                tx,
-                ActivityEntityType::Media,
-                &existing_id,
-                ActivityAction::Update,
-                now,
-            )
-            .await?;
-
             return Ok(Media {
                 id: existing_id,
                 item_id: item_id.to_owned(),
@@ -106,9 +94,6 @@ impl<'a> MediaRepo<'a> {
         )
         .execute(&mut *tx)
         .await?;
-
-        SyncRepo::record_activity(tx, ActivityEntityType::Media, &id, ActivityAction::Create, now)
-            .await?;
 
         Ok(Media {
             id,
@@ -483,36 +468,22 @@ impl<'a> MediaRepo<'a> {
     async fn delete_local_in_tx(
         tx: &mut SqliteConnection,
         id: &str,
-        now: DateTime<Utc>,
     ) -> std::result::Result<(), sqlx::Error> {
-        let res =
-            sqlx::query!("DELETE FROM entry_media WHERE id = ? AND local_path IS NOT NULL", id,)
-                .execute(&mut *tx)
-                .await?;
-        if res.rows_affected() > 0 {
-            SyncRepo::record_activity(
-                tx,
-                ActivityEntityType::Media,
-                id,
-                ActivityAction::Delete,
-                now,
-            )
+        sqlx::query!("DELETE FROM entry_media WHERE id = ? AND local_path IS NOT NULL", id,)
+            .execute(&mut *tx)
             .await?;
-        }
         Ok(())
     }
 
     /// Deletes any remaining local media rows for `media_list` in a single write transaction
-    /// (recording delete activity for each deleted row) and returns `media_list` so callers
-    /// can unlink the corresponding files on disk.
+    /// and returns `media_list` so callers can unlink the corresponding files on disk.
     pub async fn delete_rows_returning(&self, media_list: Vec<Media>) -> Result<Vec<Media>> {
         if media_list.is_empty() {
             return Ok(media_list);
         }
-        let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         for media in &media_list {
-            Self::delete_local_in_tx(tx.conn(), &media.id, now).await?;
+            Self::delete_local_in_tx(tx.conn(), &media.id).await?;
         }
         tx.commit().await?;
         Ok(media_list)

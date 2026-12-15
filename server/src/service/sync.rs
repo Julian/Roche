@@ -50,7 +50,6 @@ pub struct SyncStatus {
     pub feeds_count: usize,
     pub unread_items_count: i64,
     pub archived_items_count: i64,
-    pub latest_activity_id: i64,
     pub is_refreshing: bool,
     pub active_refresh_count: usize,
     pub timestamp: DateTime<Utc>,
@@ -66,7 +65,6 @@ impl SyncService<'_> {
         let unread_items_count = self.service.db.items().count_unread().await?;
         let archived_items_count =
             self.service.db.items().count_by_status(ItemStatus::Archived).await?;
-        let latest_activity_id = self.service.db.sync().latest_activity_id().await?;
 
         let active_refresh_count = self.service.active_refresh_count();
         Ok(SyncStatus {
@@ -74,7 +72,6 @@ impl SyncService<'_> {
             feeds_count,
             unread_items_count,
             archived_items_count,
-            latest_activity_id,
             is_refreshing: active_refresh_count > 0,
             active_refresh_count,
             timestamp: now_utc(),

@@ -6,8 +6,7 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 #[cfg(test)]
 use super::DbError;
 use super::{
-    ActivityAction, ActivityEntityType, DbResult as Result, EntryKind, HexColor, SyncRepo,
-    WriteLock, WriteTx,
+    ActivityEntityType, DbResult as Result, EntryKind, HexColor, SyncRepo, WriteLock, WriteTx,
     entries_core::{self, EntryInsertParams, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL},
 };
 
@@ -211,14 +210,6 @@ impl<'a> TagRepo<'a> {
                 .await?;
         }
 
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Tag,
-            id,
-            ActivityAction::Update,
-            now,
-        )
-        .await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -260,14 +251,6 @@ impl<'a> TagRepo<'a> {
             &mut tx,
             ActivityEntityType::Tag,
             &tag_natural_key(&tag_name),
-            now,
-        )
-        .await?;
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Tag,
-            id,
-            ActivityAction::Delete,
             now,
         )
         .await?;
@@ -323,14 +306,6 @@ impl<'a> TagRepo<'a> {
             .await?;
             entries_core::upsert_entry_identifier_in_tx(tx.conn(), &new_tag_id, "tag", &nat_key)
                 .await?;
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Tag,
-                &new_tag_id,
-                ActivityAction::Create,
-                now,
-            )
-            .await?;
         }
         sqlx::query_scalar!(
             "SELECT e.id
@@ -401,14 +376,6 @@ impl<'a> TagRepo<'a> {
             sqlx::query!("UPDATE entries SET updated_at = ? WHERE id = ?", now as _, item_id)
                 .execute(tx.conn())
                 .await?;
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Item,
-                item_id,
-                ActivityAction::TagAdd,
-                now,
-            )
-            .await?;
         }
         Ok(())
     }
@@ -467,14 +434,6 @@ impl<'a> TagRepo<'a> {
         sqlx::query!("UPDATE entries SET updated_at = ? WHERE id = ?", now as _, item_id)
             .execute(tx.conn())
             .await?;
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Item,
-            item_id,
-            ActivityAction::TagRemove,
-            now,
-        )
-        .await?;
         tx.commit().await?;
         Ok(true)
     }

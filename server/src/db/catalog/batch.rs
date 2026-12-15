@@ -26,7 +26,7 @@ use super::{
 };
 use crate::{
     db::{DbError, DbResult, TagRepo, WriteTx, entries_core, sync::SyncRepo},
-    domain::{ActivityAction, ActivityEntityType, CollectionRole, EntryKind, HexColor, InboxState},
+    domain::{ActivityEntityType, CollectionRole, EntryKind, HexColor, InboxState},
     ranking::validate_ordering,
 };
 
@@ -1024,15 +1024,6 @@ impl CatalogRepo<'_> {
         entries_core::upsert_entry_identifier_in_tx(tx.conn(), target_id, "slug", derived_slug)
             .await?;
 
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Entry,
-            target_id,
-            ActivityAction::Create,
-            now,
-        )
-        .await?;
-
         Ok(())
     }
 
@@ -1100,16 +1091,6 @@ impl CatalogRepo<'_> {
             .await?;
         }
 
-        if entry_changed || role_changed || color_changed {
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Entry,
-                target_id,
-                ActivityAction::Update,
-                now,
-            )
-            .await?;
-        }
         Ok(())
     }
 
@@ -1653,10 +1634,6 @@ mod tests {
             .fetch_one(db.pool())
             .await
             .unwrap();
-        let activity_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM activity_log")
-            .fetch_one(db.pool())
-            .await
-            .unwrap();
 
         let rerun_res =
             catalog.apply_batch_ndjson(ndjson_payload.as_bytes(), false, |_, _| {}).await.unwrap();
@@ -1666,15 +1643,7 @@ mod tests {
             .fetch_one(db.pool())
             .await
             .unwrap();
-        let activity_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM activity_log")
-            .fetch_one(db.pool())
-            .await
-            .unwrap();
         assert_eq!(seq_before, seq_after, "idempotent re-import must not churn sync_seq");
-        assert_eq!(
-            activity_before, activity_after,
-            "idempotent re-import must not spam activity_log"
-        );
 
         // 4. `replace_members: true` on user playlist removes unlisted tracks and records tombstone
         let replace_batch = CatalogBatchInput {

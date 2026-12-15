@@ -84,34 +84,47 @@ struct FeedBackfillItem {
     error: Option<String>,
 }
 
+fn ensure_feeds_action_allowed(
+    network_mode: NetworkMode,
+    action: &FeedCommand,
+) -> anyhow::Result<()> {
+    let required_action = match action {
+        FeedCommand::Add { poll: true, .. } | FeedCommand::Update { poll: true, .. } => {
+            Some("--poll")
+        }
+        FeedCommand::Refresh { .. } => Some("feeds refresh"),
+        FeedCommand::Backfill { .. } => Some("feeds backfill"),
+        FeedCommand::RefreshAvatars { .. } => Some("feeds refresh-avatars"),
+        _ => None,
+    };
+    if let Some(label) = required_action {
+        crate::ensure_online_cli_action(network_mode, label)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn run_feeds_cmd(cfg: &Config, action: Option<FeedCommand>) -> anyhow::Result<()> {
     let action =
         action.unwrap_or(FeedCommand::List { feed_type: None, active_only: false, json: false });
-
-    match &action {
-        FeedCommand::Add { poll: true, .. } | FeedCommand::Update { poll: true, .. } => {
-            crate::ensure_online_cli_action(cfg.server.network_mode, "--poll")?;
-        }
-        FeedCommand::Refresh { .. } => {
-            crate::ensure_online_cli_action(cfg.server.network_mode, "feeds refresh")?;
-        }
-        FeedCommand::Backfill { .. } => {
-            crate::ensure_online_cli_action(cfg.server.network_mode, "feeds backfill")?;
-        }
-        FeedCommand::RefreshAvatars { .. } => {
-            crate::ensure_online_cli_action(cfg.server.network_mode, "feeds refresh-avatars")?;
-        }
-        _ => {}
-    }
+    ensure_feeds_action_allowed(cfg.server.network_mode, &action)?;
 
     let service = crate::RocheServer::connect_service(cfg).await?;
-    run_feeds_action_with_service(&service, cfg.server.network_mode, action).await
+    run_feeds_action_checked(&service, action).await
 }
 
-#[allow(clippy::too_many_lines)]
+#[cfg(test)]
 pub(super) async fn run_feeds_action_with_service(
     service: &RocheService,
     network_mode: NetworkMode,
+    action: FeedCommand,
+) -> anyhow::Result<()> {
+    ensure_feeds_action_allowed(network_mode, &action)?;
+    run_feeds_action_checked(service, action).await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn run_feeds_action_checked(
+    service: &RocheService,
     action: FeedCommand,
 ) -> anyhow::Result<()> {
     match action {
@@ -129,9 +142,6 @@ pub(super) async fn run_feeds_action_with_service(
             poll,
             json,
         } => {
-            if poll {
-                crate::ensure_online_cli_action(network_mode, "--poll")?;
-            }
             let collected = collect_feed_sources(sources, file.as_deref()).await?;
             run_feeds_add(
                 service,
@@ -173,9 +183,6 @@ pub(super) async fn run_feeds_action_with_service(
             poll,
             json,
         } => {
-            if poll {
-                crate::ensure_online_cli_action(network_mode, "--poll")?;
-            }
             let is_active = active.then_some(true).or_else(|| pause.then_some(false));
             let shorts_patch =
                 include_shorts.then_some(true).or_else(|| no_include_shorts.then_some(false));
@@ -223,11 +230,9 @@ pub(super) async fn run_feeds_action_with_service(
             .await
         }
         FeedCommand::Refresh { target, all, json } => {
-            crate::ensure_online_cli_action(network_mode, "feeds refresh")?;
             run_feeds_refresh(service, target.as_deref(), all, json).await
         }
         FeedCommand::Backfill { target, all, pages, full, archive, json } => {
-            crate::ensure_online_cli_action(network_mode, "feeds backfill")?;
             run_feeds_backfill(
                 service,
                 FeedBackfillCliParams {
@@ -242,7 +247,6 @@ pub(super) async fn run_feeds_action_with_service(
             .await
         }
         FeedCommand::RefreshAvatars { target, force, json } => {
-            crate::ensure_online_cli_action(network_mode, "feeds refresh-avatars")?;
             run_feeds_refresh_avatars(service, target.as_deref(), force, json).await
         }
         FeedCommand::Remove { target } => run_feeds_remove(service, &target).await,
@@ -339,7 +343,7 @@ async fn run_feeds_list(
         println!(
             "{}\t[{}]\t{status}\tunread={}{shorts}{full}{podcast_summary}\t{title}\t{url}",
             feed.id,
-            feed_type_label(feed.feed_type),
+            feed.feed_type.as_str(),
             feed.unread_count,
         );
     }
@@ -402,7 +406,7 @@ async fn add_single_feed_source(
                 };
                 println!(
                     "Subscribed [{}]{option_note}: {display} ({safe_url}) [id={}]",
-                    feed_type_label(feed.feed_type),
+                    feed.feed_type.as_str(),
                     feed.id
                 );
             }
@@ -584,7 +588,7 @@ async fn run_feeds_update(
         };
         println!(
             "Updated [{}] ({status}{shorts}{full}{podcast_summary}): {display} ({}) [id={}]",
-            feed_type_label(updated.feed_type),
+            updated.feed_type.as_str(),
             sanitize_terminal_text(updated.url.as_str()),
             updated.id
         );
@@ -1034,15 +1038,6 @@ async fn resolve_feed_target(service: &RocheService, raw: &str) -> anyhow::Resul
     }
 
     anyhow::bail!("Feed '{}' not found", sanitize_terminal_text(query))
-}
-
-const fn feed_type_label(ft: FeedType) -> &'static str {
-    match ft {
-        FeedType::Rss => "rss",
-        FeedType::Podcast => "podcast",
-        FeedType::Youtube => "youtube",
-        FeedType::Arxiv => "arxiv",
-    }
 }
 
 fn format_linked_note(linked: usize) -> String {

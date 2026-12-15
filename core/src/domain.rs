@@ -885,22 +885,6 @@ pub enum ActivityEntityType {
     Board,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "snake_case"))]
-pub enum ActivityAction {
-    Create,
-    Update,
-    Archive,
-    Unarchive,
-    Favorite,
-    Unfavorite,
-    TagAdd,
-    TagRemove,
-    Delete,
-}
-
 /// Validated CSS hex color (`#RRGGBB`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]

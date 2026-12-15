@@ -27,8 +27,8 @@ use super::super::{
 use super::MergeContext;
 use crate::{
     db::{
-        ActivityAction, ActivityEntityType, CatalogRepo, CollectionRole, ConsumptionStatus,
-        DbResult as Result, EntryKind, HexColor, WriteTx,
+        ActivityEntityType, CatalogRepo, CollectionRole, ConsumptionStatus, DbResult as Result,
+        EntryKind, HexColor, WriteTx,
         entries_core::{self, EntryInsertParams},
     },
     ranking::validate_ordering,
@@ -640,7 +640,7 @@ impl SyncRepo<'_> {
             let safe_comp_ts = clamp_incoming_upper_timestamp(comp.ts, ctx.now);
             let safe_comp_created =
                 clamp_incoming_timestamp(comp.created_at.unwrap_or(ctx.now), ctx.now);
-            let res = sqlx::query(
+            sqlx::query(
                 "INSERT OR IGNORE INTO comparisons (id, ts, scope_collection_id, ordering_json, created_at, hlc)
                  VALUES (?, ?, ?, ?, ?, ?)",
             )
@@ -652,16 +652,6 @@ impl SyncRepo<'_> {
             .bind(&comp_hlc)
             .execute(&mut *tx)
             .await?;
-            if res.rows_affected() > 0 {
-                Self::record_activity(
-                    tx,
-                    ActivityEntityType::Comparison,
-                    &comp_id,
-                    ActivityAction::Create,
-                    ctx.now,
-                )
-                .await?;
-            }
         }
         Ok(())
     }
