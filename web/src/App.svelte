@@ -23,19 +23,9 @@
   import ShortcutsModal from './components/ShortcutsModal.svelte';
   import CastModal from './components/CastModal.svelte';
 
+  import AsyncRoute from './components/AsyncRoute.svelte';
   import LoginPage from './routes/LoginPage.svelte';
   import HomePage from './routes/HomePage.svelte';
-  import SearchPage from './routes/SearchPage.svelte';
-  import FeedsPage from './routes/FeedsPage.svelte';
-  import ReaderPage from './routes/ReaderPage.svelte';
-  import BoardsPage from './routes/BoardsPage.svelte';
-  import BoardReaderPage from './routes/BoardReaderPage.svelte';
-  import ListsPage from './routes/ListsPage.svelte';
-  import ListDetailPage from './routes/ListDetailPage.svelte';
-  import EntryDetailPage from './routes/EntryDetailPage.svelte';
-  import DiaryPage from './routes/DiaryPage.svelte';
-  import QueuePage from './routes/QueuePage.svelte';
-  import RankPage from './routes/RankPage.svelte';
 
   let bottomDockEl = $state<HTMLDivElement | null>(null);
 
@@ -163,38 +153,41 @@
     {#if router.route.name === 'home'}
       <HomePage />
     {:else if router.route.name === 'search'}
-      <SearchPage />
+      <AsyncRoute route="search" />
     {:else if router.route.name === 'feeds'}
-      <FeedsPage />
+      <AsyncRoute route="feeds" />
     {:else if router.route.name === 'reader'}
       {#key router.route.id}
-        <ReaderPage id={router.route.id} />
+        <AsyncRoute route="reader" props={{ id: router.route.id }} />
       {/key}
     {:else if router.route.name === 'boards'}
       {#key router.route.boardId ?? ''}
-        <BoardsPage boardId={router.route.boardId} />
+        <AsyncRoute route="boards" props={{ boardId: router.route.boardId }} />
       {/key}
     {:else if router.route.name === 'board_reader'}
       {#key `${router.route.boardId}:${router.route.externalId}`}
-        <BoardReaderPage boardId={router.route.boardId} externalId={router.route.externalId} />
+        <AsyncRoute
+          route="board_reader"
+          props={{ boardId: router.route.boardId, externalId: router.route.externalId }}
+        />
       {/key}
     {:else if router.route.name === 'lists'}
-      <ListsPage />
+      <AsyncRoute route="lists" />
     {:else if router.route.name === 'list_detail'}
       {#key router.route.slug}
-        <ListDetailPage slug={router.route.slug} />
+        <AsyncRoute route="list_detail" props={{ slug: router.route.slug }} />
       {/key}
     {:else if router.route.name === 'entry_detail'}
       {#key router.route.id}
-        <EntryDetailPage id={router.route.id} />
+        <AsyncRoute route="entry_detail" props={{ id: router.route.id }} />
       {/key}
     {:else if router.route.name === 'diary'}
-      <DiaryPage />
+      <AsyncRoute route="diary" />
     {:else if router.route.name === 'queue'}
-      <QueuePage />
+      <AsyncRoute route="queue" />
     {:else if router.route.name === 'rank'}
       {#key router.route.slug}
-        <RankPage slug={router.route.slug} />
+        <AsyncRoute route="rank" props={{ slug: router.route.slug }} />
       {/key}
     {:else}
       <section>
