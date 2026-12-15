@@ -140,9 +140,9 @@ private fun PeerNodeDto.toFfiPeerNode(): FfiPeerNode =
         lastSeenEpochSecs = parseIsoEpochSecs(lastSeenAt),
     )
 
-private fun FeedRow.toFfiPollableSource(): FfiPollableSource =
+internal fun FeedRow.toFfiPollableSource(): FfiPollableSource =
     FfiPollableSource(
-        url = url,
+        url = canonicalizeSyncUrl(url),
         pollIntervalMins = pollInterval,
         isActive = isActive,
         lastPolledEpochSecs = parseIsoEpochSecs(lastPolled),

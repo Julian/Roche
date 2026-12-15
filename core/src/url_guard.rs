@@ -14,6 +14,22 @@ pub struct SsrfBlockedError(pub String);
 
 const TAILSCALE_ULA_PREFIX: [u8; 6] = [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0];
 
+/// Maximum allowed byte length for any URL exchanged over peer sync.
+pub const MAX_SYNC_URL_LEN: usize = 2048;
+
+/// Local-only Android PDF URI scheme that must never cross peer sync boundaries.
+pub const LOCAL_PDF_SCHEME: &str = "localpdf://";
+
+/// Returns `true` when `raw` starts with the local-only `localpdf://` URI scheme
+/// (ASCII case-insensitive, leading/trailing whitespace ignored, zero allocation).
+#[must_use]
+pub fn is_local_pdf_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.len() >= LOCAL_PDF_SCHEME.len()
+        && trimmed.as_bytes()[..LOCAL_PDF_SCHEME.len()]
+            .eq_ignore_ascii_case(LOCAL_PDF_SCHEME.as_bytes())
+}
+
 fn has_ascii_control_byte(s: &str) -> bool {
     s.bytes().any(|b| b <= 0x1F || b == 0x7F)
 }
@@ -149,21 +165,102 @@ fn validate_public_host(host: &Host<&str>) -> std::result::Result<(), SsrfBlocke
     Ok(())
 }
 
-/// Returns `true` when `raw_url` is a valid HTTP(S) URL with a non-empty host and no embedded
-/// credentials (eligible for item sync across peers without requiring a public-internet host).
+/// Returns `true` when `raw_url` is eligible for item sync across peers.
+///
+/// Requires a valid HTTP(S) URL within [`MAX_SYNC_URL_LEN`] bytes with a non-empty host and no
+/// embedded credentials (without requiring a public-internet host).
 #[must_use]
 pub fn is_syncable_item_url(raw_url: &str) -> bool {
     let trimmed = raw_url.trim();
-    if extract_strict_http_raw_host(trimmed).is_err() {
+    if trimmed.len() > MAX_SYNC_URL_LEN || extract_strict_http_raw_host(trimmed).is_err() {
         return false;
     }
     let Ok(parsed) = Url::parse(trimmed) else {
         return false;
     };
-    matches!(parsed.scheme(), "http" | "https")
+    parsed.as_str().len() <= MAX_SYNC_URL_LEN
+        && matches!(parsed.scheme(), "http" | "https")
         && parsed.host_str().is_some_and(|h| !h.is_empty())
         && parsed.username().is_empty()
         && parsed.password().is_none()
+}
+
+/// Returns `true` when `raw_url` is a valid public/global HTTP(S) URL within [`MAX_SYNC_URL_LEN`]
+/// bytes (eligible for synced feeds, boards, thumbnails, and enclosures).
+#[must_use]
+pub fn is_syncable_public_url(raw_url: &str) -> bool {
+    let trimmed = raw_url.trim();
+    trimmed.len() <= MAX_SYNC_URL_LEN
+        && parse_public_url(trimmed).is_ok_and(|u| u.as_str().len() <= MAX_SYNC_URL_LEN)
+}
+
+fn looks_like_board_url_source_key(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    trimmed.contains("://")
+        || bytes.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http:"))
+        || bytes.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https:"))
+}
+
+/// Returns `true` when a tombstone `(entity_type, natural_key)` is eligible to cross peer sync.
+///
+/// Rejects empty keys, `localpdf://` URIs, non-public feed/board URLs, oversized URLs, embedded
+/// credentials, and malformed parser-differential URLs while preserving legacy bare UUID keys.
+#[must_use]
+pub fn is_syncable_tombstone(entity_type: &str, natural_key: &str) -> bool {
+    let key = natural_key.trim();
+    if key.is_empty() {
+        return false;
+    }
+    match entity_type.trim().to_ascii_lowercase().as_str() {
+        "" => false,
+        "feed" => {
+            if key.contains(':') || key.contains('/') {
+                is_syncable_public_url(key)
+            } else {
+                !is_local_pdf_url(key)
+            }
+        }
+        "item" => match key.split_once('\0') {
+            Some(("manual", item_url)) => {
+                !item_url.contains('\0') && is_syncable_item_url(item_url)
+            }
+            Some((feed_url, item_url)) => {
+                !item_url.contains('\0')
+                    && is_syncable_public_url(feed_url)
+                    && is_syncable_item_url(item_url)
+            }
+            None if is_local_pdf_url(key) => false,
+            None if key.contains(':') || key.contains('/') => is_syncable_item_url(key),
+            None => true,
+        },
+        "board" => match key.split_once('\0') {
+            Some((adapter, source_key)) => {
+                if adapter.trim().is_empty()
+                    || is_local_pdf_url(adapter)
+                    || source_key.trim().is_empty()
+                    || source_key.contains('\0')
+                    || is_local_pdf_url(source_key)
+                {
+                    false
+                } else if looks_like_board_url_source_key(source_key) {
+                    is_syncable_public_url(source_key)
+                } else {
+                    true
+                }
+            }
+            None if key.contains(':') || key.contains('/') => is_syncable_public_url(key),
+            None => !is_local_pdf_url(key),
+        },
+        "collection_entry" => key.split_once('\0').is_some_and(|(col, entry)| {
+            !col.trim().is_empty()
+                && !entry.trim().is_empty()
+                && !entry.contains('\0')
+                && !is_local_pdf_url(col)
+                && !is_local_pdf_url(entry)
+        }),
+        _ => !is_local_pdf_url(key),
+    }
 }
 
 /// Returns `true` when `raw_host` resolves to a public host under SSRF rules.
@@ -927,5 +1024,105 @@ mod tests {
             let ip: IpAddr = raw.parse().expect("valid IPv6 test literal");
             assert_eq!(is_global_ip(ip), expected, "IPv6 boundary mismatch for {raw}");
         }
+    }
+
+    #[test]
+    fn test_local_pdf_and_sync_url_len() {
+        assert!(is_local_pdf_url("localpdf://doc-1"));
+        assert!(is_local_pdf_url("  LOCALPDF://doc-2.pdf  "));
+        assert!(!is_local_pdf_url("localpdf:/doc-1"));
+        assert!(!is_local_pdf_url("https://example.com/localpdf://doc"));
+        assert!(!is_local_pdf_url(""));
+
+        let prefix = "https://example.com/";
+        let exact_2048 = format!("{prefix}{}", "a".repeat(MAX_SYNC_URL_LEN - prefix.len()));
+        let over_2049 = format!("{prefix}{}", "a".repeat(MAX_SYNC_URL_LEN - prefix.len() + 1));
+        assert_eq!(exact_2048.len(), MAX_SYNC_URL_LEN);
+        assert_eq!(over_2049.len(), MAX_SYNC_URL_LEN + 1);
+
+        assert!(is_syncable_item_url(&exact_2048));
+        assert!(!is_syncable_item_url(&over_2049));
+        assert!(is_syncable_public_url(&exact_2048));
+        assert!(!is_syncable_public_url(&over_2049));
+        // General web fetch parser still allows >2048-byte public URLs.
+        assert!(parse_public_url(&over_2049).is_ok());
+
+        // URLs whose raw length is <= 2048 but percent-encode beyond 2048 must also be rejected.
+        let expanding_2048 = format!("{prefix}{}z", " ".repeat(1_024));
+        assert!(expanding_2048.len() <= MAX_SYNC_URL_LEN);
+        assert!(!is_syncable_item_url(&expanding_2048));
+        assert!(!is_syncable_public_url(&expanding_2048));
+
+        assert!(!is_syncable_public_url("http://127.0.0.1/feed.xml"));
+        assert!(!is_syncable_public_url("https://node.tail1234.ts.net/feed.xml"));
+        assert!(!is_syncable_public_url("localpdf://doc-1"));
+    }
+
+    #[test]
+    fn test_syncable_tombstone_filtering() {
+        let prefix = "https://example.com/";
+        let over_2049 = format!("{prefix}{}", "a".repeat(MAX_SYNC_URL_LEN - prefix.len() + 1));
+
+        assert!(!is_syncable_tombstone("entry", ""));
+        assert!(!is_syncable_tombstone("entry", "   "));
+        assert!(!is_syncable_tombstone("", "550e8400-e29b-41d4-a716-446655440000"));
+        assert!(is_syncable_tombstone("feed", "https://example.com/rss.xml"));
+        assert!(is_syncable_tombstone("FEED", "550e8400-e29b-41d4-a716-446655440000"));
+        assert!(!is_syncable_tombstone("feed", "http://192.168.1.5/rss.xml"));
+        assert!(!is_syncable_tombstone("feed", "https://node.tail1234.ts.net/rss.xml"));
+        assert!(!is_syncable_tombstone("feed", "localpdf://doc-1"));
+        assert!(!is_syncable_tombstone("feed", &over_2049));
+        assert!(!is_syncable_tombstone("feed", "http:example.com/feed.xml"));
+        assert!(!is_syncable_tombstone("feed", "http:127.0.0.1"));
+        assert!(!is_syncable_tombstone("feed", "https:user:pass@example.com"));
+
+        assert!(is_syncable_tombstone("item", "manual\0https://example.com/post"));
+        assert!(is_syncable_tombstone("item", "manual\0http://192.168.1.5/post"));
+        assert!(!is_syncable_tombstone("item", "manual\0localpdf://doc-1"));
+        assert!(!is_syncable_tombstone("item", "manual\0https://user:pass@example.com/post"));
+        assert!(!is_syncable_tombstone("item", "manual\0https://example.com/post\0extra"));
+        assert!(!is_syncable_tombstone("item", &format!("manual\0{over_2049}")));
+        assert!(is_syncable_tombstone(
+            "item",
+            "https://example.com/rss.xml\0https://example.com/post"
+        ));
+        assert!(!is_syncable_tombstone(
+            "item",
+            "https://example.com/rss.xml\0https://example.com/post\0extra"
+        ));
+        assert!(!is_syncable_tombstone(
+            "item",
+            "http://192.168.1.5/rss.xml\0https://example.com/post"
+        ));
+        assert!(is_syncable_tombstone("item", "550e8400-e29b-41d4-a716-446655440000"));
+        assert!(!is_syncable_tombstone("item", "localpdf://doc-1"));
+        assert!(!is_syncable_tombstone("item", "https://user:pass@example.com/post"));
+        assert!(!is_syncable_tombstone("item", "http:127.0.0.1"));
+        assert!(!is_syncable_tombstone("item", "https:user:pass@example.com"));
+
+        assert!(is_syncable_tombstone("board", "hacker_news\0top"));
+        assert!(is_syncable_tombstone("board", "reddit\0r/rust"));
+        assert!(is_syncable_tombstone("board", "rss\0https://example.com/board"));
+        assert!(!is_syncable_tombstone("board", "rss\0http://127.0.0.1/board"));
+        assert!(!is_syncable_tombstone("board", "rss\0http:127.0.0.1"));
+        assert!(!is_syncable_tombstone("board", "rss\0HTTP:127.0.0.1"));
+        assert!(!is_syncable_tombstone("board", "\0top"));
+        assert!(!is_syncable_tombstone("board", "localpdf://doc\0top"));
+        assert!(!is_syncable_tombstone("board", "hacker_news\0top\0extra"));
+        assert!(!is_syncable_tombstone("board", "hacker_news\0   "));
+        assert!(!is_syncable_tombstone("board", "http:127.0.0.1"));
+        assert!(!is_syncable_tombstone("board", "localpdf://board"));
+
+        assert!(is_syncable_tombstone("collection_entry", "col-1\0entry-1"));
+        assert!(!is_syncable_tombstone("collection_entry", "col-1\0entry-1\0extra"));
+        assert!(!is_syncable_tombstone("collection_entry", "col-1\0localpdf://doc-1"));
+        assert!(!is_syncable_tombstone("collection_entry", "localpdf://col\0entry-1"));
+        assert!(!is_syncable_tombstone("collection_entry", "col-1\0   "));
+        assert!(!is_syncable_tombstone("collection_entry", "col-1-no-sep"));
+
+        assert!(is_syncable_tombstone("entry", "550e8400-e29b-41d4-a716-446655440000"));
+        assert!(!is_syncable_tombstone("entry", "localpdf://doc-1"));
+        assert!(is_syncable_tombstone("tag", "rust"));
+        assert!(!is_syncable_tombstone("tag", "LOCALPDF://tag"));
     }
 }

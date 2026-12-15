@@ -93,5 +93,100 @@ interface SyncDao {
     )
     suspend fun hasComparisonScopeRaw(entryId: String): Int
 
+    // --- Outbound Sync Overflow & Deferred Dirty Marking ---
+
+    @Query("SELECT COUNT(*) FROM entries") suspend fun countAllEntries(): Int
+
+    @Query(
+        "SELECT e.id FROM entries e " +
+            "WHERE e.id > :afterId " +
+            "AND NOT EXISTS (" +
+            "SELECT 1 FROM collection_specs cs " +
+            "WHERE cs.collectionId = e.id " +
+            "AND (cs.role = 'system' OR (cs.ruleJson IS NOT NULL AND TRIM(cs.ruleJson) != ''))" +
+            ") " +
+            "AND (e.url IS NULL OR LOWER(TRIM(e.url)) NOT LIKE 'localpdf://%') " +
+            "ORDER BY e.id ASC LIMIT :limit"
+    )
+    suspend fun getSyncableEntryIdsAfter(afterId: String, limit: Int): List<String>
+
+    @Query(
+        "SELECT collectionId, entryId FROM collection_entries " +
+            "WHERE +isLocalDirty = 0 " +
+            "AND (collectionId > :afterColId " +
+            "OR (collectionId = :afterColId AND entryId > :afterEntryId)) " +
+            "ORDER BY collectionId ASC, entryId ASC LIMIT :limit"
+    )
+    suspend fun getCleanMembershipKeysAfter(
+        afterColId: String,
+        afterEntryId: String,
+        limit: Int,
+    ): List<CollectionEntryKeyRow>
+
+    @Query(
+        "SELECT id FROM consumption_log " +
+            "WHERE +isLocalDirty = 0 AND id > :afterId ORDER BY id ASC LIMIT :limit"
+    )
+    suspend fun getCleanLogIdsAfter(afterId: String, limit: Int): List<String>
+
+    @Query(
+        "SELECT id FROM comparisons " +
+            "WHERE +isLocalDirty = 0 AND id > :afterId ORDER BY id ASC LIMIT :limit"
+    )
+    suspend fun getCleanComparisonIdsAfter(afterId: String, limit: Int): List<String>
+
+    @Query("UPDATE entry_state SET isLocalDirty = 1 WHERE entryId IN (:entryIds)")
+    suspend fun markEntryStatesDirtyForEntries(entryIds: List<String>)
+
+    @Query("UPDATE feed_sources SET isLocalDirty = 1 WHERE collectionId IN (:entryIds)")
+    suspend fun markFeedSourcesDirtyForEntries(entryIds: List<String>)
+
+    @Query("UPDATE collection_entries SET isLocalDirty = 1 WHERE collectionId IN (:colIds)")
+    suspend fun markMembershipsDirtyForCollections(colIds: List<String>)
+
+    @Query("UPDATE consumption_log SET isLocalDirty = 1 WHERE entryId IN (:entryIds)")
+    suspend fun markLogsDirtyForEntries(entryIds: List<String>)
+
+    @Query("UPDATE collection_generators SET isLocalDirty = 1 WHERE collectionId IN (:colIds)")
+    suspend fun markGeneratorsDirty(colIds: List<String>)
+
+    @Query("UPDATE collection_generators SET isLocalDirty = 1 WHERE currentEntryId IN (:entryIds)")
+    suspend fun markGeneratorsDirtyByCurrent(entryIds: List<String>)
+
+    @Query(
+        "UPDATE collection_entries SET isLocalDirty = 1 " +
+            "WHERE collectionId = :collectionId AND entryId = :entryId"
+    )
+    suspend fun markCollectionEntryDirty(collectionId: String, entryId: String)
+
+    @Query("UPDATE consumption_log SET isLocalDirty = 1 WHERE id IN (:logIds)")
+    suspend fun markConsumptionLogsDirty(logIds: List<String>)
+
+    @Query("UPDATE comparisons SET isLocalDirty = 1 WHERE id IN (:comparisonIds)")
+    suspend fun markComparisonsDirty(comparisonIds: List<String>)
+
+    @Query(
+        "UPDATE sync_tombstones SET isLocalDirty = 1 " +
+            "WHERE entityType = :entityType AND naturalKey = :naturalKey"
+    )
+    suspend fun markTombstoneDirty(entityType: String, naturalKey: String)
+
+    @Query("UPDATE boards SET isLocalDirty = 1 WHERE id IN (:boardIds)")
+    suspend fun markBoardsDirty(boardIds: List<String>)
+
+    @Query("UPDATE boards SET isSnapshotDirty = 1 WHERE id IN (:boardIds)")
+    suspend fun markBoardSnapshotsDirty(boardIds: List<String>)
+
+    @Query(
+        "UPDATE board_item_states SET isLocalDirty = 1 " +
+            "WHERE boardId = :boardId AND externalId = :externalId"
+    )
+    suspend fun markBoardItemStateDirty(boardId: String, externalId: String)
+
     @Transaction suspend fun <T> executeInTransaction(block: suspend () -> T): T = block()
 }
+
+data class CollectionEntryKeyRow(
+    val collectionId: String,
+    val entryId: String,
+)

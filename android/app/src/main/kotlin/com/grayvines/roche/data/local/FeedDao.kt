@@ -24,9 +24,19 @@ interface FeedDao {
     suspend fun deleteFeedSourceById(id: String)
 
     @Query(
-        "UPDATE feed_sources SET isLocalDirty = 0 WHERE collectionId = :id AND hlc = :expectedHlc"
+        "UPDATE feed_sources SET isLocalDirty = 0 " +
+            "WHERE collectionId = :id AND hlc = :expectedHlc " +
+            "AND COALESCE(lastPolledAt, '') = :expectedLastPolledAt " +
+            "AND COALESCE(lastError, '') = :expectedLastError " +
+            "AND consecutiveFailures = :expectedConsecutiveFailures"
     )
-    suspend fun clearFeedSourceDirtyIfSameHlc(id: String, expectedHlc: String)
+    suspend fun clearFeedSourceDirtyIfSameHlc(
+        id: String,
+        expectedHlc: String,
+        expectedLastPolledAt: String,
+        expectedLastError: String,
+        expectedConsecutiveFailures: Int,
+    )
 
     @Query(FEED_ROW_SELECT) suspend fun getAllFeeds(): List<FeedRow>
 

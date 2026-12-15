@@ -11,7 +11,6 @@ import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
-import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.data.catalog.decodeComparisonOrdering
 import com.grayvines.roche.data.catalog.isGeneratorEligible
@@ -55,6 +54,9 @@ import com.grayvines.roche.model.sanitizePodcastPlaybackSpeed
 import com.grayvines.roche.model.sanitizePodcastSkipSeconds
 import java.util.Locale
 import kotlinx.serialization.json.JsonObject
+import uniffi.roche_core_ffi.FfiSyncProtocolLimits
+import uniffi.roche_core_ffi.syncProtocolLimits
+import uniffi.roche_core_ffi.urlIsSyncableTombstone
 
 internal const val MAX_PEER_SYNC_PAYLOAD_BYTES = 4 * 1024 * 1024
 internal const val MAX_PEER_SYNC_ENTRIES = 2_000
@@ -67,6 +69,7 @@ private const val MAX_SYNC_BOARD_ITEM_STATES = 8_000
 private const val ENTRY_JSON_BASE_BYTES = 512
 private const val BOARD_ITEM_JSON_BASE_BYTES = 256
 private const val UTF8_JSON_ESCAPE_FACTOR = 2
+private const val SQLITE_CONTENT_CHUNK_SIZE = 500
 
 internal data class PeerSyncRequestConfig(
     val peerId: String,
@@ -80,22 +83,18 @@ internal data class PeerSyncRequestConfig(
     val quarantinedEntryIds: Set<String> = emptySet(),
     val maxPayloadBytes: Int = MAX_PEER_SYNC_PAYLOAD_BYTES,
     val maxEntries: Int = MAX_PEER_SYNC_ENTRIES,
+    val maxBoardSnapshotItems: Int = Int.MAX_VALUE,
+    val quarantinedBoardSnapshotIds: Set<String> = emptySet(),
 ) {
     val isInitialFullSync: Boolean
         get() = sinceSeq <= 0L && !isResetRetry
 }
 
-internal data class SentBoardVersion(
-    val hlc: String,
-    val snapshotHlc: String,
-    val lastPolledAt: String,
-)
-
 internal data class TrackedOutgoingSyncBatch(
     val request: PeerSyncRequestDto,
     val sentEntryHlcById: Map<String, String> = emptyMap(),
     val sentStateHlcById: Map<String, String> = emptyMap(),
-    val sentFeedSourceHlcById: Map<String, String> = emptyMap(),
+    val sentFeedSourceVersionById: Map<String, SentFeedSourceVersion> = emptyMap(),
     val sentMembershipHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
     val sentGeneratorHlcById: Map<String, String> = emptyMap(),
     val sentLogHlcById: Map<String, String> = emptyMap(),
@@ -106,6 +105,10 @@ internal data class TrackedOutgoingSyncBatch(
     val sentBoardItemStateHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
     val byteOverflowEntryIds: Set<String> = emptySet(),
     val countOverflowEntryIds: Set<String> = emptySet(),
+    val quarantineDeferredEntryIds: Set<String> = emptySet(),
+    val skippedLocalOnly: SkippedLocalOnlyDirtyRows = SkippedLocalOnlyDirtyRows(),
+    val deferredOverflow: DeferredOverflowRows = DeferredOverflowRows(),
+    val markDeferredRowsDirty: Boolean = false,
 ) {
     val sentEntryIds: Set<String>
         get() = sentEntryHlcById.keys
@@ -126,15 +129,51 @@ private data class OutgoingGraphSnapshot(
     val comparisons: List<ComparisonEntity>,
     val tombstones: List<TombstoneEntity>,
     val boards: List<BoardEntity> = emptyList(),
+    val unsyncedBoardIds: Set<String> = emptySet(),
     val boardItemsByBoardId: Map<String, List<BoardItemEntity>> = emptyMap(),
     val boardItemStates: List<BoardItemStateEntity> = emptyList(),
+    val unloadedInitialOverflow: UnloadedInitialOverflow = UnloadedInitialOverflow(),
+    val hasTruncatedDirtyPages: Boolean = false,
     val clientHlc: String?,
 )
 
-internal suspend fun buildPeerSyncRequest(
-    dao: RocheDao,
-    config: PeerSyncRequestConfig,
-): PeerSyncRequestDto = buildTrackedPeerSyncRequest(dao, config).request
+private data class CleanSliceLoadResult<T, K>(
+    val rows: List<T>,
+    val meta: CleanSliceLoadMeta<K>,
+)
+
+private data class SliceSelection<T, K>(
+    val sent: List<T>,
+    val deferredKeys: Set<K>,
+    val skippedDirtyHlcByKey: Map<K, String>,
+)
+
+private data class EntrySelectionResult(
+    val eligibleEntries: List<EntryEntity>,
+    val intentionallySkippedEntryIds: Set<String>,
+    val skippedEntryHlcById: Map<String, String>,
+)
+
+private data class PreparedOutgoingSlices(
+    val unsyncedFeedIds: Set<String>,
+    val sentMemberships: List<CollectionEntryEntity>,
+    val sentLogs: List<ConsumptionLogEntity>,
+    val sentComparisons: List<ComparisonEntity>,
+    val sentGenerators: List<CollectionGeneratorEntity>,
+    val sentTombstones: List<TombstoneEntity>,
+    val eligibleEntries: List<EntryEntity>,
+    val intentionallySkippedEntryIds: Set<String>,
+    val skippedLocalOnly: SkippedLocalOnlyDirtyRows,
+    val deferredFromCaps: DeferredOverflowRows,
+)
+
+private data class FilteredOutgoingSlices(
+    val memberships: List<CollectionEntryEntity>,
+    val generators: List<CollectionGeneratorEntity>,
+    val logs: List<ConsumptionLogEntity>,
+    val comparisons: List<ComparisonEntity>,
+    val deferredByOverflow: DeferredOverflowRows,
+)
 
 private data class OutgoingTxSnapshot(
     val snap: OutgoingGraphSnapshot,
@@ -143,13 +182,59 @@ private data class OutgoingTxSnapshot(
     val identsByEntryId: Map<String, List<EntryIdentifierDto>>,
 )
 
+private data class PartitionedOutgoingEntries(
+    val budgetEntries: List<EntryEntity>,
+    val wireEntries: List<SyncEntryRecordDto>,
+    val countOverflowIds: Set<String>,
+    val byteOverflowIds: Set<String>,
+    val quarantineDeferredIds: Set<String>,
+    val usedBytes: Int,
+)
+
+private data class PreparedOutgoingBoards(
+    val wireBoards: List<SyncBoardDto>,
+    val wireBoardItemStates: List<SyncBoardItemStateDto>,
+    val sentBoardVersionById: Map<String, SentBoardVersion>,
+    val sentBoardSnapshotHlcById: Map<String, String>,
+    val sentBoardItemStateHlcByKey: Map<Pair<String, String>, String>,
+    val skippedBoardVersionById: Map<String, SentBoardVersion>,
+    val skippedBoardSnapshotHlcById: Map<String, String>,
+    val skippedBoardItemStateHlcByKey: Map<Pair<String, String>, String>,
+    val deferredBoardIds: Set<String>,
+    val deferredBoardSnapshotIds: Set<String>,
+    val deferredBoardItemStateKeys: Set<Pair<String, String>>,
+)
+
+private data class PreparedOutgoingWireBoards(
+    val wireBoards: List<SyncBoardDto>,
+    val sentBoardVersionById: Map<String, SentBoardVersion>,
+    val sentBoardSnapshotHlcById: Map<String, String>,
+    val skippedBoardVersionById: Map<String, SentBoardVersion>,
+    val skippedBoardSnapshotHlcById: Map<String, String>,
+    val deferredBoardIds: Set<String>,
+    val deferredBoardSnapshotIds: Set<String>,
+)
+
+private data class SelectedBoardStates(
+    val wireStates: List<SyncBoardItemStateDto>,
+    val sentStateHlcByKey: Map<Pair<String, String>, String>,
+    val skippedDirtyHlcByKey: Map<Pair<String, String>, String>,
+    val deferredKeys: Set<Pair<String, String>>,
+)
+
+internal suspend fun buildPeerSyncRequest(
+    dao: RocheDao,
+    config: PeerSyncRequestConfig,
+): PeerSyncRequestDto = buildTrackedPeerSyncRequest(dao, config).request
+
 internal suspend fun buildTrackedPeerSyncRequest(
     dao: RocheDao,
     config: PeerSyncRequestConfig,
 ): TrackedOutgoingSyncBatch {
+    val limits = syncProtocolLimits()
     val txSnap = dao.executeInTransaction {
         val loadedSnap = loadOutgoingGraphSnapshot(dao, config)
-        val loadedSlices = prepareOutgoingSlices(loadedSnap, config)
+        val loadedSlices = prepareOutgoingSlices(loadedSnap, config, limits)
         val cappedIds = loadedSlices.eligibleEntries.take(MAX_PEER_SYNC_ENTRIES).map { it.id }
         val contentsById = loadEntryContentsByIds(dao, cappedIds, loadedSlices.unsyncedFeedIds)
         val identsByEntryId = loadDeltaIdentsByEntryId(dao, cappedIds.toSet())
@@ -162,136 +247,241 @@ internal suspend fun buildTrackedPeerSyncRequest(
     }
     val resolvedSnap = txSnap.snap
     val resolvedSlices = txSnap.slices
-    val part =
-        partitionOutgoingEntries(
-            resolvedSlices.eligibleEntries,
-            resolvedSnap,
-            txSnap.contentsById,
-            txSnap.identsByEntryId,
-            resolvedSlices.unsyncedFeedIds,
-            config.maxPayloadBytes,
-            config.maxEntries,
-        )
-    val allOverflowIds = part.countOverflowIds + part.byteOverflowIds + config.quarantinedEntryIds
-    val filtered = filterNonOverflowSlices(resolvedSlices, allOverflowIds)
+    val part = partitionOutgoingEntries(txSnap, config, limits)
+    val allCountOverflowIds = part.countOverflowIds + resolvedSnap.unloadedInitialOverflow.entryIds
+    val nonQuarantineOverflowIds = allCountOverflowIds + part.byteOverflowIds
+    val quarantineOverflowIds = config.quarantinedEntryIds + part.quarantineDeferredIds
+    val filtered =
+        filterNonOverflowSlices(resolvedSlices, nonQuarantineOverflowIds, quarantineOverflowIds)
     val boardSlice =
         prepareOutgoingBoards(
             snap = resolvedSnap,
             config = config,
+            limits = limits,
             entriesUsedBytes = part.usedBytes,
             hasEntries = part.wireEntries.isNotEmpty(),
         )
     return assembleTrackedBatch(
-        config,
-        resolvedSnap,
-        part.wireEntries,
-        part.budgetEntries,
-        resolvedSlices.unsyncedFeedIds,
-        filtered.memberships,
-        filtered.generators,
-        filtered.logs,
-        filtered.comparisons,
-        resolvedSlices.sentTombstones,
-        boardSlice,
-        part.byteOverflowIds,
-        part.countOverflowIds,
+        config = config,
+        snap = resolvedSnap,
+        slices = resolvedSlices,
+        part = part,
+        allCountOverflowIds = allCountOverflowIds,
+        filtered = filtered,
+        boardSlice = boardSlice,
     )
 }
 
-private data class FilteredOutgoingSlices(
-    val memberships: List<CollectionEntryEntity>,
-    val generators: List<CollectionGeneratorEntity>,
-    val logs: List<ConsumptionLogEntity>,
-    val comparisons: List<ComparisonEntity>,
-)
-
 private fun filterNonOverflowSlices(
     slices: PreparedOutgoingSlices,
-    overflowIds: Set<String>,
+    nonQuarantineOverflowIds: Set<String>,
+    quarantineOverflowIds: Set<String>,
 ): FilteredOutgoingSlices {
-    if (overflowIds.isEmpty()) {
+    if (nonQuarantineOverflowIds.isEmpty() && quarantineOverflowIds.isEmpty()) {
         return FilteredOutgoingSlices(
             memberships = slices.sentMemberships,
             generators = slices.sentGenerators,
             logs = slices.sentLogs,
             comparisons = slices.sentComparisons,
+            deferredByOverflow = DeferredOverflowRows(),
         )
     }
+    val (keptMemberships, deferredMemKeys) =
+        filterMembershipsByOverflow(
+            slices.sentMemberships,
+            nonQuarantineOverflowIds,
+            quarantineOverflowIds,
+        )
+    val (keptGenerators, deferredGenIds) =
+        filterGeneratorsByOverflow(
+            slices.sentGenerators,
+            nonQuarantineOverflowIds,
+            quarantineOverflowIds,
+        )
+    val (keptLogs, deferredLogIds) =
+        filterLogsByOverflow(slices.sentLogs, nonQuarantineOverflowIds, quarantineOverflowIds)
+    val (keptComps, deferredCompIds) =
+        filterComparisonsByOverflow(
+            slices.sentComparisons,
+            nonQuarantineOverflowIds,
+            quarantineOverflowIds,
+        )
     return FilteredOutgoingSlices(
-        memberships =
-            slices.sentMemberships.filter {
-                it.collectionId !in overflowIds && it.entryId !in overflowIds
-            },
-        generators =
-            slices.sentGenerators.filter {
-                it.collectionId !in overflowIds && it.currentEntryId !in overflowIds
-            },
-        logs = slices.sentLogs.filter { it.entryId !in overflowIds },
-        comparisons =
-            slices.sentComparisons.filter { comp ->
-                comp.scopeCollectionId !in overflowIds &&
-                    decodeComparisonOrdering(comp.orderingJson)?.flatten()?.none {
-                        it.trim() in overflowIds
-                    } != false
-            },
+        memberships = keptMemberships,
+        generators = keptGenerators,
+        logs = keptLogs,
+        comparisons = keptComps,
+        deferredByOverflow =
+            DeferredOverflowRows(
+                membershipKeys = deferredMemKeys,
+                generatorIds = deferredGenIds,
+                logIds = deferredLogIds,
+                comparisonIds = deferredCompIds,
+            ),
     )
 }
 
-private data class PreparedOutgoingSlices(
-    val unsyncedFeedIds: Set<String>,
-    val sentMemberships: List<CollectionEntryEntity>,
-    val sentLogs: List<ConsumptionLogEntity>,
-    val sentComparisons: List<ComparisonEntity>,
-    val sentGenerators: List<CollectionGeneratorEntity>,
-    val sentTombstones: List<TombstoneEntity>,
-    val eligibleEntries: List<EntryEntity>,
-)
+private fun filterMembershipsByOverflow(
+    memberships: List<CollectionEntryEntity>,
+    nonQuarantineOverflowIds: Set<String>,
+    quarantineOverflowIds: Set<String>,
+): Pair<List<CollectionEntryEntity>, Set<Pair<String, String>>> {
+    val kept = ArrayList<CollectionEntryEntity>(memberships.size)
+    val deferred = LinkedHashSet<Pair<String, String>>()
+    for (mem in memberships) {
+        val blockedByQ =
+            mem.collectionId in quarantineOverflowIds || mem.entryId in quarantineOverflowIds
+        val blockedByOv =
+            mem.collectionId in nonQuarantineOverflowIds || mem.entryId in nonQuarantineOverflowIds
+        if (!blockedByQ && !blockedByOv) {
+            kept.add(mem)
+        } else if (blockedByOv && !blockedByQ) {
+            deferred.add(mem.collectionId to mem.entryId)
+        }
+    }
+    return kept to deferred
+}
+
+private fun filterGeneratorsByOverflow(
+    generators: List<CollectionGeneratorEntity>,
+    nonQuarantineOverflowIds: Set<String>,
+    quarantineOverflowIds: Set<String>,
+): Pair<List<CollectionGeneratorEntity>, Set<String>> {
+    val kept = ArrayList<CollectionGeneratorEntity>(generators.size)
+    val deferred = LinkedHashSet<String>()
+    for (gen in generators) {
+        val curId = gen.currentEntryId?.trim().orEmpty()
+        val blockedByQ = gen.collectionId in quarantineOverflowIds || curId in quarantineOverflowIds
+        val blockedByOv =
+            gen.collectionId in nonQuarantineOverflowIds || curId in nonQuarantineOverflowIds
+        if (!blockedByQ && !blockedByOv) {
+            kept.add(gen)
+        } else if (blockedByOv && !blockedByQ) {
+            deferred.add(gen.collectionId)
+        }
+    }
+    return kept to deferred
+}
+
+private fun filterLogsByOverflow(
+    logs: List<ConsumptionLogEntity>,
+    nonQuarantineOverflowIds: Set<String>,
+    quarantineOverflowIds: Set<String>,
+): Pair<List<ConsumptionLogEntity>, Set<String>> {
+    val kept = ArrayList<ConsumptionLogEntity>(logs.size)
+    val deferred = LinkedHashSet<String>()
+    for (log in logs) {
+        val blockedByQ = log.entryId in quarantineOverflowIds
+        val blockedByOv = log.entryId in nonQuarantineOverflowIds
+        if (!blockedByQ && !blockedByOv) {
+            kept.add(log)
+        } else if (blockedByOv && !blockedByQ) {
+            deferred.add(log.id)
+        }
+    }
+    return kept to deferred
+}
+
+private fun filterComparisonsByOverflow(
+    comparisons: List<ComparisonEntity>,
+    nonQuarantineOverflowIds: Set<String>,
+    quarantineOverflowIds: Set<String>,
+): Pair<List<ComparisonEntity>, Set<String>> {
+    val kept = ArrayList<ComparisonEntity>(comparisons.size)
+    val deferred = LinkedHashSet<String>()
+    for (comp in comparisons) {
+        val orderingIds = decodeComparisonOrdering(comp.orderingJson)?.flatten() ?: continue
+        val scopeId = comp.scopeCollectionId?.trim().orEmpty()
+        val blockedByQ =
+            scopeId in quarantineOverflowIds ||
+                orderingIds.any { it.trim() in quarantineOverflowIds }
+        val blockedByOv =
+            scopeId in nonQuarantineOverflowIds ||
+                orderingIds.any { it.trim() in nonQuarantineOverflowIds }
+        if (!blockedByQ && !blockedByOv) {
+            kept.add(comp)
+        } else if (blockedByOv && !blockedByQ) {
+            deferred.add(comp.id)
+        }
+    }
+    return kept to deferred
+}
 
 private fun prepareOutgoingSlices(
     snap: OutgoingGraphSnapshot,
     config: PeerSyncRequestConfig,
+    limits: FfiSyncProtocolLimits,
 ): PreparedOutgoingSlices {
     val isInitial = config.isInitialFullSync
     val unsyncedFeedIds = snap.unsyncedFeedIds
     val localOnlyPdfIds = collectLocalOnlyPdfIds(snap)
     val catalogRefIds = snap.catalogRefIds - localOnlyPdfIds
     val unsyncedInboxOnlyIds = collectUnsyncedInboxOnlyIds(snap, catalogRefIds) + localOnlyPdfIds
-    val sentMemberships =
-        selectOutgoingMemberships(snap, unsyncedFeedIds, unsyncedInboxOnlyIds, isInitial)
-            .take(MAX_SYNC_COLLECTION_ENTRIES)
-    val sentLogs = selectOutgoingLogs(snap.logs, unsyncedInboxOnlyIds, isInitial)
-    val sentComparisons =
-        selectOutgoingComparisons(snap.comparisons, unsyncedInboxOnlyIds, isInitial)
-    val sentGenerators = selectOutgoingGenerators(snap, isInitial)
-    val sentTombstones = selectOutgoingTombstones(snap.tombstones, isInitial)
+    val excludedGraphRefIds = unsyncedInboxOnlyIds + unsyncedFeedIds
+
+    val memSel = selectOutgoingMemberships(snap, excludedGraphRefIds, isInitial)
+    val logSel = selectOutgoingLogs(snap.logs, excludedGraphRefIds, isInitial)
+    val compSel = selectOutgoingComparisons(snap.comparisons, excludedGraphRefIds, isInitial)
+    val genSel =
+        selectOutgoingGenerators(snap, excludedGraphRefIds, isInitial, limits.maxGenerators.toInt())
+    val tombSel = selectOutgoingTombstones(snap.tombstones, isInitial)
+
     val outgoingChildRefs =
-        resolveOutgoingChildRefs(
-            isInitial,
-            sentMemberships,
-            sentGenerators,
-            sentLogs,
-            sentComparisons,
-        )
-    val eligibleEntries =
+        resolveOutgoingChildRefs(isInitial, memSel.sent, genSel.sent, logSel.sent, compSel.sent)
+    val entrySelection =
         selectEligibleOutgoingEntries(
-            snap,
-            config,
-            isInitial,
-            unsyncedFeedIds,
-            unsyncedInboxOnlyIds,
-            catalogRefIds,
-            outgoingChildRefs,
+            snap = snap,
+            config = config,
+            excludedGraphRefIds = excludedGraphRefIds,
+            outgoingChildRefs = outgoingChildRefs,
         )
-    return PreparedOutgoingSlices(
-        unsyncedFeedIds = unsyncedFeedIds,
-        sentMemberships = sentMemberships,
-        sentLogs = sentLogs,
-        sentComparisons = sentComparisons,
-        sentGenerators = sentGenerators,
-        sentTombstones = sentTombstones,
-        eligibleEntries = eligibleEntries,
+    return buildPreparedOutgoingSlices(
+        unsyncedFeedIds,
+        memSel,
+        logSel,
+        compSel,
+        genSel,
+        tombSel,
+        entrySelection,
     )
 }
+
+private fun buildPreparedOutgoingSlices(
+    unsyncedFeedIds: Set<String>,
+    memSel: SliceSelection<CollectionEntryEntity, Pair<String, String>>,
+    logSel: SliceSelection<ConsumptionLogEntity, String>,
+    compSel: SliceSelection<ComparisonEntity, String>,
+    genSel: SliceSelection<CollectionGeneratorEntity, String>,
+    tombSel: SliceSelection<TombstoneEntity, Pair<String, String>>,
+    entrySelection: EntrySelectionResult,
+): PreparedOutgoingSlices =
+    PreparedOutgoingSlices(
+        unsyncedFeedIds = unsyncedFeedIds,
+        sentMemberships = memSel.sent,
+        sentLogs = logSel.sent,
+        sentComparisons = compSel.sent,
+        sentGenerators = genSel.sent,
+        sentTombstones = tombSel.sent,
+        eligibleEntries = entrySelection.eligibleEntries,
+        intentionallySkippedEntryIds = entrySelection.intentionallySkippedEntryIds,
+        skippedLocalOnly =
+            SkippedLocalOnlyDirtyRows(
+                entryHlcById = entrySelection.skippedEntryHlcById,
+                membershipHlcByKey = memSel.skippedDirtyHlcByKey,
+                generatorHlcById = genSel.skippedDirtyHlcByKey,
+                logHlcById = logSel.skippedDirtyHlcByKey,
+                comparisonHlcById = compSel.skippedDirtyHlcByKey,
+                tombstoneHlcByKey = tombSel.skippedDirtyHlcByKey,
+            ),
+        deferredFromCaps =
+            DeferredOverflowRows(
+                membershipKeys = memSel.deferredKeys,
+                generatorIds = genSel.deferredKeys,
+                logIds = logSel.deferredKeys,
+                comparisonIds = compSel.deferredKeys,
+                tombstoneKeys = tombSel.deferredKeys,
+            ),
+    )
 
 private fun collectLocalOnlyPdfIds(snap: OutgoingGraphSnapshot): Set<String> =
     snap.entries.filter { isLocalPdfUrl(it.url) }.mapTo(HashSet()) { it.id }
@@ -307,16 +497,6 @@ private fun resolveOutgoingChildRefs(
         collectReferencedIdsFromSlices(sentMemberships, sentGenerators, sentLogs, sentComparisons)
     return if (isInitial) refs else refs - PROTECTED_SYSTEM_COLLECTION_IDS
 }
-
-private data class PartitionedOutgoingEntries(
-    val budgetEntries: List<EntryEntity>,
-    val wireEntries: List<SyncEntryRecordDto>,
-    val countOverflowIds: Set<String>,
-    val byteOverflowIds: Set<String>,
-    val usedBytes: Int,
-)
-
-private const val SQLITE_CONTENT_CHUNK_SIZE = 500
 
 private suspend fun loadEntryContentsByIds(
     dao: RocheDao,
@@ -335,70 +515,114 @@ private suspend fun loadEntryContentsByIds(
 }
 
 private fun partitionOutgoingEntries(
-    eligibleEntries: List<EntryEntity>,
-    snap: OutgoingGraphSnapshot,
-    contentsById: Map<String, EntryContentEntity>,
-    identsByEntryId: Map<String, List<EntryIdentifierDto>>,
-    unsyncedFeedIds: Set<String>,
-    maxPayloadBytes: Int,
-    maxEntries: Int,
+    txSnap: OutgoingTxSnapshot,
+    config: PeerSyncRequestConfig,
+    limits: FfiSyncProtocolLimits,
 ): PartitionedOutgoingEntries {
+    val eligibleEntries = txSnap.slices.eligibleEntries
+    val unsyncedFeedIds = txSnap.slices.unsyncedFeedIds
     val cappedEntries = eligibleEntries.take(MAX_PEER_SYNC_ENTRIES)
-    val countOverflowIds =
+    val rawCountOverflowIds =
         eligibleEntries.drop(MAX_PEER_SYNC_ENTRIES).mapTo(LinkedHashSet()) { it.id }
-    val (budgetEntries, byteOverflowIds) =
+    val (rawBudgetEntries, rawByteOverflowIds) =
         splitEntriesByByteBudget(
             cappedEntries = cappedEntries,
-            contentsById = contentsById,
+            contentsById = txSnap.contentsById,
             unsyncedFeedIds = unsyncedFeedIds,
-            maxBytes = maxPayloadBytes,
-            maxEntries = maxEntries,
+            maxBytes = config.maxPayloadBytes,
+            maxEntries = config.maxEntries,
         )
-    val wireEntries = budgetEntries.map {
-        toSyncEntryRecordDto(it, snap, contentsById, identsByEntryId, unsyncedFeedIds)
+    val deferred =
+        deferMergedStubsInOverflow(
+            initialBudgetEntries = rawBudgetEntries,
+            countOverflowIds = rawCountOverflowIds,
+            byteOverflowIds = rawByteOverflowIds,
+            quarantinedIds = config.quarantinedEntryIds,
+        )
+    val orderedBudgetEntries = orderEntriesMergeTargetsFirst(deferred.budgetEntries)
+    val maxInlineHtmlBytes = limits.maxInlineHtmlBytes.toInt()
+    val wireEntries = orderedBudgetEntries.map { entry ->
+        toSyncEntryRecordDto(
+            entry = entry,
+            snap = txSnap.snap,
+            contentsById = txSnap.contentsById,
+            identsByEntryId = txSnap.identsByEntryId,
+            unsyncedFeedIds = unsyncedFeedIds,
+            maxInlineHtmlBytes = maxInlineHtmlBytes,
+        )
     }
-    val usedBytes = budgetEntries.sumOf {
-        estimateSyncEntryBytes(it, contentsById, unsyncedFeedIds)
+    val usedBytes = orderedBudgetEntries.sumOf {
+        estimateSyncEntryBytes(it, txSnap.contentsById, unsyncedFeedIds)
     }
     return PartitionedOutgoingEntries(
-        budgetEntries,
-        wireEntries,
-        countOverflowIds,
-        byteOverflowIds,
-        usedBytes,
+        budgetEntries = orderedBudgetEntries,
+        wireEntries = wireEntries,
+        countOverflowIds = deferred.countOverflowIds,
+        byteOverflowIds = deferred.byteOverflowIds,
+        quarantineDeferredIds = deferred.quarantineDeferredIds,
+        usedBytes = usedBytes,
     )
 }
 
 private fun selectOutgoingLogs(
     logs: List<ConsumptionLogEntity>,
-    unsyncedInboxOnlyIds: Set<String>,
+    excludedGraphRefIds: Set<String>,
     isInitial: Boolean,
-): List<ConsumptionLogEntity> =
-    logs
-        .filter { (isInitial || it.isLocalDirty) && it.entryId !in unsyncedInboxOnlyIds }
-        .sortedWith(
+): SliceSelection<ConsumptionLogEntity, String> {
+    val eligible = ArrayList<ConsumptionLogEntity>()
+    val skippedDirty = LinkedHashMap<String, String>()
+    for (log in logs) {
+        if (log.entryId in excludedGraphRefIds) {
+            if (log.isLocalDirty) {
+                skippedDirty[log.id] = log.hlc
+            }
+        } else if (isInitial || log.isLocalDirty) {
+            eligible.add(log)
+        }
+    }
+    val sorted =
+        eligible.sortedWith(
             compareByDescending<ConsumptionLogEntity> { it.isLocalDirty }
                 .thenComparator { a, b -> compareHlc(a.hlc, b.hlc) }
         )
-        .take(MAX_SYNC_CONSUMPTION_LOG)
+    val sent = sorted.take(MAX_SYNC_CONSUMPTION_LOG)
+    val deferred = sorted.drop(MAX_SYNC_CONSUMPTION_LOG).mapTo(LinkedHashSet()) { it.id }
+    return SliceSelection(sent, deferred, skippedDirty)
+}
 
 private fun selectOutgoingComparisons(
     comparisons: List<ComparisonEntity>,
-    unsyncedInboxOnlyIds: Set<String>,
+    excludedGraphRefIds: Set<String>,
     isInitial: Boolean,
-): List<ComparisonEntity> =
-    comparisons
-        .filter { comp ->
-            (isInitial || comp.isLocalDirty) &&
-                decodeComparisonOrdering(comp.orderingJson)?.flatten()?.none {
-                    it.trim() in unsyncedInboxOnlyIds
-                } != false
+): SliceSelection<ComparisonEntity, String> {
+    val eligible = ArrayList<ComparisonEntity>()
+    val skippedDirty = LinkedHashMap<String, String>()
+    for (comp in comparisons) {
+        if (!isSyncableComparison(comp, excludedGraphRefIds)) {
+            if (comp.isLocalDirty) {
+                skippedDirty[comp.id] = comp.hlc
+            }
+        } else if (isInitial || comp.isLocalDirty) {
+            eligible.add(comp)
         }
-        .sortedWith(
+    }
+    val sorted =
+        eligible.sortedWith(
             compareByDescending<ComparisonEntity> { it.isLocalDirty }
                 .thenComparator { a, b -> compareHlc(a.hlc, b.hlc) }
         )
-        .take(MAX_SYNC_COMPARISONS)
+    val sent = sorted.take(MAX_SYNC_COMPARISONS)
+    val deferred = sorted.drop(MAX_SYNC_COMPARISONS).mapTo(LinkedHashSet()) { it.id }
+    return SliceSelection(sent, deferred, skippedDirty)
+}
+
+private fun isSyncableComparison(comp: ComparisonEntity, excludedIds: Set<String>): Boolean {
+    val scopeId = comp.scopeCollectionId?.trim().orEmpty()
+    val ids = decodeComparisonOrdering(comp.orderingJson)?.flatten()
+    return (scopeId.isEmpty() || scopeId !in excludedIds) &&
+        ids != null &&
+        ids.none { it.trim() in excludedIds }
+}
 
 private suspend fun loadOutgoingGraphSnapshot(
     dao: RocheDao,
@@ -418,33 +642,27 @@ private suspend fun loadFullOutgoingSnapshot(
     val feedSourcesById = dao.getAllFeedSources().associateBy { it.collectionId }
     val unsyncedFeedIds = collectUnsyncedFeedIds(feedSourcesById)
     val entryIdsInUnsyncedFeeds = loadEntryIdsInUnsyncedFeeds(dao, unsyncedFeedIds)
-    val dirtyMemberships =
-        dao.getDirtyMembershipsPage(MAX_SYNC_COLLECTION_ENTRIES + SYNC_FULL_BUFFER_SLACK)
-    val dirtyLogs = dao.getDirtyLogsPage(MAX_SYNC_CONSUMPTION_LOG + SYNC_FULL_BUFFER_SLACK)
-    val dirtyComparisons =
-        dao.getDirtyComparisonsPage(MAX_SYNC_COMPARISONS + SYNC_FULL_BUFFER_SLACK)
-    val generators = dao.getAllCollectionGenerators()
-    val dirtyChildRefIds =
-        collectReferencedIdsFromSlices(
-            dirtyMemberships,
-            generators.filter { it.isLocalDirty },
-            dirtyLogs,
-            dirtyComparisons,
-        )
-    val dirtyStates = dao.getDirtyEntryStates()
-    val dirtyFeedSources = dao.getDirtyFeedSources()
-    val entries =
-        loadBoundedFullEntries(
-            dao = dao,
-            config = config,
-            specsById = specsById,
-            feedSourcesById = feedSourcesById,
-            dirtyStates = dirtyStates,
-            dirtyFeedSources = dirtyFeedSources,
-            dirtyChildRefIds = dirtyChildRefIds,
-        )
+    val dirtySlice = loadDirtyGraphSlice(dao, loadAllGenerators = true)
+    val entries = loadBoundedFullEntries(dao, config, specsById, feedSourcesById, dirtySlice)
     val loadedIds = entries.mapTo(LinkedHashSet(entries.size)) { it.id }
-    val statesById = loadDeltaStatesById(dao, dirtyStates, loadedIds)
+    val statesById = loadDeltaStatesById(dao, dirtySlice.states, loadedIds)
+    val memLoad = loadFullCleanMemberships(dao, dirtySlice.memberships, loadedIds)
+    val logLoad = loadFullCleanLogs(dao, dirtySlice.logs, loadedIds)
+    val compLoad = loadFullCleanComparisons(dao, dirtySlice.comparisons, loadedIds)
+    val unloadedOverflow =
+        loadInitialUnloadedOverflow(
+            dao,
+            loadedIds,
+            specsById,
+            unsyncedFeedIds,
+            entryIdsInUnsyncedFeeds,
+            memLoad.meta,
+            logLoad.meta,
+            compLoad.meta,
+        )
+    val allBoards = dao.getAllBoards()
+    val catalogRefIds =
+        loadDeltaCatalogRefIds(dao, entries, statesById, unsyncedFeedIds, entryIdsInUnsyncedFeeds)
     return OutgoingGraphSnapshot(
         entries = entries,
         statesById = statesById,
@@ -452,24 +670,92 @@ private suspend fun loadFullOutgoingSnapshot(
         feedSourcesById = feedSourcesById,
         unsyncedFeedIds = unsyncedFeedIds,
         entryIdsInUnsyncedFeeds = entryIdsInUnsyncedFeeds,
-        catalogRefIds =
-            loadDeltaCatalogRefIds(
-                dao,
-                entries,
-                statesById,
-                unsyncedFeedIds,
-                entryIdsInUnsyncedFeeds,
-            ),
-        dirtyChildRefIds = dirtyChildRefIds,
-        memberships = loadFullCleanMemberships(dao, dirtyMemberships, loadedIds),
-        generators = generators,
-        logs = loadFullCleanLogs(dao, dirtyLogs, loadedIds),
-        comparisons = loadFullCleanComparisons(dao, dirtyComparisons, loadedIds),
+        catalogRefIds = catalogRefIds,
+        dirtyChildRefIds = dirtySlice.childRefIds,
+        memberships = memLoad.rows,
+        generators = dirtySlice.generators,
+        logs = logLoad.rows,
+        comparisons = compLoad.rows,
         tombstones = dao.getAllTombstones(),
-        boards = dao.getAllBoards(),
+        boards = allBoards,
+        unsyncedBoardIds = collectUnsyncedBoardIds(allBoards),
         boardItemsByBoardId = dao.getAllBoardItems().groupBy { it.boardId },
         boardItemStates = dao.getAllBoardItemStates(),
+        unloadedInitialOverflow = unloadedOverflow,
+        hasTruncatedDirtyPages = dirtySlice.hasTruncatedDirtyPages,
         clientHlc = resolveOutgoingClientHlc(dao, config.peerId),
+    )
+}
+
+private data class DirtyGraphSlice(
+    val states: List<EntryStateEntity>,
+    val feedSources: List<FeedSourceEntity>,
+    val memberships: List<CollectionEntryEntity>,
+    val generators: List<CollectionGeneratorEntity>,
+    val logs: List<ConsumptionLogEntity>,
+    val comparisons: List<ComparisonEntity>,
+    val childRefIds: Set<String>,
+    val hasTruncatedDirtyPages: Boolean = false,
+)
+
+private suspend fun loadDirtyGraphSlice(
+    dao: RocheDao,
+    loadAllGenerators: Boolean,
+): DirtyGraphSlice {
+    val memLimit = MAX_SYNC_COLLECTION_ENTRIES + SYNC_FULL_BUFFER_SLACK
+    val logLimit = MAX_SYNC_CONSUMPTION_LOG + SYNC_FULL_BUFFER_SLACK
+    val compLimit = MAX_SYNC_COMPARISONS + SYNC_FULL_BUFFER_SLACK
+    val memberships = dao.getDirtyMembershipsPage(memLimit)
+    val logs = dao.getDirtyLogsPage(logLimit)
+    val comparisons = dao.getDirtyComparisonsPage(compLimit)
+    val generators =
+        if (loadAllGenerators) {
+            dao.getAllCollectionGenerators()
+        } else {
+            dao.getDirtyCollectionGenerators()
+        }
+    val dirtyGenerators =
+        if (loadAllGenerators) generators.filter { it.isLocalDirty } else generators
+    val childRefIds =
+        collectReferencedIdsFromSlices(memberships, dirtyGenerators, logs, comparisons)
+    val hasTruncatedDirtyPages =
+        memberships.size >= memLimit || logs.size >= logLimit || comparisons.size >= compLimit
+    return DirtyGraphSlice(
+        states = dao.getDirtyEntryStates(),
+        feedSources = dao.getDirtyFeedSources(),
+        memberships = memberships,
+        generators = generators,
+        logs = logs,
+        comparisons = comparisons,
+        childRefIds = childRefIds,
+        hasTruncatedDirtyPages = hasTruncatedDirtyPages,
+    )
+}
+
+private suspend fun loadInitialUnloadedOverflow(
+    dao: RocheDao,
+    loadedIds: Set<String>,
+    specsById: Map<String, CollectionSpecEntity>,
+    unsyncedFeedIds: Set<String>,
+    entryIdsInUnsyncedFeeds: Set<String>,
+    memMeta: CleanSliceLoadMeta<Pair<String, String>>,
+    logMeta: CleanSliceLoadMeta<String>,
+    compMeta: CleanSliceLoadMeta<String>,
+): UnloadedInitialOverflow {
+    val unloadedEntryIds =
+        loadUnloadedInitialEntryIds(dao, loadedIds, unsyncedFeedIds, entryIdsInUnsyncedFeeds)
+    return UnloadedInitialOverflow(
+        entryIds = unloadedEntryIds,
+        membershipKeys =
+            loadUnloadedInitialMemberships(
+                dao,
+                memMeta,
+                specsById,
+                unsyncedFeedIds,
+                unloadedEntryIds,
+            ),
+        logIds = loadUnloadedInitialLogIds(dao, logMeta),
+        comparisonIds = loadUnloadedInitialComparisonIds(dao, compMeta),
     )
 }
 
@@ -477,16 +763,26 @@ private suspend fun loadFullCleanMemberships(
     dao: RocheDao,
     dirty: List<CollectionEntryEntity>,
     loadedEntryIds: Set<String>,
-): List<CollectionEntryEntity> {
+): CleanSliceLoadResult<CollectionEntryEntity, Pair<String, String>> {
     val budget = MAX_SYNC_COLLECTION_ENTRIES + SYNC_FULL_BUFFER_SLACK
     val remaining = (budget - dirty.size).coerceAtLeast(0)
-    if (remaining == 0 || loadedEntryIds.isEmpty()) return dirty
     val seen = dirty.mapTo(HashSet(dirty.size)) { it.collectionId to it.entryId }
+    if (remaining == 0 || loadedEntryIds.isEmpty()) {
+        return CleanSliceLoadResult(dirty, CleanSliceLoadMeta(seen, hitCap = remaining == 0))
+    }
     val clean = ArrayList<CollectionEntryEntity>()
+    var hitCap = false
     for (chunk in loadedEntryIds.chunked(SQLITE_CONTENT_CHUNK_SIZE)) {
         val left = remaining - clean.size
-        if (left <= 0) break
-        for (mem in dao.getCleanMembershipsForEntries(chunk, left)) {
+        if (left <= 0) {
+            hitCap = true
+            break
+        }
+        val fetched = dao.getCleanMembershipsForEntries(chunk, left)
+        if (fetched.size >= left) {
+            hitCap = true
+        }
+        for (mem in fetched) {
             val parentOk =
                 mem.collectionId in loadedEntryIds ||
                     mem.collectionId in PROTECTED_SYSTEM_COLLECTION_IDS
@@ -495,48 +791,73 @@ private suspend fun loadFullCleanMemberships(
             }
         }
     }
-    return dirty + clean
+    return CleanSliceLoadResult(dirty + clean, CleanSliceLoadMeta(seen, hitCap))
 }
 
 private suspend fun loadFullCleanLogs(
     dao: RocheDao,
     dirty: List<ConsumptionLogEntity>,
     loadedEntryIds: Set<String>,
-): List<ConsumptionLogEntity> {
+): CleanSliceLoadResult<ConsumptionLogEntity, String> {
     val budget = MAX_SYNC_CONSUMPTION_LOG + SYNC_FULL_BUFFER_SLACK
     val remaining = (budget - dirty.size).coerceAtLeast(0)
-    if (remaining == 0 || loadedEntryIds.isEmpty()) return dirty
     val seen = dirty.mapTo(HashSet(dirty.size)) { it.id }
+    if (remaining == 0 || loadedEntryIds.isEmpty()) {
+        return CleanSliceLoadResult(dirty, CleanSliceLoadMeta(seen, hitCap = remaining == 0))
+    }
     val clean = ArrayList<ConsumptionLogEntity>()
+    var hitCap = false
     for (chunk in loadedEntryIds.chunked(SQLITE_CONTENT_CHUNK_SIZE)) {
         val left = remaining - clean.size
-        if (left <= 0) break
-        for (log in dao.getCleanLogsForEntries(chunk, left)) {
+        if (left <= 0) {
+            hitCap = true
+            break
+        }
+        val fetched = dao.getCleanLogsForEntries(chunk, left)
+        if (fetched.size >= left) {
+            hitCap = true
+        }
+        for (log in fetched) {
             if (seen.add(log.id)) {
                 clean.add(log)
             }
         }
     }
-    return dirty + clean
+    return CleanSliceLoadResult(dirty + clean, CleanSliceLoadMeta(seen, hitCap))
 }
 
 private suspend fun loadFullCleanComparisons(
     dao: RocheDao,
     dirty: List<ComparisonEntity>,
     loadedEntryIds: Set<String>,
-): List<ComparisonEntity> {
+): CleanSliceLoadResult<ComparisonEntity, String> {
     val budget = MAX_SYNC_COMPARISONS + SYNC_FULL_BUFFER_SLACK
     val remaining = (budget - dirty.size).coerceAtLeast(0)
-    if (remaining == 0 || loadedEntryIds.isEmpty()) return dirty
     val seen = dirty.mapTo(HashSet(dirty.size)) { it.id }
-    val clean =
-        dao.getCleanComparisonsByTsPage(remaining).filter { comp ->
-            val scopeOk =
-                comp.scopeCollectionId.isNullOrBlank() || comp.scopeCollectionId in loadedEntryIds
-            val ids = decodeComparisonOrdering(comp.orderingJson)?.flatten()
-            scopeOk && ids != null && ids.all { it.trim() in loadedEntryIds } && seen.add(comp.id)
+    if (remaining == 0 || loadedEntryIds.isEmpty()) {
+        return CleanSliceLoadResult(dirty, CleanSliceLoadMeta(seen, hitCap = remaining == 0))
+    }
+    val fetched = dao.getCleanComparisonsByTsPage(remaining)
+    val hitCap = fetched.size >= remaining
+    val clean = ArrayList<ComparisonEntity>(fetched.size)
+    val deferredForUnloadedEntries = LinkedHashSet<String>()
+    for (comp in fetched) {
+        val scopeOk =
+            comp.scopeCollectionId.isNullOrBlank() || comp.scopeCollectionId in loadedEntryIds
+        val ids = decodeComparisonOrdering(comp.orderingJson)?.flatten()
+        if (ids != null) {
+            val allLoaded = scopeOk && ids.all { it.trim() in loadedEntryIds }
+            if (allLoaded && seen.add(comp.id)) {
+                clean.add(comp)
+            } else if (!allLoaded && comp.id !in seen) {
+                deferredForUnloadedEntries.add(comp.id)
+            }
         }
-    return dirty + clean
+    }
+    return CleanSliceLoadResult(
+        rows = dirty + clean,
+        meta = CleanSliceLoadMeta(seen, hitCap, deferredForUnloadedEntries),
+    )
 }
 
 private suspend fun loadBoundedFullEntries(
@@ -544,19 +865,17 @@ private suspend fun loadBoundedFullEntries(
     config: PeerSyncRequestConfig,
     specsById: Map<String, CollectionSpecEntity>,
     feedSourcesById: Map<String, FeedSourceEntity>,
-    dirtyStates: List<EntryStateEntity>,
-    dirtyFeedSources: List<FeedSourceEntity>,
-    dirtyChildRefIds: Set<String>,
+    dirtySlice: DirtyGraphSlice,
 ): List<EntryEntity> {
     val entryBudget = MAX_PEER_SYNC_ENTRIES + SYNC_FULL_BUFFER_SLACK
     val dirtyEntries = dao.getDirtyEntriesPage(entryBudget)
     val byId = LinkedHashMap<String, EntryEntity>(entryBudget)
     dirtyEntries.forEach { byId[it.id] = it }
     val priorityIds = buildSet {
-        dirtyStates.forEach { add(it.entryId) }
-        dirtyFeedSources.forEach { add(it.collectionId) }
+        dirtySlice.states.forEach { add(it.entryId) }
+        dirtySlice.feedSources.forEach { add(it.collectionId) }
         addAll(config.forcedEntryIds)
-        addAll(dirtyChildRefIds)
+        addAll(dirtySlice.childRefIds)
         addAll(feedSourcesById.keys)
         addAll(specsById.keys)
     }
@@ -572,6 +891,7 @@ private suspend fun loadBoundedFullEntries(
             byId.putIfAbsent(entry.id, entry)
         }
     }
+    followMergeTargetChain(dao, byId)
     return byId.values.toList()
 }
 
@@ -598,39 +918,24 @@ private suspend fun loadDeltaOutgoingSnapshot(
     val specsById = dao.getAllCollectionSpecs().associateBy { it.collectionId }
     val feedSourcesById = dao.getAllFeedSources().associateBy { it.collectionId }
     val unsyncedFeedIds = collectUnsyncedFeedIds(feedSourcesById)
-    val dirtyEntries = dao.getDirtyEntriesPage(MAX_PEER_SYNC_ENTRIES + SYNC_FULL_BUFFER_SLACK)
-    val dirtyStates = dao.getDirtyEntryStates()
-    val dirtyFeedSources = dao.getDirtyFeedSources()
-    val dirtyMemberships =
-        dao.getDirtyMembershipsPage(MAX_SYNC_COLLECTION_ENTRIES + SYNC_FULL_BUFFER_SLACK)
-    val dirtyGenerators = dao.getDirtyCollectionGenerators()
-    val dirtyLogs = dao.getDirtyLogsPage(MAX_SYNC_CONSUMPTION_LOG + SYNC_FULL_BUFFER_SLACK)
-    val dirtyComparisons =
-        dao.getDirtyComparisonsPage(MAX_SYNC_COMPARISONS + SYNC_FULL_BUFFER_SLACK)
-    val dirtyTombstones = dao.getDirtyTombstones()
-    val dirtyBoards = dao.getDirtyBoards()
-    val boardItemsByBoardId = loadDeltaBoardItemsByBoardId(dao, dirtyBoards)
-    val dirtyBoardItemStates = dao.getDirtyBoardItemStates()
+    val dirtyEntryLimit = MAX_PEER_SYNC_ENTRIES + SYNC_FULL_BUFFER_SLACK
+    val dirtyEntries = dao.getDirtyEntriesPage(dirtyEntryLimit)
+    val dirtySlice = loadDirtyGraphSlice(dao, loadAllGenerators = false)
+    val allBoards = dao.getAllBoards()
+    val unsyncedBoardIds = collectUnsyncedBoardIds(allBoards)
+    val dirtyBoards = allBoards.filter { it.isLocalDirty || it.isSnapshotDirty }
     val entryIdsInUnsyncedFeeds = loadEntryIdsInUnsyncedFeeds(dao, unsyncedFeedIds)
-    val dirtyChildRefIds =
-        collectReferencedIdsFromSlices(
-            dirtyMemberships,
-            dirtyGenerators,
-            dirtyLogs,
-            dirtyComparisons,
-        )
     val candidateEntryIds =
         collectDeltaCandidateEntryIds(
             dirtyEntries = dirtyEntries,
-            dirtyStates = dirtyStates,
-            dirtyFeedSources = dirtyFeedSources,
+            dirtyStates = dirtySlice.states,
+            dirtyFeedSources = dirtySlice.feedSources,
             forcedEntryIds = config.forcedEntryIds,
-            childRefIds = dirtyChildRefIds,
+            childRefIds = dirtySlice.childRefIds,
         )
     val entries = loadDeltaEntries(dao, dirtyEntries, candidateEntryIds)
-    val statesById = loadDeltaStatesById(dao, dirtyStates, candidateEntryIds)
-    val catalogRefIds =
-        loadDeltaCatalogRefIds(dao, entries, statesById, unsyncedFeedIds, entryIdsInUnsyncedFeeds)
+    val loadedIds = entries.mapTo(LinkedHashSet(entries.size)) { it.id }
+    val statesById = loadDeltaStatesById(dao, dirtySlice.states, loadedIds)
     return OutgoingGraphSnapshot(
         entries = entries,
         statesById = statesById,
@@ -638,16 +943,26 @@ private suspend fun loadDeltaOutgoingSnapshot(
         feedSourcesById = feedSourcesById,
         unsyncedFeedIds = unsyncedFeedIds,
         entryIdsInUnsyncedFeeds = entryIdsInUnsyncedFeeds,
-        catalogRefIds = catalogRefIds,
-        dirtyChildRefIds = dirtyChildRefIds,
-        memberships = dirtyMemberships,
-        generators = dirtyGenerators,
-        logs = dirtyLogs,
-        comparisons = dirtyComparisons,
-        tombstones = dirtyTombstones,
+        catalogRefIds =
+            loadDeltaCatalogRefIds(
+                dao,
+                entries,
+                statesById,
+                unsyncedFeedIds,
+                entryIdsInUnsyncedFeeds,
+            ),
+        dirtyChildRefIds = dirtySlice.childRefIds,
+        memberships = dirtySlice.memberships,
+        generators = dirtySlice.generators,
+        logs = dirtySlice.logs,
+        comparisons = dirtySlice.comparisons,
+        tombstones = dao.getDirtyTombstones(),
         boards = dirtyBoards,
-        boardItemsByBoardId = boardItemsByBoardId,
-        boardItemStates = dirtyBoardItemStates,
+        unsyncedBoardIds = unsyncedBoardIds,
+        boardItemsByBoardId = loadDeltaBoardItemsByBoardId(dao, dirtyBoards),
+        boardItemStates = dao.getDirtyBoardItemStates(),
+        hasTruncatedDirtyPages =
+            dirtyEntries.size >= dirtyEntryLimit || dirtySlice.hasTruncatedDirtyPages,
         clientHlc = resolveOutgoingClientHlc(dao, config.peerId),
     )
 }
@@ -673,6 +988,9 @@ private fun collectUnsyncedFeedIds(feedSourcesById: Map<String, FeedSourceEntity
         .filterNot { isSyncablePublicUrl(it.feedUrl) }
         .mapTo(HashSet()) { it.collectionId }
 
+private fun collectUnsyncedBoardIds(boards: List<BoardEntity>): Set<String> =
+    boards.filterNot { isSyncablePublicUrl(it.sourceUrl) }.mapTo(HashSet()) { it.id }
+
 private suspend fun loadEntryIdsInUnsyncedFeeds(
     dao: RocheDao,
     unsyncedFeedIds: Set<String>,
@@ -694,7 +1012,10 @@ private fun collectDeltaCandidateEntryIds(
     forcedEntryIds: Set<String>,
     childRefIds: Set<String>,
 ): Set<String> = buildSet {
-    dirtyEntries.forEach { add(it.id) }
+    dirtyEntries.forEach { entry ->
+        add(entry.id)
+        entry.mergedIntoId?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+    }
     dirtyStates.forEach { add(it.entryId) }
     dirtyFeedSources.forEach { add(it.collectionId) }
     addAll(forcedEntryIds)
@@ -717,6 +1038,7 @@ private suspend fun loadDeltaEntries(
             byId[entry.id] = entry
         }
     }
+    followMergeTargetChain(dao, byId)
     return byId.values.toList()
 }
 
@@ -764,11 +1086,9 @@ private suspend fun loadDeltaCatalogRefIds(
 ): Set<String> {
     val result = HashSet<String>()
     for (entry in entries) {
-        if (isLocalPdfUrl(entry.url)) continue
+        if (isLocalPdfUrl(entry.url) || entry.id in unsyncedFeedIds) continue
         val needsCheck =
-            entry.id in unsyncedFeedIds ||
-                entry.id in entryIdsInUnsyncedFeeds ||
-                hasBadSyncItemUrl(entry, statesById[entry.id])
+            entry.id in entryIdsInUnsyncedFeeds || hasBadSyncItemUrl(entry, statesById[entry.id])
         if (needsCheck && hasOutgoingCatalogHistory(dao, entry.id)) {
             result.add(entry.id)
         }
@@ -800,42 +1120,110 @@ private fun collectUnsyncedInboxOnlyIds(
 
 private fun selectOutgoingMemberships(
     snap: OutgoingGraphSnapshot,
-    unsyncedFeedIds: Set<String>,
-    unsyncedInboxOnlyIds: Set<String>,
+    excludedGraphRefIds: Set<String>,
     isInitial: Boolean,
-): List<CollectionEntryEntity> =
-    snap.memberships
-        .filter { mem ->
-            mem.collectionId !in unsyncedFeedIds &&
-                mem.entryId !in unsyncedInboxOnlyIds &&
-                (isInitial || mem.isLocalDirty)
+): SliceSelection<CollectionEntryEntity, Pair<String, String>> {
+    val eligible = ArrayList<CollectionEntryEntity>()
+    val skippedDirty = LinkedHashMap<Pair<String, String>, String>()
+    for (mem in snap.memberships) {
+        val isExcluded =
+            mem.collectionId in excludedGraphRefIds ||
+                mem.entryId in excludedGraphRefIds ||
+                snap.specsById[mem.collectionId]?.isDynamic == true
+        if (isExcluded) {
+            if (mem.isLocalDirty) {
+                skippedDirty[mem.collectionId to mem.entryId] = mem.hlc
+            }
+        } else if (isInitial || mem.isLocalDirty) {
+            eligible.add(mem)
         }
-        .sortedWith(
+    }
+    val sorted =
+        eligible.sortedWith(
             compareByDescending<CollectionEntryEntity> { it.isLocalDirty }
                 .thenComparator { a, b -> compareHlc(a.hlc, b.hlc) }
         )
+    val sent = sorted.take(MAX_SYNC_COLLECTION_ENTRIES)
+    val deferred =
+        sorted.drop(MAX_SYNC_COLLECTION_ENTRIES).mapTo(LinkedHashSet()) {
+            it.collectionId to it.entryId
+        }
+    return SliceSelection(sent, deferred, skippedDirty)
+}
 
 private fun selectOutgoingGenerators(
     snap: OutgoingGraphSnapshot,
+    excludedGraphRefIds: Set<String>,
     isInitial: Boolean,
-): List<CollectionGeneratorEntity> =
-    snap.generators.filter { gen ->
+    maxGenerators: Int,
+): SliceSelection<CollectionGeneratorEntity, String> {
+    val eligible = ArrayList<CollectionGeneratorEntity>()
+    val skippedDirty = LinkedHashMap<String, String>()
+    for (gen in snap.generators) {
         val spec = snap.specsById[gen.collectionId]
-        val includeOnInitial = isInitial && (gen.enabled || !gen.currentEntryId.isNullOrBlank())
-        spec != null && isGeneratorEligible(spec) && (gen.isLocalDirty || includeOnInitial)
+        val isAllowed =
+            gen.collectionId !in excludedGraphRefIds && spec != null && isGeneratorEligible(spec)
+        if (!isAllowed) {
+            if (gen.isLocalDirty) {
+                skippedDirty[gen.collectionId] = gen.hlc
+            }
+        } else {
+            val sanitized = sanitizeOutgoingGenerator(gen, excludedGraphRefIds)
+            val includeOnInitial =
+                isInitial && (sanitized.enabled || !sanitized.currentEntryId.isNullOrBlank())
+            if (sanitized.isLocalDirty || includeOnInitial) {
+                eligible.add(sanitized)
+            }
+        }
     }
+    val sorted =
+        eligible.sortedWith(
+            compareByDescending<CollectionGeneratorEntity> { it.isLocalDirty }
+                .thenComparator { a, b -> compareHlc(a.hlc, b.hlc) }
+        )
+    val safeLimit = maxGenerators.coerceAtLeast(1)
+    val sent = sorted.take(safeLimit)
+    val deferred = sorted.drop(safeLimit).mapTo(LinkedHashSet()) { it.collectionId }
+    return SliceSelection(sent, deferred, skippedDirty)
+}
+
+private fun sanitizeOutgoingGenerator(
+    gen: CollectionGeneratorEntity,
+    excludedGraphRefIds: Set<String>,
+): CollectionGeneratorEntity {
+    val curId = gen.currentEntryId?.trim().orEmpty()
+    return if (curId.isNotEmpty() && curId in excludedGraphRefIds) {
+        gen.copy(currentEntryId = null, drawnAt = null)
+    } else {
+        gen
+    }
+}
 
 private fun selectOutgoingTombstones(
     tombstones: List<TombstoneEntity>,
     isInitial: Boolean,
-): List<TombstoneEntity> =
-    tombstones
-        .filter { isInitial || it.isLocalDirty }
-        .sortedWith(
+): SliceSelection<TombstoneEntity, Pair<String, String>> {
+    val eligible = ArrayList<TombstoneEntity>()
+    val skippedDirty = LinkedHashMap<Pair<String, String>, String>()
+    for (tomb in tombstones) {
+        if (!urlIsSyncableTombstone(tomb.entityType, tomb.naturalKey)) {
+            if (tomb.isLocalDirty) {
+                skippedDirty[tomb.entityType to tomb.naturalKey] = tomb.hlc
+            }
+        } else if (isInitial || tomb.isLocalDirty) {
+            eligible.add(tomb)
+        }
+    }
+    val sorted =
+        eligible.sortedWith(
             compareByDescending<TombstoneEntity> { it.isLocalDirty }
                 .thenComparator { a, b -> compareHlc(a.hlc, b.hlc) }
         )
-        .take(MAX_SYNC_TOMBSTONES)
+    val sent = sorted.take(MAX_SYNC_TOMBSTONES)
+    val deferred =
+        sorted.drop(MAX_SYNC_TOMBSTONES).mapTo(LinkedHashSet()) { it.entityType to it.naturalKey }
+    return SliceSelection(sent, deferred, skippedDirty)
+}
 
 private fun collectReferencedIdsFromSlices(
     memberships: List<CollectionEntryEntity>,
@@ -863,67 +1251,108 @@ private fun collectReferencedIdsFromSlices(
 private fun selectEligibleOutgoingEntries(
     snap: OutgoingGraphSnapshot,
     config: PeerSyncRequestConfig,
-    isInitial: Boolean,
-    unsyncedFeedIds: Set<String>,
-    unsyncedInboxOnlyIds: Set<String>,
-    catalogRefIds: Set<String>,
+    excludedGraphRefIds: Set<String>,
     outgoingChildRefs: Set<String>,
-): List<EntryEntity> =
-    snap.entries
-        .filter { entry ->
-            isEntryEligibleForPush(
-                entry = entry,
-                snap = snap,
-                config = config,
-                isInitial = isInitial,
-                unsyncedFeedIds = unsyncedFeedIds,
-                unsyncedInboxOnlyIds = unsyncedInboxOnlyIds,
-                catalogRefIds = catalogRefIds,
-                outgoingChildRefs = outgoingChildRefs,
-            )
+): EntrySelectionResult {
+    val isInitial = config.isInitialFullSync
+    val entriesById = snap.entries.associateBy { it.id }
+    val allRequiredRefs =
+        resolveAllRequiredEntryRefs(snap, config, entriesById, outgoingChildRefs, isInitial)
+    val eligible = ArrayList<EntryEntity>(snap.entries.size)
+    val intentionallySkippedIds = HashSet<String>()
+    val skippedDirtyEntryHlcs = LinkedHashMap<String, String>()
+    for (entry in snap.entries) {
+        if (isIntentionallySkippedLocalOnlyEntry(entry, snap, excludedGraphRefIds)) {
+            intentionallySkippedIds.add(entry.id)
+            if (entry.isLocalDirty) {
+                skippedDirtyEntryHlcs[entry.id] = entry.hlc
+            }
+        } else if (isEntryEligibleForPush(entry, snap, config, isInitial, allRequiredRefs)) {
+            eligible.add(entry)
         }
-        .sortedWith(
-            compareByDescending<EntryEntity> { entry ->
-                    isAnyPartDirty(entry, snap) || entry.id in snap.dirtyChildRefIds
-                }
-                .thenByDescending { entry ->
-                    entry.id in snap.specsById || entry.id in snap.feedSourcesById
-                }
-                .thenByDescending { snap.statesById[it.id]?.interactionUpdatedAt ?: it.updatedAt }
-        )
+    }
+    val sorted = sortEligibleOutgoingEntries(eligible, snap, entriesById)
+    return EntrySelectionResult(sorted, intentionallySkippedIds, skippedDirtyEntryHlcs)
+}
+
+private fun resolveAllRequiredEntryRefs(
+    snap: OutgoingGraphSnapshot,
+    config: PeerSyncRequestConfig,
+    entriesById: Map<String, EntryEntity>,
+    outgoingChildRefs: Set<String>,
+    isInitial: Boolean,
+): Set<String> {
+    val mergeSeedIds =
+        snap.entries
+            .filter { entry ->
+                isInitial ||
+                    entry.id in config.forcedEntryIds ||
+                    isAnyPartDirty(entry, snap) ||
+                    entry.id in outgoingChildRefs
+            }
+            .mapTo(HashSet()) { it.id }
+    val mergeTargetRefs = collectMergeTargetChainIds(entriesById, mergeSeedIds)
+    return if (isInitial) {
+        outgoingChildRefs + mergeTargetRefs
+    } else {
+        outgoingChildRefs + mergeTargetRefs - PROTECTED_SYSTEM_COLLECTION_IDS
+    }
+}
+
+private fun sortEligibleOutgoingEntries(
+    eligible: List<EntryEntity>,
+    snap: OutgoingGraphSnapshot,
+    entriesById: Map<String, EntryEntity>,
+): List<EntryEntity> {
+    val dirtySeedIds =
+        eligible
+            .filter { isAnyPartDirty(it, snap) || it.id in snap.dirtyChildRefIds }
+            .mapTo(HashSet()) { it.id }
+    val dirtyMergeTargetIds = collectMergeTargetChainIds(entriesById, dirtySeedIds)
+    val mergeDepths = computeMergeChainDepths(eligible)
+    return eligible.sortedWith(
+        compareByDescending<EntryEntity> { entry ->
+                isAnyPartDirty(entry, snap) ||
+                    entry.id in snap.dirtyChildRefIds ||
+                    entry.id in dirtyMergeTargetIds
+            }
+            .thenBy { entry -> mergeDepths[entry.id] ?: 0 }
+            .thenByDescending { entry ->
+                entry.id in snap.specsById || entry.id in snap.feedSourcesById
+            }
+            .thenByDescending { snap.statesById[it.id]?.interactionUpdatedAt ?: it.updatedAt }
+    )
+}
+
+private fun isIntentionallySkippedLocalOnlyEntry(
+    entry: EntryEntity,
+    snap: OutgoingGraphSnapshot,
+    excludedGraphRefIds: Set<String>,
+): Boolean {
+    val spec = snap.specsById[entry.id]
+    val isSeededSystemOrDynamic =
+        spec != null &&
+            (CollectionRole.fromWireValue(spec.role) == CollectionRole.SYSTEM || spec.isDynamic)
+    return entry.id in excludedGraphRefIds || isSeededSystemOrDynamic
+}
 
 private fun isEntryEligibleForPush(
     entry: EntryEntity,
     snap: OutgoingGraphSnapshot,
     config: PeerSyncRequestConfig,
     isInitial: Boolean,
-    unsyncedFeedIds: Set<String>,
-    unsyncedInboxOnlyIds: Set<String>,
-    catalogRefIds: Set<String>,
-    outgoingChildRefs: Set<String>,
-): Boolean {
-    if (
-        entry.id in config.excludeEntryIds ||
-            entry.id in config.quarantinedEntryIds ||
-            entry.id in unsyncedInboxOnlyIds
-    ) {
-        return false
+    allRequiredRefs: Set<String>,
+): Boolean =
+    when {
+        entry.id in config.excludeEntryIds || entry.id in config.quarantinedEntryIds -> false
+        entry.id in PROTECTED_SYSTEM_COLLECTION_IDS ->
+            entry.id in config.forcedEntryIds || isAnyPartDirty(entry, snap)
+        else ->
+            isInitial ||
+                entry.id in config.forcedEntryIds ||
+                isAnyPartDirty(entry, snap) ||
+                entry.id in allRequiredRefs
     }
-    val spec = snap.specsById[entry.id]
-    val isSeededSystemOrDynamic =
-        spec != null &&
-            (CollectionRole.fromWireValue(spec.role) == CollectionRole.SYSTEM || spec.isDynamic)
-    if (isSeededSystemOrDynamic) return false
-    if (entry.id in PROTECTED_SYSTEM_COLLECTION_IDS) {
-        return entry.id in config.forcedEntryIds || isAnyPartDirty(entry, snap)
-    }
-    if (entry.id in unsyncedFeedIds && entry.id !in catalogRefIds) return false
-
-    return isInitial ||
-        entry.id in config.forcedEntryIds ||
-        isAnyPartDirty(entry, snap) ||
-        entry.id in outgoingChildRefs
-}
 
 private fun isAnyPartDirty(entry: EntryEntity, snap: OutgoingGraphSnapshot): Boolean =
     entry.isLocalDirty ||
@@ -988,6 +1417,7 @@ private fun toSyncEntryRecordDto(
     contentsById: Map<String, EntryContentEntity>,
     identsByEntryId: Map<String, List<EntryIdentifierDto>>,
     unsyncedFeedIds: Set<String>,
+    maxInlineHtmlBytes: Int,
 ): SyncEntryRecordDto {
     val isUnsyncedFeed = entry.id in unsyncedFeedIds
     val belongsToUnsyncedFeed = entry.id in snap.entryIdsInUnsyncedFeeds
@@ -1003,6 +1433,8 @@ private fun toSyncEntryRecordDto(
     val rawSpec = if (isUnsyncedFeed) null else snap.specsById[entry.id]
     val rawFeedSource = if (isUnsyncedFeed) null else snap.feedSourcesById[entry.id]
     val safeUrl = resolveSafeOutgoingEntryUrl(entry.url, stripInboxPayload)
+    val safeThumb =
+        if (stripInboxPayload) null else entry.thumbnailUrl?.trim()?.takeIf(::isSyncablePublicUrl)
     val safeIdents =
         filterSyncableIdentifiers(identsByEntryId[entry.id].orEmpty(), stripInboxPayload)
 
@@ -1015,14 +1447,14 @@ private fun toSyncEntryRecordDto(
         publishedAt = entry.publishedAt,
         releaseYear = entry.releaseYear,
         summary = entry.summary,
-        thumbnailUrl = entry.thumbnailUrl?.takeIf { isSyncableItemUrl(it) },
+        thumbnailUrl = safeThumb,
         metadata = decodeEntryMetadataObject(entry.metadataJson),
         identifiers = safeIdents,
         mergedIntoId = entry.mergedIntoId,
         createdAt = entry.createdAt,
         updatedAt = entry.updatedAt,
         hlc = entry.hlc,
-        content = rawContent?.let(::toSyncEntryContentDto),
+        content = rawContent?.let { toSyncEntryContentDto(it, maxInlineHtmlBytes) },
         state = rawState?.let(::toSyncEntryStateDto),
         collectionSpec = rawSpec?.let(::toSyncCollectionSpecDto),
         feedSource = rawFeedSource?.let(::toSyncFeedSourceDto),
@@ -1060,11 +1492,14 @@ private fun decodeEntryMetadataObject(metadataJson: String): JsonObject? =
         }
         ?.takeIf { it.isNotEmpty() }
 
-private fun toSyncEntryContentDto(content: EntryContentEntity): SyncEntryContentDto =
+private fun toSyncEntryContentDto(
+    content: EntryContentEntity,
+    maxInlineHtmlBytes: Int,
+): SyncEntryContentDto =
     SyncEntryContentDto(
         contentType = content.contentType,
-        contentHtml = content.contentHtml,
-        audioUrl = content.audioUrl?.takeIf { isSyncableItemUrl(it) },
+        contentHtml = content.contentHtml?.let { truncateUtf8Bytes(it, maxInlineHtmlBytes) },
+        audioUrl = content.audioUrl?.trim()?.takeIf(::isSyncablePublicUrl),
         videoUrl = content.videoUrl?.trim()?.takeIf(::isSyncablePublicUrl),
         duration = parseDurationToSecondsLong(content.duration),
     )
@@ -1086,8 +1521,16 @@ private fun toSyncCollectionSpecDto(spec: CollectionSpecEntity): SyncCollectionS
         color = spec.color,
     )
 
-private fun toSyncFeedSourceDto(source: FeedSourceEntity): SyncFeedSourceDto =
-    SyncFeedSourceDto(
+private fun toSyncFeedSourceDto(source: FeedSourceEntity): SyncFeedSourceDto {
+    val telemetry =
+        normalizeOutgoingPollTelemetry(
+            lastPolledAt = source.lastPolledAt,
+            lastPolledBy = source.lastPolledBy,
+            lastError = source.lastError,
+            lastErrorBy = source.lastErrorBy,
+            consecutiveFailures = source.consecutiveFailures,
+        )
+    return SyncFeedSourceDto(
         feedUrl = source.feedUrl,
         sourceType = source.sourceType,
         feedTitle =
@@ -1097,12 +1540,11 @@ private fun toSyncFeedSourceDto(source: FeedSourceEntity): SyncFeedSourceDto =
         language = source.language,
         pollInterval = source.pollInterval,
         isActive = source.isActive,
-        lastPolledAt = source.lastPolledAt,
-        lastPolledBy = source.lastPolledBy,
-        lastError = source.lastError,
-        lastErrorBy = source.lastErrorBy,
-        consecutiveFailures =
-            normalizeConsecutiveFailures(source.lastError, source.consecutiveFailures),
+        lastPolledAt = telemetry.lastPolledAt,
+        lastPolledBy = telemetry.lastPolledBy,
+        lastError = telemetry.lastError,
+        lastErrorBy = telemetry.lastErrorBy,
+        consecutiveFailures = telemetry.consecutiveFailures,
         hlc = source.hlc,
         includeShorts = source.includeShorts,
         fetchFullContent = source.fetchFullContent,
@@ -1116,24 +1558,12 @@ private fun toSyncFeedSourceDto(source: FeedSourceEntity): SyncFeedSourceDto =
         excludeFilter = sanitizePodcastFilter(source.excludeFilter),
         minDurationSecs = sanitizePodcastMinDuration(source.minDurationSecs),
     )
-
-private data class PreparedOutgoingBoards(
-    val wireBoards: List<SyncBoardDto>,
-    val wireBoardItemStates: List<SyncBoardItemStateDto>,
-    val sentBoardVersionById: Map<String, SentBoardVersion>,
-    val sentBoardSnapshotHlcById: Map<String, String>,
-    val sentBoardItemStateHlcByKey: Map<Pair<String, String>, String>,
-)
-
-private data class PreparedOutgoingWireBoards(
-    val wireBoards: List<SyncBoardDto>,
-    val sentBoardVersionById: Map<String, SentBoardVersion>,
-    val sentBoardSnapshotHlcById: Map<String, String>,
-)
+}
 
 private fun prepareOutgoingBoards(
     snap: OutgoingGraphSnapshot,
     config: PeerSyncRequestConfig,
+    limits: FfiSyncProtocolLimits,
     entriesUsedBytes: Int,
     hasEntries: Boolean,
 ): PreparedOutgoingBoards {
@@ -1141,67 +1571,167 @@ private fun prepareOutgoingBoards(
     val wireBoards =
         selectOutgoingWireBoards(
             snap = snap,
-            isInitial = isInitial,
+            config = config,
+            limits = limits,
             remainingSnapshotBudget = (config.maxPayloadBytes - entriesUsedBytes).coerceAtLeast(0),
             hasEntries = hasEntries,
         )
-    val (wireStates, sentStateHlcs) = selectOutgoingBoardStates(snap.boardItemStates, isInitial)
+    val states =
+        selectOutgoingBoardStates(
+            states = snap.boardItemStates,
+            unsyncedBoardIds = snap.unsyncedBoardIds,
+            deferredBoardIds = wireBoards.deferredBoardIds,
+            isInitial = isInitial,
+        )
     return PreparedOutgoingBoards(
         wireBoards = wireBoards.wireBoards,
-        wireBoardItemStates = wireStates,
+        wireBoardItemStates = states.wireStates,
         sentBoardVersionById = wireBoards.sentBoardVersionById,
         sentBoardSnapshotHlcById = wireBoards.sentBoardSnapshotHlcById,
-        sentBoardItemStateHlcByKey = sentStateHlcs,
+        sentBoardItemStateHlcByKey = states.sentStateHlcByKey,
+        skippedBoardVersionById = wireBoards.skippedBoardVersionById,
+        skippedBoardSnapshotHlcById = wireBoards.skippedBoardSnapshotHlcById,
+        skippedBoardItemStateHlcByKey = states.skippedDirtyHlcByKey,
+        deferredBoardIds = wireBoards.deferredBoardIds,
+        deferredBoardSnapshotIds = wireBoards.deferredBoardSnapshotIds,
+        deferredBoardItemStateKeys = states.deferredKeys,
     )
 }
 
+private data class PartitionedBoards(
+    val eligibleBoards: List<BoardEntity>,
+    val skippedBoardVersions: Map<String, SentBoardVersion>,
+    val skippedSnapshotHlcs: Map<String, String>,
+)
+
 private fun selectOutgoingWireBoards(
     snap: OutgoingGraphSnapshot,
-    isInitial: Boolean,
+    config: PeerSyncRequestConfig,
+    limits: FfiSyncProtocolLimits,
     remainingSnapshotBudget: Int,
     hasEntries: Boolean,
 ): PreparedOutgoingWireBoards {
-    val eligibleBoards =
-        snap.boards
-            .filter { board ->
-                isSyncablePublicUrl(board.sourceUrl) &&
-                    (isInitial || board.isLocalDirty || board.isSnapshotDirty)
+    val isInitial = config.isInitialFullSync
+    val partitioned = partitionEligibleBoards(snap, isInitial)
+    val sorted =
+        partitioned.eligibleBoards.sortedWith(
+            compareByDescending<BoardEntity> { it.isLocalDirty || it.isSnapshotDirty }
+                .thenComparator { a, b -> compareHlc(a.hlc, b.hlc) }
+        )
+    val maxBoards = limits.maxBoards.toInt().coerceAtLeast(1)
+    val cappedBoards = sorted.take(maxBoards)
+    val overflowBoards = sorted.drop(maxBoards)
+    val deferredBoardIds = overflowBoards.mapTo(LinkedHashSet()) { it.id }
+    val deferredSnapshotIds = collectDeferredOverflowSnapshots(overflowBoards, snap, isInitial)
+    val maxSnapshotItems =
+        minOf(limits.maxBoardSnapshotItems.toInt(), config.maxBoardSnapshotItems).coerceAtLeast(1)
+    return buildWireBoardBatch(
+        WireBoardBatchInputs(
+            boards = cappedBoards,
+            snap = snap,
+            config = config,
+            remainingSnapshotBudget = remainingSnapshotBudget,
+            hasEntries = hasEntries,
+            maxSnapshotItems = maxSnapshotItems,
+            skippedBoardVersions = partitioned.skippedBoardVersions,
+            skippedSnapshotHlcs = partitioned.skippedSnapshotHlcs,
+            deferredBoardIds = deferredBoardIds,
+            deferredSnapshotIds = deferredSnapshotIds,
+        )
+    )
+}
+
+private fun partitionEligibleBoards(
+    snap: OutgoingGraphSnapshot,
+    isInitial: Boolean,
+): PartitionedBoards {
+    val skippedBoardVersions = LinkedHashMap<String, SentBoardVersion>()
+    val skippedSnapshotHlcs = LinkedHashMap<String, String>()
+    val eligibleBoards = ArrayList<BoardEntity>()
+    for (board in snap.boards) {
+        if (board.id in snap.unsyncedBoardIds) {
+            if (board.isLocalDirty) {
+                skippedBoardVersions[board.id] = board.toSentVersion()
             }
-            .sortedWith(
-                compareByDescending<BoardEntity> { it.isLocalDirty || it.isSnapshotDirty }
-                    .thenComparator { a, b -> compareHlc(a.hlc, b.hlc) }
-            )
+            if (board.isSnapshotDirty) {
+                skippedSnapshotHlcs[board.id] = board.snapshotHlc
+            }
+        } else if (isInitial || board.isLocalDirty || board.isSnapshotDirty) {
+            eligibleBoards.add(board)
+        }
+    }
+    return PartitionedBoards(eligibleBoards, skippedBoardVersions, skippedSnapshotHlcs)
+}
+
+private fun collectDeferredOverflowSnapshots(
+    overflowBoards: List<BoardEntity>,
+    snap: OutgoingGraphSnapshot,
+    isInitial: Boolean,
+): MutableSet<String> {
+    val deferredSnapshotIds = LinkedHashSet<String>()
+    for (board in overflowBoards) {
+        val rawItems = snap.boardItemsByBoardId[board.id].orEmpty()
+        if (shouldAttachBoardSnapshot(board, rawItems, isInitial)) {
+            deferredSnapshotIds.add(board.id)
+        }
+    }
+    return deferredSnapshotIds
+}
+
+private data class WireBoardBatchInputs(
+    val boards: List<BoardEntity>,
+    val snap: OutgoingGraphSnapshot,
+    val config: PeerSyncRequestConfig,
+    val remainingSnapshotBudget: Int,
+    val hasEntries: Boolean,
+    val maxSnapshotItems: Int,
+    val skippedBoardVersions: Map<String, SentBoardVersion>,
+    val skippedSnapshotHlcs: Map<String, String>,
+    val deferredBoardIds: Set<String>,
+    val deferredSnapshotIds: MutableSet<String>,
+)
+
+private fun buildWireBoardBatch(inputs: WireBoardBatchInputs): PreparedOutgoingWireBoards {
+    val isInitial = inputs.config.isInitialFullSync
     var usedSnapshotBytes = 0
     var attachedAnySnapshot = false
-    val wireBoards = ArrayList<SyncBoardDto>(eligibleBoards.size)
-    val sentVersions = LinkedHashMap<String, SentBoardVersion>(eligibleBoards.size)
+    val wireBoards = ArrayList<SyncBoardDto>(inputs.boards.size)
+    val sentVersions = LinkedHashMap<String, SentBoardVersion>(inputs.boards.size)
     val sentSnapshotHlcs = LinkedHashMap<String, String>()
-
-    for (board in eligibleBoards) {
-        val rawItems = snap.boardItemsByBoardId[board.id].orEmpty()
+    for (board in inputs.boards) {
+        val rawItems = inputs.snap.boardItemsByBoardId[board.id].orEmpty()
+        val syncableItems =
+            rawItems.filter { isSyncablePublicUrl(it.url.trim()) }.take(inputs.maxSnapshotItems)
         val wantsSnapshot = shouldAttachBoardSnapshot(board, rawItems, isInitial)
-        val snapshotBytes = if (wantsSnapshot) estimateBoardSnapshotBytes(rawItems) else 0
+        val isQuarantined = board.id in inputs.config.quarantinedBoardSnapshotIds
+        val snapshotBytes = if (wantsSnapshot) estimateBoardSnapshotBytes(syncableItems) else 0
         val fitsBudget =
-            usedSnapshotBytes + snapshotBytes <= remainingSnapshotBudget ||
-                !hasEntries && !attachedAnySnapshot
+            usedSnapshotBytes + snapshotBytes <= inputs.remainingSnapshotBudget ||
+                !inputs.hasEntries && !attachedAnySnapshot
         val wireSnapshotItems =
-            if (wantsSnapshot && fitsBudget) {
+            if (wantsSnapshot && !isQuarantined && fitsBudget) {
                 usedSnapshotBytes += snapshotBytes
                 attachedAnySnapshot = true
                 sentSnapshotHlcs[board.id] = board.snapshotHlc
-                rawItems.map(::toSyncBoardItemDto)
+                syncableItems.map(::toSyncBoardItemDto)
             } else {
+                if (wantsSnapshot && !isQuarantined) {
+                    inputs.deferredSnapshotIds.add(board.id)
+                }
                 null
             }
-        sentVersions[board.id] =
-            SentBoardVersion(
-                hlc = board.hlc,
-                snapshotHlc = board.snapshotHlc,
-                lastPolledAt = board.lastPolledAt.orEmpty(),
-            )
+        sentVersions[board.id] = board.toSentVersion()
         wireBoards.add(toSyncBoardDto(board, wireSnapshotItems))
     }
-    return PreparedOutgoingWireBoards(wireBoards, sentVersions, sentSnapshotHlcs)
+    return PreparedOutgoingWireBoards(
+        wireBoards = wireBoards,
+        sentBoardVersionById = sentVersions,
+        sentBoardSnapshotHlcById = sentSnapshotHlcs,
+        skippedBoardVersionById = inputs.skippedBoardVersions,
+        skippedBoardSnapshotHlcById = inputs.skippedSnapshotHlcs,
+        deferredBoardIds = inputs.deferredBoardIds,
+        deferredBoardSnapshotIds = inputs.deferredSnapshotIds,
+    )
 }
 
 private fun shouldAttachBoardSnapshot(
@@ -1213,21 +1743,43 @@ private fun shouldAttachBoardSnapshot(
 
 private fun selectOutgoingBoardStates(
     states: List<BoardItemStateEntity>,
+    unsyncedBoardIds: Set<String>,
+    deferredBoardIds: Set<String>,
     isInitial: Boolean,
-): Pair<List<SyncBoardItemStateDto>, Map<Pair<String, String>, String>> {
-    val eligibleStates =
-        states
-            .filter { isInitial || it.isLocalDirty }
-            .sortedWith(
-                compareByDescending<BoardItemStateEntity> { it.isLocalDirty }
-                    .thenComparator { a, b -> compareHlc(a.hlc, b.hlc) }
-            )
-            .take(MAX_SYNC_BOARD_ITEM_STATES)
-    val wireStates = eligibleStates.map(::toSyncBoardItemStateDto)
-    val sentStateHlcs = eligibleStates.associate { state ->
+): SelectedBoardStates {
+    val eligible = ArrayList<BoardItemStateEntity>()
+    val skippedDirty = LinkedHashMap<Pair<String, String>, String>()
+    val deferredKeys = LinkedHashSet<Pair<String, String>>()
+    for (state in states) {
+        val key = state.boardId to state.externalId
+        when {
+            state.boardId in unsyncedBoardIds -> {
+                if (state.isLocalDirty) {
+                    skippedDirty[key] = state.hlc
+                }
+            }
+            state.boardId in deferredBoardIds -> {
+                if (isInitial || state.isLocalDirty) {
+                    deferredKeys.add(key)
+                }
+            }
+            isInitial || state.isLocalDirty -> {
+                eligible.add(state)
+            }
+        }
+    }
+    val sorted =
+        eligible.sortedWith(
+            compareByDescending<BoardItemStateEntity> { it.isLocalDirty }
+                .thenComparator { a, b -> compareHlc(a.hlc, b.hlc) }
+        )
+    val sent = sorted.take(MAX_SYNC_BOARD_ITEM_STATES)
+    sorted.drop(MAX_SYNC_BOARD_ITEM_STATES).mapTo(deferredKeys) { it.boardId to it.externalId }
+    val wireStates = sent.map(::toSyncBoardItemStateDto)
+    val sentStateHlcs = sent.associate { state ->
         Pair(state.boardId, state.externalId) to state.hlc
     }
-    return wireStates to sentStateHlcs
+    return SelectedBoardStates(wireStates, sentStateHlcs, skippedDirty, deferredKeys)
 }
 
 private fun estimateBoardSnapshotBytes(items: List<BoardItemEntity>): Int = items.sumOf { item ->
@@ -1248,8 +1800,8 @@ private fun toSyncBoardItemDto(item: BoardItemEntity): SyncBoardItemDto =
         externalId = item.externalId,
         rank = item.rank,
         title = item.title,
-        url = item.url,
-        discussionUrl = item.discussionUrl,
+        url = item.url.trim(),
+        discussionUrl = item.discussionUrl?.trim()?.takeIf(::isSyncablePublicUrl),
         author = item.author,
         domain = item.domain,
         publishedAt = item.publishedAt,
@@ -1264,8 +1816,16 @@ private fun toSyncBoardItemDto(item: BoardItemEntity): SyncBoardItemDto =
 private fun toSyncBoardDto(
     board: BoardEntity,
     snapshotItems: List<SyncBoardItemDto>?,
-): SyncBoardDto =
-    SyncBoardDto(
+): SyncBoardDto {
+    val telemetry =
+        normalizeOutgoingPollTelemetry(
+            lastPolledAt = board.lastPolledAt,
+            lastPolledBy = board.lastPolledBy,
+            lastError = board.lastError,
+            lastErrorBy = board.lastErrorBy,
+            consecutiveFailures = board.consecutiveFailures,
+        )
+    return SyncBoardDto(
         id = board.id,
         adapterType = board.adapterType,
         sourceKey = board.sourceKey,
@@ -1275,12 +1835,11 @@ private fun toSyncBoardDto(
         orderMode = board.orderMode,
         pollInterval = board.pollInterval,
         isActive = board.isActive,
-        lastPolledAt = board.lastPolledAt,
-        lastPolledBy = board.lastPolledBy,
-        lastError = board.lastError,
-        lastErrorBy = board.lastErrorBy,
-        consecutiveFailures =
-            normalizeConsecutiveFailures(board.lastError, board.consecutiveFailures),
+        lastPolledAt = telemetry.lastPolledAt,
+        lastPolledBy = telemetry.lastPolledBy,
+        lastError = telemetry.lastError,
+        lastErrorBy = telemetry.lastErrorBy,
+        consecutiveFailures = telemetry.consecutiveFailures,
         snapshotFetchedAt = board.snapshotFetchedAt,
         snapshotHlc = board.snapshotHlc,
         createdAt = board.createdAt,
@@ -1288,6 +1847,7 @@ private fun toSyncBoardDto(
         hlc = board.hlc,
         snapshotItems = snapshotItems,
     )
+}
 
 private fun toSyncBoardItemStateDto(state: BoardItemStateEntity): SyncBoardItemStateDto =
     SyncBoardItemStateDto(
@@ -1303,65 +1863,139 @@ private fun toSyncBoardItemStateDto(state: BoardItemStateEntity): SyncBoardItemS
 private fun assembleTrackedBatch(
     config: PeerSyncRequestConfig,
     snap: OutgoingGraphSnapshot,
-    wireEntries: List<SyncEntryRecordDto>,
-    budgetEntries: List<EntryEntity>,
-    unsyncedFeedIds: Set<String>,
-    sentMemberships: List<CollectionEntryEntity>,
-    sentGenerators: List<CollectionGeneratorEntity>,
-    sentLogs: List<ConsumptionLogEntity>,
-    sentComparisons: List<ComparisonEntity>,
-    sentTombstones: List<TombstoneEntity>,
+    slices: PreparedOutgoingSlices,
+    part: PartitionedOutgoingEntries,
+    allCountOverflowIds: Set<String>,
+    filtered: FilteredOutgoingSlices,
     boardSlice: PreparedOutgoingBoards,
-    byteOverflowIds: Set<String>,
-    countOverflowIds: Set<String>,
 ): TrackedOutgoingSyncBatch {
-    val effectiveWeight =
-        if (config.networkTier == NetworkTier.OFFLINE) 0.0 else config.weightOverride
+    val wireComparisons = toWireComparisonDtos(filtered.comparisons)
+    val sentComparisonIds = wireComparisons.mapTo(HashSet(wireComparisons.size)) { it.id }
     val request =
-        PeerSyncRequestDto(
-            peerId = config.peerId,
-            deviceName = config.deviceName,
-            networkTier = config.networkTier.wireValue,
-            weight = effectiveWeight,
-            sinceSeq = config.sinceSeq.coerceAtLeast(0L),
-            clientHlc = snap.clientHlc,
-            entries = wireEntries,
-            collectionEntries = toWireCollectionEntryDtos(sentMemberships),
-            collectionGenerators = toWireGeneratorDtos(sentGenerators),
-            consumptionLog = toWireConsumptionLogDtos(sentLogs),
-            comparisons = toWireComparisonDtos(sentComparisons),
-            tombstones = toWireTombstoneDtos(sentTombstones),
-            boards = boardSlice.wireBoards,
-            boardItemStates = boardSlice.wireBoardItemStates,
-        )
-    val wireStateIds = wireEntries.filter { it.state != null }.mapTo(HashSet()) { it.id }
+        buildPeerSyncRequestDto(config, snap, slices, part, filtered, wireComparisons, boardSlice)
+    val budgetEntryIds = part.budgetEntries.mapTo(HashSet(part.budgetEntries.size)) { it.id }
+    val wireStateIds = part.wireEntries.filter { it.state != null }.mapTo(HashSet()) { it.id }
     return TrackedOutgoingSyncBatch(
         request = request,
-        sentEntryHlcById = budgetEntries.associate { it.id to it.hlc },
+        sentEntryHlcById = part.budgetEntries.associate { it.id to it.hlc },
         sentStateHlcById =
-            budgetEntries
+            part.budgetEntries
                 .filter { it.id in wireStateIds }
                 .mapNotNull { e -> snap.statesById[e.id]?.let { e.id to it.hlc } }
                 .toMap(),
-        sentFeedSourceHlcById =
-            budgetEntries
-                .filter { it.id !in unsyncedFeedIds }
-                .mapNotNull { e -> snap.feedSourcesById[e.id]?.let { e.id to it.hlc } }
+        sentFeedSourceVersionById =
+            part.budgetEntries
+                .filter { it.id !in slices.unsyncedFeedIds }
+                .mapNotNull { e -> snap.feedSourcesById[e.id]?.let { e.id to it.toSentVersion() } }
                 .toMap(),
         sentMembershipHlcByKey =
-            sentMemberships.associate { Pair(it.collectionId, it.entryId) to it.hlc },
-        sentGeneratorHlcById = sentGenerators.associate { it.collectionId to it.hlc },
-        sentLogHlcById = sentLogs.associate { it.id to it.hlc },
-        sentComparisonHlcById = sentComparisons.associate { it.id to it.hlc },
+            filtered.memberships.associate { Pair(it.collectionId, it.entryId) to it.hlc },
+        sentGeneratorHlcById = filtered.generators.associate { it.collectionId to it.hlc },
+        sentLogHlcById = filtered.logs.associate { it.id to it.hlc },
+        sentComparisonHlcById =
+            filtered.comparisons
+                .filter { it.id in sentComparisonIds }
+                .associate { it.id to it.hlc },
         sentTombstoneHlcByKey =
-            sentTombstones.associate { Pair(it.entityType, it.naturalKey) to it.hlc },
+            slices.sentTombstones.associate { Pair(it.entityType, it.naturalKey) to it.hlc },
         sentBoardVersionById = boardSlice.sentBoardVersionById,
         sentBoardSnapshotHlcById = boardSlice.sentBoardSnapshotHlcById,
         sentBoardItemStateHlcByKey = boardSlice.sentBoardItemStateHlcByKey,
-        byteOverflowEntryIds = byteOverflowIds,
-        countOverflowEntryIds = countOverflowIds,
+        byteOverflowEntryIds = part.byteOverflowIds,
+        countOverflowEntryIds = allCountOverflowIds,
+        quarantineDeferredEntryIds = part.quarantineDeferredIds,
+        skippedLocalOnly =
+            collectAllSkippedLocalOnlyRows(snap, slices, boardSlice, budgetEntryIds, wireStateIds),
+        deferredOverflow = mergeDeferredOverflowRows(snap, slices, filtered, boardSlice),
+        markDeferredRowsDirty = config.isInitialFullSync,
     )
 }
+
+private fun buildPeerSyncRequestDto(
+    config: PeerSyncRequestConfig,
+    snap: OutgoingGraphSnapshot,
+    slices: PreparedOutgoingSlices,
+    part: PartitionedOutgoingEntries,
+    filtered: FilteredOutgoingSlices,
+    wireComparisons: List<SyncComparisonDto>,
+    boardSlice: PreparedOutgoingBoards,
+): PeerSyncRequestDto {
+    val effectiveWeight =
+        if (config.networkTier == NetworkTier.OFFLINE) 0.0 else config.weightOverride
+    return PeerSyncRequestDto(
+        peerId = config.peerId,
+        deviceName = config.deviceName,
+        networkTier = config.networkTier.wireValue,
+        weight = effectiveWeight,
+        sinceSeq = config.sinceSeq.coerceAtLeast(0L),
+        clientHlc = snap.clientHlc,
+        entries = part.wireEntries,
+        collectionEntries = toWireCollectionEntryDtos(filtered.memberships),
+        collectionGenerators = toWireGeneratorDtos(filtered.generators),
+        consumptionLog = toWireConsumptionLogDtos(filtered.logs),
+        comparisons = wireComparisons,
+        tombstones = toWireTombstoneDtos(slices.sentTombstones),
+        boards = boardSlice.wireBoards,
+        boardItemStates = boardSlice.wireBoardItemStates,
+    )
+}
+
+private fun collectAllSkippedLocalOnlyRows(
+    snap: OutgoingGraphSnapshot,
+    slices: PreparedOutgoingSlices,
+    boardSlice: PreparedOutgoingBoards,
+    budgetEntryIds: Set<String>,
+    wireStateIds: Set<String>,
+): SkippedLocalOnlyDirtyRows {
+    val skippedStates = LinkedHashMap<String, String>()
+    for (state in snap.statesById.values) {
+        if (!state.isLocalDirty) continue
+        val skippedForEntry = state.entryId in slices.intentionallySkippedEntryIds
+        val strippedOnSentEntry = state.entryId in budgetEntryIds && state.entryId !in wireStateIds
+        if (skippedForEntry || strippedOnSentEntry) {
+            skippedStates[state.entryId] = state.hlc
+        }
+    }
+    val skippedFeeds =
+        snap.feedSourcesById.values
+            .filter { it.isLocalDirty && it.collectionId in slices.unsyncedFeedIds }
+            .associate { it.collectionId to it.toSentVersion() }
+    return slices.skippedLocalOnly.copy(
+        stateHlcById = skippedStates,
+        feedSourceVersionById = skippedFeeds,
+        boardVersionById = boardSlice.skippedBoardVersionById,
+        boardSnapshotHlcById = boardSlice.skippedBoardSnapshotHlcById,
+        boardItemStateHlcByKey = boardSlice.skippedBoardItemStateHlcByKey,
+    )
+}
+
+private fun mergeDeferredOverflowRows(
+    snap: OutgoingGraphSnapshot,
+    slices: PreparedOutgoingSlices,
+    filtered: FilteredOutgoingSlices,
+    boardSlice: PreparedOutgoingBoards,
+): DeferredOverflowRows =
+    DeferredOverflowRows(
+        membershipKeys =
+            slices.deferredFromCaps.membershipKeys +
+                filtered.deferredByOverflow.membershipKeys +
+                snap.unloadedInitialOverflow.membershipKeys,
+        generatorIds =
+            slices.deferredFromCaps.generatorIds + filtered.deferredByOverflow.generatorIds,
+        logIds =
+            slices.deferredFromCaps.logIds +
+                filtered.deferredByOverflow.logIds +
+                snap.unloadedInitialOverflow.logIds,
+        comparisonIds =
+            slices.deferredFromCaps.comparisonIds +
+                filtered.deferredByOverflow.comparisonIds +
+                snap.unloadedInitialOverflow.comparisonIds,
+        tombstoneKeys = slices.deferredFromCaps.tombstoneKeys,
+        boardIds = boardSlice.deferredBoardIds,
+        boardSnapshotIds = boardSlice.deferredBoardSnapshotIds,
+        boardItemStateKeys = boardSlice.deferredBoardItemStateKeys,
+        hasTruncatedDirtyPages = snap.hasTruncatedDirtyPages,
+    )
 
 private fun toWireCollectionEntryDtos(
     rows: List<CollectionEntryEntity>

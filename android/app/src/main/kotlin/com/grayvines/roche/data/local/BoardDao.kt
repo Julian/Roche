@@ -47,13 +47,17 @@ interface BoardDao {
         "UPDATE boards SET isLocalDirty = 0 " +
             "WHERE id = :id AND hlc = :expectedHlc " +
             "AND snapshotHlc = :expectedSnapshotHlc " +
-            "AND COALESCE(lastPolledAt, '') = :expectedLastPolledAt"
+            "AND COALESCE(lastPolledAt, '') = :expectedLastPolledAt " +
+            "AND COALESCE(lastError, '') = :expectedLastError " +
+            "AND consecutiveFailures = :expectedConsecutiveFailures"
     )
     suspend fun clearBoardDirtyIfSameHlc(
         id: String,
         expectedHlc: String,
         expectedSnapshotHlc: String,
         expectedLastPolledAt: String,
+        expectedLastError: String,
+        expectedConsecutiveFailures: Int,
     )
 
     @Query(

@@ -3,7 +3,9 @@ package com.grayvines.roche.data.sync
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
 import com.grayvines.roche.core.collectionEntryNaturalKey
-import com.grayvines.roche.core.isSyncableItemUrl
+import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isSyncablePublicUrl
+import com.grayvines.roche.core.isSyncableTombstone
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
@@ -14,17 +16,9 @@ import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.remote.SyncCollectionMembershipsSnapshotDto
 import com.grayvines.roche.data.settings.Settings
 import uniffi.roche_core_ffi.FfiMembershipPair
-import uniffi.roche_core_ffi.entityComputeMembershipsDigest
+import uniffi.roche_core_ffi.canonicalizeAndDigestMemberships
 
 internal const val FLAG_RECONCILED_MEMBER_PAIR = "reconciled_member_digest_pair"
-
-private const val BYTE_MASK = 0xFF
-
-private val PAIR_UTF8_COMPARATOR =
-    Comparator<Pair<String, String>> { a, b ->
-        val firstCmp = compareUtf8Bytes(a.first, b.first)
-        if (firstCmp != 0) firstCmp else compareUtf8Bytes(a.second, b.second)
-    }
 
 internal data class PullResyncResult(
     val caughtUp: Boolean,
@@ -53,7 +47,7 @@ internal data class MemberReconcileOutcome(
 private data class ValidatedSnapshot(
     val syncSeq: Long,
     val digest: String,
-    val sortedPairs: List<Pair<String, String>>,
+    val pairs: Set<Pair<String, String>>,
 )
 
 private data class PruneApplyResult(
@@ -63,25 +57,14 @@ private data class PruneApplyResult(
 )
 
 /**
- * Computes the canonical lowercase SHA-256 hex digest over `(collectionId, entryId)` pairs ordered
- * by `(collectionId, entryId)` in UTF-8 binary order, delegating to
- * `roche_core::identity::compute_collection_memberships_digest`.
+ * Computes the canonical lowercase SHA-256 hex digest over `(collectionId, entryId)` pairs by
+ * trimming whitespace, dropping blanks, sorting in UTF-8 binary order, and deduplicating via
+ * `roche_core::identity::canonicalize_and_digest_memberships`.
  */
 internal fun computeMembershipsDigest(pairs: List<Pair<String, String>>): String =
-    entityComputeMembershipsDigest(
+    canonicalizeAndDigestMemberships(
         pairs.map { (collectionId, entryId) -> FfiMembershipPair(collectionId, entryId) }
     )
-
-private fun compareUtf8Bytes(a: String, b: String): Int {
-    val bytesA = a.toByteArray(Charsets.UTF_8)
-    val bytesB = b.toByteArray(Charsets.UTF_8)
-    val minLen = minOf(bytesA.size, bytesB.size)
-    for (i in 0 until minLen) {
-        val cmp = (bytesA[i].toInt() and BYTE_MASK) - (bytesB[i].toInt() and BYTE_MASK)
-        if (cmp != 0) return cmp
-    }
-    return bytesA.size - bytesB.size
-}
 
 internal suspend fun reconcileMembershipsIfNeeded(
     ctx: ReconcileContext,
@@ -98,7 +81,7 @@ private suspend fun shouldFetchSnapshot(
     ctx: ReconcileContext,
     trimmedDigest: String,
 ): Boolean {
-    val syncableRows = ctx.dao.getSyncManualMemberships().filter(::isSyncableDigestRow)
+    val syncableRows = loadSyncableDigestRows(ctx.dao)
     val hasPendingLocalEdits =
         syncableRows.any { it.isMembershipDirty || it.isCollectionDirty } ||
             hasDirtyTombstones(ctx.dao)
@@ -122,14 +105,10 @@ private suspend fun fetchValidatedSnapshot(ctx: ReconcileContext): ValidatedSnap
         .getOrNull()
     val cursor = parseSyncSeqCursor(ctx.settings.lastPeerSyncCursor)
     if (snapshot == null || snapshot.syncSeq < cursor) return null
-    val sortedPairs = extractSortedUniquePairs(snapshot)
-    val computedDigest = computeMembershipsDigest(sortedPairs)
+    val uniquePairs = extractUniquePairs(snapshot)
+    val computedDigest = computeMembershipsDigest(uniquePairs.toList())
     return if (computedDigest.equals(snapshot.digest, ignoreCase = true)) {
-        ValidatedSnapshot(
-            syncSeq = snapshot.syncSeq,
-            digest = snapshot.digest,
-            sortedPairs = sortedPairs,
-        )
+        ValidatedSnapshot(syncSeq = snapshot.syncSeq, digest = snapshot.digest, pairs = uniquePairs)
     } else {
         null
     }
@@ -165,13 +144,13 @@ private suspend fun pullMissingBeforePrune(
     snapshot: ValidatedSnapshot,
 ): PrePrunePullOutcome {
     val cursor = parseSyncSeqCursor(ctx.settings.lastPeerSyncCursor)
-    var effectivePairs: Set<Pair<String, String>> = snapshot.sortedPairs.toHashSet()
+    var effectivePairs: Set<Pair<String, String>> = snapshot.pairs.toHashSet()
     if (!hasMissingServerPairs(ctx.dao, effectivePairs)) {
         return PrePrunePullOutcome(effectivePairs, didFullPull = false, shouldAbortPrune = false)
     }
     if (snapshot.syncSeq > cursor) {
         val delta = ctx.hooks.onDeltaCatchup(cursor)
-        if (delta.syncSeq > snapshot.syncSeq) {
+        if (!delta.caughtUp || delta.syncSeq > snapshot.syncSeq) {
             return PrePrunePullOutcome(effectivePairs, didFullPull = false, shouldAbortPrune = true)
         }
         effectivePairs = remapPairs(effectivePairs, delta.idRemap)
@@ -199,7 +178,7 @@ private suspend fun applyPruneInTx(
 ): PruneApplyResult =
     ctx.writeLock.withWriteTx(ctx.dao) {
         val resolvedServerPairs = resolveWithLocalRedirects(ctx.dao, effectiveServerPairs)
-        val freshRows = ctx.dao.getSyncManualMemberships().filter(::isSyncableDigestRow)
+        val freshRows = loadSyncableDigestRows(ctx.dao)
         val prunedPairs = HashSet<Pair<String, String>>()
         val survivingRows = ArrayList<SyncCollectionMembershipDigestRow>(freshRows.size)
         for (row in freshRows) {
@@ -252,10 +231,7 @@ private suspend fun hasMissingServerPairs(
     serverPairs: Set<Pair<String, String>>,
 ): Boolean {
     val resolvedServerPairs = resolveWithLocalRedirects(dao, serverPairs)
-    val localPairs =
-        dao.getSyncManualMemberships().filter(::isSyncableDigestRow).mapTo(HashSet()) {
-            it.collectionId to it.entryId
-        }
+    val localPairs = loadSyncableDigestRows(dao).mapTo(HashSet()) { it.collectionId to it.entryId }
     val dirtyMemberKeys =
         dao.getDirtyTombstoneKeysByType(TOMBSTONE_ENTITY_COLLECTION_ENTRY).toHashSet()
     val dirtyEntryKeys = dao.getDirtyTombstoneKeysByType(TOMBSTONE_ENTITY_ENTRY).toHashSet()
@@ -279,8 +255,12 @@ private suspend fun resolveWithLocalRedirects(
 }
 
 private suspend fun hasDirtyTombstones(dao: RocheDao): Boolean =
-    dao.getDirtyTombstoneKeysByType(TOMBSTONE_ENTITY_COLLECTION_ENTRY).isNotEmpty() ||
-        dao.getDirtyTombstoneKeysByType(TOMBSTONE_ENTITY_ENTRY).isNotEmpty()
+    dao.getDirtyTombstoneKeysByType(TOMBSTONE_ENTITY_COLLECTION_ENTRY).any {
+        isSyncableTombstone(TOMBSTONE_ENTITY_COLLECTION_ENTRY, it)
+    } ||
+        dao.getDirtyTombstoneKeysByType(TOMBSTONE_ENTITY_ENTRY).any {
+            isSyncableTombstone(TOMBSTONE_ENTITY_ENTRY, it)
+        }
 
 private suspend fun clearReconciledFlagIfSet(ctx: ReconcileContext) {
     if (ctx.dao.getLocalSyncFlag(FLAG_RECONCILED_MEMBER_PAIR) != null) {
@@ -290,9 +270,9 @@ private suspend fun clearReconciledFlagIfSet(ctx: ReconcileContext) {
     }
 }
 
-private fun extractSortedUniquePairs(
+private fun extractUniquePairs(
     snapshot: SyncCollectionMembershipsSnapshotDto
-): List<Pair<String, String>> {
+): Set<Pair<String, String>> {
     val unique = LinkedHashSet<Pair<String, String>>()
     for (group in snapshot.collections) {
         val colId = group.collectionId.trim()
@@ -305,7 +285,7 @@ private fun extractSortedUniquePairs(
             }
         }
     }
-    return unique.sortedWith(PAIR_UTF8_COMPARATOR)
+    return unique
 }
 
 private fun remapPairs(
@@ -318,10 +298,24 @@ private fun remapPairs(
     }
 }
 
-internal fun isSyncableDigestRow(row: SyncCollectionMembershipDigestRow): Boolean {
-    val rawUrl = row.entryUrl?.trim().orEmpty()
-    return rawUrl.isEmpty() || isSyncableItemUrl(rawUrl)
+private suspend fun loadSyncableDigestRows(dao: RocheDao): List<SyncCollectionMembershipDigestRow> {
+    val feedSources = dao.getAllFeedSources()
+    val nonPublicFeedIds =
+        feedSources
+            .filterNot { isSyncablePublicUrl(it.feedUrl) }
+            .mapTo(HashSet()) { it.collectionId }
+    return dao.getSyncManualMemberships().filter { row ->
+        isSyncableDigestRow(row, nonPublicFeedIds)
+    }
 }
+
+internal fun isSyncableDigestRow(
+    row: SyncCollectionMembershipDigestRow,
+    nonPublicFeedIds: Set<String> = emptySet(),
+): Boolean =
+    !isLocalPdfUrl(row.entryUrl) &&
+        row.collectionId !in nonPublicFeedIds &&
+        row.entryId !in nonPublicFeedIds
 
 private fun List<SyncCollectionMembershipDigestRow>.toIdPairs(): List<Pair<String, String>> = map {
     it.collectionId to it.entryId

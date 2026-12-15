@@ -10,6 +10,7 @@ import uniffi.roche_core_ffi.urlIsPublicIpBytes
 import uniffi.roche_core_ffi.urlIsPublicIpStr
 import uniffi.roche_core_ffi.urlIsSyncableItem
 import uniffi.roche_core_ffi.urlIsSyncablePublic
+import uniffi.roche_core_ffi.urlIsSyncableTombstone
 import uniffi.roche_core_ffi.urlIsTailnetOnlyHost
 import uniffi.roche_core_ffi.urlIsTailscaleCgnatIpv4
 import uniffi.roche_core_ffi.urlIsTailscaleHostOrIp
@@ -25,6 +26,9 @@ internal fun isSyncablePublicUrl(rawUrl: String): Boolean = urlIsSyncablePublic(
 internal fun sanitizePublicHttpUrl(rawUrl: String?): String? = rawUrl?.let(::urlSanitizePublicHttp)
 
 internal fun isSyncableItemUrl(rawUrl: String): Boolean = urlIsSyncableItem(rawUrl)
+
+internal fun isSyncableTombstone(entityType: String, naturalKey: String): Boolean =
+    urlIsSyncableTombstone(entityType, naturalKey)
 
 internal fun isPublicHost(rawHost: String): Boolean = urlIsPublicHost(rawHost)
 

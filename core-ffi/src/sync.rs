@@ -8,16 +8,18 @@ use roche_core::{
     crdt::{
         BoardItemStateSnapshot, CollectionEntryMergeSnapshot, EditMergeAuthority,
         EntryBibliographicSnapshot, EntryStateSnapshot, FeedTitleMergeInput,
-        GeneratorMergeSnapshot, PollTelemetrySnapshot, canonicalize_comparison_ordering,
-        compute_merged_entry_title, extract_entry_edited_hlc, is_editable_ident_scheme,
-        is_entry_user_edited, is_pure_inbox_record, is_reserved_sync_ident_scheme,
-        merge_entry_metadata_json, merge_entry_state_for_duplicate_fold,
-        normalize_incoming_entry_state, pick_richer_text, resolve_edit_merge_authority,
-        resolve_incoming_consumption_log_id, resolve_merged_board_item_state,
-        resolve_merged_collection_entry, resolve_merged_entry_fields, resolve_merged_entry_state,
-        resolve_merged_feed_source_title, resolve_merged_poll_telemetry,
-        resolve_winning_generator_state, rewrite_ordering_after_merge, should_incoming_win_hlc,
-        stamp_entry_edited_hlc, tombstone_beats_record,
+        GeneratorMergeSnapshot, MAX_SYNC_BOARD_SNAPSHOT_ITEMS, MAX_SYNC_BOARDS,
+        MAX_SYNC_GENERATORS, MAX_SYNC_INLINE_HTML_BYTES, PollTelemetrySnapshot,
+        canonicalize_comparison_ordering, compute_merged_entry_title, extract_entry_edited_hlc,
+        is_editable_ident_scheme, is_entry_user_edited, is_pure_inbox_record,
+        is_reserved_sync_ident_scheme, merge_entry_metadata_json,
+        merge_entry_state_for_duplicate_fold, normalize_incoming_entry_state, pick_richer_text,
+        resolve_edit_merge_authority, resolve_incoming_consumption_log_id,
+        resolve_merged_board_item_state, resolve_merged_collection_entry,
+        resolve_merged_entry_fields, resolve_merged_entry_state, resolve_merged_feed_source_title,
+        resolve_merged_poll_telemetry, resolve_winning_generator_state,
+        rewrite_ordering_after_merge, should_incoming_win_hlc, stamp_entry_edited_hlc,
+        tombstone_beats_record,
     },
     domain::{EntryKind, InboxState},
     hlc::{
@@ -31,8 +33,11 @@ use roche_core::{
         normalize_consecutive_failures, select_feed_poller, should_peer_poll_feed,
         target_poll_interval_secs, update_throughput_ewma,
     },
-    url_guard::parse_public_url,
+    identity::canonicalize_and_digest_memberships as core_canonicalize_and_digest_memberships,
+    url_guard::{MAX_SYNC_URL_LEN, parse_public_url},
 };
+
+use crate::identity::FfiMembershipPair;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiHlcTimestamp {
@@ -232,6 +237,15 @@ pub struct FfiCollectionEntryMergeSnapshot {
 pub struct FfiCollectionEntryMergeOutcome {
     pub state: FfiCollectionEntryMergeSnapshot,
     pub changed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSyncProtocolLimits {
+    pub max_generators: u32,
+    pub max_boards: u32,
+    pub max_board_snapshot_items: u32,
+    pub max_inline_html_bytes: u32,
+    pub max_url_len: u32,
 }
 
 fn epoch_secs_to_utc(secs: i64) -> DateTime<Utc> {
@@ -1079,6 +1093,34 @@ pub fn crdt_resolve_merged_entry_fields(
 
 #[uniffi::export]
 #[must_use]
+pub fn crdt_normalize_poll_telemetry(
+    snapshot: FfiPollTelemetrySnapshot,
+) -> FfiPollTelemetrySnapshot {
+    let lp_parsed = parse_rfc3339_utc_opt(snapshot.last_polled_at.as_deref());
+    let normalized = PollTelemetrySnapshot {
+        last_polled_at: lp_parsed,
+        last_polled_by: snapshot.last_polled_by,
+        last_error: snapshot.last_error,
+        last_error_by: snapshot.last_error_by,
+        consecutive_failures: i64::from(snapshot.consecutive_failures),
+    }
+    .normalized();
+    let last_polled_at = normalized
+        .last_polled_at
+        .map(|dt| format_preserving_iso(dt, &[(lp_parsed, snapshot.last_polled_at.as_deref())]));
+    let consecutive_failures =
+        i32::try_from(normalized.consecutive_failures.clamp(0, i64::from(i32::MAX))).unwrap_or(0);
+    FfiPollTelemetrySnapshot {
+        last_polled_at,
+        last_polled_by: normalized.last_polled_by,
+        last_error: normalized.last_error,
+        last_error_by: normalized.last_error_by,
+        consecutive_failures,
+    }
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn crdt_resolve_merged_poll_telemetry(
     existing: FfiPollTelemetrySnapshot,
     incoming: FfiPollTelemetrySnapshot,
@@ -1308,6 +1350,26 @@ pub fn crdt_is_pure_inbox_record(
         return false;
     };
     is_pure_inbox_record(parsed_kind, release_year, &metadata_keys, &ident_schemes)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn canonicalize_and_digest_memberships(pairs: Vec<FfiMembershipPair>) -> String {
+    let raw_pairs: Vec<(String, String)> =
+        pairs.into_iter().map(|p| (p.collection_id, p.entry_id)).collect();
+    core_canonicalize_and_digest_memberships(&raw_pairs)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn sync_protocol_limits() -> FfiSyncProtocolLimits {
+    FfiSyncProtocolLimits {
+        max_generators: u32::try_from(MAX_SYNC_GENERATORS).unwrap_or(u32::MAX),
+        max_boards: u32::try_from(MAX_SYNC_BOARDS).unwrap_or(u32::MAX),
+        max_board_snapshot_items: u32::try_from(MAX_SYNC_BOARD_SNAPSHOT_ITEMS).unwrap_or(u32::MAX),
+        max_inline_html_bytes: u32::try_from(MAX_SYNC_INLINE_HTML_BYTES).unwrap_or(u32::MAX),
+        max_url_len: u32::try_from(MAX_SYNC_URL_LEN).unwrap_or(u32::MAX),
+    }
 }
 
 #[cfg(test)]
@@ -1845,5 +1907,60 @@ mod tests {
         let res_bad_prefix = crdt_resolve_merged_entry_fields(base, non_hyphen_edit, now_ms, true);
         assert_eq!(res_bad_prefix.published_at.as_deref(), Some("20250501"));
         assert_eq!(res_bad_prefix.release_year, None);
+    }
+
+    #[test]
+    fn ffi_sync_limits_poll_telemetry_normalization_and_canonical_memberships_digest() {
+        let limits = sync_protocol_limits();
+        assert_eq!(limits.max_generators, 64);
+        assert_eq!(limits.max_boards, 256);
+        assert_eq!(limits.max_board_snapshot_items, 500);
+        assert_eq!(limits.max_inline_html_bytes, 512_000);
+        assert_eq!(limits.max_url_len, 2_048);
+
+        let cleaned_no_err = crdt_normalize_poll_telemetry(FfiPollTelemetrySnapshot {
+            last_polled_at: Some(s("  2026-06-15T11:00:00Z  ")),
+            last_polled_by: Some(s("  peer-a  ")),
+            last_error: Some(s("   ")),
+            last_error_by: Some(s("peer-a")),
+            consecutive_failures: 5,
+        });
+        assert_eq!(cleaned_no_err.last_polled_at.as_deref(), Some("2026-06-15T11:00:00Z"));
+        assert_eq!(cleaned_no_err.last_polled_by.as_deref(), Some("peer-a"));
+        assert_eq!(cleaned_no_err.last_error, None);
+        assert_eq!(cleaned_no_err.last_error_by, None);
+        assert_eq!(cleaned_no_err.consecutive_failures, 0);
+
+        let cleaned_with_err = crdt_normalize_poll_telemetry(FfiPollTelemetrySnapshot {
+            last_polled_at: None,
+            last_polled_by: None,
+            last_error: Some(s(" timeout ")),
+            last_error_by: Some(s(" server ")),
+            consecutive_failures: 0,
+        });
+        assert_eq!(cleaned_with_err.last_error.as_deref(), Some("timeout"));
+        assert_eq!(cleaned_with_err.last_error_by.as_deref(), Some("server"));
+        assert_eq!(cleaned_with_err.consecutive_failures, 1);
+
+        assert_eq!(
+            canonicalize_and_digest_memberships(vec![
+                FfiMembershipPair { collection_id: s(" col-b "), entry_id: s(" entry-3 ") },
+                FfiMembershipPair { collection_id: s("col-a"), entry_id: s("entry-2") },
+                FfiMembershipPair { collection_id: s("col-a"), entry_id: s("entry-1") },
+                FfiMembershipPair { collection_id: s("col-a"), entry_id: s("entry-2") },
+                FfiMembershipPair { collection_id: s("  "), entry_id: s("ignored") },
+            ]),
+            "ef8a21591a30d190f2fe54f0fb20ced13da3b0a9bf8eb4fbfd8a2a6e08e50b4a"
+        );
+        assert_eq!(
+            canonicalize_and_digest_memberships(vec![
+                FfiMembershipPair {
+                    collection_id: s("col-\u{10000}"),
+                    entry_id: s("entry-astral"),
+                },
+                FfiMembershipPair { collection_id: s("col-\u{E000}"), entry_id: s("entry-pua") },
+            ]),
+            "a49bef7f35736ac3183a2a0374359cda2ff10d593900d08137a050d78b1e6121"
+        );
     }
 }

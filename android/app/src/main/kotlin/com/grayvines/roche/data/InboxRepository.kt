@@ -2,7 +2,11 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
 import com.grayvines.roche.core.LocalMutationNotifier
+import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
 import com.grayvines.roche.core.deterministicTagId
+import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isSyncableItemUrl
+import com.grayvines.roche.core.isSyncableTombstone
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.mergeDiscussionLinkLists
 import com.grayvines.roche.core.normalizeTagName
@@ -223,6 +227,7 @@ internal constructor(
             } else {
                 val nextReadAt = if (isRead) nowUtcIso() else null
                 dao.setItemReadAt(itemId, nextReadAt, nodeId)
+                clearDirtyStateIfLocalOnlyInTx(dao, itemId)
                 true
             }
         }
@@ -243,6 +248,7 @@ internal constructor(
                     val didChange = current.isFavorite != nextFavorite
                     if (didChange) {
                         dao.setItemFavorite(itemId, nextFavorite, nodeId)
+                        clearDirtyStateIfLocalOnlyInTx(dao, itemId)
                     }
                     nextFavorite to didChange
                 }
@@ -381,6 +387,7 @@ internal constructor(
                             fromAudioPlayback = fromAudioPlayback,
                             nodeId = nodeId,
                         )
+                    clearDirtyStateIfLocalOnlyInTx(dao, itemId)
                     true to autoLogged
                 }
             }
@@ -397,6 +404,7 @@ internal constructor(
                 false
             } else {
                 dao.setItemReadAt(itemId, nowUtcIso(), nodeId)
+                clearDirtyStateIfLocalOnlyInTx(dao, itemId)
                 true
             }
         }
@@ -413,6 +421,7 @@ internal constructor(
             if (dao.getItemStateById(itemId) == null) {
                 false
             } else {
+                val isSyncable = dao.getEntryById(itemId)?.url?.let(::isLocalPdfUrl) != true
                 val existingTag =
                     dao.getTagByName(normalized)
                         ?: TagRow(id = deterministicTagId(normalized), name = normalized).also {
@@ -423,13 +432,13 @@ internal constructor(
                     dao.removeItemTag(
                         itemId = itemId,
                         tagId = existingTag.id,
-                        markDirty = true,
+                        markDirty = isSyncable,
                         nodeId = nodeId,
                     )
                 } else {
                     dao.insertItemTag(
                         ItemTagRow(itemId = itemId, tagId = existingTag.id),
-                        markDirty = true,
+                        markDirty = isSyncable,
                         nodeId = nodeId,
                     )
                 }
@@ -451,15 +460,16 @@ internal constructor(
                         val feedUrl =
                             existing.feedUrl
                                 ?: existing.feedId?.let { fid -> dao.getFeedById(fid)?.url }
+                        val natKey = itemNaturalKey(feedUrl, existing.url)
                         val nowIso = nowUtcIso()
                         val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
                         dao.upsertTombstone(
                             TombstoneEntity(
-                                entityType = "item",
-                                naturalKey = itemNaturalKey(feedUrl, existing.url),
+                                entityType = TOMBSTONE_ENTITY_ITEM,
+                                naturalKey = natKey,
                                 deletedAt = nowIso,
                                 hlc = hlc,
-                                isLocalDirty = true,
+                                isLocalDirty = isSyncableTombstone(TOMBSTONE_ENTITY_ITEM, natKey),
                             )
                         )
                     }
@@ -493,6 +503,7 @@ internal constructor(
                         finishTs,
                         nodeId,
                     )
+                    clearDirtyStateIfLocalOnlyInTx(dao, itemId)
                     val completedId = catalog.logFeedItemCompletionInTx(itemId, nowIso, nodeId)
                     completedId to (state.isCachedOffline && isAudioItemState(state))
                 }
@@ -515,6 +526,7 @@ internal constructor(
                 deleteConsumedLogsInDao(dao, itemId, nowIso, nodeId)
                 dao.setItemStatusAndReadAt(itemId, ItemStatus.UNREAD.wireValue, null, nodeId)
                 dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
+                clearDirtyStateIfLocalOnlyInTx(dao, itemId)
                 true
             }
         }
@@ -552,6 +564,7 @@ internal constructor(
         if (wasFinished) {
             dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
         }
+        clearDirtyStateIfLocalOnlyInTx(dao, itemId)
         return transition.snapshot to transition.shouldEvictAudio
     }
 
@@ -657,6 +670,7 @@ internal suspend fun restoreStatusInTx(
             nodeId,
         )
     }
+    clearDirtyStateIfLocalOnlyInTx(dao, itemId)
     return true
 }
 
@@ -696,6 +710,7 @@ internal suspend fun commitBatchDismissInDao(
             nextReadAt,
             nodeId,
         )
+        clearDirtyStateIfLocalOnlyInTx(dao, item.id)
     }
 }
 
@@ -794,6 +809,7 @@ internal suspend fun resetTeaserProgressInTx(
             if (!hasRemaining) {
                 dao.setItemStatusAndReadAt(itemId, ItemStatus.UNREAD.wireValue, null, nodeId)
                 dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
+                clearDirtyStateIfLocalOnlyInTx(dao, itemId)
             }
             return !hasRemaining
         }
@@ -804,6 +820,21 @@ internal suspend fun resetTeaserProgressInTx(
             state.readProgress > MIN_READ_PROGRESS
     ) {
         dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
+        clearDirtyStateIfLocalOnlyInTx(dao, itemId)
     }
     return false
+}
+
+private suspend fun isEntryStateSyncableInTx(dao: RocheDao, itemId: String): Boolean {
+    val entry = dao.getEntryById(itemId) ?: return false
+    val rawUrl = entry.url?.trim().orEmpty()
+    return !isLocalPdfUrl(rawUrl) && (rawUrl.isEmpty() || isSyncableItemUrl(rawUrl))
+}
+
+internal suspend fun clearDirtyStateIfLocalOnlyInTx(dao: RocheDao, itemId: String) {
+    if (!isEntryStateSyncableInTx(dao, itemId)) {
+        dao.getEntryStateById(itemId)?.let { state ->
+            dao.clearEntryStateDirtyIfSameHlc(itemId, state.hlc)
+        }
+    }
 }

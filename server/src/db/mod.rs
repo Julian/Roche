@@ -72,7 +72,7 @@ pub use sync::{
     SyncCollectionGeneratorRecord, SyncCollectionMembershipGroup,
     SyncCollectionMembershipsSnapshot, SyncCollectionSpec, SyncComparisonRecord,
     SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord, SyncEntryState, SyncFeedSource,
-    SyncRepo, SyncTombstone,
+    SyncRepo, SyncResetReason, SyncTombstone,
 };
 pub use tags::{Tag, TagRepo};
 pub use tv_devices::{TvDeviceRepo, TvDeviceRow, TvDeviceSummary};

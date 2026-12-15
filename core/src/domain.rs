@@ -885,6 +885,25 @@ pub enum ActivityEntityType {
     Board,
 }
 
+impl ActivityEntityType {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Feed => "feed",
+            Self::Item => "item",
+            Self::Tag => "tag",
+            Self::Media => "media",
+            Self::Entry => "entry",
+            Self::Collection => "collection",
+            Self::CollectionEntry => "collection_entry",
+            Self::CollectionGenerator => "collection_generator",
+            Self::ConsumptionLog => "consumption_log",
+            Self::Comparison => "comparison",
+            Self::Board => "board",
+        }
+    }
+}
+
 /// Validated CSS hex color (`#RRGGBB`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
