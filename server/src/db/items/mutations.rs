@@ -1,9 +1,14 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Datelike, Utc};
-use roche_core::identity::{
-    STARRED_COLLECTION_ID, UP_NEXT_COLLECTION_ID, canonicalize_sync_url,
-    collection_entry_natural_key, deterministic_item_id, item_natural_key,
+use roche_core::{
+    crdt::tombstone_beats_record,
+    hlc::{compare_hlc, max_hlc},
+    identity::{
+        STARRED_COLLECTION_ID, UP_NEXT_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID,
+        canonicalize_sync_url, collection_entry_natural_key, deterministic_item_id,
+        item_natural_key,
+    },
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 #[cfg(test)]
@@ -903,90 +908,82 @@ impl ItemRepo<'_> {
         }))
     }
 
-    /// Removes an item from Inbox (or deletes a saved item) while preserving its `entries` record
-    /// when catalog history (consumption log, comparisons, lists/want queues, or active generator)
-    /// references it.
-    #[allow(clippy::too_many_lines)]
-    pub(crate) async fn delete_inbox_item_preserving_history_outcome_in_tx(
+    async fn detach_want_and_starred_for_delete_in_tx(
         tx: &mut WriteTx<'_>,
         item_id: &str,
-        detach_want_queues: bool,
         now: DateTime<Utc>,
-    ) -> std::result::Result<ItemDeleteOutcome, sqlx::Error> {
-        if detach_want_queues {
-            let detached_item_cols: Vec<String> = sqlx::query_scalar(
-                "SELECT ce.collection_id
+        sync_hlc: Option<&str>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        if let Some(tomb_hlc) = sync_hlc {
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "SELECT ce.collection_id, ce.hlc
                  FROM collection_entries ce
-                 JOIN collection_specs cs ON cs.collection_id = ce.collection_id
+                 LEFT JOIN collection_specs cs ON cs.collection_id = ce.collection_id
                  WHERE ce.entry_id = ?
-                   AND (cs.collection_role = 'want' OR ce.collection_id = ?)",
+                   AND (cs.collection_role = 'want' OR ce.collection_id IN (?, ?))",
             )
             .bind(item_id)
             .bind(STARRED_COLLECTION_ID)
+            .bind(WANT_TO_READ_COLLECTION_ID)
             .fetch_all(tx.conn())
             .await?;
-            sqlx::query(
-                "DELETE FROM collection_entries
-                 WHERE entry_id = ?
-                   AND (
-                       collection_id = ?
-                       OR collection_id IN (
-                           SELECT collection_id FROM collection_specs WHERE collection_role = 'want'
-                       )
-                   )",
-            )
-            .bind(item_id)
-            .bind(STARRED_COLLECTION_ID)
-            .execute(tx.conn())
-            .await?;
-            for col_id in detached_item_cols {
-                let nat_key = collection_entry_natural_key(&col_id, item_id);
-                SyncRepo::record_tombstone(tx, ActivityEntityType::CollectionEntry, &nat_key, now)
-                    .await?;
-            }
-        }
-
-        if Self::entry_has_catalog_history_in_tx(tx.conn(), item_id).await? {
-            if !entries_core::touch_entry_sync_seq_in_tx(tx.conn(), item_id, now).await? {
-                return Ok(ItemDeleteOutcome { deleted: false, readable_content_removed: false });
-            }
-            let state_hlc = tx.next_hlc().await?;
-            sqlx::query(
-                "INSERT INTO entry_state (entry_id, inbox_state, read_at, progress, interaction_updated_at, updated_at, hlc)
-                 VALUES (?, 'none', NULL, 0.0, ?, ?, ?)
-                 ON CONFLICT(entry_id) DO UPDATE SET
-                     inbox_state = 'none',
-                     read_at = NULL,
-                     interaction_updated_at = excluded.interaction_updated_at,
-                     updated_at = excluded.updated_at,
-                     hlc = excluded.hlc",
-            )
-            .bind(item_id)
-            .bind(now)
-            .bind(now)
-            .bind(&state_hlc)
-            .execute(tx.conn())
-            .await?;
-
-            let keep_readable_content: Option<i64> = sqlx::query_scalar(
-                "SELECT 1 FROM collection_entries ce
-                 JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-                 WHERE ce.entry_id = ? AND cs.collection_role IN ('list', 'want')
-                 LIMIT 1",
-            )
-            .bind(item_id)
-            .fetch_optional(tx.conn())
-            .await?;
-
-            if keep_readable_content.is_none() {
-                sqlx::query("DELETE FROM entry_content WHERE entry_id = ?")
+            for (col_id, row_hlc) in rows {
+                if compare_hlc(&row_hlc, tomb_hlc).is_le() {
+                    sqlx::query(
+                        "DELETE FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+                    )
+                    .bind(&col_id)
                     .bind(item_id)
                     .execute(tx.conn())
                     .await?;
+                }
             }
+            return Ok(());
+        }
 
-            let detached_cols: Vec<String> = sqlx::query_scalar(
-                "SELECT collection_id FROM collection_entries
+        let detached_item_cols: Vec<String> = sqlx::query_scalar(
+            "SELECT ce.collection_id
+             FROM collection_entries ce
+             JOIN collection_specs cs ON cs.collection_id = ce.collection_id
+             WHERE ce.entry_id = ?
+               AND (cs.collection_role = 'want' OR ce.collection_id = ?)",
+        )
+        .bind(item_id)
+        .bind(STARRED_COLLECTION_ID)
+        .fetch_all(tx.conn())
+        .await?;
+        sqlx::query(
+            "DELETE FROM collection_entries
+             WHERE entry_id = ?
+               AND (
+                   collection_id = ?
+                   OR collection_id IN (
+                       SELECT collection_id FROM collection_specs WHERE collection_role = 'want'
+                   )
+               )",
+        )
+        .bind(item_id)
+        .bind(STARRED_COLLECTION_ID)
+        .execute(tx.conn())
+        .await?;
+        for col_id in detached_item_cols {
+            let nat_key = collection_entry_natural_key(&col_id, item_id);
+            SyncRepo::record_tombstone(tx, ActivityEntityType::CollectionEntry, &nat_key, now)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn detach_up_next_and_tags_for_delete_in_tx(
+        tx: &mut WriteTx<'_>,
+        item_id: &str,
+        detach_tags: bool,
+        now: DateTime<Utc>,
+        sync_hlc: Option<&str>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        if let Some(tomb_hlc) = sync_hlc {
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "SELECT collection_id, hlc FROM collection_entries
                  WHERE entry_id = ?
                    AND (
                        collection_id = ?
@@ -997,55 +994,234 @@ impl ItemRepo<'_> {
             )
             .bind(item_id)
             .bind(UP_NEXT_COLLECTION_ID)
-            .bind(keep_readable_content.is_none())
+            .bind(detach_tags)
             .fetch_all(tx.conn())
             .await?;
-            sqlx::query(
-                "DELETE FROM collection_entries
-                 WHERE entry_id = ?
-                   AND (
-                       collection_id = ?
-                       OR (? AND collection_id IN (
-                           SELECT collection_id FROM collection_specs WHERE collection_role = 'tag'
-                       ))
-                   )",
-            )
-            .bind(item_id)
-            .bind(UP_NEXT_COLLECTION_ID)
-            .bind(keep_readable_content.is_none())
-            .execute(tx.conn())
-            .await?;
-            for col_id in detached_cols {
-                let nat_key = collection_entry_natural_key(&col_id, item_id);
-                SyncRepo::record_tombstone(tx, ActivityEntityType::CollectionEntry, &nat_key, now)
+            for (col_id, row_hlc) in rows {
+                if compare_hlc(&row_hlc, tomb_hlc).is_le() {
+                    sqlx::query(
+                        "DELETE FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+                    )
+                    .bind(&col_id)
+                    .bind(item_id)
+                    .execute(tx.conn())
                     .await?;
+                }
             }
-            Ok(ItemDeleteOutcome {
-                deleted: true,
-                readable_content_removed: keep_readable_content.is_none(),
-            })
+            return Ok(());
+        }
+
+        let detached_cols: Vec<String> = sqlx::query_scalar(
+            "SELECT collection_id FROM collection_entries
+             WHERE entry_id = ?
+               AND (
+                   collection_id = ?
+                   OR (? AND collection_id IN (
+                       SELECT collection_id FROM collection_specs WHERE collection_role = 'tag'
+                   ))
+               )",
+        )
+        .bind(item_id)
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(detach_tags)
+        .fetch_all(tx.conn())
+        .await?;
+        sqlx::query(
+            "DELETE FROM collection_entries
+             WHERE entry_id = ?
+               AND (
+                   collection_id = ?
+                   OR (? AND collection_id IN (
+                       SELECT collection_id FROM collection_specs WHERE collection_role = 'tag'
+                   ))
+               )",
+        )
+        .bind(item_id)
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(detach_tags)
+        .execute(tx.conn())
+        .await?;
+        for col_id in detached_cols {
+            let nat_key = collection_entry_natural_key(&col_id, item_id);
+            SyncRepo::record_tombstone(tx, ActivityEntityType::CollectionEntry, &nat_key, now)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn should_skip_synced_delete_in_tx(
+        conn: &mut SqliteConnection,
+        item_id: &str,
+        tomb_hlc: &str,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT e.hlc, es.hlc
+             FROM entries e
+             LEFT JOIN entry_state es ON es.entry_id = e.id
+             WHERE e.id = ?",
+        )
+        .bind(item_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some((entry_hlc, state_hlc_opt)) = row else {
+            return Ok(true);
+        };
+        Ok(!tombstone_beats_record(tomb_hlc, &entry_hlc)
+            || state_hlc_opt.as_deref().is_some_and(|sh| !tombstone_beats_record(tomb_hlc, sh)))
+    }
+
+    async fn has_newer_up_next_membership_in_tx(
+        conn: &mut SqliteConnection,
+        item_id: &str,
+        tomb_hlc: &str,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let up_next_hlc: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(item_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(up_next_hlc.as_deref().is_some_and(|h| compare_hlc(h, tomb_hlc).is_gt()))
+    }
+
+    async fn preserve_deleted_item_state_in_tx(
+        tx: &mut WriteTx<'_>,
+        item_id: &str,
+        now: DateTime<Utc>,
+        sync_tomb: Option<(&str, DateTime<Utc>)>,
+        has_newer_up_next: bool,
+    ) -> std::result::Result<ItemDeleteOutcome, sqlx::Error> {
+        if !entries_core::touch_entry_sync_seq_in_tx(tx.conn(), item_id, now).await? {
+            return Ok(ItemDeleteOutcome { deleted: false, readable_content_removed: false });
+        }
+        let sync_hlc = sync_tomb.map(|(h, _)| h);
+        let (state_hlc, interaction_ts) = if let Some((tomb_hlc, deleted_at)) = sync_tomb {
+            let existing_state_hlc: Option<String> =
+                sqlx::query_scalar("SELECT hlc FROM entry_state WHERE entry_id = ?")
+                    .bind(item_id)
+                    .fetch_optional(tx.conn())
+                    .await?;
+            let resolved_hlc = existing_state_hlc
+                .as_deref()
+                .map_or_else(|| tomb_hlc.to_owned(), |ex| max_hlc(ex, tomb_hlc).to_owned());
+            (resolved_hlc, deleted_at)
         } else {
-            let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, item_id, now).await?;
-            let res = sqlx::query("DELETE FROM entries WHERE id = ?")
+            (tx.next_hlc().await?, now)
+        };
+        sqlx::query(
+            "INSERT INTO entry_state (entry_id, inbox_state, read_at, progress, interaction_updated_at, updated_at, hlc)
+             VALUES (?, 'none', NULL, 0.0, ?, ?, ?)
+             ON CONFLICT(entry_id) DO UPDATE SET
+                 inbox_state = 'none',
+                 read_at = NULL,
+                 interaction_updated_at = excluded.interaction_updated_at,
+                 updated_at = excluded.updated_at,
+                 hlc = excluded.hlc",
+        )
+        .bind(item_id)
+        .bind(interaction_ts)
+        .bind(now)
+        .bind(&state_hlc)
+        .execute(tx.conn())
+        .await?;
+
+        let has_readable_list: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM collection_entries ce
+             JOIN collection_specs cs ON cs.collection_id = ce.collection_id
+             WHERE ce.entry_id = ? AND cs.collection_role IN ('list', 'want')
+             LIMIT 1",
+        )
+        .bind(item_id)
+        .fetch_optional(tx.conn())
+        .await?;
+        let keep_readable_content = has_readable_list.is_some() || has_newer_up_next;
+
+        if !keep_readable_content {
+            sqlx::query("DELETE FROM entry_content WHERE entry_id = ?")
                 .bind(item_id)
                 .execute(tx.conn())
                 .await?;
-            let deleted = res.rows_affected() > 0;
-            Ok(ItemDeleteOutcome { deleted, readable_content_removed: deleted })
         }
+
+        Self::detach_up_next_and_tags_for_delete_in_tx(
+            tx,
+            item_id,
+            !keep_readable_content,
+            now,
+            sync_hlc,
+        )
+        .await?;
+        Ok(ItemDeleteOutcome { deleted: true, readable_content_removed: !keep_readable_content })
     }
 
-    pub(crate) async fn delete_inbox_item_preserving_history_in_tx(
+    /// Removes an item from Inbox (or deletes a saved item) while preserving its `entries` record
+    /// when catalog history (consumption log, comparisons, lists/want queues, or active generator)
+    /// or a newer `Up Next` queue membership references it.
+    async fn delete_inbox_item_preserving_history_outcome_with_hlc_in_tx(
         tx: &mut WriteTx<'_>,
         item_id: &str,
         detach_want_queues: bool,
         now: DateTime<Utc>,
+        sync_tombstone: Option<(&str, DateTime<Utc>)>,
+    ) -> std::result::Result<ItemDeleteOutcome, sqlx::Error> {
+        let sync_tomb = sync_tombstone.and_then(|(raw_hlc, deleted_at)| {
+            let clean = raw_hlc.trim();
+            (!clean.is_empty()).then_some((clean, deleted_at))
+        });
+        let sync_hlc = sync_tomb.map(|(h, _)| h);
+
+        if let Some((tomb_hlc, _)) = sync_tomb
+            && Self::should_skip_synced_delete_in_tx(tx.conn(), item_id, tomb_hlc).await?
+        {
+            return Ok(ItemDeleteOutcome { deleted: false, readable_content_removed: false });
+        }
+
+        if detach_want_queues {
+            Self::detach_want_and_starred_for_delete_in_tx(tx, item_id, now, sync_hlc).await?;
+        }
+
+        let has_newer_up_next = if let Some((tomb_hlc, _)) = sync_tomb {
+            Self::has_newer_up_next_membership_in_tx(tx.conn(), item_id, tomb_hlc).await?
+        } else {
+            false
+        };
+
+        if Self::entry_has_catalog_history_in_tx(tx.conn(), item_id).await? || has_newer_up_next {
+            return Self::preserve_deleted_item_state_in_tx(
+                tx,
+                item_id,
+                now,
+                sync_tomb,
+                has_newer_up_next,
+            )
+            .await;
+        }
+
+        if sync_hlc.is_none() {
+            let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, item_id, now).await?;
+        }
+        let res = sqlx::query("DELETE FROM entries WHERE id = ?")
+            .bind(item_id)
+            .execute(tx.conn())
+            .await?;
+        let deleted = res.rows_affected() > 0;
+        Ok(ItemDeleteOutcome { deleted, readable_content_removed: deleted })
+    }
+
+    pub(crate) async fn delete_inbox_item_preserving_history_at_hlc_in_tx(
+        tx: &mut WriteTx<'_>,
+        item_id: &str,
+        detach_want_queues: bool,
+        now: DateTime<Utc>,
+        sync_tombstone: Option<(&str, DateTime<Utc>)>,
     ) -> std::result::Result<bool, sqlx::Error> {
-        Ok(Self::delete_inbox_item_preserving_history_outcome_in_tx(
+        Ok(Self::delete_inbox_item_preserving_history_outcome_with_hlc_in_tx(
             tx,
             item_id,
             detach_want_queues,
             now,
+            sync_tombstone,
         )
         .await?
         .deleted)
@@ -1561,9 +1737,10 @@ impl ItemRepo<'_> {
         };
         let item_url = item_url_opt.unwrap_or_default();
 
-        let outcome =
-            Self::delete_inbox_item_preserving_history_outcome_in_tx(&mut tx, id, true, now)
-                .await?;
+        let outcome = Self::delete_inbox_item_preserving_history_outcome_with_hlc_in_tx(
+            &mut tx, id, true, now, None,
+        )
+        .await?;
         if !outcome.deleted {
             return Ok(outcome);
         }

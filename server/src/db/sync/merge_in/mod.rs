@@ -525,11 +525,18 @@ async fn witness_request_hlcs(
 mod tests {
     use chrono::{DateTime, Duration, Utc};
 
-    use roche_core::hlc::HlcTimestamp;
+    use roche_core::{
+        hlc::HlcTimestamp,
+        identity::{
+            UP_NEXT_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID, canonicalize_sync_url,
+            deterministic_feed_id, deterministic_item_id, feed_natural_key, item_natural_key,
+        },
+    };
 
     use crate::db::{
-        ActivityEntityType, CollectionRole, Db, EntryKind, PeerSyncRequest,
-        SyncCollectionGeneratorRecord, SyncRepo, UpsertEntryInput,
+        ActivityEntityType, CollectionRole, ConsumptionStatus, Db, EntryKind, InboxState,
+        PeerSyncRequest, SyncCollectionGeneratorRecord, SyncConsumptionLogRecord, SyncRepo,
+        SyncTombstone, UpsertEntryInput,
     };
 
     #[tokio::test]
@@ -705,5 +712,556 @@ mod tests {
             prev_seq = seq_now;
             prev_updated = updated_now;
         }
+    }
+
+    async fn has_membership(db: &Db, col_id: &str, entry_id: &str) -> bool {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(col_id)
+        .bind(entry_id)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap()
+        .is_some()
+    }
+
+    async fn count_collection_entry_tombstones(db: &Db) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sync_tombstones WHERE entity_type = 'collection_entry'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn stale_synced_consumed_log_preserves_newer_want_membership_and_emits_no_tombstone() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let t_old = now - Duration::minutes(30);
+        let t_mid = now - Duration::minutes(15);
+        let t_new = now - Duration::minutes(5);
+        let hlc_old = HlcTimestamp::from_datetime(t_old, "peer-a").encode();
+        let hlc_mid = HlcTimestamp::from_datetime(t_mid, "peer-a").encode();
+        let hlc_want = HlcTimestamp::from_datetime(t_new, "local-peer").encode();
+        let hlc_newer = HlcTimestamp::from_datetime(now, "peer-b").encode();
+
+        let book = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "Dune".to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
+             VALUES (?, ?, 1.0, ?, ?)",
+        )
+        .bind(WANT_TO_READ_COLLECTION_ID)
+        .bind(&book.id)
+        .bind(t_new)
+        .bind(&hlc_want)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO consumption_log (id, entry_id, ts, status, notes, created_at, hlc)
+             VALUES ('log-promote', ?, ?, 'started', NULL, ?, ?)",
+        )
+        .bind(&book.id)
+        .bind(t_old)
+        .bind(t_old)
+        .bind(&hlc_old)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        // 1. Both a brand-new stale `consumed` log AND a stale `started -> consumed` LWW promotion
+        //    must keep the newer Want to Read membership intact and emit zero tombstones.
+        let req_stale = PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            consumption_log: vec![
+                SyncConsumptionLogRecord {
+                    id: "log-stale-new".to_owned(),
+                    entry_id: book.id.clone(),
+                    ts: t_old,
+                    status: ConsumptionStatus::Consumed,
+                    notes: None,
+                    created_at: Some(t_old),
+                    hlc: hlc_old,
+                },
+                SyncConsumptionLogRecord {
+                    id: "log-promote".to_owned(),
+                    entry_id: book.id.clone(),
+                    ts: t_mid,
+                    status: ConsumptionStatus::Consumed,
+                    notes: Some("finished earlier".to_owned()),
+                    created_at: Some(t_old),
+                    hlc: hlc_mid,
+                },
+            ],
+            ..PeerSyncRequest::default()
+        };
+        let _ = db.sync().merge_peer_state(&req_stale).await.unwrap();
+        assert!(has_membership(&db, WANT_TO_READ_COLLECTION_ID, &book.id).await);
+        assert_eq!(count_collection_entry_tombstones(&db).await, 0);
+
+        // 2. A strictly newer synced `consumed` log silently prunes the older Want membership.
+        let req_newer = PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            consumption_log: vec![SyncConsumptionLogRecord {
+                id: "log-newer-consumed".to_owned(),
+                entry_id: book.id.clone(),
+                ts: now,
+                status: ConsumptionStatus::Consumed,
+                notes: None,
+                created_at: Some(now),
+                hlc: hlc_newer,
+            }],
+            ..PeerSyncRequest::default()
+        };
+        let _ = db.sync().merge_peer_state(&req_newer).await.unwrap();
+        assert!(!has_membership(&db, WANT_TO_READ_COLLECTION_ID, &book.id).await);
+        assert_eq!(count_collection_entry_tombstones(&db).await, 0);
+    }
+
+    #[tokio::test]
+    async fn sync_in_item_tombstone_preserves_newer_memberships_and_avoids_server_now_inflation() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let t1 = now - Duration::minutes(40);
+        let t2 = now - Duration::minutes(20);
+        let t3 = now - Duration::minutes(5);
+        let hlc_old = HlcTimestamp::from_datetime(t1, "peer-a").encode();
+        let hlc_tomb = HlcTimestamp::from_datetime(t2, "peer-b").encode();
+        let hlc_newer = HlcTimestamp::from_datetime(t3, "peer-a").encode();
+        let item_url = "https://example.com/item-tomb-hlc-check";
+        let item_id = roche_core::identity::deterministic_item_id(None, item_url);
+
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, url, created_at, updated_at, hlc)
+             VALUES (?, 'article', 'Preserved History Article', ?, ?, ?, ?)",
+        )
+        .bind(&item_id)
+        .bind(item_url)
+        .bind(t1)
+        .bind(t1)
+        .bind(&hlc_old)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_state
+             (entry_id, inbox_state, read_at, progress, interaction_updated_at, updated_at, hlc)
+             VALUES (?, 'unread', NULL, 0.0, ?, ?, ?)",
+        )
+        .bind(&item_id)
+        .bind(t1)
+        .bind(t1)
+        .bind(&hlc_old)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO consumption_log (id, entry_id, ts, status, notes, created_at, hlc)
+             VALUES ('log-hist-guard', ?, ?, 'started', NULL, ?, ?)",
+        )
+        .bind(&item_id)
+        .bind(t1)
+        .bind(t1)
+        .bind(&hlc_old)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
+             VALUES (?, ?, 1.0, ?, ?), (?, ?, 1.0, ?, ?)",
+        )
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(&item_id)
+        .bind(t3)
+        .bind(&hlc_newer)
+        .bind(WANT_TO_READ_COLLECTION_ID)
+        .bind(&item_id)
+        .bind(t1)
+        .bind(&hlc_old)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let req = PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            tombstones: vec![SyncTombstone {
+                entity_type: ActivityEntityType::Item,
+                natural_key: item_natural_key(None, item_url),
+                deleted_at: t2,
+                hlc: hlc_tomb.clone(),
+            }],
+            ..PeerSyncRequest::default()
+        };
+        let _ = db.sync().merge_peer_state(&req).await.unwrap();
+
+        let (inbox_state, state_hlc): (InboxState, String) =
+            sqlx::query_as("SELECT inbox_state, hlc FROM entry_state WHERE entry_id = ?")
+                .bind(&item_id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(inbox_state, InboxState::None);
+        assert_eq!(state_hlc, hlc_tomb);
+        assert!(has_membership(&db, UP_NEXT_COLLECTION_ID, &item_id).await);
+        assert!(!has_membership(&db, WANT_TO_READ_COLLECTION_ID, &item_id).await);
+        assert_eq!(count_collection_entry_tombstones(&db).await, 0);
+    }
+
+    #[tokio::test]
+    async fn sync_in_item_tombstone_matches_non_canonical_url_via_entry_identifiers() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let t1 = now - Duration::minutes(20);
+        let t2 = now - Duration::minutes(5);
+        let hlc_old = HlcTimestamp::from_datetime(t1, "peer-a").encode();
+        let hlc_tomb = HlcTimestamp::from_datetime(t2, "peer-b").encode();
+        let raw_url = "HTTPS://Example.COM:443/non-canon-story?utm_source=rss";
+        let canon_url = canonicalize_sync_url(raw_url);
+        let custom_id = "custom-non-det-item-id";
+
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, url, created_at, updated_at, hlc)
+             VALUES (?, 'article', 'Non-Canonical URL Story', ?, ?, ?, ?)",
+        )
+        .bind(custom_id)
+        .bind(raw_url)
+        .bind(t1)
+        .bind(t1)
+        .bind(&hlc_old)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_state
+             (entry_id, inbox_state, read_at, progress, interaction_updated_at, updated_at, hlc)
+             VALUES (?, 'unread', NULL, 0.0, ?, ?, ?)",
+        )
+        .bind(custom_id)
+        .bind(t1)
+        .bind(t1)
+        .bind(&hlc_old)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('url', ?, ?)")
+            .bind(&canon_url)
+            .bind(custom_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let req = PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            tombstones: vec![SyncTombstone {
+                entity_type: ActivityEntityType::Item,
+                natural_key: item_natural_key(None, &canon_url),
+                deleted_at: t2,
+                hlc: hlc_tomb,
+            }],
+            ..PeerSyncRequest::default()
+        };
+        let _ = db.sync().merge_peer_state(&req).await.unwrap();
+
+        let remaining: Option<i64> = sqlx::query_scalar("SELECT 1 FROM entries WHERE id = ?")
+            .bind(custom_id)
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+        assert!(
+            remaining.is_none(),
+            "item tombstone must match non-canonical stored URL via entry_identifiers"
+        );
+    }
+
+    async fn seed_inbox_item(
+        db: &Db,
+        id: &str,
+        url: &str,
+        entry_hlc: &str,
+        state_hlc: &str,
+        progress: f64,
+        ts: DateTime<Utc>,
+    ) {
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, url, created_at, updated_at, hlc)
+             VALUES (?, 'article', 'Seeded Item', ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(url)
+        .bind(ts)
+        .bind(ts)
+        .bind(entry_hlc)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_state
+             (entry_id, inbox_state, read_at, progress, interaction_updated_at, updated_at, hlc)
+             VALUES (?, 'unread', NULL, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(progress)
+        .bind(ts)
+        .bind(ts)
+        .bind(state_hlc)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn seed_test_feed(db: &Db, feed_id: &str, feed_url: &str, hlc: &str, ts: DateTime<Utc>) {
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+             VALUES (?, 'publication', 'Tomb Feed', ?, ?, ?)",
+        )
+        .bind(feed_id)
+        .bind(ts)
+        .bind(ts)
+        .bind(hlc)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_specs (collection_id, slug, collection_role)
+             VALUES (?, NULL, 'feed')",
+        )
+        .bind(feed_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO feed_sources
+             (collection_id, feed_url, source_type, feed_title, poll_interval, is_active, hlc)
+             VALUES (?, ?, 'rss', 'Tomb Feed', 30, 1, ?)",
+        )
+        .bind(feed_id)
+        .bind(feed_url)
+        .bind(hlc)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn feed_tombstone_preserves_children_with_newer_entry_state_hlc() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let t1 = now - Duration::minutes(40);
+        let t2 = now - Duration::minutes(20);
+        let t3 = now - Duration::minutes(5);
+        let hlc_t1 = HlcTimestamp::from_datetime(t1, "peer-a").encode();
+        let hlc_t2 = HlcTimestamp::from_datetime(t2, "peer-b").encode();
+        let hlc_t3 = HlcTimestamp::from_datetime(t3, "peer-a").encode();
+
+        let feed_url = "https://example.com/tomb-feed.xml";
+        let feed_id = deterministic_feed_id(feed_url);
+        seed_test_feed(&db, &feed_id, feed_url, &hlc_t1, t1).await;
+
+        let child_no_hist = deterministic_item_id(Some(feed_url), "https://example.com/no-hist");
+        let child_with_hist = deterministic_item_id(Some(feed_url), "https://example.com/hist");
+        seed_inbox_item(
+            &db,
+            &child_no_hist,
+            "https://example.com/no-hist",
+            &hlc_t1,
+            &hlc_t3,
+            0.2,
+            t1,
+        )
+        .await;
+        seed_inbox_item(
+            &db,
+            &child_with_hist,
+            "https://example.com/hist",
+            &hlc_t1,
+            &hlc_t3,
+            0.7,
+            t1,
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
+             VALUES (?, ?, 1.0, ?, ?), (?, ?, 2.0, ?, ?)",
+        )
+        .bind(&feed_id)
+        .bind(&child_no_hist)
+        .bind(t1)
+        .bind(&hlc_t1)
+        .bind(&feed_id)
+        .bind(&child_with_hist)
+        .bind(t1)
+        .bind(&hlc_t1)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO consumption_log (id, entry_id, ts, status, notes, created_at, hlc)
+             VALUES ('log-feed-child-hist', ?, ?, 'started', NULL, ?, ?)",
+        )
+        .bind(&child_with_hist)
+        .bind(t1)
+        .bind(t1)
+        .bind(&hlc_t1)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let req = PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            tombstones: vec![SyncTombstone {
+                entity_type: ActivityEntityType::Feed,
+                natural_key: feed_natural_key(feed_url),
+                deleted_at: t2,
+                hlc: hlc_t2,
+            }],
+            ..PeerSyncRequest::default()
+        };
+        let _ = db.sync().merge_peer_state(&req).await.unwrap();
+
+        for child_id in [&child_no_hist, &child_with_hist] {
+            let (st, shlc): (InboxState, String) =
+                sqlx::query_as("SELECT inbox_state, hlc FROM entry_state WHERE entry_id = ?")
+                    .bind(child_id)
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(st, InboxState::Unread, "newer child state must survive feed tombstone");
+            assert_eq!(shlc, hlc_t3, "newer child state HLC must not regress to feed tombstone");
+        }
+    }
+
+    #[tokio::test]
+    async fn item_tombstone_preserves_non_history_item_with_newer_up_next_and_content() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let t1 = now - Duration::minutes(40);
+        let t2 = now - Duration::minutes(20);
+        let t3 = now - Duration::minutes(5);
+        let hlc_t1 = HlcTimestamp::from_datetime(t1, "peer-a").encode();
+        let hlc_t2 = HlcTimestamp::from_datetime(t2, "peer-b").encode();
+        let hlc_t3 = HlcTimestamp::from_datetime(t3, "peer-a").encode();
+
+        let ep_url = "https://example.com/podcast-ep-queued";
+        let ep_id = deterministic_item_id(None, ep_url);
+        seed_inbox_item(&db, &ep_id, ep_url, &hlc_t1, &hlc_t1, 0.4, t1).await;
+        sqlx::query(
+            "INSERT INTO entry_content (entry_id, content_html, content_type)
+             VALUES (?, '<p>Show notes</p>', 'audio')",
+        )
+        .bind(&ep_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
+             VALUES (?, ?, 1.0, ?, ?)",
+        )
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(&ep_id)
+        .bind(t3)
+        .bind(&hlc_t3)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let req = PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            tombstones: vec![SyncTombstone {
+                entity_type: ActivityEntityType::Item,
+                natural_key: item_natural_key(None, ep_url),
+                deleted_at: t2,
+                hlc: hlc_t2.clone(),
+            }],
+            ..PeerSyncRequest::default()
+        };
+        let _ = db.sync().merge_peer_state(&req).await.unwrap();
+
+        let (inbox_state, progress, interaction_at, state_hlc): (
+            InboxState,
+            f64,
+            Option<DateTime<Utc>>,
+            String,
+        ) = sqlx::query_as(
+            "SELECT inbox_state, progress, interaction_updated_at, hlc
+             FROM entry_state WHERE entry_id = ?",
+        )
+        .bind(&ep_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(inbox_state, InboxState::None);
+        assert!((progress - 0.4).abs() < 1e-9);
+        assert_eq!(
+            interaction_at,
+            Some(t2),
+            "interaction_updated_at must use tombstone deleted_at"
+        );
+        assert_eq!(state_hlc, hlc_t2);
+        assert!(has_membership(&db, UP_NEXT_COLLECTION_ID, &ep_id).await);
+        let html: Option<String> =
+            sqlx::query_scalar("SELECT content_html FROM entry_content WHERE entry_id = ?")
+                .bind(&ep_id)
+                .fetch_optional(db.pool())
+                .await
+                .unwrap()
+                .flatten();
+        assert_eq!(html.as_deref(), Some("<p>Show notes</p>"));
+        assert_eq!(count_collection_entry_tombstones(&db).await, 0);
+    }
+
+    #[tokio::test]
+    async fn item_tombstone_preserves_item_edited_after_tombstone_hlc() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let t1 = now - Duration::minutes(40);
+        let t2 = now - Duration::minutes(20);
+        let t3 = now - Duration::minutes(5);
+        let hlc_t1 = HlcTimestamp::from_datetime(t1, "peer-a").encode();
+        let hlc_t2 = HlcTimestamp::from_datetime(t2, "peer-b").encode();
+        let hlc_t3 = HlcTimestamp::from_datetime(t3, "peer-a").encode();
+
+        let item_url = "https://example.com/edited-after-tomb";
+        let item_id = deterministic_item_id(None, item_url);
+        seed_inbox_item(&db, &item_id, item_url, &hlc_t3, &hlc_t1, 0.3, t1).await;
+
+        let req = PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            tombstones: vec![SyncTombstone {
+                entity_type: ActivityEntityType::Item,
+                natural_key: item_natural_key(None, item_url),
+                deleted_at: t2,
+                hlc: hlc_t2,
+            }],
+            ..PeerSyncRequest::default()
+        };
+        let _ = db.sync().merge_peer_state(&req).await.unwrap();
+
+        let (inbox_state, state_hlc): (InboxState, String) =
+            sqlx::query_as("SELECT inbox_state, hlc FROM entry_state WHERE entry_id = ?")
+                .bind(&item_id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(inbox_state, InboxState::Unread);
+        assert_eq!(state_hlc, hlc_t1);
+        let item_tombs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sync_tombstones WHERE entity_type = 'item'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            item_tombs, 0,
+            "stale item tombstone must not be recorded over newer entries.hlc"
+        );
     }
 }

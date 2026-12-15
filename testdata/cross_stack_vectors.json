@@ -3603,6 +3603,303 @@
           }
         ]
       }
+    },
+    {
+      "name": "stale_consumed_log_preserves_newer_want_membership",
+      "initial": {
+        "entries": [
+          {
+            "id": "book-want-1",
+            "kind": "book",
+            "title": "Solaris",
+            "created_at": "2025-06-01T10:00:00Z",
+            "updated_at": "2025-06-01T10:00:00Z",
+            "hlc": "001748772000000-0000-local-peer"
+          }
+        ],
+        "collection_entries": [
+          {
+            "collection_id": "2ef71101-a716-5331-9515-cb7b5ce8b3c3",
+            "entry_id": "book-want-1",
+            "position": 1.0,
+            "added_at": "2025-06-01T10:10:00Z",
+            "hlc": "001748772600000-0000-local-peer"
+          }
+        ],
+        "consumption_log": [],
+        "comparisons": [],
+        "collection_generators": [],
+        "tombstones": []
+      },
+      "incoming": {
+        "peer_id": "remote-peer",
+        "sync_timestamp": "2025-06-01T10:10:00Z",
+        "entries": [],
+        "collection_entries": [],
+        "consumption_log": [
+          {
+            "id": "log-stale-consumed-want",
+            "entry_id": "book-want-1",
+            "ts": "2025-06-01T10:00:00Z",
+            "status": "consumed",
+            "notes": "Read earlier",
+            "created_at": "2025-06-01T10:00:00Z",
+            "hlc": "001748772000000-0000-remote-peer"
+          }
+        ],
+        "comparisons": [],
+        "collection_generators": [],
+        "tombstones": []
+      },
+      "expected": {
+        "collection_members": [
+          {
+            "collection_id": "2ef71101-a716-5331-9515-cb7b5ce8b3c3",
+            "entry_ids": [
+              "book-want-1"
+            ]
+          }
+        ],
+        "consumption_logs": [
+          {
+            "id": "log-stale-consumed-want",
+            "entry_id": "book-want-1",
+            "status": "consumed",
+            "notes": "Read earlier"
+          }
+        ],
+        "tombstone_presence": [
+          {
+            "entity_type": "collection_entry",
+            "natural_key": "2ef71101-a716-5331-9515-cb7b5ce8b3c3\u0000book-want-1",
+            "exists": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "redirected_auto_consumption_log_canonicalizes_id",
+      "initial": {
+        "entries": [
+          {
+            "id": "art-auto-canon",
+            "kind": "article",
+            "title": "Canonical Essay",
+            "url": "https://example.com/auto-canon",
+            "created_at": "2025-06-01T10:00:00Z",
+            "updated_at": "2025-06-01T10:00:00Z",
+            "hlc": "001748772000000-0000-local-peer"
+          },
+          {
+            "id": "art-auto-dup",
+            "kind": "article",
+            "title": "Canonical Essay (Dup)",
+            "merged_into_id": "art-auto-canon",
+            "created_at": "2025-06-01T10:00:00Z",
+            "updated_at": "2025-06-01T10:01:00Z",
+            "hlc": "001748772060000-0000-local-peer"
+          }
+        ],
+        "collection_entries": [],
+        "consumption_log": [],
+        "comparisons": [],
+        "collection_generators": [],
+        "tombstones": []
+      },
+      "incoming": {
+        "peer_id": "remote-peer",
+        "sync_timestamp": "2025-06-01T10:10:00Z",
+        "entries": [],
+        "collection_entries": [],
+        "consumption_log": [
+          {
+            "id": "87b1a71a-d6a4-535a-9c76-d6351e8ad9e7",
+            "entry_id": "art-auto-dup",
+            "ts": "2025-06-01T10:05:00Z",
+            "status": "consumed",
+            "notes": null,
+            "created_at": "2025-06-01T10:05:00Z",
+            "hlc": "001748772300000-0000-remote-peer"
+          }
+        ],
+        "comparisons": [],
+        "collection_generators": [],
+        "tombstones": []
+      },
+      "expected": {
+        "consumption_log_counts": [
+          {
+            "entry_id": "art-auto-canon",
+            "count": 1
+          },
+          {
+            "entry_id": "art-auto-dup",
+            "count": 0
+          }
+        ],
+        "consumption_logs": [
+          {
+            "id": "57b93198-513c-5843-b0eb-489bb31fef3a",
+            "entry_id": "art-auto-canon",
+            "status": "consumed",
+            "notes": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "item_tombstone_replay_preserves_newer_hlc_and_no_server_now_inflation",
+      "initial": {
+        "entries": [
+          {
+            "id": "5d0bb3f1-73f6-58e4-8745-ee8fe4fa24d8",
+            "kind": "article",
+            "title": "History Item",
+            "url": "https://example.com/tomb-hist",
+            "created_at": "2025-06-01T10:00:00Z",
+            "updated_at": "2025-06-01T10:00:00Z",
+            "hlc": "001748772000000-0000-local-peer",
+            "state": {
+              "inbox_state": "unread",
+              "read_at": null,
+              "progress": 0.6,
+              "interaction_updated_at": "2025-06-01T10:00:00Z",
+              "hlc": "001748772000000-0000-local-peer"
+            }
+          },
+          {
+            "id": "f20f7ab7-6b7e-558b-b1b0-89dc617132f9",
+            "kind": "article",
+            "title": "Newer Item",
+            "url": "https://example.com/tomb-newer",
+            "created_at": "2025-06-01T10:00:00Z",
+            "updated_at": "2025-06-01T10:10:00Z",
+            "hlc": "001748772600000-0000-local-peer",
+            "state": {
+              "inbox_state": "unread",
+              "read_at": null,
+              "progress": 0.5,
+              "interaction_updated_at": "2025-06-01T10:10:00Z",
+              "hlc": "001748772600000-0000-local-peer"
+            }
+          }
+        ],
+        "collection_entries": [
+          {
+            "collection_id": "3864ff37-5ed3-5256-9380-f85ff8054f1c",
+            "entry_id": "5d0bb3f1-73f6-58e4-8745-ee8fe4fa24d8",
+            "position": 1.0,
+            "added_at": "2025-06-01T10:00:00Z",
+            "hlc": "001748772000000-0000-local-peer"
+          },
+          {
+            "collection_id": "2ef71101-a716-5331-9515-cb7b5ce8b3c3",
+            "entry_id": "5d0bb3f1-73f6-58e4-8745-ee8fe4fa24d8",
+            "position": 1.0,
+            "added_at": "2025-06-01T10:00:00Z",
+            "hlc": "001748772000000-0000-local-peer"
+          }
+        ],
+        "consumption_log": [
+          {
+            "id": "log-tomb-hist-1",
+            "entry_id": "5d0bb3f1-73f6-58e4-8745-ee8fe4fa24d8",
+            "ts": "2025-06-01T09:50:00Z",
+            "status": "started",
+            "notes": "Keep history",
+            "created_at": "2025-06-01T09:50:00Z",
+            "hlc": "001748771400000-0000-local-peer"
+          }
+        ],
+        "comparisons": [],
+        "collection_generators": [],
+        "tombstones": []
+      },
+      "incoming": {
+        "peer_id": "remote-peer",
+        "sync_timestamp": "2025-06-01T10:10:00Z",
+        "entries": [],
+        "collection_entries": [],
+        "consumption_log": [],
+        "comparisons": [],
+        "collection_generators": [],
+        "tombstones": [
+          {
+            "entity_type": "item",
+            "natural_key": "manual\u0000https://example.com/tomb-hist",
+            "deleted_at": "2025-06-01T10:05:00Z",
+            "hlc": "001748772300000-0000-remote-peer"
+          },
+          {
+            "entity_type": "item",
+            "natural_key": "manual\u0000https://example.com/tomb-newer",
+            "deleted_at": "2025-06-01T10:05:00Z",
+            "hlc": "001748772300000-0000-remote-peer"
+          }
+        ]
+      },
+      "expected": {
+        "entry_presence": [
+          {
+            "entry_id": "5d0bb3f1-73f6-58e4-8745-ee8fe4fa24d8",
+            "exists": true,
+            "merged_into_id": null
+          },
+          {
+            "entry_id": "f20f7ab7-6b7e-558b-b1b0-89dc617132f9",
+            "exists": true,
+            "merged_into_id": null
+          }
+        ],
+        "entry_states": [
+          {
+            "entry_id": "5d0bb3f1-73f6-58e4-8745-ee8fe4fa24d8",
+            "inbox_state": "none",
+            "read_at_present": false,
+            "progress": 0.6,
+            "hlc": "001748772300000-0000-remote-peer"
+          },
+          {
+            "entry_id": "f20f7ab7-6b7e-558b-b1b0-89dc617132f9",
+            "inbox_state": "unread",
+            "read_at_present": false,
+            "progress": 0.5,
+            "hlc": "001748772600000-0000-local-peer"
+          }
+        ],
+        "collection_members": [
+          {
+            "collection_id": "3864ff37-5ed3-5256-9380-f85ff8054f1c",
+            "entry_ids": []
+          },
+          {
+            "collection_id": "2ef71101-a716-5331-9515-cb7b5ce8b3c3",
+            "entry_ids": []
+          }
+        ],
+        "tombstone_presence": [
+          {
+            "entity_type": "item",
+            "natural_key": "manual\u0000https://example.com/tomb-hist",
+            "exists": true
+          },
+          {
+            "entity_type": "item",
+            "natural_key": "manual\u0000https://example.com/tomb-newer",
+            "exists": false
+          },
+          {
+            "entity_type": "collection_entry",
+            "natural_key": "3864ff37-5ed3-5256-9380-f85ff8054f1c\u00005d0bb3f1-73f6-58e4-8745-ee8fe4fa24d8",
+            "exists": false
+          },
+          {
+            "entity_type": "collection_entry",
+            "natural_key": "2ef71101-a716-5331-9515-cb7b5ce8b3c3\u00005d0bb3f1-73f6-58e4-8745-ee8fe4fa24d8",
+            "exists": false
+          }
+        ]
+      }
     }
   ],
   "poll_decision_matrix": [
@@ -4914,6 +5211,1035 @@
             "label": null
           }
         ]
+      }
+    ]
+  },
+  "entry_bibliographic_merge": [
+    {
+      "name": "incoming_edit_clears_fields_and_preserves_existing_thumbnail",
+      "now": "2026-05-01T12:00:00Z",
+      "local_dirty": true,
+      "existing": {
+        "kind": "article",
+        "title": "Old Title",
+        "creators": [
+          "Old Author"
+        ],
+        "url": "https://example.com/old",
+        "published_at": "2025-01-01T00:00:00Z",
+        "release_year": 2025,
+        "summary": "Old summary",
+        "thumbnail_url": "https://example.com/thumb.jpg",
+        "edited_hlc": "001777626000000-0000-peer-a",
+        "hlc": "001777626000000-0000-peer-a"
+      },
+      "incoming": {
+        "kind": "book",
+        "title": "  Edited Title  ",
+        "creators": [
+          "  "
+        ],
+        "url": "",
+        "published_at": null,
+        "release_year": null,
+        "summary": "  ",
+        "thumbnail_url": null,
+        "edited_hlc": "001777629600000-0000-peer-b",
+        "hlc": "001777629600000-0000-peer-b"
+      },
+      "expected": {
+        "authority": "incoming_edit",
+        "kind": "book",
+        "title": "Edited Title",
+        "creators": [],
+        "url": null,
+        "published_at": null,
+        "release_year": null,
+        "summary": null,
+        "thumbnail_url": "https://example.com/thumb.jpg",
+        "edited_hlc": "001777629600000-0000-peer-b",
+        "hlc": "001777629600000-0000-peer-b",
+        "metadata_incoming_wins": true,
+        "content_incoming_wins": true
+      }
+    },
+    {
+      "name": "existing_edit_protects_bibliographic_fields_from_newer_unedited_hlc",
+      "now": "2026-05-01T12:00:00Z",
+      "local_dirty": true,
+      "existing": {
+        "kind": "article",
+        "title": "User Edited Title",
+        "creators": [
+          "Curated Author"
+        ],
+        "url": "https://example.com/edited",
+        "published_at": "2025-03-01T00:00:00Z",
+        "release_year": 2025,
+        "summary": "User summary",
+        "thumbnail_url": "https://example.com/user.jpg",
+        "edited_hlc": "001777626000000-0000-peer-a",
+        "hlc": "001777626000000-0000-peer-a"
+      },
+      "incoming": {
+        "kind": "paper",
+        "title": "Feed Re-poll Title",
+        "creators": [
+          "Feed Bot"
+        ],
+        "url": "https://example.com/feed",
+        "published_at": "2025-04-01T00:00:00Z",
+        "release_year": 2025,
+        "summary": "Much longer feed summary that should not overwrite user edit",
+        "thumbnail_url": "https://example.com/feed.jpg",
+        "edited_hlc": null,
+        "hlc": "001777633200000-0000-peer-b"
+      },
+      "expected": {
+        "authority": "existing_edit",
+        "kind": "article",
+        "title": "User Edited Title",
+        "creators": [
+          "Curated Author"
+        ],
+        "url": "https://example.com/edited",
+        "published_at": "2025-03-01T00:00:00Z",
+        "release_year": 2025,
+        "summary": "User summary",
+        "thumbnail_url": "https://example.com/user.jpg",
+        "edited_hlc": "001777626000000-0000-peer-a",
+        "hlc": "001777633200000-0000-peer-b",
+        "metadata_incoming_wins": true,
+        "content_incoming_wins": true
+      }
+    },
+    {
+      "name": "equal_edited_hlc_preserves_existing_edit",
+      "now": "2026-05-01T12:00:00Z",
+      "local_dirty": true,
+      "existing": {
+        "kind": "book",
+        "title": "Kept Edit",
+        "creators": [
+          "Author A"
+        ],
+        "url": null,
+        "published_at": null,
+        "release_year": 2020,
+        "summary": "Kept",
+        "thumbnail_url": null,
+        "edited_hlc": "001777629600000-0000-peer-a",
+        "hlc": "001777629600000-0000-peer-a"
+      },
+      "incoming": {
+        "kind": "movie",
+        "title": "Duplicate Edit",
+        "creators": [
+          "Author B"
+        ],
+        "url": "https://example.com/x",
+        "published_at": null,
+        "release_year": 2024,
+        "summary": "Other",
+        "thumbnail_url": null,
+        "edited_hlc": "001777629600000-0000-peer-a",
+        "hlc": "001777629600000-0000-peer-a"
+      },
+      "expected": {
+        "authority": "existing_edit",
+        "kind": "book",
+        "title": "Kept Edit",
+        "creators": [
+          "Author A"
+        ],
+        "url": null,
+        "published_at": null,
+        "release_year": 2020,
+        "summary": "Kept",
+        "thumbnail_url": null,
+        "edited_hlc": "001777629600000-0000-peer-a",
+        "hlc": "001777629600000-0000-peer-a",
+        "metadata_incoming_wins": false,
+        "content_incoming_wins": false
+      }
+    },
+    {
+      "name": "unedited_blank_creators_do_not_wipe_and_clean_album_title_preserved",
+      "now": "2026-05-01T12:00:00Z",
+      "local_dirty": true,
+      "existing": {
+        "kind": "album",
+        "title": "OK Computer",
+        "creators": [
+          "Radiohead"
+        ],
+        "url": "https://open.spotify.com/album/1",
+        "published_at": "1997-05-21T00:00:00Z",
+        "release_year": 1997,
+        "summary": "Short",
+        "thumbnail_url": "https://example.com/cover.jpg",
+        "edited_hlc": null,
+        "hlc": "001777626000000-0000-peer-a"
+      },
+      "incoming": {
+        "kind": "album",
+        "title": "OK Computer (Deluxe Edition)",
+        "creators": [
+          "  ",
+          ""
+        ],
+        "url": "https://open.spotify.com/album/1",
+        "published_at": "1998-01-01T00:00:00Z",
+        "release_year": 1998,
+        "summary": "A much richer album description for OK Computer.",
+        "thumbnail_url": "https://example.com/other.jpg",
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-b"
+      },
+      "expected": {
+        "authority": "unedited",
+        "kind": "album",
+        "title": "OK Computer",
+        "creators": [
+          "Radiohead"
+        ],
+        "url": "https://open.spotify.com/album/1",
+        "published_at": "1997-05-21T00:00:00Z",
+        "release_year": 1998,
+        "summary": "A much richer album description for OK Computer.",
+        "thumbnail_url": "https://example.com/cover.jpg",
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-b",
+        "metadata_incoming_wins": true,
+        "content_incoming_wins": true
+      }
+    },
+    {
+      "name": "unedited_collection_kind_guarded_and_lww_summary",
+      "now": "2026-05-01T12:00:00Z",
+      "local_dirty": true,
+      "existing": {
+        "kind": "collection",
+        "title": "Old List Name",
+        "creators": [],
+        "url": null,
+        "published_at": null,
+        "release_year": null,
+        "summary": "A very long existing description for this reading list",
+        "thumbnail_url": null,
+        "edited_hlc": null,
+        "hlc": "001777626000000-0000-peer-a"
+      },
+      "incoming": {
+        "kind": "article",
+        "title": "New List Name",
+        "creators": [],
+        "url": null,
+        "published_at": null,
+        "release_year": null,
+        "summary": "Short",
+        "thumbnail_url": null,
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-b"
+      },
+      "expected": {
+        "authority": "unedited",
+        "kind": "collection",
+        "title": "New List Name",
+        "creators": [],
+        "url": null,
+        "published_at": null,
+        "release_year": null,
+        "summary": "Short",
+        "thumbnail_url": null,
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-b",
+        "metadata_incoming_wins": true,
+        "content_incoming_wins": true
+      }
+    },
+    {
+      "name": "unedited_placeholder_upgrade_and_reader_kind_upgrade",
+      "now": "2026-05-01T12:00:00Z",
+      "local_dirty": false,
+      "existing": {
+        "kind": "article",
+        "title": "https://arxiv.org/abs/2301.07041",
+        "creators": [],
+        "url": "https://arxiv.org/abs/2301.07041",
+        "published_at": null,
+        "release_year": null,
+        "summary": null,
+        "thumbnail_url": null,
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-a"
+      },
+      "incoming": {
+        "kind": "paper",
+        "title": "Attention Survey",
+        "creators": [
+          "Alice Smith"
+        ],
+        "url": "https://arxiv.org/abs/2301.07041",
+        "published_at": "2099-01-01T00:00:00Z",
+        "release_year": 2023,
+        "summary": "Abstract text",
+        "thumbnail_url": "https://arxiv.org/thumb.png",
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-a"
+      },
+      "expected": {
+        "authority": "unedited",
+        "kind": "paper",
+        "title": "Attention Survey",
+        "creators": [
+          "Alice Smith"
+        ],
+        "url": "https://arxiv.org/abs/2301.07041",
+        "published_at": "2026-05-01T13:00:00Z",
+        "release_year": 2023,
+        "summary": "Abstract text",
+        "thumbnail_url": "https://arxiv.org/thumb.png",
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-a",
+        "metadata_incoming_wins": true,
+        "content_incoming_wins": true
+      }
+    },
+    {
+      "name": "competing_placeholders_converge_via_lww_newer_incoming",
+      "now": "2026-05-01T12:00:00Z",
+      "local_dirty": true,
+      "existing": {
+        "kind": "paper",
+        "title": "subnlogn.pdf",
+        "creators": [],
+        "url": "https://example.org/subnlogn.pdf",
+        "published_at": null,
+        "release_year": null,
+        "summary": null,
+        "thumbnail_url": null,
+        "edited_hlc": null,
+        "hlc": "001777626000000-0000-peer-a"
+      },
+      "incoming": {
+        "kind": "paper",
+        "title": "https://example.org/subnlogn.pdf",
+        "creators": [],
+        "url": "https://example.org/subnlogn.pdf",
+        "published_at": null,
+        "release_year": null,
+        "summary": null,
+        "thumbnail_url": null,
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-b"
+      },
+      "expected": {
+        "authority": "unedited",
+        "kind": "paper",
+        "title": "https://example.org/subnlogn.pdf",
+        "creators": [],
+        "url": "https://example.org/subnlogn.pdf",
+        "published_at": null,
+        "release_year": null,
+        "summary": null,
+        "thumbnail_url": null,
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-b",
+        "metadata_incoming_wins": true,
+        "content_incoming_wins": true
+      }
+    },
+    {
+      "name": "competing_placeholders_converge_via_lww_older_incoming",
+      "now": "2026-05-01T12:00:00Z",
+      "local_dirty": true,
+      "existing": {
+        "kind": "paper",
+        "title": "https://example.org/subnlogn.pdf",
+        "creators": [],
+        "url": "https://example.org/subnlogn.pdf",
+        "published_at": null,
+        "release_year": null,
+        "summary": null,
+        "thumbnail_url": null,
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-b"
+      },
+      "incoming": {
+        "kind": "paper",
+        "title": "subnlogn.pdf",
+        "creators": [],
+        "url": "https://example.org/subnlogn.pdf",
+        "published_at": null,
+        "release_year": null,
+        "summary": null,
+        "thumbnail_url": null,
+        "edited_hlc": null,
+        "hlc": "001777626000000-0000-peer-a"
+      },
+      "expected": {
+        "authority": "unedited",
+        "kind": "paper",
+        "title": "https://example.org/subnlogn.pdf",
+        "creators": [],
+        "url": "https://example.org/subnlogn.pdf",
+        "published_at": null,
+        "release_year": null,
+        "summary": null,
+        "thumbnail_url": null,
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-b",
+        "metadata_incoming_wins": false,
+        "content_incoming_wins": false
+      }
+    },
+    {
+      "name": "existing_edit_backfills_missing_thumbnail_from_incoming",
+      "now": "2026-05-01T12:00:00Z",
+      "local_dirty": true,
+      "existing": {
+        "kind": "book",
+        "title": "Curated Title",
+        "creators": [
+          "Ursula K. Le Guin"
+        ],
+        "url": null,
+        "published_at": null,
+        "release_year": 1974,
+        "summary": "User note",
+        "thumbnail_url": null,
+        "edited_hlc": "001777629600000-0000-peer-b",
+        "hlc": "001777629600000-0000-peer-b"
+      },
+      "incoming": {
+        "kind": "book",
+        "title": "Old Title",
+        "creators": [
+          "Old Author"
+        ],
+        "url": "https://example.com/book",
+        "published_at": null,
+        "release_year": 1975,
+        "summary": "Old summary",
+        "thumbnail_url": "https://cdn.example.com/cover.jpg",
+        "edited_hlc": "001777626000000-0000-peer-a",
+        "hlc": "001777626000000-0000-peer-a"
+      },
+      "expected": {
+        "authority": "existing_edit",
+        "kind": "book",
+        "title": "Curated Title",
+        "creators": [
+          "Ursula K. Le Guin"
+        ],
+        "url": null,
+        "published_at": null,
+        "release_year": 1974,
+        "summary": "User note",
+        "thumbnail_url": "https://cdn.example.com/cover.jpg",
+        "edited_hlc": "001777629600000-0000-peer-b",
+        "hlc": "001777629600000-0000-peer-b",
+        "metadata_incoming_wins": false,
+        "content_incoming_wins": false
+      }
+    }
+  ],
+  "poll_telemetry_merge": [
+    {
+      "name": "newer_incoming_wins_and_clamps_future_timestamp",
+      "now": "2026-05-01T12:00:00Z",
+      "config_wins": false,
+      "url_changed": false,
+      "unarchived": false,
+      "existing": {
+        "last_polled_at": "2026-05-01T10:00:00Z",
+        "last_polled_by": "server",
+        "last_error": "HTTP 500",
+        "last_error_by": "server",
+        "consecutive_failures": 2
+      },
+      "incoming": {
+        "last_polled_at": "2099-01-01T00:00:00Z",
+        "last_polled_by": "  android-1  ",
+        "last_error": "  ",
+        "last_error_by": "android-1",
+        "consecutive_failures": 5
+      },
+      "expected": {
+        "last_polled_at": "2026-05-01T13:00:00Z",
+        "last_polled_by": "android-1",
+        "last_error": null,
+        "last_error_by": null,
+        "consecutive_failures": 0
+      }
+    },
+    {
+      "name": "equal_last_polled_at_preserves_existing",
+      "now": "2026-05-01T12:00:00Z",
+      "config_wins": true,
+      "url_changed": false,
+      "unarchived": false,
+      "existing": {
+        "last_polled_at": "2026-05-01T11:00:00Z",
+        "last_polled_by": "server",
+        "last_error": null,
+        "last_error_by": null,
+        "consecutive_failures": 0
+      },
+      "incoming": {
+        "last_polled_at": "2026-05-01T11:00:00Z",
+        "last_polled_by": "android-1",
+        "last_error": "timeout",
+        "last_error_by": "android-1",
+        "consecutive_failures": 1
+      },
+      "expected": {
+        "last_polled_at": "2026-05-01T11:00:00Z",
+        "last_polled_by": "server",
+        "last_error": null,
+        "last_error_by": null,
+        "consecutive_failures": 0
+      }
+    },
+    {
+      "name": "both_none_preserves_existing",
+      "now": "2026-05-01T12:00:00Z",
+      "config_wins": true,
+      "url_changed": false,
+      "unarchived": false,
+      "existing": {
+        "last_polled_at": null,
+        "last_polled_by": null,
+        "last_error": "DNS error",
+        "last_error_by": "server",
+        "consecutive_failures": 0
+      },
+      "incoming": {
+        "last_polled_at": null,
+        "last_polled_by": null,
+        "last_error": "Other",
+        "last_error_by": "android-1",
+        "consecutive_failures": 3
+      },
+      "expected": {
+        "last_polled_at": null,
+        "last_polled_by": null,
+        "last_error": "DNS error",
+        "last_error_by": "server",
+        "consecutive_failures": 1
+      }
+    },
+    {
+      "name": "url_changed_with_no_incoming_poll_resets_telemetry",
+      "now": "2026-05-01T12:00:00Z",
+      "config_wins": true,
+      "url_changed": true,
+      "unarchived": false,
+      "existing": {
+        "last_polled_at": "2026-05-01T11:00:00Z",
+        "last_polled_by": "server",
+        "last_error": "HTTP 404",
+        "last_error_by": "server",
+        "consecutive_failures": 4
+      },
+      "incoming": {
+        "last_polled_at": null,
+        "last_polled_by": null,
+        "last_error": "stale",
+        "last_error_by": "peer",
+        "consecutive_failures": 2
+      },
+      "expected": {
+        "last_polled_at": null,
+        "last_polled_by": null,
+        "last_error": null,
+        "last_error_by": null,
+        "consecutive_failures": 0
+      }
+    },
+    {
+      "name": "url_changed_with_incoming_poll_adopts_clamped_incoming",
+      "now": "2026-05-01T12:00:00Z",
+      "config_wins": true,
+      "url_changed": true,
+      "unarchived": false,
+      "existing": {
+        "last_polled_at": "2026-05-01T11:50:00Z",
+        "last_polled_by": "server",
+        "last_error": "HTTP 404",
+        "last_error_by": "server",
+        "consecutive_failures": 4
+      },
+      "incoming": {
+        "last_polled_at": "2026-05-01T10:30:00Z",
+        "last_polled_by": "android-1",
+        "last_error": null,
+        "last_error_by": null,
+        "consecutive_failures": 0
+      },
+      "expected": {
+        "last_polled_at": "2026-05-01T10:30:00Z",
+        "last_polled_by": "android-1",
+        "last_error": null,
+        "last_error_by": null,
+        "consecutive_failures": 0
+      }
+    },
+    {
+      "name": "remote_unarchive_clears_stale_errors_preserving_poll_timestamp",
+      "now": "2026-05-01T12:00:00Z",
+      "config_wins": true,
+      "url_changed": false,
+      "unarchived": true,
+      "existing": {
+        "last_polled_at": "2026-05-01T10:00:00Z",
+        "last_polled_by": "server",
+        "last_error": "HTTP 503",
+        "last_error_by": "server",
+        "consecutive_failures": 5
+      },
+      "incoming": {
+        "last_polled_at": null,
+        "last_polled_by": null,
+        "last_error": null,
+        "last_error_by": null,
+        "consecutive_failures": 0
+      },
+      "expected": {
+        "last_polled_at": "2026-05-01T10:00:00Z",
+        "last_polled_by": "server",
+        "last_error": null,
+        "last_error_by": null,
+        "consecutive_failures": 0
+      }
+    }
+  ],
+  "feed_title_placeholder_merge": [
+    {
+      "name": "older_real_title_heals_youtube_placeholder_with_bump",
+      "existing_feed_title": "youtube.com",
+      "existing_entry_title": "youtube.com",
+      "existing_feed_url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw",
+      "incoming_feed_title": "Google for Developers",
+      "incoming_entry_title": "Google for Developers",
+      "incoming_feed_url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw",
+      "target_feed_url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw",
+      "config_wins": false,
+      "url_changed": false,
+      "deferred_url_collision": false,
+      "expected": {
+        "feed_title": "Google for Developers",
+        "title": "Google for Developers",
+        "needs_heal_hlc_bump": true
+      }
+    },
+    {
+      "name": "newer_placeholder_blocked_by_existing_real_with_bump",
+      "existing_feed_title": "Rust Blog",
+      "existing_entry_title": "Rust Blog",
+      "existing_feed_url": "https://blog.rust-lang.org/feed.xml",
+      "incoming_feed_title": "https://blog.rust-lang.org/feed.xml",
+      "incoming_entry_title": "https://blog.rust-lang.org/feed.xml",
+      "incoming_feed_url": "https://blog.rust-lang.org/feed.xml",
+      "target_feed_url": "https://blog.rust-lang.org/feed.xml",
+      "config_wins": true,
+      "url_changed": false,
+      "deferred_url_collision": false,
+      "expected": {
+        "feed_title": "Rust Blog",
+        "title": "Rust Blog",
+        "needs_heal_hlc_bump": true
+      }
+    },
+    {
+      "name": "newer_real_rename_wins_without_bump",
+      "existing_feed_title": "Old Name",
+      "existing_entry_title": "Old Name",
+      "existing_feed_url": "https://example.com/feed.xml",
+      "incoming_feed_title": "New Name",
+      "incoming_entry_title": "New Name",
+      "incoming_feed_url": "https://example.com/feed.xml",
+      "target_feed_url": "https://example.com/feed.xml",
+      "config_wins": true,
+      "url_changed": false,
+      "deferred_url_collision": false,
+      "expected": {
+        "feed_title": "New Name",
+        "title": "New Name",
+        "needs_heal_hlc_bump": false
+      }
+    },
+    {
+      "name": "url_changed_replaces_hostname_placeholder",
+      "existing_feed_title": "old.example.com",
+      "existing_entry_title": "old.example.com",
+      "existing_feed_url": "https://old.example.com/feed.xml",
+      "incoming_feed_title": "New Brand",
+      "incoming_entry_title": "New Brand",
+      "incoming_feed_url": "https://new.example.com/feed.xml",
+      "target_feed_url": "https://new.example.com/feed.xml",
+      "config_wins": true,
+      "url_changed": true,
+      "deferred_url_collision": false,
+      "expected": {
+        "feed_title": "New Brand",
+        "title": "New Brand",
+        "needs_heal_hlc_bump": false
+      }
+    },
+    {
+      "name": "deferred_url_collision_suppresses_heal_bump",
+      "existing_feed_title": "YouTube Channel",
+      "existing_entry_title": "YouTube Channel",
+      "existing_feed_url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw",
+      "incoming_feed_title": "Real Channel",
+      "incoming_entry_title": "Real Channel",
+      "incoming_feed_url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw",
+      "target_feed_url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw",
+      "config_wins": false,
+      "url_changed": false,
+      "deferred_url_collision": true,
+      "expected": {
+        "feed_title": "Real Channel",
+        "title": "Real Channel",
+        "needs_heal_hlc_bump": false
+      }
+    }
+  ],
+  "consumption_log_id_resolution": [
+    {
+      "name": "redirected_auto_log_rewrites_to_canonical_auto_id",
+      "raw_log_id": "5b1847e1-682c-56d7-afac-f801460ea6a7",
+      "raw_entry_id": "entry-dup",
+      "resolved_entry_id": "entry-canon",
+      "ts_ms": 1748772300000,
+      "status": "consumed",
+      "expected": {
+        "log_id": "6c7e5697-3ed6-5b0a-b8a0-0e0a260217a0",
+        "auto_log_id": "6c7e5697-3ed6-5b0a-b8a0-0e0a260217a0",
+        "is_auto_log": true,
+        "tombstone_keys": [
+          "6c7e5697-3ed6-5b0a-b8a0-0e0a260217a0",
+          "5b1847e1-682c-56d7-afac-f801460ea6a7"
+        ]
+      }
+    },
+    {
+      "name": "redirected_deterministic_log_rewrites_to_canonical_det_id",
+      "raw_log_id": "f055f5f1-c3db-527e-b76c-e64148d3d300",
+      "raw_entry_id": "entry-dup",
+      "resolved_entry_id": "entry-canon",
+      "ts_ms": 1748772300000,
+      "status": "consumed",
+      "expected": {
+        "log_id": "8c6dd7bf-d6f8-508f-9ced-8951fd601e7b",
+        "auto_log_id": "6c7e5697-3ed6-5b0a-b8a0-0e0a260217a0",
+        "is_auto_log": false,
+        "tombstone_keys": [
+          "8c6dd7bf-d6f8-508f-9ced-8951fd601e7b",
+          "f055f5f1-c3db-527e-b76c-e64148d3d300"
+        ]
+      }
+    },
+    {
+      "name": "custom_log_id_preserved_and_tombstone_keys_deduplicated",
+      "raw_log_id": "  custom-log-42  ",
+      "raw_entry_id": "entry-dup",
+      "resolved_entry_id": "entry-canon",
+      "ts_ms": 1748772300000,
+      "status": "consumed",
+      "expected": {
+        "log_id": "custom-log-42",
+        "auto_log_id": "6c7e5697-3ed6-5b0a-b8a0-0e0a260217a0",
+        "is_auto_log": false,
+        "tombstone_keys": [
+          "custom-log-42"
+        ]
+      }
+    },
+    {
+      "name": "blank_log_id_synthesizes_deterministic_id",
+      "raw_log_id": "   ",
+      "raw_entry_id": "entry-dup",
+      "resolved_entry_id": "entry-canon",
+      "ts_ms": 1748772300000,
+      "status": "started",
+      "expected": {
+        "log_id": "b77adabe-6ce3-524d-8ec4-d309997fed88",
+        "auto_log_id": "6c7e5697-3ed6-5b0a-b8a0-0e0a260217a0",
+        "is_auto_log": false,
+        "tombstone_keys": [
+          "b77adabe-6ce3-524d-8ec4-d309997fed88"
+        ]
+      }
+    },
+    {
+      "name": "auto_id_with_started_status_is_not_auto_log",
+      "raw_log_id": "5b1847e1-682c-56d7-afac-f801460ea6a7",
+      "raw_entry_id": "entry-dup",
+      "resolved_entry_id": "entry-canon",
+      "ts_ms": 1748772300000,
+      "status": "started",
+      "expected": {
+        "log_id": "5b1847e1-682c-56d7-afac-f801460ea6a7",
+        "auto_log_id": "6c7e5697-3ed6-5b0a-b8a0-0e0a260217a0",
+        "is_auto_log": false,
+        "tombstone_keys": [
+          "5b1847e1-682c-56d7-afac-f801460ea6a7"
+        ]
+      }
+    }
+  ],
+  "generator_and_collection_entry_merge": {
+    "generators": [
+      {
+        "name": "incoming_higher_hlc_wins_and_clamps_future_drawn_at",
+        "now": "2026-05-01T12:00:00Z",
+        "existing": {
+          "enabled": true,
+          "current_entry_id": "entry-a",
+          "drawn_at": "2026-05-01T10:00:00Z",
+          "updated_at": "2026-05-01T10:00:00Z",
+          "hlc": "001777626000000-0000-peer-a"
+        },
+        "incoming": {
+          "enabled": true,
+          "current_entry_id": "entry-b",
+          "drawn_at": "2099-01-01T00:00:00Z",
+          "updated_at": "2099-01-01T00:00:00Z",
+          "hlc": "001777629600000-0000-peer-b"
+        },
+        "expected": {
+          "state": {
+            "enabled": true,
+            "current_entry_id": "entry-b",
+            "drawn_at": "2026-05-01T13:00:00Z",
+            "updated_at": "2026-05-01T13:00:00Z",
+            "hlc": "001777629600000-0000-peer-b"
+          },
+          "incoming_won": true,
+          "local_won_conflict": false
+        }
+      },
+      {
+        "name": "stale_incoming_conflict_sets_local_won_conflict",
+        "now": "2026-05-01T12:00:00Z",
+        "existing": {
+          "enabled": true,
+          "current_entry_id": "entry-a",
+          "drawn_at": "2026-05-01T11:00:00Z",
+          "updated_at": "2026-05-01T11:00:00Z",
+          "hlc": "001777633200000-0000-peer-a"
+        },
+        "incoming": {
+          "enabled": true,
+          "current_entry_id": "entry-b",
+          "drawn_at": "2026-05-01T10:00:00Z",
+          "updated_at": "2026-05-01T10:00:00Z",
+          "hlc": "001777626000000-0000-peer-b"
+        },
+        "expected": {
+          "state": {
+            "enabled": true,
+            "current_entry_id": "entry-a",
+            "drawn_at": "2026-05-01T11:00:00Z",
+            "updated_at": "2026-05-01T11:00:00Z",
+            "hlc": "001777633200000-0000-peer-a"
+          },
+          "incoming_won": false,
+          "local_won_conflict": true
+        }
+      },
+      {
+        "name": "equal_hlc_commutative_tie_break",
+        "now": "2026-05-01T12:00:00Z",
+        "existing": {
+          "enabled": false,
+          "current_entry_id": "entry-a",
+          "drawn_at": "2026-05-01T10:00:00Z",
+          "updated_at": "2026-05-01T10:00:00Z",
+          "hlc": "001777629600000-0000-shared"
+        },
+        "incoming": {
+          "enabled": true,
+          "current_entry_id": "entry-b",
+          "drawn_at": "2026-05-01T10:05:00Z",
+          "updated_at": "2026-05-01T10:05:00Z",
+          "hlc": "001777629600000-0000-shared"
+        },
+        "expected": {
+          "state": {
+            "enabled": true,
+            "current_entry_id": "entry-b",
+            "drawn_at": "2026-05-01T10:05:00Z",
+            "updated_at": "2026-05-01T10:05:00Z",
+            "hlc": "001777629600000-0000-shared"
+          },
+          "incoming_won": true,
+          "local_won_conflict": false
+        }
+      },
+      {
+        "name": "missing_existing_trims_blank_entry_id",
+        "now": "2026-05-01T12:00:00Z",
+        "existing": null,
+        "incoming": {
+          "enabled": true,
+          "current_entry_id": "   ",
+          "drawn_at": null,
+          "updated_at": "2026-05-01T10:00:00Z",
+          "hlc": "001777629600000-0000-peer-b"
+        },
+        "expected": {
+          "state": {
+            "enabled": true,
+            "current_entry_id": null,
+            "drawn_at": null,
+            "updated_at": "2026-05-01T10:00:00Z",
+            "hlc": "001777629600000-0000-peer-b"
+          },
+          "incoming_won": true,
+          "local_won_conflict": false
+        }
+      },
+      {
+        "name": "equal_hlc_enabled_only_change_sets_incoming_won",
+        "now": "2026-05-01T12:00:00Z",
+        "existing": {
+          "enabled": false,
+          "current_entry_id": "entry-a",
+          "drawn_at": "2026-05-01T10:00:00Z",
+          "updated_at": "2026-05-01T10:00:00Z",
+          "hlc": "001777629600000-0000-shared"
+        },
+        "incoming": {
+          "enabled": true,
+          "current_entry_id": "entry-a",
+          "drawn_at": "2026-05-01T10:00:00Z",
+          "updated_at": "2026-05-01T10:00:00Z",
+          "hlc": "001777629600000-0000-shared"
+        },
+        "expected": {
+          "state": {
+            "enabled": true,
+            "current_entry_id": "entry-a",
+            "drawn_at": "2026-05-01T10:00:00Z",
+            "updated_at": "2026-05-01T10:00:00Z",
+            "hlc": "001777629600000-0000-shared"
+          },
+          "incoming_won": true,
+          "local_won_conflict": false
+        }
+      }
+    ],
+    "collection_entries": [
+      {
+        "name": "incoming_higher_hlc_wins_and_preserves_existing_position_when_null",
+        "now": "2026-05-01T12:00:00Z",
+        "existing": {
+          "position": 2.5,
+          "added_at": "2026-05-01T10:00:00Z",
+          "hlc": "001777626000000-0000-peer-a"
+        },
+        "incoming": {
+          "position": null,
+          "added_at": "2099-01-01T00:00:00Z",
+          "hlc": "001777629600000-0000-peer-b"
+        },
+        "expected": {
+          "state": {
+            "position": 2.5,
+            "added_at": "2026-05-01T13:00:00Z",
+            "hlc": "001777629600000-0000-peer-b"
+          },
+          "changed": true
+        }
+      },
+      {
+        "name": "equal_hlc_backfills_missing_position",
+        "now": "2026-05-01T12:00:00Z",
+        "existing": {
+          "position": null,
+          "added_at": "2026-05-01T10:00:00Z",
+          "hlc": "001777629600000-0000-shared"
+        },
+        "incoming": {
+          "position": 3.0,
+          "added_at": "2026-05-01T10:05:00Z",
+          "hlc": "001777629600000-0000-shared"
+        },
+        "expected": {
+          "state": {
+            "position": 3.0,
+            "added_at": "2026-05-01T10:00:00Z",
+            "hlc": "001777629600000-0000-shared"
+          },
+          "changed": true
+        }
+      },
+      {
+        "name": "equal_hlc_smaller_position_wins_commutatively",
+        "now": "2026-05-01T12:00:00Z",
+        "existing": {
+          "position": 5.0,
+          "added_at": "2026-05-01T10:00:00Z",
+          "hlc": "001777629600000-0000-shared"
+        },
+        "incoming": {
+          "position": 1.5,
+          "added_at": "2026-05-01T10:00:00Z",
+          "hlc": "001777629600000-0000-shared"
+        },
+        "expected": {
+          "state": {
+            "position": 1.5,
+            "added_at": "2026-05-01T10:00:00Z",
+            "hlc": "001777629600000-0000-shared"
+          },
+          "changed": true
+        }
+      },
+      {
+        "name": "non_finite_position_filtered_to_null",
+        "now": "2026-05-01T12:00:00Z",
+        "existing": null,
+        "incoming": {
+          "position": null,
+          "position_special": "nan",
+          "added_at": "2026-05-01T10:00:00Z",
+          "hlc": "001777629600000-0000-peer-b"
+        },
+        "expected": {
+          "state": {
+            "position": null,
+            "added_at": "2026-05-01T10:00:00Z",
+            "hlc": "001777629600000-0000-peer-b"
+          },
+          "changed": true
+        }
+      },
+      {
+        "name": "older_hlc_preserves_existing_unchanged",
+        "now": "2026-05-01T12:00:00Z",
+        "existing": {
+          "position": 4.0,
+          "added_at": "2026-05-01T11:00:00Z",
+          "hlc": "001777633200000-0000-peer-a"
+        },
+        "incoming": {
+          "position": 1.0,
+          "added_at": "2026-05-01T10:00:00Z",
+          "hlc": "001777626000000-0000-peer-b"
+        },
+        "expected": {
+          "state": {
+            "position": 4.0,
+            "added_at": "2026-05-01T11:00:00Z",
+            "hlc": "001777633200000-0000-peer-a"
+          },
+          "changed": false
+        }
       }
     ]
   }

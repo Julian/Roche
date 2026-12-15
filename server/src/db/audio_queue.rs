@@ -57,18 +57,29 @@ pub async fn prune_entry_from_audio_queue_if_older_in_tx(
     synced_hlc: &str,
 ) -> std::result::Result<bool, sqlx::Error> {
     let trimmed = entry_id.trim();
-    if trimmed.is_empty() || synced_hlc.trim().is_empty() {
+    let clean_hlc = synced_hlc.trim();
+    if trimmed.is_empty() || clean_hlc.is_empty() {
         return Ok(false);
     }
-    let res = sqlx::query(
-        "DELETE FROM collection_entries
-         WHERE collection_id = ? AND entry_id = ? AND hlc <= ?",
+    let existing_hlc: Option<String> = sqlx::query_scalar(
+        "SELECT hlc FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
     )
     .bind(UP_NEXT_COLLECTION_ID)
     .bind(trimmed)
-    .bind(synced_hlc)
-    .execute(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
+    let Some(row_hlc) = existing_hlc else {
+        return Ok(false);
+    };
+    if roche_core::hlc::compare_hlc(&row_hlc, clean_hlc).is_gt() {
+        return Ok(false);
+    }
+    let res =
+        sqlx::query("DELETE FROM collection_entries WHERE collection_id = ? AND entry_id = ?")
+            .bind(UP_NEXT_COLLECTION_ID)
+            .bind(trimmed)
+            .execute(&mut *conn)
+            .await?;
     Ok(res.rows_affected() > 0)
 }
 

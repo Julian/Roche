@@ -1,14 +1,19 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, SubsecRound, Utc};
+use chrono::{DateTime, Utc};
 use roche_core::{
-    crdt::{lww_incoming_wins, tombstone_beats_record},
-    feeds::{
-        is_placeholder_feed_title, is_sync_placeholder_feed_title, is_url_placeholder_feed_title,
+    crdt::{
+        EditMergeAuthority, EntryBibliographicSnapshot, EntryStateSnapshot, FeedTitleMergeInput,
+        PollTelemetrySnapshot, extract_entry_edited_hlc, extract_entry_edited_hlc_from_value,
+        is_editable_ident_scheme, is_pure_inbox_record, is_reserved_sync_ident_scheme,
+        lww_incoming_wins, merge_entry_metadata_json, normalize_incoming_entry_state,
+        pick_richer_text, resolve_merged_entry_fields, resolve_merged_entry_state,
+        resolve_merged_feed_source_title, resolve_merged_poll_telemetry, tombstone_beats_record,
     },
+    feeds::is_url_placeholder_feed_title,
     hlc::{
         clamp_incoming_timestamp, clamp_incoming_timestamp_opt, clamp_incoming_upper_timestamp,
-        resolve_or_synthesize_hlc,
+        max_hlc, resolve_or_synthesize_hlc,
     },
     hrw::normalize_consecutive_failures,
     identity::{
@@ -44,10 +49,15 @@ struct ExistingFeedRow {
     feed_title: Option<String>,
     entry_title: String,
     last_polled_at: Option<DateTime<Utc>>,
+    last_polled_by: Option<String>,
+    last_error: Option<String>,
+    last_error_by: Option<String>,
+    consecutive_failures: i64,
     is_active: bool,
     include_shorts: bool,
     fetch_full_content: bool,
     hlc: String,
+    entry_hlc: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -87,6 +97,7 @@ struct ItemTombstoneRow {
 
 struct NormalizedFeedFields<'a> {
     feed_url: &'a str,
+    raw_entry_title: &'a str,
     det_id: String,
     entry_hlc: String,
     fs_hlc: String,
@@ -99,6 +110,49 @@ struct NormalizedFeedFields<'a> {
     clean_err_by: Option<&'a str>,
     clean_consecutive_failures: i64,
     interval: i64,
+}
+
+impl<'a> NormalizedFeedFields<'a> {
+    fn from_sync(
+        prep: &'a PreparedSyncEntry,
+        fs: &'a SyncFeedSource,
+        feed_url: &'a str,
+        det_id: String,
+        entry_hlc: String,
+        fs_hlc: String,
+    ) -> Self {
+        let rec = &prep.record;
+        let clean_feed_title = fs
+            .feed_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !is_url_placeholder_feed_title(s, feed_url))
+            .or_else(|| {
+                let t = rec.title.trim();
+                (!t.is_empty() && !is_url_placeholder_feed_title(t, feed_url)).then_some(t)
+            });
+        let clean_err = fs.last_error.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        Self {
+            feed_url,
+            raw_entry_title: rec.title.trim(),
+            det_id,
+            entry_hlc,
+            fs_hlc,
+            clean_feed_title,
+            clean_desc: prep.clean_summary.as_deref(),
+            clean_thumb: prep.clean_thumb.as_deref(),
+            clean_lang: fs.language.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            clean_err,
+            clean_polled_by: fs.last_polled_by.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            clean_err_by: clean_err
+                .and_then(|_| fs.last_error_by.as_deref().map(str::trim).filter(|s| !s.is_empty())),
+            clean_consecutive_failures: normalize_consecutive_failures(
+                clean_err,
+                fs.consecutive_failures,
+            ),
+            interval: fs.poll_interval.clamp(5, 1440),
+        }
+    }
 }
 
 struct TagMergeInput<'a> {
@@ -125,12 +179,6 @@ enum ItemTombstoneAction {
 
 struct FeedMergeOutcome {
     local_id: String,
-    effective_url: String,
-    url_changed: bool,
-    deferred_url_collision: bool,
-}
-
-struct FeedConfigMergeOutcome {
     effective_url: String,
     url_changed: bool,
     deferred_url_collision: bool,
@@ -349,7 +397,7 @@ impl SyncRepo<'_> {
                 ctx.peer_id,
             )
         };
-        let effective_hlc = if entry_hlc > fs_hlc { &entry_hlc } else { &fs_hlc };
+        let effective_hlc = max_hlc(&entry_hlc, &fs_hlc);
 
         let incoming_id = rec.id.trim();
         if Self::check_and_clear_any_tombstone_in_tx(
@@ -366,8 +414,10 @@ impl SyncRepo<'_> {
         let det_id = deterministic_feed_id(feed_url);
         let existing: Option<ExistingFeedRow> = sqlx::query_as(
             "SELECT fs.collection_id, fs.feed_url, fs.source_type, e.kind AS entry_kind,
-                    fs.feed_title, e.title AS entry_title, fs.last_polled_at, fs.is_active,
-                    fs.include_shorts, fs.fetch_full_content, fs.hlc
+                    fs.feed_title, e.title AS entry_title, fs.last_polled_at,
+                    fs.last_polled_by, fs.last_error, fs.last_error_by, fs.consecutive_failures,
+                    fs.is_active, fs.include_shorts, fs.fetch_full_content, fs.hlc,
+                    e.hlc AS entry_hlc
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.collection_id = ?
@@ -389,35 +439,7 @@ impl SyncRepo<'_> {
         .fetch_optional(tx.conn())
         .await?;
 
-        let clean_feed_title = fs
-            .feed_title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !is_url_placeholder_feed_title(s, feed_url))
-            .or_else(|| {
-                let t = rec.title.trim();
-                (!t.is_empty() && !is_url_placeholder_feed_title(t, feed_url)).then_some(t)
-            });
-        let clean_err = fs.last_error.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let fields = NormalizedFeedFields {
-            feed_url,
-            det_id,
-            entry_hlc,
-            fs_hlc,
-            clean_feed_title,
-            clean_desc: prep.clean_summary.as_deref(),
-            clean_thumb: prep.clean_thumb.as_deref(),
-            clean_lang: fs.language.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-            clean_err,
-            clean_polled_by: fs.last_polled_by.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-            clean_err_by: clean_err
-                .and_then(|_| fs.last_error_by.as_deref().map(str::trim).filter(|s| !s.is_empty())),
-            clean_consecutive_failures: normalize_consecutive_failures(
-                clean_err,
-                fs.consecutive_failures,
-            ),
-            interval: fs.poll_interval.clamp(5, 1440),
-        };
+        let fields = NormalizedFeedFields::from_sync(prep, fs, feed_url, det_id, entry_hlc, fs_hlc);
 
         let outcome = if let Some(existing_feed) = existing {
             Self::update_existing_feed_in_tx(tx, existing_feed, fs, &fields, ctx.now).await?
@@ -429,60 +451,29 @@ impl SyncRepo<'_> {
         Ok(Some(outcome))
     }
 
-    async fn update_existing_feed_in_tx(
-        tx: &mut WriteTx<'_>,
-        existing: ExistingFeedRow,
-        fs: &SyncFeedSource,
-        fields: &NormalizedFeedFields<'_>,
-        now: DateTime<Utc>,
-    ) -> Result<FeedMergeOutcome> {
-        let clamped_polled_at = clamp_incoming_timestamp_opt(fs.last_polled_at, now);
-        let raw_poll_newer = match (clamped_polled_at, existing.last_polled_at) {
-            (Some(inc_p), Some(loc_p)) => inc_p > loc_p,
-            (Some(_), None) => true,
-            _ => false,
-        };
-
-        let cfg = Self::maybe_update_existing_feed_config_in_tx(
-            tx,
-            &existing,
-            fs,
-            fields,
-            raw_poll_newer,
-            now,
+    async fn update_feed_poll_telemetry_in_tx(
+        conn: &mut SqliteConnection,
+        collection_id: &str,
+        telemetry: &PollTelemetrySnapshot,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE feed_sources
+             SET last_polled_at = ?,
+                 last_polled_by = ?,
+                 last_error = ?,
+                 last_error_by = ?,
+                 consecutive_failures = ?
+             WHERE collection_id = ?",
         )
+        .bind(telemetry.last_polled_at)
+        .bind(telemetry.last_polled_by.as_deref())
+        .bind(telemetry.last_error.as_deref())
+        .bind(telemetry.last_error_by.as_deref())
+        .bind(telemetry.consecutive_failures)
+        .bind(collection_id)
+        .execute(conn)
         .await?;
-
-        let poll_matches_effective_url =
-            canonicalize_sync_url(fields.feed_url) == canonicalize_sync_url(&cfg.effective_url);
-        let apply_incoming_poll = poll_matches_effective_url
-            && (raw_poll_newer || (cfg.url_changed && clamped_polled_at.is_some()));
-        if apply_incoming_poll {
-            sqlx::query(
-                "UPDATE feed_sources
-                 SET last_polled_at = ?,
-                     last_polled_by = ?,
-                     last_error = ?,
-                     last_error_by = ?,
-                     consecutive_failures = ?
-                 WHERE collection_id = ?",
-            )
-            .bind(clamped_polled_at)
-            .bind(fields.clean_polled_by)
-            .bind(fields.clean_err)
-            .bind(fields.clean_err_by)
-            .bind(fields.clean_consecutive_failures)
-            .bind(&existing.collection_id)
-            .execute(tx.conn())
-            .await?;
-        }
-
-        Ok(FeedMergeOutcome {
-            local_id: existing.collection_id,
-            effective_url: cfg.effective_url,
-            url_changed: cfg.url_changed,
-            deferred_url_collision: cfg.deferred_url_collision,
-        })
+        Ok(())
     }
 
     async fn can_apply_synced_feed_url_change_in_tx(
@@ -519,14 +510,13 @@ impl SyncRepo<'_> {
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn maybe_update_existing_feed_config_in_tx(
+    async fn update_existing_feed_in_tx(
         tx: &mut WriteTx<'_>,
-        existing: &ExistingFeedRow,
+        existing: ExistingFeedRow,
         fs: &SyncFeedSource,
         fields: &NormalizedFeedFields<'_>,
-        poll_newer: bool,
         now: DateTime<Utc>,
-    ) -> Result<FeedConfigMergeOutcome> {
+    ) -> Result<FeedMergeOutcome> {
         let config_newer = lww_incoming_wins(&fields.fs_hlc, &existing.hlc);
         let merged_type = if config_newer { fs.source_type } else { existing.source_type };
         let target_kind = entry_kind_for_feed_type(merged_type);
@@ -534,56 +524,60 @@ impl SyncRepo<'_> {
 
         let wants_url_change = config_newer && fields.feed_url != existing.feed_url;
         let apply_url_change = wants_url_change
-            && Self::can_apply_synced_feed_url_change_in_tx(tx.conn(), existing, fields.feed_url)
+            && Self::can_apply_synced_feed_url_change_in_tx(tx.conn(), &existing, fields.feed_url)
                 .await?;
         let deferred_url_collision = wants_url_change && !apply_url_change;
         let target_feed_url =
             if apply_url_change { fields.feed_url } else { existing.feed_url.as_str() };
 
-        let existing_clean_title = existing.feed_title.as_deref().map(str::trim).filter(|s| {
-            !s.is_empty()
-                && !is_url_placeholder_feed_title(s, &existing.feed_url)
-                && !is_url_placeholder_feed_title(s, target_feed_url)
+        let title_outcome = resolve_merged_feed_source_title(&FeedTitleMergeInput {
+            existing_feed_title: existing.feed_title.clone(),
+            existing_entry_title: Some(existing.entry_title.clone()),
+            existing_feed_url: existing.feed_url.clone(),
+            incoming_feed_title: fs.feed_title.clone(),
+            incoming_entry_title: (!fields.raw_entry_title.is_empty())
+                .then(|| fields.raw_entry_title.to_owned()),
+            incoming_feed_url: fields.feed_url.to_owned(),
+            target_feed_url: target_feed_url.to_owned(),
+            config_wins: config_newer,
+            url_changed: apply_url_change,
+            deferred_url_collision,
         });
-        let incoming_clean_title = fields.clean_feed_title.filter(|s| {
-            !is_url_placeholder_feed_title(s, target_feed_url)
-                && !is_url_placeholder_feed_title(s, fields.feed_url)
-        });
-        let existing_is_placeholder =
-            is_sync_placeholder_feed_title(existing_clean_title, &existing.feed_url)
-                || is_sync_placeholder_feed_title(existing_clean_title, target_feed_url);
-        let incoming_is_placeholder =
-            is_sync_placeholder_feed_title(incoming_clean_title, target_feed_url);
-        let target_feed_title = if apply_url_change
-            && is_placeholder_feed_title(existing_clean_title, &existing.feed_url)
-        {
-            incoming_clean_title
-        } else {
-            match (existing_clean_title, incoming_clean_title) {
-                (Some(ex), Some(inc)) => {
-                    if existing_is_placeholder && !incoming_is_placeholder {
-                        Some(inc)
-                    } else if !existing_is_placeholder && incoming_is_placeholder {
-                        Some(ex)
-                    } else if config_newer {
-                        Some(inc)
-                    } else {
-                        Some(ex)
-                    }
-                }
-                (Some(ex), None) => {
-                    if config_newer && existing_is_placeholder {
-                        None
-                    } else {
-                        Some(ex)
-                    }
-                }
-                (None, Some(inc)) => Some(inc),
-                (None, None) => None,
-            }
-        };
-        let entry_title = target_feed_title.unwrap_or(target_feed_url);
+        let target_feed_title = title_outcome.feed_title.as_deref();
+        let entry_title = title_outcome.title.as_str();
         let entry_title_diverged = existing.entry_title != entry_title;
+
+        let target_active = if config_newer { fs.is_active } else { existing.is_active };
+        let unarchived = !existing.is_active && target_active;
+        let ex_telemetry = PollTelemetrySnapshot {
+            last_polled_at: existing.last_polled_at,
+            last_polled_by: existing.last_polled_by.clone(),
+            last_error: existing.last_error.clone(),
+            last_error_by: existing.last_error_by.clone(),
+            consecutive_failures: existing.consecutive_failures,
+        };
+        let ex_telemetry_norm = ex_telemetry.normalized();
+        let inc_telemetry = PollTelemetrySnapshot {
+            last_polled_at: fs.last_polled_at,
+            last_polled_by: fields.clean_polled_by.map(str::to_owned),
+            last_error: fields.clean_err.map(str::to_owned),
+            last_error_by: fields.clean_err_by.map(str::to_owned),
+            consecutive_failures: fields.clean_consecutive_failures,
+        };
+        let poll_matches_effective_url =
+            canonicalize_sync_url(fields.feed_url) == canonicalize_sync_url(target_feed_url);
+        let merged_telemetry = if poll_matches_effective_url {
+            resolve_merged_poll_telemetry(
+                &ex_telemetry_norm,
+                &inc_telemetry,
+                now,
+                config_newer,
+                apply_url_change,
+                unarchived,
+            )
+        } else {
+            ex_telemetry_norm.clone()
+        };
 
         if !config_newer
             && !kind_mismatch
@@ -592,37 +586,33 @@ impl SyncRepo<'_> {
             && !entry_title_diverged
             && merged_type == existing.source_type
         {
-            return Ok(FeedConfigMergeOutcome {
-                effective_url: existing.feed_url.clone(),
+            if poll_matches_effective_url && merged_telemetry != ex_telemetry_norm {
+                Self::update_feed_poll_telemetry_in_tx(
+                    tx.conn(),
+                    &existing.collection_id,
+                    &merged_telemetry,
+                )
+                .await?;
+            }
+            return Ok(FeedMergeOutcome {
+                local_id: existing.collection_id,
+                effective_url: existing.feed_url,
                 url_changed: false,
                 deferred_url_collision: false,
             });
         }
 
-        let target_active = if config_newer { fs.is_active } else { existing.is_active };
         let target_include_shorts =
             if config_newer { fs.include_shorts } else { existing.include_shorts };
         let target_fetch_full_content =
             if config_newer { fs.fetch_full_content } else { existing.fetch_full_content };
         let apply_podcast_settings = config_newer && fs.has_podcast_settings();
         let incoming_podcast_settings = fs.sanitized_podcast_settings();
-        let raw_incoming_feed_title =
-            fs.feed_title.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let title_healed_from_older = !config_newer
-            && (target_feed_title != existing.feed_title.as_deref() || entry_title_diverged);
-        let target_is_real_title = target_feed_title
-            .is_some_and(|t| !is_sync_placeholder_feed_title(Some(t), target_feed_url));
-        let preserved_real_over_newer_placeholder = config_newer
-            && target_is_real_title
-            && (incoming_clean_title != target_feed_title
-                || raw_incoming_feed_title
-                    .is_some_and(|r| is_sync_placeholder_feed_title(Some(r), target_feed_url)));
+
         // Advance HLC when healing/guarding a placeholder title out-of-LWW-order so every peer
         // (including legacy peers holding the poisoned URL at `existing.hlc` or `fields.fs_hlc`)
         // converges to the healed title. Do not advance on a deferred URL collision.
-        let minted_hlc = if !deferred_url_collision
-            && (title_healed_from_older || preserved_real_over_newer_placeholder)
-        {
+        let minted_hlc = if title_outcome.needs_heal_hlc_bump {
             let now_ms = now.timestamp_millis();
             tx.witness_hlc(&existing.hlc, now_ms).await?;
             tx.witness_hlc(&fields.fs_hlc, now_ms).await?;
@@ -637,13 +627,6 @@ impl SyncRepo<'_> {
             existing.hlc.as_str()
         };
         let target_hlc = minted_hlc.as_deref().unwrap_or(fallback_hlc);
-        let clear_stale_errors = apply_url_change
-            || (config_newer
-                && !existing.is_active
-                && target_active
-                && !poll_newer
-                && fields.clean_err.is_none());
-        let clear_stale_polled = apply_url_change;
         sqlx::query(
             "UPDATE feed_sources
              SET feed_url = ?,
@@ -663,11 +646,11 @@ impl SyncRepo<'_> {
                  include_filter = CASE WHEN ? THEN ? ELSE include_filter END,
                  exclude_filter = CASE WHEN ? THEN ? ELSE exclude_filter END,
                  min_duration_secs = CASE WHEN ? THEN ? ELSE min_duration_secs END,
-                 last_polled_at = CASE WHEN ? THEN NULL ELSE last_polled_at END,
-                 last_polled_by = CASE WHEN ? THEN NULL ELSE last_polled_by END,
-                 last_error = CASE WHEN ? THEN NULL ELSE last_error END,
-                 last_error_by = CASE WHEN ? THEN NULL ELSE last_error_by END,
-                 consecutive_failures = CASE WHEN ? THEN 0 ELSE consecutive_failures END,
+                 last_polled_at = ?,
+                 last_polled_by = ?,
+                 last_error = ?,
+                 last_error_by = ?,
+                 consecutive_failures = ?,
                  hlc = ?
              WHERE collection_id = ?",
         )
@@ -700,11 +683,11 @@ impl SyncRepo<'_> {
         .bind(&incoming_podcast_settings.exclude_filter)
         .bind(apply_podcast_settings)
         .bind(incoming_podcast_settings.min_duration_secs)
-        .bind(clear_stale_polled)
-        .bind(clear_stale_polled)
-        .bind(clear_stale_errors)
-        .bind(clear_stale_errors)
-        .bind(clear_stale_errors)
+        .bind(merged_telemetry.last_polled_at)
+        .bind(merged_telemetry.last_polled_by.as_deref())
+        .bind(merged_telemetry.last_error.as_deref())
+        .bind(merged_telemetry.last_error_by.as_deref())
+        .bind(merged_telemetry.consecutive_failures)
         .bind(target_hlc)
         .bind(&existing.collection_id)
         .execute(tx.conn())
@@ -764,10 +747,11 @@ impl SyncRepo<'_> {
         let target_entry_hlc = if deferred_url_collision {
             existing.hlc.as_str()
         } else if minted_hlc.is_some() || config_newer || kind_mismatch {
-            fields.entry_hlc.as_str().max(target_hlc)
+            max_hlc(&fields.entry_hlc, target_hlc)
         } else {
             fields.entry_hlc.as_str()
         };
+        let final_entry_hlc = max_hlc(&existing.entry_hlc, target_entry_hlc);
         sqlx::query(
             "UPDATE entries
              SET kind = ?,
@@ -781,7 +765,7 @@ impl SyncRepo<'_> {
                      ELSE COALESCE(thumbnail_url, ?)
                  END,
                  updated_at = ?,
-                 hlc = CASE WHEN ? > hlc THEN ? ELSE hlc END
+                 hlc = ?
              WHERE id = ?",
         )
         .bind(target_kind)
@@ -799,12 +783,12 @@ impl SyncRepo<'_> {
         .bind(fields.clean_thumb)
         .bind(fields.clean_thumb)
         .bind(now)
-        .bind(target_entry_hlc)
-        .bind(target_entry_hlc)
+        .bind(final_entry_hlc)
         .bind(&existing.collection_id)
         .execute(tx.conn())
         .await?;
-        Ok(FeedConfigMergeOutcome {
+        Ok(FeedMergeOutcome {
+            local_id: existing.collection_id,
             effective_url: target_feed_url.to_owned(),
             url_changed: apply_url_change,
             deferred_url_collision,
@@ -1282,7 +1266,7 @@ impl SyncRepo<'_> {
             .await?
         };
 
-        let max_inc_hlc = state_hlc_opt.map_or(entry_hlc, |sh| sh.max(entry_hlc));
+        let max_inc_hlc = state_hlc_opt.map_or(entry_hlc, |sh| max_hlc(sh, entry_hlc));
         let rec_id = rec.id.trim();
         let det_manual_id = deterministic_entity_uuid("item", &nat_manual);
         let exact_suffix = format!("\0{item_url}");
@@ -1315,13 +1299,16 @@ impl SyncRepo<'_> {
             return Ok(ItemTombstoneAction::Allow);
         }
         // Suppress item resurrection; if pure reader item with no catalog metadata, skip entirely
-        if rec
-            .identifiers
-            .iter()
-            .all(|id| matches!(id.scheme.as_str(), "url" | "arxiv" | "feed_guid"))
-            && rec.release_year.is_none()
-            && has_only_inbox_metadata(rec.metadata.as_ref())
-        {
+        let metadata_keys: Option<Vec<&str>> = match rec.metadata.as_ref() {
+            None => Some(Vec::new()),
+            Some(serde_json::Value::Object(obj)) => Some(obj.keys().map(String::as_str).collect()),
+            Some(_) => None,
+        };
+        let ident_schemes: Vec<&str> =
+            rec.identifiers.iter().map(|id| id.scheme.as_str()).collect();
+        if metadata_keys.is_some_and(|keys| {
+            is_pure_inbox_record(rec.kind, rec.release_year, &keys, &ident_schemes)
+        }) {
             Ok(ItemTombstoneAction::SkipEntry)
         } else {
             Ok(ItemTombstoneAction::SuppressPayload)
@@ -1420,11 +1407,8 @@ impl SyncRepo<'_> {
         let merged_html = existing_content.as_ref().map_or_else(
             || prep.clean_html.clone(),
             |ex| {
-                roche_core::crdt::pick_richer_text(
-                    ex.content_html.as_deref(),
-                    prep.clean_html.as_deref(),
-                )
-                .map(str::to_owned)
+                pick_richer_text(ex.content_html.as_deref(), prep.clean_html.as_deref())
+                    .map(str::to_owned)
             },
         );
         let merged_ct = match &existing_content {
@@ -1558,7 +1542,13 @@ impl SyncRepo<'_> {
         st_hlc: &str,
         now: DateTime<Utc>,
     ) -> Result<bool> {
-        let clamped_prog = if st.progress.is_finite() { st.progress.clamp(0.0, 1.0) } else { 0.0 };
+        let inc_snap = EntryStateSnapshot {
+            inbox_state: st.inbox_state,
+            read_at: st.read_at,
+            progress: st.progress,
+            interaction_updated_at: st.interaction_updated_at,
+            hlc: st_hlc.to_owned(),
+        };
         let existing_state: Option<EntryStateRow> = sqlx::query_as(
             "SELECT inbox_state, read_at, progress, interaction_updated_at, hlc
              FROM entry_state WHERE entry_id = ?",
@@ -1568,21 +1558,14 @@ impl SyncRepo<'_> {
         .await?;
 
         if let Some(existing) = existing_state {
-            let ex_snap = roche_core::crdt::EntryStateSnapshot {
+            let ex_snap = EntryStateSnapshot {
                 inbox_state: existing.inbox_state,
                 read_at: existing.read_at,
                 progress: existing.progress,
                 interaction_updated_at: existing.interaction_updated_at,
                 hlc: existing.hlc.clone(),
             };
-            let inc_snap = roche_core::crdt::EntryStateSnapshot {
-                inbox_state: st.inbox_state,
-                read_at: st.read_at,
-                progress: clamped_prog,
-                interaction_updated_at: st.interaction_updated_at,
-                hlc: st_hlc.to_owned(),
-            };
-            let next = roche_core::crdt::resolve_merged_entry_state(&ex_snap, &inc_snap, now);
+            let next = resolve_merged_entry_state(&ex_snap, &inc_snap, now);
             if next.inbox_state != existing.inbox_state
                 || next.read_at != existing.read_at
                 || (next.progress - existing.progress).abs() > f64::EPSILON
@@ -1612,28 +1595,21 @@ impl SyncRepo<'_> {
             return Ok(false);
         }
 
+        let normalized = normalize_incoming_entry_state(&inc_snap, now);
         let was_new_inbox_item =
-            matches!(st.inbox_state, InboxState::Unread | InboxState::Dismissed);
-        let inter_ts = clamp_incoming_timestamp_opt(st.interaction_updated_at, now)
-            .map(|ts| ts.trunc_subsecs(3));
-        let inc_read_at = clamp_incoming_timestamp_opt(st.read_at, now);
-        let read_at = if st.inbox_state == InboxState::Dismissed {
-            inc_read_at.or(inter_ts).or(Some(now))
-        } else {
-            inc_read_at
-        };
+            matches!(normalized.inbox_state, InboxState::Unread | InboxState::Dismissed);
         sqlx::query(
             "INSERT INTO entry_state
              (entry_id, inbox_state, read_at, progress, interaction_updated_at, updated_at, hlc)
              VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(target_id)
-        .bind(st.inbox_state)
-        .bind(read_at)
-        .bind(clamped_prog)
-        .bind(inter_ts)
+        .bind(normalized.inbox_state)
+        .bind(normalized.read_at)
+        .bind(normalized.progress)
+        .bind(normalized.interaction_updated_at)
         .bind(now)
-        .bind(st_hlc)
+        .bind(&normalized.hlc)
         .execute(&mut *tx)
         .await?;
         Ok(was_new_inbox_item)
@@ -1646,7 +1622,7 @@ impl SyncRepo<'_> {
     ) -> Result<Option<String>> {
         for ident in idents {
             let scheme = crate::db::normalize_identifier_scheme(&ident.scheme);
-            if scheme.is_empty() || matches!(scheme.as_str(), "url" | "feed_url" | "tag" | "slug") {
+            if scheme.is_empty() || scheme == "url" || is_reserved_sync_ident_scheme(&scheme) {
                 continue;
             }
             let val = crate::db::normalize_identifier_value(kind, &scheme, &ident.value);
@@ -1682,8 +1658,8 @@ impl SyncRepo<'_> {
             return Ok(false);
         };
 
-        let inc_newer = lww_incoming_wins(target.entry_hlc, &existing.hlc);
-        let (merged, changed, authority) = compute_merged_entry_row(&existing, prep, target);
+        let (merged, changed, authority, content_incoming_wins) =
+            compute_merged_entry_row(&existing, prep, target);
         if changed {
             let merged_url_match_key =
                 merged.url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
@@ -1748,12 +1724,10 @@ impl SyncRepo<'_> {
 
         for ident in idents {
             let scheme = crate::db::normalize_identifier_scheme(&ident.scheme);
-            if matches!(scheme.as_str(), "slug" | "tag" | "feed_url") {
+            if is_reserved_sync_ident_scheme(&scheme) {
                 continue;
             }
-            if matches!(authority, EditMergeAuthority::ExistingEdit | EditMergeAuthority::EqualEdit)
-                && matches!(scheme.as_str(), "doi" | "isbn" | "arxiv" | "url")
-            {
+            if authority == EditMergeAuthority::ExistingEdit && is_editable_ident_scheme(&scheme) {
                 continue;
             }
             let val = crate::db::normalize_identifier_value(merged.kind, &scheme, &ident.value);
@@ -1762,16 +1736,8 @@ impl SyncRepo<'_> {
             }
             entries_core::upsert_entry_identifier_in_tx(tx, existing_id, &scheme, &val).await?;
         }
-        Ok(inc_newer || authority == EditMergeAuthority::IncomingEdit)
+        Ok(content_incoming_wins)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EditMergeAuthority {
-    IncomingEdit,
-    ExistingEdit,
-    EqualEdit,
-    Unedited,
 }
 
 fn build_inserted_item_candidate(
@@ -1806,152 +1772,73 @@ fn build_inserted_item_candidate(
     ))
 }
 
-#[allow(clippy::too_many_lines)]
 fn compute_merged_entry_row(
     existing: &ExistingEntryRow,
     prep: &PreparedSyncEntry,
     target: &WorkMergeTarget<'_>,
-) -> (ExistingEntryRow, bool, EditMergeAuthority) {
+) -> (ExistingEntryRow, bool, EditMergeAuthority, bool) {
     let rec = &prep.record;
-    let inc_newer = lww_incoming_wins(target.entry_hlc, &existing.hlc);
-    let ex_edit = roche_core::crdt::extract_entry_edited_hlc(&existing.metadata_json);
-    let inc_edit = roche_core::crdt::extract_entry_edited_hlc_from_value(rec.metadata.as_ref());
-    let authority = match (ex_edit.as_deref(), inc_edit) {
-        (Some(ex_e), Some(inc_e)) if inc_e > ex_e => EditMergeAuthority::IncomingEdit,
-        (None, Some(_)) => EditMergeAuthority::IncomingEdit,
-        (Some(ex_e), Some(inc_e)) if ex_e > inc_e => EditMergeAuthority::ExistingEdit,
-        (Some(_), None) => EditMergeAuthority::ExistingEdit,
-        (Some(_), Some(_)) => EditMergeAuthority::EqualEdit,
-        (None, None) => EditMergeAuthority::Unedited,
+    let ex_creators: Vec<String> =
+        serde_json::from_str(&existing.creators_json).unwrap_or_default();
+    let ex_snap = EntryBibliographicSnapshot {
+        kind: existing.kind,
+        title: existing.title.clone(),
+        creators: ex_creators,
+        url: existing.url.clone(),
+        published_at: existing.published_at,
+        release_year: existing.release_year,
+        summary: existing.summary.clone(),
+        thumbnail_url: existing.thumbnail_url.clone(),
+        edited_hlc: extract_entry_edited_hlc(&existing.metadata_json),
+        hlc: existing.hlc.clone(),
     };
-
-    let clean_creators: Vec<String> =
-        rec.creators.iter().map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect();
-    let inc_creators_json =
-        serde_json::to_string(&clean_creators).unwrap_or_else(|_| "[]".to_owned());
-    let clean_inc_url = rec.url.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let clamped_published =
-        rec.published_at.map(|ts| clamp_incoming_upper_timestamp(ts, target.now));
-
-    let (kind, title, creators_json, url, published_at, release_year, summary, thumbnail_url) =
-        match authority {
-            EditMergeAuthority::IncomingEdit => {
-                let next_kind = if existing.kind != EntryKind::Collection
-                    && target.target_kind != EntryKind::Collection
-                {
-                    target.target_kind
-                } else {
-                    existing.kind
-                };
-                let next_year = rec.release_year.or_else(|| clamped_published.map(|dt| dt.year()));
-                (
-                    next_kind,
-                    target.final_title.to_owned(),
-                    inc_creators_json,
-                    clean_inc_url.map(str::to_owned),
-                    clamped_published,
-                    next_year,
-                    prep.clean_summary.clone(),
-                    prep.clean_thumb.clone().or_else(|| existing.thumbnail_url.clone()),
-                )
-            }
-            EditMergeAuthority::ExistingEdit | EditMergeAuthority::EqualEdit => (
-                existing.kind,
-                existing.title.clone(),
-                existing.creators_json.clone(),
-                existing.url.clone(),
-                existing.published_at,
-                existing.release_year,
-                existing.summary.clone(),
-                existing.thumbnail_url.clone(),
-            ),
-            EditMergeAuthority::Unedited => {
-                let next_kind = if inc_newer
-                    && existing.kind.is_reader_openable()
-                    && target.target_kind.is_reader_openable()
-                {
-                    target.target_kind
-                } else {
-                    existing.kind
-                };
-                let next_title = roche_core::crdt::compute_merged_entry_title(
-                    &existing.title,
-                    existing.url.as_deref(),
-                    rec.url.as_deref(),
-                    target.target_kind,
-                    target.final_title,
-                    inc_newer,
-                );
-                let next_creators =
-                    if (existing.creators_json == "[]" || inc_newer) && inc_creators_json != "[]" {
-                        inc_creators_json
-                    } else {
-                        existing.creators_json.clone()
-                    };
-                let next_url = if inc_newer && clean_inc_url.is_some() {
-                    clean_inc_url.map(str::to_owned)
-                } else {
-                    existing.url.clone().or_else(|| clean_inc_url.map(str::to_owned))
-                };
-                let next_published = existing.published_at.or(clamped_published);
-                let next_year = if inc_newer && rec.release_year.is_some() {
-                    rec.release_year
-                } else {
-                    existing.release_year.or(rec.release_year)
-                };
-                let next_summary = roche_core::crdt::pick_richer_text(
-                    existing.summary.as_deref(),
-                    prep.clean_summary.as_deref(),
-                )
-                .map(str::to_owned);
-                let next_thumb =
-                    existing.thumbnail_url.clone().or_else(|| prep.clean_thumb.clone());
-                (
-                    next_kind,
-                    next_title,
-                    next_creators,
-                    next_url,
-                    next_published,
-                    next_year,
-                    next_summary,
-                    next_thumb,
-                )
-            }
-        };
-
-    let metadata_json = roche_core::crdt::merge_entry_metadata_json(
+    let inc_snap = EntryBibliographicSnapshot {
+        kind: target.target_kind,
+        title: target.final_title.to_owned(),
+        creators: rec.creators.clone(),
+        url: rec.url.clone(),
+        published_at: rec.published_at,
+        release_year: rec.release_year,
+        summary: prep.clean_summary.clone(),
+        thumbnail_url: prep.clean_thumb.clone(),
+        edited_hlc: extract_entry_edited_hlc_from_value(rec.metadata.as_ref()).map(str::to_owned),
+        hlc: target.entry_hlc.to_owned(),
+    };
+    let merged = resolve_merged_entry_fields(&ex_snap, &inc_snap, target.now, true);
+    let creators_json = serde_json::to_string(&merged.creators).unwrap_or_else(|_| "[]".to_owned());
+    let metadata_json = merge_entry_metadata_json(
         &existing.metadata_json,
         rec.metadata.as_ref(),
-        inc_newer,
+        merged.metadata_incoming_wins,
     );
-    let hlc = if inc_newer { target.entry_hlc.to_owned() } else { existing.hlc.clone() };
 
-    let changed = kind != existing.kind
-        || title != existing.title
+    let changed = merged.kind != existing.kind
+        || merged.title != existing.title
         || creators_json != existing.creators_json
-        || url != existing.url
-        || published_at != existing.published_at
-        || release_year != existing.release_year
-        || summary != existing.summary
-        || thumbnail_url != existing.thumbnail_url
+        || merged.url != existing.url
+        || merged.published_at != existing.published_at
+        || merged.release_year != existing.release_year
+        || merged.summary != existing.summary
+        || merged.thumbnail_url != existing.thumbnail_url
         || metadata_json != existing.metadata_json
-        || hlc != existing.hlc;
+        || merged.hlc != existing.hlc;
 
     (
         ExistingEntryRow {
-            kind,
-            title,
+            kind: merged.kind,
+            title: merged.title,
             creators_json,
-            url,
-            published_at,
-            release_year,
-            summary,
-            thumbnail_url,
+            url: merged.url,
+            published_at: merged.published_at,
+            release_year: merged.release_year,
+            summary: merged.summary,
+            thumbnail_url: merged.thumbnail_url,
             metadata_json,
-            hlc,
+            hlc: merged.hlc,
         },
         changed,
-        authority,
+        merged.authority,
+        merged.content_incoming_wins,
     )
 }
 
@@ -1993,29 +1880,6 @@ fn resolve_work_hlcs(rec: &SyncEntryRecord, ctx: &MergeContext<'_>) -> (String, 
     (entry_hlc, state_hlc_opt)
 }
 
-fn has_only_inbox_metadata(meta: Option<&serde_json::Value>) -> bool {
-    let Some(val) = meta else {
-        return true;
-    };
-    let Some(obj) = val.as_object() else {
-        return false;
-    };
-    obj.keys().all(|k| {
-        matches!(
-            k.as_str(),
-            "chapters"
-                | "podcastindex_chapter_url"
-                | "podcastindex_transcript_url"
-                | "podcastindex_transcript_type"
-                | "enclosure_mime_type"
-                | "enclosure_file_size"
-                | "video_url"
-                | "played_duration_ms"
-                | "discussions"
-        )
-    })
-}
-
 async fn build_work_identifiers_in_tx(
     tx: &mut SqliteConnection,
     prep: &PreparedSyncEntry,
@@ -2025,12 +1889,7 @@ async fn build_work_identifiers_in_tx(
         .record
         .identifiers
         .iter()
-        .filter(|i| {
-            !matches!(
-                crate::db::normalize_identifier_scheme(&i.scheme).as_str(),
-                "slug" | "tag" | "feed_url"
-            )
-        })
+        .filter(|i| !is_reserved_sync_ident_scheme(&i.scheme))
         .cloned()
         .collect();
     for ident in &mut idents {
@@ -2056,8 +1915,7 @@ async fn build_work_identifiers_in_tx(
     // Only auto-derive `arxiv` from URL for unedited records; explicit user edits carry the
     // authoritative `identifiers` list so deleting an `arxiv` ID never resurrects on sync.
     let is_incoming_edited =
-        roche_core::crdt::extract_entry_edited_hlc_from_value(prep.record.metadata.as_ref())
-            .is_some();
+        extract_entry_edited_hlc_from_value(prep.record.metadata.as_ref()).is_some();
     if !is_incoming_edited
         && let Some(ref aid) = prep.arxiv_id
         && !idents.iter().any(|i| crate::db::normalize_identifier_scheme(&i.scheme) == "arxiv")

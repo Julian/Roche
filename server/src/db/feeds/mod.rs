@@ -1745,6 +1745,15 @@ impl<'a> FeedRepo<'a> {
         feed_id: &str,
         now: DateTime<Utc>,
     ) -> std::result::Result<(), sqlx::Error> {
+        Self::delete_feed_preserving_history_at_hlc_in_tx(tx, feed_id, now, None).await
+    }
+
+    pub(crate) async fn delete_feed_preserving_history_at_hlc_in_tx(
+        tx: &mut WriteTx<'_>,
+        feed_id: &str,
+        now: DateTime<Utc>,
+        sync_tombstone: Option<(&str, DateTime<Utc>)>,
+    ) -> std::result::Result<(), sqlx::Error> {
         let member_rows: Vec<(String, bool)> = sqlx::query_as(
             "SELECT ce.entry_id,
                     EXISTS (
@@ -1771,9 +1780,14 @@ impl<'a> FeedRepo<'a> {
                 .execute(tx.conn())
                 .await?;
             } else {
-                let _ =
-                    ItemRepo::delete_inbox_item_preserving_history_in_tx(tx, &entry_id, false, now)
-                        .await?;
+                let _ = ItemRepo::delete_inbox_item_preserving_history_at_hlc_in_tx(
+                    tx,
+                    &entry_id,
+                    false,
+                    now,
+                    sync_tombstone,
+                )
+                .await?;
             }
         }
 

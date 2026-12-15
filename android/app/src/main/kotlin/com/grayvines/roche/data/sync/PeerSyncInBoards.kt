@@ -3,9 +3,8 @@ package com.grayvines.roche.data.sync
 import com.grayvines.roche.core.TOMBSTONE_TYPE_BOARD
 import com.grayvines.roche.core.boardNaturalKey
 import com.grayvines.roche.core.clampIncomingTimestampIso
-import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.deterministicBoardId
-import com.grayvines.roche.core.isHttpOrHttpsUrl
+import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.maxHlc
 import com.grayvines.roche.core.newerIsoTimestamp
 import com.grayvines.roche.core.parseIsoInstant
@@ -21,14 +20,19 @@ import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.SyncBoardDto
 import com.grayvines.roche.data.remote.SyncBoardItemDto
 import com.grayvines.roche.data.remote.SyncBoardItemStateDto
-import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import uniffi.roche_core_ffi.FfiBoardItemStateSnapshot
+import uniffi.roche_core_ffi.FfiPollTelemetrySnapshot
+import uniffi.roche_core_ffi.FfiValidatedBoardSource
+import uniffi.roche_core_ffi.boardValidateSourceConfig
 import uniffi.roche_core_ffi.crdtResolveMergedBoardItemState
+import uniffi.roche_core_ffi.crdtResolveMergedPollTelemetry
 import uniffi.roche_core_ffi.crdtTombstoneBeatsRecord
+import uniffi.roche_core_ffi.hlcClampIncomingTimestampIso
+import uniffi.roche_core_ffi.hlcCompare
 
 internal suspend fun applyBoardTombstoneInTx(
     txCtx: SyncTransactionContext,
@@ -48,7 +52,8 @@ private suspend fun resolveBoardTombstoneTarget(
     dao: RocheDao,
     rawKey: String,
 ): Pair<String, BoardEntity?> {
-    val parts = rawKey.split('\u0000')
+    val trimmed = rawKey.trim()
+    val parts = trimmed.split('\u0000')
     return if (parts.size == 2) {
         val adapter = parts[0].trim().lowercase(Locale.ROOT)
         val sourceKey = parts[1].trim().lowercase(Locale.ROOT)
@@ -56,9 +61,12 @@ private suspend fun resolveBoardTombstoneTarget(
         val match =
             dao.getBoardBySourceKey(adapter, sourceKey)
                 ?: dao.getBoardById(deterministicBoardId(adapter, sourceKey))
-        canonKey to match
+        val recordKey = match?.let { boardNaturalKey(it.adapterType, it.sourceKey) } ?: canonKey
+        recordKey to match
     } else {
-        rawKey to dao.getBoardById(rawKey)
+        val match = dao.getBoardById(trimmed)
+        val recordKey = match?.let { boardNaturalKey(it.adapterType, it.sourceKey) } ?: trimmed
+        recordKey to match
     }
 }
 
@@ -100,6 +108,20 @@ private suspend fun mergeBoardListInTx(
     return remap
 }
 
+private data class BoardMergeInput(
+    val targetId: String,
+    val validated: FfiValidatedBoardSource,
+    val dto: SyncBoardDto,
+    val configHlc: String,
+    val incomingSnapHlc: String,
+    val shouldReplaceSnapshot: Boolean,
+    val safeCreatedAt: String,
+    val safeUpdatedAt: String,
+    val safeSnapshotFetchedAt: String?,
+    val nowIso: String,
+    val nowMs: Long,
+)
+
 private suspend fun mergeSingleIncomingBoardInTx(
     txCtx: SyncTransactionContext,
     dto: SyncBoardDto,
@@ -107,29 +129,64 @@ private suspend fun mergeSingleIncomingBoardInTx(
     existingByNatKey: MutableMap<String, BoardEntity>,
     remap: MutableMap<String, String>,
 ) {
-    val adapterType = BoardAdapterType.fromWireValue(dto.adapterType)?.wireValue ?: return
-    val sourceKey = dto.sourceKey.trim().lowercase(Locale.ROOT)
-    val sourceUrl = dto.sourceUrl.trim()
-    if (sourceKey.isEmpty() || sourceUrl.isEmpty() || !isHttpOrHttpsUrl(sourceUrl)) return
+    val validated =
+        boardValidateSourceConfig(
+            adapterType = dto.adapterType,
+            sourceKey = dto.sourceKey,
+            sourceUrl = dto.sourceUrl,
+            sourceConfigJson = dto.sourceConfigJson,
+        ) ?: return
 
-    val natKey = boardNaturalKey(adapterType, sourceKey)
-    val incomingId = dto.id.trim().ifEmpty { deterministicBoardId(adapterType, sourceKey) }
-    val configHlc = txCtx.resolveHlc(dto.hlc, dto.updatedAt ?: dto.createdAt)
-    val boardKeys = listOf(natKey, incomingId).distinct()
+    val natKey = boardNaturalKey(validated.adapterType, validated.sourceKey)
+    val detId = validated.deterministicBoardId
+    val rawId = dto.id.trim()
+    val configHlc =
+        txCtx.resolveHlc(
+            dto.hlc,
+            hlcClampIncomingTimestampIso(dto.updatedAt ?: dto.createdAt, txCtx.nowMs),
+        )
+    val boardKeys = listOf(natKey, detId, rawId).filter { it.isNotEmpty() }.distinct()
     if (txCtx.isSuppressedByAnyTombstone(TOMBSTONE_TYPE_BOARD, boardKeys, configHlc)) {
         return
     }
 
-    val existing = existingByNatKey[natKey] ?: existingById[incomingId]
-    val targetId = existing?.id ?: incomingId
-    if (targetId != incomingId) {
-        remap[incomingId] = targetId
+    val existing =
+        existingByNatKey[natKey]
+            ?: existingById[detId]
+            ?: rawId.takeIf { it.isNotEmpty() }?.let { existingById[it] }
+    val targetId = existing?.id ?: detId
+    recordBoardIdRemaps(remap, rawId, detId, targetId)
+
+    val mergeInput = buildBoardMergeInput(txCtx, targetId, validated, dto, existing, configHlc)
+    val mergedBoard = buildMergedBoardEntity(existing, mergeInput)
+    txCtx.dao.upsertBoard(mergedBoard)
+    existingById[targetId] = mergedBoard
+    existingByNatKey[boardNaturalKey(mergedBoard.adapterType, mergedBoard.sourceKey)] = mergedBoard
+
+    if (mergeInput.shouldReplaceSnapshot && dto.snapshotItems != null) {
+        val fetchedAt = mergedBoard.snapshotFetchedAt?.takeIf { it.isNotBlank() } ?: txCtx.nowIso
+        val itemEntities =
+            mapIncomingBoardItems(targetId, dto.snapshotItems, fetchedAt, txCtx.nowMs)
+        txCtx.dao.replaceBoardItemsInTx(targetId, itemEntities, fetchedAt)
     }
+}
+
+private suspend fun buildBoardMergeInput(
+    txCtx: SyncTransactionContext,
+    targetId: String,
+    validated: FfiValidatedBoardSource,
+    dto: SyncBoardDto,
+    existing: BoardEntity?,
+    configHlc: String,
+): BoardMergeInput {
+    val safeCreatedAt = hlcClampIncomingTimestampIso(dto.createdAt, txCtx.nowMs) ?: txCtx.nowIso
+    val safeUpdatedAt = hlcClampIncomingTimestampIso(dto.updatedAt, txCtx.nowMs) ?: txCtx.nowIso
+    val safeSnapshotFetchedAt = hlcClampIncomingTimestampIso(dto.snapshotFetchedAt, txCtx.nowMs)
     val incomingSnapHlc =
         dto.snapshotHlc
             .trim()
             .takeIf { it.isNotEmpty() }
-            ?.let { raw -> txCtx.resolveHlc(raw, dto.snapshotFetchedAt) }
+            ?.let { raw -> txCtx.resolveHlc(raw, safeSnapshotFetchedAt ?: txCtx.nowIso) }
             .orEmpty()
     val shouldReplaceSnapshot =
         shouldReplaceBoardSnapshot(
@@ -139,27 +196,32 @@ private suspend fun mergeSingleIncomingBoardInTx(
             dto.snapshotItems,
             incomingSnapHlc,
         )
-    val mergedBoard =
-        buildMergedBoardEntity(
-            targetId = targetId,
-            adapterType = adapterType,
-            sourceKey = sourceKey,
-            sourceUrl = sourceUrl,
-            dto = dto,
-            existing = existing,
-            configHlc = configHlc,
-            incomingSnapHlc = incomingSnapHlc,
-            shouldReplaceSnapshot = shouldReplaceSnapshot,
-            nowIso = txCtx.nowIso,
-        )
-    txCtx.dao.upsertBoard(mergedBoard)
-    existingById[targetId] = mergedBoard
-    existingByNatKey[boardNaturalKey(mergedBoard.adapterType, mergedBoard.sourceKey)] = mergedBoard
+    return BoardMergeInput(
+        targetId = targetId,
+        validated = validated,
+        dto = dto,
+        configHlc = configHlc,
+        incomingSnapHlc = incomingSnapHlc,
+        shouldReplaceSnapshot = shouldReplaceSnapshot,
+        safeCreatedAt = safeCreatedAt,
+        safeUpdatedAt = safeUpdatedAt,
+        safeSnapshotFetchedAt = safeSnapshotFetchedAt,
+        nowIso = txCtx.nowIso,
+        nowMs = txCtx.nowMs,
+    )
+}
 
-    if (shouldReplaceSnapshot && dto.snapshotItems != null) {
-        val fetchedAt = mergedBoard.snapshotFetchedAt?.takeIf { it.isNotBlank() } ?: txCtx.nowIso
-        val itemEntities = mapIncomingBoardItems(targetId, dto.snapshotItems, fetchedAt)
-        txCtx.dao.replaceBoardItemsInTx(targetId, itemEntities, fetchedAt)
+private fun recordBoardIdRemaps(
+    remap: MutableMap<String, String>,
+    rawId: String,
+    detId: String,
+    targetId: String,
+) {
+    if (rawId.isNotEmpty() && rawId != targetId) {
+        remap[rawId] = targetId
+    }
+    if (detId != targetId) {
+        remap[detId] = targetId
     }
 }
 
@@ -173,12 +235,12 @@ private suspend fun shouldReplaceBoardSnapshot(
     if (incomingItems == null || incomingSnapHlc.isEmpty()) return false
     val existingSnapHlc = existing?.snapshotHlc.orEmpty()
     if (existingSnapHlc.isBlank()) return true
-    val cmp = compareHlc(incomingSnapHlc, existingSnapHlc)
+    val cmp = hlcCompare(incomingSnapHlc, existingSnapHlc)
     return cmp > 0 || cmp == 0 && dao.countBoardItems(targetId) == 0
 }
 
-private fun boardIncomingTelemetry(dto: SyncBoardDto): PollTelemetrySnapshot =
-    normalizePollTelemetry(
+private fun boardIncomingTelemetryFfi(dto: SyncBoardDto): FfiPollTelemetrySnapshot =
+    FfiPollTelemetrySnapshot(
         lastPolledAt = dto.lastPolledAt,
         lastPolledBy = dto.lastPolledBy,
         lastError = dto.lastError,
@@ -186,8 +248,8 @@ private fun boardIncomingTelemetry(dto: SyncBoardDto): PollTelemetrySnapshot =
         consecutiveFailures = dto.consecutiveFailures,
     )
 
-private fun boardExistingTelemetry(existing: BoardEntity): PollTelemetrySnapshot =
-    PollTelemetrySnapshot(
+private fun boardExistingTelemetryFfi(existing: BoardEntity): FfiPollTelemetrySnapshot =
+    FfiPollTelemetrySnapshot(
         lastPolledAt = existing.lastPolledAt,
         lastPolledBy = existing.lastPolledBy,
         lastError = existing.lastError,
@@ -195,69 +257,37 @@ private fun boardExistingTelemetry(existing: BoardEntity): PollTelemetrySnapshot
         consecutiveFailures = existing.consecutiveFailures,
     )
 
-private fun buildMergedBoardEntity(
-    targetId: String,
-    adapterType: String,
-    sourceKey: String,
-    sourceUrl: String,
-    dto: SyncBoardDto,
-    existing: BoardEntity?,
-    configHlc: String,
-    incomingSnapHlc: String,
-    shouldReplaceSnapshot: Boolean,
-    nowIso: String,
-): BoardEntity =
+private fun buildMergedBoardEntity(existing: BoardEntity?, input: BoardMergeInput): BoardEntity =
     if (existing == null) {
-        buildNewBoardEntity(
-            targetId = targetId,
-            adapterType = adapterType,
-            sourceKey = sourceKey,
-            sourceUrl = sourceUrl,
-            dto = dto,
-            configHlc = configHlc,
-            incomingSnapHlc = incomingSnapHlc,
-            shouldReplaceSnapshot = shouldReplaceSnapshot,
-            nowIso = nowIso,
-        )
+        buildNewBoardEntity(input)
     } else {
-        mergeExistingBoardEntity(
-            existing = existing,
-            adapterType = adapterType,
-            sourceKey = sourceKey,
-            sourceUrl = sourceUrl,
-            dto = dto,
-            configHlc = configHlc,
-            incomingSnapHlc = incomingSnapHlc,
-            shouldReplaceSnapshot = shouldReplaceSnapshot,
-            nowIso = nowIso,
-        )
+        mergeExistingBoardEntity(existing, input)
     }
 
-private fun buildNewBoardEntity(
-    targetId: String,
-    adapterType: String,
-    sourceKey: String,
-    sourceUrl: String,
-    dto: SyncBoardDto,
-    configHlc: String,
-    incomingSnapHlc: String,
-    shouldReplaceSnapshot: Boolean,
-    nowIso: String,
-): BoardEntity {
-    val telemetry = boardIncomingTelemetry(dto)
+private fun buildNewBoardEntity(input: BoardMergeInput): BoardEntity {
+    val dto = input.dto
+    val validated = input.validated
+    val telemetry =
+        normalizePollTelemetry(
+            lastPolledAt = hlcClampIncomingTimestampIso(dto.lastPolledAt, input.nowMs),
+            lastPolledBy = dto.lastPolledBy,
+            lastError = dto.lastError,
+            lastErrorBy = dto.lastErrorBy,
+            consecutiveFailures = dto.consecutiveFailures,
+        )
     val snapshotFetchedAt =
-        if (shouldReplaceSnapshot) {
-            dto.snapshotFetchedAt?.trim()?.takeIf { it.isNotEmpty() } ?: nowIso
+        if (input.shouldReplaceSnapshot) {
+            input.safeSnapshotFetchedAt ?: input.nowIso
         } else {
             null
         }
     return BoardEntity(
-        id = targetId,
-        adapterType = adapterType,
-        sourceKey = sourceKey,
-        sourceUrl = sourceUrl,
-        sourceConfigJson = dto.sourceConfigJson.trim().ifEmpty { "{}" },
-        title = dto.title.trim().ifEmpty { sourceKey },
+        id = input.targetId,
+        adapterType = validated.adapterType,
+        sourceKey = validated.sourceKey,
+        sourceUrl = validated.sourceUrl,
+        sourceConfigJson = validated.sourceConfigJson,
+        title = dto.title.trim().ifEmpty { validated.defaultTitle },
         orderMode = BoardOrderMode.fromWireValue(dto.orderMode).wireValue,
         pollInterval = dto.pollInterval.coerceAtLeast(1),
         isActive = dto.isActive,
@@ -267,51 +297,46 @@ private fun buildNewBoardEntity(
         lastErrorBy = telemetry.lastErrorBy,
         consecutiveFailures = telemetry.consecutiveFailures,
         snapshotFetchedAt = snapshotFetchedAt,
-        snapshotHlc = if (shouldReplaceSnapshot) incomingSnapHlc else "",
-        createdAt = dto.createdAt?.trim()?.takeIf { it.isNotEmpty() } ?: nowIso,
-        updatedAt = dto.updatedAt?.trim()?.takeIf { it.isNotEmpty() } ?: nowIso,
-        hlc = configHlc,
+        snapshotHlc = if (input.shouldReplaceSnapshot) input.incomingSnapHlc else "",
+        createdAt = input.safeCreatedAt,
+        updatedAt = input.safeUpdatedAt,
+        hlc = input.configHlc,
         isLocalDirty = false,
         isSnapshotDirty = false,
     )
 }
 
-private fun mergeExistingBoardEntity(
-    existing: BoardEntity,
-    adapterType: String,
-    sourceKey: String,
-    sourceUrl: String,
-    dto: SyncBoardDto,
-    configHlc: String,
-    incomingSnapHlc: String,
-    shouldReplaceSnapshot: Boolean,
-    nowIso: String,
-): BoardEntity {
-    val configWins = shouldIncomingWinHlc(configHlc, existing.hlc, existing.isLocalDirty)
+private fun mergeExistingBoardEntity(existing: BoardEntity, input: BoardMergeInput): BoardEntity {
+    val dto = input.dto
+    val validated = input.validated
+    val configWins = shouldIncomingWinHlc(input.configHlc, existing.hlc, existing.isLocalDirty)
+    val unarchived = !existing.isActive && dto.isActive
     val telemetry =
-        mergeSameSourcePollTelemetry(
-            existing = boardExistingTelemetry(existing),
-            incoming = boardIncomingTelemetry(dto),
+        crdtResolveMergedPollTelemetry(
+            existing = boardExistingTelemetryFfi(existing),
+            incoming = boardIncomingTelemetryFfi(dto),
+            nowMs = input.nowMs,
             configWins = configWins,
-            existingIsActive = existing.isActive,
-            incomingIsActive = dto.isActive,
+            urlChanged = false,
+            unarchived = unarchived,
         )
     val baseConfig =
         if (configWins) {
             mergeBoardConfigFields(
                 existing = existing,
                 sameSourceIdentity =
-                    existing.adapterType == adapterType && existing.sourceKey == sourceKey,
-                sourceUrl = sourceUrl,
+                    existing.adapterType == validated.adapterType &&
+                        existing.sourceKey == validated.sourceKey,
+                validated = validated,
                 dto = dto,
-                nowIso = nowIso,
+                safeUpdatedAt = input.safeUpdatedAt,
             )
         } else {
             existing
         }
     val nextSnapFetchedAt =
-        if (shouldReplaceSnapshot) {
-            dto.snapshotFetchedAt?.trim()?.takeIf { it.isNotEmpty() } ?: nowIso
+        if (input.shouldReplaceSnapshot) {
+            input.safeSnapshotFetchedAt ?: input.nowIso
         } else {
             existing.snapshotFetchedAt
         }
@@ -322,26 +347,23 @@ private fun mergeExistingBoardEntity(
         lastErrorBy = telemetry.lastErrorBy,
         consecutiveFailures = telemetry.consecutiveFailures,
         snapshotFetchedAt = nextSnapFetchedAt,
-        snapshotHlc = if (shouldReplaceSnapshot) incomingSnapHlc else existing.snapshotHlc,
-        hlc = maxHlc(configHlc, existing.hlc),
-        isSnapshotDirty = !shouldReplaceSnapshot && existing.isSnapshotDirty,
+        snapshotHlc =
+            if (input.shouldReplaceSnapshot) input.incomingSnapHlc else existing.snapshotHlc,
+        hlc = maxHlc(input.configHlc, existing.hlc),
+        isSnapshotDirty = !input.shouldReplaceSnapshot && existing.isSnapshotDirty,
     )
 }
 
 private fun mergeBoardConfigFields(
     existing: BoardEntity,
     sameSourceIdentity: Boolean,
-    sourceUrl: String,
+    validated: FfiValidatedBoardSource,
     dto: SyncBoardDto,
-    nowIso: String,
+    safeUpdatedAt: String,
 ): BoardEntity {
-    val nextSourceUrl = if (sameSourceIdentity) sourceUrl else existing.sourceUrl
+    val nextSourceUrl = if (sameSourceIdentity) validated.sourceUrl else existing.sourceUrl
     val nextConfigJson =
-        if (sameSourceIdentity) {
-            dto.sourceConfigJson.trim().ifEmpty { "{}" }
-        } else {
-            existing.sourceConfigJson
-        }
+        if (sameSourceIdentity) validated.sourceConfigJson else existing.sourceConfigJson
     return existing.copy(
         sourceUrl = nextSourceUrl,
         sourceConfigJson = nextConfigJson,
@@ -349,7 +371,7 @@ private fun mergeBoardConfigFields(
         orderMode = BoardOrderMode.fromWireValue(dto.orderMode).wireValue,
         pollInterval = dto.pollInterval.coerceAtLeast(1),
         isActive = dto.isActive,
-        updatedAt = dto.updatedAt?.trim()?.takeIf { it.isNotEmpty() } ?: nowIso,
+        updatedAt = safeUpdatedAt,
         isLocalDirty = false,
     )
 }
@@ -358,31 +380,35 @@ private fun mapIncomingBoardItems(
     boardId: String,
     incoming: List<SyncBoardItemDto>,
     defaultFetchedAt: String,
+    nowMs: Long,
 ): List<BoardItemEntity> =
     incoming
         .asSequence()
         .filter { item ->
-            item.externalId.isNotBlank() && item.title.isNotBlank() && isHttpOrHttpsUrl(item.url)
+            item.externalId.isNotBlank() && item.title.isNotBlank() && isSyncablePublicUrl(item.url)
         }
-        .sortedBy { it.rank.coerceAtLeast(1) }
         .distinctBy { it.externalId.trim() }
         .mapIndexed { idx, item ->
+            val effectiveRank = if (item.rank >= 1) item.rank else idx + 1
+            val safePublishedAt = hlcClampIncomingTimestampIso(item.publishedAt, nowMs)
+            val safeFetchedAt =
+                hlcClampIncomingTimestampIso(item.fetchedAt, nowMs) ?: defaultFetchedAt
             BoardItemEntity(
                 boardId = boardId,
                 externalId = item.externalId.trim(),
-                rank = idx + 1,
+                rank = effectiveRank,
                 title = item.title.trim(),
                 url = item.url.trim(),
-                discussionUrl = item.discussionUrl?.trim()?.takeIf(::isHttpOrHttpsUrl),
+                discussionUrl = item.discussionUrl?.trim()?.takeIf(::isSyncablePublicUrl),
                 author = item.author?.trim()?.takeIf { it.isNotEmpty() },
                 domain = item.domain?.trim()?.takeIf { it.isNotEmpty() },
-                publishedAt = item.publishedAt?.trim()?.takeIf { it.isNotEmpty() },
+                publishedAt = safePublishedAt,
                 score = item.score,
                 commentCount = item.commentCount,
                 summary = item.summary?.take(MAX_SQLITE_SUMMARY_CHARS),
                 selfTextHtml = item.selfTextHtml?.take(MAX_SQLITE_HTML_CHARS),
                 metadataJson = item.metadataJson.ifBlank { "{}" },
-                fetchedAt = item.fetchedAt.trim().ifEmpty { defaultFetchedAt },
+                fetchedAt = safeFetchedAt,
             )
         }
         .toList()
@@ -545,7 +571,7 @@ private fun mergeSingleBoardItemState(
     if (existing == null) {
         return merged.toEntity(boardId, externalId, isLocalDirty = false)
     }
-    val cmp = compareHlc(stateHlc, existing.hlc)
+    val cmp = hlcCompare(stateHlc, existing.hlc)
     return when {
         cmp > 0 -> merged.toEntity(boardId, externalId, isLocalDirty = false)
         cmp == 0 ->

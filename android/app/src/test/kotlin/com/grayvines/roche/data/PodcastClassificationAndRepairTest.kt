@@ -472,7 +472,8 @@ class PodcastClassificationAndRepairTest {
 
                 assertEquals("rss", dao.getFeedSourceById("f-rename")?.sourceType)
                 assertEquals("publication", dao.getEntryById("f-rename")?.kind)
-                assertEquals("Renamed Blog", dao.getEntryById("f-rename")?.title)
+                assertEquals("Old Title", dao.getFeedSourceById("f-rename")?.feedTitle)
+                assertEquals("Old Title", dao.getEntryById("f-rename")?.title)
                 assertEquals("article", dao.getEntryContentById("i-dur-bug")?.contentType)
                 assertNull(dao.getEntryContentById("i-dur-bug")?.audioUrl)
                 assertNull(dao.getEntryContentById("i-dur-bug")?.duration)

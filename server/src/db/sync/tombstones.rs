@@ -33,30 +33,58 @@ impl SyncRepo<'_> {
         hlc: &str,
     ) -> std::result::Result<(), sqlx::Error> {
         let recorded_at = crate::util::clock::now_utc();
-        sqlx::query(
-            "INSERT INTO sync_tombstones (entity_type, natural_key, deleted_at, hlc, recorded_at)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(entity_type, natural_key) DO UPDATE SET
-                 deleted_at = CASE
-                     WHEN excluded.hlc > sync_tombstones.hlc THEN excluded.deleted_at
-                     ELSE sync_tombstones.deleted_at
-                 END,
-                 hlc = CASE
-                     WHEN excluded.hlc > sync_tombstones.hlc THEN excluded.hlc
-                     ELSE sync_tombstones.hlc
-                 END,
-                 recorded_at = CASE
-                     WHEN excluded.hlc > sync_tombstones.hlc THEN excluded.recorded_at
-                     ELSE COALESCE(sync_tombstones.recorded_at, excluded.recorded_at)
-                 END",
+        let existing: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT hlc, recorded_at
+             FROM sync_tombstones
+             WHERE entity_type = ? AND natural_key = ?",
         )
         .bind(entity_type)
         .bind(natural_key)
-        .bind(deleted_at)
-        .bind(hlc)
-        .bind(recorded_at)
-        .execute(conn)
+        .fetch_optional(&mut *conn)
         .await?;
+
+        match existing {
+            None => {
+                sqlx::query(
+                    "INSERT INTO sync_tombstones (entity_type, natural_key, deleted_at, hlc, recorded_at)
+                     VALUES (?, ?, ?, ?, ?)",
+                )
+                .bind(entity_type)
+                .bind(natural_key)
+                .bind(deleted_at)
+                .bind(hlc)
+                .bind(recorded_at)
+                .execute(conn)
+                .await?;
+            }
+            Some((existing_hlc, existing_recorded_at)) => {
+                if roche_core::hlc::compare_hlc(hlc, &existing_hlc).is_gt() {
+                    sqlx::query(
+                        "UPDATE sync_tombstones
+                         SET deleted_at = ?, hlc = ?, recorded_at = ?
+                         WHERE entity_type = ? AND natural_key = ?",
+                    )
+                    .bind(deleted_at)
+                    .bind(hlc)
+                    .bind(recorded_at)
+                    .bind(entity_type)
+                    .bind(natural_key)
+                    .execute(conn)
+                    .await?;
+                } else if existing_recorded_at.is_none() {
+                    sqlx::query(
+                        "UPDATE sync_tombstones
+                         SET recorded_at = ?
+                         WHERE entity_type = ? AND natural_key = ?",
+                    )
+                    .bind(recorded_at)
+                    .bind(entity_type)
+                    .bind(natural_key)
+                    .execute(conn)
+                    .await?;
+                }
+            }
+        }
         Ok(())
     }
 

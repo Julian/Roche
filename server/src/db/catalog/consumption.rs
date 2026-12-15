@@ -1,11 +1,15 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
-use roche_core::identity::{
-    collection_entry_natural_key, deterministic_auto_consumption_log_id,
-    deterministic_consumption_log_id,
+use roche_core::{
+    crdt::resolve_incoming_consumption_log_id,
+    hlc::{compare_hlc, max_hlc},
+    identity::{
+        WANT_TO_READ_COLLECTION_ID, collection_entry_natural_key,
+        deterministic_auto_consumption_log_id, deterministic_consumption_log_id,
+    },
 };
-use sqlx::{QueryBuilder, Sqlite};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
     CatalogRepo,
@@ -54,6 +58,53 @@ pub async fn remove_from_want_queues_in_tx(
             .await?;
     }
     Ok(())
+}
+
+/// Removes `entry_id` from all `Want` queues inside a sync transaction ONLY when the queued
+/// membership's HLC is older than or equal to `synced_hlc`, without recording a `collection_entry`
+/// tombstone.
+///
+/// Mirrors [`crate::db::prune_entry_from_audio_queue_if_older_in_tx`]: preserves genuinely newer
+/// Want-queue re-additions while silently pruning stale memberships when a synced `'consumed'`
+/// diary log arrives.
+pub async fn prune_entry_from_want_queues_if_older_in_tx(
+    conn: &mut SqliteConnection,
+    entry_id: &str,
+    synced_hlc: &str,
+) -> std::result::Result<usize, sqlx::Error> {
+    let trimmed = entry_id.trim();
+    let clean_hlc = synced_hlc.trim();
+    if trimmed.is_empty() || clean_hlc.is_empty() {
+        return Ok(0);
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT ce.collection_id, ce.hlc
+         FROM collection_entries ce
+         LEFT JOIN collection_specs cs ON cs.collection_id = ce.collection_id
+         WHERE ce.entry_id = ?
+           AND (cs.collection_role = 'want' OR ce.collection_id = ?)",
+    )
+    .bind(trimmed)
+    .bind(WANT_TO_READ_COLLECTION_ID)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut pruned = 0usize;
+    for (col_id, row_hlc) in rows {
+        if compare_hlc(&row_hlc, clean_hlc).is_le() {
+            let res = sqlx::query(
+                "DELETE FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+            )
+            .bind(&col_id)
+            .bind(trimmed)
+            .execute(&mut *conn)
+            .await?;
+            if res.rows_affected() > 0 {
+                pruned = pruned.saturating_add(1);
+            }
+        }
+    }
+    Ok(pruned)
 }
 
 impl CatalogRepo<'_> {
@@ -200,12 +251,14 @@ impl CatalogRepo<'_> {
         let canon_id = Self::follow_merged_id_in_tx(tx.conn(), raw_entry_id)
             .await?
             .ok_or_else(|| DbError::NotFound(format!("Entry '{raw_entry_id}'")))?;
-        let trimmed_incoming = incoming_log_id.trim();
-
-        let is_auto_id = status == ConsumptionStatus::Consumed
-            && (trimmed_incoming == deterministic_auto_consumption_log_id(raw_entry_id.trim())
-                || trimmed_incoming == deterministic_auto_consumption_log_id(&canon_id));
-        if is_auto_id
+        let resolved = resolve_incoming_consumption_log_id(
+            incoming_log_id,
+            raw_entry_id,
+            &canon_id,
+            event_ts.timestamp_millis(),
+            status.as_str(),
+        );
+        if resolved.is_auto_log
             && let Some((auto_id, inserted_new)) =
                 Self::ensure_auto_consumed_with_parents_inner_in_tx(
                     tx,
@@ -222,27 +275,9 @@ impl CatalogRepo<'_> {
         }
 
         let clean_notes = notes.map(str::trim).filter(|s| !s.is_empty());
-        let needs_canon_det_id = trimmed_incoming.is_empty()
-            || (raw_entry_id.trim() != canon_id
-                && trimmed_incoming
-                    == deterministic_consumption_log_id(
-                        raw_entry_id.trim(),
-                        event_ts.timestamp_millis(),
-                        status.as_str(),
-                    ));
-        let final_log_id = if needs_canon_det_id {
-            deterministic_consumption_log_id(
-                &canon_id,
-                event_ts.timestamp_millis(),
-                status.as_str(),
-            )
-        } else {
-            trimmed_incoming.to_owned()
-        };
-
         let inserted_new = Self::insert_consumption_and_engage_in_tx(
             tx,
-            &final_log_id,
+            &resolved.log_id,
             &canon_id,
             status,
             clean_notes,
@@ -252,7 +287,29 @@ impl CatalogRepo<'_> {
             explicit_hlc,
         )
         .await?;
-        Ok((final_log_id, canon_id, inserted_new))
+        Ok((resolved.log_id, canon_id, inserted_new))
+    }
+
+    async fn detach_want_and_audio_queues_for_consumed_in_tx(
+        tx: &mut WriteTx<'_>,
+        entry_id: &str,
+        now: DateTime<Utc>,
+        synced_hlc: Option<&str>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        if let Some(clean_hlc) = synced_hlc.map(str::trim).filter(|s| !s.is_empty()) {
+            let _ =
+                prune_entry_from_want_queues_if_older_in_tx(tx.conn(), entry_id, clean_hlc).await?;
+            let _ = crate::db::prune_entry_from_audio_queue_if_older_in_tx(
+                tx.conn(),
+                entry_id,
+                clean_hlc,
+            )
+            .await?;
+        } else {
+            remove_from_want_queues_in_tx(tx, entry_id, now).await?;
+            let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, entry_id, now).await?;
+        }
+        Ok(())
     }
 
     /// Runs Want-queue cleanup, audio-queue HLC-guarded pruning, and parent engagement side
@@ -264,10 +321,8 @@ impl CatalogRepo<'_> {
         now: DateTime<Utc>,
         synced_hlc: &str,
     ) -> DbResult<()> {
-        remove_from_want_queues_in_tx(tx, entry_id, now).await?;
-        let _ =
-            crate::db::prune_entry_from_audio_queue_if_older_in_tx(tx.conn(), entry_id, synced_hlc)
-                .await?;
+        Self::detach_want_and_audio_queues_for_consumed_in_tx(tx, entry_id, now, Some(synced_hlc))
+            .await?;
         Self::engage_consumed_parents_in_tx(tx, entry_id, event_ts, now).await?;
         Ok(())
     }
@@ -302,62 +357,57 @@ impl CatalogRepo<'_> {
             return Ok(None);
         };
         let clean_notes = notes.map(str::trim).filter(|s| !s.is_empty());
+        let clean_explicit = explicit_hlc.map(str::trim).filter(|s| !s.is_empty());
 
-        let existing_consumed_id = sqlx::query_scalar!(
-            r#"SELECT id as "id!" FROM consumption_log WHERE entry_id = ? AND status = 'consumed' LIMIT 1"#,
-            &canon_id,
+        let existing_consumed: Option<(String, Option<String>, String)> = sqlx::query_as(
+            "SELECT id, notes, hlc
+             FROM consumption_log
+             WHERE entry_id = ? AND status = 'consumed'
+             LIMIT 1",
         )
+        .bind(&canon_id)
         .fetch_optional(tx.conn())
         .await?;
 
-        if let Some(existing_id) = existing_consumed_id {
+        if let Some((existing_id, existing_notes, existing_hlc)) = existing_consumed {
             if let Some(n) = clean_notes {
-                let use_max = explicit_hlc.is_some_and(|h| !h.is_empty());
-                let hlc = match explicit_hlc {
-                    Some(h) if !h.is_empty() => h.to_owned(),
-                    _ => tx.next_hlc().await?,
-                };
-                sqlx::query(
-                    "UPDATE consumption_log
-                     SET notes = COALESCE(notes, ?),
-                         hlc = CASE
-                             WHEN ? THEN CASE WHEN ? > hlc THEN ? ELSE hlc END
-                             WHEN notes IS NULL THEN ?
-                             ELSE hlc
-                         END
-                     WHERE id = ?",
-                )
-                .bind(n)
-                .bind(use_max)
-                .bind(&hlc)
-                .bind(&hlc)
-                .bind(&hlc)
-                .bind(&existing_id)
-                .execute(tx.conn())
-                .await?;
-            } else if let Some(h) = explicit_hlc.filter(|s| !s.is_empty()) {
-                sqlx::query(
-                    "UPDATE consumption_log
-                     SET hlc = CASE WHEN ? > hlc THEN ? ELSE hlc END
-                     WHERE id = ?",
-                )
-                .bind(h)
-                .bind(h)
-                .bind(&existing_id)
-                .execute(tx.conn())
-                .await?;
+                if let Some(sync_hlc) = clean_explicit {
+                    let next_hlc = max_hlc(&existing_hlc, sync_hlc);
+                    let next_notes = existing_notes.as_deref().unwrap_or(n);
+                    if existing_notes.is_none() || next_hlc != existing_hlc {
+                        sqlx::query("UPDATE consumption_log SET notes = ?, hlc = ? WHERE id = ?")
+                            .bind(next_notes)
+                            .bind(next_hlc)
+                            .bind(&existing_id)
+                            .execute(tx.conn())
+                            .await?;
+                    }
+                } else if existing_notes.is_none() {
+                    let next_hlc = tx.next_hlc().await?;
+                    sqlx::query("UPDATE consumption_log SET notes = ?, hlc = ? WHERE id = ?")
+                        .bind(n)
+                        .bind(&next_hlc)
+                        .bind(&existing_id)
+                        .execute(tx.conn())
+                        .await?;
+                }
+            } else if let Some(sync_hlc) = clean_explicit {
+                let next_hlc = max_hlc(&existing_hlc, sync_hlc);
+                if next_hlc != existing_hlc {
+                    sqlx::query("UPDATE consumption_log SET hlc = ? WHERE id = ?")
+                        .bind(next_hlc)
+                        .bind(&existing_id)
+                        .execute(tx.conn())
+                        .await?;
+                }
             }
-            remove_from_want_queues_in_tx(tx, &canon_id, now).await?;
-            if let Some(synced_hlc) = explicit_hlc.filter(|s| !s.is_empty()) {
-                let _ = crate::db::prune_entry_from_audio_queue_if_older_in_tx(
-                    tx.conn(),
-                    &canon_id,
-                    synced_hlc,
-                )
-                .await?;
-            } else {
-                let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, &canon_id, now).await?;
-            }
+            Self::detach_want_and_audio_queues_for_consumed_in_tx(
+                tx,
+                &canon_id,
+                now,
+                clean_explicit,
+            )
+            .await?;
             Self::engage_consumed_parents_in_tx(tx, &canon_id, event_ts, now).await?;
             return Ok(Some((existing_id, false)));
         }
@@ -372,7 +422,7 @@ impl CatalogRepo<'_> {
             event_ts,
             now,
             advance_generators,
-            explicit_hlc,
+            clean_explicit,
         )
         .await?;
         Ok(Some((auto_id, inserted_new)))
@@ -418,14 +468,14 @@ impl CatalogRepo<'_> {
         explicit_hlc: Option<&str>,
         mut cache: Option<&mut BatchTxCache>,
     ) -> DbResult<bool> {
-        let existing: Option<(Option<String>, ConsumptionStatus)> =
-            sqlx::query_as("SELECT notes, status FROM consumption_log WHERE id = ?")
+        let existing: Option<(Option<String>, ConsumptionStatus, String)> =
+            sqlx::query_as("SELECT notes, status, hlc FROM consumption_log WHERE id = ?")
                 .bind(log_id)
                 .fetch_optional(tx.conn())
                 .await?;
 
-        let explicit_non_empty = explicit_hlc.filter(|s| !s.is_empty());
-        if let Some((ref existing_notes, existing_status)) = existing
+        let explicit_non_empty = explicit_hlc.map(str::trim).filter(|s| !s.is_empty());
+        if let Some((ref existing_notes, existing_status, _)) = existing
             && explicit_non_empty.is_none()
         {
             Self::handle_existing_local_consumption_in_tx(
@@ -448,19 +498,20 @@ impl CatalogRepo<'_> {
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::ConsumptionLog, log_id).await?;
 
         let existed_before = existing.is_some();
-        let log_hlc = match explicit_non_empty {
+        let incoming_hlc = match explicit_non_empty {
             Some(h) => h.to_owned(),
             None => tx.next_hlc().await?,
         };
+        let final_hlc = existing.as_ref().map_or_else(
+            || incoming_hlc.clone(),
+            |(_, _, ex_hlc)| max_hlc(ex_hlc, &incoming_hlc).to_owned(),
+        );
         sqlx::query(
             "INSERT INTO consumption_log (id, entry_id, ts, status, notes, created_at, hlc)
              VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                 notes = COALESCE(excluded.notes, consumption_log.notes),
-                hlc = CASE
-                    WHEN excluded.hlc > consumption_log.hlc THEN excluded.hlc
-                    ELSE consumption_log.hlc
-                END",
+                hlc = excluded.hlc",
         )
         .bind(log_id)
         .bind(canon_id)
@@ -468,7 +519,7 @@ impl CatalogRepo<'_> {
         .bind(status)
         .bind(clean_notes)
         .bind(now)
-        .bind(&log_hlc)
+        .bind(&final_hlc)
         .execute(tx.conn())
         .await?;
 
@@ -476,18 +527,13 @@ impl CatalogRepo<'_> {
             let already_engaged =
                 cache.as_deref().is_some_and(|c| c.engaged_consumed_entries.contains(canon_id));
             if !already_engaged {
-                remove_from_want_queues_in_tx(tx, canon_id, now).await?;
-                if let Some(synced_hlc) = explicit_non_empty {
-                    let _ = crate::db::prune_entry_from_audio_queue_if_older_in_tx(
-                        tx.conn(),
-                        canon_id,
-                        synced_hlc,
-                    )
-                    .await?;
-                } else {
-                    let _ =
-                        crate::db::remove_entry_from_audio_queue_in_tx(tx, canon_id, now).await?;
-                }
+                Self::detach_want_and_audio_queues_for_consumed_in_tx(
+                    tx,
+                    canon_id,
+                    now,
+                    explicit_non_empty,
+                )
+                .await?;
                 Self::engage_consumed_parents_cached_in_tx(
                     tx,
                     canon_id,

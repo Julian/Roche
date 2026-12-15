@@ -385,7 +385,7 @@ internal const val MIN_SSRF_IP_VECTORS = 40
 internal const val MIN_SSRF_URL_VECTORS = 40
 internal const val MIN_EXTERNAL_ID_URL_VECTORS = 30
 internal const val MIN_RANK_BOARD_SCENARIOS = 4
-internal const val MIN_PEER_SYNC_SCENARIOS = 10
+internal const val MIN_PEER_SYNC_SCENARIOS = 13
 internal const val SYNC_PROGRESS_EPSILON = 1e-9
 
 internal fun loadExpandedGoldenVectors(): ExpandedCrossStackVectors =

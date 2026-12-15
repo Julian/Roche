@@ -9,7 +9,16 @@ use url::Url;
 use crate::{
     boards::{merge_discussions_json_arrays, parse_hn_item_json},
     classify::{classify_url, infer_feed_type},
-    crdt::{BoardItemStateSnapshot, resolve_merged_board_item_state},
+    crdt::{
+        BoardItemStateSnapshot, CollectionEntryMergeSnapshot, EditMergeAuthority,
+        EntryBibliographicSnapshot, FeedTitleMergeInput, FeedTitleMergeOutcome,
+        GeneratorMergeOutcome, GeneratorMergeSnapshot, MergedEntryFields, PollTelemetrySnapshot,
+        ResolvedConsumptionLogId, resolve_edit_merge_authority,
+        resolve_incoming_consumption_log_id, resolve_merged_board_item_state,
+        resolve_merged_collection_entry, resolve_merged_entry_fields,
+        resolve_merged_feed_source_title, resolve_merged_poll_telemetry,
+        resolve_winning_generator_state,
+    },
     document_meta::{
         extract_arxiv_id_from_text, extract_doi_from_text, extract_metadata_from_plain_text,
         is_placeholder_entry_title, normalize_isbn,
@@ -258,6 +267,165 @@ struct BoardAdaptersSuite {
 }
 
 #[derive(Deserialize)]
+struct EntryBibliographicFixture {
+    kind: EntryKind,
+    title: String,
+    creators: Vec<String>,
+    url: Option<String>,
+    published_at: Option<String>,
+    release_year: Option<i32>,
+    summary: Option<String>,
+    thumbnail_url: Option<String>,
+    edited_hlc: Option<String>,
+    hlc: String,
+}
+
+#[derive(Deserialize)]
+struct ExpectedEntryBibliographicFixture {
+    authority: String,
+    kind: EntryKind,
+    title: String,
+    creators: Vec<String>,
+    url: Option<String>,
+    published_at: Option<String>,
+    release_year: Option<i32>,
+    summary: Option<String>,
+    thumbnail_url: Option<String>,
+    edited_hlc: Option<String>,
+    hlc: String,
+    metadata_incoming_wins: bool,
+    content_incoming_wins: bool,
+}
+
+#[derive(Deserialize)]
+struct EntryBibliographicMergeVector {
+    name: String,
+    now: String,
+    local_dirty: bool,
+    existing: EntryBibliographicFixture,
+    incoming: EntryBibliographicFixture,
+    expected: ExpectedEntryBibliographicFixture,
+}
+
+#[derive(Deserialize)]
+struct PollTelemetryFixture {
+    last_polled_at: Option<String>,
+    last_polled_by: Option<String>,
+    last_error: Option<String>,
+    last_error_by: Option<String>,
+    consecutive_failures: i64,
+}
+
+#[derive(Deserialize)]
+struct PollTelemetryMergeVector {
+    name: String,
+    now: String,
+    config_wins: bool,
+    url_changed: bool,
+    unarchived: bool,
+    existing: PollTelemetryFixture,
+    incoming: PollTelemetryFixture,
+    expected: PollTelemetryFixture,
+}
+
+#[derive(Deserialize)]
+struct ExpectedFeedTitleOutcomeFixture {
+    feed_title: Option<String>,
+    title: String,
+    needs_heal_hlc_bump: bool,
+}
+
+#[derive(Deserialize)]
+struct FeedTitlePlaceholderMergeVector {
+    name: String,
+    existing_feed_title: Option<String>,
+    existing_entry_title: Option<String>,
+    existing_feed_url: String,
+    incoming_feed_title: Option<String>,
+    incoming_entry_title: Option<String>,
+    incoming_feed_url: String,
+    target_feed_url: String,
+    config_wins: bool,
+    url_changed: bool,
+    deferred_url_collision: bool,
+    expected: ExpectedFeedTitleOutcomeFixture,
+}
+
+#[derive(Deserialize)]
+struct ExpectedConsumptionLogIdFixture {
+    log_id: String,
+    auto_log_id: String,
+    is_auto_log: bool,
+    tombstone_keys: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ConsumptionLogIdResolutionVector {
+    name: String,
+    raw_log_id: String,
+    raw_entry_id: String,
+    resolved_entry_id: String,
+    ts_ms: i64,
+    status: String,
+    expected: ExpectedConsumptionLogIdFixture,
+}
+
+#[derive(Deserialize)]
+struct GeneratorStateFixture {
+    enabled: bool,
+    current_entry_id: Option<String>,
+    drawn_at: Option<String>,
+    updated_at: String,
+    hlc: String,
+}
+
+#[derive(Deserialize)]
+struct ExpectedGeneratorOutcomeFixture {
+    state: GeneratorStateFixture,
+    incoming_won: bool,
+    local_won_conflict: bool,
+}
+
+#[derive(Deserialize)]
+struct GeneratorMergeVector {
+    name: String,
+    now: String,
+    existing: Option<GeneratorStateFixture>,
+    incoming: GeneratorStateFixture,
+    expected: ExpectedGeneratorOutcomeFixture,
+}
+
+#[derive(Deserialize)]
+struct CollectionEntryStateFixture {
+    position: Option<f64>,
+    #[serde(default)]
+    position_special: Option<String>,
+    added_at: String,
+    hlc: String,
+}
+
+#[derive(Deserialize)]
+struct ExpectedCollectionEntryOutcomeFixture {
+    state: CollectionEntryStateFixture,
+    changed: bool,
+}
+
+#[derive(Deserialize)]
+struct CollectionEntryMergeVector {
+    name: String,
+    now: String,
+    existing: Option<CollectionEntryStateFixture>,
+    incoming: CollectionEntryStateFixture,
+    expected: ExpectedCollectionEntryOutcomeFixture,
+}
+
+#[derive(Deserialize)]
+struct GeneratorAndCollectionEntrySuite {
+    generators: Vec<GeneratorMergeVector>,
+    collection_entries: Vec<CollectionEntryMergeVector>,
+}
+
+#[derive(Deserialize)]
 struct CoreCrossStackVectors {
     url_classification: Vec<UrlClassificationVector>,
     ssrf_url_validation: SsrfValidationSuite,
@@ -272,6 +440,11 @@ struct CoreCrossStackVectors {
     document_identifiers: DocumentIdentifiersSuite,
     document_heuristics: DocumentHeuristicsSuite,
     board_adapters: BoardAdaptersSuite,
+    entry_bibliographic_merge: Vec<EntryBibliographicMergeVector>,
+    poll_telemetry_merge: Vec<PollTelemetryMergeVector>,
+    feed_title_placeholder_merge: Vec<FeedTitlePlaceholderMergeVector>,
+    consumption_log_id_resolution: Vec<ConsumptionLogIdResolutionVector>,
+    generator_and_collection_entry_merge: GeneratorAndCollectionEntrySuite,
 }
 
 fn load_core_vectors() -> CoreCrossStackVectors {
@@ -760,6 +933,239 @@ fn test_cross_stack_board_adapters() {
                 obj.get("label").and_then(serde_json::Value::as_str),
                 exp.label.as_deref(),
                 "{}: label",
+                case.name
+            );
+        }
+    }
+}
+
+fn to_entry_bibliographic_snapshot(f: &EntryBibliographicFixture) -> EntryBibliographicSnapshot {
+    EntryBibliographicSnapshot {
+        kind: f.kind,
+        title: f.title.clone(),
+        creators: f.creators.clone(),
+        url: f.url.clone(),
+        published_at: f.published_at.as_deref().map(parse_utc_rfc3339),
+        release_year: f.release_year,
+        summary: f.summary.clone(),
+        thumbnail_url: f.thumbnail_url.clone(),
+        edited_hlc: f.edited_hlc.clone(),
+        hlc: f.hlc.clone(),
+    }
+}
+
+fn parse_edit_authority(raw: &str) -> EditMergeAuthority {
+    match raw {
+        "incoming_edit" => EditMergeAuthority::IncomingEdit,
+        "existing_edit" => EditMergeAuthority::ExistingEdit,
+        "unedited" => EditMergeAuthority::Unedited,
+        other => panic!("unknown EditMergeAuthority: {other}"),
+    }
+}
+
+#[test]
+fn test_cross_stack_entry_bibliographic_merge() {
+    let cases = load_core_vectors().entry_bibliographic_merge;
+    assert!(cases.len() >= 9);
+    for case in &cases {
+        let now = parse_utc_rfc3339(&case.now);
+        let existing = to_entry_bibliographic_snapshot(&case.existing);
+        let incoming = to_entry_bibliographic_snapshot(&case.incoming);
+        let expected_auth = parse_edit_authority(&case.expected.authority);
+        assert_eq!(
+            resolve_edit_merge_authority(
+                existing.edited_hlc.as_deref(),
+                incoming.edited_hlc.as_deref(),
+            ),
+            expected_auth,
+            "edit_merge_authority mismatch for '{}'",
+            case.name
+        );
+        let expected = MergedEntryFields {
+            authority: expected_auth,
+            kind: case.expected.kind,
+            title: case.expected.title.clone(),
+            creators: case.expected.creators.clone(),
+            url: case.expected.url.clone(),
+            published_at: case.expected.published_at.as_deref().map(parse_utc_rfc3339),
+            release_year: case.expected.release_year,
+            summary: case.expected.summary.clone(),
+            thumbnail_url: case.expected.thumbnail_url.clone(),
+            edited_hlc: case.expected.edited_hlc.clone(),
+            hlc: case.expected.hlc.clone(),
+            metadata_incoming_wins: case.expected.metadata_incoming_wins,
+            content_incoming_wins: case.expected.content_incoming_wins,
+        };
+        let actual = resolve_merged_entry_fields(&existing, &incoming, now, case.local_dirty);
+        assert_eq!(actual, expected, "entry_bibliographic_merge mismatch for '{}'", case.name);
+    }
+}
+
+fn to_poll_telemetry_snapshot(f: &PollTelemetryFixture) -> PollTelemetrySnapshot {
+    PollTelemetrySnapshot {
+        last_polled_at: f.last_polled_at.as_deref().map(parse_utc_rfc3339),
+        last_polled_by: f.last_polled_by.clone(),
+        last_error: f.last_error.clone(),
+        last_error_by: f.last_error_by.clone(),
+        consecutive_failures: f.consecutive_failures,
+    }
+}
+
+#[test]
+fn test_cross_stack_poll_telemetry_merge() {
+    let cases = load_core_vectors().poll_telemetry_merge;
+    assert!(cases.len() >= 6);
+    for case in &cases {
+        let now = parse_utc_rfc3339(&case.now);
+        let existing = to_poll_telemetry_snapshot(&case.existing);
+        let incoming = to_poll_telemetry_snapshot(&case.incoming);
+        let expected = to_poll_telemetry_snapshot(&case.expected);
+        let actual = resolve_merged_poll_telemetry(
+            &existing,
+            &incoming,
+            now,
+            case.config_wins,
+            case.url_changed,
+            case.unarchived,
+        );
+        assert_eq!(actual, expected, "poll_telemetry_merge mismatch for '{}'", case.name);
+    }
+}
+
+#[test]
+fn test_cross_stack_feed_title_placeholder_merge() {
+    let cases = load_core_vectors().feed_title_placeholder_merge;
+    assert!(cases.len() >= 5);
+    for case in &cases {
+        let input = FeedTitleMergeInput {
+            existing_feed_title: case.existing_feed_title.clone(),
+            existing_entry_title: case.existing_entry_title.clone(),
+            existing_feed_url: case.existing_feed_url.clone(),
+            incoming_feed_title: case.incoming_feed_title.clone(),
+            incoming_entry_title: case.incoming_entry_title.clone(),
+            incoming_feed_url: case.incoming_feed_url.clone(),
+            target_feed_url: case.target_feed_url.clone(),
+            config_wins: case.config_wins,
+            url_changed: case.url_changed,
+            deferred_url_collision: case.deferred_url_collision,
+        };
+        let expected = FeedTitleMergeOutcome {
+            feed_title: case.expected.feed_title.clone(),
+            title: case.expected.title.clone(),
+            needs_heal_hlc_bump: case.expected.needs_heal_hlc_bump,
+        };
+        let actual = resolve_merged_feed_source_title(&input);
+        assert_eq!(actual, expected, "feed_title_placeholder_merge mismatch for '{}'", case.name);
+    }
+}
+
+#[test]
+fn test_cross_stack_consumption_log_id_resolution() {
+    let cases = load_core_vectors().consumption_log_id_resolution;
+    assert!(cases.len() >= 5);
+    for case in &cases {
+        let actual = resolve_incoming_consumption_log_id(
+            &case.raw_log_id,
+            &case.raw_entry_id,
+            &case.resolved_entry_id,
+            case.ts_ms,
+            &case.status,
+        );
+        let expected = ResolvedConsumptionLogId {
+            log_id: case.expected.log_id.clone(),
+            auto_log_id: case.expected.auto_log_id.clone(),
+            is_auto_log: case.expected.is_auto_log,
+            tombstone_keys: case.expected.tombstone_keys.clone(),
+        };
+        assert_eq!(actual, expected, "consumption_log_id_resolution mismatch for '{}'", case.name);
+    }
+}
+
+fn to_generator_snapshot(f: &GeneratorStateFixture) -> GeneratorMergeSnapshot {
+    GeneratorMergeSnapshot {
+        enabled: f.enabled,
+        current_entry_id: f.current_entry_id.clone(),
+        drawn_at: f.drawn_at.as_deref().map(parse_utc_rfc3339),
+        updated_at: parse_utc_rfc3339(&f.updated_at),
+        hlc: f.hlc.clone(),
+    }
+}
+
+fn to_collection_entry_snapshot(f: &CollectionEntryStateFixture) -> CollectionEntryMergeSnapshot {
+    let position = match f.position_special.as_deref() {
+        Some("nan") => Some(f64::NAN),
+        Some("inf") => Some(f64::INFINITY),
+        Some("neg_inf") => Some(f64::NEG_INFINITY),
+        _ => f.position,
+    };
+    CollectionEntryMergeSnapshot {
+        position,
+        added_at: parse_utc_rfc3339(&f.added_at),
+        hlc: f.hlc.clone(),
+    }
+}
+
+fn assert_opt_f64_eq(actual: Option<f64>, expected: Option<f64>, context: &str) {
+    match (actual, expected) {
+        (Some(a), Some(b)) => {
+            assert!(a.total_cmp(&b).is_eq(), "{context}: expected {b}, got {a}");
+        }
+        (None, None) => {}
+        _ => panic!("{context}: expected {expected:?}, got {actual:?}"),
+    }
+}
+
+#[test]
+fn test_cross_stack_generator_and_collection_entry_merge() {
+    let suite = load_core_vectors().generator_and_collection_entry_merge;
+    assert!(suite.generators.len() >= 5);
+    for case in &suite.generators {
+        let now = parse_utc_rfc3339(&case.now);
+        let existing = case.existing.as_ref().map(to_generator_snapshot);
+        let incoming = to_generator_snapshot(&case.incoming);
+        let expected = GeneratorMergeOutcome {
+            state: to_generator_snapshot(&case.expected.state),
+            incoming_won: case.expected.incoming_won,
+            local_won_conflict: case.expected.local_won_conflict,
+        };
+        let actual = resolve_winning_generator_state(existing.as_ref(), &incoming, now);
+        assert_eq!(actual, expected, "generator merge mismatch for '{}'", case.name);
+        if let Some(ex) = existing.as_ref()
+            && ex.hlc == incoming.hlc
+        {
+            let reversed = resolve_winning_generator_state(Some(&incoming), ex, now);
+            assert_eq!(
+                reversed.state, expected.state,
+                "generator equal-HLC commutativity mismatch for '{}'",
+                case.name
+            );
+        }
+    }
+
+    assert!(suite.collection_entries.len() >= 5);
+    for case in &suite.collection_entries {
+        let now = parse_utc_rfc3339(&case.now);
+        let existing = case.existing.as_ref().map(to_collection_entry_snapshot);
+        let incoming = to_collection_entry_snapshot(&case.incoming);
+        let exp_state = to_collection_entry_snapshot(&case.expected.state);
+        let actual = resolve_merged_collection_entry(existing.as_ref(), &incoming, now);
+        assert_eq!(actual.changed, case.expected.changed, "ce changed for '{}'", case.name);
+        assert_opt_f64_eq(actual.state.position, exp_state.position, &case.name);
+        assert_eq!(actual.state.added_at, exp_state.added_at, "ce added_at for '{}'", case.name);
+        assert_eq!(actual.state.hlc, exp_state.hlc, "ce hlc for '{}'", case.name);
+        if let Some(ex) = existing.as_ref()
+            && ex.hlc == incoming.hlc
+        {
+            let reversed = resolve_merged_collection_entry(Some(&incoming), ex, now);
+            assert_opt_f64_eq(reversed.state.position, exp_state.position, &case.name);
+            assert_eq!(
+                reversed.state.added_at, exp_state.added_at,
+                "ce equal-HLC added_at commutativity mismatch for '{}'",
+                case.name
+            );
+            assert_eq!(
+                reversed.state.hlc, exp_state.hlc,
+                "ce equal-HLC hlc commutativity mismatch for '{}'",
                 case.name
             );
         }

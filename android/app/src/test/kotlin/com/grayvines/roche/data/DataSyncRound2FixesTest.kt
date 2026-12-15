@@ -23,7 +23,6 @@ import com.grayvines.roche.data.feeds.canonicalizeEntryUrl
 import com.grayvines.roche.data.feeds.enrichWantToReadItemOnDevice
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.CollectionGeneratorEntity
-import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
@@ -1374,13 +1373,6 @@ class DataSyncRound2FixesTest {
                     hlc = hlc,
                 )
             )
-            dao.upsertCollectionSpec(
-                CollectionSpecEntity(
-                    collectionId = dupId,
-                    slug = "dup_list",
-                    role = "list",
-                )
-            )
             dao.upsertEntryContent(
                 EntryContentEntity(
                     entryId = dupId,
@@ -1444,8 +1436,6 @@ class DataSyncRound2FixesTest {
             assertEquals("Backfilled summary", canon.summary)
             assertEquals("https://example.com/thumb.jpg", canon.thumbnailUrl)
             assertEquals("""{"source":"dup"}""", canon.metadataJson)
-            // Duplicate manual collection_spec deleted
-            assertNull(dao.getCollectionSpecById(dupId))
             // Content merged onto canonical & deleted from dup
             assertNull(dao.getEntryContentById(dupId))
             val canonContent = checkNotNull(dao.getEntryContentById(canonId))
