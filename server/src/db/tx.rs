@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use roche_core::{
     hlc::{HlcClock, HlcTimestamp},
@@ -70,6 +70,22 @@ impl<'a> WriteTx<'a> {
         let write_permit = write_lock.acquire().await?;
         let tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         Ok(Self { tx, write_permit, clock: None, clock_dirty: false })
+    }
+
+    /// Attempts to serialize on `write_lock` within `lock_timeout` and then begins a
+    /// `BEGIN IMMEDIATE` write transaction on `pool`, returning `Ok(None)` if the lock remains
+    /// busy past `lock_timeout`.
+    pub(crate) async fn try_begin_with_timeout(
+        pool: &'a SqlitePool,
+        write_lock: &WriteLock,
+        lock_timeout: Duration,
+    ) -> std::result::Result<Option<Self>, sqlx::Error> {
+        let Ok(permit_res) = tokio::time::timeout(lock_timeout, write_lock.acquire()).await else {
+            return Ok(None);
+        };
+        let write_permit = permit_res?;
+        let tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        Ok(Some(Self { tx, write_permit, clock: None, clock_dirty: false }))
     }
 
     /// Exposes the underlying SQLite connection for direct queries inside this transaction.

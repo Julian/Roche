@@ -442,6 +442,125 @@ struct ExistingPromoteEntry {
     existing_html: Option<String>,
 }
 
+struct EntryBoardMatchKeys {
+    match_key: Option<String>,
+    hn_ids: Vec<String>,
+}
+
+struct PreparedPromoteItem<'a> {
+    det_item_id: String,
+    entry_kind: EntryKind,
+    content_type: ContentType,
+    canonical_url: Url,
+    canon_url: String,
+    arxiv_id: Option<String>,
+    hn_id: Option<String>,
+    is_self_post: bool,
+    extracted_title: Option<&'a str>,
+    effective_title: &'a str,
+    effective_html: Option<&'a str>,
+    effective_summary: Option<&'a str>,
+    effective_thumb: Option<&'a str>,
+    creators: Vec<String>,
+    creators_json: String,
+    board_submitter: Option<&'a str>,
+    effective_published_at: Option<DateTime<Utc>>,
+    effective_release_year: Option<i32>,
+    discussion_links: Vec<DiscussionLink>,
+}
+
+impl<'a> PreparedPromoteItem<'a> {
+    fn from_board_item(
+        board: &Board,
+        item: &'a BoardItem,
+        content: &'a BoardPromoteContent,
+    ) -> Result<Self> {
+        let parsed_raw = Url::parse(item.url.trim())
+            .map_err(|e| DbError::InvalidInput(format!("Invalid board item URL: {e}")))?;
+        let canonical_url = canonical_arxiv_abstract_url(&parsed_raw).unwrap_or(parsed_raw);
+        let url_str = canonical_url.as_str();
+        let canon_url = canonicalize_sync_url(url_str);
+        let arxiv_id = extract_arxiv_id(url_str);
+        let hn_id = (board.adapter_type == BoardType::HackerNews)
+            .then(|| extract_hn_item_id(&item.external_id))
+            .flatten();
+        let content_type =
+            if arxiv_id.is_some() { ContentType::Paper } else { classify_url(&canonical_url) };
+        let entry_kind = EntryKind::from_content_type(content_type);
+        let det_item_id = deterministic_item_id(None, url_str);
+
+        let is_self_post = item.is_self_post();
+        let discussion_links = build_board_discussion_links(board, item);
+        let extracted_title = content.title.as_deref().map(str::trim).filter(|t| {
+            !t.is_empty()
+                && !roche_core::document_meta::is_placeholder_entry_title(t, Some(url_str))
+        });
+        let effective_title = extracted_title.unwrap_or(item.title.as_str());
+        let effective_html = content
+            .content_html
+            .as_deref()
+            .filter(|h| !h.trim().is_empty())
+            .or_else(|| item.self_text_html.as_deref().filter(|h| !h.trim().is_empty()));
+        let effective_summary = content
+            .summary
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| item.summary.as_deref().filter(|s| !s.trim().is_empty()));
+        let effective_thumb = content.thumbnail_url.as_deref().filter(|s| !s.trim().is_empty());
+
+        // Never fall back to `item.author` (the board submitter username, e.g. HN poster):
+        // populate `creators_json` strictly from extracted article/paper authors so background
+        // enrichment can fill real authors when no cached extract was available.
+        let mut seen_creators: HashSet<String> = HashSet::new();
+        let creators: Vec<String> = content
+            .authors
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|a| !a.is_empty() && seen_creators.insert(a.to_ascii_lowercase()))
+            .map(ToOwned::to_owned)
+            .collect();
+        let creators_json = serialize_creators_json(&creators).unwrap_or_else(|| "[]".to_owned());
+
+        // For external links, never treat the board submission timestamp (`item.published_at`) as
+        // the article's publication date/year; leave NULL until extracted from the article itself.
+        let effective_published_at = if is_self_post {
+            content.published_at.or(item.published_at)
+        } else {
+            content.published_at
+        };
+        let effective_release_year =
+            content.release_year.or_else(|| effective_published_at.map(|dt| dt.year()));
+        let board_submitter = (!is_self_post)
+            .then_some(item.author.as_deref())
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        Ok(Self {
+            det_item_id,
+            entry_kind,
+            content_type,
+            canonical_url,
+            canon_url,
+            arxiv_id,
+            hn_id,
+            is_self_post,
+            extracted_title,
+            effective_title,
+            effective_html,
+            effective_summary,
+            effective_thumb,
+            creators,
+            creators_json,
+            board_submitter,
+            effective_published_at,
+            effective_release_year,
+            discussion_links,
+        })
+    }
+}
+
 /// Returns `true` when `creators_json` is a single-element JSON string array matching `submitter`
 /// (case-insensitively), indicating legacy board-submitter attribution.
 fn creators_json_matches_submitter(creators_json: &str, submitter: &str) -> bool {
@@ -1459,18 +1578,28 @@ impl<'a> BoardRepo<'a> {
                 .await?;
         if board_adapter == Some(BoardType::HackerNews)
             && let Some(hn_id) = extract_hn_item_id(external_id)
-            && let Some(raw_id) = sqlx::query_scalar::<_, String>(
-                "SELECT entry_id FROM entry_identifiers WHERE scheme = 'hacker_news' AND value = ? LIMIT 1",
-            )
-            .bind(&hn_id)
-            .fetch_optional(&mut *conn)
-            .await?
-            && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, &raw_id).await?
+            && let Some(canon) = Self::find_hn_canonical_entry_id_in_tx(&mut *conn, &hn_id).await?
         {
             push_unique(canon);
         }
 
         Ok(candidate_ids)
+    }
+
+    async fn find_hn_canonical_entry_id_in_tx(
+        conn: &mut SqliteConnection,
+        hn_id: &str,
+    ) -> std::result::Result<Option<String>, sqlx::Error> {
+        let Some(raw_id) = sqlx::query_scalar::<_, String>(
+            "SELECT entry_id FROM entry_identifiers WHERE scheme = 'hacker_news' AND value = ? LIMIT 1",
+        )
+        .bind(hn_id)
+        .fetch_optional(&mut *conn)
+        .await?
+        else {
+            return Ok(None);
+        };
+        CatalogRepo::follow_merged_id_in_tx(&mut *conn, &raw_id).await
     }
 
     async fn resolve_linked_feed_entries_state_in_tx(
@@ -1532,16 +1661,18 @@ impl<'a> BoardRepo<'a> {
         Ok(rows)
     }
 
-    async fn dismiss_item_in_tx(
+    async fn set_item_dismissed_in_tx(
         tx: &mut WriteTx<'_>,
         board_id: &str,
         external_id: &str,
         fallback_url: Option<&str>,
+        dismissed: bool,
         now: DateTime<Utc>,
     ) -> Result<BoardItemState> {
         let snap_ts =
             Self::resolve_snapshot_ts_in_tx(tx.conn(), board_id, external_id, now).await?;
         let hlc = tx.next_hlc().await?;
+        let dismissed_at = dismissed.then_some(now);
 
         sqlx::query(
             "INSERT INTO board_item_states
@@ -1560,15 +1691,20 @@ impl<'a> BoardRepo<'a> {
         )
         .bind(board_id)
         .bind(external_id)
-        .bind(now)
+        .bind(dismissed_at)
         .bind(snap_ts)
         .bind(now)
         .bind(&hlc)
         .execute(tx.conn())
         .await?;
 
-        // Couple Board dismissal with Feed Inbox dismissal for unread non-finished feed entries.
+        // Couple Board dismissal/restoration with Feed Inbox state for non-finished feed entries.
         // Never touch `consumption_log` or `read_at` if any linked entry is already finished.
+        let (from_state, to_state) = if dismissed {
+            (InboxState::Unread, InboxState::Dismissed)
+        } else {
+            (InboxState::Dismissed, InboxState::Unread)
+        };
         let linked_entries = Self::resolve_linked_feed_entries_state_in_tx(
             tx.conn(),
             board_id,
@@ -1577,12 +1713,12 @@ impl<'a> BoardRepo<'a> {
         )
         .await?;
         for linked in linked_entries {
-            if linked.inbox_state == InboxState::Unread && !linked.is_finished {
+            if linked.inbox_state == from_state && !linked.is_finished {
                 entries_core::upsert_entry_state_in_tx(
                     tx,
                     &EntryStateUpsert {
                         entry_id: &linked.id,
-                        inbox_state: InboxState::Dismissed,
+                        inbox_state: to_state,
                         read_at: None,
                         progress: linked.progress,
                         interaction_updated_at: Some(now),
@@ -1601,7 +1737,8 @@ impl<'a> BoardRepo<'a> {
     pub async fn dismiss_item(&self, board_id: &str, external_id: &str) -> Result<BoardItemState> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let state = Self::dismiss_item_in_tx(&mut tx, board_id, external_id, None, now).await?;
+        let state =
+            Self::set_item_dismissed_in_tx(&mut tx, board_id, external_id, None, true, now).await?;
         tx.commit().await?;
         Ok(state)
     }
@@ -1627,7 +1764,8 @@ impl<'a> BoardRepo<'a> {
             return Ok(None);
         };
         let state =
-            Self::dismiss_item_in_tx(&mut tx, board_id, external_id, fallback_url, now).await?;
+            Self::set_item_dismissed_in_tx(&mut tx, board_id, external_id, fallback_url, true, now)
+                .await?;
         let (backfill_items, _) = Self::fetch_items_view_in_conn(
             tx.conn(),
             board_id,
@@ -1659,62 +1797,44 @@ impl<'a> BoardRepo<'a> {
     ) -> Result<BoardItemState> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let snap_ts =
-            Self::resolve_snapshot_ts_in_tx(tx.conn(), board_id, external_id, now).await?;
-        let hlc = tx.next_hlc().await?;
-
-        sqlx::query(
-            "INSERT INTO board_item_states
-             (board_id, external_id, seen_at, dismissed_at, last_seen_in_snapshot_at, updated_at, hlc)
-             VALUES (?, ?, NULL, NULL, ?, ?, ?)
-             ON CONFLICT(board_id, external_id) DO UPDATE SET
-                 dismissed_at = NULL,
-                 last_seen_in_snapshot_at = CASE
-                     WHEN strftime('%Y-%m-%dT%H:%M:%fZ', excluded.last_seen_in_snapshot_at)
-                        > strftime('%Y-%m-%dT%H:%M:%fZ', board_item_states.last_seen_in_snapshot_at)
-                     THEN excluded.last_seen_in_snapshot_at
-                     ELSE board_item_states.last_seen_in_snapshot_at
-                 END,
-                 updated_at = excluded.updated_at,
-                 hlc = excluded.hlc",
-        )
-        .bind(board_id)
-        .bind(external_id)
-        .bind(snap_ts)
-        .bind(now)
-        .bind(&hlc)
-        .execute(tx.conn())
-        .await?;
-
-        // Restore coupled Feed Inbox dismissal for non-finished feed entries.
-        let linked_entries = Self::resolve_linked_feed_entries_state_in_tx(
-            tx.conn(),
+        let state = Self::set_item_dismissed_in_tx(
+            &mut tx,
             board_id,
             external_id,
             fallback_url,
+            false,
+            now,
         )
         .await?;
-        for linked in linked_entries {
-            if linked.inbox_state == InboxState::Dismissed && !linked.is_finished {
-                entries_core::upsert_entry_state_in_tx(
-                    &mut tx,
-                    &EntryStateUpsert {
-                        entry_id: &linked.id,
-                        inbox_state: InboxState::Unread,
-                        read_at: None,
-                        progress: linked.progress,
-                        interaction_updated_at: Some(now),
-                        updated_at: now,
-                    },
-                )
-                .await?;
-                entries_core::touch_entry_sync_seq_in_tx(tx.conn(), &linked.id, now).await?;
-            }
-        }
-
-        let state = Self::load_single_state_in_tx(tx.conn(), board_id, external_id).await?;
         tx.commit().await?;
         Ok(state)
+    }
+
+    async fn load_entry_board_match_keys_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        fallback_url: Option<&str>,
+    ) -> std::result::Result<Option<EntryBoardMatchKeys>, sqlx::Error> {
+        let entry_row: Option<(Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT url, url_match_key FROM entries WHERE id = ? LIMIT 1")
+                .bind(entry_id)
+                .fetch_optional(&mut *conn)
+                .await?;
+        let match_key = entry_row
+            .and_then(|(url, stored_mk)| {
+                stored_mk.or_else(|| url.as_deref().and_then(canonicalize_url_match_key))
+            })
+            .or_else(|| fallback_url.and_then(canonicalize_url_match_key));
+        let hn_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'hacker_news'",
+        )
+        .bind(entry_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        if match_key.is_none() && hn_ids.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(EntryBoardMatchKeys { match_key, hn_ids }))
     }
 
     /// Clears `board_item_states.dismissed_at` (with a fresh causal HLC) on any board story
@@ -1724,24 +1844,10 @@ impl<'a> BoardRepo<'a> {
         entry_id: &str,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        let entry_row: Option<(Option<String>, Option<String>)> =
-            sqlx::query_as("SELECT url, url_match_key FROM entries WHERE id = ? LIMIT 1")
-                .bind(entry_id)
-                .fetch_optional(tx.conn())
-                .await?;
-        let match_key = entry_row.and_then(|(url, stored_mk)| {
-            stored_mk.or_else(|| url.as_deref().and_then(canonicalize_url_match_key))
-        });
-        let hn_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'hacker_news'",
-        )
-        .bind(entry_id)
-        .fetch_all(tx.conn())
-        .await?;
-
-        if match_key.is_none() && hn_ids.is_empty() {
+        let Some(keys) = Self::load_entry_board_match_keys_in_tx(tx.conn(), entry_id, None).await?
+        else {
             return Ok(());
-        }
+        };
 
         let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT DISTINCT bis.board_id, bis.external_id
@@ -1749,21 +1855,9 @@ impl<'a> BoardRepo<'a> {
              JOIN board_items bi
                ON bi.board_id = bis.board_id AND bi.external_id = bis.external_id
              JOIN boards b ON b.id = bi.board_id
-             WHERE bis.dismissed_at IS NOT NULL AND (",
+             WHERE bis.dismissed_at IS NOT NULL AND ",
         );
-        let pushed_clause = match_key.as_deref().is_some_and(|mk| {
-            qb.push("bi.url_match_key = ").push_bind(mk);
-            true
-        });
-        if !hn_ids.is_empty() {
-            if pushed_clause {
-                qb.push(" OR ");
-            }
-            qb.push("(b.adapter_type = 'hacker_news' AND bi.external_id IN (");
-            push_bound_id_list(&mut qb, &hn_ids);
-            qb.push("))");
-        }
-        qb.push(")");
+        append_board_item_match_predicate(&mut qb, &keys);
 
         let matched: Vec<(String, String)> = qb.build_query_as().fetch_all(tx.conn()).await?;
         for (board_id, external_id) in matched {
@@ -1793,27 +1887,12 @@ impl<'a> BoardRepo<'a> {
         entry_url: Option<&str>,
     ) -> Result<Vec<LiveBoardDiscussion>> {
         let mut tx = crate::db::begin_read(self.pool).await?;
-        let entry_row: Option<(Option<String>, Option<String>)> =
-            sqlx::query_as("SELECT url, url_match_key FROM entries WHERE id = ? LIMIT 1")
-                .bind(entry_id)
-                .fetch_optional(tx.conn())
-                .await?;
-        let match_key = entry_row
-            .and_then(|(url, stored_mk)| {
-                stored_mk.or_else(|| url.as_deref().and_then(canonicalize_url_match_key))
-            })
-            .or_else(|| entry_url.and_then(canonicalize_url_match_key));
-        let hn_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'hacker_news'",
-        )
-        .bind(entry_id)
-        .fetch_all(tx.conn())
-        .await?;
-
-        if match_key.is_none() && hn_ids.is_empty() {
+        let Some(keys) =
+            Self::load_entry_board_match_keys_in_tx(tx.conn(), entry_id, entry_url).await?
+        else {
             tx.commit().await?;
             return Ok(Vec::new());
-        }
+        };
 
         let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT bi.board_id,
@@ -1826,57 +1905,14 @@ impl<'a> BoardRepo<'a> {
                     bi.rank
              FROM board_items bi
              JOIN boards b ON b.id = bi.board_id
-             WHERE b.is_active = 1 AND (",
+             WHERE b.is_active = 1 AND ",
         );
-        let pushed_clause = match_key.as_deref().is_some_and(|mk| {
-            qb.push("bi.url_match_key = ").push_bind(mk);
-            true
-        });
-        if !hn_ids.is_empty() {
-            if pushed_clause {
-                qb.push(" OR ");
-            }
-            qb.push("(b.adapter_type = 'hacker_news' AND bi.external_id IN (");
-            push_bound_id_list(&mut qb, &hn_ids);
-            qb.push("))");
-        }
-        qb.push(") ORDER BY COALESCE(bi.comment_count, -1) DESC, bi.rank ASC, bi.external_id ASC");
+        append_board_item_match_predicate(&mut qb, &keys);
+        qb.push(" ORDER BY COALESCE(bi.comment_count, -1) DESC, bi.rank ASC, bi.external_id ASC");
 
         let rows: Vec<RawLiveDiscussionRow> = qb.build_query_as().fetch_all(tx.conn()).await?;
         tx.commit().await?;
-
-        let mut out = Vec::with_capacity(rows.len());
-        let mut seen_urls = HashSet::new();
-        for row in rows {
-            let discussion_url = row
-                .discussion_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .or_else(|| {
-                    (row.adapter_type == BoardType::HackerNews)
-                        .then(|| DiscussionLink::hacker_news(&row.external_id).map(|l| l.url))
-                        .flatten()
-                });
-            let Some(disc_url) = discussion_url else {
-                continue;
-            };
-            if !seen_urls.insert(canonicalize_sync_url(&disc_url)) {
-                continue;
-            }
-            out.push(LiveBoardDiscussion {
-                board_id: row.board_id,
-                board_title: row.board_title,
-                adapter_type: row.adapter_type,
-                external_id: row.external_id,
-                discussion_url: disc_url,
-                comment_count: row.comment_count,
-                score: row.score,
-                rank: row.rank,
-            });
-        }
-        Ok(out)
+        Ok(aggregate_live_discussions(rows))
     }
 
     async fn load_single_state_in_tx(
@@ -1926,7 +1962,6 @@ impl<'a> BoardRepo<'a> {
     /// canonical URL / arXiv ID), attaching external identifiers and union-merging `discussions`
     /// metadata without ever putting new entries into Feed Inbox (`inbox_state = 'none'`), and
     /// applies the requested promotion action (`Queue`, `Star`, `Finish`, `Tag`, or `List`).
-    #[allow(clippy::too_many_lines)]
     pub async fn promote_item_to_entry(
         &self,
         board: &Board,
@@ -1934,155 +1969,31 @@ impl<'a> BoardRepo<'a> {
         content: &BoardPromoteContent,
         action: &BoardPromoteAction,
     ) -> Result<BoardPromoteOutcome> {
-        let parsed_raw = Url::parse(item.url.trim())
-            .map_err(|e| DbError::InvalidInput(format!("Invalid board item URL: {e}")))?;
-        let canonical_url = canonical_arxiv_abstract_url(&parsed_raw).unwrap_or(parsed_raw);
-        let url_str = canonical_url.as_str();
-        let canon_url = canonicalize_sync_url(url_str);
-        let arxiv_id = extract_arxiv_id(url_str);
-        let content_type =
-            if arxiv_id.is_some() { ContentType::Paper } else { classify_url(&canonical_url) };
-        let entry_kind = EntryKind::from_content_type(content_type);
-        let det_item_id = deterministic_item_id(None, url_str);
+        let prepared = PreparedPromoteItem::from_board_item(board, item, content)?;
         let now = now_utc();
-
-        let is_self_post = item.is_self_post();
-        let discussion_links = build_board_discussion_links(board, item);
-        let extracted_title = content.title.as_deref().map(str::trim).filter(|t| {
-            !t.is_empty()
-                && !roche_core::document_meta::is_placeholder_entry_title(t, Some(url_str))
-        });
-        let effective_title = extracted_title.unwrap_or(item.title.as_str());
-        let effective_html = content
-            .content_html
-            .as_deref()
-            .filter(|h| !h.trim().is_empty())
-            .or_else(|| item.self_text_html.as_deref().filter(|h| !h.trim().is_empty()));
-        let effective_summary = content
-            .summary
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| item.summary.as_deref().filter(|s| !s.trim().is_empty()));
-        let effective_thumb = content.thumbnail_url.as_deref().filter(|s| !s.trim().is_empty());
-
-        // Never fall back to `item.author` (the board submitter username, e.g. HN poster):
-        // populate `creators_json` strictly from extracted article/paper authors so background
-        // enrichment can fill real authors when no cached extract was available.
-        let mut seen_creators: HashSet<String> = HashSet::new();
-        let creators_vec: Vec<String> = content
-            .authors
-            .iter()
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|a| !a.is_empty() && seen_creators.insert(a.to_ascii_lowercase()))
-            .map(ToOwned::to_owned)
-            .collect();
-        let creators_json =
-            serialize_creators_json(&creators_vec).unwrap_or_else(|| "[]".to_owned());
-
-        // For external links, never treat the board submission timestamp (`item.published_at`) as
-        // the article's publication date/year; leave NULL until extracted from the article itself.
-        let effective_published_at = if is_self_post {
-            content.published_at.or(item.published_at)
-        } else {
-            content.published_at
-        };
-        let effective_release_year =
-            content.release_year.or_else(|| effective_published_at.map(|dt| dt.year()));
 
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         SyncRepo::clear_tombstone(
             tx.conn(),
             ActivityEntityType::Item,
-            &item_natural_key(None, url_str),
+            &item_natural_key(None, prepared.canonical_url.as_str()),
         )
         .await?;
 
-        let mut promote_candidates: Vec<String> = Vec::with_capacity(2);
-        if let Some(dedup_id) =
-            resolve_dedup_entry_id(tx.conn(), &det_item_id, &canon_url, arxiv_id.as_deref()).await?
-        {
-            promote_candidates.push(dedup_id);
-        }
-        if board.adapter_type == BoardType::HackerNews
-            && let Some(hn_id) = extract_hn_item_id(&item.external_id)
-            && let Some(raw_id) = sqlx::query_scalar::<_, String>(
-                "SELECT entry_id FROM entry_identifiers WHERE scheme = 'hacker_news' AND value = ? LIMIT 1",
-            )
-            .bind(&hn_id)
-            .fetch_optional(tx.conn())
-            .await?
-            && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(tx.conn(), &raw_id).await?
-            && !promote_candidates.iter().any(|existing| existing == &canon)
-        {
-            promote_candidates.push(canon);
-        }
         let existing_dedup =
-            entries_core::pick_best_dedup_entry_id_in_tx(tx.conn(), &promote_candidates).await?;
+            Self::resolve_promote_target_entry_id_in_tx(tx.conn(), &prepared).await?;
 
-        let board_submitter = (!is_self_post)
-            .then_some(item.author.as_deref())
-            .flatten()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
         let (entry_id, created_new, has_html_after) = if let Some(existing_id) = existing_dedup {
-            let has_html = Self::enrich_existing_promoted_entry_in_tx(
-                &mut tx,
-                &existing_id,
-                extracted_title,
-                &creators_vec,
-                board_submitter,
-                effective_published_at,
-                effective_release_year,
-                effective_summary,
-                effective_thumb,
-                effective_html,
-                content_type,
-                &discussion_links,
-                now,
-            )
-            .await?;
+            let has_html =
+                Self::enrich_existing_promoted_entry_in_tx(&mut tx, &existing_id, &prepared, now)
+                    .await?;
             (existing_id, false, has_html)
         } else {
-            Self::insert_new_promoted_entry_in_tx(
-                &mut tx,
-                &det_item_id,
-                entry_kind,
-                content_type,
-                effective_title,
-                url_str,
-                &creators_json,
-                effective_published_at,
-                effective_release_year,
-                effective_summary,
-                effective_thumb,
-                effective_html,
-                &discussion_links,
-                now,
-            )
-            .await?;
-            (det_item_id, true, effective_html.is_some())
+            Self::insert_new_promoted_entry_in_tx(&mut tx, &prepared, now).await?;
+            (prepared.det_item_id.clone(), true, prepared.effective_html.is_some())
         };
 
-        entries_core::upsert_url_and_arxiv_identifiers_in_tx(
-            tx.conn(),
-            &entry_id,
-            &canon_url,
-            arxiv_id.as_deref(),
-        )
-        .await?;
-        if board.adapter_type == BoardType::HackerNews
-            && let Some(hn_id) = extract_hn_item_id(&item.external_id)
-        {
-            entries_core::upsert_entry_identifier_in_tx(
-                tx.conn(),
-                &entry_id,
-                "hacker_news",
-                &hn_id,
-            )
-            .await?;
-        }
-
+        Self::attach_promoted_entry_identifiers_in_tx(tx.conn(), &entry_id, &prepared).await?;
         Self::apply_promote_action_in_tx(&mut tx, &entry_id, action, now).await?;
 
         let mut qb = item_select_query_builder(ItemContentProjection::Full);
@@ -2090,69 +2001,103 @@ impl<'a> BoardRepo<'a> {
         let projected_item: Item = qb.build_query_as().fetch_one(tx.conn()).await?;
         tx.commit().await?;
 
-        let needs_html_enrichment =
-            !has_html_after && !is_self_post && content_type == ContentType::Article;
+        let needs_html_enrichment = !has_html_after
+            && !prepared.is_self_post
+            && prepared.content_type == ContentType::Article;
 
         Ok(BoardPromoteOutcome {
             entry_id,
             created_new,
-            content_type,
+            content_type: prepared.content_type,
             needs_html_enrichment,
             item: projected_item,
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    async fn resolve_promote_target_entry_id_in_tx(
+        conn: &mut SqliteConnection,
+        prepared: &PreparedPromoteItem<'_>,
+    ) -> std::result::Result<Option<String>, sqlx::Error> {
+        let mut promote_candidates: Vec<String> = Vec::with_capacity(2);
+        if let Some(dedup_id) = resolve_dedup_entry_id(
+            &mut *conn,
+            &prepared.det_item_id,
+            &prepared.canon_url,
+            prepared.arxiv_id.as_deref(),
+        )
+        .await?
+        {
+            promote_candidates.push(dedup_id);
+        }
+        if let Some(ref hn_id) = prepared.hn_id
+            && let Some(canon) = Self::find_hn_canonical_entry_id_in_tx(&mut *conn, hn_id).await?
+            && !promote_candidates.iter().any(|existing| existing == &canon)
+        {
+            promote_candidates.push(canon);
+        }
+        entries_core::pick_best_dedup_entry_id_in_tx(&mut *conn, &promote_candidates).await
+    }
+
+    async fn attach_promoted_entry_identifiers_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        prepared: &PreparedPromoteItem<'_>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        entries_core::upsert_url_and_arxiv_identifiers_in_tx(
+            &mut *conn,
+            entry_id,
+            &prepared.canon_url,
+            prepared.arxiv_id.as_deref(),
+        )
+        .await?;
+        if let Some(ref hn_id) = prepared.hn_id {
+            entries_core::upsert_entry_identifier_in_tx(&mut *conn, entry_id, "hacker_news", hn_id)
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn insert_new_promoted_entry_in_tx(
         tx: &mut WriteTx<'_>,
-        entry_id: &str,
-        entry_kind: EntryKind,
-        content_type: ContentType,
-        title: &str,
-        url_str: &str,
-        creators_json: &str,
-        published_at: Option<DateTime<Utc>>,
-        release_year: Option<i32>,
-        summary: Option<&str>,
-        thumbnail_url: Option<&str>,
-        content_html: Option<&str>,
-        discussion_links: &[DiscussionLink],
+        prepared: &PreparedPromoteItem<'_>,
         now: DateTime<Utc>,
     ) -> std::result::Result<(), sqlx::Error> {
-        let meta_json = merge_discussions_into_metadata_json("{}", discussion_links);
+        let meta_json = merge_discussions_into_metadata_json("{}", &prepared.discussion_links);
         entries_core::insert_entry_row_in_tx(
             tx,
             &EntryInsertParams {
-                creators_json,
-                url: Some(url_str),
-                published_at,
-                release_year,
-                summary,
-                thumbnail_url,
+                creators_json: &prepared.creators_json,
+                url: Some(prepared.canonical_url.as_str()),
+                published_at: prepared.effective_published_at,
+                release_year: prepared.effective_release_year,
+                summary: prepared.effective_summary,
+                thumbnail_url: prepared.effective_thumb,
                 metadata_json: &meta_json,
-                ..EntryInsertParams::minimal(entry_id, entry_kind, title, now, now)
+                ..EntryInsertParams::minimal(
+                    &prepared.det_item_id,
+                    prepared.entry_kind,
+                    prepared.effective_title,
+                    now,
+                    now,
+                )
             },
         )
         .await?;
-        entries_core::insert_entry_content_in_tx(tx.conn(), entry_id, content_html, content_type)
-            .await?;
-        entries_core::ensure_entry_state_in_tx(tx, entry_id, InboxState::None, now).await
+        entries_core::insert_entry_content_in_tx(
+            tx.conn(),
+            &prepared.det_item_id,
+            prepared.effective_html,
+            prepared.content_type,
+        )
+        .await?;
+        entries_core::ensure_entry_state_in_tx(tx, &prepared.det_item_id, InboxState::None, now)
+            .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn enrich_existing_promoted_entry_in_tx(
         tx: &mut WriteTx<'_>,
         existing_id: &str,
-        title: Option<&str>,
-        creators: &[String],
-        board_submitter: Option<&str>,
-        published_at: Option<DateTime<Utc>>,
-        release_year: Option<i32>,
-        summary: Option<&str>,
-        thumbnail_url: Option<&str>,
-        content_html: Option<&str>,
-        content_type: ContentType,
-        discussion_links: &[DiscussionLink],
+        prepared: &PreparedPromoteItem<'_>,
         now: DateTime<Utc>,
     ) -> std::result::Result<bool, sqlx::Error> {
         let cur: ExistingPromoteEntry = sqlx::query_as(
@@ -2166,20 +2111,58 @@ impl<'a> BoardRepo<'a> {
         .fetch_one(tx.conn())
         .await?;
 
+        Self::merge_promoted_entry_discussions_and_creators_in_tx(
+            tx,
+            existing_id,
+            &cur,
+            prepared,
+            now,
+        )
+        .await?;
+
+        let backfill = entries_core::EntryMetadataBackfill {
+            title: prepared.extracted_title,
+            creators_json: serialize_creators_json(&prepared.creators),
+            published_at: prepared.effective_published_at,
+            release_year: prepared.effective_release_year,
+            summary: prepared.effective_summary,
+            thumbnail_url: prepared.effective_thumb,
+            promote_article_to_kind: None,
+            respect_user_edits: true,
+        };
+        let _ =
+            entries_core::backfill_entry_metadata_in_tx(tx, existing_id, &backfill, now).await?;
+
+        Self::upsert_promoted_entry_content_in_tx(
+            tx.conn(),
+            existing_id,
+            prepared.effective_html,
+            prepared.content_type,
+        )
+        .await?;
+
+        entries_core::ensure_entry_state_in_tx(tx, existing_id, InboxState::None, now).await?;
+        let existing_has_html = cur.existing_html.as_deref().is_some_and(|h| !h.trim().is_empty());
+        Ok(existing_has_html || prepared.effective_html.is_some())
+    }
+
+    async fn merge_promoted_entry_discussions_and_creators_in_tx(
+        tx: &mut WriteTx<'_>,
+        existing_id: &str,
+        cur: &ExistingPromoteEntry,
+        prepared: &PreparedPromoteItem<'_>,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<(), sqlx::Error> {
         let merged_meta =
-            merge_discussions_into_metadata_json(&cur.metadata_json, discussion_links);
-        let scrub_submitter = board_submitter.is_some_and(|sub| {
+            merge_discussions_into_metadata_json(&cur.metadata_json, &prepared.discussion_links);
+        let scrub_submitter = prepared.board_submitter.is_some_and(|sub| {
             !roche_core::crdt::is_entry_user_edited(&cur.metadata_json)
                 && creators_json_matches_submitter(&cur.creators_json, sub)
         });
-        let replacement_creators = if scrub_submitter {
-            Some(serialize_creators_json(creators).unwrap_or_else(|| "[]".to_owned()))
-        } else {
-            None
-        };
+        let replacement_creators = scrub_submitter.then_some(prepared.creators_json.as_str());
         if merged_meta != cur.metadata_json || replacement_creators.is_some() {
             let entry_hlc = tx.next_hlc().await?;
-            let next_creators = replacement_creators.as_deref().unwrap_or(&cur.creators_json);
+            let next_creators = replacement_creators.unwrap_or(&cur.creators_json);
             sqlx::query(
                 "UPDATE entries
                  SET creators_json = ?,
@@ -2196,21 +2179,15 @@ impl<'a> BoardRepo<'a> {
             .execute(tx.conn())
             .await?;
         }
+        Ok(())
+    }
 
-        let backfill = entries_core::EntryMetadataBackfill {
-            title,
-            creators_json: serialize_creators_json(creators),
-            published_at,
-            release_year,
-            summary,
-            thumbnail_url,
-            promote_article_to_kind: None,
-            respect_user_edits: true,
-        };
-        let _ =
-            entries_core::backfill_entry_metadata_in_tx(tx, existing_id, &backfill, now).await?;
-
-        let existing_has_html = cur.existing_html.as_deref().is_some_and(|h| !h.trim().is_empty());
+    async fn upsert_promoted_entry_content_in_tx(
+        conn: &mut SqliteConnection,
+        existing_id: &str,
+        content_html: Option<&str>,
+        content_type: ContentType,
+    ) -> std::result::Result<(), sqlx::Error> {
         if let Some(html) = content_html {
             sqlx::query(
                 "INSERT INTO entry_content (entry_id, content_html, content_type)
@@ -2221,7 +2198,7 @@ impl<'a> BoardRepo<'a> {
             .bind(existing_id)
             .bind(html)
             .bind(content_type)
-            .execute(tx.conn())
+            .execute(&mut *conn)
             .await?;
         } else {
             sqlx::query(
@@ -2230,12 +2207,10 @@ impl<'a> BoardRepo<'a> {
             )
             .bind(existing_id)
             .bind(content_type)
-            .execute(tx.conn())
+            .execute(&mut *conn)
             .await?;
         }
-
-        entries_core::ensure_entry_state_in_tx(tx, existing_id, InboxState::None, now).await?;
-        Ok(existing_has_html || content_html.is_some())
+        Ok(())
     }
 
     async fn apply_promote_action_in_tx(
@@ -2375,22 +2350,79 @@ impl<'a> BoardRepo<'a> {
     }
 }
 
-fn build_board_discussion_links(board: &Board, item: &BoardItem) -> Vec<DiscussionLink> {
-    let mut links = Vec::new();
-    if let Some(disc_url) = item.discussion_url.as_deref().map(str::trim).filter(|s| !s.is_empty())
-    {
-        links.push(DiscussionLink {
-            source: board.adapter_type.as_str().to_owned(),
-            url: disc_url.to_owned(),
-            external_id: Some(item.external_id.clone()),
-            label: Some(board.adapter_type.display_label().to_owned()),
-        });
-    } else if board.adapter_type == BoardType::HackerNews
-        && let Some(link) = DiscussionLink::hacker_news(&item.external_id)
-    {
-        links.push(link);
+fn append_board_item_match_predicate(qb: &mut QueryBuilder<Sqlite>, keys: &EntryBoardMatchKeys) {
+    qb.push("(");
+    let pushed_clause = keys.match_key.as_deref().is_some_and(|mk| {
+        qb.push("bi.url_match_key = ").push_bind(mk);
+        true
+    });
+    if !keys.hn_ids.is_empty() {
+        if pushed_clause {
+            qb.push(" OR ");
+        }
+        qb.push("(b.adapter_type = 'hacker_news' AND bi.external_id IN (");
+        push_bound_id_list(qb, &keys.hn_ids);
+        qb.push("))");
     }
-    links
+    qb.push(")");
+}
+
+fn resolve_board_discussion_link(
+    adapter_type: BoardType,
+    external_id: &str,
+    discussion_url: Option<&str>,
+) -> Option<DiscussionLink> {
+    if let Some(disc_url) = discussion_url.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(DiscussionLink {
+            source: adapter_type.as_str().to_owned(),
+            url: disc_url.to_owned(),
+            external_id: Some(external_id.to_owned()),
+            label: Some(adapter_type.display_label().to_owned()),
+        });
+    }
+    if adapter_type == BoardType::HackerNews {
+        return DiscussionLink::hacker_news(external_id);
+    }
+    None
+}
+
+fn build_board_discussion_links(board: &Board, item: &BoardItem) -> Vec<DiscussionLink> {
+    resolve_board_discussion_link(
+        board.adapter_type,
+        &item.external_id,
+        item.discussion_url.as_deref(),
+    )
+    .into_iter()
+    .collect()
+}
+
+fn aggregate_live_discussions(rows: Vec<RawLiveDiscussionRow>) -> Vec<LiveBoardDiscussion> {
+    let mut out = Vec::with_capacity(rows.len());
+    let mut seen_urls = HashSet::new();
+    for row in rows {
+        let Some(disc_url) = resolve_board_discussion_link(
+            row.adapter_type,
+            &row.external_id,
+            row.discussion_url.as_deref(),
+        )
+        .map(|link| link.url) else {
+            continue;
+        };
+        if !seen_urls.insert(canonicalize_sync_url(&disc_url)) {
+            continue;
+        }
+        out.push(LiveBoardDiscussion {
+            board_id: row.board_id,
+            board_title: row.board_title,
+            adapter_type: row.adapter_type,
+            external_id: row.external_id,
+            discussion_url: disc_url,
+            comment_count: row.comment_count,
+            score: row.score,
+            rank: row.rank,
+        });
+    }
+    out
 }
 
 #[cfg(test)]

@@ -149,6 +149,10 @@ pub async fn set_collection_flag_membership_in_tx(
     Ok(())
 }
 
+fn clean_non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
 pub async fn set_favorite_membership_in_tx(
     tx: &mut WriteTx<'_>,
     entry_id: &str,
@@ -160,143 +164,6 @@ pub async fn set_favorite_membership_in_tx(
 }
 
 impl ItemRepo<'_> {
-    #[cfg(test)]
-    pub async fn create(&self, new_item: &NewItem<'_>) -> Result<Item> {
-        let feed_meta: Option<(String, FeedType)> = match new_item.feed_id {
-            Some(fid) => {
-                sqlx::query_as(
-                    "SELECT feed_url, source_type FROM feed_sources WHERE collection_id = ?",
-                )
-                .bind(fid)
-                .fetch_optional(self.pool)
-                .await?
-            }
-            None => None,
-        };
-        let feed_url = feed_meta.as_ref().map(|(u, _)| u.clone());
-        let feed_type = feed_meta.as_ref().map(|(_, ft)| *ft);
-        let url_str = new_item.url.as_str();
-        let id = deterministic_item_id(feed_url.as_deref(), url_str);
-        let canon_url = canonicalize_sync_url(url_str);
-        let now = now_utc();
-        let entry_kind = EntryKind::for_feed_item(feed_type, new_item.content_type);
-        let creators_json = new_item
-            .author
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(|a| serde_json::to_string(&[a]).ok())
-            .unwrap_or_else(|| "[]".to_owned());
-
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        Self::insert_created_item_rows_in_tx(
-            &mut tx,
-            &id,
-            new_item,
-            entry_kind,
-            &creators_json,
-            &canon_url,
-            now,
-        )
-        .await?;
-        tx.commit().await?;
-
-        Ok(Item {
-            id,
-            entry_kind,
-            feed_id: new_item.feed_id.map(String::from),
-            feed_url,
-            feed_title: None,
-            title: new_item.title.to_string(),
-            url: new_item.url.clone(),
-            author: new_item.author.map(String::from),
-            published_at: new_item.published_at,
-            created_at: now,
-            summary: new_item.summary.map(String::from),
-            content_html: None,
-            thumbnail_url: None,
-            audio_url: None,
-            video_url: None,
-            content_type: new_item.content_type,
-            status: ItemStatus::Unread,
-            inbox_state: InboxState::Unread,
-            in_want_to_read: false,
-            is_favorite: false,
-            is_finished: false,
-            read_at: None,
-            read_progress: 0.0,
-            interaction_updated_at: None,
-            thumbnail_media_id: None,
-            duration: None,
-            tag_names: TagNames::default(),
-            discussions: Vec::new(),
-        })
-    }
-
-    #[cfg(test)]
-    async fn insert_created_item_rows_in_tx(
-        tx: &mut WriteTx<'_>,
-        id: &str,
-        new_item: &NewItem<'_>,
-        entry_kind: EntryKind,
-        creators_json: &str,
-        canon_url: &str,
-        now: DateTime<Utc>,
-    ) -> Result<()> {
-        entries_core::insert_entry_row_in_tx(
-            tx,
-            &EntryInsertParams {
-                creators_json,
-                url: Some(new_item.url.as_str()),
-                published_at: new_item.published_at,
-                release_year: new_item.published_at.map(|dt| dt.year()),
-                summary: new_item.summary,
-                ..EntryInsertParams::minimal(id, entry_kind, new_item.title, now, now)
-            },
-        )
-        .await?;
-
-        entries_core::insert_entry_content_in_tx(tx.conn(), id, None, new_item.content_type)
-            .await?;
-        entries_core::ensure_entry_state_in_tx(tx, id, InboxState::Unread, now).await?;
-        entries_core::upsert_entry_identifier_in_tx(tx.conn(), id, "url", canon_url).await?;
-
-        if let Some(fid) = new_item.feed_id {
-            let ce_hlc = tx.next_hlc().await?;
-            sqlx::query(
-                "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
-                 VALUES (?, ?, ?, ?)",
-            )
-            .bind(fid)
-            .bind(id)
-            .bind(now)
-            .bind(&ce_hlc)
-            .execute(tx.conn())
-            .await?;
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub async fn save_manual_with_tags(
-        &self,
-        url: &Url,
-        title: &str,
-        tags: &[String],
-    ) -> Result<(Item, Vec<Tag>)> {
-        self.save_manual_input_with_tags(&ManualItemInput {
-            url,
-            title,
-            summary: None,
-            content_html: None,
-            thumbnail_url: None,
-            audio_url: None,
-            duration: None,
-            content_type: crate::db::ContentType::Article,
-            tags,
-        })
-        .await
-    }
-
     pub async fn save_manual_input_with_tags(
         &self,
         input: &ManualItemInput<'_>,
@@ -615,15 +482,6 @@ impl ItemRepo<'_> {
     }
 
     /// Atomically undoes reader completion in a single SQLite write transaction:
-    /// deletes `consumed` diary logs (recording sync tombstones), resets the item to
-    /// `Unread` / `progress = 0.0` / `read_at = NULL`, and re-attaches saved non-feed items
-    /// to `Want to Read`.
-    #[cfg(test)]
-    pub async fn unfinish_reader_item(&self, id: &str) -> Result<bool> {
-        self.unfinish_reader_item_with_options(id, true).await
-    }
-
-    /// Atomically undoes reader completion in a single SQLite write transaction:
     /// deletes `consumed` diary logs (recording sync tombstones) and resets `progress = 0.0` /
     /// `read_at = NULL`.
     ///
@@ -748,53 +606,6 @@ impl ItemRepo<'_> {
 
         tx.commit().await?;
         Ok(true)
-    }
-
-    /// Atomically toggles `is_favorite` (Starred membership) for a live item in one transaction,
-    /// returning `Ok(Some(new_is_favorite))` or `Ok(None)` if not found.
-    #[cfg(test)]
-    pub async fn toggle_star(&self, id: &str) -> Result<Option<bool>> {
-        let now = now_utc();
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let mut qb = QueryBuilder::<Sqlite>::new(
-            "SELECT EXISTS (
-                 SELECT 1 FROM collection_entries ce_fav
-                 WHERE ce_fav.collection_id = ",
-        );
-        qb.push_bind(STARRED_COLLECTION_ID)
-            .push(
-                " AND ce_fav.entry_id = i.id
-             )
-             FROM entries i
-             LEFT JOIN entry_state es ON es.entry_id = i.id
-             LEFT JOIN entry_content ec ON ec.entry_id = i.id
-             WHERE i.id = ",
-            )
-            .push_bind(id)
-            .push(" AND i.merged_into_id IS NULL AND ")
-            .push(IS_LIVE_ITEM_SQL);
-        let current_fav: Option<bool> = qb.build_query_scalar().fetch_optional(tx.conn()).await?;
-        let Some(cur) = current_fav else {
-            return Ok(None);
-        };
-        let next = !cur;
-        let found = Self::update_in_tx(
-            &mut tx,
-            id,
-            None,
-            Some(next),
-            None,
-            ReadAtPatch::Unchanged,
-            None,
-            now,
-            true,
-        )
-        .await?;
-        if !found {
-            return Ok(None);
-        }
-        tx.commit().await?;
-        Ok(Some(next))
     }
 
     /// Strictly dismisses a live reader item without ever logging `'consumed'`.
@@ -1240,56 +1051,6 @@ impl ItemRepo<'_> {
         .deleted)
     }
 
-    #[cfg(test)]
-    pub async fn delete(&self, id: &str) -> Result<bool> {
-        Ok(self.delete_returning_outcome(id).await?.deleted)
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn delete_returning_outcome(&self, id: &str) -> Result<ItemDeleteOutcome> {
-        let now = now_utc();
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-
-        let mut key_qb = QueryBuilder::<Sqlite>::new(
-            "SELECT i.url,
-                    (SELECT fs.feed_url
-                     FROM collection_entries ce
-                     JOIN feed_sources fs ON fs.collection_id = ce.collection_id
-                     WHERE ce.entry_id = i.id
-                     ORDER BY ce.added_at ASC, ce.collection_id ASC
-                     LIMIT 1) AS feed_url
-             FROM entries i
-             LEFT JOIN entry_state es ON es.entry_id = i.id
-             LEFT JOIN entry_content ec ON ec.entry_id = i.id
-             WHERE i.id = ",
-        );
-        key_qb.push_bind(id).push(" AND i.merged_into_id IS NULL AND ").push(IS_LIVE_ITEM_SQL);
-        let existing_keys: Option<(Option<String>, Option<String>)> =
-            key_qb.build_query_as().fetch_optional(tx.conn()).await?;
-        let Some((item_url_opt, feed_url)) = existing_keys else {
-            return Ok(ItemDeleteOutcome { deleted: false, readable_content_removed: false });
-        };
-        let item_url = item_url_opt.unwrap_or_default();
-
-        let outcome =
-            Self::delete_inbox_item_preserving_history_outcome_in_tx(&mut tx, id, true, now)
-                .await?;
-        if !outcome.deleted {
-            return Ok(outcome);
-        }
-        if !item_url.is_empty() {
-            SyncRepo::record_tombstone(
-                &mut tx,
-                ActivityEntityType::Item,
-                &item_natural_key(feed_url.as_deref(), &item_url),
-                now,
-            )
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(outcome)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn apply_background_enrichment(
         &self,
@@ -1302,12 +1063,12 @@ impl ItemRepo<'_> {
         content_html: Option<&str>,
     ) -> Result<()> {
         let backfill = EntryMetadataBackfill {
-            title: title.map(str::trim).filter(|s| !s.is_empty()),
+            title: clean_non_empty(title),
             creators_json: crate::db::serialize_creators_json(authors),
             published_at,
             release_year: published_at.map(|dt| dt.year()),
-            summary: summary.map(str::trim).filter(|s| !s.is_empty()),
-            thumbnail_url: thumbnail_url.map(str::trim).filter(|s| !s.is_empty()),
+            summary: clean_non_empty(summary),
+            thumbnail_url: clean_non_empty(thumbnail_url),
             promote_article_to_kind: None,
             respect_user_edits: true,
         };
@@ -1358,7 +1119,6 @@ impl ItemRepo<'_> {
     /// Only fills missing fields and upgrades placeholder titles (filenames, raw URLs, etc.).
     /// When `force_refresh` is `false`, skips entries carrying an explicit user `"edited_hlc"`.
     /// Returns `true` if any field or identifier was updated.
-    #[allow(clippy::too_many_lines)]
     pub async fn apply_document_enrichment(
         &self,
         id: &str,
@@ -1401,7 +1161,79 @@ impl ItemRepo<'_> {
         .await
     }
 
-    #[allow(clippy::too_many_lines)]
+    async fn resolve_live_canonical_entry_kind_in_tx(
+        conn: &mut SqliteConnection,
+        id: &str,
+        exclude_collections: bool,
+    ) -> std::result::Result<Option<(String, EntryKind)>, sqlx::Error> {
+        let Some(canon_id) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, id).await? else {
+            return Ok(None);
+        };
+        let existing_kind: Option<EntryKind> =
+            sqlx::query_scalar("SELECT kind FROM entries WHERE id = ? AND merged_into_id IS NULL")
+                .bind(&canon_id)
+                .fetch_optional(&mut *conn)
+                .await?;
+        let Some(entry_kind) =
+            existing_kind.filter(|&k| !exclude_collections || k != EntryKind::Collection)
+        else {
+            return Ok(None);
+        };
+        Ok(Some((canon_id, entry_kind)))
+    }
+
+    async fn attach_document_identifiers_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        entry_kind: EntryKind,
+        meta: &roche_core::document_meta::ExtractedDocumentMetadata,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let mut ident_added = false;
+        let ident_pairs: [(&str, Option<&str>); 3] = [
+            ("doi", meta.doi.as_deref()),
+            ("arxiv", meta.arxiv_id.as_deref()),
+            ("isbn", meta.isbn.as_deref()),
+        ];
+        for (scheme, raw_val) in ident_pairs {
+            if let Some(val) = clean_non_empty(raw_val) {
+                let norm = crate::db::normalize_identifier_value(entry_kind, scheme, val);
+                if !norm.is_empty()
+                    && entries_core::upsert_entry_identifier_changed_in_tx(
+                        &mut *conn, entry_id, scheme, &norm,
+                    )
+                    .await?
+                {
+                    ident_added = true;
+                }
+            }
+        }
+        Ok(ident_added)
+    }
+
+    async fn upsert_entry_content_with_hlc_in_tx(
+        tx: &mut WriteTx<'_>,
+        entry_id: &str,
+        entry_kind: EntryKind,
+        html: &str,
+        overwrite_html: bool,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let default_ct =
+            entries_core::resolve_entry_content_type_in_tx(tx.conn(), entry_id, entry_kind).await?;
+        let saved = entries_core::upsert_entry_content_in_tx(
+            tx.conn(),
+            entry_id,
+            Some(html),
+            default_ct,
+            overwrite_html,
+        )
+        .await?;
+        if saved {
+            entries_core::touch_entry_with_hlc_in_tx(tx, entry_id, now).await?;
+        }
+        Ok(saved)
+    }
+
     async fn apply_document_enrichment_with_options(
         &self,
         id: &str,
@@ -1412,12 +1244,12 @@ impl ItemRepo<'_> {
         respect_user_edits: bool,
     ) -> Result<bool> {
         let backfill = EntryMetadataBackfill {
-            title: meta.title.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            title: clean_non_empty(meta.title.as_deref()),
             creators_json: crate::db::serialize_creators_json(&meta.authors),
             published_at: meta.published_at,
             release_year: meta.release_year.or_else(|| meta.published_at.map(|dt| dt.year())),
-            summary: meta.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-            thumbnail_url: thumbnail_url.map(str::trim).filter(|s| !s.is_empty()),
+            summary: clean_non_empty(meta.summary.as_deref()),
+            thumbnail_url: clean_non_empty(thumbnail_url),
             promote_article_to_kind: None,
             respect_user_edits,
         };
@@ -1430,65 +1262,34 @@ impl ItemRepo<'_> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
-        let Some(canon_id) = CatalogRepo::follow_merged_id_in_tx(tx.conn(), id).await? else {
-            return Ok(false);
-        };
-        let existing_kind: Option<EntryKind> =
-            sqlx::query_scalar("SELECT kind FROM entries WHERE id = ? AND merged_into_id IS NULL")
-                .bind(&canon_id)
-                .fetch_optional(tx.conn())
-                .await?;
-        let Some(entry_kind) = existing_kind.filter(|&k| k != EntryKind::Collection) else {
+        let Some((canon_id, entry_kind)) =
+            Self::resolve_live_canonical_entry_kind_in_tx(tx.conn(), id, true).await?
+        else {
             return Ok(false);
         };
 
         let mut mutated =
             entries_core::backfill_entry_metadata_in_tx(&mut tx, &canon_id, &backfill, now).await?;
 
-        // Attach newly discovered DOI / arXiv / ISBN identifiers without overwriting existing owners
-        let mut ident_added = false;
-        let ident_pairs: [(&str, Option<&str>); 3] = [
-            ("doi", meta.doi.as_deref()),
-            ("arxiv", meta.arxiv_id.as_deref()),
-            ("isbn", meta.isbn.as_deref()),
-        ];
-        for (scheme, raw_val) in ident_pairs {
-            if let Some(val) = raw_val.map(str::trim).filter(|s| !s.is_empty()) {
-                let norm = crate::db::normalize_identifier_value(entry_kind, scheme, val);
-                if !norm.is_empty()
-                    && entries_core::upsert_entry_identifier_changed_in_tx(
-                        tx.conn(),
-                        &canon_id,
-                        scheme,
-                        &norm,
-                    )
-                    .await?
-                {
-                    ident_added = true;
-                }
-            }
-        }
-        if ident_added && !mutated {
+        if Self::attach_document_identifiers_in_tx(tx.conn(), &canon_id, entry_kind, meta).await?
+            && !mutated
+        {
             entries_core::touch_entry_with_hlc_in_tx(&mut tx, &canon_id, now).await?;
             mutated = true;
         }
 
-        if let Some(html) = clean_html {
-            let default_ct =
-                entries_core::resolve_entry_content_type_in_tx(tx.conn(), &canon_id, entry_kind)
-                    .await?;
-            if entries_core::upsert_entry_content_in_tx(
-                tx.conn(),
+        if let Some(html) = clean_html
+            && Self::upsert_entry_content_with_hlc_in_tx(
+                &mut tx,
                 &canon_id,
-                Some(html),
-                default_ct,
+                entry_kind,
+                html,
                 overwrite_html,
+                now,
             )
             .await?
-            {
-                entries_core::touch_entry_with_hlc_in_tx(&mut tx, &canon_id, now).await?;
-                mutated = true;
-            }
+        {
+            mutated = true;
         }
 
         tx.commit().await?;
@@ -1503,30 +1304,14 @@ impl ItemRepo<'_> {
         }
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let Some(canon_id) = CatalogRepo::follow_merged_id_in_tx(tx.conn(), id).await? else {
+        let Some((canon_id, kind)) =
+            Self::resolve_live_canonical_entry_kind_in_tx(tx.conn(), id, false).await?
+        else {
             return Ok(false);
         };
-        let entry_kind: Option<EntryKind> =
-            sqlx::query_scalar("SELECT kind FROM entries WHERE id = ? AND merged_into_id IS NULL")
-                .bind(&canon_id)
-                .fetch_optional(tx.conn())
+        let saved =
+            Self::upsert_entry_content_with_hlc_in_tx(&mut tx, &canon_id, kind, html, false, now)
                 .await?;
-        let Some(kind) = entry_kind else {
-            return Ok(false);
-        };
-        let default_ct =
-            entries_core::resolve_entry_content_type_in_tx(tx.conn(), &canon_id, kind).await?;
-        let saved = entries_core::upsert_entry_content_in_tx(
-            tx.conn(),
-            &canon_id,
-            Some(html),
-            default_ct,
-            false,
-        )
-        .await?;
-        if saved {
-            entries_core::touch_entry_with_hlc_in_tx(&mut tx, &canon_id, now).await?;
-        }
         tx.commit().await?;
         Ok(saved)
     }
@@ -1539,14 +1324,11 @@ impl ItemRepo<'_> {
         summary: Option<&str>,
     ) -> Result<()> {
         let backfill = EntryMetadataBackfill {
-            title: title.map(str::trim).filter(|s| !s.is_empty()),
-            creators_json: author
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(|a| serde_json::to_string(&[a]).ok()),
+            title: clean_non_empty(title),
+            creators_json: clean_non_empty(author).and_then(|a| serde_json::to_string(&[a]).ok()),
             published_at: None,
             release_year: None,
-            summary: summary.map(str::trim).filter(|s| !s.is_empty()),
+            summary: clean_non_empty(summary),
             thumbnail_url: None,
             promote_article_to_kind: None,
             respect_user_edits: true,
@@ -1560,5 +1342,241 @@ impl ItemRepo<'_> {
         let _ = entries_core::backfill_entry_metadata_in_tx(&mut tx, id, &backfill, now).await?;
         tx.commit().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl ItemRepo<'_> {
+    pub async fn create(&self, new_item: &NewItem<'_>) -> Result<Item> {
+        let feed_meta: Option<(String, FeedType)> = match new_item.feed_id {
+            Some(fid) => {
+                sqlx::query_as(
+                    "SELECT feed_url, source_type FROM feed_sources WHERE collection_id = ?",
+                )
+                .bind(fid)
+                .fetch_optional(self.pool)
+                .await?
+            }
+            None => None,
+        };
+        let feed_url = feed_meta.as_ref().map(|(u, _)| u.clone());
+        let feed_type = feed_meta.as_ref().map(|(_, ft)| *ft);
+        let url_str = new_item.url.as_str();
+        let id = deterministic_item_id(feed_url.as_deref(), url_str);
+        let canon_url = canonicalize_sync_url(url_str);
+        let now = now_utc();
+        let entry_kind = EntryKind::for_feed_item(feed_type, new_item.content_type);
+        let creators_json = clean_non_empty(new_item.author)
+            .and_then(|a| serde_json::to_string(&[a]).ok())
+            .unwrap_or_else(|| "[]".to_owned());
+
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        Self::insert_created_item_rows_in_tx(
+            &mut tx,
+            &id,
+            new_item,
+            entry_kind,
+            &creators_json,
+            &canon_url,
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+
+        Ok(Item {
+            id,
+            entry_kind,
+            feed_id: new_item.feed_id.map(String::from),
+            feed_url,
+            feed_title: None,
+            title: new_item.title.to_string(),
+            url: new_item.url.clone(),
+            author: new_item.author.map(String::from),
+            published_at: new_item.published_at,
+            created_at: now,
+            summary: new_item.summary.map(String::from),
+            content_html: None,
+            thumbnail_url: None,
+            audio_url: None,
+            video_url: None,
+            content_type: new_item.content_type,
+            status: ItemStatus::Unread,
+            inbox_state: InboxState::Unread,
+            in_want_to_read: false,
+            is_favorite: false,
+            is_finished: false,
+            read_at: None,
+            read_progress: 0.0,
+            interaction_updated_at: None,
+            thumbnail_media_id: None,
+            duration: None,
+            tag_names: TagNames::default(),
+            discussions: Vec::new(),
+        })
+    }
+
+    async fn insert_created_item_rows_in_tx(
+        tx: &mut WriteTx<'_>,
+        id: &str,
+        new_item: &NewItem<'_>,
+        entry_kind: EntryKind,
+        creators_json: &str,
+        canon_url: &str,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        entries_core::insert_entry_row_in_tx(
+            tx,
+            &EntryInsertParams {
+                creators_json,
+                url: Some(new_item.url.as_str()),
+                published_at: new_item.published_at,
+                release_year: new_item.published_at.map(|dt| dt.year()),
+                summary: new_item.summary,
+                ..EntryInsertParams::minimal(id, entry_kind, new_item.title, now, now)
+            },
+        )
+        .await?;
+
+        entries_core::insert_entry_content_in_tx(tx.conn(), id, None, new_item.content_type)
+            .await?;
+        entries_core::ensure_entry_state_in_tx(tx, id, InboxState::Unread, now).await?;
+        entries_core::upsert_entry_identifier_in_tx(tx.conn(), id, "url", canon_url).await?;
+
+        if let Some(fid) = new_item.feed_id {
+            let ce_hlc = tx.next_hlc().await?;
+            sqlx::query(
+                "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(fid)
+            .bind(id)
+            .bind(now)
+            .bind(&ce_hlc)
+            .execute(tx.conn())
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn save_manual_with_tags(
+        &self,
+        url: &Url,
+        title: &str,
+        tags: &[String],
+    ) -> Result<(Item, Vec<Tag>)> {
+        self.save_manual_input_with_tags(&ManualItemInput {
+            url,
+            title,
+            summary: None,
+            content_html: None,
+            thumbnail_url: None,
+            audio_url: None,
+            duration: None,
+            content_type: crate::db::ContentType::Article,
+            tags,
+        })
+        .await
+    }
+
+    /// Atomically undoes reader completion in a single SQLite write transaction:
+    /// deletes `consumed` diary logs (recording sync tombstones), resets the item to
+    /// `Unread` / `progress = 0.0` / `read_at = NULL`, and re-attaches saved non-feed items
+    /// to `Want to Read`.
+    pub async fn unfinish_reader_item(&self, id: &str) -> Result<bool> {
+        self.unfinish_reader_item_with_options(id, true).await
+    }
+
+    /// Atomically toggles `is_favorite` (Starred membership) for a live item in one transaction,
+    /// returning `Ok(Some(new_is_favorite))` or `Ok(None)` if not found.
+    pub async fn toggle_star(&self, id: &str) -> Result<Option<bool>> {
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT EXISTS (
+                 SELECT 1 FROM collection_entries ce_fav
+                 WHERE ce_fav.collection_id = ",
+        );
+        qb.push_bind(STARRED_COLLECTION_ID)
+            .push(
+                " AND ce_fav.entry_id = i.id
+             )
+             FROM entries i
+             LEFT JOIN entry_state es ON es.entry_id = i.id
+             LEFT JOIN entry_content ec ON ec.entry_id = i.id
+             WHERE i.id = ",
+            )
+            .push_bind(id)
+            .push(" AND i.merged_into_id IS NULL AND ")
+            .push(IS_LIVE_ITEM_SQL);
+        let current_fav: Option<bool> = qb.build_query_scalar().fetch_optional(tx.conn()).await?;
+        let Some(cur) = current_fav else {
+            return Ok(None);
+        };
+        let next = !cur;
+        let found = Self::update_in_tx(
+            &mut tx,
+            id,
+            None,
+            Some(next),
+            None,
+            ReadAtPatch::Unchanged,
+            None,
+            now,
+            true,
+        )
+        .await?;
+        if !found {
+            return Ok(None);
+        }
+        tx.commit().await?;
+        Ok(Some(next))
+    }
+
+    pub async fn delete(&self, id: &str) -> Result<bool> {
+        Ok(self.delete_returning_outcome(id).await?.deleted)
+    }
+
+    pub(crate) async fn delete_returning_outcome(&self, id: &str) -> Result<ItemDeleteOutcome> {
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+
+        let mut key_qb = QueryBuilder::<Sqlite>::new(
+            "SELECT i.url,
+                    (SELECT fs.feed_url
+                     FROM collection_entries ce
+                     JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+                     WHERE ce.entry_id = i.id
+                     ORDER BY ce.added_at ASC, ce.collection_id ASC
+                     LIMIT 1) AS feed_url
+             FROM entries i
+             LEFT JOIN entry_state es ON es.entry_id = i.id
+             LEFT JOIN entry_content ec ON ec.entry_id = i.id
+             WHERE i.id = ",
+        );
+        key_qb.push_bind(id).push(" AND i.merged_into_id IS NULL AND ").push(IS_LIVE_ITEM_SQL);
+        let existing_keys: Option<(Option<String>, Option<String>)> =
+            key_qb.build_query_as().fetch_optional(tx.conn()).await?;
+        let Some((item_url_opt, feed_url)) = existing_keys else {
+            return Ok(ItemDeleteOutcome { deleted: false, readable_content_removed: false });
+        };
+        let item_url = item_url_opt.unwrap_or_default();
+
+        let outcome =
+            Self::delete_inbox_item_preserving_history_outcome_in_tx(&mut tx, id, true, now)
+                .await?;
+        if !outcome.deleted {
+            return Ok(outcome);
+        }
+        if !item_url.is_empty() {
+            SyncRepo::record_tombstone(
+                &mut tx,
+                ActivityEntityType::Item,
+                &item_natural_key(feed_url.as_deref(), &item_url),
+                now,
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(outcome)
     }
 }
