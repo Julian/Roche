@@ -73,7 +73,6 @@ pub(super) struct AddItemTagRequest {
 }
 
 #[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct ItemMediaListResponse {
     media: Vec<Media>,
 }

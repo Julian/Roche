@@ -11,8 +11,8 @@ use sqlx::{SqliteConnection, SqlitePool};
 use url::Url;
 
 use super::{
-    ActivityAction, ActivityEntityType, CatalogRepo, ContentType, DbError, DbResult as Result,
-    EntryKind, FeedType, InboxState, ItemRepo, MediaRepo, SyncRepo, WriteLock, WriteTx,
+    ActivityEntityType, CatalogRepo, ContentType, DbError, DbResult as Result, EntryKind, FeedType,
+    InboxState, ItemRepo, MediaRepo, SyncRepo, WriteLock, WriteTx,
     entries_core::{self, EntryInsertParams, EntryMetadataBackfill, resolve_dedup_entry_id},
 };
 use crate::{
@@ -609,15 +609,6 @@ impl<'a> FeedRepo<'a> {
                 .await?;
         }
 
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Feed,
-            &existing_id,
-            ActivityAction::Unarchive,
-            now,
-        )
-        .await?;
-
         Ok(Some(existing_id))
     }
 
@@ -881,14 +872,7 @@ impl<'a> FeedRepo<'a> {
             entries_core::upsert_entry_identifier_in_tx(tx.conn(), row.id, "youtube", &cid).await?;
         }
 
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Feed,
-            row.id,
-            ActivityAction::Create,
-            row.updated_at,
-        )
-        .await
+        Ok(())
     }
 
     pub async fn import_outlines(
@@ -1424,14 +1408,6 @@ impl<'a> FeedRepo<'a> {
             .execute(tx.conn())
             .await?;
 
-        let action = match is_active {
-            Some(false) => ActivityAction::Archive,
-            Some(true) => ActivityAction::Unarchive,
-            None => ActivityAction::Update,
-        };
-
-        SyncRepo::record_activity(tx.conn(), ActivityEntityType::Feed, id, action, now).await?;
-
         tx.commit().await?;
         Ok(true)
     }
@@ -1569,14 +1545,6 @@ impl<'a> FeedRepo<'a> {
         if !mutated_source && !mutated_entry {
             return Ok(None);
         }
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Feed,
-            feed_id,
-            ActivityAction::Update,
-            now,
-        )
-        .await?;
         tx.commit().await?;
         Ok(Some(resolved_title.to_owned()))
     }
@@ -1811,14 +1779,6 @@ impl<'a> FeedRepo<'a> {
             &tomb_hlc,
         )
         .await?;
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Feed,
-            id,
-            ActivityAction::Delete,
-            now,
-        )
-        .await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -1928,7 +1888,6 @@ impl<'a> FeedRepo<'a> {
                 || entry_title_diverged_placeholder
                 || (meta.summary.is_none() && new_desc.is_some())
         });
-        let metadata_updated = feed_config_changed || entry_meta_changed;
 
         let feed_hlc_opt = if feed_config_changed { Some(tx.next_hlc().await?) } else { None };
         sqlx::query(
@@ -1971,17 +1930,6 @@ impl<'a> FeedRepo<'a> {
             .bind(&entry_hlc)
             .bind(feed_id)
             .execute(tx.conn())
-            .await?;
-        }
-
-        if metadata_updated {
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Feed,
-                feed_id,
-                ActivityAction::Update,
-                now,
-            )
             .await?;
         }
 
@@ -2217,14 +2165,6 @@ impl<'a> FeedRepo<'a> {
                     )
                     .await?;
 
-                    SyncRepo::record_activity(
-                        tx.conn(),
-                        ActivityEntityType::Item,
-                        &existing_id,
-                        ActivityAction::Create,
-                        now,
-                    )
-                    .await?;
                     if initial_inbox != InboxState::Dismissed {
                         inserted.push((existing_id, item.clone()));
                     }
@@ -2286,14 +2226,6 @@ impl<'a> FeedRepo<'a> {
                         enclosure_file_size,
                         now,
                         snapshot.as_ref(),
-                    )
-                    .await?;
-                    SyncRepo::record_activity(
-                        tx.conn(),
-                        ActivityEntityType::Item,
-                        &existing_id,
-                        ActivityAction::Update,
-                        now,
                     )
                     .await?;
                 } else {
@@ -2434,14 +2366,6 @@ impl<'a> FeedRepo<'a> {
                         .await?;
                     }
 
-                    SyncRepo::record_activity(
-                        tx.conn(),
-                        ActivityEntityType::Item,
-                        &det_id,
-                        ActivityAction::Create,
-                        now,
-                    )
-                    .await?;
                     if initial_inbox != InboxState::Dismissed {
                         inserted.push((det_id, item.clone()));
                     }
@@ -2672,15 +2596,6 @@ impl<'a> FeedRepo<'a> {
                         )
                         .await?;
                     }
-
-                    SyncRepo::record_activity(
-                        tx.conn(),
-                        ActivityEntityType::Item,
-                        &det_id,
-                        ActivityAction::Create,
-                        now,
-                    )
-                    .await?;
 
                     counts.inserted += 1;
                 } else {
@@ -2948,16 +2863,6 @@ impl<'a> FeedRepo<'a> {
             entries_core::touch_entry_with_hlc_in_tx(tx, existing_id, now).await?;
         }
 
-        if changed {
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Item,
-                existing_id,
-                ActivityAction::Update,
-                now,
-            )
-            .await?;
-        }
         Ok(())
     }
 
@@ -3158,10 +3063,7 @@ mod tests {
     use url::Url;
 
     use crate::{
-        db::{
-            ActivityAction, ActivityEntityType, ContentType, Db, EntryKind, FeedType, NewItem,
-            PollBatch, PollItemCandidate,
-        },
+        db::{ContentType, Db, EntryKind, FeedType, NewItem, PollBatch, PollItemCandidate},
         domain::OpmlOutline,
     };
 
@@ -3336,7 +3238,10 @@ mod tests {
         assert!(feed_repo.archive(&renamed_feed.id).await.unwrap());
         assert!(feed_repo.archive(&untitled_feed.id).await.unwrap());
 
-        let before_activity_id = db.sync().latest_activity_id().await.unwrap();
+        let before_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
         let canon_variant_url = Url::parse("HTTPS://EXAMPLE.COM:443/custom-title.xml").unwrap();
 
         let imported = feed_repo
@@ -3371,11 +3276,15 @@ mod tests {
         assert!(imported[1].is_active);
         assert_eq!(imported[1].title.as_deref(), Some("Backfilled Title"));
 
-        let changes = db.sync().list_changes_since(before_activity_id, 10).await.unwrap();
-        assert_eq!(changes.len(), 2);
-        assert!(changes.iter().all(|c| {
-            c.entity_type == ActivityEntityType::Feed && c.action == ActivityAction::Unarchive
-        }));
+        let updated_feeds: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM entries WHERE id IN (?, ?) AND sync_seq > ?")
+                .bind(&renamed_feed.id)
+                .bind(&untitled_feed.id)
+                .bind(before_seq)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(updated_feeds, 2);
     }
 
     #[tokio::test]

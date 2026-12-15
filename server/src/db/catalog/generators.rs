@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     db::{DbError, DbResult, WriteTx, sync::SyncRepo},
-    domain::{ActivityAction, ActivityEntityType, CollectionRole, ConsumptionStatus},
+    domain::{ActivityEntityType, CollectionRole, ConsumptionStatus},
 };
 
 #[derive(sqlx::FromRow)]
@@ -259,14 +259,6 @@ impl CatalogRepo<'_> {
                 now,
             )
             .await?;
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::CollectionGenerator,
-                &col.id,
-                ActivityAction::Delete,
-                now,
-            )
-            .await?;
         }
         tx.commit().await?;
         Ok(removed)
@@ -447,15 +439,6 @@ impl CatalogRepo<'_> {
         .execute(tx.conn())
         .await?;
 
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Entry,
-            collection_id,
-            ActivityAction::Update,
-            now,
-        )
-        .await?;
-
         Ok(current_id)
     }
 
@@ -547,15 +530,6 @@ impl CatalogRepo<'_> {
             .bind(&col_id)
             .execute(tx.conn())
             .await?;
-
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Entry,
-                &col_id,
-                ActivityAction::Update,
-                now,
-            )
-            .await?;
         }
         Ok(())
     }
@@ -599,15 +573,6 @@ impl CatalogRepo<'_> {
         .bind(&gen_hlc)
         .bind(collection_id)
         .execute(tx.conn())
-        .await?;
-
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::CollectionGenerator,
-            collection_id,
-            ActivityAction::Update,
-            now,
-        )
         .await?;
         Ok(())
     }

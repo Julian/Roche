@@ -894,7 +894,7 @@ async fn test_sync_seq_pagination_and_pruned_cursor_reset() {
         .execute(db.pool())
         .await
         .unwrap();
-    db.sync().prune_activity_older_than_days(30).await.unwrap();
+    db.sync().prune_tombstones_older_than_days(30).await.unwrap();
 
     let (reset_resp, _) = db
         .sync()
@@ -4098,7 +4098,7 @@ async fn test_hlc_sanitization_timestamp_clamping_and_recorded_at_pruning() {
     assert!(published_at.unwrap() <= max_allowed);
 
     // Pruning 30-day-old tombstones MUST NOT delete the freshly recorded tombstone whose deleted_at was 1970
-    db.sync().prune_activity_older_than_days(30).await.unwrap();
+    db.sync().prune_tombstones_older_than_days(30).await.unwrap();
     let tomb_exists: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM sync_tombstones WHERE entity_type = 'entry' AND natural_key = 'phantom-deleted-entry'",
     )

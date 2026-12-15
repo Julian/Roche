@@ -40,9 +40,9 @@ struct ExistingItemStateRow {
 use crate::domain::FeedType;
 use crate::{
     db::{
-        ActivityAction, ActivityEntityType, BoardRepo, CatalogRepo, ConsumptionLogView,
-        ConsumptionStatus, ContentType, EntryKind, InboxState, ItemStatus, MediaRepo, ReadAtPatch,
-        SyncRepo, Tag, TagRepo, WriteTx,
+        ActivityEntityType, BoardRepo, CatalogRepo, ConsumptionLogView, ConsumptionStatus,
+        ContentType, EntryKind, InboxState, ItemStatus, MediaRepo, ReadAtPatch, SyncRepo, Tag,
+        TagRepo, WriteTx,
         entries_core::{
             self, ENTRY_DEFAULT_CONTENT_TYPE_SQL, EntryInsertParams, EntryMetadataBackfill,
             EntryStateUpsert, resolve_dedup_entry_id,
@@ -325,7 +325,7 @@ impl ItemRepo<'_> {
             resolve_dedup_entry_id(tx.conn(), &det_item_id, &canon_url, arxiv_id.as_deref())
                 .await?;
 
-        let (final_item_id, activity_action) = if let Some(existing_id) = existing_dedup {
+        let final_item_id = if let Some(existing_id) = existing_dedup {
             Self::update_existing_manual_item_in_tx(
                 &mut tx,
                 &existing_id,
@@ -335,11 +335,11 @@ impl ItemRepo<'_> {
                 now,
             )
             .await?;
-            (existing_id, ActivityAction::Update)
+            existing_id
         } else {
             Self::insert_new_manual_item_in_tx(&mut tx, &det_item_id, entry_kind, input, now)
                 .await?;
-            (det_item_id, ActivityAction::Create)
+            det_item_id
         };
 
         let persisted_kind: EntryKind = sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
@@ -366,15 +366,6 @@ impl ItemRepo<'_> {
             &final_item_id,
             input.audio_url,
             clean_duration,
-            now,
-        )
-        .await?;
-
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Item,
-            &final_item_id,
-            activity_action,
             now,
         )
         .await?;
@@ -1033,31 +1024,6 @@ impl ItemRepo<'_> {
             let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, id, now).await?;
         }
 
-        if status_changed {
-            let action = match target_status {
-                ItemStatus::Archived => ActivityAction::Archive,
-                ItemStatus::Unread => ActivityAction::Unarchive,
-            };
-            SyncRepo::record_activity(tx.conn(), ActivityEntityType::Item, id, action, now).await?;
-        }
-
-        if fav_changed {
-            let action =
-                if target_favorite { ActivityAction::Favorite } else { ActivityAction::Unfavorite };
-            SyncRepo::record_activity(tx.conn(), ActivityEntityType::Item, id, action, now).await?;
-        }
-
-        if (read_at_changed && !status_changed) || progress_changed {
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Item,
-                id,
-                ActivityAction::Update,
-                now,
-            )
-            .await?;
-        }
-
         Ok(true)
     }
 
@@ -1320,14 +1286,6 @@ impl ItemRepo<'_> {
             )
             .await?;
         }
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Item,
-            id,
-            ActivityAction::Delete,
-            now,
-        )
-        .await?;
         tx.commit().await?;
         Ok(outcome)
     }
@@ -1373,10 +1331,8 @@ impl ItemRepo<'_> {
             return Ok(());
         }
 
-        let entry_updated =
-            entries_core::backfill_entry_metadata_in_tx(&mut tx, id, &backfill, now).await?;
+        let _ = entries_core::backfill_entry_metadata_in_tx(&mut tx, id, &backfill, now).await?;
 
-        let mut content_updated = false;
         if let Some(html) = clean_html {
             let content_res = sqlx::query(
                 "UPDATE entry_content
@@ -1388,21 +1344,10 @@ impl ItemRepo<'_> {
             .execute(tx.conn())
             .await?;
             if content_res.rows_affected() > 0 {
-                content_updated = true;
                 entries_core::touch_entry_sync_seq_in_tx(tx.conn(), id, now).await?;
             }
         }
 
-        if entry_updated || content_updated {
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Item,
-                id,
-                ActivityAction::Update,
-                now,
-            )
-            .await?;
-        }
         tx.commit().await?;
         Ok(())
     }
@@ -1546,16 +1491,6 @@ impl ItemRepo<'_> {
             }
         }
 
-        if mutated {
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Entry,
-                &canon_id,
-                ActivityAction::Update,
-                now,
-            )
-            .await?;
-        }
         tx.commit().await?;
         Ok(mutated)
     }
@@ -1622,16 +1557,7 @@ impl ItemRepo<'_> {
 
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        if entries_core::backfill_entry_metadata_in_tx(&mut tx, id, &backfill, now).await? {
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Item,
-                id,
-                ActivityAction::Update,
-                now,
-            )
-            .await?;
-        }
+        let _ = entries_core::backfill_entry_metadata_in_tx(&mut tx, id, &backfill, now).await?;
         tx.commit().await?;
         Ok(())
     }

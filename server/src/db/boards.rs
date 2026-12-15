@@ -20,8 +20,8 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use url::Url;
 
 use super::{
-    ActivityAction, ActivityEntityType, CatalogRepo, ConsumptionStatus, ContentType, DbError,
-    DbResult as Result, EntryKind, InboxState, Item, SyncRepo, TagRepo, WriteLock, WriteTx,
+    ActivityEntityType, CatalogRepo, ConsumptionStatus, ContentType, DbError, DbResult as Result,
+    EntryKind, InboxState, Item, SyncRepo, TagRepo, WriteLock, WriteTx,
     entries_core::{
         self, EntryInsertParams, EntryStateUpsert, IS_IN_ANY_WANT_QUEUE_SQL_E,
         resolve_dedup_entry_id,
@@ -538,15 +538,6 @@ impl<'a> BoardRepo<'a> {
         .execute(tx.conn())
         .await?;
 
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Board,
-            &det_id,
-            ActivityAction::Create,
-            now,
-        )
-        .await?;
-
         let board = Self::get_in_conn(tx.conn(), &det_id)
             .await?
             .ok_or_else(|| DbError::Internal("Board disappeared after insert".to_owned()))?;
@@ -593,14 +584,6 @@ impl<'a> BoardRepo<'a> {
         .execute(tx.conn())
         .await?;
 
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Board,
-            existing_id,
-            ActivityAction::Unarchive,
-            now,
-        )
-        .await?;
         Self::get_in_conn(tx.conn(), existing_id)
             .await?
             .ok_or_else(|| DbError::Internal("Board disappeared after reactivation".to_owned()))
@@ -695,12 +678,6 @@ impl<'a> BoardRepo<'a> {
         .execute(tx.conn())
         .await?;
 
-        let action = match (cur_active, next_active) {
-            (true, false) => ActivityAction::Archive,
-            (false, true) => ActivityAction::Unarchive,
-            _ => ActivityAction::Update,
-        };
-        SyncRepo::record_activity(tx.conn(), ActivityEntityType::Board, id, action, now).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -729,14 +706,6 @@ impl<'a> BoardRepo<'a> {
 
         let nat_key = board_natural_key(adapter_type.as_str(), &source_key);
         SyncRepo::record_tombstone(&mut tx, ActivityEntityType::Board, &nat_key, now).await?;
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Board,
-            id,
-            ActivityAction::Delete,
-            now,
-        )
-        .await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -1622,14 +1591,6 @@ impl<'a> BoardRepo<'a> {
                 )
                 .await?;
                 entries_core::touch_entry_sync_seq_in_tx(tx.conn(), &linked.id, now).await?;
-                SyncRepo::record_activity(
-                    tx.conn(),
-                    ActivityEntityType::Item,
-                    &linked.id,
-                    ActivityAction::Archive,
-                    now,
-                )
-                .await?;
             }
         }
 
@@ -1748,14 +1709,6 @@ impl<'a> BoardRepo<'a> {
                 )
                 .await?;
                 entries_core::touch_entry_sync_seq_in_tx(tx.conn(), &linked.id, now).await?;
-                SyncRepo::record_activity(
-                    tx.conn(),
-                    ActivityEntityType::Item,
-                    &linked.id,
-                    ActivityAction::Unarchive,
-                    now,
-                )
-                .await?;
             }
         }
 
@@ -2183,15 +2136,7 @@ impl<'a> BoardRepo<'a> {
         .await?;
         entries_core::insert_entry_content_in_tx(tx.conn(), entry_id, content_html, content_type)
             .await?;
-        entries_core::ensure_entry_state_in_tx(tx, entry_id, InboxState::None, now).await?;
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Entry,
-            entry_id,
-            ActivityAction::Create,
-            now,
-        )
-        .await
+        entries_core::ensure_entry_state_in_tx(tx, entry_id, InboxState::None, now).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2250,16 +2195,6 @@ impl<'a> BoardRepo<'a> {
             .bind(existing_id)
             .execute(tx.conn())
             .await?;
-            if replacement_creators.is_some() {
-                SyncRepo::record_activity(
-                    tx.conn(),
-                    ActivityEntityType::Entry,
-                    existing_id,
-                    ActivityAction::Update,
-                    now,
-                )
-                .await?;
-            }
         }
 
         let backfill = entries_core::EntryMetadataBackfill {

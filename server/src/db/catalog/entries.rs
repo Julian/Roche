@@ -24,9 +24,8 @@ use crate::{
     db::{
         DbError, DbResult, WriteTx,
         entries_core::{self, EntryInsertParams},
-        sync::SyncRepo,
     },
-    domain::{ActivityAction, ActivityEntityType, CollectionRole, ContentType, EntryKind},
+    domain::{CollectionRole, ContentType, EntryKind},
 };
 
 impl CatalogRepo<'_> {
@@ -819,15 +818,6 @@ impl CatalogRepo<'_> {
             }
         }
 
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Entry,
-            &canon_id,
-            ActivityAction::Update,
-            now,
-        )
-        .await?;
-
         tx.commit().await?;
 
         self.get_entry_detail(&canon_id)
@@ -836,8 +826,8 @@ impl CatalogRepo<'_> {
     }
 
     /// Merges explicit key overrides into an existing entry's `metadata_json` (replacing matching
-    /// keys while preserving unrelated keys), bumping `updated_at`, `hlc`, and sync activity only
-    /// when the serialized JSON actually changes.
+    /// keys while preserving unrelated keys), bumping `updated_at` and `hlc` only when the
+    /// serialized JSON actually changes.
     pub async fn replace_entry_metadata_keys(
         &self,
         id: &str,
@@ -875,14 +865,6 @@ impl CatalogRepo<'_> {
         .bind(&meta_hlc)
         .bind(&canon_id)
         .execute(tx.conn())
-        .await?;
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Entry,
-            &canon_id,
-            ActivityAction::Update,
-            now,
-        )
         .await?;
         tx.commit().await?;
         Ok(true)
@@ -1232,7 +1214,7 @@ impl CatalogRepo<'_> {
         let effective_release_year =
             input.release_year.or_else(|| input.published_at.map(|dt| dt.year()));
 
-        let (final_id, activity_action, mut mutated) = if let Some(existing_id) = matched_id {
+        let (final_id, created) = if let Some(existing_id) = matched_id {
             let clean_existing_title = if kind == EntryKind::Album {
                 let current_title = sqlx::query_scalar!(
                     r#"SELECT title as "title!" FROM entries WHERE id = ?"#,
@@ -1258,7 +1240,7 @@ impl CatalogRepo<'_> {
             let use_max_hlc = explicit_hlc.is_some_and(|h| !h.is_empty());
             let clean_url_match_key =
                 clean_url_ref.and_then(roche_core::identity::canonicalize_url_match_key);
-            let upd_res = sqlx::query(
+            sqlx::query(
                 "UPDATE entries
                  SET title = COALESCE(?, title),
                      creators_json = CASE WHEN creators_json = '[]' AND ? != '[]' THEN ? ELSE creators_json END,
@@ -1317,7 +1299,6 @@ impl CatalogRepo<'_> {
             .bind(&metadata_json)
             .execute(tx.conn())
             .await?;
-            let mut row_changed = upd_res.rows_affected() > 0;
 
             if let Some(serde_json::Value::Object(inc_map)) = &input.metadata
                 && !inc_map.is_empty()
@@ -1353,11 +1334,10 @@ impl CatalogRepo<'_> {
                     .bind(&existing_id)
                     .execute(tx.conn())
                     .await?;
-                    row_changed = true;
                 }
             }
 
-            (existing_id, ActivityAction::Update, row_changed)
+            (existing_id, false)
         } else {
             let det_id = choose_deterministic_entry_id(
                 input.id.as_deref(),
@@ -1367,18 +1347,15 @@ impl CatalogRepo<'_> {
                 &normalized_idents,
             );
             if let Some(found_det) = Self::follow_merged_id_in_tx(tx.conn(), &det_id).await? {
-                let det_changed = if let Some(h) = explicit_hlc.filter(|s| !s.is_empty()) {
-                    let res = sqlx::query("UPDATE entries SET hlc = ? WHERE id = ? AND ? > hlc")
+                if let Some(h) = explicit_hlc.filter(|s| !s.is_empty()) {
+                    sqlx::query("UPDATE entries SET hlc = ? WHERE id = ? AND ? > hlc")
                         .bind(h)
                         .bind(&found_det)
                         .bind(h)
                         .execute(tx.conn())
                         .await?;
-                    res.rows_affected() > 0
-                } else {
-                    false
-                };
-                (found_det, ActivityAction::Update, det_changed)
+                }
+                (found_det, false)
             } else {
                 entries_core::insert_entry_row_in_tx(
                     tx,
@@ -1401,21 +1378,18 @@ impl CatalogRepo<'_> {
                     },
                 )
                 .await?;
-                (det_id, ActivityAction::Create, true)
+                (det_id, true)
             }
         };
 
         for ident in &normalized_idents {
-            if entries_core::upsert_entry_identifier_changed_in_tx(
+            entries_core::upsert_entry_identifier_in_tx(
                 tx.conn(),
                 &final_id,
                 &ident.scheme,
                 &ident.value,
             )
-            .await?
-            {
-                mutated = true;
-            }
+            .await?;
         }
 
         if let Some(canon_parent) = resolved_parent_id {
@@ -1450,18 +1424,7 @@ impl CatalogRepo<'_> {
             }
         }
 
-        if mutated {
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Entry,
-                &final_id,
-                activity_action,
-                now,
-            )
-            .await?;
-        }
-
-        Ok((final_id, activity_action == ActivityAction::Create))
+        Ok((final_id, created))
     }
 
     pub(crate) async fn ensure_artist_entry_in_tx(
@@ -1541,21 +1504,11 @@ impl CatalogRepo<'_> {
             return Ok(canon_artist_id);
         }
 
-        let inserted = entries_core::insert_entry_row_or_ignore_in_tx(
+        let _ = entries_core::insert_entry_row_or_ignore_in_tx(
             tx,
             &EntryInsertParams::minimal(&det_artist_id, EntryKind::Artist, trimmed, now, now),
         )
         .await?;
-        if inserted {
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Entry,
-                &det_artist_id,
-                ActivityAction::Create,
-                now,
-            )
-            .await?;
-        }
         if let Some(c) = cache {
             c.artist_ids.insert(lower_name, det_artist_id.clone());
         }

@@ -153,6 +153,18 @@ impl LoungeSessionStore {
         let mut map = self.devices.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         map.remove(device_id);
     }
+
+    fn remove_entry_if_unshared(&self, device_id: &str, expected: &DeviceSessionLock) {
+        let mut map = self.devices.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Caller holds `expected` and an `OwnedMutexGuard` for it, so strong_count == 3 means
+        // only this map entry plus the caller hold references to this mutex.
+        let should_remove = map
+            .get(device_id)
+            .is_some_and(|entry| Arc::ptr_eq(entry, expected) && Arc::strong_count(entry) == 3);
+        if should_remove {
+            map.remove(device_id);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,10 +357,7 @@ impl SmartTubeService<'_> {
     }
 
     pub async fn status(&self, id: &str) -> Result<TvDeviceStatus, AppError> {
-        self.ensure_device_exists(id).await?;
-        let device_lock = self.service.lounge_sessions.lock_for(id);
-        let mut session_guard = device_lock.lock().await;
-        let mut device = self.get_device(id).await?;
+        let (mut device, mut session_guard) = self.lock_device(id).await?;
         device = self.refresh_token_if_expiring_locked(device, &mut session_guard).await?;
 
         let is_online = match self.probe_availability(&device.lounge_token).await? {
@@ -386,7 +395,8 @@ impl SmartTubeService<'_> {
         item_id: Option<&str>,
         start_seconds: Option<f64>,
     ) -> Result<TvPlayResult, AppError> {
-        self.ensure_device_exists(id).await?;
+        // Preserve 404-before-400 without holding the per-device lock across item lookup.
+        let _ = self.get_device(id).await?;
         let (resolved_video_id, resolved_start) =
             self.resolve_video_target(video_id, item_id, start_seconds).await?;
         let current_time = format_lounge_seconds(resolved_start.unwrap_or(0.0));
@@ -397,9 +407,7 @@ impl SmartTubeService<'_> {
             ("currentTime", current_time),
         ];
 
-        let device_lock = self.service.lounge_sessions.lock_for(id);
-        let mut session_guard = device_lock.lock().await;
-        let device = self.get_device(id).await?;
+        let (device, mut session_guard) = self.lock_device(id).await?;
         let (_, playback) =
             self.bind_and_send_locked(device, &mut session_guard, "setPlaylist", &params).await?;
         drop(session_guard);
@@ -412,13 +420,11 @@ impl SmartTubeService<'_> {
         video_id: Option<&str>,
         item_id: Option<&str>,
     ) -> Result<TvQueueResult, AppError> {
-        self.ensure_device_exists(id).await?;
+        let _ = self.get_device(id).await?;
         let (resolved_video_id, _) = self.resolve_video_target(video_id, item_id, None).await?;
         let params = [("videoId", resolved_video_id.clone())];
 
-        let device_lock = self.service.lounge_sessions.lock_for(id);
-        let mut session_guard = device_lock.lock().await;
-        let device = self.get_device(id).await?;
+        let (device, mut session_guard) = self.lock_device(id).await?;
         let _ = self.bind_and_send_locked(device, &mut session_guard, "addVideo", &params).await?;
         drop(session_guard);
         Ok(TvQueueResult { ok: true, video_id: resolved_video_id })
@@ -431,12 +437,8 @@ impl SmartTubeService<'_> {
         position_seconds: Option<f64>,
         volume: Option<u8>,
     ) -> Result<TvControlResult, AppError> {
-        self.ensure_device_exists(id).await?;
+        let (device, mut session_guard) = self.lock_device(id).await?;
         let (sc, params) = build_control_command(action, position_seconds, volume)?;
-
-        let device_lock = self.service.lounge_sessions.lock_for(id);
-        let mut session_guard = device_lock.lock().await;
-        let device = self.get_device(id).await?;
         let (_, playback) =
             self.bind_and_send_locked(device, &mut session_guard, sc, &params).await?;
         drop(session_guard);
@@ -510,9 +512,22 @@ impl SmartTubeService<'_> {
         }
     }
 
-    async fn ensure_device_exists(&self, id: &str) -> Result<(), AppError> {
-        let _ = self.get_device(id).await?;
-        Ok(())
+    async fn lock_device(
+        &self,
+        id: &str,
+    ) -> Result<(TvDeviceRow, tokio::sync::OwnedMutexGuard<Option<LoungeSession>>), AppError> {
+        let device_lock = self.service.lounge_sessions.lock_for(id);
+        let guard = Arc::clone(&device_lock).lock_owned().await;
+        match self.get_device(id).await {
+            Ok(device) => Ok((device, guard)),
+            Err(err) => {
+                if matches!(err, AppError::NotFound(_)) {
+                    self.service.lounge_sessions.remove_entry_if_unshared(id, &device_lock);
+                }
+                drop(guard);
+                Err(err)
+            }
+        }
     }
 
     async fn get_device(&self, id: &str) -> Result<TvDeviceRow, AppError> {
@@ -1585,5 +1600,61 @@ mod tests {
         // Delete removes both DB row and session map entry
         service.smarttube().delete("tv-expiring").await.unwrap();
         assert!(!service.lounge_sessions.devices.lock().unwrap().contains_key("tv-expiring"));
+    }
+
+    #[tokio::test]
+    async fn test_lock_device_cleans_up_not_found_and_observes_concurrent_delete() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let future_expiry_ms = now_utc().timestamp_millis() + 3_600_000;
+        db.tv_devices()
+            .upsert_paired(
+                "tv-race",
+                Some("Den TV"),
+                "SmartTube TV",
+                "scr-den",
+                "tok-initial",
+                future_expiry_ms,
+                "2026-12-06T00:00:00Z",
+            )
+            .await
+            .unwrap();
+
+        let transport = ScriptedLoungeTransport::new(vec![]);
+        let service = Arc::new(
+            RocheService::new(db.clone(), NoopFetcher, Config::default())
+                .with_lounge_transport(transport.clone()),
+        );
+
+        // Missing device returns 404 without leaking a lounge_sessions map entry.
+        assert!(matches!(
+            service.smarttube().status("tv-does-not-exist").await,
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            service
+                .smarttube()
+                .control("tv-does-not-exist", TvControlAction::Play, None, None)
+                .await,
+            Err(AppError::NotFound(_))
+        ));
+        assert!(!service.lounge_sessions.devices.lock().unwrap().contains_key("tv-does-not-exist"));
+
+        // Hold the device lock, delete the DB row under the lock, and ensure a waiting status()
+        // reloads post-lock, returns NotFound, makes zero transport calls, and cleans up the map.
+        let lock = service.lounge_sessions.lock_for("tv-race");
+        let guard = lock.lock_owned().await;
+
+        let svc_waiter = Arc::clone(&service);
+        let waiter = tokio::spawn(async move { svc_waiter.smarttube().status("tv-race").await });
+        tokio::task::yield_now().await;
+
+        assert!(db.tv_devices().delete("tv-race").await.unwrap());
+        service.lounge_sessions.remove_entry("tv-race");
+        drop(guard);
+
+        let err = waiter.await.unwrap();
+        assert!(matches!(err, Err(AppError::NotFound(_))));
+        assert!(transport.recorded_calls().await.is_empty());
+        assert!(!service.lounge_sessions.devices.lock().unwrap().contains_key("tv-race"));
     }
 }

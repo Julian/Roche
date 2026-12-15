@@ -7,7 +7,13 @@ use axum::{Json, extract::State};
 use roche_core::math::render_inline_math_html;
 use serde::{Deserialize, Serialize};
 
-use super::render_title_html_map;
+use super::{
+    links::{
+        WebExternalLink, collect_web_external_links, extract_entry_tags,
+        load_artist_id_by_lower_name,
+    },
+    render_title_html_map,
+};
 use crate::{
     api::error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery},
     content::render_summary_paragraphs_html,
@@ -19,10 +25,6 @@ use crate::{
             AlbumTrack, DiscographyAlbum, EnrichService, extract_album_tracks,
             extract_artist_discography, infer_album_release_type, normalize_album_match_key,
         },
-    },
-    web::links::{
-        WebExternalLink, collect_web_external_links, extract_entry_tags,
-        load_artist_id_by_lower_name,
     },
 };
 
@@ -291,10 +293,19 @@ pub(in crate::api) async fn entry_queue_toggle_post(
     Ok(Json(outcome))
 }
 
-#[derive(Debug, Default, Deserialize)]
+fn deserialize_consumption_status<'de, D>(deserializer: D) -> Result<ConsumptionStatus, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    raw.parse::<ConsumptionStatus>().map_err(serde::de::Error::custom)
+}
+
+#[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct EntryLogRequest {
-    status: String,
+    #[serde(deserialize_with = "deserialize_consumption_status")]
+    status: ConsumptionStatus,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     notes: Option<String>,
@@ -315,10 +326,28 @@ pub(in crate::api) async fn entry_log_post(
     ProblemPath(id): ProblemPath<String>,
     ProblemJson(req): ProblemJson<EntryLogRequest>,
 ) -> Result<Json<EntryLogResponse>, ApiError> {
-    let status: ConsumptionStatus =
-        req.status.parse().map_err(|e: anyhow::Error| ApiError::bad_request(e.to_string()))?;
     let (logged, rank_slug) = service
-        .log_entry_and_resolve_rank_target(&id, status, req.notes.as_deref(), req.rank_after)
+        .log_entry_and_resolve_rank_target(&id, req.status, req.notes.as_deref(), req.rank_after)
         .await?;
     Ok(Json(EntryLogResponse { logged, rank_slug }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_log_request_accepts_consumption_status_aliases_and_rejects_invalid() {
+        let finished: EntryLogRequest =
+            serde_json::from_str(r#"{"status":" Finished "}"#).expect("finished alias");
+        assert_eq!(finished.status, ConsumptionStatus::Consumed);
+
+        let skipped: EntryLogRequest =
+            serde_json::from_str(r#"{"status":"SKIPPED"}"#).expect("skipped alias");
+        assert_eq!(skipped.status, ConsumptionStatus::Abandoned);
+
+        let err = serde_json::from_str::<EntryLogRequest>(r#"{"status":"paused"}"#)
+            .expect_err("invalid status should fail");
+        assert!(err.to_string().contains("Unknown consumption status 'paused'"));
+    }
 }

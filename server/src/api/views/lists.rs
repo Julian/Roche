@@ -6,7 +6,10 @@ use std::{
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 
-use super::{LIST_PAGE_SIZE, ViewHydrationInput};
+use super::{
+    LIST_PAGE_SIZE, ViewHydrationInput,
+    links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
+};
 use crate::{
     api::error::{ApiError, ProblemJson, ProblemPath, ProblemQuery},
     db::{CatalogEntry, CollectionGeneratorState, CollectionSummary},
@@ -14,7 +17,6 @@ use crate::{
     service::{
         RankedCollectionFilter, RankedCollectionView, ResolveAddListEntryOutcome, RocheService,
     },
-    web::links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
 };
 
 const CATALOG_SEARCH_LIMIT: usize = 80;

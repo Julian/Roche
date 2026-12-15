@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     db::{DbError, DbResult, WriteTx, sync::SyncRepo},
-    domain::{ActivityAction, ActivityEntityType, CollectionRole, EntryKind},
+    domain::{ActivityEntityType, CollectionRole, EntryKind},
     ranking::validate_ordering,
     util::clock::now_utc,
 };
@@ -99,14 +99,6 @@ impl CatalogRepo<'_> {
             .await?;
         let deleted = res.rows_affected() > 0;
         if deleted {
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Comparison,
-                trimmed,
-                ActivityAction::Delete,
-                now,
-            )
-            .await?;
             SyncRepo::record_tombstone(&mut tx, ActivityEntityType::Comparison, trimmed, now)
                 .await?;
         }
@@ -143,16 +135,6 @@ impl CatalogRepo<'_> {
         .execute(tx.conn())
         .await?;
         let inserted = res.rows_affected() > 0;
-        if inserted {
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Comparison,
-                &comp_id,
-                ActivityAction::Create,
-                now,
-            )
-            .await?;
-        }
 
         let canonical_groups: Vec<Vec<String>> =
             serde_json::from_str(&ord_json).unwrap_or(resolved_ordering);

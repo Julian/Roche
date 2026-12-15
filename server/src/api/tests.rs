@@ -879,7 +879,7 @@ async fn test_feed_type_auto_inference_when_omitted() {
 async fn test_sync_status_inbox_pagination_and_dismiss_batch() {
     let (app, auth) = setup_app().await;
 
-    // 1. Initial sync status has latest_activity_id = 0
+    // 1. Initial sync status reports healthy baseline with zero feeds/unread items
     let status_request = Request::builder()
         .uri("/api/v1/sync/status")
         .header(header::AUTHORIZATION, &auth)
@@ -890,9 +890,11 @@ async fn test_sync_status_inbox_pagination_and_dismiss_batch() {
     let status_body: serde_json::Value =
         serde_json::from_slice(&to_bytes(status_response.into_body(), usize::MAX).await.unwrap())
             .unwrap();
-    assert_eq!(status_body["latest_activity_id"], 0);
+    assert_eq!(status_body["status"], "ok");
+    assert_eq!(status_body["unread_items_count"], 0);
+    assert!(status_body.get("latest_activity_id").is_none());
 
-    // 2. Create a feed without title -> refresh populates title/description and logs feed update + item create
+    // 2. Create a feed without title -> refresh populates title/description and inserts items
     let create_feed = Request::builder()
         .method("POST")
         .uri("/api/v1/feeds")
@@ -3169,7 +3171,7 @@ async fn test_tv_devices_api_auth_csrf_and_full_lifecycle() {
                 .method("DELETE")
                 .uri("/api/v1/tv/devices/some-id")
                 .header(header::COOKIE, &set_cookie)
-                .header(crate::web::auth::CSRF_HEADER_NAME, &csrf)
+                .header(super::http_auth::CSRF_HEADER_NAME, &csrf)
                 .header("sec-fetch-site", "cross-site")
                 .body(Body::empty())
                 .unwrap(),
@@ -3202,7 +3204,7 @@ async fn test_tv_devices_api_auth_csrf_and_full_lifecycle() {
                 .method("POST")
                 .uri("/api/v1/tv/devices/pair")
                 .header(header::COOKIE, &set_cookie)
-                .header(crate::web::auth::CSRF_HEADER_NAME, &csrf)
+                .header(super::http_auth::CSRF_HEADER_NAME, &csrf)
                 .header("sec-fetch-site", "same-origin")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
@@ -3340,7 +3342,7 @@ async fn test_tv_devices_api_auth_csrf_and_full_lifecycle() {
                 .method("DELETE")
                 .uri(format!("/api/v1/tv/devices/{device_id}"))
                 .header(header::COOKIE, &set_cookie)
-                .header(crate::web::auth::CSRF_HEADER_NAME, &csrf)
+                .header(super::http_auth::CSRF_HEADER_NAME, &csrf)
                 .header("sec-fetch-site", "same-origin")
                 .body(Body::empty())
                 .unwrap(),
@@ -4534,4 +4536,77 @@ async fn test_api_reader_populates_show_notes_chapters_for_audio_and_skips_plain
         article_json.get("chapters").is_none(),
         "plain article must not fabricate chapters: {article_json}"
     );
+}
+
+#[tokio::test]
+async fn test_generator_finish_and_abandon_accept_empty_post_bodies() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = create_device_token(db.auth(), "test-gen-empty-body", 32).await.unwrap();
+    let auth = format!("Bearer {token}");
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+    let col = db
+        .catalog()
+        .create_manual_collection(
+            "Empty Body Generator",
+            Some("empty_body_gen"),
+            crate::domain::CollectionRole::List,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    for title in ["Album One", "Album Two", "Album Three"] {
+        let entry = db
+            .catalog()
+            .upsert_entry(&crate::db::UpsertEntryInput {
+                kind: Some(crate::domain::EntryKind::Album),
+                title: title.to_owned(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        db.catalog().add_collection_entry(&col.id, &entry.id, None).await.unwrap();
+    }
+    db.catalog()
+        .update_collection_generator("empty_body_gen", Some(true), None, None)
+        .await
+        .unwrap();
+
+    // Empty body without Content-Type succeeds for /generator/finish
+    let finish_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/catalog/lists/empty_body_gen/generator/finish")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(finish_resp.status(), StatusCode::OK);
+    let finish_body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(finish_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(finish_body["generator"]["consumed_count"], 1);
+
+    // Empty body without Content-Type succeeds for /generator/abandon
+    let abandon_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/catalog/lists/empty_body_gen/generator/abandon")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(abandon_resp.status(), StatusCode::OK);
+    let abandon_body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(abandon_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(abandon_body["generator"]["abandoned_count"], 1);
 }

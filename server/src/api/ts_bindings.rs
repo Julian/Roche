@@ -30,8 +30,8 @@ use super::{
     },
     feeds::{BackfillFeedRequest, CreateFeedRequest, FeedsListResponse, OpmlImportResponse},
     items::{
-        AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, ItemMediaListResponse,
-        SaveItemRequest, UpdateItemRequest,
+        AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, SaveItemRequest,
+        UpdateItemRequest,
     },
     tags::TagsListResponse,
     tv::{
@@ -47,13 +47,14 @@ use super::{
         ListsOverviewPayload, PdfMode, QueuesPayload, RankSessionPayload, RankSubmitRequest,
         RankSubmitResponse, ReaderDiscussionLink, RefreshAllResponse, ResolveAddListEntryRequest,
         RichSearchPayload, UnfinishItemRequest, WantCompleteRequest, WantCompleteResponse,
+        links::{WebExternalLink, WebLinkIcon},
     },
 };
 use crate::{
     db::{
         Board, BoardItemState, BoardItemView, BoardPromoteAction, CatalogEntry,
         CollectionGeneratorState, CollectionSummary, ComparisonRecord, ConsumptionLogRow,
-        ConsumptionLogView, EntryDetailView, Feed, Item, ItemPage, Media, Tag, TvDeviceSummary,
+        ConsumptionLogView, EntryDetailView, Feed, Item, Media, Tag, TvDeviceSummary,
         UpsertEntryInput, WantSearchMatch,
     },
     service::{
@@ -66,7 +67,6 @@ use crate::{
         enrich::{AlbumTrack, DiscographyAlbum},
         smarttube::{TvPlaybackState, TvPlaybackStatus},
     },
-    web::links::{WebExternalLink, WebLinkIcon},
 };
 
 struct GeneratedBundle {
@@ -150,7 +150,6 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<Tag>(&cfg, &mut bundle);
     push_decl::<TagsListResponse>(&cfg, &mut bundle);
     push_decl::<Media>(&cfg, &mut bundle);
-    push_decl::<ItemMediaListResponse>(&cfg, &mut bundle);
     push_decl::<Feed>(&cfg, &mut bundle);
     push_decl::<FeedsListResponse>(&cfg, &mut bundle);
     push_decl::<CreateFeedRequest>(&cfg, &mut bundle);
@@ -160,7 +159,6 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<FeedBackfillResult>(&cfg, &mut bundle);
     push_decl::<Item>(&cfg, &mut bundle);
     push_decl::<ItemDetail>(&cfg, &mut bundle);
-    push_decl::<ItemPage>(&cfg, &mut bundle);
     push_decl::<InboxPagePayload>(&cfg, &mut bundle);
     push_decl::<SaveItemRequest>(&cfg, &mut bundle);
     push_decl::<UpdateItemRequest>(&cfg, &mut bundle);

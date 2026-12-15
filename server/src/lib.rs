@@ -669,8 +669,13 @@ mod tests {
 
         let db = db::Db::connect(&db_path).await.unwrap();
         sqlx::query(
-            "INSERT INTO activity_log (entity_type, entity_id, action, timestamp)
-             VALUES ('item', 'pre-bind-stale', 'archive', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 days'))",
+            "INSERT INTO sync_tombstones (entity_type, natural_key, deleted_at, recorded_at)
+             VALUES (
+                 'item',
+                 'pre-bind-stale',
+                 strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 days'),
+                 strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 days')
+             )",
         )
         .execute(db.pool())
         .await
@@ -696,12 +701,12 @@ mod tests {
 
         let check_db = db::Db::connect(&db_path).await.unwrap();
         let stale_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM activity_log WHERE entity_id = 'pre-bind-stale'",
+            "SELECT COUNT(*) FROM sync_tombstones WHERE natural_key = 'pre-bind-stale'",
         )
         .fetch_one(check_db.pool())
         .await
         .unwrap();
-        assert_eq!(stale_count, 1, "worker must not prune activity_log when bind fails");
+        assert_eq!(stale_count, 1, "worker must not prune sync_tombstones when bind fails");
         assert!(check_db.auth().active_pairing_code_hash().await.unwrap().is_none());
 
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;

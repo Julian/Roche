@@ -7,66 +7,17 @@ use axum::{Json, extract::State};
 use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
 use serde::{Deserialize, Serialize};
 
-use super::{ViewHydrationInput, render_title_html_map};
+use super::{
+    ViewHydrationInput,
+    links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
+    render_title_html_map,
+};
 use crate::{
     api::error::{ApiError, ProblemQuery},
     db::{CatalogEntry, CollectionGeneratorState, ConsumptionLogView, Item, ItemFilter, ItemPage},
-    domain::{
-        CollectionRole, ConsumptionStatus, ContentType, ItemSortField, ItemStatusFilter, SortOrder,
-    },
+    domain::{CollectionRole, ConsumptionStatus, ItemSortField, ItemStatusFilter},
     service::{InProgressRow, RocheService, WorkspaceSearchResults},
-    web::links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
 };
-
-#[derive(Debug, Default, Deserialize)]
-pub(in crate::api) struct InboxPageQuery {
-    status: Option<ItemStatusFilter>,
-    feed_id: Option<String>,
-    tag_id: Option<String>,
-    #[serde(default)]
-    collection_id: Option<String>,
-    #[serde(default)]
-    inbox_only: Option<bool>,
-    #[serde(default)]
-    in_progress_only: Option<bool>,
-    content_type: Option<ContentType>,
-    #[serde(default)]
-    has_audio: Option<bool>,
-    #[serde(default)]
-    podcast_only: Option<bool>,
-    is_favorite: Option<bool>,
-    is_read: Option<bool>,
-    include_content: Option<bool>,
-    search: Option<String>,
-    sort: Option<ItemSortField>,
-    order: Option<SortOrder>,
-    page: Option<usize>,
-    per_page: Option<usize>,
-}
-
-impl From<InboxPageQuery> for ItemFilter {
-    fn from(q: InboxPageQuery) -> Self {
-        Self {
-            status: q.status,
-            feed_id: q.feed_id,
-            tag_id: q.tag_id,
-            collection_id: q.collection_id,
-            inbox_only: q.inbox_only,
-            in_progress_only: q.in_progress_only,
-            content_type: q.content_type,
-            has_audio: q.has_audio,
-            podcast_only: q.podcast_only,
-            is_favorite: q.is_favorite,
-            is_read: q.is_read,
-            include_content: q.include_content,
-            search: q.search,
-            sort: q.sort,
-            order: q.order,
-            page: q.page,
-            per_page: q.per_page,
-        }
-    }
-}
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -78,9 +29,9 @@ pub(in crate::api) struct InboxPagePayload {
 
 pub(in crate::api) async fn inbox_page_get(
     State(service): State<Arc<RocheService>>,
-    ProblemQuery(query): ProblemQuery<InboxPageQuery>,
+    ProblemQuery(filter): ProblemQuery<ItemFilter>,
 ) -> Result<Json<InboxPagePayload>, ApiError> {
-    let page = service.items().list_page(&ItemFilter::from(query)).await?;
+    let page = service.items().list_page(&filter).await?;
     let title_html =
         render_title_html_map(page.items.iter().map(|i| (i.id.as_str(), i.title.as_str())));
     Ok(Json(InboxPagePayload { page, title_html }))
@@ -148,7 +99,6 @@ pub(in crate::api) async fn home_get(
     let catalog = service.catalog();
     let repo = catalog.repo();
     let items = service.items();
-    let sync = service.sync();
     let unread_fut = async {
         if query.include_unread {
             let unread_filter = ItemFilter {
@@ -168,7 +118,7 @@ pub(in crate::api) async fn home_get(
         unread_page_res,
         in_progress_res,
         want_to_read_page_res,
-        sync_status_res,
+        unread_total_res,
         recent_diary_res,
         collections_res,
     ) = tokio::join!(
@@ -176,7 +126,7 @@ pub(in crate::api) async fn home_get(
         unread_fut,
         service.list_in_progress(Some(6)),
         items.list_page(&wtr_filter),
-        sync.status(),
+        items.count_unread(),
         repo.list_diary(crate::db::DiaryQuery {
             status: Some(ConsumptionStatus::Consumed),
             limit: 8,
@@ -188,7 +138,7 @@ pub(in crate::api) async fn home_get(
     let unread_page = unread_page_res?;
     let in_progress_all = in_progress_res?;
     let want_to_read_page = want_to_read_page_res?;
-    let sync_status = sync_status_res?;
+    let unread_total = unread_total_res?;
     let recent_diary = recent_diary_res?;
     let collections = collections_res?;
 
@@ -244,7 +194,7 @@ pub(in crate::api) async fn home_get(
     Ok(Json(HomePayload {
         in_progress,
         unread_items,
-        unread_total: sync_status.unread_items_count,
+        unread_total,
         want_to_read_items,
         want_to_read_total: wtr_total,
         other_want_total,
@@ -256,7 +206,7 @@ pub(in crate::api) async fn home_get(
         diary_tiers,
         reader_item_ids: meta.reader_item_ids,
         title_html: meta.title_html,
-        is_refreshing: sync_status.is_refreshing,
+        is_refreshing: service.is_refreshing(),
     }))
 }
 

@@ -24,9 +24,9 @@ mod tv_devices;
 pub(crate) mod tx;
 
 pub use crate::domain::{
-    ActivityAction, ActivityEntityType, ArchiveBatchScope, CollectionRole, ConsumptionStatus,
-    ContentType, EntryKind, EntryTriageState, FeedType, HexColor, IN_PROGRESS_MIN_PROGRESS,
-    InboxState, ItemSortField, ItemStatus, ItemStatusFilter, MediaType, READER_AUTO_READ_THRESHOLD,
+    ActivityEntityType, ArchiveBatchScope, CollectionRole, ConsumptionStatus, ContentType,
+    EntryKind, EntryTriageState, FeedType, HexColor, IN_PROGRESS_MIN_PROGRESS, InboxState,
+    ItemSortField, ItemStatus, ItemStatusFilter, MediaType, READER_AUTO_READ_THRESHOLD,
     ReadAtPatch, SortOrder,
 };
 pub use audio_queue::{AudioQueueRepo, MAX_AUDIO_QUEUE_REORDER_IDS};

@@ -56,12 +56,10 @@ pub(in crate::api) async fn diary_page_get(
     State(service): State<Arc<RocheService>>,
     ProblemQuery(q): ProblemQuery<DiaryPageQuery>,
 ) -> Result<Json<DiaryPagePayload>, ApiError> {
-    let status_norm = q.status.as_deref().map(|s| s.trim().to_ascii_lowercase());
-    let status_filter = match status_norm.as_deref() {
-        Some("all") => None,
-        Some("started") => Some(ConsumptionStatus::Started),
-        Some("abandoned" | "skipped") => Some(ConsumptionStatus::Abandoned),
-        _ => Some(ConsumptionStatus::Consumed),
+    let status_filter = match q.status.as_deref().map(str::trim) {
+        Some(s) if s.eq_ignore_ascii_case("all") => None,
+        Some(s) => Some(s.parse::<ConsumptionStatus>().unwrap_or(ConsumptionStatus::Consumed)),
+        None => Some(ConsumptionStatus::Consumed),
     };
     let kind_filter = DiaryKindFilter::parse_optional(q.kind.as_deref())
         .unwrap_or(DiaryKindFilter::DefaultNonSong);

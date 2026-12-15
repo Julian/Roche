@@ -323,7 +323,8 @@ pub struct ItemPage {
     pub has_more: bool,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
 pub struct ItemFilter {
     pub status: Option<ItemStatusFilter>,
     pub feed_id: Option<String>,

@@ -2,6 +2,7 @@ mod boards;
 mod diary;
 mod entries;
 mod home;
+pub mod links;
 mod lists;
 mod rank;
 mod reader;
@@ -11,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use roche_core::math::render_inline_math_html;
 use url::Url;
 
+use self::links::load_artist_id_by_lower_name;
 #[cfg(test)]
 pub(super) use self::{
     boards::{
@@ -53,7 +55,6 @@ use crate::{
     db::CatalogEntry,
     domain::{ConsumptionStatus, EntryKind},
     service::{InProgressRow, RocheService},
-    web::links::load_artist_id_by_lower_name,
 };
 
 pub(super) const LIST_PAGE_SIZE: usize = 200;

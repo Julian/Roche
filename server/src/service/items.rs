@@ -412,15 +412,21 @@ impl ItemService<'_> {
         self.get(id).await
     }
 
+    async fn ensure_item_exists(&self, item_id: &str) -> Result<(), AppError> {
+        let existing = self.service.db.items().existing_ids(&[item_id.to_owned()]).await?;
+        if !existing.contains(item_id) {
+            return Err(AppError::not_found("Item not found"));
+        }
+        Ok(())
+    }
+
     pub async fn add_tag(
         &self,
         item_id: &str,
         tag_id: Option<&str>,
         name: Option<&str>,
     ) -> Result<ItemDetail, AppError> {
-        if self.service.db.items().get(item_id).await?.is_none() {
-            return Err(AppError::not_found("Item not found"));
-        }
+        self.ensure_item_exists(item_id).await?;
 
         if let Some(tid) = tag_id {
             let tag = self
@@ -445,17 +451,13 @@ impl ItemService<'_> {
     }
 
     pub async fn remove_tag(&self, item_id: &str, tag_id: &str) -> Result<(), AppError> {
-        if self.service.db.items().get(item_id).await?.is_none() {
-            return Err(AppError::not_found("Item not found"));
-        }
+        self.ensure_item_exists(item_id).await?;
         let _ = self.service.db.tags().remove_from_item(item_id, tag_id).await?;
         Ok(())
     }
 
     pub async fn list_media(&self, item_id: &str) -> Result<Vec<Media>, AppError> {
-        if self.service.db.items().get(item_id).await?.is_none() {
-            return Err(AppError::not_found("Item not found"));
-        }
+        self.ensure_item_exists(item_id).await?;
         Ok(self.service.db.media().list_for_item(item_id).await?)
     }
 }

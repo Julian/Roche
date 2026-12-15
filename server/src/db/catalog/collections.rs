@@ -24,7 +24,7 @@ use crate::{
         entries_core::{self, EntryInsertParams},
         sync::SyncRepo,
     },
-    domain::{ActivityAction, ActivityEntityType, CollectionRole, EntryKind, HexColor},
+    domain::{ActivityEntityType, CollectionRole, EntryKind, HexColor},
 };
 
 impl CatalogRepo<'_> {
@@ -289,15 +289,6 @@ impl CatalogRepo<'_> {
 
         entries_core::upsert_entry_identifier_in_tx(tx.conn(), &id, "slug", &derived_slug).await?;
 
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::Entry,
-            &id,
-            ActivityAction::Create,
-            now,
-        )
-        .await?;
-
         tx.commit().await?;
         self.get_collection_summary(&id).await
     }
@@ -382,7 +373,7 @@ impl CatalogRepo<'_> {
         }
 
         let id = deterministic_system_collection_id(&want_slug);
-        let inserted = entries_core::insert_entry_row_or_ignore_in_tx(
+        let _ = entries_core::insert_entry_row_or_ignore_in_tx(
             tx,
             &EntryInsertParams::minimal(&id, EntryKind::Collection, &pretty_label, now, now),
         )
@@ -397,16 +388,6 @@ impl CatalogRepo<'_> {
         .execute(tx.conn())
         .await?;
         entries_core::upsert_entry_identifier_in_tx(tx.conn(), &id, "slug", &want_slug).await?;
-        if inserted {
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::Entry,
-                &id,
-                ActivityAction::Create,
-                now,
-            )
-            .await?;
-        }
 
         Self::lookup_collection_row_in_tx(tx.conn(), &id, false).await
     }
@@ -502,14 +483,6 @@ impl CatalogRepo<'_> {
             .bind(member_id)
             .execute(tx.conn())
             .await?;
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::CollectionEntry,
-                &nat_key,
-                ActivityAction::Update,
-                now,
-            )
-            .await?;
         } else {
             if Self::would_introduce_collection_cycle_in_tx(tx.conn(), col_id, member_id).await? {
                 return Err(DbError::InvalidInput(
@@ -531,14 +504,6 @@ impl CatalogRepo<'_> {
             .bind(&ce_hlc)
             .execute(tx.conn())
             .await?;
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::CollectionEntry,
-                &nat_key,
-                ActivityAction::Create,
-                now,
-            )
-            .await?;
         }
 
         if touch_parent_entry {
@@ -557,14 +522,6 @@ impl CatalogRepo<'_> {
             .bind(col_id)
             .execute(&mut *conn)
             .await?;
-        SyncRepo::record_activity(
-            &mut *conn,
-            ActivityEntityType::Entry,
-            col_id,
-            ActivityAction::Update,
-            now,
-        )
-        .await?;
         Ok(())
     }
 
@@ -618,28 +575,12 @@ impl CatalogRepo<'_> {
             let nat_key = collection_entry_natural_key(col_id, target_entry_id);
             SyncRepo::record_tombstone(tx, ActivityEntityType::CollectionEntry, &nat_key, now)
                 .await?;
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::CollectionEntry,
-                &nat_key,
-                ActivityAction::Delete,
-                now,
-            )
-            .await?;
             if touch_parent_entry {
                 sqlx::query("UPDATE entries SET updated_at = ? WHERE id = ?")
                     .bind(now)
                     .bind(col_id)
                     .execute(tx.conn())
                     .await?;
-                SyncRepo::record_activity(
-                    tx.conn(),
-                    ActivityEntityType::Entry,
-                    col_id,
-                    ActivityAction::Update,
-                    now,
-                )
-                .await?;
             }
         }
         Ok(removed)

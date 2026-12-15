@@ -16,12 +16,12 @@ use super::{
 };
 use crate::{
     db::{DbError, DbResult, WriteTx, sync::SyncRepo},
-    domain::{ActivityAction, ActivityEntityType, ConsumptionStatus, EntryKind},
+    domain::{ActivityEntityType, ConsumptionStatus, EntryKind},
     util::clock::now_utc,
 };
 
 /// Removes `entry_id` from all `Want` queues inside `tx` and records `collection_entry`
-/// tombstones + activity events so peer sync propagates the promotion out of offline Want queues.
+/// tombstones so peer sync propagates the promotion out of offline Want queues.
 pub async fn remove_from_want_queues_in_tx(
     tx: &mut WriteTx<'_>,
     entry_id: &str,
@@ -49,14 +49,6 @@ pub async fn remove_from_want_queues_in_tx(
         .await?;
         let nat_key = collection_entry_natural_key(&col_id, entry_id);
         SyncRepo::record_tombstone(tx, ActivityEntityType::CollectionEntry, &nat_key, ts).await?;
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::CollectionEntry,
-            &nat_key,
-            ActivityAction::Delete,
-            ts,
-        )
-        .await?;
         sqlx::query!("UPDATE entries SET updated_at = ? WHERE id = ?", ts as _, &col_id,)
             .execute(tx.conn())
             .await?;
@@ -480,15 +472,6 @@ impl CatalogRepo<'_> {
         .execute(tx.conn())
         .await?;
 
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::ConsumptionLog,
-            log_id,
-            ActivityAction::Create,
-            now,
-        )
-        .await?;
-
         if status == ConsumptionStatus::Consumed {
             let already_engaged =
                 cache.as_deref().is_some_and(|c| c.engaged_consumed_entries.contains(canon_id));
@@ -550,14 +533,6 @@ impl CatalogRepo<'_> {
                 .bind(log_id)
                 .execute(tx.conn())
                 .await?;
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::ConsumptionLog,
-                log_id,
-                ActivityAction::Update,
-                now,
-            )
-            .await?;
         }
         let already_engaged = status == ConsumptionStatus::Consumed
             && cache.as_deref().is_some_and(|c| c.engaged_consumed_entries.contains(canon_id));
@@ -698,14 +673,6 @@ impl CatalogRepo<'_> {
             if res.rows_affected() > 0 {
                 SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::ConsumptionLog, &log_id)
                     .await?;
-                SyncRepo::record_activity(
-                    tx.conn(),
-                    ActivityEntityType::ConsumptionLog,
-                    &log_id,
-                    ActivityAction::Create,
-                    now,
-                )
-                .await?;
             }
         }
         Ok(())
@@ -1135,19 +1102,11 @@ impl CatalogRepo<'_> {
                 crate::db::remove_entry_from_audio_queue_in_tx(&mut tx, &row.entry_id, now).await?;
             Self::engage_consumed_parents_in_tx(&mut tx, &row.entry_id, next_ts, now).await?;
         }
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::ConsumptionLog,
-            &row.id,
-            ActivityAction::Update,
-            now,
-        )
-        .await?;
         tx.commit().await?;
         self.load_consumption_log_view(&row.id, &row.entry_id).await
     }
 
-    /// Deletes a single diary log by ID, recording a sync tombstone and delete activity event.
+    /// Deletes a single diary log by ID, recording a sync tombstone.
     pub async fn delete_consumption_log(&self, log_id: &str) -> DbResult<bool> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -1160,14 +1119,6 @@ impl CatalogRepo<'_> {
         }
         SyncRepo::record_tombstone(&mut tx, ActivityEntityType::ConsumptionLog, log_id, now)
             .await?;
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::ConsumptionLog,
-            log_id,
-            ActivityAction::Delete,
-            now,
-        )
-        .await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -1192,14 +1143,6 @@ impl CatalogRepo<'_> {
                 .execute(tx.conn())
                 .await?;
             SyncRepo::record_tombstone(tx, ActivityEntityType::ConsumptionLog, log_id, now).await?;
-            SyncRepo::record_activity(
-                tx.conn(),
-                ActivityEntityType::ConsumptionLog,
-                log_id,
-                ActivityAction::Delete,
-                now,
-            )
-            .await?;
         }
         Ok(log_ids.len())
     }
@@ -1247,14 +1190,6 @@ impl CatalogRepo<'_> {
             .execute(tx.conn())
             .await?;
         SyncRepo::record_tombstone(tx, ActivityEntityType::ConsumptionLog, &log_id, now).await?;
-        SyncRepo::record_activity(
-            tx.conn(),
-            ActivityEntityType::ConsumptionLog,
-            &log_id,
-            ActivityAction::Delete,
-            now,
-        )
-        .await?;
 
         let remaining: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM consumption_log WHERE entry_id = ? AND status = 'consumed'",

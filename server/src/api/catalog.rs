@@ -4,7 +4,7 @@ use axum::{Json, extract::State, http::StatusCode};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::error::{ApiError, ProblemJson, ProblemPath};
+use super::error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath};
 use crate::{
     db::{
         CatalogEntry, CollectionGeneratorState, CollectionSummary, ConsumptionLogView,
@@ -343,7 +343,7 @@ pub(super) async fn catalog_list_generator_patch(
 pub(super) async fn catalog_list_generator_finish(
     State(service): State<Arc<RocheService>>,
     ProblemPath(slug_or_id): ProblemPath<String>,
-    ProblemJson(req): ProblemJson<GeneratorAdvanceRequest>,
+    OptionalProblemJson(req): OptionalProblemJson<GeneratorAdvanceRequest>,
 ) -> Result<Json<GeneratorAdvanceResponse>, ApiError> {
     let (completed_entry, generator) = service
         .db()
@@ -356,7 +356,7 @@ pub(super) async fn catalog_list_generator_finish(
 pub(super) async fn catalog_list_generator_abandon(
     State(service): State<Arc<RocheService>>,
     ProblemPath(slug_or_id): ProblemPath<String>,
-    ProblemJson(req): ProblemJson<GeneratorAdvanceRequest>,
+    OptionalProblemJson(req): OptionalProblemJson<GeneratorAdvanceRequest>,
 ) -> Result<Json<GeneratorAdvanceResponse>, ApiError> {
     let (completed_entry, generator) = service
         .db()

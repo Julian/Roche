@@ -7,8 +7,7 @@ use super::{
     models::{EntryIdentifier, RawEntryRow, raw_entry_columns},
 };
 use crate::{
-    db::{DbResult, entries_core, sync::SyncRepo},
-    domain::{ActivityAction, ActivityEntityType},
+    db::{DbResult, entries_core},
     util::is_spotify_web_url,
 };
 
@@ -174,8 +173,7 @@ impl CatalogRepo<'_> {
             }
         }
 
-        let mut recorded_update_activity =
-            Self::apply_merge_ops_in_tx(&mut tx, &plan.merges, now, &mut counts).await?;
+        Self::apply_merge_ops_in_tx(&mut tx, &plan.merges, now, &mut counts).await?;
 
         let mut newly_annotated_entries: BTreeSet<String> = BTreeSet::new();
         for ident in &plan.canonical_identifiers {
@@ -196,19 +194,6 @@ impl CatalogRepo<'_> {
             }
         }
 
-        for entry_id in newly_annotated_entries.union(&metadata_updated_entries) {
-            if recorded_update_activity.insert(entry_id.clone()) {
-                SyncRepo::record_activity(
-                    tx.conn(),
-                    ActivityEntityType::Entry,
-                    entry_id,
-                    ActivityAction::Update,
-                    now,
-                )
-                .await?;
-            }
-        }
-
         tx.commit().await?;
         Ok(counts)
     }
@@ -218,8 +203,7 @@ impl CatalogRepo<'_> {
         merges: &[SongDedupMergeOp],
         now: chrono::DateTime<chrono::Utc>,
         counts: &mut SongDedupApplyCounts,
-    ) -> DbResult<HashSet<String>> {
-        let mut touched_by_fold: HashSet<String> = HashSet::new();
+    ) -> DbResult<()> {
         for op in merges {
             let Some(canon_resolved) =
                 Self::follow_merged_id_in_tx(tx.conn(), &op.canonical_id).await?
@@ -247,10 +231,9 @@ impl CatalogRepo<'_> {
                 }
                 counts.groups_merged += 1;
                 counts.duplicates_folded += folded_in_group;
-                touched_by_fold.insert(canon_resolved);
             }
         }
-        Ok(touched_by_fold)
+        Ok(())
     }
 
     async fn resolve_planned_target_id_in_tx(
@@ -587,15 +570,12 @@ mod tests {
             .unwrap()
     }
 
-    async fn update_activity_count(db: &Db, entry_id: &str) -> i64 {
-        sqlx::query_scalar(
-            "SELECT COUNT(*) FROM activity_log
-             WHERE entity_type = 'entry' AND entity_id = ? AND action = 'update'",
-        )
-        .bind(entry_id)
-        .fetch_one(db.pool())
-        .await
-        .unwrap()
+    async fn entry_sync_seq(db: &Db, entry_id: &str) -> i64 {
+        sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+            .bind(entry_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -612,7 +592,7 @@ mod tests {
         .await;
 
         let hlc_before = entry_hlc(&db, &song_id).await;
-        let activity_before = update_activity_count(&db, &song_id).await;
+        let seq_before = entry_sync_seq(&db, &song_id).await;
 
         let plan = SongDedupApplyPlan {
             merges: Vec::new(),
@@ -645,7 +625,7 @@ mod tests {
         assert_eq!(meta.get("duration_ms").and_then(serde_json::Value::as_u64), Some(334_743));
         assert_eq!(release_year, Some(1975));
         assert!(hlc_after > hlc_before, "HLC must advance after metadata backfill");
-        assert_eq!(update_activity_count(&db, &song_id).await, activity_before + 1);
+        assert!(entry_sync_seq(&db, &song_id).await > seq_before);
 
         let snapshots = db.catalog().load_live_songs_for_dedup().await.unwrap();
         let snap = snapshots.iter().find(|s| s.id == song_id).unwrap();
@@ -692,8 +672,8 @@ mod tests {
 
         let existing_hlc = entry_hlc(&db, &existing_id).await;
         let zero_hlc = entry_hlc(&db, &zero_dur_id).await;
-        let existing_act = update_activity_count(&db, &existing_id).await;
-        let zero_act = update_activity_count(&db, &zero_dur_id).await;
+        let existing_seq = entry_sync_seq(&db, &existing_id).await;
+        let zero_seq = entry_sync_seq(&db, &zero_dur_id).await;
 
         // Re-running with conflicting values or out-of-range fields must perform 0 updates.
         let noop_counts = db
@@ -723,8 +703,8 @@ mod tests {
         assert_eq!(noop_counts.metadata_updated, 0);
         assert_eq!(entry_hlc(&db, &existing_id).await, existing_hlc);
         assert_eq!(entry_hlc(&db, &zero_dur_id).await, zero_hlc);
-        assert_eq!(update_activity_count(&db, &existing_id).await, existing_act);
-        assert_eq!(update_activity_count(&db, &zero_dur_id).await, zero_act);
+        assert_eq!(entry_sync_seq(&db, &existing_id).await, existing_seq);
+        assert_eq!(entry_sync_seq(&db, &zero_dur_id).await, zero_seq);
 
         let snapshots = db.catalog().load_live_songs_for_dedup().await.unwrap();
         let s1 = snapshots.iter().find(|s| s.id == existing_id).unwrap();
@@ -757,7 +737,8 @@ mod tests {
         )
         .await;
         assert_ne!(survivor_id, duplicate_id);
-        let activity_before = update_activity_count(&db, &survivor_id).await;
+        let hlc_before = entry_hlc(&db, &survivor_id).await;
+        let seq_before = entry_sync_seq(&db, &survivor_id).await;
 
         let plan = SongDedupApplyPlan {
             merges: vec![SongDedupMergeOp {
@@ -807,8 +788,8 @@ mod tests {
                 .iter()
                 .any(|i| i.scheme == "isrc" && i.value == "USJT11700001")
         );
-        // Merge + identifier + metadata on the same survivor in one tx records at most one Update.
-        assert_eq!(update_activity_count(&db, &survivor_id).await, activity_before + 1);
+        assert!(entry_hlc(&db, &survivor_id).await > hlc_before);
+        assert!(entry_sync_seq(&db, &survivor_id).await > seq_before);
     }
 
     fn single_group_plan(
@@ -928,7 +909,8 @@ mod tests {
         )
         .await;
         assert_ne!(survivor_id, duplicate_id);
-        let activity_before = update_activity_count(&db, &survivor_id).await;
+        let hlc_before = entry_hlc(&db, &survivor_id).await;
+        let seq_before = entry_sync_seq(&db, &survivor_id).await;
 
         let plan = SongDedupApplyPlan {
             merges: vec![SongDedupMergeOp {
@@ -954,6 +936,7 @@ mod tests {
         assert_eq!(snapshots[0].id, survivor_id);
         assert_eq!(snapshots[0].release_year, Some(1977));
         assert_eq!(snapshots[0].duration_ms, Some(259_000));
-        assert_eq!(update_activity_count(&db, &survivor_id).await, activity_before + 1);
+        assert!(entry_hlc(&db, &survivor_id).await > hlc_before);
+        assert!(entry_sync_seq(&db, &survivor_id).await > seq_before);
     }
 }
