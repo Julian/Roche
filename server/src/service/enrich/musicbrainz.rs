@@ -13,7 +13,7 @@ use url::Url;
 
 use super::{normalize_artist_tokens, spotify::MAX_SPOTIFY_HTML_BYTES, strip_leading_the};
 use crate::{
-    content::{TextFetchError, TextFetcher},
+    content::{TextFetchError, TextFetcher, retry_async},
     util::rate_limit::{interval_limiter, wait_for_limiter},
 };
 
@@ -1091,41 +1091,37 @@ impl<F: TextFetcher> CanonicalSongResolver<F> {
     }
 
     async fn fetch_with_retry(&mut self, url: &Url, is_mb: bool) -> Result<String, TextFetchError> {
-        for attempt in 0..=MAX_FETCH_RETRIES {
-            Self::pace(if is_mb { self.mb_limiter.as_ref() } else { self.deezer_limiter.as_ref() })
-                .await;
-            match self.fetcher.fetch_text_classified(url, MAX_API_JSON_BYTES).await {
-                Ok(body) => {
-                    if !is_mb && let Some(dz_err) = classify_deezer_error(&body) {
-                        if dz_err == TextFetchError::Retryable && attempt < MAX_FETCH_RETRIES {
-                            self.sleep_retry(attempt).await;
-                            continue;
-                        }
-                        self.lookup_errors += 1;
-                        return Err(dz_err);
-                    }
-                    return Ok(body);
-                }
-                Err(TextFetchError::NotFound) => return Err(TextFetchError::NotFound),
-                Err(TextFetchError::Retryable) if attempt < MAX_FETCH_RETRIES => {
-                    self.sleep_retry(attempt).await;
-                }
-                Err(err) => {
-                    self.lookup_errors += 1;
-                    return Err(err);
-                }
-            }
-        }
-        self.lookup_errors += 1;
-        Err(TextFetchError::Retryable)
-    }
+        let limiter = if is_mb { self.mb_limiter.as_ref() } else { self.deezer_limiter.as_ref() };
+        let fetcher = &self.fetcher;
+        let retry_backoff = self.retry_backoff;
 
-    async fn sleep_retry(&self, attempt: usize) {
-        let mult = u32::try_from(attempt + 1).unwrap_or(1);
-        let wait = self.retry_backoff.saturating_mul(mult);
-        if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
+        let result = retry_async(
+            MAX_FETCH_RETRIES,
+            || async {
+                Self::pace(limiter).await;
+                let body = fetcher.fetch_text_classified(url, MAX_API_JSON_BYTES).await?;
+                if !is_mb && let Some(dz_err) = classify_deezer_error(&body) {
+                    return Err(dz_err);
+                }
+                Ok(body)
+            },
+            |err| *err == TextFetchError::Retryable,
+            |attempt, _| {
+                let mult = u32::try_from(attempt + 1).unwrap_or(1);
+                let wait = retry_backoff.saturating_mul(mult);
+                async move {
+                    if !wait.is_zero() {
+                        tokio::time::sleep(wait).await;
+                    }
+                }
+            },
+        )
+        .await;
+
+        if matches!(result, Err(TextFetchError::Retryable | TextFetchError::Failed)) {
+            self.lookup_errors += 1;
         }
+        result
     }
 
     async fn search_deezer(

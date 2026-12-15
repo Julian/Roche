@@ -9,7 +9,7 @@ use super::{
     refresh::{SourceRefreshRunner, map_poll_error, map_source_url_error, validate_poll_interval},
 };
 use crate::{
-    content::{HtmlSanitizer, HttpFetchError},
+    content::{HtmlSanitizer, HttpFetchError, retry_with_delays},
     db::{BackfillVideoCandidate, Feed},
     domain::{FeedType, OpmlOutline, PodcastFeedSettingsPatch},
     feeds::{
@@ -38,9 +38,10 @@ const YOUTUBE_BACKFILL_PAGE_DELAY: Duration = Duration::from_millis(200);
 #[cfg(test)]
 const YOUTUBE_BACKFILL_PAGE_DELAY: Duration = Duration::ZERO;
 #[cfg(not(test))]
-const YOUTUBE_HTML_RETRY_DELAYS_MS: [u64; 2] = [250, 750];
+const YOUTUBE_HTML_RETRY_DELAYS: [Duration; 2] =
+    [Duration::from_millis(250), Duration::from_millis(750)];
 #[cfg(test)]
-const YOUTUBE_HTML_RETRY_DELAYS_MS: [u64; 2] = [0, 0];
+const YOUTUBE_HTML_RETRY_DELAYS: [Duration; 2] = [Duration::ZERO, Duration::ZERO];
 
 enum YoutubeHtmlFetchError {
     Upstream(anyhow::Error),
@@ -1036,48 +1037,39 @@ impl FeedService<'_> {
         url: &Url,
         request_timeout: Duration,
     ) -> Result<String, YoutubeHtmlFetchError> {
-        let mut attempt = 0usize;
-        loop {
-            let fetch_res =
-                tokio::time::timeout(request_timeout, self.service.fetcher.fetch_html(url)).await;
-
-            let retryable_err = match fetch_res {
-                Ok(Ok(Some(html))) => return Ok(html),
-                Ok(Ok(None)) => {
-                    let fallback =
-                        tokio::time::timeout(request_timeout, self.service.fetcher.fetch_feed(url))
-                            .await;
-                    return match fallback {
-                        Ok(Ok(html)) => Ok(html),
-                        Ok(Err(err)) => Err(YoutubeHtmlFetchError::Upstream(err)),
-                        Err(_) => Err(YoutubeHtmlFetchError::Timeout),
-                    };
-                }
-                Ok(Err(err)) => {
-                    let retryable = err.chain().any(|c| {
-                        c.downcast_ref::<HttpFetchError>().is_some_and(HttpFetchError::is_retryable)
-                    });
-                    if retryable {
-                        YoutubeHtmlFetchError::Upstream(err)
-                    } else {
-                        return Err(YoutubeHtmlFetchError::Upstream(err));
+        retry_with_delays(
+            &YOUTUBE_HTML_RETRY_DELAYS,
+            || async {
+                match tokio::time::timeout(request_timeout, self.service.fetcher.fetch_html(url))
+                    .await
+                {
+                    Ok(Ok(Some(html))) => Ok(html),
+                    Ok(Ok(None)) => {
+                        match tokio::time::timeout(
+                            request_timeout,
+                            self.service.fetcher.fetch_feed(url),
+                        )
+                        .await
+                        {
+                            Ok(Ok(html)) => Ok(html),
+                            Ok(Err(err)) => Err((YoutubeHtmlFetchError::Upstream(err), false)),
+                            Err(_) => Err((YoutubeHtmlFetchError::Timeout, false)),
+                        }
                     }
+                    Ok(Err(err)) => {
+                        let retryable = err.chain().any(|c| {
+                            c.downcast_ref::<HttpFetchError>()
+                                .is_some_and(HttpFetchError::is_retryable)
+                        });
+                        Err((YoutubeHtmlFetchError::Upstream(err), retryable))
+                    }
+                    Err(_) => Err((YoutubeHtmlFetchError::Timeout, true)),
                 }
-                Err(_) => YoutubeHtmlFetchError::Timeout,
-            };
-
-            if attempt >= YOUTUBE_HTML_RETRY_DELAYS_MS.len() {
-                return Err(retryable_err);
-            }
-            let delay_ms = YOUTUBE_HTML_RETRY_DELAYS_MS[attempt];
-            attempt += 1;
-            #[cfg(not(test))]
-            if delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-            }
-            #[cfg(test)]
-            let _ = delay_ms;
-        }
+            },
+            |(_, retryable)| *retryable,
+        )
+        .await
+        .map_err(|(err, _)| err)
     }
 
     async fn fetch_youtube_browse_html(&self, url: &Url) -> Result<String, AppError> {

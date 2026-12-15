@@ -29,11 +29,12 @@ use self::{
 };
 use crate::{
     content::{
-        HtmlSanitizer, MAX_SUMMARY_CHARS, SafeHttpClient, TextFetchError, TextFetcher,
+        HtmlSanitizer, HttpFetchError, MAX_SUMMARY_CHARS, SafeHttpClient, TextFetchError,
+        TextFetcher,
         document::{
             DocumentIdentifierHint, discover_verified_pdf_metadata, resolve_paper_reader_html,
         },
-        is_valid_pdf_bytes,
+        is_valid_pdf_bytes, retry_async,
     },
     db::{
         BatchCollectionInput, ContentType, Db, EntryIdentifier, LocalDocDbBatch,
@@ -50,7 +51,7 @@ use crate::{
 
 const DEFAULT_IMPORT_CONCURRENCY: usize = 4;
 const MAX_IMPORT_CONCURRENCY: usize = 16;
-const MAX_ENRICH_FETCH_ATTEMPTS: u32 = 3;
+const MAX_ENRICH_FETCH_ATTEMPTS: usize = 3;
 
 struct HostPacer {
     limiter: Arc<DefaultDirectRateLimiter>,
@@ -140,33 +141,34 @@ impl TextFetcher for PoliteEnrichmentFetcher {
     {
         Box::pin(async move {
             let host = url.host_str().unwrap_or("").to_ascii_lowercase();
-            for attempt in 0..MAX_ENRICH_FETCH_ATTEMPTS {
-                if !host.is_empty() {
-                    self.wait_for_host_slot(&host).await;
-                }
-                match self.client.fetch_text(url, max_bytes).await {
-                    Ok(body) => return Ok(body),
-                    Err(err) => {
-                        if attempt + 1 >= MAX_ENRICH_FETCH_ATTEMPTS || !err.is_retryable() {
-                            return Err(match err {
-                                crate::content::HttpFetchError::HttpStatus { status }
-                                    if status == reqwest::StatusCode::NOT_FOUND =>
-                                {
-                                    TextFetchError::NotFound
-                                }
-                                other if other.is_retryable() => TextFetchError::Retryable,
-                                _ => TextFetchError::Failed,
-                            });
-                        }
-                        let backoff =
-                            Duration::from_secs(2u64.saturating_mul(u64::from(attempt) + 1));
-                        if !host.is_empty() {
-                            self.push_host_backoff(&host, backoff);
-                        }
+            retry_async(
+                MAX_ENRICH_FETCH_ATTEMPTS.saturating_sub(1),
+                || async {
+                    if !host.is_empty() {
+                        self.wait_for_host_slot(&host).await;
                     }
+                    self.client.fetch_text(url, max_bytes).await
+                },
+                HttpFetchError::is_retryable,
+                |attempt, _| {
+                    let mult = u64::try_from(attempt + 1).unwrap_or(u64::MAX);
+                    let backoff = Duration::from_secs(2u64.saturating_mul(mult));
+                    if !host.is_empty() {
+                        self.push_host_backoff(&host, backoff);
+                    }
+                    std::future::ready(())
+                },
+            )
+            .await
+            .map_err(|err| match err {
+                HttpFetchError::HttpStatus { status }
+                    if status == reqwest::StatusCode::NOT_FOUND =>
+                {
+                    TextFetchError::NotFound
                 }
-            }
-            Err(TextFetchError::Retryable)
+                other if other.is_retryable() => TextFetchError::Retryable,
+                _ => TextFetchError::Failed,
+            })
         })
     }
 }

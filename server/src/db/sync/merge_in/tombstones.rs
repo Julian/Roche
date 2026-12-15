@@ -11,7 +11,7 @@ use roche_core::{
 };
 use sqlx::SqliteConnection;
 
-use super::super::{SyncRepo, activity::SyncTombstone};
+use super::super::{SyncRepo, SyncTombstone};
 use super::MergeContext;
 use crate::db::{ActivityEntityType, DbResult as Result, FeedRepo, ItemRepo, WriteTx};
 

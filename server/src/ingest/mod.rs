@@ -24,7 +24,7 @@ use crate::{
         ConditionalTextResponse, HtmlSanitizer, HttpFetchError, MAX_SUMMARY_CHARS, SafeHttpClient,
         TextFetchError, TextFetcher, classify_url,
         document::{discover_pdf_metadata_from_bytes, resolve_paper_reader_html},
-        is_valid_pdf_bytes, resolve_pdf_url,
+        is_valid_pdf_bytes, resolve_pdf_url, retry_with_delays,
     },
     db::{Db, DbError, Feed, FeedRepo, PollBatch, PollItemCandidate},
     domain::{ContentType, FeedType, MediaType},
@@ -291,32 +291,22 @@ impl FeedFetcher for OfflineFeedFetcher {
     }
 }
 
-const FEED_FETCH_RETRY_DELAYS_MS: [u64; 2] = [250, 750];
+const FEED_FETCH_RETRY_DELAYS: [Duration; 2] =
+    [Duration::from_millis(250), Duration::from_millis(750)];
 
 impl HttpFeedFetcher {
-    async fn fetch_with_retry<T, Fut, F>(&self, mut op: F) -> std::result::Result<T, HttpFetchError>
+    async fn fetch_with_retry<T, Fut, F>(op: F) -> std::result::Result<T, HttpFetchError>
     where
         F: FnMut() -> Fut,
         Fut: Future<Output = std::result::Result<T, HttpFetchError>>,
     {
-        let mut attempt = 0usize;
-        loop {
-            match op().await {
-                Ok(val) => return Ok(val),
-                Err(err) if err.is_retryable() && attempt < FEED_FETCH_RETRY_DELAYS_MS.len() => {
-                    let delay = Duration::from_millis(FEED_FETCH_RETRY_DELAYS_MS[attempt]);
-                    attempt += 1;
-                    tokio::time::sleep(delay).await;
-                }
-                Err(err) => return Err(err),
-            }
-        }
+        retry_with_delays(&FEED_FETCH_RETRY_DELAYS, op, HttpFetchError::is_retryable).await
     }
 }
 
 impl FeedFetcher for HttpFeedFetcher {
     async fn fetch_feed(&self, url: &Url) -> Result<String> {
-        Ok(self.fetch_with_retry(|| self.client.fetch_text(url, MAX_FEED_BYTES)).await?)
+        Ok(Self::fetch_with_retry(|| self.client.fetch_text(url, MAX_FEED_BYTES)).await?)
     }
 
     async fn fetch_feed_conditional(
@@ -324,16 +314,15 @@ impl FeedFetcher for HttpFeedFetcher {
         url: &Url,
         validators: FeedFetchValidators<'_>,
     ) -> Result<ConditionalFeedFetch> {
-        let resp = self
-            .fetch_with_retry(|| {
-                self.client.fetch_text_conditional(
-                    url,
-                    MAX_FEED_BYTES,
-                    validators.etag,
-                    validators.last_modified,
-                )
-            })
-            .await?;
+        let resp = Self::fetch_with_retry(|| {
+            self.client.fetch_text_conditional(
+                url,
+                MAX_FEED_BYTES,
+                validators.etag,
+                validators.last_modified,
+            )
+        })
+        .await?;
         match resp {
             ConditionalTextResponse::NotModified => Ok(ConditionalFeedFetch::NotModified),
             ConditionalTextResponse::Modified { text, etag, last_modified } => {
@@ -352,7 +341,7 @@ impl FeedFetcher for HttpFeedFetcher {
 
     async fn post_json(&self, url: &Url, json_body: &str) -> Result<Option<String>> {
         Ok(Some(
-            self.fetch_with_retry(|| self.client.post_json_text(url, json_body, MAX_HTML_BYTES))
+            Self::fetch_with_retry(|| self.client.post_json_text(url, json_body, MAX_HTML_BYTES))
                 .await?,
         ))
     }

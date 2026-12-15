@@ -193,29 +193,50 @@ fn sanitize_peer_sync_request(req: &mut PeerSyncRequest) {
     }
 }
 
+fn sanitize_sync_media_url(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    let parsed = parse_public_url(trimmed).ok()?;
+    is_valid_sync_item_url(&parsed).then(|| String::from(parsed))
+}
+
+fn record_skipped_feed(skipped_feed_ids: &mut HashSet<String>, entry_id: &str, raw_feed_url: &str) {
+    let trimmed_id = entry_id.trim();
+    if !trimmed_id.is_empty() {
+        skipped_feed_ids.insert(trimmed_id.to_owned());
+    }
+    let trimmed_url = raw_feed_url.trim();
+    if !trimmed_url.is_empty() {
+        skipped_feed_ids.insert(deterministic_feed_id(trimmed_url));
+    }
+}
+
 fn sanitize_sync_entry_urls(
     entry: &mut SyncEntryRecord,
     skipped_feed_ids: &mut HashSet<String>,
 ) -> bool {
     if let Some(ref mut fs) = entry.feed_source {
-        let Ok(parsed_feed_url) = Url::parse(fs.feed_url.trim()) else {
-            if !entry.id.trim().is_empty() {
-                skipped_feed_ids.insert(entry.id.trim().to_owned());
+        let raw_feed_url = fs.feed_url.trim();
+        let parsed_feed_url = match parse_public_url(raw_feed_url) {
+            Ok(parsed) if parsed.as_str().len() <= MAX_SYNC_URL_LEN => parsed,
+            Ok(oversized) => {
+                tracing::warn!(
+                    id = %entry.id,
+                    url_len = oversized.as_str().len(),
+                    "Skipping oversized feed URL in peer_sync"
+                );
+                record_skipped_feed(skipped_feed_ids, &entry.id, oversized.as_str());
+                return false;
             }
-            return false;
+            Err(err) => {
+                tracing::warn!(
+                    id = %entry.id,
+                    error = %err,
+                    "Skipping non-public or disallowed feed URL in peer_sync"
+                );
+                record_skipped_feed(skipped_feed_ids, &entry.id, raw_feed_url);
+                return false;
+            }
         };
-        if let Err(err) = validate_public_url(&parsed_feed_url) {
-            tracing::warn!(
-                url = %parsed_feed_url,
-                error = %err,
-                "Skipping non-public or disallowed feed URL in peer_sync"
-            );
-            if !entry.id.trim().is_empty() {
-                skipped_feed_ids.insert(entry.id.trim().to_owned());
-            }
-            skipped_feed_ids.insert(deterministic_feed_id(parsed_feed_url.as_str()));
-            return false;
-        }
         return match FeedSource::Url(parsed_feed_url).into_feed_url(fs.source_type) {
             Ok((resolved_type, validated_url)) => {
                 fs.source_type = resolved_type;
@@ -224,13 +245,11 @@ fn sanitize_sync_entry_urls(
             }
             Err(err) => {
                 tracing::warn!(
-                    url = %fs.feed_url,
+                    id = %entry.id,
                     error = %err,
                     "Skipping incompatible feed URL in peer_sync"
                 );
-                if !entry.id.trim().is_empty() {
-                    skipped_feed_ids.insert(entry.id.trim().to_owned());
-                }
+                record_skipped_feed(skipped_feed_ids, &entry.id, raw_feed_url);
                 false
             }
         };
@@ -251,27 +270,22 @@ fn sanitize_sync_entry_urls(
     }
 
     if let Some(ref mut ct) = entry.content {
-        if ct.audio_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some_and(|u| {
-            !Url::parse(u).is_ok_and(|parsed| {
-                is_valid_sync_item_url(&parsed) && validate_public_url(&parsed).is_ok()
-            })
-        }) {
+        let had_audio = ct.audio_url.as_deref().is_some_and(|s| !s.trim().is_empty());
+        ct.audio_url = sanitize_sync_media_url(ct.audio_url.as_deref());
+        if had_audio && ct.audio_url.is_none() {
             tracing::warn!(
                 id = %entry.id,
                 "Clearing invalid or disallowed audio_url on synced entry in peer_sync"
             );
-            ct.audio_url = None;
         }
-        if ct.video_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some_and(|u| {
-            !Url::parse(u).is_ok_and(|parsed| {
-                is_valid_sync_item_url(&parsed) && validate_public_url(&parsed).is_ok()
-            })
-        }) {
+
+        let had_video = ct.video_url.as_deref().is_some_and(|s| !s.trim().is_empty());
+        ct.video_url = sanitize_sync_media_url(ct.video_url.as_deref());
+        if had_video && ct.video_url.is_none() {
             tracing::warn!(
                 id = %entry.id,
                 "Clearing invalid or disallowed video_url on synced entry in peer_sync"
             );
-            ct.video_url = None;
         }
     }
 
@@ -413,20 +427,227 @@ fn prepare_sync_board_item(item: SyncBoardItemRecord) -> Option<PreparedSyncBoar
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::collections::HashSet;
+
     use chrono::Utc;
     use roche_core::{
         boards::{BoardOrderMode, BoardType},
-        identity::deterministic_board_id,
+        identity::{deterministic_board_id, deterministic_feed_id},
     };
+    use url::Url;
 
-    use super::{prepare_sync_boards, prepare_sync_entry};
+    use super::{
+        MAX_SYNC_URL_LEN, prepare_sync_boards, prepare_sync_entry, sanitize_peer_sync_request,
+        sanitize_sync_entry_urls, sanitize_sync_media_url,
+    };
     use crate::{
         db::{
-            Db, PeerSyncRequest, SyncBoardItemRecord, SyncBoardRecord, SyncEntryContent,
-            SyncEntryRecord,
+            Db, PeerSyncRequest, SyncBoardItemRecord, SyncBoardRecord, SyncCollectionEntryRecord,
+            SyncEntryContent, SyncEntryRecord, SyncFeedSource,
         },
-        domain::{ContentType, EntryKind},
+        domain::{ContentType, EntryKind, FeedType},
     };
+
+    fn sample_sync_entry(id: &str) -> SyncEntryRecord {
+        SyncEntryRecord {
+            id: id.to_owned(),
+            kind: EntryKind::Article,
+            title: "Example".to_owned(),
+            creators: Vec::new(),
+            url: Some("https://example.com/posts/1".to_owned()),
+            published_at: None,
+            release_year: None,
+            summary: None,
+            thumbnail_url: None,
+            metadata: None,
+            identifiers: Vec::new(),
+            merged_into_id: None,
+            created_at: None,
+            updated_at: None,
+            hlc: String::new(),
+            content: None,
+            state: None,
+            collection_spec: None,
+            feed_source: None,
+        }
+    }
+
+    #[test]
+    fn test_sanitize_sync_entry_urls_rejects_parser_differential_and_oversized_feed_urls() {
+        let oversized = format!("https://example.com/{}.xml", "a".repeat(MAX_SYNC_URL_LEN));
+        for bad_url in [
+            "http://0x7f000001/feed.xml",
+            "http://0177.0.0.1/feed.xml",
+            "https://0x5db8d822/feed.xml",
+            "https://example.com\\@127.0.0.1/feed.xml",
+            "https://example.com/feed\r\n.xml",
+            "ht\ttps://example.com/feed.xml",
+            "http://127.0.0.1/feed.xml",
+            oversized.as_str(),
+        ] {
+            let mut entry = sample_sync_entry("feed-bad");
+            entry.kind = EntryKind::Collection;
+            entry.url = None;
+            entry.feed_source = Some(SyncFeedSource {
+                feed_url: bad_url.to_owned(),
+                source_type: FeedType::Rss,
+                ..SyncFeedSource::default()
+            });
+            let mut skipped = HashSet::new();
+            assert!(
+                !sanitize_sync_entry_urls(&mut entry, &mut skipped),
+                "expected feed URL to be rejected: {bad_url:?}"
+            );
+            assert!(skipped.contains("feed-bad"));
+            if let Ok(parsed) = Url::parse(bad_url.trim()) {
+                assert!(
+                    skipped.contains(&deterministic_feed_id(parsed.as_str())),
+                    "expected deterministic feed id in skipped set for {bad_url:?}"
+                );
+            }
+        }
+
+        // Orphaned feed items linked via deterministic_feed_id to a blocked parser-differential feed
+        // must still be pruned by sanitize_peer_sync_request.
+        let backslash_feed_url = "https://example.com\\@127.0.0.1/feed.xml";
+        let blocked_det_id =
+            deterministic_feed_id(Url::parse(backslash_feed_url).unwrap().as_str());
+        let mut feed_entry = sample_sync_entry("");
+        feed_entry.kind = EntryKind::Collection;
+        feed_entry.url = None;
+        feed_entry.feed_source = Some(SyncFeedSource {
+            feed_url: backslash_feed_url.to_owned(),
+            source_type: FeedType::Rss,
+            ..SyncFeedSource::default()
+        });
+        let orphan_item = sample_sync_entry("item-orphan");
+        let mut req = PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            entries: vec![feed_entry, orphan_item],
+            collection_entries: vec![SyncCollectionEntryRecord {
+                collection_id: blocked_det_id,
+                entry_id: "item-orphan".to_owned(),
+                position: None,
+                added_at: Utc::now(),
+                hlc: String::new(),
+            }],
+            ..PeerSyncRequest::default()
+        };
+        sanitize_peer_sync_request(&mut req);
+        assert!(req.entries.is_empty());
+        assert!(req.collection_entries.is_empty());
+
+        // Valid public feed URL is accepted and canonicalized.
+        let mut valid_feed = sample_sync_entry("feed-good");
+        valid_feed.kind = EntryKind::Collection;
+        valid_feed.url = None;
+        valid_feed.feed_source = Some(SyncFeedSource {
+            feed_url: "  HTTPS://Example.COM:443/feed.xml  ".to_owned(),
+            source_type: FeedType::Rss,
+            ..SyncFeedSource::default()
+        });
+        let mut skipped = HashSet::new();
+        assert!(sanitize_sync_entry_urls(&mut valid_feed, &mut skipped));
+        assert!(skipped.is_empty());
+        assert_eq!(
+            valid_feed.feed_source.as_ref().unwrap().feed_url,
+            "https://example.com/feed.xml"
+        );
+    }
+
+    #[test]
+    fn test_sanitize_sync_entry_urls_prunes_orphans_on_incompatible_feed_url() {
+        // Incompatible feed URL (fails `FeedSource::into_feed_url`) must also record
+        // deterministic_feed_id so linked collection_entries and orphaned items are pruned.
+        let incompatible_url = "https://example.com/feed.xml";
+        let incompatible_det_id = deterministic_feed_id(incompatible_url);
+        let mut yt_feed = sample_sync_entry("");
+        yt_feed.kind = EntryKind::Collection;
+        yt_feed.url = None;
+        yt_feed.feed_source = Some(SyncFeedSource {
+            feed_url: incompatible_url.to_owned(),
+            source_type: FeedType::Youtube,
+            ..SyncFeedSource::default()
+        });
+        let mut skipped_incompat = HashSet::new();
+        assert!(!sanitize_sync_entry_urls(&mut yt_feed, &mut skipped_incompat));
+        assert!(skipped_incompat.contains(&incompatible_det_id));
+
+        let mut req_incompat = PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            entries: vec![yt_feed, sample_sync_entry("item-yt-orphan")],
+            collection_entries: vec![SyncCollectionEntryRecord {
+                collection_id: incompatible_det_id,
+                entry_id: "item-yt-orphan".to_owned(),
+                position: None,
+                added_at: Utc::now(),
+                hlc: String::new(),
+            }],
+            ..PeerSyncRequest::default()
+        };
+        sanitize_peer_sync_request(&mut req_incompat);
+        assert!(req_incompat.entries.is_empty());
+        assert!(req_incompat.collection_entries.is_empty());
+    }
+
+    #[test]
+    fn test_sanitize_sync_entry_urls_clears_bad_media_urls_and_canonicalizes_valid_ones() {
+        assert_eq!(sanitize_sync_media_url(None), None);
+        assert_eq!(sanitize_sync_media_url(Some("")), None);
+        assert_eq!(sanitize_sync_media_url(Some("   ")), None);
+        assert_eq!(
+            sanitize_sync_media_url(Some("  HTTPS://CDN.Example.COM:443/ep1.mp3?x=1  ")).as_deref(),
+            Some("https://cdn.example.com/ep1.mp3?x=1")
+        );
+
+        let oversized = format!("https://cdn.example.com/{}.mp3", "a".repeat(MAX_SYNC_URL_LEN));
+        for bad_media in [
+            "http://0x7f000001/a.mp3",
+            "http://0177.0.0.1/a.mp3",
+            "https://0x5db8d822/a.mp3",
+            "https://example.com\\@127.0.0.1/a.mp3",
+            "https://example.com/a\r\n.mp3",
+            "https://user:pass@cdn.example.com/a.mp3",
+            "http://127.0.0.1/a.mp3",
+            oversized.as_str(),
+        ] {
+            let mut entry = sample_sync_entry("media-bad");
+            entry.content = Some(SyncEntryContent {
+                content_type: ContentType::Audio,
+                content_html: None,
+                audio_url: Some(bad_media.to_owned()),
+                video_url: Some(bad_media.to_owned()),
+                duration: Some(120),
+            });
+            let mut skipped = HashSet::new();
+            assert!(sanitize_sync_entry_urls(&mut entry, &mut skipped));
+            let ct = entry.content.as_ref().unwrap();
+            assert_eq!(ct.audio_url, None, "expected audio_url to be cleared for {bad_media:?}");
+            assert_eq!(ct.video_url, None, "expected video_url to be cleared for {bad_media:?}");
+        }
+
+        // Blank values normalize to None, and valid public media URLs are canonicalized cleanly.
+        let mut entry = sample_sync_entry("media-good");
+        entry.content = Some(SyncEntryContent {
+            content_type: ContentType::Video,
+            content_html: None,
+            audio_url: Some("  HTTPS://CDN.Example.COM:443/ep1.mp3  ".to_owned()),
+            video_url: Some("  HTTPS://Media.Example.ORG:443/ep1.mp4  ".to_owned()),
+            duration: Some(300),
+        });
+        let mut skipped = HashSet::new();
+        assert!(sanitize_sync_entry_urls(&mut entry, &mut skipped));
+        let ct = entry.content.as_ref().unwrap();
+        assert_eq!(ct.audio_url.as_deref(), Some("https://cdn.example.com/ep1.mp3"));
+        assert_eq!(ct.video_url.as_deref(), Some("https://media.example.org/ep1.mp4"));
+
+        entry.content.as_mut().unwrap().audio_url = Some("   ".to_owned());
+        entry.content.as_mut().unwrap().video_url = Some(String::new());
+        assert!(sanitize_sync_entry_urls(&mut entry, &mut skipped));
+        let ct = entry.content.as_ref().unwrap();
+        assert_eq!(ct.audio_url, None);
+        assert_eq!(ct.video_url, None);
+    }
 
     #[test]
     fn test_prepare_sync_entry_sanitizes_html_and_extracts_excerpt_and_thumbnail() {
