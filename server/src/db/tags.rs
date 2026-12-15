@@ -70,43 +70,6 @@ impl<'a> TagRepo<'a> {
         Self { pool, write_lock }
     }
 
-    #[cfg(test)]
-    pub async fn create(&self, name: &str, color: Option<&HexColor>) -> Result<Tag> {
-        let id = deterministic_tag_id(name);
-        let nat_key = tag_natural_key(name);
-        let now = crate::util::clock::now_utc();
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-
-        SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Tag, &nat_key).await?;
-
-        let existing = sqlx::query_scalar!(
-            "SELECT e.id
-             FROM entries e
-             JOIN collection_specs cs ON cs.collection_id = e.id
-             WHERE cs.collection_role = 'tag' AND (e.id = ? OR LOWER(e.title) = LOWER(?))
-             LIMIT 1",
-            id,
-            name,
-        )
-        .fetch_optional(tx.conn())
-        .await?;
-        if existing.is_some() {
-            return Err(DbError::Conflict(format!("Tag '{name}' already exists")));
-        }
-
-        let id = Self::get_or_create_in_tx(&mut tx, name, color, now, now).await?;
-
-        tx.commit().await?;
-
-        Ok(Tag {
-            id,
-            name: name.to_string(),
-            color: color.cloned(),
-            created_at: now,
-            unread_count: 0,
-        })
-    }
-
     pub async fn get(&self, id: &str) -> Result<Option<Tag>> {
         let mut qb = build_tag_select_query(
             "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL AND e.id = ",
@@ -125,137 +88,6 @@ impl<'a> TagRepo<'a> {
             "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL ORDER BY e.title",
         );
         Ok(qb.build_query_as::<Tag>().fetch_all(conn).await?)
-    }
-
-    #[cfg(test)]
-    pub async fn update(
-        &self,
-        id: &str,
-        name: Option<&str>,
-        color: Option<&HexColor>,
-    ) -> Result<bool> {
-        if name.is_none() && color.is_none() {
-            return Ok(self.get(id).await?.is_some());
-        }
-
-        let now = crate::util::clock::now_utc();
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-
-        let exists = sqlx::query_scalar!(
-            "SELECT 1 AS \"found!: i64\" FROM collection_specs WHERE collection_id = ? AND collection_role = 'tag'",
-            id,
-        )
-        .fetch_optional(tx.conn())
-        .await?;
-        if exists.is_none() {
-            return Ok(false);
-        }
-
-        if let Some(n) = name {
-            let nat_key = tag_natural_key(n);
-            let slug = format!("tag:{nat_key}");
-            let duplicate = sqlx::query_scalar!(
-                "SELECT e.id
-                 FROM entries e
-                 JOIN collection_specs cs ON cs.collection_id = e.id
-                 WHERE cs.collection_role = 'tag'
-                   AND e.id != ?
-                   AND (cs.slug = ? OR LOWER(e.title) = LOWER(?))
-                 LIMIT 1",
-                id,
-                slug,
-                n,
-            )
-            .fetch_optional(tx.conn())
-            .await?;
-            if duplicate.is_some() {
-                return Err(DbError::Conflict(format!("Tag '{n}' already exists")));
-            }
-            let entry_hlc = tx.next_hlc().await?;
-            sqlx::query("UPDATE entries SET title = ?, updated_at = ?, hlc = ? WHERE id = ?")
-                .bind(n)
-                .bind(now)
-                .bind(&entry_hlc)
-                .bind(id)
-                .execute(tx.conn())
-                .await?;
-            sqlx::query!("UPDATE collection_specs SET slug = ? WHERE collection_id = ?", slug, id)
-                .execute(tx.conn())
-                .await?;
-            entries_core::replace_entry_identifier_in_tx(tx.conn(), id, "tag", &nat_key).await?;
-            sqlx::query!(
-                "UPDATE entries SET updated_at = ?
-                 WHERE id IN (SELECT entry_id FROM collection_entries WHERE collection_id = ?)",
-                now as _,
-                id,
-            )
-            .execute(tx.conn())
-            .await?;
-        }
-
-        if let Some(c) = color {
-            sqlx::query!(
-                "UPDATE collection_specs SET color = ? WHERE collection_id = ?",
-                c as _,
-                id,
-            )
-            .execute(tx.conn())
-            .await?;
-            let entry_hlc = tx.next_hlc().await?;
-            sqlx::query("UPDATE entries SET updated_at = ?, hlc = ? WHERE id = ?")
-                .bind(now)
-                .bind(&entry_hlc)
-                .bind(id)
-                .execute(tx.conn())
-                .await?;
-        }
-
-        tx.commit().await?;
-        Ok(true)
-    }
-
-    #[cfg(test)]
-    pub async fn delete(&self, id: &str) -> Result<bool> {
-        let now = crate::util::clock::now_utc();
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let exists = sqlx::query_scalar!(
-            "SELECT 1 AS \"found!: i64\" FROM collection_specs WHERE collection_id = ? AND collection_role = 'tag'",
-            id,
-        )
-        .fetch_optional(tx.conn())
-        .await?;
-        if exists.is_none() {
-            return Ok(false);
-        }
-
-        sqlx::query!(
-            "UPDATE entries SET updated_at = ?
-             WHERE id IN (SELECT entry_id FROM collection_entries WHERE collection_id = ?)",
-            now as _,
-            id,
-        )
-        .execute(tx.conn())
-        .await?;
-
-        let deleted_name = sqlx::query_scalar!(
-            "DELETE FROM entries WHERE id = ? RETURNING title AS \"title!: String\"",
-            id,
-        )
-        .fetch_optional(tx.conn())
-        .await?;
-        let Some(tag_name) = deleted_name else {
-            return Ok(false);
-        };
-
-        SyncRepo::record_tombstone(
-            &mut tx,
-            ActivityEntityType::Tag,
-            &tag_natural_key(&tag_name),
-            now,
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(true)
     }
 
     pub(crate) async fn get_or_create_in_tx(
@@ -449,6 +281,174 @@ impl<'a> TagRepo<'a> {
         qb.push_bind(item_id);
         qb.push(") ORDER BY e.title");
         Ok(qb.build_query_as::<Tag>().fetch_all(self.pool).await?)
+    }
+}
+
+#[cfg(test)]
+impl TagRepo<'_> {
+    pub async fn create(&self, name: &str, color: Option<&HexColor>) -> Result<Tag> {
+        let id = deterministic_tag_id(name);
+        let nat_key = tag_natural_key(name);
+        let now = crate::util::clock::now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+
+        SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Tag, &nat_key).await?;
+
+        let existing = sqlx::query_scalar!(
+            "SELECT e.id
+             FROM entries e
+             JOIN collection_specs cs ON cs.collection_id = e.id
+             WHERE cs.collection_role = 'tag' AND (e.id = ? OR LOWER(e.title) = LOWER(?))
+             LIMIT 1",
+            id,
+            name,
+        )
+        .fetch_optional(tx.conn())
+        .await?;
+        if existing.is_some() {
+            return Err(DbError::Conflict(format!("Tag '{name}' already exists")));
+        }
+
+        let id = Self::get_or_create_in_tx(&mut tx, name, color, now, now).await?;
+
+        tx.commit().await?;
+
+        Ok(Tag {
+            id,
+            name: name.to_string(),
+            color: color.cloned(),
+            created_at: now,
+            unread_count: 0,
+        })
+    }
+
+    pub async fn update(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        color: Option<&HexColor>,
+    ) -> Result<bool> {
+        if name.is_none() && color.is_none() {
+            return Ok(self.get(id).await?.is_some());
+        }
+
+        let now = crate::util::clock::now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+
+        let exists = sqlx::query_scalar!(
+            "SELECT 1 AS \"found!: i64\" FROM collection_specs WHERE collection_id = ? AND collection_role = 'tag'",
+            id,
+        )
+        .fetch_optional(tx.conn())
+        .await?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+
+        if let Some(n) = name {
+            let nat_key = tag_natural_key(n);
+            let slug = format!("tag:{nat_key}");
+            let duplicate = sqlx::query_scalar!(
+                "SELECT e.id
+                 FROM entries e
+                 JOIN collection_specs cs ON cs.collection_id = e.id
+                 WHERE cs.collection_role = 'tag'
+                   AND e.id != ?
+                   AND (cs.slug = ? OR LOWER(e.title) = LOWER(?))
+                 LIMIT 1",
+                id,
+                slug,
+                n,
+            )
+            .fetch_optional(tx.conn())
+            .await?;
+            if duplicate.is_some() {
+                return Err(DbError::Conflict(format!("Tag '{n}' already exists")));
+            }
+            let entry_hlc = tx.next_hlc().await?;
+            sqlx::query("UPDATE entries SET title = ?, updated_at = ?, hlc = ? WHERE id = ?")
+                .bind(n)
+                .bind(now)
+                .bind(&entry_hlc)
+                .bind(id)
+                .execute(tx.conn())
+                .await?;
+            sqlx::query!("UPDATE collection_specs SET slug = ? WHERE collection_id = ?", slug, id)
+                .execute(tx.conn())
+                .await?;
+            entries_core::replace_entry_identifier_in_tx(tx.conn(), id, "tag", &nat_key).await?;
+            sqlx::query!(
+                "UPDATE entries SET updated_at = ?
+                 WHERE id IN (SELECT entry_id FROM collection_entries WHERE collection_id = ?)",
+                now as _,
+                id,
+            )
+            .execute(tx.conn())
+            .await?;
+        }
+
+        if let Some(c) = color {
+            sqlx::query!(
+                "UPDATE collection_specs SET color = ? WHERE collection_id = ?",
+                c as _,
+                id,
+            )
+            .execute(tx.conn())
+            .await?;
+            let entry_hlc = tx.next_hlc().await?;
+            sqlx::query("UPDATE entries SET updated_at = ?, hlc = ? WHERE id = ?")
+                .bind(now)
+                .bind(&entry_hlc)
+                .bind(id)
+                .execute(tx.conn())
+                .await?;
+        }
+
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn delete(&self, id: &str) -> Result<bool> {
+        let now = crate::util::clock::now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let exists = sqlx::query_scalar!(
+            "SELECT 1 AS \"found!: i64\" FROM collection_specs WHERE collection_id = ? AND collection_role = 'tag'",
+            id,
+        )
+        .fetch_optional(tx.conn())
+        .await?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+
+        sqlx::query!(
+            "UPDATE entries SET updated_at = ?
+             WHERE id IN (SELECT entry_id FROM collection_entries WHERE collection_id = ?)",
+            now as _,
+            id,
+        )
+        .execute(tx.conn())
+        .await?;
+
+        let deleted_name = sqlx::query_scalar!(
+            "DELETE FROM entries WHERE id = ? RETURNING title AS \"title!: String\"",
+            id,
+        )
+        .fetch_optional(tx.conn())
+        .await?;
+        let Some(tag_name) = deleted_name else {
+            return Ok(false);
+        };
+
+        SyncRepo::record_tombstone(
+            &mut tx,
+            ActivityEntityType::Tag,
+            &tag_natural_key(&tag_name),
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 }
 

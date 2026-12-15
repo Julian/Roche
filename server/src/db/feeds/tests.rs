@@ -1,0 +1,1656 @@
+use url::Url;
+
+use crate::{
+    db::{ContentType, Db, EntryKind, FeedType, NewItem, PollBatch, PollItemCandidate},
+    domain::OpmlOutline,
+};
+
+#[tokio::test]
+async fn test_polling_backoff_and_cascade_delete() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_repo = db.feeds();
+
+    let feed_url = Url::parse("https://example.com/rss.xml").unwrap();
+    let feed = feed_repo.create(FeedType::Rss, &feed_url, Some("Example"), None).await.unwrap();
+    assert_eq!(feed.consecutive_failures, 0);
+
+    let active = feed_repo.get_active_for_cooperative_polling().await.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].unread_count, 0);
+
+    // `get_active_for_cooperative_polling` returns all active feeds so `should_peer_poll_feed`
+    // is the single source of truth; `mark_error` increments `consecutive_failures` up to cap.
+    feed_repo.mark_error(&feed.id, "timeout").await.unwrap();
+    let after_err1 = feed_repo.get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(after_err1.consecutive_failures, 1);
+    assert_eq!(after_err1.last_error.as_deref(), Some("timeout"));
+    assert_eq!(after_err1.last_error_by.as_deref(), Some("server"));
+
+    let active_after_err = feed_repo.get_active_for_cooperative_polling().await.unwrap();
+    assert_eq!(active_after_err.len(), 1);
+    assert_eq!(active_after_err[0].consecutive_failures, 1);
+
+    // Increment past cap -> capped at MAX_CONSECUTIVE_FAILURES (20).
+    for _ in 0..25 {
+        feed_repo.mark_error(&feed.id, "still failing").await.unwrap();
+    }
+    let capped = feed_repo.get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(capped.consecutive_failures, roche_core::hrw::MAX_CONSECUTIVE_FAILURES);
+
+    // Poll success resets consecutive_failures, last_error, last_error_by.
+    feed_repo
+        .record_poll_batch(
+            &feed.id,
+            &crate::db::PollBatch {
+                title: Some("Example".to_owned()),
+                description: None,
+                language: None,
+                items: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let recovered = feed_repo.get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(recovered.consecutive_failures, 0);
+    assert!(recovered.last_error.is_none());
+    assert!(recovered.last_error_by.is_none());
+
+    let item_url = Url::parse("https://example.com/1").unwrap();
+    let item = db
+        .items()
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Cascaded Item",
+            url: &item_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+
+    assert!(feed_repo.delete(&feed.id).await.unwrap());
+    assert!(db.items().get(&item.id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn test_archive_feed_stops_polling_and_preserves_items() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_repo = db.feeds();
+
+    let feed_url = Url::parse("https://example.com/archive-feed.xml").unwrap();
+    let feed =
+        feed_repo.create(FeedType::Rss, &feed_url, Some("Archivable Feed"), None).await.unwrap();
+
+    let item_url = Url::parse("https://example.com/archive-item-1").unwrap();
+    let item = db
+        .items()
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Preserved Item",
+            url: &item_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+
+    // Accumulate failures before archiving so we can verify unarchive & re-subscribe reset them.
+    feed_repo.mark_error(&feed.id, "500").await.unwrap();
+    feed_repo.mark_error(&feed.id, "500").await.unwrap();
+    assert_eq!(feed_repo.get(&feed.id).await.unwrap().unwrap().consecutive_failures, 2);
+
+    assert!(feed_repo.archive(&feed.id).await.unwrap());
+    let archived_feed = feed_repo.get(&feed.id).await.unwrap().unwrap();
+    assert!(!archived_feed.is_active);
+    assert_eq!(archived_feed.unread_count, 1);
+
+    let active = feed_repo.get_active_for_cooperative_polling().await.unwrap();
+    assert!(active.is_empty());
+
+    let preserved = db.items().get(&item.id).await.unwrap().unwrap();
+    assert_eq!(preserved.title, "Preserved Item");
+
+    assert!(feed_repo.unarchive(&feed.id).await.unwrap());
+    let unarchived_feed = feed_repo.get(&feed.id).await.unwrap().unwrap();
+    assert!(unarchived_feed.is_active);
+    assert_eq!(unarchived_feed.consecutive_failures, 0);
+    assert!(unarchived_feed.last_error.is_none());
+    assert!(unarchived_feed.last_error_by.is_none());
+    let active_after = feed_repo.get_active_for_cooperative_polling().await.unwrap();
+    assert_eq!(active_after.len(), 1);
+
+    feed_repo.mark_error(&feed.id, "503").await.unwrap();
+    feed_repo.mark_error(&feed.id, "503").await.unwrap();
+    feed_repo.mark_error(&feed.id, "503").await.unwrap();
+    assert!(feed_repo.archive(&feed.id).await.unwrap());
+    let resubscribed =
+        feed_repo.create(FeedType::Rss, &feed_url, Some("Resubscribed Title"), None).await.unwrap();
+    assert_eq!(resubscribed.id, feed.id);
+    assert!(resubscribed.is_active);
+    assert_eq!(resubscribed.title.as_deref(), Some("Resubscribed Title"));
+    assert_eq!(resubscribed.unread_count, 1);
+    assert_eq!(resubscribed.consecutive_failures, 0);
+    assert!(resubscribed.last_error.is_none());
+    assert!(resubscribed.last_error_by.is_none());
+}
+
+#[tokio::test]
+async fn test_import_outlines_unarchives_archived_feed_and_records_activity() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_repo = db.feeds();
+
+    let renamed_url = Url::parse("https://example.com/custom-title.xml").unwrap();
+    let renamed_feed =
+        feed_repo.create(FeedType::Rss, &renamed_url, Some("My Custom Title"), None).await.unwrap();
+
+    let item_url = Url::parse("https://example.com/item-1").unwrap();
+    db.items()
+        .create(&NewItem {
+            feed_id: Some(&renamed_feed.id),
+            title: "Existing Item",
+            url: &item_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+
+    let untitled_url = Url::parse("https://example.com/untitled.xml").unwrap();
+    let untitled_feed = feed_repo.create(FeedType::Rss, &untitled_url, None, None).await.unwrap();
+
+    feed_repo.mark_error(&renamed_feed.id, "upstream 502").await.unwrap();
+    feed_repo.mark_error(&renamed_feed.id, "upstream 502").await.unwrap();
+    assert!(feed_repo.archive(&renamed_feed.id).await.unwrap());
+    assert!(feed_repo.archive(&untitled_feed.id).await.unwrap());
+
+    let before_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let canon_variant_url = Url::parse("HTTPS://EXAMPLE.COM:443/custom-title.xml").unwrap();
+
+    let imported = feed_repo
+        .import_outlines(
+            vec![
+                OpmlOutline {
+                    feed_type: FeedType::Rss,
+                    xml_url: canon_variant_url,
+                    title: Some("OPML Title".to_string()),
+                },
+                OpmlOutline {
+                    feed_type: FeedType::Rss,
+                    xml_url: untitled_url,
+                    title: Some("Backfilled Title".to_string()),
+                },
+            ],
+            30,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(imported.len(), 2);
+    assert_eq!(imported[0].id, renamed_feed.id);
+    assert!(imported[0].is_active);
+    assert_eq!(imported[0].title.as_deref(), Some("My Custom Title"));
+    assert_eq!(imported[0].unread_count, 1);
+    assert_eq!(imported[0].consecutive_failures, 0);
+    assert!(imported[0].last_error.is_none());
+    assert!(imported[0].last_error_by.is_none());
+
+    assert_eq!(imported[1].id, untitled_feed.id);
+    assert!(imported[1].is_active);
+    assert_eq!(imported[1].title.as_deref(), Some("Backfilled Title"));
+
+    let updated_feeds: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM entries WHERE id IN (?, ?) AND sync_seq > ?")
+            .bind(&renamed_feed.id)
+            .bind(&untitled_feed.id)
+            .bind(before_seq)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(updated_feeds, 2);
+}
+
+#[tokio::test]
+async fn test_poll_batch_with_audio_enclosure_keeps_rss_feed_type() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://blog.example.com/feed").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &feed_url, Some("Newsletter Blog"), None).await.unwrap();
+
+    let batch = PollBatch {
+        title: Some("Newsletter Blog".to_owned()),
+        description: Some("Mostly text".to_owned()),
+        language: Some("en".to_owned()),
+        items: vec![
+            PollItemCandidate {
+                title: "Written Essay".to_owned(),
+                url: Url::parse("https://blog.example.com/p/essay").unwrap(),
+                guid: None,
+                creators: Vec::new(),
+                published_at: None,
+                summary: "Text".to_owned(),
+                content_html: Some("<p>Text</p>".to_owned()),
+                thumbnail_url: None,
+                audio_url: None,
+                video_url: None,
+                duration: None,
+                podcast_meta: None,
+                content_type: ContentType::Article,
+            },
+            PollItemCandidate {
+                title: "Audio Discussion".to_owned(),
+                url: Url::parse("https://blog.example.com/p/audio").unwrap(),
+                guid: None,
+                creators: Vec::new(),
+                published_at: None,
+                summary: "Audio".to_owned(),
+                content_html: Some("<p>Audio</p>".to_owned()),
+                thumbnail_url: None,
+                audio_url: Some("https://cdn.example.com/discussion.mp3".to_owned()),
+                video_url: None,
+                duration: Some(900),
+                podcast_meta: None,
+                content_type: ContentType::Article,
+            },
+        ],
+    };
+    let inserted = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
+    assert_eq!(inserted.len(), 2);
+
+    let updated_feed = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(updated_feed.feed_type, FeedType::Rss);
+    let feed_entry = db.catalog().get_entry(&feed.id).await.unwrap().unwrap();
+    assert_eq!(feed_entry.kind, EntryKind::Publication);
+
+    let audio_item = db.items().get(&inserted[1].0).await.unwrap().unwrap();
+    assert_eq!(audio_item.content_type, ContentType::Article);
+    assert_eq!(audio_item.entry_kind, EntryKind::Article);
+    assert_eq!(audio_item.audio_url.as_deref(), Some("https://cdn.example.com/discussion.mp3"));
+    assert_eq!(audio_item.duration, Some(900));
+}
+
+#[tokio::test]
+async fn test_toggle_feed_type_rss_podcast_reclassifies_audio_items_only() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://hybrid.example.com/feed.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &feed_url, Some("Hybrid Feed"), None).await.unwrap();
+
+    let batch = PollBatch {
+        title: Some("Hybrid Feed".to_owned()),
+        description: None,
+        language: None,
+        items: vec![
+            PollItemCandidate {
+                title: "Plain Text".to_owned(),
+                url: Url::parse("https://hybrid.example.com/text").unwrap(),
+                guid: None,
+                creators: Vec::new(),
+                published_at: None,
+                summary: "Text".to_owned(),
+                content_html: Some("<p>Text</p>".to_owned()),
+                thumbnail_url: None,
+                audio_url: None,
+                video_url: None,
+                duration: None,
+                podcast_meta: None,
+                content_type: ContentType::Article,
+            },
+            PollItemCandidate {
+                title: "Narrated Essay".to_owned(),
+                url: Url::parse("https://hybrid.example.com/audio-post").unwrap(),
+                guid: None,
+                creators: Vec::new(),
+                published_at: None,
+                summary: "Narrated".to_owned(),
+                content_html: Some("<p>Narrated</p>".to_owned()),
+                thumbnail_url: None,
+                audio_url: Some("https://cdn.hybrid.example.com/post.mp3".to_owned()),
+                video_url: None,
+                duration: Some(1200),
+                podcast_meta: None,
+                content_type: ContentType::Article,
+            },
+            PollItemCandidate {
+                title: "Video With Audio Track".to_owned(),
+                url: Url::parse("https://youtube.com/watch?v=abc123def45").unwrap(),
+                guid: None,
+                creators: Vec::new(),
+                published_at: None,
+                summary: "Video".to_owned(),
+                content_html: Some("<p>Video</p>".to_owned()),
+                thumbnail_url: None,
+                audio_url: Some("https://cdn.hybrid.example.com/video-audio.mp3".to_owned()),
+                video_url: None,
+                duration: Some(600),
+                podcast_meta: None,
+                content_type: ContentType::Video,
+            },
+        ],
+    };
+    let inserted = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
+    let text_id = &inserted[0].0;
+    let narrated_id = &inserted[1].0;
+    let video_id = &inserted[2].0;
+
+    // Toggle RSS -> Podcast
+    assert!(
+        db.feeds().update(&feed.id, None, None, None, Some(FeedType::Podcast), None).await.unwrap()
+    );
+    assert_eq!(db.feeds().get(&feed.id).await.unwrap().unwrap().feed_type, FeedType::Podcast);
+    assert_eq!(db.catalog().get_entry(&feed.id).await.unwrap().unwrap().kind, EntryKind::Podcast);
+
+    let ep = db.items().get(narrated_id).await.unwrap().unwrap();
+    assert_eq!(ep.entry_kind, EntryKind::PodcastEpisode);
+    assert_eq!(ep.content_type, ContentType::Audio);
+    assert_eq!(ep.audio_url.as_deref(), Some("https://cdn.hybrid.example.com/post.mp3"));
+    assert_eq!(ep.duration, Some(1200));
+
+    let text = db.items().get(text_id).await.unwrap().unwrap();
+    assert_eq!(text.entry_kind, EntryKind::Article);
+    assert_eq!(text.content_type, ContentType::Article);
+
+    // Non-article (Video) item must NOT be corrupted to content_type=audio on RSS -> Podcast
+    let video = db.items().get(video_id).await.unwrap().unwrap();
+    assert_eq!(video.entry_kind, EntryKind::Video);
+    assert_eq!(video.content_type, ContentType::Video);
+
+    // Toggle Podcast -> RSS: preserves audio_url + duration while reverting to Article
+    assert!(
+        db.feeds().update(&feed.id, None, None, None, Some(FeedType::Rss), None).await.unwrap()
+    );
+    assert_eq!(db.feeds().get(&feed.id).await.unwrap().unwrap().feed_type, FeedType::Rss);
+    assert_eq!(
+        db.catalog().get_entry(&feed.id).await.unwrap().unwrap().kind,
+        EntryKind::Publication
+    );
+
+    let reverted = db.items().get(narrated_id).await.unwrap().unwrap();
+    assert_eq!(reverted.entry_kind, EntryKind::Article);
+    assert_eq!(reverted.content_type, ContentType::Article);
+    assert_eq!(reverted.audio_url.as_deref(), Some("https://cdn.hybrid.example.com/post.mp3"));
+    assert_eq!(reverted.duration, Some(1200));
+}
+
+#[tokio::test]
+async fn test_backfill_rss_audio_enclosure_bumps_entry_hlc() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://backfill.example.com/feed.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &feed_url, Some("Backfill Blog"), None).await.unwrap();
+    let item_url = Url::parse("https://backfill.example.com/p/post-1").unwrap();
+
+    let initial_batch = PollBatch {
+        title: Some("Backfill Blog".to_owned()),
+        description: None,
+        language: None,
+        items: vec![PollItemCandidate {
+            title: "Essay".to_owned(),
+            url: item_url.clone(),
+            guid: None,
+            creators: vec!["Author".to_owned()],
+            published_at: None,
+            summary: "Summary".to_owned(),
+            content_html: Some("<p>Body</p>".to_owned()),
+            thumbnail_url: Some("https://backfill.example.com/thumb.jpg".to_owned()),
+            audio_url: None,
+            video_url: None,
+            duration: None,
+            podcast_meta: None,
+            content_type: ContentType::Article,
+        }],
+    };
+    let inserted = db.feeds().record_poll_batch(&feed.id, &initial_batch).await.unwrap();
+    let item_id = inserted[0].0.clone();
+    let hlc_before: String = sqlx::query_scalar("SELECT hlc FROM entries WHERE id = ?")
+        .bind(&item_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+    let backfill_batch = PollBatch {
+        title: Some("Backfill Blog".to_owned()),
+        description: None,
+        language: None,
+        items: vec![PollItemCandidate {
+            title: "Essay".to_owned(),
+            url: item_url,
+            guid: None,
+            creators: vec!["Author".to_owned()],
+            published_at: None,
+            summary: "Summary".to_owned(),
+            content_html: Some("<p>Body</p>".to_owned()),
+            thumbnail_url: Some("https://backfill.example.com/thumb.jpg".to_owned()),
+            audio_url: Some("https://cdn.backfill.example.com/post-1.mp3".to_owned()),
+            video_url: None,
+            duration: Some(1500),
+            podcast_meta: None,
+            content_type: ContentType::Article,
+        }],
+    };
+    let reinserted = db.feeds().record_poll_batch(&feed.id, &backfill_batch).await.unwrap();
+    assert!(reinserted.is_empty());
+
+    let hlc_after: String = sqlx::query_scalar("SELECT hlc FROM entries WHERE id = ?")
+        .bind(&item_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(
+        hlc_after > hlc_before,
+        "backfilling RSS audio enclosure must advance entries.hlc ({hlc_after} > {hlc_before})"
+    );
+    let item = db.items().get(&item_id).await.unwrap().unwrap();
+    assert_eq!(item.entry_kind, EntryKind::Article);
+    assert_eq!(item.content_type, ContentType::Article);
+    assert_eq!(item.audio_url.as_deref(), Some("https://cdn.backfill.example.com/post-1.mp3"));
+    assert_eq!(item.duration, Some(1500));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_update_feed_url_preserves_id_dedups_items_migrates_tombstones_and_blocks_conflicts() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let old_url = Url::parse("https://oldblog.example.com/rss.xml").unwrap();
+    let new_url = Url::parse("https://newblog.example.com/atom.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &old_url, Some("Systems Blog"), None).await.unwrap();
+
+    let post1_url = Url::parse("https://blog.example.com/posts/1").unwrap();
+    let post2_url = Url::parse("https://blog.example.com/posts/2").unwrap();
+    let initial_batch = PollBatch {
+        title: Some("Systems Blog".to_owned()),
+        description: None,
+        language: None,
+        items: vec![
+            PollItemCandidate {
+                title: "Post 1".to_owned(),
+                url: post1_url,
+                guid: None,
+                creators: Vec::new(),
+                published_at: None,
+                summary: "Summary 1".to_owned(),
+                content_html: None,
+                thumbnail_url: None,
+                audio_url: None,
+                video_url: None,
+                duration: None,
+                podcast_meta: None,
+                content_type: ContentType::Article,
+            },
+            PollItemCandidate {
+                title: "Post 2".to_owned(),
+                url: post2_url,
+                guid: None,
+                creators: Vec::new(),
+                published_at: None,
+                summary: "Summary 2".to_owned(),
+                content_html: None,
+                thumbnail_url: None,
+                audio_url: None,
+                video_url: None,
+                duration: None,
+                podcast_meta: None,
+                content_type: ContentType::Article,
+            },
+        ],
+    };
+    let inserted = db.feeds().record_poll_batch(&feed.id, &initial_batch).await.unwrap();
+    assert_eq!(inserted.len(), 2);
+    let post1_id = inserted[0].0.clone();
+    let post2_id = inserted[1].0.clone();
+
+    // Hard-delete post 2 (creating a feed-scoped item tombstone) and record a poll error.
+    assert!(db.items().delete(&post2_id).await.unwrap());
+    db.feeds().mark_error(&feed.id, "404 Not Found").await.unwrap();
+    assert_eq!(
+        db.feeds().get(&feed.id).await.unwrap().unwrap().last_error.as_deref(),
+        Some("404 Not Found")
+    );
+
+    // Update feed URL: preserves collection_id, clears poll state & error, updates identifier, migrates tombstone.
+    assert!(db.feeds().update(&feed.id, None, None, None, None, Some(&new_url)).await.unwrap());
+    let updated = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(updated.id, feed.id);
+    assert_eq!(updated.url, new_url);
+    assert!(updated.last_polled.is_none());
+    assert!(updated.last_error.is_none());
+    assert_eq!(updated.consecutive_failures, 0);
+
+    let idents: Vec<String> = sqlx::query_scalar(
+        "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'feed_url'",
+    )
+    .bind(&feed.id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(idents, vec![super::feed_natural_key(new_url.as_str())]);
+
+    // Re-polling the new URL with both old posts deduplicates post 1 and suppresses deleted post 2.
+    let repoll = db.feeds().record_poll_batch(&feed.id, &initial_batch).await.unwrap();
+    assert!(repoll.is_empty());
+    assert!(db.items().get(&post1_id).await.unwrap().is_some());
+    assert!(db.items().get(&post2_id).await.unwrap().is_none());
+    assert_eq!(db.feeds().get(&feed.id).await.unwrap().unwrap().unread_count, 1);
+
+    // Re-subscribing to old_url creates a separate feed instead of colliding on det(old_url).
+    let other_feed =
+        db.feeds().create(FeedType::Rss, &old_url, Some("Resubscribed Old"), None).await.unwrap();
+    assert_ne!(other_feed.id, feed.id);
+    assert_eq!(other_feed.url, old_url);
+
+    // Updating other_feed to new_url fails with DbError::Conflict.
+    let conflict = db
+        .feeds()
+        .update(&other_feed.id, None, None, None, None, Some(&new_url))
+        .await
+        .unwrap_err();
+    assert!(matches!(conflict, crate::db::DbError::Conflict(_)));
+
+    // Case-sensitive paths remain distinct feeds, and deleting an unmoved feed emits both URL & ID tombstones.
+    let case_upper = Url::parse("https://case.example.com/FeedA").unwrap();
+    let case_lower = Url::parse("https://case.example.com/feeda").unwrap();
+    let upper_feed =
+        db.feeds().create(FeedType::Rss, &case_upper, Some("Upper"), None).await.unwrap();
+    let lower_feed =
+        db.feeds().create(FeedType::Rss, &case_lower, Some("Lower"), None).await.unwrap();
+    assert_ne!(upper_feed.id, lower_feed.id);
+    assert!(db.feeds().delete(&upper_feed.id).await.unwrap());
+    let tomb_keys: Vec<String> =
+        sqlx::query_scalar("SELECT natural_key FROM sync_tombstones WHERE entity_type = 'feed'")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert!(tomb_keys.contains(&super::feed_natural_key(case_upper.as_str())));
+    assert!(tomb_keys.contains(&upper_feed.id));
+}
+
+#[tokio::test]
+async fn test_poll_html_backfill_treats_unicode_whitespace_only_content_as_empty() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://nbsp.example.com/rss.xml").unwrap();
+    let feed = db.feeds().create(FeedType::Rss, &feed_url, Some("NBSP"), None).await.unwrap();
+    let post_url = Url::parse("https://nbsp.example.com/p/1").unwrap();
+
+    // 5 NBSP codepoints = 10 UTF-8 bytes, but `str::trim().len() == 0`.
+    let ws_batch = PollBatch {
+        title: Some("NBSP".to_owned()),
+        description: None,
+        language: None,
+        items: vec![PollItemCandidate {
+            title: "Post".to_owned(),
+            url: post_url.clone(),
+            guid: None,
+            creators: Vec::new(),
+            published_at: None,
+            summary: String::new(),
+            content_html: Some("\u{00A0}\u{00A0}\u{00A0}\u{00A0}\u{00A0}".to_owned()),
+            thumbnail_url: None,
+            audio_url: None,
+            video_url: None,
+            duration: None,
+            podcast_meta: None,
+            content_type: ContentType::Article,
+        }],
+    };
+    let inserted = db.feeds().record_poll_batch(&feed.id, &ws_batch).await.unwrap();
+    let item_id = inserted[0].0.clone();
+
+    // 9-byte incoming HTML is shorter in raw bytes (9 < 10) yet richer than blank Unicode whitespace.
+    let richer_batch = PollBatch {
+        title: Some("NBSP".to_owned()),
+        description: None,
+        language: None,
+        items: vec![PollItemCandidate {
+            title: "Post".to_owned(),
+            url: post_url,
+            guid: None,
+            creators: Vec::new(),
+            published_at: None,
+            summary: String::new(),
+            content_html: Some("<p>hi</p>".to_owned()),
+            thumbnail_url: None,
+            audio_url: None,
+            video_url: None,
+            duration: None,
+            podcast_meta: None,
+            content_type: ContentType::Article,
+        }],
+    };
+    let reinserted = db.feeds().record_poll_batch(&feed.id, &richer_batch).await.unwrap();
+    assert!(reinserted.is_empty());
+    let item = db.items().get(&item_id).await.unwrap().unwrap();
+    assert_eq!(item.content_html.as_deref(), Some("<p>hi</p>"));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_reverse_order_board_finish_and_dismiss_dedup_when_feed_polls_later() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let spec = roche_core::boards::BoardSourceSpec::for_hacker_news(
+        roche_core::boards::HackerNewsSection::Top,
+    );
+    let board = db.boards().create(&spec, None, None, 30).await.unwrap();
+
+    let finished_story_url = "https://blog.example.com/posts/finished-on-hn";
+    let dismissed_story_url = "https://blog.example.com/posts/dismissed-on-hn";
+    db.boards()
+        .record_poll_batch(
+            &board.id,
+            &crate::db::BoardPollBatch {
+                items: vec![
+                    crate::db::BoardPollCandidate {
+                        external_id: "501".to_owned(),
+                        rank: 1,
+                        title: "Finished On HN".to_owned(),
+                        url: finished_story_url.to_owned(),
+                        discussion_url: Some("https://news.ycombinator.com/item?id=501".to_owned()),
+                        author: Some("alice".to_owned()),
+                        domain: Some("blog.example.com".to_owned()),
+                        published_at: None,
+                        score: Some(100),
+                        comment_count: Some(25),
+                        summary: None,
+                        self_text_html: None,
+                        metadata_json: "{}".to_owned(),
+                    },
+                    crate::db::BoardPollCandidate {
+                        external_id: "502".to_owned(),
+                        rank: 2,
+                        title: "Dismissed On HN".to_owned(),
+                        url: dismissed_story_url.to_owned(),
+                        discussion_url: Some("https://news.ycombinator.com/item?id=502".to_owned()),
+                        author: Some("bob".to_owned()),
+                        domain: Some("blog.example.com".to_owned()),
+                        published_at: None,
+                        score: Some(80),
+                        comment_count: Some(10),
+                        summary: None,
+                        self_text_html: None,
+                        metadata_json: "{}".to_owned(),
+                    },
+                ],
+            },
+        )
+        .await
+        .unwrap();
+
+    // 1. User finishes story 501 directly on HN board (creates entry with inbox_state='none' + consumed log)
+    //    and dismisses story 502 on HN board (creates board_item_states.dismissed_at, no entry yet).
+    let item_501 = db.boards().get_item(&board.id, "501").await.unwrap().unwrap();
+    let promoted = db
+        .boards()
+        .promote_item_to_entry(
+            &board,
+            &item_501,
+            &crate::db::BoardPromoteContent::default(),
+            &crate::db::BoardPromoteAction::Finish { notes: None },
+        )
+        .await
+        .unwrap();
+    assert_eq!(promoted.item.inbox_state, crate::db::InboxState::None);
+    assert!(promoted.item.is_finished);
+
+    let _ = db.boards().dismiss_item(&board.id, "502").await.unwrap();
+
+    // 2. Later, user's RSS feed polls both URLs with tracking/www variants.
+    let feed_url = Url::parse("https://blog.example.com/feed.xml").unwrap();
+    let feed = db.feeds().create(FeedType::Rss, &feed_url, Some("My Blog"), None).await.unwrap();
+    let batch = PollBatch {
+        title: Some("My Blog".to_owned()),
+        description: None,
+        language: None,
+        items: vec![
+            PollItemCandidate {
+                title: "Finished On HN".to_owned(),
+                url: Url::parse(
+                    "https://www.blog.example.com/posts/finished-on-hn/?utm_source=rss",
+                )
+                .unwrap(),
+                guid: None,
+                creators: Vec::new(),
+                published_at: None,
+                summary: "Full RSS summary".to_owned(),
+                content_html: Some("<p>RSS body</p>".to_owned()),
+                thumbnail_url: None,
+                audio_url: None,
+                video_url: None,
+                duration: None,
+                podcast_meta: None,
+                content_type: ContentType::Article,
+            },
+            PollItemCandidate {
+                title: "Dismissed On HN".to_owned(),
+                url: Url::parse("https://blog.example.com/posts/dismissed-on-hn?utm_medium=feed")
+                    .unwrap(),
+                guid: None,
+                creators: Vec::new(),
+                published_at: None,
+                summary: "Dismissed summary".to_owned(),
+                content_html: None,
+                thumbnail_url: None,
+                audio_url: None,
+                video_url: None,
+                duration: None,
+                podcast_meta: None,
+                content_type: ContentType::Article,
+            },
+        ],
+    };
+    let inserted_items = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
+    assert!(
+        inserted_items.is_empty(),
+        "board-dismissed items must not be counted as newly unread or queued for enrichment"
+    );
+
+    // 3. Finished story was deduplicated into the exact promoted entry, linked to feed,
+    //    transitioned to inbox_state='dismissed' with is_finished=true (NOT unread!).
+    let finished_after = db.items().get(&promoted.entry_id).await.unwrap().unwrap();
+    assert_eq!(finished_after.feed_id.as_deref(), Some(feed.id.as_str()));
+    assert!(finished_after.is_finished);
+    assert_eq!(finished_after.inbox_state, crate::db::InboxState::Dismissed);
+
+    // No duplicate entries created for the finished story!
+    let finished_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM entries WHERE url_match_key = 'https://blog.example.com/posts/finished-on-hn'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(finished_count, 1);
+
+    // 4. Story dismissed on HN before feed poll arrived already Dismissed (not unread)!
+    assert_eq!(db.items().count_unread().await.unwrap(), 0);
+    let feed_items = db.items().list(None, Some(&feed.id), None).await.unwrap();
+    assert_eq!(feed_items.len(), 2);
+    let dismissed_item = feed_items.iter().find(|i| i.title == "Dismissed On HN").unwrap();
+    assert_eq!(dismissed_item.inbox_state, crate::db::InboxState::Dismissed);
+    assert!(!dismissed_item.is_finished);
+
+    // 5. Existing inbox_state='none' entry with stale read_at transitions to unread with
+    //    read_at cleared when polled in a subscribed feed!
+    let manual_url = Url::parse("https://blog.example.com/posts/manual-saved").unwrap();
+    let manual = db
+        .items()
+        .create(&crate::db::NewItem {
+            feed_id: None,
+            title: "Manually Saved",
+            url: &manual_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    let stale_read_at = chrono::Utc::now();
+    sqlx::query("UPDATE entry_state SET inbox_state = 'none', read_at = ? WHERE entry_id = ?")
+        .bind(stale_read_at)
+        .bind(&manual.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let manual_batch = PollBatch {
+        title: Some("My Blog".to_owned()),
+        description: None,
+        language: None,
+        items: vec![PollItemCandidate {
+            title: "Manually Saved".to_owned(),
+            url: Url::parse("https://www.blog.example.com/posts/manual-saved/?utm_source=rss")
+                .unwrap(),
+            guid: None,
+            creators: Vec::new(),
+            published_at: None,
+            summary: "Summary".to_owned(),
+            content_html: None,
+            thumbnail_url: None,
+            audio_url: None,
+            video_url: None,
+            duration: None,
+            podcast_meta: None,
+            content_type: ContentType::Article,
+        }],
+    };
+    let _ = db.feeds().record_poll_batch(&feed.id, &manual_batch).await.unwrap();
+    let manual_after = db.items().get(&manual.id).await.unwrap().unwrap();
+    assert_eq!(manual_after.inbox_state, crate::db::InboxState::Unread);
+    assert!(manual_after.read_at.is_none());
+}
+
+#[tokio::test]
+async fn test_feed_thumbnail_url_returned_and_cleared_on_url_change_and_playlist_clears_channel_metadata()
+ {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let first_channel_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UCAAAAAAAAAAAAAAAAAAAAAA")
+            .unwrap();
+    let second_channel_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UCBBBBBBBBBBBBBBBBBBBBBB")
+            .unwrap();
+    let playlist_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?playlist_id=PL1234567890abcdef")
+            .unwrap();
+    let avatar_a = "https://yt3.googleusercontent.com/ytc/avatar-a=s900";
+
+    let created = db
+        .feeds()
+        .create_with_options(
+            FeedType::Youtube,
+            &first_channel_url,
+            Some("Channel A"),
+            None,
+            30,
+            false,
+            false,
+            Some(avatar_a),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.thumbnail_url.as_deref(), Some(avatar_a));
+
+    let fetched = db.feeds().get(&created.id).await.unwrap().unwrap();
+    assert_eq!(fetched.thumbnail_url.as_deref(), Some(avatar_a));
+
+    let listed = db.feeds().list().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].thumbnail_url.as_deref(), Some(avatar_a));
+
+    let active = db.feeds().get_active_for_cooperative_polling().await.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].thumbnail_url.as_deref(), Some(avatar_a));
+
+    // Switching to another channel without a new avatar must clear stale `thumbnail_url`
+    let updated = db
+        .feeds()
+        .update_with_options(
+            &created.id,
+            None,
+            None,
+            None,
+            None,
+            Some(&second_channel_url),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(updated);
+    let after_chan_b = db.feeds().get(&created.id).await.unwrap().unwrap();
+    assert_eq!(after_chan_b.thumbnail_url, None);
+    let detail_b = db.catalog().get_entry_detail(&created.id).await.unwrap().unwrap();
+    assert_eq!(detail_b.entry.thumbnail_url, None);
+    assert_eq!(
+        detail_b.entry.url.as_deref(),
+        Some("https://www.youtube.com/channel/UCBBBBBBBBBBBBBBBBBBBBBB")
+    );
+    assert_eq!(detail_b.entry.identifier("youtube"), Some("UCBBBBBBBBBBBBBBBBBBBBBB"));
+
+    // Switching to a YouTube playlist URL must clear stale channel `url`, `url_match_key`,
+    // `youtube` identifier, and `thumbnail_url`
+    let updated_pl = db
+        .feeds()
+        .update_with_options(
+            &created.id,
+            None,
+            None,
+            None,
+            None,
+            Some(&playlist_url),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(updated_pl);
+    let detail_pl = db.catalog().get_entry_detail(&created.id).await.unwrap().unwrap();
+    assert_eq!(detail_pl.entry.url, None);
+    assert_eq!(detail_pl.entry.thumbnail_url, None);
+    assert_eq!(detail_pl.entry.identifier("youtube"), None);
+    let match_key: Option<String> =
+        sqlx::query_scalar("SELECT url_match_key FROM entries WHERE id = ?")
+            .bind(&created.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(match_key, None);
+}
+
+#[tokio::test]
+async fn test_set_thumbnail_url_bumps_hlc_and_sync_seq_and_respects_overwrite_flag() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let chan_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UCSETTHUMBNAILTEST000001")
+            .unwrap();
+    let feed = db
+        .feeds()
+        .create(FeedType::Youtube, &chan_url, Some("Avatar Channel"), None)
+        .await
+        .unwrap();
+    assert_eq!(feed.thumbnail_url, None);
+
+    let (hlc_0, seq_0): (String, i64) =
+        sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+
+    // 1. Reject empty and private/non-HTTP URLs without modifying DB
+    assert!(matches!(
+        db.feeds().set_thumbnail_url(&feed.id, "   ", false).await,
+        Err(crate::db::DbError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        db.feeds().set_thumbnail_url(&feed.id, "http://127.0.0.1/avatar.jpg", false).await,
+        Err(crate::db::DbError::InvalidInput(_))
+    ));
+
+    // 2. Setting missing thumbnail persists it and bumps both hlc and sync_seq
+    let avatar_1 = "https://yt3.googleusercontent.com/ytc/avatar-1=s900";
+    assert!(
+        db.feeds().set_thumbnail_url(&feed.id, &format!("  {avatar_1}  "), false).await.unwrap()
+    );
+    let fetched_1 = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(fetched_1.thumbnail_url.as_deref(), Some(avatar_1));
+    let (hlc_1, seq_1): (String, i64) =
+        sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(hlc_1 > hlc_0, "expected hlc to advance ({hlc_1} > {hlc_0})");
+    assert!(seq_1 > seq_0, "expected sync_seq to advance ({seq_1} > {seq_0})");
+
+    // 3. No-op when overwrite_existing == false and thumbnail is already set (no hlc/sync_seq churn)
+    let avatar_2 = "https://yt3.googleusercontent.com/ytc/avatar-2=s900";
+    assert!(!db.feeds().set_thumbnail_url(&feed.id, avatar_2, false).await.unwrap());
+    let (hlc_2, seq_2): (String, i64) =
+        sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(hlc_2, hlc_1);
+    assert_eq!(seq_2, seq_1);
+    assert_eq!(
+        db.feeds().get(&feed.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+        Some(avatar_1)
+    );
+
+    // 4. No-op when overwrite_existing == true but URL is unchanged (no hlc/sync_seq churn)
+    assert!(!db.feeds().set_thumbnail_url(&feed.id, avatar_1, true).await.unwrap());
+    let (hlc_3, seq_3): (String, i64) =
+        sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(hlc_3, hlc_1);
+    assert_eq!(seq_3, seq_1);
+
+    // 5. Overwrites when overwrite_existing == true and URL changed, bumping hlc and sync_seq
+    assert!(db.feeds().set_thumbnail_url(&feed.id, avatar_2, true).await.unwrap());
+    let (hlc_4, seq_4): (String, i64) =
+        sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(hlc_4 > hlc_1, "expected hlc to advance on overwrite ({hlc_4} > {hlc_1})");
+    assert!(seq_4 > seq_1, "expected sync_seq to advance on overwrite ({seq_4} > {seq_1})");
+    assert_eq!(
+        db.feeds().get(&feed.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+        Some(avatar_2)
+    );
+
+    // 6. Unknown feed returns Ok(false)
+    assert!(!db.feeds().set_thumbnail_url("missing-feed-id", avatar_2, true).await.unwrap());
+}
+
+#[tokio::test]
+async fn test_poll_batch_heals_url_placeholder_feed_titles_and_preserves_custom_titles() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let yt_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw")
+            .unwrap();
+    let feed = db.feeds().create(FeedType::Youtube, &yt_url, None, None).await.unwrap();
+
+    // Simulate legacy poisoned DB state where feed_sources.feed_title was set to the raw URL
+    sqlx::query("UPDATE feed_sources SET feed_title = ? WHERE collection_id = ?")
+        .bind(yt_url.as_str())
+        .bind(&feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // 1. Poll batch with real channel title heals both feed_sources.feed_title and entries.title
+    let batch = PollBatch {
+        title: Some("3Blue1Brown".to_owned()),
+        description: None,
+        language: None,
+        items: Vec::new(),
+    };
+    let _ = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
+    let healed = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(healed.title.as_deref(), Some("3Blue1Brown"));
+    let entry_title: String = sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+        .bind(&feed.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(entry_title, "3Blue1Brown");
+
+    // 2. Subsequent poll with a different upstream title preserves the real/custom title
+    let different_batch = PollBatch {
+        title: Some("Renamed Upstream".to_owned()),
+        description: None,
+        language: None,
+        items: Vec::new(),
+    };
+    let _ = db.feeds().record_poll_batch(&feed.id, &different_batch).await.unwrap();
+    assert_eq!(
+        db.feeds().get(&feed.id).await.unwrap().unwrap().title.as_deref(),
+        Some("3Blue1Brown")
+    );
+
+    // 3. Host-named feed (e.g. lobste.rs) produces zero HLC churn once populated
+    let host_url = Url::parse("https://lobste.rs/rss").unwrap();
+    let host_feed = db.feeds().create(FeedType::Rss, &host_url, None, None).await.unwrap();
+    let host_batch = PollBatch {
+        title: Some("lobste.rs".to_owned()),
+        description: None,
+        language: None,
+        items: Vec::new(),
+    };
+    let _ = db.feeds().record_poll_batch(&host_feed.id, &host_batch).await.unwrap();
+    let hlc_host_1: String =
+        sqlx::query_scalar("SELECT hlc FROM feed_sources WHERE collection_id = ?")
+            .bind(&host_feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let _ = db.feeds().record_poll_batch(&host_feed.id, &host_batch).await.unwrap();
+    let hlc_host_2: String =
+        sqlx::query_scalar("SELECT hlc FROM feed_sources WHERE collection_id = ?")
+            .bind(&host_feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(hlc_host_2, hlc_host_1);
+}
+
+#[tokio::test]
+async fn test_set_title_if_placeholder_and_opml_url_title_stripping() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let channel_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UCuAXFkgsw1L7xaCfnd5JJOw")
+            .unwrap();
+    let feed = db.feeds().create(FeedType::Youtube, &channel_url, None, None).await.unwrap();
+    sqlx::query("UPDATE feed_sources SET feed_title = ? WHERE collection_id = ?")
+        .bind("YouTube Channel")
+        .bind(&feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        db.feeds().set_title_if_placeholder(&feed.id, channel_url.as_str()).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        db.feeds().set_title_if_placeholder(&feed.id, "Rick Astley").await.unwrap().as_deref(),
+        Some("Rick Astley")
+    );
+    assert_eq!(
+        db.feeds().get(&feed.id).await.unwrap().unwrap().title.as_deref(),
+        Some("Rick Astley")
+    );
+    let (hlc_before, seq_before): (String, i64) =
+        sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(db.feeds().set_title_if_placeholder(&feed.id, "Other Name").await.unwrap(), None);
+    let (hlc_after, seq_after): (String, i64) =
+        sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(hlc_after, hlc_before);
+    assert_eq!(seq_after, seq_before);
+
+    // OPML import with URL-equal title keeps feed_title = NULL instead of locking the URL
+    let opml_yt_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UC9-y-6csu5WGm29I7JiwpnA")
+            .unwrap();
+    let imported = db
+        .feeds()
+        .import_outlines(
+            vec![OpmlOutline {
+                feed_type: FeedType::Youtube,
+                xml_url: opml_yt_url.clone(),
+                title: Some(opml_yt_url.to_string()),
+            }],
+            30,
+        )
+        .await
+        .unwrap();
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].title, None);
+}
+
+#[tokio::test]
+async fn test_update_url_change_and_placeholder_healing_edge_cases() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let old_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw")
+            .unwrap();
+    let new_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UCuAXFkgsw1L7xaCfnd5JJOw")
+            .unwrap();
+
+    // 1. Changing URL on a feed whose feed_title was poisoned with the old URL clears
+    // feed_title to NULL and resets entries.title to new_url so the next poll heals it
+    let feed = db.feeds().create(FeedType::Youtube, &old_url, None, None).await.unwrap();
+    sqlx::query("UPDATE feed_sources SET feed_title = ? WHERE collection_id = ?")
+        .bind(old_url.as_str())
+        .bind(&feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert!(db.feeds().update(&feed.id, None, None, None, None, Some(&new_url)).await.unwrap());
+    let after_url_change = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(after_url_change.url, new_url);
+    assert_eq!(after_url_change.title, None);
+    let entry_title_after_change: String =
+        sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(entry_title_after_change, new_url.as_str());
+
+    // 2. Updating a feed with a URL-placeholder title does not lock the URL into feed_title
+    assert!(
+        db.feeds().update(&feed.id, Some(new_url.as_str()), None, None, None, None).await.unwrap()
+    );
+    assert_eq!(db.feeds().get(&feed.id).await.unwrap().unwrap().title, None);
+
+    // 3. set_title_if_placeholder preserves a real entries.title when feed_sources.feed_title is NULL
+    let custom_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UC9-y-6csu5WGm29I7JiwpnA")
+            .unwrap();
+    let custom_feed = db.feeds().create(FeedType::Youtube, &custom_url, None, None).await.unwrap();
+    sqlx::query("UPDATE entries SET title = 'My Custom Channel' WHERE id = ?")
+        .bind(&custom_feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let healed_custom =
+        db.feeds().set_title_if_placeholder(&custom_feed.id, "Upstream Channel").await.unwrap();
+    assert_eq!(healed_custom.as_deref(), Some("My Custom Channel"));
+    assert_eq!(
+        db.feeds().get(&custom_feed.id).await.unwrap().unwrap().title.as_deref(),
+        Some("My Custom Channel")
+    );
+
+    // 4. Reactivating an archived feed whose feed_title was poisoned with its URL heals it
+    let archived_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UC2C_jShtL725hvbm1arSV9w")
+            .unwrap();
+    let archived = db.feeds().create(FeedType::Youtube, &archived_url, None, None).await.unwrap();
+    sqlx::query("UPDATE feed_sources SET feed_title = ?, is_active = 0 WHERE collection_id = ?")
+        .bind(archived_url.as_str())
+        .bind(&archived.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let reactivated =
+        db.feeds().create(FeedType::Youtube, &archived_url, Some("CGP Grey"), None).await.unwrap();
+    assert_eq!(reactivated.id, archived.id);
+    assert!(reactivated.is_active);
+    assert_eq!(reactivated.title.as_deref(), Some("CGP Grey"));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosure_preservation() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://dai.example.com/podcast.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Podcast, &feed_url, Some("DAI Show"), None).await.unwrap();
+
+    // 1. Initial poll with 2 episodes: one with webpage permalink, one linkless (entry.url == enclosure URL)
+    let perm_url = Url::parse("https://dai.example.com/episodes/42").unwrap();
+    let old_perm_audio = "https://cdn.dai.example.com/v1/tokenA/ep42.mp3";
+    let old_linkless_audio = "https://cdn.dai.example.com/v1/tokenA/ep43.mp3";
+    let batch1 = PollBatch {
+        title: Some("DAI Show".to_owned()),
+        description: None,
+        language: None,
+        items: vec![
+            PollItemCandidate {
+                title: "Episode 42".to_owned(),
+                url: perm_url.clone(),
+                guid: Some("Ep-GUID-42".to_owned()),
+                creators: vec!["Host".to_owned()],
+                published_at: None,
+                summary: "Summary 42".to_owned(),
+                content_html: Some("<p>Notes 42</p>".to_owned()),
+                thumbnail_url: None,
+                audio_url: Some(old_perm_audio.to_owned()),
+                video_url: None,
+                duration: Some(1800),
+                podcast_meta: None,
+                content_type: ContentType::Audio,
+            },
+            PollItemCandidate {
+                title: "Episode 43 Linkless".to_owned(),
+                url: Url::parse(old_linkless_audio).unwrap(),
+                guid: Some("Ep-GUID-43".to_owned()),
+                creators: vec!["Host".to_owned()],
+                published_at: None,
+                summary: "Summary 43".to_owned(),
+                content_html: Some("<p>Notes 43</p>".to_owned()),
+                thumbnail_url: None,
+                audio_url: Some(old_linkless_audio.to_owned()),
+                video_url: None,
+                duration: Some(900),
+                podcast_meta: None,
+                content_type: ContentType::Audio,
+            },
+        ],
+    };
+    let inserted = db.feeds().record_poll_batch(&feed.id, &batch1).await.unwrap();
+    assert_eq!(inserted.len(), 2);
+    let ep42_id = inserted[0].0.clone();
+    let ep43_id = inserted[1].0.clone();
+
+    // Record user playback progress + stamp edited_hlc on ep42 to verify preservation on DAI rotation
+    db.items()
+        .update(&ep42_id, None, None, Some(0.45), crate::db::ReadAtPatch::Unchanged)
+        .await
+        .unwrap();
+    let read_ts = chrono::Utc::now();
+    db.items()
+        .update(
+            &ep43_id,
+            Some(roche_core::domain::ItemStatus::Archived),
+            None,
+            Some(1.0),
+            crate::db::ReadAtPatch::MarkRead(read_ts),
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE entries SET metadata_json = '{\"edited_hlc\":\"001700000000001-0001-peer\"}' WHERE id = ?",
+    )
+    .bind(&ep42_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let hlc_before_42: String = sqlx::query_scalar("SELECT hlc FROM entries WHERE id = ?")
+        .bind(&ep42_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+    // 2. Subsequent poll rotates both enclosure URLs (DAI) + backfills chapters & transcript
+    let new_perm_audio = "https://cdn.dai.example.com/v2/tokenB/ep42.mp3";
+    let new_linkless_audio = "https://cdn.dai.example.com/v2/tokenB/ep43.mp3";
+    let batch2 = PollBatch {
+        title: Some("DAI Show".to_owned()),
+        description: None,
+        language: None,
+        items: vec![
+            PollItemCandidate {
+                title: "Episode 42".to_owned(),
+                url: perm_url.clone(),
+                guid: Some("Ep-GUID-42".to_owned()),
+                creators: vec!["Host".to_owned()],
+                published_at: None,
+                summary: "Summary 42".to_owned(),
+                content_html: Some("<p>Notes 42</p>".to_owned()),
+                thumbnail_url: None,
+                audio_url: Some(new_perm_audio.to_owned()),
+                video_url: None,
+                duration: Some(1800),
+                podcast_meta: Some(crate::feeds::PodcastEpisodeMeta {
+                    chapters: vec![crate::feeds::PodcastChapter {
+                        title: "Opening".to_owned(),
+                        start_ms: 0,
+                        link: None,
+                        image_url: None,
+                    }],
+                    podcastindex_transcript_url: Some(
+                        "https://cdn.dai.example.com/ep42.vtt".to_owned(),
+                    ),
+                    podcastindex_transcript_type: Some("text/vtt".to_owned()),
+                    enclosure_mime_type: Some("audio/mpeg".to_owned()),
+                    enclosure_file_size: Some(44_000_000),
+                    ..Default::default()
+                }),
+                content_type: ContentType::Audio,
+            },
+            PollItemCandidate {
+                title: "Episode 43 Linkless".to_owned(),
+                url: Url::parse(new_linkless_audio).unwrap(),
+                guid: Some("Ep-GUID-43".to_owned()),
+                creators: vec!["Host".to_owned()],
+                published_at: None,
+                summary: "Summary 43".to_owned(),
+                content_html: Some("<p>Notes 43</p>".to_owned()),
+                thumbnail_url: None,
+                audio_url: Some(new_linkless_audio.to_owned()),
+                video_url: None,
+                duration: Some(900),
+                podcast_meta: None,
+                content_type: ContentType::Audio,
+            },
+        ],
+    };
+    let reinserted = db.feeds().record_poll_batch(&feed.id, &batch2).await.unwrap();
+    assert!(reinserted.is_empty(), "DAI rotation must never duplicate episodes");
+    assert_eq!(db.items().list(None, Some(&feed.id), None).await.unwrap().len(), 2);
+
+    // Permalink episode: audio_url updated, entries.url kept as webpage permalink, progress & edited_hlc preserved
+    let ep42 = db.items().get(&ep42_id).await.unwrap().unwrap();
+    assert_eq!(ep42.audio_url.as_deref(), Some(new_perm_audio));
+    assert_eq!(ep42.url, perm_url);
+    assert!((ep42.read_progress - 0.45).abs() < 1e-6);
+    let meta42 = db.items().get_metadata(&ep42_id).await.unwrap().unwrap();
+    assert_eq!(meta42["edited_hlc"], "001700000000001-0001-peer");
+    assert_eq!(meta42["chapters"][0]["title"], "Opening");
+    assert_eq!(meta42["enclosure_file_size"], 44_000_000);
+    let hlc_after_42: String = sqlx::query_scalar("SELECT hlc FROM entries WHERE id = ?")
+        .bind(&ep42_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(hlc_after_42 > hlc_before_42);
+
+    // Linkless episode: BOTH audio_url and entries.url updated, read_at preserved
+    let ep43 = db.items().get(&ep43_id).await.unwrap().unwrap();
+    assert_eq!(ep43.audio_url.as_deref(), Some(new_linkless_audio));
+    assert_eq!(ep43.url.as_str(), new_linkless_audio);
+    assert!(ep43.read_at.is_some());
+
+    // 3. Video podcast feed ingestion + startup maintenance must NOT revert video podcast feed to RSS
+    let vid_feed_url = Url::parse("https://vidpod.example.com/rss.xml").unwrap();
+    let vid_feed =
+        db.feeds().create(FeedType::Podcast, &vid_feed_url, Some("Video Pod"), None).await.unwrap();
+    let vid_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+    <channel>
+        <title>Video Pod</title>
+        <item>
+            <title>Video Ep 1</title>
+            <guid>vid-ep-1</guid>
+            <link>https://vidpod.example.com/ep/1</link>
+            <enclosure url="https://cdn.vidpod.example.com/ep1.mp4" length="300000000" type="video/mp4"/>
+            <itunes:duration>01:05:00</itunes:duration>
+        </item>
+    </channel>
+    </rss>"#;
+    let vid_batch =
+        crate::ingest::FeedIngester::parse_feed_content(FeedType::Podcast, vid_xml).unwrap();
+    let vid_inserted = db.feeds().record_poll_batch(&vid_feed.id, &vid_batch).await.unwrap();
+    assert_eq!(vid_inserted.len(), 1);
+    let vid_ep_id = &vid_inserted[0].0;
+
+    let vid_item = db.items().get(vid_ep_id).await.unwrap().unwrap();
+    assert_eq!(vid_item.entry_kind, EntryKind::PodcastEpisode);
+    assert_eq!(vid_item.content_type, ContentType::Video);
+    assert_eq!(vid_item.video_url.as_deref(), Some("https://cdn.vidpod.example.com/ep1.mp4"));
+    assert_eq!(vid_item.duration, Some(3900));
+
+    // 4. [B6] Podcast -> RSS demotes video podcast episode; RSS -> Podcast promotes it back
+    assert!(
+        db.feeds().update(&vid_feed.id, None, None, None, Some(FeedType::Rss), None).await.unwrap()
+    );
+    let demoted = db.items().get(vid_ep_id).await.unwrap().unwrap();
+    assert_eq!(demoted.entry_kind, EntryKind::Article);
+    assert_eq!(demoted.content_type, ContentType::Article);
+
+    assert!(
+        db.feeds()
+            .update(&vid_feed.id, None, None, None, Some(FeedType::Podcast), None)
+            .await
+            .unwrap()
+    );
+    let repromoted = db.items().get(vid_ep_id).await.unwrap().unwrap();
+    assert_eq!(repromoted.entry_kind, EntryKind::PodcastEpisode);
+    assert_eq!(repromoted.content_type, ContentType::Video);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap() {
+    use chrono::Duration;
+    use roche_core::domain::{AudioQueuePlacement, NewEpisodesAction, PodcastFeedSettingsPatch};
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let peer_b = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://filterpod.example.com/rss.xml").unwrap();
+
+    let initial_patch = PodcastFeedSettingsPatch {
+        include_filter: Some(r#"systems, "deep dive""#.to_owned()),
+        exclude_filter: Some("trailer".to_owned()),
+        min_duration_secs: Some(Some(600)),
+        new_episodes_action: Some(NewEpisodesAction::QueueTop),
+        ..Default::default()
+    };
+    let feed = db
+        .feeds()
+        .create_with_options(
+            FeedType::Podcast,
+            &feed_url,
+            Some("Filter Pod"),
+            None,
+            30,
+            false,
+            false,
+            None,
+            Some(&initial_patch),
+        )
+        .await
+        .unwrap();
+    assert!(feed.last_polled.is_none());
+
+    let base_ts = chrono::Utc::now() - Duration::hours(48);
+    let mk_ep = |guid: &str, title: &str, dur: Option<i64>, offset_hrs: i64| PollItemCandidate {
+        title: title.to_owned(),
+        url: Url::parse(&format!("https://filterpod.example.com/ep/{guid}")).unwrap(),
+        guid: Some(guid.to_owned()),
+        creators: vec!["Host".to_owned()],
+        published_at: Some(base_ts + Duration::hours(offset_hrs)),
+        summary: format!("Summary {guid}"),
+        content_html: Some(format!("<p>{guid}</p>")),
+        thumbnail_url: None,
+        audio_url: Some(format!("https://cdn.filterpod.example.com/{guid}.mp3")),
+        video_url: None,
+        duration: dur,
+        podcast_meta: None,
+        content_type: ContentType::Audio,
+    };
+
+    // 1. First poll: enforces include/exclude/min_duration AND obeys first-poll guard (no auto-queue)
+    let batch1 = PollBatch {
+        title: Some("Filter Pod".to_owned()),
+        description: None,
+        language: None,
+        items: vec![
+            mk_ep("ep1", "Systems #1", Some(900), 1),
+            mk_ep("ep2", "Systems Trailer", Some(900), 2),
+            mk_ep("ep3", "Random Chat", Some(900), 3),
+            mk_ep("ep4", "Deep Dive Quickie", Some(300), 4),
+            mk_ep("ep5", "Deep Dive Unknown Duration", None, 5),
+        ],
+    };
+    let inserted1 = db.feeds().record_poll_batch(&feed.id, &batch1).await.unwrap();
+    let titles1: Vec<&str> = inserted1.iter().map(|(_, c)| c.title.as_str()).collect();
+    assert_eq!(titles1, vec!["Systems #1", "Deep Dive Unknown Duration"]);
+    let ep1_id = inserted1[0].0.clone();
+    assert_eq!(
+        db.audio_queue().list_audio_queue().await.unwrap().len(),
+        0,
+        "first poll must never auto-queue back catalog"
+    );
+
+    // 2. Tightening filters does NOT break or drop already-existing episodes & still allows backfill
+    let tighten = PodcastFeedSettingsPatch {
+        exclude_filter: Some("systems".to_owned()),
+        ..Default::default()
+    };
+    db.feeds()
+        .update_with_options(
+            &feed.id,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&tighten),
+        )
+        .await
+        .unwrap();
+    let mut ep1_enriched = mk_ep("ep1", "Systems #1", Some(900), 1);
+    ep1_enriched.thumbnail_url = Some("https://cdn.filterpod.example.com/ep1.jpg".to_owned());
+    let batch_tight = PollBatch {
+        title: Some("Filter Pod".to_owned()),
+        description: None,
+        language: None,
+        items: vec![ep1_enriched, mk_ep("ep6", "Systems New Blocked", Some(900), 6)],
+    };
+    let inserted_tight = db.feeds().record_poll_batch(&feed.id, &batch_tight).await.unwrap();
+    assert_eq!(inserted_tight.len(), 0, "new episode matching tightened exclude must be skipped");
+    let ep1_after = db.items().get(&ep1_id).await.unwrap().unwrap();
+    assert_eq!(
+        ep1_after.thumbnail_url.as_deref(),
+        Some("https://cdn.filterpod.example.com/ep1.jpg")
+    );
+
+    // 3. Subsequent poll with QueueTop: queues new playable episodes in chronological order
+    //    ahead of existing queued items, skips filtered-out trailer, and syncs via UP_NEXT!
+    let relax = PodcastFeedSettingsPatch {
+        include_filter: Some(String::new()),
+        exclude_filter: Some("trailer".to_owned()),
+        min_duration_secs: Some(None),
+        new_episodes_action: Some(NewEpisodesAction::QueueTop),
+        ..Default::default()
+    };
+    db.feeds()
+        .update_with_options(&feed.id, None, None, None, None, None, None, None, None, Some(&relax))
+        .await
+        .unwrap();
+    db.audio_queue().add_to_audio_queue(&ep1_id, AudioQueuePlacement::End, None).await.unwrap();
+
+    // Feed XML lists Ep 102 (newer) BEFORE Ep 101 (older), plus a filtered Trailer
+    let batch_top = PollBatch {
+        title: Some("Filter Pod".to_owned()),
+        description: None,
+        language: None,
+        items: vec![
+            mk_ep("ep102", "Episode 102", Some(600), 12),
+            mk_ep("ep101", "Episode 101", Some(600), 11),
+            mk_ep("ep103", "Episode 103 Trailer", Some(600), 13),
+        ],
+    };
+    let inserted_top = db.feeds().record_poll_batch(&feed.id, &batch_top).await.unwrap();
+    assert_eq!(inserted_top.len(), 2);
+    let ep102_id = inserted_top[0].0.clone();
+    let ep101_id = inserted_top[1].0.clone();
+
+    let queue_top: Vec<String> =
+        db.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    assert_eq!(
+        queue_top,
+        vec![ep101_id.clone(), ep102_id.clone(), ep1_id.clone()],
+        "QueueTop must place newly polled episodes chronologically ahead of existing queue"
+    );
+
+    // Verify peer sync propagates the auto-queued UP_NEXT_COLLECTION_ID order to peer_b
+    let (delta, _) = db
+        .sync()
+        .merge_peer_state(&crate::db::PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: 0,
+            ..crate::db::PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    peer_b
+        .sync()
+        .merge_peer_state(&crate::db::PeerSyncRequest {
+            peer_id: "server".to_owned(),
+            since_seq: 0,
+            entries: delta.entries,
+            collection_entries: delta.collection_entries,
+            tombstones: delta.tombstones,
+            ..crate::db::PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let peer_b_q: Vec<String> =
+        peer_b.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    assert_eq!(peer_b_q, vec![ep101_id.clone(), ep102_id.clone(), ep1_id.clone()]);
+
+    // 4. QueueBottom + MAX_AUTO_QUEUE_PER_POLL (25) cap: appends only the newest 25 in chrono order
+    let bottom_patch = PodcastFeedSettingsPatch {
+        new_episodes_action: Some(NewEpisodesAction::QueueBottom),
+        ..Default::default()
+    };
+    db.feeds()
+        .update_with_options(
+            &feed.id,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&bottom_patch),
+        )
+        .await
+        .unwrap();
+    let burst_items: Vec<PollItemCandidate> = (1..=30_i64)
+        .map(|n| mk_ep(&format!("burst-{n:02}"), &format!("Burst Ep {n}"), Some(600), 20 + n))
+        .collect();
+    let batch_burst = PollBatch {
+        title: Some("Filter Pod".to_owned()),
+        description: None,
+        language: None,
+        items: burst_items,
+    };
+    let inserted_burst = db.feeds().record_poll_batch(&feed.id, &batch_burst).await.unwrap();
+    assert_eq!(inserted_burst.len(), 30);
+
+    let queue_bottom: Vec<String> =
+        db.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    assert_eq!(queue_bottom.len(), 3 + crate::db::MAX_AUTO_QUEUE_PER_POLL);
+    assert_eq!(&queue_bottom[0..3], &[ep101_id, ep102_id, ep1_id]);
+    // Newest 25 are burst-06 .. burst-30 in chronological order
+    let expected_tail: Vec<String> =
+        inserted_burst[5..30].iter().map(|(id, _)| id.clone()).collect();
+    assert_eq!(&queue_bottom[3..], expected_tail.as_slice());
+}

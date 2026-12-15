@@ -1,0 +1,1442 @@
+use chrono::{DateTime, Datelike, Utc};
+use roche_core::{
+    hrw::{MAX_CONSECUTIVE_FAILURES, SERVER_PEER_ID},
+    identity::{
+        SCHEME_FEED_GUID, canonicalize_sync_url, deterministic_item_id, feed_guid_identifier_value,
+        item_natural_key,
+    },
+};
+use sqlx::SqliteConnection;
+
+use super::{
+    BackfillBatchCounts, BackfillVideoCandidate, Feed, FeedRepo, PollBatch, PollItemCandidate,
+    RawFeedRow,
+};
+use crate::{
+    db::{
+        CatalogRepo, ContentType, DbError, DbResult as Result, EntryKind, FeedType, InboxState,
+        MediaRepo, WriteTx,
+        entries_core::{self, EntryInsertParams, EntryMetadataBackfill, resolve_dedup_entry_id},
+    },
+    domain::{NewEpisodesAction, PodcastFeedSettings},
+    feeds::{
+        PodcastEpisodeMeta, backfill_podcast_metadata_json, is_placeholder_feed_title,
+        is_url_placeholder_feed_title, merge_podcast_metadata_json,
+    },
+    util::{clock::now_utc, media_urls::extract_arxiv_id},
+};
+
+const FEED_SELECT_ACTIVE_POLL_SQL: &str = "SELECT fs.collection_id AS id,
+       fs.source_type AS feed_type,
+       fs.feed_url AS url,
+       fs.feed_title AS title,
+       e.summary AS description,
+       e.thumbnail_url,
+       fs.language,
+       fs.poll_interval,
+       fs.last_polled_at AS last_polled,
+       fs.last_polled_by,
+       fs.last_error,
+       fs.last_error_by,
+       fs.consecutive_failures,
+       fs.is_active,
+       fs.include_shorts,
+       fs.fetch_full_content,
+       fs.auto_download_episodes,
+       fs.custom_playback_speed,
+       fs.skip_intro_secs,
+       fs.skip_ending_secs,
+       fs.skip_silence,
+       fs.new_episodes_action,
+       fs.include_filter,
+       fs.exclude_filter,
+       fs.min_duration_secs,
+       e.created_at,
+       0 AS unread_count
+FROM feed_sources fs
+JOIN entries e ON e.id = fs.collection_id
+WHERE fs.is_active = 1";
+
+#[derive(sqlx::FromRow)]
+struct ExistingFeedPollMeta {
+    feed_url: String,
+    source_type: FeedType,
+    feed_title: Option<String>,
+    entry_title: String,
+    summary: Option<String>,
+    language: Option<String>,
+    last_polled_at: Option<DateTime<Utc>>,
+    new_episodes_action: NewEpisodesAction,
+    include_filter: String,
+    exclude_filter: String,
+    min_duration_secs: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+#[allow(clippy::struct_excessive_bools)]
+struct ExistingPollItemSnapshot {
+    inbox_state: Option<InboxState>,
+    is_consumed: bool,
+    already_linked: bool,
+    has_thumb: bool,
+    has_creators: bool,
+    kind: EntryKind,
+    content_type: Option<ContentType>,
+    content_trimmed_bytes: Option<i64>,
+}
+
+struct FeedPollMetaDiff {
+    should_update_feed_title: bool,
+    feed_config_changed: bool,
+    entry_meta_changed: bool,
+}
+
+impl FeedPollMetaDiff {
+    fn compute(
+        existing_meta: Option<&ExistingFeedPollMeta>,
+        new_title: Option<&str>,
+        new_desc: Option<&str>,
+        new_lang: Option<&str>,
+    ) -> Self {
+        let should_update_feed_title = existing_meta.is_some_and(|meta| {
+            let Some(cand) = new_title else {
+                return false;
+            };
+            !is_url_placeholder_feed_title(cand, &meta.feed_url)
+                && is_placeholder_feed_title(meta.feed_title.as_deref(), &meta.feed_url)
+                && meta.feed_title.as_deref() != Some(cand)
+        });
+        let entry_title_diverged_placeholder = existing_meta.is_some_and(|meta| {
+            !should_update_feed_title
+                && meta
+                    .feed_title
+                    .as_deref()
+                    .is_some_and(|t| !is_placeholder_feed_title(Some(t), &meta.feed_url))
+                && is_placeholder_feed_title(Some(&meta.entry_title), &meta.feed_url)
+        });
+        let feed_config_changed = existing_meta.is_some_and(|meta| {
+            should_update_feed_title || (meta.language.is_none() && new_lang.is_some())
+        });
+        let entry_meta_changed = existing_meta.is_some_and(|meta| {
+            should_update_feed_title
+                || entry_title_diverged_placeholder
+                || (meta.summary.is_none() && new_desc.is_some())
+        });
+        Self { should_update_feed_title, feed_config_changed, entry_meta_changed }
+    }
+}
+
+struct PollFeedContext<'a> {
+    feed_id: &'a str,
+    feed_url: Option<String>,
+    parent_feed_type: Option<FeedType>,
+    is_first_poll: bool,
+    new_episodes_action: NewEpisodesAction,
+    podcast_filter_settings: Option<PodcastFeedSettings>,
+}
+
+struct PollItemKeys {
+    det_id: String,
+    canon_url: String,
+    url_match_key: Option<String>,
+    arxiv_id: Option<String>,
+    feed_guid_val: Option<String>,
+    clean_duration: Option<i64>,
+    enclosure_file_size: Option<i64>,
+}
+
+impl PollItemKeys {
+    fn from_candidate(feed_id: &str, feed_url: Option<&str>, item: &PollItemCandidate) -> Self {
+        let item_url_str = item.url.as_str();
+        Self {
+            det_id: deterministic_item_id(feed_url, item_url_str),
+            canon_url: canonicalize_sync_url(item_url_str),
+            url_match_key: roche_core::identity::canonicalize_url_match_key(item_url_str),
+            arxiv_id: extract_arxiv_id(item_url_str),
+            feed_guid_val: item
+                .guid
+                .as_deref()
+                .and_then(|g| feed_guid_identifier_value(feed_id, g)),
+            clean_duration: item.duration.filter(|&d| d > 0),
+            enclosure_file_size: item
+                .podcast_meta
+                .as_ref()
+                .and_then(|m| m.enclosure_file_size)
+                .filter(|&s| s > 0),
+        }
+    }
+}
+
+impl FeedRepo<'_> {
+    pub async fn get_active_for_cooperative_polling(&self) -> Result<Vec<Feed>> {
+        let rows = sqlx::query_as::<_, RawFeedRow>(FEED_SELECT_ACTIVE_POLL_SQL)
+            .fetch_all(self.pool)
+            .await?;
+        Ok(rows.into_iter().map(Feed::try_from).collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Fast-path poll timestamp & health update for unchanged feeds (`304 Not Modified` or
+    /// identical body hash) without touching `entries_fts`, `sync_clock.last_hlc`, or item rows
+    /// (`feed_sources_sync_seq_au` still bumps `sync_seq` so poll metadata propagates to peers).
+    pub async fn record_unchanged_poll(&self, feed_id: &str) -> Result<()> {
+        self.record_unchanged_poll_by_peer(feed_id, SERVER_PEER_ID).await
+    }
+
+    pub async fn record_unchanged_poll_by_peer(&self, feed_id: &str, peer_id: &str) -> Result<()> {
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        sqlx::query(
+            "UPDATE feed_sources
+             SET last_polled_at = ?,
+                 last_polled_by = ?,
+                 last_error = NULL,
+                 last_error_by = NULL,
+                 consecutive_failures = 0
+             WHERE collection_id = ?",
+        )
+        .bind(now)
+        .bind(peer_id)
+        .bind(feed_id)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn record_poll_batch(
+        &self,
+        feed_id: &str,
+        batch: &PollBatch,
+    ) -> Result<Vec<(String, PollItemCandidate)>> {
+        self.record_poll_batch_by_peer(feed_id, batch, SERVER_PEER_ID).await
+    }
+
+    pub async fn record_poll_batch_by_peer(
+        &self,
+        feed_id: &str,
+        batch: &PollBatch,
+        peer_id: &str,
+    ) -> Result<Vec<(String, PollItemCandidate)>> {
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+
+        let ctx = Self::load_and_update_feed_poll_meta_in_tx(&mut tx, feed_id, batch, peer_id, now)
+            .await?;
+
+        let has_item_tombstones = if batch.items.is_empty() {
+            false
+        } else {
+            Self::has_any_item_tombstones_in_tx(tx.conn()).await?
+        };
+
+        let mut inserted = Vec::new();
+        for item in &batch.items {
+            if has_item_tombstones
+                && Self::is_poll_item_tombstoned_in_tx(
+                    tx.conn(),
+                    ctx.feed_url.as_deref(),
+                    item.url.as_str(),
+                )
+                .await?
+            {
+                continue;
+            }
+
+            let keys = PollItemKeys::from_candidate(feed_id, ctx.feed_url.as_deref(), item);
+            if let Some(existing_id) =
+                Self::resolve_poll_item_entry_id_in_tx(tx.conn(), &keys).await?
+            {
+                if Self::merge_existing_poll_item_in_tx(
+                    &mut tx,
+                    &ctx,
+                    &existing_id,
+                    item,
+                    &keys,
+                    now,
+                )
+                .await?
+                {
+                    inserted.push((existing_id, item.clone()));
+                }
+            } else if Self::insert_new_poll_item_in_tx(&mut tx, &ctx, item, &keys, now).await? {
+                inserted.push((keys.det_id, item.clone()));
+            }
+        }
+
+        Self::auto_queue_new_podcast_episodes_in_tx(&mut tx, &ctx, &inserted, now).await?;
+
+        tx.commit().await?;
+        Ok(inserted)
+    }
+
+    async fn load_and_update_feed_poll_meta_in_tx<'f>(
+        tx: &mut WriteTx<'_>,
+        feed_id: &'f str,
+        batch: &PollBatch,
+        peer_id: &str,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<PollFeedContext<'f>, sqlx::Error> {
+        let new_title = batch.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let new_desc = batch.description.as_deref().filter(|s| !s.is_empty());
+        let new_lang = batch.language.as_deref().filter(|s| !s.is_empty());
+
+        let existing_meta: Option<ExistingFeedPollMeta> = sqlx::query_as(
+            "SELECT fs.feed_url, fs.source_type, fs.feed_title, e.title AS entry_title, e.summary,
+                    fs.language, fs.last_polled_at, fs.new_episodes_action,
+                    fs.include_filter, fs.exclude_filter, fs.min_duration_secs
+             FROM feed_sources fs
+             JOIN entries e ON e.id = fs.collection_id
+             WHERE fs.collection_id = ?",
+        )
+        .bind(feed_id)
+        .fetch_optional(tx.conn())
+        .await?;
+
+        let diff = FeedPollMetaDiff::compute(existing_meta.as_ref(), new_title, new_desc, new_lang);
+
+        let feed_hlc_opt = if diff.feed_config_changed { Some(tx.next_hlc().await?) } else { None };
+        sqlx::query(
+            "UPDATE feed_sources
+             SET feed_title = CASE WHEN ? THEN ? ELSE feed_title END,
+                 language = COALESCE(language, ?),
+                 last_polled_at = ?,
+                 last_polled_by = ?,
+                 last_error = NULL,
+                 last_error_by = NULL,
+                 consecutive_failures = 0,
+                 hlc = COALESCE(?, hlc)
+             WHERE collection_id = ?",
+        )
+        .bind(diff.should_update_feed_title)
+        .bind(new_title)
+        .bind(new_lang)
+        .bind(now)
+        .bind(peer_id)
+        .bind(feed_hlc_opt.as_deref())
+        .bind(feed_id)
+        .execute(tx.conn())
+        .await?;
+
+        // Only update the feed's `entries` row when title or summary actually filled in,
+        // avoiding firing `entries_fts_au` (FTS5 delete+reinsert) on every routine poll.
+        if diff.entry_meta_changed {
+            let entry_hlc = tx.next_hlc().await?;
+            sqlx::query(
+                "UPDATE entries
+                 SET title = COALESCE((SELECT feed_title FROM feed_sources WHERE collection_id = ?), title),
+                     summary = COALESCE(summary, ?),
+                     updated_at = ?,
+                     hlc = ?
+                 WHERE id = ?",
+            )
+            .bind(feed_id)
+            .bind(new_desc)
+            .bind(now)
+            .bind(&entry_hlc)
+            .bind(feed_id)
+            .execute(tx.conn())
+            .await?;
+        }
+
+        let feed_url = existing_meta.as_ref().map(|r| r.feed_url.clone());
+        let parent_feed_type = existing_meta.as_ref().map(|r| r.source_type);
+        let is_first_poll = existing_meta.as_ref().is_none_or(|m| m.last_polled_at.is_none());
+        let new_episodes_action =
+            existing_meta.as_ref().map_or(NewEpisodesAction::Inbox, |m| m.new_episodes_action);
+        let podcast_filter_settings = existing_meta.map(|m| PodcastFeedSettings {
+            include_filter: m.include_filter,
+            exclude_filter: m.exclude_filter,
+            min_duration_secs: m.min_duration_secs,
+            ..PodcastFeedSettings::default()
+        });
+
+        Ok(PollFeedContext {
+            feed_id,
+            feed_url,
+            parent_feed_type,
+            is_first_poll,
+            new_episodes_action,
+            podcast_filter_settings,
+        })
+    }
+
+    async fn has_any_item_tombstones_in_tx(
+        conn: &mut SqliteConnection,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        Ok(sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM sync_tombstones WHERE entity_type = 'item' LIMIT 1",
+        )
+        .fetch_optional(&mut *conn)
+        .await?
+        .is_some())
+    }
+
+    async fn is_poll_item_tombstoned_in_tx(
+        conn: &mut SqliteConnection,
+        feed_url: Option<&str>,
+        item_url_str: &str,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let natural_key = item_natural_key(feed_url, item_url_str);
+        let tombstoned: Option<i64> = sqlx::query_scalar!(
+            "SELECT 1 AS \"found!: i64\" FROM sync_tombstones WHERE entity_type = 'item' AND natural_key = ? LIMIT 1",
+            natural_key,
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(tombstoned.is_some())
+    }
+
+    async fn resolve_poll_item_entry_id_in_tx(
+        conn: &mut SqliteConnection,
+        keys: &PollItemKeys,
+    ) -> std::result::Result<Option<String>, sqlx::Error> {
+        if let Some(ref fg) = keys.feed_guid_val
+            && let Some(raw_id) =
+                entries_core::find_entry_id_by_identifier_in_tx(&mut *conn, SCHEME_FEED_GUID, fg)
+                    .await?
+            && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, &raw_id).await?
+        {
+            return Ok(Some(canon));
+        }
+        resolve_dedup_entry_id(&mut *conn, &keys.det_id, &keys.canon_url, keys.arxiv_id.as_deref())
+            .await
+    }
+
+    async fn link_entry_to_feed_in_tx(
+        tx: &mut WriteTx<'_>,
+        feed_id: &str,
+        entry_id: &str,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let ce_hlc = tx.next_hlc().await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO collection_entries (collection_id, entry_id, added_at, hlc)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(feed_id)
+        .bind(entry_id)
+        .bind(now)
+        .bind(&ce_hlc)
+        .execute(tx.conn())
+        .await?;
+        Ok(())
+    }
+
+    async fn resolve_poll_initial_inbox_state_in_tx(
+        conn: &mut SqliteConnection,
+        already_dismissed: bool,
+        url_match_key: Option<&str>,
+    ) -> std::result::Result<InboxState, sqlx::Error> {
+        if already_dismissed
+            || Self::is_dismissed_on_any_board_in_tx(&mut *conn, url_match_key).await?
+        {
+            Ok(InboxState::Dismissed)
+        } else {
+            Ok(InboxState::Unread)
+        }
+    }
+
+    async fn upsert_poll_item_identifiers_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        keys: &PollItemKeys,
+    ) -> std::result::Result<(), sqlx::Error> {
+        entries_core::upsert_url_and_arxiv_identifiers_in_tx(
+            &mut *conn,
+            entry_id,
+            &keys.canon_url,
+            keys.arxiv_id.as_deref(),
+        )
+        .await?;
+        if let Some(ref fg) = keys.feed_guid_val {
+            entries_core::upsert_entry_identifier_in_tx(&mut *conn, entry_id, SCHEME_FEED_GUID, fg)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn upsert_poll_item_enclosures_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        item: &PollItemCandidate,
+        keys: &PollItemKeys,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let audio_size = item.audio_url.is_some().then_some(keys.enclosure_file_size).flatten();
+        let video_size = (item.audio_url.is_none() && item.video_url.is_some())
+            .then_some(keys.enclosure_file_size)
+            .flatten();
+        MediaRepo::upsert_audio_enclosure_with_size_in_tx(
+            &mut *conn,
+            entry_id,
+            item.audio_url.as_deref(),
+            audio_size,
+            keys.clean_duration,
+            now,
+        )
+        .await?;
+        if item.video_url.is_some() {
+            MediaRepo::upsert_video_enclosure_in_tx(
+                &mut *conn,
+                entry_id,
+                item.video_url.as_deref(),
+                video_size,
+                keys.clean_duration,
+                now,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn merge_existing_poll_item_in_tx(
+        tx: &mut WriteTx<'_>,
+        ctx: &PollFeedContext<'_>,
+        existing_id: &str,
+        item: &PollItemCandidate,
+        keys: &PollItemKeys,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let snapshot: Option<ExistingPollItemSnapshot> = sqlx::query_as(
+            "SELECT es.inbox_state AS inbox_state,
+                    EXISTS (
+                        SELECT 1 FROM consumption_log cl
+                        WHERE cl.entry_id = e.id AND cl.status = 'consumed'
+                    ) AS is_consumed,
+                    EXISTS (
+                        SELECT 1 FROM collection_entries ce
+                        WHERE ce.collection_id = ? AND ce.entry_id = e.id
+                    ) AS already_linked,
+                    (e.thumbnail_url IS NOT NULL) AS has_thumb,
+                    (e.creators_json != '[]') AS has_creators,
+                    e.kind AS kind,
+                    ec.content_type AS content_type,
+                    length(CAST(trim(ec.content_html, ' ' || char(9, 10, 11, 12, 13, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) AS BLOB)) AS content_trimmed_bytes
+             FROM entries e
+             LEFT JOIN entry_state es ON es.entry_id = e.id
+             LEFT JOIN entry_content ec ON ec.entry_id = e.id
+             WHERE e.id = ?",
+        )
+        .bind(ctx.feed_id)
+        .bind(existing_id)
+        .fetch_optional(tx.conn())
+        .await?;
+
+        if !snapshot.as_ref().is_some_and(|s| s.already_linked) {
+            Self::link_entry_to_feed_in_tx(tx, ctx.feed_id, existing_id, now).await?;
+        }
+
+        let existing_state = snapshot.as_ref().and_then(|s| s.inbox_state);
+        let is_consumed = snapshot.as_ref().is_some_and(|s| s.is_consumed);
+        match existing_state {
+            None => {
+                Self::adopt_stateless_existing_poll_item_in_tx(
+                    tx,
+                    ctx,
+                    existing_id,
+                    item,
+                    keys,
+                    is_consumed,
+                    now,
+                )
+                .await
+            }
+            Some(InboxState::None) => {
+                Self::attach_non_inbox_poll_item_in_tx(
+                    tx,
+                    ctx,
+                    existing_id,
+                    item,
+                    keys,
+                    snapshot.as_ref(),
+                    now,
+                )
+                .await?;
+                Ok(false)
+            }
+            Some(InboxState::Unread | InboxState::Dismissed) => {
+                Self::backfill_existing_poll_item_in_tx(
+                    tx,
+                    existing_id,
+                    ctx.parent_feed_type,
+                    item,
+                    keys,
+                    now,
+                    snapshot.as_ref(),
+                )
+                .await?;
+                Ok(false)
+            }
+        }
+    }
+
+    async fn adopt_stateless_existing_poll_item_in_tx(
+        tx: &mut WriteTx<'_>,
+        ctx: &PollFeedContext<'_>,
+        existing_id: &str,
+        item: &PollItemCandidate,
+        keys: &PollItemKeys,
+        is_consumed: bool,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let item_url_str = item.url.as_str();
+        let item_thumb = item.thumbnail_url.as_deref();
+        let item_content_html = item.content_html.as_deref();
+        let clean_summary = Some(item.summary.as_str()).filter(|s| !s.trim().is_empty());
+        let item_release_year = item.published_at.map(|dt| dt.year());
+        let entry_hlc = tx.next_hlc().await?;
+        sqlx::query(
+            "UPDATE entries
+             SET url = COALESCE(url, ?),
+                 url_match_key = CASE WHEN url IS NULL THEN ? ELSE url_match_key END,
+                 published_at = COALESCE(published_at, ?),
+                 release_year = COALESCE(release_year, ?),
+                 summary = COALESCE(summary, ?),
+                 thumbnail_url = COALESCE(thumbnail_url, ?),
+                 updated_at = ?,
+                 hlc = CASE
+                     WHEN url IS NULL
+                       OR (published_at IS NULL AND ? IS NOT NULL)
+                       OR (release_year IS NULL AND ? IS NOT NULL)
+                       OR (summary IS NULL AND ? IS NOT NULL)
+                       OR (thumbnail_url IS NULL AND ? IS NOT NULL)
+                     THEN ?
+                     ELSE hlc
+                 END
+             WHERE id = ?
+               AND json_extract(metadata_json, '$.edited_hlc') IS NULL",
+        )
+        .bind(item_url_str)
+        .bind(keys.url_match_key.as_deref())
+        .bind(item.published_at)
+        .bind(item_release_year)
+        .bind(clean_summary)
+        .bind(item_thumb)
+        .bind(now)
+        .bind(item.published_at)
+        .bind(item_release_year)
+        .bind(clean_summary)
+        .bind(item_thumb)
+        .bind(&entry_hlc)
+        .bind(existing_id)
+        .execute(tx.conn())
+        .await?;
+
+        sqlx::query!(
+            "INSERT INTO entry_content (entry_id, content_html, content_type)
+                         VALUES (?, ?, ?)
+                         ON CONFLICT(entry_id) DO UPDATE SET
+                             content_html = COALESCE(entry_content.content_html, excluded.content_html),
+                             content_type = excluded.content_type",
+            existing_id,
+            item_content_html,
+            item.content_type as _,
+        )
+        .execute(tx.conn())
+        .await?;
+
+        let initial_inbox = Self::resolve_poll_initial_inbox_state_in_tx(
+            tx.conn(),
+            is_consumed,
+            keys.url_match_key.as_deref(),
+        )
+        .await?;
+        entries_core::ensure_entry_state_in_tx(tx, existing_id, initial_inbox, now).await?;
+        Self::upsert_poll_item_identifiers_in_tx(tx.conn(), existing_id, keys).await?;
+        Self::upsert_poll_item_enclosures_in_tx(tx.conn(), existing_id, item, keys, now).await?;
+        Self::backfill_existing_poll_item_in_tx(
+            tx,
+            existing_id,
+            ctx.parent_feed_type,
+            item,
+            keys,
+            now,
+            None,
+        )
+        .await?;
+
+        Ok(initial_inbox != InboxState::Dismissed)
+    }
+
+    async fn attach_non_inbox_poll_item_in_tx(
+        tx: &mut WriteTx<'_>,
+        ctx: &PollFeedContext<'_>,
+        existing_id: &str,
+        item: &PollItemCandidate,
+        keys: &PollItemKeys,
+        snapshot: Option<&ExistingPollItemSnapshot>,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        // Existing non-inbox entry (e.g., previously promoted/finished from a Board or manually
+        // saved) now arrived in a subscribed feed: link it into Feed Inbox while preserving
+        // finished/dismissed status and progress.
+        let is_consumed = snapshot.is_some_and(|s| s.is_consumed);
+        let next_inbox = Self::resolve_poll_initial_inbox_state_in_tx(
+            tx.conn(),
+            is_consumed,
+            keys.url_match_key.as_deref(),
+        )
+        .await?;
+        let state_hlc = tx.next_hlc().await?;
+        sqlx::query(
+            "UPDATE entry_state
+             SET inbox_state = ?,
+                 read_at = CASE WHEN ? = 'unread' THEN NULL ELSE read_at END,
+                 updated_at = ?,
+                 hlc = ?
+             WHERE entry_id = ? AND inbox_state = 'none'",
+        )
+        .bind(next_inbox)
+        .bind(next_inbox)
+        .bind(now)
+        .bind(&state_hlc)
+        .bind(existing_id)
+        .execute(tx.conn())
+        .await?;
+        entries_core::touch_entry_sync_seq_in_tx(tx.conn(), existing_id, now).await?;
+        Self::upsert_poll_item_identifiers_in_tx(tx.conn(), existing_id, keys).await?;
+        Self::backfill_existing_poll_item_in_tx(
+            tx,
+            existing_id,
+            ctx.parent_feed_type,
+            item,
+            keys,
+            now,
+            snapshot,
+        )
+        .await
+    }
+
+    async fn insert_new_poll_item_in_tx(
+        tx: &mut WriteTx<'_>,
+        ctx: &PollFeedContext<'_>,
+        item: &PollItemCandidate,
+        keys: &PollItemKeys,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        if ctx.parent_feed_type == Some(FeedType::Podcast)
+            && let Some(ref filter_settings) = ctx.podcast_filter_settings
+            && !roche_core::feeds::matches_podcast_episode_filter(
+                filter_settings,
+                &item.title,
+                keys.clean_duration,
+            )
+        {
+            return Ok(false);
+        }
+
+        let has_podcast_audio =
+            ctx.parent_feed_type == Some(FeedType::Podcast) && item.audio_url.is_some();
+        let has_podcast_video = ctx.parent_feed_type == Some(FeedType::Podcast)
+            && item.audio_url.is_none()
+            && item.video_url.is_some();
+        let resolved_ct = if has_podcast_audio {
+            ContentType::Audio
+        } else if has_podcast_video {
+            ContentType::Video
+        } else {
+            item.content_type
+        };
+        let entry_kind = if has_podcast_video {
+            EntryKind::PodcastEpisode
+        } else {
+            EntryKind::for_feed_item(ctx.parent_feed_type, resolved_ct)
+        };
+        let creators_json =
+            crate::db::serialize_creators_json(&item.creators).unwrap_or_else(|| "[]".to_owned());
+        let initial_meta_json = Self::build_initial_poll_metadata_json(item);
+
+        let inserted_entry = entries_core::insert_entry_row_or_ignore_in_tx(
+            tx,
+            &EntryInsertParams {
+                creators_json: &creators_json,
+                url: Some(item.url.as_str()),
+                published_at: item.published_at,
+                release_year: item.published_at.map(|dt| dt.year()),
+                summary: Some(item.summary.as_str()),
+                thumbnail_url: item.thumbnail_url.as_deref(),
+                metadata_json: &initial_meta_json,
+                ..EntryInsertParams::minimal(&keys.det_id, entry_kind, &item.title, now, now)
+            },
+        )
+        .await?;
+        if !inserted_entry {
+            return Ok(false);
+        }
+
+        entries_core::insert_entry_content_in_tx(
+            tx.conn(),
+            &keys.det_id,
+            item.content_html.as_deref(),
+            resolved_ct,
+        )
+        .await?;
+
+        let initial_inbox = Self::resolve_poll_initial_inbox_state_in_tx(
+            tx.conn(),
+            false,
+            keys.url_match_key.as_deref(),
+        )
+        .await?;
+        entries_core::ensure_entry_state_in_tx(tx, &keys.det_id, initial_inbox, now).await?;
+        Self::upsert_poll_item_identifiers_in_tx(tx.conn(), &keys.det_id, keys).await?;
+        Self::link_entry_to_feed_in_tx(tx, ctx.feed_id, &keys.det_id, now).await?;
+        Self::upsert_poll_item_enclosures_in_tx(tx.conn(), &keys.det_id, item, keys, now).await?;
+
+        Ok(initial_inbox != InboxState::Dismissed)
+    }
+
+    async fn auto_queue_new_podcast_episodes_in_tx(
+        tx: &mut WriteTx<'_>,
+        ctx: &PollFeedContext<'_>,
+        inserted: &[(String, PollItemCandidate)],
+        now: DateTime<Utc>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        if ctx.is_first_poll
+            || ctx.parent_feed_type != Some(FeedType::Podcast)
+            || ctx.new_episodes_action == NewEpisodesAction::Inbox
+            || inserted.is_empty()
+        {
+            return Ok(());
+        }
+        let mut playable: Vec<(&str, Option<DateTime<Utc>>)> = inserted
+            .iter()
+            .filter(|(_, cand)| {
+                cand.audio_url.as_deref().is_some_and(|u| !u.trim().is_empty())
+                    || cand.video_url.as_deref().is_some_and(|u| !u.trim().is_empty())
+            })
+            .map(|(id, cand)| (id.as_str(), cand.published_at))
+            .collect();
+        playable.sort_by(|(id_a, pub_a), (id_b, pub_b)| {
+            pub_a.unwrap_or(now).cmp(&pub_b.unwrap_or(now)).then_with(|| id_a.cmp(id_b))
+        });
+        if playable.len() > crate::db::MAX_AUTO_QUEUE_PER_POLL {
+            let drop_count = playable.len() - crate::db::MAX_AUTO_QUEUE_PER_POLL;
+            playable.drain(..drop_count);
+        }
+        let queue_ids: Vec<String> = playable.into_iter().map(|(id, _)| id.to_owned()).collect();
+        let _ =
+            crate::db::enqueue_audio_entries_in_tx(tx, &queue_ids, ctx.new_episodes_action, now)
+                .await?;
+        Ok(())
+    }
+
+    /// Persists a page of backfilled `YouTube` videos for `feed_id`.
+    ///
+    /// Existing entries keep their `inbox_state`, `read_at`, and exact `published_at` untouched
+    /// while ensuring collection membership (`collection_entries`) and backfilling missing video
+    /// duration in `entry_media`.
+    #[allow(clippy::too_many_lines)]
+    pub async fn record_youtube_backfill_batch(
+        &self,
+        feed_id: &str,
+        items: &[BackfillVideoCandidate],
+        archive_only: bool,
+    ) -> Result<BackfillBatchCounts> {
+        if items.is_empty() {
+            return Ok(BackfillBatchCounts::default());
+        }
+
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+
+        let feed_url: Option<String> =
+            sqlx::query_scalar("SELECT feed_url FROM feed_sources WHERE collection_id = ?")
+                .bind(feed_id)
+                .fetch_optional(tx.conn())
+                .await?;
+        let Some(feed_url) = feed_url else {
+            return Err(DbError::NotFound("Feed not found".to_owned()));
+        };
+
+        let has_item_tombstones = Self::has_any_item_tombstones_in_tx(tx.conn()).await?;
+
+        let mut counts = BackfillBatchCounts::default();
+
+        for item in items {
+            let item_url_str = item.watch_url.as_str();
+            if has_item_tombstones {
+                let natural_key = item_natural_key(Some(&feed_url), item_url_str);
+                let tombstoned: Option<i64> = sqlx::query_scalar(
+                    "SELECT 1 FROM sync_tombstones WHERE entity_type = 'item' AND natural_key = ? LIMIT 1",
+                )
+                .bind(&natural_key)
+                .fetch_optional(tx.conn())
+                .await?;
+                if tombstoned.is_some() {
+                    counts.existing += 1;
+                    continue;
+                }
+            }
+
+            let det_id = deterministic_item_id(Some(&feed_url), item_url_str);
+            let canon_url = canonicalize_sync_url(item_url_str);
+            let url_match_key = roche_core::identity::canonicalize_url_match_key(item_url_str);
+            let clean_duration = item.duration_secs.filter(|&d| d > 0);
+
+            if let Some(existing_id) =
+                resolve_dedup_entry_id(tx.conn(), &det_id, &canon_url, None).await?
+            {
+                let already_linked: Option<i64> = sqlx::query_scalar(
+                    "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ? LIMIT 1",
+                )
+                .bind(feed_id)
+                .bind(&existing_id)
+                .fetch_optional(tx.conn())
+                .await?;
+                let newly_linked = already_linked.is_none();
+                if newly_linked {
+                    Self::link_entry_to_feed_in_tx(&mut tx, feed_id, &existing_id, now).await?;
+                }
+
+                if let Some(dur) = clean_duration {
+                    let has_duration: Option<i64> = sqlx::query_scalar(
+                        "SELECT 1 FROM entry_media WHERE entry_id = ? AND duration IS NOT NULL LIMIT 1",
+                    )
+                    .bind(&existing_id)
+                    .fetch_optional(tx.conn())
+                    .await?;
+                    if has_duration.is_none() {
+                        MediaRepo::upsert_video_metadata_in_tx(
+                            tx.conn(),
+                            &existing_id,
+                            Some(item_url_str),
+                            dur,
+                            now,
+                        )
+                        .await?;
+                        entries_core::touch_entry_sync_seq_in_tx(tx.conn(), &existing_id, now)
+                            .await?;
+                    }
+                }
+
+                if newly_linked {
+                    counts.linked += 1;
+                } else {
+                    counts.existing += 1;
+                }
+            } else {
+                let creators: Vec<String> = item
+                    .author
+                    .iter()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let creators_json = crate::db::serialize_creators_json(&creators)
+                    .unwrap_or_else(|| "[]".to_owned());
+                let title =
+                    if item.title.trim().is_empty() { item_url_str } else { item.title.trim() };
+
+                let inserted_entry = entries_core::insert_entry_row_or_ignore_in_tx(
+                    &mut tx,
+                    &EntryInsertParams {
+                        creators_json: &creators_json,
+                        url: Some(item_url_str),
+                        published_at: item.published_at,
+                        release_year: item.published_at.map(|dt| dt.year()),
+                        summary: Some(""),
+                        thumbnail_url: item.thumbnail_url.as_deref(),
+                        ..EntryInsertParams::minimal(&det_id, EntryKind::Video, title, now, now)
+                    },
+                )
+                .await?;
+
+                if inserted_entry {
+                    entries_core::insert_entry_content_in_tx(
+                        tx.conn(),
+                        &det_id,
+                        None,
+                        ContentType::Video,
+                    )
+                    .await?;
+
+                    let initial_inbox = Self::resolve_poll_initial_inbox_state_in_tx(
+                        tx.conn(),
+                        archive_only,
+                        url_match_key.as_deref(),
+                    )
+                    .await?;
+                    entries_core::ensure_entry_state_in_tx(&mut tx, &det_id, initial_inbox, now)
+                        .await?;
+
+                    entries_core::upsert_url_and_arxiv_identifiers_in_tx(
+                        tx.conn(),
+                        &det_id,
+                        &canon_url,
+                        None,
+                    )
+                    .await?;
+                    Self::link_entry_to_feed_in_tx(&mut tx, feed_id, &det_id, now).await?;
+
+                    if let Some(dur) = clean_duration {
+                        MediaRepo::upsert_video_metadata_in_tx(
+                            tx.conn(),
+                            &det_id,
+                            Some(item_url_str),
+                            dur,
+                            now,
+                        )
+                        .await?;
+                    }
+
+                    counts.inserted += 1;
+                } else {
+                    counts.existing += 1;
+                }
+            }
+        }
+
+        tx.commit().await?;
+        Ok(counts)
+    }
+
+    async fn is_dismissed_on_any_board_in_tx(
+        conn: &mut SqliteConnection,
+        match_key: Option<&str>,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let Some(mk) = match_key.filter(|s| !s.is_empty()) else {
+            return Ok(false);
+        };
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1
+             FROM board_items bi
+             JOIN board_item_states bis
+               ON bis.board_id = bi.board_id AND bis.external_id = bi.external_id
+             JOIN boards b ON b.id = bi.board_id
+             WHERE b.is_active = 1
+               AND bi.url_match_key = ?
+               AND bis.dismissed_at IS NOT NULL
+             LIMIT 1",
+        )
+        .bind(mk)
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(found.is_some())
+    }
+
+    fn effective_podcast_meta(item: &PollItemCandidate) -> Option<PodcastEpisodeMeta> {
+        let mut meta = item.podcast_meta.clone().unwrap_or_default();
+        if meta.video_url.is_none() {
+            meta.video_url.clone_from(&item.video_url);
+        }
+        (!meta.is_empty()).then_some(meta)
+    }
+
+    fn build_initial_poll_metadata_json(item: &PollItemCandidate) -> String {
+        Self::effective_podcast_meta(item)
+            .and_then(|meta| merge_podcast_metadata_json(None, &meta))
+            .map_or_else(|| "{}".to_owned(), |v| v.to_string())
+    }
+
+    async fn maybe_update_entry_url_on_dai_rotation_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        old_enclosure_url: &str,
+        new_enclosure_url: &str,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let current_url: Option<String> =
+            sqlx::query_scalar("SELECT url FROM entries WHERE id = ?")
+                .bind(entry_id)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        if let Some(ref cur) = current_url
+            && canonicalize_sync_url(cur) == canonicalize_sync_url(old_enclosure_url)
+        {
+            let next_match_key =
+                roche_core::identity::canonicalize_url_match_key(new_enclosure_url);
+            sqlx::query("UPDATE entries SET url = ?, url_match_key = ? WHERE id = ?")
+                .bind(new_enclosure_url)
+                .bind(next_match_key.as_deref())
+                .bind(entry_id)
+                .execute(&mut *conn)
+                .await?;
+            let new_canon = canonicalize_sync_url(new_enclosure_url);
+            entries_core::upsert_entry_identifier_in_tx(conn, entry_id, "url", &new_canon).await?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn backfill_existing_poll_item_in_tx(
+        tx: &mut WriteTx<'_>,
+        existing_id: &str,
+        parent_feed_type: Option<FeedType>,
+        item: &PollItemCandidate,
+        keys: &PollItemKeys,
+        now: DateTime<Utc>,
+        snapshot: Option<&ExistingPollItemSnapshot>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let feed_guid_val = keys.feed_guid_val.as_deref();
+        let clean_duration = keys.clean_duration;
+        let enclosure_file_size = keys.enclosure_file_size;
+
+        let podcast_meta = Self::effective_podcast_meta(item);
+        if item.audio_url.is_none()
+            && item.video_url.is_none()
+            && clean_duration.is_none()
+            && item.thumbnail_url.is_none()
+            && item.creators.is_empty()
+            && feed_guid_val.is_none()
+            && podcast_meta.is_none()
+            && item.content_html.as_deref().is_none_or(|h| h.trim().is_empty())
+        {
+            return Ok(());
+        }
+
+        let new_creators_json = crate::db::serialize_creators_json(&item.creators);
+        let thumb_ref = item.thumbnail_url.as_deref();
+        let is_podcast_feed = parent_feed_type == Some(FeedType::Podcast);
+        let podcast_audio_ref = is_podcast_feed.then_some(item.audio_url.as_deref()).flatten();
+        let podcast_video_ref = (is_podcast_feed && item.audio_url.is_none())
+            .then_some(item.video_url.as_deref())
+            .flatten();
+        let promote_to_podcast = podcast_audio_ref.is_some() || podcast_video_ref.is_some();
+
+        let mut changed = false;
+        if let Some(fg) = feed_guid_val {
+            changed |= entries_core::upsert_entry_identifier_changed_in_tx(
+                tx.conn(),
+                existing_id,
+                SCHEME_FEED_GUID,
+                fg,
+            )
+            .await?;
+        }
+
+        let needs_entry_meta_backfill = snapshot.is_none_or(|s| {
+            (thumb_ref.is_some() && !s.has_thumb)
+                || (new_creators_json.is_some() && !s.has_creators)
+                || (promote_to_podcast && s.kind == EntryKind::Article)
+        });
+        let entry_hlc_bumped = if needs_entry_meta_backfill {
+            entries_core::backfill_entry_metadata_in_tx(
+                tx,
+                existing_id,
+                &EntryMetadataBackfill {
+                    creators_json: new_creators_json,
+                    thumbnail_url: thumb_ref,
+                    promote_article_to_kind: promote_to_podcast
+                        .then_some(EntryKind::PodcastEpisode),
+                    respect_user_edits: true,
+                    ..EntryMetadataBackfill::default()
+                },
+                now,
+            )
+            .await?
+        } else {
+            false
+        };
+        changed |= entry_hlc_bumped;
+
+        if podcast_audio_ref.is_some()
+            && snapshot.is_none_or(|s| s.content_type != Some(ContentType::Audio))
+        {
+            let ct_res = sqlx::query!(
+                "UPDATE entry_content
+                 SET content_type = 'audio'
+                 WHERE entry_id = ? AND content_type != 'audio'",
+                existing_id,
+            )
+            .execute(tx.conn())
+            .await?;
+            if ct_res.rows_affected() > 0 {
+                changed = true;
+            }
+        } else if podcast_video_ref.is_some()
+            && snapshot.is_none_or(|s| s.content_type != Some(ContentType::Video))
+        {
+            let ct_res = sqlx::query(
+                "UPDATE entry_content
+                 SET content_type = 'video'
+                 WHERE entry_id = ? AND content_type != 'video'",
+            )
+            .bind(existing_id)
+            .execute(tx.conn())
+            .await?;
+            if ct_res.rows_affected() > 0 {
+                changed = true;
+            }
+        }
+
+        let audio_size = item.audio_url.is_some().then_some(enclosure_file_size).flatten();
+        let video_size = (item.audio_url.is_none() && item.video_url.is_some())
+            .then_some(enclosure_file_size)
+            .flatten();
+
+        if item.audio_url.is_some() || clean_duration.is_some() {
+            let enclosure_updated = Self::backfill_poll_audio_enclosure_in_tx(
+                tx.conn(),
+                existing_id,
+                is_podcast_feed,
+                item.audio_url.as_deref(),
+                audio_size,
+                clean_duration,
+                now,
+            )
+            .await?;
+            changed |= enclosure_updated;
+        }
+
+        let mut rotated_video_url: Option<&str> = None;
+        if item.video_url.is_some() {
+            let (video_updated, rotated) = Self::backfill_poll_video_enclosure_in_tx(
+                tx.conn(),
+                existing_id,
+                is_podcast_feed,
+                item.video_url.as_deref(),
+                video_size,
+                clean_duration,
+                now,
+            )
+            .await?;
+            if rotated {
+                rotated_video_url = item.video_url.as_deref();
+            }
+            changed |= video_updated;
+        }
+
+        if podcast_meta.is_some() || rotated_video_url.is_some() {
+            let current_meta_json: Option<String> =
+                sqlx::query_scalar("SELECT metadata_json FROM entries WHERE id = ?")
+                    .bind(existing_id)
+                    .fetch_optional(tx.conn())
+                    .await?;
+            if let Some(cur_json) = current_meta_json {
+                let empty_meta = PodcastEpisodeMeta::default();
+                let meta_ref = podcast_meta.as_ref().unwrap_or(&empty_meta);
+                if let Some(updated_json) =
+                    backfill_podcast_metadata_json(&cur_json, meta_ref, rotated_video_url)
+                {
+                    sqlx::query("UPDATE entries SET metadata_json = ? WHERE id = ?")
+                        .bind(&updated_json)
+                        .bind(existing_id)
+                        .execute(tx.conn())
+                        .await?;
+                    changed = true;
+                }
+            }
+        }
+
+        if let Some(incoming_html) = item.content_html.as_deref().filter(|h| !h.trim().is_empty()) {
+            let incoming_trimmed_len =
+                i64::try_from(incoming_html.trim().len()).unwrap_or(i64::MAX);
+            let skip_html_fetch = snapshot.is_some_and(|s| {
+                s.content_trimmed_bytes.is_some_and(|b| b > 0 && incoming_trimmed_len <= b)
+            });
+            if !skip_html_fetch {
+                let resolved_ct = if podcast_audio_ref.is_some() {
+                    ContentType::Audio
+                } else if podcast_video_ref.is_some() {
+                    ContentType::Video
+                } else {
+                    item.content_type
+                };
+                let html_updated = Self::backfill_poll_html_content_in_tx(
+                    tx.conn(),
+                    existing_id,
+                    incoming_html,
+                    resolved_ct,
+                )
+                .await?;
+                changed |= html_updated;
+            }
+        }
+
+        if changed && !entry_hlc_bumped {
+            entries_core::touch_entry_with_hlc_in_tx(tx, existing_id, now).await?;
+        }
+
+        Ok(())
+    }
+
+    async fn backfill_poll_html_content_in_tx(
+        conn: &mut SqliteConnection,
+        existing_id: &str,
+        incoming_html: &str,
+        resolved_ct: ContentType,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let existing_html: Option<String> =
+            sqlx::query_scalar("SELECT content_html FROM entry_content WHERE entry_id = ?")
+                .bind(existing_id)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        let merged_html =
+            roche_core::crdt::pick_richer_text(existing_html.as_deref(), Some(incoming_html));
+        if merged_html == existing_html.as_deref() {
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO entry_content (entry_id, content_html, content_type)
+             VALUES (?, ?, ?)
+             ON CONFLICT(entry_id) DO UPDATE SET content_html = excluded.content_html",
+        )
+        .bind(existing_id)
+        .bind(merged_html)
+        .bind(resolved_ct)
+        .execute(conn)
+        .await?;
+        Ok(true)
+    }
+
+    async fn backfill_poll_audio_enclosure_in_tx(
+        conn: &mut SqliteConnection,
+        existing_id: &str,
+        allow_dai_rotation: bool,
+        audio_url: Option<&str>,
+        file_size: Option<i64>,
+        clean_duration: Option<i64>,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let before_enclosure: Option<(Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT remote_url, file_size, duration FROM entry_media
+             WHERE entry_id = ? AND local_path IS NULL AND media_type = 'audio'
+             LIMIT 1",
+        )
+        .bind(existing_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+
+        if let Some((Some(old_url), _, _)) = &before_enclosure
+            && allow_dai_rotation
+            && let Some(new_url) = audio_url.map(str::trim).filter(|s| !s.is_empty())
+            && canonicalize_sync_url(old_url) != canonicalize_sync_url(new_url)
+        {
+            MediaRepo::upsert_audio_enclosure_overwrite_with_size_in_tx(
+                &mut *conn,
+                existing_id,
+                Some(new_url),
+                file_size,
+                clean_duration,
+                now,
+            )
+            .await?;
+            Self::maybe_update_entry_url_on_dai_rotation_in_tx(
+                &mut *conn,
+                existing_id,
+                old_url,
+                new_url,
+            )
+            .await?;
+            return Ok(true);
+        }
+
+        let needs_enclosure_update = match before_enclosure {
+            None => true,
+            Some((cur_url, cur_size, cur_dur)) => {
+                (cur_url.is_none() && audio_url.is_some())
+                    || (cur_size.is_none() && file_size.is_some())
+                    || (cur_dur.is_none() && clean_duration.is_some())
+            }
+        };
+        if !needs_enclosure_update {
+            return Ok(false);
+        }
+        MediaRepo::upsert_audio_enclosure_with_size_in_tx(
+            &mut *conn,
+            existing_id,
+            audio_url,
+            file_size,
+            clean_duration,
+            now,
+        )
+        .await?;
+        Ok(true)
+    }
+
+    async fn backfill_poll_video_enclosure_in_tx(
+        conn: &mut SqliteConnection,
+        existing_id: &str,
+        allow_dai_rotation: bool,
+        video_url: Option<&str>,
+        file_size: Option<i64>,
+        clean_duration: Option<i64>,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<(bool, bool), sqlx::Error> {
+        let before_enclosure: Option<(Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT remote_url, file_size, duration FROM entry_media
+             WHERE entry_id = ? AND local_path IS NULL AND media_type = 'video'
+               AND id LIKE 'enclosure:%'
+             LIMIT 1",
+        )
+        .bind(existing_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+
+        if let Some((Some(old_url), _, _)) = &before_enclosure
+            && allow_dai_rotation
+            && let Some(new_url) = video_url.map(str::trim).filter(|s| !s.is_empty())
+            && canonicalize_sync_url(old_url) != canonicalize_sync_url(new_url)
+        {
+            MediaRepo::upsert_video_enclosure_overwrite_in_tx(
+                &mut *conn,
+                existing_id,
+                Some(new_url),
+                file_size,
+                clean_duration,
+                now,
+            )
+            .await?;
+            Self::maybe_update_entry_url_on_dai_rotation_in_tx(
+                &mut *conn,
+                existing_id,
+                old_url,
+                new_url,
+            )
+            .await?;
+            return Ok((true, true));
+        }
+
+        let needs_enclosure_update = match before_enclosure {
+            None => true,
+            Some((cur_url, cur_size, cur_dur)) => {
+                (cur_url.is_none() && video_url.is_some())
+                    || (cur_size.is_none() && file_size.is_some())
+                    || (cur_dur.is_none() && clean_duration.is_some())
+            }
+        };
+        if !needs_enclosure_update {
+            return Ok((false, false));
+        }
+        MediaRepo::upsert_video_enclosure_in_tx(
+            &mut *conn,
+            existing_id,
+            video_url,
+            file_size,
+            clean_duration,
+            now,
+        )
+        .await?;
+        Ok((true, false))
+    }
+
+    pub async fn mark_error(&self, id: &str, error: &str) -> Result<()> {
+        self.mark_error_by_peer(id, error, SERVER_PEER_ID).await
+    }
+
+    pub async fn mark_error_by_peer(&self, id: &str, error: &str, peer_id: &str) -> Result<()> {
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        sqlx::query(
+            "UPDATE feed_sources
+             SET last_error = ?,
+                 last_error_by = ?,
+                 last_polled_at = ?,
+                 consecutive_failures = MIN(consecutive_failures + 1, ?)
+             WHERE collection_id = ?",
+        )
+        .bind(error)
+        .bind(peer_id)
+        .bind(now)
+        .bind(MAX_CONSECUTIVE_FAILURES)
+        .bind(id)
+        .execute(tx.conn())
+        .await?;
+        sqlx::query!("UPDATE entries SET updated_at = ? WHERE id = ?", now as _, id)
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}

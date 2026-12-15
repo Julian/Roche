@@ -10,8 +10,8 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 use super::{
     CatalogRepo,
     collections::{
-        append_dynamic_rule_sql_filters, append_dynamic_rule_sql_filters_opts,
-        append_list_status_filter_sql, append_unengaged_filter_sql,
+        append_dynamic_rule_sql_filters_opts, append_list_status_filter_sql,
+        append_unengaged_filter_sql,
     },
     models::{
         CatalogEntry, CollectionPageMeta, CollectionRankableIds, CollectionRankingInputs,
@@ -160,13 +160,8 @@ impl CatalogRepo<'_> {
         want: bool,
     ) -> DbResult<CollectionRankingInputs> {
         let mut tx = crate::db::begin_read(self.pool).await?;
-        let raw_col = if want {
-            Self::lookup_want_collection_row_in_tx(tx.conn(), slug_or_id).await?.ok_or_else(
-                || DbError::NotFound(format!("Want collection '{slug_or_id}' not found")),
-            )?
-        } else {
-            Self::lookup_collection_row_in_tx(tx.conn(), slug_or_id, true).await?
-        };
+        let raw_col =
+            Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
         let is_priority_scope = raw_col.collection_role == CollectionRole::Want;
         let members = Self::resolve_rankable_members_in_tx(tx.conn(), &raw_col).await?;
         let added_at_by_id = if raw_col.is_dynamic() || members.is_empty() {
@@ -442,6 +437,14 @@ impl CatalogRepo<'_> {
         &self,
         scope_collection_id: Option<&str>,
     ) -> DbResult<(i64, i64, i64)> {
+        let mut conn = self.pool.acquire().await?;
+        Self::comparison_scope_revision_in_tx(&mut conn, scope_collection_id).await
+    }
+
+    async fn comparison_scope_revision_in_tx(
+        conn: &mut SqliteConnection,
+        scope_collection_id: Option<&str>,
+    ) -> DbResult<(i64, i64, i64)> {
         let rev: (i64, i64, i64) = if let Some(scope_id) = scope_collection_id {
             sqlx::query_as(
                 "SELECT COUNT(*), COALESCE(MAX(sync_seq), 0), COALESCE(SUM(sync_seq), 0)
@@ -449,7 +452,7 @@ impl CatalogRepo<'_> {
                  WHERE scope_collection_id = ?",
             )
             .bind(scope_id)
-            .fetch_one(self.pool)
+            .fetch_one(&mut *conn)
             .await?
         } else {
             sqlx::query_as(
@@ -457,7 +460,7 @@ impl CatalogRepo<'_> {
                  FROM comparisons
                  WHERE scope_collection_id IS NULL",
             )
-            .fetch_one(self.pool)
+            .fetch_one(&mut *conn)
             .await?
         };
         Ok(rev)
@@ -471,13 +474,8 @@ impl CatalogRepo<'_> {
         want: bool,
     ) -> DbResult<(bool, Option<String>)> {
         let mut tx = crate::db::begin_read(self.pool).await?;
-        let raw_col = if want {
-            Self::lookup_want_collection_row_in_tx(tx.conn(), slug_or_id).await?.ok_or_else(
-                || DbError::NotFound(format!("Want collection '{slug_or_id}' not found")),
-            )?
-        } else {
-            Self::lookup_collection_row_in_tx(tx.conn(), slug_or_id, true).await?
-        };
+        let raw_col =
+            Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
         tx.commit().await?;
         if raw_col.collection_role == CollectionRole::Want {
             Ok((true, Some(raw_col.id)))
@@ -493,24 +491,7 @@ impl CatalogRepo<'_> {
         scope_collection_id: Option<&str>,
     ) -> DbResult<((i64, i64, i64), Vec<Vec<Vec<String>>>)> {
         let mut tx = crate::db::begin_read(self.pool).await?;
-        let rev: (i64, i64, i64) = if let Some(scope_id) = scope_collection_id {
-            sqlx::query_as(
-                "SELECT COUNT(*), COALESCE(MAX(sync_seq), 0), COALESCE(SUM(sync_seq), 0)
-                 FROM comparisons
-                 WHERE scope_collection_id = ?",
-            )
-            .bind(scope_id)
-            .fetch_one(tx.conn())
-            .await?
-        } else {
-            sqlx::query_as(
-                "SELECT COUNT(*), COALESCE(MAX(sync_seq), 0), COALESCE(SUM(sync_seq), 0)
-                 FROM comparisons
-                 WHERE scope_collection_id IS NULL",
-            )
-            .fetch_one(tx.conn())
-            .await?
-        };
+        let rev = Self::comparison_scope_revision_in_tx(tx.conn(), scope_collection_id).await?;
         let orderings =
             Self::load_orderings_for_scope_in_tx(tx.conn(), scope_collection_id).await?;
         tx.commit().await?;
@@ -717,31 +698,18 @@ impl CatalogRepo<'_> {
         query: Option<&str>,
         exclude_ids: &HashSet<String>,
     ) -> DbResult<usize> {
-        let mut tx = crate::db::begin_read(self.pool).await?;
-        let raw_col =
-            Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
-        let dyn_rule = if raw_col.is_dynamic() {
-            let Some(rule) = parse_dynamic_collection_rule(raw_col.rule_json.as_deref()) else {
-                tx.commit().await?;
-                return Ok(0);
-            };
-            Some(rule)
-        } else {
-            None
-        };
-        let mut qb = build_collection_select_qb(
-            &raw_col,
-            dyn_rule.as_ref(),
-            SelectMode::Count,
-            false,
-            status,
-            engaged_compared_ids,
-        );
-        append_optional_kind_and_query_filters(&mut qb, kind_filter, query);
-        append_exclude_ids_filter(&mut qb, exclude_ids);
-        let cnt: i64 = qb.build_query_scalar().fetch_one(tx.conn()).await?;
-        tx.commit().await?;
-        Ok(usize::try_from(cnt).unwrap_or(0))
+        self.count_collection_band_filtered(
+            slug_or_id,
+            want,
+            &CollectionBandQuery::ZeroBand {
+                status,
+                engaged_compared_ids,
+                kind_filter,
+                query,
+                exclude_ids,
+            },
+        )
+        .await
     }
 
     /// Counts unengaged & uncompared entries in `slug_or_id` matching `(kind_filter, query)` for
@@ -754,31 +722,12 @@ impl CatalogRepo<'_> {
         kind_filter: Option<EntryKind>,
         query: Option<&str>,
     ) -> DbResult<usize> {
-        let mut tx = crate::db::begin_read(self.pool).await?;
-        let raw_col =
-            Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
-        let dyn_rule = if raw_col.is_dynamic() {
-            let Some(rule) = parse_dynamic_collection_rule(raw_col.rule_json.as_deref()) else {
-                tx.commit().await?;
-                return Ok(0);
-            };
-            Some(rule)
-        } else {
-            None
-        };
-        let mut qb = build_collection_select_qb(
-            &raw_col,
-            dyn_rule.as_ref(),
-            SelectMode::Count,
-            false,
-            ListStatusFilter::All,
-            &[],
-        );
-        append_unengaged_filter_sql(&mut qb, engaged_compared_ids);
-        append_optional_kind_and_query_filters(&mut qb, kind_filter, query);
-        let cnt: i64 = qb.build_query_scalar().fetch_one(tx.conn()).await?;
-        tx.commit().await?;
-        Ok(usize::try_from(cnt).unwrap_or(0))
+        self.count_collection_band_filtered(
+            slug_or_id,
+            want,
+            &CollectionBandQuery::Unengaged { engaged_compared_ids, kind_filter, query },
+        )
+        .await
     }
 
     /// Loads a paginated SQL slice of zero-band entries for `slug_or_id` (excluding
@@ -831,52 +780,20 @@ impl CatalogRepo<'_> {
         limit: usize,
         offset: usize,
     ) -> DbResult<Vec<(CatalogEntry, Option<DateTime<Utc>>)>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let mut tx = crate::db::begin_read(self.pool).await?;
-        let raw_col =
-            Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
-        let dyn_rule = if raw_col.is_dynamic() {
-            let Some(rule) = parse_dynamic_collection_rule(raw_col.rule_json.as_deref()) else {
-                tx.commit().await?;
-                return Ok(Vec::new());
-            };
-            Some(rule)
-        } else {
-            None
-        };
-
-        let mut qb = build_collection_select_qb(
-            &raw_col,
-            dyn_rule.as_ref(),
-            SelectMode::Entries,
-            false,
-            status,
-            engaged_compared_ids,
-        );
-        append_optional_kind_and_query_filters(&mut qb, kind_filter, query);
-        append_exclude_ids_filter(&mut qb, exclude_ids);
-        qb.push(" ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT ")
-            .push_bind(i64::try_from(limit).unwrap_or(200))
-            .push(" OFFSET ")
-            .push_bind(i64::try_from(offset).unwrap_or(0));
-        let page_raw: Vec<RawEntryRow> = qb.build_query_as().fetch_all(tx.conn()).await?;
-        let hydrated = Self::hydrate_entries_in_tx(tx.conn(), page_raw).await?;
-        let added_at_by_id = if raw_col.is_dynamic() || hydrated.is_empty() {
-            HashMap::new()
-        } else {
-            let ids: Vec<String> = hydrated.iter().map(|e| e.id.clone()).collect();
-            Self::load_collection_entry_added_at_in_tx(tx.conn(), &raw_col.id, &ids).await?
-        };
-        tx.commit().await?;
-        Ok(hydrated
-            .into_iter()
-            .map(|entry| {
-                let added_at = added_at_by_id.get(&entry.id).copied();
-                (entry, added_at)
-            })
-            .collect())
+        self.load_collection_band_slice_with_added_at(
+            slug_or_id,
+            want,
+            &CollectionBandQuery::ZeroBand {
+                status,
+                engaged_compared_ids,
+                kind_filter,
+                query,
+                exclude_ids,
+            },
+            limit,
+            offset,
+        )
+        .await
     }
 
     /// Loads a paginated SQL slice of unengaged & uncompared entries (4th band in `status=all`
@@ -892,52 +809,14 @@ impl CatalogRepo<'_> {
         limit: usize,
         offset: usize,
     ) -> DbResult<Vec<(CatalogEntry, Option<DateTime<Utc>>)>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let mut tx = crate::db::begin_read(self.pool).await?;
-        let raw_col =
-            Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
-        let dyn_rule = if raw_col.is_dynamic() {
-            let Some(rule) = parse_dynamic_collection_rule(raw_col.rule_json.as_deref()) else {
-                tx.commit().await?;
-                return Ok(Vec::new());
-            };
-            Some(rule)
-        } else {
-            None
-        };
-
-        let mut qb = build_collection_select_qb(
-            &raw_col,
-            dyn_rule.as_ref(),
-            SelectMode::Entries,
-            false,
-            ListStatusFilter::All,
-            &[],
-        );
-        append_unengaged_filter_sql(&mut qb, engaged_compared_ids);
-        append_optional_kind_and_query_filters(&mut qb, kind_filter, query);
-        qb.push(" ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT ")
-            .push_bind(i64::try_from(limit).unwrap_or(200))
-            .push(" OFFSET ")
-            .push_bind(i64::try_from(offset).unwrap_or(0));
-        let page_raw: Vec<RawEntryRow> = qb.build_query_as().fetch_all(tx.conn()).await?;
-        let hydrated = Self::hydrate_entries_in_tx(tx.conn(), page_raw).await?;
-        let added_at_by_id = if raw_col.is_dynamic() || hydrated.is_empty() {
-            HashMap::new()
-        } else {
-            let ids: Vec<String> = hydrated.iter().map(|e| e.id.clone()).collect();
-            Self::load_collection_entry_added_at_in_tx(tx.conn(), &raw_col.id, &ids).await?
-        };
-        tx.commit().await?;
-        Ok(hydrated
-            .into_iter()
-            .map(|entry| {
-                let added_at = added_at_by_id.get(&entry.id).copied();
-                (entry, added_at)
-            })
-            .collect())
+        self.load_collection_band_slice_with_added_at(
+            slug_or_id,
+            want,
+            &CollectionBandQuery::Unengaged { engaged_compared_ids, kind_filter, query },
+            limit,
+            offset,
+        )
+        .await
     }
 
     /// Loads `collection_entries.added_at` for a single `(collection_id, entry_id)` membership.
@@ -990,37 +869,78 @@ impl CatalogRepo<'_> {
         target_ascii_lower_title: &str,
         target_id: &str,
     ) -> DbResult<usize> {
+        self.count_collection_band_filtered(
+            slug_or_id,
+            want,
+            &CollectionBandQuery::AlphaBefore {
+                status,
+                engaged_compared_ids,
+                target_ascii_lower_title,
+                target_id,
+            },
+        )
+        .await
+    }
+
+    async fn count_collection_band_filtered(
+        &self,
+        slug_or_id: &str,
+        want: bool,
+        filter: &CollectionBandQuery<'_>,
+    ) -> DbResult<usize> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw_col =
             Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
-        let dyn_rule = if raw_col.is_dynamic() {
-            let Some(rule) = parse_dynamic_collection_rule(raw_col.rule_json.as_deref()) else {
-                tx.commit().await?;
-                return Ok(0);
-            };
-            Some(rule)
-        } else {
-            None
+        let Some(target) = resolve_collection_rule_target(&raw_col) else {
+            tx.commit().await?;
+            return Ok(0);
+        };
+        let mut qb = build_filtered_collection_qb(&raw_col, &target, SelectMode::Count, filter);
+        let cnt: i64 = qb.build_query_scalar().fetch_one(tx.conn()).await?;
+        tx.commit().await?;
+        Ok(usize::try_from(cnt).unwrap_or(0))
+    }
+
+    async fn load_collection_band_slice_with_added_at(
+        &self,
+        slug_or_id: &str,
+        want: bool,
+        filter: &CollectionBandQuery<'_>,
+        limit: usize,
+        offset: usize,
+    ) -> DbResult<Vec<(CatalogEntry, Option<DateTime<Utc>>)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut tx = crate::db::begin_read(self.pool).await?;
+        let raw_col =
+            Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
+        let Some(target) = resolve_collection_rule_target(&raw_col) else {
+            tx.commit().await?;
+            return Ok(Vec::new());
         };
 
-        let mut qb = build_collection_select_qb(
-            &raw_col,
-            dyn_rule.as_ref(),
-            SelectMode::Count,
-            false,
-            status,
-            engaged_compared_ids,
-        );
-        qb.push(" AND (LOWER(e.title) < ")
-            .push_bind(target_ascii_lower_title)
-            .push(" OR (LOWER(e.title) = ")
-            .push_bind(target_ascii_lower_title)
-            .push(" AND e.id < ")
-            .push_bind(target_id)
-            .push("))");
-        let count: i64 = qb.build_query_scalar().fetch_one(tx.conn()).await?;
+        let mut qb = build_filtered_collection_qb(&raw_col, &target, SelectMode::Entries, filter);
+        qb.push(" ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT ")
+            .push_bind(i64::try_from(limit).unwrap_or(200))
+            .push(" OFFSET ")
+            .push_bind(i64::try_from(offset).unwrap_or(0));
+        let page_raw: Vec<RawEntryRow> = qb.build_query_as().fetch_all(tx.conn()).await?;
+        let hydrated = Self::hydrate_entries_in_tx(tx.conn(), page_raw).await?;
+        let added_at_by_id = if raw_col.is_dynamic() || hydrated.is_empty() {
+            HashMap::new()
+        } else {
+            let ids: Vec<String> = hydrated.iter().map(|e| e.id.clone()).collect();
+            Self::load_collection_entry_added_at_in_tx(tx.conn(), &raw_col.id, &ids).await?
+        };
         tx.commit().await?;
-        Ok(usize::try_from(count).unwrap_or(0))
+        Ok(hydrated
+            .into_iter()
+            .map(|entry| {
+                let added_at = added_at_by_id.get(&entry.id).copied();
+                (entry, added_at)
+            })
+            .collect())
     }
 
     /// Loads total counts, scoped comparison revisions/orderings, all compared entries, and the
@@ -1246,34 +1166,17 @@ impl CatalogRepo<'_> {
         status: ListStatusFilter,
         engaged_compared_ids: &[String],
     ) -> DbResult<Vec<(EntryKind, usize)>> {
-        let dyn_rule = if raw_col.is_dynamic() {
-            let Some(rule) = parse_dynamic_collection_rule(raw_col.rule_json.as_deref()) else {
-                return Ok(Vec::new());
-            };
-            Some(rule)
-        } else {
-            None
+        let Some(target) = resolve_collection_rule_target(raw_col) else {
+            return Ok(Vec::new());
         };
-
-        let mut qb = if raw_col.is_dynamic() {
-            let mut b = QueryBuilder::<Sqlite>::new(
-                "SELECT e.kind, COUNT(*) AS cnt FROM entries e WHERE e.merged_into_id IS NULL",
-            );
-            if let Some(ref rule) = dyn_rule {
-                append_dynamic_rule_sql_filters(&mut b, rule);
-            }
-            b
-        } else {
-            let mut b = QueryBuilder::<Sqlite>::new(
-                "SELECT e.kind, COUNT(*) AS cnt
-                 FROM collection_entries ce
-                 CROSS JOIN entries e ON e.id = ce.entry_id
-                 WHERE ce.collection_id = ",
-            );
-            b.push_bind(&raw_col.id).push(" AND e.merged_into_id IS NULL");
-            b
-        };
-        append_list_status_filter_sql(&mut qb, status, engaged_compared_ids);
+        let mut qb = build_collection_select_qb(
+            raw_col,
+            &target,
+            SelectMode::KindCounts,
+            false,
+            status,
+            engaged_compared_ids,
+        );
         qb.push(" GROUP BY e.kind ORDER BY cnt DESC, e.kind ASC");
         let rows: Vec<(EntryKind, i64)> = qb.build_query_as().fetch_all(&mut *conn).await?;
         Ok(rows
@@ -1292,13 +1195,8 @@ impl CatalogRepo<'_> {
         if candidate_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let dyn_rule = if raw_col.is_dynamic() {
-            let Some(rule) = parse_dynamic_collection_rule(raw_col.rule_json.as_deref()) else {
-                return Ok(Vec::new());
-            };
-            Some(rule)
-        } else {
-            None
+        let Some(target) = resolve_collection_rule_target(raw_col) else {
+            return Ok(Vec::new());
         };
 
         let id_col = if raw_col.is_dynamic() { "e.id" } else { "ce.entry_id" };
@@ -1306,7 +1204,7 @@ impl CatalogRepo<'_> {
             crate::db::query_util::fetch_chunked_with_builder(&mut *conn, candidate_ids, |chunk| {
                 let mut qb = build_collection_select_qb(
                     raw_col,
-                    dyn_rule.as_ref(),
+                    &target,
                     SelectMode::ComparedStubs,
                     true,
                     status,
@@ -1331,13 +1229,8 @@ impl CatalogRepo<'_> {
         if candidate_ids.is_empty() {
             return Ok(HashSet::new());
         }
-        let dyn_rule = if raw_col.is_dynamic() {
-            let Some(rule) = parse_dynamic_collection_rule(raw_col.rule_json.as_deref()) else {
-                return Ok(HashSet::new());
-            };
-            Some(rule)
-        } else {
-            None
+        let Some(target) = resolve_collection_rule_target(raw_col) else {
+            return Ok(HashSet::new());
         };
 
         let id_col = if raw_col.is_dynamic() { "e.id" } else { "ce.entry_id" };
@@ -1347,7 +1240,7 @@ impl CatalogRepo<'_> {
             |chunk| {
                 let mut qb = build_collection_select_qb(
                     raw_col,
-                    dyn_rule.as_ref(),
+                    &target,
                     SelectMode::IdOnly,
                     true,
                     status,
@@ -1407,13 +1300,12 @@ impl CatalogRepo<'_> {
         if digests.is_empty() {
             return Ok(());
         }
-        let Ok(permit_res) = tokio::time::timeout(lock_timeout, self.write_lock.acquire()).await
+        let Some(mut tx) =
+            WriteTx::try_begin_with_timeout(self.pool, self.write_lock, lock_timeout).await?
         else {
             return Ok(());
         };
-        let _write_permit = permit_res?;
         let now_secs = now_utc().timestamp();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         for chunk in digests.chunks(crate::db::query_util::SQLITE_BIND_CHUNK) {
             let mut qb = QueryBuilder::<Sqlite>::new("UPDATE ep_component_cache SET updated_at = ");
             qb.push_bind(now_secs);
@@ -1423,7 +1315,7 @@ impl CatalogRepo<'_> {
                 sep.push_bind(digest.as_slice());
             }
             sep.push_unseparated(")");
-            qb.build().execute(&mut *tx).await?;
+            qb.build().execute(tx.conn()).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -1442,13 +1334,12 @@ impl CatalogRepo<'_> {
         if entries.is_empty() {
             return Ok(());
         }
-        let Ok(permit_res) = tokio::time::timeout(lock_timeout, self.write_lock.acquire()).await
+        let Some(mut tx) =
+            WriteTx::try_begin_with_timeout(self.pool, self.write_lock, lock_timeout).await?
         else {
             return Ok(());
         };
-        let _write_permit = permit_res?;
         let now_secs = now_utc().timestamp();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         for (digest, item_count, blob) in entries {
             let cnt = i64::try_from(*item_count).unwrap_or(0);
             if cnt <= 0 {
@@ -1466,12 +1357,21 @@ impl CatalogRepo<'_> {
             .bind(cnt)
             .bind(blob.as_slice())
             .bind(now_secs)
-            .execute(&mut *tx)
+            .execute(tx.conn())
             .await?;
         }
+        Self::prune_ep_component_cache_in_tx(tx.conn(), max_entries).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn prune_ep_component_cache_in_tx(
+        conn: &mut SqliteConnection,
+        max_entries: usize,
+    ) -> std::result::Result<(), sqlx::Error> {
         let cap = i64::try_from(max_entries.max(1)).unwrap_or(1024);
         let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ep_component_cache")
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut *conn)
             .await?;
         if total > cap {
             let excess = total - cap;
@@ -1484,10 +1384,9 @@ impl CatalogRepo<'_> {
                  )",
             )
             .bind(excess)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
         }
-        tx.commit().await?;
         Ok(())
     }
 }
@@ -1503,14 +1402,50 @@ struct ScopedRawEntryRow {
 #[derive(Clone, Copy)]
 enum SelectMode {
     Count,
+    KindCounts,
     IdOnly,
     ComparedStubs,
     Entries,
 }
 
+enum CollectionRuleTarget {
+    Manual,
+    Dynamic(DynamicCollectionRule),
+}
+
+fn resolve_collection_rule_target(raw_col: &RawCollectionRow) -> Option<CollectionRuleTarget> {
+    if raw_col.is_dynamic() {
+        parse_dynamic_collection_rule(raw_col.rule_json.as_deref())
+            .map(CollectionRuleTarget::Dynamic)
+    } else {
+        Some(CollectionRuleTarget::Manual)
+    }
+}
+
+enum CollectionBandQuery<'a> {
+    ZeroBand {
+        status: ListStatusFilter,
+        engaged_compared_ids: &'a [String],
+        kind_filter: Option<EntryKind>,
+        query: Option<&'a str>,
+        exclude_ids: &'a HashSet<String>,
+    },
+    Unengaged {
+        engaged_compared_ids: &'a [String],
+        kind_filter: Option<EntryKind>,
+        query: Option<&'a str>,
+    },
+    AlphaBefore {
+        status: ListStatusFilter,
+        engaged_compared_ids: &'a [String],
+        target_ascii_lower_title: &'a str,
+        target_id: &'a str,
+    },
+}
+
 fn build_collection_select_qb(
     raw_col: &RawCollectionRow,
-    dyn_rule: Option<&DynamicCollectionRule>,
+    target: &CollectionRuleTarget,
     mode: SelectMode,
     suppress_kind_index: bool,
     status: ListStatusFilter,
@@ -1518,6 +1453,7 @@ fn build_collection_select_qb(
 ) -> QueryBuilder<Sqlite> {
     let prefix = match mode {
         SelectMode::Count => "SELECT COUNT(*)",
+        SelectMode::KindCounts => "SELECT e.kind, COUNT(*) AS cnt",
         SelectMode::IdOnly => "SELECT e.id",
         SelectMode::ComparedStubs => {
             "SELECT e.id, e.kind, e.title, e.creators_json, e.release_year"
@@ -1525,24 +1461,90 @@ fn build_collection_select_qb(
         SelectMode::Entries => concat!("SELECT ", raw_entry_columns!(e)),
     };
     let mut qb = QueryBuilder::<Sqlite>::new(prefix);
-    if raw_col.is_dynamic() {
-        qb.push(" FROM entries e WHERE e.merged_into_id IS NULL");
-        if let Some(rule) = dyn_rule {
+    match target {
+        CollectionRuleTarget::Dynamic(rule) => {
+            qb.push(" FROM entries e WHERE e.merged_into_id IS NULL");
             append_dynamic_rule_sql_filters_opts(&mut qb, rule, suppress_kind_index);
         }
-    } else {
-        // Drive manual collections from `collection_entries` so filtering a small list by
-        // `kind = 'song'` never flips SQLite into scanning 30k songs.
-        qb.push(
-            " FROM collection_entries ce
-              CROSS JOIN entries e ON e.id = ce.entry_id
-              WHERE ce.collection_id = ",
-        )
-        .push_bind(raw_col.id.clone())
-        .push(" AND e.merged_into_id IS NULL");
+        CollectionRuleTarget::Manual => {
+            // Drive manual collections from `collection_entries` so filtering a small list by
+            // `kind = 'song'` never flips SQLite into scanning 30k songs.
+            qb.push(
+                " FROM collection_entries ce
+                  CROSS JOIN entries e ON e.id = ce.entry_id
+                  WHERE ce.collection_id = ",
+            )
+            .push_bind(raw_col.id.clone())
+            .push(" AND e.merged_into_id IS NULL");
+        }
     }
     append_list_status_filter_sql(&mut qb, status, engaged_compared_ids);
     qb
+}
+
+fn build_filtered_collection_qb(
+    raw_col: &RawCollectionRow,
+    target: &CollectionRuleTarget,
+    mode: SelectMode,
+    filter: &CollectionBandQuery<'_>,
+) -> QueryBuilder<Sqlite> {
+    match filter {
+        CollectionBandQuery::ZeroBand {
+            status,
+            engaged_compared_ids,
+            kind_filter,
+            query,
+            exclude_ids,
+        } => {
+            let mut qb = build_collection_select_qb(
+                raw_col,
+                target,
+                mode,
+                false,
+                *status,
+                engaged_compared_ids,
+            );
+            append_optional_kind_and_query_filters(&mut qb, *kind_filter, *query);
+            append_exclude_ids_filter(&mut qb, exclude_ids);
+            qb
+        }
+        CollectionBandQuery::Unengaged { engaged_compared_ids, kind_filter, query } => {
+            let mut qb = build_collection_select_qb(
+                raw_col,
+                target,
+                mode,
+                false,
+                ListStatusFilter::All,
+                &[],
+            );
+            append_unengaged_filter_sql(&mut qb, engaged_compared_ids);
+            append_optional_kind_and_query_filters(&mut qb, *kind_filter, *query);
+            qb
+        }
+        CollectionBandQuery::AlphaBefore {
+            status,
+            engaged_compared_ids,
+            target_ascii_lower_title,
+            target_id,
+        } => {
+            let mut qb = build_collection_select_qb(
+                raw_col,
+                target,
+                mode,
+                false,
+                *status,
+                engaged_compared_ids,
+            );
+            qb.push(" AND (LOWER(e.title) < ")
+                .push_bind(*target_ascii_lower_title)
+                .push(" OR (LOWER(e.title) = ")
+                .push_bind(*target_ascii_lower_title)
+                .push(" AND e.id < ")
+                .push_bind(*target_id)
+                .push("))");
+            qb
+        }
+    }
 }
 
 fn append_exclude_ids_filter(qb: &mut QueryBuilder<Sqlite>, exclude_ids: &HashSet<String>) {
