@@ -8,12 +8,13 @@ import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.local.RocheDatabase
-import com.grayvines.roche.data.remote.HttpEngineTransport
 import com.grayvines.roche.data.remote.PinnedPublicHttpTransport
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
+import com.grayvines.roche.data.remote.ServerOkHttpTransport
 import com.grayvines.roche.data.remote.VpnTransportCheck
 import com.grayvines.roche.data.remote.createPublicOkHttpClient
+import com.grayvines.roche.data.remote.shutdownOkHttpClient
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.AndroidNetworkTierProvider
 import com.grayvines.roche.data.sync.NetworkTierProvider
@@ -60,9 +61,15 @@ class AppGraph(context: Context) : AutoCloseable {
         VpnTransportCheck(networkTierProvider::isVpnTransportActive)
     }
 
-    private val httpTransportDelegate = lazy { HttpEngineTransport(appContext, vpnCheck) }
+    private val publicHttpClientDelegate = lazy { createPublicOkHttpClient() }
 
-    internal val httpTransport: HttpEngineTransport by httpTransportDelegate
+    internal val publicHttpClient: OkHttpClient by publicHttpClientDelegate
+
+    private val httpTransportDelegate = lazy {
+        ServerOkHttpTransport(vpnCheck = vpnCheck, publicClient = publicHttpClient)
+    }
+
+    internal val httpTransport: ServerOkHttpTransport by httpTransportDelegate
 
     val serverApi: RocheServerApi by lazy {
         RocheServerApi(
@@ -70,10 +77,6 @@ class AppGraph(context: Context) : AutoCloseable {
             transport = httpTransport,
         )
     }
-
-    private val publicHttpClientDelegate = lazy { createPublicOkHttpClient() }
-
-    internal val publicHttpClient: OkHttpClient by publicHttpClientDelegate
 
     val publicWebFetcher: PublicWebFetcher by lazy {
         PublicWebFetcher(transport = PinnedPublicHttpTransport(client = publicHttpClient))
@@ -207,11 +210,7 @@ class AppGraph(context: Context) : AutoCloseable {
             runCatchingIgnoring { httpTransport.close() }
         }
         if (publicHttpClientDelegate.isInitialized()) {
-            runCatchingIgnoring {
-                publicHttpClient.dispatcher.cancelAll()
-                publicHttpClient.dispatcher.executorService.shutdown()
-                publicHttpClient.connectionPool.evictAll()
-            }
+            shutdownOkHttpClient(publicHttpClient)
         }
         if (networkTierProviderDelegate.isInitialized()) {
             runCatchingIgnoring { networkTierProviderDelegate.value.close() }

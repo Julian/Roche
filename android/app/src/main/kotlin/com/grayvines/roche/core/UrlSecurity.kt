@@ -30,12 +30,11 @@ internal fun isPublicHost(rawHost: String): Boolean = urlIsPublicHost(rawHost)
 
 internal fun isPublicIpAddress(rawIp: String): Boolean = urlIsPublicIpStr(rawIp)
 
-internal fun isPublicInetAddress(addr: InetAddress): Boolean {
-    if (addr is Inet6Address && (addr.scopeId != 0 || addr.scopedInterface != null)) {
-        return false
-    }
-    return urlIsPublicIpBytes(addr.address)
-}
+internal fun isScopedIpv6Address(addr: InetAddress): Boolean =
+    addr is Inet6Address && (addr.scopeId != 0 || addr.scopedInterface != null)
+
+internal fun isPublicInetAddress(addr: InetAddress): Boolean =
+    !isScopedIpv6Address(addr) && urlIsPublicIpBytes(addr.address)
 
 internal fun isLoopbackHost(
     rawHost: String,
@@ -49,7 +48,7 @@ internal fun isTailnetOnlyHost(rawHost: String): Boolean = urlIsTailnetOnlyHost(
 internal fun isTailscaleHostOrIp(rawHost: String): Boolean = urlIsTailscaleHostOrIp(rawHost)
 
 internal fun isTailscaleInetAddress(addr: InetAddress): Boolean =
-    urlIsTailscaleIpBytes(addr.address)
+    !isScopedIpv6Address(addr) && urlIsTailscaleIpBytes(addr.address)
 
 internal fun isTailscaleUlaAddress(addr: InetAddress): Boolean =
-    urlIsTailscaleUlaBytes(addr.address)
+    !isScopedIpv6Address(addr) && urlIsTailscaleUlaBytes(addr.address)

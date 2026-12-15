@@ -4,12 +4,7 @@ import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.core.writeBytesAtomicallyToFile
 import com.grayvines.roche.model.ContentType
 import java.io.File
-import java.io.IOException
 import java.nio.ByteBuffer
-import java.util.concurrent.Executors
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -18,7 +13,6 @@ import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
-import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -267,13 +261,6 @@ class RocheApiClientTest {
 
             val missingBytes = client.fetchMediaBytes("http://localhost:8080", "tok-123", "missing")
             assertEquals(null, missingBytes)
-
-            val exactLimit =
-                runBufferedCallbackRead(
-                    payloadSize = TEST_BOUNDED_LIMIT,
-                    maxBytes = TEST_BOUNDED_LIMIT,
-                )
-            assertEquals(TEST_BOUNDED_LIMIT, exactLimit.response.bodyBytes?.size)
             assertEquals("..%2F..%2Fsecret", encodePathSegment("../../secret"))
         }
 
@@ -570,50 +557,33 @@ class RocheApiClientTest {
     }
 
     @Test
-    internal fun `callbacks isolate part files protect targetFile on cancel drop text bodyBytes and report blank Location`() =
-        runTest {
-            val target = File(tempDir, "episode.mp3")
-            target.writeBytes("keep-existing".toByteArray())
-            val firstOpened = openPartFileChannel(target)!!
-            val secondOpened = openPartFileChannel(target)!!
-            assertNotEquals(firstOpened.first, secondOpened.first)
-            secondOpened.second.write(ByteBuffer.wrap("retry-bytes".toByteArray()))
-            firstOpened.second.close()
-            firstOpened.first.delete()
-            assertTrue(secondOpened.first.exists())
-            secondOpened.second.close()
-            secondOpened.first.delete()
+    internal fun `openPartFileChannel isolates concurrent part files and exceedsByteBudget guards overflow`() {
+        val target = File(tempDir, "episode.mp3")
+        val firstOpened = checkNotNull(openPartFileChannel(target))
+        val secondOpened = checkNotNull(openPartFileChannel(target))
+        assertNotEquals(firstOpened.first, secondOpened.first)
+        secondOpened.second.write(ByteBuffer.wrap("retry-bytes".toByteArray()))
+        firstOpened.second.close()
+        firstOpened.first.delete()
+        assertTrue(secondOpened.first.exists())
+        secondOpened.second.close()
+        secondOpened.first.delete()
 
-            verifyCancelledStreamingNeverOverwritesTarget(target)
-            verifyBufferedCallbackHeapAndBlankLocation()
-            assertTrue(
-                exceedsByteBudget(
-                    bytesWritten = TEST_WRITTEN_BYTES,
-                    incoming = Long.MAX_VALUE,
-                    maxBytes = TEST_MAX_BUDGET_BYTES,
-                )
+        assertTrue(
+            exceedsByteBudget(
+                bytesWritten = TEST_WRITTEN_BYTES,
+                incoming = Long.MAX_VALUE,
+                maxBytes = TEST_MAX_BUDGET_BYTES,
             )
-            assertFalse(
-                exceedsByteBudget(
-                    bytesWritten = TEST_WRITTEN_BYTES,
-                    incoming = TEST_SAFE_INCOMING_BYTES,
-                    maxBytes = TEST_MAX_BUDGET_BYTES,
-                )
+        )
+        assertFalse(
+            exceedsByteBudget(
+                bytesWritten = TEST_WRITTEN_BYTES,
+                incoming = TEST_SAFE_INCOMING_BYTES,
+                maxBytes = TEST_MAX_BUDGET_BYTES,
             )
-
-            val activePaths = mutableSetOf<String>()
-            val storagePath = prepareHttpEngineStoragePath(tempDir, activePaths)
-            assertNotNull(storagePath)
-            assertTrue(File(storagePath!!).isDirectory)
-            assertTrue(storagePath.endsWith(HTTP_ENGINE_STORAGE_DIR_NAME))
-            // Second concurrent engine on the same cacheDir avoids disk-lock collision
-            assertNull(prepareHttpEngineStoragePath(tempDir, activePaths))
-            releaseHttpEngineStoragePath(storagePath, activePaths)
-            // After close/release, cold-start or reopened engine reuses persistent QUIC/TLS cache
-            // dir
-            assertEquals(storagePath, prepareHttpEngineStoragePath(tempDir, activePaths))
-            releaseHttpEngineStoragePath(storagePath, activePaths)
-        }
+        )
+    }
 
     @Test
     internal fun `RFC 9457 ProblemDetails parses type retry_after_seconds Retry-After header max_bytes and candidates`() =
@@ -708,19 +678,6 @@ class RocheApiClientTest {
             assertTrue(feedErr is HttpStatusException)
             assertFalse(feedErr is ProblemDetailsException)
             assertEquals(TEST_HTTP_500, (feedErr as HttpStatusException).statusCode)
-
-            val overflowErr = runCatching {
-                runBufferedCallbackRead(
-                    payloadSize = TEST_BOUNDED_OVERFLOW,
-                    maxBytes = TEST_BOUNDED_LIMIT,
-                )
-            }
-                .exceptionOrNull()
-            assertTrue(overflowErr is ResponseTooLargeException)
-            assertEquals(
-                TEST_BOUNDED_LIMIT.toLong(),
-                (overflowErr as ResponseTooLargeException).maxBytes,
-            )
         }
 
     @Test
@@ -768,8 +725,6 @@ private const val TEST_RETRY_AFTER_JSON = 42L
 private const val TEST_RETRY_AFTER_HEADER = 17L
 private const val TEST_RETRY_AFTER_LOWER = 23L
 private const val TEST_MAX_PAYLOAD_BYTES = 67_108_864L
-private const val TEST_BOUNDED_LIMIT = 16
-private const val TEST_BOUNDED_OVERFLOW = 17
 private const val TEST_WRITTEN_BYTES = 16L
 private const val TEST_SAFE_INCOMING_BYTES = 84L
 private const val TEST_MAX_BUDGET_BYTES = 100L
@@ -796,140 +751,6 @@ private fun assertPayloadStrippedGetRedirect(redirected: HttpRequest) {
     assertFalse(redirected.headers.keys.any { it.equals("Content-Type", ignoreCase = true) })
     assertFalse(redirected.headers.keys.any { it.equals("Content-Length", ignoreCase = true) })
 }
-
-private suspend fun verifyCancelledStreamingNeverOverwritesTarget(target: File) {
-    val scheduler = Executors.newSingleThreadScheduledExecutor()
-    try {
-        val opened = openPartFileChannel(target)!!
-        val sink =
-            StreamFileSink(
-                partFile = opened.first,
-                targetFile = target,
-                channel = opened.second,
-                maxBytes = TEST_MAX_BUDGET_BYTES,
-            )
-        var capturedCallback: StreamingUrlRequestCallback? = null
-        val job =
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).async {
-                suspendCancellableCoroutine { cont ->
-                    val cb = StreamingUrlRequestCallback(sink, HopWatchdog(scheduler) {}, cont)
-                    capturedCallback = cb
-                    cont.invokeOnCancellation { cb.cancelFromCoroutine() }
-                    val chunk = ByteBuffer.allocate(TEST_NEW_PAYLOAD_BYTES.size)
-                    chunk.put(TEST_NEW_PAYLOAD_BYTES)
-                    assertTrue(cb.appendStreamChunk(chunk))
-                }
-            }
-        job.cancel(CancellationException("user cancelled"))
-        capturedCallback!!.handleSucceeded(TEST_HTTP_200)
-        assertFalse(sink.partFile.exists())
-        assertEquals("keep-existing", target.readText())
-    } finally {
-        scheduler.shutdownNow()
-    }
-}
-
-private val TEST_NEW_PAYLOAD_BYTES = "new-bytes".toByteArray()
-
-private suspend fun runBufferedCallbackRead(
-    payloadSize: Int,
-    maxBytes: Int,
-): BufferedHopOutcome {
-    val scheduler = Executors.newSingleThreadScheduledExecutor()
-    return try {
-        suspendCancellableCoroutine { cont ->
-            val cb =
-                BufferedUrlRequestCallback(
-                    httpRequest =
-                        HttpRequest(
-                            method = "GET",
-                            url = "https://example.com/a.bin",
-                            expectBinary = true,
-                        ),
-                    watchdog = HopWatchdog(scheduler) {},
-                    continuation = cont,
-                    initialMaxAllowedBytes = maxBytes,
-                )
-            val buf = ByteBuffer.allocate(payloadSize)
-            buf.put(ByteArray(payloadSize))
-            if (cb.appendReadChunk(buf)) {
-                cb.handleSucceeded(TEST_HTTP_200, emptyMap())
-            } else {
-                cb.handleCanceled()
-            }
-        }
-    } finally {
-        scheduler.shutdownNow()
-    }
-}
-
-private suspend fun verifyBufferedCallbackHeapAndBlankLocation() {
-    val scheduler = Executors.newSingleThreadScheduledExecutor()
-    try {
-        val jsonOutcome =
-            suspendCancellableCoroutine<BufferedHopOutcome> { cont ->
-                val cb =
-                    BufferedUrlRequestCallback(
-                        httpRequest = HttpRequest("GET", "https://example.com/a.json"),
-                        watchdog = HopWatchdog(scheduler) {},
-                        continuation = cont,
-                    )
-                val buf = ByteBuffer.allocate(TEST_JSON_BYTES.size)
-                buf.put(TEST_JSON_BYTES)
-                assertTrue(cb.appendReadChunk(buf))
-                cb.handleSucceeded(TEST_HTTP_200, emptyMap())
-            }
-        assertEquals("""{"ok":true}""", jsonOutcome.response.body)
-        assertNull(jsonOutcome.response.bodyBytes)
-
-        val binOutcome =
-            suspendCancellableCoroutine<BufferedHopOutcome> { cont ->
-                val cb =
-                    BufferedUrlRequestCallback(
-                        httpRequest =
-                            HttpRequest(
-                                method = "GET",
-                                url = "https://example.com/a.bin",
-                                expectBinary = true,
-                            ),
-                        watchdog = HopWatchdog(scheduler) {},
-                        continuation = cont,
-                    )
-                val buf = ByteBuffer.allocate(TEST_NEW_PAYLOAD_BYTES.size)
-                buf.put(TEST_NEW_PAYLOAD_BYTES)
-                assertTrue(cb.appendReadChunk(buf))
-                cb.handleSucceeded(TEST_HTTP_200, emptyMap())
-            }
-        assertEquals("", binOutcome.response.body)
-        assertArrayEquals(TEST_NEW_PAYLOAD_BYTES, binOutcome.response.bodyBytes)
-
-        verifyBlankLocationRedirectError(scheduler)
-    } finally {
-        scheduler.shutdownNow()
-    }
-}
-
-private suspend fun verifyBlankLocationRedirectError(
-    scheduler: java.util.concurrent.ScheduledExecutorService
-) {
-    val err = runCatching {
-        suspendCancellableCoroutine<BufferedHopOutcome> { cont ->
-            val cb =
-                BufferedUrlRequestCallback(
-                    httpRequest = HttpRequest("GET", "https://example.com/redir"),
-                    watchdog = HopWatchdog(scheduler) {},
-                    continuation = cont,
-                )
-            cb.recordRedirectReceived(TEST_HTTP_302, emptyMap(), "   ")
-            cb.handleCanceled()
-        }
-    }
-        .exceptionOrNull()
-    assertTrue(err is IOException)
-    assertEquals(REDIRECT_MISSING_LOCATION_MESSAGE, err?.message)
-}
-
-private val TEST_JSON_BYTES = """{"ok":true}""".toByteArray()
 
 internal fun verifyPeerSyncWireRoundTrip() {
     val payload = buildPeerSyncRequestPayload(buildSamplePeerSyncRequest())
