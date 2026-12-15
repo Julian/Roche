@@ -1,4 +1,3 @@
-mod activity;
 #[cfg(test)]
 mod cross_stack_tests;
 mod hrw;
@@ -7,8 +6,8 @@ mod merge_out;
 mod models;
 #[cfg(test)]
 mod tests;
+mod tombstones;
 
-pub use activity::SyncTombstone;
 pub use models::{
     PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,
     SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
@@ -17,6 +16,7 @@ pub use models::{
     SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord, SyncEntryState, SyncFeedSource,
 };
 use sqlx::SqlitePool;
+pub use tombstones::SyncTombstone;
 
 use super::WriteLock;
 

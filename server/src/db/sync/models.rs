@@ -7,7 +7,7 @@ use roche_core::{
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::activity::SyncTombstone;
+use super::tombstones::SyncTombstone;
 use crate::{
     db::{
         CollectionRole, ConsumptionStatus, ContentType, EntryIdentifier, EntryKind, FeedType,

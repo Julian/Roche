@@ -5,6 +5,7 @@ pub mod http;
 pub mod pdf_reflow;
 mod process;
 pub mod reader_html;
+pub mod retry;
 
 pub use html::{HtmlSanitizer, MAX_SUMMARY_CHARS};
 pub use http::{
@@ -14,6 +15,7 @@ pub use pdf_reflow::extract_reflowed_pdf_html;
 pub use reader_html::{
     estimate_html_reading_minutes, render_summary_paragraphs_html, sanitize_and_harden_reader_html,
 };
+pub use retry::{retry_async, retry_with_delays};
 pub use roche_core::{
     classify::{self, classify_url, is_valid_pdf_bytes, resolve_pdf_url},
     html::{dom as html_dom, policy as html_policy},

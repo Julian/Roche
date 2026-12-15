@@ -11,7 +11,6 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
     SyncRepo,
-    activity::SyncTombstone,
     models::{
         MAX_PEER_SYNC_PAGE_BYTES, MAX_SYNC_INLINE_HTML_BYTES, PeerSyncResponse,
         SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
@@ -20,6 +19,7 @@ use super::{
         SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord, SyncEntryState,
         SyncFeedSource,
     },
+    tombstones::SyncTombstone,
 };
 use crate::{
     db::{
