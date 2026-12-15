@@ -1,11 +1,26 @@
 #![allow(clippy::needless_pass_by_value)]
 
-use roche_core::boards::{
-    DiscussionLink, HackerNewsSection, ParsedHnItem, extract_discussions_from_metadata_json,
-    extract_discussions_with_hn_ids, extract_hn_item_id, hn_item_api_url, merge_discussion_lists,
-    merge_discussions_into_metadata_json, merge_discussions_json_array_strings,
-    parse_hn_item_json_with_fallback, parse_hn_story_ids_lenient,
+use roche_core::{
+    boards::{
+        BoardSourceSpec, BoardType, DiscussionLink, HackerNewsSection, ParsedHnItem,
+        extract_discussions_from_metadata_json, extract_discussions_with_hn_ids,
+        extract_hn_item_id, hn_item_api_url, merge_discussion_lists,
+        merge_discussions_into_metadata_json, merge_discussions_json_array_strings,
+        parse_hn_item_json_with_fallback, parse_hn_story_ids_lenient,
+    },
+    identity::deterministic_board_id,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiValidatedBoardSource {
+    pub adapter_type: String,
+    pub source_key: String,
+    pub source_url: String,
+    pub source_config_json: String,
+    pub default_title: String,
+    pub default_order_mode: String,
+    pub deterministic_board_id: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiDiscussionLink {
@@ -68,6 +83,31 @@ impl From<ParsedHnItem> for FfiParsedHnItem {
             item_type: item.item_type,
         }
     }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn board_validate_source_config(
+    adapter_type: String,
+    source_key: String,
+    source_url: Option<String>,
+    source_config_json: Option<String>,
+) -> Option<FfiValidatedBoardSource> {
+    let parsed_adapter = BoardType::parse_flexible(&adapter_type).ok()?;
+    let raw_url = source_url.as_deref().map_or("", str::trim);
+    let raw_cfg = source_config_json.as_deref().unwrap_or("");
+    let spec =
+        BoardSourceSpec::validate_config(parsed_adapter, &source_key, raw_url, raw_cfg).ok()?;
+    let det_id = deterministic_board_id(spec.adapter_type.as_str(), &spec.source_key);
+    Some(FfiValidatedBoardSource {
+        adapter_type: spec.adapter_type.as_str().to_owned(),
+        source_key: spec.source_key,
+        source_url: spec.source_url,
+        source_config_json: spec.source_config_json,
+        default_title: spec.default_title,
+        default_order_mode: spec.default_order_mode.as_str().to_owned(),
+        deterministic_board_id: det_id,
+    })
 }
 
 #[uniffi::export]
@@ -226,5 +266,34 @@ mod tests {
         let parsed_links = discussions_parse_from_metadata(with_disc);
         assert_eq!(parsed_links.len(), 1);
         assert_eq!(parsed_links[0].url, "https://news.ycombinator.com/item?id=42");
+
+        let validated = board_validate_source_config(
+            "hacker_news".to_owned(),
+            "ASK".to_owned(),
+            Some("https://news.ycombinator.com/ask".to_owned()),
+            Some(r#"{"section":"ask"}"#.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(validated.adapter_type, "hacker_news");
+        assert_eq!(validated.source_key, "ask");
+        assert_eq!(validated.source_url, "https://news.ycombinator.com/ask");
+        assert_eq!(validated.source_config_json, r#"{"section":"ask"}"#);
+        assert_eq!(validated.default_title, "Ask HN");
+        assert_eq!(validated.default_order_mode, "ranked");
+        assert_eq!(validated.deterministic_board_id, deterministic_board_id("hacker_news", "ask"));
+
+        assert_eq!(
+            board_validate_source_config(
+                "hacker_news".to_owned(),
+                "top".to_owned(),
+                Some("http://127.0.0.1/news".to_owned()),
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            board_validate_source_config("hacker_news".to_owned(), "top".to_owned(), None, None),
+            None
+        );
     }
 }

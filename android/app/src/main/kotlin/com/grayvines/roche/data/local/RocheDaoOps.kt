@@ -49,6 +49,7 @@ import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
+import com.grayvines.roche.core.maxHlc
 import com.grayvines.roche.core.mergeEntryMetadataJson
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.normalizeDoi
@@ -70,6 +71,7 @@ import com.grayvines.roche.model.sanitizePodcastFilter
 import com.grayvines.roche.model.sanitizePodcastMinDuration
 import com.grayvines.roche.model.sanitizePodcastPlaybackSpeed
 import com.grayvines.roche.model.sanitizePodcastSkipSeconds
+import uniffi.roche_core_ffi.crdtTombstoneBeatsRecord
 
 internal const val SQLITE_DELETE_CHUNK_SIZE = 500
 internal const val MAX_SQLITE_SUMMARY_CHARS = 16_384
@@ -2043,76 +2045,126 @@ internal suspend fun RocheDao.deleteItemPreservingHistory(
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
     hlcOverride: String? = null,
     preloadedSpecsById: Map<String, CollectionSpecEntity>? = null,
+    deletedAtIso: String? = null,
+    isSyncReplay: Boolean = false,
 ): Boolean {
     val entry = getEntryById(itemId) ?: return false
-    val isSyncable = !isLocalPdfUrl(entry.url)
-    val emitTombstones = recordTombstones && isSyncable
-    val nowIso = nowUtcIso()
-    val hlc = hlcOverride ?: PersistedHlcClock.tickInTx(this, nodeId)
-    val specsById = preloadedSpecsById ?: getAllCollectionSpecs().associateBy { it.collectionId }
-    if (detachWantQueues) {
-        detachWantMembershipsForItem(itemId, nowIso, hlc, emitTombstones, specsById)
-    }
-    if (entryHasCatalogHistory(itemId)) {
-        upsertEntry(entry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = emitTombstones))
-        val prevState = getEntryStateById(itemId)
-        val keepReadable = hasReadableListMembership(itemId, specsById)
-        upsertEntryState(
-            EntryStateEntity(
-                entryId = itemId,
-                inboxState = "none",
-                readAt = null,
-                progress = if (keepReadable) prevState?.progress ?: 0.0 else 0.0,
-                interactionUpdatedAt = nowIso,
-                updatedAt = nowIso,
-                isCachedOffline = keepReadable && prevState?.isCachedOffline == true,
-                hlc = hlc,
-                isLocalDirty =
-                    emitTombstones || recordTombstones && prevState?.isLocalDirty == true,
-            )
-        )
-        if (!keepReadable) {
-            deleteEntryContentById(itemId)
-        }
-        detachInboxOnlyMemberships(
-            itemId = itemId,
-            nowIso = nowIso,
-            hlc = hlc,
-            recordTombstones = emitTombstones,
-            detachTags = !keepReadable,
-            specsById = specsById,
-        )
+    val cleanHlcOverride = hlcOverride?.trim()?.takeIf { it.isNotEmpty() }
+    val syncHlc = if (isSyncReplay) cleanHlcOverride else null
+    val prevState = getEntryStateById(itemId)
+    return if (syncHlc != null && shouldSkipSyncedItemDelete(entry, prevState, syncHlc)) {
+        false
     } else {
-        detachInboxOnlyMemberships(
-            itemId = itemId,
-            nowIso = nowIso,
-            hlc = hlc,
-            recordTombstones = emitTombstones,
-            detachTags = true,
-            specsById = specsById,
-        )
+        val params =
+            PreservedItemDeleteParams(
+                nowIso = nowUtcIso(),
+                hlc = cleanHlcOverride ?: PersistedHlcClock.tickInTx(this, nodeId),
+                syncHlc = syncHlc,
+                deletedAtIso = deletedAtIso,
+                recordTombstones = recordTombstones,
+                emitTombstones = !isSyncReplay && recordTombstones && !isLocalPdfUrl(entry.url),
+                specsById =
+                    preloadedSpecsById ?: getAllCollectionSpecs().associateBy { it.collectionId },
+            )
+        applyItemDeleteInTx(entry, prevState, detachWantQueues, params)
+        true
+    }
+}
+
+private suspend fun RocheDao.applyItemDeleteInTx(
+    entry: EntryEntity,
+    prevState: EntryStateEntity?,
+    detachWantQueues: Boolean,
+    params: PreservedItemDeleteParams,
+) {
+    val itemId = entry.id
+    if (detachWantQueues) {
+        detachWantMembershipsForItem(itemId, params)
+    }
+    val hasNewerUpNext = params.syncHlc != null && hasNewerUpNextMembership(itemId, params.syncHlc)
+    val keepReadable = hasReadableListMembership(itemId, params.specsById) || hasNewerUpNext
+    if (keepReadable || entryHasCatalogHistory(itemId)) {
+        preserveDeletedItemHistory(entry, prevState, keepReadable, params)
+    } else {
+        if (params.syncHlc == null) {
+            detachInboxOnlyMemberships(itemId, detachTags = true, params = params)
+        }
         deleteEntryCascade(itemId)
     }
-    return true
+}
+
+private data class PreservedItemDeleteParams(
+    val nowIso: String,
+    val hlc: String,
+    val syncHlc: String?,
+    val deletedAtIso: String?,
+    val recordTombstones: Boolean,
+    val emitTombstones: Boolean,
+    val specsById: Map<String, CollectionSpecEntity>,
+)
+
+private fun shouldSkipSyncedItemDelete(
+    entry: EntryEntity,
+    prevState: EntryStateEntity?,
+    syncHlc: String,
+): Boolean =
+    !crdtTombstoneBeatsRecord(syncHlc, entry.hlc) ||
+        prevState != null && !crdtTombstoneBeatsRecord(syncHlc, prevState.hlc)
+
+private suspend fun RocheDao.hasNewerUpNextMembership(itemId: String, syncHlc: String): Boolean =
+    getCollectionEntriesForEntry(itemId).any { mem ->
+        mem.collectionId == UP_NEXT_COLLECTION_ID && compareHlc(mem.hlc, syncHlc) > 0
+    }
+
+private suspend fun RocheDao.preserveDeletedItemHistory(
+    entry: EntryEntity,
+    prevState: EntryStateEntity?,
+    keepReadable: Boolean,
+    params: PreservedItemDeleteParams,
+) {
+    val itemId = entry.id
+    upsertEntry(entry.copy(updatedAt = params.nowIso))
+    val interactionUpdatedAt =
+        params.deletedAtIso?.trim()?.takeIf { it.isNotEmpty() } ?: params.nowIso
+    val keepPrevDirty =
+        params.syncHlc == null && params.recordTombstones && prevState?.isLocalDirty == true
+    val stateDirty = params.emitTombstones || keepPrevDirty
+    upsertEntryState(
+        EntryStateEntity(
+            entryId = itemId,
+            inboxState = "none",
+            readAt = null,
+            progress = prevState?.progress ?: 0.0,
+            interactionUpdatedAt = interactionUpdatedAt,
+            updatedAt = params.nowIso,
+            isCachedOffline = keepReadable && prevState?.isCachedOffline == true,
+            hlc = maxHlc(prevState?.hlc, params.hlc),
+            isLocalDirty = stateDirty,
+        )
+    )
+    if (!keepReadable) {
+        deleteEntryContentById(itemId)
+    }
+    detachInboxOnlyMemberships(itemId, detachTags = !keepReadable, params = params)
 }
 
 private suspend fun RocheDao.detachWantMembershipsForItem(
     itemId: String,
-    nowIso: String,
-    hlc: String,
-    recordTombstones: Boolean,
-    specsById: Map<String, CollectionSpecEntity>,
+    params: PreservedItemDeleteParams,
 ) {
     for (mem in getCollectionEntriesForEntry(itemId)) {
-        val shouldDetach =
-            mem.collectionId == STARRED_COLLECTION_ID || specsById[mem.collectionId]?.role == "want"
-        if (shouldDetach) {
+        val isWantOrStarred =
+            mem.collectionId == STARRED_COLLECTION_ID ||
+                mem.collectionId == WANT_TO_READ_COLLECTION_ID ||
+                params.specsById[mem.collectionId]?.role == "want"
+        val beatsExisting = params.syncHlc == null || compareHlc(mem.hlc, params.syncHlc) <= 0
+        if (isWantOrStarred && beatsExisting) {
             deleteMemberWithTombstoneInTx(
                 collectionId = mem.collectionId,
                 entryId = itemId,
-                nowIso = nowIso,
-                hlc = hlc,
-                recordTombstone = recordTombstones,
+                nowIso = params.nowIso,
+                hlc = params.hlc,
+                recordTombstone = params.emitTombstones,
             )
         }
     }
@@ -2124,27 +2176,29 @@ private suspend fun RocheDao.hasReadableListMembership(
 ): Boolean =
     getCollectionEntriesForEntry(itemId).any { mem ->
         val role = specsById[mem.collectionId]?.role
-        role == "list" || role == "want"
+        val isReadableRole = role == "list" || role == "want"
+        val isReadableSystem =
+            mem.collectionId == WANT_TO_READ_COLLECTION_ID ||
+                mem.collectionId == STARRED_COLLECTION_ID
+        isReadableRole || isReadableSystem
     }
 
 private suspend fun RocheDao.detachInboxOnlyMemberships(
     itemId: String,
-    nowIso: String,
-    hlc: String,
-    recordTombstones: Boolean,
     detachTags: Boolean,
-    specsById: Map<String, CollectionSpecEntity>,
+    params: PreservedItemDeleteParams,
 ) {
     for (mem in getCollectionEntriesForEntry(itemId)) {
-        val role = specsById[mem.collectionId]?.role
+        val role = params.specsById[mem.collectionId]?.role
         val isInboxScoped = mem.collectionId == UP_NEXT_COLLECTION_ID || detachTags && role == "tag"
-        if (isInboxScoped) {
+        val beatsExisting = params.syncHlc == null || compareHlc(mem.hlc, params.syncHlc) <= 0
+        if (isInboxScoped && beatsExisting) {
             deleteMemberWithTombstoneInTx(
                 collectionId = mem.collectionId,
                 entryId = itemId,
-                nowIso = nowIso,
-                hlc = hlc,
-                recordTombstone = recordTombstones,
+                nowIso = params.nowIso,
+                hlc = params.hlc,
+                recordTombstone = params.emitTombstones,
             )
         }
     }
@@ -2155,7 +2209,10 @@ internal suspend fun RocheDao.deleteFeedPreservingHistory(
     recordTombstones: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
     hlcOverride: String? = null,
+    deletedAtIso: String? = null,
+    isSyncReplay: Boolean = false,
 ): List<String> {
+    val cleanHlcOverride = hlcOverride?.trim()?.takeIf { it.isNotEmpty() }
     val evictedItemIds = ArrayList<String>()
     val allSources = getAllFeedSources().map { it.collectionId }.toHashSet()
     val specsById = getAllCollectionSpecs().associateBy { it.collectionId }
@@ -2165,28 +2222,30 @@ internal suspend fun RocheDao.deleteFeedPreservingHistory(
         val keepInAnotherFeed = otherMemberships.any { other ->
             other.collectionId != feedId && other.collectionId in allSources
         }
-        deleteCollectionEntry(feedId, entryId)
-        if (!keepInAnotherFeed) {
-            evictedItemIds.add(entryId)
-            deleteItemPreservingHistory(
-                itemId = entryId,
-                recordTombstones = recordTombstones,
-                detachWantQueues = false,
-                nodeId = nodeId,
-                hlcOverride = hlcOverride,
-                preloadedSpecsById = specsById,
-            )
+        if (keepInAnotherFeed) {
+            deleteCollectionEntry(feedId, entryId)
+        } else {
+            val evicted =
+                deleteItemPreservingHistory(
+                    itemId = entryId,
+                    recordTombstones = recordTombstones,
+                    detachWantQueues = false,
+                    nodeId = nodeId,
+                    hlcOverride = cleanHlcOverride,
+                    preloadedSpecsById = specsById,
+                    deletedAtIso = deletedAtIso,
+                    isSyncReplay = isSyncReplay,
+                )
+            if (evicted) {
+                evictedItemIds.add(entryId)
+            }
         }
     }
     deleteFeedSourceById(feedId)
     val hasRemainingChildren = countCollectionEntries(feedId) > 0
     if (hasRemainingChildren || entryHasCatalogHistory(feedId)) {
         deleteCollectionSpec(feedId)
-        getEntryById(feedId)?.let { entry ->
-            val nowIso = nowUtcIso()
-            val hlc = hlcOverride ?: PersistedHlcClock.tickInTx(this, nodeId)
-            upsertEntry(entry.copy(updatedAt = nowIso, hlc = hlc))
-        }
+        getEntryById(feedId)?.let { entry -> upsertEntry(entry.copy(updatedAt = nowUtcIso())) }
     } else {
         deleteEntryCascade(feedId)
     }

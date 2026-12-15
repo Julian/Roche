@@ -3,9 +3,14 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use roche_core::{
     boards::{BOARD_STATE_GRACE_HOURS, BoardOrderMode},
-    crdt::{BoardItemStateSnapshot, lww_incoming_wins, resolve_merged_board_item_state},
-    hlc::{clamp_incoming_timestamp, clamp_incoming_timestamp_opt, resolve_or_synthesize_hlc},
-    hrw::normalize_consecutive_failures,
+    crdt::{
+        BoardItemStateSnapshot, PollTelemetrySnapshot, lww_incoming_wins,
+        resolve_merged_board_item_state, resolve_merged_poll_telemetry,
+    },
+    hlc::{
+        clamp_incoming_timestamp, clamp_incoming_timestamp_opt, compare_hlc,
+        resolve_or_synthesize_hlc,
+    },
     identity::{board_natural_key, deterministic_board_id},
 };
 use sqlx::SqliteConnection;
@@ -94,25 +99,14 @@ impl SyncRepo<'_> {
             if trimmed.is_empty() { spec.default_title.as_str() } else { trimmed }
         };
         let safe_interval = board.poll_interval.max(1);
-        let inc_last_polled = clamp_incoming_timestamp_opt(board.last_polled_at, ctx.now);
-        let inc_last_error =
-            board.last_error.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        let inc_last_error_by = inc_last_error.as_ref().and_then(|_| {
-            board
-                .last_error_by
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        });
-        let inc_last_polled_by = board
-            .last_polled_by
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let inc_failures =
-            normalize_consecutive_failures(inc_last_error.as_deref(), board.consecutive_failures);
+        let inc_telemetry = PollTelemetrySnapshot {
+            last_polled_at: clamp_incoming_timestamp_opt(board.last_polled_at, ctx.now),
+            last_polled_by: board.last_polled_by.clone(),
+            last_error: board.last_error.clone(),
+            last_error_by: board.last_error_by.clone(),
+            consecutive_failures: board.consecutive_failures,
+        }
+        .normalized();
 
         let existing: Option<ExistingBoardRow> = sqlx::query_as(
             "SELECT id, title, source_url, source_config_json, order_mode, poll_interval,
@@ -139,7 +133,9 @@ impl SyncRepo<'_> {
             board_id_remap.insert(det_id.clone(), ex.id.clone());
 
             // 1. Board Config: LWW by `hlc`
-            if lww_incoming_wins(&config_hlc, &ex.hlc) {
+            let config_wins = lww_incoming_wins(&config_hlc, &ex.hlc);
+            let unarchived = !ex.is_active && board.is_active;
+            if config_wins {
                 let changed = safe_title != ex.title
                     || spec.source_config_json != ex.source_config_json
                     || canon_source_url != ex.source_url
@@ -174,37 +170,41 @@ impl SyncRepo<'_> {
                 }
             }
 
-            // 2. Board Poll Telemetry: newer `last_polled_at` wins
-            let inc_telemetry_newer = match (inc_last_polled, ex.last_polled_at) {
-                (Some(inc_lp), Some(ex_lp)) => inc_lp > ex_lp,
-                (Some(_), None) => true,
-                (None, _) => false,
+            // 2. Board Poll Telemetry: shared CRDT merge (newer `last_polled_at` wins; remote
+            //    unarchive clears stale errors).
+            let ex_telemetry = PollTelemetrySnapshot {
+                last_polled_at: ex.last_polled_at,
+                last_polled_by: ex.last_polled_by,
+                last_error: ex.last_error,
+                last_error_by: ex.last_error_by,
+                consecutive_failures: ex.consecutive_failures,
             };
-            if inc_telemetry_newer {
-                let telemetry_changed = inc_last_polled != ex.last_polled_at
-                    || inc_last_polled_by != ex.last_polled_by
-                    || inc_last_error != ex.last_error
-                    || inc_last_error_by != ex.last_error_by
-                    || inc_failures != ex.consecutive_failures;
-                if telemetry_changed {
-                    sqlx::query(
-                        "UPDATE boards
-                         SET last_polled_at = ?,
-                             last_polled_by = ?,
-                             last_error = ?,
-                             last_error_by = ?,
-                             consecutive_failures = ?
-                         WHERE id = ?",
-                    )
-                    .bind(inc_last_polled)
-                    .bind(inc_last_polled_by.as_deref())
-                    .bind(inc_last_error.as_deref())
-                    .bind(inc_last_error_by.as_deref())
-                    .bind(inc_failures)
-                    .bind(&ex.id)
-                    .execute(&mut *conn)
-                    .await?;
-                }
+            let merged_telemetry = resolve_merged_poll_telemetry(
+                &ex_telemetry,
+                &inc_telemetry,
+                ctx.now,
+                config_wins,
+                false,
+                unarchived,
+            );
+            if merged_telemetry != ex_telemetry {
+                sqlx::query(
+                    "UPDATE boards
+                     SET last_polled_at = ?,
+                         last_polled_by = ?,
+                         last_error = ?,
+                         last_error_by = ?,
+                         consecutive_failures = ?
+                     WHERE id = ?",
+                )
+                .bind(merged_telemetry.last_polled_at)
+                .bind(merged_telemetry.last_polled_by.as_deref())
+                .bind(merged_telemetry.last_error.as_deref())
+                .bind(merged_telemetry.last_error_by.as_deref())
+                .bind(merged_telemetry.consecutive_failures)
+                .bind(&ex.id)
+                .execute(&mut *conn)
+                .await?;
             }
 
             (ex.id, ex.snapshot_hlc)
@@ -231,11 +231,11 @@ impl SyncRepo<'_> {
             .bind(board.order_mode)
             .bind(safe_interval)
             .bind(board.is_active)
-            .bind(inc_last_polled)
-            .bind(inc_last_polled_by.as_deref())
-            .bind(inc_last_error.as_deref())
-            .bind(inc_last_error_by.as_deref())
-            .bind(inc_failures)
+            .bind(inc_telemetry.last_polled_at)
+            .bind(inc_telemetry.last_polled_by.as_deref())
+            .bind(inc_telemetry.last_error.as_deref())
+            .bind(inc_telemetry.last_error_by.as_deref())
+            .bind(inc_telemetry.consecutive_failures)
             .bind(safe_created)
             .bind(safe_updated)
             .bind(&config_hlc)
@@ -288,8 +288,8 @@ impl SyncRepo<'_> {
                 .fetch_one(&mut *conn)
                 .await?;
 
-        let should_replace = lww_incoming_wins(&inc_snap_hlc, existing_snap_hlc)
-            || (inc_snap_hlc.as_str() == existing_snap_hlc && local_item_count == 0);
+        let snap_ord = compare_hlc(&inc_snap_hlc, existing_snap_hlc);
+        let should_replace = snap_ord.is_gt() || (snap_ord.is_eq() && local_item_count == 0);
         if !should_replace {
             return Ok(());
         }
@@ -916,5 +916,85 @@ mod tests {
         assert_eq!(resp.boards.len(), 1);
         assert_eq!(resp.boards[0].id, board.id);
         assert_eq!(resp.boards[0].snapshot_items.as_ref().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_remote_board_unarchive_clears_stale_poll_errors() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let t_old = now - chrono::Duration::minutes(20);
+        let t_new = now - chrono::Duration::minutes(2);
+        let board_id = deterministic_board_id("hacker_news", "ask");
+
+        // 1. Peer A pushes an archived board carrying stale poll error telemetry.
+        let req_archived = PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            boards: vec![SyncBoardRecord {
+                id: board_id.clone(),
+                adapter_type: BoardType::HackerNews,
+                source_key: "ask".to_owned(),
+                source_url: "https://news.ycombinator.com/ask".to_owned(),
+                source_config_json: r#"{"section":"ask"}"#.to_owned(),
+                title: "Ask HN".to_owned(),
+                order_mode: BoardOrderMode::Ranked,
+                poll_interval: 30,
+                is_active: false,
+                last_polled_at: Some(t_old),
+                last_polled_by: Some("peer-a".to_owned()),
+                last_error: Some("HTTP 503".to_owned()),
+                last_error_by: Some("peer-a".to_owned()),
+                consecutive_failures: 4,
+                snapshot_fetched_at: None,
+                snapshot_hlc: String::new(),
+                created_at: t_old,
+                updated_at: t_old,
+                hlc: "001795460400000-0000-peer-a".to_owned(),
+                snapshot_items: None,
+            }],
+            ..PeerSyncRequest::default()
+        };
+        let _ = db.sync().merge_peer_state(&req_archived).await.unwrap();
+        let archived = db.boards().get(&board_id).await.unwrap().unwrap();
+        assert!(!archived.is_active);
+        assert_eq!(archived.last_error.as_deref(), Some("HTTP 503"));
+        assert_eq!(archived.consecutive_failures, 4);
+
+        // 2. Peer B unarchives the board with a newer config HLC and no newer poll timestamp:
+        //    stale error columns must clear while preserving last_polled_at / last_polled_by.
+        let req_unarchive = PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            boards: vec![SyncBoardRecord {
+                id: board_id.clone(),
+                adapter_type: BoardType::HackerNews,
+                source_key: "ask".to_owned(),
+                source_url: "https://news.ycombinator.com/ask".to_owned(),
+                source_config_json: r#"{"section":"ask"}"#.to_owned(),
+                title: "Ask HN".to_owned(),
+                order_mode: BoardOrderMode::Ranked,
+                poll_interval: 30,
+                is_active: true,
+                last_polled_at: None,
+                last_polled_by: None,
+                last_error: None,
+                last_error_by: None,
+                consecutive_failures: 0,
+                snapshot_fetched_at: None,
+                snapshot_hlc: String::new(),
+                created_at: t_old,
+                updated_at: t_new,
+                hlc: "001795460900000-0000-peer-b".to_owned(),
+                snapshot_items: None,
+            }],
+            ..PeerSyncRequest::default()
+        };
+        let _ = db.sync().merge_peer_state(&req_unarchive).await.unwrap();
+
+        let unarchived = db.boards().get(&board_id).await.unwrap().unwrap();
+        assert!(unarchived.is_active);
+        assert_eq!(unarchived.last_polled_at, Some(t_old));
+        assert_eq!(unarchived.last_polled_by.as_deref(), Some("peer-a"));
+        assert!(unarchived.last_error.is_none());
+        assert!(unarchived.last_error_by.is_none());
+        assert_eq!(unarchived.consecutive_failures, 0);
     }
 }

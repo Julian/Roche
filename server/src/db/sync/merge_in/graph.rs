@@ -1,18 +1,21 @@
-use std::{cmp::Ordering, collections::HashSet};
+use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use roche_core::{
-    crdt::lww_incoming_wins,
+    crdt::{
+        CollectionEntryMergeSnapshot, EntryBibliographicSnapshot, GeneratorMergeSnapshot,
+        canonicalize_comparison_ordering, lww_incoming_wins, resolve_incoming_consumption_log_id,
+        resolve_merged_collection_entry, resolve_merged_entry_fields,
+        resolve_winning_generator_state,
+    },
     hlc::{
-        clamp_incoming_timestamp, clamp_incoming_timestamp_opt, clamp_incoming_upper_timestamp,
+        clamp_incoming_timestamp, clamp_incoming_upper_timestamp, compare_hlc,
         resolve_or_synthesize_hlc,
     },
     identity::{
         STARRED_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG,
-        canonical_ordering_json, collection_entry_natural_key,
-        deterministic_auto_consumption_log_id, deterministic_comparison_id,
-        deterministic_consumption_log_id, deterministic_system_collection_id,
-        is_protected_system_collection_id,
+        canonical_ordering_json, collection_entry_natural_key, deterministic_comparison_id,
+        deterministic_system_collection_id, is_protected_system_collection_id,
     },
 };
 use sqlx::SqliteConnection;
@@ -33,6 +36,22 @@ use crate::{
     },
     ranking::validate_ordering,
 };
+
+#[derive(sqlx::FromRow)]
+struct ExistingCollectionEntryRow {
+    kind: EntryKind,
+    title: String,
+    summary: Option<String>,
+    merged_into_id: Option<String>,
+    hlc: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct ExistingMembershipRow {
+    position: Option<f64>,
+    added_at: DateTime<Utc>,
+    hlc: String,
+}
 
 #[derive(sqlx::FromRow)]
 struct ExistingCollectionSpecRow {
@@ -106,20 +125,20 @@ impl SyncRepo<'_> {
             ctx.peer_id,
         );
 
-        let existing_entry: Option<(EntryKind, Option<String>, String)> =
-            sqlx::query_as("SELECT kind, merged_into_id, hlc FROM entries WHERE id = ?")
-                .bind(&target_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        if let Some((ex_kind, ex_merged, _)) = &existing_entry
-            && (*ex_kind != EntryKind::Collection || ex_merged.is_some())
+        let existing_entry: Option<ExistingCollectionEntryRow> = sqlx::query_as(
+            "SELECT kind, title, summary, merged_into_id, hlc FROM entries WHERE id = ?",
+        )
+        .bind(&target_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(ex) = &existing_entry
+            && (ex.kind != EntryKind::Collection || ex.merged_into_id.is_some())
         {
             return Ok(());
         }
         let is_protected = is_protected_system_collection_id(&target_id);
-        let incoming_wins = existing_entry
-            .as_ref()
-            .is_none_or(|(_, _, ex_hlc)| lww_incoming_wins(&entry_hlc, ex_hlc));
+        let incoming_wins =
+            existing_entry.as_ref().is_none_or(|ex| lww_incoming_wins(&entry_hlc, &ex.hlc));
 
         // Check `'entry'` tombstone before upserting manual collection
         if !is_protected
@@ -137,35 +156,59 @@ impl SyncRepo<'_> {
         let validated_color = HexColor::from_stored_tolerant(cs.color.as_deref());
         let clean_color = validated_color.as_ref().map(HexColor::as_str);
 
-        if is_protected {
+        if let Some(ex) = &existing_entry {
             // Protected collections (`Starred`, `Want to Read`, `Up Next`) keep immutable
-            // title/slug/role/visibility; only allow updating optional summary/color if empty.
-            if existing_entry.is_none() {
-                sqlx::query(
-                    "INSERT INTO entries (id, kind, title, summary, created_at, updated_at, hlc)
-                     VALUES (?, 'collection', ?, ?, ?, ?, ?)",
-                )
-                .bind(&target_id)
-                .bind(title)
-                .bind(prep.clean_summary.as_deref())
-                .bind(created)
-                .bind(ctx.now)
-                .bind(&entry_hlc)
-                .execute(&mut *tx)
-                .await?;
+            // title/slug/role/visibility.
+            if !is_protected {
+                let ex_snap = EntryBibliographicSnapshot {
+                    kind: EntryKind::Collection,
+                    title: ex.title.clone(),
+                    creators: Vec::new(),
+                    url: None,
+                    published_at: None,
+                    release_year: None,
+                    summary: ex.summary.clone(),
+                    thumbnail_url: None,
+                    edited_hlc: None,
+                    hlc: ex.hlc.clone(),
+                };
+                let inc_snap = EntryBibliographicSnapshot {
+                    kind: EntryKind::Collection,
+                    title: title.to_owned(),
+                    creators: Vec::new(),
+                    url: None,
+                    published_at: None,
+                    release_year: None,
+                    summary: prep.clean_summary.clone(),
+                    thumbnail_url: None,
+                    edited_hlc: None,
+                    hlc: entry_hlc.clone(),
+                };
+                let merged = resolve_merged_entry_fields(&ex_snap, &inc_snap, ctx.now, true);
+                if merged.title != ex.title || merged.summary != ex.summary || merged.hlc != ex.hlc
+                {
+                    sqlx::query(
+                        "UPDATE entries
+                         SET title = ?,
+                             summary = ?,
+                             updated_at = CASE WHEN ? THEN ? ELSE updated_at END,
+                             hlc = ?
+                         WHERE id = ?",
+                    )
+                    .bind(&merged.title)
+                    .bind(merged.summary.as_deref())
+                    .bind(incoming_wins)
+                    .bind(ctx.now)
+                    .bind(&merged.hlc)
+                    .bind(&target_id)
+                    .execute(&mut *tx)
+                    .await?;
+                }
             }
         } else {
             sqlx::query(
                 "INSERT INTO entries (id, kind, title, summary, created_at, updated_at, hlc)
-                 VALUES (?, 'collection', ?, ?, ?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET
-                     title = CASE WHEN excluded.hlc > entries.hlc THEN excluded.title ELSE entries.title END,
-                     summary = CASE
-                         WHEN excluded.hlc > entries.hlc THEN COALESCE(excluded.summary, entries.summary)
-                         ELSE COALESCE(entries.summary, excluded.summary)
-                     END,
-                     updated_at = CASE WHEN excluded.hlc > entries.hlc THEN excluded.updated_at ELSE entries.updated_at END,
-                     hlc = CASE WHEN excluded.hlc > entries.hlc THEN excluded.hlc ELSE entries.hlc END",
+                 VALUES (?, 'collection', ?, ?, ?, ?, ?)",
             )
             .bind(&target_id)
             .bind(title)
@@ -315,7 +358,7 @@ impl SyncRepo<'_> {
                 }
                 Some((None, dup_kind, dup_hlc)) => {
                     if (dup_kind == EntryKind::Collection) != (canon_kind == EntryKind::Collection)
-                        || entry_hlc.as_str() < dup_hlc.as_str()
+                        || compare_hlc(&entry_hlc, &dup_hlc).is_lt()
                     {
                         continue;
                     }
@@ -393,34 +436,69 @@ impl SyncRepo<'_> {
                 continue;
             }
 
+            let inc_snap = CollectionEntryMergeSnapshot {
+                position: ce.position,
+                added_at: safe_added_at,
+                hlc: ce_hlc,
+            };
+            Self::upsert_merged_collection_entry_in_tx(
+                tx.conn(),
+                &col_id,
+                &entry_id,
+                &inc_snap,
+                ctx.now,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn upsert_merged_collection_entry_in_tx(
+        conn: &mut SqliteConnection,
+        col_id: &str,
+        entry_id: &str,
+        inc_snap: &CollectionEntryMergeSnapshot,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let existing: Option<ExistingMembershipRow> = sqlx::query_as(
+            "SELECT position, added_at, hlc
+             FROM collection_entries
+             WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(col_id)
+        .bind(entry_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let ex_snap = existing.as_ref().map(|ex| CollectionEntryMergeSnapshot {
+            position: ex.position,
+            added_at: ex.added_at,
+            hlc: ex.hlc.clone(),
+        });
+        let outcome = resolve_merged_collection_entry(ex_snap.as_ref(), inc_snap, now);
+        if existing.is_none() {
             sqlx::query(
                 "INSERT INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
-                 VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT(collection_id, entry_id) DO UPDATE SET
-                     position = CASE
-                         WHEN excluded.hlc >= collection_entries.hlc
-                         THEN COALESCE(excluded.position, collection_entries.position)
-                         ELSE collection_entries.position
-                     END,
-                     added_at = CASE
-                         WHEN excluded.hlc > collection_entries.hlc THEN excluded.added_at
-                         ELSE collection_entries.added_at
-                     END,
-                     hlc = CASE
-                         WHEN excluded.hlc > collection_entries.hlc THEN excluded.hlc
-                         ELSE collection_entries.hlc
-                     END
-                 WHERE excluded.hlc > collection_entries.hlc
-                    OR (excluded.hlc = collection_entries.hlc
-                        AND excluded.position IS NOT NULL
-                        AND excluded.position IS NOT collection_entries.position)",
+                 VALUES (?, ?, ?, ?, ?)",
             )
-            .bind(&col_id)
-            .bind(&entry_id)
-            .bind(ce.position)
-            .bind(safe_added_at)
-            .bind(&ce_hlc)
-            .execute(tx.conn())
+            .bind(col_id)
+            .bind(entry_id)
+            .bind(outcome.state.position)
+            .bind(outcome.state.added_at)
+            .bind(&outcome.state.hlc)
+            .execute(&mut *conn)
+            .await?;
+        } else if outcome.changed {
+            sqlx::query(
+                "UPDATE collection_entries
+                 SET position = ?, added_at = ?, hlc = ?
+                 WHERE collection_id = ? AND entry_id = ?",
+            )
+            .bind(outcome.state.position)
+            .bind(outcome.state.added_at)
+            .bind(&outcome.state.hlc)
+            .bind(col_id)
+            .bind(entry_id)
+            .execute(&mut *conn)
             .await?;
         }
         Ok(())
@@ -453,33 +531,18 @@ impl SyncRepo<'_> {
             ctx.peer_id,
         );
 
-        let trimmed_id = log.id.trim();
-        let is_auto_id = log.status == ConsumptionStatus::Consumed
-            && (trimmed_id == deterministic_auto_consumption_log_id(raw_ent)
-                || trimmed_id == deterministic_auto_consumption_log_id(&entry_id));
-        let resolved_log_id = if is_auto_id {
-            deterministic_auto_consumption_log_id(&entry_id)
-        } else if trimmed_id.is_empty()
-            || (raw_ent != entry_id
-                && trimmed_id
-                    == deterministic_consumption_log_id(
-                        raw_ent,
-                        log.ts.timestamp_millis(),
-                        log.status.as_str(),
-                    ))
-        {
-            deterministic_consumption_log_id(
-                &entry_id,
-                log.ts.timestamp_millis(),
-                log.status.as_str(),
-            )
-        } else {
-            trimmed_id.to_owned()
-        };
+        let resolved_id = resolve_incoming_consumption_log_id(
+            &log.id,
+            raw_ent,
+            &entry_id,
+            log.ts.timestamp_millis(),
+            log.status.as_str(),
+        );
+        let tomb_keys: Vec<&str> = resolved_id.tombstone_keys.iter().map(String::as_str).collect();
         if Self::check_and_clear_any_tombstone_in_tx(
             tx.conn(),
             ActivityEntityType::ConsumptionLog,
-            &[trimmed_id, &resolved_log_id],
+            &tomb_keys,
             &log_hlc,
         )
         .await?
@@ -490,7 +553,7 @@ impl SyncRepo<'_> {
         let safe_log_ts = clamp_incoming_upper_timestamp(log.ts, ctx.now);
         Self::upsert_synced_consumption_log_in_tx(
             tx,
-            &resolved_log_id,
+            &resolved_id.log_id,
             &entry_id,
             log,
             safe_log_ts,
@@ -578,28 +641,13 @@ impl SyncRepo<'_> {
                 None => None,
             };
 
-            let mut seen = HashSet::new();
-            let mut resolved_groups = Vec::with_capacity(comp.ordering.len());
-            let mut missing_entry = false;
-            for group in &comp.ordering {
-                let mut g_out = Vec::new();
-                for raw_id in group {
-                    let Some(canon) = ctx.id_resolver.resolve_live_in_tx(tx, raw_id).await? else {
-                        missing_entry = true;
-                        break;
-                    };
-                    if seen.insert(canon.clone()) {
-                        g_out.push(canon);
-                    }
-                }
-                if missing_entry {
-                    break;
-                }
-                if !g_out.is_empty() {
-                    resolved_groups.push(g_out);
-                }
-            }
-            if missing_entry || validate_ordering(&resolved_groups).is_err() {
+            let Some(redirects) =
+                Self::resolve_comparison_redirects_in_tx(tx, &comp.ordering, ctx).await?
+            else {
+                continue;
+            };
+            let resolved_groups = canonicalize_comparison_ordering(&comp.ordering, &redirects);
+            if validate_ordering(&resolved_groups).is_err() {
                 continue;
             }
 
@@ -654,6 +702,30 @@ impl SyncRepo<'_> {
             .await?;
         }
         Ok(())
+    }
+
+    async fn resolve_comparison_redirects_in_tx(
+        tx: &mut SqliteConnection,
+        ordering: &[Vec<String>],
+        ctx: &MergeContext<'_>,
+    ) -> Result<Option<HashMap<String, String>>> {
+        let mut redirects = HashMap::new();
+        for group in ordering {
+            for raw_id in group {
+                let trimmed = raw_id.trim();
+                if trimmed.is_empty() {
+                    return Ok(None);
+                }
+                if redirects.contains_key(trimmed) {
+                    continue;
+                }
+                let Some(canon) = ctx.id_resolver.resolve_live_in_tx(tx, trimmed).await? else {
+                    return Ok(None);
+                };
+                redirects.insert(trimmed.to_owned(), canon);
+            }
+        }
+        Ok(Some(redirects))
     }
 
     pub(super) async fn merge_incoming_generators_in_tx(
@@ -721,16 +793,42 @@ impl SyncRepo<'_> {
             .filter(|s| !s.is_empty())
             .map(|eid| ctx.id_resolver.mapped(eid).to_owned());
 
-        let mut target = choose_winning_generator_state(
-            local_gen.as_ref(),
-            inc,
-            mapped_inc_entry,
-            inc_hlc,
-            ctx.now,
-        );
+        let local_snap = local_gen.as_ref().map(|local| GeneratorMergeSnapshot {
+            enabled: local.enabled,
+            current_entry_id: local.current_entry_id.clone(),
+            drawn_at: local.drawn_at,
+            updated_at: local.updated_at,
+            hlc: local.hlc.clone(),
+        });
+        let inc_snap = GeneratorMergeSnapshot {
+            enabled: inc.enabled,
+            current_entry_id: mapped_inc_entry,
+            drawn_at: inc.drawn_at,
+            updated_at: inc.updated_at,
+            hlc: inc_hlc,
+        };
+        let outcome = resolve_winning_generator_state(local_snap.as_ref(), &inc_snap, ctx.now);
+        let mut target = GeneratorTargetState {
+            enabled: outcome.state.enabled,
+            current_entry_id: outcome.state.current_entry_id,
+            drawn_at: outcome.state.drawn_at,
+            updated_at: outcome.state.updated_at,
+            hlc: outcome.state.hlc,
+            local_won_conflict: outcome.local_won_conflict,
+        };
         Self::reconcile_generator_target_in_tx(tx, &col_id, &mut target, ctx.now).await?;
+        Self::persist_generator_target_in_tx(tx, &col_id, local_gen.as_ref(), &target, ctx.now)
+            .await
+    }
 
-        let needs_upsert = local_gen.as_ref().is_none_or(|local| {
+    async fn persist_generator_target_in_tx(
+        tx: &mut WriteTx<'_>,
+        col_id: &str,
+        local_gen: Option<&ExistingGeneratorRow>,
+        target: &GeneratorTargetState,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let needs_upsert = local_gen.is_none_or(|local| {
             target.enabled != local.enabled
                 || target.current_entry_id != local.current_entry_id
                 || target.drawn_at != local.drawn_at
@@ -749,7 +847,7 @@ impl SyncRepo<'_> {
                      updated_at = excluded.updated_at,
                      hlc = excluded.hlc",
             )
-            .bind(&col_id)
+            .bind(col_id)
             .bind(target.enabled)
             .bind(target.current_entry_id.as_deref())
             .bind(target.drawn_at)
@@ -762,16 +860,16 @@ impl SyncRepo<'_> {
             // `collection_generators_sync_seq_au` trigger advances `sync_seq` and echoes the
             // winning local draw back to the stale peer without mutating `sync_clock` directly or
             // altering `hlc`.
-            let bumped_updated_at = local_gen.as_ref().map_or(ctx.now, |local| {
-                if ctx.now > local.updated_at {
-                    ctx.now
+            let bumped_updated_at = local_gen.map_or(now, |local| {
+                if now > local.updated_at {
+                    now
                 } else {
                     local.updated_at + chrono::Duration::milliseconds(1)
                 }
             });
             sqlx::query("UPDATE collection_generators SET updated_at = ? WHERE collection_id = ?")
                 .bind(bumped_updated_at)
-                .bind(&col_id)
+                .bind(col_id)
                 .execute(tx.conn())
                 .await?;
         }
@@ -881,56 +979,5 @@ impl SyncRepo<'_> {
             }
         }
         Ok(())
-    }
-}
-
-fn choose_winning_generator_state(
-    local_gen: Option<&ExistingGeneratorRow>,
-    inc: &SyncCollectionGeneratorRecord,
-    mapped_inc_entry: Option<String>,
-    inc_hlc: String,
-    now: DateTime<Utc>,
-) -> GeneratorTargetState {
-    let safe_drawn_at = clamp_incoming_timestamp_opt(inc.drawn_at, now);
-    let safe_updated_at = clamp_incoming_timestamp(inc.updated_at, now);
-    match local_gen {
-        None => GeneratorTargetState {
-            enabled: inc.enabled,
-            current_entry_id: mapped_inc_entry,
-            drawn_at: safe_drawn_at,
-            updated_at: safe_updated_at,
-            hlc: inc_hlc,
-            local_won_conflict: false,
-        },
-        Some(local) => match inc_hlc.as_str().cmp(local.hlc.as_str()) {
-            Ordering::Greater => GeneratorTargetState {
-                enabled: inc.enabled,
-                current_entry_id: mapped_inc_entry,
-                drawn_at: safe_drawn_at,
-                updated_at: safe_updated_at,
-                hlc: inc_hlc,
-                local_won_conflict: false,
-            },
-            Ordering::Equal => GeneratorTargetState {
-                enabled: local.enabled,
-                current_entry_id: local.current_entry_id.clone(),
-                drawn_at: local.drawn_at,
-                updated_at: local.updated_at,
-                hlc: local.hlc.clone(),
-                local_won_conflict: false,
-            },
-            Ordering::Less => {
-                let differs =
-                    inc.enabled != local.enabled || mapped_inc_entry != local.current_entry_id;
-                GeneratorTargetState {
-                    enabled: local.enabled,
-                    current_entry_id: local.current_entry_id.clone(),
-                    drawn_at: local.drawn_at,
-                    updated_at: local.updated_at,
-                    hlc: local.hlc.clone(),
-                    local_won_conflict: differs,
-                }
-            }
-        },
     }
 }

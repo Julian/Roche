@@ -590,7 +590,7 @@ async fn assert_expected_graph_and_tombstones(
 #[tokio::test]
 async fn test_cross_stack_peer_sync_merge_scenarios() {
     let scenarios = load_server_vectors().peer_sync_merge_scenarios;
-    assert!(scenarios.len() >= 10);
+    assert!(scenarios.len() >= 13);
 
     for scenario in scenarios {
         let db = Db::connect("sqlite::memory:").await.unwrap();

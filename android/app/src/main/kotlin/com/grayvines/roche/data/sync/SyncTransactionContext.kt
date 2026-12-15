@@ -2,19 +2,22 @@ package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.compareHlc
-import com.grayvines.roche.core.isLocalPollNewer
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.resolveOrSynthesizeHlc
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.FeedSourceEntity
+import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
 import java.util.Locale
+import uniffi.roche_core_ffi.FfiPollTelemetrySnapshot
+import uniffi.roche_core_ffi.crdtResolveMergedPollTelemetry
 import uniffi.roche_core_ffi.crdtTombstoneBeatsRecord
 
 private const val KNOWN_ID_BIND_CHUNK_SIZE = 450
+private const val MAX_MERGE_REDIRECT_HOPS = 16
 
 /**
  * Per-transaction shared cache and helper context for incoming peer-sync reconciliation.
@@ -214,6 +217,32 @@ internal class SyncTransactionContext(
         verifiedMissingIds.remove(entryId)
     }
 
+    suspend fun followMergedId(entryId: String): String? {
+        var current = entryId.trim()
+        if (current.isEmpty()) return null
+        val visited = HashSet<String>()
+        var result: String? = null
+        var hops = 0
+        while (result == null && hops < MAX_MERGE_REDIRECT_HOPS && visited.add(current)) {
+            val row = dao.getEntryById(current) ?: break
+            val next = row.mergedIntoId?.trim()?.takeIf { it.isNotEmpty() }
+            if (next == null) {
+                result = row.id
+            } else {
+                current = next
+                hops++
+            }
+        }
+        return result
+    }
+
+    suspend fun resolveRedirectOrSelf(redirects: MergeRedirectIndex, rawId: String): String {
+        val clean = rawId.trim()
+        if (clean.isEmpty()) return ""
+        val remapped = redirects.resolve(clean).ifBlank { clean }
+        return followMergedId(remapped) ?: remapped
+    }
+
     suspend fun resolveKnownEntryIds(candidates: Collection<String>): Set<String> {
         val toQuery =
             candidates
@@ -300,34 +329,41 @@ internal fun PollTelemetrySnapshot.normalized(): PollTelemetrySnapshot =
         consecutiveFailures = consecutiveFailures,
     )
 
+internal fun PollTelemetrySnapshot.toFfiPollTelemetrySnapshot(): FfiPollTelemetrySnapshot =
+    FfiPollTelemetrySnapshot(
+        lastPolledAt = lastPolledAt,
+        lastPolledBy = lastPolledBy,
+        lastError = lastError,
+        lastErrorBy = lastErrorBy,
+        consecutiveFailures = consecutiveFailures,
+    )
+
+internal fun FfiPollTelemetrySnapshot.toDomainPollTelemetry(): PollTelemetrySnapshot =
+    PollTelemetrySnapshot(
+        lastPolledAt = lastPolledAt,
+        lastPolledBy = lastPolledBy,
+        lastError = lastError,
+        lastErrorBy = lastErrorBy,
+        consecutiveFailures = consecutiveFailures,
+    )
+
 internal fun mergeSameSourcePollTelemetry(
     existing: PollTelemetrySnapshot,
     incoming: PollTelemetrySnapshot,
     configWins: Boolean,
     existingIsActive: Boolean,
     incomingIsActive: Boolean,
-): PollTelemetrySnapshot {
-    val existingNorm = existing.normalized()
-    val incomingNorm = incoming.normalized()
-    val localPollNewer = isLocalPollNewer(existingNorm.lastPolledAt, incomingNorm.lastPolledAt)
-    val incomingPollNewer = isLocalPollNewer(incomingNorm.lastPolledAt, existingNorm.lastPolledAt)
-    val localPollWins = localPollNewer || !incomingPollNewer && !configWins
-    val lastPolledAt = if (localPollWins) existingNorm.lastPolledAt else incomingNorm.lastPolledAt
-    val lastPolledBy = if (localPollWins) existingNorm.lastPolledBy else incomingNorm.lastPolledBy
-    val isRemoteUnarchive =
-        !incomingPollNewer && configWins && !existingIsActive && incomingIsActive
-    if (isRemoteUnarchive && incomingNorm.lastError == null) {
-        return PollTelemetrySnapshot(lastPolledAt, lastPolledBy, null, null, 0)
-    }
-    val winner = if (localPollWins) existingNorm else incomingNorm
-    return PollTelemetrySnapshot(
-        lastPolledAt = lastPolledAt,
-        lastPolledBy = lastPolledBy,
-        lastError = winner.lastError,
-        lastErrorBy = winner.lastErrorBy,
-        consecutiveFailures = winner.consecutiveFailures,
-    )
-}
+    nowMs: Long = System.currentTimeMillis(),
+): PollTelemetrySnapshot =
+    crdtResolveMergedPollTelemetry(
+            existing = existing.toFfiPollTelemetrySnapshot(),
+            incoming = incoming.toFfiPollTelemetrySnapshot(),
+            nowMs = nowMs,
+            configWins = configWins,
+            urlChanged = false,
+            unarchived = !existingIsActive && incomingIsActive,
+        )
+        .toDomainPollTelemetry()
 
 internal fun sameOptionalTimestamp(a: String?, b: String?): Boolean {
     val cleanA = a?.trim()?.takeIf { it.isNotEmpty() }

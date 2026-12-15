@@ -1,21 +1,28 @@
 // UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
 #![allow(clippy::needless_pass_by_value)]
 
-use std::cmp::Ordering;
+use std::{cmp::Ordering, collections::HashMap};
 
 use chrono::{DateTime, Utc};
 use roche_core::{
     crdt::{
-        BoardItemStateSnapshot, EntryStateSnapshot, extract_entry_edited_hlc, is_entry_user_edited,
+        BoardItemStateSnapshot, CollectionEntryMergeSnapshot, EditMergeAuthority,
+        EntryBibliographicSnapshot, EntryStateSnapshot, FeedTitleMergeInput,
+        GeneratorMergeSnapshot, PollTelemetrySnapshot, canonicalize_comparison_ordering,
+        compute_merged_entry_title, extract_entry_edited_hlc, is_editable_ident_scheme,
+        is_entry_user_edited, is_pure_inbox_record, is_reserved_sync_ident_scheme,
         merge_entry_metadata_json, merge_entry_state_for_duplicate_fold,
-        normalize_incoming_entry_state, pick_richer_text, resolve_merged_board_item_state,
-        resolve_merged_entry_state, rewrite_ordering_after_merge, should_incoming_win_hlc,
+        normalize_incoming_entry_state, pick_richer_text, resolve_edit_merge_authority,
+        resolve_incoming_consumption_log_id, resolve_merged_board_item_state,
+        resolve_merged_collection_entry, resolve_merged_entry_fields, resolve_merged_entry_state,
+        resolve_merged_feed_source_title, resolve_merged_poll_telemetry,
+        resolve_winning_generator_state, rewrite_ordering_after_merge, should_incoming_win_hlc,
         stamp_entry_edited_hlc, tombstone_beats_record,
     },
-    domain::InboxState,
+    domain::{EntryKind, InboxState},
     hlc::{
-        HlcClock, HlcTimestamp, clamp_incoming_timestamp, compare_hlc, max_hlc,
-        resolve_or_synthesize_hlc_ms, sanitize_hlc_node_id,
+        HlcClock, HlcTimestamp, clamp_incoming_timestamp, clamp_incoming_upper_timestamp,
+        compare_hlc, max_hlc, resolve_or_synthesize_hlc_ms, sanitize_hlc_node_id,
     },
     hrw::{
         DEFAULT_ONLINE_PEER_WEIGHT, FeedPollState, NetworkTier, PeerNode,
@@ -110,6 +117,121 @@ pub struct FfiEntryStateSnapshot {
     pub progress: f64,
     pub interaction_updated_at: Option<String>,
     pub hlc: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiEditMergeAuthority {
+    IncomingEdit,
+    ExistingEdit,
+    Unedited,
+}
+
+impl From<EditMergeAuthority> for FfiEditMergeAuthority {
+    fn from(authority: EditMergeAuthority) -> Self {
+        match authority {
+            EditMergeAuthority::IncomingEdit => Self::IncomingEdit,
+            EditMergeAuthority::ExistingEdit => Self::ExistingEdit,
+            EditMergeAuthority::Unedited => Self::Unedited,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiEntryBibliographicSnapshot {
+    pub kind: String,
+    pub title: String,
+    pub creators: Vec<String>,
+    pub url: Option<String>,
+    pub published_at: Option<String>,
+    pub release_year: Option<i32>,
+    pub summary: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub edited_hlc: Option<String>,
+    pub hlc: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiMergedEntryFields {
+    pub authority: FfiEditMergeAuthority,
+    pub kind: String,
+    pub title: String,
+    pub creators: Vec<String>,
+    pub url: Option<String>,
+    pub published_at: Option<String>,
+    pub release_year: Option<i32>,
+    pub summary: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub edited_hlc: Option<String>,
+    pub hlc: String,
+    pub metadata_incoming_wins: bool,
+    pub content_incoming_wins: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPollTelemetrySnapshot {
+    pub last_polled_at: Option<String>,
+    pub last_polled_by: Option<String>,
+    pub last_error: Option<String>,
+    pub last_error_by: Option<String>,
+    pub consecutive_failures: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiFeedTitleMergeInput {
+    pub existing_feed_title: Option<String>,
+    pub existing_entry_title: Option<String>,
+    pub existing_feed_url: String,
+    pub incoming_feed_title: Option<String>,
+    pub incoming_entry_title: Option<String>,
+    pub incoming_feed_url: String,
+    pub target_feed_url: String,
+    pub config_wins: bool,
+    pub url_changed: bool,
+    pub deferred_url_collision: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiFeedTitleMergeOutcome {
+    pub feed_title: Option<String>,
+    pub title: String,
+    pub needs_heal_hlc_bump: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiResolvedConsumptionLogId {
+    pub log_id: String,
+    pub auto_log_id: String,
+    pub is_auto_log: bool,
+    pub tombstone_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiGeneratorMergeSnapshot {
+    pub enabled: bool,
+    pub current_entry_id: Option<String>,
+    pub drawn_at: Option<String>,
+    pub updated_at: String,
+    pub hlc: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiGeneratorMergeOutcome {
+    pub state: FfiGeneratorMergeSnapshot,
+    pub incoming_won: bool,
+    pub local_won_conflict: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiCollectionEntryMergeSnapshot {
+    pub position: Option<f64>,
+    pub added_at: String,
+    pub hlc: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiCollectionEntryMergeOutcome {
+    pub state: FfiCollectionEntryMergeSnapshot,
+    pub changed: bool,
 }
 
 fn epoch_secs_to_utc(secs: i64) -> DateTime<Utc> {
@@ -294,6 +416,33 @@ pub fn hlc_resolve_or_synthesize(
 #[must_use]
 pub fn hlc_clamp_incoming_timestamp_iso(raw_iso: Option<String>, now_ms: i64) -> Option<String> {
     raw_iso.and_then(|iso| clamp_timestamp_iso(&iso, now_ms))
+}
+
+fn clamp_upper_timestamp_iso(raw_iso: &str, now_ms: i64) -> Option<String> {
+    let clean = raw_iso.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let Ok(parsed) = DateTime::parse_from_rfc3339(clean) else {
+        return Some(clean.to_owned());
+    };
+    let parsed_utc = parsed.with_timezone(&Utc);
+    let now = epoch_millis_to_utc(now_ms);
+    let clamped = clamp_incoming_upper_timestamp(parsed_utc, now);
+    if clamped == parsed_utc {
+        Some(clean.to_owned())
+    } else {
+        Some(clamped.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn hlc_clamp_incoming_upper_timestamp_iso(
+    raw_iso: Option<String>,
+    now_ms: i64,
+) -> Option<String> {
+    raw_iso.and_then(|iso| clamp_upper_timestamp_iso(&iso, now_ms))
 }
 
 // --- HRW Peer Consensus & Cooperative Polling ---
@@ -785,6 +934,382 @@ pub fn metadata_merge_entry_json(
     merge_entry_metadata_json(fallback, incoming_val.as_ref(), incoming_wins)
 }
 
+#[uniffi::export]
+#[must_use]
+pub fn crdt_compute_merged_entry_title(
+    existing_title: String,
+    existing_url: Option<String>,
+    incoming_url: Option<String>,
+    target_kind: String,
+    incoming_title: String,
+    incoming_newer: bool,
+) -> String {
+    let kind = EntryKind::parse_flexible(&target_kind).unwrap_or(EntryKind::Article);
+    compute_merged_entry_title(
+        &existing_title,
+        existing_url.as_deref(),
+        incoming_url.as_deref(),
+        kind,
+        &incoming_title,
+        incoming_newer,
+    )
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn crdt_resolve_edit_merge_authority(
+    existing_edited_hlc: Option<String>,
+    incoming_edited_hlc: Option<String>,
+) -> FfiEditMergeAuthority {
+    resolve_edit_merge_authority(existing_edited_hlc.as_deref(), incoming_edited_hlc.as_deref())
+        .into()
+}
+
+fn extract_year_prefix(raw: Option<&str>) -> Option<i32> {
+    raw.and_then(|s| {
+        let bytes = s.as_bytes();
+        if bytes.len() < 4 || !bytes[..4].iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        if bytes.get(4).is_some_and(|&b| b != b'-') {
+            return None;
+        }
+        s[..4].parse::<i32>().ok().filter(|&y| (1..=9999).contains(&y))
+    })
+}
+
+fn parse_published_at_utc(raw: Option<&str>) -> Option<DateTime<Utc>> {
+    let clean = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    if let Some(dt) = parse_rfc3339_utc(clean) {
+        return Some(dt);
+    }
+    if clean.len() == 10
+        && let Ok(date) = chrono::NaiveDate::parse_from_str(clean, "%Y-%m-%d")
+    {
+        return date.and_hms_opt(0, 0, 0).map(|naive| naive.and_utc());
+    }
+    None
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn crdt_resolve_merged_entry_fields(
+    existing: FfiEntryBibliographicSnapshot,
+    incoming: FfiEntryBibliographicSnapshot,
+    now_ms: i64,
+    local_dirty: bool,
+) -> FfiMergedEntryFields {
+    let now = epoch_millis_to_utc(now_ms);
+    let ex_pub_raw = existing.published_at.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let inc_pub_raw = incoming.published_at.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let ex_pub_parsed = parse_published_at_utc(ex_pub_raw);
+    let inc_pub_parsed = parse_published_at_utc(inc_pub_raw);
+
+    let ex_core = EntryBibliographicSnapshot {
+        kind: EntryKind::parse_flexible(&existing.kind).unwrap_or(EntryKind::Article),
+        title: existing.title,
+        creators: existing.creators,
+        url: existing.url,
+        published_at: ex_pub_parsed,
+        release_year: existing.release_year,
+        summary: existing.summary,
+        thumbnail_url: existing.thumbnail_url,
+        edited_hlc: existing.edited_hlc,
+        hlc: existing.hlc,
+    };
+    let inc_core = EntryBibliographicSnapshot {
+        kind: EntryKind::parse_flexible(&incoming.kind).unwrap_or(EntryKind::Article),
+        title: incoming.title,
+        creators: incoming.creators,
+        url: incoming.url,
+        published_at: inc_pub_parsed,
+        release_year: incoming.release_year,
+        summary: incoming.summary,
+        thumbnail_url: incoming.thumbnail_url,
+        edited_hlc: incoming.edited_hlc,
+        hlc: incoming.hlc,
+    };
+    let merged = resolve_merged_entry_fields(&ex_core, &inc_core, now, local_dirty);
+
+    let published_at = match merged.authority {
+        EditMergeAuthority::IncomingEdit => merged.published_at.map_or_else(
+            || inc_pub_raw.map(str::to_owned),
+            |dt| Some(format_preserving_iso(dt, &[(inc_pub_parsed, inc_pub_raw)])),
+        ),
+        EditMergeAuthority::ExistingEdit => merged.published_at.map_or_else(
+            || ex_pub_raw.map(str::to_owned),
+            |dt| Some(format_preserving_iso(dt, &[(ex_pub_parsed, ex_pub_raw)])),
+        ),
+        EditMergeAuthority::Unedited => {
+            if ex_pub_raw.is_some() {
+                ex_pub_parsed.map_or_else(
+                    || ex_pub_raw.map(str::to_owned),
+                    |dt| Some(format_preserving_iso(dt, &[(ex_pub_parsed, ex_pub_raw)])),
+                )
+            } else {
+                merged.published_at.map_or_else(
+                    || inc_pub_raw.map(str::to_owned),
+                    |dt| Some(format_preserving_iso(dt, &[(inc_pub_parsed, inc_pub_raw)])),
+                )
+            }
+        }
+    };
+    let release_year = if merged.authority == EditMergeAuthority::IncomingEdit {
+        merged.release_year.or_else(|| extract_year_prefix(inc_pub_raw))
+    } else {
+        merged.release_year
+    };
+
+    FfiMergedEntryFields {
+        authority: merged.authority.into(),
+        kind: merged.kind.as_str().to_owned(),
+        title: merged.title,
+        creators: merged.creators,
+        url: merged.url,
+        published_at,
+        release_year,
+        summary: merged.summary,
+        thumbnail_url: merged.thumbnail_url,
+        edited_hlc: merged.edited_hlc,
+        hlc: merged.hlc,
+        metadata_incoming_wins: merged.metadata_incoming_wins,
+        content_incoming_wins: merged.content_incoming_wins,
+    }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn crdt_resolve_merged_poll_telemetry(
+    existing: FfiPollTelemetrySnapshot,
+    incoming: FfiPollTelemetrySnapshot,
+    now_ms: i64,
+    config_wins: bool,
+    url_changed: bool,
+    unarchived: bool,
+) -> FfiPollTelemetrySnapshot {
+    let now = epoch_millis_to_utc(now_ms);
+    let ex_lp = parse_rfc3339_utc_opt(existing.last_polled_at.as_deref());
+    let inc_lp = parse_rfc3339_utc_opt(incoming.last_polled_at.as_deref());
+    let ex_core = PollTelemetrySnapshot {
+        last_polled_at: ex_lp,
+        last_polled_by: existing.last_polled_by,
+        last_error: existing.last_error,
+        last_error_by: existing.last_error_by,
+        consecutive_failures: i64::from(existing.consecutive_failures),
+    };
+    let inc_core = PollTelemetrySnapshot {
+        last_polled_at: inc_lp,
+        last_polled_by: incoming.last_polled_by,
+        last_error: incoming.last_error,
+        last_error_by: incoming.last_error_by,
+        consecutive_failures: i64::from(incoming.consecutive_failures),
+    };
+    let merged = resolve_merged_poll_telemetry(
+        &ex_core,
+        &inc_core,
+        now,
+        config_wins,
+        url_changed,
+        unarchived,
+    );
+    let last_polled_at = merged.last_polled_at.map(|dt| {
+        format_preserving_iso(
+            dt,
+            &[
+                (ex_lp, existing.last_polled_at.as_deref()),
+                (inc_lp, incoming.last_polled_at.as_deref()),
+            ],
+        )
+    });
+    let consecutive_failures =
+        i32::try_from(merged.consecutive_failures.clamp(0, i64::from(i32::MAX))).unwrap_or(0);
+    FfiPollTelemetrySnapshot {
+        last_polled_at,
+        last_polled_by: merged.last_polled_by,
+        last_error: merged.last_error,
+        last_error_by: merged.last_error_by,
+        consecutive_failures,
+    }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn crdt_resolve_merged_feed_source_title(
+    input: FfiFeedTitleMergeInput,
+) -> FfiFeedTitleMergeOutcome {
+    let out = resolve_merged_feed_source_title(&FeedTitleMergeInput {
+        existing_feed_title: input.existing_feed_title,
+        existing_entry_title: input.existing_entry_title,
+        existing_feed_url: input.existing_feed_url,
+        incoming_feed_title: input.incoming_feed_title,
+        incoming_entry_title: input.incoming_entry_title,
+        incoming_feed_url: input.incoming_feed_url,
+        target_feed_url: input.target_feed_url,
+        config_wins: input.config_wins,
+        url_changed: input.url_changed,
+        deferred_url_collision: input.deferred_url_collision,
+    });
+    FfiFeedTitleMergeOutcome {
+        feed_title: out.feed_title,
+        title: out.title,
+        needs_heal_hlc_bump: out.needs_heal_hlc_bump,
+    }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn crdt_resolve_incoming_consumption_log_id(
+    raw_log_id: String,
+    raw_entry_id: String,
+    resolved_entry_id: String,
+    ts_ms: i64,
+    status: String,
+) -> FfiResolvedConsumptionLogId {
+    let resolved = resolve_incoming_consumption_log_id(
+        &raw_log_id,
+        &raw_entry_id,
+        &resolved_entry_id,
+        ts_ms,
+        &status,
+    );
+    FfiResolvedConsumptionLogId {
+        log_id: resolved.log_id,
+        auto_log_id: resolved.auto_log_id,
+        is_auto_log: resolved.is_auto_log,
+        tombstone_keys: resolved.tombstone_keys,
+    }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn crdt_resolve_winning_generator_state(
+    existing: Option<FfiGeneratorMergeSnapshot>,
+    incoming: FfiGeneratorMergeSnapshot,
+    now_ms: i64,
+) -> FfiGeneratorMergeOutcome {
+    let now = epoch_millis_to_utc(now_ms);
+    let inc_drawn = parse_rfc3339_utc_opt(incoming.drawn_at.as_deref());
+    let inc_updated = parse_rfc3339_utc(&incoming.updated_at);
+    let inc_core = GeneratorMergeSnapshot {
+        enabled: incoming.enabled,
+        current_entry_id: incoming.current_entry_id,
+        drawn_at: inc_drawn,
+        updated_at: inc_updated.unwrap_or(now),
+        hlc: incoming.hlc,
+    };
+
+    let ex_parsed = existing.as_ref().map(|ex| {
+        (ex, parse_rfc3339_utc_opt(ex.drawn_at.as_deref()), parse_rfc3339_utc(&ex.updated_at))
+    });
+    let ex_core = ex_parsed.as_ref().map(|(ex, drawn, updated)| GeneratorMergeSnapshot {
+        enabled: ex.enabled,
+        current_entry_id: ex.current_entry_id.clone(),
+        drawn_at: *drawn,
+        updated_at: updated.unwrap_or(now),
+        hlc: ex.hlc.clone(),
+    });
+    let outcome = resolve_winning_generator_state(ex_core.as_ref(), &inc_core, now);
+
+    let (ex_drawn_opt, ex_drawn_raw, ex_upd_opt, ex_upd_raw) = ex_parsed
+        .map_or((None, None, None, None), |(ex, d, u)| {
+            (d, ex.drawn_at.as_deref(), u, Some(ex.updated_at.as_str()))
+        });
+    let drawn_at = outcome.state.drawn_at.map(|dt| {
+        format_preserving_iso(
+            dt,
+            &[(ex_drawn_opt, ex_drawn_raw), (inc_drawn, incoming.drawn_at.as_deref())],
+        )
+    });
+    let updated_at = format_preserving_iso(
+        outcome.state.updated_at,
+        &[(ex_upd_opt, ex_upd_raw), (inc_updated, Some(incoming.updated_at.as_str()))],
+    );
+    FfiGeneratorMergeOutcome {
+        state: FfiGeneratorMergeSnapshot {
+            enabled: outcome.state.enabled,
+            current_entry_id: outcome.state.current_entry_id,
+            drawn_at,
+            updated_at,
+            hlc: outcome.state.hlc,
+        },
+        incoming_won: outcome.incoming_won,
+        local_won_conflict: outcome.local_won_conflict,
+    }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn crdt_resolve_merged_collection_entry(
+    existing: Option<FfiCollectionEntryMergeSnapshot>,
+    incoming: FfiCollectionEntryMergeSnapshot,
+    now_ms: i64,
+) -> FfiCollectionEntryMergeOutcome {
+    let now = epoch_millis_to_utc(now_ms);
+    let inc_added = parse_rfc3339_utc(&incoming.added_at);
+    let inc_core = CollectionEntryMergeSnapshot {
+        position: incoming.position,
+        added_at: inc_added.unwrap_or(now),
+        hlc: incoming.hlc,
+    };
+    let ex_parsed = existing.as_ref().map(|ex| (ex, parse_rfc3339_utc(&ex.added_at)));
+    let ex_core = ex_parsed.as_ref().map(|(ex, added)| CollectionEntryMergeSnapshot {
+        position: ex.position,
+        added_at: added.unwrap_or(now),
+        hlc: ex.hlc.clone(),
+    });
+    let outcome = resolve_merged_collection_entry(ex_core.as_ref(), &inc_core, now);
+    let (ex_added_opt, ex_added_raw) =
+        ex_parsed.map_or((None, None), |(ex, a)| (a, Some(ex.added_at.as_str())));
+    let added_at = format_preserving_iso(
+        outcome.state.added_at,
+        &[(ex_added_opt, ex_added_raw), (inc_added, Some(incoming.added_at.as_str()))],
+    );
+    FfiCollectionEntryMergeOutcome {
+        state: FfiCollectionEntryMergeSnapshot {
+            position: outcome.state.position,
+            added_at,
+            hlc: outcome.state.hlc,
+        },
+        changed: outcome.changed,
+    }
+}
+
+#[uniffi::export]
+#[must_use]
+#[allow(clippy::implicit_hasher)]
+pub fn crdt_canonicalize_comparison_ordering(
+    ordering: Vec<Vec<String>>,
+    redirects: HashMap<String, String>,
+) -> Vec<Vec<String>> {
+    canonicalize_comparison_ordering(&ordering, &redirects)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn crdt_is_reserved_sync_ident_scheme(scheme: String) -> bool {
+    is_reserved_sync_ident_scheme(&scheme)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn crdt_is_editable_ident_scheme(scheme: String) -> bool {
+    is_editable_ident_scheme(&scheme)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn crdt_is_pure_inbox_record(
+    kind: String,
+    release_year: Option<i32>,
+    metadata_keys: Vec<String>,
+    ident_schemes: Vec<String>,
+) -> bool {
+    let Ok(parsed_kind) = EntryKind::parse_flexible(&kind) else {
+        return false;
+    };
+    is_pure_inbox_record(parsed_kind, release_year, &metadata_keys, &ident_schemes)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -1075,5 +1600,250 @@ mod tests {
             );
             assert_eq!(res.hlc, existing.hlc);
         }
+    }
+
+    #[test]
+    fn ffi_new_crdt_and_upper_timestamp_exports_roundtrip() {
+        let now_ms = 1_780_315_200_000_i64; // 2026-06-01T12:00:00Z
+        assert_eq!(
+            hlc_clamp_incoming_upper_timestamp_iso(Some(s("1920-05-01T00:00:00Z")), now_ms)
+                .as_deref(),
+            Some("1920-05-01T00:00:00Z")
+        );
+        assert_eq!(
+            hlc_clamp_incoming_upper_timestamp_iso(Some(s("2099-01-01T00:00:00Z")), now_ms)
+                .as_deref(),
+            Some("2026-06-01T13:00:00.000Z")
+        );
+        assert_eq!(hlc_clamp_incoming_upper_timestamp_iso(Some(s("  ")), now_ms), None);
+        assert_eq!(hlc_clamp_incoming_upper_timestamp_iso(None, now_ms), None);
+
+        assert_eq!(
+            crdt_compute_merged_entry_title(
+                s("subnlogn.pdf"),
+                Some(s("https://example.org/subnlogn.pdf")),
+                None,
+                s("paper"),
+                s("Fast Multiplication"),
+                false,
+            ),
+            "Fast Multiplication"
+        );
+        assert_eq!(
+            crdt_resolve_edit_merge_authority(
+                Some(s("001780315200000-0001-a")),
+                Some(s("001780316000000-0000-b")),
+            ),
+            FfiEditMergeAuthority::IncomingEdit
+        );
+
+        let merged_entry = crdt_resolve_merged_entry_fields(
+            FfiEntryBibliographicSnapshot {
+                kind: s("paper"),
+                title: s("draft.pdf"),
+                creators: vec![s("Alice")],
+                url: Some(s("https://example.org/draft.pdf")),
+                published_at: Some(s("2025-05-01")),
+                release_year: Some(2025),
+                summary: Some(s("Longer existing summary text")),
+                thumbnail_url: None,
+                edited_hlc: None,
+                hlc: s("001780316000000-0000-a"),
+            },
+            FfiEntryBibliographicSnapshot {
+                kind: s("paper"),
+                title: s("Real Paper Title"),
+                creators: vec![s("   ")],
+                url: Some(s("https://example.org/draft.pdf")),
+                published_at: Some(s("2026-01-01T00:00:00Z")),
+                release_year: Some(2026),
+                summary: Some(s("Short")),
+                thumbnail_url: Some(s("https://cdn.example.org/thumb.jpg")),
+                edited_hlc: None,
+                hlc: s("001780315000000-0000-b"),
+            },
+            now_ms,
+            true,
+        );
+        assert_eq!(merged_entry.title, "Real Paper Title");
+        assert_eq!(merged_entry.creators, vec![s("Alice")]);
+        assert_eq!(merged_entry.published_at.as_deref(), Some("2025-05-01"));
+        assert_eq!(
+            merged_entry.thumbnail_url.as_deref(),
+            Some("https://cdn.example.org/thumb.jpg")
+        );
+    }
+
+    #[test]
+    fn ffi_poll_telemetry_export_roundtrip() {
+        let now_ms = 1_780_315_200_000_i64; // 2026-06-01T12:00:00Z
+        let tel = crdt_resolve_merged_poll_telemetry(
+            FfiPollTelemetrySnapshot {
+                last_polled_at: Some(s("2026-06-01T10:00:00Z")),
+                last_polled_by: Some(s("server")),
+                last_error: Some(s("HTTP 500")),
+                last_error_by: Some(s("server")),
+                consecutive_failures: 2,
+            },
+            FfiPollTelemetrySnapshot {
+                last_polled_at: Some(s("2026-06-01T09:00:00Z")),
+                last_polled_by: Some(s("android")),
+                last_error: None,
+                last_error_by: None,
+                consecutive_failures: 0,
+            },
+            now_ms,
+            true,
+            false,
+            true,
+        );
+        assert_eq!(tel.last_polled_at.as_deref(), Some("2026-06-01T10:00:00Z"));
+        assert_eq!(tel.last_error, None);
+        assert_eq!(tel.consecutive_failures, 0);
+    }
+
+    #[test]
+    fn ffi_feed_title_log_id_generator_membership_and_scheme_exports_roundtrip() {
+        let now_ms = 1_780_315_200_000_i64; // 2026-06-01T12:00:00Z
+        let title_out = crdt_resolve_merged_feed_source_title(FfiFeedTitleMergeInput {
+            existing_feed_title: Some(s("youtube.com")),
+            existing_entry_title: Some(s("youtube.com")),
+            existing_feed_url: s(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw",
+            ),
+            incoming_feed_title: Some(s("3Blue1Brown")),
+            incoming_entry_title: Some(s("3Blue1Brown")),
+            incoming_feed_url: s(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw",
+            ),
+            target_feed_url: s(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw",
+            ),
+            config_wins: false,
+            url_changed: false,
+            deferred_url_collision: false,
+        });
+        assert_eq!(title_out.title, "3Blue1Brown");
+        assert!(title_out.needs_heal_hlc_bump);
+
+        let log_res = crdt_resolve_incoming_consumption_log_id(
+            roche_core::identity::deterministic_auto_consumption_log_id("dup"),
+            s("dup"),
+            s("canon"),
+            1_748_772_300_000,
+            s("consumed"),
+        );
+        assert!(log_res.is_auto_log);
+        assert_eq!(
+            log_res.log_id,
+            roche_core::identity::deterministic_auto_consumption_log_id("canon")
+        );
+        assert_eq!(log_res.tombstone_keys.len(), 2);
+
+        let gen_out = crdt_resolve_winning_generator_state(
+            None,
+            FfiGeneratorMergeSnapshot {
+                enabled: true,
+                current_entry_id: Some(s("book-1")),
+                drawn_at: Some(s("2026-06-01T11:00:00Z")),
+                updated_at: s("2026-06-01T11:00:00Z"),
+                hlc: s("001780315200000-0001-a"),
+            },
+            now_ms,
+        );
+        assert!(gen_out.incoming_won);
+        assert_eq!(gen_out.state.drawn_at.as_deref(), Some("2026-06-01T11:00:00Z"));
+
+        let ce_out = crdt_resolve_merged_collection_entry(
+            Some(FfiCollectionEntryMergeSnapshot {
+                position: None,
+                added_at: s("2026-06-01T10:00:00Z"),
+                hlc: s("001780315200000-0001-a"),
+            }),
+            FfiCollectionEntryMergeSnapshot {
+                position: Some(3.5),
+                added_at: s("2026-06-01T11:00:00Z"),
+                hlc: s("001780315200000-0001-a"),
+            },
+            now_ms,
+        );
+        assert!(ce_out.changed);
+        assert!(ce_out.state.position.is_some_and(|p| (p - 3.5).abs() <= f64::EPSILON));
+
+        assert_eq!(
+            crdt_canonicalize_comparison_ordering(
+                vec![vec![s(" dup "), s("b")], vec![s("canon")]],
+                HashMap::from([(s("dup"), s("canon"))]),
+            ),
+            vec![vec![s("canon"), s("b")]]
+        );
+        assert!(crdt_is_reserved_sync_ident_scheme(s("feed-url")));
+        assert!(crdt_is_editable_ident_scheme(s("DOI")));
+        assert!(crdt_is_pure_inbox_record(
+            s("article"),
+            None,
+            vec![s("discussions")],
+            vec![s("URL")]
+        ));
+        assert!(!crdt_is_pure_inbox_record(
+            s("article"),
+            Some(2024),
+            vec![s("discussions")],
+            vec![s("URL")]
+        ));
+        assert!(!crdt_is_pure_inbox_record(s("book"), None, vec![], vec![s("url")]));
+    }
+
+    #[test]
+    fn ffi_date_only_published_at_clamping_and_year_prefix() {
+        let now_ms = 1_780_315_200_000_i64; // 2026-06-01T12:00:00Z
+        assert_eq!(extract_year_prefix(Some("2025")), Some(2025));
+        assert_eq!(extract_year_prefix(Some("2025-05-01")), Some(2025));
+        assert_eq!(extract_year_prefix(Some("20250501")), None);
+        assert_eq!(extract_year_prefix(Some("2025x")), None);
+
+        let base = FfiEntryBibliographicSnapshot {
+            kind: s("book"),
+            title: s("Book"),
+            creators: vec![],
+            url: None,
+            published_at: None,
+            release_year: None,
+            summary: None,
+            thumbnail_url: None,
+            edited_hlc: None,
+            hlc: s("001780315000000-0000-a"),
+        };
+        let valid_date_edit = FfiEntryBibliographicSnapshot {
+            published_at: Some(s("2025-05-01")),
+            edited_hlc: Some(s("001780316000000-0000-b")),
+            hlc: s("001780316000000-0000-b"),
+            ..base.clone()
+        };
+        let res_valid =
+            crdt_resolve_merged_entry_fields(base.clone(), valid_date_edit, now_ms, true);
+        assert_eq!(res_valid.published_at.as_deref(), Some("2025-05-01"));
+        assert_eq!(res_valid.release_year, Some(2025));
+
+        let future_date_edit = FfiEntryBibliographicSnapshot {
+            published_at: Some(s("2099-05-01")),
+            edited_hlc: Some(s("001780316000000-0000-b")),
+            hlc: s("001780316000000-0000-b"),
+            ..base.clone()
+        };
+        let res_clamped =
+            crdt_resolve_merged_entry_fields(base.clone(), future_date_edit, now_ms, true);
+        assert_eq!(res_clamped.published_at.as_deref(), Some("2026-06-01T13:00:00.000Z"));
+        assert_eq!(res_clamped.release_year, Some(2026));
+
+        let non_hyphen_edit = FfiEntryBibliographicSnapshot {
+            published_at: Some(s("20250501")),
+            edited_hlc: Some(s("001780316000000-0000-b")),
+            hlc: s("001780316000000-0000-b"),
+            ..base.clone()
+        };
+        let res_bad_prefix = crdt_resolve_merged_entry_fields(base, non_hyphen_edit, now_ms, true);
+        assert_eq!(res_bad_prefix.published_at.as_deref(), Some("20250501"));
+        assert_eq!(res_bad_prefix.release_year, None);
     }
 }

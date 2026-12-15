@@ -1,13 +1,24 @@
-use std::{cmp::Ordering, collections::HashSet};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+};
 
-use chrono::{DateTime, SubsecRound, Utc};
+use chrono::{DateTime, Datelike, SubsecRound, Utc};
 
 use crate::{
     boards::merge_discussions_json_arrays,
     document_meta::is_placeholder_entry_title,
     domain::{EntryKind, InboxState},
-    hlc::{clamp_incoming_timestamp, clamp_incoming_timestamp_opt, compare_hlc},
-    identity_norm::strip_album_edition_suffix,
+    feeds::{
+        is_placeholder_feed_title, is_sync_placeholder_feed_title, is_url_placeholder_feed_title,
+    },
+    hlc::{
+        clamp_incoming_timestamp, clamp_incoming_timestamp_opt, clamp_incoming_upper_timestamp,
+        compare_hlc, max_hlc,
+    },
+    hrw::normalize_consecutive_failures,
+    identity::{deterministic_auto_consumption_log_id, deterministic_consumption_log_id},
+    identity_norm::{normalize_identifier_scheme, strip_album_edition_suffix},
 };
 
 /// Standard strict Last-Write-Wins (LWW) HLC comparison.
@@ -192,24 +203,889 @@ pub fn compute_merged_entry_title(
     final_title: &str,
     inc_newer: bool,
 ) -> String {
-    let ex_is_url_placeholder = is_placeholder_entry_title(existing_title, existing_url)
-        || is_placeholder_entry_title(existing_title, inc_url);
-    let inc_is_url_placeholder = is_placeholder_entry_title(final_title, inc_url)
-        || is_placeholder_entry_title(final_title, existing_url);
-    if (ex_is_url_placeholder || (inc_newer && !inc_is_url_placeholder)) && !final_title.is_empty()
+    let clean_inc = final_title.trim();
+    if clean_inc.is_empty() {
+        return existing_title.to_owned();
+    }
+    let clean_ex = existing_title.trim();
+    if clean_ex.is_empty() {
+        return clean_inc.to_owned();
+    }
+    let ex_is_url_placeholder = is_placeholder_entry_title(clean_ex, existing_url)
+        || is_placeholder_entry_title(clean_ex, inc_url);
+    let inc_is_url_placeholder = is_placeholder_entry_title(clean_inc, inc_url)
+        || is_placeholder_entry_title(clean_inc, existing_url);
+    if ex_is_url_placeholder && !inc_is_url_placeholder {
+        return clean_inc.to_owned();
+    }
+    if inc_is_url_placeholder && !ex_is_url_placeholder {
+        return existing_title.to_owned();
+    }
+    if target_kind == EntryKind::Album {
+        let cur_stripped = strip_album_edition_suffix(clean_ex);
+        let inc_stripped = strip_album_edition_suffix(clean_inc);
+        let ex_has_suffix = clean_ex.len() > cur_stripped.len();
+        let inc_has_suffix = clean_inc.len() > inc_stripped.len();
+        if ex_has_suffix != inc_has_suffix
+            && cur_stripped.to_lowercase() == inc_stripped.to_lowercase()
+        {
+            return if inc_has_suffix { existing_title.to_owned() } else { clean_inc.to_owned() };
+        }
+    }
+    if inc_newer { clean_inc.to_owned() } else { existing_title.to_owned() }
+}
+
+/// Authority governing bibliographic field merges when explicit user edits (`edited_hlc`) exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditMergeAuthority {
+    /// Incoming carries a strictly newer `edited_hlc` (or an `edited_hlc` where existing has none)
+    /// and exercises full LWW authority over editable bibliographic fields.
+    IncomingEdit,
+    /// Existing carries an equal or newer `edited_hlc` and protects curated bibliographic fields.
+    ExistingEdit,
+    /// Neither side carries an `edited_hlc`; standard unedited CRDT heuristics apply.
+    Unedited,
+}
+
+/// Resolves bibliographic [`EditMergeAuthority`] using canonical [`compare_hlc`] ordering.
+///
+/// Equal `edited_hlc` timestamps resolve to [`EditMergeAuthority::ExistingEdit`] so idempotent
+/// re-syncs preserve curated fields and never revert to unedited heuristics.
+#[must_use]
+pub fn resolve_edit_merge_authority(
+    existing_edited_hlc: Option<&str>,
+    incoming_edited_hlc: Option<&str>,
+) -> EditMergeAuthority {
+    let ex = existing_edited_hlc.map(str::trim).filter(|s| !s.is_empty());
+    let inc = incoming_edited_hlc.map(str::trim).filter(|s| !s.is_empty());
+    match (ex, inc) {
+        (Some(ex_e), Some(inc_e)) => {
+            if compare_hlc(inc_e, ex_e).is_gt() {
+                EditMergeAuthority::IncomingEdit
+            } else {
+                EditMergeAuthority::ExistingEdit
+            }
+        }
+        (None, Some(_)) => EditMergeAuthority::IncomingEdit,
+        (Some(_), None) => EditMergeAuthority::ExistingEdit,
+        (None, None) => EditMergeAuthority::Unedited,
+    }
+}
+
+/// Pure value representation of an entry's bibliographic fields for CRDT merging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryBibliographicSnapshot {
+    pub kind: EntryKind,
+    pub title: String,
+    pub creators: Vec<String>,
+    pub url: Option<String>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub release_year: Option<i32>,
+    pub summary: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub edited_hlc: Option<String>,
+    pub hlc: String,
+}
+
+/// Merged bibliographic entry fields and LWW authority flags produced by
+/// [`resolve_merged_entry_fields`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedEntryFields {
+    pub authority: EditMergeAuthority,
+    pub kind: EntryKind,
+    pub title: String,
+    pub creators: Vec<String>,
+    pub url: Option<String>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub release_year: Option<i32>,
+    pub summary: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub edited_hlc: Option<String>,
+    pub hlc: String,
+    pub metadata_incoming_wins: bool,
+    pub content_incoming_wins: bool,
+}
+
+fn clean_opt_string(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+fn clean_creators_list(creators: &[String]) -> Vec<String> {
+    creators
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn merge_edited_hlc(existing: Option<&str>, incoming: Option<&str>) -> Option<String> {
+    let ex = existing.map(str::trim).filter(|s| !s.is_empty());
+    let inc = incoming.map(str::trim).filter(|s| !s.is_empty());
+    match (ex, inc) {
+        (Some(a), Some(b)) => Some(max_hlc(a, b).to_owned()),
+        (Some(a), None) => Some(a.to_owned()),
+        (None, Some(b)) => Some(b.to_owned()),
+        (None, None) => None,
+    }
+}
+
+struct ResolvedBibliographicParts {
+    kind: EntryKind,
+    title: String,
+    creators: Vec<String>,
+    url: Option<String>,
+    published_at: Option<DateTime<Utc>>,
+    release_year: Option<i32>,
+    summary: Option<String>,
+    thumbnail_url: Option<String>,
+}
+
+fn resolve_unedited_entry_fields(
+    existing: &EntryBibliographicSnapshot,
+    incoming: &EntryBibliographicSnapshot,
+    clamped_published: Option<DateTime<Utc>>,
+    inc_newer: bool,
+) -> ResolvedBibliographicParts {
+    let is_collection = existing.kind == EntryKind::Collection;
+    let next_kind = if is_collection || incoming.kind == EntryKind::Collection {
+        existing.kind
+    } else if inc_newer && existing.kind.is_reader_openable() && incoming.kind.is_reader_openable()
     {
-        final_title.to_owned()
-    } else if target_kind == EntryKind::Album {
-        let cur_stripped = strip_album_edition_suffix(existing_title);
-        let inc_stripped = strip_album_edition_suffix(final_title);
-        if existing_title.len() > cur_stripped.len() && final_title.len() == inc_stripped.len() {
-            final_title.to_owned()
+        incoming.kind
+    } else {
+        existing.kind
+    };
+
+    let clean_inc_title = incoming.title.trim();
+    let clean_ex_url = clean_opt_string(existing.url.as_deref());
+    let clean_inc_url = clean_opt_string(incoming.url.as_deref());
+    let next_title = if is_collection {
+        if inc_newer && !clean_inc_title.is_empty() {
+            clean_inc_title.to_owned()
         } else {
-            existing_title.to_owned()
+            existing.title.clone()
         }
     } else {
-        existing_title.to_owned()
+        compute_merged_entry_title(
+            &existing.title,
+            clean_ex_url.as_deref(),
+            clean_inc_url.as_deref(),
+            next_kind,
+            clean_inc_title,
+            inc_newer,
+        )
+    };
+
+    let clean_ex_creators = clean_creators_list(&existing.creators);
+    let clean_inc_creators = clean_creators_list(&incoming.creators);
+    let next_creators =
+        if (clean_ex_creators.is_empty() || inc_newer) && !clean_inc_creators.is_empty() {
+            clean_inc_creators
+        } else {
+            clean_ex_creators
+        };
+
+    let next_url = if inc_newer && clean_inc_url.is_some() {
+        clean_inc_url
+    } else {
+        clean_ex_url.or(clean_inc_url)
+    };
+
+    let next_published = existing.published_at.or(clamped_published);
+    let next_year = if inc_newer && incoming.release_year.is_some() {
+        incoming.release_year
+    } else {
+        existing.release_year.or(incoming.release_year)
+    };
+
+    let clean_inc_summary = clean_opt_string(incoming.summary.as_deref());
+    let next_summary = if is_collection {
+        let ex_nonblank =
+            existing.summary.as_deref().filter(|s| !s.trim().is_empty()).map(str::to_owned);
+        if inc_newer {
+            clean_inc_summary.or(ex_nonblank)
+        } else {
+            ex_nonblank.or(clean_inc_summary)
+        }
+    } else {
+        pick_richer_text(existing.summary.as_deref(), clean_inc_summary.as_deref())
+            .map(str::to_owned)
+    };
+
+    let clean_ex_thumb = clean_opt_string(existing.thumbnail_url.as_deref());
+    let clean_inc_thumb = clean_opt_string(incoming.thumbnail_url.as_deref());
+    let next_thumb = clean_ex_thumb.or(clean_inc_thumb);
+
+    ResolvedBibliographicParts {
+        kind: next_kind,
+        title: next_title,
+        creators: next_creators,
+        url: next_url,
+        published_at: next_published,
+        release_year: next_year,
+        summary: next_summary,
+        thumbnail_url: next_thumb,
     }
+}
+
+/// Pure CRDT merge for entry bibliographic fields unifying explicit user-edit LWW
+/// ([`EditMergeAuthority`]) with unedited placeholder/backfill/richer-text rules.
+///
+/// Pass `local_dirty = true` on server or dirty Android rows for strict `incoming > existing` LWW,
+/// or `local_dirty = false` on clean Android rows to accept same-HLC server echoes.
+#[must_use]
+pub fn resolve_merged_entry_fields(
+    existing: &EntryBibliographicSnapshot,
+    incoming: &EntryBibliographicSnapshot,
+    now: DateTime<Utc>,
+    local_dirty: bool,
+) -> MergedEntryFields {
+    let inc_newer = should_incoming_win_hlc(&incoming.hlc, Some(&existing.hlc), local_dirty);
+    let authority = resolve_edit_merge_authority(
+        existing.edited_hlc.as_deref(),
+        incoming.edited_hlc.as_deref(),
+    );
+    let clamped_published = incoming.published_at.map(|ts| clamp_incoming_upper_timestamp(ts, now));
+
+    let parts = match authority {
+        EditMergeAuthority::IncomingEdit => {
+            let next_kind = if existing.kind != EntryKind::Collection
+                && incoming.kind != EntryKind::Collection
+            {
+                incoming.kind
+            } else {
+                existing.kind
+            };
+            let clean_inc_title = incoming.title.trim();
+            let next_title = if clean_inc_title.is_empty() {
+                existing.title.clone()
+            } else {
+                clean_inc_title.to_owned()
+            };
+            let next_year = incoming.release_year.or_else(|| clamped_published.map(|dt| dt.year()));
+            let next_thumb = clean_opt_string(incoming.thumbnail_url.as_deref())
+                .or_else(|| clean_opt_string(existing.thumbnail_url.as_deref()));
+            ResolvedBibliographicParts {
+                kind: next_kind,
+                title: next_title,
+                creators: clean_creators_list(&incoming.creators),
+                url: clean_opt_string(incoming.url.as_deref()),
+                published_at: clamped_published,
+                release_year: next_year,
+                summary: clean_opt_string(incoming.summary.as_deref()),
+                thumbnail_url: next_thumb,
+            }
+        }
+        EditMergeAuthority::ExistingEdit => ResolvedBibliographicParts {
+            kind: existing.kind,
+            title: existing.title.clone(),
+            creators: existing.creators.clone(),
+            url: existing.url.clone(),
+            published_at: existing.published_at,
+            release_year: existing.release_year,
+            summary: existing.summary.clone(),
+            thumbnail_url: existing
+                .thumbnail_url
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| clean_opt_string(incoming.thumbnail_url.as_deref())),
+        },
+        EditMergeAuthority::Unedited => {
+            resolve_unedited_entry_fields(existing, incoming, clamped_published, inc_newer)
+        }
+    };
+
+    let edited_hlc =
+        merge_edited_hlc(existing.edited_hlc.as_deref(), incoming.edited_hlc.as_deref());
+    let hlc = max_hlc(&existing.hlc, &incoming.hlc).to_owned();
+
+    MergedEntryFields {
+        authority,
+        kind: parts.kind,
+        title: parts.title,
+        creators: parts.creators,
+        url: parts.url,
+        published_at: parts.published_at,
+        release_year: parts.release_year,
+        summary: parts.summary,
+        thumbnail_url: parts.thumbnail_url,
+        edited_hlc,
+        hlc,
+        metadata_incoming_wins: inc_newer,
+        content_incoming_wins: inc_newer || authority == EditMergeAuthority::IncomingEdit,
+    }
+}
+
+/// Pure value representation of feed or board poll telemetry for CRDT merging.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PollTelemetrySnapshot {
+    pub last_polled_at: Option<DateTime<Utc>>,
+    pub last_polled_by: Option<String>,
+    pub last_error: Option<String>,
+    pub last_error_by: Option<String>,
+    pub consecutive_failures: i64,
+}
+
+impl PollTelemetrySnapshot {
+    /// Trims optional strings, strips `last_error_by` when `last_error` is absent, and normalizes
+    /// `consecutive_failures` via [`normalize_consecutive_failures`].
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        let last_polled_by = clean_opt_string(self.last_polled_by.as_deref());
+        let last_error = clean_opt_string(self.last_error.as_deref());
+        let last_error_by =
+            last_error.as_ref().and_then(|_| clean_opt_string(self.last_error_by.as_deref()));
+        let consecutive_failures =
+            normalize_consecutive_failures(last_error.as_deref(), self.consecutive_failures);
+        Self {
+            last_polled_at: self.last_polled_at,
+            last_polled_by,
+            last_error,
+            last_error_by,
+            consecutive_failures,
+        }
+    }
+}
+
+/// Pure CRDT merge for feed and board poll telemetry.
+///
+/// - Clamps incoming `last_polled_at` via [`clamp_incoming_timestamp`].
+/// - On `url_changed`: resets stale telemetry (adopting clamped incoming telemetry only if
+///   `incoming.last_polled_at` is present).
+/// - Otherwise uses strict `incoming.last_polled_at > existing.last_polled_at` (or `Some` over
+///   `None`); on equal or both-`None`, existing wins.
+/// - On remote unarchive (`config_wins && unarchived`) when incoming is not a newer poll and
+///   carries no error, clears stale `last_error`, `last_error_by`, and `consecutive_failures`
+///   while preserving `last_polled_at` / `last_polled_by`.
+#[must_use]
+pub fn resolve_merged_poll_telemetry(
+    existing: &PollTelemetrySnapshot,
+    incoming: &PollTelemetrySnapshot,
+    now: DateTime<Utc>,
+    config_wins: bool,
+    url_changed: bool,
+    unarchived: bool,
+) -> PollTelemetrySnapshot {
+    let ex = existing.normalized();
+    let mut inc = incoming.normalized();
+    inc.last_polled_at = clamp_incoming_timestamp_opt(inc.last_polled_at, now);
+
+    if url_changed {
+        return if inc.last_polled_at.is_some() { inc } else { PollTelemetrySnapshot::default() };
+    }
+
+    let inc_poll_newer = match (inc.last_polled_at, ex.last_polled_at) {
+        (Some(inc_ts), Some(ex_ts)) => inc_ts > ex_ts,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+
+    if inc_poll_newer {
+        return inc;
+    }
+
+    if config_wins && unarchived && inc.last_error.is_none() {
+        return PollTelemetrySnapshot {
+            last_polled_at: ex.last_polled_at,
+            last_polled_by: ex.last_polled_by,
+            last_error: None,
+            last_error_by: None,
+            consecutive_failures: 0,
+        };
+    }
+
+    ex
+}
+
+/// Inputs for resolving a synced feed's title across the 3-tier placeholder rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedTitleMergeInput {
+    pub existing_feed_title: Option<String>,
+    pub existing_entry_title: Option<String>,
+    pub existing_feed_url: String,
+    pub incoming_feed_title: Option<String>,
+    pub incoming_entry_title: Option<String>,
+    pub incoming_feed_url: String,
+    pub target_feed_url: String,
+    pub config_wins: bool,
+    pub url_changed: bool,
+    pub deferred_url_collision: bool,
+}
+
+/// Outcome of [`resolve_merged_feed_source_title`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedTitleMergeOutcome {
+    /// Merged `feed_sources.feed_title` (`None` when both sides only carry URL/sync placeholders).
+    pub feed_title: Option<String>,
+    /// Merged non-empty `entries.title` (`feed_title` or `target_feed_url` fallback).
+    pub title: String,
+    /// Whether the caller must mint a causal HLC bump so peers converge on a title healed or
+    /// guarded out of LWW order.
+    pub needs_heal_hlc_bump: bool,
+}
+
+/// Resolves a synced feed's title under the 3-tier placeholder rules:
+/// 1. URL/channel-ID placeholders (`is_url_placeholder_feed_title`) are stripped before merging.
+/// 2. Sync placeholders (`is_sync_placeholder_feed_title`, e.g. `youtube.com` on `YouTube` feeds)
+///    yield to real titles regardless of LWW order.
+/// 3. Hostname placeholders (`is_placeholder_feed_title`) yield to incoming titles when a feed
+///    URL changes (`url_changed`).
+#[must_use]
+pub fn resolve_merged_feed_source_title(input: &FeedTitleMergeInput) -> FeedTitleMergeOutcome {
+    let existing_clean_title = input.existing_feed_title.as_deref().map(str::trim).filter(|s| {
+        !s.is_empty()
+            && !is_url_placeholder_feed_title(s, &input.existing_feed_url)
+            && !is_url_placeholder_feed_title(s, &input.target_feed_url)
+    });
+    let incoming_clean_title = input
+        .incoming_feed_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && !is_url_placeholder_feed_title(s, &input.incoming_feed_url)
+                && !is_url_placeholder_feed_title(s, &input.target_feed_url)
+        })
+        .or_else(|| {
+            input.incoming_entry_title.as_deref().map(str::trim).filter(|s| {
+                !s.is_empty()
+                    && !is_url_placeholder_feed_title(s, &input.incoming_feed_url)
+                    && !is_url_placeholder_feed_title(s, &input.target_feed_url)
+            })
+        });
+
+    let existing_is_placeholder =
+        is_sync_placeholder_feed_title(existing_clean_title, &input.existing_feed_url)
+            || is_sync_placeholder_feed_title(existing_clean_title, &input.target_feed_url);
+    let incoming_is_placeholder =
+        is_sync_placeholder_feed_title(incoming_clean_title, &input.target_feed_url);
+
+    let target_feed_title = if input.url_changed
+        && is_placeholder_feed_title(existing_clean_title, &input.existing_feed_url)
+    {
+        incoming_clean_title
+    } else {
+        match (existing_clean_title, incoming_clean_title) {
+            (Some(ex), Some(inc)) => {
+                if existing_is_placeholder && !incoming_is_placeholder {
+                    Some(inc)
+                } else if !existing_is_placeholder && incoming_is_placeholder {
+                    Some(ex)
+                } else if input.config_wins {
+                    Some(inc)
+                } else {
+                    Some(ex)
+                }
+            }
+            (Some(ex), None) => {
+                if input.config_wins && existing_is_placeholder {
+                    None
+                } else {
+                    Some(ex)
+                }
+            }
+            (None, Some(inc)) => Some(inc),
+            (None, None) => None,
+        }
+    };
+
+    let entry_title = target_feed_title.unwrap_or(input.target_feed_url.as_str());
+    let entry_title_diverged =
+        input.existing_entry_title.as_deref().is_some_and(|ex_entry| ex_entry != entry_title);
+    let raw_incoming_feed_title =
+        input.incoming_feed_title.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let title_healed_from_older = !input.config_wins
+        && (target_feed_title != input.existing_feed_title.as_deref() || entry_title_diverged);
+    let target_is_real_title = target_feed_title
+        .is_some_and(|t| !is_sync_placeholder_feed_title(Some(t), &input.target_feed_url));
+    let preserved_real_over_newer_placeholder = input.config_wins
+        && target_is_real_title
+        && (incoming_clean_title != target_feed_title
+            || raw_incoming_feed_title
+                .is_some_and(|r| is_sync_placeholder_feed_title(Some(r), &input.target_feed_url)));
+    let needs_heal_hlc_bump = !input.deferred_url_collision
+        && (title_healed_from_older || preserved_real_over_newer_placeholder);
+
+    FeedTitleMergeOutcome {
+        feed_title: target_feed_title.map(str::to_owned),
+        title: entry_title.to_owned(),
+        needs_heal_hlc_bump,
+    }
+}
+
+/// Canonicalized consumption-log ID resolution for peer sync after `merged_into_id` redirection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedConsumptionLogId {
+    pub log_id: String,
+    pub auto_log_id: String,
+    pub is_auto_log: bool,
+    pub tombstone_keys: Vec<String>,
+}
+
+/// Canonicalizes an incoming synced `consumption_log` ID against `resolved_entry_id`.
+///
+/// Rewrites `deterministic_auto_consumption_log_id(raw_entry_id)` to
+/// `deterministic_auto_consumption_log_id(resolved_entry_id)` (for `consumed` logs) and rewrites
+/// `deterministic_consumption_log_id(raw_entry_id, ts_ms, status)` to
+/// `deterministic_consumption_log_id(resolved_entry_id, ts_ms, status)` when the entry was
+/// redirected, returning deduplicated non-empty `tombstone_keys` covering both canonical and raw
+/// IDs.
+#[must_use]
+pub fn resolve_incoming_consumption_log_id(
+    raw_log_id: &str,
+    raw_entry_id: &str,
+    resolved_entry_id: &str,
+    ts_ms: i64,
+    status: &str,
+) -> ResolvedConsumptionLogId {
+    let trimmed_log = raw_log_id.trim();
+    let trimmed_raw_entry = raw_entry_id.trim();
+    let trimmed_resolved_entry = resolved_entry_id.trim();
+    let norm_status = status.trim().to_ascii_lowercase();
+    let auto_log_id = deterministic_auto_consumption_log_id(trimmed_resolved_entry);
+
+    let is_auto_log = norm_status == "consumed"
+        && !trimmed_log.is_empty()
+        && (trimmed_log == auto_log_id
+            || (!trimmed_raw_entry.is_empty()
+                && trimmed_log == deterministic_auto_consumption_log_id(trimmed_raw_entry)));
+
+    let log_id = if is_auto_log {
+        auto_log_id.clone()
+    } else if trimmed_log.is_empty()
+        || (!trimmed_raw_entry.is_empty()
+            && trimmed_raw_entry != trimmed_resolved_entry
+            && trimmed_log
+                == deterministic_consumption_log_id(trimmed_raw_entry, ts_ms, &norm_status))
+    {
+        deterministic_consumption_log_id(trimmed_resolved_entry, ts_ms, &norm_status)
+    } else {
+        trimmed_log.to_owned()
+    };
+
+    let mut tombstone_keys = Vec::with_capacity(2);
+    if !log_id.is_empty() {
+        tombstone_keys.push(log_id.clone());
+    }
+    if !trimmed_log.is_empty() && trimmed_log != log_id {
+        tombstone_keys.push(trimmed_log.to_owned());
+    }
+
+    ResolvedConsumptionLogId { log_id, auto_log_id, is_auto_log, tombstone_keys }
+}
+
+/// Pure value representation of a `collection_generators` row for CRDT merging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratorMergeSnapshot {
+    pub enabled: bool,
+    pub current_entry_id: Option<String>,
+    pub drawn_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+    pub hlc: String,
+}
+
+/// Outcome of [`resolve_winning_generator_state`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratorMergeOutcome {
+    pub state: GeneratorMergeSnapshot,
+    pub incoming_won: bool,
+    pub local_won_conflict: bool,
+}
+
+/// Resolves the winning generator state between an optional local row and an incoming peer row.
+///
+/// Compares HLCs with [`compare_hlc`], clamps incoming `drawn_at` and `updated_at` timestamps,
+/// and applies a deterministic, commutative equal-HLC tie-break.
+#[must_use]
+pub fn resolve_winning_generator_state(
+    existing: Option<&GeneratorMergeSnapshot>,
+    incoming: &GeneratorMergeSnapshot,
+    now: DateTime<Utc>,
+) -> GeneratorMergeOutcome {
+    let inc_entry = clean_opt_string(incoming.current_entry_id.as_deref());
+    let inc_drawn = clamp_incoming_timestamp_opt(incoming.drawn_at, now);
+    let inc_updated = clamp_incoming_timestamp(incoming.updated_at, now);
+
+    let Some(ex) = existing else {
+        return GeneratorMergeOutcome {
+            state: GeneratorMergeSnapshot {
+                enabled: incoming.enabled,
+                current_entry_id: inc_entry,
+                drawn_at: inc_drawn,
+                updated_at: inc_updated,
+                hlc: incoming.hlc.clone(),
+            },
+            incoming_won: true,
+            local_won_conflict: false,
+        };
+    };
+
+    let ex_entry = clean_opt_string(ex.current_entry_id.as_deref());
+    match compare_hlc(&incoming.hlc, &ex.hlc) {
+        Ordering::Greater => GeneratorMergeOutcome {
+            state: GeneratorMergeSnapshot {
+                enabled: incoming.enabled,
+                current_entry_id: inc_entry,
+                drawn_at: inc_drawn,
+                updated_at: inc_updated,
+                hlc: incoming.hlc.clone(),
+            },
+            incoming_won: true,
+            local_won_conflict: false,
+        },
+        Ordering::Equal => {
+            let next_enabled = ex.enabled || incoming.enabled;
+            let (chosen_entry, chosen_drawn) = match (ex_entry.as_ref(), inc_entry.as_ref()) {
+                (None, Some(inc_id)) => (Some(inc_id.clone()), inc_drawn.or(ex.drawn_at)),
+                (Some(ex_id), None) => (Some(ex_id.clone()), ex.drawn_at.or(inc_drawn)),
+                (Some(ex_id), Some(inc_id)) if inc_id != ex_id => {
+                    if inc_id > ex_id {
+                        (Some(inc_id.clone()), inc_drawn)
+                    } else {
+                        (Some(ex_id.clone()), ex.drawn_at)
+                    }
+                }
+                (same, _) => (same.cloned(), ex.drawn_at.max(inc_drawn)),
+            };
+            let next_updated = ex.updated_at.max(inc_updated);
+            let incoming_won = next_enabled != ex.enabled
+                || chosen_entry != ex_entry
+                || chosen_drawn != ex.drawn_at
+                || next_updated != ex.updated_at;
+            GeneratorMergeOutcome {
+                state: GeneratorMergeSnapshot {
+                    enabled: next_enabled,
+                    current_entry_id: chosen_entry,
+                    drawn_at: chosen_drawn,
+                    updated_at: next_updated,
+                    hlc: ex.hlc.clone(),
+                },
+                incoming_won,
+                local_won_conflict: false,
+            }
+        }
+        Ordering::Less => {
+            let differs = incoming.enabled != ex.enabled || inc_entry != ex_entry;
+            GeneratorMergeOutcome {
+                state: GeneratorMergeSnapshot {
+                    enabled: ex.enabled,
+                    current_entry_id: ex_entry,
+                    drawn_at: ex.drawn_at,
+                    updated_at: ex.updated_at,
+                    hlc: ex.hlc.clone(),
+                },
+                incoming_won: false,
+                local_won_conflict: differs,
+            }
+        }
+    }
+}
+
+/// Pure value representation of a `collection_entries` membership row for CRDT merging.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CollectionEntryMergeSnapshot {
+    pub position: Option<f64>,
+    pub added_at: DateTime<Utc>,
+    pub hlc: String,
+}
+
+/// Outcome of [`resolve_merged_collection_entry`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CollectionEntryMergeOutcome {
+    pub state: CollectionEntryMergeSnapshot,
+    pub changed: bool,
+}
+
+fn opt_f64_eq(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => x.total_cmp(&y).is_eq(),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn sanitize_position(pos: Option<f64>) -> Option<f64> {
+    pos.filter(|p| p.is_finite()).map(|p| if p.total_cmp(&-0.0).is_eq() { 0.0 } else { p })
+}
+
+/// Pure CRDT LWW + equal-HLC `position` backfill merge for `collection_entries`.
+///
+/// - Filters non-finite `position` values (`NaN`, `±Inf`) to `None` and normalizes `-0.0` to `0.0`.
+/// - Clamps incoming `added_at` via [`clamp_incoming_timestamp`].
+/// - On `incoming.hlc > existing.hlc`: adopts incoming (`position` falls back to existing when
+///   incoming `position` is `None`).
+/// - On `incoming.hlc == existing.hlc`: backfills missing `position` (or takes the smaller finite
+///   value commutatively on conflicting non-`None` positions) and takes `min(added_at)`.
+/// - On `incoming.hlc < existing.hlc`: preserves existing unchanged (`changed = false`).
+#[must_use]
+pub fn resolve_merged_collection_entry(
+    existing: Option<&CollectionEntryMergeSnapshot>,
+    incoming: &CollectionEntryMergeSnapshot,
+    now: DateTime<Utc>,
+) -> CollectionEntryMergeOutcome {
+    let inc_pos = sanitize_position(incoming.position);
+    let inc_added = clamp_incoming_timestamp(incoming.added_at, now);
+
+    let Some(ex) = existing else {
+        return CollectionEntryMergeOutcome {
+            state: CollectionEntryMergeSnapshot {
+                position: inc_pos,
+                added_at: inc_added,
+                hlc: incoming.hlc.clone(),
+            },
+            changed: true,
+        };
+    };
+
+    let ex_pos = sanitize_position(ex.position);
+    match compare_hlc(&incoming.hlc, &ex.hlc) {
+        Ordering::Greater => CollectionEntryMergeOutcome {
+            state: CollectionEntryMergeSnapshot {
+                position: inc_pos.or(ex_pos),
+                added_at: inc_added,
+                hlc: incoming.hlc.clone(),
+            },
+            changed: true,
+        },
+        Ordering::Equal => {
+            let next_pos = match (ex_pos, inc_pos) {
+                (None, Some(p)) => Some(p),
+                (Some(a), Some(b)) if b.total_cmp(&a).is_lt() => Some(b),
+                (prev, _) => prev,
+            };
+            let next_added = ex.added_at.min(inc_added);
+            let changed = !opt_f64_eq(next_pos, ex_pos)
+                || !opt_f64_eq(ex.position, ex_pos)
+                || next_added != ex.added_at;
+            CollectionEntryMergeOutcome {
+                state: CollectionEntryMergeSnapshot {
+                    position: next_pos,
+                    added_at: next_added,
+                    hlc: ex.hlc.clone(),
+                },
+                changed,
+            }
+        }
+        Ordering::Less => CollectionEntryMergeOutcome {
+            state: CollectionEntryMergeSnapshot {
+                position: ex_pos,
+                added_at: ex.added_at,
+                hlc: ex.hlc.clone(),
+            },
+            changed: false,
+        },
+    }
+}
+
+fn resolve_redirect_chain<'a, S: std::hash::BuildHasher>(
+    id: &'a str,
+    redirects: &'a HashMap<String, String, S>,
+) -> &'a str {
+    let mut cur = id;
+    for _ in 0..16 {
+        let Some(next) =
+            redirects.get(cur).map(String::as_str).map(str::trim).filter(|s| !s.is_empty())
+        else {
+            break;
+        };
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur
+}
+
+/// Canonicalizes a comparison ordering with redirects and deduplication.
+///
+/// Unconditionally trims entry IDs, applies any `redirects` (following chains safely),
+/// deduplicates entry IDs globally across tie groups preserving first appearance, and drops
+/// emptied tie groups — even when `redirects` is empty.
+#[must_use]
+pub fn canonicalize_comparison_ordering<S: std::hash::BuildHasher>(
+    ordering: &[Vec<String>],
+    redirects: &HashMap<String, String, S>,
+) -> Vec<Vec<String>> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(ordering.len());
+    for group in ordering {
+        let mut new_group = Vec::with_capacity(group.len());
+        for raw_id in group {
+            let trimmed = raw_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mapped = if redirects.is_empty() {
+                trimmed
+            } else {
+                resolve_redirect_chain(trimmed, redirects)
+            };
+            if seen.insert(mapped.to_owned()) {
+                new_group.push(mapped.to_owned());
+            }
+        }
+        if !new_group.is_empty() {
+            out.push(new_group);
+        }
+    }
+    out
+}
+
+/// Metadata keys produced purely by feed/inbox ingestion or media playback (not catalog curation).
+pub const INBOX_ONLY_METADATA_KEYS: [&str; 9] = [
+    "chapters",
+    "podcastindex_chapter_url",
+    "podcastindex_transcript_url",
+    "podcastindex_transcript_type",
+    "enclosure_mime_type",
+    "enclosure_file_size",
+    "video_url",
+    "played_duration_ms",
+    "discussions",
+];
+
+/// Returns `true` when `scheme` is a sync-reserved structural identifier scheme (`"slug"`,
+/// `"tag"`, or `"feed_url"`).
+#[must_use]
+pub fn is_reserved_sync_ident_scheme(scheme: &str) -> bool {
+    matches!(normalize_identifier_scheme(scheme).as_str(), "slug" | "tag" | "feed_url")
+}
+
+/// Returns `true` when `scheme` is an editable bibliographic document identifier scheme (`"doi"`,
+/// `"isbn"`, `"arxiv"`, or `"url"`).
+#[must_use]
+pub fn is_editable_ident_scheme(scheme: &str) -> bool {
+    matches!(normalize_identifier_scheme(scheme).as_str(), "doi" | "isbn" | "arxiv" | "url")
+}
+
+/// Returns `true` when an entry suppressed by an `item` tombstone is a pure reader/inbox record
+/// (as opposed to a curated catalog work) and can be skipped outright.
+///
+/// Requires `kind.is_reader_openable()`, `release_year.is_none()`, every metadata key in
+/// [`INBOX_ONLY_METADATA_KEYS`], and every normalized identifier scheme in
+/// `{"url", "arxiv", "feed_guid"}`.
+#[must_use]
+pub fn is_pure_inbox_record<M, I>(
+    kind: EntryKind,
+    release_year: Option<i32>,
+    metadata_keys: &[M],
+    ident_schemes: &[I],
+) -> bool
+where
+    M: AsRef<str>,
+    I: AsRef<str>,
+{
+    kind.is_reader_openable()
+        && release_year.is_none()
+        && metadata_keys.iter().all(|k| INBOX_ONLY_METADATA_KEYS.contains(&k.as_ref().trim()))
+        && ident_schemes.iter().all(|s| {
+            matches!(
+                normalize_identifier_scheme(s.as_ref()).as_str(),
+                "url" | "arxiv" | "feed_guid"
+            )
+        })
 }
 
 /// Pure value representation of a board item's user interaction state for CRDT merging.
@@ -671,5 +1547,381 @@ mod tests {
         let norm_dismissed = normalize_incoming_entry_state(&dismissed_without_read_at, now);
         assert_eq!(norm_dismissed.read_at, Some(t_millis));
         assert!((norm_dismissed.progress - 1.0).abs() <= f64::EPSILON);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_resolve_edit_merge_authority_and_bibliographic_fields() {
+        let h1 = "001780315200000-0001-peer-a";
+        let h2 = "001780316000000-0000-peer-b";
+        let now = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
+        let pub1 = Utc.with_ymd_and_hms(2025, 1, 10, 0, 0, 0).unwrap();
+
+        assert_eq!(resolve_edit_merge_authority(None, None), EditMergeAuthority::Unedited);
+        assert_eq!(resolve_edit_merge_authority(None, Some(h1)), EditMergeAuthority::IncomingEdit);
+        assert_eq!(resolve_edit_merge_authority(Some(h1), None), EditMergeAuthority::ExistingEdit);
+        assert_eq!(
+            resolve_edit_merge_authority(Some(h1), Some(h2)),
+            EditMergeAuthority::IncomingEdit
+        );
+        assert_eq!(
+            resolve_edit_merge_authority(Some(h2), Some(h1)),
+            EditMergeAuthority::ExistingEdit
+        );
+        assert_eq!(
+            resolve_edit_merge_authority(Some(h1), Some(h1)),
+            EditMergeAuthority::ExistingEdit
+        );
+        // Valid HLC strictly dominates corrupt/malformed string via compare_hlc (not raw &str!)
+        assert_eq!(
+            resolve_edit_merge_authority(Some("zzz-corrupt"), Some(h1)),
+            EditMergeAuthority::IncomingEdit
+        );
+
+        // Blank creators in incoming must never wipe existing creators
+        let ex_album = EntryBibliographicSnapshot {
+            kind: EntryKind::Album,
+            title: "OK Computer (Deluxe Edition)".to_owned(),
+            creators: vec!["Radiohead".to_owned()],
+            url: Some("https://example.com/ok".to_owned()),
+            published_at: Some(pub1),
+            release_year: Some(1997),
+            summary: Some("Classic album".to_owned()),
+            thumbnail_url: Some("https://cdn.example.com/ok.jpg".to_owned()),
+            edited_hlc: None,
+            hlc: h2.to_owned(),
+        };
+        let inc_album = EntryBibliographicSnapshot {
+            kind: EntryKind::Article,
+            title: "OK Computer".to_owned(),
+            creators: vec!["   ".to_owned(), String::new()],
+            url: None,
+            published_at: None,
+            release_year: None,
+            summary: Some("Short".to_owned()),
+            thumbnail_url: None,
+            edited_hlc: None,
+            hlc: h1.to_owned(),
+        };
+        let merged = resolve_merged_entry_fields(&ex_album, &inc_album, now, true);
+        assert_eq!(merged.authority, EditMergeAuthority::Unedited);
+        assert_eq!(merged.kind, EntryKind::Album);
+        assert_eq!(merged.title, "OK Computer");
+        assert_eq!(merged.creators, vec!["Radiohead"]);
+        assert_eq!(merged.summary.as_deref(), Some("Classic album"));
+        assert_eq!(merged.published_at, Some(pub1));
+        assert_eq!(merged.thumbnail_url.as_deref(), Some("https://cdn.example.com/ok.jpg"));
+
+        // Collection never mutates kind and uses LWW summary when incoming wins
+        let ex_col = EntryBibliographicSnapshot {
+            kind: EntryKind::Collection,
+            title: "Old List".to_owned(),
+            creators: Vec::new(),
+            url: None,
+            published_at: None,
+            release_year: None,
+            summary: Some("A very long original description of the list".to_owned()),
+            thumbnail_url: None,
+            edited_hlc: None,
+            hlc: h1.to_owned(),
+        };
+        let inc_col = EntryBibliographicSnapshot {
+            kind: EntryKind::Article,
+            title: "Renamed List".to_owned(),
+            creators: Vec::new(),
+            url: None,
+            published_at: None,
+            release_year: None,
+            summary: Some("Concise".to_owned()),
+            thumbnail_url: None,
+            edited_hlc: None,
+            hlc: h2.to_owned(),
+        };
+        let merged_col = resolve_merged_entry_fields(&ex_col, &inc_col, now, true);
+        assert_eq!(merged_col.kind, EntryKind::Collection);
+        assert_eq!(merged_col.title, "Renamed List");
+        assert_eq!(merged_col.summary.as_deref(), Some("Concise"));
+        assert!(merged_col.metadata_incoming_wins);
+        assert!(merged_col.content_incoming_wins);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_resolve_merged_poll_telemetry_clamping_tie_break_url_change_and_unarchive() {
+        let t1 = Utc.with_ymd_and_hms(2026, 6, 1, 10, 0, 0).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+        let far_future = Utc.with_ymd_and_hms(2099, 1, 1, 0, 0, 0).unwrap();
+        let max_clamped = Utc.with_ymd_and_hms(2026, 6, 1, 13, 0, 0).unwrap();
+
+        let ex = PollTelemetrySnapshot {
+            last_polled_at: Some(t1),
+            last_polled_by: Some("server".to_owned()),
+            last_error: Some("HTTP 500".to_owned()),
+            last_error_by: Some("server".to_owned()),
+            consecutive_failures: 3,
+        };
+        let eq_inc = PollTelemetrySnapshot {
+            last_polled_at: Some(t1),
+            last_polled_by: Some("android".to_owned()),
+            last_error: None,
+            last_error_by: None,
+            consecutive_failures: 0,
+        };
+
+        // Equal last_polled_at keeps existing even when config_wins = true (and not unarchived)
+        assert_eq!(resolve_merged_poll_telemetry(&ex, &eq_inc, now, true, false, false), ex);
+
+        // Remote unarchive clears stale errors while preserving last_polled_at / last_polled_by
+        let unarchived = resolve_merged_poll_telemetry(&ex, &eq_inc, now, true, false, true);
+        assert_eq!(unarchived.last_polled_at, Some(t1));
+        assert_eq!(unarchived.last_polled_by.as_deref(), Some("server"));
+        assert_eq!(unarchived.last_error, None);
+        assert_eq!(unarchived.last_error_by, None);
+        assert_eq!(unarchived.consecutive_failures, 0);
+
+        // URL change without incoming poll resets everything
+        let reset = resolve_merged_poll_telemetry(
+            &ex,
+            &PollTelemetrySnapshot::default(),
+            now,
+            true,
+            true,
+            false,
+        );
+        assert_eq!(reset, PollTelemetrySnapshot::default());
+
+        // Far-future incoming poll timestamp is clamped to now + 1h
+        let future_inc = PollTelemetrySnapshot {
+            last_polled_at: Some(far_future),
+            last_polled_by: Some("android".to_owned()),
+            last_error: None,
+            last_error_by: None,
+            consecutive_failures: 0,
+        };
+        let clamped = resolve_merged_poll_telemetry(&ex, &future_inc, now, false, false, false);
+        assert_eq!(clamped.last_polled_at, Some(max_clamped));
+        assert_eq!(clamped.last_polled_by.as_deref(), Some("android"));
+    }
+
+    #[test]
+    fn test_feed_title_healing_log_id_canonicalization_ordering_and_schemes() {
+        let yt_url = "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw";
+        let healed = resolve_merged_feed_source_title(&FeedTitleMergeInput {
+            existing_feed_title: Some("youtube.com".to_owned()),
+            existing_entry_title: Some("youtube.com".to_owned()),
+            existing_feed_url: yt_url.to_owned(),
+            incoming_feed_title: Some("3Blue1Brown".to_owned()),
+            incoming_entry_title: Some("3Blue1Brown".to_owned()),
+            incoming_feed_url: yt_url.to_owned(),
+            target_feed_url: yt_url.to_owned(),
+            config_wins: false,
+            url_changed: false,
+            deferred_url_collision: false,
+        });
+        assert_eq!(healed.feed_title.as_deref(), Some("3Blue1Brown"));
+        assert_eq!(healed.title, "3Blue1Brown");
+        assert!(healed.needs_heal_hlc_bump);
+
+        let raw_auto = deterministic_auto_consumption_log_id("dup-1");
+        let canon_auto = deterministic_auto_consumption_log_id("canon-1");
+        let resolved_log = resolve_incoming_consumption_log_id(
+            &raw_auto,
+            "dup-1",
+            "canon-1",
+            1_748_772_300_000,
+            "consumed",
+        );
+        assert_eq!(resolved_log.log_id, canon_auto);
+        assert_eq!(resolved_log.auto_log_id, canon_auto);
+        assert!(resolved_log.is_auto_log);
+        assert_eq!(resolved_log.tombstone_keys, vec![canon_auto, raw_auto]);
+
+        // Unconditional trimming & dedup even with empty redirects
+        let ord = vec![
+            vec![" a ".to_owned(), "  ".to_owned(), "b".to_owned()],
+            vec!["a".to_owned()],
+            vec!["c".to_owned(), "b".to_owned()],
+        ];
+        assert_eq!(
+            canonicalize_comparison_ordering(&ord, &HashMap::new()),
+            vec![vec!["a".to_owned(), "b".to_owned()], vec!["c".to_owned()]]
+        );
+
+        assert!(is_reserved_sync_ident_scheme("  FEED-URL "));
+        assert!(is_reserved_sync_ident_scheme("Slug"));
+        assert!(!is_reserved_sync_ident_scheme("doi"));
+        assert!(is_editable_ident_scheme(" DOI "));
+        assert!(is_editable_ident_scheme("url"));
+        assert!(!is_editable_ident_scheme("spotify"));
+        assert!(is_pure_inbox_record(
+            EntryKind::Article,
+            None,
+            &["chapters", "discussions"],
+            &["URL", "Feed-Guid"]
+        ));
+        assert!(!is_pure_inbox_record(EntryKind::Article, Some(2024), &["discussions"], &["url"]));
+        assert!(!is_pure_inbox_record(EntryKind::Book, None, &["discussions"], &["url"]));
+        assert!(!is_pure_inbox_record(EntryKind::Article, None, &["edited_hlc"], &["url"]));
+        assert!(!is_pure_inbox_record(EntryKind::Article, None, &[] as &[&str], &["doi"]));
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_generator_and_collection_entry_merge_commutativity_and_clamping() {
+        let t1 = Utc.with_ymd_and_hms(2026, 6, 1, 10, 0, 0).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 6, 1, 11, 0, 0).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+        let h1 = "001780315200000-0001-peer-a".to_owned();
+        let h2 = "001780316000000-0000-peer-b".to_owned();
+
+        let g_a = GeneratorMergeSnapshot {
+            enabled: true,
+            current_entry_id: None,
+            drawn_at: None,
+            updated_at: t1,
+            hlc: h1.clone(),
+        };
+        let g_b = GeneratorMergeSnapshot {
+            enabled: true,
+            current_entry_id: Some("book-1".to_owned()),
+            drawn_at: Some(t2),
+            updated_at: t2,
+            hlc: h1.clone(),
+        };
+        let ab = resolve_winning_generator_state(Some(&g_a), &g_b, now);
+        let ba = resolve_winning_generator_state(Some(&g_b), &g_a, now);
+        assert_eq!(ab.state, ba.state);
+        assert_eq!(ab.state.current_entry_id.as_deref(), Some("book-1"));
+
+        let g_stale = GeneratorMergeSnapshot {
+            enabled: true,
+            current_entry_id: Some("book-2".to_owned()),
+            drawn_at: Some(t1),
+            updated_at: t1,
+            hlc: h1.clone(),
+        };
+        let g_newer = GeneratorMergeSnapshot {
+            enabled: true,
+            current_entry_id: Some("book-1".to_owned()),
+            drawn_at: Some(t2),
+            updated_at: t2,
+            hlc: h2.clone(),
+        };
+        let conflict = resolve_winning_generator_state(Some(&g_newer), &g_stale, now);
+        assert!(!conflict.incoming_won);
+        assert!(conflict.local_won_conflict);
+        assert_eq!(conflict.state.current_entry_id.as_deref(), Some("book-1"));
+
+        let ce_ex = CollectionEntryMergeSnapshot { position: None, added_at: t1, hlc: h1.clone() };
+        let ce_eq_pos = CollectionEntryMergeSnapshot { position: Some(2.5), added_at: t2, hlc: h1 };
+        let ce_backfill = resolve_merged_collection_entry(Some(&ce_ex), &ce_eq_pos, now);
+        assert!(ce_backfill.changed);
+        assert_eq!(ce_backfill.state.position, Some(2.5));
+
+        let ce_nan =
+            CollectionEntryMergeSnapshot { position: Some(f64::NAN), added_at: t2, hlc: h2 };
+        let ce_after_nan = resolve_merged_collection_entry(Some(&ce_backfill.state), &ce_nan, now);
+        assert!(ce_after_nan.changed);
+        assert_eq!(ce_after_nan.state.position, Some(2.5));
+
+        // Equal-HLC collection entry merge is commutative across both position and added_at,
+        // and normalizes -0.0 to +0.0.
+        let ce_neg_zero = CollectionEntryMergeSnapshot {
+            position: Some(-0.0),
+            added_at: t2,
+            hlc: "001780315200000-0001-peer-a".to_owned(),
+        };
+        let ce_pos_zero = CollectionEntryMergeSnapshot {
+            position: Some(0.0),
+            added_at: t1,
+            hlc: "001780315200000-0001-peer-a".to_owned(),
+        };
+        let ce_ab = resolve_merged_collection_entry(Some(&ce_neg_zero), &ce_pos_zero, now);
+        let ce_ba = resolve_merged_collection_entry(Some(&ce_pos_zero), &ce_neg_zero, now);
+        assert_eq!(ce_ab.state.added_at, t1);
+        assert_eq!(ce_ba.state.added_at, t1);
+        assert!(opt_f64_eq(ce_ab.state.position, Some(0.0)));
+        assert!(opt_f64_eq(ce_ba.state.position, Some(0.0)));
+        assert!(ce_ab.changed);
+        assert!(!ce_ba.changed);
+
+        // Equal-HLC generator join sets incoming_won whenever ANY field changes.
+        let g_disabled = GeneratorMergeSnapshot {
+            enabled: false,
+            current_entry_id: Some("book-1".to_owned()),
+            drawn_at: Some(t1),
+            updated_at: t1,
+            hlc: "001780315200000-0001-peer-a".to_owned(),
+        };
+        let g_enabled = GeneratorMergeSnapshot { enabled: true, ..g_disabled.clone() };
+        let enabled_join = resolve_winning_generator_state(Some(&g_disabled), &g_enabled, now);
+        assert!(enabled_join.incoming_won);
+        assert!(enabled_join.state.enabled);
+        let echo_join = resolve_winning_generator_state(Some(&g_enabled), &g_enabled, now);
+        assert!(!echo_join.incoming_won);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_competing_placeholders_untrimmed_album_and_edited_thumbnail_commutativity() {
+        let now = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
+        let url = Some("https://example.org/subnlogn.pdf");
+
+        // Two competing placeholders must converge via LWW instead of oscillating.
+        let ph_a = "subnlogn.pdf";
+        let ph_b = "https://example.org/subnlogn.pdf";
+        assert_eq!(compute_merged_entry_title(ph_a, url, url, EntryKind::Paper, ph_b, true), ph_b);
+        assert_eq!(compute_merged_entry_title(ph_b, url, url, EntryKind::Paper, ph_a, false), ph_b);
+
+        // Untrimmed album titles still detect edition suffixes cleanly.
+        assert_eq!(
+            compute_merged_entry_title(
+                "  OK Computer (Deluxe Edition)  ",
+                None,
+                None,
+                EntryKind::Album,
+                "  OK Computer  ",
+                false,
+            ),
+            "OK Computer"
+        );
+        assert_eq!(
+            compute_merged_entry_title("   ", None, None, EntryKind::Article, "  Real  ", false),
+            "Real"
+        );
+
+        // ExistingEdit backfills missing thumbnail from incoming so IncomingEdit/ExistingEdit are
+        // commutative on thumbnail_url.
+        let edited_no_thumb = EntryBibliographicSnapshot {
+            kind: EntryKind::Book,
+            title: "Edited Title".to_owned(),
+            creators: vec!["Author".to_owned()],
+            url: None,
+            published_at: None,
+            release_year: Some(2020),
+            summary: Some("Edited".to_owned()),
+            thumbnail_url: None,
+            edited_hlc: Some("001780316000000-0000-peer-b".to_owned()),
+            hlc: "001780316000000-0000-peer-b".to_owned(),
+        };
+        let unedited_with_thumb = EntryBibliographicSnapshot {
+            kind: EntryKind::Book,
+            title: "Old Title".to_owned(),
+            creators: vec!["Old".to_owned()],
+            url: Some("https://example.org/b".to_owned()),
+            published_at: None,
+            release_year: Some(2019),
+            summary: Some("Old".to_owned()),
+            thumbnail_url: Some("https://cdn.example.org/cover.jpg".to_owned()),
+            edited_hlc: None,
+            hlc: "001780315200000-0000-peer-a".to_owned(),
+        };
+        let ab = resolve_merged_entry_fields(&edited_no_thumb, &unedited_with_thumb, now, true);
+        let ba = resolve_merged_entry_fields(&unedited_with_thumb, &edited_no_thumb, now, true);
+        assert_eq!(ab.thumbnail_url.as_deref(), Some("https://cdn.example.org/cover.jpg"));
+        assert_eq!(ba.thumbnail_url, ab.thumbnail_url);
+        assert_eq!(ab.title, ba.title);
+        assert_eq!(ab.summary, ba.summary);
+        assert_eq!(ab.edited_hlc, ba.edited_hlc);
     }
 }
