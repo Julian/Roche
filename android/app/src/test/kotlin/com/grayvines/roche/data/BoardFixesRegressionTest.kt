@@ -258,6 +258,8 @@ class BoardFixesRegressionTest {
                     expectedHlc = beforeOffline.hlc,
                     expectedSnapshotHlc = beforeOffline.snapshotHlc,
                     expectedLastPolledAt = beforeOffline.lastPolledAt.orEmpty(),
+                    expectedLastError = beforeOffline.lastError.orEmpty(),
+                    expectedConsecutiveFailures = beforeOffline.consecutiveFailures,
                 )
                 currentTier = NetworkTier.OFFLINE
 

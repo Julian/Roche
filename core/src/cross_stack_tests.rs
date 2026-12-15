@@ -27,14 +27,20 @@ use crate::{
     external_links::external_identifier_url_for_kind,
     feeds::{ArxivParser, RssParser, YouTubeParser},
     hrw::{FeedPollState, NetworkTier, PeerNode, should_peer_poll_feed},
-    identity::{board_natural_key, deterministic_board_id, deterministic_item_id},
+    identity::{
+        board_natural_key, canonicalize_and_digest_memberships, deterministic_board_id,
+        deterministic_item_id,
+    },
     math::strip_inline_math_delimiters,
     media_urls::{
         canonical_arxiv_abstract_url, extract_youtube_video_id, is_arxiv_host, is_youtube_feed_url,
         youtube_thumbnail_url,
     },
     ranking::RankBoard,
-    url_guard::{is_global_ip, parse_public_url},
+    url_guard::{
+        is_global_ip, is_syncable_item_url, is_syncable_public_url, is_syncable_tombstone,
+        parse_public_url,
+    },
 };
 
 #[derive(Deserialize)]
@@ -426,6 +432,39 @@ struct GeneratorAndCollectionEntrySuite {
 }
 
 #[derive(Deserialize)]
+struct MembershipPairFixture {
+    collection_id: String,
+    entry_id: String,
+}
+
+#[derive(Deserialize)]
+struct CollectionMembershipsDigestVector {
+    name: String,
+    pairs: Vec<MembershipPairFixture>,
+    expected_digest: String,
+}
+
+#[derive(Deserialize)]
+struct SyncUrlFilterVector {
+    url: String,
+    expected: bool,
+}
+
+#[derive(Deserialize)]
+struct SyncTombstoneFilterVector {
+    entity_type: String,
+    natural_key: String,
+    expected: bool,
+}
+
+#[derive(Deserialize)]
+struct SyncUrlAndTombstoneFilteringSuite {
+    item_urls: Vec<SyncUrlFilterVector>,
+    public_urls: Vec<SyncUrlFilterVector>,
+    tombstones: Vec<SyncTombstoneFilterVector>,
+}
+
+#[derive(Deserialize)]
 struct CoreCrossStackVectors {
     url_classification: Vec<UrlClassificationVector>,
     ssrf_url_validation: SsrfValidationSuite,
@@ -445,6 +484,8 @@ struct CoreCrossStackVectors {
     feed_title_placeholder_merge: Vec<FeedTitlePlaceholderMergeVector>,
     consumption_log_id_resolution: Vec<ConsumptionLogIdResolutionVector>,
     generator_and_collection_entry_merge: GeneratorAndCollectionEntrySuite,
+    collection_memberships_digest: Vec<CollectionMembershipsDigestVector>,
+    sync_url_and_tombstone_filtering: SyncUrlAndTombstoneFilteringSuite,
 }
 
 fn load_core_vectors() -> CoreCrossStackVectors {
@@ -1169,5 +1210,55 @@ fn test_cross_stack_generator_and_collection_entry_merge() {
                 case.name
             );
         }
+    }
+}
+
+#[test]
+fn test_cross_stack_collection_memberships_digest() {
+    let cases = load_core_vectors().collection_memberships_digest;
+    assert!(cases.len() >= 4);
+    for case in &cases {
+        let pairs: Vec<(String, String)> =
+            case.pairs.iter().map(|p| (p.collection_id.clone(), p.entry_id.clone())).collect();
+        let actual = canonicalize_and_digest_memberships(&pairs);
+        assert_eq!(
+            actual, case.expected_digest,
+            "collection_memberships_digest mismatch for '{}'",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn test_cross_stack_sync_url_and_tombstone_filtering() {
+    let suite = load_core_vectors().sync_url_and_tombstone_filtering;
+    assert!(suite.item_urls.len() >= 15);
+    assert!(suite.public_urls.len() >= 8);
+    assert!(suite.tombstones.len() >= 15);
+
+    for case in &suite.item_urls {
+        assert_eq!(
+            is_syncable_item_url(&case.url),
+            case.expected,
+            "is_syncable_item_url mismatch for {:?}",
+            case.url
+        );
+    }
+    for case in &suite.public_urls {
+        assert_eq!(
+            is_syncable_public_url(&case.url),
+            case.expected,
+            "is_syncable_public_url mismatch for {:?}",
+            case.url
+        );
+    }
+    for case in &suite.tombstones {
+        assert_eq!(
+            is_syncable_tombstone(&case.entity_type, &case.natural_key),
+            case.expected,
+            "is_syncable_tombstone mismatch for ({:?}, {:?})",
+            case.entity_type,
+            case.natural_key
+        );
     }
 }

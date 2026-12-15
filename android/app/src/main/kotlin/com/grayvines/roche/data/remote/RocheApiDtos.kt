@@ -8,6 +8,8 @@ import kotlinx.serialization.Serializable
 
 private const val DEFAULT_ONLINE_TIER_WEIGHT = 1.0
 private const val OFFLINE_TIER_WEIGHT = 0.0
+internal const val SYNC_RESET_REASON_TOMBSTONES_PRUNED = "tombstones_pruned"
+internal const val SYNC_RESET_REASON_RESTORE_ROLLBACK = "restore_rollback"
 
 enum class NetworkTier(val wireValue: String, val defaultWeight: Double, val displayLabel: String) {
     WIRED("wired", DEFAULT_ONLINE_TIER_WEIGHT, "Wired"),
@@ -221,6 +223,7 @@ data class PeerSyncResponseDto(
     @SerialName("sync_timestamp") val syncTimestamp: String = "",
     @SerialName("has_more") val hasMore: Boolean = false,
     @SerialName("reset_required") val resetRequired: Boolean = false,
+    @SerialName("reset_reason") val resetReason: String? = null,
     @SerialName("active_peers") val activePeers: List<PeerNodeDto> = emptyList(),
     val entries: List<SyncEntryRecordDto> = emptyList(),
     @SerialName("collection_entries")

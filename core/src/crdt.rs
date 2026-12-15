@@ -21,6 +21,21 @@ use crate::{
     identity_norm::{normalize_identifier_scheme, strip_album_edition_suffix},
 };
 
+/// Maximum number of `collection_generators` allowed in a single peer sync request.
+pub const MAX_SYNC_GENERATORS: usize = 64;
+/// Maximum number of `boards` allowed in a single peer sync request.
+pub const MAX_SYNC_BOARDS: usize = 256;
+/// Maximum number of `snapshot_items` per board allowed in a single peer sync request.
+pub const MAX_SYNC_BOARD_SNAPSHOT_ITEMS: usize = 500;
+/// Maximum inline `content_html` byte budget emitted per entry in peer sync payloads.
+pub const MAX_SYNC_INLINE_HTML_BYTES: usize = 512_000;
+
+/// Truncates `s` to at most `max_bytes` UTF-8 bytes without splitting a multi-byte character.
+#[must_use]
+pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes { s } else { &s[..s.floor_char_boundary(max_bytes)] }
+}
+
 /// Standard strict Last-Write-Wins (LWW) HLC comparison.
 ///
 /// Returns `true` iff `incoming_hlc` strictly supersedes `existing_hlc`
@@ -1923,5 +1938,17 @@ mod tests {
         assert_eq!(ab.title, ba.title);
         assert_eq!(ab.summary, ba.summary);
         assert_eq!(ab.edited_hlc, ba.edited_hlc);
+    }
+
+    #[test]
+    fn test_truncate_utf8_bytes_respects_char_boundaries() {
+        assert_eq!(truncate_utf8_bytes("hello", 10), "hello");
+        assert_eq!(truncate_utf8_bytes("hello", 5), "hello");
+        assert_eq!(truncate_utf8_bytes("hello", 2), "he");
+        assert_eq!(truncate_utf8_bytes("a🦀b", 0), "");
+        assert_eq!(truncate_utf8_bytes("a🦀b", 1), "a");
+        assert_eq!(truncate_utf8_bytes("a🦀b", 4), "a");
+        assert_eq!(truncate_utf8_bytes("a🦀b", 5), "a🦀");
+        assert_eq!(truncate_utf8_bytes("a🦀b", 6), "a🦀b");
     }
 }

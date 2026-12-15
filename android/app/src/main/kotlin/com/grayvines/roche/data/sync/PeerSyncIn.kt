@@ -146,50 +146,7 @@ private suspend fun acknowledgeSentDirtyRows(
     dao: RocheDao,
     sentBatch: TrackedOutgoingSyncBatch,
 ) {
-    for ((id, hlc) in sentBatch.sentEntryHlcById) {
-        dao.clearEntryDirtyIfSameHlc(id, hlc)
-    }
-    for ((id, hlc) in sentBatch.sentStateHlcById) {
-        dao.clearEntryStateDirtyIfSameHlc(id, hlc)
-    }
-    for ((id, hlc) in sentBatch.sentFeedSourceHlcById) {
-        dao.clearFeedSourceDirtyIfSameHlc(id, hlc)
-    }
-    for ((key, hlc) in sentBatch.sentMembershipHlcByKey) {
-        dao.clearMemberDirtyIfSameHlc(key.first, key.second, hlc)
-    }
-    for ((colId, hlc) in sentBatch.sentGeneratorHlcById) {
-        dao.clearGeneratorDirtyIfSameHlc(colId, hlc)
-    }
-    for ((id, hlc) in sentBatch.sentLogHlcById) {
-        dao.clearLogDirtyIfSameHlc(id, hlc)
-    }
-    for ((id, hlc) in sentBatch.sentComparisonHlcById) {
-        dao.clearComparisonDirtyIfSameHlc(id, hlc)
-    }
-    for ((key, hlc) in sentBatch.sentTombstoneHlcByKey) {
-        dao.clearTombstoneDirtyIfSameHlc(key.first, key.second, hlc)
-    }
-    for ((boardId, version) in sentBatch.sentBoardVersionById) {
-        dao.clearBoardDirtyIfSameHlc(
-            id = boardId,
-            expectedHlc = version.hlc,
-            expectedSnapshotHlc = version.snapshotHlc,
-            expectedLastPolledAt = version.lastPolledAt,
-        )
-    }
-    for ((boardId, snapshotHlc) in sentBatch.sentBoardSnapshotHlcById) {
-        dao.clearBoardSnapshotDirtyIfSameHlc(boardId, snapshotHlc)
-    }
-    for ((key, hlc) in sentBatch.sentBoardItemStateHlcByKey) {
-        dao.clearBoardItemStateDirtyIfSameHlc(key.first, key.second, hlc)
-    }
-    if (sentBatch.countOverflowEntryIds.isNotEmpty()) {
-        sentBatch.countOverflowEntryIds.chunked(SQLITE_DELETE_CHUNK_SIZE).forEach {
-            dao.markEntriesDirty(it)
-            dao.markMembershipsDirtyForEntries(it)
-        }
-    }
+    acknowledgeSentAndDeferredRows(dao, sentBatch)
 }
 
 private class TombstoneBatchCache(private val txCtx: SyncTransactionContext) {

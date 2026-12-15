@@ -16,7 +16,7 @@ use super::{
     SyncRepo,
     models::{
         InsertedItemCandidate, MAX_PEER_SYNC_PAGE_CHANGES, PeerSyncRequest, PeerSyncResponse,
-        PreparedSyncBoard, PreparedSyncEntry,
+        PreparedSyncBoard, PreparedSyncEntry, SyncResetReason,
     },
 };
 use crate::db::{
@@ -287,7 +287,8 @@ impl SyncRepo<'_> {
         };
         let cursor_ahead_of_server = req.since_seq > 0 && req.since_seq > pre_merge_seq;
         let peer_needs_restore_reset = req.since_seq > 0 && existing_peer_epoch < restore_epoch;
-        let force_reset_required = cursor_ahead_of_server || peer_needs_restore_reset;
+        let forced_reset_reason = (cursor_ahead_of_server || peer_needs_restore_reset)
+            .then_some(SyncResetReason::RestoreRollback);
         let mark_synced_epoch = (req.since_seq <= 0).then_some(restore_epoch);
 
         Self::ensure_server_peer_in_tx(tx.conn(), now).await?;
@@ -359,7 +360,7 @@ impl SyncRepo<'_> {
                 max_page_changes.max(1),
                 server_hlc,
                 now,
-                force_reset_required,
+                forced_reset_reason,
             )
             .await?;
 

@@ -909,6 +909,7 @@ async fn test_sync_seq_pagination_and_pruned_cursor_reset() {
         reset_resp.reset_required,
         "Stale cursor below min_retained_seq must flag reset_required"
     );
+    assert_eq!(reset_resp.reset_reason, Some(SyncResetReason::TombstonesPruned));
     assert!(!reset_resp.entries.is_empty());
 
     // Restored-backup scenario: peer's `since_seq` is ahead of server's `current_seq`
@@ -929,6 +930,7 @@ async fn test_sync_seq_pagination_and_pruned_cursor_reset() {
         ahead_resp.reset_required,
         "Peer cursor ahead of server current_seq (e.g. after backup restore) must flag reset_required"
     );
+    assert_eq!(ahead_resp.reset_reason, Some(SyncResetReason::RestoreRollback));
     assert!(!ahead_resp.entries.is_empty());
 
     // Even when the peer's incoming writes advance `current_seq` past `since_seq` during the same
@@ -1059,6 +1061,7 @@ async fn test_sync_seq_pagination_and_pruned_cursor_reset() {
         epoch_reset_resp.reset_required,
         "Peer lagging behind sync_clock.restore_epoch must get reset_required even when since_seq <= current_seq"
     );
+    assert_eq!(epoch_reset_resp.reset_reason, Some(SyncResetReason::RestoreRollback));
 
     // Round 2: peer resets to `since_seq = 0` -> converges and advances its `synced_epoch`.
     let (after_reset_resp, _) = db
@@ -1071,6 +1074,7 @@ async fn test_sync_seq_pagination_and_pruned_cursor_reset() {
         .await
         .unwrap();
     assert!(!after_reset_resp.reset_required);
+    assert_eq!(after_reset_resp.reset_reason, None);
 
     // Round 3: subsequent incremental sync from the new cursor succeeds normally without looping.
     let (steady_resp, _) = db
@@ -8327,4 +8331,888 @@ async fn test_peer_sync_audio_queue_add_reorder_remove_resurrect_and_stale_rejec
     let b_q5: Vec<String> =
         peer_b.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
     assert_eq!(b_q5, vec![ep1.clone(), ep3.clone()]);
+}
+
+#[tokio::test]
+async fn test_peer_sync_reset_reason_wire_serialization_and_precedence() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let url = Url::parse("https://example.com/reset-reason-item").unwrap();
+    let item = db
+        .items()
+        .create(&NewItem {
+            feed_id: None,
+            title: "Reset Reason Item",
+            url: &url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+
+    // Normal sync: reset_required = false, reset_reason = None (omitted from wire JSON).
+    let (normal, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "reason-peer".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!normal.reset_required);
+    assert_eq!(normal.reset_reason, None);
+    let normal_json = serde_json::to_value(&normal).unwrap();
+    assert!(normal_json.get("reset_reason").is_none());
+
+    // Pruned tombstones: reset_reason = Some(TombstonesPruned) -> "tombstones_pruned".
+    assert!(db.items().delete(&item.id).await.unwrap());
+    let old_del = Utc::now() - chrono::Duration::days(40);
+    sqlx::query("UPDATE sync_tombstones SET deleted_at = ?, recorded_at = ?")
+        .bind(old_del)
+        .bind(old_del)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    db.sync().prune_tombstones_older_than_days(30).await.unwrap();
+
+    let (pruned, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "reason-peer".to_owned(),
+            since_seq: 1,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(pruned.reset_required);
+    assert_eq!(pruned.reset_reason, Some(SyncResetReason::TombstonesPruned));
+    let pruned_json = serde_json::to_value(&pruned).unwrap();
+    assert_eq!(pruned_json["reset_reason"], "tombstones_pruned");
+
+    // Cursor ahead of server: reset_reason = Some(RestoreRollback) -> "restore_rollback".
+    let (ahead, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "reason-peer".to_owned(),
+            since_seq: pruned.sync_seq + 99,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(ahead.reset_required);
+    assert_eq!(ahead.reset_reason, Some(SyncResetReason::RestoreRollback));
+    let ahead_json = serde_json::to_value(&ahead).unwrap();
+    assert_eq!(ahead_json["reset_reason"], "restore_rollback");
+
+    // Restore epoch bump takes precedence and reports RestoreRollback even on empty/in-range delta.
+    sqlx::query("UPDATE sync_clock SET restore_epoch = restore_epoch + 1 WHERE id = 1")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let (epoch_lag, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "reason-peer".to_owned(),
+            since_seq: pruned.sync_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(epoch_lag.reset_required);
+    assert_eq!(epoch_lag.reset_reason, Some(SyncResetReason::RestoreRollback));
+}
+
+#[tokio::test]
+async fn test_outbound_sync_bundles_future_seq_merged_into_target_chain() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let now = Utc::now();
+    let hlc = HlcTimestamp::from_datetime(now, SERVER_PEER_ID).encode();
+
+    // Seed an entry A -> B -> C chain where A has the lowest sync_seq and B, C have higher seqs.
+    for (id, title) in [
+        ("merge-canon-c", "Canonical C"),
+        ("merge-mid-b", "Intermediate B"),
+        ("merge-dup-a", "Duplicate A"),
+    ] {
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+             VALUES (?, 'book', ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(title)
+        .bind(now)
+        .bind(now)
+        .bind(&hlc)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+    let seq_before: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET merged_into_id = 'merge-mid-b' WHERE id = 'merge-dup-a'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET merged_into_id = 'merge-canon-c' WHERE id = 'merge-mid-b'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET title = 'Canonical C (updated)' WHERE id = 'merge-canon-c'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // Request a 1-change page starting at `seq_before`: Page 1 cuts off at A's sync_seq, yet must
+    // bundle future-seq merge targets B and C on the same page.
+    let (page1, _) = db
+        .sync()
+        .merge_peer_state_with_limit(
+            &PeerSyncRequest {
+                peer_id: "merge-chain-peer".to_owned(),
+                since_seq: seq_before,
+                ..PeerSyncRequest::default()
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    assert!(page1.has_more);
+    let page1_ids: Vec<&str> = page1.entries.iter().map(|e| e.id.as_str()).collect();
+    let pos_c = page1_ids
+        .iter()
+        .position(|&id| id == "merge-canon-c")
+        .expect("Page 1 must bundle transitive target C");
+    let pos_b = page1_ids
+        .iter()
+        .position(|&id| id == "merge-mid-b")
+        .expect("Page 1 must bundle future-seq target B");
+    let pos_a = page1_ids
+        .iter()
+        .position(|&id| id == "merge-dup-a")
+        .expect("Page 1 must contain source duplicate A");
+    assert!(
+        pos_c < pos_b && pos_b < pos_a,
+        "outbound entries must be topologically ordered target-before-source: {page1_ids:?}"
+    );
+
+    // Feeding Page 1 alone into a fresh peer DB must materialize all three rows resolving to C.
+    let peer_db = Db::connect("sqlite::memory:").await.unwrap();
+    peer_db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "server".to_owned(),
+            entries: page1.entries,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let canon_merged: Option<String> =
+        sqlx::query_scalar("SELECT merged_into_id FROM entries WHERE id = 'merge-canon-c'")
+            .fetch_one(peer_db.pool())
+            .await
+            .unwrap();
+    let mid_merged: Option<String> =
+        sqlx::query_scalar("SELECT merged_into_id FROM entries WHERE id = 'merge-mid-b'")
+            .fetch_one(peer_db.pool())
+            .await
+            .unwrap();
+    let dup_merged: Option<String> =
+        sqlx::query_scalar("SELECT merged_into_id FROM entries WHERE id = 'merge-dup-a'")
+            .fetch_one(peer_db.pool())
+            .await
+            .unwrap();
+    assert_eq!(canon_merged, None);
+    assert_eq!(mid_merged.as_deref(), Some("merge-canon-c"));
+    assert_eq!(dup_merged.as_deref(), Some("merge-canon-c"));
+}
+
+#[tokio::test]
+async fn test_inbound_sync_resolves_reversed_multi_hop_merged_into_chain() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let now = Utc::now();
+    let hlc = HlcTimestamp::from_datetime(now, "remote-peer").encode();
+    let make_book = |id: &str, title: &str, merged_into: Option<&str>| SyncEntryRecord {
+        id: id.to_owned(),
+        kind: EntryKind::Book,
+        title: title.to_owned(),
+        creators: Vec::new(),
+        url: None,
+        published_at: None,
+        release_year: None,
+        summary: None,
+        thumbnail_url: None,
+        metadata: None,
+        identifiers: Vec::new(),
+        merged_into_id: merged_into.map(str::to_owned),
+        created_at: Some(now),
+        updated_at: Some(now),
+        hlc: hlc.clone(),
+        content: None,
+        state: None,
+        collection_spec: None,
+        feed_source: None,
+    };
+
+    // Send source-before-target order [A -> B, B -> C, C (live)] directly to merge_peer_state.
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "remote-peer".to_owned(),
+            entries: vec![
+                make_book("rev-dup-a", "Dup A", Some("rev-mid-b")),
+                make_book("rev-mid-b", "Mid B", Some("rev-canon-c")),
+                make_book("rev-canon-c", "Canon C", None),
+            ],
+            collection_entries: vec![SyncCollectionEntryRecord {
+                collection_id: STARRED_COLLECTION_ID.to_owned(),
+                entry_id: "rev-dup-a".to_owned(),
+                position: Some(1.0),
+                added_at: now,
+                hlc: hlc.clone(),
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    let canon_merged: Option<String> =
+        sqlx::query_scalar("SELECT merged_into_id FROM entries WHERE id = 'rev-canon-c'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let mid_merged: Option<String> =
+        sqlx::query_scalar("SELECT merged_into_id FROM entries WHERE id = 'rev-mid-b'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let dup_merged: Option<String> =
+        sqlx::query_scalar("SELECT merged_into_id FROM entries WHERE id = 'rev-dup-a'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(canon_merged, None);
+    assert_eq!(mid_merged.as_deref(), Some("rev-canon-c"));
+    assert_eq!(dup_merged.as_deref(), Some("rev-canon-c"));
+
+    // Membership referencing rev-dup-a must resolve onto canonical rev-canon-c.
+    let starred_targets: Vec<String> =
+        sqlx::query_scalar("SELECT entry_id FROM collection_entries WHERE collection_id = ?")
+            .bind(STARRED_COLLECTION_ID)
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(starred_targets, vec!["rev-canon-c".to_owned()]);
+}
+
+#[tokio::test]
+async fn test_outbound_sync_filters_tombstones_normalizes_payloads_and_excludes_dynamic_probe() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let now = Utc::now();
+    let hlc = HlcTimestamp::from_datetime(now, SERVER_PEER_ID).encode();
+    let seq_start: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+    // 1. Tombstones: mix of syncable and non-syncable keys persisted directly in DB.
+    for (et, key) in [
+        (ActivityEntityType::Item, "manual\0https://example.com/good-item"),
+        (ActivityEntityType::Item, "manual\0localpdf://private-doc.pdf"),
+        (ActivityEntityType::Item, "manual\0https://user:pass@example.com/secret"),
+        (ActivityEntityType::Feed, "https://example.com/public-feed.xml"),
+        (ActivityEntityType::Feed, "http://192.168.1.40/lan-feed.xml"),
+        (ActivityEntityType::Feed, "https://node.tail1234.ts.net/tail-feed.xml"),
+        (ActivityEntityType::Feed, "550e8400-e29b-41d4-a716-446655440000"),
+        (ActivityEntityType::Entry, "localpdf://entry-doc"),
+        (ActivityEntityType::CollectionEntry, "col-1\0localpdf://doc-1"),
+        (ActivityEntityType::CollectionEntry, "col-1\0entry-1"),
+    ] {
+        sqlx::query(
+            "INSERT INTO sync_tombstones (entity_type, natural_key, deleted_at, hlc)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(et)
+        .bind(key)
+        .bind(now)
+        .bind(&hlc)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    // 2. Entry with messy creators, whitespace empty JSON object metadata, localpdf URL, private
+    //    thumbnail/audio/video URLs, and mixed identifiers.
+    let messy_id = "messy-entry-1";
+    sqlx::query(
+        "INSERT INTO entries
+         (id, kind, title, creators_json, url, thumbnail_url, metadata_json, created_at, updated_at, hlc)
+         VALUES (?, 'book', 'Curated Book', ?, 'localpdf://local-book.pdf',
+                 'http://127.0.0.1/thumb.jpg', '  { }  ', ?, ?, ?)",
+    )
+    .bind(messy_id)
+    .bind(r#"["  ", "  Ada Lovelace  ", ""]"#)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_content (entry_id, content_html, content_type)
+         VALUES (?, '<p>Notes</p>', 'article')",
+    )
+    .bind(messy_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_media (id, entry_id, media_type, remote_url, created_at)
+         VALUES ('enclosure:messy-audio', ?, 'audio', 'http://127.0.0.1/private.mp3', ?),
+                ('enclosure:messy-video', ?, 'video', 'http://192.168.1.5/private.mp4', ?)",
+    )
+    .bind(messy_id)
+    .bind(now)
+    .bind(messy_id)
+    .bind(now)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_identifiers (entry_id, scheme, value)
+         VALUES (?, 'url', 'localpdf://local-book.pdf'),
+                (?, 'url', 'https://example.com/curated-book'),
+                (?, 'feed_url', 'http://127.0.0.1/private.xml'),
+                (?, 'isbn', '9780262033848')",
+    )
+    .bind(messy_id)
+    .bind(messy_id)
+    .bind(messy_id)
+    .bind(messy_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    // 3. Public feed with placeholder title + stale last_error_by when last_error is blank,
+    //    plus a non-public feed that must be omitted from outbound feeds.
+    let good_feed_url = "https://norm-feed.example.com/rss.xml";
+    let good_feed_id = deterministic_feed_id(good_feed_url);
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+         VALUES (?, 'publication', ?, ?, ?, ?)",
+    )
+    .bind(&good_feed_id)
+    .bind(good_feed_url)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_specs (collection_id, slug, collection_role)
+         VALUES (?, NULL, 'feed')",
+    )
+    .bind(&good_feed_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO feed_sources
+         (collection_id, feed_url, source_type, feed_title, poll_interval, is_active,
+          include_filter, exclude_filter, last_polled_at, last_polled_by,
+          last_error, last_error_by, consecutive_failures, hlc)
+         VALUES (?, ?, 'podcast', ?, 30, 1, '  rust  ', '  ads  ', ?, '  server  ',
+                 '   ', 'stale-peer', 4, ?)",
+    )
+    .bind(&good_feed_id)
+    .bind(good_feed_url)
+    .bind(good_feed_url)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let bad_feed_id = "non-public-feed-1";
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+         VALUES (?, 'publication', 'LAN Feed', ?, ?, ?)",
+    )
+    .bind(bad_feed_id)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_specs (collection_id, slug, collection_role)
+         VALUES (?, NULL, 'feed')",
+    )
+    .bind(bad_feed_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO feed_sources
+         (collection_id, feed_url, source_type, feed_title, poll_interval, is_active, hlc)
+         VALUES (?, 'http://192.168.1.99/lan.xml', 'rss', 'LAN Feed', 30, 1, ?)",
+    )
+    .bind(bad_feed_id)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    // 4. Boards: one public board with stale telemetry + bad board item + expired absent state,
+    //    and one non-public board whose board & state must be omitted.
+    let pub_board_id = deterministic_board_id("hacker_news", "top");
+    sqlx::query(
+        "INSERT INTO boards
+         (id, adapter_type, source_key, source_url, source_config_json, title, order_mode,
+          poll_interval, is_active, last_polled_at, last_polled_by, last_error, last_error_by,
+          consecutive_failures, snapshot_fetched_at, snapshot_hlc, created_at, updated_at, hlc)
+         VALUES (?, 'hacker_news', 'top', '  https://news.ycombinator.com/  ', '{}', 'HN', 'ranked',
+                 30, 1, ?, '  server  ', NULL, 'ghost-peer', 3, ?, ?, ?, ?, ?)",
+    )
+    .bind(&pub_board_id)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO board_items
+         (board_id, external_id, rank, title, url, discussion_url, fetched_at)
+         VALUES (?, 'good-1', 1, 'Good', 'https://example.com/story', 'http://127.0.0.1/disc', ?),
+                (?, 'bad-2', 2, 'Bad', 'http://127.0.0.1/private', NULL, ?)",
+    )
+    .bind(&pub_board_id)
+    .bind(now)
+    .bind(&pub_board_id)
+    .bind(now)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let expired_ts = now - chrono::Duration::hours(roche_core::boards::BOARD_STATE_GRACE_HOURS + 6);
+    sqlx::query(
+        "INSERT INTO board_item_states
+         (board_id, external_id, seen_at, dismissed_at, last_seen_in_snapshot_at, updated_at, hlc)
+         VALUES (?, 'good-1', ?, NULL, ?, ?, ?),
+                (?, 'expired-absent', ?, NULL, ?, ?, ?)",
+    )
+    .bind(&pub_board_id)
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .bind(&pub_board_id)
+    .bind(expired_ts)
+    .bind(expired_ts)
+    .bind(expired_ts)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let priv_board_id = "private-board-1";
+    sqlx::query(
+        "INSERT INTO boards
+         (id, adapter_type, source_key, source_url, source_config_json, title, order_mode,
+          poll_interval, is_active, created_at, updated_at, hlc)
+         VALUES (?, 'hacker_news', 'private', 'http://127.0.0.1/hn', '{}', 'Private HN', 'ranked',
+                 30, 1, ?, ?, ?)",
+    )
+    .bind(priv_board_id)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO board_item_states
+         (board_id, external_id, seen_at, dismissed_at, last_seen_in_snapshot_at, updated_at, hlc)
+         VALUES (?, 'priv-item', ?, NULL, ?, ?, ?)",
+    )
+    .bind(priv_board_id)
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let (resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "outbound-audit-peer".to_owned(),
+            since_seq: seq_start,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    // Tombstone filtering
+    let tomb_keys: HashSet<&str> = resp.tombstones.iter().map(|t| t.natural_key.as_str()).collect();
+    assert_eq!(
+        tomb_keys,
+        HashSet::from([
+            "manual\0https://example.com/good-item",
+            "https://example.com/public-feed.xml",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "col-1\0entry-1",
+        ])
+    );
+
+    // Messy entry normalization (entry preserved, bad URLs stripped, creators trimmed, metadata None)
+    let messy = resp.entries.iter().find(|e| e.id == messy_id).expect("messy entry kept");
+    assert_eq!(messy.creators, vec!["Ada Lovelace"]);
+    assert_eq!(messy.metadata, None);
+    assert_eq!(messy.url, None);
+    assert_eq!(messy.thumbnail_url, None);
+    let ct = messy.content.as_ref().unwrap();
+    assert_eq!(ct.audio_url, None);
+    assert_eq!(ct.video_url, None);
+    let kept_idents: Vec<(&str, &str)> =
+        messy.identifiers.iter().map(|i| (i.scheme.as_str(), i.value.as_str())).collect();
+    assert_eq!(
+        kept_idents,
+        vec![("isbn", "9780262033848"), ("url", "https://example.com/curated-book")]
+    );
+
+    // Non-public feed omitted; public feed normalized
+    assert!(resp.entries.iter().all(|e| e.id != bad_feed_id));
+    let good_feed = resp
+        .entries
+        .iter()
+        .find(|e| e.id == good_feed_id)
+        .and_then(|e| e.feed_source.as_ref())
+        .expect("public feed emitted");
+    assert_eq!(good_feed.feed_title, None, "URL placeholder feed_title must be stripped");
+    assert_eq!(good_feed.include_filter.as_deref(), Some("rust"));
+    assert_eq!(good_feed.exclude_filter.as_deref(), Some("ads"));
+    assert_eq!(good_feed.last_polled_by.as_deref(), Some("server"));
+    assert_eq!(good_feed.last_error, None);
+    assert_eq!(good_feed.last_error_by, None);
+    assert_eq!(good_feed.consecutive_failures, 0);
+
+    // Non-public board & expired absent board state omitted; public board normalized
+    assert_eq!(resp.boards.len(), 1);
+    let b = &resp.boards[0];
+    assert_eq!(b.id, pub_board_id);
+    assert_eq!(b.source_url, "https://news.ycombinator.com/");
+    assert_eq!(b.poll_interval, 30);
+    assert_eq!(b.last_polled_by.as_deref(), Some("server"));
+    assert_eq!(b.last_error, None);
+    assert_eq!(b.last_error_by, None);
+    assert_eq!(b.consecutive_failures, 0);
+    let snap_items = b.snapshot_items.as_ref().unwrap();
+    assert_eq!(snap_items.len(), 1);
+    assert_eq!(snap_items[0].external_id, "good-1");
+    assert_eq!(snap_items[0].discussion_url, None);
+    assert_eq!(resp.board_item_states.len(), 1);
+    assert_eq!(resp.board_item_states[0].external_id, "good-1");
+
+    // 5. Dynamic collection memberships must be excluded from `probe_outgoing_candidates_in_tx`
+    //    so they neither emit nor consume `max_page_changes` budget.
+    let dyn_col_id = "dyn-books-col";
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+         VALUES (?, 'collection', 'Dynamic Books', ?, ?, ?)",
+    )
+    .bind(dyn_col_id)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_specs (collection_id, slug, collection_role, rule_json)
+         VALUES (?, 'dyn-books', 'list', '{\"kind\":\"book\"}')",
+    )
+    .bind(dyn_col_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let seq_before_dyn_edge: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
+         VALUES (?, ?, 1.0, ?, ?)",
+    )
+    .bind(dyn_col_id)
+    .bind(messy_id)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+         VALUES ('real-after-dyn', 'book', 'Real Book After Dynamic Edge', ?, ?, ?)",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let (dyn_page, _) = db
+        .sync()
+        .merge_peer_state_with_limit(
+            &PeerSyncRequest {
+                peer_id: "dyn-probe-peer".to_owned(),
+                since_seq: seq_before_dyn_edge,
+                ..PeerSyncRequest::default()
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    assert!(!dyn_page.has_more, "dynamic collection membership must not consume page budget");
+    assert!(dyn_page.collection_entries.is_empty());
+    assert!(dyn_page.entries.iter().any(|e| e.id == "real-after-dyn"));
+}
+
+#[tokio::test]
+async fn test_outbound_sync_and_anti_entropy_exclude_private_feeds_and_pure_items() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let now = Utc::now();
+    let hlc = HlcTimestamp::from_datetime(now, SERVER_PEER_ID).encode();
+
+    // Seed a non-public feed BEFORE the incremental sync cursor so it is not in raw_entries.
+    let bad_feed_id = "private-lan-feed-id";
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+         VALUES (?, 'publication', 'LAN Feed', ?, ?, ?)",
+    )
+    .bind(bad_feed_id)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_specs (collection_id, slug, collection_role)
+         VALUES (?, NULL, 'feed')",
+    )
+    .bind(bad_feed_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO feed_sources
+         (collection_id, feed_url, source_type, feed_title, poll_interval, is_active, hlc)
+         VALUES (?, 'http://192.168.1.99/lan.xml', 'rss', 'LAN Feed', 30, 1, ?)",
+    )
+    .bind(bad_feed_id)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    // (a) Advance cursor strictly past bad_feed's sync_seq, then ingest two items in bad_feed:
+    //     - priv_item: pure private-feed item (no other collection / no catalog history) -> omitted
+    //     - starred_priv_item: also starred -> item + starred edge kept; bad_feed edge omitted
+    let since_after_feed: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+
+    for (item_id, title, url) in [
+        ("priv-only-item", "Private Only", "https://example.com/private-only"),
+        ("priv-starred-item", "Private Starred", "https://example.com/private-starred"),
+    ] {
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, url, created_at, updated_at, hlc)
+             VALUES (?, 'article', ?, ?, ?, ?, ?)",
+        )
+        .bind(item_id)
+        .bind(title)
+        .bind(url)
+        .bind(now)
+        .bind(now)
+        .bind(&hlc)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_content (entry_id, content_html, content_type)
+             VALUES (?, '<p>Body</p>', 'article')",
+        )
+        .bind(item_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_state (entry_id, inbox_state, progress, hlc)
+             VALUES (?, 'unread', 0.0, ?)",
+        )
+        .bind(item_id)
+        .bind(&hlc)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
+             VALUES (?, ?, 1.0, ?, ?)",
+        )
+        .bind(bad_feed_id)
+        .bind(item_id)
+        .bind(now)
+        .bind(&hlc)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
+         VALUES (?, 'priv-starred-item', 1.0, ?, ?)",
+    )
+    .bind(STARRED_COLLECTION_ID)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let (inc_resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "private-feed-inc-peer".to_owned(),
+            since_seq: since_after_feed,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    assert!(inc_resp.entries.iter().all(|e| e.id != bad_feed_id));
+    assert!(
+        inc_resp.entries.iter().all(|e| e.id != "priv-only-item"),
+        "pure private-feed item must not leak as an orphaned manual item"
+    );
+    assert!(
+        inc_resp.entries.iter().any(|e| e.id == "priv-starred-item"),
+        "starred private-feed item must still sync for anti-entropy consistency"
+    );
+    assert!(
+        inc_resp.collection_entries.iter().all(|ce| ce.collection_id != bad_feed_id),
+        "private feed memberships must be excluded even when feed sync_seq <= since_seq"
+    );
+    assert!(inc_resp.collection_entries.iter().any(|ce| {
+        ce.collection_id == STARRED_COLLECTION_ID && ce.entry_id == "priv-starred-item"
+    }));
+
+    // (b) Add bad_feed_id as a member of a manual list alongside a normal book:
+    //     (list_id, bad_feed_id) must be omitted from delta, digest, AND snapshot.
+    let seq_before_list: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let list_id = "manual-list-with-private-feed";
+    let book_id = "valid-book-member";
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+         VALUES (?, 'collection', 'Curated Feeds', ?, ?, ?),
+                (?, 'book', 'Valid Book', ?, ?, ?)",
+    )
+    .bind(list_id)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .bind(book_id)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_specs (collection_id, slug, collection_role)
+         VALUES (?, 'curated-feeds', 'list')",
+    )
+    .bind(list_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
+         VALUES (?, ?, 1.0, ?, ?),
+                (?, ?, 2.0, ?, ?)",
+    )
+    .bind(list_id)
+    .bind(bad_feed_id)
+    .bind(now)
+    .bind(&hlc)
+    .bind(list_id)
+    .bind(book_id)
+    .bind(now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let (list_resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "private-feed-list-peer".to_owned(),
+            since_seq: seq_before_list,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    assert!(list_resp.entries.iter().all(|e| e.id != bad_feed_id));
+    assert!(
+        list_resp.collection_entries.iter().all(|ce| ce.entry_id != bad_feed_id),
+        "manual list membership referencing a non-public feed must be excluded"
+    );
+    assert!(
+        list_resp
+            .collection_entries
+            .iter()
+            .any(|ce| ce.collection_id == list_id && ce.entry_id == book_id)
+    );
+
+    let snapshot = db.sync().list_collection_memberships_snapshot().await.unwrap();
+    assert!(
+        snapshot.collections.iter().all(|g| g.entry_ids.iter().all(|id| id != bad_feed_id)),
+        "snapshot must omit non-public feed members"
+    );
+    let list_group =
+        snapshot.collections.iter().find(|g| g.collection_id == list_id).expect("manual list");
+    assert_eq!(list_group.entry_ids, vec![book_id.to_owned()]);
+    let starred_group = snapshot
+        .collections
+        .iter()
+        .find(|g| g.collection_id == STARRED_COLLECTION_ID)
+        .expect("starred list");
+    assert_eq!(starred_group.entry_ids, vec!["priv-starred-item".to_owned()]);
+
+    let mut expected_pairs = vec![
+        (STARRED_COLLECTION_ID.to_owned(), "priv-starred-item".to_owned()),
+        (list_id.to_owned(), book_id.to_owned()),
+    ];
+    expected_pairs.sort();
+    let expected_digest = compute_collection_memberships_digest(&expected_pairs);
+    assert_eq!(snapshot.digest, expected_digest);
+    assert_eq!(list_resp.collection_memberships_digest.as_deref(), Some(expected_digest.as_str()));
 }

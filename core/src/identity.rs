@@ -372,25 +372,79 @@ pub fn collection_entry_natural_key(collection_id: &str, entry_id: &str) -> Stri
     format!("{}\0{}", collection_id.trim(), entry_id.trim())
 }
 
+/// Incremental SHA-256 hasher for canonical manual/want collection membership anti-entropy digests.
+///
+/// Expects `(collection_id, entry_id)` pairs streamed in UTF-8 binary order (`COLLATE BINARY`),
+/// framing each pair with ASCII Unit Separator (`0x1F`) and LF (`\n`).
+#[derive(Debug, Clone)]
+pub struct CollectionMembershipsDigestHasher {
+    hasher: Sha256,
+}
+
+impl Default for CollectionMembershipsDigestHasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CollectionMembershipsDigestHasher {
+    #[must_use]
+    pub fn new() -> Self {
+        Self { hasher: Sha256::new() }
+    }
+
+    pub fn update(&mut self, collection_id: &str, entry_id: &str) {
+        self.hasher.update(collection_id.as_bytes());
+        self.hasher.update([0x1F]);
+        self.hasher.update(entry_id.as_bytes());
+        self.hasher.update(*b"\n");
+    }
+
+    #[must_use]
+    pub fn finalize(self) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let digest = self.hasher.finalize();
+        let mut out = String::with_capacity(digest.len() * 2);
+        for b in digest {
+            out.push(HEX[usize::from(b >> 4)] as char);
+            out.push(HEX[usize::from(b & 0x0f)] as char);
+        }
+        out
+    }
+}
+
 /// Computes the canonical lowercase SHA-256 hex digest over `(collection_id, entry_id)` pairs
 /// ordered in UTF-8 binary order, matching the server anti-entropy snapshot digest byte-for-byte.
 #[must_use]
 pub fn compute_collection_memberships_digest(pairs: &[(String, String)]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut hasher = Sha256::new();
+    let mut hasher = CollectionMembershipsDigestHasher::new();
     for (collection_id, entry_id) in pairs {
-        hasher.update(collection_id.as_bytes());
-        hasher.update([0x1F]);
-        hasher.update(entry_id.as_bytes());
-        hasher.update(*b"\n");
+        hasher.update(collection_id, entry_id);
     }
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        out.push(HEX[usize::from(b >> 4)] as char);
-        out.push(HEX[usize::from(b & 0x0f)] as char);
+    hasher.finalize()
+}
+
+/// Canonicalizes `(collection_id, entry_id)` pairs by trimming whitespace, dropping blank entries,
+/// sorting in UTF-8 byte order, and deduplicating before computing the SHA-256 hex digest.
+#[must_use]
+pub fn canonicalize_and_digest_memberships(pairs: &[(String, String)]) -> String {
+    let mut clean: Vec<(&str, &str)> = pairs
+        .iter()
+        .filter_map(|(col_id, entry_id)| {
+            let col = col_id.trim();
+            let entry = entry_id.trim();
+            (!col.is_empty() && !entry.is_empty()).then_some((col, entry))
+        })
+        .collect();
+    clean.sort_unstable_by(|a, b| {
+        a.0.as_bytes().cmp(b.0.as_bytes()).then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
+    });
+    clean.dedup();
+    let mut hasher = CollectionMembershipsDigestHasher::new();
+    for (col_id, entry_id) in clean {
+        hasher.update(col_id, entry_id);
     }
-    out
+    hasher.finalize()
 }
 
 #[cfg(test)]
@@ -635,5 +689,56 @@ mod tests {
             deterministic_system_collection_id(WANT_TO_READ_SLUG),
             WANT_TO_READ_COLLECTION_ID
         );
+    }
+
+    #[test]
+    fn test_canonicalize_and_digest_memberships_utf8_order_trim_and_dedup() {
+        assert_eq!(
+            canonicalize_and_digest_memberships(&[]),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            canonicalize_and_digest_memberships(&[
+                ("  ".to_owned(), "entry-1".to_owned()),
+                ("col-a".to_owned(), String::new()),
+            ]),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+
+        let messy = vec![
+            ("  col-b ".to_owned(), " entry-3 ".to_owned()),
+            ("col-a".to_owned(), "entry-2".to_owned()),
+            (" col-a ".to_owned(), " entry-1 ".to_owned()),
+            ("col-a".to_owned(), "entry-2".to_owned()),
+            (String::new(), "ignored".to_owned()),
+        ];
+        assert_eq!(
+            canonicalize_and_digest_memberships(&messy),
+            "ef8a21591a30d190f2fe54f0fb20ced13da3b0a9bf8eb4fbfd8a2a6e08e50b4a"
+        );
+
+        // UTF-8 byte order puts U+E000 (0xEE 0x80 0x80) BEFORE U+10000 (0xF0 0x90 0x80 0x80),
+        // opposite to UTF-16 code unit order (0xE000 > 0xD800).
+        let utf8_ordered = compute_collection_memberships_digest(&[
+            ("col-\u{E000}".to_owned(), "entry-pua".to_owned()),
+            ("col-\u{10000}".to_owned(), "entry-astral".to_owned()),
+        ]);
+        let utf16_ordered = compute_collection_memberships_digest(&[
+            ("col-\u{10000}".to_owned(), "entry-astral".to_owned()),
+            ("col-\u{E000}".to_owned(), "entry-pua".to_owned()),
+        ]);
+        assert_ne!(utf8_ordered, utf16_ordered);
+        assert_eq!(
+            canonicalize_and_digest_memberships(&[
+                ("col-\u{10000}".to_owned(), "entry-astral".to_owned()),
+                ("col-\u{E000}".to_owned(), "entry-pua".to_owned()),
+            ]),
+            utf8_ordered
+        );
+
+        let mut streaming = CollectionMembershipsDigestHasher::default();
+        streaming.update("col-\u{E000}", "entry-pua");
+        streaming.update("col-\u{10000}", "entry-astral");
+        assert_eq!(streaming.finalize(), utf8_ordered);
     }
 }

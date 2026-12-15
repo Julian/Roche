@@ -296,7 +296,8 @@ pub fn select_feed_poller<'a>(
     local_boost: Option<(&str, f64)>,
 ) -> Option<&'a str> {
     let interval_secs = poll_interval_mins.max(1).saturating_mul(60);
-    let phase_secs = feed_phase_offset_secs(feed_url, poll_interval_mins);
+    let canon_url = canonicalize_sync_url(feed_url);
+    let phase_secs = feed_phase_offset_secs(&canon_url, poll_interval_mins);
     let epoch = now.timestamp().saturating_sub(phase_secs).div_euclid(interval_secs);
 
     let mut best_peer: Option<(&'a str, f64)> = None;
@@ -312,7 +313,7 @@ pub fn select_feed_poller<'a>(
         if !weight.is_finite() || weight <= 0.0 {
             continue;
         }
-        let u = rendezvous_uniform_unit(&peer.peer_id, feed_url, epoch);
+        let u = rendezvous_uniform_unit(&peer.peer_id, &canon_url, epoch);
         let score = -weight / u.ln();
         if !score.is_finite() {
             continue;
@@ -484,5 +485,55 @@ mod tests {
             consecutive_failures: 0,
         };
         assert!(is_feed_due_or_rescue_for_peer("android-1", &lan_feed, now));
+    }
+
+    #[test]
+    fn test_select_feed_poller_canonicalizes_feed_url() {
+        let now = DateTime::from_timestamp(1_700_000_000, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        let peers = vec![
+            PeerNode {
+                peer_id: "server".to_owned(),
+                device_name: "Server".to_owned(),
+                network_tier: NetworkTier::Wired,
+                weight: 1.0,
+                last_seen_at: now,
+            },
+            PeerNode {
+                peer_id: "android-pixel".to_owned(),
+                device_name: "Pixel".to_owned(),
+                network_tier: NetworkTier::Wifi,
+                weight: 1.0,
+                last_seen_at: now,
+            },
+            PeerNode {
+                peer_id: "android-tablet".to_owned(),
+                device_name: "Tablet".to_owned(),
+                network_tier: NetworkTier::Wifi,
+                weight: 1.0,
+                last_seen_at: now,
+            },
+        ];
+        let canon = select_feed_poller(
+            &peers,
+            "https://blog.rust-lang.org/feed.xml",
+            30,
+            now,
+            None,
+            None,
+            None,
+            None,
+        );
+        let messy = select_feed_poller(
+            &peers,
+            "  HTTPS://Blog.Rust-Lang.ORG:443/feed.xml  ",
+            30,
+            now,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(canon.is_some());
+        assert_eq!(messy, canon);
     }
 }

@@ -76,11 +76,14 @@ class PeerSyncAntiEntropyEdgeCasesTest {
     }
 
     @Test
-    fun `credentialed URLs and UP_NEXT system entries are excluded from digest and never pruned`() =
+    fun `local PDFs and UP_NEXT system entries are excluded from digest while catalog credentialed URLs match server`() =
         runTest {
             seedManualList(listOf("alb-1"))
             seedCredentialedAndUpNextRows()
-            val expectedDigest = computeMembershipsDigest(listOf(EDGE_COL_ID to "alb-1"))
+            val expectedDigest =
+                computeMembershipsDigest(
+                    listOf(EDGE_COL_ID to "alb-1", WANT_TO_READ_COLLECTION_ID to "cred-item")
+                )
             var snapshotCalls = 0
             val coordinator = buildCoordinator { req ->
                 if (req.url.endsWith("/api/v1/sync/collection-memberships")) {
@@ -100,6 +103,9 @@ class PeerSyncAntiEntropyEdgeCasesTest {
             assertEquals(0, snapshotCalls)
             val dao = env.database.dao()
             assertTrue(dao.hasCollectionMembership(WANT_TO_READ_COLLECTION_ID, "cred-item") > 0)
+            assertTrue(
+                dao.hasCollectionMembership(WANT_TO_READ_COLLECTION_ID, "local-pdf-item") > 0
+            )
             assertTrue(dao.hasCollectionMembership(UP_NEXT_COLLECTION_ID, "upnext-item") > 0)
         }
 
@@ -514,6 +520,27 @@ class PeerSyncAntiEntropyEdgeCasesTest {
                 CollectionEntryEntity(
                     collectionId = WANT_TO_READ_COLLECTION_ID,
                     entryId = "cred-item",
+                    addedAt = EDGE_TS,
+                    hlc = EDGE_HLC,
+                    isLocalDirty = false,
+                )
+            )
+            dao.upsertEntry(
+                EntryEntity(
+                    id = "local-pdf-item",
+                    kind = "paper",
+                    title = "Local PDF Paper",
+                    url = "localpdf://local-pdf-item",
+                    createdAt = EDGE_TS,
+                    updatedAt = EDGE_TS,
+                    hlc = EDGE_HLC,
+                    isLocalDirty = false,
+                )
+            )
+            dao.upsertCollectionEntry(
+                CollectionEntryEntity(
+                    collectionId = WANT_TO_READ_COLLECTION_ID,
+                    entryId = "local-pdf-item",
                     addedAt = EDGE_TS,
                     hlc = EDGE_HLC,
                     isLocalDirty = false,

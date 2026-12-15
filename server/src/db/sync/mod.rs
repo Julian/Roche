@@ -14,6 +14,7 @@ pub use models::{
     SyncCollectionGeneratorRecord, SyncCollectionMembershipGroup,
     SyncCollectionMembershipsSnapshot, SyncCollectionSpec, SyncComparisonRecord,
     SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord, SyncEntryState, SyncFeedSource,
+    SyncResetReason,
 };
 use sqlx::SqlitePool;
 pub use tombstones::SyncTombstone;

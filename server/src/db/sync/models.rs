@@ -21,9 +21,10 @@ use crate::{
     },
 };
 
+pub use roche_core::crdt::MAX_SYNC_INLINE_HTML_BYTES;
+
 pub const MAX_PEER_SYNC_PAGE_CHANGES: usize = 2_000;
 pub const MAX_PEER_SYNC_PAGE_BYTES: usize = 8 * 1024 * 1024;
-pub const MAX_SYNC_INLINE_HTML_BYTES: usize = 512_000;
 
 pub type InsertedItemCandidate = (String, PollItemCandidate);
 
@@ -397,6 +398,14 @@ pub struct PeerSyncRequest {
     pub board_item_states: Vec<SyncBoardItemStateRecord>,
 }
 
+/// Machine-readable cause explaining why the server signaled `reset_required = true`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncResetReason {
+    TombstonesPruned,
+    RestoreRollback,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerSyncResponse {
     pub server_peer_id: String,
@@ -407,6 +416,8 @@ pub struct PeerSyncResponse {
     pub has_more: bool,
     #[serde(default)]
     pub reset_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_reason: Option<SyncResetReason>,
     pub active_peers: Vec<PeerNode>,
     #[serde(default)]
     pub entries: Vec<SyncEntryRecord>,
@@ -488,18 +499,26 @@ impl PreparedSyncEntry {
             .as_ref()
             .map_or_else(|| rec.kind.default_reader_content_type(), |c| c.content_type);
 
+        let raw_url_is_public =
+            rec.url.as_deref().is_some_and(roche_core::url_guard::is_syncable_public_url);
+
         let clean_audio_url = rec
             .content
             .as_ref()
             .and_then(|c| c.audio_url.as_deref())
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(|u| Url::parse(u).ok())
+            .filter(|s| !s.is_empty() && roche_core::url_guard::is_syncable_public_url(s))
+            .and_then(|u| parse_public_url(u).ok())
             .map(String::from)
             .or_else(|| {
                 parsed_url
                     .as_ref()
-                    .filter(|u| base_content_type == ContentType::Audio && is_direct_audio_url(u))
+                    .filter(|u| {
+                        raw_url_is_public
+                            && base_content_type == ContentType::Audio
+                            && is_direct_audio_url(u)
+                            && validate_public_url(u).is_ok()
+                    })
                     .map(|u| u.as_str().to_owned())
             });
 
@@ -508,14 +527,15 @@ impl PreparedSyncEntry {
             .as_ref()
             .and_then(|c| c.video_url.as_deref())
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && roche_core::url_guard::is_syncable_public_url(s))
             .and_then(|u| parse_public_url(u).ok())
             .map(String::from)
             .or_else(|| {
                 parsed_url
                     .as_ref()
                     .filter(|u| {
-                        base_content_type == ContentType::Video
+                        raw_url_is_public
+                            && base_content_type == ContentType::Video
                             && is_direct_video_url(u)
                             && validate_public_url(u).is_ok()
                     })
@@ -547,7 +567,7 @@ impl PreparedSyncEntry {
             .url
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && roche_core::url_guard::is_syncable_item_url(s))
             .and_then(|u| Url::parse(u).ok());
         let clean_html = rec
             .content
@@ -745,5 +765,50 @@ mod tests {
         ));
         assert_eq!(episode.resolved_content_type, ContentType::Audio);
         assert_eq!(episode.clean_audio_url.as_deref(), Some("https://cdn.example.org/episode.mp3"));
+    }
+
+    #[test]
+    fn prepared_sync_entry_rejects_non_public_audio_urls() {
+        for bad_url in [
+            "http://127.0.0.1/ep.mp3",
+            "http://192.168.1.50/ep.mp3",
+            "https://node.tail1234.ts.net/ep.mp3",
+            "https://user:pass@cdn.example.org/ep.mp3",
+            "https://example.com\\@127.0.0.1/ep.mp3",
+            "localpdf://doc.mp3",
+        ] {
+            let mut explicit =
+                sample_record(EntryKind::PodcastEpisode, "https://example.org/show-notes");
+            explicit.content = Some(SyncEntryContent {
+                content_type: ContentType::Audio,
+                content_html: None,
+                audio_url: Some(bad_url.to_owned()),
+                video_url: None,
+                duration: Some(180),
+            });
+            let prep_explicit = PreparedSyncEntry::from_pre_cleaned_record(explicit);
+            assert!(
+                prep_explicit.clean_audio_url.is_none(),
+                "explicit non-public audio_url must be rejected: {bad_url}"
+            );
+
+            let fallback = sample_record(EntryKind::PodcastEpisode, bad_url);
+            let prep_fallback = PreparedSyncEntry::from_pre_cleaned_record(fallback);
+            assert!(
+                prep_fallback.clean_audio_url.is_none(),
+                "fallback non-public audio_url must be rejected: {bad_url}"
+            );
+        }
+
+        let mut public = sample_record(EntryKind::PodcastEpisode, "https://example.org/show-notes");
+        public.content = Some(SyncEntryContent {
+            content_type: ContentType::Audio,
+            content_html: None,
+            audio_url: Some("  HTTPS://CDN.Example.ORG:443/ep1.mp3  ".to_owned()),
+            video_url: None,
+            duration: Some(180),
+        });
+        let prep_public = PreparedSyncEntry::from_pre_cleaned_record(public);
+        assert_eq!(prep_public.clean_audio_url.as_deref(), Some("https://cdn.example.org/ep1.mp3"));
     }
 }

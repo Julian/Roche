@@ -307,83 +307,95 @@ impl SyncRepo<'_> {
         pending_merges: &[(&PreparedSyncEntry, String)],
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
-        for (merged_prep, raw_target) in pending_merges {
-            let rec = &merged_prep.record;
-            let raw_dup = rec.id.trim();
-            if raw_dup.is_empty() {
-                continue;
-            }
-            let Some(canon_resolved) =
-                ctx.id_resolver.resolve_live_in_tx(tx.conn(), raw_target).await?
-            else {
-                continue;
-            };
-            if raw_dup == canon_resolved || is_protected_system_collection_id(raw_dup) {
-                continue;
-            }
-            let entry_hlc =
-                resolve_or_synthesize_hlc(&rec.hlc, rec.updated_at, ctx.now, ctx.peer_id);
-            let existing_dup: Option<(Option<String>, EntryKind, String)> =
-                sqlx::query_as("SELECT merged_into_id, kind, hlc FROM entries WHERE id = ?")
-                    .bind(raw_dup)
-                    .fetch_optional(tx.conn())
-                    .await?;
-            let canon_kind: Option<EntryKind> =
-                sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
-                    .bind(&canon_resolved)
-                    .fetch_optional(tx.conn())
-                    .await?;
-            let Some(canon_kind) = canon_kind else {
-                continue;
-            };
-            match existing_dup {
-                None => {
-                    if (rec.kind == EntryKind::Collection) != (canon_kind == EntryKind::Collection)
-                    {
-                        continue;
-                    }
-                    let clean_title = rec.title.trim();
-                    let title = if clean_title.is_empty() { raw_dup } else { clean_title };
-                    let created =
-                        clamp_incoming_timestamp(rec.created_at.unwrap_or(ctx.now), ctx.now);
-                    entries_core::insert_entry_row_in_tx(
-                        tx,
-                        &EntryInsertParams {
-                            merged_into_id: Some(&canon_resolved),
-                            hlc: Some(&entry_hlc),
-                            ..EntryInsertParams::minimal(raw_dup, rec.kind, title, created, ctx.now)
-                        },
-                    )
-                    .await?;
+        let mut remaining: Vec<(&PreparedSyncEntry, &str)> =
+            pending_merges.iter().map(|(prep, target)| (*prep, target.as_str())).collect();
+        while !remaining.is_empty() {
+            let prev_len = remaining.len();
+            let mut deferred = Vec::new();
+            for (merged_prep, raw_target) in remaining {
+                if !Self::try_apply_single_pending_merge_in_tx(tx, merged_prep, raw_target, ctx)
+                    .await?
+                {
+                    deferred.push((merged_prep, raw_target));
                 }
-                Some((None, dup_kind, dup_hlc)) => {
-                    if (dup_kind == EntryKind::Collection) != (canon_kind == EntryKind::Collection)
-                        || compare_hlc(&entry_hlc, &dup_hlc).is_lt()
-                    {
-                        continue;
-                    }
-                    if CatalogRepo::validate_mergeable_specs_in_tx(
-                        tx.conn(),
-                        raw_dup,
-                        &canon_resolved,
-                    )
-                    .await
-                    .is_ok()
-                    {
-                        CatalogRepo::fold_live_duplicate_in_tx(
-                            tx,
-                            raw_dup,
-                            &canon_resolved,
-                            ctx.now,
-                        )
-                        .await?;
-                    }
-                }
-                Some((Some(_), _, _)) => {}
             }
-            ctx.id_resolver.record_alias(raw_dup, &canon_resolved);
+            if deferred.len() >= prev_len {
+                break;
+            }
+            remaining = deferred;
         }
         Ok(())
+    }
+
+    async fn try_apply_single_pending_merge_in_tx(
+        tx: &mut WriteTx<'_>,
+        merged_prep: &PreparedSyncEntry,
+        raw_target: &str,
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<bool> {
+        let rec = &merged_prep.record;
+        let raw_dup = rec.id.trim();
+        if raw_dup.is_empty() {
+            return Ok(true);
+        }
+        let Some(canon_resolved) =
+            ctx.id_resolver.resolve_live_in_tx(tx.conn(), raw_target).await?
+        else {
+            return Ok(false);
+        };
+        if raw_dup == canon_resolved || is_protected_system_collection_id(raw_dup) {
+            return Ok(true);
+        }
+        let entry_hlc = resolve_or_synthesize_hlc(&rec.hlc, rec.updated_at, ctx.now, ctx.peer_id);
+        let existing_dup: Option<(Option<String>, EntryKind, String)> =
+            sqlx::query_as("SELECT merged_into_id, kind, hlc FROM entries WHERE id = ?")
+                .bind(raw_dup)
+                .fetch_optional(tx.conn())
+                .await?;
+        let canon_kind: Option<EntryKind> =
+            sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
+                .bind(&canon_resolved)
+                .fetch_optional(tx.conn())
+                .await?;
+        let Some(canon_kind) = canon_kind else {
+            return Ok(false);
+        };
+        match existing_dup {
+            None => {
+                if (rec.kind == EntryKind::Collection) != (canon_kind == EntryKind::Collection) {
+                    return Ok(true);
+                }
+                let clean_title = rec.title.trim();
+                let title = if clean_title.is_empty() { raw_dup } else { clean_title };
+                let created = clamp_incoming_timestamp(rec.created_at.unwrap_or(ctx.now), ctx.now);
+                entries_core::insert_entry_row_in_tx(
+                    tx,
+                    &EntryInsertParams {
+                        merged_into_id: Some(&canon_resolved),
+                        hlc: Some(&entry_hlc),
+                        ..EntryInsertParams::minimal(raw_dup, rec.kind, title, created, ctx.now)
+                    },
+                )
+                .await?;
+            }
+            Some((None, dup_kind, dup_hlc)) => {
+                if (dup_kind == EntryKind::Collection) != (canon_kind == EntryKind::Collection)
+                    || compare_hlc(&entry_hlc, &dup_hlc).is_lt()
+                {
+                    return Ok(true);
+                }
+                if CatalogRepo::validate_mergeable_specs_in_tx(tx.conn(), raw_dup, &canon_resolved)
+                    .await
+                    .is_ok()
+                {
+                    CatalogRepo::fold_live_duplicate_in_tx(tx, raw_dup, &canon_resolved, ctx.now)
+                        .await?;
+                }
+            }
+            Some((Some(_), _, _)) => {}
+        }
+        ctx.id_resolver.record_alias(raw_dup, &canon_resolved);
+        Ok(true)
     }
 
     pub(super) async fn merge_incoming_collection_entries_in_tx(

@@ -1,7 +1,14 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
-use roche_core::{boards::BoardSourceSpec, identity::deterministic_feed_id};
+use roche_core::{
+    boards::BoardSourceSpec,
+    crdt::{MAX_SYNC_BOARD_SNAPSHOT_ITEMS, MAX_SYNC_BOARDS, MAX_SYNC_GENERATORS},
+    identity::deterministic_feed_id,
+    url_guard::{
+        MAX_SYNC_URL_LEN, is_syncable_item_url, is_syncable_public_url, is_syncable_tombstone,
+    },
+};
 use serde::Serialize;
 use url::Url;
 
@@ -9,9 +16,9 @@ use super::{AppError, RocheService};
 use crate::{
     content::{HtmlSanitizer, MAX_SUMMARY_CHARS},
     db::{
-        PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem,
-        PreparedSyncEntry, SyncBoardItemRecord, SyncBoardRecord, SyncCollectionMembershipsSnapshot,
-        SyncEntryRecord,
+        EntryIdentifier, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard,
+        PreparedSyncBoardItem, PreparedSyncEntry, SyncBoardItemRecord, SyncBoardRecord,
+        SyncCollectionMembershipsSnapshot, SyncEntryRecord,
     },
     domain::ItemStatus,
     feeds::FeedSource,
@@ -23,25 +30,13 @@ use crate::{
 };
 
 const MAX_SYNC_PEER_ID_LEN: usize = 128;
-const MAX_SYNC_URL_LEN: usize = 2048;
 
 const MAX_SYNC_ENTRIES: usize = 15_000;
 const MAX_SYNC_TOMBSTONES: usize = 10_000;
 const MAX_SYNC_COLLECTION_ENTRIES: usize = 25_000;
-const MAX_SYNC_GENERATORS: usize = 64;
 const MAX_SYNC_CONSUMPTION_LOG: usize = 25_000;
 const MAX_SYNC_COMPARISONS: usize = 25_000;
-const MAX_SYNC_BOARDS: usize = 256;
 const MAX_SYNC_BOARD_ITEM_STATES: usize = 25_000;
-const MAX_SYNC_BOARD_SNAPSHOT_ITEMS: usize = 500;
-
-fn is_valid_sync_item_url(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https")
-        && url.host_str().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.as_str().len() <= MAX_SYNC_URL_LEN
-}
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -174,6 +169,17 @@ fn sanitize_peer_sync_request(req: &mut PeerSyncRequest) {
     let mut skipped_feed_ids = HashSet::new();
     req.entries.retain_mut(|entry| sanitize_sync_entry_urls(entry, &mut skipped_feed_ids));
 
+    req.tombstones.retain(|t| {
+        let valid = is_syncable_tombstone(t.entity_type.as_str(), &t.natural_key);
+        if !valid {
+            tracing::warn!(
+                entity_type = t.entity_type.as_str(),
+                "Skipping non-syncable tombstone in peer_sync"
+            );
+        }
+        valid
+    });
+
     if !skipped_feed_ids.is_empty() {
         let mut orphaned_feed_items = HashSet::new();
         for ce in &req.collection_entries {
@@ -195,8 +201,11 @@ fn sanitize_peer_sync_request(req: &mut PeerSyncRequest) {
 
 fn sanitize_sync_media_url(raw: Option<&str>) -> Option<String> {
     let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    if trimmed.len() > MAX_SYNC_URL_LEN {
+        return None;
+    }
     let parsed = parse_public_url(trimmed).ok()?;
-    is_valid_sync_item_url(&parsed).then(|| String::from(parsed))
+    (parsed.as_str().len() <= MAX_SYNC_URL_LEN).then(|| String::from(parsed))
 }
 
 fn record_skipped_feed(skipped_feed_ids: &mut HashSet<String>, entry_id: &str, raw_feed_url: &str) {
@@ -210,64 +219,90 @@ fn record_skipped_feed(skipped_feed_ids: &mut HashSet<String>, entry_id: &str, r
     }
 }
 
+fn sanitize_sync_entry_identifiers(identifiers: &mut Vec<EntryIdentifier>) {
+    identifiers.retain(|ident| match ident.scheme.trim().to_ascii_lowercase().as_str() {
+        "url" => is_syncable_item_url(&ident.value),
+        "feed_url" => is_syncable_public_url(&ident.value),
+        _ => true,
+    });
+}
+
+fn sanitize_sync_feed_source(
+    entry_id: &str,
+    fs: &mut crate::db::SyncFeedSource,
+    skipped_feed_ids: &mut HashSet<String>,
+) -> bool {
+    let raw_feed_url = fs.feed_url.trim();
+    let parsed_feed_url = match parse_public_url(raw_feed_url) {
+        Ok(parsed)
+            if raw_feed_url.len() <= MAX_SYNC_URL_LEN
+                && parsed.as_str().len() <= MAX_SYNC_URL_LEN =>
+        {
+            parsed
+        }
+        Ok(oversized) => {
+            tracing::warn!(
+                id = %entry_id,
+                url_len = raw_feed_url.len().max(oversized.as_str().len()),
+                "Skipping oversized feed URL in peer_sync"
+            );
+            record_skipped_feed(skipped_feed_ids, entry_id, oversized.as_str());
+            return false;
+        }
+        Err(err) => {
+            tracing::warn!(
+                id = %entry_id,
+                error = %err,
+                "Skipping non-public or disallowed feed URL in peer_sync"
+            );
+            record_skipped_feed(skipped_feed_ids, entry_id, raw_feed_url);
+            return false;
+        }
+    };
+    match FeedSource::Url(parsed_feed_url).into_feed_url(fs.source_type) {
+        Ok((resolved_type, validated_url)) => {
+            fs.source_type = resolved_type;
+            fs.feed_url = validated_url.to_string();
+            true
+        }
+        Err(err) => {
+            tracing::warn!(
+                id = %entry_id,
+                error = %err,
+                "Skipping incompatible feed URL in peer_sync"
+            );
+            record_skipped_feed(skipped_feed_ids, entry_id, raw_feed_url);
+            false
+        }
+    }
+}
+
 fn sanitize_sync_entry_urls(
     entry: &mut SyncEntryRecord,
     skipped_feed_ids: &mut HashSet<String>,
 ) -> bool {
     if let Some(ref mut fs) = entry.feed_source {
-        let raw_feed_url = fs.feed_url.trim();
-        let parsed_feed_url = match parse_public_url(raw_feed_url) {
-            Ok(parsed) if parsed.as_str().len() <= MAX_SYNC_URL_LEN => parsed,
-            Ok(oversized) => {
-                tracing::warn!(
-                    id = %entry.id,
-                    url_len = oversized.as_str().len(),
-                    "Skipping oversized feed URL in peer_sync"
-                );
-                record_skipped_feed(skipped_feed_ids, &entry.id, oversized.as_str());
-                return false;
-            }
-            Err(err) => {
-                tracing::warn!(
-                    id = %entry.id,
-                    error = %err,
-                    "Skipping non-public or disallowed feed URL in peer_sync"
-                );
-                record_skipped_feed(skipped_feed_ids, &entry.id, raw_feed_url);
-                return false;
-            }
-        };
-        return match FeedSource::Url(parsed_feed_url).into_feed_url(fs.source_type) {
-            Ok((resolved_type, validated_url)) => {
-                fs.source_type = resolved_type;
-                fs.feed_url = validated_url.to_string();
-                true
-            }
-            Err(err) => {
-                tracing::warn!(
-                    id = %entry.id,
-                    error = %err,
-                    "Skipping incompatible feed URL in peer_sync"
-                );
-                record_skipped_feed(skipped_feed_ids, &entry.id, raw_feed_url);
-                false
-            }
-        };
+        if !sanitize_sync_feed_source(&entry.id, fs, skipped_feed_ids) {
+            return false;
+        }
+        sanitize_sync_entry_identifiers(&mut entry.identifiers);
+        return true;
     }
 
-    if let Some(raw_url) = entry.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let valid = Url::parse(raw_url).as_ref().is_ok_and(is_valid_sync_item_url);
-        if !valid {
-            tracing::warn!(
-                url = %raw_url,
-                "Skipping or clearing invalid entry URL in peer_sync"
-            );
-            if entry.state.is_some() || entry.content.is_some() {
-                return false;
-            }
-            entry.url = None;
+    if let Some(raw_url) = entry.url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && !is_syncable_item_url(raw_url)
+    {
+        tracing::warn!(
+            id = %entry.id,
+            "Skipping or clearing invalid entry URL in peer_sync"
+        );
+        if entry.state.is_some() || entry.content.is_some() {
+            return false;
         }
+        entry.url = None;
     }
+
+    sanitize_sync_entry_identifiers(&mut entry.identifiers);
 
     if let Some(ref mut ct) = entry.content {
         let had_audio = ct.audio_url.as_deref().is_some_and(|s| !s.trim().is_empty());
@@ -389,7 +424,11 @@ pub fn prepare_sync_boards(boards: Vec<SyncBoardRecord>) -> Vec<PreparedSyncBoar
 }
 
 fn prepare_sync_board_item(item: SyncBoardItemRecord) -> Option<PreparedSyncBoardItem> {
-    let parsed_url = parse_public_url(&item.url).ok()?;
+    let raw_url = item.url.trim();
+    if raw_url.len() > MAX_SYNC_URL_LEN {
+        return None;
+    }
+    let parsed_url = parse_public_url(raw_url).ok()?;
     if parsed_url.as_str().len() > MAX_SYNC_URL_LEN {
         return None;
     }
@@ -398,7 +437,9 @@ fn prepare_sync_board_item(item: SyncBoardItemRecord) -> Option<PreparedSyncBoar
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= MAX_SYNC_URL_LEN)
-        .and_then(|u| parse_public_url(u).ok().map(String::from));
+        .and_then(|u| parse_public_url(u).ok())
+        .filter(|u| u.as_str().len() <= MAX_SYNC_URL_LEN)
+        .map(String::from);
     let clean_self_text = item
         .self_text_html
         .as_deref()
@@ -442,8 +483,8 @@ mod tests {
     };
     use crate::{
         db::{
-            Db, PeerSyncRequest, SyncBoardItemRecord, SyncBoardRecord, SyncCollectionEntryRecord,
-            SyncEntryContent, SyncEntryRecord, SyncFeedSource,
+            Db, EntryIdentifier, PeerSyncRequest, SyncBoardItemRecord, SyncBoardRecord,
+            SyncCollectionEntryRecord, SyncEntryContent, SyncEntryRecord, SyncFeedSource,
         },
         domain::{ContentType, EntryKind, FeedType},
     };
@@ -793,5 +834,130 @@ mod tests {
         assert!(!html.contains("onerror"), "inline event handler must be stripped: {html}");
         assert_eq!(stored.summary.as_deref(), Some("Safe text"));
         assert!(db.boards().get_item(&board_id, "9002").await.unwrap().is_none());
+    }
+
+    #[test]
+    fn test_sanitize_sync_entry_rejects_parser_differential_urls_and_bad_identifiers() {
+        let prefix = "https://example.com/";
+        let exact_2048 = format!("{prefix}{}", "a".repeat(MAX_SYNC_URL_LEN - prefix.len()));
+        let over_2049 = format!("{exact_2048}a");
+
+        // Exact 2048-byte URL is accepted on an inbox item, and URL/feed_url identifiers are
+        // filtered symmetrically with outbound sync.
+        let mut ok_entry = sample_sync_entry("entry-2048");
+        ok_entry.url = Some(exact_2048);
+        ok_entry.content = Some(SyncEntryContent::default());
+        ok_entry.identifiers = vec![
+            EntryIdentifier {
+                scheme: "url".to_owned(),
+                value: "https://example.com/item".to_owned(),
+            },
+            EntryIdentifier { scheme: "url".to_owned(), value: "localpdf://doc-1".to_owned() },
+            EntryIdentifier {
+                scheme: "url".to_owned(),
+                value: "https://user:pass@example.com/secret".to_owned(),
+            },
+            EntryIdentifier {
+                scheme: "feed_url".to_owned(),
+                value: "https://example.com/rss.xml".to_owned(),
+            },
+            EntryIdentifier {
+                scheme: "feed_url".to_owned(),
+                value: "http://127.0.0.1/private.xml".to_owned(),
+            },
+            EntryIdentifier { scheme: "isbn".to_owned(), value: "9780262033848".to_owned() },
+        ];
+        let mut skipped = HashSet::new();
+        assert!(sanitize_sync_entry_urls(&mut ok_entry, &mut skipped));
+        let kept_idents: Vec<(&str, &str)> =
+            ok_entry.identifiers.iter().map(|i| (i.scheme.as_str(), i.value.as_str())).collect();
+        assert_eq!(
+            kept_idents,
+            vec![
+                ("url", "https://example.com/item"),
+                ("feed_url", "https://example.com/rss.xml"),
+                ("isbn", "9780262033848"),
+            ]
+        );
+
+        // Parser-differential & >2048-byte item URLs are rejected on inbox entries and cleared on
+        // pure catalog entries.
+        for bad_url in [
+            "https://example.com\\@127.0.0.1/article",
+            "https://example.com/a\r\nX-Injected: 1",
+            "ht\ttps://example.com/article",
+            "https:example.com/article",
+            "https://@example.com/article",
+            "localpdf://doc-1",
+            over_2049.as_str(),
+        ] {
+            let mut inbox = sample_sync_entry("inbox-bad");
+            inbox.url = Some(bad_url.to_owned());
+            inbox.content = Some(SyncEntryContent::default());
+            let mut skipped_inbox = HashSet::new();
+            assert!(
+                !sanitize_sync_entry_urls(&mut inbox, &mut skipped_inbox),
+                "inbox entry with bad URL must be rejected: {bad_url:?}"
+            );
+
+            let mut catalog = sample_sync_entry("catalog-bad");
+            catalog.kind = EntryKind::Book;
+            catalog.url = Some(bad_url.to_owned());
+            let mut skipped_cat = HashSet::new();
+            assert!(sanitize_sync_entry_urls(&mut catalog, &mut skipped_cat));
+            assert_eq!(catalog.url, None, "catalog entry with bad URL must clear url: {bad_url:?}");
+        }
+    }
+
+    #[test]
+    fn test_sanitize_peer_sync_filters_non_syncable_tombstones() {
+        // Inbound tombstones filter out localpdf, private/tailnet feeds, and credentialed URLs.
+        let now = Utc::now();
+        let make_tomb =
+            |entity_type: crate::db::ActivityEntityType, key: &str| crate::db::SyncTombstone {
+                entity_type,
+                natural_key: key.to_owned(),
+                deleted_at: now,
+                hlc: "001795463000000-0000-peer-a".to_owned(),
+            };
+        let mut req = PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            tombstones: vec![
+                make_tomb(crate::db::ActivityEntityType::Item, "manual\0https://example.com/ok"),
+                make_tomb(crate::db::ActivityEntityType::Item, "manual\0localpdf://doc-1"),
+                make_tomb(
+                    crate::db::ActivityEntityType::Item,
+                    "manual\0https://user:pass@example.com/secret",
+                ),
+                make_tomb(crate::db::ActivityEntityType::Feed, "https://example.com/rss.xml"),
+                make_tomb(crate::db::ActivityEntityType::Feed, "http://192.168.1.5/rss.xml"),
+                make_tomb(
+                    crate::db::ActivityEntityType::Feed,
+                    "https://node.tail1234.ts.net/rss.xml",
+                ),
+                make_tomb(
+                    crate::db::ActivityEntityType::Feed,
+                    "550e8400-e29b-41d4-a716-446655440000",
+                ),
+                make_tomb(
+                    crate::db::ActivityEntityType::CollectionEntry,
+                    "col-1\0localpdf://doc-1",
+                ),
+                make_tomb(crate::db::ActivityEntityType::Board, "hacker_news\0top"),
+                make_tomb(crate::db::ActivityEntityType::Board, "rss\0http://127.0.0.1/board"),
+            ],
+            ..PeerSyncRequest::default()
+        };
+        sanitize_peer_sync_request(&mut req);
+        let kept_keys: Vec<&str> = req.tombstones.iter().map(|t| t.natural_key.as_str()).collect();
+        assert_eq!(
+            kept_keys,
+            vec![
+                "manual\0https://example.com/ok",
+                "https://example.com/rss.xml",
+                "550e8400-e29b-41d4-a716-446655440000",
+                "hacker_news\0top",
+            ]
+        );
     }
 }

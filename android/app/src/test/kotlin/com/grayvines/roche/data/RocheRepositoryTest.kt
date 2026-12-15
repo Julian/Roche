@@ -764,22 +764,26 @@ class RocheRepositoryTest {
                 )
 
             syncedRepo.sync.syncWithServer().throwIfFailure()
-            assertEquals(1, peerSyncBodies.size)
-            assertFalse(peerSyncBodies.first().contains("192.168.1.50"))
-            assertFalse(peerSyncBodies.first().contains("item-pub-2002"))
+            // Overflow drain pushes the initial 2,000-entry batch and immediately drains the
+            // remaining count-overflowed entries in the same sync cycle without leaking LAN data.
+            assertEquals(2, peerSyncBodies.size)
+            assertFalse(peerSyncBodies[0].contains("192.168.1.50"))
+            assertFalse(peerSyncBodies[0].contains("item-pub-2002"))
+            assertFalse(peerSyncBodies[1].contains("192.168.1.50"))
+            assertTrue(peerSyncBodies[1].contains("item-pub-2002"))
 
             val pass1Snapshot = syncedRepo.snapshot.first()
             assertTrue(pass1Snapshot.feeds.any { it.url == "http://192.168.1.50/rss.xml" })
             val lanEntry = pass1Snapshot.entries.first { it.id == "lan-item-1" }
             assertEquals(listOf("homelab"), lanEntry.tags)
             assertTrue(pass1Snapshot.entries.any { it.id == "item-pub-2002" && it.isFavorite })
-            assertEquals(true, database.dao().getEntryById("item-pub-2002")?.isLocalDirty)
+            assertEquals(false, database.dao().getEntryById("item-pub-2002")?.isLocalDirty)
 
-            // Second pass (delta sync) sends the previously overflowed entry and still keeps LAN
-            // data
+            // Subsequent delta sync does not re-send already-drained entries and keeps LAN data
             syncedRepo.sync.syncWithServer().throwIfFailure()
-            assertEquals(2, peerSyncBodies.size)
-            assertTrue(peerSyncBodies[1].contains("item-pub-2002"))
+            assertEquals(3, peerSyncBodies.size)
+            assertFalse(peerSyncBodies[2].contains("192.168.1.50"))
+            assertFalse(peerSyncBodies[2].contains("item-pub-2002"))
             assertEquals(false, database.dao().getEntryById("item-pub-2002")?.isLocalDirty)
             assertTrue(
                 syncedRepo.snapshot.first().feeds.any { it.url == "http://192.168.1.50/rss.xml" }

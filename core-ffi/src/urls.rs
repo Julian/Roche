@@ -27,9 +27,10 @@ use roche_core::{
     },
     url_guard::{
         extract_clean_domain, extract_query_param, is_allowed_public_port, is_emoji_image_url,
-        is_global_ip, is_loopback_host, is_non_thumbnail_url, is_public_host, is_syncable_item_url,
-        is_tailnet_only_host, is_tailscale_cgnat_ipv4, is_tailscale_host_or_ip,
-        is_tailscale_ip_bytes, is_tailscale_ula_bytes, parse_public_url, resolve_article_image_url,
+        is_global_ip, is_local_pdf_url, is_loopback_host, is_non_thumbnail_url, is_public_host,
+        is_syncable_item_url, is_syncable_public_url, is_syncable_tombstone, is_tailnet_only_host,
+        is_tailscale_cgnat_ipv4, is_tailscale_host_or_ip, is_tailscale_ip_bytes,
+        is_tailscale_ula_bytes, parse_public_url, resolve_article_image_url,
         resolve_fallback_favicon_url, resolve_origin_favicon_url,
     },
 };
@@ -124,8 +125,14 @@ pub const fn url_is_allowed_public_port(port: u16) -> bool {
 
 #[uniffi::export]
 #[must_use]
+pub fn url_is_local_pdf(raw: String) -> bool {
+    is_local_pdf_url(&raw)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn url_is_syncable_public(raw_url: String) -> bool {
-    parse_public_url(&raw_url).is_ok()
+    is_syncable_public_url(&raw_url)
 }
 
 #[uniffi::export]
@@ -138,6 +145,12 @@ pub fn url_sanitize_public_http(raw_url: String) -> Option<String> {
 #[must_use]
 pub fn url_is_syncable_item(raw_url: String) -> bool {
     is_syncable_item_url(&raw_url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn url_is_syncable_tombstone(entity_type: String, natural_key: String) -> bool {
+    is_syncable_tombstone(&entity_type, &natural_key)
 }
 
 #[uniffi::export]
@@ -574,5 +587,30 @@ mod tests {
                 .as_deref(),
             Some("https://arxiv.org/abs/2301.07041")
         );
+    }
+
+    #[test]
+    fn ffi_urls_local_pdf_length_limits_and_tombstone_filtering() {
+        assert!(url_is_local_pdf(s("localpdf://doc-1")));
+        assert!(url_is_local_pdf(s("  LOCALPDF://doc-2  ")));
+        assert!(!url_is_local_pdf(s("https://example.com/doc.pdf")));
+
+        let prefix = "https://example.com/";
+        let exact_2048 = format!(
+            "{prefix}{}",
+            "a".repeat(roche_core::url_guard::MAX_SYNC_URL_LEN - prefix.len())
+        );
+        let over_2049 = format!("{exact_2048}a");
+        assert!(url_is_syncable_public(exact_2048.clone()));
+        assert!(!url_is_syncable_public(over_2049.clone()));
+        assert!(url_is_syncable_item(exact_2048));
+        assert!(!url_is_syncable_item(over_2049));
+
+        assert!(url_is_syncable_tombstone(s("item"), s("manual\0https://example.com/post")));
+        assert!(!url_is_syncable_tombstone(s("item"), s("manual\0localpdf://doc-1")));
+        assert!(url_is_syncable_tombstone(s("feed"), s("https://example.com/rss.xml")));
+        assert!(!url_is_syncable_tombstone(s("feed"), s("http://192.168.1.50/rss.xml")));
+        assert!(url_is_syncable_tombstone(s("board"), s("hacker_news\0top")));
+        assert!(!url_is_syncable_tombstone(s("collection_entry"), s("col-1\0localpdf://doc-1")));
     }
 }
