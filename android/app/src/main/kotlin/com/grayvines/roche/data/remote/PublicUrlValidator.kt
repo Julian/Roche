@@ -6,6 +6,7 @@ import com.grayvines.roche.core.isAllowedPublicPort
 import com.grayvines.roche.core.isLoopbackHost
 import com.grayvines.roche.core.isPublicHost
 import com.grayvines.roche.core.isPublicInetAddress
+import com.grayvines.roche.core.isScopedIpv6Address
 import com.grayvines.roche.core.isTailnetOnlyHost
 import com.grayvines.roche.core.isTailscaleHostOrIp
 import com.grayvines.roche.core.isTailscaleInetAddress
@@ -42,7 +43,7 @@ internal object PublicUrlValidator {
                 rawUrl
             }
         val validated = validatePublicHttpTarget(candidateUrl)
-        val lookupHost = validated.asciiHost.trim('[', ']')
+        val lookupHost = unwrapSingleIpv6Brackets(validated.asciiHost)
         val resolved = runCatching {
             resolveAddresses(lookupHost)
         }
@@ -110,13 +111,13 @@ internal object PublicUrlValidator {
         val asciiHost = extractAsciiHostOrThrow(uri)
         val port = extractPortOrThrow(uri)
         val canonicalUrl = reconstructCanonicalHttpUrl(uri, scheme, asciiHost, port)
-        if (isLoopbackHost(asciiHost)) {
+        if (isLoopbackHost(asciiHost, allowEmulatorLoopback = allowCleartextLoopback)) {
             if (scheme != SCHEME_HTTPS && !allowCleartextLoopback) {
                 checkCleartextServerPolicy(scheme, asciiHost)
             }
             return canonicalUrl
         }
-        val lookupHost = asciiHost.trim('[', ']')
+        val lookupHost = unwrapSingleIpv6Brackets(asciiHost)
         checkCleartextServerPolicy(scheme, asciiHost)
         val resolved = runCatching {
             resolveAddresses(lookupHost)
@@ -142,7 +143,7 @@ internal object PublicUrlValidator {
         val uri = runCatching { parseHttpUriOrThrow(trimmed) }.getOrNull() ?: return trimmed
         val asciiHost = runCatching { extractAsciiHostOrThrow(uri) }.getOrNull() ?: return trimmed
         val port = runCatching { extractPortOrThrow(uri) }.getOrNull() ?: return trimmed
-        val lookupHost = asciiHost.trim('[', ']')
+        val lookupHost = unwrapSingleIpv6Brackets(asciiHost)
         return if (
             !isLoopbackHost(asciiHost) &&
                 isPublicHost(asciiHost) &&
@@ -185,6 +186,33 @@ internal fun validatePublicHttpTarget(rawUrl: String): ValidatedHttpTarget {
     )
 }
 
+internal fun validateServerHttpTarget(
+    rawUrl: String,
+    isVpnActive: () -> Boolean,
+    allowCleartextLoopback: Boolean = BuildConfig.DEBUG,
+): ValidatedHttpTarget {
+    val uri = parseHttpUriOrThrow(rawUrl)
+    val scheme = uri.scheme.orEmpty().lowercase(Locale.ROOT)
+    val asciiHost = extractAsciiHostOrThrow(uri)
+    val port = extractPortOrThrow(uri)
+    val violation =
+        serverEndpointViolation(
+            scheme = scheme,
+            asciiHost = asciiHost,
+            isVpnActive = isVpnActive,
+            allowCleartextLoopback = allowCleartextLoopback,
+        )
+    if (violation != null) {
+        throw IOException(violation)
+    }
+    return ValidatedHttpTarget(
+        scheme = scheme,
+        asciiHost = asciiHost,
+        port = port,
+        canonicalUrl = reconstructCanonicalHttpUrl(uri, scheme, asciiHost, port),
+    )
+}
+
 internal fun reconstructCanonicalHttpUrl(
     uri: URI,
     scheme: String,
@@ -208,7 +236,7 @@ internal fun serverEndpointViolation(
     isVpnActive: () -> Boolean,
     allowCleartextLoopback: Boolean = BuildConfig.DEBUG,
 ): String? {
-    if (isLoopbackHost(asciiHost)) {
+    if (isLoopbackHost(asciiHost, allowEmulatorLoopback = allowCleartextLoopback)) {
         return if (scheme == SCHEME_HTTPS || allowCleartextLoopback) {
             null
         } else {
@@ -242,7 +270,7 @@ internal fun serverAddrViolation(
 ): String? =
     when {
         resolved.isEmpty() -> "Server host $asciiHost resolved to no addresses"
-        asciiHost == "roche" ->
+        asciiHost.trimEnd('.') == "roche" ->
             if (resolved.any { !isTailscaleInetAddress(it) }) {
                 "Server host $asciiHost did not resolve to a Tailscale IP"
             } else {
@@ -259,11 +287,58 @@ internal fun serverAddrViolation(
         else -> null
     }
 
-private fun isSpecialServerAddr(addr: InetAddress): Boolean =
-    addr.isLoopbackAddress ||
-        addr.isAnyLocalAddress ||
-        addr.isLinkLocalAddress ||
-        addr.isMulticastAddress
+private fun isSpecialServerAddr(addr: InetAddress): Boolean {
+    if (isScopedIpv6Address(addr)) return true
+    val bytes = addr.address
+    return when (bytes.size) {
+        IPV4_BYTE_LENGTH -> isSpecialIpv4Bytes(bytes, offset = 0)
+        IPV6_BYTE_LENGTH -> isSpecialIpv6Bytes(addr, bytes)
+        else -> true
+    }
+}
+
+private fun isSpecialIpv4Bytes(bytes: ByteArray, offset: Int): Boolean {
+    val b0 = bytes[offset].toInt() and BYTE_MASK
+    val b1 = bytes[offset + 1].toInt() and BYTE_MASK
+    val isZeroOrLoopback = b0 == 0 || b0 == IPV4_LOOPBACK_FIRST_OCTET
+    val isLinkLocal = b0 == IPV4_LINK_LOCAL_FIRST_OCTET && b1 == IPV4_LINK_LOCAL_SECOND_OCTET
+    val isReservedOrMulticast = b0 >= IPV4_MULTICAST_OR_RESERVED_MIN
+    return isZeroOrLoopback || isLinkLocal || isReservedOrMulticast
+}
+
+private fun isSpecialIpv6Bytes(addr: InetAddress, bytes: ByteArray): Boolean {
+    val isStandardSpecial =
+        addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress
+    val isNonUnicastOrPrefix =
+        addr.isMulticastAddress ||
+            hasAllZeroBytes(bytes, start = 0, endExclusive = IPV6_PREFIX_12_BYTES) ||
+            isIpv6SiitPrefix(bytes)
+    val isMappedSpecial =
+        isIpv4MappedIpv6(bytes) && isSpecialIpv4Bytes(bytes, offset = IPV6_PREFIX_12_BYTES)
+    return isStandardSpecial || isNonUnicastOrPrefix || isMappedSpecial
+}
+
+private fun hasAllZeroBytes(bytes: ByteArray, start: Int, endExclusive: Int): Boolean {
+    for (i in start until endExclusive) {
+        if (bytes[i] != 0.toByte()) return false
+    }
+    return true
+}
+
+private fun isIpv4MappedIpv6(bytes: ByteArray): Boolean =
+    hasAllZeroBytes(bytes, start = 0, endExclusive = IPV6_MAPPED_PREFIX_ZERO_LEN) &&
+        bytes[IPV6_MAPPED_PREFIX_ZERO_LEN].toInt() and BYTE_MASK == BYTE_MASK &&
+        bytes[IPV6_MAPPED_PREFIX_ZERO_LEN + 1].toInt() and BYTE_MASK == BYTE_MASK
+
+private fun isIpv6SiitPrefix(bytes: ByteArray): Boolean {
+    val hasZeroEdges =
+        hasAllZeroBytes(bytes, start = 0, endExclusive = IPV6_SIIT_ZERO_PREFIX_LEN) &&
+            hasAllZeroBytes(bytes, start = IPV6_SIIT_ZERO_START, endExclusive = IPV6_SIIT_ZERO_END)
+    val hasFfMarker =
+        bytes[IPV6_SIIT_FF_START].toInt() and BYTE_MASK == BYTE_MASK &&
+            bytes[IPV6_SIIT_FF_START + 1].toInt() and BYTE_MASK == BYTE_MASK
+    return hasZeroEdges && hasFfMarker
+}
 
 internal fun parseHttpUriOrThrow(rawUrl: String): URI {
     val sanitized = rawUrl.trim().replace(" ", "%20")
@@ -317,3 +392,16 @@ internal fun extractPortOrThrow(uri: URI): Int {
 private const val MAX_VALID_TCP_PORT = 65_535
 private const val DEFAULT_HTTP_PORT = 80
 private const val DEFAULT_HTTPS_PORT = 443
+private const val IPV4_BYTE_LENGTH = 4
+private const val IPV6_BYTE_LENGTH = 16
+private const val IPV6_MAPPED_PREFIX_ZERO_LEN = 10
+private const val IPV6_PREFIX_12_BYTES = 12
+private const val IPV6_SIIT_ZERO_PREFIX_LEN = 8
+private const val IPV6_SIIT_FF_START = 8
+private const val IPV6_SIIT_ZERO_START = 10
+private const val IPV6_SIIT_ZERO_END = 12
+private const val BYTE_MASK = 0xFF
+private const val IPV4_LOOPBACK_FIRST_OCTET = 127
+private const val IPV4_LINK_LOCAL_FIRST_OCTET = 169
+private const val IPV4_LINK_LOCAL_SECOND_OCTET = 254
+private const val IPV4_MULTICAST_OR_RESERVED_MIN = 224

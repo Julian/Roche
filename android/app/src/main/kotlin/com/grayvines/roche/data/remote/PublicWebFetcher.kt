@@ -19,7 +19,8 @@ import kotlinx.coroutines.withContext
  *
  * Uses [PinnedPublicHttpTransport] (OkHttp with [PublicPinnedDns] and
  * [PublicUrlRedirectInterceptor]) by default so every hop validates DNS and pins the socket
- * directly to validated public IPs without ever sharing the Tailnet server [HttpEngine] path.
+ * directly to validated public IPs without ever sharing the Tailnet server [ServerOkHttpTransport]
+ * path.
  */
 class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpTransport()) {
     internal suspend fun fetchFeedXml(feedUrl: String): Result<String> = runSuspendCatching {
