@@ -48,6 +48,7 @@ const API_PAIR_BODY_LIMIT: usize = 16 * 1024;
 const API_STANDARD_BODY_LIMIT: usize = 64 * 1024;
 const API_OPML_BODY_LIMIT: usize = 16 * 1024 * 1024;
 const API_LARGE_BODY_LIMIT: usize = 64 * 1024 * 1024;
+const API_ANTENNAPOD_BODY_LIMIT: usize = 512 * 1024 * 1024;
 const MAX_CONCURRENT_REQUESTS: usize = 256;
 const STANDARD_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const LONG_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
@@ -195,10 +196,13 @@ impl ApiRoutes {
         );
 
         let large_body_routes = Self::with_body_limit(
-            Router::new()
-                .route("/api/v1/sync/peer", post(sync::sync_peer))
-                .route("/api/v1/import/antennapod", post(feeds::import_antennapod)),
+            Router::new().route("/api/v1/sync/peer", post(sync::sync_peer)),
             API_LARGE_BODY_LIMIT,
+        );
+
+        let antennapod_routes = Self::with_body_limit(
+            Router::new().route("/api/v1/import/antennapod", post(feeds::import_antennapod)),
+            API_ANTENNAPOD_BODY_LIMIT,
         );
 
         Self::with_body_limit(
@@ -233,6 +237,7 @@ impl ApiRoutes {
         )
         .merge(opml_routes)
         .merge(large_body_routes)
+        .merge(antennapod_routes)
     }
 
     fn standard_protected_routes() -> Router<Arc<RocheService>> {
