@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.MAX_PODCAST_SKIP_SECONDS
 import com.grayvines.roche.model.podcastSettings
@@ -151,23 +153,24 @@ private fun PlayerSkipSilenceSegmentedTrack(
             )
         )
     }
+    val cleanFeedTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
     RocheSegmentedTrack(modifier = Modifier.fillMaxWidth()) {
         RocheSegmentedOption(
             label = "Global ($globalStateLabel)",
             selected = feed.skipSilence == null,
-            onClick = { applyChoice(null, "Using global skip silence for ${feed.title}") },
+            onClick = { applyChoice(null, "Using global skip silence for $cleanFeedTitle") },
             modifier = Modifier.weight(1f).testTag("player_skip_silence_global"),
         )
         RocheSegmentedOption(
             label = "Off",
             selected = feed.skipSilence == false,
-            onClick = { applyChoice(false, "Skip silence off for ${feed.title}") },
+            onClick = { applyChoice(false, "Skip silence off for $cleanFeedTitle") },
             modifier = Modifier.weight(1f).testTag("player_skip_silence_off"),
         )
         RocheSegmentedOption(
             label = "On",
             selected = feed.skipSilence == true,
-            onClick = { applyChoice(true, "Skip silence on for ${feed.title}") },
+            onClick = { applyChoice(true, "Skip silence on for $cleanFeedTitle") },
             modifier = Modifier.weight(1f).testTag("player_skip_silence_on"),
         )
     }
@@ -198,7 +201,8 @@ internal fun PlayerPodcastTrimSection(
                     MainAction.UpdatePodcastFeedSettings(
                         feedId = feed.id,
                         settings = feed.podcastSettings.copy(skipIntroSecs = 0, skipEndingSecs = 0),
-                        statusMessage = "Reset intro & outro trim for ${feed.title}",
+                        statusMessage =
+                            "Reset intro & outro trim for ${stripInlineMathDelimiters(feed.title)}",
                     )
                 )
             },
@@ -247,7 +251,8 @@ private fun PlayerPodcastTrimHeader(
         if (hasActiveTrim) {
             HeaderActionButton(
                 label = "Reset",
-                contentDescription = "Reset intro and outro trim for ${feed.title}",
+                contentDescription =
+                    "Reset intro and outro trim for ${stripInlineMathDelimiters(feed.title)}",
                 onClick = onReset,
                 modifier = Modifier.testTag("player_trim_reset_btn"),
             )
@@ -265,15 +270,16 @@ private fun PlayerPodcastTrimButtons(
     val outroLabel = formatTrimSecondsLabel(preview.outroSecs)
     val introDisplay = if (preview.canSetIntro) introLabel else "—"
     val outroDisplay = if (preview.canSetOutro) outroLabel else "—"
+    val cleanFeedTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
     val introDescription =
         if (preview.canSetIntro) {
-            "Set skip intro for ${feed.title} to $introLabel"
+            "Set skip intro for $cleanFeedTitle to $introLabel"
         } else {
             "Set skip intro unavailable: seek past 0:00 to set intro trim"
         }
     val outroDescription =
         if (preview.canSetOutro) {
-            "Set skip outro for ${feed.title} to $outroLabel"
+            "Set skip outro for $cleanFeedTitle to $outroLabel"
         } else {
             "Set skip outro unavailable: ${preview.outroDisabledHint.orEmpty()}"
         }
@@ -290,7 +296,7 @@ private fun PlayerPodcastTrimButtons(
                     MainAction.UpdatePodcastFeedSettings(
                         feedId = feed.id,
                         settings = feed.podcastSettings.copy(skipIntroSecs = preview.introSecs),
-                        statusMessage = "Skip intro set to $introLabel for ${feed.title}",
+                        statusMessage = "Skip intro set to $introLabel for $cleanFeedTitle",
                     )
                 )
             },
@@ -305,7 +311,7 @@ private fun PlayerPodcastTrimButtons(
                     MainAction.UpdatePodcastFeedSettings(
                         feedId = feed.id,
                         settings = feed.podcastSettings.copy(skipEndingSecs = preview.outroSecs),
-                        statusMessage = "Skip outro set to $outroLabel for ${feed.title}",
+                        statusMessage = "Skip outro set to $outroLabel for $cleanFeedTitle",
                     )
                 )
             },

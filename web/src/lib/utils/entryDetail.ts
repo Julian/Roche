@@ -5,7 +5,7 @@ import type {
   EntryKind,
   TierLetter,
 } from '../api/types';
-import { releaseTypeLabel, releaseTypeSortRank } from './format';
+import { releaseTypeLabel, releaseTypeSortRank, stripMathDelimiters } from './format';
 
 export interface UnifiedDiscogItem {
   key: string;
@@ -70,7 +70,9 @@ export function buildUnifiedDiscography(
     const ra = releaseTypeSortRank(a.release_type);
     const rb = releaseTypeSortRank(b.release_type);
     if (ra !== rb) return ra - rb;
-    return a.title.toLowerCase().localeCompare(b.title.toLowerCase());
+    return stripMathDelimiters(a.title)
+      .toLowerCase()
+      .localeCompare(stripMathDelimiters(b.title).toLowerCase());
   });
   return items;
 }

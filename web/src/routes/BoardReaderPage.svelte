@@ -410,9 +410,9 @@
   {proseEl}
   contentHtml={data?.content_html}
   headingPrefix="bsec"
-  fallbackTitle={item?.title}
+  fallbackTitle={item ? stripMathDelimiters(item.title) : null}
   backHref={returnTo}
-  backLabel={`Back to ${data?.view.board.title ?? 'Boards'}`}
+  backLabel={`Back to ${data?.view.board.title ? stripMathDelimiters(data.view.board.title) : 'Boards'}`}
   {isStarred}
   starLabel="Star story"
   starDisabled={busy}
@@ -480,7 +480,7 @@
 
   {#snippet metaItems()}
     {#if data && item}
-      <span>{data.view.board.title}</span>
+      <span>{stripMathDelimiters(data.view.board.title)}</span>
       {#if item.domain}
         <span>· {item.domain}</span>
       {/if}
@@ -488,7 +488,7 @@
         <span>· {item.score} pts</span>
       {/if}
       {#if item.author}
-        <span>· by {item.author}</span>
+        <span>· by {stripMathDelimiters(item.author)}</span>
       {/if}
       {#if item.published_at}
         <span>· {formatRelativeAge(item.published_at)}</span>

@@ -253,6 +253,8 @@ pub struct BoardItemView {
     pub external_id: String,
     pub rank: i64,
     pub title: String,
+    #[serde(default)]
+    pub title_html: String,
     pub url: String,
     pub discussion_url: Option<String>,
     pub author: Option<String>,
@@ -1284,11 +1286,13 @@ impl<'a> BoardRepo<'a> {
                 && !is_finished;
             let is_dismissed = dismissed_at.is_some() || dismissed_in_feed;
 
+            let title_html = roche_core::math::render_inline_math_html(&item.title);
             out.push(BoardItemView {
                 board_id: item.board_id,
                 external_id: item.external_id,
                 rank: item.rank,
                 title: item.title,
+                title_html,
                 url: item.url,
                 discussion_url: item.discussion_url,
                 author: item.author,
@@ -2122,6 +2126,7 @@ impl<'a> BoardRepo<'a> {
 
         let backfill = entries_core::EntryMetadataBackfill {
             title: prepared.extracted_title,
+            heal_unnormalized_title: false,
             creators_json: serialize_creators_json(&prepared.creators),
             published_at: prepared.effective_published_at,
             release_year: prepared.effective_release_year,
@@ -3550,5 +3555,43 @@ mod tests {
         assert_eq!(page.items.len(), 2);
         assert_eq!(page.items[0].linked_entry_id.as_deref(), Some("zzz-older"));
         assert_eq!(page.items[1].linked_entry_id.as_deref(), Some("aaa-first"));
+    }
+
+    #[tokio::test]
+    async fn test_board_item_view_populates_sanitized_title_html() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db
+            .boards()
+            .create(&spec, Some("HN Top"), Some(BoardOrderMode::Ranked), 30)
+            .await
+            .unwrap();
+        let _ = db
+            .boards()
+            .record_poll_batch(
+                &board.id,
+                &BoardPollBatch {
+                    items: vec![sample_candidate(
+                        "99001",
+                        1,
+                        r#"Review in <i class="j">Nature</i> of $x^2$ and Vec<T>"#,
+                        "https://nature.example.com/99001",
+                        1_700_000_300,
+                    )],
+                },
+            )
+            .await
+            .unwrap();
+
+        let page = db
+            .boards()
+            .list_items_view(&board.id, BoardOrderMode::Ranked, false, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(
+            page.items[0].title_html,
+            "Review in <i>Nature</i> of <math><msup><mi>x</mi><mn>2</mn></msup></math> and Vec&lt;T&gt;"
+        );
     }
 }

@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.parseDurationToSecondsLong
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
@@ -413,7 +414,7 @@ private fun StarredCatalogEntryRow(
         modifier = Modifier.testTag("starred_catalog_row_${item.entry.id}"),
         leadingContent = {
             RocheIconActionButton(
-                contentDescription = "Unstar ${item.entry.title}",
+                contentDescription = "Unstar ${stripInlineMathDelimiters(item.entry.title)}",
                 onClick = onUnstar,
                 outlined = false,
             ) {

@@ -22,7 +22,12 @@ import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.normalizeConsecutiveFailures
+import com.grayvines.roche.core.normalizeFeedPlainText
+import com.grayvines.roche.core.normalizePlainText
+import com.grayvines.roche.core.normalizeTitleText
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.core.truncatePlainTextByCodePoints
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.DocumentEnrichmentPatch
 import com.grayvines.roche.data.local.FeedRow
@@ -387,20 +392,23 @@ internal object LocalFeedPoller {
         syncableFeed: Boolean,
     ): FeedRow {
         val batchTitle =
-            batch.title?.trim()?.takeIf {
+            batch.title?.let(::normalizePlainText)?.takeIf {
                 it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, feed.url)
             }
+        val healedLegacyTitle = resolveHealedLegacyFeedTitle(feed.title, batchTitle)
         val resolvedTitle =
-            if (isPlaceholderFeedTitle(feed.title, feed.url)) {
-                batchTitle ?: feed.title
-            } else {
-                feed.title
+            when {
+                isPlaceholderFeedTitle(feed.title, feed.url) -> batchTitle ?: feed.title
+                healedLegacyTitle != null -> healedLegacyTitle
+                else -> feed.title
             }
+        val cleanBatchDescription =
+            batch.description?.let(::plainTextExcerpt)?.takeIf { it.isNotEmpty() }
         return feed.copy(
             title = resolvedTitle,
             siteUrl = feed.siteUrl ?: batch.siteUrl,
             feedType = feed.feedType,
-            description = feed.description ?: batch.description,
+            description = feed.description ?: cleanBatchDescription,
             language = feed.language ?: batch.language,
             lastPolled = nowIso,
             lastPolledBy = localPeerId,
@@ -452,8 +460,8 @@ internal object LocalFeedPoller {
                 )
             }
         return ParsedFeedBatch(
-            title = ffiBatch.title,
-            description = ffiBatch.description,
+            title = ffiBatch.title?.let(::normalizePlainText)?.takeIf { it.isNotEmpty() },
+            description = ffiBatch.description?.let(::plainTextExcerpt)?.takeIf { it.isNotEmpty() },
             language = ffiBatch.language,
             siteUrl = ffiBatch.siteUrl,
             items = items,
@@ -468,7 +476,8 @@ internal fun mapFfiFeedItem(
 ): ParsedFeedCandidateItem? {
     val rawUrl = item.url?.takeIf { it.isNotBlank() } ?: return null
     val resolvedUrl = canonicalizeEntryUrl(rawUrl, feedType)
-    val rawTitle = item.title.trim()
+    val rawTitle = normalizeTitleText(item.title)
+    val cleanAuthors = item.authors.map(::normalizePlainText).filter { it.isNotEmpty() }
     val isPodcastFeed = feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true)
     val effectiveAudioUrl = item.audioUrl ?: resolvedUrl.takeIf(::isDirectAudioUrl)
     val effectiveVideoUrl =
@@ -482,44 +491,36 @@ internal fun mapFfiFeedItem(
         }
     val sanitizedHtml = sanitizeCandidateHtml(rawContent, resolvedUrl)
     val summarySource = item.description.takeIf { it.isNotBlank() } ?: item.contentHtml
-    val summaryText = summarySource?.let(::plainTextExcerpt).orEmpty().ifBlank { rawTitle }
+    val summaryText =
+        summarySource?.let(::plainTextExcerpt).orEmpty().ifBlank {
+            stripInlineMathDelimiters(rawTitle)
+        }
     val thumbnailUrl =
         item.thumbnailUrl
             ?: sanitizedHtml?.let { extractFirstImgUrl(it, resolvedUrl) }
             ?: channelArtworkUrl?.takeIf { hasMedia }
-    val duration =
-        if (hasMedia) {
-            item.durationSecs?.let(::formatDurationSecondsLabel)
-        } else {
-            null
-        }
+    val duration = if (hasMedia) item.durationSecs?.let(::formatDurationSecondsLabel) else null
     val publishedAt =
         item.publishedAtEpochSecs?.let { secs ->
             Instant.ofEpochSecond(secs).truncatedTo(ChronoUnit.SECONDS).toString()
         }
-    val podcastMetadata = buildPodcastMetadataPatch(item, effectiveVideoUrl)
     return ParsedFeedCandidateItem(
         title = rawTitle.ifBlank { resolvedUrl },
         url = resolvedUrl,
-        author = item.authors.takeIf { it.isNotEmpty() }?.joinToString(", "),
+        author = cleanAuthors.takeIf { it.isNotEmpty() }?.joinToString(", "),
         publishedAt = publishedAt,
         summary = summaryText,
         contentHtml = sanitizedHtml,
         thumbnailUrl = thumbnailUrl,
         contentType =
-            resolveCandidateMediaType(
-                feedType = feedType,
-                resolvedUrl = resolvedUrl,
-                audioUrl = effectiveAudioUrl,
-                videoUrl = effectiveVideoUrl,
-            ),
+            resolveCandidateMediaType(feedType, resolvedUrl, effectiveAudioUrl, effectiveVideoUrl),
         audioUrl = effectiveAudioUrl,
         videoUrl = effectiveVideoUrl,
         duration = duration,
-        authors = item.authors,
+        authors = cleanAuthors,
         isShort = item.isShort,
         guid = item.guid,
-        podcastMetadata = podcastMetadata,
+        podcastMetadata = buildPodcastMetadataPatch(item, effectiveVideoUrl),
     )
 }
 
@@ -592,22 +593,23 @@ internal fun sanitizeFeedHtml(rawHtml: String, baseUrl: String): String =
 internal fun extractFirstImgUrl(html: String, baseUrl: String): String? =
     urlExtractFirstImageFromHtml(html, baseUrl)
 
-internal fun plainTextExcerpt(rawHtml: String): String {
-    val stripped =
-        decodeHtmlText(
-                rawHtml
-                    .replace(SCRIPT_BLOCK_REGEX, " ")
-                    .replace(STYLE_BLOCK_REGEX, " ")
-                    .replace(HTML_TAG_REGEX, " ")
-            )
-            .replace(WHITESPACE_RUN_REGEX, " ")
-            .trim()
-    return if (stripped.length <= MAX_SUMMARY_EXCERPT_CHARS) {
-        stripped
-    } else {
-        stripped.take(MAX_SUMMARY_EXCERPT_CHARS).trimEnd() + "…"
+internal fun resolveHealedLegacyFeedTitle(existingTitle: String, batchTitle: String?): String? {
+    val norm = normalizePlainText(existingTitle)
+    val unwrapped = normalizeFeedPlainText(existingTitle)
+    val matchesBatch =
+        batchTitle != null &&
+            (norm != existingTitle && norm == batchTitle ||
+                unwrapped != existingTitle && unwrapped == batchTitle)
+    return when {
+        matchesBatch -> batchTitle
+        batchTitle == null && norm != existingTitle && norm.isNotEmpty() -> norm
+        batchTitle == null && unwrapped != existingTitle && unwrapped.isNotEmpty() -> unwrapped
+        else -> null
     }
 }
+
+internal fun plainTextExcerpt(rawHtml: String, maxChars: Int = MAX_SUMMARY_EXCERPT_CHARS): String =
+    truncatePlainTextByCodePoints(normalizePlainText(rawHtml), maxChars)
 
 internal fun decodeHtmlText(raw: String): String =
     decodeHtmlEntities(raw).replace('\u00A0', ' ').replace("\u0000", "")
@@ -641,8 +643,3 @@ private const val CONTENT_TYPE_AUDIO = "audio"
 private const val CONTENT_TYPE_VIDEO = "video"
 internal const val FEED_TYPE_PODCAST = "podcast"
 internal const val FEED_TYPE_YOUTUBE = "youtube"
-private val SCRIPT_BLOCK_REGEX =
-    Regex("""<script\b[^>]*>[\s\S]*?</script>""", RegexOption.IGNORE_CASE)
-private val STYLE_BLOCK_REGEX = Regex("""<style\b[^>]*>[\s\S]*?</style>""", RegexOption.IGNORE_CASE)
-private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
-private val WHITESPACE_RUN_REGEX = Regex("""\s+""")

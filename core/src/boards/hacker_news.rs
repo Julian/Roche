@@ -7,7 +7,7 @@ use url::Url;
 
 use super::BoardOrderMode;
 use crate::{
-    feeds::decode_html_entities, media_urls::canonical_arxiv_abstract_url,
+    math::normalize_title_text, media_urls::canonical_arxiv_abstract_url,
     url_guard::parse_public_url,
 };
 
@@ -343,14 +343,7 @@ pub fn parse_hn_item_json_with_fallback(
     if matches!(item_type.as_str(), "comment" | "pollopt") {
         return Ok(None);
     }
-    let Some(title) = raw
-        .title
-        .as_deref()
-        .map(|t| {
-            let decoded = decode_html_entities(t);
-            decoded.split_whitespace().collect::<Vec<_>>().join(" ")
-        })
-        .filter(|t| !t.is_empty())
+    let Some(title) = raw.title.as_deref().map(normalize_title_text).filter(|t| !t.is_empty())
     else {
         return Ok(None);
     };
@@ -583,5 +576,12 @@ mod tests {
         assert_eq!(with_nulls.external_id, "77");
         assert_eq!(with_nulls.title, "Safe&#0; \u{00E9} Title");
         assert!(!with_nulls.title.contains('\0'));
+
+        let with_html = parse_hn_item_json(
+            r#"{"id":78,"title":"Review in <span class=\"j\"><i>Nature</i></span>: Vec<T> &mdash; &alpha;","url":"https://example.com/post2"}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(with_html.title, "Review in <i>Nature</i>: Vec<T> — α");
     }
 }

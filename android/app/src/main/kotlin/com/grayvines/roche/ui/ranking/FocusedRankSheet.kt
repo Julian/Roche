@@ -59,6 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.ProvisionalFocusRank
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankBoardState
@@ -705,6 +707,8 @@ private fun ExcludedCandidateChip(
         } else {
             Modifier.border(1.dp, colors.border, chipShape)
         }
+    val cleanTitle = remember(candidate.title) { stripInlineMathDelimiters(candidate.title) }
+    val formattedTitle = remember(candidate.title) { formatInlineMathAnnotated(candidate.title) }
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -713,7 +717,7 @@ private fun ExcludedCandidateChip(
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button
-                    contentDescription = "Restore ${candidate.title}"
+                    contentDescription = "Restore $cleanTitle"
                 }
                 .testTag("rank_restore_${candidate.entryId}"),
     ) {
@@ -735,7 +739,7 @@ private fun ExcludedCandidateChip(
                 modifier = Modifier.clearAndSetSemantics {},
             )
             Text(
-                text = candidate.title,
+                text = formattedTitle,
                 color = colors.textPrimary,
                 fontSize = 12.sp,
                 maxLines = 1,

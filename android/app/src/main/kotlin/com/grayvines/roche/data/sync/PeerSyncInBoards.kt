@@ -7,6 +7,8 @@ import com.grayvines.roche.core.deterministicBoardId
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.maxHlc
 import com.grayvines.roche.core.newerIsoTimestamp
+import com.grayvines.roche.core.normalizePlainText
+import com.grayvines.roche.core.normalizeTitleText
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.toSafeEpochMilli
 import com.grayvines.roche.data.boards.BOARD_STATE_GRACE_HOURS
@@ -287,7 +289,7 @@ private fun buildNewBoardEntity(input: BoardMergeInput): BoardEntity {
         sourceKey = validated.sourceKey,
         sourceUrl = validated.sourceUrl,
         sourceConfigJson = validated.sourceConfigJson,
-        title = dto.title.trim().ifEmpty { validated.defaultTitle },
+        title = normalizePlainText(dto.title).ifEmpty { validated.defaultTitle },
         orderMode = BoardOrderMode.fromWireValue(dto.orderMode).wireValue,
         pollInterval = dto.pollInterval.coerceAtLeast(1),
         isActive = dto.isActive,
@@ -367,7 +369,7 @@ private fun mergeBoardConfigFields(
     return existing.copy(
         sourceUrl = nextSourceUrl,
         sourceConfigJson = nextConfigJson,
-        title = dto.title.trim().ifEmpty { existing.title },
+        title = normalizePlainText(dto.title).ifEmpty { existing.title },
         orderMode = BoardOrderMode.fromWireValue(dto.orderMode).wireValue,
         pollInterval = dto.pollInterval.coerceAtLeast(1),
         isActive = dto.isActive,
@@ -397,15 +399,19 @@ private fun mapIncomingBoardItems(
                 boardId = boardId,
                 externalId = item.externalId.trim(),
                 rank = effectiveRank,
-                title = item.title.trim(),
+                title = normalizeTitleText(item.title).ifEmpty { item.title.trim() },
                 url = item.url.trim(),
                 discussionUrl = item.discussionUrl?.trim()?.takeIf(::isSyncablePublicUrl),
-                author = item.author?.trim()?.takeIf { it.isNotEmpty() },
+                author = item.author?.let(::normalizePlainText)?.takeIf { it.isNotEmpty() },
                 domain = item.domain?.trim()?.takeIf { it.isNotEmpty() },
                 publishedAt = safePublishedAt,
                 score = item.score,
                 commentCount = item.commentCount,
-                summary = item.summary?.take(MAX_SQLITE_SUMMARY_CHARS),
+                summary =
+                    item.summary
+                        ?.let(::normalizePlainText)
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.take(MAX_SQLITE_SUMMARY_CHARS),
                 selfTextHtml = item.selfTextHtml?.take(MAX_SQLITE_HTML_CHARS),
                 metadataJson = item.metadataJson.ifBlank { "{}" },
                 fetchedAt = safeFetchedAt,

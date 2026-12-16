@@ -6,6 +6,7 @@
     consumptionStatusLabel,
     entryKindLabel,
     statusBadgeClass,
+    stripMathDelimiters,
   } from '../../lib/utils/format';
   import DiaryLogEditForm from '../DiaryLogEditForm.svelte';
 
@@ -142,7 +143,7 @@
           {@const canRankApp = app.rank !== null ? app.total >= 2 : app.total >= 1}
           <li class="ranking-app-row">
             <div>
-              <a href={`/lists/${encodeURIComponent(app.slug)}`}>{app.title}</a>
+              <a href={`/lists/${encodeURIComponent(app.slug)}`}>{stripMathDelimiters(app.title)}</a>
               <div class="text-faint ranking-sub byline-tabular">
                 {#if app.rank !== null}
                   #{app.rank} of {app.total}
@@ -162,7 +163,7 @@
               {#if canRankApp}
                 <a
                   class="btn btn-small btn-ghost"
-                  aria-label={`Rank in ${app.title}`}
+                  aria-label={`Rank in ${stripMathDelimiters(app.title)}`}
                   href={`/rank/${encodeURIComponent(app.slug)}?focus=${encodeURIComponent(entry.id)}`}
                 >
                   Rank
@@ -285,13 +286,13 @@
       <ul class="rail-simple-list mb-md">
         {#each data.parent_lists as pl (pl.id)}
           <li class="ranking-app-row">
-            <a href={`/lists/${encodeURIComponent(pl.slug)}`}>{pl.title}</a>
+            <a href={`/lists/${encodeURIComponent(pl.slug)}`}>{stripMathDelimiters(pl.title)}</a>
             {#if pl.is_editable_manual}
               <button
                 type="button"
                 class="btn btn-small btn-ghost btn-danger-quiet"
                 disabled={busy}
-                aria-label={`Remove from ${pl.title}`}
+                aria-label={`Remove from ${stripMathDelimiters(pl.title)}`}
                 onclick={() => void onRemoveFromList(pl.slug, pl.title)}
               >
                 <span aria-hidden="true">×</span>
@@ -309,7 +310,7 @@
         <label for="entry-add-list-select" class="sr-only">Add to list</label>
         <select id="entry-add-list-select" class="flex-1" bind:value={addListSlug}>
           {#each data.available_manual_lists as col (col.id)}
-            <option value={col.slug ?? col.id}>{col.title}</option>
+            <option value={col.slug ?? col.id}>{stripMathDelimiters(col.title)}</option>
           {/each}
         </select>
         <button type="submit" class="btn btn-small btn-ghost" disabled={busy}>Add</button>
@@ -339,7 +340,7 @@
         {@const target = data.merge_preview}
         <div class="merge-preview-box mt-sm">
           <p class="meta mb-sm">
-            Merge into <strong>{target.entry.title}</strong> ({entryKindLabel(target.entry.kind)},
+            Merge into <strong>{stripMathDelimiters(target.entry.title)}</strong> ({entryKindLabel(target.entry.kind)},
             {target.total_log_count} logs)
           </p>
           {#if confirmMergeId === target.entry.id}

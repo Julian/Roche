@@ -12,6 +12,7 @@ import com.google.android.gms.cast.MediaMetadata as CastMediaMetadata
 import com.google.android.gms.cast.MediaQueueItem
 import com.google.android.gms.common.images.WebImage
 import com.grayvines.roche.core.coreJson
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import kotlinx.serialization.Serializable
 import org.json.JSONObject
 
@@ -88,12 +89,18 @@ internal class RocheCastMediaItemConverter(
         val publicArtworkUrl = CastAudioSourceResolver.resolveMediaItemArtworkUrl(mediaItem)
         val metadata = mediaItem.mediaMetadata
         val title =
-            metadata.title?.toString()?.takeIf { it.isNotBlank() }
-                ?: metadata.displayTitle?.toString()?.takeIf { it.isNotBlank() }
+            metadata.title?.toString()?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }
+                ?: metadata.displayTitle?.toString()?.let(::stripInlineMathDelimiters)?.takeIf {
+                    it.isNotBlank()
+                }
                 ?: DEFAULT_EPISODE_TITLE
         val podcastTitle =
-            metadata.artist?.toString()?.takeIf { it.isNotBlank() }
-                ?: metadata.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+            metadata.artist?.toString()?.let(::stripInlineMathDelimiters)?.takeIf {
+                it.isNotBlank()
+            }
+                ?: metadata.albumTitle?.toString()?.let(::stripInlineMathDelimiters)?.takeIf {
+                    it.isNotBlank()
+                }
                 ?: DEFAULT_PODCAST_TITLE
         val castMetadata =
             CastMediaMetadata(CastMediaMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {

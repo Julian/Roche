@@ -50,8 +50,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.grayvines.roche.core.containsReaderHtmlMarkup
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.media.PdfRendererSession
 import com.grayvines.roche.model.InboxEntry
@@ -1104,6 +1106,7 @@ private fun ReaderBylineFeedChip(
         } else {
             Modifier
         }
+    val cleanFeedTitle = remember(entry.feedTitle) { stripInlineMathDelimiters(entry.feedTitle) }
     Row(
         modifier = baseMod,
         verticalAlignment = Alignment.CenterVertically,
@@ -1113,11 +1116,11 @@ private fun ReaderBylineFeedChip(
             primaryFaviconUrl = entry.faviconUrl,
             fallbackFaviconUrl = entry.fallbackFaviconUrl,
             domain = entry.displayDomain,
-            title = entry.feedTitle,
+            title = cleanFeedTitle,
             size = 15.dp,
         )
         Text(
-            text = entry.feedTitle,
+            text = cleanFeedTitle,
             color = colors.accentBlue,
             fontSize = 12.5.sp,
             fontWeight = FontWeight.Normal,
@@ -1197,11 +1200,11 @@ internal fun ReaderPlainTextParagraphs(entry: InboxEntry) {
 
 internal fun resolveReaderHtmlBody(entry: InboxEntry): String? =
     entry.contentHtml?.takeIf { it.isNotBlank() }
-        ?: entry.summary?.takeIf { "<" in it || "&" in it }
+        ?: entry.summary?.takeIf(::containsReaderHtmlMarkup)
 
 private fun formatReaderByline(entry: InboxEntry, catalogReleaseYear: Int? = null): String =
     buildList {
-        entry.author?.takeIf { it.isNotBlank() }?.let { add(it) }
+        entry.author?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }?.let { add(it) }
         val dateLabel =
             if (!entry.publishedAt.isNullOrBlank()) {
                 entry.formattedPublishedLabel

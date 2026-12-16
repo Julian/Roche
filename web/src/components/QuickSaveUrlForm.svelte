@@ -3,7 +3,7 @@
   import { endpoints } from '../lib/api/endpoints';
   import type { ItemDetail, SaveItemRequest } from '../lib/api/types';
   import { toast } from '../lib/stores/toast.svelte';
-  import { normalizeUrlInput, parseCsvList } from '../lib/utils/format';
+  import { normalizeUrlInput, parseCsvList, stripMathDelimiters } from '../lib/utils/format';
   import { isVideoItem } from '../lib/utils/video';
 
   interface Props {
@@ -67,10 +67,11 @@
       url = '';
       title = '';
       tags = '';
+      const cleanSavedTitle = stripMathDelimiters(saved.title);
       toast.show(
         isVideoItem(saved)
-          ? `Saved '${saved.title}' to Video Queue`
-          : `Saved '${saved.title}' to Queue`,
+          ? `Saved '${cleanSavedTitle}' to Video Queue`
+          : `Saved '${cleanSavedTitle}' to Queue`,
       );
       await onSaved?.(saved);
     } catch (err) {

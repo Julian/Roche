@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseIsoInstant
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
@@ -752,11 +753,15 @@ private fun resolveInboxHeaderTitle(
     selectedTag: String?,
 ): String =
     when {
-        selectedFeedId != null ->
-            state.feeds.firstOrNull { it.id == selectedFeedId }?.title ?: "Feed"
+        selectedFeedId != null -> resolveSelectedFeedTitle(state, selectedFeedId)
         selectedTag != null -> "#$selectedTag"
         else -> "Inbox"
     }
+
+private fun resolveSelectedFeedTitle(state: InboxUiState, selectedFeedId: String): String {
+    val rawTitle = state.feeds.firstOrNull { it.id == selectedFeedId }?.title
+    return rawTitle?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() } ?: "Feed"
+}
 
 @Composable
 internal fun InboxHeaderActions(
@@ -1207,7 +1212,8 @@ private fun EntryLeadingStarButton(
     onToggleStar: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val starDescription = if (entry.isFavorite) "Unstar ${entry.title}" else "Star ${entry.title}"
+    val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
+    val starDescription = if (entry.isFavorite) "Unstar $cleanTitle" else "Star $cleanTitle"
     val starTint = if (entry.isFavorite) colors.accentEcru else colors.textMuted
 
     RocheIconActionButton(
@@ -1241,8 +1247,9 @@ private fun EntryTrailingActionButtons(
         entry.isPlayableAudio && !entry.isCachedOffline && onDownloadOffline != null
     if (!showInlinePlay && !showAudioDownload && !showArchiveButton) return
 
+    val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
     val dismissDescription =
-        if (entry.isDismissed) "Mark ${entry.title} new" else "Dismiss ${entry.title}"
+        if (entry.isDismissed) "Mark $cleanTitle new" else "Dismiss $cleanTitle"
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1288,8 +1295,9 @@ private fun EntryInlinePlayActionButton(
     val colors = LocalRocheColors.current
     val playingFlag = LocalIsAudioActuallyPlaying.current ?: true
     val showPause = isPlayingAudio && playingFlag
+    val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
     RocheIconActionButton(
-        contentDescription = if (showPause) "Pause ${entry.title}" else "Play ${entry.title}",
+        contentDescription = if (showPause) "Pause $cleanTitle" else "Play $cleanTitle",
         onClick = onPlayAudio,
         outlined = false,
         modifier = Modifier.testTag("play_audio_btn_${entry.id}"),
@@ -1319,8 +1327,9 @@ private fun EntryDownloadActionButton(
             )
         }
     } else {
+        val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
         RocheIconActionButton(
-            contentDescription = "Download ${entry.title}",
+            contentDescription = "Download $cleanTitle",
             onClick = onDownloadOffline,
             outlined = false,
             modifier = Modifier.testTag("download_btn_${entry.id}"),
@@ -1364,7 +1373,7 @@ private fun InboxEntryTextColumn(
         )
         if (snippet.isNotBlank()) {
             Text(
-                text = snippet,
+                text = remember(snippet) { formatInlineMathAnnotated(snippet) },
                 color = colors.textMuted,
                 fontSize = 12.5.sp,
                 lineHeight = 17.sp,

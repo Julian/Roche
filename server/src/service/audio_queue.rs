@@ -1,4 +1,9 @@
-use roche_core::domain::{AudioQueuePlacement, compute_remaining_duration_secs};
+use std::collections::HashMap;
+
+use roche_core::{
+    domain::{AudioQueuePlacement, compute_remaining_duration_secs},
+    math::render_inline_math_html,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{AppError, RocheService};
@@ -9,6 +14,9 @@ use crate::db::Item;
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AudioQueueResponse {
     pub items: Vec<Item>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
+    pub title_html: HashMap<String, String>,
     pub total_count: usize,
     pub total_duration_secs: i64,
     pub remaining_duration_secs: i64,
@@ -19,7 +27,9 @@ impl AudioQueueResponse {
     pub fn from_items(items: Vec<Item>) -> Self {
         let mut total_duration_secs = 0_i64;
         let mut remaining_duration_secs = 0_i64;
+        let mut title_html = HashMap::with_capacity(items.len());
         for item in &items {
+            title_html.insert(item.id.clone(), render_inline_math_html(&item.title));
             if let Some(dur) = item.duration.filter(|&d| d > 0) {
                 total_duration_secs = total_duration_secs.saturating_add(dur);
                 remaining_duration_secs = remaining_duration_secs
@@ -27,7 +37,7 @@ impl AudioQueueResponse {
             }
         }
         let total_count = items.len();
-        Self { items, total_count, total_duration_secs, remaining_duration_secs }
+        Self { items, title_html, total_count, total_duration_secs, remaining_duration_secs }
     }
 }
 

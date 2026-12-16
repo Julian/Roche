@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { PodcastChapter } from '../lib/api/types';
   import { formatChapterTimestamp } from '../lib/utils/chapters';
-  import { safePublicHttpHref } from '../lib/utils/format';
+  import { safePublicHttpHref, stripMathDelimiters } from '../lib/utils/format';
 
   const COLLAPSED_LIMIT = 10;
 
@@ -68,13 +68,14 @@
     <ol class="chapters-list">
       {#each visibleChapters as chapter, idx (`${chapter.start_ms}-${idx}`)}
         {@const isActive = idx === activeIndex}
+        {@const cleanTitle = stripMathDelimiters(chapter.title)}
         {@const timestamp = formatChapterTimestamp(chapter.start_ms)}
         {@const thumbUrl = safePublicHttpHref(chapter.image_url)}
         {@const chapterHref = safePublicHttpHref(chapter.link)}
         {@const showThumb = Boolean(thumbUrl && !failedThumbs.has(thumbUrl))}
         {@const buttonLabel = isActive
-          ? `Jump to ${timestamp}, ${chapter.title} (${isPlaying ? 'currently playing' : 'currently paused'})`
-          : `Jump to ${timestamp}, ${chapter.title}`}
+          ? `Jump to ${timestamp}, ${cleanTitle} (${isPlaying ? 'currently playing' : 'currently paused'})`
+          : `Jump to ${timestamp}, ${cleanTitle}`}
         <li class="chapter-row" class:is-active={isActive}>
           <button
             type="button"
@@ -94,7 +95,7 @@
               />
             {/if}
             <span class="chapter-time">{timestamp}</span>
-            <span class="chapter-title">{chapter.title}</span>
+            <span class="chapter-title">{cleanTitle}</span>
             {#if isActive}
               <span class="chapter-status" aria-hidden="true">
                 {isPlaying ? '▶ Playing' : '❚❚ Paused'}
@@ -108,8 +109,8 @@
               href={chapterHref}
               target="_blank"
               rel="noopener noreferrer"
-              title={`Open link for ${chapter.title}`}
-              aria-label={`Open link for chapter ${chapter.title} (opens in new tab)`}
+              title={`Open link for ${cleanTitle}`}
+              aria-label={`Open link for chapter ${cleanTitle} (opens in new tab)`}
             >
               ↗
             </a>

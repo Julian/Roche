@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import crossStackVectors from '../../../../testdata/cross_stack_vectors.json';
 import {
   LOGGABLE_KINDS,
+  clampExcerpt,
   classifyReturnTo,
   computeRemainingSeconds,
   contentTypeBadge,
+  decodeHtmlEntities,
   entryKindLabel,
   entryKindListTitle,
   faviconInitial,
+  feedLabel,
   formatClockDuration,
   formatDayGroupHeading,
   formatDuration,
@@ -349,18 +352,150 @@ describe('format utilities', () => {
     expect(faviconInitial('Ólafur Arnalds')).toBe('Ó');
     expect(faviconInitial('坂本龍一')).toBe('坂');
     expect(faviconInitial('The Beatles')).toBe('B');
+    expect(faviconInitial('<i>Nature</i>')).toBe('N');
+    expect(faviconInitial('<i>The</i> Atlantic')).toBe('A');
+    expect(faviconInitial('<span>The <em>New Yorker</em></span>')).toBe('N');
+    expect(faviconInitial('&ldquo;Science&rdquo;')).toBe('S');
+    expect(faviconInitial('<i>Édith Piaf</i>')).toBe('É');
+
+    expect(feedLabel({ title: '<i>Nature</i> &amp; Science', url: 'https://nature.com/rss' })).toBe(
+      'Nature & Science',
+    );
+    expect(feedLabel({ title: '<i></i>', url: 'https://nature.com/rss' })).toBe(
+      'https://nature.com/rss',
+    );
   });
 
-  it('strips inline math delimiters and balanced sub/sup tags cleanly', () => {
+  it('strips inline math delimiters, HTML/JATS tags, comments, and decodes entities while preserving generics and currency', () => {
+    // Nested & attributed formatting tags and JATS tags
     expect(stripMathDelimiters('Measuring CO<sub>2</sub> in 10<sup>6</sup> stars')).toBe(
       'Measuring CO2 in 106 stars',
     );
     expect(stripMathDelimiters('Bounds $o(n log n)$ and H<SUB>2</SUB>O')).toBe(
       'Bounds o(n log n) and H2O',
     );
-    expect(stripMathDelimiters('Keep <sub class="x">2</sub> and <Markup>')).toBe(
-      'Keep <sub class="x">2</sub> and <Markup>',
+    expect(stripMathDelimiters('<i>Nature</i>')).toBe('Nature');
+    expect(stripMathDelimiters('<i>H<sub>2</sub>O</i>')).toBe('H2O');
+    expect(stripMathDelimiters('<i class="j">Nature</i>')).toBe('Nature');
+    expect(stripMathDelimiters('<i class="j">Nature')).toBe('Nature');
+    expect(stripMathDelimiters('<i class="journal" onclick="alert(1)">H<sub>2</sub>O</i>')).toBe(
+      'H2O',
     );
+    expect(stripMathDelimiters('<jats:italic>PNAS</jats:italic> &amp; <bold>Cell</bold>')).toBe(
+      'PNAS & Cell',
+    );
+    expect(
+      stripMathDelimiters('<span class="x"><a href="https://example.com">Link</a></span>'),
+    ).toBe('Link');
+    expect(stripMathDelimiters('<p>Alpha</p><p>Beta</p>')).toBe('Alpha Beta');
+    expect(stripMathDelimiters('Hello<br>World and Foo<br/>Bar')).toBe(
+      'Hello World and Foo Bar',
+    );
+    expect(
+      stripMathDelimiters(
+        'Hello<!-- secret --><script>alert(1)</script><style>body{}</style><br/>World',
+      ),
+    ).toBe('Hello World');
+    expect(stripMathDelimiters('Keep <sub class="x">2</sub> and <Markup>')).toBe(
+      'Keep 2 and <Markup>',
+    );
+
+    // Non-HTML angle brackets & generics stay intact
+    for (const literal of [
+      'Vec<T>',
+      'Result<T, E>',
+      'std::vector<int>',
+      'Option<U>',
+      'Either<A, B>',
+      'Box<S>',
+      'Vec<I>',
+      'a<b>c',
+      'a<b and c>d',
+      'x < y && z > w',
+      'a < b',
+    ]) {
+      expect(stripMathDelimiters(literal), `preserved literal: ${literal}`).toBe(literal);
+    }
+
+    // Currency vs math delimiters & escaped dollars
+    expect(stripMathDelimiters('Costs $5 and $10')).toBe('Costs $5 and $10');
+    expect(stripMathDelimiters('Save $5 or $10 to $20')).toBe('Save $5 or $10 to $20');
+    expect(stripMathDelimiters('$5 million and $10 billion')).toBe('$5 million and $10 billion');
+    expect(stripMathDelimiters('$ x + y $')).toBe('$ x + y $');
+    expect(stripMathDelimiters('$o(n)$')).toBe('o(n)');
+    expect(stripMathDelimiters('$$E = mc^2$$')).toBe('E = mc^2');
+    expect(stripMathDelimiters('$$  E = mc^2  $$')).toBe('E = mc^2');
+    expect(stripMathDelimiters('<p>Energy</p>$$  E = mc^2  $$')).toBe('Energy E = mc^2');
+    expect(stripMathDelimiters('\\$5')).toBe('$5');
+    expect(stripMathDelimiters('Price \\$5 and \\$10')).toBe('Price $5 and $10');
+
+    // Named, Greek, Latin, typographic & numeric HTML entities
+    expect(
+      stripMathDelimiters(
+        '&alpha;-synuclein &mdash; &#8217;quoted&#8217; &#x27;ok&#x27; &amp; 2&times;10<sup>6</sup>',
+      ),
+    ).toBe('α-synuclein — ’quoted’ \'ok\' & 2×106');
+    expect(decodeHtmlEntities('Caf&eacute;&nbsp;&ndash;&nbsp;&Omega; &le; &infin;')).toBe(
+      'Café\u00A0–\u00A0Ω ≤ ∞',
+    );
+    expect(decodeHtmlEntities('&lang;x, y&rang;')).toBe('\u27E8x, y\u27E9');
+    expect(decodeHtmlEntities('&#00000065; &#x00000042; &#00000060; &#x0000003c;')).toBe(
+      'A B < <',
+    );
+    expect(decodeHtmlEntities('a&#0;b&#0000;c&#x0;d&#x0000;e&#+65;f&notreal;g&#55296;h')).toBe(
+      'a&#0;b&#0000;c&#x0;d&#x0000;e&#+65;f&notreal;g&#55296;h',
+    );
+
+    // Entity-encoded tags decode to literal angle-bracket text (matching server/Android parity)
+    expect(stripMathDelimiters('Using &lt;div&gt; in HTML')).toBe('Using <div> in HTML');
+    expect(stripMathDelimiters('Comparing &lt;i&gt; and &lt;em&gt;')).toBe(
+      'Comparing <i> and <em>',
+    );
+    expect(stripMathDelimiters('Review of &lt;i&gt;Nature&lt;/i&gt;')).toBe(
+      'Review of <i>Nature</i>',
+    );
+    expect(
+      stripMathDelimiters('&lt;span class=&quot;x&quot;&gt;&lt;i&gt;Nature&lt;/i&gt;&lt;/span&gt;'),
+    ).toBe('<span class="x"><i>Nature</i></span>');
+    expect(stripMathDelimiters('&#60;i&#62;Nature&#60;/i&#62;')).toBe('<i>Nature</i>');
+    expect(stripMathDelimiters('&lt;script&gt;alert(1)&lt;/script&gt;')).toBe(
+      '<script>alert(1)</script>',
+    );
+
+    // clampExcerpt cleans legacy HTML summaries & math delimiters before clamping
+    expect(
+      clampExcerpt('<p>First <i>sentence</i>.</p><p>Second &mdash; part.</p>', 80),
+    ).toBe('First sentence. Second — part.');
+    expect(clampExcerpt('Costs $5 and $10 for $o(n)$ work', 80)).toBe(
+      'Costs $5 and $10 for o(n) work',
+    );
+  });
+
+  it('handles pathological inputs in linear time without quadratic scans', () => {
+    const start = performance.now();
+
+    const manyAmps = '&'.repeat(50_000);
+    expect(decodeHtmlEntities(manyAmps)).toBe(manyAmps);
+    expect(stripMathDelimiters(manyAmps)).toBe(manyAmps);
+
+    const manyNumericStarts = '&#'.repeat(50_000);
+    expect(decodeHtmlEntities(manyNumericStarts)).toBe(manyNumericStarts);
+    expect(stripMathDelimiters(manyNumericStarts)).toBe(manyNumericStarts);
+
+    const manyUnclosedDoubleQuotes = '<a x="'.repeat(10_000);
+    expect(stripMathDelimiters(manyUnclosedDoubleQuotes)).toBe(manyUnclosedDoubleQuotes);
+
+    const manyUnclosedDoubleQuotesWithGt = '<a x="'.repeat(10_000) + '>';
+    expect(stripMathDelimiters(manyUnclosedDoubleQuotesWithGt)).toBe('<a x="'.repeat(9_998));
+
+    const mixedUnclosedQuotes = "<a x='" + '<a y="'.repeat(10_000) + '<>';
+    expect(stripMathDelimiters(mixedUnclosedQuotes)).toBe(mixedUnclosedQuotes);
+
+    const manyLongNonEntities = '&abcdefghijklmno'.repeat(10_000);
+    expect(decodeHtmlEntities(manyLongNonEntities)).toBe(manyLongNonEntities);
+
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).toBeLessThan(500);
   });
 
   it('safely decodes URL segments and classifies returnTo paths and back labels', () => {

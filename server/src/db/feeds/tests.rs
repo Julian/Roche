@@ -1654,3 +1654,90 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
         inserted_burst[5..30].iter().map(|(id, _)| id.clone()).collect();
     assert_eq!(&queue_bottom[3..], expected_tail.as_slice());
 }
+
+#[tokio::test]
+async fn test_repoll_heals_unnormalized_titles_and_respects_user_edits() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://journal.example.com/rss.xml").unwrap();
+    let feed = db
+        .feeds()
+        .create(FeedType::Rss, &feed_url, Some("&lt;i&gt;Nature&lt;/i&gt; Feed"), None)
+        .await
+        .unwrap();
+
+    let mk_article = |title: &str, url: &str, body: &str| PollItemCandidate {
+        title: title.to_owned(),
+        url: Url::parse(url).unwrap(),
+        guid: None,
+        creators: Vec::new(),
+        published_at: None,
+        summary: body.to_owned(),
+        content_html: Some(format!("<p>{body}</p>")),
+        thumbnail_url: None,
+        audio_url: None,
+        video_url: None,
+        duration: None,
+        podcast_meta: None,
+        content_type: ContentType::Article,
+    };
+
+    let initial_batch = PollBatch {
+        title: Some("<i>Nature</i> Feed".to_owned()),
+        description: None,
+        language: None,
+        items: vec![
+            mk_article(
+                r#"<span class="j"><i>Nature</i></span> &mdash; Study"#,
+                "https://journal.example.com/1",
+                "Body 1",
+            ),
+            mk_article(
+                r#"<span class="j"><i>Nature</i></span> &mdash; Edited"#,
+                "https://journal.example.com/2",
+                "Body 2",
+            ),
+        ],
+    };
+    let inserted = db.feeds().record_poll_batch(&feed.id, &initial_batch).await.unwrap();
+    assert_eq!(inserted.len(), 2);
+    let (id_1, id_2) = (inserted[0].0.clone(), inserted[1].0.clone());
+
+    // Stamp `edited_hlc` on item 2 while keeping its unnormalized title matching `repoll_batch`
+    // so ONLY `edited_hlc` prevents healing.
+    sqlx::query(
+        r#"UPDATE entries SET metadata_json = '{"edited_hlc":"001795463000001-0000-peer-a"}' WHERE id = ?"#,
+    )
+    .bind(&id_2)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let repoll_batch = PollBatch {
+        title: Some("Nature Feed".to_owned()),
+        description: None,
+        language: None,
+        items: vec![
+            mk_article("<i>Nature</i> — Study", "https://journal.example.com/1", "Body 1"),
+            mk_article("<i>Nature</i> — Edited", "https://journal.example.com/2", "Body 2"),
+        ],
+    };
+    assert!(db.feeds().record_poll_batch(&feed.id, &repoll_batch).await.unwrap().is_empty());
+
+    // Feed title and unedited item 1 title are healed; user-edited item 2 is untouched.
+    assert_eq!(
+        db.feeds().get(&feed.id).await.unwrap().unwrap().title.as_deref(),
+        Some("Nature Feed")
+    );
+    let title_1: String = sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+        .bind(&id_1)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(title_1, "<i>Nature</i> — Study");
+    let title_2: String = sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+        .bind(&id_2)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(title_2, r#"<span class="j"><i>Nature</i></span> &mdash; Edited"#);
+}

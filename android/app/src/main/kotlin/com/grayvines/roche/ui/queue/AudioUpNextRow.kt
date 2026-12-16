@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,7 +36,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatAudioDurationEstimate
+import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseDurationToSecondsLong
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PodcastArtworkBox
@@ -92,7 +95,10 @@ internal fun formatEpisodeQueueSubtitle(entry: InboxEntry): String {
             formatAudioDurationEstimate(entry.duration)
                 ?: entry.duration?.trim()?.takeIf { it.isNotEmpty() }
         }
-    return listOfNotNull(entry.feedTitle.takeIf { it.isNotBlank() }, durationLabel)
+    return listOfNotNull(
+            stripInlineMathDelimiters(entry.feedTitle).takeIf { it.isNotBlank() },
+            durationLabel,
+        )
         .joinToString(" · ")
 }
 
@@ -219,7 +225,7 @@ private fun AudioUpNextTitleColumn(
     val colors = LocalRocheColors.current
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
-            text = title,
+            text = remember(title) { formatInlineMathAnnotated(title) },
             color = if (isActive) colors.accentBlue else colors.textPrimary,
             fontSize = 13.5.sp,
             fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
@@ -281,7 +287,8 @@ private fun AudioUpNextRowOverflowMenu(
     var showMenu by rememberSaveable(entryId) { mutableStateOf(false) }
     Box {
         RocheIconActionButton(
-            contentDescription = "Episode queue options for $entryTitle",
+            contentDescription =
+                "Episode queue options for ${stripInlineMathDelimiters(entryTitle)}",
             outlined = false,
             onClick = { showMenu = true },
             modifier = Modifier.testTag(moreTestTag),

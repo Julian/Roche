@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -54,6 +55,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -65,7 +67,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.grayvines.roche.core.cleanSearchSnippetText
+import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.runCatchingIgnoring
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.SearchScopeFilter
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
@@ -545,7 +550,7 @@ private fun SearchListMatchRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = list.title,
+            text = remember(list.title) { stripInlineMathDelimiters(list.title) },
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 14.5.sp,
@@ -634,7 +639,7 @@ private fun SearchDiaryMatchRow(
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = log.title,
+                text = remember(log.title) { formatInlineMathAnnotated(log.title) },
                 color = colors.textPrimary,
                 fontFamily = currentHeadlineFontFamily(),
                 fontSize = 14.sp,
@@ -898,25 +903,15 @@ internal fun SearchMatchContextBanner(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val cleanQuery = query.trim().trimStart('#')
     val highlighted =
-        remember(snippet, cleanQuery, colors.accentEcru) {
-            buildAnnotatedString {
-                val idx =
-                    if (cleanQuery.isBlank()) -1 else snippet.indexOf(cleanQuery, ignoreCase = true)
-                if (idx == -1) {
-                    append(snippet)
-                } else {
-                    append(snippet.substring(0, idx))
-                    withStyle(
-                        SpanStyle(color = colors.accentEcru, fontWeight = FontWeight.Medium)
-                    ) {
-                        append(snippet.substring(idx, idx + cleanQuery.length))
-                    }
-                    append(snippet.substring(idx + cleanQuery.length))
-                }
-            }
+        remember(snippet, query, colors.accentEcru) {
+            buildHighlightedSearchSnippet(
+                rawSnippet = snippet,
+                rawQuery = query,
+                highlightColor = colors.accentEcru,
+            )
         }
+    if (highlighted.text.isBlank()) return
 
     Box(
         contentAlignment = Alignment.CenterStart,
@@ -940,6 +935,83 @@ internal fun SearchMatchContextBanner(
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+internal fun buildHighlightedSearchSnippet(
+    rawSnippet: String,
+    rawQuery: String,
+    highlightColor: Color,
+): AnnotatedString {
+    val cleaned = cleanSearchSnippetText(rawSnippet)
+    if (cleaned.isEmpty()) return AnnotatedString("")
+    val highlightStyle = SpanStyle(color = highlightColor, fontWeight = FontWeight.Medium)
+    if (FTS_HIGHLIGHT_START in cleaned && FTS_HIGHLIGHT_END in cleaned) {
+        return buildSentinelHighlightedSnippet(cleaned, highlightStyle)
+    }
+    val plain =
+        cleaned
+            .replace(FTS_HIGHLIGHT_START.toString(), "")
+            .replace(FTS_HIGHLIGHT_END.toString(), "")
+    val matchRange = findHighlightQueryRange(plain, rawQuery)
+    return buildAnnotatedString {
+        if (matchRange == null) {
+            append(plain)
+        } else {
+            append(plain.substring(0, matchRange.first))
+            withStyle(highlightStyle) {
+                append(plain.substring(matchRange.first, matchRange.second))
+            }
+            append(plain.substring(matchRange.second))
+        }
+    }
+}
+
+private fun buildSentinelHighlightedSnippet(
+    cleaned: String,
+    highlightStyle: SpanStyle,
+): AnnotatedString = buildAnnotatedString {
+    var cursor = 0
+    while (cursor < cleaned.length) {
+        val openIdx = cleaned.indexOf(FTS_HIGHLIGHT_START, startIndex = cursor)
+        val closeIdx =
+            if (openIdx != -1) cleaned.indexOf(FTS_HIGHLIGHT_END, startIndex = openIdx + 1) else -1
+        if (openIdx != -1 && closeIdx != -1) {
+            append(cleaned.substring(cursor, openIdx).replace(FTS_HIGHLIGHT_END.toString(), ""))
+            withStyle(highlightStyle) {
+                append(
+                    cleaned
+                        .substring(openIdx + 1, closeIdx)
+                        .replace(FTS_HIGHLIGHT_START.toString(), "")
+                )
+            }
+            cursor = closeIdx + 1
+        } else {
+            append(
+                cleaned
+                    .substring(cursor)
+                    .replace(FTS_HIGHLIGHT_START.toString(), "")
+                    .replace(FTS_HIGHLIGHT_END.toString(), "")
+            )
+            cursor = cleaned.length
+        }
+    }
+}
+
+private fun findHighlightQueryRange(text: String, rawQuery: String): Pair<Int, Int>? {
+    val cleanQuery = rawQuery.trim().trimStart('#').trim()
+    if (cleanQuery.isEmpty()) return null
+    val direct = text.indexOf(cleanQuery, ignoreCase = true)
+    if (direct != -1) return direct to direct + cleanQuery.length
+    val token =
+        cleanQuery
+            .split(SNIPPET_QUERY_WHITESPACE_REGEX)
+            .filter { it.length >= MIN_HIGHLIGHT_TOKEN_LEN }
+            .sortedByDescending { it.length }
+            .firstNotNullOfOrNull { needle ->
+                val idx = text.indexOf(needle, ignoreCase = true)
+                if (idx != -1) idx to idx + needle.length else null
+            }
+    return token
 }
 
 @Composable
@@ -1014,3 +1086,7 @@ private fun searchCatalogContextAction(
     )
 
 private const val MAX_DIARY_SEARCH_RESULTS = 20
+internal const val FTS_HIGHLIGHT_START = '\uE000'
+internal const val FTS_HIGHLIGHT_END = '\uE001'
+private const val MIN_HIGHLIGHT_TOKEN_LEN = 2
+private val SNIPPET_QUERY_WHITESPACE_REGEX = Regex("""\s+""")

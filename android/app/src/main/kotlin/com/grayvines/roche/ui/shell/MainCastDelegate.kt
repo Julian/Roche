@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.shell
 
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.playback.cast.CastSessionManager
 import com.grayvines.roche.playback.smarttube.SmartTubeController
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
@@ -147,7 +148,10 @@ internal class MainCastDelegate(
         controller
             .queueVideo(url = url, title = title)
             .onSuccess {
-                val label = title.take(SNACKBAR_TITLE_LIMIT).takeIf { it.isNotBlank() }
+                val label =
+                    stripInlineMathDelimiters(title).take(SNACKBAR_TITLE_LIMIT).takeIf {
+                        it.isNotBlank()
+                    }
                 val suffix = label?.let { " · $it" }.orEmpty()
                 showStatusMessage("Queued on $tvName$suffix")
             }

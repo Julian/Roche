@@ -116,4 +116,54 @@ describe('PlayerMediaSession', () => {
     expect(handlers.get('play')).toBeNull();
     expect(handlers.get('nexttrack')).toBeNull();
   });
+
+  it('strips HTML tags, entities, and math delimiters from MediaMetadata fields', () => {
+    const mockMediaSession = {
+      metadata: null as { title?: string; artist?: string; artwork?: MediaImage[] } | null,
+      playbackState: 'none' as MediaSessionPlaybackState,
+      setActionHandler: vi.fn(),
+      setPositionState: vi.fn(),
+    };
+    class FakeMediaMetadata {
+      title: string;
+      artist: string;
+      artwork: MediaImage[];
+      constructor(init: MediaMetadataInit) {
+        this.title = init.title ?? '';
+        this.artist = init.artist ?? '';
+        this.artwork = init.artwork ?? [];
+      }
+    }
+    vi.stubGlobal('navigator', { mediaSession: mockMediaSession });
+    vi.stubGlobal('MediaMetadata', FakeMediaMetadata);
+
+    const htmlTrack: AudioTrack = {
+      ...SAMPLE_TRACK,
+      title: 'Review in <i>Nature</i>: $o(n)$ &amp; H<sub>2</sub>O',
+      feed: '<em>Science</em> &mdash; Weekly',
+    };
+    const ms = new PlayerMediaSession();
+    ms.syncMetadata({
+      track: htmlTrack,
+      isPlaying: true,
+      hasNextQueued: false,
+      positionInput: {
+        track: htmlTrack,
+        isCasting: false,
+        castDuration: 0,
+        audioEl: null,
+        rate: 1,
+      },
+      actions: {
+        onPlay: vi.fn(),
+        onPause: vi.fn(),
+        onSeekBy: vi.fn(),
+        onSeekTo: vi.fn(),
+        onNextTrack: vi.fn(),
+      },
+    });
+
+    expect(mockMediaSession.metadata?.title).toBe('Review in Nature: o(n) & H2O');
+    expect(mockMediaSession.metadata?.artist).toBe('Science — Weekly');
+  });
 });

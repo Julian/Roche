@@ -2,7 +2,9 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use roche_core::math::{
-    MathScript, StyledMathRun, render_inline_math_styled_runs, render_latex_expr_styled_runs,
+    MathScript, StyledMathRun, normalize_feed_plain_text, normalize_plain_paragraphs,
+    normalize_plain_text, normalize_title_text, render_inline_math_styled_runs,
+    render_latex_expr_styled_runs, render_mathml_styled_runs, should_heal_unnormalized_title,
     strip_inline_math_delimiters,
 };
 
@@ -60,6 +62,45 @@ pub fn math_render_latex_expr_styled_runs(raw_latex: String) -> Vec<FfiStyledMat
     render_latex_expr_styled_runs(&raw_latex).into_iter().map(FfiStyledMathRun::from).collect()
 }
 
+#[uniffi::export]
+#[must_use]
+pub fn math_normalize_title_text(raw: String) -> String {
+    normalize_title_text(&raw)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn math_normalize_plain_text(raw: String) -> String {
+    normalize_plain_text(&raw)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn math_normalize_feed_plain_text(raw: String) -> String {
+    normalize_feed_plain_text(&raw)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn math_normalize_plain_paragraphs(raw: String) -> String {
+    normalize_plain_paragraphs(&raw)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn math_should_heal_unnormalized_title(
+    existing_title: String,
+    candidate_title: String,
+) -> bool {
+    should_heal_unnormalized_title(&existing_title, &candidate_title)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn math_render_mathml_styled_runs(mathml: String) -> Vec<FfiStyledMathRun> {
+    render_mathml_styled_runs(&mathml).into_iter().map(FfiStyledMathRun::from).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +134,43 @@ mod tests {
         assert_eq!(latex_text, "p ≥ 17+x⊤");
         assert!(latex_runs.iter().any(|r| r.text == "p" && r.italic));
         assert!(latex_runs.iter().any(|r| r.text == "⊤" && r.script == FfiMathScript::Superscript));
+
+        assert_eq!(
+            math_normalize_title_text(
+                r#"<span class="j"><i>Nature</i></span> &mdash; H<sub>2</sub>O"#.to_owned()
+            ),
+            "<i>Nature</i> — H<sub>2</sub>O"
+        );
+        assert_eq!(
+            math_normalize_plain_text("<i>Nature</i> &amp; &alpha;".to_owned()),
+            "Nature & α"
+        );
+        assert_eq!(
+            math_normalize_feed_plain_text("&lt;i&gt;Nature&lt;/i&gt; Feed".to_owned()),
+            "Nature Feed"
+        );
+        assert_eq!(
+            math_normalize_plain_paragraphs(
+                "First <i>para</i>\r\n  \r\nSecond para with Vec<T>".to_owned()
+            ),
+            "First para\n\nSecond para with Vec<T>"
+        );
+        assert!(math_should_heal_unnormalized_title(
+            "Vec<I> in Nature".to_owned(),
+            "Vec<I> in <i>Nature</i>".to_owned()
+        ));
+        assert!(!math_should_heal_unnormalized_title(
+            "XSS via &lt;script&gt;alert(1)&lt;/script&gt; in JS".to_owned(),
+            "XSS via in JS".to_owned()
+        ));
+        let mathml_runs = math_render_mathml_styled_runs(
+            "<math><msup><mi>x</mi><mn>2</mn></msup><mo>+</mo><mn>1</mn></math>".to_owned(),
+        );
+        let mathml_text: String = mathml_runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(mathml_text, "x2+1");
+        assert!(mathml_runs.iter().any(|r| r.text == "x" && r.italic));
+        assert!(
+            mathml_runs.iter().any(|r| r.text == "2" && r.script == FfiMathScript::Superscript)
+        );
     }
 }

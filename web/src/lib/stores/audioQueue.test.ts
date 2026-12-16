@@ -37,7 +37,10 @@ function makeEpisode(id: string, title: string, duration = 1800, readProgress = 
   };
 }
 
-function makeQueueResponse(items: Item[]): AudioQueueResponse {
+function makeQueueResponse(
+  items: Item[],
+  titleHtml?: Record<string, string>,
+): AudioQueueResponse {
   const total = items.reduce((sum, i) => sum + (i.duration ?? 0), 0);
   const remaining = items.reduce(
     (sum, i) => sum + Math.round((i.duration ?? 0) * (1 - i.read_progress)),
@@ -45,6 +48,7 @@ function makeQueueResponse(items: Item[]): AudioQueueResponse {
   );
   return {
     items,
+    ...(titleHtml ? { title_html: titleHtml } : {}),
     total_count: items.length,
     total_duration_secs: total,
     remaining_duration_secs: remaining,
@@ -303,16 +307,33 @@ describe('AudioQueueStore', () => {
   });
 
   it('prunes locally on finish/dismiss and recalculates count and durations', async () => {
-    vi.spyOn(api, 'get').mockResolvedValueOnce(makeQueueResponse([ep1, ep2]));
+    vi.spyOn(api, 'get').mockResolvedValueOnce(
+      makeQueueResponse([ep1, ep2], {
+        'ep-1': 'Episode <i>One</i>',
+        'ep-2': 'Episode <b>Two</b>',
+      }),
+    );
     await audioQueue.load();
 
     expect(audioQueue.count).toBe(2);
     expect(audioQueue.remainingDurationSecs).toBe(3300);
+    expect(audioQueue.titleHtml['ep-1']).toBe('Episode <i>One</i>');
+    expect(audioQueue.titleHtml['ep-2']).toBe('Episode <b>Two</b>');
 
     audioQueue.pruneLocal('ep-1');
     expect(audioQueue.count).toBe(1);
     expect(audioQueue.has('ep-1')).toBe(false);
+    expect(audioQueue.titleHtml['ep-1']).toBeUndefined();
+    expect(audioQueue.titleHtml['ep-2']).toBe('Episode <b>Two</b>');
     expect(audioQueue.remainingDurationSecs).toBe(2400);
+
+    // Rollback restores titleHtml on failed clear
+    vi.spyOn(api, 'delete').mockRejectedValueOnce(new ApiError({ status: 500, message: 'Boom' }));
+    await expect(audioQueue.clear()).resolves.toBe(false);
+    expect(audioQueue.titleHtml['ep-2']).toBe('Episode <b>Two</b>');
+
+    audioQueue.reset();
+    expect(audioQueue.titleHtml).toEqual({});
   });
 
   it('tightly identifies playable audio/podcast items and rejects streamless announcements', () => {

@@ -15,7 +15,12 @@
     trackSpotifyUrl,
     type UnifiedDiscogItem,
   } from '../../lib/utils/entryDetail';
-  import { faviconInitial, releaseTypeLabel, releaseTypePluralLabel } from '../../lib/utils/format';
+  import {
+    faviconInitial,
+    releaseTypeLabel,
+    releaseTypePluralLabel,
+    stripMathDelimiters,
+  } from '../../lib/utils/format';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
 
@@ -167,20 +172,21 @@
             <tr class="disc-row"><td colspan="3">Disc {track.disc}</td></tr>
           {/if}
           {@const spUrl = trackSpotifyUrl(track.spotify_uri)}
+          {@const cleanTrackTitle = stripMathDelimiters(track.title)}
           <tr>
             <td class="track-num">{track.number}</td>
             <td>
               {#if track.entry_id}
-                <a href={buildEntryReturnHref(track.entry_id, returnPathname)}>{track.title}</a>
+                <a href={buildEntryReturnHref(track.entry_id, returnPathname)}>{cleanTrackTitle}</a>
               {:else if spUrl}
                 <a href={spUrl} target="_blank" rel="noopener noreferrer">
-                  {track.title}<span class="sr-only"> (opens in new tab)</span>
+                  {cleanTrackTitle}<span class="sr-only"> (opens in new tab)</span>
                 </a>
               {:else}
-                {track.title}
+                {cleanTrackTitle}
               {/if}
               {#if track.artists.length > 0}
-                <span class="text-faint ml-xs">· {track.artists.join(', ')}</span>
+                <span class="text-faint ml-xs">· {track.artists.map((a) => stripMathDelimiters(a)).join(', ')}</span>
               {/if}
             </td>
             <td class="track-dur">{formatTrackDuration(track.duration_ms)}</td>
@@ -202,7 +208,7 @@
 
     {#if unifiedDiscography.length === 0}
       <p class="empty disco-empty">
-        No releases found for {entry.title} yet.{#if data.can_refresh} Try refreshing metadata to fetch their discography.{/if}
+        No releases found for {stripMathDelimiters(entry.title)} yet.{#if data.can_refresh} Try refreshing metadata to fetch their discography.{/if}
       </p>
     {:else}
       {#if discogTypeCounts.length > 1}
@@ -240,6 +246,7 @@
             {@render libraryDiscoCard(item.child, item.release_type, item.tier, true)}
           {:else if item.external}
             {@const album = item.external}
+            {@const cleanAlbumTitle = stripMathDelimiters(album.title)}
             {@const isAdding = Boolean(addingKeys[item.key])}
             {@const typeLbl = releaseTypeLabel(item.release_type)}
             <li class="disco-card is-external">
@@ -248,12 +255,12 @@
                 class="disco-add-card"
                 disabled={isAdding}
                 aria-busy={isAdding}
-                aria-label={`Add ${album.title} (${typeLbl}${album.release_year ? `, ${album.release_year}` : ''}) to library`}
+                aria-label={`Add ${cleanAlbumTitle} (${typeLbl}${album.release_year ? `, ${album.release_year}` : ''}) to library`}
                 onclick={() => onAddExternalAlbum(album, item.key)}
               >
-                {@render discoArt(album.thumbnail_url, album.title)}
+                {@render discoArt(album.thumbnail_url, cleanAlbumTitle)}
                 <div class="disco-body">
-                  <div class="disco-title">{album.title}</div>
+                  <div class="disco-title">{cleanAlbumTitle}</div>
                   <div class="disco-sub byline-tabular">
                     {formatReleaseMeta(item.release_type, album.release_year)}
                   </div>

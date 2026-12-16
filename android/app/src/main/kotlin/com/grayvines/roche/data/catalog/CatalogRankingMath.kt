@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.catalog
 
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import java.util.Locale
@@ -210,7 +211,8 @@ private fun scoreMean(id: String, scores: Map<String, EpRankingEngine.Score>): D
 private fun <T : Any> titleAndIdComparator(
     idOf: (T) -> String,
     titleOf: (T) -> String,
-): Comparator<T> = compareBy<T> { titleOf(it).lowercase(Locale.ROOT) }.thenBy(idOf)
+): Comparator<T> =
+    compareBy<T> { stripInlineMathDelimiters(titleOf(it)).lowercase(Locale.ROOT) }.thenBy(idOf)
 
 internal fun <T : Any> sortItemsByScoreAndTitle(
     items: List<T>,
@@ -225,8 +227,8 @@ internal fun <T : Any> sortItemsByScoreAndTitle(
                 if (meanCmp != 0) {
                     meanCmp
                 } else {
-                    val titleA = titleOf(a).lowercase(Locale.ROOT)
-                    val titleB = titleOf(b).lowercase(Locale.ROOT)
+                    val titleA = stripInlineMathDelimiters(titleOf(a)).lowercase(Locale.ROOT)
+                    val titleB = stripInlineMathDelimiters(titleOf(b)).lowercase(Locale.ROOT)
                     val titleCmp = titleA.compareTo(titleB)
                     if (titleCmp != 0) titleCmp else idOf(a).compareTo(idOf(b))
                 }

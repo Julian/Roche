@@ -1,7 +1,7 @@
 import { endpoints } from '../api/endpoints';
 import type { Item } from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
-import { clampExcerpt } from '../utils/format';
+import { clampExcerpt, stripMathDelimiters } from '../utils/format';
 import {
   clampPlaybackSpeed,
   formatSpeedDisplay,
@@ -162,6 +162,7 @@ class AudioPlayerStore {
   playItem(
     item: Item,
     opts?: {
+      titleHtml?: string | null;
       startTimeSeconds?: number | null;
       triggerEl?: HTMLElement | null;
       skipAutoEnqueue?: boolean;
@@ -171,6 +172,7 @@ class AudioPlayerStore {
       itemId: item.id,
       feedId: item.feed_id,
       title: item.title,
+      titleHtml: opts?.titleHtml ?? audioQueue.titleHtml[item.id] ?? null,
       feed: item.feed_title,
       audioUrl: item.audio_url,
       artworkUrl: item.thumbnail_url,
@@ -188,6 +190,7 @@ class AudioPlayerStore {
     itemId: string;
     feedId?: string | null;
     title: string;
+    titleHtml?: string | null;
     feed?: string | null;
     audioUrl?: string | null;
     artworkUrl?: string | null;
@@ -203,6 +206,7 @@ class AudioPlayerStore {
     const validAudioUrl = safeHttpHref(opts.audioUrl);
     const validArtworkUrl = safeHttpHref(opts.artworkUrl);
     const feedId = opts.feedId?.trim() || null;
+    const resolvedTitleHtml = opts.titleHtml ?? audioQueue.titleHtml[opts.itemId] ?? null;
     const explicitStartSec = normalizeExplicitStartSeconds(opts.startTimeSeconds);
 
     if (!audioQueue.loaded && typeof fetch === 'function') {
@@ -211,7 +215,13 @@ class AudioPlayerStore {
 
     if (
       this.track?.itemId === opts.itemId &&
-      this.handleSameTrackAction({ feedId, validAudioUrl, validArtworkUrl, explicitStartSec })
+      this.handleSameTrackAction({
+        feedId,
+        titleHtml: resolvedTitleHtml,
+        validAudioUrl,
+        validArtworkUrl,
+        explicitStartSec,
+      })
     ) {
       return;
     }
@@ -252,6 +262,7 @@ class AudioPlayerStore {
       itemId: opts.itemId,
       feedId,
       title: opts.title,
+      titleHtml: resolvedTitleHtml,
       feed: opts.feed ?? '',
       src,
       audioUrl: validAudioUrl,
@@ -397,7 +408,7 @@ class AudioPlayerStore {
       });
       if (!updated) return false;
       toast.show(
-        `Saved ${formatSpeedDisplay(this.rate)} speed for ${this.track?.feed || 'this podcast'}`,
+        `Saved ${formatSpeedDisplay(this.rate)} speed for ${stripMathDelimiters(this.track?.feed ?? '').trim() || 'this podcast'}`,
       );
       return true;
     }
@@ -643,6 +654,7 @@ class AudioPlayerStore {
 
   private handleSameTrackAction(opts: {
     feedId: string | null;
+    titleHtml: string | null;
     validAudioUrl: string | null;
     validArtworkUrl: string | null;
     explicitStartSec: number | null;
@@ -651,6 +663,9 @@ class AudioPlayerStore {
     if (opts.feedId && !this.track.feedId) {
       this.track.feedId = opts.feedId;
       persistTrack(this.track);
+    }
+    if (opts.titleHtml && !this.track.titleHtml) {
+      this.track.titleHtml = opts.titleHtml;
     }
     if (opts.validAudioUrl && !this.track.audioUrl) {
       this.track.audioUrl = opts.validAudioUrl;
@@ -751,8 +766,8 @@ class AudioPlayerStore {
     this.errorMessage = null;
     const loaded = await chromecast.loadMedia({
       audioUrl: current.audioUrl,
-      title: current.title,
-      subtitle: current.feed,
+      title: stripMathDelimiters(current.title),
+      subtitle: stripMathDelimiters(current.feed),
       artworkUrl: current.artworkUrl,
       currentTime: current.currentTime,
       playbackRate: clampCastPlaybackRate(this.rate),

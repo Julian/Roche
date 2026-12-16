@@ -52,6 +52,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardReaderContent
 import com.grayvines.roche.data.boards.BoardSummary
@@ -271,7 +273,7 @@ private fun buildBoardReaderCallbacks(
             item?.let { target ->
                 val shareUrl = target.url.ifBlank { target.discussionUrl.orEmpty() }
                 if (shareUrl.isNotBlank()) {
-                    onShareLink(target.title, shareUrl)
+                    onShareLink(stripInlineMathDelimiters(target.title), shareUrl)
                 }
             }
         },
@@ -631,7 +633,7 @@ private fun BoardReaderArticleHeader(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SelectionContainer {
             Text(
-                text = item.title,
+                text = remember(item.title) { formatInlineMathAnnotated(item.title) },
                 color = colors.textPrimary,
                 fontFamily = currentHeadlineFontFamily(),
                 fontSize = (22.5f * scale).sp,

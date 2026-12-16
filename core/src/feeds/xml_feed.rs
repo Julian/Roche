@@ -15,11 +15,12 @@ use super::{
     podcast::{MAX_PODCAST_CHAPTERS, parse_podlove_timestamp_ms},
 };
 use crate::{
-    html::{
-        dom::{extract_plain_text, parse_html_document},
-        policy::{META_CLEAN_CONTENT_TAGS, is_void_tag},
-    },
+    html::policy::is_void_tag,
     html_escape::push_escaped_html,
+    math::{
+        normalize_feed_plain_text, normalize_feed_title_text, normalize_plain_text,
+        normalize_title_text,
+    },
     url_guard::validate_public_url,
     xml_util,
 };
@@ -77,6 +78,7 @@ pub(super) struct RawXmlTranscript {
 }
 
 #[derive(Debug, Default, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct RawXmlEntry {
     pub(super) guid: Option<String>,
     pub(super) has_explicit_guid: bool,
@@ -86,7 +88,9 @@ pub(super) struct RawXmlEntry {
     pub(super) media_title: Option<String>,
     pub(super) links: Vec<RawXmlLink>,
     pub(super) summary: Option<String>,
+    pub(super) summary_is_plain_text: bool,
     pub(super) content_html: Option<String>,
+    pub(super) content_is_plain_text: bool,
     pub(super) itunes_summary: Option<String>,
     pub(super) itunes_subtitle: Option<String>,
     pub(super) media_description: Option<String>,
@@ -139,6 +143,7 @@ pub(super) struct RawXmlFeed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CaptureMode {
     PlainText,
+    AtomPlainText,
     AtomHtmlText,
     AtomXhtmlText,
     RawHtml,
@@ -1425,7 +1430,10 @@ impl XmlFeedParserState {
             if is_email {
                 push_unique_author(&mut entry.email_authors, &parsed);
             } else {
-                push_unique_author(&mut entry.named_authors, &parsed);
+                let clean = normalize_plain_text(&parsed);
+                if !clean.is_empty() {
+                    push_unique_author(&mut entry.named_authors, &clean);
+                }
             }
         }
     }
@@ -1433,11 +1441,37 @@ impl XmlFeedParserState {
     #[allow(clippy::too_many_lines)]
     fn commit_capture(&mut self, capture: ActiveCapture) {
         let finalized = match capture.mode {
-            CaptureMode::AtomHtmlText => strip_html_tags_and_decode_entities(&capture.buf),
-            CaptureMode::PlainText
-            | CaptureMode::AtomXhtmlText
-            | CaptureMode::RawHtml
-            | CaptureMode::AtomXhtmlMarkup => capture.buf.trim().to_owned(),
+            CaptureMode::AtomXhtmlText => match capture.target {
+                CaptureTarget::EntryTitle | CaptureTarget::EntryMediaTitle => {
+                    normalize_title_text(&capture.buf)
+                }
+                CaptureTarget::FeedTitle
+                | CaptureTarget::FeedDescription
+                | CaptureTarget::FeedItunesSummary
+                | CaptureTarget::FeedItunesSubtitle
+                | CaptureTarget::FeedItunesAuthor
+                | CaptureTarget::AuthorName
+                | CaptureTarget::EntryDcCreator
+                | CaptureTarget::EntryItunesAuthor => normalize_plain_text(&capture.buf),
+                _ => capture.buf.trim().to_owned(),
+            },
+            CaptureMode::AtomHtmlText | CaptureMode::PlainText => match capture.target {
+                CaptureTarget::EntryTitle | CaptureTarget::EntryMediaTitle => {
+                    normalize_feed_title_text(&capture.buf)
+                }
+                CaptureTarget::FeedTitle
+                | CaptureTarget::FeedDescription
+                | CaptureTarget::FeedItunesSummary
+                | CaptureTarget::FeedItunesSubtitle
+                | CaptureTarget::FeedItunesAuthor
+                | CaptureTarget::AuthorName
+                | CaptureTarget::EntryDcCreator
+                | CaptureTarget::EntryItunesAuthor => normalize_feed_plain_text(&capture.buf),
+                _ => capture.buf.trim().to_owned(),
+            },
+            CaptureMode::AtomPlainText | CaptureMode::RawHtml | CaptureMode::AtomXhtmlMarkup => {
+                capture.buf.trim().to_owned()
+            }
         };
         if finalized.is_empty() {
             return;
@@ -1550,6 +1584,7 @@ impl XmlFeedParserState {
                     && entry.summary.is_none()
                 {
                     entry.summary = Some(finalized);
+                    entry.summary_is_plain_text = capture.mode == CaptureMode::AtomPlainText;
                 }
             }
             CaptureTarget::EntryContent => {
@@ -1557,6 +1592,7 @@ impl XmlFeedParserState {
                     && entry.content_html.is_none()
                 {
                     entry.content_html = Some(finalized);
+                    entry.content_is_plain_text = capture.mode == CaptureMode::AtomPlainText;
                 }
             }
             CaptureTarget::EntryItunesSummary => {
@@ -1658,6 +1694,10 @@ impl XmlFeedParserState {
 }
 
 impl ActiveCapture {
+    const fn is_xhtml_mode(&self) -> bool {
+        matches!(self.mode, CaptureMode::AtomXhtmlMarkup | CaptureMode::AtomXhtmlText)
+    }
+
     const fn treats_void_tags_as_empty(&self) -> bool {
         matches!(
             self.mode,
@@ -1666,7 +1706,7 @@ impl ActiveCapture {
     }
 
     const fn serializes_markup(&self) -> bool {
-        matches!(self.mode, CaptureMode::AtomXhtmlMarkup)
+        self.is_xhtml_mode()
             || (matches!(self.mode, CaptureMode::RawHtml) && !self.open_tags.is_empty())
     }
 
@@ -1691,7 +1731,7 @@ impl ActiveCapture {
         if self.buf.len() >= self.max_bytes {
             return;
         }
-        if matches!(self.mode, CaptureMode::AtomXhtmlMarkup) {
+        if self.is_xhtml_mode() {
             let mut escaped = String::with_capacity(cdata.len());
             push_escaped_html(&mut escaped, cdata);
             push_str_capped(&mut self.buf, &escaped, self.max_bytes);
@@ -1700,8 +1740,14 @@ impl ActiveCapture {
         }
     }
 
+    fn append_boundary_space(&mut self) {
+        if !self.buf.is_empty() && !self.buf.ends_with(char::is_whitespace) {
+            push_str_capped(&mut self.buf, " ", self.max_bytes);
+        }
+    }
+
     fn append_start_child(&mut self, local: &str, tag: &BytesStart<'_>) {
-        if matches!(self.mode, CaptureMode::AtomXhtmlMarkup)
+        if self.is_xhtml_mode()
             && self.open_tags.is_empty()
             && !self.skipped_xhtml_div
             && local.eq_ignore_ascii_case("div")
@@ -1716,7 +1762,10 @@ impl ActiveCapture {
         if self.open_tags.len() < MAX_CAPTURE_NESTING_DEPTH {
             self.open_tags.push(local.to_owned());
         }
-        if matches!(self.mode, CaptureMode::AtomXhtmlMarkup | CaptureMode::RawHtml)
+        if matches!(self.mode, CaptureMode::PlainText) && is_block_or_break_tag(local) {
+            self.append_boundary_space();
+        }
+        if (self.is_xhtml_mode() || matches!(self.mode, CaptureMode::RawHtml))
             && is_valid_html_tag_name(local)
         {
             let serialized = serialize_open_tag(local, tag, false);
@@ -1725,7 +1774,7 @@ impl ActiveCapture {
     }
 
     fn append_empty_child(&mut self, local: &str, tag: &BytesStart<'_>) {
-        if matches!(self.mode, CaptureMode::AtomXhtmlMarkup)
+        if self.is_xhtml_mode()
             && self.open_tags.is_empty()
             && !self.skipped_xhtml_div
             && local.eq_ignore_ascii_case("div")
@@ -1736,7 +1785,10 @@ impl ActiveCapture {
             return;
         }
 
-        if matches!(self.mode, CaptureMode::AtomXhtmlMarkup | CaptureMode::RawHtml)
+        if matches!(self.mode, CaptureMode::PlainText) && is_block_or_break_tag(local) {
+            self.append_boundary_space();
+        }
+        if (self.is_xhtml_mode() || matches!(self.mode, CaptureMode::RawHtml))
             && is_valid_html_tag_name(local)
         {
             let is_void = is_html_void_element(local);
@@ -1767,7 +1819,10 @@ impl ActiveCapture {
                 self.skipped_xhtml_div = false;
                 continue;
             }
-            if matches!(self.mode, CaptureMode::AtomXhtmlMarkup | CaptureMode::RawHtml)
+            if matches!(self.mode, CaptureMode::PlainText) && is_block_or_break_tag(&popped) {
+                self.append_boundary_space();
+            }
+            if (self.is_xhtml_mode() || matches!(self.mode, CaptureMode::RawHtml))
                 && is_valid_html_tag_name(&popped)
             {
                 let close = format!("</{popped}>");
@@ -1987,6 +2042,38 @@ fn atom_text_capture_mode(tag: &BytesStart<'_>) -> CaptureMode {
     }
 }
 
+fn is_block_or_break_tag(local: &str) -> bool {
+    matches!(
+        local.to_ascii_lowercase().as_str(),
+        "br" | "hr"
+            | "p"
+            | "div"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "li"
+            | "ul"
+            | "ol"
+            | "blockquote"
+            | "pre"
+            | "table"
+            | "tr"
+            | "td"
+            | "th"
+            | "dt"
+            | "dd"
+            | "section"
+            | "article"
+            | "header"
+            | "footer"
+            | "figure"
+            | "figcaption"
+    )
+}
+
 fn atom_html_capture_mode(tag: &BytesStart<'_>) -> CaptureMode {
     let Some(raw_type) = xml_util::find_non_empty_attr(tag, "type") else {
         return CaptureMode::RawHtml;
@@ -1996,6 +2083,8 @@ fn atom_html_capture_mode(tag: &BytesStart<'_>) -> CaptureMode {
         || essence.eq_ignore_ascii_case("application/xhtml+xml")
     {
         CaptureMode::AtomXhtmlMarkup
+    } else if essence.eq_ignore_ascii_case("text") || essence.eq_ignore_ascii_case("text/plain") {
+        CaptureMode::AtomPlainText
     } else {
         CaptureMode::RawHtml
     }
@@ -2034,7 +2123,11 @@ fn parse_raw_media_tag(
 fn parse_raw_psc_chapter(tag: &BytesStart<'_>, xml_base: Option<Rc<Url>>) -> Option<RawXmlChapter> {
     let start_raw = xml_util::find_non_empty_attr(tag, "start")?;
     let start_ms = parse_podlove_timestamp_ms(&start_raw)?;
-    let title = xml_util::find_non_empty_attr(tag, "title")?;
+    let raw_title = xml_util::find_non_empty_attr(tag, "title")?;
+    let title = normalize_plain_text(&raw_title);
+    if title.is_empty() {
+        return None;
+    }
     let href = xml_util::find_non_empty_attr(tag, "href")
         .map(|raw| RawXmlUrl { raw, xml_base: xml_base.clone() });
     let image = xml_util::find_non_empty_attr(tag, "image").map(|raw| RawXmlUrl { raw, xml_base });
@@ -2139,79 +2232,25 @@ fn decode_feed_entity(entity: &BytesRef<'_>) -> Cow<'static, str> {
     xml_util::resolve_entity_name(name).unwrap_or_else(|| Cow::Owned(format!("&{name};")))
 }
 
-/// Escapes literal zero numeric character references (`&#0;`, `&#x0;`, `&#X00;`, ...) before
-/// HTML5 parsing so `html5ever` preserves them verbatim instead of mapping NUL to U+FFFD.
-fn escape_nul_char_refs(raw: &str) -> Cow<'_, str> {
-    if !raw.contains("&#") {
-        return Cow::Borrowed(raw);
-    }
-    let bytes = raw.as_bytes();
-    let mut out = String::new();
-    let mut copied = 0usize;
-    let mut pos = 0usize;
-    while let Some(rel) = memchr::memchr(b'&', &bytes[pos..]) {
-        let amp = pos + rel;
-        if bytes.get(amp + 1) == Some(&b'#') {
-            let mut i = amp + 2;
-            if bytes.get(i).is_some_and(|&b| b == b'x' || b == b'X') {
-                i += 1;
-            }
-            let digits_start = i;
-            while bytes.get(i) == Some(&b'0') {
-                i += 1;
-            }
-            if i > digits_start && bytes.get(i) == Some(&b';') {
-                if out.is_empty() {
-                    out.reserve(raw.len() + 8);
-                }
-                out.push_str(&raw[copied..amp]);
-                out.push_str("&amp;");
-                copied = amp + 1;
-                pos = i + 1;
-                continue;
-            }
-        }
-        pos = amp + 1;
-    }
-    if out.is_empty() {
-        Cow::Borrowed(raw)
-    } else {
-        out.push_str(&raw[copied..]);
-        Cow::Owned(out)
-    }
-}
-
-/// Strips HTML tags from an explicit `type="html"` Atom title/subtitle via `html5ever`, skipping
-/// non-prose subtrees, decoding HTML5 entities, and normalizing whitespace and block boundaries.
-fn strip_html_tags_and_decode_entities(raw_html: &str) -> String {
-    let safe = escape_nul_char_refs(raw_html);
-    let doc = parse_html_document(&safe);
-    extract_plain_text(&doc.nodes, &META_CLEAN_CONTENT_TAGS)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_strip_html_tags_and_decode_entities_uses_html5_dom() {
+    fn test_xml_feed_title_and_plain_text_normalization() {
+        assert_eq!(normalize_plain_text("<em>Rust</em> &amp; Systems"), "Rust & Systems");
+        assert_eq!(normalize_plain_text("<p>First</p><p>Second<br>Line</p>"), "First Second Line");
         assert_eq!(
-            strip_html_tags_and_decode_entities("<em>Rust</em> &amp; Systems"),
-            "Rust & Systems"
-        );
-        assert_eq!(
-            strip_html_tags_and_decode_entities("<p>First</p><p>Second<br>Line</p>"),
-            "First Second Line"
-        );
-        assert_eq!(
-            strip_html_tags_and_decode_entities(
-                "<!-- hidden --><script>evil()</script>Safe &mdash; Title"
-            ),
+            normalize_plain_text("<!-- hidden --><script>evil()</script>Safe &mdash; Title"),
             "Safe \u{2014} Title"
         );
         assert_eq!(
-            strip_html_tags_and_decode_entities("Alpha A &#0; &#x0; <b>Beta</b>"),
+            normalize_plain_text("Alpha A &#0; &#x0; <b>Beta</b>"),
             "Alpha A &#0; &#x0; Beta"
+        );
+        assert_eq!(
+            normalize_title_text("<span class=\"x\"><i>Nature</i></span> &amp; Systems"),
+            "<i>Nature</i> & Systems"
         );
     }
 }

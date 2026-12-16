@@ -58,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PlayerDrawerTab
@@ -172,7 +174,7 @@ fun DockedMiniPlayer(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = entry.title,
+                        text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
                         color = colors.textPrimary,
                         fontFamily = currentHeadlineFontFamily(),
                         fontSize = 13.5.sp,
@@ -285,7 +287,11 @@ private fun resolveMiniPlayerSubtitle(
     castDeviceName: String?,
 ): String {
     val prefix =
-        if (!castDeviceName.isNullOrBlank()) "Casting to $castDeviceName" else entry.feedTitle
+        if (!castDeviceName.isNullOrBlank()) {
+            "Casting to $castDeviceName"
+        } else {
+            stripInlineMathDelimiters(entry.feedTitle)
+        }
     val suffix = if (playerState.isBuffering) "Buffering…" else playerState.formattedMiniRemaining
     return "$prefix · $suffix"
 }
@@ -394,9 +400,10 @@ fun FullscreenPodcastPlayer(
     }
 
     if (pendingDownloadConfirm == CONFIRM_DELETE_DOWNLOAD) {
+        val cleanTitle = stripInlineMathDelimiters(entry.title)
         PlayerConfirmDownloadDialog(
             title = "Delete local download?",
-            body = "Remove the downloaded audio file for \"${entry.title}\" from this device?",
+            body = "Remove the downloaded audio file for \"$cleanTitle\" from this device?",
             confirmLabel = "Delete",
             confirmTestTag = "player_confirm_delete_download_btn",
             onDismiss = { pendingDownloadConfirm = null },
@@ -406,10 +413,10 @@ fun FullscreenPodcastPlayer(
             },
         )
     } else if (pendingDownloadConfirm == CONFIRM_ARCHIVE_DOWNLOAD) {
+        val cleanTitle = stripInlineMathDelimiters(entry.title)
         PlayerConfirmDownloadDialog(
             title = "Dismiss & delete download?",
-            body =
-                "Dismiss \"${entry.title}\" and delete its downloaded audio file from this device?",
+            body = "Dismiss \"$cleanTitle\" and delete its downloaded audio file from this device?",
             confirmLabel = "Dismiss & Delete",
             confirmTestTag = "player_confirm_archive_delete_btn",
             onDismiss = { pendingDownloadConfirm = null },
@@ -712,7 +719,7 @@ private fun PlayerOverflowMenuButton(
             )
             if (entry.feedId != null) {
                 DropdownMenuItem(
-                    text = { Text("Open Podcast (${entry.feedTitle})") },
+                    text = { Text("Open Podcast (${stripInlineMathDelimiters(entry.feedTitle)})") },
                     onClick = {
                         showOverflowMenu = false
                         onAction(MainAction.CloseFullscreenPlayer)
@@ -778,7 +785,10 @@ private fun PlayerOverflowMenuButton(
                 onClick = {
                     showOverflowMenu = false
                     onShareEntry(
-                        entry.copy(title = "${entry.title} (at ${playerState.formattedElapsed})")
+                        entry.copy(
+                            title =
+                                "${stripInlineMathDelimiters(entry.title)} (at ${playerState.formattedElapsed})"
+                        )
                     )
                 },
             )
@@ -889,7 +899,7 @@ private fun FullscreenPlayerArtworkAndMeta(
                     .padding(horizontal = 8.dp, vertical = 2.dp),
         ) {
             Text(
-                text = entry.feedTitle,
+                text = remember(entry.feedTitle) { stripInlineMathDelimiters(entry.feedTitle) },
                 color = colors.accentBlue,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Normal,
@@ -901,7 +911,7 @@ private fun FullscreenPlayerArtworkAndMeta(
         Spacer(modifier = Modifier.height(2.dp))
 
         Text(
-            text = entry.title,
+            text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
             color = colors.textPrimary,
             fontFamily = headlineFamily,
             fontSize = 20.sp,
@@ -928,8 +938,12 @@ private fun FullscreenPlayerArtworkAndMeta(
                         .padding(horizontal = 12.dp, vertical = 5.dp)
                         .testTag("player_chapter_pill"),
             ) {
+                val cleanChapterTitle =
+                    remember(currentChapter.title) {
+                        stripInlineMathDelimiters(currentChapter.title)
+                    }
                 Text(
-                    text = "Ch. ${currentChapter.index} · ${currentChapter.title} ›",
+                    text = "Ch. ${currentChapter.index} · $cleanChapterTitle ›",
                     color = colors.textSecondary,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Normal,

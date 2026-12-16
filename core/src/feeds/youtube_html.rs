@@ -64,8 +64,8 @@ pub struct YouTubeWatchMetadata {
 /// `"YouTube Playlist"`).
 #[must_use]
 pub fn clean_youtube_channel_title(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let stripped = trimmed.strip_suffix(" - YouTube").unwrap_or(trimmed).trim();
+    let normalized = crate::math::normalize_plain_text(raw);
+    let stripped = normalized.strip_suffix(" - YouTube").unwrap_or(&normalized).trim();
     if stripped.is_empty()
         || stripped.eq_ignore_ascii_case("YouTube")
         || stripped.eq_ignore_ascii_case("YouTube Channel")
@@ -288,8 +288,18 @@ pub fn parse_youtube_watch_metadata(raw_html: &str, base_url: &Url) -> YouTubeWa
         .meta_duration
         .or_else(|| extract_json_duration_fallbacks(raw_html, video_details.as_ref()));
 
-    let title = json_title.or(head.og_title).or(head.name_title).or(head.html_title);
-    let author = json_author.or(head.author_link_name).or(head.any_link_name).or(head.meta_author);
+    let title = json_title
+        .or(head.og_title)
+        .or(head.name_title)
+        .or(head.html_title)
+        .map(|t| crate::math::normalize_title_text(&t))
+        .filter(|t| !t.is_empty());
+    let author = json_author
+        .or(head.author_link_name)
+        .or(head.any_link_name)
+        .or(head.meta_author)
+        .map(|a| crate::math::normalize_plain_text(&a))
+        .filter(|a| !a.is_empty());
     let description = json_desc.or(head.meta_desc);
     let thumbnail_url = head.og_image.or_else(|| youtube_thumbnail_url(base_url));
 
@@ -648,7 +658,7 @@ fn walk_discovery_nodes(nodes: &[DomNode], inside_author: bool, state: &mut Disc
 
         match el.tag.as_str() {
             "title" if state.tags.html_title.is_none() => {
-                let clean = crate::document_meta::collapse_whitespace(&el.plain_text());
+                let clean = crate::math::normalize_plain_text(&el.plain_text());
                 if !clean.is_empty() {
                     state.tags.html_title = Some(clean);
                 }
@@ -890,14 +900,14 @@ fn handle_named_meta_attr(
         }
     } else if key.eq_ignore_ascii_case("citation_title") {
         if out.citation_title.is_none() {
-            let clean = crate::document_meta::collapse_whitespace(trimmed);
+            let clean = crate::math::normalize_plain_text(trimmed);
             if !clean.is_empty() {
                 out.citation_title = Some(clean);
             }
         }
     } else if key.eq_ignore_ascii_case("og:title") {
         if out.raw_og_title.is_none() {
-            let clean = crate::document_meta::collapse_whitespace(trimmed);
+            let clean = crate::math::normalize_plain_text(trimmed);
             if !clean.is_empty() {
                 out.raw_og_title = Some(clean);
             }
@@ -1987,5 +1997,16 @@ mod tests {
         let yt_ext_html = r#"<html><body><script>var x = {"externalChannelId":"UCuAXFkgsw1L7xaCfnd5JJOw"};</script></body></html>"#;
         let yt_ext_meta = discover_feed_metadata(yt_ext_html, &yt_watch_base);
         assert_eq!(yt_ext_meta.youtube_channel_id.as_deref(), Some("UCuAXFkgsw1L7xaCfnd5JJOw"));
+
+        // 7. Discovery page titles & YouTube channel titles strip HTML tags and decode entities
+        let html_meta = discover_feed_metadata(
+            r#"<html><head><meta property="og:title" content="&lt;i&gt;Nature&lt;/i&gt; &amp;mdash; News"></head></html>"#,
+            &blog_base,
+        );
+        assert_eq!(html_meta.page_title.as_deref(), Some("Nature — News"));
+        assert_eq!(
+            clean_youtube_channel_title("<b>3Blue1Brown</b> &amp; Friends - YouTube").as_deref(),
+            Some("3Blue1Brown & Friends")
+        );
     }
 }

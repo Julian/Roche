@@ -3,7 +3,9 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use roche_core::math::{render_inline_math_html, render_latex_expr_to_mathml};
+use roche_core::math::{
+    render_inline_math_html, render_latex_expr_to_mathml, strip_inline_math_delimiters,
+};
 use url::Url;
 
 use super::{
@@ -45,17 +47,23 @@ pub fn estimate_html_reading_minutes(src: &str) -> Option<usize> {
     if words == 0 { None } else { Some((words / 230).max(1)) }
 }
 
-/// Renders a plain-text summary (which may contain inline LaTeX math) into safe `<p>...</p>` HTML.
+/// Renders a plain-text (or legacy HTML-tagged) summary into safe `<p>...</p>` HTML,
+/// typesetting inline LaTeX math and canonical inline formatting while stripping unsafe/block tags.
 #[must_use]
 pub fn render_summary_paragraphs_html(summary: &str) -> Option<String> {
     let trimmed = summary.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let mut out = String::with_capacity(trimmed.len() + 32);
-    for para in trimmed.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+    let normalized = trimmed.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(normalized.len() + 32);
+    for para in normalized.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        let rendered = render_inline_math_html(para);
+        if rendered.trim().is_empty() {
+            continue;
+        }
         out.push_str("<p>");
-        out.push_str(&render_inline_math_html(para));
+        out.push_str(&rendered);
         out.push_str("</p>\n");
     }
     (!out.is_empty()).then_some(out)
@@ -146,7 +154,9 @@ fn strip_duplicate_leading_h1(nodes: &mut Vec<DomNode>, article_title: Option<&s
         return;
     }
     let heading_text = extract_plain_text_excerpt(&el.children, 512);
-    if normalize_title_for_compare(&heading_text) == normalize_title_for_compare(title) {
+    if normalize_title_for_compare(&strip_inline_math_delimiters(&heading_text))
+        == normalize_title_for_compare(&strip_inline_math_delimiters(title))
+    {
         nodes.drain(..=first_idx);
     }
 }
@@ -741,5 +751,37 @@ echo hi</code></pre>
         assert!(once.contains("<span class=\"syn-kw\">fn</span>"), "got: {once}");
         let twice = sanitize_and_harden_reader_html(&once, None, None);
         assert_eq!(twice, once, "highlighting should be idempotent on already-highlighted HTML");
+    }
+
+    #[test]
+    fn strip_duplicate_leading_h1_matches_inline_html_and_math_titles_and_summary_cleans_legacy_html()
+     {
+        let body = "<h1>Review in <em>Nature</em> of $o(n \\log n)$</h1><p>Article prose.</p>";
+        let hardened = sanitize_and_harden_reader_html(
+            body,
+            None,
+            Some("Review in <i>Nature</i> of $o(n \\log n)$"),
+        );
+        assert!(!hardened.contains("<h1>"), "duplicate h1 was not stripped: {hardened}");
+        assert!(hardened.contains("<p>Article prose.</p>"), "prose lost: {hardened}");
+
+        let body_plain_h1 = "<h1>Study of H<sub>2</sub>O in Nature</h1><p>Details.</p>";
+        let hardened_plain = sanitize_and_harden_reader_html(
+            body_plain_h1,
+            None,
+            Some("Study of H<sub>2</sub>O in <i>Nature</i>"),
+        );
+        assert!(
+            !hardened_plain.contains("<h1>"),
+            "duplicate formatted h1 was not stripped: {hardened_plain}"
+        );
+
+        let legacy_summary =
+            render_summary_paragraphs_html("<p>In <i>Nature</i>, &alpha;-synuclein is key.</p>");
+        assert_eq!(
+            legacy_summary.as_deref(),
+            Some("<p>In <i>Nature</i>, α-synuclein is key.</p>\n")
+        );
+        assert_eq!(render_summary_paragraphs_html("<script>evil()</script>"), None);
     }
 }

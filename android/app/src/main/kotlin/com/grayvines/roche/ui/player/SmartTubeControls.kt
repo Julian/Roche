@@ -38,6 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.playback.formatPlaybackClock
 import com.grayvines.roche.playback.smarttube.SmartTubePlaybackState
 import com.grayvines.roche.playback.smarttube.SmartTubeUiState
@@ -98,8 +100,9 @@ fun DockedSmartTubeMiniBar(
         ) {
             CastConnectedIcon(tint = colors.accentVerdigris, size = 18.dp)
             Column(modifier = Modifier.weight(1f)) {
+                val displayTitle = playback.title.ifBlank { "YouTube Video" }
                 Text(
-                    text = playback.title.ifBlank { "YouTube Video" },
+                    text = remember(displayTitle) { formatInlineMathAnnotated(displayTitle) },
                     color = colors.textPrimary,
                     fontFamily = currentHeadlineFontFamily(),
                     fontSize = 13.5.sp,
@@ -229,8 +232,9 @@ private fun SmartTubeRemoteHeader(tvName: String, playback: SmartTubePlaybackSta
                 fontWeight = FontWeight.Medium,
             )
         }
+        val displayTitle = playback.title.ifBlank { "YouTube Video" }
         Text(
-            text = playback.title.ifBlank { "YouTube Video" },
+            text = remember(displayTitle) { formatInlineMathAnnotated(displayTitle) },
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 18.sp,
@@ -240,7 +244,7 @@ private fun SmartTubeRemoteHeader(tvName: String, playback: SmartTubePlaybackSta
         )
         if (playback.channel.isNotBlank()) {
             Text(
-                text = playback.channel,
+                text = remember(playback.channel) { stripInlineMathDelimiters(playback.channel) },
                 color = colors.textSecondary,
                 fontSize = 13.sp,
                 maxLines = 1,

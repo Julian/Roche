@@ -7,7 +7,12 @@
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { ALL_SEARCHABLE_KINDS, entryKindLabel, parseCsvList } from '../lib/utils/format';
+  import {
+    ALL_SEARCHABLE_KINDS,
+    entryKindLabel,
+    parseCsvList,
+    stripMathDelimiters,
+  } from '../lib/utils/format';
   import DrawSleeve from '../components/DrawSleeve.svelte';
   import Pagination from '../components/Pagination.svelte';
   import RankedTable from '../components/RankedTable.svelte';
@@ -101,7 +106,7 @@
     const q = localFilter.trim().toLowerCase();
     if (!q || q === qParam.trim().toLowerCase()) return data.view.rows;
     return data.view.rows.filter((r) =>
-      `${r.entry.title} ${r.entry.creators.join(' ')} ${r.entry.release_year ?? ''}`
+      `${r.entry.title} ${stripMathDelimiters(r.entry.title)} ${r.entry.creators.map((c) => stripMathDelimiters(c)).join(' ')} ${r.entry.release_year ?? ''}`
         .toLowerCase()
         .includes(q),
     );
@@ -205,10 +210,11 @@
       addTitle = '';
       addCreators = '';
       addYear = '';
+      const cleanEntryTitle = stripMathDelimiters(res.entry.title);
       toast.show(
         res.linked_existing
-          ? `Linked '${res.entry.title}' to list`
-          : `Added '${res.entry.title}' to list`,
+          ? `Linked '${cleanEntryTitle}' to list`
+          : `Added '${cleanEntryTitle}' to list`,
       );
       await loadDetail();
     } catch (err) {
@@ -221,7 +227,7 @@
   async function handleRemoveEntry(entryId: string, title: string): Promise<void> {
     try {
       await endpoints.catalog.removeListEntry(slug, entryId);
-      toast.show(`Removed '${title}' from list`, {
+      toast.show(`Removed '${stripMathDelimiters(title)}' from list`, {
         onUndo: async () => {
           await endpoints.catalog.addListEntry(slug, { entry_id: entryId });
           await loadDetail();
@@ -274,7 +280,7 @@
 
       <div class="list-detail-head">
         <div class="list-detail-title-group">
-          <h2>{col.title}</h2>
+          <h2>{stripMathDelimiters(col.title)}</h2>
           <span class="list-count-badge">
             {countBadgeText}
           </span>
@@ -292,7 +298,7 @@
 
       {#if col.summary || data.view.comparison_count > 0}
         <p class="lede">
-          {#if col.summary}{col.summary}{/if}
+          {#if col.summary}{stripMathDelimiters(col.summary)}{/if}
           {#if col.summary && data.view.comparison_count > 0} · {/if}
           {#if data.view.comparison_count > 0}
             {data.view.comparison_count} comparison{data.view.comparison_count === 1 ? '' : 's'}

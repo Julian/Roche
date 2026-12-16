@@ -116,7 +116,7 @@ export type ArchiveBatchResponse = { archived_count: number, };
 
 export type AddItemTagRequest = { tag_id?: string | null, name?: string | null, };
 
-export type AudioQueueResponse = { items: Array<Item>, total_count: number, total_duration_secs: number, remaining_duration_secs: number, };
+export type AudioQueueResponse = { items: Array<Item>, title_html?: { [key in string]: string }, total_count: number, total_duration_secs: number, remaining_duration_secs: number, };
 
 export type AddAudioQueueItemRequest = { entry_id: string, placement?: AudioQueuePlacement, active_entry_id?: string | null, };
 
@@ -205,7 +205,7 @@ export type UpdateBoardRequest = { title?: string | null, order_mode?: BoardOrde
 
 export type BoardItemState = { board_id: string, external_id: string, seen_at: string | null, dismissed_at: string | null, last_seen_in_snapshot_at: string, updated_at: string, hlc: string, };
 
-export type BoardItemView = { board_id: string, external_id: string, rank: number, title: string, url: string, discussion_url: string | null, author: string | null, domain: string | null, published_at: string | null, score: number | null, comment_count: number | null, summary: string | null, self_text_html: string | null, fetched_at: string, is_seen: boolean, seen_at: string | null, is_dismissed: boolean, dismissed_at: string | null, linked_entry_id: string | null, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, linked_feed_id: string | null, linked_feed_title: string | null, linked_feed_url: string | null, linked_inbox_state: InboxState | null, linked_read_progress: number, dismissed_in_feed: boolean, };
+export type BoardItemView = { board_id: string, external_id: string, rank: number, title: string, title_html: string, url: string, discussion_url: string | null, author: string | null, domain: string | null, published_at: string | null, score: number | null, comment_count: number | null, summary: string | null, self_text_html: string | null, fetched_at: string, is_seen: boolean, seen_at: string | null, is_dismissed: boolean, dismissed_at: string | null, linked_entry_id: string | null, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, linked_feed_id: string | null, linked_feed_title: string | null, linked_feed_url: string | null, linked_inbox_state: InboxState | null, linked_read_progress: number, dismissed_in_feed: boolean, };
 
 export type BoardItemsPage = { board: Board, items: Array<BoardItemView>, page: number, per_page: number, total_buffered: number, has_more_buffered: boolean, has_more_live: boolean, is_live_page: boolean, next_live_offset: number | null, };
 

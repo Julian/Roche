@@ -5,6 +5,7 @@ import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.deterministicBoardId
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.BoardRepository
 import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.boards.BOARD_DEFAULT_PAGE_SIZE
@@ -241,7 +242,9 @@ internal class BoardsFeatureModel(
                             paginationByBoardId = current.paginationByBoardId - board.id,
                         )
                     }
-                    onShowStatusMessage("Added \"${board.title.take(SNACKBAR_TITLE_LIMIT)}\"")
+                    onShowStatusMessage(
+                        "Added \"${stripInlineMathDelimiters(board.title).take(SNACKBAR_TITLE_LIMIT)}\""
+                    )
                 }
                 .onFailure { err ->
                     onShowStatusMessage("Could not add board (${err.message ?: "invalid source"})")
@@ -465,7 +468,8 @@ internal class BoardsFeatureModel(
         onCloseBoardContext(action.boardId, action.externalId)
         onShowUndoAction(
             UndoActionEvent(
-                message = "Dismissed \"${action.title.take(SNACKBAR_TITLE_LIMIT)}\"",
+                message =
+                    "Dismissed \"${stripInlineMathDelimiters(action.title).take(SNACKBAR_TITLE_LIMIT)}\"",
                 kind =
                     UndoActionKind.RestoreBoardDismiss(
                         boardId = action.boardId,

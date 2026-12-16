@@ -24,6 +24,16 @@ impl HtmlSanitizer {
     }
 
     #[must_use]
+    pub fn plain_text_excerpt_preserving_math(html_or_text: &str, max_chars: usize) -> String {
+        CoreHtmlSanitizer::plain_text_excerpt_preserving_math(html_or_text, max_chars)
+    }
+
+    #[must_use]
+    pub fn format_plain_text_paragraphs_html(raw: &str) -> Option<String> {
+        CoreHtmlSanitizer::format_plain_text_paragraphs_html(raw)
+    }
+
+    #[must_use]
     pub fn plain_text_truncate(plain_text: &str, max_chars: usize) -> String {
         CoreHtmlSanitizer::plain_text_truncate(plain_text, max_chars)
     }

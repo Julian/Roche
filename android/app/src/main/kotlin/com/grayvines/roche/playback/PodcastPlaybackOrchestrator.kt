@@ -1,5 +1,6 @@
 package com.grayvines.roche.playback
 
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.local.AudioQueuePlacement
@@ -271,15 +272,16 @@ class PodcastPlaybackOrchestrator(
                     announceIntroSkip = false,
                 )
             if (started) {
+                val cleanNextTitle = stripInlineMathDelimiters(nextAudio.title)
                 val message =
                     if (skippedOutroSecs != null) {
                         formatSkippedOutroMessage(
                             outroSecs = skippedOutroSecs,
-                            nextEpisodeTitle = nextAudio.title,
+                            nextEpisodeTitle = cleanNextTitle,
                             titleLimit = UP_NEXT_TITLE_LIMIT,
                         )
                     } else {
-                        "Up next · ${nextAudio.title.take(UP_NEXT_TITLE_LIMIT)}"
+                        "Up next · ${cleanNextTitle.take(UP_NEXT_TITLE_LIMIT)}"
                     }
                 playerController.emitUiMessage(message)
             } else {
@@ -316,7 +318,8 @@ class PodcastPlaybackOrchestrator(
                 toggleIfCurrent = false,
             )
         if (started) {
-            playerController.emitUiMessage("Up next · ${nextAudio.title.take(UP_NEXT_TITLE_LIMIT)}")
+            val cleanNextTitle = stripInlineMathDelimiters(nextAudio.title)
+            playerController.emitUiMessage("Up next · ${cleanNextTitle.take(UP_NEXT_TITLE_LIMIT)}")
         } else {
             playerController.stopAndClear()
             playerController.emitUiMessage("Could not play next episode")

@@ -7,7 +7,12 @@
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { ALL_SEARCHABLE_KINDS, entryKindLabel, isDynamicCollection } from '../lib/utils/format';
+  import {
+    ALL_SEARCHABLE_KINDS,
+    entryKindLabel,
+    isDynamicCollection,
+    stripMathDelimiters,
+  } from '../lib/utils/format';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
@@ -39,7 +44,7 @@
         (a, b) =>
           b.comparison_count - a.comparison_count ||
           b.member_count - a.member_count ||
-          a.title.localeCompare(b.title),
+          stripMathDelimiters(a.title).localeCompare(stripMathDelimiters(b.title)),
       );
   });
 
@@ -51,7 +56,7 @@
         (a, b) =>
           b.comparison_count - a.comparison_count ||
           b.member_count - a.member_count ||
-          a.title.localeCompare(b.title),
+          stripMathDelimiters(a.title).localeCompare(stripMathDelimiters(b.title)),
       );
   });
 
@@ -59,7 +64,7 @@
     if (!data) return [];
     return data.collections
       .filter((c) => isDynamicCollection(c, dynamicIds) && c.member_count === 0)
-      .sort((a, b) => a.title.localeCompare(b.title));
+      .sort((a, b) => stripMathDelimiters(a.title).localeCompare(stripMathDelimiters(b.title)));
   });
 
   let totalActiveLists = $derived(
@@ -139,7 +144,7 @@
       newListTitle = '';
       newListSummary = '';
       showNewListForm = false;
-      toast.show(`Created list '${created.title}'`);
+      toast.show(`Created list '${stripMathDelimiters(created.title)}'`);
       router.navigate(`/lists/${encodeURIComponent(created.slug ?? created.id)}`);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to create list.', {
@@ -165,7 +170,7 @@
     <div class="list-row-main">
       <div class="list-row-head">
         <a class="list-row-title" href={`/lists/${encodeURIComponent(slug)}`}>
-          {col.title}
+          {stripMathDelimiters(col.title)}
         </a>
         <span class="list-count-badge">
           {#if gen && gen.total_pool > 0}
@@ -179,7 +184,7 @@
         {/if}
       </div>
       {#if showMeta && col.summary}
-        <p class="list-row-summary">{col.summary}</p>
+        <p class="list-row-summary">{stripMathDelimiters(col.summary)}</p>
       {/if}
       {#if viewMode === 'previews' && thumbs.length > 0}
         <div class="preview-strip">
@@ -187,7 +192,7 @@
             <img
               class="preview-thumb"
               src={thumbUrl}
-              alt={title}
+              alt={stripMathDelimiters(title)}
               loading="lazy"
               referrerpolicy="no-referrer"
             />
@@ -362,7 +367,7 @@
             {@const slug = col.slug ?? col.id}
             <li>
               <a class="empty-tile" href={`/lists/${encodeURIComponent(slug)}`}>
-                <span>{col.title}</span>
+                <span>{stripMathDelimiters(col.title)}</span>
                 <span class="text-faint">0</span>
               </a>
             </li>

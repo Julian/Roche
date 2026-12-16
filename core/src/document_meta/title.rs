@@ -3,7 +3,10 @@ use std::collections::HashSet;
 use url::Url;
 
 use super::identifiers::{looks_like_arxiv_token, strip_prefix_ignore_ascii_case};
-use crate::{identity_norm::fold_latin_diacritics_lowercase, url_guard::decode_percent_utf8};
+use crate::{
+    identity_norm::fold_latin_diacritics_lowercase, math::strip_inline_math_delimiters,
+    url_guard::decode_percent_utf8,
+};
 
 /// Returns `true` when `title` is a URL, raw `.pdf` filename, or generated placeholder title
 /// rather than a real human-readable work title (so auto-discovery and CRDT sync may upgrade it).
@@ -96,7 +99,8 @@ pub fn is_auxiliary_document_title(title: &str) -> bool {
         "back matter",
         "book review",
     ];
-    let lower = title.trim().to_ascii_lowercase();
+    let plain = strip_inline_math_delimiters(title);
+    let lower = plain.trim().to_ascii_lowercase();
     AUX_PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
 }
 
@@ -105,7 +109,8 @@ pub(super) fn is_spurious_auxiliary_title(expected_title: &str, candidate_title:
 }
 
 pub(super) fn normalize_title_tokens(raw: &str) -> Vec<String> {
-    let folded = fold_latin_diacritics_lowercase(raw);
+    let plain = strip_inline_math_delimiters(raw);
+    let folded = fold_latin_diacritics_lowercase(&plain);
     let mut tokens = Vec::new();
     let mut cur = String::new();
     for ch in folded.chars() {
@@ -124,8 +129,10 @@ pub(super) fn normalize_title_tokens(raw: &str) -> Vec<String> {
 }
 
 pub(super) fn title_main_part_matches(a: &str, b: &str) -> bool {
-    let main_a = a.split([':', '—', '–']).next().unwrap_or(a);
-    let main_b = b.split([':', '—', '–']).next().unwrap_or(b);
+    let plain_a = strip_inline_math_delimiters(a);
+    let plain_b = strip_inline_math_delimiters(b);
+    let main_a = plain_a.split([':', '—', '–']).next().unwrap_or(&plain_a);
+    let main_b = plain_b.split([':', '—', '–']).next().unwrap_or(&plain_b);
     let ta = normalize_title_tokens(main_a);
     let tb = normalize_title_tokens(main_b);
     ta.len() >= 3 && ta == tb

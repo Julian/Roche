@@ -940,7 +940,19 @@ class RocheCatalogAndSyncTest {
         assertEquals("paper", arxivItem.contentType)
         assertEquals("A. Researcher", arxivItem.author)
         assertEquals("2026-06-10T14:30:00Z", arxivItem.publishedAt)
-        assertTrue(arxivItem.contentHtml?.contains("fn step() {\n    decode();\n}") == true)
+        // arXiv feeds format abstracts as HTML-escaped plain-text paragraphs (preserving `$x <
+        // y$`).
+        assertTrue(arxivItem.contentHtml?.contains("Abstract line 1") == true)
+        assertTrue(arxivItem.contentHtml?.contains("fn step()") == true)
+        val rssRdfItem =
+            LocalFeedPoller.parseFeedXml(
+                    xml = rdfXml,
+                    feedUrl = "https://example.org/rdf.xml",
+                    feedType = "rss",
+                )
+                .items
+                .single()
+        assertTrue(rssRdfItem.contentHtml?.contains("fn step() {\n    decode();\n}") == true)
 
         // 2. YouTube Atom feed with yt:videoId and media:group
         val ytAtomXml =
@@ -1088,7 +1100,7 @@ class RocheCatalogAndSyncTest {
                 )
                 .joinToString("\n")
         val batch = LocalFeedPoller.parseFeedXml(atomXhtml, "https://blog.example.com/atom.xml")
-        assertEquals("XHTML &lt;Feed&gt;", batch.title)
+        assertEquals("XHTML <Feed>", batch.title)
         val html = batch.items.single().contentHtml.orEmpty()
         assertTrue(html.contains("<p>Intro paragraph.</p>"))
         assertTrue(html.contains("<pre><code>fn a() {\n    b();\n}</code></pre>"))
@@ -1112,8 +1124,12 @@ class RocheCatalogAndSyncTest {
             LocalFeedPoller.parseFeedXml(cdataEntityRss, "https://sec.example.com/rss")
                 .items
                 .single()
-        assertEquals("Example payload:", secItem.summary)
+        assertEquals(
+            """Example payload: <!ENTITY xxe SYSTEM "file:///etc/passwd">""",
+            secItem.summary,
+        )
         assertTrue(secItem.contentHtml.orEmpty().contains("Example payload:"))
+        assertFalse(secItem.contentHtml.orEmpty().contains("<!ENTITY"))
         assertEquals("&lt;tag&gt; <ok>", decodeHtmlText("&amp;lt;tag&amp;gt;&nbsp;&lt;ok&gt;"))
     }
 

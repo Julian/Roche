@@ -7,6 +7,7 @@ use super::{
     dates::{ParsedPublicationDate, is_plausible_year},
     identifiers::{extract_arxiv_id_from_doi, normalize_doi, normalize_isbn},
 };
+use crate::math::{normalize_plain_text, normalize_title_text, strip_inline_math_delimiters};
 
 /// Parsed Crossref work record together with its Crossref `type` (e.g. `journal-article`,
 /// `proceedings-article`, `posted-content`, `proceedings`) for verification and disambiguation.
@@ -78,6 +79,21 @@ pub fn parse_crossref_search_works_json(raw_json: &str) -> Vec<CrossrefWorkCandi
     items.iter().filter_map(parse_crossref_work_value).collect()
 }
 
+fn normalize_structured_author_name(
+    given: Option<&str>,
+    family: Option<&str>,
+    literal: Option<&str>,
+) -> Option<String> {
+    let raw = match (given.map(str::trim), family.map(str::trim), literal.map(str::trim)) {
+        (Some(g), Some(f), _) if !g.is_empty() && !f.is_empty() => format!("{g} {f}"),
+        (_, Some(f), _) if !f.is_empty() => f.to_owned(),
+        (_, _, Some(n)) if !n.is_empty() => n.to_owned(),
+        _ => return None,
+    };
+    let clean = normalize_plain_text(&raw);
+    (!clean.is_empty()).then_some(clean)
+}
+
 /// Parses a `DataCite` REST API `/dois/{doi}` JSON payload into a [`CrossrefWorkCandidate`].
 ///
 /// Allows `DataCite`-registered conference and repository DOIs (e.g. `LIPIcs`, Zenodo) to be
@@ -98,26 +114,18 @@ pub fn parse_datacite_doi_json(raw_json: &str) -> Option<CrossrefWorkCandidate> 
         .and_then(|arr| arr.first())
         .and_then(|t| t.get("title"))
         .and_then(serde_json::Value::as_str)
-        .map(strip_jats_tags)
+        .map(normalize_title_text)
         .filter(|s| !s.is_empty());
 
     let authors: Vec<String> =
         attrs.get("creators").and_then(serde_json::Value::as_array).map_or_default(|arr| {
             arr.iter()
                 .filter_map(|c| {
-                    let given =
-                        c.get("givenName").and_then(serde_json::Value::as_str).map(str::trim);
-                    let family =
-                        c.get("familyName").and_then(serde_json::Value::as_str).map(str::trim);
-                    let name = c.get("name").and_then(serde_json::Value::as_str).map(str::trim);
-                    match (given, family, name) {
-                        (Some(g), Some(f), _) if !g.is_empty() && !f.is_empty() => {
-                            Some(collapse_whitespace(&format!("{g} {f}")))
-                        }
-                        (_, Some(f), _) if !f.is_empty() => Some(collapse_whitespace(f)),
-                        (_, _, Some(n)) if !n.is_empty() => Some(collapse_whitespace(n)),
-                        _ => None,
-                    }
+                    normalize_structured_author_name(
+                        c.get("givenName").and_then(serde_json::Value::as_str),
+                        c.get("familyName").and_then(serde_json::Value::as_str),
+                        c.get("name").and_then(serde_json::Value::as_str),
+                    )
                 })
                 .collect()
         });
@@ -185,7 +193,7 @@ fn parse_crossref_work_value(msg: &serde_json::Value) -> Option<CrossrefWorkCand
         .and_then(serde_json::Value::as_array)
         .and_then(|arr| arr.first())
         .and_then(serde_json::Value::as_str)
-        .map(strip_jats_tags)
+        .map(normalize_title_text)
         .filter(|s| !s.is_empty());
 
     let subtitle = msg
@@ -193,11 +201,15 @@ fn parse_crossref_work_value(msg: &serde_json::Value) -> Option<CrossrefWorkCand
         .and_then(serde_json::Value::as_array)
         .and_then(|arr| arr.first())
         .and_then(serde_json::Value::as_str)
-        .map(strip_jats_tags)
+        .map(normalize_title_text)
         .filter(|s| !s.is_empty());
 
     let full_title = match (title, subtitle) {
-        (Some(t), Some(sub)) if !t.to_ascii_lowercase().contains(&sub.to_ascii_lowercase()) => {
+        (Some(t), Some(sub))
+            if !strip_inline_math_delimiters(&t)
+                .to_ascii_lowercase()
+                .contains(&strip_inline_math_delimiters(&sub).to_ascii_lowercase()) =>
+        {
             Some(format!("{t}: {sub}"))
         }
         (t, _) => t,
@@ -207,17 +219,11 @@ fn parse_crossref_work_value(msg: &serde_json::Value) -> Option<CrossrefWorkCand
         msg.get("author").and_then(serde_json::Value::as_array).map_or_default(|arr| {
             arr.iter()
                 .filter_map(|a| {
-                    let given = a.get("given").and_then(serde_json::Value::as_str).map(str::trim);
-                    let family = a.get("family").and_then(serde_json::Value::as_str).map(str::trim);
-                    let literal = a.get("name").and_then(serde_json::Value::as_str).map(str::trim);
-                    match (given, family, literal) {
-                        (Some(g), Some(f), _) if !g.is_empty() && !f.is_empty() => {
-                            Some(collapse_whitespace(&format!("{g} {f}")))
-                        }
-                        (_, Some(f), _) if !f.is_empty() => Some(collapse_whitespace(f)),
-                        (_, _, Some(n)) if !n.is_empty() => Some(collapse_whitespace(n)),
-                        _ => None,
-                    }
+                    normalize_structured_author_name(
+                        a.get("given").and_then(serde_json::Value::as_str),
+                        a.get("family").and_then(serde_json::Value::as_str),
+                        a.get("name").and_then(serde_json::Value::as_str),
+                    )
                 })
                 .collect()
         });
@@ -438,5 +444,26 @@ mod tests {
             strip_jats_tags("<!-- x < y --><jats:p><![CDATA[a < b & c]]></jats:p>"),
             "a < b & c"
         );
+    }
+
+    #[test]
+    fn test_crossref_and_datacite_preserve_canonical_inline_jats_in_titles() {
+        let crossref = r#"{
+            "message": {
+                "DOI": "10.1038/s41586-026-00001-1",
+                "type": "journal-article",
+                "title": ["&alpha;-synuclein in <italic>Nature</italic> and H<jats:sub>2</jats:sub>O"],
+                "subtitle": ["A <bold>Review</bold>"],
+                "author": [{"given": "Ada", "family": "Lovelace &amp; Co."}],
+                "abstract": "<jats:p>Study of &beta;-sheets in <jats:italic>Nature</jats:italic>.</jats:p>"
+            }
+        }"#;
+        let parsed = parse_crossref_work_json(crossref).expect("crossref");
+        assert_eq!(
+            parsed.title.as_deref(),
+            Some("α-synuclein in <i>Nature</i> and H<sub>2</sub>O: A <b>Review</b>")
+        );
+        assert_eq!(parsed.authors, vec!["Ada Lovelace & Co."]);
+        assert_eq!(parsed.summary.as_deref(), Some("Study of β-sheets in Nature."));
     }
 }

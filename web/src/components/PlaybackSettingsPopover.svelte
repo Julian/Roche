@@ -3,6 +3,7 @@
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { stripMathDelimiters } from '../lib/utils/format';
   import {
     formatSpeedDisplay,
     formatTrimClock,
@@ -23,7 +24,9 @@
   let savingPref = $state(false);
 
   let feedId = $derived(player.track?.feedId ?? null);
-  let podcastName = $derived(player.track?.feed?.trim() || 'this podcast');
+  let podcastName = $derived(
+    (player.track?.feed ? stripMathDelimiters(player.track.feed).trim() : '') || 'this podcast',
+  );
   let currentTimeSec = $derived(Math.max(0, player.track?.currentTime ?? 0));
   let durationSec = $derived(
     player.track && player.track.duration > 0

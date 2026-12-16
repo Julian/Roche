@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.MAX_PODCAST_FILTER_LENGTH
@@ -119,7 +120,8 @@ private fun FeedPodcastPlaybackControls(
 ) {
     SettingToggleRow(
         title = "Always download new episodes of this podcast",
-        subtitle = "Automatically cache new episodes from ${feed.title} on this device",
+        subtitle =
+            "Automatically cache new episodes from ${stripInlineMathDelimiters(feed.title)} on this device",
         checked = feed.autoDownloadEpisodes,
         onCheckedChange = { enabled ->
             onAction(MainAction.SetFeedAutoDownload(feedId = feed.id, enabled = enabled))

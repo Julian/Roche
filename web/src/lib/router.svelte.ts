@@ -1,6 +1,6 @@
 // Lightweight History API router built with Svelte 5 runes.
 
-import { classifyReturnTo, safeDecodeSegment } from './utils/format';
+import { classifyReturnTo, safeDecodeSegment, stripMathDelimiters } from './utils/format';
 
 export type NavSection =
   | 'home'
@@ -275,7 +275,8 @@ class RouterStore {
 
   setTitle(pageTitle: string | null): void {
     if (typeof document === 'undefined') return;
-    document.title = pageTitle && pageTitle !== 'Roche' ? `${pageTitle} — Roche` : 'Roche';
+    const clean = pageTitle ? stripMathDelimiters(pageTitle).trim() : '';
+    document.title = clean && clean !== 'Roche' ? `${clean} — Roche` : 'Roche';
   }
 }
 

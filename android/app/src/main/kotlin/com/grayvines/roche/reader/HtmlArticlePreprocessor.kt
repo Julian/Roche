@@ -11,6 +11,7 @@ import org.jsoup.nodes.TextNode
 import uniffi.roche_core_ffi.FfiMathScript
 import uniffi.roche_core_ffi.FfiStyledMathRun
 import uniffi.roche_core_ffi.mathRenderLatexExprStyledRuns
+import uniffi.roche_core_ffi.mathRenderMathmlStyledRuns
 
 internal data class ValidatedArticleImg(
     val url: String,
@@ -27,6 +28,7 @@ internal fun parsePreprocessedHtmlBody(rawHtml: String, baseUrl: String? = null)
     synthesizeFootnoteIds(body, baseUrl)
     val knownIds = collectLocalAnchorIds(body)
     transformInlineImages(body, baseUrl)
+    transformMathMlElements(body)
     removeOrphanBacklinks(body, baseUrl, knownIds)
     sanitizeAnchorLinks(body, baseUrl, knownIds)
     unwrapLineNumberTables(body)
@@ -51,6 +53,7 @@ internal fun prepareInlineHtmlForCompose(
     doc.outputSettings().prettyPrint(false)
     val body = doc.body()
     sanitizeAnchorLinks(body, baseUrl)
+    transformMathMlElements(body)
     normalizeComposeInlineTags(body)
     if (markBackgroundHex != null) {
         rewriteMarkTags(body, markBackgroundHex)
@@ -96,7 +99,8 @@ private fun containsCustomInlineTags(html: String): Boolean =
         html.contains("<var", ignoreCase = true) ||
         html.contains("<dfn", ignoreCase = true) ||
         html.contains("<ins", ignoreCase = true) ||
-        html.contains("<q", ignoreCase = true)
+        html.contains("<q", ignoreCase = true) ||
+        html.contains("<math", ignoreCase = true)
 
 internal fun sanitizeAnchorLinks(
     root: Element,
@@ -529,13 +533,50 @@ internal fun removeNodeAndEmptyAnchor(node: Node) {
 internal fun isInlineLatexSource(src: String, classAttr: String): Boolean =
     src.contains("/latex.php") || classAttr.contains("latex")
 
-internal fun formatLatexAltToHtml(rawLatex: String): String {
-    val runs = mathRenderLatexExprStyledRuns(rawLatex)
+internal fun formatLatexAltToHtml(rawLatex: String): String =
+    formatStyledMathRunsToHtml(mathRenderLatexExprStyledRuns(rawLatex))
+
+internal fun formatMathMlToHtml(rawMathMl: String): String =
+    formatStyledMathRunsToHtml(mathRenderMathmlStyledRuns(rawMathMl))
+
+internal fun formatStyledMathRunsToHtml(runs: List<FfiStyledMathRun>): String {
     if (runs.isEmpty()) return ""
     return buildString {
         for (run in runs) {
             if (run.text.isEmpty()) continue
             appendStyledMathRunHtml(this, run)
+        }
+    }
+}
+
+internal fun transformMathMlElements(root: Element) {
+    for (math in root.select(TAG_MATH).toList()) {
+        val insideNestedOrPre =
+            math.parents().any { it.normalName() == TAG_MATH || it.normalName() == TAG_PRE }
+        if (insideNestedOrPre) continue
+        val renderedHtml = formatMathMlToHtml(math.outerHtml())
+        if (renderedHtml.isEmpty()) {
+            math.remove()
+        } else {
+            replaceMathMlElement(math, renderedHtml)
+        }
+    }
+}
+
+private fun replaceMathMlElement(math: Element, renderedHtml: String) {
+    val isBlock = math.attr("display").equals("block", ignoreCase = true)
+    val insideInlineHost = math.parents().any { it.normalName() in INLINE_MATH_HOST_TAGS }
+    when {
+        isBlock && !insideInlineHost -> {
+            math.replaceWith(Element(TAG_P).html(renderedHtml))
+        }
+        isBlock -> {
+            math.before(Element(TAG_BR))
+            math.after(Element(TAG_BR))
+            math.replaceWith(Element(TAG_SPAN).html(renderedHtml))
+        }
+        else -> {
+            math.replaceWith(Element(TAG_SPAN).html(renderedHtml))
         }
     }
 }
@@ -963,6 +1004,7 @@ private val WHITESPACE_NAMED_ENTITIES =
     setOf("nbsp", "ensp", "emsp", "thinsp", "tab", "newline", "zwnj", "zwj")
 
 private const val TAG_IMG = "img"
+private const val TAG_MATH = "math"
 private const val TAG_PRE = "pre"
 private const val TAG_TABLE = "table"
 private const val TAG_BLOCKQUOTE = "blockquote"
@@ -988,4 +1030,30 @@ private const val STRIPPED_INLINE_MEDIA_QUERY =
 private const val INLINE_UNWRAP_CONTAINERS_QUERY =
     "div, section, article, header, footer, main, aside, details, summary, center, span"
 
-private val INLINE_LIST_WRAPPER_TAGS = setOf("b", "strong", "i", "em")
+private val INLINE_LIST_WRAPPER_TAGS = setOf("b", TAG_STRONG, "i", TAG_EM)
+private val INLINE_MATH_HOST_TAGS =
+    setOf(
+        TAG_P,
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "li",
+        "dt",
+        "dd",
+        "td",
+        "th",
+        "figcaption",
+        "caption",
+        TAG_BLOCKQUOTE,
+        TAG_SPAN,
+        "a",
+        TAG_EM,
+        "i",
+        TAG_STRONG,
+        "b",
+        "cite",
+        "q",
+    )

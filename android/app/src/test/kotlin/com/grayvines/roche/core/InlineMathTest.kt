@@ -100,9 +100,16 @@ class InlineMathTest {
         )
         assertEquals("Measuring CO2 and 106 stars", stripInlineMathDelimiters(title))
 
-        // Unclosed, attributed, nested, or unknown tags stay literal text.
-        val literal = """<sub class="x">2</sub> <sub>unclosed <Markup>"""
-        assertEquals(literal, formatInlineMathAnnotated(literal).text)
+        // Attributed known tags render styled scripts, unclosed known tags strip, and unknown tags
+        // stay literal.
+        val mixed = formatInlineMathAnnotated("""<sub class="x">2</sub> <sub>unclosed <Markup>""")
+        assertEquals("2 unclosed <Markup>", mixed.text)
+        assertTrue(
+            mixed.spanStyles.any {
+                it.item.baselineShift == BaselineShift.Subscript &&
+                    mixed.text.substring(it.start, it.end) == "2"
+            }
+        )
     }
 
     @Test

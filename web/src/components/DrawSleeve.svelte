@@ -4,7 +4,7 @@
   import type { CollectionGeneratorState, WebExternalLink } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { entryKindLabel } from '../lib/utils/format';
+  import { entryKindLabel, stripMathDelimiters } from '../lib/utils/format';
   import CreatorLinks from './CreatorLinks.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
@@ -33,6 +33,7 @@
   let busy = $state(false);
 
   let listSlug = $derived(generator.collection_slug ?? generator.collection_id);
+  let collectionTitle = $derived(stripMathDelimiters(generator.collection_title));
   let drawn = $derived(generator.current_entry);
   let completedCount = $derived(generator.consumed_count + generator.abandoned_count);
   let progressPct = $derived(
@@ -52,7 +53,7 @@
       });
       finishNotes = '';
       openDrawer = null;
-      toast.show(`Finished '${res.completed_entry.title}' — ready to rank`);
+      toast.show(`Finished '${stripMathDelimiters(res.completed_entry.title)}' — ready to rank`);
       router.navigate(
         `/rank/${encodeURIComponent(listSlug)}?focus=${encodeURIComponent(res.completed_entry.id)}`,
       );
@@ -75,7 +76,7 @@
       });
       skipNotes = '';
       openDrawer = null;
-      toast.show(`Skipped '${drawn.title}' & drew next work`);
+      toast.show(`Skipped '${stripMathDelimiters(drawn.title)}' & drew next work`);
       await onUpdated?.();
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to skip draw.', {
@@ -91,7 +92,7 @@
   {#if !drawn}
     <section class="rail-block album-sleeve">
       <div>
-        <div class="album-kicker">{generator.collection_title} Completed</div>
+        <div class="album-kicker">{collectionTitle} Completed</div>
         <h2 class="album-title">All {generator.total_pool} Works Completed</h2>
         <p class="meta">
           {generator.consumed_count} finished · {generator.abandoned_count} skipped.
@@ -100,10 +101,10 @@
       </div>
     </section>
   {:else}
-    <section class="rail-block album-sleeve" aria-label={`Active draw: ${generator.collection_title}`}>
+    <section class="rail-block album-sleeve" aria-label={`Active draw: ${collectionTitle}`}>
       <div class="sleeve-head">
         <div class="album-kicker">
-          <a href={`/lists/${encodeURIComponent(listSlug)}`}>{generator.collection_title}</a>
+          <a href={`/lists/${encodeURIComponent(listSlug)}`}>{collectionTitle}</a>
         </div>
         <span class="sleeve-count">
           #{Math.min(completedCount + 1, generator.total_pool)} of {generator.total_pool}
@@ -114,7 +115,7 @@
         <a
           href={`/entries/${encodeURIComponent(drawn.id)}`}
           class="sleeve-art-link"
-          aria-label={drawn.title}
+          aria-label={stripMathDelimiters(drawn.title)}
         >
           {#if drawn.thumbnail_url}
             <img

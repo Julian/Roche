@@ -14,7 +14,10 @@ import com.grayvines.roche.core.isEntryUserEdited
 import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.itemNaturalKey
+import com.grayvines.roche.core.normalizePlainText
+import com.grayvines.roche.core.normalizeTitleText
 import com.grayvines.roche.core.parseDurationToSecondsLong
+import com.grayvines.roche.core.shouldHealUnnormalizedTitle
 import com.grayvines.roche.data.boards.resolveDedupEntryIdInDao
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.EntryEntity
@@ -429,6 +432,7 @@ internal fun buildAdoptedPolledRow(
 ): InboxItemRow {
     val hasCreators =
         existingEntry.creatorsJson.isNotBlank() && existingEntry.creatorsJson.trim() != "[]"
+    val isUserEdited = isEntryUserEdited(existingEntry.metadataJson)
     val mergedMetadataJson =
         mergePolledMetadataJson(existingEntry.metadataJson, candidate, candidate.videoUrl)
     return buildNewPolledItemEntity(
@@ -440,7 +444,12 @@ internal fun buildAdoptedPolledRow(
             dismissedOnBoard = shouldBeDismissed,
         )
         .copy(
-            title = existingEntry.title.ifBlank { candidate.title.ifBlank { cleanUrl } },
+            title =
+                resolveMergedPolledTitle(
+                    existingTitle = existingEntry.title,
+                    candidateTitle = candidate.title.ifBlank { cleanUrl },
+                    isUserEdited = isUserEdited,
+                ),
             author = if (hasCreators) null else candidate.author,
             summary =
                 existingEntry.summary?.takeIf { it.isNotBlank() }
@@ -621,7 +630,7 @@ internal fun mergePolledCandidate(
         feedId = existing.feedId ?: feed.id,
         feedUrl = existing.feedUrl ?: feed.url,
         feedTitle = resolveMergedFeedTitle(existing.feedTitle, feed),
-        title = if (isUserEdited) existing.title else existing.title.ifBlank { candidate.title },
+        title = resolveMergedPolledTitle(existing.title, candidate.title, isUserEdited),
         url = resolveMergedPolledUrl(existing, mergedAudioUrl, mergedVideoUrl, isUserEdited),
         author = pickEditableField(existing.author, candidate.author, isUserEdited),
         publishedAt = pickEditableField(existing.publishedAt, candidate.publishedAt, isUserEdited),
@@ -680,10 +689,28 @@ internal fun pickMergedSummary(
         pickRicherString(existing, candidate)?.take(MAX_SQLITE_SUMMARY_CHARS)
     }
 
-private fun resolveMergedFeedTitle(existingTitle: String, feed: FeedRow): String =
-    existingTitle.takeIf {
-        it.isNotBlank() && it != DEFAULT_SAVED_HOST && !isPlaceholderFeedTitle(it, feed.url)
-    } ?: feed.title
+internal fun resolveMergedPolledTitle(
+    existingTitle: String,
+    candidateTitle: String,
+    isUserEdited: Boolean,
+): String {
+    if (isUserEdited) return existingTitle
+    val cleanCandidate = normalizeTitleText(candidateTitle)
+    if (existingTitle.isBlank()) return cleanCandidate.ifEmpty { candidateTitle }
+    val normExisting = normalizeTitleText(existingTitle)
+    return when {
+        shouldHealUnnormalizedTitle(existingTitle, cleanCandidate) -> cleanCandidate
+        normExisting != existingTitle && normExisting.isNotEmpty() -> normExisting
+        else -> existingTitle
+    }
+}
+
+private fun resolveMergedFeedTitle(existingTitle: String, feed: FeedRow): String {
+    val cleanedExisting = normalizePlainText(existingTitle)
+    return cleanedExisting.takeIf {
+        it.isNotEmpty() && it != DEFAULT_SAVED_HOST && !isPlaceholderFeedTitle(it, feed.url)
+    } ?: normalizePlainText(feed.title).ifEmpty { feed.title }
+}
 
 private fun resolveMergedDuration(existingDuration: String?, candidateDuration: String?): String? =
     when {

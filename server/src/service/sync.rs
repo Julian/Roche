@@ -344,7 +344,29 @@ pub fn prepare_sync_entries(entries: Vec<SyncEntryRecord>) -> Vec<PreparedSyncEn
 }
 
 #[must_use]
-pub fn prepare_sync_entry(rec: SyncEntryRecord) -> PreparedSyncEntry {
+pub fn prepare_sync_entry(mut rec: SyncEntryRecord) -> PreparedSyncEntry {
+    let is_user_edited =
+        roche_core::crdt::extract_entry_edited_hlc_from_value(rec.metadata.as_ref()).is_some();
+    if !is_user_edited {
+        if let Some(ref mut fs) = rec.feed_source {
+            let clean_title = roche_core::math::normalize_plain_text(&rec.title);
+            if !clean_title.is_empty() {
+                rec.title = clean_title;
+            }
+            if let Some(ref mut feed_title) = fs.feed_title {
+                let clean_feed_title = roche_core::math::normalize_plain_text(feed_title);
+                if !clean_feed_title.is_empty() {
+                    *feed_title = clean_feed_title;
+                }
+            }
+        } else {
+            let clean_title = roche_core::math::normalize_title_text(&rec.title);
+            if !clean_title.is_empty() {
+                rec.title = clean_title;
+            }
+        }
+    }
+
     let parsed_url = rec
         .url
         .as_deref()
@@ -360,7 +382,7 @@ pub fn prepare_sync_entry(rec: SyncEntryRecord) -> PreparedSyncEntry {
     let clean_summary = if rec.content.is_some() || rec.state.is_some() {
         rec.summary
             .as_deref()
-            .map(|s| HtmlSanitizer::plain_text_excerpt(s, MAX_SUMMARY_CHARS))
+            .map(|s| HtmlSanitizer::plain_text_excerpt_preserving_math(s, MAX_SUMMARY_CHARS))
             .filter(|s| !s.is_empty())
             .or_else(|| {
                 clean_html
@@ -369,7 +391,10 @@ pub fn prepare_sync_entry(rec: SyncEntryRecord) -> PreparedSyncEntry {
                     .filter(|s| !s.is_empty())
             })
     } else {
-        rec.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+        rec.summary
+            .as_deref()
+            .map(roche_core::math::normalize_plain_paragraphs)
+            .filter(|s| !s.is_empty())
     };
 
     let clean_thumb = rec
@@ -414,6 +439,10 @@ pub fn prepare_sync_boards(boards: Vec<SyncBoardRecord>) -> Vec<PreparedSyncBoar
                 );
                 return None;
             };
+            let clean_board_title = roche_core::math::normalize_plain_text(&board.title);
+            if !clean_board_title.is_empty() {
+                board.title = clean_board_title;
+            }
             let snapshot_items = board
                 .snapshot_items
                 .take()
@@ -423,7 +452,16 @@ pub fn prepare_sync_boards(boards: Vec<SyncBoardRecord>) -> Vec<PreparedSyncBoar
         .collect()
 }
 
-fn prepare_sync_board_item(item: SyncBoardItemRecord) -> Option<PreparedSyncBoardItem> {
+fn prepare_sync_board_item(mut item: SyncBoardItemRecord) -> Option<PreparedSyncBoardItem> {
+    let clean_title = roche_core::math::normalize_title_text(&item.title);
+    if !clean_title.is_empty() {
+        item.title = clean_title;
+    }
+    item.author = item
+        .author
+        .as_deref()
+        .map(roche_core::math::normalize_plain_text)
+        .filter(|a| !a.is_empty());
     let raw_url = item.url.trim();
     if raw_url.len() > MAX_SYNC_URL_LEN {
         return None;
@@ -448,7 +486,7 @@ fn prepare_sync_board_item(item: SyncBoardItemRecord) -> Option<PreparedSyncBoar
     let clean_summary = item
         .summary
         .as_deref()
-        .map(|s| HtmlSanitizer::plain_text_excerpt(s, MAX_SUMMARY_CHARS))
+        .map(|s| HtmlSanitizer::plain_text_excerpt_preserving_math(s, MAX_SUMMARY_CHARS))
         .filter(|s| !s.is_empty())
         .or_else(|| {
             clean_self_text
@@ -743,7 +781,7 @@ mod tests {
             source_key: "ask".to_owned(),
             source_url: "https://news.ycombinator.com/ask".to_owned(),
             source_config_json: r#"{"section":"ask"}"#.to_owned(),
-            title: "Ask HN".to_owned(),
+            title: "<i>Ask</i> HN &mdash; Top".to_owned(),
             order_mode: BoardOrderMode::Ranked,
             poll_interval: 30,
             is_active: true,
@@ -763,7 +801,7 @@ mod tests {
                 title: "Ask HN: Security test".to_owned(),
                 url: "https://news.ycombinator.com/item?id=9001".to_owned(),
                 discussion_url: Some("https://news.ycombinator.com/item?id=9001".to_owned()),
-                author: Some("mallory".to_owned()),
+                author: Some("<b>mallory</b> &amp; co".to_owned()),
                 domain: Some("news.ycombinator.com".to_owned()),
                 published_at: Some(now),
                 score: Some(10),
@@ -818,16 +856,14 @@ mod tests {
 
         let prepared_boards = prepare_sync_boards(raw_boards);
         assert_eq!(prepared_boards.len(), 1, "invalid board spec must be dropped off-lock");
-        assert_eq!(
-            prepared_boards[0].snapshot_items.as_ref().map(Vec::len),
-            Some(1),
-            "private-IP snapshot item must be dropped off-lock"
-        );
+        assert_eq!(prepared_boards[0].snapshot_items.as_ref().map(Vec::len), Some(1));
         let req =
             PeerSyncRequest { peer_id: "untrusted-peer".to_owned(), ..PeerSyncRequest::default() };
         db.sync().merge_peer_state_prepared(&req, &[], &prepared_boards).await.unwrap();
 
+        assert_eq!(db.boards().get(&board_id).await.unwrap().unwrap().title, "Ask HN — Top");
         let stored = db.boards().get_item(&board_id, "9001").await.unwrap().unwrap();
+        assert_eq!(stored.author.as_deref(), Some("mallory & co"));
         let html = stored.self_text_html.as_deref().unwrap();
         assert!(html.contains("Safe text"));
         assert!(!html.contains("<script"), "script tag must be stripped: {html}");
@@ -958,6 +994,59 @@ mod tests {
                 "550e8400-e29b-41d4-a716-446655440000",
                 "hacker_news\0top",
             ]
+        );
+    }
+
+    #[test]
+    fn test_prepare_sync_entry_cleans_catalog_summary_and_respects_edited_hlc() {
+        let base_entry = SyncEntryRecord {
+            id: "entry-1".to_owned(),
+            kind: roche_core::domain::EntryKind::Paper,
+            title: r#"<span class="j"><i>Nature</i></span> &mdash; Study"#.to_owned(),
+            creators: Vec::new(),
+            url: Some("https://example.com/paper".to_owned()),
+            published_at: None,
+            release_year: None,
+            summary: Some(
+                "<p>In <i>Nature</i>, we prove $x < y$ and &alpha;-synuclein.</p>\n\nSecond paragraph with Vec<T> &mdash; details."
+                    .to_owned(),
+            ),
+            thumbnail_url: None,
+            metadata: None,
+            identifiers: Vec::new(),
+            merged_into_id: None,
+            created_at: None,
+            updated_at: None,
+            hlc: "001795463000000-0000-peer-a".to_owned(),
+            content: None,
+            state: None,
+            collection_spec: None,
+            feed_source: None,
+        };
+
+        // Unedited catalog-only entry cleans summary HTML (preserving `\n\n` paragraphs) AND
+        // normalizes title cleanly.
+        let prepared = prepare_sync_entry(base_entry.clone());
+        assert_eq!(prepared.record.title, "<i>Nature</i> — Study");
+        assert_eq!(
+            prepared.clean_summary.as_deref(),
+            Some(
+                "In Nature, we prove $x < y$ and α-synuclein.\n\nSecond paragraph with Vec<T> — details."
+            )
+        );
+
+        // User-edited entry (`edited_hlc` set) preserves exact user title verbatim while still
+        // sanitizing catalog summary HTML.
+        let mut edited = base_entry;
+        edited.title = "Custom <span class=\"raw\">Title</span>".to_owned();
+        edited.metadata = Some(serde_json::json!({ "edited_hlc": "001795463000001-0000-peer-a" }));
+        let prepared_edited = prepare_sync_entry(edited);
+        assert_eq!(prepared_edited.record.title, "Custom <span class=\"raw\">Title</span>");
+        assert_eq!(
+            prepared_edited.clean_summary.as_deref(),
+            Some(
+                "In Nature, we prove $x < y$ and α-synuclein.\n\nSecond paragraph with Vec<T> — details."
+            )
         );
     }
 }

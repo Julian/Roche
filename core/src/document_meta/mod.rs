@@ -259,7 +259,7 @@ I have not checked most of the details.
             }
         }"#;
         let meta = parse_crossref_work_json(json).unwrap();
-        assert_eq!(meta.title.as_deref(), Some("Study of o(n log n) & 2 bounds"));
+        assert_eq!(meta.title.as_deref(), Some("Study of <i>o(n log n)</i> & <sub>2</sub> bounds"));
         assert_eq!(
             meta.summary.as_deref(),
             Some("We prove x < y & <script> stays text \u{2014} QED.")

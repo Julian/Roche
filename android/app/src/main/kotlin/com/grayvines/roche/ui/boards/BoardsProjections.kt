@@ -5,6 +5,7 @@ import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.isArxivPaperUrl
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.boards.BOARD_DEFAULT_PAGE_SIZE
 import com.grayvines.roche.data.boards.BoardItemView
@@ -142,11 +143,17 @@ internal fun computeVisibleBoardStream(
 
 internal fun matchesBoardFilterQuery(item: BoardItemView, normalizedQuery: String): Boolean {
     if (normalizedQuery.isEmpty()) return true
-    return item.title.contains(normalizedQuery, ignoreCase = true) ||
+    return stripInlineMathDelimiters(item.title).contains(normalizedQuery, ignoreCase = true) ||
         item.displayDomain.contains(normalizedQuery, ignoreCase = true) ||
-        item.author?.contains(normalizedQuery, ignoreCase = true) == true ||
-        item.summary?.contains(normalizedQuery, ignoreCase = true) == true ||
-        item.linkedFeedTitle?.contains(normalizedQuery, ignoreCase = true) == true
+        item.author
+            ?.let(::stripInlineMathDelimiters)
+            ?.contains(normalizedQuery, ignoreCase = true) == true ||
+        item.summary
+            ?.let(::stripInlineMathDelimiters)
+            ?.contains(normalizedQuery, ignoreCase = true) == true ||
+        item.linkedFeedTitle
+            ?.let(::stripInlineMathDelimiters)
+            ?.contains(normalizedQuery, ignoreCase = true) == true
 }
 
 internal fun reconcileBoardPaginationMap(
@@ -376,7 +383,11 @@ internal fun formatBoardStoryMetadata(item: BoardItemView): String = buildList {
         rawDomain.takeIf { it.isNotBlank() && !it.equals(HN_HOST, ignoreCase = true) }?.let(::add)
     }
     item.score?.let { pts -> add(if (pts == 1) "1 pt" else "$pts pts") }
-    item.author?.trim()?.takeIf { it.isNotEmpty() }?.let { add("by $it") }
+    item.author
+        ?.let(::stripInlineMathDelimiters)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { add("by $it") }
     item.formattedPublishedLabel.takeIf { it.isNotBlank() }?.let(::add)
 }
     .joinToString(" · ")

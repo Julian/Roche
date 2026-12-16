@@ -69,6 +69,18 @@ describe('entryDetail utilities', () => {
       ['ep', 1],
       ['single', 1],
     ]);
+
+    const taggedA = makeAlbumEntry('t1', '<i>Aardvark</i>', 2020);
+    const taggedB = makeAlbumEntry('t2', 'Boreal', 2020);
+    const taggedPayload = {
+      child_release_types: { t1: 'album', t2: 'album' },
+      child_tiers: {},
+      external_discography: [],
+    } as unknown as EntryDetailRichPayload;
+    expect(buildUnifiedDiscography(taggedPayload, [taggedB, taggedA]).map((i) => i.title)).toEqual([
+      '<i>Aardvark</i>',
+      'Boreal',
+    ]);
   });
 
   it('formats discography summary counts, release metadata, external keys, return hrefs, and Spotify URLs', () => {

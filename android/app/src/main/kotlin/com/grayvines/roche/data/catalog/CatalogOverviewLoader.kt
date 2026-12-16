@@ -3,6 +3,7 @@ package com.grayvines.roche.data.catalog
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.local.CatalogEntryDao
 import com.grayvines.roche.data.local.CollectionAggregateRow
 import com.grayvines.roche.data.local.CollectionGeneratorEntity
@@ -672,7 +673,12 @@ internal suspend fun loadCustomDynamicEntries(
                     statuses = statuses,
                 )
             }
-            .sortedWith(compareBy<EntryEntity> { it.title.lowercase(Locale.ROOT) }.thenBy { it.id })
+            .sortedWith(
+                compareBy<EntryEntity> {
+                        stripInlineMathDelimiters(it.title).lowercase(Locale.ROOT)
+                    }
+                    .thenBy { it.id }
+            )
     return hydrateDomainEntriesFromDao(dao, matchedRaw)
 }
 

@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
@@ -770,7 +771,7 @@ private fun RankedEntryTrailingCluster(
     }
     if (onRemoveFromList != null) {
         RocheIconActionButton(
-            contentDescription = "Remove ${item.entry.title} from list",
+            contentDescription = "Remove ${stripInlineMathDelimiters(item.entry.title)} from list",
             outlined = false,
             onClick = onRemoveFromList,
             modifier = Modifier.testTag("companion_remove_list_entry_${item.entry.id}"),

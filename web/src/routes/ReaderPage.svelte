@@ -16,6 +16,7 @@
   import { toast } from '../lib/stores/toast.svelte';
   import { isPlayableAudioItem } from '../lib/utils/audio';
   import {
+    feedLabel,
     formatClockDuration,
     formatDuration,
     formatShortDate,
@@ -236,15 +237,23 @@
   let durationDisplay = $derived(
     isVideo ? formatClockDuration(data?.detail.duration) : formatDuration(data?.detail.duration),
   );
-  let videoChannelName = $derived(
-    data?.feed?.title?.trim() || data?.detail.feed_title || data?.detail.author || null,
+  let feedLabelText = $derived(data?.feed ? feedLabel(data.feed) : null);
+  let authorText = $derived(
+    data?.detail.author ? stripMathDelimiters(data.detail.author).trim() : '',
   );
-  let feedLabelText = $derived(data?.feed ? data.feed.title?.trim() || data.feed.url : null);
+  let detailFeedTitle = $derived(
+    data?.detail.feed_title ? stripMathDelimiters(data.detail.feed_title).trim() : '',
+  );
+  let videoChannelName = $derived(
+    (data?.feed?.title ? stripMathDelimiters(data.feed.title).trim() : '') ||
+      detailFeedTitle ||
+      authorText ||
+      null,
+  );
   let showAuthor = $derived.by(() => {
-    const author = data?.detail.author?.trim();
-    if (!author) return false;
-    const feedTitle = data?.feed?.title?.trim();
-    if (feedTitle && author.toLowerCase() === feedTitle.toLowerCase()) {
+    if (!authorText) return false;
+    const feedTitle = data?.feed?.title ? stripMathDelimiters(data.feed.title).trim() : '';
+    if (feedTitle && authorText.toLowerCase() === feedTitle.toLowerCase()) {
       return false;
     }
     return true;
@@ -254,7 +263,7 @@
     if (!name) return null;
     const lower = name.toLowerCase();
     if (feedLabelText && feedLabelText.toLowerCase() === lower) return null;
-    if (showAuthor && data?.detail.author?.trim().toLowerCase() === lower) return null;
+    if (showAuthor && authorText.toLowerCase() === lower) return null;
     return name;
   });
   let directVideoUrl = $derived(resolveDirectVideoUrl(data));
@@ -712,7 +721,7 @@
     smartTube.tryPlayUrl({
       url: data.detail.url,
       itemId: data.detail.id,
-      title: data.detail.title,
+      title: stripMathDelimiters(data.detail.title),
       channel: videoChannelName,
       readProgress: data.detail.read_progress,
       duration: data.detail.duration,
@@ -724,7 +733,7 @@
     smartTube.handleYouTubeLinkClick(e, {
       url: data.detail.url,
       itemId: data.detail.id,
-      title: data.detail.title,
+      title: stripMathDelimiters(data.detail.title),
       channel: videoChannelName,
       readProgress: data.detail.read_progress,
       duration: data.detail.duration,
@@ -771,7 +780,8 @@
       itemId: data.detail.id,
       feedId: data.detail.feed_id ?? data.feed?.id ?? null,
       title: data.detail.title,
-      feed: data.feed?.title ?? data.detail.feed_title,
+      titleHtml: data.title_html,
+      feed: feedLabelText ?? (detailFeedTitle || null),
       audioUrl: data.detail.audio_url,
       artworkUrl: data.detail.thumbnail_url ?? data.feed?.thumbnail_url ?? null,
       progress: data.detail.read_progress,
@@ -1031,7 +1041,7 @@
   {proseEl}
   contentHtml={data?.content_html}
   headingPrefix="sec"
-  fallbackTitle={data?.detail.title}
+  fallbackTitle={data ? stripMathDelimiters(data.detail.title) : null}
   backHref={returnTo}
   {backLabel}
   isStarred={Boolean(data?.detail.is_favorite)}
@@ -1138,8 +1148,8 @@
           <span>{feedLabelText}</span>
         </a>
       {/if}
-      {#if showAuthor && data.detail.author}
-        <span>{data.detail.author.trim()}</span>
+      {#if showAuthor && authorText}
+        <span>{authorText}</span>
       {/if}
       {#if data.detail.published_at}
         <span>{formatShortDate(data.detail.published_at)}</span>
@@ -1370,7 +1380,7 @@
                     void smartTube.queueVideo({
                       videoId: youtubeVideoId,
                       itemId: data.detail.id,
-                      title: data.detail.title,
+                      title: stripMathDelimiters(data.detail.title),
                       channel: videoChannelName,
                     });
                   }}

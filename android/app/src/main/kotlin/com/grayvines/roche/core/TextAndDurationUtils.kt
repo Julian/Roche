@@ -11,9 +11,16 @@ private const val ARTICLE_WORDS_PER_MINUTE = 180
 private const val SECONDS_PER_MINUTE = 60L
 private const val SECONDS_PER_HOUR = 3_600L
 
-private val HTML_TAG_REGEX = Regex("<[^>]+>")
-private val MULTI_WHITESPACE_REGEX = Regex("\\s+")
 private val SYNTHETIC_ARTICLE_DURATION_REGEX = Regex("""^\d+m$""")
+private val SNIPPET_WHITESPACE_REGEX = Regex("""\s+""")
+private val LEADING_TRUNCATED_TAG_REGEX =
+    Regex(
+        """^(…?\s*)(?:/[a-zA-Z][a-zA-Z0-9:-]*\s*>|(?:[a-zA-Z][a-zA-Z0-9:-]*\s+)?[a-zA-Z][a-zA-Z0-9:-]*=(?:"[^"<>]*"|'[^'<>]*')(?:\s+[a-zA-Z][a-zA-Z0-9:-]*=(?:"[^"<>]*"|'[^'<>]*'))*\s*/?>)"""
+    )
+private val TRAILING_TRUNCATED_TAG_REGEX =
+    Regex(
+        """<(?:[a-zA-Z][a-zA-Z0-9:-]*\s+[a-zA-Z][a-zA-Z0-9:-]*=[^<>…]*|/[a-zA-Z][a-zA-Z0-9:-]*)(\s*…)?$"""
+    )
 
 internal val coreJson: Json = Json {
     ignoreUnknownKeys = true
@@ -37,8 +44,31 @@ internal fun decodeHtmlEntities(raw: String): String = feedDecodeHtmlEntities(ra
 
 internal fun extractPlainTextFromHtml(rawHtml: String): String = htmlPlainText(rawHtml)
 
-internal fun stripHtmlTags(raw: String): String =
-    decodeHtmlEntities(raw.replace(HTML_TAG_REGEX, " ")).replace(MULTI_WHITESPACE_REGEX, " ").trim()
+internal fun truncatePlainTextByCodePoints(text: String, maxCodePoints: Int): String {
+    if (maxCodePoints <= 0 || text.isEmpty()) return ""
+    val totalCodePoints = text.codePointCount(0, text.length)
+    if (totalCodePoints <= maxCodePoints) return text
+    val cutIndex = text.offsetByCodePoints(0, maxCodePoints)
+    return text.substring(0, cutIndex).trimEnd() + "…"
+}
+
+internal fun stripHtmlTags(raw: String): String = normalizePlainText(raw)
+
+internal fun cleanSearchSnippetText(raw: String): String {
+    if (raw.isBlank()) return ""
+    val withoutTruncatedEnds =
+        raw.replace(LEADING_TRUNCATED_TAG_REGEX) { match ->
+                val prefix = match.groupValues[1]
+                if (prefix.isNotEmpty()) "$prefix " else ""
+            }
+            .replace(TRAILING_TRUNCATED_TAG_REGEX) { match ->
+                val ellipsis = match.groupValues[1].trim()
+                if (ellipsis.isNotEmpty()) " $ellipsis" else ""
+            }
+    return stripInlineMathDelimiters(withoutTruncatedEnds)
+        .replace(SNIPPET_WHITESPACE_REGEX, " ")
+        .trim()
+}
 
 internal fun formatArticleMinutes(text: String): String {
     val wordCount = countPlainTextWords(text)

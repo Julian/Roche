@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
@@ -1012,7 +1013,7 @@ private fun ArchivedFeedRow(
                 modifier = Modifier.testTag("unarchive_feed_${feed.id}"),
             )
             RocheIconActionButton(
-                contentDescription = "Feed options for ${feed.title}",
+                contentDescription = "Feed options for ${stripInlineMathDelimiters(feed.title)}",
                 onClick = onOpenMenu,
                 outlined = false,
                 modifier = Modifier.testTag("feed_more_${feed.id}"),
@@ -1075,19 +1076,20 @@ private fun FeedRowIdentityBlock(
 ) {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
+    val cleanFeedTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         SiteFaviconBadge(
             primaryFaviconUrl = feed.faviconUrl,
             fallbackFaviconUrl = feed.fallbackFaviconUrl,
             domain = feed.displayDomain,
-            title = feed.title,
+            title = cleanFeedTitle,
             feedType = feed.feedType,
             size = 28.dp,
         )
         Spacer(modifier = Modifier.width(11.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = feed.title,
+                text = cleanFeedTitle,
                 color = titleColor,
                 fontFamily = headlineFamily,
                 fontSize = 14.5.sp,
@@ -1208,9 +1210,10 @@ internal fun SubscribedFeedTrailingActions(
                 )
             }
         }
+        val cleanFeedTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
         RocheIconActionButton(
             contentDescription =
-                if (isRefreshing) "Refreshing ${feed.title}" else "Refresh ${feed.title}",
+                if (isRefreshing) "Refreshing $cleanFeedTitle" else "Refresh $cleanFeedTitle",
             onClick = { if (!isRefreshing) onRefresh() },
             outlined = false,
             modifier = Modifier.testTag("refresh_feed_${feed.id}"),
@@ -1227,7 +1230,7 @@ internal fun SubscribedFeedTrailingActions(
         }
         if (onOpenMenu != null) {
             RocheIconActionButton(
-                contentDescription = "Feed options for ${feed.title}",
+                contentDescription = "Feed options for $cleanFeedTitle",
                 onClick = onOpenMenu,
                 outlined = false,
                 modifier = Modifier.testTag("feed_more_${feed.id}"),

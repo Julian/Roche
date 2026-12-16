@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.sanitizePublicHttpUrl
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -107,6 +109,7 @@ private fun EntrySourceLeadingCluster(
 ) {
     val colors = LocalRocheColors.current
     val highlightFeed = emphasizeFeedTitleWhenUnread && entry.isNew
+    val cleanFeedTitle = remember(entry.feedTitle) { stripInlineMathDelimiters(entry.feedTitle) }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -122,11 +125,11 @@ private fun EntrySourceLeadingCluster(
             primaryFaviconUrl = entry.faviconUrl,
             fallbackFaviconUrl = entry.fallbackFaviconUrl,
             domain = entry.displayDomain,
-            title = entry.feedTitle,
+            title = cleanFeedTitle,
             size = faviconSize,
         )
         Text(
-            text = entry.feedTitle,
+            text = cleanFeedTitle,
             color = if (highlightFeed) colors.textPrimary else colors.textSecondary,
             fontSize = feedLabelFontSize,
             fontWeight = if (highlightFeed) FontWeight.SemiBold else FontWeight.Medium,

@@ -8,11 +8,15 @@ import type {
 import { KNOWN_LIST_SLUG_LABELS } from './urlSecurity';
 
 export * from './dates';
+export { decodeHtmlEntities, stripMathDelimiters } from './inlineText';
 export * from './urlSecurity';
 
-/** Returns the display label for a feed (trimmed title, falling back to URL). */
+import { stripMathDelimiters } from './inlineText';
+
+/** Returns the display label for a feed (cleaned trimmed title, falling back to URL). */
 export function feedLabel(feed: { title?: string | null; url: string }): string {
-  return feed.title?.trim() || feed.url;
+  const cleaned = feed.title ? stripMathDelimiters(feed.title).trim() : '';
+  return cleaned || feed.url;
 }
 
 export function formatCommentsLabel(count: number | null | undefined): string {
@@ -42,7 +46,7 @@ export function faviconToneIndex(seed: string): number {
 }
 
 export function faviconInitial(title: string): string {
-  const cleaned = title.trim().replace(/^the\s+/i, '');
+  const cleaned = stripMathDelimiters(title).trim().replace(/^the\s+/i, '');
   const first = Array.from(cleaned).find((ch) => /[\p{L}\p{N}]/u.test(ch));
   return first ? first.toLocaleUpperCase() : 'R';
 }
@@ -263,16 +267,9 @@ export function feedTypeLabel(ft: FeedType): string {
   }
 }
 
-export function stripMathDelimiters(text: string): string {
-  return text
-    .replace(/\$\$([^$]+)\$\$/g, '$1')
-    .replace(/\$([^$]+)\$/g, '$1')
-    .replace(/<(sub|sup)>([^<]{1,64})<\/\1>/gi, '$2');
-}
-
 export function clampExcerpt(text: string | null | undefined, maxChars = 220): string {
   if (!text) return '';
-  const flat = text.replace(/\s+/g, ' ').trim();
+  const flat = stripMathDelimiters(text).replace(/\s+/g, ' ').trim();
   if (flat.length <= maxChars) return flat;
   return `${flat.slice(0, maxChars).trimEnd()}…`;
 }

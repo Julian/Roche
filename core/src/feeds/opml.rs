@@ -103,9 +103,15 @@ impl OpmlDocument {
                         if key.eq_ignore_ascii_case("xmlurl") {
                             xml_url = Some(val);
                         } else if key.eq_ignore_ascii_case("title") {
-                            title = Some(val);
+                            let clean = crate::math::normalize_plain_text(&val);
+                            if !clean.is_empty() {
+                                title = Some(clean);
+                            }
                         } else if key.eq_ignore_ascii_case("text") {
-                            text = Some(val);
+                            let clean = crate::math::normalize_plain_text(&val);
+                            if !clean.is_empty() {
+                                text = Some(clean);
+                            }
                         } else if (key.eq_ignore_ascii_case("type")
                             || key.eq_ignore_ascii_case("rochefeedtype")
                             || key.eq_ignore_ascii_case("feedtype"))
@@ -269,5 +275,15 @@ mod tests {
         assert_eq!(outlines[0].title.as_deref(), Some("First"));
         assert_eq!(outlines[1].feed_type, FeedType::Podcast);
         assert_eq!(outlines[1].xml_url.as_str(), "https://pod.example.com/feed.xml");
+
+        // HTML tags & named HTML entities in OPML attributes decode cleanly.
+        let with_entities = r#"<opml version="2.0"><body>
+            <outline type="rss" title="&lt;i&gt;Nature&lt;/i&gt; &mdash; Briefing" xmlUrl="https://nature.example.com/rss.xml" />
+            <outline type="rss" title="  " text="Caf&eacute; Notes" xmlUrl="https://cafe.example.com/rss.xml" />
+        </body></opml>"#;
+        let entity_outlines = OpmlDocument::parse(with_entities);
+        assert_eq!(entity_outlines.len(), 2);
+        assert_eq!(entity_outlines[0].title.as_deref(), Some("Nature — Briefing"));
+        assert_eq!(entity_outlines[1].title.as_deref(), Some("Café Notes"));
     }
 }

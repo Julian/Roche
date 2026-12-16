@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { stripMathDelimiters } from '../lib/utils/format';
+
   interface Props {
     creators: string[];
     artistLinks?: Record<string, string>;
@@ -16,14 +18,16 @@
 
 {#each creators as creator, idx (creator + idx)}
   {#if idx > 0}, {/if}
-  {@const artistId = artistLinks[creator.trim().toLowerCase()]}
+  {@const cleanCreator = stripMathDelimiters(creator)}
+  {@const artistId =
+    artistLinks[creator.trim().toLowerCase()] ?? artistLinks[cleanCreator.trim().toLowerCase()]}
   {#if artistId}
     <a
       href={artistHref(artistId)}
       target={openNewTab ? '_blank' : undefined}
       rel={openNewTab ? 'noopener' : undefined}
-    >{creator}</a>
+    >{cleanCreator}</a>
   {:else}
-    {creator}
+    {cleanCreator}
   {/if}
 {/each}

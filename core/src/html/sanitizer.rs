@@ -19,6 +19,8 @@ use crate::{
         normalize_isbn, parse_publication_date_str, split_author_names,
     },
     feeds::youtube_html::{extract_json_duration_fallbacks, parse_meta_duration_secs},
+    html_escape::push_escaped_html,
+    math::{normalize_plain_text, normalize_title_text},
     media_urls::is_youtube_any_host,
     url_guard::{
         decode_percent_utf8, resolve_and_validate_thumbnail_url, sanitize_public_http_href,
@@ -67,6 +69,7 @@ struct HtmlMetaAccumulator {
     citation_title: Option<String>,
     title: Option<String>,
     og_title: Option<String>,
+    twitter_title: Option<String>,
     citation_authors: Vec<String>,
     dc_creators: Vec<String>,
     meta_authors: Vec<String>,
@@ -226,6 +229,66 @@ impl HtmlSanitizer {
         Self::plain_text_excerpt_from_clean(&cleaned, max_chars)
     }
 
+    /// Converts HTML or math/generic-bearing text into a single-line plain-text excerpt of at most
+    /// `max_chars` characters without letting `ammonia` corrupt `$...$` inequalities or generic
+    /// type syntax (`Vec<T>`, `Result<T, E>`, `Option<U>`).
+    #[must_use]
+    pub fn plain_text_excerpt_preserving_math(html_or_text: &str, max_chars: usize) -> String {
+        if html_or_text.trim().is_empty() || max_chars == 0 {
+            return String::new();
+        }
+        let clean = normalize_plain_text(html_or_text);
+        Self::plain_text_truncate(&clean, max_chars)
+    }
+
+    fn format_plain_text_paragraphs_html_impl(
+        raw: &str,
+        preserve_single_newlines: bool,
+    ) -> Option<String> {
+        let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+        let mut out = String::new();
+        let mut para_lines: Vec<String> = Vec::new();
+        let flush = |out: &mut String, lines: &mut Vec<String>| {
+            if lines.is_empty() {
+                return;
+            }
+            out.push_str("<p>");
+            for (idx, line) in lines.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(if preserve_single_newlines { "<br>" } else { " " });
+                }
+                push_escaped_html(out, line);
+            }
+            out.push_str("</p>");
+            lines.clear();
+        };
+        for line in normalized.split('\n') {
+            let collapsed: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            if collapsed.is_empty() {
+                flush(&mut out, &mut para_lines);
+            } else {
+                para_lines.push(collapsed);
+            }
+        }
+        flush(&mut out, &mut para_lines);
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// Converts plain text (such as an arXiv abstract or plain-text description) into HTML
+    /// paragraphs (`<p>...</p>`), escaping `<`, `>`, and `&` so inequalities and generic types
+    /// like `x < y` or `Vec<T>` are never corrupted by an HTML sanitizer.
+    #[must_use]
+    pub fn format_plain_text_paragraphs_html(raw: &str) -> Option<String> {
+        Self::format_plain_text_paragraphs_html_impl(raw, false)
+    }
+
+    /// Converts Atom `type="text"` content/summary into escaped HTML paragraphs, preserving
+    /// intentional single line breaks as `<br>` while escaping `<`, `>`, and `&`.
+    #[must_use]
+    pub fn format_atom_plain_text_html(raw: &str) -> Option<String> {
+        Self::format_plain_text_paragraphs_html_impl(raw, true)
+    }
+
     /// Collapses whitespace and truncates an already-plain-text string without running HTML tag stripping.
     #[must_use]
     pub fn plain_text_truncate(plain_text: &str, max_chars: usize) -> String {
@@ -280,6 +343,7 @@ impl HtmlSanitizer {
             .citation_title
             .take()
             .or_else(|| acc.og_title.take())
+            .or_else(|| acc.twitter_title.take())
             .or_else(|| acc.title.take())
             .or_else(|| jsonld.title.take());
         let authors =
@@ -315,7 +379,7 @@ impl HtmlSanitizer {
             .citation_abstract
             .take()
             .or_else(|| acc.meta_desc.take())
-            .map(|desc| Self::plain_text_truncate(&desc, MAX_SUMMARY_CHARS))
+            .map(|desc| Self::plain_text_excerpt_preserving_math(&desc, MAX_SUMMARY_CHARS))
             .filter(|s| !s.is_empty());
 
         let is_yt = base_url.is_some_and(|u| is_youtube_any_host(u.host_str()))
@@ -500,7 +564,7 @@ impl HtmlSanitizer {
                 });
             match el.tag.as_str() {
                 "title" if acc.title.is_none() => {
-                    let clean = collapse_whitespace(&el.plain_text());
+                    let clean = normalize_title_text(&el.plain_text());
                     if !clean.is_empty() {
                         acc.title = Some(clean);
                     }
@@ -583,7 +647,7 @@ impl HtmlSanitizer {
                 if out.title.is_none() {
                     for key in ["headline", "name"] {
                         if let Some(raw_title) = map.get(key).and_then(serde_json::Value::as_str) {
-                            let clean = raw_title.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let clean = normalize_title_text(raw_title);
                             if !clean.is_empty() {
                                 out.title = Some(clean);
                                 break;
@@ -689,15 +753,21 @@ impl HtmlSanitizer {
     ) {
         match lower {
             "citation_title" if acc.citation_title.is_none() => {
-                let clean = collapse_whitespace(content);
+                let clean = normalize_title_text(content);
                 if !clean.is_empty() {
                     acc.citation_title = Some(clean);
                 }
             }
             "og:title" if acc.og_title.is_none() => {
-                let clean = collapse_whitespace(content);
+                let clean = normalize_title_text(content);
                 if !clean.is_empty() {
                     acc.og_title = Some(clean);
+                }
+            }
+            "twitter:title" if acc.twitter_title.is_none() => {
+                let clean = normalize_title_text(content);
+                if !clean.is_empty() {
+                    acc.twitter_title = Some(clean);
                 }
             }
             "citation_abstract" if acc.citation_abstract.is_none() => {
@@ -707,8 +777,9 @@ impl HtmlSanitizer {
                 acc.meta_desc = Some(content.to_owned());
             }
             "citation_author" => {
-                if !is_http_or_https_url(content) {
-                    acc.citation_authors.push(content.to_owned());
+                let clean = normalize_plain_text(content);
+                if !clean.is_empty() && !is_http_or_https_url(&clean) {
+                    acc.citation_authors.push(clean);
                 }
             }
             "dc.creator" | "dcterms.creator" => {
@@ -780,17 +851,18 @@ fn is_http_or_https_url(raw: &str) -> bool {
 }
 
 fn clean_video_channel_name(raw: &str) -> Option<String> {
-    let clean = collapse_whitespace(raw);
+    let clean = normalize_plain_text(raw);
     (!clean.is_empty() && !is_http_or_https_url(&clean)).then_some(clean)
 }
 
 fn collect_split_or_raw_author(raw: &str, out: &mut Vec<String>) {
-    if is_http_or_https_url(raw) {
+    let clean = normalize_plain_text(raw);
+    if clean.is_empty() || is_http_or_https_url(&clean) {
         return;
     }
-    let parsed = split_author_names(raw);
+    let parsed = split_author_names(&clean);
     if parsed.is_empty() {
-        out.push(raw.to_owned());
+        out.push(clean);
     } else {
         out.extend(parsed);
     }
@@ -798,10 +870,8 @@ fn collect_split_or_raw_author(raw: &str, out: &mut Vec<String>) {
 
 fn record_microdata_author(raw: &str, acc: &mut HtmlMetaAccumulator) {
     if let Some(clean) = clean_video_channel_name(raw) {
-        acc.microdata_channel_authors.push(clean);
-    }
-    if !is_http_or_https_url(raw.trim()) {
-        acc.microdata_authors.extend(split_author_names(raw));
+        acc.microdata_channel_authors.push(clean.clone());
+        acc.microdata_authors.extend(split_author_names(&clean));
     }
 }
 
@@ -849,17 +919,14 @@ fn extract_jsonld_doi(val: &serde_json::Value) -> Option<String> {
 fn collect_jsonld_authors(val: &serde_json::Value, out: &mut Vec<String>) {
     match val {
         serde_json::Value::String(s) => {
-            let trimmed = s.trim();
-            if !trimmed.is_empty() && !is_http_or_https_url(trimmed) {
-                out.extend(split_author_names(trimmed));
+            let clean = normalize_plain_text(s);
+            if !clean.is_empty() && !is_http_or_https_url(&clean) {
+                out.extend(split_author_names(&clean));
             }
         }
         serde_json::Value::Object(obj) => {
             if let Some(name) = obj.get("name").and_then(serde_json::Value::as_str) {
-                let trimmed = name.trim();
-                if !trimmed.is_empty() && !is_http_or_https_url(trimmed) {
-                    collect_split_or_raw_author(trimmed, out);
-                }
+                collect_split_or_raw_author(name, out);
             }
         }
         serde_json::Value::Array(arr) => {
@@ -1770,5 +1837,65 @@ mod tests {
             ExtractSnapshotOptions { include_body_html: false, preserve_channel_authors: false },
         );
         assert_eq!(query_snap.doi.as_deref(), Some("10.1145/359545.359563"));
+    }
+
+    #[test]
+    fn test_extract_snapshot_normalizes_html_meta_and_jsonld_titles_authors_and_abstracts() {
+        let html = r#"<!DOCTYPE html>
+        <html>
+          <head>
+            <meta name="citation_abstract" content="&lt;p&gt;In &lt;i&gt;Nature&lt;/i&gt;, &alpha;-synuclein &mdash; key result.&lt;/p&gt;" />
+            <meta name="twitter:title" content="&lt;span class=&quot;x&quot;&gt;&lt;em&gt;Nature&lt;/em&gt;&lt;/span&gt; &mdash; Review" />
+            <script type="application/ld+json">
+              {
+                "@context": "https://schema.org",
+                "@type": "Article",
+                "headline": "It&#8217;s in <i>Nature</i> &mdash; Review",
+                "author": { "@type": "Person", "name": "<b>Ada</b> Lovelace &amp; <i>Alan</i> Turing" }
+              }
+            </script>
+          </head>
+          <body><article><p>Body text.</p></article></body>
+        </html>"#;
+
+        let snap = HtmlSanitizer::extract_snapshot(html);
+        assert_eq!(snap.title.as_deref(), Some("<i>Nature</i> — Review"));
+        assert_eq!(snap.summary.as_deref(), Some("In Nature, α-synuclein — key result."));
+        assert_eq!(snap.authors, vec!["Ada Lovelace", "Alan Turing"]);
+
+        // JSON-LD headline fallback decodes entities & preserves canonical inline formatting.
+        let jsonld_only = r#"<!DOCTYPE html>
+        <html><head>
+          <script type="application/ld+json">
+            { "@type": "Article", "headline": "It&#8217;s in <span class=\"j\"><i>Nature</i></span> &mdash; Review" }
+          </script>
+        </head><body></body></html>"#;
+        let jsonld_snap = HtmlSanitizer::extract_snapshot(jsonld_only);
+        assert_eq!(jsonld_snap.title.as_deref(), Some("It\u{2019}s in <i>Nature</i> — Review"));
+
+        // Plain-text paragraph & Atom text formatters preserve `<`/`>` inequalities cleanly,
+        // including whitespace-only blank lines.
+        assert_eq!(
+            HtmlSanitizer::format_plain_text_paragraphs_html(
+                "For $x < y$ and $z > w$.\n   \nSecond paragraph with Vec<T>."
+            ),
+            Some(
+                "<p>For $x &lt; y$ and $z &gt; w$.</p><p>Second paragraph with Vec&lt;T&gt;.</p>"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            HtmlSanitizer::format_atom_plain_text_html(
+                "Line 1: Vec<T>\nLine 2: a < b\n \t \nPara 2"
+            ),
+            Some("<p>Line 1: Vec&lt;T&gt;<br>Line 2: a &lt; b</p><p>Para 2</p>".to_owned())
+        );
+        assert_eq!(
+            HtmlSanitizer::plain_text_excerpt_preserving_math(
+                "<p>Using Vec<T>, Result<T, E>, and Option<U> in <i>Rust</i>.</p>",
+                320
+            ),
+            "Using Vec<T>, Result<T, E>, and Option<U> in Rust."
+        );
     }
 }

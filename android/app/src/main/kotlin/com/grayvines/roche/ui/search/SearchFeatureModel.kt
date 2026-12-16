@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.search
 
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.InboxRepository
 import com.grayvines.roche.data.SearchScopeFilter
 import com.grayvines.roche.data.WorkspaceSearchResult
@@ -276,7 +277,7 @@ private fun resolveSearchListMatches(
     val ftsIds = workspaceSearch.matchedCollectionIds.toHashSet()
     return deduped.filter { col ->
         col.collectionId in ftsIds ||
-            col.title.contains(cleanQuery, ignoreCase = true) ||
+            stripInlineMathDelimiters(col.title).contains(cleanQuery, ignoreCase = true) ||
             col.slug.contains(cleanQuery, ignoreCase = true)
     }
 }

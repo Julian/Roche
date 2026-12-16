@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.grayvines.roche.core.sanitizePublicHttpUrl
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.FeedItem
@@ -113,9 +114,10 @@ fun PlaybackSpeedAndPodcastSheet(
         } ?: currentSpeed
     val speedFormatted = formatPlaybackSpeedLabel(displayedSpeed)
     val rememberSpeedForPodcast = feed?.customPlaybackSpeed != null
+    val cleanFeedTitle = remember(feed?.title) { feed?.title?.let(::stripInlineMathDelimiters) }
     val scopeLabel =
         if (feed?.customPlaybackSpeed != null) {
-            "Podcast override · ${feed.title}"
+            "Podcast override · ${cleanFeedTitle.orEmpty()}"
         } else {
             "Global default"
         }
@@ -223,9 +225,10 @@ fun PlaybackSpeedAndPodcastSheet(
             HorizontalDivider(color = colors.border, thickness = 1.dp)
 
             if (feed != null) {
+                val feedLabel = cleanFeedTitle.orEmpty()
                 SettingToggleRow(
-                    title = "Remember speed for ${feed.title}",
-                    subtitle = "Override global default speed for episodes from ${feed.title}",
+                    title = "Remember speed for $feedLabel",
+                    subtitle = "Override global default speed for episodes from $feedLabel",
                     checked = rememberSpeedForPodcast,
                     onCheckedChange = { enabled ->
                         onAction(MainAction.SetRememberPodcastSpeed(feed.id, enabled))
@@ -254,9 +257,10 @@ fun PlaybackSpeedAndPodcastSheet(
             )
 
             if (feed != null) {
+                val feedLabel = cleanFeedTitle.orEmpty()
                 SettingToggleRow(
                     title = "Always download new episodes",
-                    subtitle = "Automatically cache new episodes from ${feed.title} on this device",
+                    subtitle = "Automatically cache new episodes from $feedLabel on this device",
                     checked = autoDownloadEpisodes,
                     onCheckedChange = { enabled ->
                         onAction(MainAction.SetFeedAutoDownload(feed.id, enabled))
@@ -459,8 +463,9 @@ private fun PlayerChapterRow(
                         .border(1.dp, colors.border, RocheShapes.Small),
             )
         }
+        val cleanChapterTitle = remember(chapter.title) { stripInlineMathDelimiters(chapter.title) }
         Text(
-            text = "${chapter.index}. ${chapter.title}",
+            text = "${chapter.index}. $cleanChapterTitle",
             color = if (isCurrent) colors.accentBlue else colors.textPrimary,
             fontSize = 14.sp,
             fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
@@ -474,7 +479,7 @@ private fun PlayerChapterRow(
         )
         if (safeLink != null) {
             RocheIconActionButton(
-                contentDescription = "Open link for ${chapter.title}",
+                contentDescription = "Open link for $cleanChapterTitle",
                 outlined = false,
                 onClick = { onOpenExternalUrl(safeLink) },
                 modifier = Modifier.testTag("chapter_link_btn_${chapter.index}"),

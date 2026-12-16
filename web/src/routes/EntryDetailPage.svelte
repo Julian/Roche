@@ -73,10 +73,10 @@
     if (safeReturnTo) {
       return returnToEntryBackLabel(safeReturnTo, (refId) => {
         if (!data) return undefined;
-        return (
+        const raw =
           data.detail.parents.find((p) => p.id === refId)?.title ??
-          data.detail.children.find((c) => c.id === refId)?.title
-        );
+          data.detail.children.find((c) => c.id === refId)?.title;
+        return raw ? stripMathDelimiters(raw) : undefined;
       });
     }
     if (defaultListSlug && data) return entryKindListTitle(data.detail.entry.kind);
@@ -268,7 +268,7 @@
   async function handleStarToggle(): Promise<void> {
     if (!data || busy) return;
     const entryId = data.detail.entry.id;
-    const entryTitle = data.detail.entry.title;
+    const entryTitle = stripMathDelimiters(data.detail.entry.title);
     const wasStarred = isStarred;
     busy = true;
     let toggled = false;
@@ -318,10 +318,11 @@
       busy = false;
     }
     if (res) {
+      const cleanQueueTitle = stripMathDelimiters(res.queue_title);
       if (res.in_queue) {
-        toast.show(`Added to ${res.queue_title}`);
+        toast.show(`Added to ${cleanQueueTitle}`);
       } else {
-        toast.show(`Removed from ${res.queue_title}`, {
+        toast.show(`Removed from ${cleanQueueTitle}`, {
           onUndo: async () => {
             if (busy) return;
             await endpoints.catalog.toggleEntryQueue(entryId, {});
@@ -431,7 +432,7 @@
       busy = false;
     }
     if (removed) {
-      toast.show(`Removed from ${listTitle}`, {
+      toast.show(`Removed from ${stripMathDelimiters(listTitle)}`, {
         onUndo: async () => {
           if (busy) return;
           await endpoints.catalog.addListEntry(listSlug, {
@@ -468,7 +469,7 @@
       if (destroyed || id !== artistId) return;
       await loadEntry(false);
       if (destroyed || id !== artistId) return;
-      toast.show(`Added '${created.title}' to library`, {
+      toast.show(`Added '${stripMathDelimiters(created.title)}' to library`, {
         undoLabel: 'Open →',
         onUndo: () => {
           router.navigate(buildEntryReturnHref(created.id, router.pathname));
@@ -500,7 +501,7 @@
     busy = true;
     try {
       await endpoints.catalog.mergeEntry(data.detail.entry.id, canonicalId);
-      toast.show(`Merged into '${canonicalTitle}'`);
+      toast.show(`Merged into '${stripMathDelimiters(canonicalTitle)}'`);
       router.navigate(`/entries/${encodeURIComponent(canonicalId)}`, { replace: true });
       return true;
     } catch (err) {

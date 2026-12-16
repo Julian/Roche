@@ -3,6 +3,7 @@ package com.grayvines.roche.ui.shell
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.SaveUrlResult
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.data.filterInboxEntries
@@ -322,7 +323,13 @@ internal class MainInboxReaderDelegate(
         val isAudio = entry?.isPlayableAudio == true
         if (wasCached && !cached) {
             val evictedLabel = if (isAudio) "Removed audio download" else "Removed offline copy"
-            val titlePart = entry?.title?.take(SNACKBAR_TITLE_LIMIT)?.let { " · $it" }.orEmpty()
+            val titlePart =
+                entry
+                    ?.title
+                    ?.let(::stripInlineMathDelimiters)
+                    ?.take(SNACKBAR_TITLE_LIMIT)
+                    ?.let { " · $it" }
+                    .orEmpty()
             host.showUndoAction(
                 UndoActionEvent(
                     message = "$evictedLabel$titlePart",
@@ -389,7 +396,8 @@ internal class MainInboxReaderDelegate(
                 messageSequence = current.messageSequence + 1,
                 undoEvent =
                     UndoActionEvent(
-                        message = "$label · ${entry.title.take(SNACKBAR_TITLE_LIMIT)}",
+                        message =
+                            "$label · ${stripInlineMathDelimiters(entry.title).take(SNACKBAR_TITLE_LIMIT)}",
                         kind =
                             UndoActionKind.RestoreEntryArchive(
                                 itemId = entry.id,
@@ -539,9 +547,8 @@ internal class MainInboxReaderDelegate(
                     tagCsv = tagCsv,
                 )
             val queueLabel = created.queueTitle ?: "Want to Read"
-            host.showStatusMessage(
-                "Added to $queueLabel · \"${created.title.take(SNACKBAR_TITLE_LIMIT)}\""
-            )
+            val cleanTitle = stripInlineMathDelimiters(created.title).take(SNACKBAR_TITLE_LIMIT)
+            host.showStatusMessage("Added to $queueLabel · \"$cleanTitle\"")
         }
     }
 
@@ -579,7 +586,8 @@ internal class MainInboxReaderDelegate(
     private fun handleSubscribeFeedResult(result: Result<SaveUrlResult>) {
         result
             .onSuccess { saved ->
-                host.showStatusMessage("Subscribed \"${saved.title.take(SNACKBAR_TITLE_LIMIT)}\"")
+                val cleanTitle = stripInlineMathDelimiters(saved.title).take(SNACKBAR_TITLE_LIMIT)
+                host.showStatusMessage("Subscribed \"$cleanTitle\"")
             }
             .onFailure { err ->
                 host.showStatusMessage(err.message ?: "Could not subscribe to feed")
@@ -591,7 +599,8 @@ internal class MainInboxReaderDelegate(
             .deleteItem(entryId)
             .onSuccess { title ->
                 host.cleanupRemovedEntries(setOf(entryId))
-                host.showStatusMessage("Deleted \"${title.take(SNACKBAR_TITLE_LIMIT)}\"")
+                val cleanTitle = stripInlineMathDelimiters(title).take(SNACKBAR_TITLE_LIMIT)
+                host.showStatusMessage("Deleted \"$cleanTitle\"")
             }
             .onFailure { error ->
                 host.showStatusMessage("Delete failed (${error.message ?: "error"})")

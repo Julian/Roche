@@ -1,10 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
+  import { stripMathDelimiters } from '../lib/utils/format';
   import Icons from './Icons.svelte';
   import MediaScrubber from './MediaScrubber.svelte';
 
   let playback = $derived(smartTube.activePlayback);
+  let playbackTitle = $derived(playback ? stripMathDelimiters(playback.title) : '');
+  let playbackChannel = $derived(playback?.channel ? stripMathDelimiters(playback.channel) : '');
   let isPlaying = $derived(playback?.state === 'playing' || playback?.state === 'buffering');
   let duration = $derived(playback && playback.duration > 0 ? playback.duration : 0);
   let resetKey = $derived(`${playback?.videoId ?? ''}:${playback?.deviceId ?? ''}`);
@@ -26,13 +29,13 @@
   <aside id="roche-tv-bar" class="player-bar" aria-label="TV playback">
     <div class="player-inner">
       <div class="player-meta">
-        <div class="player-title" title={playback.title}>
+        <div class="player-title" title={playbackTitle}>
           {#if playback.itemId}
             <a class="tv-title-link" href={`/reader/${encodeURIComponent(playback.itemId)}`}>
-              {playback.title}
+              {playbackTitle}
             </a>
           {:else}
-            {playback.title}
+            {playbackTitle}
           {/if}
         </div>
         <div class="tv-sub">
@@ -40,9 +43,9 @@
             <Icons name="tv" />
             <span class="tv-device-name">{playback.deviceName}</span>
           </span>
-          {#if playback.channel}
+          {#if playbackChannel}
             <span aria-hidden="true">·</span>
-            <span class="tv-channel">{playback.channel}</span>
+            <span class="tv-channel">{playbackChannel}</span>
           {/if}
         </div>
       </div>
