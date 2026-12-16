@@ -22,6 +22,7 @@ data class HttpRequest(
     val requirePublicIp: Boolean = false,
     val maxResponseBytes: Int? = null,
     val requireImageContentType: Boolean = false,
+    val truncateToMaxResponseBytes: Boolean = false,
 )
 
 @Suppress("ArrayInDataClass")

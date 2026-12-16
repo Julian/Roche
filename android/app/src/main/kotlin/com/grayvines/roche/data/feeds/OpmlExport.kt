@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.feeds
 
+import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.data.local.FeedRow
 import uniffi.roche_core_ffi.FfiOpmlExportEntry
 import uniffi.roche_core_ffi.opmlExportXml
@@ -14,7 +15,7 @@ internal fun buildLocalOpmlXml(feeds: List<FeedRow>): String =
                     feedType = feed.feedType,
                     xmlUrl = feed.url,
                     title = feed.title,
-                    htmlUrl = feed.siteUrl?.takeIf { it.isNotBlank() },
+                    htmlUrl = feed.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl),
                 )
             },
         headTitle = LOCAL_OPML_HEAD_TITLE,

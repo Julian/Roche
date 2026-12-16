@@ -13,6 +13,7 @@
     stripMathDelimiters,
   } from '../lib/utils/format';
   import CreatorLinks from '../components/CreatorLinks.svelte';
+  import FeedFavicon from '../components/FeedFavicon.svelte';
   import MathTitle from '../components/MathTitle.svelte';
 
   let data = $state<RichSearchPayload | null>(null);
@@ -212,6 +213,8 @@
         <h3>Feed Inbox ({r.inbox_items.length})</h3>
         <ul class="search-results-list">
           {#each r.inbox_items as item (item.id)}
+            {@const feedTitleText = item.feed_title ? stripMathDelimiters(item.feed_title).trim() : ''}
+            {@const sourceLabel = feedTitleText || 'Saved'}
             <li>
               <a
                 class="result-title"
@@ -224,8 +227,20 @@
               {:else if item.status === 'archived'}
                 <span class="badge badge-dismissed">Dismissed</span>
               {/if}
-              <div class="result-meta">
-                {(item.feed_title ? stripMathDelimiters(item.feed_title).trim() : '') || 'Saved'} · {formatShortDate(item.published_at ?? item.created_at)}
+              <div class="result-meta result-meta-feed">
+                <span class="result-feed-source">
+                  <FeedFavicon
+                    title={sourceLabel}
+                    siteUrl={item.feed_site_url}
+                    url={item.feed_url}
+                    itemUrl={item.url}
+                    imageUrl={item.feed_thumbnail_url}
+                    size="sm"
+                  />
+                  <span>{sourceLabel}</span>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{formatShortDate(item.published_at ?? item.created_at)}</span>
               </div>
             </li>
           {/each}
@@ -304,5 +319,18 @@
     color: var(--ink-faint);
     margin-top: 0.15rem;
     max-width: var(--prose-measure);
+  }
+
+  .result-meta-feed {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.45rem;
+  }
+
+  .result-feed-source {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
   }
 </style>

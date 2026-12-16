@@ -34,6 +34,7 @@ import com.grayvines.roche.core.isYoutubeFeedUrl
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.core.selectRasterHttpsFaviconUrl
 import com.grayvines.roche.core.splitAuthorNames
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.DocumentEnrichmentPatch
@@ -50,6 +51,7 @@ import java.io.File
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import uniffi.roche_core_ffi.FfiDiscoveredFeedMetadata
 import uniffi.roche_core_ffi.feedDiscoverMetadata
 import uniffi.roche_core_ffi.feedExtractCandidatesFromHtml
 import uniffi.roche_core_ffi.htmlExtractSnapshot
@@ -57,6 +59,7 @@ import uniffi.roche_core_ffi.htmlExtractSnapshot
 internal data class DiscoveredFeedResult(
     val feedUrl: String,
     val siteTitle: String?,
+    val siteUrl: String? = null,
     val prefetchedBatch: ParsedFeedBatch? = null,
     val thumbnailUrl: String? = null,
 )
@@ -171,10 +174,18 @@ private suspend fun probeSiteForRssFeed(
     val directFeed =
         parseDirectFeedCandidate(pageBody, effectiveSiteUrl, isYoutubeHtmlPage, requestedFeedType)
     if (directFeed != null) {
+        val directSiteUrl = directFeed.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
+        val directThumb =
+            selectRasterHttpsFaviconUrl(
+                directFeed.feedThumbnailUrl,
+                directSiteUrl ?: effectiveSiteUrl,
+            )
         return DiscoveredFeedResult(
             feedUrl = effectiveSiteUrl,
             siteTitle = directFeed.title,
+            siteUrl = directSiteUrl,
             prefetchedBatch = directFeed,
+            thumbnailUrl = directThumb,
         )
     }
 
@@ -187,15 +198,56 @@ private suspend fun probeSiteForRssFeed(
                 probed.title?.trim()?.takeIf {
                     it.isNotEmpty() && !isPlaceholderFeedTitle(it, candidateUrl)
                 }
+            val resolvedType = resolveDiscoveryFeedType(candidateUrl, requestedFeedType)
+            val discoveredSiteUrl =
+                probed.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
+                    ?: effectiveSiteUrl.takeIf { !isYoutubeHtmlPage && isSyncablePublicUrl(it) }
+            val discoveredThumb =
+                resolveDiscoveredHtmlFeedThumbnail(
+                    publicWebFetcher = publicWebFetcher,
+                    isYoutubeHtmlPage = isYoutubeHtmlPage,
+                    isPodcastFeed = resolvedType.equals(FEED_TYPE_PODCAST, ignoreCase = true),
+                    meta = meta,
+                    probedFeedThumbnailUrl = probed.feedThumbnailUrl,
+                    baseUrl = discoveredSiteUrl ?: effectiveSiteUrl,
+                )
             return DiscoveredFeedResult(
                 feedUrl = candidateUrl,
                 siteTitle = cleanProbedTitle ?: pageTitle,
+                siteUrl = discoveredSiteUrl,
                 prefetchedBatch = probed,
-                thumbnailUrl = meta.youtubeChannelAvatarUrl,
+                thumbnailUrl = discoveredThumb,
             )
         }
     }
     error("No RSS or Atom feed found at ${extractHostTitle(effectiveSiteUrl)}")
+}
+
+private suspend fun resolveDiscoveredHtmlFeedThumbnail(
+    publicWebFetcher: PublicWebFetcher,
+    isYoutubeHtmlPage: Boolean,
+    isPodcastFeed: Boolean,
+    meta: FfiDiscoveredFeedMetadata,
+    probedFeedThumbnailUrl: String?,
+    baseUrl: String,
+): String? {
+    if (isYoutubeHtmlPage) return meta.youtubeChannelAvatarUrl
+    val htmlCandidates = meta.siteFaviconUrls.ifEmpty { listOfNotNull(meta.siteFaviconUrl) }
+    val orderedCandidates =
+        if (isPodcastFeed) {
+            listOfNotNull(probedFeedThumbnailUrl) + htmlCandidates
+        } else {
+            htmlCandidates + listOfNotNull(probedFeedThumbnailUrl)
+        }
+    return runSuspendCatching {
+        probeFirstRasterFaviconCandidate(
+            publicWebFetcher = publicWebFetcher,
+            initialCandidates = orderedCandidates,
+            homepageUrl = baseUrl,
+            totalTimeoutMs = DISCOVERY_FAVICON_PROBE_TOTAL_TIMEOUT_MS,
+        )
+    }
+        .getOrNull()
 }
 
 private suspend fun fetchDiscoveryPageBody(

@@ -2,9 +2,15 @@
   import { untrack } from 'svelte';
   import type { EntryDetailRichPayload, WebExternalLink } from '../../lib/api/types';
   import { formatAlbumTotalDuration, formatShortDate } from '../../lib/utils/dates';
-  import { entryKindLabel, faviconInitial, stripMathDelimiters } from '../../lib/utils/format';
+  import {
+    entryKindLabel,
+    faviconInitial,
+    isIconAssetUrl,
+    stripMathDelimiters,
+  } from '../../lib/utils/format';
   import CreatorLinks from '../CreatorLinks.svelte';
   import ExternalLinks from '../ExternalLinks.svelte';
+  import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
 
@@ -76,7 +82,12 @@
     return Boolean(url && !failedImages[url]);
   }
 
-  let showHeroArt = $derived(isArtist || hasValidImage(entry.thumbnail_url));
+  let isPublicationIconArt = $derived(
+    entry.kind === 'publication' && isIconAssetUrl(entry.thumbnail_url),
+  );
+  let showHeroArt = $derived(
+    isArtist || (hasValidImage(entry.thumbnail_url) && !isPublicationIconArt),
+  );
   let hasByline = $derived(
     isArtist
       ? Boolean(data.artist_subtitle || discogSummaryCount)
@@ -181,7 +192,7 @@
         {faviconInitial(entry.title)}
       </div>
     {/if}
-  {:else if hasValidImage(entry.thumbnail_url)}
+  {:else if hasValidImage(entry.thumbnail_url) && !isPublicationIconArt}
     <img
       class="entry-art"
       src={entry.thumbnail_url}
@@ -196,20 +207,30 @@
       <div class="entry-eyebrow">{entryKindLabel(entry.kind)}</div>
     {/if}
 
-    <h2>
-      {#if entryHref}
-        <a
-          class="entry-title-link"
-          href={entryHref}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <MathTitle html={data.title_html} text={entry.title} /><span class="title-ext-mark" aria-hidden="true">↗</span>
-          <span class="sr-only"> (opens in new tab)</span>
-        </a>
-      {:else}
-        <MathTitle html={data.title_html} text={entry.title} />
+    <h2 class:entry-title-with-icon={isPublicationIconArt}>
+      {#if isPublicationIconArt}
+        <FeedFavicon
+          title={entry.title}
+          url={entry.url}
+          imageUrl={entry.thumbnail_url}
+          size="lg"
+        />
       {/if}
+      <span class="entry-title-text">
+        {#if entryHref}
+          <a
+            class="entry-title-link"
+            href={entryHref}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <MathTitle html={data.title_html} text={entry.title} /><span class="title-ext-mark" aria-hidden="true">↗</span>
+            <span class="sr-only"> (opens in new tab)</span>
+          </a>
+        {:else}
+          <MathTitle html={data.title_html} text={entry.title} />
+        {/if}
+      </span>
     </h2>
 
     {#if hasByline}
@@ -435,6 +456,16 @@
     line-height: 1.15;
     letter-spacing: -0.015em;
     margin: 0 0 0.35rem;
+  }
+
+  .entry-hero-main h2.entry-title-with-icon {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+  }
+
+  .entry-title-text {
+    min-width: 0;
   }
 
   .entry-title-link {

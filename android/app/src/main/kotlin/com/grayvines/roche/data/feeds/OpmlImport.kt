@@ -6,11 +6,13 @@ import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.feedNaturalKey
 import com.grayvines.roche.core.isPlaceholderFeedTitle
+import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.updateFeedActiveGraph
+import com.grayvines.roche.data.local.updateFeedSiteUrlIfMissingInTx
 import com.grayvines.roche.data.local.updateFeedTitleGraph
 import com.grayvines.roche.data.local.updateFeedTypeGraph
 import com.grayvines.roche.data.local.upsertFeed
@@ -26,6 +28,7 @@ internal data class ParsedOpmlOutline(
     val feedType: FeedType,
     val xmlUrl: String,
     val title: String?,
+    val htmlUrl: String? = null,
 )
 
 internal fun parseOpmlDocument(opmlXml: String): List<ParsedOpmlOutline> {
@@ -42,6 +45,7 @@ internal fun parseOpmlDocument(opmlXml: String): List<ParsedOpmlOutline> {
             feedType = FeedType.fromWireValue(outline.feedType),
             xmlUrl = outline.xmlUrl,
             title = outline.title,
+            htmlUrl = outline.htmlUrl?.trim()?.takeIf(::isSyncablePublicUrl),
         )
     }
 }
@@ -155,9 +159,22 @@ private suspend fun reactivateArchivedOpmlFeed(
             nodeId = nodeId,
         )
     }
+    val siteUrlToFill =
+        outline.htmlUrl?.trim()?.takeIf(::isSyncablePublicUrl)?.takeIf {
+            existing.siteUrl.isNullOrBlank()
+        }
+    if (siteUrlToFill != null) {
+        dao.updateFeedSiteUrlIfMissingInTx(
+            feedId = existing.id,
+            siteUrl = siteUrlToFill,
+            markDirty = true,
+            nodeId = nodeId,
+        )
+    }
     return existing.copy(
         isActive = true,
         title = titleToFill ?: existing.title,
+        siteUrl = existing.siteUrl ?: siteUrlToFill,
         feedType = if (promoteToPodcast) FeedType.PODCAST.wireValue else existing.feedType,
     )
 }
@@ -185,7 +202,7 @@ private suspend fun insertNewOpmlFeed(
             id = feedId,
             title = cleanTitle ?: extractHostTitle(canonicalUrl),
             url = canonicalUrl,
-            siteUrl = null,
+            siteUrl = outline.htmlUrl?.trim()?.takeIf(::isSyncablePublicUrl),
             feedType = outline.feedType.wireValue,
             lastPolled = null,
         )

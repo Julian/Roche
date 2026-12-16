@@ -14,6 +14,7 @@
     stripMathDelimiters,
   } from '../lib/utils/format';
   import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
+  import FeedFavicon from '../components/FeedFavicon.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import ReaderShell from '../components/ReaderShell.svelte';
 
@@ -480,9 +481,67 @@
 
   {#snippet metaItems()}
     {#if data && item}
-      <span>{stripMathDelimiters(data.view.board.title)}</span>
-      {#if item.domain}
-        <span>· {item.domain}</span>
+      {@const linkedFeedLabel = item.linked_feed_title
+        ? stripMathDelimiters(item.linked_feed_title).trim()
+        : ''}
+      {@const boardTitle = stripMathDelimiters(data.view.board.title)}
+      {@const hasFaviconSource = Boolean(
+        item.linked_feed_thumbnail_url ||
+          item.linked_feed_site_url ||
+          item.linked_feed_url ||
+          itemHref,
+      )}
+      {#if item.linked_feed_id}
+        <span>{boardTitle}</span>
+        <span class="board-reader-sep-group">
+          <span aria-hidden="true">·</span>
+          <a
+            class="board-reader-feed-link"
+            href={`/?status=all&feed=${encodeURIComponent(item.linked_feed_id)}`}
+            title={`In your subscribed feed: ${linkedFeedLabel || 'Subscribed feed'}`}
+          >
+            <FeedFavicon
+              title={linkedFeedLabel || item.domain || 'Feed'}
+              siteUrl={item.linked_feed_site_url}
+              url={item.linked_feed_url ?? item.url}
+              itemUrl={item.url}
+              imageUrl={item.linked_feed_thumbnail_url}
+              size="sm"
+            />
+            <span>{linkedFeedLabel || item.domain || 'In Feed'}</span>
+          </a>
+        </span>
+        {#if item.domain && item.domain.toLowerCase() !== linkedFeedLabel.toLowerCase()}
+          <span>· {item.domain}</span>
+        {/if}
+      {:else if item.domain && hasFaviconSource}
+        <span>{boardTitle}</span>
+        <span class="board-reader-source">
+          <span aria-hidden="true">·</span>
+          <FeedFavicon
+            title={item.domain}
+            siteUrl={item.linked_feed_site_url}
+            url={item.linked_feed_url ?? item.url}
+            itemUrl={item.url}
+            imageUrl={item.linked_feed_thumbnail_url}
+            size="sm"
+          />
+          <span>{item.domain}</span>
+        </span>
+      {:else if hasFaviconSource}
+        <span class="board-reader-source">
+          <FeedFavicon
+            title={boardTitle}
+            siteUrl={item.linked_feed_site_url}
+            url={item.linked_feed_url ?? item.url}
+            itemUrl={item.url}
+            imageUrl={item.linked_feed_thumbnail_url}
+            size="sm"
+          />
+          <span>{boardTitle}</span>
+        </span>
+      {:else}
+        <span>{boardTitle}</span>
       {/if}
       {#if item.score !== null}
         <span>· {item.score} pts</span>
@@ -543,6 +602,25 @@
 </ReaderShell>
 
 <style>
+  .board-reader-sep-group,
+  .board-reader-feed-link,
+  .board-reader-source {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .board-reader-feed-link {
+    min-height: 24px;
+    color: var(--ink-soft);
+    text-decoration: none;
+  }
+
+  .board-reader-feed-link:hover {
+    color: var(--accent);
+    text-decoration: underline;
+  }
+
   .board-reader-fallback {
     background: var(--paper-deep);
     border: 1px solid var(--rule);

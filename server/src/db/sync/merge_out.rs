@@ -126,6 +126,7 @@ struct RawSyncFeedSourceRow {
     feed_url: String,
     source_type: FeedType,
     feed_title: Option<String>,
+    site_url: Option<String>,
     language: Option<String>,
     poll_interval: i64,
     is_active: bool,
@@ -1495,7 +1496,7 @@ async fn load_feed_source_map(
     let rows: Vec<RawSyncFeedSourceRow> = fetch_chunked_by_ids(
         conn,
         ids,
-        "SELECT collection_id, feed_url, source_type, feed_title, language,
+        "SELECT collection_id, feed_url, source_type, feed_title, site_url, language,
                 poll_interval, is_active, include_shorts, fetch_full_content,
                 auto_download_episodes, custom_playback_speed, skip_intro_secs, skip_ending_secs,
                 skip_silence, new_episodes_action, include_filter, exclude_filter, min_duration_secs,
@@ -1517,6 +1518,12 @@ async fn load_feed_source_map(
             .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, &feed_url))
+            .map(str::to_owned);
+        let site_url = row
+            .site_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| is_syncable_public_url(u))
             .map(str::to_owned);
         let language =
             row.language.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
@@ -1546,6 +1553,7 @@ async fn load_feed_source_map(
                 feed_url,
                 source_type: row.source_type,
                 feed_title,
+                site_url,
                 language,
                 poll_interval: row.poll_interval.max(1),
                 is_active: row.is_active,

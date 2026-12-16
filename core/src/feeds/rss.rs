@@ -12,7 +12,10 @@ use super::{
 use crate::{
     html::HtmlSanitizer,
     media_urls::{is_direct_audio_url, is_direct_video_url},
-    url_guard::{parse_public_url, resolve_and_validate_thumbnail_url},
+    url_guard::{
+        is_svg_favicon_url, parse_public_url, resolve_and_validate_favicon_url,
+        resolve_and_validate_thumbnail_url,
+    },
 };
 
 #[derive(Debug, Clone)]
@@ -101,14 +104,39 @@ impl RssParser {
         content: &str,
         feed_url: Option<&Url>,
     ) -> Result<(RssFeed, Vec<RssItem>)> {
+        Self::parse_with_options(content, feed_url, false)
+    }
+
+    pub fn parse_with_options(
+        content: &str,
+        feed_url: Option<&Url>,
+        is_podcast: bool,
+    ) -> Result<(RssFeed, Vec<RssItem>)> {
         let raw_feed = parse_xml_feed(content, feed_url)?;
         let site_url = select_preferred_link(&raw_feed.links, feed_url);
         let feed_base_url = select_feed_base_link(&raw_feed.links, feed_url);
 
-        let feed_fallback_thumb = [
-            raw_feed.logo.as_ref(),
+        let icon_candidates = if is_podcast {
+            [
+                raw_feed.itunes_image.as_ref(),
+                raw_feed.channel_image.as_ref(),
+                raw_feed.icon.as_ref(),
+                raw_feed.logo.as_ref(),
+            ]
+        } else {
+            [
+                raw_feed.icon.as_ref(),
+                raw_feed.channel_image.as_ref(),
+                raw_feed.itunes_image.as_ref(),
+                raw_feed.logo.as_ref(),
+            ]
+        };
+        let feed_thumbnail_url = select_feed_icon(icon_candidates, feed_base_url.as_ref());
+
+        let episode_fallback_thumb = [
             raw_feed.itunes_image.as_ref(),
             raw_feed.channel_image.as_ref(),
+            raw_feed.logo.as_ref(),
             raw_feed.icon.as_ref(),
         ]
         .into_iter()
@@ -120,7 +148,7 @@ impl RssParser {
             description: raw_feed.description,
             language: raw_feed.language,
             site_url,
-            feed_thumbnail_url: feed_fallback_thumb.clone(),
+            feed_thumbnail_url,
         };
 
         let items = raw_feed
@@ -130,7 +158,7 @@ impl RssParser {
                 Self::build_rss_item(
                     entry,
                     feed_base_url.as_ref(),
-                    feed_fallback_thumb.as_deref(),
+                    episode_fallback_thumb.as_deref(),
                     raw_feed.itunes_author.as_deref(),
                 )
             })
@@ -383,6 +411,25 @@ fn resolve_raw_url(raw: &RawXmlUrl, fallback_base: Option<&Url>) -> Option<Url> 
 
 fn resolve_raw_thumbnail(raw: &RawXmlUrl, fallback_base: Option<&Url>) -> Option<String> {
     resolve_and_validate_thumbnail_url(&raw.raw, raw.xml_base.as_deref().or(fallback_base))
+}
+
+fn select_feed_icon(
+    candidates: [Option<&RawXmlUrl>; 4],
+    fallback_base: Option<&Url>,
+) -> Option<String> {
+    let mut first_svg: Option<String> = None;
+    for raw in candidates.into_iter().flatten() {
+        let base = raw.xml_base.as_deref().or(fallback_base).map(Url::as_str);
+        if let Some(resolved) = resolve_and_validate_favicon_url(&raw.raw, base) {
+            if !is_svg_favicon_url(&resolved) {
+                return Some(resolved);
+            }
+            if first_svg.is_none() {
+                first_svg = Some(resolved);
+            }
+        }
+    }
+    first_svg
 }
 
 fn transcript_mime_priority(mime: Option<&str>) -> u8 {
@@ -1449,6 +1496,67 @@ mod tests {
         assert_eq!(
             crate::math::render_inline_math_html(&xh_items[1].title),
             "Literal &lt;i&gt;foo&lt;/i&gt;"
+        );
+    }
+
+    #[test]
+    fn test_feed_icon_priority_for_rss_atom_and_podcasts_allows_ico_and_svg() {
+        // 1. Non-podcast Atom feed prefers square <icon> (even .ico) over wide <logo> banner
+        let atom_ico = r#"<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>Blog</title>
+          <logo>/banner.png</logo>
+          <icon>/favicon.ico</icon>
+          <entry><title>Post</title><link rel="alternate" href="/post-1"/></entry>
+        </feed>"#;
+        let base = Url::parse("https://blog.example.com/atom.xml").unwrap();
+        let (feed_ico, _) = RssParser::parse_with_options(atom_ico, Some(&base), false).unwrap();
+        assert_eq!(
+            feed_ico.feed_thumbnail_url.as_deref(),
+            Some("https://blog.example.com/favicon.ico")
+        );
+
+        // 2. Non-podcast RSS prefers <image><url> over <itunes:image>, while podcast prefers <itunes:image>
+        let hybrid = r#"<?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Hybrid</title>
+            <link>https://hybrid.example.com/</link>
+            <image><url>/site-icon.png</url></image>
+            <itunes:image href="https://cdn.example.com/pod-cover.jpg"/>
+          </channel>
+        </rss>"#;
+        let hybrid_url = Url::parse("https://hybrid.example.com/rss.xml").unwrap();
+        let (as_rss, _) = RssParser::parse_with_options(hybrid, Some(&hybrid_url), false).unwrap();
+        assert_eq!(
+            as_rss.feed_thumbnail_url.as_deref(),
+            Some("https://hybrid.example.com/site-icon.png")
+        );
+        let (as_pod, _) = RssParser::parse_with_options(hybrid, Some(&hybrid_url), true).unwrap();
+        assert_eq!(
+            as_pod.feed_thumbnail_url.as_deref(),
+            Some("https://cdn.example.com/pod-cover.jpg")
+        );
+
+        // 3. When <icon> is .svg and <logo> is raster .png, raster is preferred; SVG-only is still captured
+        let svg_plus_raster = r#"<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>Mixed</title>
+          <icon>https://mixed.example.com/mark.svg</icon>
+          <logo>https://mixed.example.com/mark.png</logo>
+        </feed>"#;
+        let (mixed, _) = RssParser::parse_with_options(svg_plus_raster, None, false).unwrap();
+        assert_eq!(mixed.feed_thumbnail_url.as_deref(), Some("https://mixed.example.com/mark.png"));
+
+        let svg_only = r#"<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>Vector Blog</title>
+          <icon>/brand.svg</icon>
+        </feed>"#;
+        let (vec_feed, _) = RssParser::parse_with_options(svg_only, Some(&base), false).unwrap();
+        assert_eq!(
+            vec_feed.feed_thumbnail_url.as_deref(),
+            Some("https://blog.example.com/brand.svg")
         );
     }
 }

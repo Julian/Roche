@@ -62,6 +62,7 @@ data class SyncFeedSourceDto(
     @SerialName("include_filter") val includeFilter: String? = null,
     @SerialName("exclude_filter") val excludeFilter: String? = null,
     @SerialName("min_duration_secs") val minDurationSecs: Int? = null,
+    @SerialName("site_url") val siteUrl: String? = null,
 )
 
 internal fun SyncFeedSourceDto.hasPodcastSettings(): Boolean =

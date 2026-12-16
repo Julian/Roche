@@ -91,6 +91,8 @@ pub struct SyncFeedSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feed_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     #[serde(default = "default_poll_interval")]
     pub poll_interval: i64,
@@ -138,6 +140,7 @@ impl Default for SyncFeedSource {
             feed_url: String::new(),
             source_type: FeedType::default(),
             feed_title: None,
+            site_url: None,
             language: None,
             poll_interval: default_poll_interval(),
             is_active: default_true(),

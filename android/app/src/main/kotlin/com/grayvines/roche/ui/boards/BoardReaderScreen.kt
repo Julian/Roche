@@ -65,7 +65,9 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
+import com.grayvines.roche.ui.components.RocheMetaPillLabel
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.reader.ParsedArticleBlocksState
 import com.grayvines.roche.ui.reader.READER_AUTO_FINISH_SCROLL_THRESHOLD
@@ -643,12 +645,7 @@ private fun BoardReaderArticleHeader(
         }
         BoardReaderHeaderBadges(item = item)
         if (metadataText.isNotBlank()) {
-            Text(
-                text = metadataText,
-                color = colors.textMuted,
-                fontSize = 12.5.sp,
-                lineHeight = 17.sp,
-            )
+            BoardReaderMetadataRow(item = item, metadataText = metadataText)
         }
         BoardReaderExternalLinksRow(
             item = item,
@@ -657,6 +654,42 @@ private fun BoardReaderArticleHeader(
         )
         Spacer(modifier = Modifier.height(4.dp))
         HorizontalDivider(color = colors.border, thickness = 1.dp)
+    }
+}
+
+@Composable
+private fun BoardReaderMetadataRow(item: BoardItemView, metadataText: String) {
+    val colors = LocalRocheColors.current
+    val showDomainFavicon =
+        !item.isInFeed &&
+            (item.displayDomain.isNotBlank() || item.linkedFeedFaviconCandidates.isNotEmpty())
+    if (showDomainFavicon) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SiteFaviconBadge(
+                faviconCandidates = item.linkedFeedFaviconCandidates,
+                domain = item.displayDomain,
+                title = item.displayDomain,
+                feedType = item.linkedFeedType,
+                size = 15.dp,
+            )
+            Text(
+                text = metadataText,
+                color = colors.textMuted,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+    } else {
+        Text(
+            text = metadataText,
+            color = colors.textMuted,
+            fontSize = 12.5.sp,
+            lineHeight = 17.sp,
+        )
     }
 }
 
@@ -675,6 +708,25 @@ private fun BoardReaderHeaderBadges(item: BoardItemView) {
             backgroundColor = colors.surfaceElevated,
             borderColor = colors.border,
         )
+        if (item.isInFeed) {
+            val feedLabel =
+                item.linkedFeedTitle?.let(::stripInlineMathDelimiters)?.trim()?.takeIf {
+                    it.isNotEmpty()
+                } ?: "In Feed"
+            RocheMetaPill(
+                textColor = colors.accentBlue,
+                modifier = Modifier.testTag("board_reader_feed_badge"),
+            ) {
+                SiteFaviconBadge(
+                    faviconCandidates = item.linkedFeedFaviconCandidates,
+                    domain = item.displayDomain,
+                    title = feedLabel,
+                    feedType = item.linkedFeedType,
+                    size = 13.dp,
+                )
+                RocheMetaPillLabel(text = feedLabel, textColor = colors.accentBlue)
+            }
+        }
         if (item.isFinished) {
             RocheMetaPill(
                 text = "✓ Finished",

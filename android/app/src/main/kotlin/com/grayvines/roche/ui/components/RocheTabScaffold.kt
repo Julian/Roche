@@ -43,6 +43,7 @@ internal fun RocheTabTopHeader(
     badgeText: String? = null,
     onBackToHome: (() -> Unit)? = null,
     navigationAction: (@Composable () -> Unit)? = null,
+    titleLeadingContent: (@Composable () -> Unit)? = null,
     titleTrailingAction: (@Composable () -> Unit)? = null,
     content: (@Composable RowScope.() -> Unit)? = null,
 ) {
@@ -63,6 +64,7 @@ internal fun RocheTabTopHeader(
         modifier = modifier,
         badgeText = badgeText,
         navigationAction = resolvedNavAction,
+        titleLeadingContent = titleLeadingContent,
         titleTrailingAction = titleTrailingAction,
         content = combinedContent,
     )

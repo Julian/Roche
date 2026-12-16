@@ -10,6 +10,7 @@ function makePodcastFeed(id: string, overrides: Partial<Feed> = {}): Feed {
     feed_type: 'podcast',
     title: `Show ${id}`,
     url: `https://podcast.example/${id}.xml`,
+    site_url: null,
     description: null,
     thumbnail_url: null,
     language: null,

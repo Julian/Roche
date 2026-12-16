@@ -220,6 +220,9 @@ internal suspend fun readBoundedResponseBytes(
     if (hasEmptyResponseBody(statusCode, declaredLength)) {
         return ByteArray(0)
     }
+    if (request.truncateToMaxResponseBytes && statusCode in HTTP_OK_START..HTTP_OK_END) {
+        return drainStreamPrefix(response.body.byteStream(), maxBytes)
+    }
     if (declaredLength > maxBytes.toLong()) {
         throw ResponseTooLargeException(maxBytes = maxBytes.toLong())
     }
@@ -236,6 +239,23 @@ internal suspend fun readBoundedResponseBytes(
             boundedWireStream
         }
     return drainStreamWithinBudget(decodedStream, maxBytes)
+}
+
+internal suspend fun drainStreamPrefix(stream: InputStream, maxBytes: Int): ByteArray {
+    if (maxBytes <= 0) return ByteArray(0)
+    val chunkSize = minOf(maxBytes, READ_BUFFER_CHARS)
+    val out = ByteArrayOutputStream(chunkSize)
+    val buf = ByteArray(chunkSize)
+    stream.use { input ->
+        while (out.size() < maxBytes) {
+            currentCoroutineContext().ensureActive()
+            val remaining = maxBytes - out.size()
+            val read = input.read(buf, 0, minOf(buf.size, remaining))
+            if (read == -1) break
+            out.write(buf, 0, read)
+        }
+    }
+    return out.toByteArray()
 }
 
 internal suspend fun drainStreamWithinBudget(stream: InputStream, maxBytes: Int): ByteArray {

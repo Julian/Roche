@@ -23,6 +23,19 @@ pub struct ArxivPaper {
     pub doi: Option<String>,
 }
 
+fn normalize_arxiv_site_url(raw: Option<Url>) -> Option<Url> {
+    if let Some(url) = raw
+        && let Some(host) = url.host_str()
+        && !crate::url_guard::is_feed_proxy_host(host)
+        && !host.eq_ignore_ascii_case("rss.arxiv.org")
+        && !host.eq_ignore_ascii_case("export.arxiv.org")
+        && !url.path().starts_with("/rss/")
+    {
+        return Some(url);
+    }
+    Url::parse("https://arxiv.org/").ok()
+}
+
 pub struct ArxivParser;
 
 impl ArxivParser {
@@ -32,7 +45,7 @@ impl ArxivParser {
 
     pub fn parse_with_base(content: &str, feed_url: Option<&Url>) -> Result<ArxivFeed> {
         let raw_feed = parse_xml_feed(content, feed_url)?;
-        let site_url = select_preferred_link(&raw_feed.links, feed_url);
+        let site_url = normalize_arxiv_site_url(select_preferred_link(&raw_feed.links, feed_url));
         let feed_base_url = select_feed_base_link(&raw_feed.links, feed_url);
 
         let items = raw_feed
@@ -88,6 +101,34 @@ mod tests {
             media_urls::extract_arxiv_id("http://arxiv.org/abs/2301.07041"),
             Some("2301.07041".to_string())
         );
+    }
+
+    #[test]
+    fn test_arxiv_parser_normalizes_rss_site_url_to_https_arxiv_org() {
+        let rss_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+            <title>cs.PL updates on arXiv.org</title>
+            <link>http://rss.arxiv.org/rss/cs.PL</link>
+            <item>
+                <title>Type Systems</title>
+                <link>https://arxiv.org/abs/2601.00001</link>
+                <description>Abstract text</description>
+            </item>
+        </channel></rss>"#;
+        let feed_url = Url::parse("https://rss.arxiv.org/rss/cs.PL").unwrap();
+        let parsed = ArxivParser::parse_with_base(rss_xml, Some(&feed_url)).unwrap();
+        assert_eq!(parsed.site_url.as_ref().map(Url::as_str), Some("https://arxiv.org/"));
+
+        let atom_no_link = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+            <title>arXiv cs.LG</title>
+        </feed>"#;
+        let parsed_atom = ArxivParser::parse_with_base(atom_no_link, None).unwrap();
+        assert_eq!(parsed_atom.site_url.as_ref().map(Url::as_str), Some("https://arxiv.org/"));
+    }
+
+    #[test]
+    fn test_arxiv_extract_id_extra_variants() {
         assert_eq!(
             media_urls::extract_arxiv_id("https://arxiv.org/pdf/2301.07041.pdf"),
             Some("2301.07041".to_string())

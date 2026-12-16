@@ -7,13 +7,10 @@ import com.grayvines.roche.core.extractFirstImageUrlFromHtml
 import com.grayvines.roche.core.formatArticleMinutes
 import com.grayvines.roche.core.formatAudioDurationEstimate
 import com.grayvines.roche.core.inferContentTypeWireValue
-import com.grayvines.roche.core.isHttpsUrl
 import com.grayvines.roche.core.isNonThumbnailUrl
-import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.parseIsoInstant
-import com.grayvines.roche.core.resolveFallbackFaviconUrl
-import com.grayvines.roche.core.resolveOriginFaviconUrl
+import com.grayvines.roche.core.resolveFaviconCandidates
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
@@ -34,9 +31,6 @@ internal fun isPlayablePodcastMedia(
 
 internal fun inferContentType(url: String): ContentType =
     ContentType.fromWireValue(inferContentTypeWireValue(url))
-
-internal fun safePublicHttpsAvatar(raw: String?): String? =
-    raw?.trim()?.takeIf { isHttpsUrl(it) && isSyncablePublicUrl(it) }
 
 enum class ContentType(val wireValue: String) {
     ARTICLE("article"),
@@ -215,28 +209,28 @@ data class FeedItem(
     val isPaused: Boolean = !isActive
     val isArchived: Boolean = !isActive
 
-    private val safeThumbnailUrl: String? by
-        lazy(LazyThreadSafetyMode.PUBLICATION) { safePublicHttpsAvatar(thumbnailUrl) }
-
     val displayDomain: String by
         lazy(LazyThreadSafetyMode.PUBLICATION) {
             extractCleanDomain(siteUrl?.takeIf { it.isNotBlank() } ?: url)
         }
 
-    val faviconUrl: String? by
+    val faviconCandidates: List<String> by
         lazy(LazyThreadSafetyMode.PUBLICATION) {
-            safeThumbnailUrl ?: resolveOriginFaviconUrl(siteUrl?.takeIf { it.isNotBlank() } ?: url)
+            resolveFaviconCandidates(
+                storedIconUrl = thumbnailUrl,
+                siteUrl = siteUrl,
+                feedUrl = url,
+                itemUrl = null,
+                httpsOnly = true,
+                allowSvg = false,
+            )
         }
 
-    val fallbackFaviconUrl: String? by
-        lazy(LazyThreadSafetyMode.PUBLICATION) {
-            val sourceUrl = siteUrl?.takeIf { it.isNotBlank() } ?: url
-            if (safeThumbnailUrl != null) {
-                resolveOriginFaviconUrl(sourceUrl)
-            } else {
-                resolveFallbackFaviconUrl(sourceUrl)
-            }
-        }
+    val faviconUrl: String?
+        get() = faviconCandidates.getOrNull(0)
+
+    val fallbackFaviconUrl: String?
+        get() = faviconCandidates.getOrNull(1)
 
     val hasPollError: Boolean = !lastError.isNullOrBlank()
 }
@@ -281,6 +275,8 @@ data class InboxEntry(
     val releaseYear: Int? = null,
     val interactionUpdatedAt: String? = null,
     val feedThumbnailUrl: String? = null,
+    val feedUrl: String? = null,
+    val feedSiteUrl: String? = null,
 ) {
     val isPlayableAudio: Boolean
         get() =
@@ -366,24 +362,25 @@ data class InboxEntry(
             }
         }
 
-    private val safeFeedThumbnailUrl: String? by
-        lazy(LazyThreadSafetyMode.PUBLICATION) { safePublicHttpsAvatar(feedThumbnailUrl) }
-
     val displayDomain: String by lazy(LazyThreadSafetyMode.PUBLICATION) { extractCleanDomain(url) }
 
-    val faviconUrl: String? by
+    val faviconCandidates: List<String> by
         lazy(LazyThreadSafetyMode.PUBLICATION) {
-            safeFeedThumbnailUrl ?: resolveOriginFaviconUrl(url)
+            resolveFaviconCandidates(
+                storedIconUrl = feedThumbnailUrl,
+                siteUrl = feedSiteUrl,
+                feedUrl = feedUrl,
+                itemUrl = url,
+                httpsOnly = true,
+                allowSvg = false,
+            )
         }
 
-    val fallbackFaviconUrl: String? by
-        lazy(LazyThreadSafetyMode.PUBLICATION) {
-            if (safeFeedThumbnailUrl != null) {
-                resolveOriginFaviconUrl(url)
-            } else {
-                resolveFallbackFaviconUrl(url)
-            }
-        }
+    val faviconUrl: String?
+        get() = faviconCandidates.getOrNull(0)
+
+    val fallbackFaviconUrl: String?
+        get() = faviconCandidates.getOrNull(1)
 
     val readEstimateLabel: String by
         lazy(LazyThreadSafetyMode.PUBLICATION) {

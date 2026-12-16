@@ -15,6 +15,7 @@ use roche_core::{
         external_identifier_url_for_kind, sanitize_youtube_music_token,
         strip_youtube_playlist_prefix, validate_branded_https_url_for_scheme,
     },
+    feeds::is_valid_favicon_response,
     identity::{canonicalize_sync_url, canonicalize_url_match_key},
     media_urls::{
         canonical_arxiv_abstract_url, canonicalize_youtube_web_url,
@@ -27,11 +28,12 @@ use roche_core::{
     },
     url_guard::{
         extract_clean_domain, extract_query_param, is_allowed_public_port, is_emoji_image_url,
-        is_global_ip, is_local_pdf_url, is_loopback_host, is_non_thumbnail_url, is_public_host,
-        is_syncable_item_url, is_syncable_public_url, is_syncable_tombstone, is_tailnet_only_host,
-        is_tailscale_cgnat_ipv4, is_tailscale_host_or_ip, is_tailscale_ip_bytes,
-        is_tailscale_ula_bytes, parse_public_url, resolve_article_image_url,
-        resolve_fallback_favicon_url, resolve_origin_favicon_url,
+        is_feed_proxy_host, is_global_ip, is_local_pdf_url, is_loopback_host, is_non_thumbnail_url,
+        is_public_host, is_svg_favicon_url, is_syncable_item_url, is_syncable_public_url,
+        is_syncable_tombstone, is_tailnet_only_host, is_tailscale_cgnat_ipv4,
+        is_tailscale_host_or_ip, is_tailscale_ip_bytes, is_tailscale_ula_bytes, parse_public_url,
+        resolve_and_validate_favicon_url, resolve_article_image_url, resolve_fallback_favicon_url,
+        resolve_favicon_candidates, resolve_origin_favicon_url, upgrade_http_default_port_to_https,
     },
 };
 use url::Url;
@@ -405,6 +407,56 @@ pub fn url_resolve_fallback_favicon(raw_url: String) -> Option<String> {
 
 #[uniffi::export]
 #[must_use]
+pub fn url_resolve_and_validate_favicon(raw: String, base_url: Option<String>) -> Option<String> {
+    resolve_and_validate_favicon_url(&raw, base_url.as_deref())
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn url_is_svg_favicon(url: String) -> bool {
+    is_svg_favicon_url(&url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn url_is_feed_proxy_host(host: String) -> bool {
+    is_feed_proxy_host(&host)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn url_resolve_favicon_candidates(
+    stored_icon_url: Option<String>,
+    site_url: Option<String>,
+    feed_url: Option<String>,
+    item_url: Option<String>,
+    https_only: bool,
+    allow_svg: bool,
+) -> Vec<String> {
+    resolve_favicon_candidates(
+        stored_icon_url.as_deref(),
+        site_url.as_deref(),
+        feed_url.as_deref(),
+        item_url.as_deref(),
+        https_only,
+        allow_svg,
+    )
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn url_is_valid_raster_favicon_response(content_type: Option<String>, bytes: Vec<u8>) -> bool {
+    is_valid_favicon_response(content_type.as_deref(), &bytes, false)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn url_upgrade_http_default_port_to_https(raw: String) -> Option<String> {
+    upgrade_http_default_port_to_https(&raw)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn url_is_emoji_image(raw_url: String) -> bool {
     is_emoji_image_url(&raw_url)
 }
@@ -612,5 +664,48 @@ mod tests {
         assert!(!url_is_syncable_tombstone(s("feed"), s("http://192.168.1.50/rss.xml")));
         assert!(url_is_syncable_tombstone(s("board"), s("hacker_news\0top")));
         assert!(!url_is_syncable_tombstone(s("collection_entry"), s("col-1\0localpdf://doc-1")));
+
+        assert!(url_is_svg_favicon(s("https://example.com/mark.svg?v=1")));
+        assert!(!url_is_svg_favicon(s("https://example.com/mark.ico")));
+        assert!(url_is_feed_proxy_host(s("feeds.feedburner.com")));
+        assert_eq!(
+            url_resolve_and_validate_favicon(
+                s("/favicon.ico"),
+                Some(s("https://example.com/blog/"))
+            )
+            .as_deref(),
+            Some("https://example.com/favicon.ico")
+        );
+        assert_eq!(
+            url_resolve_favicon_candidates(
+                Some(s("https://blog.example.com/icon.svg")),
+                Some(s("https://blog.example.com/")),
+                Some(s("https://feeds.feedburner.com/blog")),
+                None,
+                true,
+                false,
+            ),
+            vec![
+                "https://blog.example.com/favicon.ico",
+                "https://blog.example.com/apple-touch-icon.png",
+                "https://icons.duckduckgo.com/ip3/blog.example.com.ico",
+            ]
+        );
+        assert!(url_is_valid_raster_favicon_response(
+            Some(s("image/png")),
+            vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+        ));
+        assert!(!url_is_valid_raster_favicon_response(
+            Some(s("image/svg+xml")),
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec()
+        ));
+        assert_eq!(
+            url_upgrade_http_default_port_to_https(s("http://example.com/favicon.ico")).as_deref(),
+            Some("https://example.com/favicon.ico")
+        );
+        assert_eq!(
+            url_upgrade_http_default_port_to_https(s("http://example.com:8080/favicon.ico")),
+            None
+        );
     }
 }

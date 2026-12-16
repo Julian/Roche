@@ -1,4 +1,5 @@
 mod boards;
+mod favicon;
 
 use std::{
     collections::HashMap,
@@ -11,6 +12,11 @@ use std::{
 #[cfg(test)]
 pub use boards::HackerNewsAdapter;
 pub use boards::{BoardIngester, board_poll_lock_key};
+use favicon::discover_feed_icon_for_poll;
+pub use favicon::{
+    FaviconDiscoveryCooldown, discover_feed_icon_detailed, discover_feed_icon_with_timeout,
+    is_offline_blocked, probe_favicon_candidates_with_timeout,
+};
 
 use anyhow::Result;
 use futures_util::stream::{self, StreamExt as _};
@@ -127,6 +133,10 @@ pub trait FeedFetcher: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Option<String>>> + Send {
         std::future::ready(Ok(None))
     }
+
+    fn probe_favicon(&self, _url: &Url) -> impl Future<Output = Result<bool>> + Send {
+        std::future::ready(Ok(false))
+    }
 }
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -145,6 +155,7 @@ trait BoxedFeedFetcher: Send + Sync + 'static {
         url: &'a Url,
         json_body: &'a str,
     ) -> BoxFuture<'a, Result<Option<String>>>;
+    fn probe_favicon<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<bool>>;
 }
 
 impl<T: FeedFetcher> BoxedFeedFetcher for T {
@@ -174,6 +185,10 @@ impl<T: FeedFetcher> BoxedFeedFetcher for T {
         json_body: &'a str,
     ) -> BoxFuture<'a, Result<Option<String>>> {
         Box::pin(FeedFetcher::post_json(self, url, json_body))
+    }
+
+    fn probe_favicon<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(FeedFetcher::probe_favicon(self, url))
     }
 }
 
@@ -217,6 +232,10 @@ impl FeedFetcher for DynFeedFetcher {
 
     async fn post_json(&self, url: &Url, json_body: &str) -> Result<Option<String>> {
         self.0.post_json(url, json_body).await
+    }
+
+    async fn probe_favicon(&self, url: &Url) -> Result<bool> {
+        self.0.probe_favicon(url).await
     }
 }
 
@@ -289,6 +308,10 @@ impl FeedFetcher for OfflineFeedFetcher {
     ) -> impl Future<Output = Result<Option<String>>> {
         std::future::ready(Err(Self::reject(url)))
     }
+
+    fn probe_favicon(&self, url: &Url) -> impl Future<Output = Result<bool>> {
+        std::future::ready(Err(Self::reject(url)))
+    }
 }
 
 const FEED_FETCH_RETRY_DELAYS: [Duration; 2] =
@@ -345,6 +368,10 @@ impl FeedFetcher for HttpFeedFetcher {
                 .await?,
         ))
     }
+
+    async fn probe_favicon(&self, url: &Url) -> Result<bool> {
+        Ok(self.client.probe_favicon_image(url).await?)
+    }
 }
 
 const MAX_CONDITIONAL_CACHE_ENTRIES: usize = 2_048;
@@ -371,6 +398,7 @@ struct CachedFeedPoll {
 #[derive(Debug, Clone)]
 pub struct FeedConditionalCache {
     entries: moka::sync::Cache<String, CachedFeedPoll>,
+    favicon_cooldown: FaviconDiscoveryCooldown,
 }
 
 impl Default for FeedConditionalCache {
@@ -382,7 +410,15 @@ impl Default for FeedConditionalCache {
 impl FeedConditionalCache {
     #[must_use]
     pub fn new() -> Self {
-        Self { entries: moka::sync::Cache::new(MAX_CONDITIONAL_CACHE_ENTRIES as u64) }
+        Self {
+            entries: moka::sync::Cache::new(MAX_CONDITIONAL_CACHE_ENTRIES as u64),
+            favicon_cooldown: FaviconDiscoveryCooldown::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn favicon_cooldown(&self) -> &FaviconDiscoveryCooldown {
+        &self.favicon_cooldown
     }
 
     fn get_matching(&self, feed: &Feed) -> Option<CachedFeedPoll> {
@@ -538,6 +574,26 @@ impl FeedIngester {
         .await
     }
 
+    pub async fn poll_xml_and_record_outcome_with_cooldown<F: FeedFetcher>(
+        db: &Db,
+        fetcher: &F,
+        feed: &Feed,
+        context_label: &str,
+        record_db_errors: bool,
+        favicon_cooldown: Option<&FaviconDiscoveryCooldown>,
+    ) -> std::result::Result<PollOutcome, PollError> {
+        Self::poll_xml_and_record_outcome_inner(
+            db,
+            fetcher,
+            feed,
+            context_label,
+            record_db_errors,
+            None,
+            favicon_cooldown,
+        )
+        .await
+    }
+
     pub async fn poll_xml_and_record_outcome_with_cache<F: FeedFetcher>(
         db: &Db,
         fetcher: &F,
@@ -546,9 +602,36 @@ impl FeedIngester {
         record_db_errors: bool,
         conditional_cache: Option<&FeedConditionalCache>,
     ) -> std::result::Result<PollOutcome, PollError> {
+        Self::poll_xml_and_record_outcome_inner(
+            db,
+            fetcher,
+            feed,
+            context_label,
+            record_db_errors,
+            conditional_cache,
+            conditional_cache.map(FeedConditionalCache::favicon_cooldown),
+        )
+        .await
+    }
+
+    async fn poll_xml_and_record_outcome_inner<F: FeedFetcher>(
+        db: &Db,
+        fetcher: &F,
+        feed: &Feed,
+        context_label: &str,
+        record_db_errors: bool,
+        conditional_cache: Option<&FeedConditionalCache>,
+        favicon_cooldown: Option<&FaviconDiscoveryCooldown>,
+    ) -> std::result::Result<PollOutcome, PollError> {
         let feed_repo = db.feeds();
-        match Self::poll_returning_inserted_with_cache(&feed_repo, feed, fetcher, conditional_cache)
-            .await
+        match Self::poll_returning_inserted_with_cache(
+            &feed_repo,
+            feed,
+            fetcher,
+            conditional_cache,
+            favicon_cooldown,
+        )
+        .await
         {
             Ok(outcome) => {
                 let feed_title =
@@ -1025,7 +1108,51 @@ impl FeedIngester {
         feed: &Feed,
         fetcher: &F,
     ) -> std::result::Result<PollOutcome, PollError> {
-        Self::poll_returning_inserted_with_cache(repo, feed, fetcher, None).await
+        Self::poll_returning_inserted_with_cache(repo, feed, fetcher, None, None).await
+    }
+
+    async fn maybe_discover_and_store_feed_icon<F: FeedFetcher>(
+        repo: &FeedRepo<'_>,
+        feed: &Feed,
+        effective_site_url: Option<&str>,
+        fetcher: &F,
+        cooldown: Option<&FaviconDiscoveryCooldown>,
+    ) {
+        if feed.thumbnail_url.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+            return;
+        }
+        let resolved_site = effective_site_url.or(feed.site_url.as_deref());
+        if cooldown.is_some_and(|c| c.is_on_cooldown(&feed.id, feed.url.as_str(), resolved_site)) {
+            return;
+        }
+        let discovered =
+            discover_feed_icon_for_poll(fetcher, feed.feed_type, &feed.url, resolved_site).await;
+        if let Some(icon_url) = discovered {
+            match repo.set_thumbnail_url(&feed.id, &icon_url, false).await {
+                Ok(true) => {
+                    if let Some(c) = cooldown {
+                        c.clear(&feed.id, feed.url.as_str(), resolved_site);
+                    }
+                }
+                Ok(false) => {
+                    if let Some(c) = cooldown {
+                        c.record_miss(&feed.id, feed.url.as_str(), resolved_site);
+                    }
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        feed_id = %feed.id,
+                        error = %err,
+                        "Failed to persist discovered feed favicon during poll"
+                    );
+                    if let Some(c) = cooldown {
+                        c.record_miss(&feed.id, feed.url.as_str(), resolved_site);
+                    }
+                }
+            }
+        } else if let Some(c) = cooldown {
+            c.record_miss(&feed.id, feed.url.as_str(), resolved_site);
+        }
     }
 
     async fn fetch_feed_for_poll<F: FeedFetcher>(
@@ -1062,11 +1189,13 @@ impl FeedIngester {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn poll_returning_inserted_with_cache<F: FeedFetcher>(
         repo: &FeedRepo<'_>,
         feed: &Feed,
         fetcher: &F,
         conditional_cache: Option<&FeedConditionalCache>,
+        favicon_cooldown: Option<&FaviconDiscoveryCooldown>,
     ) -> std::result::Result<PollOutcome, PollError> {
         let cached = conditional_cache.and_then(|c| c.get_matching(feed));
         let (content, resp_etag, resp_last_modified) = match Self::fetch_feed_for_poll(
@@ -1084,6 +1213,14 @@ impl FeedIngester {
                     )));
                 };
                 repo.record_unchanged_poll(&feed.id).await?;
+                Self::maybe_discover_and_store_feed_icon(
+                    repo,
+                    feed,
+                    None,
+                    fetcher,
+                    favicon_cooldown,
+                )
+                .await;
                 return Ok(PollOutcome {
                     inserted: Vec::new(),
                     feed_title: prev.feed_title,
@@ -1119,6 +1256,8 @@ impl FeedIngester {
                     },
                 );
             }
+            Self::maybe_discover_and_store_feed_icon(repo, feed, None, fetcher, favicon_cooldown)
+                .await;
             return Ok(PollOutcome {
                 inserted: Vec::new(),
                 feed_title: prev.feed_title.clone(),
@@ -1129,9 +1268,10 @@ impl FeedIngester {
         }
 
         let feed_type = feed.feed_type;
+        let feed_url = feed.url.clone();
         let include_shorts = feed.include_shorts;
         let batch = tokio::task::spawn_blocking(move || {
-            Self::parse_feed_content_with_options(feed_type, &content, include_shorts)
+            Self::parse_feed_content_for_url(feed_type, &content, Some(&feed_url), include_shorts)
         })
         .await
         .map_err(|e| PollError::Upstream(anyhow::anyhow!("Feed parse task failed: {e}")))?
@@ -1140,6 +1280,23 @@ impl FeedIngester {
         let parsed_entries = batch.items.len();
         let feed_title = batch.title.clone().filter(|t| !t.trim().is_empty());
         let inserted = repo.record_poll_batch(&feed.id, &batch).await?;
+
+        if batch.feed_thumbnail_url.as_deref().map(str::trim).is_none_or(str::is_empty) {
+            Self::maybe_discover_and_store_feed_icon(
+                repo,
+                feed,
+                batch.site_url.as_deref(),
+                fetcher,
+                favicon_cooldown,
+            )
+            .await;
+        } else if let Some(c) = favicon_cooldown {
+            c.clear(
+                &feed.id,
+                feed.url.as_str(),
+                batch.site_url.as_deref().or(feed.site_url.as_deref()),
+            );
+        }
 
         if let (Some(cache), Some(hash)) = (conditional_cache, body_sha256) {
             cache.record(
@@ -1170,20 +1327,23 @@ impl FeedIngester {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn parse_feed_content(feed_type: FeedType, content: &str) -> Result<PollBatch> {
-        Self::parse_feed_content_with_options(feed_type, content, false)
+        Self::parse_feed_content_for_url(feed_type, content, None, false)
     }
 
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn parse_feed_content_with_options(
+    pub(crate) fn parse_feed_content_for_url(
         feed_type: FeedType,
         content: &str,
+        feed_url: Option<&Url>,
         include_shorts: bool,
     ) -> Result<PollBatch> {
         match feed_type {
             FeedType::Rss | FeedType::Podcast => {
                 let is_podcast_feed = feed_type == FeedType::Podcast;
-                let (rss_feed, items) = RssParser::parse(content)?;
+                let (rss_feed, items) =
+                    RssParser::parse_with_options(content, feed_url, is_podcast_feed)?;
                 let parsed_items = items
                     .into_iter()
                     .filter_map(|item| {
@@ -1270,11 +1430,20 @@ impl FeedIngester {
                         MAX_SUMMARY_CHARS,
                     )),
                     language: Some(rss_feed.language),
+                    site_url: rss_feed.site_url.map(String::from),
+                    feed_thumbnail_url: rss_feed.feed_thumbnail_url,
                     items: parsed_items,
                 })
             }
             FeedType::Youtube => {
                 let yt_feed = YouTubeParser::parse(content)?;
+                let site_url = yt_feed.site_url.map(String::from).or_else(|| {
+                    feed_url
+                        .and_then(|u| {
+                            crate::util::media_urls::extract_youtube_channel_id(u.as_str())
+                        })
+                        .map(|cid| format!("https://www.youtube.com/channel/{cid}"))
+                });
                 let parsed_items = yt_feed
                     .items
                     .into_iter()
@@ -1310,11 +1479,17 @@ impl FeedIngester {
                     title: Some(yt_feed.channel_title),
                     description: None,
                     language: None,
+                    site_url,
+                    feed_thumbnail_url: None,
                     items: parsed_items,
                 })
             }
             FeedType::Arxiv => {
-                let arxiv_feed = ArxivParser::parse(content)?;
+                let arxiv_feed = ArxivParser::parse_with_base(content, feed_url)?;
+                let site_url = arxiv_feed
+                    .site_url
+                    .map(String::from)
+                    .or_else(|| Some("https://arxiv.org/".to_owned()));
                 let parsed_items = arxiv_feed
                     .items
                     .into_iter()
@@ -1348,6 +1523,8 @@ impl FeedIngester {
                     title: Some(arxiv_feed.title),
                     description: None,
                     language: None,
+                    site_url,
+                    feed_thumbnail_url: None,
                     items: parsed_items,
                 })
             }
@@ -1567,9 +1744,8 @@ mod tests {
                 &feed.id,
                 &PollBatch {
                     title: Some("Papers".to_string()),
-                    description: None,
-                    language: None,
                     items: batch_items,
+                    ..PollBatch::default()
                 },
             )
             .await
@@ -2059,6 +2235,15 @@ mod tests {
             ),
             "expected OfflineModeBlocked, got: {pdf_err}"
         );
+
+        let probe_err = FeedFetcher::probe_favicon(&fetcher, &url).await.unwrap_err();
+        assert!(
+            matches!(
+                probe_err.downcast_ref::<HttpFetchError>(),
+                Some(HttpFetchError::OfflineModeBlocked { .. })
+            ),
+            "expected OfflineModeBlocked, got: {probe_err}"
+        );
     }
 
     #[tokio::test]
@@ -2327,7 +2512,9 @@ Second paragraph.</media:description>
             }
 
             fn fetch_html(&self, url: &Url) -> impl Future<Output = Result<Option<String>>> + Send {
-                self.html_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if url.path() != "/" {
+                    self.html_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 std::future::ready(Ok(self.pages.get(url.as_str()).cloned()))
             }
         }
@@ -2523,6 +2710,481 @@ Second paragraph with a &lt; b.</summary>
             Some(
                 "<p>We prove that $x &lt; y$ and $z &gt; w$ for every Vec&lt;T&gt;.</p><p>Second paragraph with a &lt; b.</p>"
             )
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines, clippy::items_after_statements)]
+    async fn test_feed_poll_discovers_xml_html_origin_favicons_handles_proxy_304_and_cooldown() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct FaviconPollMockFetcher {
+            feeds: HashMap<String, String>,
+            html_pages: HashMap<String, String>,
+            valid_icons: std::collections::HashSet<String>,
+            probed_urls: Arc<Mutex<Vec<String>>>,
+            html_calls: Arc<AtomicUsize>,
+            send_304: Arc<AtomicBool>,
+        }
+
+        impl FeedFetcher for FaviconPollMockFetcher {
+            fn fetch_feed(&self, url: &Url) -> impl Future<Output = Result<String>> + Send {
+                let res = self
+                    .feeds
+                    .get(url.as_str())
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("missing feed {url}"));
+                std::future::ready(res)
+            }
+
+            fn fetch_feed_conditional(
+                &self,
+                url: &Url,
+                validators: FeedFetchValidators<'_>,
+            ) -> impl Future<Output = Result<ConditionalFeedFetch>> + Send {
+                if self.send_304.load(Ordering::SeqCst) && validators.etag.is_some() {
+                    return std::future::ready(Ok(ConditionalFeedFetch::NotModified));
+                }
+                let res = self
+                    .feeds
+                    .get(url.as_str())
+                    .cloned()
+                    .map(|body| ConditionalFeedFetch::Modified {
+                        body,
+                        etag: Some("\"etag-1\"".to_owned()),
+                        last_modified: None,
+                    })
+                    .ok_or_else(|| anyhow::anyhow!("missing feed {url}"));
+                std::future::ready(res)
+            }
+
+            fn fetch_html(&self, url: &Url) -> impl Future<Output = Result<Option<String>>> + Send {
+                self.html_calls.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(Ok(self.html_pages.get(url.as_str()).cloned()))
+            }
+
+            fn probe_favicon(&self, url: &Url) -> impl Future<Output = Result<bool>> + Send {
+                self.probed_urls.lock().unwrap().push(url.as_str().to_owned());
+                std::future::ready(Ok(self.valid_icons.contains(url.as_str())))
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let probed_urls = Arc::new(Mutex::new(Vec::new()));
+        let html_calls = Arc::new(AtomicUsize::new(0));
+        let send_304 = Arc::new(AtomicBool::new(false));
+
+        let xml_relative_icon = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+          <title>Relative Icon Blog</title>
+          <link>https://relico.example.com/</link>
+          <image><url>/assets/icon.ico</url><title>Rel</title><link>https://relico.example.com/</link></image>
+        </channel></rss>"#;
+
+        let xml_no_icon_http_site = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+          <title>HTTP Upgrade Blog</title>
+          <link>http://upgrade.example.com/</link>
+        </channel></rss>"#;
+
+        let xml_origin_fallback = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+          <title>Origin Fallback Blog</title>
+          <link>https://origin.example.com/</link>
+        </channel></rss>"#;
+
+        let xml_proxy_no_site = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+          <title>Proxy Only Feed</title>
+        </channel></rss>"#;
+
+        let xml_no_favicon = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+          <title>No Icon Site</title>
+          <link>https://none.example.com/</link>
+        </channel></rss>"#;
+
+        let fetcher = FaviconPollMockFetcher {
+            feeds: HashMap::from([
+                ("https://relico.example.com/rss.xml".to_owned(), xml_relative_icon.to_owned()),
+                (
+                    "https://upgrade.example.com/rss.xml".to_owned(),
+                    xml_no_icon_http_site.to_owned(),
+                ),
+                ("https://origin.example.com/rss.xml".to_owned(), xml_origin_fallback.to_owned()),
+                (
+                    "https://feeds.feedburner.com/nosite".to_owned(),
+                    xml_proxy_no_site.to_owned(),
+                ),
+                ("https://none.example.com/rss.xml".to_owned(), xml_no_favicon.to_owned()),
+            ]),
+            html_pages: HashMap::from([
+                (
+                    "http://upgrade.example.com/".to_owned(),
+                    r#"<!doctype html><html><head><link rel="icon" sizes="128x128" href="http://upgrade.example.com/brand-128.png"></head></html>"#
+                        .to_owned(),
+                ),
+                (
+                    "https://origin.example.com/".to_owned(),
+                    "<!doctype html><html><head><title>Plain</title></head></html>".to_owned(),
+                ),
+                (
+                    "https://none.example.com/".to_owned(),
+                    "<!doctype html><html><head><title>None</title></head></html>".to_owned(),
+                ),
+            ]),
+            valid_icons: std::collections::HashSet::from([
+                "https://upgrade.example.com/brand-128.png".to_owned(),
+                "https://origin.example.com/favicon.ico".to_owned(),
+            ]),
+            probed_urls: Arc::clone(&probed_urls),
+            html_calls: Arc::clone(&html_calls),
+            send_304: Arc::clone(&send_304),
+        };
+
+        // 1. Relative XML <image><url> resolves against feed_url without homepage probing
+        let rel_feed = db
+            .feeds()
+            .create(
+                FeedType::Rss,
+                &Url::parse("https://relico.example.com/rss.xml").unwrap(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        FeedIngester::poll(&db.feeds(), &rel_feed, &fetcher).await.unwrap();
+        let rel_after = db.feeds().get(&rel_feed.id).await.unwrap().unwrap();
+        assert_eq!(rel_after.site_url.as_deref(), Some("https://relico.example.com/"));
+        assert_eq!(
+            rel_after.thumbnail_url.as_deref(),
+            Some("https://relico.example.com/assets/icon.ico")
+        );
+        assert_eq!(html_calls.load(Ordering::SeqCst), 0);
+
+        // 2. HTML <link rel="icon"> with http:// is upgraded to https:// when HTTPS probe succeeds
+        let up_feed = db
+            .feeds()
+            .create(
+                FeedType::Rss,
+                &Url::parse("https://upgrade.example.com/rss.xml").unwrap(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        FeedIngester::poll(&db.feeds(), &up_feed, &fetcher).await.unwrap();
+        let up_after = db.feeds().get(&up_feed.id).await.unwrap().unwrap();
+        assert_eq!(up_after.site_url.as_deref(), Some("http://upgrade.example.com/"));
+        assert_eq!(
+            up_after.thumbnail_url.as_deref(),
+            Some("https://upgrade.example.com/brand-128.png")
+        );
+
+        // 3. Feed on proxy host without site_url must NOT probe feeds.feedburner.com
+        probed_urls.lock().unwrap().clear();
+        let proxy_feed = db
+            .feeds()
+            .create(
+                FeedType::Rss,
+                &Url::parse("https://feeds.feedburner.com/nosite").unwrap(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        FeedIngester::poll(&db.feeds(), &proxy_feed, &fetcher).await.unwrap();
+        assert!(
+            probed_urls.lock().unwrap().is_empty(),
+            "proxy host without site_url must not be probed"
+        );
+
+        // 4. Existing feed with thumbnail_url=None heals via /favicon.ico fallback even on HTTP 304
+        let cache = FeedConditionalCache::new();
+        let origin_feed = db
+            .feeds()
+            .create(
+                FeedType::Rss,
+                &Url::parse("https://origin.example.com/rss.xml").unwrap(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        // Warm cache on first poll (gets favicon), then wipe thumbnail_url to simulate an
+        // already-existing feed and send HTTP 304 on second poll.
+        FeedIngester::poll_xml_and_record_outcome_with_cache(
+            &db,
+            &fetcher,
+            &origin_feed,
+            "test",
+            false,
+            Some(&cache),
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE entries SET thumbnail_url = NULL WHERE id = ?")
+            .bind(&origin_feed.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let existing_no_icon = db.feeds().get(&origin_feed.id).await.unwrap().unwrap();
+        assert_eq!(existing_no_icon.thumbnail_url, None);
+        send_304.store(true, Ordering::SeqCst);
+        let out_304 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+            &db,
+            &fetcher,
+            &existing_no_icon,
+            "test",
+            false,
+            Some(&cache),
+        )
+        .await
+        .unwrap();
+        assert!(out_304.unchanged);
+        assert_eq!(
+            db.feeds().get(&origin_feed.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+            Some("https://origin.example.com/favicon.ico")
+        );
+
+        // 5. Negative-cache cooldown suppresses repeat homepage/favicon probes for sites with no icon
+        send_304.store(false, Ordering::SeqCst);
+        let none_feed = db
+            .feeds()
+            .create(
+                FeedType::Rss,
+                &Url::parse("https://none.example.com/rss.xml").unwrap(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let calls_before = html_calls.load(Ordering::SeqCst);
+        FeedIngester::poll_xml_and_record_outcome_with_cache(
+            &db,
+            &fetcher,
+            &none_feed,
+            "test",
+            false,
+            Some(&cache),
+        )
+        .await
+        .unwrap();
+        let calls_after_first = html_calls.load(Ordering::SeqCst);
+        assert_eq!(calls_after_first, calls_before + 1);
+        assert!(cache.favicon_cooldown().is_on_cooldown(
+            &none_feed.id,
+            none_feed.url.as_str(),
+            Some("https://none.example.com/"),
+        ));
+
+        // Second poll hits cooldown -> zero extra homepage HTML fetches!
+        let polled_none = db.feeds().get(&none_feed.id).await.unwrap().unwrap();
+        FeedIngester::poll_xml_and_record_outcome_with_cache(
+            &db,
+            &fetcher,
+            &polled_none,
+            "test",
+            false,
+            Some(&cache),
+        )
+        .await
+        .unwrap();
+        assert_eq!(html_calls.load(Ordering::SeqCst), calls_after_first);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines, clippy::items_after_statements)]
+    async fn test_poll_cooldown_edited_hlc_site_url_key_and_reserved_favicon_ico_slot() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CooldownAndSlotFetcher {
+            feeds: HashMap<String, String>,
+            html: HashMap<String, String>,
+            valid_icons: std::collections::HashSet<String>,
+            html_calls: Arc<AtomicUsize>,
+        }
+
+        impl FeedFetcher for CooldownAndSlotFetcher {
+            fn fetch_feed(&self, url: &Url) -> impl Future<Output = Result<String>> + Send {
+                let res = self
+                    .feeds
+                    .get(url.as_str())
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("missing feed {url}"));
+                std::future::ready(res)
+            }
+
+            fn fetch_html(&self, url: &Url) -> impl Future<Output = Result<Option<String>>> + Send {
+                self.html_calls.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(Ok(self.html.get(url.as_str()).cloned()))
+            }
+
+            fn probe_favicon(&self, url: &Url) -> impl Future<Output = Result<bool>> + Send {
+                std::future::ready(Ok(self.valid_icons.contains(url.as_str())))
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let html_calls = Arc::new(AtomicUsize::new(0));
+
+        // Page with 6 broken <link rel="icon"> tags — /favicon.ico MUST still get a reserved slot
+        let six_broken_links_html = r#"<!doctype html><html><head>
+            <link rel="icon" sizes="128x128" href="/broken1.png">
+            <link rel="icon" sizes="96x96" href="/broken2.png">
+            <link rel="icon" sizes="64x64" href="/broken3.png">
+            <link rel="icon" sizes="48x48" href="/broken4.png">
+            <link rel="icon" sizes="32x32" href="/broken5.png">
+            <link rel="icon" sizes="192x192" href="/broken6.png">
+        </head></html>"#;
+
+        let fetcher = CooldownAndSlotFetcher {
+            feeds: HashMap::from([
+                (
+                    "https://edited.example.com/rss.xml".to_owned(),
+                    r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Edited</title><link>https://edited.example.com/</link></channel></rss>"#.to_owned(),
+                ),
+                (
+                    "https://feeds.feedburner.com/late-site".to_owned(),
+                    r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Late Site</title></channel></rss>"#.to_owned(),
+                ),
+                (
+                    "https://manylinks.example.com/rss.xml".to_owned(),
+                    r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Many Links</title><link>https://manylinks.example.com/</link></channel></rss>"#.to_owned(),
+                ),
+            ]),
+            html: HashMap::from([
+                (
+                    "https://edited.example.com/".to_owned(),
+                    r#"<!doctype html><html><head><link rel="icon" href="/icon.png"></head></html>"#
+                        .to_owned(),
+                ),
+                (
+                    "https://realsite.example.com/".to_owned(),
+                    r#"<!doctype html><html><head><link rel="icon" href="/real.png"></head></html>"#
+                        .to_owned(),
+                ),
+                ("https://manylinks.example.com/".to_owned(), six_broken_links_html.to_owned()),
+            ]),
+            valid_icons: std::collections::HashSet::from([
+                "https://edited.example.com/icon.png".to_owned(),
+                "https://realsite.example.com/real.png".to_owned(),
+                "https://manylinks.example.com/favicon.ico".to_owned(),
+            ]),
+            html_calls: Arc::clone(&html_calls),
+        };
+
+        let cooldown = FaviconDiscoveryCooldown::new();
+
+        // 1. User-edited feed (edited_hlc set) with thumbnail_url = None must record cooldown miss
+        //    on Ok(false) so subsequent polls do NOT loop forever fetching homepage HTML!
+        let edited_feed = db
+            .feeds()
+            .create(
+                FeedType::Rss,
+                &Url::parse("https://edited.example.com/rss.xml").unwrap(),
+                Some("Edited"),
+                None,
+            )
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"UPDATE entries SET metadata_json = '{"edited_hlc":"001800000000500-0001-peer"}' WHERE id = ?"#,
+        )
+        .bind(&edited_feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let _ = FeedIngester::poll_xml_and_record_outcome_with_cooldown(
+            &db,
+            &fetcher,
+            &edited_feed,
+            "test",
+            false,
+            Some(&cooldown),
+        )
+        .await
+        .unwrap();
+        assert_eq!(db.feeds().get(&edited_feed.id).await.unwrap().unwrap().thumbnail_url, None);
+        assert_eq!(html_calls.load(Ordering::SeqCst), 1);
+
+        let edited_after_first = db.feeds().get(&edited_feed.id).await.unwrap().unwrap();
+        let _ = FeedIngester::poll_xml_and_record_outcome_with_cooldown(
+            &db,
+            &fetcher,
+            &edited_after_first,
+            "test",
+            false,
+            Some(&cooldown),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            html_calls.load(Ordering::SeqCst),
+            1,
+            "edited_hlc-blocked Ok(false) must engage cooldown and suppress repeat homepage fetches"
+        );
+
+        // 2. Cooldown is keyed on effective site_url: learning site_url later allows immediate discovery
+        let proxy_feed = db
+            .feeds()
+            .create(
+                FeedType::Rss,
+                &Url::parse("https://feeds.feedburner.com/late-site").unwrap(),
+                Some("Late Site"),
+                None,
+            )
+            .await
+            .unwrap();
+        let _ = FeedIngester::poll_xml_and_record_outcome_with_cooldown(
+            &db,
+            &fetcher,
+            &proxy_feed,
+            "test",
+            false,
+            Some(&cooldown),
+        )
+        .await
+        .unwrap();
+        assert!(cooldown.is_on_cooldown(&proxy_feed.id, proxy_feed.url.as_str(), None));
+        assert!(
+            db.feeds()
+                .set_site_url_if_missing(&proxy_feed.id, "https://realsite.example.com/")
+                .await
+                .unwrap()
+        );
+        let proxy_with_site = db.feeds().get(&proxy_feed.id).await.unwrap().unwrap();
+        let _ = FeedIngester::poll_xml_and_record_outcome_with_cooldown(
+            &db,
+            &fetcher,
+            &proxy_with_site,
+            "test",
+            false,
+            Some(&cooldown),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            db.feeds().get(&proxy_feed.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+            Some("https://realsite.example.com/real.png")
+        );
+
+        // 3. 6+ broken <link rel="icon"> tags must NOT crowd out /favicon.ico fallback
+        let many_feed = db
+            .feeds()
+            .create(
+                FeedType::Rss,
+                &Url::parse("https://manylinks.example.com/rss.xml").unwrap(),
+                Some("Many Links"),
+                None,
+            )
+            .await
+            .unwrap();
+        FeedIngester::poll(&db.feeds(), &many_feed, &fetcher).await.unwrap();
+        assert_eq!(
+            db.feeds().get(&many_feed.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+            Some("https://manylinks.example.com/favicon.ico")
         );
     }
 }

@@ -1112,3 +1112,57 @@ async fn test_progress_source_video_auto_finish_rules() {
     assert!((after.read_progress - 1.0).abs() < 1e-6);
     assert!(!after.is_finished);
 }
+
+#[tokio::test]
+async fn test_item_hydrates_feed_site_url_and_feed_thumbnail_url() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://feeds.feedburner.com/exampleblog").unwrap();
+    let feed = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &feed_url,
+            crate::db::CreateFeedParams {
+                site_url: Some("https://exampleblog.org/"),
+                title: Some("Example Blog"),
+                description: None,
+                poll_interval: 30,
+                include_shorts: false,
+                fetch_full_content: false,
+                thumbnail_url: Some("https://exampleblog.org/apple-touch-icon.png"),
+                podcast_settings: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let item_url = Url::parse("https://exampleblog.org/posts/favicon-hydration").unwrap();
+    let created = db
+        .items()
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Hydrated Post",
+            url: &item_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+
+    let fetched = db.items().get(&created.id).await.unwrap().unwrap();
+    assert_eq!(fetched.feed_site_url.as_deref(), Some("https://exampleblog.org/"));
+    assert_eq!(
+        fetched.feed_thumbnail_url.as_deref(),
+        Some("https://exampleblog.org/apple-touch-icon.png")
+    );
+
+    let listed = db.items().list(None, Some(&feed.id), None).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].feed_site_url.as_deref(), Some("https://exampleblog.org/"));
+    assert_eq!(
+        listed[0].feed_thumbnail_url.as_deref(),
+        Some("https://exampleblog.org/apple-touch-icon.png")
+    );
+}

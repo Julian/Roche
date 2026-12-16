@@ -57,6 +57,7 @@ import com.grayvines.roche.core.normalizeIsbn
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.parseMetadataJsonObject
+import com.grayvines.roche.core.resolveAndValidateFaviconUrl
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.stampEntryEditedHlc
 import com.grayvines.roche.data.boards.clearBoardDismissalsInTx
@@ -1475,7 +1476,6 @@ private suspend fun RocheDao.applyFeedUrlUpdateInTx(
         if (isYoutubeFeed) extractYoutubeFeedChannelId(source.feedUrl) else null
     val youtubeChannelId = if (isYoutubeFeed) extractYoutubeFeedChannelId(newFeedUrl) else null
     val youtubePlaylistId = if (isYoutubeFeed) extractYoutubePlaylistId(newFeedUrl) else null
-    val youtubeChannelChanged = isYoutubeFeed && youtubeChannelId != oldYoutubeChannelId
     val nextSiteUrl =
         youtubeChannelId?.let(::buildYoutubeChannelUrl)
             ?: youtubePlaylistId?.let(::buildYoutubePlaylistUrl)
@@ -1501,7 +1501,7 @@ private suspend fun RocheDao.applyFeedUrlUpdateInTx(
         nowIso = nowIso,
         hlc = hlc,
         markDirty = markDirty,
-        replaceThumbnail = youtubeChannelChanged,
+        replaceThumbnail = true,
         nextThumbnailUrl = discoveredThumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
     )
     replaceEntryIdentifier(feedId, "feed_url", feedNaturalKey(newFeedUrl))
@@ -1630,17 +1630,17 @@ internal suspend fun RocheDao.updateFeedThumbnailIfMissingInTx(
     thumbnailUrl: String,
     nowIso: String,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+    markDirty: Boolean = true,
 ): Boolean {
-    val clean = thumbnailUrl.trim()
-    val isFeed =
-        if (isHttpsUrl(clean) && isSyncablePublicUrl(clean)) {
-            getFeedSourceById(feedId) != null
-        } else {
-            false
-        }
+    val clean =
+        resolveAndValidateFaviconUrl(thumbnailUrl)?.takeIf { isHttpsUrl(it) } ?: return false
+    val isFeed = getFeedSourceById(feedId) != null
     val entry = if (isFeed) getEntryById(feedId) else null
     val canUpdate =
-        entry != null && entry.mergedIntoId == null && entry.thumbnailUrl.isNullOrBlank()
+        entry != null &&
+            entry.mergedIntoId == null &&
+            entry.thumbnailUrl.isNullOrBlank() &&
+            !isEntryUserEdited(entry.metadataJson)
     if (!canUpdate) {
         return false
     }
@@ -1650,7 +1650,27 @@ internal suspend fun RocheDao.updateFeedThumbnailIfMissingInTx(
             thumbnailUrl = clean,
             updatedAt = nowIso,
             hlc = hlc,
-            isLocalDirty = true,
+            isLocalDirty = markDirty || entry.isLocalDirty,
+        )
+    )
+    return true
+}
+
+internal suspend fun RocheDao.updateFeedSiteUrlIfMissingInTx(
+    feedId: String,
+    siteUrl: String,
+    markDirty: Boolean = true,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+): Boolean {
+    val clean = siteUrl.trim().takeIf(::isSyncablePublicUrl) ?: return false
+    val source = getFeedSourceById(feedId) ?: return false
+    if (!source.siteUrl.isNullOrBlank()) return false
+    val hlc = PersistedHlcClock.tickInTx(this, nodeId)
+    upsertFeedSource(
+        source.copy(
+            siteUrl = clean,
+            hlc = hlc,
+            isLocalDirty = markDirty || source.isLocalDirty,
         )
     )
     return true

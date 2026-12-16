@@ -567,13 +567,23 @@ details.editorial-panel[open] > summary {
   border-radius: 3px;
 }
 
+.feed-favicon.is-loaded {
+  background: light-dark(transparent, rgba(255, 255, 255, 0.9));
+  border-color: var(--rule);
+}
+
 .feed-favicon img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
+  opacity: 0;
+}
+
+.feed-favicon.is-loaded img {
+  opacity: 1;
 }
 
 .fav-tone-0 { background: var(--fav-tone-0-bg); color: var(--fav-tone-0-fg); border-color: var(--fav-tone-0-bd); }

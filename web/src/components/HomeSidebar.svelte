@@ -149,6 +149,7 @@
                 <span class="sidebar-label sidebar-feed-label">
                   <FeedFavicon
                     title={label}
+                    siteUrl={feed.site_url}
                     url={feed.url}
                     imageUrl={feed.thumbnail_url}
                     size="sm"

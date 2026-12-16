@@ -1113,8 +1113,7 @@ private fun ReaderBylineFeedChip(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         SiteFaviconBadge(
-            primaryFaviconUrl = entry.faviconUrl,
-            fallbackFaviconUrl = entry.fallbackFaviconUrl,
+            faviconCandidates = entry.faviconCandidates,
             domain = entry.displayDomain,
             title = cleanFeedTitle,
             size = 15.dp,

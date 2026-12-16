@@ -547,6 +547,7 @@ data class InboxItemRow(
     val hackerNewsId: String? = null,
     val releaseYear: Int? = null,
     val feedThumbnailUrl: String? = null,
+    val feedSiteUrl: String? = null,
 )
 
 data class ItemStateRow(

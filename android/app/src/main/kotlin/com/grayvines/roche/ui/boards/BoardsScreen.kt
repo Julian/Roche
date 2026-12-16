@@ -84,6 +84,7 @@ import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheMetaPill
+import com.grayvines.roche.ui.components.RocheMetaPillLabel
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
@@ -91,6 +92,7 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
+import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.shell.BoardsUiState
 import com.grayvines.roche.ui.shell.MainAction
@@ -1162,10 +1164,18 @@ private fun BoardStoryStatusBadgesRow(item: BoardItemView) {
                     it.isNotEmpty()
                 } ?: "In Feed"
             RocheMetaPill(
-                text = feedLabel,
                 textColor = colors.accentBlue,
                 modifier = Modifier.testTag("board_badge_feed_${item.externalId}"),
-            )
+            ) {
+                SiteFaviconBadge(
+                    faviconCandidates = item.linkedFeedFaviconCandidates,
+                    domain = item.displayDomain,
+                    title = feedLabel,
+                    feedType = item.linkedFeedType,
+                    size = 13.dp,
+                )
+                RocheMetaPillLabel(text = feedLabel, textColor = colors.accentBlue)
+            }
         }
         if (item.isFinished) {
             RocheMetaPill(

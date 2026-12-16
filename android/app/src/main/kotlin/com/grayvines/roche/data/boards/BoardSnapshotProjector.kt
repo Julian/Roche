@@ -17,6 +17,7 @@ import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
+import com.grayvines.roche.model.FeedType
 
 internal val BOARD_DEDUP_CONTAINER_KINDS =
     setOf("publication", "podcast", "channel", "collection", "artist")
@@ -57,6 +58,10 @@ internal data class BoardDedupKey(
 internal data class BoardLinkedFeedMeta(
     val feedId: String,
     val feedTitle: String,
+    val feedThumbnailUrl: String? = null,
+    val feedSiteUrl: String? = null,
+    val feedUrl: String? = null,
+    val feedType: FeedType? = null,
 )
 
 internal data class BoardDedupLookup(
@@ -310,6 +315,26 @@ private suspend fun loadScopedFeedMetaMap(
     val feedSources = dao.getAllFeedSources()
     if (feedSources.isEmpty()) return emptyMap()
     val feedSourcesById = feedSources.associateBy { it.collectionId }
+    val entryTitlesById = loadMissingFeedEntryTitles(dao, feedSources)
+    val bestMemberByOwner =
+        resolveEarliestFeedMembershipByOwner(dao, entryIds, feedSourcesById, redirects)
+    val matchedFeedIds = bestMemberByOwner.values.map { it.second }.distinct()
+    val feedThumbnailsById = loadFeedThumbnailsById(dao, matchedFeedIds)
+    return bestMemberByOwner.mapValues { (_, pair) ->
+        val feedId = pair.second
+        buildBoardLinkedFeedMeta(
+            feedId = feedId,
+            source = feedSourcesById[feedId],
+            fallbackEntryTitle = entryTitlesById[feedId],
+            thumbnailUrl = feedThumbnailsById[feedId],
+        )
+    }
+}
+
+private suspend fun loadMissingFeedEntryTitles(
+    dao: RocheDao,
+    feedSources: List<com.grayvines.roche.data.local.FeedSourceEntity>,
+): Map<String, String> {
     val feedIdsNeedingTitle =
         feedSources
             .filter { source ->
@@ -317,15 +342,19 @@ private suspend fun loadScopedFeedMetaMap(
                 raw.isNullOrEmpty() || isUrlPlaceholderFeedTitle(raw, source.feedUrl)
             }
             .map { it.collectionId }
-    val entryTitlesById =
-        if (feedIdsNeedingTitle.isEmpty()) {
-            emptyMap()
-        } else {
-            feedIdsNeedingTitle
-                .chunked(BOARD_DEDUP_CHUNK_SIZE)
-                .flatMap { dao.getEntryTitlesByIds(it) }
-                .associate { it.id to it.title }
-        }
+    if (feedIdsNeedingTitle.isEmpty()) return emptyMap()
+    return feedIdsNeedingTitle
+        .chunked(BOARD_DEDUP_CHUNK_SIZE)
+        .flatMap { dao.getEntryTitlesByIds(it) }
+        .associate { it.id to it.title }
+}
+
+private suspend fun resolveEarliestFeedMembershipByOwner(
+    dao: RocheDao,
+    entryIds: List<String>,
+    feedSourcesById: Map<String, com.grayvines.roche.data.local.FeedSourceEntity>,
+    redirects: MergeRedirectIndex,
+): Map<String, Pair<String, String>> {
     val bestMemberByOwner = HashMap<String, Pair<String, String>>()
     for (chunk in entryIds.chunked(BOARD_DEDUP_CHUNK_SIZE)) {
         for (member in dao.getMembershipsByEntryIds(chunk)) {
@@ -338,19 +367,42 @@ private suspend fun loadScopedFeedMetaMap(
             }
         }
     }
-    return bestMemberByOwner.mapValues { (_, pair) ->
-        val feedId = pair.second
-        val source = feedSourcesById[feedId]
-        val cleanSourceTitle =
-            source?.feedTitle?.trim()?.takeIf {
-                it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, source.feedUrl)
-            }
-        val title =
-            cleanSourceTitle
-                ?: entryTitlesById[feedId]?.trim()?.takeIf { it.isNotEmpty() }
-                ?: source?.feedUrl.orEmpty()
-        BoardLinkedFeedMeta(feedId = feedId, feedTitle = title)
-    }
+    return bestMemberByOwner
+}
+
+private suspend fun loadFeedThumbnailsById(
+    dao: RocheDao,
+    feedIds: List<String>,
+): Map<String, String?> {
+    if (feedIds.isEmpty()) return emptyMap()
+    return feedIds
+        .chunked(BOARD_DEDUP_CHUNK_SIZE)
+        .flatMap { dao.getEntryThumbnailsByIds(it) }
+        .associate { it.id to it.thumbnailUrl?.takeIf(String::isNotBlank) }
+}
+
+private fun buildBoardLinkedFeedMeta(
+    feedId: String,
+    source: com.grayvines.roche.data.local.FeedSourceEntity?,
+    fallbackEntryTitle: String?,
+    thumbnailUrl: String?,
+): BoardLinkedFeedMeta {
+    val cleanSourceTitle =
+        source?.feedTitle?.trim()?.takeIf {
+            it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, source.feedUrl)
+        }
+    val title =
+        cleanSourceTitle
+            ?: fallbackEntryTitle?.trim()?.takeIf { it.isNotEmpty() }
+            ?: source?.feedUrl.orEmpty()
+    return BoardLinkedFeedMeta(
+        feedId = feedId,
+        feedTitle = title,
+        feedThumbnailUrl = thumbnailUrl,
+        feedSiteUrl = source?.siteUrl?.takeIf(String::isNotBlank),
+        feedUrl = source?.feedUrl?.takeIf(String::isNotBlank),
+        feedType = source?.sourceType?.let(FeedType::fromWireValue),
+    )
 }
 
 private suspend fun queryScopedIdentifiers(
@@ -549,6 +601,10 @@ internal fun projectBoardItemView(
         isFinished = linkedId != null && linkedId in dedup.finishedEntryIds,
         linkedFeedId = linkedFeed?.feedId,
         linkedFeedTitle = linkedFeed?.feedTitle,
+        linkedFeedThumbnailUrl = linkedFeed?.feedThumbnailUrl,
+        linkedFeedSiteUrl = linkedFeed?.feedSiteUrl,
+        linkedFeedUrl = linkedFeed?.feedUrl,
+        linkedFeedType = linkedFeed?.feedType,
         linkedInboxState = linkedId?.let { dedup.inboxStateByEntryId[it] },
         linkedReadProgress = linkedId?.let { dedup.readProgressByEntryId[it] } ?: 0.0,
         isDismissedInFeed = dedup.isDismissedInFeed(linkedId),
@@ -591,6 +647,10 @@ internal fun projectBoardCandidateView(
         isFinished = linkedId != null && linkedId in dedup.finishedEntryIds,
         linkedFeedId = linkedFeed?.feedId,
         linkedFeedTitle = linkedFeed?.feedTitle,
+        linkedFeedThumbnailUrl = linkedFeed?.feedThumbnailUrl,
+        linkedFeedSiteUrl = linkedFeed?.feedSiteUrl,
+        linkedFeedUrl = linkedFeed?.feedUrl,
+        linkedFeedType = linkedFeed?.feedType,
         linkedInboxState = linkedId?.let { dedup.inboxStateByEntryId[it] },
         linkedReadProgress = linkedId?.let { dedup.readProgressByEntryId[it] } ?: 0.0,
         isDismissedInFeed = dedup.isDismissedInFeed(linkedId),

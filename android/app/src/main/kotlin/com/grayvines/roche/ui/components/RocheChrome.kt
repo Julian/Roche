@@ -292,6 +292,7 @@ fun RocheTopHeader(
     subtitle: String? = null,
     badgeText: String? = null,
     navigationAction: (@Composable () -> Unit)? = null,
+    titleLeadingContent: (@Composable () -> Unit)? = null,
     titleTrailingAction: (@Composable () -> Unit)? = null,
     content: (@Composable RowScope.() -> Unit)? = null,
 ) {
@@ -311,6 +312,7 @@ fun RocheTopHeader(
                 subtitle = subtitle,
                 badgeText = badgeText,
                 modifier = Modifier.weight(1f, fill = false),
+                content = titleLeadingContent,
             )
             titleTrailingAction?.invoke()
         }
@@ -330,6 +332,7 @@ private fun TopHeaderTitleCluster(
     subtitle: String?,
     badgeText: String?,
     modifier: Modifier = Modifier,
+    content: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
@@ -338,6 +341,7 @@ private fun TopHeaderTitleCluster(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier,
     ) {
+        content?.invoke()
         Text(
             text = title,
             color = colors.textPrimary,

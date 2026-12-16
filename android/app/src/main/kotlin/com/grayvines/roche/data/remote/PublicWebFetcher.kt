@@ -3,6 +3,7 @@ package com.grayvines.roche.data.remote
 import com.grayvines.roche.core.EXTERNAL_BROWSER_USER_AGENT
 import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
 import com.grayvines.roche.core.hasPdfMagicHeader
+import com.grayvines.roche.core.isValidRasterFaviconResponse
 import com.grayvines.roche.core.isYoutubeFeedUrl
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.runCatchingIgnoring
@@ -192,6 +193,41 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
     }
         .getOrNull()
 
+    internal suspend fun probeRasterFavicon(faviconUrl: String): Boolean = runSuspendCatching {
+        val trimmed = faviconUrl.trim()
+        PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
+        val response =
+            transport.execute(
+                HttpRequest(
+                    method = METHOD_GET_PUBLIC,
+                    url = trimmed,
+                    headers =
+                        mapOf(
+                            HEADER_USER_AGENT to EXTERNAL_BROWSER_USER_AGENT,
+                            HEADER_ACCEPT to PUBLIC_IMAGE_ACCEPT,
+                        ),
+                    expectBinary = true,
+                    requirePublicIp = true,
+                    maxResponseBytes = FAVICON_SNIFF_BYTES,
+                    truncateToMaxResponseBytes = true,
+                )
+            )
+        if (response.statusCode !in HTTP_OK_START..HTTP_OK_END) {
+            false
+        } else {
+            val contentType = response.headerValue(HEADER_CONTENT_TYPE_PUBLIC)
+            val bytes = response.bodyBytes ?: response.body.toByteArray(Charsets.ISO_8859_1)
+            val prefix =
+                if (bytes.size > FAVICON_SNIFF_BYTES) {
+                    bytes.copyOfRange(0, FAVICON_SNIFF_BYTES)
+                } else {
+                    bytes
+                }
+            isValidRasterFaviconResponse(contentType, prefix)
+        }
+    }
+        .getOrDefault(false)
+
     internal suspend fun fetchPdfBytes(
         pdfUrl: String,
         maxBytes: Int = MAX_PUBLIC_PDF_BYTES,
@@ -300,7 +336,10 @@ internal fun isAllowedImageContentType(rawHeader: String?): Boolean {
         mime.isEmpty() -> true
         mime == "image/svg+xml" -> false
         mime.startsWith("image/") -> true
-        mime == "application/octet-stream" || mime == "binary/octet-stream" -> true
+        mime == "application/ico" ||
+            mime == "application/x-ico" ||
+            mime == "application/octet-stream" ||
+            mime == "binary/octet-stream" -> true
         else -> false
     }
 }
@@ -333,6 +372,7 @@ private const val YOUTUBE_HTTPS_PORT = 443
 private const val YOUTUBE_BROWSE_PATH = "/youtubei/v1/browse"
 private const val HEADER_COOKIE = "Cookie"
 internal const val YOUTUBE_CONSENT_COOKIE = "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg"
+internal const val FAVICON_SNIFF_BYTES = 4_096
 private const val MARKUP_PREFIX_SCAN_BYTES = 64
 private const val METHOD_GET_PUBLIC = "GET"
 private const val METHOD_POST_PUBLIC = "POST"

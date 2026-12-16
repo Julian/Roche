@@ -20,6 +20,7 @@
     formatClockDuration,
     formatDuration,
     formatShortDate,
+    resolveItemAudioArtworkUrl,
     returnToReaderBackLabel,
     safeHttpHref,
     safeLocalReturnTo,
@@ -271,7 +272,12 @@
     data?.video_media_id ? endpoints.media.url(data.video_media_id) : directVideoUrl,
   );
   let videoPoster = $derived(
-    safeHttpHref(data?.detail.thumbnail_url ?? data?.feed?.thumbnail_url ?? null),
+    resolveItemAudioArtworkUrl(
+      data?.detail.thumbnail_url,
+      data?.feed?.thumbnail_url,
+      data?.detail.entry_kind,
+      data?.feed?.feed_type,
+    ),
   );
   let isVideoPodcast = $derived(
     Boolean(data && videoSrc && data.detail.entry_kind === 'podcast_episode'),
@@ -783,7 +789,12 @@
       titleHtml: data.title_html,
       feed: feedLabelText ?? (detailFeedTitle || null),
       audioUrl: data.detail.audio_url,
-      artworkUrl: data.detail.thumbnail_url ?? data.feed?.thumbnail_url ?? null,
+      artworkUrl: resolveItemAudioArtworkUrl(
+        data.detail.thumbnail_url,
+        data.feed?.thumbnail_url,
+        data.detail.entry_kind,
+        data.feed?.feed_type,
+      ),
       progress: data.detail.read_progress,
       durationSeconds: data.detail.duration,
       isFinished,
@@ -1141,7 +1152,9 @@
         >
           <FeedFavicon
             title={feedLabelText}
+            siteUrl={data.feed.site_url}
             url={data.feed.url}
+            itemUrl={data.detail.url}
             imageUrl={data.feed.thumbnail_url}
             size="sm"
           />

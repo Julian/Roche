@@ -148,6 +148,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
             id: deterministic_feed_id(feed_url.as_str()),
             feed_type: FeedType::Rss,
             url: feed_url,
+            site_url: None,
             title: Some(format!("Feed {idx}")),
             description: None,
             thumbnail_url: None,
@@ -187,6 +188,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
             id: deterministic_feed_id(feed_url.as_str()),
             feed_type: FeedType::Rss,
             url: feed_url,
+            site_url: None,
             title: Some(format!("Feed {idx}")),
             description: None,
             thumbnail_url: None,
@@ -218,6 +220,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
         id: deterministic_feed_id(blocked_url.as_str()),
         feed_type: FeedType::Rss,
         url: blocked_url,
+        site_url: None,
         title: Some("Blocked".to_string()),
         description: None,
         thumbnail_url: None,
@@ -254,6 +257,8 @@ async fn test_peer_sync_merges_without_duplication_and_respects_tombstones() {
                 title: Some("Example".to_string()),
                 description: None,
                 language: None,
+                site_url: None,
+                feed_thumbnail_url: None,
                 items: vec![
                     PollItemCandidate {
                         title: "Post 1".to_string(),
@@ -643,6 +648,8 @@ async fn test_sync_seq_delta_and_multipage_content_html() {
                 title: Some("Subsec".to_string()),
                 description: None,
                 language: None,
+                site_url: None,
+                feed_thumbnail_url: None,
                 items: batch_items,
             },
         )
@@ -835,6 +842,8 @@ async fn test_sync_seq_pagination_and_pruned_cursor_reset() {
                 title: Some("Delta Cap".to_string()),
                 description: None,
                 language: None,
+                site_url: None,
+                feed_thumbnail_url: None,
                 items: batch_items,
             },
         )
@@ -2960,6 +2969,7 @@ fn test_exponential_backoff_cap_and_cross_peer_rescue_prevents_ping_pong() {
         id: deterministic_feed_id(url.as_str()),
         feed_type: FeedType::Rss,
         url: url.clone(),
+        site_url: None,
         title: Some("Broken".to_owned()),
         description: None,
         thumbnail_url: None,
@@ -9215,4 +9225,413 @@ async fn test_outbound_sync_and_anti_entropy_exclude_private_feeds_and_pure_item
     let expected_digest = compute_collection_memberships_digest(&expected_pairs);
     assert_eq!(snapshot.digest, expected_digest);
     assert_eq!(list_resp.collection_memberships_digest.as_deref(), Some(expected_digest.as_str()));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_peer_sync_feed_site_url_and_favicon_roundtrip_legacy_preservation_and_ssrf_stripping()
+{
+    let peer_a = Db::connect("sqlite::memory:").await.unwrap();
+    let peer_b = Db::connect("sqlite::memory:").await.unwrap();
+
+    // 1. Peer A creates a feed with site_url + .ico favicon and syncs to Peer B
+    let feed_url = Url::parse("https://feeds.feedburner.com/syncblog").unwrap();
+    let feed = peer_a
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &feed_url,
+            crate::db::CreateFeedParams {
+                site_url: Some("https://syncblog.example.com/"),
+                title: Some("Sync Blog"),
+                description: None,
+                poll_interval: 30,
+                include_shorts: false,
+                fetch_full_content: false,
+                thumbnail_url: Some("https://syncblog.example.com/favicon.ico"),
+                podcast_settings: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let (delta1, _) = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let feed_rec = delta1.entries.iter().find(|e| e.id == feed.id).expect("synced feed");
+    assert_eq!(
+        feed_rec.feed_source.as_ref().and_then(|fs| fs.site_url.as_deref()),
+        Some("https://syncblog.example.com/")
+    );
+    assert_eq!(feed_rec.thumbnail_url.as_deref(), Some("https://syncblog.example.com/favicon.ico"));
+
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: 0,
+            entries: delta1.entries.clone(),
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let b_feed = peer_b.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(b_feed.site_url.as_deref(), Some("https://syncblog.example.com/"));
+    assert_eq!(b_feed.thumbnail_url.as_deref(), Some("https://syncblog.example.com/favicon.ico"));
+
+    // 2. Updating thumbnail_url via set_thumbnail_url (advances entries.hlc without advancing
+    //    feed_sources.hlc) must propagate the new .svg icon to Peer B!
+    assert!(
+        peer_a
+            .feeds()
+            .set_thumbnail_url(&feed.id, "https://syncblog.example.com/logo.svg", true)
+            .await
+            .unwrap()
+    );
+    let (delta2, _) = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: delta1.sync_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: 0,
+            entries: delta2.entries,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let b_after_thumb = peer_b.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(
+        b_after_thumb.thumbnail_url.as_deref(),
+        Some("https://syncblog.example.com/logo.svg")
+    );
+
+    // 3. Legacy peer with a newer feed_sources.hlc that omits `site_url: None` preserves local site_url
+    let mut legacy_entry = feed_rec.clone();
+    legacy_entry.hlc = "999999999999999-0001-legacy-peer".to_owned();
+    if let Some(ref mut fs) = legacy_entry.feed_source {
+        fs.site_url = None;
+        fs.poll_interval = 45;
+        fs.hlc = "999999999999999-0001-legacy-peer".to_owned();
+    }
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "legacy-peer".to_owned(),
+            since_seq: 0,
+            entries: vec![legacy_entry],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let b_after_legacy = peer_b.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(b_after_legacy.poll_interval, 45);
+    assert_eq!(
+        b_after_legacy.site_url.as_deref(),
+        Some("https://syncblog.example.com/"),
+        "legacy peer omitting site_url must not erase local site_url"
+    );
+
+    // 4. Changing feed_url via sync clears stale site_url when incoming omits it
+    let mut moved_entry = feed_rec.clone();
+    moved_entry.hlc = "999999999999999-0002-peer-a".to_owned();
+    moved_entry.thumbnail_url = None;
+    if let Some(ref mut fs) = moved_entry.feed_source {
+        fs.feed_url = "https://newblog.example.org/rss.xml".to_owned();
+        fs.site_url = None;
+        fs.hlc = "999999999999999-0002-peer-a".to_owned();
+    }
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: 0,
+            entries: vec![moved_entry],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let b_moved = peer_b.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(b_moved.url.as_str(), "https://newblog.example.org/rss.xml");
+    assert_eq!(b_moved.site_url, None, "stale site_url must clear on feed_url change");
+    assert_eq!(b_moved.thumbnail_url, None, "stale thumbnail_url must clear on feed_url change");
+
+    // 5. Ingress sync sanitization strips private site_url and emoji/tracker feed thumbnail_url
+    let svc = crate::service::RocheService::new(
+        peer_b.clone(),
+        crate::ingest::OfflineFeedFetcher,
+        crate::config::Config::default(),
+    );
+    let mut hostile_entry = feed_rec.clone();
+    hostile_entry.id = "hostile-feed-1".to_owned();
+    hostile_entry.thumbnail_url =
+        Some("https://s.w.org/images/core/emoji/14.0.0/72x72/1f600.png".to_owned());
+    hostile_entry.hlc = "001795463000001-0001-hostile".to_owned();
+    if let Some(ref mut fs) = hostile_entry.feed_source {
+        fs.feed_url = "https://cleanhost.example.com/feed.xml".to_owned();
+        fs.site_url = Some("http://127.0.0.1:8080/internal".to_owned());
+        fs.hlc = "001795463000001-0001-hostile".to_owned();
+    }
+    let _ = svc
+        .sync()
+        .peer_sync(PeerSyncRequest {
+            peer_id: "hostile-peer".to_owned(),
+            since_seq: 0,
+            entries: vec![hostile_entry],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let sanitized = peer_b
+        .feeds()
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.url.as_str() == "https://cleanhost.example.com/feed.xml")
+        .expect("public feed imported");
+    assert_eq!(sanitized.site_url, None, "private site_url must be stripped on sync ingress");
+    assert_eq!(
+        sanitized.thumbnail_url, None,
+        "emoji/tracking thumbnail_url must be stripped on sync ingress"
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_peer_sync_feed_thumbnail_crdt_convergence_and_edited_hlc_clear_protection() {
+    let peer_a = Db::connect("sqlite::memory:").await.unwrap();
+    let peer_b = Db::connect("sqlite::memory:").await.unwrap();
+
+    let feed_url = Url::parse("https://crdtblog.example.com/rss.xml").unwrap();
+    let base_feed = peer_a
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &feed_url,
+            crate::db::CreateFeedParams {
+                site_url: Some("https://crdtblog.example.com/"),
+                title: Some("CRDT Blog"),
+                description: None,
+                poll_interval: 30,
+                include_shorts: false,
+                fetch_full_content: false,
+                thumbnail_url: Some("https://crdtblog.example.com/old.ico"),
+                podcast_settings: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Stamp deterministic baseline T1..T3 within valid non-future HLC bounds
+    let base_ms = chrono::Utc::now().timestamp_millis() - 10_000;
+    let hlc_t1 = format!("{:015}-0001-peer-a", base_ms + 100);
+    let hlc_t2 = format!("{:015}-0001-peer-a", base_ms + 200);
+    let hlc_t3 = format!("{:015}-0001-peer-b", base_ms + 300);
+    sqlx::query("UPDATE entries SET hlc = ? WHERE id = ?")
+        .bind(&hlc_t1)
+        .bind(&base_feed.id)
+        .execute(peer_a.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE feed_sources SET hlc = ? WHERE collection_id = ?")
+        .bind(&hlc_t1)
+        .bind(&base_feed.id)
+        .execute(peer_a.pool())
+        .await
+        .unwrap();
+
+    let (init_delta, _) = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: 0,
+            entries: init_delta.entries,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    // 1. Concurrent updates:
+    //    - Peer A updates thumbnail_url at T2 (entries.hlc = T2, feed_sources.hlc = T1)
+    //    - Peer B updates poll_interval = 60 at T3 (feed_sources.hlc = T3, entries.hlc = T1, old.ico)
+    sqlx::query("UPDATE entries SET thumbnail_url = ?, hlc = ? WHERE id = ?")
+        .bind("https://crdtblog.example.com/new.png")
+        .bind(&hlc_t2)
+        .bind(&base_feed.id)
+        .execute(peer_a.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE feed_sources SET poll_interval = 60, hlc = ? WHERE collection_id = ?")
+        .bind(&hlc_t3)
+        .bind(&base_feed.id)
+        .execute(peer_b.pool())
+        .await
+        .unwrap();
+
+    let (delta_a, _) = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let (delta_b, _) = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    // Cross-merge in BOTH orders: B -> A and A -> B
+    let _ = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: 0,
+            entries: delta_b.entries,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: 0,
+            entries: delta_a.entries,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    let final_a = peer_a.feeds().get(&base_feed.id).await.unwrap().unwrap();
+    let final_b = peer_b.feeds().get(&base_feed.id).await.unwrap().unwrap();
+    assert_eq!(final_a.poll_interval, 60);
+    assert_eq!(final_b.poll_interval, 60);
+    assert_eq!(
+        final_a.thumbnail_url.as_deref(),
+        Some("https://crdtblog.example.com/new.png"),
+        "newer feed config HLC must not clobber newer entry thumbnail_url"
+    );
+    assert_eq!(final_b.thumbnail_url, final_a.thumbnail_url);
+
+    let entry_hlc_a: String = sqlx::query_scalar("SELECT hlc FROM entries WHERE id = ?")
+        .bind(&base_feed.id)
+        .fetch_one(peer_a.pool())
+        .await
+        .unwrap();
+    let entry_hlc_b: String = sqlx::query_scalar("SELECT hlc FROM entries WHERE id = ?")
+        .bind(&base_feed.id)
+        .fetch_one(peer_b.pool())
+        .await
+        .unwrap();
+    assert_eq!(entry_hlc_a, hlc_t2);
+    assert_eq!(entry_hlc_b, hlc_t2);
+
+    // 2. Explicit user clear (thumbnail_url = NULL, edited_hlc = T5) propagates and is protected
+    //    from unedited or older-edited incoming records carrying a stale icon!
+    let hlc_t4 = format!("{:015}-0001-peer-b", base_ms + 400);
+    let hlc_t5 = format!("{:015}-0001-peer-a", base_ms + 500);
+    let hlc_t6 = format!("{:015}-0001-peer-c", base_ms + 600);
+    sqlx::query("UPDATE entries SET thumbnail_url = NULL, metadata_json = ?, hlc = ? WHERE id = ?")
+        .bind(format!(r#"{{"edited_hlc":"{hlc_t5}"}}"#))
+        .bind(&hlc_t5)
+        .bind(&base_feed.id)
+        .execute(peer_a.pool())
+        .await
+        .unwrap();
+
+    let (clear_delta, _) = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: 0,
+            entries: clear_delta.entries.clone(),
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(peer_b.feeds().get(&base_feed.id).await.unwrap().unwrap().thumbnail_url, None);
+
+    // Unedited incoming record with even newer HLC T6 must NOT restore cleared thumbnail
+    let mut unedited_resurrect =
+        clear_delta.entries.iter().find(|e| e.id == base_feed.id).cloned().unwrap();
+    unedited_resurrect.thumbnail_url =
+        Some("https://crdtblog.example.com/resurrected.png".to_owned());
+    unedited_resurrect.metadata = None;
+    unedited_resurrect.hlc.clone_from(&hlc_t6);
+    if let Some(ref mut fs) = unedited_resurrect.feed_source {
+        fs.hlc.clone_from(&hlc_t6);
+    }
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-c".to_owned(),
+            since_seq: 0,
+            entries: vec![unedited_resurrect.clone()],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        peer_b.feeds().get(&base_feed.id).await.unwrap().unwrap().thumbnail_url,
+        None,
+        "unedited sync record must not restore user-cleared feed thumbnail"
+    );
+
+    // Older explicit edit (edited_hlc = T4 < T5) must ALSO NOT restore cleared thumbnail
+    let mut older_edit = unedited_resurrect;
+    older_edit.metadata = Some(serde_json::json!({ "edited_hlc": hlc_t4 }));
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b-old".to_owned(),
+            since_seq: 0,
+            entries: vec![older_edit],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        peer_b.feeds().get(&base_feed.id).await.unwrap().unwrap().thumbnail_url,
+        None,
+        "older edited_hlc must not overwrite newer user clear"
+    );
 }

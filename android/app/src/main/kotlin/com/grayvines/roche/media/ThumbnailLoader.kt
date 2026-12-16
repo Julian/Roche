@@ -105,6 +105,8 @@ internal constructor(
             }
 
     private val failedKeys = ConcurrentHashMap<String, Long>()
+    private val resolvedFaviconWinners: LruCache<List<String>, String> =
+        LruCache(MAX_FAVICON_WINNERS)
     private val loadPermits = Semaphore(ThumbnailLoader.MAX_CONCURRENT_LOADS)
 
     fun getCached(mediaId: String): T? {
@@ -123,6 +125,11 @@ internal constructor(
         val cleanId = faviconUrl.trim()
         if (cleanId.isBlank()) return null
         return faviconCache[cleanId]
+    }
+
+    internal fun getCachedFavicon(candidates: List<String>): T? {
+        val clean = normalizeFaviconCandidates(candidates)
+        return if (clean.isEmpty()) null else getCachedFaviconNormalized(clean)
     }
 
     fun clearFailedKey(key: String) {
@@ -180,6 +187,53 @@ internal constructor(
                     decodeFile = faviconFileDecoder,
                 )
             }
+    }
+
+    internal suspend fun loadFavicon(candidates: List<String>): T? {
+        val clean = normalizeFaviconCandidates(candidates)
+        if (clean.isEmpty()) return null
+        val cached = getCachedFaviconNormalized(clean)
+        if (cached != null) return cached
+        val prevWinner = resolvedFaviconWinners[clean]
+        val fromPrevWinner = prevWinner?.let { reloadCachedFaviconWinner(clean, it) }
+        return fromPrevWinner ?: loadFirstWorkingFaviconCandidate(clean, skipUrl = prevWinner)
+    }
+
+    private fun getCachedFaviconNormalized(clean: List<String>): T? {
+        val winnerHit = resolvedFaviconWinners[clean]?.let { faviconCache[it] }
+        if (winnerHit != null) return winnerHit
+        val eligible = clean.takeWhile { faviconCache[it] != null || isRecentlyFailed(it) }
+        val hitUrl = eligible.firstOrNull { faviconCache[it] != null }
+        return hitUrl?.let { url ->
+            rememberFaviconWinner(clean, url)
+            faviconCache[url]
+        }
+    }
+
+    private suspend fun reloadCachedFaviconWinner(clean: List<String>, winnerUrl: String): T? {
+        val reloaded = loadFavicon(winnerUrl)
+        if (reloaded == null && resolvedFaviconWinners[clean] == winnerUrl) {
+            resolvedFaviconWinners.remove(clean)
+        }
+        return reloaded
+    }
+
+    private suspend fun loadFirstWorkingFaviconCandidate(
+        clean: List<String>,
+        skipUrl: String?,
+    ): T? {
+        for (candidate in clean.filter { it != skipUrl }) {
+            val loaded = loadFavicon(candidate)
+            if (loaded != null) {
+                rememberFaviconWinner(clean, candidate)
+                return loaded
+            }
+        }
+        return null
+    }
+
+    private fun rememberFaviconWinner(candidates: List<String>, winnerUrl: String) {
+        resolvedFaviconWinners.put(candidates, winnerUrl)
     }
 
     private suspend fun loadOrFetchImage(
@@ -379,8 +433,12 @@ internal constructor(
         private const val MAX_IMAGE_CACHE_KIB = 32 * 1024
         private const val MAX_FAVICON_CACHE_KIB = 4 * 1024
         private const val MAX_FAILED_THUMBNAILS = 256
+        private const val MAX_FAVICON_WINNERS = 1_024
     }
 }
+
+internal fun normalizeFaviconCandidates(candidates: List<String>): List<String> =
+    candidates.mapNotNull { it.trim().takeIf(::isHttpsUrl) }.distinct()
 
 internal fun createBitmapDecoders(decoder: (ByteArray) -> Bitmap?): ImageDecoders<Bitmap> =
     if (decoder === ::decodeBitmapBytes) {

@@ -68,6 +68,8 @@ import com.grayvines.roche.data.local.updateFeedActiveGraph
 import com.grayvines.roche.data.local.updateFeedFullContentGraph
 import com.grayvines.roche.data.local.updateFeedIncludeShortsGraph
 import com.grayvines.roche.data.local.updateFeedPodcastSettingsGraph
+import com.grayvines.roche.data.local.updateFeedSiteUrlIfMissingInTx
+import com.grayvines.roche.data.local.updateFeedThumbnailIfMissingInTx
 import com.grayvines.roche.data.local.updateFeedTitleGraph
 import com.grayvines.roche.data.local.updateFeedTypeGraph
 import com.grayvines.roche.data.local.updateFeedUrlGraph
@@ -547,6 +549,7 @@ internal constructor(
                         titleOverride = titleOverride?.trim()?.takeIf { it.isNotBlank() },
                         prefetchedBatch = discovered.prefetchedBatch,
                         discoveredSiteTitle = discovered.siteTitle,
+                        discoveredSiteUrl = discovered.siteUrl,
                         discoveredThumbnailUrl = discovered.thumbnailUrl,
                         requestedFeedType = feedType,
                     )
@@ -646,6 +649,7 @@ internal constructor(
         titleOverride: String?,
         prefetchedBatch: ParsedFeedBatch? = null,
         discoveredSiteTitle: String? = null,
+        discoveredSiteUrl: String? = null,
         discoveredThumbnailUrl: String? = null,
         requestedFeedType: FeedType? = null,
     ): String {
@@ -668,6 +672,7 @@ internal constructor(
                 nodeId = nodeId,
                 hasPrefetchedBatch = prefetchedBatch != null,
                 requestedFeedType = requestedFeedType,
+                discoveredSiteUrl = discoveredSiteUrl,
                 discoveredThumbnailUrl = discoveredThumbnailUrl,
             )
         val subscribedEntity = prepared.first ?: return prepared.second
@@ -1208,6 +1213,7 @@ internal suspend fun upsertOrUnarchiveFeedLocked(
     nodeId: String,
     hasPrefetchedBatch: Boolean,
     requestedFeedType: FeedType? = null,
+    discoveredSiteUrl: String? = null,
     discoveredThumbnailUrl: String? = null,
 ): Pair<FeedRow?, String> = database.inWriteTx {
     val dao = database.dao()
@@ -1223,6 +1229,8 @@ internal suspend fun upsertOrUnarchiveFeedLocked(
             requestedFeedType = requestedFeedType,
             nodeId = nodeId,
             hasPrefetchedBatch = hasPrefetchedBatch,
+            discoveredSiteUrl = discoveredSiteUrl,
+            discoveredThumbnailUrl = discoveredThumbnailUrl,
         )
     } else {
         val entity =
@@ -1237,6 +1245,7 @@ internal suspend fun upsertOrUnarchiveFeedLocked(
                 requestedFeedType = requestedFeedType,
                 isPublic = isPublic,
                 nodeId = nodeId,
+                discoveredSiteUrl = discoveredSiteUrl,
                 discoveredThumbnailUrl = discoveredThumbnailUrl,
             )
         val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
@@ -1343,14 +1352,16 @@ private suspend fun buildActiveSubscriptionFeedRow(
     requestedFeedType: FeedType?,
     isPublic: Boolean,
     nodeId: String,
+    discoveredSiteUrl: String? = null,
     discoveredThumbnailUrl: String? = null,
 ): FeedRow {
+    val cleanSiteUrl = discoveredSiteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
     if (existingLocal == null) {
         return FeedRow(
             id = newFeedId,
             title = fallbackTitle,
             url = canonicalUrl,
-            siteUrl = null,
+            siteUrl = cleanSiteUrl,
             feedType = resolvedNewType,
             lastPolled = null,
             thumbnailUrl = discoveredThumbnailUrl,
@@ -1373,6 +1384,7 @@ private suspend fun buildActiveSubscriptionFeedRow(
         )
     return existingLocal.copy(
         title = resolvedTitle,
+        siteUrl = existingLocal.siteUrl?.takeIf { it.isNotBlank() } ?: cleanSiteUrl,
         feedType = nextFeedType,
         isActive = true,
         thumbnailUrl = existingLocal.thumbnailUrl ?: discoveredThumbnailUrl,
@@ -1396,6 +1408,8 @@ private suspend fun reactivateArchivedFeedLocked(
     requestedFeedType: FeedType?,
     nodeId: String,
     hasPrefetchedBatch: Boolean,
+    discoveredSiteUrl: String? = null,
+    discoveredThumbnailUrl: String? = null,
 ): Pair<FeedRow?, String> {
     val syncable = isSyncablePublicUrl(existingLocal.url)
     dao.updateFeedActiveGraph(
@@ -1427,13 +1441,59 @@ private suspend fun reactivateArchivedFeedLocked(
             markDirty = syncable,
             nodeId = nodeId,
         )
+    val (filledSiteUrl, filledThumb) =
+        backfillReactivatedFeedSiteAndThumbInTx(
+            dao = dao,
+            existingLocal = existingLocal,
+            discoveredSiteUrl = discoveredSiteUrl,
+            discoveredThumbnailUrl = discoveredThumbnailUrl,
+            syncable = syncable,
+            nodeId = nodeId,
+        )
     val entityToPoll =
         if (hasPrefetchedBatch) {
-            existingLocal.copy(title = nextTitle, feedType = nextFeedType, isActive = true)
+            existingLocal.copy(
+                title = nextTitle,
+                siteUrl = existingLocal.siteUrl ?: filledSiteUrl,
+                feedType = nextFeedType,
+                isActive = true,
+                thumbnailUrl = existingLocal.thumbnailUrl ?: filledThumb,
+            )
         } else {
             null
         }
     return entityToPoll to nextTitle
+}
+
+private suspend fun backfillReactivatedFeedSiteAndThumbInTx(
+    dao: RocheDao,
+    existingLocal: FeedRow,
+    discoveredSiteUrl: String?,
+    discoveredThumbnailUrl: String?,
+    syncable: Boolean,
+    nodeId: String,
+): Pair<String?, String?> {
+    val filledSiteUrl =
+        discoveredSiteUrl
+            ?.trim()
+            ?.takeIf { existingLocal.siteUrl.isNullOrBlank() }
+            ?.takeIf {
+                dao.updateFeedSiteUrlIfMissingInTx(existingLocal.id, it, syncable, nodeId)
+            }
+    val filledThumb =
+        discoveredThumbnailUrl
+            ?.trim()
+            ?.takeIf { existingLocal.thumbnailUrl.isNullOrBlank() }
+            ?.takeIf {
+                dao.updateFeedThumbnailIfMissingInTx(
+                    feedId = existingLocal.id,
+                    thumbnailUrl = it,
+                    nowIso = nowUtcIso(),
+                    nodeId = nodeId,
+                    markDirty = syncable,
+                )
+            }
+    return filledSiteUrl to filledThumb
 }
 
 private suspend fun applyFeedTypeIfToggleable(

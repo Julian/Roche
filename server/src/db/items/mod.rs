@@ -51,7 +51,9 @@ pub fn push_item_select_projection(
        i.kind AS entry_kind,
        fs_primary.collection_id AS feed_id,
        fs_primary.feed_url AS feed_url,
+       fs_primary.site_url AS feed_site_url,
        fs_primary.feed_title AS feed_title,
+       fe_primary.thumbnail_url AS feed_thumbnail_url,
        i.title,
        COALESCE(i.url, 'https://roche.local/entry/' || i.id) AS url,
        (SELECT group_concat(value, ', ') FROM json_each(i.creators_json)) AS author,
@@ -152,6 +154,7 @@ LEFT JOIN feed_sources fs_primary ON fs_primary.collection_id = (
     ORDER BY ce_f.added_at ASC, ce_f.collection_id ASC
     LIMIT 1
 )
+LEFT JOIN entries fe_primary ON fe_primary.id = fs_primary.collection_id
 LEFT JOIN collection_entries ce_fav ON ce_fav.collection_id = ",
     )
     .push_bind(STARRED_COLLECTION_ID)
@@ -214,7 +217,11 @@ pub struct Item {
     pub feed_id: Option<String>,
     #[serde(default)]
     pub feed_url: Option<String>,
+    #[serde(default)]
+    pub feed_site_url: Option<String>,
     pub feed_title: Option<String>,
+    #[serde(default)]
+    pub feed_thumbnail_url: Option<String>,
     pub title: String,
     #[sqlx(try_from = "&'a str")]
     pub url: Url,

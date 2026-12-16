@@ -8,7 +8,7 @@ use url::Url;
 
 use crate::{
     domain::{FeedType, OpmlOutline},
-    url_guard::parse_public_url,
+    url_guard::{MAX_SYNC_URL_LEN, parse_public_url},
     xml_util,
 };
 
@@ -95,6 +95,7 @@ impl OpmlDocument {
                     if tag.name().as_ref().eq_ignore_ascii_case("outline") =>
                 {
                     let mut xml_url = None;
+                    let mut html_url = None;
                     let mut title = None;
                     let mut text = None;
                     let mut explicit_podcast = false;
@@ -102,6 +103,11 @@ impl OpmlDocument {
                     for (key, val) in xml_util::iter_attrs(&tag) {
                         if key.eq_ignore_ascii_case("xmlurl") {
                             xml_url = Some(val);
+                        } else if key.eq_ignore_ascii_case("htmlurl") {
+                            html_url = parse_public_url(&val)
+                                .ok()
+                                .filter(|u| u.as_str().len() <= MAX_SYNC_URL_LEN)
+                                .map(String::from);
                         } else if key.eq_ignore_ascii_case("title") {
                             let clean = crate::math::normalize_plain_text(&val);
                             if !clean.is_empty() {
@@ -131,6 +137,7 @@ impl OpmlDocument {
                             feed_type,
                             xml_url: normalized_url,
                             title: title.or(text),
+                            html_url,
                         });
                     }
                 }
@@ -150,7 +157,7 @@ impl OpmlDocument {
                 feed_type: item.feed_type,
                 xml_url: item.xml_url.as_str().to_owned(),
                 title: item.title.clone().unwrap_or_else(|| item.xml_url.as_str().to_owned()),
-                html_url: None,
+                html_url: item.html_url.clone(),
             })
             .collect();
         export_opml_xml(&entries, "Roche Feeds")
@@ -218,19 +225,32 @@ mod tests {
                 feed_type: FeedType::Rss,
                 xml_url: Url::parse("https://blog.example.com/feed.xml").unwrap(),
                 title: Some("Essay Blog".to_owned()),
+                html_url: Some("https://blog.example.com/".to_owned()),
             },
             OpmlOutline {
                 feed_type: FeedType::Podcast,
                 xml_url: Url::parse("https://shows.example.com/pod.xml").unwrap(),
                 title: Some("Deep Dive Pod".to_owned()),
+                html_url: None,
             },
         ]);
         assert!(exported.contains(r#"rocheFeedType="podcast""#));
+        assert!(exported.contains(r#"htmlUrl="https://blog.example.com/""#));
 
         let reparsed = OpmlDocument::parse(&exported);
         assert_eq!(reparsed.len(), 2);
         assert_eq!(reparsed[0].feed_type, FeedType::Rss);
+        assert_eq!(reparsed[0].html_url.as_deref(), Some("https://blog.example.com/"));
         assert_eq!(reparsed[1].feed_type, FeedType::Podcast);
+        assert_eq!(reparsed[1].html_url, None);
+
+        // Private/SSRF htmlUrl is stripped while preserving the valid outline itself
+        let ssrf_html = r#"<opml version="2.0"><body>
+          <outline type="rss" title="Safe Feed" xmlUrl="https://safe.example.com/rss.xml" htmlUrl="http://127.0.0.1/admin" />
+        </body></opml>"#;
+        let parsed_ssrf = OpmlDocument::parse(ssrf_html);
+        assert_eq!(parsed_ssrf.len(), 1);
+        assert_eq!(parsed_ssrf[0].html_url, None);
 
         let podcatcher = r#"<?xml version="1.0" encoding="UTF-8"?>
         <opml version="2.0"><body>
