@@ -27,6 +27,7 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
 import com.grayvines.roche.playback.cast.CastPlaybackBridge
 import java.io.ByteArrayOutputStream
@@ -97,8 +98,8 @@ internal fun buildMedia3Metadata(
     metadata: AudioPlaybackMetadata,
     artworkBytes: ByteArray?,
 ): MediaMetadata {
-    val title = metadata.episodeTitle.ifBlank { "Podcast Episode" }
-    val podcast = metadata.podcastTitle.ifBlank { "Roche Podcasts" }
+    val title = stripInlineMathDelimiters(metadata.episodeTitle).ifBlank { "Podcast Episode" }
+    val podcast = stripInlineMathDelimiters(metadata.podcastTitle).ifBlank { "Roche Podcasts" }
     val builder =
         MediaMetadata.Builder()
             .setTitle(title)

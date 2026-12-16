@@ -21,7 +21,10 @@ import com.grayvines.roche.core.extractYearPrefix
 import com.grayvines.roche.core.formatDurationSecondsLabel
 import com.grayvines.roche.core.mergeEntryMetadataJson
 import com.grayvines.roche.core.normalizeIdentifierScheme
+import com.grayvines.roche.core.normalizePlainParagraphs
+import com.grayvines.roche.core.normalizePlainText
 import com.grayvines.roche.core.normalizeTagName
+import com.grayvines.roche.core.normalizeTitleText
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.sanitizeHttpUrl
@@ -202,12 +205,18 @@ internal fun buildMergedEntryOutcome(
 ): MergedEntryOutcome {
     val sanitizedIncomingMeta = sanitizePodcastMetadataObject(rec.metadata as? JsonObject)
     val incomingEditedHlc = extractEntryEditedHlc(sanitizedIncomingMeta)
+    val effectiveTitle =
+        normalizeIncomingSyncTitle(
+            rawTitle = cleanTitle,
+            isFeedSource = rec.feedSource != null,
+            isUserEdited = incomingEditedHlc != null,
+        )
     return if (existing == null) {
         buildNewEntryOutcome(
             rec = rec,
             targetId = targetId,
             resolvedKind = resolvedKind,
-            cleanTitle = cleanTitle,
+            cleanTitle = effectiveTitle,
             entryHlc = entryHlc,
             sanitizedIncomingMeta = sanitizedIncomingMeta,
             incomingEditedHlc = incomingEditedHlc,
@@ -218,7 +227,7 @@ internal fun buildMergedEntryOutcome(
             rec = rec,
             existing = existing,
             resolvedKind = resolvedKind,
-            cleanTitle = cleanTitle,
+            cleanTitle = effectiveTitle,
             entryHlc = entryHlc,
             sanitizedIncomingMeta = sanitizedIncomingMeta,
             incomingEditedHlc = incomingEditedHlc,
@@ -226,6 +235,23 @@ internal fun buildMergedEntryOutcome(
         )
     }
 }
+
+private fun normalizeIncomingSyncTitle(
+    rawTitle: String,
+    isFeedSource: Boolean,
+    isUserEdited: Boolean,
+): String {
+    if (isUserEdited || rawTitle.isEmpty()) return rawTitle
+    val normalized =
+        if (isFeedSource) normalizePlainText(rawTitle) else normalizeTitleText(rawTitle)
+    return normalized.ifEmpty { rawTitle }
+}
+
+private fun normalizeIncomingSyncSummary(rawSummary: String?): String? =
+    rawSummary
+        ?.let(::normalizePlainParagraphs)
+        ?.takeIf { it.isNotEmpty() }
+        ?.take(MAX_SQLITE_SUMMARY_CHARS)
 
 private fun buildNewEntryOutcome(
     rec: SyncEntryRecordDto,
@@ -259,8 +285,7 @@ private fun buildNewEntryOutcome(
             url = cleanUrl,
             publishedAt = clampedPublishedAt,
             releaseYear = effectiveYear,
-            summary =
-                rec.summary?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_SQLITE_SUMMARY_CHARS),
+            summary = normalizeIncomingSyncSummary(rec.summary),
             thumbnailUrl = sanitizeHttpUrl(rec.thumbnailUrl),
             metadataJson =
                 mergeEntryMetadataJson(
@@ -393,7 +418,7 @@ private fun buildIncomingBibliographicSnapshot(
         url = rec.url?.trim()?.takeIf { it.isNotEmpty() },
         publishedAt = rec.publishedAt?.trim()?.takeIf { it.isNotEmpty() },
         releaseYear = rec.releaseYear,
-        summary = rec.summary?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_SQLITE_SUMMARY_CHARS),
+        summary = normalizeIncomingSyncSummary(rec.summary),
         thumbnailUrl = sanitizeHttpUrl(rec.thumbnailUrl),
         editedHlc = incomingEditedHlc,
         hlc = entryHlc,

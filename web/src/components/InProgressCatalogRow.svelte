@@ -5,7 +5,7 @@
   import { router } from '../lib/router.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { entryKindLabel, formatShortDate } from '../lib/utils/format';
+  import { entryKindLabel, formatShortDate, stripMathDelimiters } from '../lib/utils/format';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
   import { extractYouTubeVideoId, isVideoItem, videoExternalHref } from '../lib/utils/video';
   import CreatorLinks from './CreatorLinks.svelte';
@@ -53,6 +53,7 @@
         ? `/entries/${encodeURIComponent(entry.id)}?return_to=${encodeURIComponent(returnTo)}`
         : `/entries/${encodeURIComponent(entry.id)}`,
   );
+  let plainTitle = $derived(stripMathDelimiters(entry.title));
   let isVideo = $derived(isVideoItem(entry));
   let externalVideoHref = $derived(videoExternalHref(entry));
   let youtubeVideoId = $derived(extractYouTubeVideoId(entry.url));
@@ -71,8 +72,8 @@
     smartTube.handleYouTubeLinkClick(e, {
       url: entry.url,
       itemId: isReader ? entry.id : null,
-      title: entry.title,
-      channel: entry.creators[0] ?? null,
+      title: plainTitle,
+      channel: entry.creators[0] ? stripMathDelimiters(entry.creators[0]) : null,
       duration: durationSeconds,
     });
   }
@@ -85,7 +86,7 @@
         status: 'consumed',
         rank_after: queueMode,
       });
-      toast.show(`Finished '${entry.title}' & logged to Diary`);
+      toast.show(`Finished '${plainTitle}' & logged to Diary`);
       if (queueMode && res.rank_slug) {
         const focusId = res.logged.entry.id || entry.id;
         onFinishedRankTarget?.(entry.id, { rankSlug: res.rank_slug, focusId });
@@ -113,7 +114,7 @@
         status: 'abandoned',
         rank_after: false,
       });
-      toast.show(`Skipped '${entry.title}'`);
+      toast.show(`Skipped '${plainTitle}'`);
       await onResolved?.(entry.id, 'abandoned');
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update entry.', {
@@ -186,7 +187,7 @@
         <a
           class="catalog-meta-link"
           href={detailsHref}
-          aria-label={`Details for ${entry.title}`}
+          aria-label={`Details for ${plainTitle}`}
         >
           Details
         </a>
@@ -208,8 +209,8 @@
           void smartTube.queueVideo({
             videoId: youtubeVideoId,
             itemId: isReader ? entry.id : null,
-            title: entry.title,
-            channel: entry.creators[0] ?? null,
+            title: plainTitle,
+            channel: entry.creators[0] ? stripMathDelimiters(entry.creators[0]) : null,
           })}
       >
         + TV Queue
@@ -234,14 +235,14 @@
         }
       }}
     >
-      {finishedRankTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {entry.title}</span>
+      {finishedRankTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {plainTitle}</span>
     </button>
     <button
       type="button"
       class="btn btn-small btn-ghost btn-danger-quiet"
       data-queue-action="dismiss"
       title={finishedRankTarget ? 'Dismiss from list' : 'Skip and clear from In Progress'}
-      aria-label={finishedRankTarget ? `Dismiss ${entry.title}` : `Skip ${entry.title}`}
+      aria-label={finishedRankTarget ? `Dismiss ${plainTitle}` : `Skip ${plainTitle}`}
       disabled={busy}
       onclick={() => void handleDismiss()}
     >

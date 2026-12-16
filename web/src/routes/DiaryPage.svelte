@@ -16,6 +16,7 @@
     formatMonthDay,
     formatMonthYear,
     statusBadgeClass,
+    stripMathDelimiters,
   } from '../lib/utils/format';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import DiaryLogEditForm from '../components/DiaryLogEditForm.svelte';
@@ -61,7 +62,9 @@
     const q = localFilter.trim().toLowerCase();
     const visible = q
       ? data.entries.filter((e) =>
-          `${e.entry.title} ${e.entry.creators.join(' ')} ${e.notes ?? ''}`.toLowerCase().includes(q),
+          `${e.entry.title} ${stripMathDelimiters(e.entry.title)} ${e.entry.creators.map((c) => stripMathDelimiters(c)).join(' ')} ${e.notes ?? ''}`
+            .toLowerCase()
+            .includes(q),
         )
       : data.entries;
     const groups: Array<{ label: string; entries: ConsumptionLogView[] }> = [];
@@ -149,7 +152,7 @@
   });
 
   async function handleDeleteLog(logId: string, title: string): Promise<void> {
-    if (!window.confirm(`Delete diary log for '${title}'?`)) return;
+    if (!window.confirm(`Delete diary log for '${stripMathDelimiters(title)}'?`)) return;
     busy = true;
     try {
       await endpoints.catalog.deleteDiaryLog(logId);
@@ -328,7 +331,7 @@
                 <button
                   type="button"
                   class="btn btn-small btn-ghost btn-danger-quiet"
-                  aria-label={`Delete diary log for ${log.entry.title}`}
+                  aria-label={`Delete diary log for ${stripMathDelimiters(log.entry.title)}`}
                   onclick={() => void handleDeleteLog(log.id, log.entry.title)}
                 >
                   ×

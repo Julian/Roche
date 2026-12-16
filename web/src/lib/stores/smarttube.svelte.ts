@@ -7,6 +7,7 @@ import type {
   TvPlaybackStatus,
   TvStatusResponse,
 } from '../api/types';
+import { stripMathDelimiters } from '../utils/format';
 import { ProgressReporter } from '../utils/progressReporter';
 import {
   computeVideoResumeSeconds,
@@ -244,8 +245,8 @@ class SmartTubeStore {
         deviceName: device.name,
         videoId: res.video_id || opts.videoId,
         itemId: opts.itemId ?? null,
-        title: opts.title,
-        channel: opts.channel ?? null,
+        title: stripMathDelimiters(opts.title),
+        channel: opts.channel ? stripMathDelimiters(opts.channel) : null,
         state: res.playback?.state ?? 'playing',
         currentTime: initialTime,
         duration: knownDuration,
@@ -284,8 +285,8 @@ class SmartTubeStore {
       const trackedVideoId = res?.video_id || opts.videoId;
       this.#trackQueuedVideo(trackedVideoId, {
         itemId: opts.itemId ?? null,
-        title: opts.title,
-        channel: opts.channel ?? null,
+        title: stripMathDelimiters(opts.title),
+        channel: opts.channel ? stripMathDelimiters(opts.channel) : null,
       });
       toast.show(`Queued on ${device.name}`);
       return true;

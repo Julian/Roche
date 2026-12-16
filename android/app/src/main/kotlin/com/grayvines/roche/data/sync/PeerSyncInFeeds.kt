@@ -3,8 +3,10 @@ package com.grayvines.roche.data.sync
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_FEED
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.deterministicItemId
+import com.grayvines.roche.core.extractEntryEditedHlc
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.core.maxHlc
+import com.grayvines.roche.core.normalizePlainText
 import com.grayvines.roche.core.sanitizeHttpUrl
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.EntryEntity
@@ -26,6 +28,7 @@ import com.grayvines.roche.model.sanitizePodcastFilter
 import com.grayvines.roche.model.sanitizePodcastMinDuration
 import com.grayvines.roche.model.sanitizePodcastPlaybackSpeed
 import com.grayvines.roche.model.sanitizePodcastSkipSeconds
+import kotlinx.serialization.json.JsonObject
 import uniffi.roche_core_ffi.FfiFeedTitleMergeInput
 import uniffi.roche_core_ffi.FfiFeedTitleMergeOutcome
 import uniffi.roche_core_ffi.FfiPollTelemetrySnapshot
@@ -177,14 +180,17 @@ private suspend fun buildMergedFeedSourceResult(
 ): FeedSourceMergeResult {
     val existing = input.existing
     return if (existing == null) {
+        val isUserEdited = extractEntryEditedHlc(input.rec.metadata as? JsonObject) != null
         FeedSourceMergeResult(
             entity =
                 buildNewFeedSourceEntity(
-                    input.targetId,
-                    input.fsDto,
-                    input.rec.title.trim(),
-                    input.fsHlc,
-                    txCtx.nowMs,
+                    targetId = input.targetId,
+                    fsDto = input.fsDto,
+                    entryTitle =
+                        normalizeIncomingFeedTitle(input.rec.title, isUserEdited).orEmpty(),
+                    fsHlc = input.fsHlc,
+                    nowMs = txCtx.nowMs,
+                    isUserEdited = isUserEdited,
                 ),
             deferredUrlCollision = false,
             configWins = true,
@@ -259,14 +265,15 @@ private fun resolveFeedTitleOutcome(
     configWins: Boolean,
     urlChanged: Boolean,
     deferredUrlCollision: Boolean,
-): FfiFeedTitleMergeOutcome =
-    crdtResolveMergedFeedSourceTitle(
+): FfiFeedTitleMergeOutcome {
+    val isUserEdited = extractEntryEditedHlc(input.rec.metadata as? JsonObject) != null
+    return crdtResolveMergedFeedSourceTitle(
         FfiFeedTitleMergeInput(
             existingFeedTitle = existing.feedTitle,
             existingEntryTitle = input.existingEntry?.title,
             existingFeedUrl = existing.feedUrl,
-            incomingFeedTitle = input.fsDto.feedTitle,
-            incomingEntryTitle = input.rec.title.trim().takeIf { it.isNotEmpty() },
+            incomingFeedTitle = normalizeIncomingFeedTitle(input.fsDto.feedTitle, isUserEdited),
+            incomingEntryTitle = normalizeIncomingFeedTitle(input.rec.title, isUserEdited),
             incomingFeedUrl = trimmedUrl,
             targetFeedUrl = resolvedFeedUrl,
             configWins = configWins,
@@ -274,6 +281,13 @@ private fun resolveFeedTitleOutcome(
             deferredUrlCollision = deferredUrlCollision,
         )
     )
+}
+
+private fun normalizeIncomingFeedTitle(raw: String?, isUserEdited: Boolean): String? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (isUserEdited) return trimmed
+    return normalizePlainText(trimmed).ifEmpty { trimmed }
+}
 
 private suspend fun mintHealHlcIfNeeded(
     dao: RocheDao,
@@ -299,6 +313,7 @@ private fun buildNewFeedSourceEntity(
     entryTitle: String,
     fsHlc: String,
     nowMs: Long,
+    isUserEdited: Boolean = false,
 ): FeedSourceEntity {
     val telemetry =
         normalizePollTelemetry(
@@ -310,8 +325,8 @@ private fun buildNewFeedSourceEntity(
         )
     val trimmedUrl = fsDto.feedUrl.trim()
     val cleanFsTitle =
-        fsDto.feedTitle?.trim()?.takeIf {
-            it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, trimmedUrl)
+        normalizeIncomingFeedTitle(fsDto.feedTitle, isUserEdited)?.takeIf {
+            !isUrlPlaceholderFeedTitle(it, trimmedUrl)
         }
     val cleanEntryTitle =
         entryTitle.trim().takeIf { it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, trimmedUrl) }

@@ -3,6 +3,7 @@ package com.grayvines.roche.data.catalog
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.chooseDeterministicEntryIdRaw
 import com.grayvines.roche.core.normalizeIdentifierValueRaw
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.model.CollectionRole
@@ -47,7 +48,8 @@ data class CatalogEntryItem(
 
     val subtitleLine: String
         get() = buildList {
-            if (creators.isNotEmpty()) add(creators.joinToString(", "))
+            val cleanCreators = creators.map(::stripInlineMathDelimiters).filter { it.isNotEmpty() }
+            if (cleanCreators.isNotEmpty()) add(cleanCreators.joinToString(", "))
             if (releaseYear != null && releaseYear > 0) add(releaseYear.toString())
         }
             .joinToString(" · ")

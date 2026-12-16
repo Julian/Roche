@@ -41,10 +41,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.extractYoutubeVideoId
+import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isYoutubeChannelOrFeed
 import com.grayvines.roche.core.isYoutubeUrl
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.media.isExtractableArticleUrl
 import com.grayvines.roche.model.ContentType
@@ -141,7 +143,7 @@ private fun ContextSheetHeaderAndTags(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(
-                    text = entry.title,
+                    text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
                     color = colors.textPrimary,
                     fontFamily = currentHeadlineFontFamily(),
                     fontSize = 17.5.sp,
@@ -149,8 +151,10 @@ private fun ContextSheetHeaderAndTags(
                     fontWeight = FontWeight.Normal,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
+                val cleanFeedTitle =
+                    remember(entry.feedTitle) { stripInlineMathDelimiters(entry.feedTitle) }
                 Text(
-                    text = "${entry.feedTitle} · ${entry.url}",
+                    text = "$cleanFeedTitle · ${entry.url}",
                     color = colors.textMuted,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
@@ -246,7 +250,8 @@ private fun ContextSheetActionsList(
     if (confirmDeleteEntry) {
         DestructiveConfirmDialog(
             title = "Delete entry?",
-            message = "Permanently delete \"${entry.title}\" from your library?",
+            message =
+                "Permanently delete \"${stripInlineMathDelimiters(entry.title)}\" from your library?",
             confirmLabel = "Delete",
             onDismiss = { confirmDeleteEntry = false },
             onConfirm = {
@@ -275,7 +280,7 @@ private fun buildEntrySecondaryActions(
     if (entry.feedId != null) {
         add(
             RocheSheetActionSpec(
-                label = "Filter Inbox by ${entry.feedTitle}",
+                label = "Filter Inbox by ${stripInlineMathDelimiters(entry.feedTitle)}",
                 onClick = { onAction(MainAction.FilterByFeed(entry.feedId)) },
             )
         )
@@ -577,6 +582,7 @@ fun FeedContextBottomSheet(
 @Composable
 internal fun FeedContextHeaderRow(feed: FeedItem) {
     val colors = LocalRocheColors.current
+    val cleanFeedTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
@@ -585,13 +591,13 @@ internal fun FeedContextHeaderRow(feed: FeedItem) {
             primaryFaviconUrl = feed.faviconUrl,
             fallbackFaviconUrl = feed.fallbackFaviconUrl,
             domain = feed.displayDomain,
-            title = feed.title,
+            title = cleanFeedTitle,
             feedType = feed.feedType,
             size = 28.dp,
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = feed.title,
+                text = cleanFeedTitle,
                 color = colors.textPrimary,
                 fontFamily = currentHeadlineFontFamily(),
                 fontSize = 17.5.sp,
@@ -807,7 +813,8 @@ internal fun FeedRssSettingsSection(
     HorizontalDivider(color = colors.border, thickness = 1.dp)
     SettingToggleRow(
         title = "Fetch full articles",
-        subtitle = "Fetch the original web page for new articles from ${feed.title}",
+        subtitle =
+            "Fetch the original web page for new articles from ${stripInlineMathDelimiters(feed.title)}",
         checked = feed.fetchFullContent,
         onCheckedChange = { enabled ->
             onAction(
@@ -830,7 +837,8 @@ internal fun FeedYoutubeSettingsSection(
     HorizontalDivider(color = colors.border, thickness = 1.dp)
     SettingToggleRow(
         title = "Include YouTube Shorts",
-        subtitle = "Include Shorts from ${feed.title} when polling this $sourceNoun",
+        subtitle =
+            "Include Shorts from ${stripInlineMathDelimiters(feed.title)} when polling this $sourceNoun",
         checked = feed.includeShorts,
         onCheckedChange = { enabled ->
             onAction(MainAction.SetFeedIncludeShorts(feedId = feed.id, includeShorts = enabled))
@@ -902,10 +910,11 @@ internal fun FeedContextActionsList(
     }
     if (confirmArchiveUnread) {
         val noun = if (feed.unreadCount == 1) "entry" else "entries"
+        val cleanFeedTitle = stripInlineMathDelimiters(feed.title)
         DestructiveConfirmDialog(
             title = "Dismiss ${feed.unreadCount} new $noun?",
             message =
-                "This clears ${feed.unreadCount} new $noun in \"${feed.title}\" from New without logging them as Finished.",
+                "This clears ${feed.unreadCount} new $noun in \"$cleanFeedTitle\" from New without logging them as Finished.",
             confirmLabel = "Dismiss All",
             confirmTestTag = "confirm_archive_feed_unread_${feed.id}",
             onDismiss = { confirmArchiveUnread = false },
@@ -916,9 +925,11 @@ internal fun FeedContextActionsList(
         )
     }
     if (confirmDeleteFeed) {
+        val cleanFeedTitle = stripInlineMathDelimiters(feed.title)
         DestructiveConfirmDialog(
             title = "Unsubscribe from feed?",
-            message = "Unsubscribe from \"${feed.title}\" and remove its entries from your Inbox?",
+            message =
+                "Unsubscribe from \"$cleanFeedTitle\" and remove its entries from your Inbox?",
             confirmLabel = "Unsubscribe",
             confirmTestTag = "confirm_delete_feed_${feed.id}",
             onDismiss = { confirmDeleteFeed = false },

@@ -1,5 +1,7 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.core.cleanSearchSnippetText
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
@@ -98,13 +100,16 @@ internal fun matchesSearchQuery(entry: InboxEntry, normalizedQuery: String): Boo
     if (normalizedQuery.isBlank()) return true
     val cleanQuery = normalizedQuery.trimStart('#')
     if (cleanQuery.isBlank()) return true
-    return entry.title.contains(cleanQuery, ignoreCase = true) ||
-        entry.feedTitle.contains(cleanQuery, ignoreCase = true) ||
-        entry.author?.contains(cleanQuery, ignoreCase = true) == true ||
+    return stripInlineMathDelimiters(entry.title).contains(cleanQuery, ignoreCase = true) ||
+        stripInlineMathDelimiters(entry.feedTitle).contains(cleanQuery, ignoreCase = true) ||
+        entry.author?.let(::stripInlineMathDelimiters)?.contains(cleanQuery, ignoreCase = true) ==
+            true ||
         entry.url.contains(cleanQuery, ignoreCase = true) ||
-        entry.summary?.contains(cleanQuery, ignoreCase = true) == true ||
+        entry.summary?.let(::stripInlineMathDelimiters)?.contains(cleanQuery, ignoreCase = true) ==
+            true ||
         entry.contentText?.contains(cleanQuery, ignoreCase = true) == true ||
-        entry.contentHtml?.contains(cleanQuery, ignoreCase = true) == true ||
+        entry.contentHtml?.let(::stripBasicHtmlTags)?.contains(cleanQuery, ignoreCase = true) ==
+            true ||
         entry.tags.any { it.contains(cleanQuery, ignoreCase = true) }
 }
 
@@ -154,10 +159,8 @@ private fun findSnippetNeedle(
     return null
 }
 
-private fun stripBasicHtmlTags(raw: String): String =
-    raw.replace(HTML_TAG_STRIP_REGEX, " ").replace("&nbsp;", " ")
+private fun stripBasicHtmlTags(raw: String): String = cleanSearchSnippetText(raw)
 
 private const val MIN_SNIPPET_QUERY_LEN = 2
 private const val SNIPPET_CONTEXT_RADIUS = 48
-private val HTML_TAG_STRIP_REGEX = Regex("""<[^>]+>""")
 private val WHITESPACE_REGEX = Regex("""\s+""")

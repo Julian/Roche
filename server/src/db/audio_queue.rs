@@ -634,10 +634,17 @@ mod tests {
         );
 
         // Duration totals: ep2=1200 (rem 1200), ep3=None (0), ep1=600 (rem 300), ep4=1800 (rem 1800)
-        let resp = crate::service::AudioQueueResponse::from_items(q);
+        let mut q_with_rich_title = q;
+        q_with_rich_title[0].title = "Ep 2 in <i>Nature</i> &amp; H<sub>2</sub>O".to_owned();
+        let resp = crate::service::AudioQueueResponse::from_items(q_with_rich_title);
         assert_eq!(resp.total_count, 4);
         assert_eq!(resp.total_duration_secs, 3600);
         assert_eq!(resp.remaining_duration_secs, 3300);
+        assert_eq!(
+            resp.title_html.get(ep2.as_str()).map(String::as_str),
+            Some("Ep 2 in <i>Nature</i> &amp; H<sub>2</sub>O")
+        );
+        assert_eq!(resp.title_html.get(ep1.as_str()).map(String::as_str), Some("Ep 1"));
         assert_eq!(roche_core::domain::compute_remaining_duration_secs(Some(100), 0.333), 67);
         assert_eq!(roche_core::domain::compute_remaining_duration_secs(Some(1000), 0.98), 0);
         assert_eq!(roche_core::domain::compute_remaining_duration_secs(Some(1000), 0.99), 0);

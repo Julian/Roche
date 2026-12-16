@@ -1,6 +1,7 @@
 package com.grayvines.roche.reader
 
-import com.grayvines.roche.core.extractPlainTextFromHtml
+import com.grayvines.roche.core.normalizePlainText
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import java.util.Locale
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -57,7 +58,7 @@ internal fun extractInboxSnippet(rawSummary: String): String =
     if ('<' !in rawSummary && '&' !in rawSummary) {
         rawSummary.replace('\n', ' ').trim()
     } else {
-        extractPlainTextFromHtml(rawSummary)
+        normalizePlainText(rawSummary)
     }
 
 internal fun parseHtmlArticleDocument(
@@ -179,8 +180,8 @@ private fun registerNodeAnchors(
     }
 }
 
-private fun normalizeTitleForComparison(raw: String?): String =
-    raw.orEmpty()
+internal fun normalizeTitleForComparison(raw: String?): String =
+    stripInlineMathDelimiters(raw.orEmpty())
         .replace('\u00A0', ' ')
         .trim()
         .split(TITLE_WHITESPACE_REGEX)

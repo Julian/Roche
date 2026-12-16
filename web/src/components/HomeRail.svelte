@@ -4,6 +4,7 @@
     consumptionStatusLabel,
     formatMonthDay,
     statusBadgeClass,
+    stripMathDelimiters,
   } from '../lib/utils/format';
   import { videoExternalHref } from '../lib/utils/video';
   import CreatorLinks from './CreatorLinks.svelte';
@@ -144,7 +145,7 @@
                     <a
                       class="home-diary-details"
                       href={detailsHref}
-                      aria-label={`Details for ${log.entry.title}`}
+                      aria-label={`Details for ${stripMathDelimiters(log.entry.title)}`}
                     >
                       Details
                     </a>

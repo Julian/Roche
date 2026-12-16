@@ -3,6 +3,7 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
+import com.grayvines.roche.core.cleanSearchSnippetText
 import com.grayvines.roche.core.deterministicTagId
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isSyncableItemUrl
@@ -595,8 +596,6 @@ private const val AUDIO_CONTENT_TYPE = "audio"
 internal const val MIN_READ_PROGRESS = 0.0
 private const val MAX_READ_PROGRESS = 1.0
 private const val AUTO_FINISH_PROGRESS_THRESHOLD = 0.98
-private val SNIPPET_HTML_TAG_REGEX = Regex("""<[^>]*>""")
-private val SNIPPET_WHITESPACE_REGEX = Regex("""\s+""")
 
 internal data class ArchiveTransition(
     val snapshot: ArchiveStateSnapshot,
@@ -774,8 +773,7 @@ private suspend fun querySnippetsWithFallback(
     }
 }
 
-internal fun sanitizeSnippetExcerpt(raw: String): String =
-    raw.replace(SNIPPET_HTML_TAG_REGEX, " ").replace(SNIPPET_WHITESPACE_REGEX, " ").trim()
+internal fun sanitizeSnippetExcerpt(raw: String): String = cleanSearchSnippetText(raw)
 
 internal suspend fun resolveArchiveBatchTargetIds(
     dao: RocheDao,

@@ -29,6 +29,7 @@ function addToastMessage(placement: AudioQueuePlacement): string {
 
 class AudioQueueStore {
   items = $state<Item[]>([]);
+  titleHtml = $state<Record<string, string>>({});
   loading = $state(false);
   loaded = $state(false);
   error = $state<string | null>(null);
@@ -62,11 +63,18 @@ class AudioQueueStore {
     this.#mutationGen += 1;
     const nextItems = this.items.filter((item) => item.id !== entryId);
     this.items = nextItems;
+    if (entryId in this.titleHtml) {
+      const nextHtml = { ...this.titleHtml };
+      delete nextHtml[entryId];
+      this.titleHtml = nextHtml;
+    }
     this.remainingDurationSecs = computeRemainingDuration(nextItems);
   }
 
   private applyResponse(res: AudioQueueResponse): void {
     this.items = Array.isArray(res.items) ? res.items : [];
+    this.titleHtml =
+      res.title_html && typeof res.title_html === 'object' ? { ...res.title_html } : {};
     const fallbackRemaining = computeRemainingDuration(this.items);
     this.remainingDurationSecs =
       typeof res.remaining_duration_secs === 'number' &&
@@ -149,12 +157,18 @@ class AudioQueueStore {
   async remove(entryId: string, opts?: { silent?: boolean }): Promise<boolean> {
     if (!entryId) return false;
     const prevItems = [...this.items];
+    const prevTitleHtml = { ...this.titleHtml };
     const prevRemaining = this.remainingDurationSecs;
     const prevIdx = prevItems.findIndex((item) => item.id === entryId);
 
     const myGen = ++this.#mutationGen;
     const nextItems = prevItems.filter((item) => item.id !== entryId);
     this.items = nextItems;
+    if (entryId in this.titleHtml) {
+      const nextHtml = { ...this.titleHtml };
+      delete nextHtml[entryId];
+      this.titleHtml = nextHtml;
+    }
     this.remainingDurationSecs = computeRemainingDuration(nextItems);
 
     try {
@@ -173,6 +187,7 @@ class AudioQueueStore {
     } catch (err) {
       if (myGen === this.#mutationGen) {
         this.items = prevItems;
+        this.titleHtml = prevTitleHtml;
         this.remainingDurationSecs = prevRemaining;
       } else {
         void this.load(true);
@@ -300,12 +315,14 @@ class AudioQueueStore {
 
   async clear(): Promise<boolean> {
     const prevItems = [...this.items];
+    const prevTitleHtml = { ...this.titleHtml };
     const prevRemaining = this.remainingDurationSecs;
     if (prevItems.length === 0) return true;
 
     const prevIds = prevItems.map((item) => item.id);
     const myGen = ++this.#mutationGen;
     this.items = [];
+    this.titleHtml = {};
     this.remainingDurationSecs = 0;
 
     try {
@@ -322,6 +339,7 @@ class AudioQueueStore {
     } catch (err) {
       if (myGen === this.#mutationGen) {
         this.items = prevItems;
+        this.titleHtml = prevTitleHtml;
         this.remainingDurationSecs = prevRemaining;
       } else {
         void this.load(true);
@@ -390,6 +408,7 @@ class AudioQueueStore {
     this.#mutationGen += 1;
     this.#inFlightLoad = null;
     this.items = [];
+    this.titleHtml = {};
     this.loading = false;
     this.loaded = false;
     this.error = null;

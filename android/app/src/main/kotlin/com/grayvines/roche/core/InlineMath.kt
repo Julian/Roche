@@ -10,25 +10,72 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.em
 import uniffi.roche_core_ffi.FfiMathScript
 import uniffi.roche_core_ffi.FfiStyledMathRun
+import uniffi.roche_core_ffi.htmlContainsReaderMarkup
+import uniffi.roche_core_ffi.mathNormalizeFeedPlainText
+import uniffi.roche_core_ffi.mathNormalizePlainParagraphs
+import uniffi.roche_core_ffi.mathNormalizePlainText
+import uniffi.roche_core_ffi.mathNormalizeTitleText
 import uniffi.roche_core_ffi.mathRenderInlineStyledRuns
+import uniffi.roche_core_ffi.mathShouldHealUnnormalizedTitle
 import uniffi.roche_core_ffi.mathStripInlineDelimiters
 
 private const val SCRIPT_FONT_SCALE = 0.78f
 
 /**
- * Strips inline `$...$` / `$$...$$` LaTeX delimiters and balanced attribute-free `<sub>`/`<sup>`
- * tags into clean Unicode text (safe for currency like `$5 and $10`).
+ * Normalizes an entry/item title for storage: preserves canonical attribute-free
+ * `<i>`/`<b>`/`<sub>`/`<sup>` tags, strips other known HTML/JATS tags, decodes entities, and
+ * preserves non-HTML angle brackets (`Vec<T>`, `x < y`) and inline `$...$` math.
  */
-internal fun stripInlineMathDelimiters(text: String): String =
-    if ('$' !in text && '<' !in text) text else mathStripInlineDelimiters(text)
+internal fun normalizeTitleText(raw: String): String = mathNormalizeTitleText(raw)
 
 /**
- * Renders inline `$...$` / `$$...$$` LaTeX segments and balanced attribute-free `<sub>`/`<sup>`
- * tags into a styled Compose [AnnotatedString] with italic math variables, upright operators,
- * Unicode symbols, and super/subscripts.
+ * Normalizes plain-only metadata text (feed titles, authors, chapter titles, plain summaries):
+ * strips all known HTML/JATS tags, decodes entities, preserves non-HTML angle brackets (`Vec<T>`,
+ * `x < y`) and `$...$` math, and collapses whitespace.
+ */
+internal fun normalizePlainText(raw: String): String = mathNormalizePlainText(raw)
+
+/**
+ * Normalizes plain-only feed metadata (feed titles, descriptions, authors) that may contain one
+ * layer of double-encoded balanced safe HTML tags.
+ */
+internal fun normalizeFeedPlainText(raw: String): String = mathNormalizeFeedPlainText(raw)
+
+/**
+ * Normalizes multi-paragraph plain text while preserving `\n\n` paragraph breaks: splits on blank
+ * lines, normalizes each paragraph with [normalizePlainText], and rejoins with `"\n\n"`.
+ */
+internal fun normalizePlainParagraphs(raw: String): String = mathNormalizePlainParagraphs(raw)
+
+/**
+ * Returns `true` when an unedited existing title should be healed to [candidateTitle] (via
+ * `roche-core` shared title-healing rules).
+ */
+internal fun shouldHealUnnormalizedTitle(existingTitle: String, candidateTitle: String): Boolean =
+    mathShouldHealUnnormalizedTitle(existingTitle, candidateTitle)
+
+/**
+ * Returns `true` when [raw] contains genuine structural or rich HTML markup (blocks, links, images,
+ * MathML) rather than plain text with generics (`Vec<P>`, `Box<TR>`), math inequalities, or simple
+ * inline formatting.
+ */
+internal fun containsReaderHtmlMarkup(raw: String): Boolean =
+    '<' in raw && htmlContainsReaderMarkup(raw)
+
+/**
+ * Strips inline `$...$` / `$$...$$` LaTeX delimiters and known HTML/JATS tags into clean Unicode
+ * text, decoding HTML entities while preserving currency (`$5 and $10`) and generics (`Vec<T>`).
+ */
+internal fun stripInlineMathDelimiters(text: String): String =
+    if ('$' !in text && '<' !in text && '&' !in text) text else mathStripInlineDelimiters(text)
+
+/**
+ * Renders inline `$...$` / `$$...$$` LaTeX segments and safe HTML/JATS inline formatting tags
+ * (`<i>`/`<em>`/`<cite>`, `<b>`/`<strong>`, `<sub>`, `<sup>`) into a styled Compose
+ * [AnnotatedString] while decoding HTML entities and preserving currency and generics.
  */
 internal fun formatInlineMathAnnotated(text: String): AnnotatedString {
-    if ('$' !in text && '<' !in text) return AnnotatedString(text)
+    if ('$' !in text && '<' !in text && '&' !in text) return AnnotatedString(text)
     return buildAnnotatedString {
         for (run in mathRenderInlineStyledRuns(text)) {
             if (run.text.isEmpty()) continue

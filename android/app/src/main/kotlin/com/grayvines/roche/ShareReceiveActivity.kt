@@ -26,10 +26,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
+import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.sync.PeerSyncScheduler
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -177,7 +179,10 @@ class ShareReceiveActivity : ComponentActivity() {
         result
             .onSuccess { saved ->
                 enqueueSyncIfConfigured(appContext, graph)
-                showShareToast(appContext, "Subscribed to \"${saved.title.take(TOAST_TITLE_MAX)}\"")
+                showShareToast(
+                    appContext,
+                    "Subscribed to \"${stripInlineMathDelimiters(saved.title).take(TOAST_TITLE_MAX)}\"",
+                )
             }
             .onFailure { err ->
                 val msg = err.message ?: "Could not subscribe to feed"
@@ -239,9 +244,13 @@ internal fun ShareConfirmationDialog(
             isSubscribeFeedTarget -> "Subscribe"
             else -> "Save PDF"
         }
+    val cleanPayloadTitle =
+        remember(payload.title) {
+            payload.title?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }
+        }
     val detailTarget =
         if (isLocalPdfUrl(payload.url)) {
-            payload.title?.takeIf { it.isNotBlank() } ?: "Shared PDF document"
+            cleanPayloadTitle ?: "Shared PDF document"
         } else {
             payload.url
         }
@@ -253,7 +262,7 @@ internal fun ShareConfirmationDialog(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!payload.title.isNullOrBlank() && !isLocalPdfUrl(payload.url)) {
                     Text(
-                        text = payload.title,
+                        text = remember(payload.title) { formatInlineMathAnnotated(payload.title) },
                         color = colors.textPrimary,
                         fontSize = 14.sp,
                         maxLines = 2,
@@ -310,8 +319,10 @@ internal fun formatWantToReadSuccessToast(
     savedTitle: String,
     queueTitle: String? = null,
 ): String {
-    val label = queueTitle?.trim()?.takeIf { it.isNotEmpty() } ?: "Want to Read"
-    val clean = savedTitle.trim()
+    val label =
+        queueTitle?.let(::stripInlineMathDelimiters)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Want to Read"
+    val clean = stripInlineMathDelimiters(savedTitle).trim()
     return if (clean.isEmpty()) {
         "Added to $label"
     } else {

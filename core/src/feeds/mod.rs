@@ -514,7 +514,8 @@ fn parse_arxiv_feed_batch(xml: &str, feed_url: Option<&Url>) -> Result<ParsedFee
         .items
         .into_iter()
         .map(|paper| {
-            let content_html = (!paper.summary.trim().is_empty()).then(|| paper.summary.clone());
+            let content_html =
+                crate::html::HtmlSanitizer::format_plain_text_paragraphs_html(&paper.summary);
             ParsedFeedItem {
                 title: paper.title,
                 url: paper.abstract_url,

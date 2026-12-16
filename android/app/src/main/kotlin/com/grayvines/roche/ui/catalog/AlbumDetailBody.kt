@@ -39,6 +39,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.AlbumTrackItem
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.DiaryEntryItem
@@ -146,10 +148,19 @@ private fun AlbumDetailHero(
                 testTag = "catalog_detail_play_title",
             )
             if (entry.primaryCreator.isNotBlank()) {
-                AlbumHeroArtistLine(
-                    artistName = entry.creators.joinToString(", "),
-                    onOpenArtist = onOpenArtist,
-                )
+                val cleanCreators =
+                    remember(entry.creators) {
+                        entry.creators
+                            .map(::stripInlineMathDelimiters)
+                            .filter { it.isNotEmpty() }
+                            .joinToString(", ")
+                    }
+                if (cleanCreators.isNotBlank()) {
+                    AlbumHeroArtistLine(
+                        artistName = cleanCreators,
+                        onOpenArtist = onOpenArtist,
+                    )
+                }
             }
             if (genresLine.isNotBlank()) {
                 Text(
@@ -176,6 +187,7 @@ internal fun AlbumHeroCoverButton(
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Artwork
     val bitmap = rememberHighResImageBitmap(primaryKey = entry.thumbnailUrl, fallbackKey = null)
+    val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
     Box(
         modifier =
             Modifier.size(78.dp)
@@ -185,7 +197,7 @@ internal fun AlbumHeroCoverButton(
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button
-                    contentDescription = "Play ${entry.title} in music app"
+                    contentDescription = "Play $cleanTitle in music app"
                 }
                 .testTag("catalog_detail_album_cover")
     ) {
@@ -354,6 +366,8 @@ private fun AlbumTrackRow(
 ) {
     val colors = LocalRocheColors.current
     val duration = remember(track.durationMs) { formatTrackDuration(track.durationMs) }
+    val cleanTrackTitle = remember(track.title) { stripInlineMathDelimiters(track.title) }
+    val formattedTrackTitle = remember(track.title) { formatInlineMathAnnotated(track.title) }
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -361,7 +375,7 @@ private fun AlbumTrackRow(
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button
-                    contentDescription = "Play ${track.title}"
+                    contentDescription = "Play $cleanTrackTitle"
                 }
                 .padding(horizontal = 14.dp, vertical = 10.dp)
                 .testTag("catalog_track_${track.disc}_${track.number}"),
@@ -377,7 +391,7 @@ private fun AlbumTrackRow(
             modifier = Modifier.width(22.dp),
         )
         Text(
-            text = track.title,
+            text = formattedTrackTitle,
             color = colors.textPrimary,
             fontSize = 13.5.sp,
             maxLines = 1,

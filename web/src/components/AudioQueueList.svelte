@@ -8,13 +8,16 @@
     formatDuration,
     formatRemainingListeningTime,
     safeHttpHref,
+    stripMathDelimiters,
   } from '../lib/utils/format';
   import Icons from './Icons.svelte';
+  import MathTitle from './MathTitle.svelte';
 
   interface Props {
     compact?: boolean;
     showHeader?: boolean;
     heading?: string;
+    titleHtml?: Record<string, string>;
     onClose?: () => void;
     onAfterPlay?: () => void;
   }
@@ -23,6 +26,7 @@
     compact = false,
     showHeader = true,
     heading = 'Audio Up Next',
+    titleHtml,
     onClose,
     onAfterPlay,
   }: Props = $props();
@@ -88,8 +92,12 @@
     return formatDuration(item.duration);
   }
 
+  function resolveTitleHtml(itemId: string): string | null {
+    return titleHtml?.[itemId] ?? audioQueue.titleHtml[itemId] ?? null;
+  }
+
   function handlePlayEpisode(item: Item, triggerEl: HTMLElement): void {
-    player.playItem(item, { triggerEl });
+    player.playItem(item, { triggerEl, titleHtml: resolveTitleHtml(item.id) });
     onAfterPlay?.();
   }
 
@@ -101,7 +109,7 @@
       : undefined;
     const target = activeInQueue ?? audioQueue.items[0];
     if (!target) return;
-    player.playItem(target, { triggerEl });
+    player.playItem(target, { triggerEl, titleHtml: resolveTitleHtml(target.id) });
     onAfterPlay?.();
   }
 
@@ -292,6 +300,9 @@
       {#each audioQueue.items as item, idx (item.id)}
         {@const isLoaded = player.isItemLoaded(item.id)}
         {@const isPlaying = player.isItemPlaying(item.id)}
+        {@const plainTitle = stripMathDelimiters(item.title)}
+        {@const plainFeed = item.feed_title ? stripMathDelimiters(item.feed_title).trim() : ''}
+        {@const itemTitleHtml = resolveTitleHtml(item.id)}
         {@const durLabel = itemDurationLabel(item)}
         {@const thumbUrl = safeHttpHref(item.thumbnail_url)}
         {@const showThumb = Boolean(thumbUrl && !failedThumbs.has(thumbUrl))}
@@ -334,8 +345,8 @@
             class="aq-episode-btn"
             aria-current={isLoaded ? 'true' : undefined}
             aria-label={isPlaying
-              ? `Pause ${item.title}`
-              : `Play ${item.title}${item.feed_title ? ` from ${item.feed_title}` : ''}`}
+              ? `Pause ${plainTitle}`
+              : `Play ${plainTitle}${plainFeed ? ` from ${plainFeed}` : ''}`}
             onclick={(e) => handlePlayEpisode(item, e.currentTarget as HTMLElement)}
           >
             {#if showThumb && thumbUrl}
@@ -349,12 +360,14 @@
               />
             {/if}
             <span class="aq-episode-text">
-              <span class="aq-episode-title">{item.title}</span>
+              <span class="aq-episode-title">
+                <MathTitle html={itemTitleHtml} text={item.title} />
+              </span>
               <span class="aq-episode-meta">
-                {#if item.feed_title}
-                  <span class="aq-episode-feed">{item.feed_title}</span>
+                {#if plainFeed}
+                  <span class="aq-episode-feed">{plainFeed}</span>
                 {/if}
-                {#if item.feed_title && durLabel}
+                {#if plainFeed && durLabel}
                   <span aria-hidden="true">·</span>
                 {/if}
                 {#if durLabel}
@@ -374,7 +387,7 @@
                   type="button"
                   class="btn btn-small btn-ghost btn-quiet aq-action-btn"
                   title="Move to top"
-                  aria-label={`Move ${item.title} to top of Up Next`}
+                  aria-label={`Move ${plainTitle} to top of Up Next`}
                   disabled={busy}
                   onclick={() => void handleMoveToTop(item.id)}
                 >
@@ -385,7 +398,7 @@
                 type="button"
                 class="btn btn-small btn-ghost btn-quiet aq-action-btn"
                 title="Move up"
-                aria-label={`Move ${item.title} up`}
+                aria-label={`Move ${plainTitle} up`}
                 disabled={busy || idx === 0}
                 onclick={() => void handleMove(idx, idx - 1)}
               >
@@ -395,7 +408,7 @@
                 type="button"
                 class="btn btn-small btn-ghost btn-quiet aq-action-btn"
                 title="Move down"
-                aria-label={`Move ${item.title} down`}
+                aria-label={`Move ${plainTitle} down`}
                 disabled={busy || idx === audioQueue.items.length - 1}
                 onclick={() => void handleMove(idx, idx + 1)}
               >
@@ -406,7 +419,7 @@
                   type="button"
                   class="btn btn-small btn-ghost btn-quiet aq-action-btn"
                   title="Move to end"
-                  aria-label={`Move ${item.title} to end of Up Next`}
+                  aria-label={`Move ${plainTitle} to end of Up Next`}
                   disabled={busy}
                   onclick={() => void handleMoveToEnd(item.id)}
                 >
@@ -418,7 +431,7 @@
               type="button"
               class="btn btn-small btn-ghost btn-danger-quiet aq-action-btn"
               title="Remove from Up Next"
-              aria-label={`Remove ${item.title} from Up Next`}
+              aria-label={`Remove ${plainTitle} from Up Next`}
               disabled={busy}
               onclick={() => void handleRemove(item.id)}
             >

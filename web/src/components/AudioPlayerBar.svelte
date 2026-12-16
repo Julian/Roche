@@ -4,11 +4,12 @@
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
-  import { formatRemainingListeningTime } from '../lib/utils/format';
+  import { formatRemainingListeningTime, stripMathDelimiters } from '../lib/utils/format';
   import { formatSpeedDisplay, formatTrimClock } from '../lib/utils/playbackTrim';
   import { hidePopoverSafely } from '../lib/utils/popover';
   import AudioQueueList from './AudioQueueList.svelte';
   import Icons from './Icons.svelte';
+  import MathTitle from './MathTitle.svelte';
   import MediaScrubber from './MediaScrubber.svelte';
   import PlaybackSettingsPopover from './PlaybackSettingsPopover.svelte';
 
@@ -31,6 +32,17 @@
     return parts.join(' · ');
   });
 
+  let trackTitleHtml = $derived(
+    player.track
+      ? (player.track.titleHtml ?? audioQueue.titleHtml[player.track.itemId] ?? null)
+      : null,
+  );
+  let plainTrackTitle = $derived(
+    player.track ? stripMathDelimiters(player.track.title) : '',
+  );
+  let plainTrackFeed = $derived(
+    player.track?.feed ? stripMathDelimiters(player.track.feed).trim() : '',
+  );
   let isCastingAudio = $derived(chromecast.isConnected && player.track !== null);
   let castDuration = $derived(
     player.track && player.track.duration > 0
@@ -142,17 +154,19 @@
 >
   <div class="player-inner">
     <div class="player-meta">
-      <div class="player-title" title={player.track?.title ?? ''}>
-        {player.track?.title ?? ''}
+      <div class="player-title" title={plainTrackTitle}>
+        {#if player.track}
+          <MathTitle html={trackTitleHtml} text={player.track.title} />
+        {/if}
       </div>
       {#if player.errorMessage}
         <div class="player-error" role="alert">{player.errorMessage}</div>
-      {:else if player.track?.feed || speedAdjustedRemaining}
+      {:else if plainTrackFeed || speedAdjustedRemaining}
         <div class="player-sub">
-          {#if player.track?.feed}
-            <span>{player.track.feed}</span>
+          {#if plainTrackFeed}
+            <span>{plainTrackFeed}</span>
           {/if}
-          {#if player.track?.feed && speedAdjustedRemaining}
+          {#if plainTrackFeed && speedAdjustedRemaining}
             <span aria-hidden="true"> · </span>
           {/if}
           {#if speedAdjustedRemaining}
@@ -330,6 +344,7 @@
         compact
         showHeader
         heading="Up Next"
+        titleHtml={audioQueue.titleHtml}
         onClose={() => closeDrawer(true)}
       />
       <div class="up-next-drawer-footer">

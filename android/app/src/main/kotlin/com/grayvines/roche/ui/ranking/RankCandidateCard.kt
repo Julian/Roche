@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -46,6 +47,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.ranking.RankClusterCandidate
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
@@ -147,13 +150,14 @@ private fun RankCandidateCardBody(
     val endPad = if (isCompactTied) 7.dp else 9.dp
     val gap = if (isCompactTied) 7.dp else 9.dp
     val thumbSize = if (isCompactTied) 38.dp else 44.dp
+    val cleanTitle = remember(candidate.title) { stripInlineMathDelimiters(candidate.title) }
     val contentClickModifier =
         if (onPlayMusic != null) {
             Modifier.minimumInteractiveComponentSize()
                 .clip(RocheShapes.Control)
                 .clickable(
                     role = Role.Button,
-                    onClickLabel = "Play ${candidate.title} in music app",
+                    onClickLabel = "Play $cleanTitle in music app",
                     onClick = onPlayMusic,
                 )
                 .testTag("rank_candidate_play_$flatIndex")
@@ -178,7 +182,7 @@ private fun RankCandidateCardBody(
             ) {
                 RankCoverThumb(
                     thumbnailUrl = candidate.thumbnailUrl,
-                    fallbackLabel = candidate.title,
+                    fallbackLabel = cleanTitle,
                     size = thumbSize,
                     showPlayBadge = onPlayMusic != null,
                 )
@@ -359,7 +363,7 @@ private fun RankCandidateTextBlock(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = candidate.title,
+                text = remember(candidate.title) { formatInlineMathAnnotated(candidate.title) },
                 color = colors.textPrimary,
                 fontFamily = currentHeadlineFontFamily(),
                 fontSize = titleSize,
@@ -415,6 +419,7 @@ private fun RankQuickTieButton(
     val bg = if (isTied) colors.accentEcru.copy(alpha = 0.16f) else Color.Transparent
     val border = if (isTied) colors.accentEcru.copy(alpha = 0.55f) else Color.Transparent
     val tint = if (isTied) colors.accentEcru else colors.textMuted
+    val cleanTitle = remember(title) { stripInlineMathDelimiters(title) }
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -423,7 +428,8 @@ private fun RankQuickTieButton(
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button
-                    contentDescription = if (isTied) "Untie $title" else "Tie $title with above"
+                    contentDescription =
+                        if (isTied) "Untie $cleanTitle" else "Tie $cleanTitle with above"
                 }
                 .testTag(testTag),
     ) {
@@ -450,6 +456,7 @@ private fun RankQuickExcludeButton(
 ) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Control
+    val cleanTitle = remember(title) { stripInlineMathDelimiters(title) }
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -458,7 +465,7 @@ private fun RankQuickExcludeButton(
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button
-                    contentDescription = "Exclude $title from comparison"
+                    contentDescription = "Exclude $cleanTitle from comparison"
                 }
                 .testTag(testTag),
     ) {
@@ -509,7 +516,7 @@ internal fun FloatingDraggedRankCard(
     ) {
         RankCoverThumb(
             thumbnailUrl = drag.candidate.thumbnailUrl,
-            fallbackLabel = drag.candidate.title,
+            fallbackLabel = stripInlineMathDelimiters(drag.candidate.title),
             size = 44.dp,
         )
         RankCandidateTextBlock(

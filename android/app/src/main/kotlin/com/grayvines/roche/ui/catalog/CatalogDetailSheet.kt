@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseIsoInstant
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListAppearance
 import com.grayvines.roche.data.catalog.CatalogListSummary
@@ -162,8 +163,10 @@ private fun rememberPreviousDetailTitle(
         state.browseCatalogMatches,
     ) {
         previousEntryId?.let { prevId ->
-            state.catalogDetail?.takeIf { it.entry.id == entryId }?.previousEntryTitle
-                ?: resolveCatalogEntryById(prevId, state)?.title
+            (state.catalogDetail?.takeIf { it.entry.id == entryId }?.previousEntryTitle
+                    ?: resolveCatalogEntryById(prevId, state)?.title)
+                ?.let(::stripInlineMathDelimiters)
+                ?.takeIf { it.isNotBlank() }
         }
     }
 
@@ -230,7 +233,8 @@ private fun CatalogDetailBackChip(
     previousTitle: String?,
     onBack: () -> Unit,
 ) {
-    val label = if (!previousTitle.isNullOrBlank()) "← $previousTitle" else "← Back"
+    val cleanPrev = previousTitle?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }
+    val label = if (cleanPrev != null) "← $cleanPrev" else "← Back"
     FilterChipPill(
         label = label,
         selected = false,
@@ -406,7 +410,12 @@ private fun AddToManualListChip(
         ) {
             lists.forEach { list ->
                 DropdownMenuItem(
-                    text = { Text(list.title, color = colors.textPrimary) },
+                    text = {
+                        Text(
+                            text = remember(list.title) { stripInlineMathDelimiters(list.title) },
+                            color = colors.textPrimary,
+                        )
+                    },
                     onClick = {
                         expanded = false
                         onSelectList(list.collectionId)
@@ -519,6 +528,7 @@ internal fun HeroCompactRankBadge(
     val canRank =
         if (appearance.rank != null) appearance.totalCount >= 2 else appearance.totalCount >= 1
     if (appearance.rank == null && !canRank) return
+    val cleanTitle = remember(appearance.title) { stripInlineMathDelimiters(appearance.title) }
     val clickMod =
         if (canRank) {
             Modifier.minimumInteractiveComponentSize()
@@ -526,7 +536,7 @@ internal fun HeroCompactRankBadge(
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button
-                    contentDescription = "Rank in ${appearance.title}"
+                    contentDescription = "Rank in $cleanTitle"
                 }
         } else {
             Modifier
@@ -617,8 +627,10 @@ private fun CatalogListLinkButton(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val formattedTitle =
+            remember(appearance.title) { formatInlineMathAnnotated(appearance.title) }
         Text(
-            text = appearance.title,
+            text = formattedTitle,
             color = colors.textPrimary,
             fontFamily = headlineFamily,
             fontSize = 13.5.sp,

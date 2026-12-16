@@ -297,7 +297,7 @@ internal fun RocheCatalogEntryRow(
     onLongClick: (() -> Unit)? = null,
     onLongClickLabel: String? = null,
     subtitle: String? = null,
-    formatTitleMath: Boolean = false,
+    formatTitleMath: Boolean = true,
     titleMaxLines: Int = 1,
     titleLineHeight: TextUnit = TextUnit.Unspecified,
     contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 9.dp),

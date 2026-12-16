@@ -39,6 +39,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.ArtistLibraryAlbum
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListAppearance
@@ -114,39 +116,15 @@ private fun ArtistDetailHero(
 ) {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
-    val bitmap = rememberHighResImageBitmap(primaryKey = portraitUrl, fallbackKey = null)
     val countLabel =
         if (inLibraryCount == 1) "1 release in library" else "$inLibraryCount releases in library"
+    val formattedTitle = remember(entry.title) { formatInlineMathAnnotated(entry.title) }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.size(70.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfaceElevated)
-                    .border(1.dp, colors.border, CircleShape),
-        ) {
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Text(
-                    text = entry.title.take(1).uppercase(),
-                    color = colors.textMuted,
-                    fontFamily = headlineFamily,
-                    fontSize = 24.sp,
-                    modifier = Modifier.clearAndSetSemantics {},
-                )
-            }
-        }
+        ArtistPortraitAvatar(entryTitle = entry.title, portraitUrl = portraitUrl)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 text = "ARTIST",
@@ -156,7 +134,7 @@ private fun ArtistDetailHero(
                 letterSpacing = 0.8.sp,
             )
             Text(
-                text = entry.title,
+                text = formattedTitle,
                 color = colors.textPrimary,
                 fontFamily = headlineFamily,
                 fontSize = 21.sp,
@@ -167,6 +145,40 @@ private fun ArtistDetailHero(
             Text(text = countLabel, color = colors.textSecondary, fontSize = 12.sp)
         }
         HeroCompactRankBadge(appearance = primaryAppearance, onClick = onRank)
+    }
+}
+
+@Composable
+private fun ArtistPortraitAvatar(entryTitle: String, portraitUrl: String?) {
+    val colors = LocalRocheColors.current
+    val headlineFamily = currentHeadlineFontFamily()
+    val bitmap = rememberHighResImageBitmap(primaryKey = portraitUrl, fallbackKey = null)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.size(70.dp)
+                .clip(CircleShape)
+                .background(colors.surfaceElevated)
+                .border(1.dp, colors.border, CircleShape),
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            val cleanMonogram =
+                remember(entryTitle) { stripInlineMathDelimiters(entryTitle).take(1).uppercase() }
+            Text(
+                text = cleanMonogram,
+                color = colors.textMuted,
+                fontFamily = headlineFamily,
+                fontSize = 24.sp,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
     }
 }
 
@@ -212,9 +224,10 @@ private fun ArtistDiscographySection(
             onOpenExternalUrl = onOpenExternalUrl,
         )
         if (tiles.isEmpty()) {
+            val cleanArtistName = remember(artistName) { stripInlineMathDelimiters(artistName) }
             RocheSurfaceCard {
                 Text(
-                    text = "No albums for $artistName in your library yet.",
+                    text = "No albums for $cleanArtistName in your library yet.",
                     color = colors.textMuted,
                     fontSize = 12.5.sp,
                     modifier = Modifier.padding(14.dp),
@@ -343,9 +356,11 @@ private fun DiscographyLibraryCard(album: ArtistLibraryAlbum, onClick: () -> Uni
                 .testTag("artist_discog_album_${album.entry.id}"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        val formattedAlbumTitle =
+            remember(album.entry.title) { formatInlineMathAnnotated(album.entry.title) }
         DiscographyLibraryArt(thumbnailUrl = album.entry.thumbnailUrl)
         Text(
-            text = album.entry.title,
+            text = formattedAlbumTitle,
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 13.5.sp,
@@ -421,9 +436,11 @@ private fun DiscographyExternalCard(album: DiscographyAlbumItem, onClick: () -> 
             },
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        val formattedExternalTitle =
+            remember(album.title) { formatInlineMathAnnotated(album.title) }
         DiscographyExternalArt(thumbnailUrl = album.thumbnailUrl)
         Text(
-            text = album.title,
+            text = formattedExternalTitle,
             color = colors.textSecondary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 13.5.sp,
@@ -445,14 +462,15 @@ private fun DiscographyExternalCard(album: DiscographyAlbumItem, onClick: () -> 
 private fun ArtistBioCard(entryId: String, bio: String) {
     val colors = LocalRocheColors.current
     var expanded by rememberSaveable(entryId) { mutableStateOf(false) }
-    val isLong = bio.length > ARTIST_BIO_COLLAPSE_CHARS
+    val formattedBio = remember(bio) { formatInlineMathAnnotated(bio) }
+    val isLong = formattedBio.length > ARTIST_BIO_COLLAPSE_CHARS
     RocheSurfaceCard {
         Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp).testTag("catalog_artist_bio"),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = bio,
+                text = formattedBio,
                 color = colors.textSecondary,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
@@ -498,8 +516,8 @@ private val DiscographyTile.sortReleaseType: String
 private val DiscographyTile.sortTitle: String
     get() =
         when (this) {
-            is DiscographyTile.InLibrary -> item.entry.title
-            is DiscographyTile.External -> item.title
+            is DiscographyTile.InLibrary -> stripInlineMathDelimiters(item.entry.title)
+            is DiscographyTile.External -> stripInlineMathDelimiters(item.title)
         }
 
 private fun formatDiscogMeta(releaseType: String, year: Int?): String {

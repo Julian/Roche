@@ -93,6 +93,12 @@ pub fn html_plain_text(raw_html: String) -> String {
     HtmlSanitizer::plain_text(&raw_html)
 }
 
+#[uniffi::export]
+#[must_use]
+pub fn html_contains_reader_markup(raw: String) -> bool {
+    roche_core::math::contains_reader_html_markup(&raw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +226,8 @@ mod tests {
             ),
             "Hello & world Next"
         );
+        assert!(html_contains_reader_markup("<p>In <i>Nature</i></p>".to_owned()));
+        assert!(!html_contains_reader_markup("Vec<P> and Box<TR> and Arc<UL>".to_owned()));
+        assert!(!html_contains_reader_markup("In <i>Nature</i> and H<sub>2</sub>O".to_owned()));
     }
 }

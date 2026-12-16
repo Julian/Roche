@@ -37,6 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -327,7 +329,7 @@ private fun OfflineVaultMetaColumn(
         }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(
-            text = entry.title,
+            text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 15.sp,
@@ -342,8 +344,10 @@ private fun OfflineVaultMetaColumn(
             if (isPlayedOrRead) {
                 RocheMetaPill(text = playedLabel, textColor = colors.accentVerdigris)
             }
+            val cleanFeedTitle =
+                remember(entry.feedTitle) { stripInlineMathDelimiters(entry.feedTitle) }
             Text(
-                text = "${entry.feedTitle} · ${entry.contentType.wireValue.uppercase()}$sizePart",
+                text = "$cleanFeedTitle · ${entry.contentType.wireValue.uppercase()}$sizePart",
                 color = colors.textMuted,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp,

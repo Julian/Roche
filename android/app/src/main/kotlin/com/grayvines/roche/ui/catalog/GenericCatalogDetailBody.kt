@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseIsoInstant
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.toMusicTrackLaunchRequest
@@ -185,13 +186,22 @@ private fun GenericCatalogHeroMetaColumn(
             testTag = onPlaySong?.let { "catalog_detail_play_title" },
         )
         if (entry.creators.isNotEmpty()) {
-            Text(
-                text = entry.creators.joinToString(", "),
-                color = colors.textSecondary,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            val cleanCreators =
+                remember(entry.creators) {
+                    entry.creators
+                        .map(::stripInlineMathDelimiters)
+                        .filter { it.isNotEmpty() }
+                        .joinToString(", ")
+                }
+            if (cleanCreators.isNotBlank()) {
+                Text(
+                    text = cleanCreators,
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (metaSubLine.isNotBlank()) {
             Text(

@@ -1240,6 +1240,7 @@ impl ItemRepo<'_> {
     ) -> Result<()> {
         let backfill = EntryMetadataBackfill {
             title: clean_non_empty(title),
+            heal_unnormalized_title: false,
             creators_json: crate::db::serialize_creators_json(authors),
             published_at,
             release_year: published_at.map(|dt| dt.year()),
@@ -1421,6 +1422,7 @@ impl ItemRepo<'_> {
     ) -> Result<bool> {
         let backfill = EntryMetadataBackfill {
             title: clean_non_empty(meta.title.as_deref()),
+            heal_unnormalized_title: false,
             creators_json: crate::db::serialize_creators_json(&meta.authors),
             published_at: meta.published_at,
             release_year: meta.release_year.or_else(|| meta.published_at.map(|dt| dt.year())),
@@ -1501,6 +1503,7 @@ impl ItemRepo<'_> {
     ) -> Result<()> {
         let backfill = EntryMetadataBackfill {
             title: clean_non_empty(title),
+            heal_unnormalized_title: false,
             creators_json: clean_non_empty(author).and_then(|a| serde_json::to_string(&[a]).ok()),
             published_at: None,
             release_year: None,

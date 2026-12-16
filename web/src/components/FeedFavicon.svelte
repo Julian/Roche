@@ -4,6 +4,7 @@
     faviconToneIndex,
     isPublicFaviconHost,
     safeHttpHref,
+    stripMathDelimiters,
   } from '../lib/utils/format';
 
   interface Props {
@@ -22,8 +23,9 @@
   let iconUrl = $derived(
     customIconUrl ?? (host ? `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico` : null),
   );
-  let tone = $derived(faviconToneIndex(host ?? title));
-  let initial = $derived(faviconInitial(title));
+  let cleanTitle = $derived(stripMathDelimiters(title));
+  let tone = $derived(faviconToneIndex(host ?? cleanTitle));
+  let initial = $derived(faviconInitial(cleanTitle));
 
   $effect(() => {
     void iconUrl;

@@ -2,6 +2,7 @@ package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.SyncFallbackOutcome
 import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
@@ -164,7 +165,8 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
             host.repository.feeds
                 .refreshFeed(feedId)
                 .onSuccess { title ->
-                    host.showStatusMessage("Refreshed \"${title.take(SNACKBAR_TITLE_LIMIT)}\"")
+                    val cleanTitle = stripInlineMathDelimiters(title).take(SNACKBAR_TITLE_LIMIT)
+                    host.showStatusMessage("Refreshed \"$cleanTitle\"")
                 }
                 .onFailure { error ->
                     host.showStatusMessage(
@@ -224,7 +226,8 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
     private suspend fun performRenameFeed(feedId: String, newTitle: String) {
         val updatedTitle = host.repository.feeds.renameFeed(feedId = feedId, newTitle = newTitle)
         if (updatedTitle != null) {
-            host.showStatusMessage("Renamed feed to \"${updatedTitle.take(SNACKBAR_TITLE_LIMIT)}\"")
+            val cleanTitle = stripInlineMathDelimiters(updatedTitle).take(SNACKBAR_TITLE_LIMIT)
+            host.showStatusMessage("Renamed feed to \"$cleanTitle\"")
         }
     }
 

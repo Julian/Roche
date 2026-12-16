@@ -10,6 +10,7 @@ use super::{
     },
 };
 use crate::{
+    html::HtmlSanitizer,
     media_urls::{is_direct_audio_url, is_direct_video_url},
     url_guard::{parse_public_url, resolve_and_validate_thumbnail_url},
 };
@@ -178,12 +179,19 @@ impl RssParser {
         });
 
         let title = entry.title.or(entry.media_title).unwrap_or_default();
-        let body = entry.content_html;
-        let summary = entry
-            .summary
-            .or(entry.itunes_summary)
-            .or(entry.media_description)
-            .or(entry.itunes_subtitle);
+        let body = if entry.content_is_plain_text {
+            entry.content_html.as_deref().and_then(HtmlSanitizer::format_atom_plain_text_html)
+        } else {
+            entry.content_html
+        };
+        let summary = if entry.summary_is_plain_text {
+            entry.summary.as_deref().and_then(HtmlSanitizer::format_atom_plain_text_html)
+        } else {
+            entry.summary
+        }
+        .or(entry.itunes_summary)
+        .or(entry.media_description)
+        .or(entry.itunes_subtitle);
         let description = summary.clone().or_else(|| body.clone()).unwrap_or_default();
         let content_html = body.or(summary);
 
@@ -906,7 +914,11 @@ mod tests {
         assert_eq!(feed.description, "Atom 0.3 tagline description");
         assert_eq!(feed.language, "en");
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].title, "Less: < & Vec<T>");
+        assert_eq!(items[0].title, "Less: <i><</i> & Vec<T>");
+        assert_eq!(
+            crate::math::render_inline_math_html(&items[0].title),
+            "Less: <i>&lt;</i> &amp; Vec&lt;T&gt;"
+        );
         assert_eq!(
             items[0].link.as_ref().map(Url::as_str),
             Some("https://blog.example.org/journal/2026/post-1.html")
@@ -1081,7 +1093,7 @@ mod tests {
         </channel></rss>"#;
 
         let (feed, items) = RssParser::parse(xml_chan).unwrap();
-        assert_eq!(feed.description, "Line 1Line 2");
+        assert_eq!(feed.description, "Line 1 Line 2");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Item After Channel Br");
         assert_eq!(items[0].description, "<p>Line 1<br/>Line 2");
@@ -1342,6 +1354,101 @@ mod tests {
         assert_eq!(
             items[0].item_thumbnail_url.as_deref(),
             Some("https://media.example.com/thumbs/clip1.jpg")
+        );
+    }
+
+    #[test]
+    fn test_title_html_normalization_atom_plain_text_and_entity_decoding() {
+        let atom = r#"<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title type="html">&lt;span class="b"&gt;&lt;i&gt;Nature&lt;/i&gt;&lt;/span&gt; &amp;amp; News</title>
+          <subtitle>&lt;p&gt;Daily &lt;b&gt;Science&lt;/b&gt; &amp;mdash; updates&lt;/p&gt;</subtitle>
+          <entry>
+            <id>tag:example.com,2026:1</id>
+            <title type="html">&lt;span class="x"&gt;&lt;i&gt;Nature&lt;/i&gt;&lt;/span&gt; &amp;mdash; &amp;alpha;-synuclein in H&lt;sub&gt;2&lt;/sub&gt;O</title>
+            <link rel="alternate" href="https://example.com/1"/>
+            <author><name>&lt;b&gt;Ada&lt;/b&gt; &amp;amp; Bob</name></author>
+            <summary type="text">Using Vec&lt;T&gt; when x &lt; y &amp; z &gt; w</summary>
+          </entry>
+          <entry>
+            <id>tag:example.com,2026:2</id>
+            <title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>First</p><p>Second<br/>Line</p></div></title>
+            <link rel="alternate" href="https://example.com/2"/>
+            <content type="text/plain">Paragraph 1: a &lt; b&#10;&#10;Paragraph 2: Vec&lt;T&gt;</content>
+          </entry>
+        </feed>"#;
+
+        let (feed, items) = RssParser::parse(atom).unwrap();
+        assert_eq!(feed.title, "Nature & News");
+        assert_eq!(feed.description, "Daily Science — updates");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "<i>Nature</i> — α-synuclein in H<sub>2</sub>O");
+        assert_eq!(items[0].authors, vec!["Ada & Bob"]);
+        assert_eq!(
+            items[0].content_html.as_deref(),
+            Some("<p>Using Vec&lt;T&gt; when x &lt; y &amp; z &gt; w</p>")
+        );
+        assert_eq!(
+            HtmlSanitizer::plain_text_excerpt(items[0].content_html.as_deref().unwrap(), 320),
+            "Using Vec<T> when x < y & z > w"
+        );
+        assert_eq!(items[1].title, "First Second Line");
+        assert_eq!(
+            items[1].content_html.as_deref(),
+            Some("<p>Paragraph 1: a &lt; b</p><p>Paragraph 2: Vec&lt;T&gt;</p>")
+        );
+
+        let rss = r#"<?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:psc="http://podlove.org/simple-chapters">
+          <channel>
+            <title>&lt;i&gt;Nature&lt;/i&gt; Briefing</title>
+            <description>&lt;p&gt;Top stories in &lt;em&gt;Nature&lt;/em&gt;.&lt;/p&gt;</description>
+            <item>
+              <title>&lt;span class="j"&gt;&lt;i&gt;Nature&lt;/i&gt;&lt;/span&gt;: &amp;mdash; Review</title>
+              <link>https://example.com/rss-1</link>
+              <dc:creator>&lt;em&gt;Jane Doe&lt;/em&gt; &amp;amp; Team</dc:creator>
+              <psc:chapters version="1.2">
+                <psc:chapter start="00:00:00" title="&lt;b&gt;Intro&lt;/b&gt; &amp;mdash; Welcome"/>
+              </psc:chapters>
+            </item>
+            <item>
+              <title>Review of &amp;lt;i&amp;gt;Nature&amp;lt;/i&amp;gt;</title>
+              <link>https://example.com/rss-2</link>
+            </item>
+          </channel>
+        </rss>"#;
+
+        let (rss_feed, rss_items) = RssParser::parse(rss).unwrap();
+        assert_eq!(rss_feed.title, "Nature Briefing");
+        assert_eq!(rss_feed.description, "Top stories in Nature.");
+        assert_eq!(rss_items[0].title, "<i>Nature</i>: — Review");
+        assert_eq!(rss_items[0].authors, vec!["Jane Doe & Team"]);
+        assert_eq!(rss_items[0].chapters[0].title, "Intro — Welcome");
+        assert_eq!(rss_items[1].title, "Review of <i>Nature</i>");
+
+        // Atom `type="xhtml"` preserves formatting tags, strips `<script>`, and keeps escaped
+        // `&lt;i&gt;foo&lt;/i&gt;` non-active.
+        let atom_xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><script>bad()</script><i>Nature</i> &amp; News</div></title>
+          <entry>
+            <id>tag:example.com,2026:xhtml-rich</id>
+            <title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script><i>Nature</i> &amp; <b>H<sub>2</sub>O</b><sup>+</sup></div></title>
+            <link rel="alternate" href="https://example.com/xhtml-rich"/>
+          </entry>
+          <entry>
+            <id>tag:example.com,2026:xhtml-escaped</id>
+            <title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">Literal &lt;i&gt;foo&lt;/i&gt;</div></title>
+            <link rel="alternate" href="https://example.com/xhtml-escaped"/>
+          </entry>
+        </feed>"#;
+        let (xh_feed, xh_items) = RssParser::parse(atom_xhtml).unwrap();
+        assert_eq!(xh_feed.title, "Nature & News");
+        assert_eq!(xh_items[0].title, "<i>Nature</i> & <b>H<sub>2</sub>O</b><sup>+</sup>");
+        assert_eq!(xh_items[1].title, "Literal &lt;i&gt;foo&lt;/i&gt;");
+        assert_eq!(
+            crate::math::render_inline_math_html(&xh_items[1].title),
+            "Literal &lt;i&gt;foo&lt;/i&gt;"
         );
     }
 }

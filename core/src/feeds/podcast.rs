@@ -108,14 +108,14 @@ fn sanitize_mime_opt(raw: Option<&str>) -> Option<String> {
 }
 
 fn sanitize_chapter_title(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let clean = crate::math::normalize_plain_text(raw);
+    if clean.is_empty() {
         return None;
     }
-    if trimmed.chars().count() <= MAX_CHAPTER_TITLE_CHARS {
-        Some(trimmed.to_owned())
+    if clean.chars().count() <= MAX_CHAPTER_TITLE_CHARS {
+        Some(clean)
     } else {
-        Some(trimmed.chars().take(MAX_CHAPTER_TITLE_CHARS).collect())
+        Some(clean.chars().take(MAX_CHAPTER_TITLE_CHARS).collect())
     }
 }
 
@@ -951,5 +951,12 @@ mod tests {
             parse_chapters_from_episode_notes("<p>Just regular show notes without chapters.</p>"),
             Vec::new()
         );
+
+        // JSON chapter titles strip HTML and decode entities cleanly.
+        let json_chapters = parse_podcast_json_chapters(
+            r#"{"version":"1.2.0","chapters":[{"startTime":0,"title":"<i>Nature</i> &mdash; Intro"}]}"#,
+        );
+        assert_eq!(json_chapters.len(), 1);
+        assert_eq!(json_chapters[0].title, "Nature — Intro");
     }
 }

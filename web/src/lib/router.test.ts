@@ -76,4 +76,26 @@ describe('matchRoute & activeNavForRoute', () => {
       router.search = prevSearch;
     }
   });
+
+  it('strips inline HTML tags and math delimiters when setting document.title', () => {
+    const fakeDoc = { title: '' };
+    const prevDoc = globalThis.document;
+    Object.defineProperty(globalThis, 'document', {
+      value: fakeDoc,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      router.setTitle('Review in <i>Nature</i>: $o(n)$ &amp; Vec<T>');
+      expect(fakeDoc.title).toBe('Review in Nature: o(n) & Vec<T> — Roche');
+      router.setTitle('Roche');
+      expect(fakeDoc.title).toBe('Roche');
+    } finally {
+      Object.defineProperty(globalThis, 'document', {
+        value: prevDoc,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
 });

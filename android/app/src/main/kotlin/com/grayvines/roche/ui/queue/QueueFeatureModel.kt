@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui.queue
 
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.AudioQueueStore
 import com.grayvines.roche.data.InboxRepository
 import com.grayvines.roche.data.local.AudioQueuePlacement
@@ -62,6 +63,7 @@ internal class QueueFeatureModel(
                 latestEntries()
                     .firstOrNull { it.id == entryId }
                     ?.title
+                    ?.let(::stripInlineMathDelimiters)
                     ?.take(SNACKBAR_TITLE_LIMIT)
                     ?.let { " · $it" }
                     .orEmpty()

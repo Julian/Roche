@@ -1,5 +1,10 @@
 import type { InProgressRow, RankedEntryRow } from '../api/types';
-import { entryKindLabel, extractDisplayHost, formatRelativeAge } from './format';
+import {
+  entryKindLabel,
+  extractDisplayHost,
+  formatRelativeAge,
+  stripMathDelimiters,
+} from './format';
 
 export type QueueSortOption = 'added_desc' | 'priority' | 'published_desc' | 'title_asc';
 
@@ -90,9 +95,12 @@ export function sortQueueRows(
         return compareIdsDesc(a.entry.id, b.entry.id);
       }
       case 'title_asc': {
-        const cmp = a.entry.title
+        const cmp = stripMathDelimiters(a.entry.title)
           .trim()
-          .localeCompare(b.entry.title.trim(), undefined, { sensitivity: 'base', numeric: true });
+          .localeCompare(stripMathDelimiters(b.entry.title).trim(), undefined, {
+            sensitivity: 'base',
+            numeric: true,
+          });
         if (cmp !== 0) return cmp;
         if (a.rank !== b.rank) return a.rank - b.rank;
         return compareIdsAsc(a.entry.id, b.entry.id);
@@ -140,7 +148,8 @@ export function filterQueueRows(
     return matchesTokens(
       [
         row.entry.title,
-        row.entry.creators.join(' '),
+        stripMathDelimiters(row.entry.title),
+        row.entry.creators.map((c) => stripMathDelimiters(c)).join(' '),
         host,
         row.entry.url,
         entryKindLabel(row.entry.kind),
@@ -173,8 +182,11 @@ export function filterInProgressRows(
       return matchesTokens(
         [
           row.item.title,
+          stripMathDelimiters(row.item.title),
           row.item.author,
+          row.item.author ? stripMathDelimiters(row.item.author) : null,
           row.item.feed_title,
+          row.item.feed_title ? stripMathDelimiters(row.item.feed_title) : null,
           extractDisplayHost(row.item.url),
           row.item.url,
           entryKindLabel(kind),
@@ -189,7 +201,8 @@ export function filterInProgressRows(
     return matchesTokens(
       [
         row.entry.title,
-        row.entry.creators.join(' '),
+        stripMathDelimiters(row.entry.title),
+        row.entry.creators.map((c) => stripMathDelimiters(c)).join(' '),
         extractDisplayHost(row.entry.url),
         row.entry.url,
         entryKindLabel(row.entry.kind),

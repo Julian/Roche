@@ -55,6 +55,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
@@ -278,9 +280,10 @@ private fun CollectionDrawCompactMeta(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (draw.creator.isNotBlank()) {
+        val cleanCreator = remember(draw.creator) { stripInlineMathDelimiters(draw.creator) }
+        if (cleanCreator.isNotBlank()) {
             Text(
-                text = draw.creator,
+                text = cleanCreator,
                 color = colors.textSecondary,
                 fontSize = 12.5.sp,
                 lineHeight = 16.sp,
@@ -308,8 +311,9 @@ private fun CollectionDrawSkipButton(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val cleanTitle = remember(title) { stripInlineMathDelimiters(title) }
     RocheIconActionButton(
-        contentDescription = "Skip $title",
+        contentDescription = "Skip $cleanTitle",
         outlined = false,
         onClick = onClick,
         modifier = Modifier.testTag("collection_draw_skip_btn"),
@@ -336,7 +340,7 @@ private fun rememberDrawTitleText(
                     fontWeight = FontWeight.Medium,
                 )
             ) {
-                append(title)
+                append(formatInlineMathAnnotated(title))
             }
             if (releaseDate.isNotBlank()) {
                 append("  ")
@@ -417,9 +421,10 @@ private fun CollectionDrawMediaRow(
             modifier = Modifier.weight(1f).heightIn(min = 74.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            if (draw.creator.isNotBlank()) {
+            val cleanCreator = remember(draw.creator) { stripInlineMathDelimiters(draw.creator) }
+            if (cleanCreator.isNotBlank()) {
                 Text(
-                    text = draw.creator,
+                    text = cleanCreator,
                     color = colors.textSecondary,
                     fontSize = 13.sp,
                     lineHeight = 17.sp,
@@ -464,6 +469,7 @@ private fun CollectionDrawWikiIconButton(
 ) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Control
+    val cleanTitle = remember(title) { stripInlineMathDelimiters(title) }
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -472,7 +478,7 @@ private fun CollectionDrawWikiIconButton(
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button
-                    contentDescription = "Open Wikipedia for $title"
+                    contentDescription = "Open Wikipedia for $cleanTitle"
                 }
                 .testTag("collection_draw_wiki_btn"),
     ) {
@@ -657,9 +663,12 @@ private fun CollectionDrawCompactCover(
             primaryKey = draw.imageUrl,
             fallbackKey = draw.thumbnailUrl,
         )
+    val cleanTitle = remember(draw.title) { stripInlineMathDelimiters(draw.title) }
+    val cleanCreator = remember(draw.creator) { stripInlineMathDelimiters(draw.creator) }
     val desc =
-        (if (draw.creator.isNotBlank()) "${draw.title} by ${draw.creator}" else draw.title)
-            .ifBlank { "Open draw" }
+        (if (cleanCreator.isNotBlank()) "$cleanTitle by $cleanCreator" else cleanTitle).ifBlank {
+            "Open draw"
+        }
 
     Box(
         modifier =
@@ -780,11 +789,13 @@ private fun CollectionDrawPlaceholderBody(
     onOpenList: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val cleanCollectionTitle =
+        remember(collectionTitle) { stripInlineMathDelimiters(collectionTitle) }
     val statusText =
         if (totalCount > 0 && completedCount >= totalCount) {
-            "All $totalCount entries in $collectionTitle completed."
+            "All $totalCount entries in $cleanCollectionTitle completed."
         } else {
-            "Add unconsumed entries to $collectionTitle to draw your next item."
+            "Add unconsumed entries to $cleanCollectionTitle to draw your next item."
         }
     Column(
         modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -836,9 +847,18 @@ internal fun ActiveCollectionDrawListCard(
                     kind = draw.kind,
                     size = 44.dp,
                 )
+                val formattedDrawTitle =
+                    remember(draw.title, yearSuffix) {
+                        buildAnnotatedString {
+                            append(formatInlineMathAnnotated(draw.title))
+                            append(yearSuffix)
+                        }
+                    }
+                val cleanCreator =
+                    remember(draw.creator) { stripInlineMathDelimiters(draw.creator) }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "${draw.title}$yearSuffix",
+                        text = formattedDrawTitle,
                         color = colors.textPrimary,
                         fontFamily = headlineFamily,
                         fontSize = 14.5.sp,
@@ -846,9 +866,9 @@ internal fun ActiveCollectionDrawListCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (draw.creator.isNotBlank()) {
+                    if (cleanCreator.isNotBlank()) {
                         Text(
-                            text = draw.creator,
+                            text = cleanCreator,
                             color = colors.textSecondary,
                             fontSize = 11.5.sp,
                             maxLines = 1,

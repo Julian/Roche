@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui.queue
 
 import com.grayvines.roche.core.extractCleanDomain
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.WANT_ADDED_AT_DESC_COMPARATOR
@@ -33,8 +34,8 @@ internal fun filterWantQueueEntries(
 }
 
 private fun matchesWantQueueQuery(entry: CatalogEntryItem, needle: String): Boolean =
-    entry.title.contains(needle, ignoreCase = true) ||
-        entry.creators.any { it.contains(needle, ignoreCase = true) } ||
+    stripInlineMathDelimiters(entry.title).contains(needle, ignoreCase = true) ||
+        entry.creators.any { stripInlineMathDelimiters(it).contains(needle, ignoreCase = true) } ||
         entry.url?.let(::extractCleanDomain)?.contains(needle, ignoreCase = true) == true ||
         entry.kind.displayLabel.contains(needle, ignoreCase = true)
 
@@ -48,7 +49,9 @@ internal fun sortWantQueueEntries(
             entries.sortedWith(
                 compareBy<RankedCatalogEntry> { it.rank }
                     .thenByDescending { it.scoreOutOfTen }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.entry.title }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) {
+                        stripInlineMathDelimiters(it.entry.title)
+                    }
                     .thenBy { it.entry.id }
             )
         WantQueueSort.NEWEST_PUBLISHED ->
@@ -58,12 +61,14 @@ internal fun sortWantQueueEntries(
                     }
                     .thenByDescending { wantPublishedSortKey(it.entry) }
                     .thenByDescending { it.addedAt.orEmpty() }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.entry.title }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) {
+                        stripInlineMathDelimiters(it.entry.title)
+                    }
             )
         WantQueueSort.TITLE_ASC ->
             entries.sortedWith(
                 compareBy<RankedCatalogEntry, String>(String.CASE_INSENSITIVE_ORDER) {
-                        it.entry.title
+                        stripInlineMathDelimiters(it.entry.title)
                     }
                     .thenBy { it.entry.id }
             )
@@ -81,7 +86,9 @@ internal fun buildWantMetaLine(
     now: Instant = Instant.now(),
     duration: String? = null,
 ): String = buildList {
-    if (item.entry.creators.isNotEmpty()) add(item.entry.creators.joinToString(", "))
+    val cleanCreators =
+        item.entry.creators.map(::stripInlineMathDelimiters).filter { it.isNotEmpty() }
+    if (cleanCreators.isNotEmpty()) add(cleanCreators.joinToString(", "))
     val domain = item.entry.url?.let(::extractCleanDomain)?.takeIf { it.isNotBlank() }
     if (domain != null) add(domain)
     duration?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)

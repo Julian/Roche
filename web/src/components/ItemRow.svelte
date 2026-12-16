@@ -14,6 +14,7 @@
     formatRemainingListeningTime,
     formatShortDate,
     safeHttpHref,
+    stripMathDelimiters,
   } from '../lib/utils/format';
   import {
     dismissItem,
@@ -30,6 +31,7 @@
   import type { FinishedRowTarget } from '../lib/utils/queueState';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
+  import MathTitle from './MathTitle.svelte';
 
   interface Props {
     item: Item;
@@ -133,12 +135,14 @@
   let effectivePrimary = $derived<'dismiss' | 'done'>(
     primaryMode === 'auto' ? (item.feed_id ? 'dismiss' : 'done') : primaryMode,
   );
+  let plainTitle = $derived(stripMathDelimiters(item.title));
+  let feedTitleText = $derived(item.feed_title ? stripMathDelimiters(item.feed_title).trim() : '');
   let excerptText = $derived(showExcerpt && !compact ? clampExcerpt(item.summary, 240) : '');
   let authorText = $derived.by(() => {
     if (compact) return '';
-    const raw = item.author?.trim();
+    const raw = item.author ? stripMathDelimiters(item.author).trim() : '';
     if (!raw) return '';
-    const feedNorm = item.feed_title?.trim().toLowerCase() ?? '';
+    const feedNorm = feedTitleText.toLowerCase();
     if (feedNorm && raw.toLowerCase() === feedNorm) return '';
     return raw.length > 48 ? `${raw.slice(0, 47).trimEnd()}…` : raw;
   });
@@ -250,7 +254,8 @@
       itemId: item.id,
       feedId: item.feed_id,
       title: item.title,
-      feed: item.feed_title,
+      titleHtml: titleHtml ?? null,
+      feed: feedTitleText || null,
       audioUrl: item.audio_url,
       artworkUrl: item.thumbnail_url ?? feedThumbnailUrl,
       progress: item.read_progress,
@@ -289,8 +294,8 @@
     smartTube.handleYouTubeLinkClick(e, {
       url: item.url,
       itemId: item.id,
-      title: item.title,
-      channel: item.feed_title ?? item.author,
+      title: plainTitle,
+      channel: feedTitleText || (item.author ? stripMathDelimiters(item.author).trim() : null),
       readProgress: item.read_progress,
       duration: item.duration,
     });
@@ -309,7 +314,7 @@
       type="button"
       class="btn btn-small btn-ghost btn-icon inbox-star-btn"
       class:is-starred={isFavorite}
-      aria-label={isFavorite ? `Unstar ${item.title}` : `Star ${item.title}`}
+      aria-label={isFavorite ? `Unstar ${plainTitle}` : `Star ${plainTitle}`}
       aria-pressed={isFavorite}
       disabled={busyStar}
       onclick={toggleStar}
@@ -348,11 +353,7 @@
         rel={opensExternally ? 'noopener noreferrer' : undefined}
         onclick={handleVideoPrimaryClick}
       >
-        {#if titleHtml}
-          {@html titleHtml}
-        {:else}
-          {item.title}
-        {/if}
+        <MathTitle html={titleHtml} text={item.title} />
         {#if canCastYouTube}
           <span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>
         {:else if opensExternally}
@@ -374,11 +375,11 @@
               : 'Add to Queue'}
           aria-label={hasAudio
             ? inQueue
-              ? `Remove ${item.title} from Want queue`
-              : `Add ${item.title} to Want queue`
+              ? `Remove ${plainTitle} from Want queue`
+              : `Add ${plainTitle} to Want queue`
             : inQueue
-              ? `Remove ${item.title} from Queue`
-              : `Add ${item.title} to Queue`}
+              ? `Remove ${plainTitle} from Queue`
+              : `Add ${plainTitle} to Queue`}
           aria-pressed={inQueue}
           disabled={busyQueue}
           onclick={toggleQueue}
@@ -397,18 +398,18 @@
     </div>
 
     <div class="item-byline">
-      {#if item.feed_title && feedLinkHref}
+      {#if feedTitleText && feedLinkHref}
         <a
           class="feed-byline-link"
           href={feedLinkHref}
         >
           <FeedFavicon
-            title={item.feed_title}
+            title={feedTitleText}
             url={item.feed_url ?? item.url}
             imageUrl={feedThumbnailUrl}
             size="sm"
           />
-          <span>{item.feed_title}</span>
+          <span>{feedTitleText}</span>
         </a>
       {/if}
       {#if authorText}
@@ -431,7 +432,7 @@
           class="byline-discussion-link"
           href={readerHref}
           data-item-action="details"
-          aria-label={`Details for ${item.title}`}
+          aria-label={`Details for ${plainTitle}`}
         >
           Details
         </a>
@@ -442,7 +443,7 @@
           href={disc.href}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`${disc.label} discussion for ${item.title} (opens in new tab)`}
+          aria-label={`${disc.label} discussion for ${plainTitle} (opens in new tab)`}
         >
           {disc.label}<span class="ext-link-mark" aria-hidden="true">↗</span>
         </a>
@@ -486,7 +487,7 @@
             type="button"
             class="btn btn-small btn-ghost"
             title="Play next in Up Next"
-            aria-label={`Play ${item.title} next`}
+            aria-label={`Play ${plainTitle} next`}
             disabled={busyAudioQueue}
             onclick={() => void handlePlayNext()}
           >
@@ -500,8 +501,8 @@
             class:is-in-queue={inAudioQueue}
             title={inAudioQueue ? 'Remove from Up Next' : 'Add to Up Next'}
             aria-label={inAudioQueue
-              ? `Remove ${item.title} from Up Next`
-              : `Add ${item.title} to Up Next`}
+              ? `Remove ${plainTitle} from Up Next`
+              : `Add ${plainTitle} to Up Next`}
             aria-pressed={inAudioQueue}
             disabled={busyAudioQueue}
             onclick={() => void handleToggleAudioQueue()}
@@ -521,8 +522,8 @@
           void smartTube.queueVideo({
             videoId: youtubeVideoId,
             itemId: item.id,
-            title: item.title,
-            channel: item.feed_title ?? item.author,
+            title: plainTitle,
+            channel: feedTitleText || (item.author ? stripMathDelimiters(item.author).trim() : null),
           })}
       >
         + TV Queue
@@ -551,7 +552,7 @@
             }
           }}
         >
-          {finishedRankTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {item.title}</span>
+          {finishedRankTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {plainTitle}</span>
         </button>
       {/if}
       <button
@@ -560,7 +561,7 @@
         data-item-action="dismiss"
         data-queue-action="dismiss"
         title={finishedRankTarget ? 'Dismiss from list' : 'Dismiss from In Progress'}
-        aria-label={`Dismiss ${item.title}`}
+        aria-label={`Dismiss ${plainTitle}`}
         disabled={busyTriage}
         onclick={() => {
           if (finishedRankTarget) {
@@ -578,7 +579,7 @@
           class="btn btn-small btn-ghost btn-quiet"
           href={readerHref}
           data-item-action="details"
-          aria-label={`Details for ${item.title}`}
+          aria-label={`Details for ${plainTitle}`}
         >
           Details
         </a>
@@ -590,7 +591,7 @@
           class="btn btn-small btn-ghost"
           data-item-action="restore"
           title="Put back to Inbox"
-          aria-label={`Put ${item.title} back to Inbox`}
+          aria-label={`Put ${plainTitle} back to Inbox`}
           disabled={busyTriage}
           onclick={handleMarkNew}
         >
@@ -606,7 +607,7 @@
           disabled={busyTriage}
           onclick={handleFinish}
         >
-          <span aria-hidden="true">✓</span> Done<span class="sr-only">: {item.title}</span>
+          <span aria-hidden="true">✓</span> Done<span class="sr-only">: {plainTitle}</span>
         </button>
       {:else if !isFinished}
         {#if opensExternally}
@@ -618,7 +619,7 @@
             disabled={busyTriage}
             onclick={handleFinish}
           >
-            <span aria-hidden="true">✓</span> Done<span class="sr-only">: {item.title}</span>
+            <span aria-hidden="true">✓</span> Done<span class="sr-only">: {plainTitle}</span>
           </button>
         {/if}
         <button
@@ -626,7 +627,7 @@
           class="btn btn-small btn-ghost btn-quiet"
           data-item-action="dismiss"
           title="Dismiss from Inbox"
-          aria-label={`Dismiss ${item.title}`}
+          aria-label={`Dismiss ${plainTitle}`}
           disabled={busyTriage}
           onclick={handleDismiss}
         >

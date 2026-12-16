@@ -13,6 +13,7 @@
     formatCommentsLabel,
     formatRelativeAge,
     safeHttpHref,
+    stripMathDelimiters,
   } from '../lib/utils/format';
   import {
     advancePaginationState,
@@ -26,6 +27,7 @@
   import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import Icons from '../components/Icons.svelte';
+  import MathTitle from '../components/MathTitle.svelte';
 
   interface Props {
     boardId: string | null;
@@ -100,7 +102,7 @@
     return items.filter((item) => {
       if (hiddenIds.has(item.external_id)) return false;
       if (!q) return true;
-      return `${item.title} ${item.domain ?? ''} ${item.author ?? ''} ${item.linked_feed_title ?? ''}`
+      return `${item.title} ${stripMathDelimiters(item.title)} ${item.domain ?? ''} ${item.author ? `${item.author} ${stripMathDelimiters(item.author)}` : ''} ${item.linked_feed_title ? stripMathDelimiters(item.linked_feed_title) : ''}`
         .toLowerCase()
         .includes(q);
     });
@@ -381,7 +383,7 @@
         title: title?.trim() || undefined,
       });
       addTitle = '';
-      toast.show(`Added board '${created.title}'`);
+      toast.show(`Added board '${stripMathDelimiters(created.title)}'`);
       router.navigate(`/boards/${encodeURIComponent(created.id)}`);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to add board.', { isError: true });
@@ -395,7 +397,7 @@
     try {
       await endpoints.boards.refresh(selectedBoard.id, { background: true });
       refresh.startPolling();
-      toast.show(`Refreshing '${selectedBoard.title}'…`);
+      toast.show(`Refreshing '${stripMathDelimiters(selectedBoard.title)}'…`);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to refresh board.', {
         isError: true,
@@ -438,7 +440,8 @@
       selectedBoard = updated;
       boards = boards.map((b) => (b.id === updated.id ? updated : b));
       closeSettings(true);
-      toast.show(updated.is_active ? `Resumed '${updated.title}'` : `Paused '${updated.title}'`);
+      const cleanBoardTitle = stripMathDelimiters(updated.title);
+      toast.show(updated.is_active ? `Resumed '${cleanBoardTitle}'` : `Paused '${cleanBoardTitle}'`);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update board.', {
         isError: true,
@@ -450,13 +453,14 @@
 
   async function handleDeleteBoard(): Promise<void> {
     if (!selectedBoard || settingsBusy) return;
-    if (!window.confirm(`Delete board '${selectedBoard.title}'?`)) return;
+    const cleanBoardTitle = stripMathDelimiters(selectedBoard.title);
+    if (!window.confirm(`Delete board '${cleanBoardTitle}'?`)) return;
     settingsBusy = true;
     try {
       const id = selectedBoard.id;
       await endpoints.boards.delete(id);
       closeSettings(false);
-      toast.show(`Deleted '${selectedBoard.title}'`);
+      toast.show(`Deleted '${cleanBoardTitle}'`);
       const remaining = boards.filter((b) => b.id !== id);
       if (remaining[0]) {
         router.navigate(`/boards/${encodeURIComponent(remaining[0].id)}`);
@@ -940,7 +944,7 @@
                 class:is-active={b.id === selectedBoard.id}
                 aria-current={b.id === selectedBoard.id ? 'page' : undefined}
               >
-                <span class="sidebar-label">{b.title}</span>
+                <span class="sidebar-label">{stripMathDelimiters(b.title)}</span>
                 <span class="sidebar-count">
                   {!b.is_active ? 'Paused' : Math.max(0, b.visible_count)}
                 </span>
@@ -989,7 +993,7 @@
       </div>
     </aside>
 
-    <section class="boards-main" aria-label={`${selectedBoard.title} stories`}>
+    <section class="boards-main" aria-label={`${stripMathDelimiters(selectedBoard.title)} stories`}>
       <div class="boards-mobile-controls">
         <div class="boards-mobile-bar">
           {#if boards.length > 1}
@@ -1003,7 +1007,7 @@
               }}
             >
               {#each boards as b (b.id)}
-                <option value={b.id}>{b.title} ({Math.max(0, b.visible_count)})</option>
+                <option value={b.id}>{stripMathDelimiters(b.title)} ({Math.max(0, b.visible_count)})</option>
               {/each}
             </select>
           {/if}
@@ -1041,7 +1045,7 @@
 
       <div class="board-toolbar">
         <div class="board-toolbar-title">
-          <h2>{selectedBoard.title}</h2>
+          <h2>{stripMathDelimiters(selectedBoard.title)}</h2>
           <span class="badge">{sourceBadgeLabel(selectedBoard)}</span>
           {#if selectedBoard.snapshot_fetched_at}
             <time class="text-faint board-freshness" datetime={selectedBoard.snapshot_fetched_at}>
@@ -1198,6 +1202,11 @@
       {:else}
         <ol id="roche-board-list" class="board-list">
           {#each visibleItems as story, idx (story.external_id)}
+            {@const plainTitle = stripMathDelimiters(story.title)}
+            {@const linkedFeedLabel = story.linked_feed_title
+              ? stripMathDelimiters(story.linked_feed_title).trim()
+              : ''}
+            {@const cleanAuthor = story.author ? stripMathDelimiters(story.author).trim() : ''}
             {@const readerHref = storyReaderHref(story, selectedBoard.id)}
             {@const discHref = safeHttpHref(story.discussion_url)}
             {@const isLive = liveIds.has(story.external_id)}
@@ -1220,7 +1229,7 @@
                 type="button"
                 class="btn btn-small btn-ghost btn-icon inbox-star-btn"
                 class:is-starred={story.is_favorite}
-                aria-label={story.is_favorite ? `Unstar ${story.title}` : `Star ${story.title}`}
+                aria-label={story.is_favorite ? `Unstar ${plainTitle}` : `Star ${plainTitle}`}
                 aria-pressed={story.is_favorite}
                 disabled={storyBusy}
                 onclick={() => void handleStar(story)}
@@ -1235,7 +1244,7 @@
                     href={readerHref}
                     onclick={() => markFeedBackedStorySeen(story, story.board_id)}
                   >
-                    {story.title}
+                    <MathTitle html={story.title_html} text={story.title} />
                   </a>
                   <button
                     type="button"
@@ -1244,8 +1253,8 @@
                     data-board-action={story.in_want_to_read ? 'unqueue' : 'board-queue'}
                     title={story.in_want_to_read ? 'In Queue (click to remove)' : 'Add to Queue'}
                     aria-label={story.in_want_to_read
-                      ? `Remove ${story.title} from Queue`
-                      : `Add ${story.title} to Queue`}
+                      ? `Remove ${plainTitle} from Queue`
+                      : `Add ${plainTitle} to Queue`}
                     aria-pressed={story.in_want_to_read}
                     disabled={storyBusy}
                     onclick={() => void handleQueue(story)}
@@ -1256,14 +1265,14 @@
                     <a
                       class="board-feed-pill"
                       href={`/?status=all&feed=${encodeURIComponent(story.linked_feed_id)}`}
-                      title={`In your subscribed feed: ${story.linked_feed_title ?? 'Subscribed feed'}`}
+                      title={`In your subscribed feed: ${linkedFeedLabel || 'Subscribed feed'}`}
                     >
                       <FeedFavicon
-                        title={story.linked_feed_title ?? story.domain ?? 'Feed'}
+                        title={linkedFeedLabel || story.domain || 'Feed'}
                         url={story.linked_feed_url ?? story.url}
                         size="sm"
                       />
-                      <span class="board-feed-pill-label">{story.linked_feed_title ?? 'In Feed'}</span>
+                      <span class="board-feed-pill-label">{linkedFeedLabel || 'In Feed'}</span>
                     </a>
                   {/if}
                   {#if story.is_finished}
@@ -1291,8 +1300,8 @@
                   {#if showProgress}
                     <span class="board-meta-progress">{Math.round(storyProgress * 100)}% read</span>
                   {/if}
-                  {#if story.author}
-                    <span>by {story.author}</span>
+                  {#if cleanAuthor}
+                    <span>by {cleanAuthor}</span>
                   {/if}
                   {#if story.published_at}
                     <span>{formatRelativeAge(story.published_at)}</span>
@@ -1310,7 +1319,7 @@
                     type="button"
                     class="btn btn-small btn-ghost"
                     data-board-action="board-restore"
-                    aria-label={`Restore ${story.title}`}
+                    aria-label={`Restore ${plainTitle}`}
                     onclick={() => void handleRestore(story)}
                   >
                     <Icons name="restore" />
@@ -1322,7 +1331,7 @@
                     class="btn btn-small btn-ghost btn-quiet"
                     data-board-action="board-dismiss"
                     title="Dismiss story"
-                    aria-label={`Dismiss ${story.title}`}
+                    aria-label={`Dismiss ${plainTitle}`}
                     onclick={() => void handleDismiss(story)}
                   >
                     <Icons name="dismiss" />

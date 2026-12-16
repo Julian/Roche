@@ -56,6 +56,7 @@ describe('player storage helpers', () => {
       itemId: 'ep-1',
       feedId: 'feed-1',
       title: 'Episode 1',
+      titleHtml: 'Episode <i>1</i>',
       feed: 'Show',
       src: '/api/v1/items/ep-1/audio',
       audioUrl: 'https://cdn.example/ep1.mp3',
@@ -66,9 +67,11 @@ describe('player storage helpers', () => {
     };
 
     persistTrack(track);
+    expect(sess.get(STORAGE_KEY)).not.toContain('titleHtml');
     const restored = loadSavedTrack(1);
+    const { titleHtml: _omit, ...expectedTrack } = track;
     expect(restored).toEqual({
-      ...track,
+      ...expectedTrack,
       artworkUrl: null,
     });
 

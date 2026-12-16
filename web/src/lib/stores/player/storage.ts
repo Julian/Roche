@@ -8,6 +8,8 @@ export interface AudioTrack {
   itemId: string;
   feedId: string | null;
   title: string;
+  /** Live server-sanitized title HTML (in-memory only; never hydrated from sessionStorage). */
+  titleHtml?: string | null;
   feed: string;
   src: string;
   audioUrl: string | null;
@@ -79,7 +81,8 @@ export function loadSavedTrack(fallbackRate: number): AudioTrack | null {
 export function persistTrack(track: AudioTrack | null): void {
   if (!track || typeof sessionStorage === 'undefined') return;
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(track));
+    const { titleHtml: _omitHtml, ...serializable } = track;
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(serializable));
   } catch {
     // Ignore storage quota errors
   }

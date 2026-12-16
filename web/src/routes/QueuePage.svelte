@@ -14,6 +14,7 @@
     extractDisplayHost,
     formatClockDuration,
     formatShortDate,
+    stripMathDelimiters,
   } from '../lib/utils/format';
   import { extractYouTubeVideoId, videoExternalHref } from '../lib/utils/video';
   import {
@@ -374,7 +375,7 @@
     try {
       const res = await endpoints.catalog.completeWant(queueSlug, entryId, { rank_after: true });
       audioQueue.pruneLocal(entryId);
-      toast.show(`Finished '${title}' & logged to Diary`);
+      toast.show(`Finished '${stripMathDelimiters(title)}' & logged to Diary`);
       if (res.rank_slug) {
         const focusId = res.logged.entry.id || entryId;
         finishedRows = {
@@ -412,7 +413,7 @@
     setEntryBusy(entryId, true);
     try {
       await endpoints.catalog.removeWant(queueSlug, entryId);
-      toast.show(`Removed '${title}' from queue`, {
+      toast.show(`Removed '${stripMathDelimiters(title)}' from queue`, {
         onUndo: async () => {
           await endpoints.catalog.toggleEntryQueue(entryId, { queue: queueSlug });
           await loadQueues(sort, true);
@@ -452,7 +453,7 @@
 
     {#if audioQueue.count > 0 || Boolean(audioQueue.error)}
       <section class="queue-section" aria-label="Audio Up Next">
-        <AudioQueueList showHeader heading="Audio Up Next" />
+        <AudioQueueList showHeader heading="Audio Up Next" titleHtml={audioQueue.titleHtml} />
       </section>
     {/if}
 
@@ -543,7 +544,7 @@
                   syncUrl();
                 }}
               >
-                {qview.collection.title} ({qview.rows.length})
+                {stripMathDelimiters(qview.collection.title)} ({qview.rows.length})
               </button>
             {/each}
           </div>
@@ -672,7 +673,7 @@
           <section class="queue-section">
             <div class="section-head">
               <h3>
-                {qview.collection.title}
+                {stripMathDelimiters(qview.collection.title)}
                 <span class="list-count-badge">
                   {#if qview.rows.length !== qview.totalCount}
                     {qview.rows.length} of {qview.totalCount}
@@ -693,6 +694,7 @@
 
             <ol class="queue-list">
               {#each qview.rows as row, idx (row.entry.id)}
+                {@const plainTitle = stripMathDelimiters(row.entry.title)}
                 {@const isReader = readerIds.has(row.entry.id)}
                 {@const encodedReturn = encodeURIComponent(router.fullPath)}
                 {@const detailsHref = isReader
@@ -714,8 +716,8 @@
                 {@const tvCastTarget = {
                   url: row.entry.url,
                   itemId: isReader ? row.entry.id : null,
-                  title: row.entry.title,
-                  channel: row.entry.creators[0] ?? null,
+                  title: plainTitle,
+                  channel: row.entry.creators[0] ? stripMathDelimiters(row.entry.creators[0]) : null,
                   readProgress: progressFrac,
                   duration: durationSeconds,
                 }}
@@ -794,7 +796,7 @@
                           <a
                             class="queue-meta-link"
                             href={detailsHref}
-                            aria-label={`Details for ${row.entry.title}`}
+                            aria-label={`Details for ${plainTitle}`}
                           >
                             Details
                           </a>
@@ -813,8 +815,8 @@
                           void smartTube.queueVideo({
                             videoId: ytVideoId,
                             itemId: isReader ? row.entry.id : null,
-                            title: row.entry.title,
-                            channel: row.entry.creators[0] ?? null,
+                            title: plainTitle,
+                            channel: row.entry.creators[0] ? stripMathDelimiters(row.entry.creators[0]) : null,
                           })}
                       >
                         + TV Queue
@@ -843,15 +845,15 @@
                         }
                       }}
                     >
-                      {finishedTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {row.entry.title}</span>
+                      {finishedTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {plainTitle}</span>
                     </button>
                     <button
                       type="button"
                       class="btn btn-small btn-ghost btn-danger-quiet"
                       data-queue-action="dismiss"
                       aria-label={finishedTarget
-                        ? `Dismiss ${row.entry.title}`
-                        : `Remove ${row.entry.title} from queue`}
+                        ? `Dismiss ${plainTitle}`
+                        : `Remove ${plainTitle} from queue`}
                       title={finishedTarget ? 'Dismiss from list' : 'Remove from queue'}
                       disabled={isRowBusy}
                       onclick={() => void handleRemove(qview.collection.id, qSlug, row.entry.id, row.entry.title)}

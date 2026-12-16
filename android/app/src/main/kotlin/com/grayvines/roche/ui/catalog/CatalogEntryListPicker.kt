@@ -39,6 +39,7 @@ import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.deriveCollectionIdentity
 import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.ui.components.FilterChipPill
@@ -263,7 +264,7 @@ private fun CatalogPickerListRow(
                 .testTag("catalog_ctx_pick_list_${list.collectionId}"),
     ) {
         Text(
-            text = list.title,
+            text = remember(list.title) { stripInlineMathDelimiters(list.title) },
             color = colors.textPrimary,
             fontSize = 14.sp,
             maxLines = 1,

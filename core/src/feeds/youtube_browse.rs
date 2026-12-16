@@ -685,7 +685,10 @@ fn parse_lockup_view_model(
             .is_some();
 
     let meta = lockup.pointer("/metadata/lockupMetadataViewModel");
-    let title = meta.and_then(|m| m.get("title")).and_then(extract_yt_text).unwrap_or_default();
+    let title = meta
+        .and_then(|m| m.get("title"))
+        .and_then(extract_yt_text)
+        .map_or_default(|t| crate::math::normalize_title_text(&t));
 
     let avatar_author = meta
         .and_then(|m| m.pointer("/image/decoratedAvatarViewModel/a11yLabel"))
@@ -697,7 +700,10 @@ fn parse_lockup_view_model(
         .and_then(Value::as_array)
         .map_or((None, None), |rows| extract_lockup_metadata_rows(rows, now, is_playlist));
 
-    let author = avatar_author.or(row_author);
+    let author = avatar_author
+        .or(row_author)
+        .map(|a| crate::math::normalize_plain_text(&a))
+        .filter(|a| !a.is_empty());
 
     let thumbnail_url = lockup
         .pointer("/contentImage/thumbnailViewModel/image/sources")
@@ -873,7 +879,10 @@ fn parse_legacy_video_renderer(renderer: &Value, now: DateTime<Utc>) -> Option<Y
     let watch_url =
         parse_public_url(&format!("https://www.youtube.com/watch?v={video_id}")).ok()?;
 
-    let title = renderer.get("title").and_then(extract_yt_text).unwrap_or_default();
+    let title = renderer
+        .get("title")
+        .and_then(extract_yt_text)
+        .map_or_default(|t| crate::math::normalize_title_text(&t));
 
     let mut is_short = renderer
         .pointer("/navigationEndpoint/commandMetadata/webCommandMetadata/url")
@@ -929,7 +938,9 @@ fn parse_legacy_video_renderer(renderer: &Value, now: DateTime<Utc>) -> Option<Y
         .get("shortBylineText")
         .and_then(extract_yt_text)
         .or_else(|| renderer.get("ownerText").and_then(extract_yt_text))
-        .or_else(|| renderer.get("longBylineText").and_then(extract_yt_text));
+        .or_else(|| renderer.get("longBylineText").and_then(extract_yt_text))
+        .map(|a| crate::math::normalize_plain_text(&a))
+        .filter(|a| !a.is_empty());
 
     let thumbnail_url = renderer
         .pointer("/thumbnail/thumbnails")

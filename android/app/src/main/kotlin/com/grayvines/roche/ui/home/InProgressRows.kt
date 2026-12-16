@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseDurationToSecondsLong
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.model.InboxEntry
@@ -308,9 +309,9 @@ private fun InProgressReaderActions(
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (onPlayAudio != null) {
             val showPause = isPlayingAudio && playingFlag
+            val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
             RocheIconActionButton(
-                contentDescription =
-                    if (showPause) "Pause ${entry.title}" else "Play ${entry.title}",
+                contentDescription = if (showPause) "Pause $cleanTitle" else "Play $cleanTitle",
                 onClick = onPlayAudio,
                 outlined = false,
                 modifier = Modifier.testTag("${testTagPrefix}_play_${entry.id}"),
@@ -343,9 +344,10 @@ private fun InProgressReaderOverflowMenu(
     testTagPrefix: String,
 ) {
     val colors = LocalRocheColors.current
+    val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
     Box {
         RocheIconActionButton(
-            contentDescription = "Options for ${entry.title}",
+            contentDescription = "Options for $cleanTitle",
             outlined = false,
             onClick = { onMenuExpandedChange(true) },
             modifier = Modifier.testTag("${testTagPrefix}_more_${entry.id}"),
@@ -499,9 +501,10 @@ private fun StartedCatalogOverflowMenu(
     testTagPrefix: String,
 ) {
     val colors = LocalRocheColors.current
+    val cleanTitle = remember(title) { stripInlineMathDelimiters(title) }
     Box {
         RocheIconActionButton(
-            contentDescription = "Options for $title",
+            contentDescription = "Options for $cleanTitle",
             outlined = false,
             onClick = { onExpandedChange(true) },
             modifier = Modifier.testTag("${testTagPrefix}_more_$entryId"),
@@ -565,7 +568,11 @@ internal fun buildInProgressMetaSuffix(entry: InboxEntry): String = buildList {
     .let { "· $it" }
 
 private fun formatDiaryEntrySubtitle(diary: DiaryEntryItem): String {
-    val creatorText = diary.creators.joinToString(", ")
+    val creatorText =
+        diary.creators
+            .map(::stripInlineMathDelimiters)
+            .filter { it.isNotEmpty() }
+            .joinToString(", ")
     val year = diary.releaseYear?.takeIf { it > 0 }
     return when {
         creatorText.isNotBlank() && year != null -> "$creatorText ($year)"

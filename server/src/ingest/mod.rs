@@ -1265,7 +1265,10 @@ impl FeedIngester {
                     .collect();
                 Ok(PollBatch {
                     title: Some(rss_feed.title),
-                    description: Some(rss_feed.description),
+                    description: Some(HtmlSanitizer::plain_text_truncate(
+                        &rss_feed.description,
+                        MAX_SUMMARY_CHARS,
+                    )),
                     language: Some(rss_feed.language),
                     items: parsed_items,
                 })
@@ -1317,9 +1320,10 @@ impl FeedIngester {
                     .into_iter()
                     .filter_map(|paper| {
                         let url = paper.abstract_url?;
-                        let clean_summary = HtmlSanitizer::clean(&paper.summary);
-                        let summary = HtmlSanitizer::plain_text_excerpt_from_clean(
-                            &clean_summary,
+                        let content_html =
+                            HtmlSanitizer::format_plain_text_paragraphs_html(&paper.summary);
+                        let summary = HtmlSanitizer::plain_text_truncate(
+                            &roche_core::math::normalize_plain_text(&paper.summary),
                             MAX_SUMMARY_CHARS,
                         );
                         Some(PollItemCandidate {
@@ -1328,7 +1332,7 @@ impl FeedIngester {
                             guid: None,
                             creators: paper.authors,
                             published_at: paper.published_at,
-                            content_html: Some(clean_summary),
+                            content_html,
                             thumbnail_url: None,
                             audio_url: None,
                             video_url: None,
@@ -2473,5 +2477,52 @@ Second paragraph.</media:description>
         // Changing min_duration_secs invalidates
         polled_feed.podcast_settings.min_duration_secs = Some(600);
         assert!(cache.get_matching(&polled_feed).is_none());
+    }
+
+    #[test]
+    fn test_parse_feed_content_strips_rss_feed_desc_html_and_preserves_arxiv_latex_inequalities() {
+        let rss_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0"><channel>
+          <title>&lt;i&gt;Nature&lt;/i&gt; Feed</title>
+          <description>&lt;p&gt;Stories in &lt;em&gt;Nature&lt;/em&gt; on Vec&lt;T&gt; &amp; $x &lt; y$ &amp;mdash; daily.&lt;/p&gt;</description>
+          <item>
+            <title>&lt;span class="j"&gt;&lt;i&gt;Nature&lt;/i&gt;&lt;/span&gt; Paper</title>
+            <link>https://nature.example.com/1</link>
+            <description>&lt;p&gt;Body&lt;/p&gt;</description>
+          </item>
+        </channel></rss>"#;
+        let rss_batch = FeedIngester::parse_feed_content(FeedType::Rss, rss_xml).unwrap();
+        assert_eq!(rss_batch.title.as_deref(), Some("Nature Feed"));
+        assert_eq!(
+            rss_batch.description.as_deref(),
+            Some("Stories in Nature on Vec<T> & $x < y$ — daily.")
+        );
+        assert_eq!(rss_batch.items[0].title, "<i>Nature</i> Paper");
+
+        let arxiv_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>arXiv cs.DS</title>
+          <entry>
+            <id>http://arxiv.org/abs/2601.00001v1</id>
+            <title>Bounds when $x &lt; y$ and $z &gt; w$</title>
+            <link rel="alternate" href="http://arxiv.org/abs/2601.00001v1"/>
+            <summary>We prove that $x &lt; y$ and $z &gt; w$ for every Vec&lt;T&gt;.
+
+Second paragraph with a &lt; b.</summary>
+          </entry>
+        </feed>"#;
+        let arxiv_batch = FeedIngester::parse_feed_content(FeedType::Arxiv, arxiv_xml).unwrap();
+        assert_eq!(arxiv_batch.items.len(), 1);
+        assert_eq!(arxiv_batch.items[0].title, "Bounds when $x < y$ and $z > w$");
+        assert_eq!(
+            arxiv_batch.items[0].summary,
+            "We prove that $x < y$ and $z > w$ for every Vec<T>. Second paragraph with a < b."
+        );
+        assert_eq!(
+            arxiv_batch.items[0].content_html.as_deref(),
+            Some(
+                "<p>We prove that $x &lt; y$ and $z &gt; w$ for every Vec&lt;T&gt;.</p><p>Second paragraph with a &lt; b.</p>"
+            )
+        );
     }
 }

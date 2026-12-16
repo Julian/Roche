@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.ArticleBlockCache
 import com.grayvines.roche.reader.stripInlineHtmlToPlainText
@@ -110,10 +111,14 @@ private fun resolveInitialParsedBlocks(
 
 internal fun splitPlainTextParagraphs(raw: String?): List<String> =
     raw?.takeIf { it.isNotBlank() }
-        ?.split("\n\n")
+        ?.replace("\r\n", "\n")
+        ?.replace('\r', '\n')
+        ?.split(BLANK_LINE_SPLIT_REGEX)
         ?.map { it.trim() }
         ?.filter { it.isNotBlank() }
         .orEmpty()
+
+private val BLANK_LINE_SPLIT_REGEX = Regex("""\n[ \t]*\n+""")
 
 internal fun resolveReaderAnchorBlockIndex(
     anchorId: String,
@@ -153,7 +158,7 @@ internal fun ReaderPlainParagraph(paragraph: String) {
     val colors = LocalRocheColors.current
     val scale = LocalReaderFontScale.current
     Text(
-        text = paragraph,
+        text = remember(paragraph) { formatInlineMathAnnotated(paragraph) },
         color = colors.textPrimary,
         fontFamily = currentHeadlineFontFamily(),
         fontSize = (16f * scale).sp,

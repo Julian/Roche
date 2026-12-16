@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import type { EntryDetailRichPayload, WebExternalLink } from '../../lib/api/types';
   import { formatAlbumTotalDuration, formatShortDate } from '../../lib/utils/dates';
-  import { entryKindLabel, faviconInitial } from '../../lib/utils/format';
+  import { entryKindLabel, faviconInitial, stripMathDelimiters } from '../../lib/utils/format';
   import CreatorLinks from '../CreatorLinks.svelte';
   import ExternalLinks from '../ExternalLinks.svelte';
   import Icons from '../Icons.svelte';
@@ -114,7 +114,7 @@
 
 <div class="list-detail-crumb entry-topbar">
   <nav aria-label="Breadcrumb">
-    <a class="reader-back-link" href={backHref}>← {backLabel}</a>
+    <a class="reader-back-link" href={backHref}>← {stripMathDelimiters(backLabel)}</a>
   </nav>
   <div class="entry-topbar-utils">
     {#if data.can_refresh}
@@ -216,7 +216,7 @@
       <div class="entry-byline">
         {#if isArtist}
           {#if data.artist_subtitle}
-            <span class="byline-part">{data.artist_subtitle}</span>
+            <span class="byline-part">{stripMathDelimiters(data.artist_subtitle)}</span>
           {/if}
           {#if discogSummaryCount}
             <span class="byline-part byline-tabular">{discogSummaryCount}</span>

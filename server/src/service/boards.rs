@@ -828,20 +828,7 @@ impl BoardService<'_> {
 }
 
 fn format_arxiv_abstract_html(raw_abstract: &str) -> Option<String> {
-    let normalized = raw_abstract.replace("\r\n", "\n");
-    let mut paragraphs = Vec::new();
-    for block in normalized.split("\n\n") {
-        let collapsed = block.split_whitespace().collect::<Vec<_>>().join(" ");
-        if collapsed.is_empty() {
-            continue;
-        }
-        paragraphs.push(format!("<p>{}</p>", roche_core::html_escape::HtmlEscape(&collapsed)));
-    }
-    if paragraphs.is_empty() {
-        return None;
-    }
-    let cleaned = HtmlSanitizer::clean(&paragraphs.join("\n"));
-    (!cleaned.trim().is_empty()).then_some(cleaned)
+    HtmlSanitizer::format_plain_text_paragraphs_html(raw_abstract)
 }
 
 #[cfg(test)]

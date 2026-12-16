@@ -80,7 +80,7 @@ pub async fn fetch_arxiv_atom_record<F: TextFetcher>(
         let parsed = ArxivParser::parse(&xml).ok()?;
         let paper = parsed.items.into_iter().next()?;
         let linked_doi = paper.doi;
-        let clean_title = paper.title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean_title = roche_core::math::normalize_title_text(&paper.title);
         if paper.abstract_url.is_none()
             || clean_title.eq_ignore_ascii_case("error")
             || paper.authors.iter().any(|a| a.eq_ignore_ascii_case("arxiv api core"))
@@ -88,7 +88,10 @@ pub async fn fetch_arxiv_atom_record<F: TextFetcher>(
             return None;
         }
         let raw_summary = paper.summary;
-        let clean_summary = HtmlSanitizer::plain_text_truncate(&raw_summary, MAX_SUMMARY_CHARS);
+        let clean_summary = HtmlSanitizer::plain_text_truncate(
+            &roche_core::math::normalize_plain_text(&raw_summary),
+            MAX_SUMMARY_CHARS,
+        );
         let metadata = ExtractedDocumentMetadata {
             title: (!clean_title.is_empty()).then_some(clean_title),
             authors: paper.authors,
@@ -119,10 +122,12 @@ pub fn seed_identifiers_from_url(meta: &mut ExtractedDocumentMetadata, url: Opti
     }
 }
 
-/// Truncates `meta.summary` cleanly to `MAX_SUMMARY_CHARS`, clearing empty summaries.
+/// Strips HTML tags, decodes entities, and truncates `meta.summary` cleanly to `MAX_SUMMARY_CHARS`,
+/// preserving math inequalities and generic types while clearing empty summaries.
 pub fn truncate_doc_summary(meta: &mut ExtractedDocumentMetadata) {
     if let Some(ref mut summary) = meta.summary {
-        let clean = HtmlSanitizer::plain_text_truncate(summary, MAX_SUMMARY_CHARS);
+        let plain = roche_core::math::normalize_plain_text(summary);
+        let clean = HtmlSanitizer::plain_text_truncate(&plain, MAX_SUMMARY_CHARS);
         if clean.is_empty() {
             meta.summary = None;
         } else {
@@ -1224,5 +1229,21 @@ ET\n";
         .await
         .expect("Layer-1 miss should fall back to PDF reflow");
         assert!(fallback.contains("cache-oblivious matrix transposition"));
+    }
+
+    #[test]
+    fn test_truncate_doc_summary_strips_html_and_preserves_math_inequalities() {
+        let mut meta = ExtractedDocumentMetadata {
+            summary: Some(
+                "<p>In <i>Nature</i>, we prove $x < y$ and $z > w$ for Vec<T> &mdash; key.</p>"
+                    .to_owned(),
+            ),
+            ..ExtractedDocumentMetadata::default()
+        };
+        truncate_doc_summary(&mut meta);
+        assert_eq!(
+            meta.summary.as_deref(),
+            Some("In Nature, we prove $x < y$ and $z > w$ for Vec<T> — key.")
+        );
     }
 }

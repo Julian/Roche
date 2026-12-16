@@ -75,6 +75,7 @@ struct ExistingFeedPollMeta {
 #[derive(sqlx::FromRow)]
 #[allow(clippy::struct_excessive_bools)]
 struct ExistingPollItemSnapshot {
+    title: String,
     inbox_state: Option<InboxState>,
     is_consumed: bool,
     already_linked: bool,
@@ -102,9 +103,19 @@ impl FeedPollMetaDiff {
             let Some(cand) = new_title else {
                 return false;
             };
-            !is_url_placeholder_feed_title(cand, &meta.feed_url)
-                && is_placeholder_feed_title(meta.feed_title.as_deref(), &meta.feed_url)
-                && meta.feed_title.as_deref() != Some(cand)
+            if is_url_placeholder_feed_title(cand, &meta.feed_url)
+                || meta.feed_title.as_deref() == Some(cand)
+            {
+                return false;
+            }
+            let is_placeholder =
+                is_placeholder_feed_title(meta.feed_title.as_deref(), &meta.feed_url);
+            let is_unnormalized_legacy = meta.feed_title.as_deref().is_some_and(|existing| {
+                let norm = roche_core::math::normalize_plain_text(existing);
+                let unwrapped = roche_core::math::normalize_feed_plain_text(existing);
+                (norm != existing && norm == cand) || (unwrapped != existing && unwrapped == cand)
+            });
+            is_placeholder || is_unnormalized_legacy
         });
         let entry_title_diverged_placeholder = existing_meta.is_some_and(|meta| {
             !should_update_feed_title
@@ -498,7 +509,8 @@ impl FeedRepo<'_> {
         now: DateTime<Utc>,
     ) -> std::result::Result<bool, sqlx::Error> {
         let snapshot: Option<ExistingPollItemSnapshot> = sqlx::query_as(
-            "SELECT es.inbox_state AS inbox_state,
+            "SELECT e.title AS title,
+                    es.inbox_state AS inbox_state,
                     EXISTS (
                         SELECT 1 FROM consumption_log cl
                         WHERE cl.entry_id = e.id AND cl.status = 'consumed'
@@ -1072,7 +1084,12 @@ impl FeedRepo<'_> {
         let enclosure_file_size = keys.enclosure_file_size;
 
         let podcast_meta = Self::effective_podcast_meta(item);
-        if item.audio_url.is_none()
+        let needs_title_heal = !item.title.trim().is_empty()
+            && snapshot.is_none_or(|s| {
+                entries_core::should_heal_unnormalized_title(&s.title, &item.title)
+            });
+        if !needs_title_heal
+            && item.audio_url.is_none()
             && item.video_url.is_none()
             && clean_duration.is_none()
             && item.thumbnail_url.is_none()
@@ -1105,7 +1122,8 @@ impl FeedRepo<'_> {
         }
 
         let needs_entry_meta_backfill = snapshot.is_none_or(|s| {
-            (thumb_ref.is_some() && !s.has_thumb)
+            needs_title_heal
+                || (thumb_ref.is_some() && !s.has_thumb)
                 || (new_creators_json.is_some() && !s.has_creators)
                 || (promote_to_podcast && s.kind == EntryKind::Article)
         });
@@ -1114,6 +1132,8 @@ impl FeedRepo<'_> {
                 tx,
                 existing_id,
                 &EntryMetadataBackfill {
+                    title: needs_title_heal.then_some(item.title.as_str()),
+                    heal_unnormalized_title: needs_title_heal,
                     creators_json: new_creators_json,
                     thumbnail_url: thumb_ref,
                     promote_article_to_kind: promote_to_podcast

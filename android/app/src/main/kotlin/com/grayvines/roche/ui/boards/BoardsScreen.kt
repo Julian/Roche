@@ -64,6 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.boards.HackerNewsSection
@@ -309,8 +311,9 @@ private fun BoardSelectorStrip(
                     board.hasPollError -> "⚠ "
                     else -> ""
                 }
+            val cleanTitle = remember(board.title) { stripInlineMathDelimiters(board.title) }
             FilterChipPill(
-                label = "$prefix${board.title}",
+                label = "$prefix$cleanTitle",
                 selected = board.id == activeBoardId,
                 onClick = { onSelectBoard(board.id) },
                 modifier = Modifier.testTag("board_chip_${board.id}"),
@@ -633,7 +636,8 @@ private fun BoardPausedBanner(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "${board.title} is paused",
+                        text =
+                            "${remember(board.title) { stripInlineMathDelimiters(board.title) }} is paused",
                         color = colors.textPrimary,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -853,7 +857,8 @@ private fun BoardInitialLoadingCard(boardTitle: String) {
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Loading $boardTitle…",
+                        text =
+                            "Loading ${remember(boardTitle) { stripInlineMathDelimiters(boardTitle) }}…",
                         color = colors.textPrimary,
                         fontFamily = currentHeadlineFontFamily(),
                         fontSize = 16.sp,
@@ -900,19 +905,21 @@ internal fun resolveBoardEmptyCopy(
     filterQuery: String,
     dismissedCount: Int = 0,
 ): Pair<String, String> {
+    val cleanBoardTitle = stripInlineMathDelimiters(board.title)
     val noun = if (dismissedCount == 1) "story" else "stories"
     return when {
         filterQuery.isNotBlank() ->
-            "No matching stories" to "Nothing in ${board.title} matches \"${filterQuery.trim()}\"."
+            "No matching stories" to
+                "Nothing in $cleanBoardTitle matches \"${filterQuery.trim()}\"."
         streamFilter == BoardStreamFilter.DISMISSED ->
             "No dismissed stories" to
-                "Stories you dismiss from ${board.title} appear here so you can restore them."
+                "Stories you dismiss from $cleanBoardTitle appear here so you can restore them."
         dismissedCount > 0 ->
             "All caught up" to
-                "You've dismissed all $dismissedCount loaded $noun in ${board.title}."
+                "You've dismissed all $dismissedCount loaded $noun in $cleanBoardTitle."
         else ->
             "No stories loaded yet" to
-                "Pull down or tap Refresh to load the latest front page from ${board.title}."
+                "Pull down or tap Refresh to load the latest front page from $cleanBoardTitle."
     }
 }
 
@@ -958,7 +965,8 @@ private fun BoardStreamEmptyActionButton(
             }
         else ->
             HeaderActionButton(
-                label = "Refresh ${board.title}",
+                label =
+                    "Refresh ${remember(board.title) { stripInlineMathDelimiters(board.title) }}",
                 style = RocheButtonStyle.PRIMARY,
                 onClick = { onAction(MainAction.RefreshBoard(board.id)) },
                 modifier = Modifier.testTag("board_empty_refresh_btn"),
@@ -1095,7 +1103,7 @@ private fun BoardStoryTitleBlock(
 private fun BoardStoryHeadlineText(title: String, isDimmed: Boolean, ultraDense: Boolean) {
     val colors = LocalRocheColors.current
     Text(
-        text = title,
+        text = remember(title) { formatInlineMathAnnotated(title) },
         color = if (isDimmed) colors.textSecondary else colors.textPrimary,
         fontFamily = currentHeadlineFontFamily(),
         fontSize = if (ultraDense) 14.5.sp else 15.5.sp,
@@ -1149,7 +1157,10 @@ private fun BoardStoryStatusBadgesRow(item: BoardItemView) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (item.isInFeed) {
-            val feedLabel = item.linkedFeedTitle?.trim()?.takeIf { it.isNotEmpty() } ?: "In Feed"
+            val feedLabel =
+                item.linkedFeedTitle?.let(::stripInlineMathDelimiters)?.trim()?.takeIf {
+                    it.isNotEmpty()
+                } ?: "In Feed"
             RocheMetaPill(
                 text = feedLabel,
                 textColor = colors.accentBlue,

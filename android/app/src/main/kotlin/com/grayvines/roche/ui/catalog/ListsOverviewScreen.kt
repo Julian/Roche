@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.model.AppTab
@@ -516,7 +518,7 @@ private fun ListOverviewTextColumn(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = summary.title,
+                text = remember(summary.title) { formatInlineMathAnnotated(summary.title) },
                 color = colors.textPrimary,
                 fontFamily = headlineFamily,
                 fontSize = 15.5.sp,
@@ -599,7 +601,7 @@ private fun EmptyDynamicListsGrid(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = item.title,
+                            text = remember(item.title) { stripInlineMathDelimiters(item.title) },
                             color = colors.textSecondary,
                             fontSize = 12.sp,
                             maxLines = 1,
@@ -744,7 +746,7 @@ private fun ListContextActionSheet(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = list.title,
+                    text = remember(list.title) { formatInlineMathAnnotated(list.title) },
                     color = colors.textPrimary,
                     fontFamily = currentHeadlineFontFamily(),
                     fontSize = 18.sp,
@@ -825,13 +827,14 @@ private fun DeleteCustomListConfirmDialog(
     onConfirm: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val cleanTitle = remember(listTitle) { stripInlineMathDelimiters(listTitle) }
     RocheAlertDialog(
         title = "Delete list?",
         onDismissRequest = onDismiss,
         text = {
             Text(
                 text =
-                    "Delete \"$listTitle\"? The list and its rankings will be removed, while entries stay in your catalog.",
+                    "Delete \"$cleanTitle\"? The list and its rankings will be removed, while entries stay in your catalog.",
                 color = colors.textSecondary,
             )
         },

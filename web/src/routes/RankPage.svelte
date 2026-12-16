@@ -7,7 +7,7 @@
   import { modals } from '../lib/stores/modals.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { safeHttpHref } from '../lib/utils/format';
+  import { safeHttpHref, stripMathDelimiters } from '../lib/utils/format';
   import { hasOpenAutoPopover } from '../lib/utils/popover';
   import {
     MAX_K_DEFAULT,
@@ -531,18 +531,19 @@
   <p class="empty">Loading ranking session…</p>
 {:else if data}
   {@const listSlug = data.collection.slug ?? slug}
+  {@const collectionTitle = stripMathDelimiters(data.collection.title)}
   <nav class="rank-crumb" aria-label="Breadcrumb">
     {#if data.want}
-      <a href="/queue">Queue</a> <span aria-hidden="true">/</span> <span>{data.collection.title}</span>
+      <a href="/queue">Queue</a> <span aria-hidden="true">/</span> <span>{collectionTitle}</span>
     {:else}
       <a href="/lists">Lists</a> <span aria-hidden="true">/</span>
-      <a href={`/lists/${encodeURIComponent(listSlug)}`}>{data.collection.title}</a>
+      <a href={`/lists/${encodeURIComponent(listSlug)}`}>{collectionTitle}</a>
     {/if}
   </nav>
 
   <div class="list-detail-head">
     <div class="list-detail-title-group">
-      <h2>{data.want ? 'Prioritize' : 'Rank'}: {data.collection.title}</h2>
+      <h2>{data.want ? 'Prioritize' : 'Rank'}: {collectionTitle}</h2>
       <span class="list-count-badge">
         {#if data.focus_id}
           Round {data.round + (data.settled ? 0 : 1)} of {data.max_rounds}
@@ -585,7 +586,7 @@
         </p>
       {:else if data.focus_missing && focusParam}
         <p class="lede mb-md">
-          This work is not in <strong>{data.collection.title}</strong> yet. Mark it Finished on its
+          This work is not in <strong>{collectionTitle}</strong> yet. Mark it Finished on its
           <a href={`/entries/${encodeURIComponent(focusParam)}`}>entry page</a> before ranking it.
         </p>
       {:else if data.total_rows < 2}
@@ -667,6 +668,7 @@
               {#each bucket as cardId (cardId)}
                 {@const entry = entriesById.get(cardId)}
                 {#if entry}
+                  {@const plainTitle = stripMathDelimiters(entry.title)}
                   {@const rankNum = rankNums.get(cardId) ?? bIdx + 1}
                   {@const tied = isCardTied(board.buckets, cardId)}
                   {@const tiedWithAbove = isTiedWithAbove(board.buckets, cardId)}
@@ -683,7 +685,7 @@
                     class:drop-tie={dropTargetId === cardId && dropZone === 'tie'}
                     class:drop-after={dropTargetId === cardId && dropZone === 'after'}
                     role="group"
-                    aria-label={entry.title}
+                    aria-label={plainTitle}
                     data-entry-id={cardId}
                     draggable={!busy}
                     ondragstart={(e) => handleDragStart(e, cardId)}
@@ -743,7 +745,7 @@
                       <button
                         type="button"
                         class="btn btn-small btn-ghost js-card-up"
-                        aria-label={`Move ${entry.title} up`}
+                        aria-label={`Move ${plainTitle} up`}
                         title="Move up (K)"
                         disabled={busy || !upEnabled}
                         onclick={(e) => {
@@ -756,7 +758,7 @@
                       <button
                         type="button"
                         class="btn btn-small btn-ghost js-card-down"
-                        aria-label={`Move ${entry.title} down`}
+                        aria-label={`Move ${plainTitle} down`}
                         title="Move down (J)"
                         disabled={busy || !downEnabled}
                         onclick={(e) => {
@@ -769,7 +771,7 @@
                       <button
                         type="button"
                         class="btn btn-small btn-ghost js-card-tie"
-                        aria-label={tiedWithAbove ? `Untie ${entry.title}` : `Tie ${entry.title} with above`}
+                        aria-label={tiedWithAbove ? `Untie ${plainTitle}` : `Tie ${plainTitle} with above`}
                         aria-pressed={tiedWithAbove}
                         disabled={busy || (!tiedWithAbove && bIdx === 0)}
                         title={tiedWithAbove ? 'Untie (=)' : 'Tie with above (=)'}
@@ -783,7 +785,7 @@
                       <button
                         type="button"
                         class="btn btn-small btn-ghost btn-danger-quiet js-card-exclude"
-                        aria-label={`Leave ${entry.title} out of this comparison`}
+                        aria-label={`Leave ${plainTitle} out of this comparison`}
                         title="Leave out (x)"
                         disabled={busy || excludeDisabled}
                         onclick={(e) => {
@@ -827,7 +829,7 @@
                   disabled={busy}
                   onclick={() => handleRestore(exId)}
                 >
-                  + {exEntry.title}
+                  + {stripMathDelimiters(exEntry.title)}
                 </button>
               {/if}
             {/each}

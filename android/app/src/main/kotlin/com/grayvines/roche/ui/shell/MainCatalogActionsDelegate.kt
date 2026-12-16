@@ -4,6 +4,7 @@ import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.model.ConsumptionStatus
@@ -118,7 +119,8 @@ internal class MainCatalogActionsDelegate(
                 collectionIdOrSlug,
                 includeMemberCount = false,
             )
-        val title = meta?.title ?: "List"
+        val title =
+            meta?.title?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() } ?: "List"
         runSuspendCatching {
             host.repository.catalog.setCollectionGeneratorEnabled(collectionIdOrSlug, enabled)
         }
@@ -126,7 +128,8 @@ internal class MainCatalogActionsDelegate(
                 val message =
                     when {
                         !enabled -> "Paused draw for $title"
-                        drawn != null -> "$title draw active · ${drawn.title}"
+                        drawn != null ->
+                            "$title draw active · ${stripInlineMathDelimiters(drawn.title)}"
                         else -> "$title pool complete"
                     }
                 host.showStatusMessage(message)
@@ -155,7 +158,10 @@ internal class MainCatalogActionsDelegate(
                             rankSessionFeature.openSession(slug, step.entryId)
                         } == true
                 if (!openedRank) {
-                    val nextPart = step.nextDraw?.let { " · Next: ${it.title}" }.orEmpty()
+                    val nextPart =
+                        step.nextDraw
+                            ?.let { " · Next: ${stripInlineMathDelimiters(it.title)}" }
+                            .orEmpty()
                     host.showStatusMessage("Logged to Diary$nextPart")
                 }
             }
@@ -171,7 +177,10 @@ internal class MainCatalogActionsDelegate(
         host.updateTransient { it.copy(activeModal = it.activeModal.clearDrawNote()) }
         runSuspendCatching { host.repository.catalog.abandonActiveDraw(collectionId, notes) }
             .onSuccess { step ->
-                val nextPart = step.nextDraw?.let { " · Next: ${it.title}" }.orEmpty()
+                val nextPart =
+                    step.nextDraw
+                        ?.let { " · Next: ${stripInlineMathDelimiters(it.title)}" }
+                        .orEmpty()
                 host.showStatusMessage("Skipped draw$nextPart")
             }
             .onFailure { err ->
@@ -225,7 +234,9 @@ internal class MainCatalogActionsDelegate(
                 host.updateTransient {
                     it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
                 }
-                val title = pair?.second ?: DEFAULT_QUEUE_LABEL
+                val title =
+                    pair?.second?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }
+                        ?: DEFAULT_QUEUE_LABEL
                 host.showStatusMessage("Added to $title")
             }
             .onFailure { err ->
@@ -260,7 +271,9 @@ internal class MainCatalogActionsDelegate(
                 DEFAULT_QUEUE_LABEL
             }
         }
-            .onSuccess { queueLabel -> host.showStatusMessage("Added to $queueLabel") }
+            .onSuccess { queueLabel ->
+                host.showStatusMessage("Added to ${stripInlineMathDelimiters(queueLabel)}")
+            }
             .onFailure { err ->
                 host.showStatusMessage(
                     "Could not add to $DEFAULT_QUEUE_LABEL (${err.message ?: "error"})"
@@ -333,7 +346,8 @@ internal class MainCatalogActionsDelegate(
         runSuspendCatching { host.repository.catalog.updateEntry(entryId, input) }
             .onSuccess { updated ->
                 host.updateTransient { it.copy(activeModal = it.activeModal.closeEditEntry()) }
-                host.showStatusMessage("Updated \"${updated.title.take(SNACKBAR_TITLE_LIMIT)}\"")
+                val cleanTitle = stripInlineMathDelimiters(updated.title).take(SNACKBAR_TITLE_LIMIT)
+                host.showStatusMessage("Updated \"$cleanTitle\"")
             }
             .onFailure { err ->
                 host.showStatusMessage("Could not update entry (${err.message ?: "error"})")
@@ -454,18 +468,26 @@ internal class MainCatalogActionsDelegate(
         targetListId: String?,
         entryId: String,
     ) {
-        val listLabel = host.currentTransientState().activeModal.quickLog?.targetCollectionTitle
+        val listLabel =
+            host
+                .currentTransientState()
+                .activeModal
+                .quickLog
+                ?.targetCollectionTitle
+                ?.let(::stripInlineMathDelimiters)
+                ?.takeIf { it.isNotBlank() }
         host.updateTransient {
             it.copy(
                 activeModal = it.activeModal.clearQuickLog(),
                 optimisticFavorites = it.optimisticFavorites - entryId,
             )
         }
+        val displayTitle = stripInlineMathDelimiters(cleanTitle)
         if (!action.addToWant && !action.addToListOnly && action.rankAfterLog) {
             val rankTarget = targetListId ?: action.kind.systemListSlug
             if (!rankSessionFeature.openSession(rankTarget, entryId)) {
                 host.showStatusMessage(
-                    "Logged \"$cleanTitle\" (rank #1 — log at least 2 items to compare)"
+                    "Logged \"$displayTitle\" (rank #1 — log at least 2 items to compare)"
                 )
             }
         } else {
@@ -477,7 +499,7 @@ internal class MainCatalogActionsDelegate(
                     action.status == ConsumptionStatus.STARTED -> "Started (In Progress)"
                     else -> "Logged to Diary"
                 }
-            host.showStatusMessage("$verb · $cleanTitle")
+            host.showStatusMessage("$verb · $displayTitle")
         }
     }
 
@@ -485,7 +507,9 @@ internal class MainCatalogActionsDelegate(
         runSuspendCatching { host.repository.catalog.createCustomList(rawTitle) }
             .onSuccess { specId ->
                 host.updateTransient { it.copy(selectedCatalogCollectionId = specId) }
-                host.showStatusMessage("Created list \"${rawTitle.trim()}\"")
+                host.showStatusMessage(
+                    "Created list \"${stripInlineMathDelimiters(rawTitle.trim())}\""
+                )
             }
             .onFailure { err ->
                 host.showStatusMessage("Could not create list (${err.message ?: "error"})")
@@ -495,7 +519,9 @@ internal class MainCatalogActionsDelegate(
     private suspend fun performRenameCustomList(collectionId: String, rawTitle: String) {
         runSuspendCatching { host.repository.catalog.renameCustomList(collectionId, rawTitle) }
             .onSuccess { cleanTitle ->
-                host.showStatusMessage("Renamed list to \"$cleanTitle\"")
+                host.showStatusMessage(
+                    "Renamed list to \"${stripInlineMathDelimiters(cleanTitle)}\""
+                )
             }
             .onFailure { err ->
                 host.showStatusMessage("Could not rename list (${err.message ?: "error"})")
@@ -512,7 +538,9 @@ internal class MainCatalogActionsDelegate(
                         current
                     }
                 }
-                host.showStatusMessage("Deleted list \"$deletedTitle\"")
+                host.showStatusMessage(
+                    "Deleted list \"${stripInlineMathDelimiters(deletedTitle)}\""
+                )
             }
             .onFailure { err ->
                 host.showStatusMessage("Could not delete list (${err.message ?: "error"})")
@@ -557,7 +585,9 @@ internal class MainCatalogActionsDelegate(
             when {
                 collectionId == STARRED_COLLECTION_ID -> "Starred"
                 meta?.scopeCollectionId != null -> DEFAULT_QUEUE_LABEL
-                else -> meta?.title ?: "list"
+                else ->
+                    meta?.title?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }
+                        ?: "list"
             }
         runSuspendCatching {
             host.repository.catalog.removeCollectionEntry(collectionId, entryId)
@@ -652,7 +682,7 @@ internal suspend fun addCatalogEntryToList(
             collectionId,
             includeMemberCount = false,
         )
-    val title = meta?.title ?: "list"
+    val title = meta?.title?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() } ?: "list"
     runSuspendCatching { host.repository.catalog.addCollectionEntry(collectionId, entryId) }
         .onSuccess {
             host.updateTransient {
@@ -681,24 +711,25 @@ internal suspend fun moveCatalogEntryToList(
             host.updateTransient {
                 it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
             }
+            val cleanToTitle = stripInlineMathDelimiters(moved.toCollectionTitle)
+            val cleanFromTitle = stripInlineMathDelimiters(moved.fromCollectionTitle)
             when {
                 moved.removedFromSource ->
                     host.showUndoAction(
                         UndoActionEvent(
-                            message = "Moved to ${moved.toCollectionTitle}",
+                            message = "Moved to $cleanToTitle",
                             kind =
                                 UndoActionKind.UndoMoveCollectionEntry(
                                     fromCollectionId = moved.fromCollectionId,
-                                    fromCollectionTitle = moved.fromCollectionTitle,
+                                    fromCollectionTitle = cleanFromTitle,
                                     toCollectionId = moved.toCollectionId,
                                     entryId = moved.entryId,
                                     removeFromTargetOnUndo = !moved.alreadyInTarget,
                                 ),
                         )
                     )
-                moved.alreadyInTarget ->
-                    host.showStatusMessage("Already in ${moved.toCollectionTitle}")
-                else -> host.showStatusMessage("Added to ${moved.toCollectionTitle}")
+                moved.alreadyInTarget -> host.showStatusMessage("Already in $cleanToTitle")
+                else -> host.showStatusMessage("Added to $cleanToTitle")
             }
         }
         .onFailure { err ->

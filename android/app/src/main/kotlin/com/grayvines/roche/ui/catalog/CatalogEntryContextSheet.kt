@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.resolveWikipediaUrl
@@ -552,7 +553,7 @@ private fun buildExternalContextActions(
                 label = "Share…",
                 onClick = {
                     onAction(MainAction.CloseCatalogEntryContextSheet)
-                    onShareLink(entry.title, shareUrl)
+                    onShareLink(stripInlineMathDelimiters(entry.title), shareUrl)
                 },
                 modifier = Modifier.testTag("catalog_ctx_share_btn"),
             )

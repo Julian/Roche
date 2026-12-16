@@ -9,7 +9,12 @@
   import { refresh } from '../lib/stores/refresh.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { feedLabel, formatDayGroupHeading, safeHttpHref } from '../lib/utils/format';
+  import {
+    feedLabel,
+    formatDayGroupHeading,
+    safeHttpHref,
+    stripMathDelimiters,
+  } from '../lib/utils/format';
   import {
     advancePaginationState,
     computeNextInboxPage,
@@ -588,8 +593,12 @@
             smartTube.tryPlayUrl({
               url: item.url,
               itemId: item.id,
-              title: item.title,
-              channel: item.feed_title ?? item.author,
+              title: stripMathDelimiters(item.title),
+              channel: item.feed_title
+                ? stripMathDelimiters(item.feed_title)
+                : item.author
+                  ? stripMathDelimiters(item.author)
+                  : null,
               readProgress: item.read_progress,
               duration: item.duration,
             })

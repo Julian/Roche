@@ -313,6 +313,7 @@ pub struct EntryStateUpsert<'a> {
 #[derive(Debug, Default, Clone)]
 pub struct EntryMetadataBackfill<'a> {
     pub title: Option<&'a str>,
+    pub heal_unnormalized_title: bool,
     pub creators_json: Option<String>,
     pub published_at: Option<DateTime<Utc>>,
     pub release_year: Option<i32>,
@@ -321,6 +322,8 @@ pub struct EntryMetadataBackfill<'a> {
     pub promote_article_to_kind: Option<EntryKind>,
     pub respect_user_edits: bool,
 }
+
+pub use roche_core::math::should_heal_unnormalized_title;
 
 impl EntryMetadataBackfill<'_> {
     #[must_use]
@@ -519,6 +522,38 @@ pub async fn touch_entry_with_hlc_in_tx(
     Ok(res.rows_affected() > 0)
 }
 
+fn resolve_backfill_title(
+    existing: &EntryBackfillSnapshot,
+    backfill: &EntryMetadataBackfill<'_>,
+    user_edited: bool,
+) -> String {
+    backfill
+        .title
+        .and_then(|cand| {
+            let placeholder_upgrade = !roche_core::document_meta::is_placeholder_entry_title(
+                cand,
+                existing.url.as_deref(),
+            ) && roche_core::document_meta::is_placeholder_entry_title(
+                &existing.title,
+                existing.url.as_deref(),
+            );
+            if placeholder_upgrade {
+                return Some(cand.to_owned());
+            }
+            if backfill.heal_unnormalized_title
+                && !user_edited
+                && should_heal_unnormalized_title(&existing.title, cand)
+            {
+                let norm = roche_core::math::normalize_title_text(cand);
+                if !norm.is_empty() {
+                    return Some(norm);
+                }
+            }
+            None
+        })
+        .unwrap_or_else(|| existing.title.clone())
+}
+
 /// Fills missing metadata fields (and upgrades placeholder titles or `Article` -> `PodcastEpisode`
 /// kinds when requested) on a live `entries` row.
 ///
@@ -556,16 +591,7 @@ pub async fn backfill_entry_metadata_in_tx(
         _ => existing.kind,
     };
 
-    let new_title = backfill
-        .title
-        .filter(|cand| {
-            !roche_core::document_meta::is_placeholder_entry_title(cand, existing.url.as_deref())
-                && roche_core::document_meta::is_placeholder_entry_title(
-                    &existing.title,
-                    existing.url.as_deref(),
-                )
-        })
-        .map_or_else(|| existing.title.clone(), str::to_owned);
+    let new_title = resolve_backfill_title(&existing, backfill, user_edited);
 
     let new_creators_json = if existing.creators_json == "[]" {
         backfill.creators_json.clone().unwrap_or_else(|| existing.creators_json.clone())
@@ -953,5 +979,36 @@ mod tests {
         assert!(IS_ENGAGED_ENTRY_SQL.contains(album_clause));
         assert!(IS_STARTED_ONLY_ENTRY_SQL.contains(album_clause));
         assert!(IS_STARTED_ONLY_ENTRY_SQL.contains(IS_CONSUMED_ENTRY_SQL));
+    }
+
+    #[test]
+    fn should_heal_unnormalized_title_handles_math_generics_whitespace_and_guards_distinct_titles()
+    {
+        // Legacy raw HTML, whitespace, and double-encoded titles heal cleanly.
+        assert!(should_heal_unnormalized_title(
+            r#"<span class="j"><i>Nature</i></span> &mdash; Study"#,
+            "<i>Nature</i> — Study"
+        ));
+        assert!(should_heal_unnormalized_title(
+            "<i>Nature</i>   &mdash;   Study",
+            "<i>Nature</i> — Study"
+        ));
+        assert!(should_heal_unnormalized_title(
+            "Review of &lt;i&gt;Nature&lt;/i&gt;",
+            "Review of <i>Nature</i>"
+        ));
+
+        // Plain -> formatted upgrades work even alongside `$...$` math and `Vec<T>` generics.
+        assert!(should_heal_unnormalized_title(
+            r"Bounds for $o(n \log n)$ in Nature",
+            r"Bounds for $o(n \log n)$ in <i>Nature</i>"
+        ));
+        assert!(should_heal_unnormalized_title("Vec<T> in Nature", "Vec<T> in <i>Nature</i>"));
+
+        // Never downgrades formatted -> plain, never no-ops, never overwrites distinct titles.
+        assert!(!should_heal_unnormalized_title("Bounds in <i>Nature</i>", "Bounds in Nature"));
+        assert!(!should_heal_unnormalized_title("<i>Nature</i> — Study", "<i>Nature</i> — Study"));
+        assert!(!should_heal_unnormalized_title("Rust 2.0", "Rust <i>2.1</i>"));
+        assert!(!should_heal_unnormalized_title("Old <em>Title</em>", "Completely Different"));
     }
 }

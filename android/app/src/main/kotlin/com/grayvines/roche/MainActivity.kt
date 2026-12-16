@@ -22,6 +22,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.readBoundedText
 import com.grayvines.roche.core.runCatchingIgnoring
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.sync.PeerSyncScheduler
 import com.grayvines.roche.model.HeadlineFont
@@ -223,13 +224,14 @@ class MainActivity : ComponentActivity() {
             return
         }
         runCatchingIgnoring {
+            val cleanTitle = stripInlineMathDelimiters(title)
             val sendIntent =
                 Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, title)
+                    putExtra(Intent.EXTRA_SUBJECT, cleanTitle)
                     putExtra(Intent.EXTRA_TEXT, url)
                 }
-            startActivity(Intent.createChooser(sendIntent, title))
+            startActivity(Intent.createChooser(sendIntent, cleanTitle))
         }
     }
 

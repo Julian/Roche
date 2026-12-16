@@ -37,6 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.DiaryKindFilter
 import com.grayvines.roche.model.AppTab
@@ -478,7 +480,7 @@ private fun DiaryFlatLogRow(
             onOpenExternalUrl = onOpenExternalUrl,
             entryKind = diary.kind,
             onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
-            title = diary.title,
+            title = stripInlineMathDelimiters(diary.title),
             channel = diary.creators.firstOrNull(),
             onOpenVideo = onOpenVideo,
         )
@@ -553,7 +555,8 @@ private fun DiaryLogRow(
         trailingContent = {
             DiaryTrailingBadge(diary = diary)
             RocheIconActionButton(
-                contentDescription = "Edit diary entry for ${diary.title}",
+                contentDescription =
+                    "Edit diary entry for ${stripInlineMathDelimiters(diary.title)}",
                 outlined = false,
                 onClick = onEdit,
                 modifier = Modifier.testTag("diary_edit_btn_${diary.id}"),
@@ -659,7 +662,7 @@ private fun DeleteDiaryConfirmDialog(
         text = {
             Text(
                 text =
-                    "Remove this ${log.status.displayLabel.lowercase()} log for \"${log.title}\"?",
+                    "Remove this ${log.status.displayLabel.lowercase()} log for \"${stripInlineMathDelimiters(log.title)}\"?",
                 color = colors.textSecondary,
             )
         },
@@ -692,7 +695,7 @@ private fun EditDiaryDialogFields(
     val colors = LocalRocheColors.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            text = title,
+            text = remember(title) { formatInlineMathAnnotated(title) },
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 15.sp,
@@ -770,7 +773,8 @@ private fun DiaryTrailingBadge(diary: DiaryEntryItem) {
 }
 
 private fun formatDiaryMetaLine(diary: DiaryEntryItem): String = buildList {
-    if (diary.creators.isNotEmpty()) add(diary.creators.joinToString(", "))
+    val cleanCreators = diary.creators.map(::stripInlineMathDelimiters).filter { it.isNotEmpty() }
+    if (cleanCreators.isNotEmpty()) add(cleanCreators.joinToString(", "))
     if (diary.releaseYear != null && diary.releaseYear > 0) {
         add(diary.releaseYear.toString())
     }

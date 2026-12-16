@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.parseDurationToSecondsLong
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.WantQueueSort
@@ -835,8 +836,10 @@ private fun WantQueuePickerRow(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             queues.forEach { queue ->
+                val cleanQueueTitle =
+                    remember(queue.title) { stripInlineMathDelimiters(queue.title) }
                 RocheStripTab(
-                    label = "${queue.title} (${queue.entryCount})",
+                    label = "$cleanQueueTitle (${queue.entryCount})",
                     selected = queue.collectionId == activeCollectionId,
                     onClick = { onSelect(queue.collectionId) },
                     modifier = Modifier.testTag("want_queue_tab_${queue.slug}"),
@@ -918,8 +921,13 @@ private fun WantQueueEmptySection(
         } else {
             "Save movies, books, albums, or games you want to experience next and prioritize them locally."
         }
+    val cleanQueueTitle =
+        remember(activeQueue?.title) {
+            activeQueue?.title?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }
+                ?: "Queue"
+        }
     RocheEmptyStateCard(
-        title = "No entries in ${activeQueue?.title ?: "Queue"} yet",
+        title = "No entries in $cleanQueueTitle yet",
         body = bodyText,
         ctaLabel = if (isWantToRead) "+ Add URL to Queue" else "+ Add to Queue",
         onCta = {
@@ -1025,8 +1033,9 @@ private fun WantQueueSectionHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val cleanQueueTitle = remember(queue.title) { stripInlineMathDelimiters(queue.title) }
         Text(
-            text = queue.title.uppercase(),
+            text = cleanQueueTitle.uppercase(),
             color = colors.textMuted,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
@@ -1184,9 +1193,10 @@ private fun WantQueueRowOverflowMenu(
     onRemove: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val cleanTitle = remember(title) { stripInlineMathDelimiters(title) }
     Box {
         RocheIconActionButton(
-            contentDescription = "Options for $title",
+            contentDescription = "Options for $cleanTitle",
             outlined = false,
             onClick = { onExpandedChange(true) },
             modifier = Modifier.testTag("want_more_btn_$entryId"),

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { RankedEntryRow } from '../lib/api/types';
-  import { entryKindLabel } from '../lib/utils/format';
+  import { entryKindLabel, stripMathDelimiters } from '../lib/utils/format';
   import CreatorLinks from './CreatorLinks.svelte';
   import MathTitle from './MathTitle.svelte';
   import ScoreMark from './ScoreMark.svelte';
@@ -117,7 +117,7 @@
             <button
               type="button"
               class="btn btn-small btn-ghost btn-danger-quiet"
-              aria-label={`Remove ${row.entry.title} from list`}
+              aria-label={`Remove ${stripMathDelimiters(row.entry.title)} from list`}
               title="Remove from list"
               onclick={() => onRemove?.(row.entry.id, row.entry.title)}
             >

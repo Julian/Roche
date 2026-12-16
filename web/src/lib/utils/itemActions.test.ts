@@ -98,4 +98,20 @@ describe('itemActions helpers', () => {
     expect(deleteSpy).not.toHaveBeenCalled();
     expect(toastSpy).toHaveBeenCalled();
   });
+
+  it('strips inline HTML tags, entities, and math delimiters from toast titles', async () => {
+    vi.spyOn(api, 'post').mockResolvedValue({});
+    vi.spyOn(audioQueue, 'pruneLocal').mockImplementation(() => {});
+    const toastSpy = vi.spyOn(toast, 'show').mockReturnValue(1);
+
+    const richItem: Item = {
+      ...SAMPLE_ITEM,
+      title: '<i>Nature</i> &mdash; $o(n)$ for Costs $5 and $10',
+    };
+    await dismissItem(richItem);
+    expect(toastSpy).toHaveBeenLastCalledWith(
+      "Dismissed 'Nature — o(n) for Costs $5 and $10'",
+      expect.any(Object),
+    );
+  });
 });

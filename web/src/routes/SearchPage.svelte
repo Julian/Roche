@@ -10,6 +10,7 @@
     entryKindLabel,
     formatShortDate,
     statusBadgeClass,
+    stripMathDelimiters,
   } from '../lib/utils/format';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import MathTitle from '../components/MathTitle.svelte';
@@ -170,11 +171,11 @@
                 class="result-title"
                 href={`/lists/${encodeURIComponent(col.slug ?? col.id)}`}
               >
-                {col.title}
+                {stripMathDelimiters(col.title)}
               </a>
               <span class="list-count-badge">{col.member_count}</span>
               {#if col.summary}
-                <div class="result-meta">{col.summary}</div>
+                <div class="result-meta">{stripMathDelimiters(col.summary)}</div>
               {/if}
             </li>
           {/each}
@@ -194,7 +195,7 @@
               <a class="result-title" {href}>
                 <MathTitle html={data.title_html[item.entry.id]} text={item.entry.title} />
               </a>
-              <span class="badge badge-queue">{item.queue_title}</span>
+              <span class="badge badge-queue">{stripMathDelimiters(item.queue_title)}</span>
               {#if item.entry.creators.length > 0}
                 <div class="result-meta">
                   <CreatorLinks creators={item.entry.creators} artistLinks={data.artist_links} />
@@ -224,7 +225,7 @@
                 <span class="badge badge-dismissed">Dismissed</span>
               {/if}
               <div class="result-meta">
-                {item.feed_title ?? 'Saved'} · {formatShortDate(item.published_at ?? item.created_at)}
+                {(item.feed_title ? stripMathDelimiters(item.feed_title).trim() : '') || 'Saved'} · {formatShortDate(item.published_at ?? item.created_at)}
               </div>
             </li>
           {/each}

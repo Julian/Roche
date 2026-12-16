@@ -29,6 +29,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.RankSettlementSummary
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -48,6 +50,10 @@ internal fun RankSettlementSheetBody(
 ) {
     val colors = LocalRocheColors.current
     val neighbors = settlement.neighbors
+    val cleanCollectionTitle =
+        remember(settlement.collectionTitle) {
+            stripInlineMathDelimiters(settlement.collectionTitle)
+        }
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -57,7 +63,7 @@ internal fun RankSettlementSheetBody(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Text(
-            text = "PLACEMENT SETTLED · ${settlement.collectionTitle.uppercase()}",
+            text = "PLACEMENT SETTLED · ${cleanCollectionTitle.uppercase()}",
             color = colors.accentVerdigris,
             fontFamily = FontFamily.Monospace,
             fontSize = 10.5.sp,
@@ -68,10 +74,14 @@ internal fun RankSettlementSheetBody(
             subtitle = settlement.subtitle,
             thumbnailUrl = settlement.thumbnailUrl,
         )
-        SettlementSummaryCard(settlement = settlement, roundCount = session.roundIndex)
+        SettlementSummaryCard(
+            settlement = settlement,
+            cleanCollectionTitle = cleanCollectionTitle,
+            roundCount = session.roundIndex,
+        )
         if (neighbors.isNotEmpty()) {
             SettlementNeighborsSection(
-                collectionTitle = settlement.collectionTitle,
+                collectionTitle = cleanCollectionTitle,
                 focusEntryId = settlement.entryId,
                 neighbors = neighbors,
             )
@@ -100,15 +110,18 @@ private fun SettlementHeroRow(
     thumbnailUrl: String?,
 ) {
     val colors = LocalRocheColors.current
+    val cleanTitle = remember(title) { stripInlineMathDelimiters(title) }
+    val formattedTitle = remember(title) { formatInlineMathAnnotated(title) }
+    val cleanSubtitle = remember(subtitle) { stripInlineMathDelimiters(subtitle) }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RankCoverThumb(thumbnailUrl = thumbnailUrl, fallbackLabel = title, size = 64.dp)
+        RankCoverThumb(thumbnailUrl = thumbnailUrl, fallbackLabel = cleanTitle, size = 64.dp)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
-                text = title,
+                text = formattedTitle,
                 color = colors.textPrimary,
                 fontFamily = currentHeadlineFontFamily(),
                 fontSize = 21.sp,
@@ -117,9 +130,9 @@ private fun SettlementHeroRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (subtitle.isNotBlank()) {
+            if (cleanSubtitle.isNotBlank()) {
                 Text(
-                    text = subtitle,
+                    text = cleanSubtitle,
                     color = colors.textSecondary,
                     fontSize = 13.sp,
                     maxLines = 1,
@@ -133,6 +146,7 @@ private fun SettlementHeroRow(
 @Composable
 private fun SettlementSummaryCard(
     settlement: RankSettlementSummary,
+    cleanCollectionTitle: String,
     roundCount: Int,
 ) {
     val colors = LocalRocheColors.current
@@ -165,7 +179,7 @@ private fun SettlementSummaryCard(
             val noun = if (roundCount == 1) "round" else "rounds"
             "Settled after $roundCount comparison $noun"
         } else {
-            "Placed in ${settlement.collectionTitle}"
+            "Placed in $cleanCollectionTitle"
         }
     RocheSurfaceCard {
         Row(
@@ -228,8 +242,10 @@ private fun SettlementNeighborRow(row: RankedCatalogEntry, isFocus: Boolean) {
             fontSize = 11.5.sp,
             modifier = Modifier.width(30.dp),
         )
+        val formattedRowTitle =
+            remember(row.entry.title) { formatInlineMathAnnotated(row.entry.title) }
         Text(
-            text = row.entry.title,
+            text = formattedRowTitle,
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 13.5.sp,

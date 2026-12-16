@@ -3,6 +3,7 @@
 package com.grayvines.roche.playback
 
 import com.grayvines.roche.core.parseDurationToSecondsLong
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
 import kotlin.math.roundToLong
@@ -184,10 +185,11 @@ internal fun formatSkippedOutroMessage(
     titleLimit: Int = 36,
 ): String {
     val durationLabel = formatCompactTrimDuration(outroSecs)
-    return if (nextEpisodeTitle.isNullOrBlank()) {
+    val cleanNext = nextEpisodeTitle?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }
+    return if (cleanNext == null) {
         "Skipped $durationLabel outro"
     } else {
-        "Skipped $durationLabel outro · Up next · ${nextEpisodeTitle.take(titleLimit)}"
+        "Skipped $durationLabel outro · Up next · ${cleanNext.take(titleLimit)}"
     }
 }
 
@@ -265,8 +267,8 @@ internal fun buildPlayEntryState(
 ): PodcastPlayerState =
     current.copy(
         currentEntryId = entry.id,
-        currentEpisodeTitle = entry.title,
-        currentPodcastTitle = entry.feedTitle,
+        currentEpisodeTitle = stripInlineMathDelimiters(entry.title),
+        currentPodcastTitle = stripInlineMathDelimiters(entry.feedTitle),
         currentArtworkUrl = resolvedArtworkUrl,
         hasNextQueuedAudio = hasNextQueuedAudio,
         isPlaying = true,
@@ -305,8 +307,8 @@ internal fun buildPlaybackLoadRequest(
         metadata =
             AudioPlaybackMetadata(
                 entryId = entryId,
-                episodeTitle = episodeTitle,
-                podcastTitle = podcastTitle,
+                episodeTitle = stripInlineMathDelimiters(episodeTitle),
+                podcastTitle = stripInlineMathDelimiters(podcastTitle),
                 artworkUrl = artworkUrl,
                 durationMs = durationMs,
             ),
