@@ -1206,28 +1206,36 @@ internal fun buildModalCoreFlow(
 ): Flow<ModalCoreKey> =
     coreEntries.flow.map { core -> toModalCoreKey(deps, core) }.distinctUntilChanged()
 
+internal data class ModalOverlayGateKey(
+    val isFeedContext: Boolean,
+    val isCatalogOverlay: Boolean,
+    val hasCatalogDetail: Boolean,
+    val hasCatalogEntryContext: Boolean,
+    val hasEditingCatalogEntry: Boolean,
+)
+
+private fun ActiveModalSheet?.toOverlayGateKey(): ModalOverlayGateKey =
+    ModalOverlayGateKey(
+        isFeedContext = this is ActiveModalSheet.FeedContext,
+        isCatalogOverlay = isCatalogOverlayModal,
+        hasCatalogDetail = catalogDetailEntryId != null,
+        hasCatalogEntryContext = catalogEntryContextEntryId != null,
+        hasEditingCatalogEntry = editingCatalogEntryId != null,
+    )
+
 @OptIn(ExperimentalCoroutinesApi::class)
 internal fun buildModalTriggersFlow(deps: MainUiSliceDeps): Flow<Unit> {
     val gatedOverlayTriggers =
         deps.transientState
-            .map {
-                (it.activeModal is ActiveModalSheet.FeedContext) to
-                    it.activeModal.isCatalogOverlayModal
-            }
+            .map { it.activeModal.toOverlayGateKey() }
             .distinctUntilChanged()
-            .flatMapLatest { (isFeedContext, isCatalogOverlay) ->
-                buildModalGatedOverlayFlow(deps, isFeedContext, isCatalogOverlay)
-            }
+            .flatMapLatest { gate -> buildModalGatedOverlayFlow(deps, gate) }
     return mergeStateTriggers(
         deps.transientState
             .map { it.activeModal to it.enrichingCatalogEntryIds }
             .distinctUntilChanged(),
         deps.navBackStack.map { it.activeTab }.distinctUntilChanged(),
         deps.rankSessionFeature.session,
-        deps.catalogDetailFeature.loadedState,
-        deps.catalogDetailFeature.editingEntryState,
-        deps.catalogDetailFeature.contextMembershipState,
-        deps.diaryFeature.detailLogsState,
         deps.boardsFeature.state
             .map { it.paginationByBoardId to it.refreshingBoardIds }
             .distinctUntilChanged(),
@@ -1238,19 +1246,28 @@ internal fun buildModalTriggersFlow(deps: MainUiSliceDeps): Flow<Unit> {
 
 internal fun buildModalGatedOverlayFlow(
     deps: MainUiSliceDeps,
-    isFeedContext: Boolean,
-    isCatalogOverlay: Boolean,
+    gate: ModalOverlayGateKey,
 ): Flow<Unit> {
     val flows =
         buildList<Flow<*>> {
-            if (isFeedContext) {
+            if (gate.isFeedContext) {
                 add(
                     deps.transientState
                         .map { it.backfillingFeedId to it.feedBackfillCursors }
                         .distinctUntilChanged()
                 )
             }
-            if (isCatalogOverlay) {
+            if (gate.hasCatalogDetail) {
+                add(deps.catalogDetailFeature.loadedState)
+                add(deps.diaryFeature.detailLogsState)
+            }
+            if (gate.hasCatalogEntryContext) {
+                add(deps.catalogDetailFeature.contextMembershipState)
+            }
+            if (gate.hasEditingCatalogEntry) {
+                add(deps.catalogDetailFeature.editingEntryState)
+            }
+            if (gate.isCatalogOverlay) {
                 add(deps.catalogCollectionFeature.activeCollectionState)
                 add(deps.catalogCollectionFeature.starredCollectionState)
                 add(deps.catalogCollectionFeature.activeWantQueueState)
@@ -1294,18 +1311,30 @@ internal fun assembleModalUiState(
     rawSettings: Settings,
 ): ModalUiState {
     val local = deps.transientState.value
-    val loadedDetail = deps.catalogDetailFeature.loadedState.value
+    val gate = local.activeModal.toOverlayGateKey()
+    val loadedDetail =
+        if (gate.hasCatalogDetail) deps.catalogDetailFeature.loadedState.value else null
     val boards = deps.boardsFeature.state.value
-    val isFeedContext = local.activeModal is ActiveModalSheet.FeedContext
-    val fallback = resolveModalCatalogFallback(deps, local.activeModal.isCatalogOverlayModal)
+    val fallback = resolveModalCatalogFallback(deps, gate.isCatalogOverlay)
     return ModalUiState(
         activeModal = local.activeModal,
         rankSession = deps.rankSessionFeature.session.value,
-        catalogDetail = loadedDetail.detail,
-        catalogDetailParsedMetadata = loadedDetail.parsedMetadata,
-        catalogEntryContextMembership = deps.catalogDetailFeature.contextMembershipState.value,
-        catalogDetailLogs = deps.diaryFeature.detailLogsState.value,
-        editingCatalogEntry = deps.catalogDetailFeature.editingEntryState.value,
+        catalogDetail = loadedDetail?.detail,
+        catalogDetailParsedMetadata = loadedDetail?.parsedMetadata,
+        catalogEntryContextMembership =
+            if (gate.hasCatalogEntryContext) {
+                deps.catalogDetailFeature.contextMembershipState.value
+            } else {
+                null
+            },
+        catalogDetailLogs =
+            if (gate.hasCatalogDetail) deps.diaryFeature.detailLogsState.value else null,
+        editingCatalogEntry =
+            if (gate.hasEditingCatalogEntry) {
+                deps.catalogDetailFeature.editingEntryState.value
+            } else {
+                null
+            },
         enrichingCatalogEntryIds = local.enrichingCatalogEntryIds,
         hasBearerToken = rawSettings.bearerToken.isNotBlank(),
         activeTab = deps.navBackStack.value.activeTab,
@@ -1318,8 +1347,8 @@ internal fun assembleModalUiState(
         refreshingBoardIds = boards.refreshingBoardIds,
         inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
         audioQueueEntryIds = coreKey.audioQueueEntryIds,
-        backfillingFeedId = if (isFeedContext) local.backfillingFeedId else null,
-        feedBackfillCursors = if (isFeedContext) local.feedBackfillCursors else emptyMap(),
+        backfillingFeedId = if (gate.isFeedContext) local.backfillingFeedId else null,
+        feedBackfillCursors = if (gate.isFeedContext) local.feedBackfillCursors else emptyMap(),
         activeCollection = fallback.activeCollection,
         starredCollection = fallback.starredCollection,
         activeWantQueue = fallback.activeWantQueue,

@@ -842,6 +842,66 @@ class MainUiSlicesLifecycleTest {
             diaryJob.cancel()
         }
 
+    @Test
+    fun `modalState gates detail, logs, membership, and edit payloads strictly to their active modal`() =
+        runTest {
+            val (listId, bookId) = seedCatalogOverlayFixture()
+            val vm = createViewModel()
+            val emissions = AtomicInteger(0)
+            val modalJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.modalState.collect { emissions.incrementAndGet() }
+                }
+            vm.modalState.first { it.catalog.lists.any { l -> l.collectionId == listId } }
+
+            vm.dispatch(MainAction.OpenCatalogDetailSheet(bookId))
+            val detailLoaded =
+                vm.modalState.first {
+                    it.catalogDetail?.entry?.id == bookId && it.catalogDetailLogs?.entryId == bookId
+                }
+            assertNotNull(detailLoaded.catalogDetailParsedMetadata)
+
+            // Nested edit sheet inside CatalogDetail exposes both detail and edit payloads.
+            vm.dispatch(MainAction.OpenEditEntrySheet(bookId))
+            val nestedEdit = vm.modalState.first { it.editingCatalogEntry?.id == bookId }
+            assertEquals(bookId, nestedEdit.catalogDetail?.entry?.id)
+
+            // Closing nested edit immediately clears editingCatalogEntry while keeping detail open.
+            vm.dispatch(MainAction.CloseEditEntrySheet)
+            val backToDetail = vm.modalState.first { it.editingCatalogEntryId == null }
+            assertNull(backToDetail.editingCatalogEntry)
+            assertEquals(bookId, backToDetail.catalogDetail?.entry?.id)
+            assertEquals(bookId, backToDetail.catalogDetailLogs?.entryId)
+
+            // Switching to CatalogEntryContext immediately clears detail/logs before async cancel
+            // finishes.
+            val ctxTarget = sampleDuneContextTarget(listId, bookId)
+            vm.dispatch(MainAction.OpenCatalogEntryContextSheet(ctxTarget))
+            val ctxOpened =
+                vm.modalState.first { it.activeModal is ActiveModalSheet.CatalogEntryContext }
+            assertNull(ctxOpened.catalogDetail)
+            assertNull(ctxOpened.catalogDetailParsedMetadata)
+            assertNull(ctxOpened.catalogDetailLogs)
+            val ctxLoaded =
+                vm.modalState.first { it.catalogEntryContextMembership?.entryId == bookId }
+            assertTrue(listId in ctxLoaded.catalogEntryContextMembership!!.collectionIds)
+
+            // Closing context sheet immediately clears membership with no trailing clear emission.
+            vm.dispatch(MainAction.CloseCatalogEntryContextSheet)
+            val closed = vm.modalState.first { it.activeModal == null }
+            assertNull(closed.catalogEntryContextMembership)
+            assertNull(closed.catalogDetail)
+            assertNull(closed.catalogDetailLogs)
+            assertNull(closed.editingCatalogEntry)
+            val countAfterClose = emissions.get()
+            vm.dispatch(MainAction.UpdateSearchQuery("Dune"))
+            vm.awaitBackgroundUiWorkForTest()
+            advanceUntilIdle()
+            assertEquals(countAfterClose, emissions.get())
+
+            modalJob.cancel()
+        }
+
     private suspend fun TestScope.assertCatalogOverlayLifecycle(
         vm: MainViewModel,
         listId: String,
@@ -862,34 +922,24 @@ class MainUiSlicesLifecycleTest {
         val liveUpdated = vm.modalState.first { it.diaryEntries.any { d -> d.entryId == book2Id } }
         assertTrue(liveUpdated.diaryEntries.any { it.entryId == book2Id })
 
-        val ctxTarget =
-            CatalogEntryContextTarget(
-                entry =
-                    CatalogEntryItem(
-                        id = bookId,
-                        kind = EntryKind.BOOK,
-                        title = "Dune",
-                        creators = listOf("Frank Herbert"),
-                        url = null,
-                        publishedAt = null,
-                        releaseYear = 1965,
-                        summary = null,
-                        thumbnailUrl = null,
-                        identifiers = emptyList(),
-                    ),
-                sourceCollectionId = listId,
-                sourceCollectionTitle = "Sci-Fi",
-            )
+        val ctxTarget = sampleDuneContextTarget(listId, bookId)
         vm.dispatch(MainAction.OpenCatalogEntryContextSheet(ctxTarget))
         val ctxOpen = vm.modalState.first { it.activeModal is ActiveModalSheet.CatalogEntryContext }
         assertTrue(ctxOpen.activeCollection.entries.any { it.entry.id == bookId })
+        assertNull(ctxOpen.catalogDetail)
+        assertNull(ctxOpen.catalogDetailLogs)
 
         vm.dispatch(MainAction.OpenEditEntrySheet(bookId))
         val editOpen = vm.modalState.first { it.activeModal is ActiveModalSheet.EditCatalogEntry }
         assertTrue(editOpen.diaryEntries.any { it.entryId == bookId })
+        assertNull(editOpen.catalogEntryContextMembership)
 
         vm.dispatch(MainAction.CloseEditEntrySheet)
-        vm.modalState.first { it.activeModal == null }
+        val closed = vm.modalState.first { it.activeModal == null }
+        assertNull(closed.editingCatalogEntry)
+        assertNull(closed.catalogDetail)
+        assertNull(closed.catalogDetailLogs)
+        assertNull(closed.catalogEntryContextMembership)
         advanceUntilIdle()
         val countAfterClose = emissions.get()
         vm.dispatch(MainAction.SetDiaryKindFilter(DiaryKindFilter.Only(EntryKind.BOOK)))
@@ -898,6 +948,25 @@ class MainUiSlicesLifecycleTest {
         advanceUntilIdle()
         assertEquals(countAfterClose, emissions.get())
     }
+
+    private fun sampleDuneContextTarget(listId: String, bookId: String): CatalogEntryContextTarget =
+        CatalogEntryContextTarget(
+            entry =
+                CatalogEntryItem(
+                    id = bookId,
+                    kind = EntryKind.BOOK,
+                    title = "Dune",
+                    creators = listOf("Frank Herbert"),
+                    url = null,
+                    publishedAt = null,
+                    releaseYear = 1965,
+                    summary = null,
+                    thumbnailUrl = null,
+                    identifiers = emptyList(),
+                ),
+            sourceCollectionId = listId,
+            sourceCollectionTitle = "Sci-Fi",
+        )
 
     private suspend fun seedCatalogOverlayFixture(): Pair<String, String> {
         val catalog = env.repository.catalog
