@@ -784,7 +784,7 @@ internal suspend fun resolveArchiveBatchTargetIds(
     when {
         entryIds.isNotEmpty() -> entryIds.toSet()
         !feedId.isNullOrBlank() -> dao.getUnarchivedItemIdsForFeed(feedId).toSet()
-        allUnread -> dao.getUnarchivedItemStates().mapTo(HashSet()) { it.id }
+        allUnread -> dao.getUnarchivedInboxItemIds().toSet()
         else -> emptySet()
     }
 

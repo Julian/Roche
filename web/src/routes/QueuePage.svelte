@@ -17,6 +17,7 @@
     stripMathDelimiters,
   } from '../lib/utils/format';
   import { extractYouTubeVideoId, videoExternalHref } from '../lib/utils/video';
+  import { computeQueueUnreadDelta } from '../lib/utils/inboxUnread';
   import {
     QUEUE_SORT_OPTIONS,
     type QueueSortOption,
@@ -614,12 +615,16 @@
                     queueMode
                     finishedRankTarget={finishedRows[row.item.id] ?? null}
                     onFinished={() => {
-                      if (row.item.feed_id) refresh.adjustUnread(-1);
+                      const delta = computeQueueUnreadDelta(row.item, 'finish');
+                      if (delta !== 0) refresh.adjustUnread(delta);
                     }}
                     onFinishedRankTarget={handleInProgressRankTarget}
                     onDismissFinished={handleDismissFinishedRow}
                     onTriageRemoved={(id, action) => {
-                      if (action === 'dismiss' && row.item.feed_id) refresh.adjustUnread(-1);
+                      if (action === 'dismiss') {
+                        const delta = computeQueueUnreadDelta(row.item, 'dismiss');
+                        if (delta !== 0) refresh.adjustUnread(delta);
+                      }
                       if (hasPendingRankRows()) {
                         pruneRowLocally(
                           id,
@@ -630,7 +635,8 @@
                       }
                     }}
                     onTriageRestored={() => {
-                      if (row.item.feed_id) refresh.adjustUnread(1);
+                      const delta = computeQueueUnreadDelta(row.item, 'restore');
+                      if (delta !== 0) refresh.adjustUnread(delta);
                       void loadQueues(sort, true);
                     }}
                     onQueueChanged={() => {

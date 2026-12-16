@@ -162,6 +162,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
             is_active: true,
             include_shorts: false,
             fetch_full_content: false,
+            show_in_inbox: true,
             podcast_settings: crate::domain::PodcastFeedSettings::default(),
             created_at: now,
             unread_count: 0,
@@ -202,6 +203,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
             is_active: true,
             include_shorts: false,
             fetch_full_content: false,
+            show_in_inbox: true,
             podcast_settings: crate::domain::PodcastFeedSettings::default(),
             created_at: now,
             unread_count: 0,
@@ -234,6 +236,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
         is_active: true,
         include_shorts: false,
         fetch_full_content: false,
+        show_in_inbox: true,
         podcast_settings: crate::domain::PodcastFeedSettings::default(),
         created_at: now,
         unread_count: 0,
@@ -2983,6 +2986,7 @@ fn test_exponential_backoff_cap_and_cross_peer_rescue_prevents_ping_pong() {
         is_active: true,
         include_shorts: false,
         fetch_full_content: false,
+        show_in_inbox: true,
         podcast_settings: crate::domain::PodcastFeedSettings::default(),
         created_at: last_polled,
         unread_count: 0,
@@ -6704,7 +6708,8 @@ async fn test_peer_sync_feed_include_shorts_hlc_lww_and_legacy_wire_compat() {
                 Some(true),
                 None,
                 None,
-                None
+                None,
+                None,
             )
             .await
             .unwrap()
@@ -6815,7 +6820,8 @@ async fn test_peer_sync_feed_fetch_full_content_hlc_lww_and_legacy_wire_compat()
                 None,
                 Some(true),
                 None,
-                None
+                None,
+                None,
             )
             .await
             .unwrap()
@@ -7666,7 +7672,8 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
                 None,
                 None,
                 None,
-                Some(&patch)
+                None,
+                Some(&patch),
             )
             .await
             .unwrap()
@@ -9248,6 +9255,7 @@ async fn test_peer_sync_feed_site_url_and_favicon_roundtrip_legacy_preservation_
                 poll_interval: 30,
                 include_shorts: false,
                 fetch_full_content: false,
+                show_in_inbox: None,
                 thumbnail_url: Some("https://syncblog.example.com/favicon.ico"),
                 podcast_settings: None,
             },
@@ -9429,6 +9437,7 @@ async fn test_peer_sync_feed_thumbnail_crdt_convergence_and_edited_hlc_clear_pro
                 poll_interval: 30,
                 include_shorts: false,
                 fetch_full_content: false,
+                show_in_inbox: None,
                 thumbnail_url: Some("https://crdtblog.example.com/old.ico"),
                 podcast_settings: None,
             },
@@ -9633,5 +9642,306 @@ async fn test_peer_sync_feed_thumbnail_crdt_convergence_and_edited_hlc_clear_pro
         peer_b.feeds().get(&base_feed.id).await.unwrap().unwrap().thumbnail_url,
         None,
         "older edited_hlc must not overwrite newer user clear"
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_peer_sync_feed_show_in_inbox_lww_and_legacy_peer_compat() {
+    let peer_a = Db::connect("sqlite::memory:").await.unwrap();
+    let peer_b = Db::connect("sqlite::memory:").await.unwrap();
+
+    // 1. Peer A creates a default (visible) feed and syncs to Peer B
+    let feed_url = Url::parse("https://inbox-sync.example.com/rss.xml").unwrap();
+    let feed = peer_a
+        .feeds()
+        .create(FeedType::Rss, &feed_url, Some("Sync Inbox Feed"), None)
+        .await
+        .unwrap();
+    assert!(feed.show_in_inbox);
+
+    let (delta1, _) = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let outgoing1 = delta1.entries.iter().find(|e| e.id == feed.id).unwrap();
+    assert_eq!(outgoing1.feed_source.as_ref().unwrap().show_in_inbox, Some(true));
+
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: 0,
+            entries: delta1.entries.clone(),
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(peer_b.feeds().get(&feed.id).await.unwrap().unwrap().show_in_inbox);
+
+    // 2. Peer A hides the feed -> delta carries show_in_inbox: Some(false) -> Peer B updates to false
+    assert!(
+        peer_a
+            .feeds()
+            .update_with_options(
+                &feed.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(false),
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+    );
+    let (delta2, _) = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: delta1.sync_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let outgoing2 = delta2.entries.iter().find(|e| e.id == feed.id).unwrap();
+    assert_eq!(outgoing2.feed_source.as_ref().unwrap().show_in_inbox, Some(false));
+
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: 0,
+            entries: delta2.entries.clone(),
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!peer_b.feeds().get(&feed.id).await.unwrap().unwrap().show_in_inbox);
+
+    // 3. Brand-new hidden feed created on Peer B propagates show_in_inbox = false on insert to Peer A
+    let new_hidden_url = Url::parse("https://brand-new-hidden.example.com/feed.xml").unwrap();
+    let new_hidden = peer_b
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &new_hidden_url,
+            crate::db::CreateFeedParams {
+                title: Some("New Hidden"),
+                poll_interval: 30,
+                show_in_inbox: Some(false),
+                ..crate::db::CreateFeedParams::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (delta_b, _) = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let _ = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: 0,
+            entries: delta_b.entries.clone(),
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!peer_a.feeds().get(&new_hidden.id).await.unwrap().unwrap().show_in_inbox);
+
+    // 4. Legacy peer omits `show_in_inbox` (JSON without field -> None) with a NEWER HLC:
+    //    must update other config fields (poll_interval) while PRESERVING local show_in_inbox = false!
+    let existing_hlc: String =
+        sqlx::query_scalar("SELECT hlc FROM feed_sources WHERE collection_id = ?")
+            .bind(&feed.id)
+            .fetch_one(peer_b.pool())
+            .await
+            .unwrap();
+    let base_ms: i64 = existing_hlc.split('-').next().unwrap().parse().unwrap();
+    let newer_legacy_hlc = format!("{:015}-0001-legacy-peer", base_ms + 500);
+    let legacy_json = serde_json::json!({
+        "id": feed.id,
+        "kind": "publication",
+        "title": "Sync Inbox Feed",
+        "hlc": newer_legacy_hlc,
+        "feed_source": {
+            "feed_url": feed_url.as_str(),
+            "source_type": "rss",
+            "feed_title": "Sync Inbox Feed",
+            "poll_interval": 90,
+            "is_active": true,
+            "hlc": newer_legacy_hlc
+        }
+    });
+    let legacy_entry: SyncEntryRecord = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(legacy_entry.feed_source.as_ref().unwrap().show_in_inbox, None);
+
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "legacy-peer".to_owned(),
+            since_seq: 0,
+            entries: vec![legacy_entry],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let after_legacy = peer_b.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(
+        after_legacy.poll_interval, 90,
+        "legacy peer newer HLC must still apply poll_interval"
+    );
+    assert!(
+        !after_legacy.show_in_inbox,
+        "legacy peer omitting show_in_inbox must NOT clobber local show_in_inbox = false"
+    );
+
+    // 5. Legacy peer inserting a brand-new feed without `show_in_inbox` defaults to true
+    let legacy_new_url = "https://legacy-new.example.com/rss.xml";
+    let legacy_new_entry: SyncEntryRecord = serde_json::from_value(serde_json::json!({
+        "id": deterministic_feed_id(legacy_new_url),
+        "kind": "publication",
+        "title": "Legacy New Feed",
+        "hlc": newer_legacy_hlc,
+        "feed_source": {
+            "feed_url": legacy_new_url,
+            "source_type": "rss",
+            "feed_title": "Legacy New Feed",
+            "poll_interval": 30,
+            "is_active": true,
+            "hlc": newer_legacy_hlc
+        }
+    }))
+    .unwrap();
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "legacy-peer".to_owned(),
+            since_seq: 0,
+            entries: vec![legacy_new_entry],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        peer_b
+            .feeds()
+            .get(&deterministic_feed_id(legacy_new_url))
+            .await
+            .unwrap()
+            .unwrap()
+            .show_in_inbox
+    );
+
+    // 6. Modern peer with OLDER HLC sending show_in_inbox: Some(true) loses LWW;
+    //    modern peer with NEWER HLC sending show_in_inbox: Some(true) wins LWW!
+    let older_hlc = format!("{:015}-0001-old-modern", base_ms + 100);
+    let mut older_modern = outgoing2.clone();
+    older_modern.hlc.clone_from(&older_hlc);
+    older_modern.feed_source.as_mut().unwrap().hlc.clone_from(&older_hlc);
+    older_modern.feed_source.as_mut().unwrap().show_in_inbox = Some(true);
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "old-modern".to_owned(),
+            since_seq: 0,
+            entries: vec![older_modern],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!peer_b.feeds().get(&feed.id).await.unwrap().unwrap().show_in_inbox);
+
+    let newest_hlc = format!("{:015}-0001-new-modern", base_ms + 900);
+    let mut newer_modern = outgoing2.clone();
+    newer_modern.hlc.clone_from(&newest_hlc);
+    newer_modern.feed_source.as_mut().unwrap().hlc.clone_from(&newest_hlc);
+    newer_modern.feed_source.as_mut().unwrap().show_in_inbox = Some(true);
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "new-modern".to_owned(),
+            since_seq: 0,
+            entries: vec![newer_modern],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(peer_b.feeds().get(&feed.id).await.unwrap().unwrap().show_in_inbox);
+
+    // 7. Synced feed URL migration (apply_url_change = true):
+    //    a) Modern peer migrates URL and sets show_in_inbox: Some(false) -> both URL & flag update
+    let moved_url_1 = "https://inbox-sync-moved.example.com/atom.xml";
+    let move_hlc_1 = format!("{:015}-0001-modern-move", base_ms + 1_200);
+    let mut modern_move = outgoing2.clone();
+    modern_move.hlc.clone_from(&move_hlc_1);
+    modern_move.feed_source.as_mut().unwrap().feed_url = moved_url_1.to_owned();
+    modern_move.feed_source.as_mut().unwrap().show_in_inbox = Some(false);
+    modern_move.feed_source.as_mut().unwrap().hlc.clone_from(&move_hlc_1);
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "modern-move".to_owned(),
+            since_seq: 0,
+            entries: vec![modern_move],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let after_modern_move = peer_b.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(after_modern_move.url.as_str(), moved_url_1);
+    assert!(!after_modern_move.show_in_inbox);
+
+    //    b) Legacy peer migrates URL with newer HLC omitting show_in_inbox (None):
+    //       URL migrates AND local show_in_inbox = false is preserved!
+    let moved_url_2 = "https://inbox-sync-moved-v2.example.com/atom.xml";
+    let move_hlc_2 = format!("{:015}-0001-legacy-move", base_ms + 1_500);
+    let legacy_move_entry: SyncEntryRecord = serde_json::from_value(serde_json::json!({
+        "id": feed.id,
+        "kind": "publication",
+        "title": "Sync Inbox Feed",
+        "hlc": move_hlc_2,
+        "feed_source": {
+            "feed_url": moved_url_2,
+            "source_type": "rss",
+            "feed_title": "Sync Inbox Feed",
+            "poll_interval": 30,
+            "is_active": true,
+            "hlc": move_hlc_2
+        }
+    }))
+    .unwrap();
+    assert_eq!(legacy_move_entry.feed_source.as_ref().unwrap().show_in_inbox, None);
+    let _ = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "legacy-move".to_owned(),
+            since_seq: 0,
+            entries: vec![legacy_move_entry],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let after_legacy_move = peer_b.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(after_legacy_move.url.as_str(), moved_url_2);
+    assert!(
+        !after_legacy_move.show_in_inbox,
+        "legacy peer URL migration omitting show_in_inbox must preserve local show_in_inbox = false"
     );
 }

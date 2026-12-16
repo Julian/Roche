@@ -519,6 +519,9 @@ pub enum FeedCommand {
         /// Fetch full article HTML from the original web page for newly added RSS feeds
         #[arg(long)]
         fetch_full_content: bool,
+        /// Hide newly added feed(s) from the global Inbox stream (still browsable on the feed page)
+        #[arg(long, alias = "no-show-in-inbox")]
+        hide_from_inbox: bool,
         /// Immediately poll newly added feed(s)
         #[arg(long)]
         poll: bool,
@@ -560,6 +563,12 @@ pub enum FeedCommand {
         /// Use only the feed's own content instead of fetching original web pages
         #[arg(long, conflicts_with = "fetch_full_content")]
         no_fetch_full_content: bool,
+        /// Show this feed's items in the global Inbox stream
+        #[arg(long, conflicts_with = "no_show_in_inbox")]
+        show_in_inbox: bool,
+        /// Hide this feed's items from the global Inbox stream (still browsable on the feed page)
+        #[arg(long, alias = "hide-from-inbox", conflicts_with = "show_in_inbox")]
+        no_show_in_inbox: bool,
         /// Per-podcast playback speed override (0.5..=3.5)
         #[arg(long, conflicts_with = "clear_playback_speed")]
         playback_speed: Option<f64>,

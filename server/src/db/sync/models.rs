@@ -103,6 +103,8 @@ pub struct SyncFeedSource {
     #[serde(default)]
     pub fetch_full_content: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_in_inbox: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_download_episodes: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_playback_speed: Option<f64>,
@@ -146,6 +148,7 @@ impl Default for SyncFeedSource {
             is_active: default_true(),
             include_shorts: false,
             fetch_full_content: false,
+            show_in_inbox: None,
             auto_download_episodes: None,
             custom_playback_speed: None,
             skip_intro_secs: None,

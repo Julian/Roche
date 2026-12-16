@@ -137,6 +137,16 @@ interface InboxDao {
     suspend fun getUnarchivedItemStates(): List<ItemStateRow>
 
     @Query(
+        "SELECT DISTINCT ce.entryId FROM collection_entries ce " +
+            "INNER JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
+            "INNER JOIN entry_state es ON es.entryId = ce.entryId " +
+            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "WHERE fs.showInInbox = 1 AND e.mergedIntoId IS NULL " +
+            "AND es.inboxState = 'unread' AND NOT $IS_FINISHED_EXPR"
+    )
+    suspend fun getUnarchivedInboxItemIds(): List<String>
+
+    @Query(
         "SELECT ce.entryId FROM collection_entries ce " +
             "INNER JOIN entry_state es ON es.entryId = ce.entryId " +
             "INNER JOIN entries e ON e.id = ce.entryId " +

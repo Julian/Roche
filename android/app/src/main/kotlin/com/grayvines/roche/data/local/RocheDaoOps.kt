@@ -476,6 +476,7 @@ private fun buildUpsertFeedSource(
         isLocalDirty = markDirty || feed.isLocalDirty || existingSource?.isLocalDirty == true,
         includeShorts = feed.includeShorts,
         fetchFullContent = feed.fetchFullContent,
+        showInInbox = feed.showInInbox,
     )
 
 internal suspend fun RocheDao.upsertFeeds(
@@ -1765,6 +1766,27 @@ internal suspend fun RocheDao.updateFeedFullContentGraph(
         updateFeedFetchFullContent(
             feedId = feedId,
             fetchFullContent = fetchFullContent,
+            hlc = hlc,
+            isLocalDirty = markDirty || source.isLocalDirty,
+        )
+        true
+    }
+}
+
+internal suspend fun RocheDao.updateFeedShowInInboxGraph(
+    feedId: String,
+    showInInbox: Boolean,
+    markDirty: Boolean = true,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+): Boolean = executeInTransaction {
+    val source = getFeedSourceById(feedId)
+    if (source == null || source.showInInbox == showInInbox) {
+        false
+    } else {
+        val hlc = PersistedHlcClock.tickInTx(this, nodeId)
+        updateFeedShowInInbox(
+            feedId = feedId,
+            showInInbox = showInInbox,
             hlc = hlc,
             isLocalDirty = markDirty || source.isLocalDirty,
         )

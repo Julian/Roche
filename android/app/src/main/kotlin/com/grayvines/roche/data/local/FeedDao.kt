@@ -65,6 +65,17 @@ interface FeedDao {
         isLocalDirty: Boolean,
     )
 
+    @Query(
+        "UPDATE feed_sources SET showInInbox = :showInInbox, hlc = :hlc, " +
+            "isLocalDirty = :isLocalDirty WHERE collectionId = :feedId"
+    )
+    suspend fun updateFeedShowInInbox(
+        feedId: String,
+        showInInbox: Boolean,
+        hlc: String,
+        isLocalDirty: Boolean,
+    )
+
     // --- Tags (`collection_specs.role = 'tag'`) ---
 
     @Query(

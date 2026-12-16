@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room3.Database
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
+import androidx.room3.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
@@ -32,7 +33,7 @@ import kotlin.coroutines.CoroutineContext
             BoardItemEntity::class,
             BoardItemStateEntity::class,
         ],
-    version = 21,
+    version = 22,
     exportSchema = true,
 )
 abstract class RocheDatabase : RoomDatabase() {
@@ -87,10 +88,23 @@ abstract class RocheDatabase : RoomDatabase() {
             Room.databaseBuilder<RocheDatabase>(context.applicationContext, DATABASE_NAME)
                 .setDriver(BundledSQLiteDriver())
                 .addCallback(schemaCallback())
+                .addMigrations(MIGRATION_21_22)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
     }
 }
+
+private const val SCHEMA_VERSION_21 = 21
+private const val SCHEMA_VERSION_22 = 22
+
+internal val MIGRATION_21_22: Migration =
+    object : Migration(SCHEMA_VERSION_21, SCHEMA_VERSION_22) {
+        override suspend fun migrate(connection: SQLiteConnection) {
+            connection.execSQL(
+                "ALTER TABLE `feed_sources` ADD COLUMN `showInInbox` INTEGER NOT NULL DEFAULT 1"
+            )
+        }
+    }
 
 private class CompositeRocheDao(db: RocheDatabase) :
     RocheDao,

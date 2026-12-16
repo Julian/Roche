@@ -33,15 +33,28 @@ pub const IS_LIVE_ITEM_SQL: &str = "(
     )
 )";
 
-/// Stricter SQL predicate narrowing [`IS_LIVE_ITEM_SQL`] strictly to Feed Inbox emissions:
+/// Stricter SQL predicate narrowing [`IS_LIVE_ITEM_SQL`] to Feed Inbox emissions belonging to at
+/// least one subscribed `feed_sources` collection regardless of `show_in_inbox` (used when viewing
+/// a specific feed with `inbox_only = true` so hidden feeds remain browsable).
+pub const IS_ANY_FEED_ITEM_SQL: &str = "(
+    es.inbox_state IN ('unread', 'dismissed')
+    AND EXISTS (
+        SELECT 1 FROM collection_entries ce_fi
+        JOIN feed_sources fs_fi ON fs_fi.collection_id = ce_fi.collection_id
+        WHERE ce_fi.entry_id = i.id
+    )
+)";
+
+/// Stricter SQL predicate narrowing [`IS_LIVE_ITEM_SQL`] strictly to global Feed Inbox emissions:
 /// entries with `es.inbox_state IN ('unread', 'dismissed')` that belong to at least one subscribed
-/// `feed_sources` collection.
+/// `feed_sources` collection with `show_in_inbox = 1`.
 pub const IS_FEED_INBOX_ITEM_SQL: &str = "(
     es.inbox_state IN ('unread', 'dismissed')
     AND EXISTS (
         SELECT 1 FROM collection_entries ce_fi
         JOIN feed_sources fs_fi ON fs_fi.collection_id = ce_fi.collection_id
         WHERE ce_fi.entry_id = i.id
+          AND fs_fi.show_in_inbox = 1
     )
 )";
 

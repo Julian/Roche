@@ -811,6 +811,8 @@ internal fun MainOverlaySheets(
 ) {
     val contextEntry = state.contextSheetEntry
     if (contextEntry != null) {
+        val hasFeedSettings =
+            contextEntry.feedId != null && state.feeds.any { it.id == contextEntry.feedId }
         EntryContextBottomSheet(
             entry = contextEntry,
             availableTags = state.tags.map { it.name },
@@ -818,6 +820,7 @@ internal fun MainOverlaySheets(
             isInAudioUpNext = state.isEntryInAudioUpNext(contextEntry.id),
             isDownloadingOffline = contextEntry.id in state.inFlightOfflineEntryIds,
             isSmartTubeConnected = smartTubeState.isConnected,
+            hasFeedSettings = hasFeedSettings,
             onAction = onAction,
             onShareEntry = onShareEntry,
             onOpenExternalUrl = onOpenExternalUrl,
@@ -868,7 +871,7 @@ internal fun MainOverlaySheets(
             initialTitle = addModal.prefilledTitle,
             defaultMode = defaultMode,
             onDismiss = { onAction(MainAction.CloseAddSheet) },
-            onSave = { url, title, tags, mode, feedType ->
+            onSave = { url, title, tags, mode, feedType, showInInbox ->
                 onAction(
                     MainAction.SaveUrlOrFeed(
                         url = url,
@@ -876,6 +879,7 @@ internal fun MainOverlaySheets(
                         tagCsv = tags,
                         mode = mode,
                         feedType = feedType,
+                        showInInbox = showInInbox,
                     )
                 )
             },

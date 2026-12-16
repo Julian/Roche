@@ -175,6 +175,7 @@ data class FeedSourceEntity(
     val isLocalDirty: Boolean = false,
     val includeShorts: Boolean = false,
     val fetchFullContent: Boolean = false,
+    val showInInbox: Boolean = true,
 )
 
 @Entity(
@@ -512,6 +513,7 @@ data class FeedRow(
     val isLocalDirty: Boolean = false,
     val includeShorts: Boolean = false,
     val fetchFullContent: Boolean = false,
+    val showInInbox: Boolean = true,
     val thumbnailUrl: String? = null,
 )
 
@@ -548,6 +550,7 @@ data class InboxItemRow(
     val releaseYear: Int? = null,
     val feedThumbnailUrl: String? = null,
     val feedSiteUrl: String? = null,
+    val feedShowsInInbox: Boolean = false,
 )
 
 data class ItemStateRow(

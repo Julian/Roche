@@ -137,7 +137,7 @@ internal fun buildInboxScopeBuckets(
     val byTag = LinkedHashMap<String, MutableList<InboxEntry>>()
     for (entry in effectiveEntries) {
         if (!matchesInboxFilter(entry, activeFilter, activeFormatFilter)) continue
-        if (entry.inFeedInbox) {
+        if (entry.visibleInFeedInbox) {
             unscoped.add(entry)
         }
         entry.feedId?.let { fid -> byFeed.getOrPut(fid) { mutableListOf() }.add(entry) }

@@ -220,6 +220,8 @@ sealed interface MainAction {
 
     sealed interface FeedManagementAction : FeedSyncAction
 
+    sealed interface FeedSettingsAction : FeedManagementAction
+
     sealed interface SyncTriggerAction : FeedSyncAction
 
     sealed interface SettingsServerAction : SyncFeedMutation
@@ -388,6 +390,7 @@ sealed interface MainAction {
         val tagCsv: String,
         val mode: AddSheetMode? = null,
         val feedType: FeedType? = null,
+        val showInInbox: Boolean? = null,
     ) : EntryMutation
 
     data class RefreshFeed(val feedId: String) : FeedManagementAction
@@ -401,23 +404,28 @@ sealed interface MainAction {
 
     data class UpdateFeedUrl(val feedId: String, val newUrl: String) : FeedManagementAction
 
-    data class SetFeedType(val feedId: String, val feedType: FeedType) : FeedManagementAction
+    data class SetFeedType(val feedId: String, val feedType: FeedType) : FeedSettingsAction
 
     data class SetFeedIncludeShorts(
         val feedId: String,
         val includeShorts: Boolean,
-    ) : FeedManagementAction
+    ) : FeedSettingsAction
 
     data class SetFeedFetchFullContent(
         val feedId: String,
         val fetchFullContent: Boolean,
-    ) : FeedManagementAction
+    ) : FeedSettingsAction
+
+    data class SetFeedShowInInbox(
+        val feedId: String,
+        val showInInbox: Boolean,
+    ) : FeedSettingsAction
 
     data class UpdatePodcastFeedSettings(
         val feedId: String,
         val settings: PodcastFeedSettings,
         val statusMessage: String? = null,
-    ) : FeedManagementAction
+    ) : FeedSettingsAction
 
     data class ApplyTagToFeed(val feedId: String, val tagName: String) : FeedManagementAction
 

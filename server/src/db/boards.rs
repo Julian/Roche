@@ -3610,6 +3610,7 @@ mod tests {
                     poll_interval: 30,
                     include_shorts: false,
                     fetch_full_content: false,
+                    show_in_inbox: None,
                     thumbnail_url: Some("https://systemsblog.example.com/favicon.ico"),
                     podcast_settings: None,
                 },

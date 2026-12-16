@@ -398,6 +398,7 @@ fn test_cli_parses_feeds_subcommands_and_aliases() {
                 description: None,
                 include_shorts: true,
                 fetch_full_content: false,
+                hide_from_inbox: false,
                 poll: true,
                 json: false,
             }),
@@ -430,6 +431,8 @@ fn test_cli_parses_feeds_subcommands_and_aliases() {
                 no_include_shorts: true,
                 fetch_full_content: false,
                 no_fetch_full_content: false,
+                show_in_inbox: false,
+                no_show_in_inbox: false,
                 playback_speed: None,
                 clear_playback_speed: false,
                 auto_download: false,
@@ -538,6 +541,7 @@ async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
             description: None,
             include_shorts: false,
             fetch_full_content: false,
+            hide_from_inbox: false,
             poll: true,
             json: true,
         },
@@ -573,6 +577,7 @@ async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
             description: None,
             include_shorts: true,
             fetch_full_content: false,
+            hide_from_inbox: false,
             poll: false,
             json: true,
         },
@@ -602,6 +607,8 @@ async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
             no_include_shorts: false,
             fetch_full_content: false,
             no_fetch_full_content: false,
+            show_in_inbox: false,
+            no_show_in_inbox: false,
             playback_speed: None,
             clear_playback_speed: false,
             auto_download: false,
@@ -642,6 +649,7 @@ async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
             description: None,
             include_shorts: false,
             fetch_full_content: false,
+            hide_from_inbox: false,
             poll: false,
             json: false,
         },
@@ -1115,6 +1123,7 @@ fn test_cli_parses_feed_fetch_full_content_flags_and_conflicts() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
     use std::future::Future;
 
@@ -1141,6 +1150,7 @@ async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
             description: None,
             include_shorts: false,
             fetch_full_content: true,
+            hide_from_inbox: false,
             poll: false,
             json: true,
         },
@@ -1166,6 +1176,8 @@ async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
             no_include_shorts: false,
             fetch_full_content: false,
             no_fetch_full_content: true,
+            show_in_inbox: false,
+            no_show_in_inbox: false,
             playback_speed: None,
             clear_playback_speed: false,
             auto_download: false,
@@ -1201,6 +1213,8 @@ async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
             no_include_shorts: false,
             fetch_full_content: true,
             no_fetch_full_content: false,
+            show_in_inbox: false,
+            no_show_in_inbox: false,
             playback_speed: None,
             clear_playback_speed: false,
             auto_download: false,
@@ -1273,6 +1287,8 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
                 no_include_shorts: false,
                 fetch_full_content: false,
                 no_fetch_full_content: false,
+                show_in_inbox: false,
+                no_show_in_inbox: false,
                 playback_speed: Some(1.5),
                 clear_playback_speed: false,
                 auto_download: true,
@@ -1374,6 +1390,8 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
             no_include_shorts: false,
             fetch_full_content: false,
             no_fetch_full_content: false,
+            show_in_inbox: false,
+            no_show_in_inbox: false,
             playback_speed,
             clear_playback_speed: false,
             auto_download,
@@ -1424,6 +1442,8 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
             no_include_shorts: false,
             fetch_full_content: false,
             no_fetch_full_content: false,
+            show_in_inbox: false,
+            no_show_in_inbox: false,
             playback_speed: None,
             clear_playback_speed: true,
             auto_download: false,
@@ -1469,4 +1489,175 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
     let after_zero = db.feeds().get(&feed.id).await.unwrap().unwrap();
     assert_eq!(after_zero.podcast_settings.skip_silence, None);
     assert_eq!(after_zero.podcast_settings.min_duration_secs, None);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_cli_feeds_add_and_update_persist_show_in_inbox() {
+    use crate::{config::NetworkMode, ingest::OfflineFeedFetcher, service::RocheService};
+
+    // 1. Parse flags & aliases and verify conflicts
+    let add_hidden = Cli::try_parse_from([
+        "roche",
+        "feeds",
+        "add",
+        "https://muted-cli.example.com/rss.xml",
+        "--hide-from-inbox",
+    ])
+    .unwrap();
+    assert!(matches!(
+        add_hidden.command,
+        Some(Command::Feeds { action: Some(FeedCommand::Add { hide_from_inbox: true, .. }) })
+    ));
+
+    let add_alias = Cli::try_parse_from([
+        "roche",
+        "feeds",
+        "add",
+        "https://muted-cli.example.com/rss.xml",
+        "--no-show-in-inbox",
+    ])
+    .unwrap();
+    assert!(matches!(
+        add_alias.command,
+        Some(Command::Feeds { action: Some(FeedCommand::Add { hide_from_inbox: true, .. }) })
+    ));
+
+    let upd_on =
+        Cli::try_parse_from(["roche", "feeds", "update", "Example", "--show-in-inbox"]).unwrap();
+    assert!(matches!(
+        upd_on.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::Update { show_in_inbox: true, no_show_in_inbox: false, .. }),
+        })
+    ));
+
+    let upd_off =
+        Cli::try_parse_from(["roche", "feeds", "update", "Example", "--no-show-in-inbox"]).unwrap();
+    assert!(matches!(
+        upd_off.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::Update { show_in_inbox: false, no_show_in_inbox: true, .. }),
+        })
+    ));
+
+    let upd_off_alias =
+        Cli::try_parse_from(["roche", "feeds", "update", "Example", "--hide-from-inbox"]).unwrap();
+    assert!(matches!(
+        upd_off_alias.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::Update { show_in_inbox: false, no_show_in_inbox: true, .. }),
+        })
+    ));
+
+    assert!(
+        Cli::try_parse_from([
+            "roche",
+            "feeds",
+            "update",
+            "Example",
+            "--show-in-inbox",
+            "--no-show-in-inbox",
+        ])
+        .is_err()
+    );
+
+    // 2. End-to-end execution
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let service = RocheService::new(db.clone(), OfflineFeedFetcher, Config::default());
+
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Offline,
+        FeedCommand::Add {
+            sources: vec!["https://muted-cli.example.com/rss.xml".to_owned()],
+            file: None,
+            feed_type: Some(CliFeedType::Rss),
+            title: Some("Muted CLI Feed".to_owned()),
+            description: None,
+            include_shorts: false,
+            fetch_full_content: false,
+            hide_from_inbox: true,
+            poll: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+    let feed = db.feeds().list().await.unwrap().into_iter().next().unwrap();
+    assert!(!feed.show_in_inbox);
+
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Offline,
+        FeedCommand::Update {
+            target: feed.id.clone(),
+            url: None,
+            title: None,
+            feed_type: None,
+            poll_interval: None,
+            active: false,
+            pause: false,
+            include_shorts: false,
+            no_include_shorts: false,
+            fetch_full_content: false,
+            no_fetch_full_content: false,
+            show_in_inbox: true,
+            no_show_in_inbox: false,
+            playback_speed: None,
+            clear_playback_speed: false,
+            auto_download: false,
+            no_auto_download: false,
+            skip_intro: None,
+            skip_ending: None,
+            skip_silence: None,
+            new_episodes_action: None,
+            include_filter: None,
+            exclude_filter: None,
+            min_duration: None,
+            clear_min_duration: false,
+            poll: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(db.feeds().get(&feed.id).await.unwrap().unwrap().show_in_inbox);
+
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Offline,
+        FeedCommand::Update {
+            target: feed.id.clone(),
+            url: None,
+            title: None,
+            feed_type: None,
+            poll_interval: None,
+            active: false,
+            pause: false,
+            include_shorts: false,
+            no_include_shorts: false,
+            fetch_full_content: false,
+            no_fetch_full_content: false,
+            show_in_inbox: false,
+            no_show_in_inbox: true,
+            playback_speed: None,
+            clear_playback_speed: false,
+            auto_download: false,
+            no_auto_download: false,
+            skip_intro: None,
+            skip_ending: None,
+            skip_silence: None,
+            new_episodes_action: None,
+            include_filter: None,
+            exclude_filter: None,
+            min_duration: None,
+            clear_min_duration: false,
+            poll: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!db.feeds().get(&feed.id).await.unwrap().unwrap().show_in_inbox);
 }

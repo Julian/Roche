@@ -26,7 +26,8 @@
     | 'compact_view'
     | 'previews_view'
     | 'cast'
-    | 'tv';
+    | 'tv'
+    | 'eye_off';
 
   interface Props {
     name: IconName;
@@ -171,6 +172,13 @@
     <rect x="1.75" y="2.75" width="12.5" height="8.5" rx="1.2" />
     <path d="M5.5 13.5h5" />
     <path d="M8 11.25v2.25" />
+  </svg>
+{:else if name === 'eye_off'}
+  <svg class={className} width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M2.2 2.2 13.8 13.8" />
+    <path d="M6.4 6.4a2.25 2.25 0 0 0 3.2 3.2" />
+    <path d="M10.7 11.4A6.7 6.7 0 0 1 8 12c-3.1 0-5.4-2.3-6.2-4 .45-.95 1.25-1.95 2.3-2.75" />
+    <path d="M6.2 4.2A6.6 6.6 0 0 1 8 4c3.1 0 5.4 2.3 6.2 4-.35.75-.95 1.55-1.75 2.25" />
   </svg>
 {:else}
   <svg class={className} width={size ?? 14} height={size ?? 14} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

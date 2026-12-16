@@ -4610,3 +4610,468 @@ async fn test_generator_finish_and_abandon_accept_empty_post_bodies() {
             .unwrap();
     assert_eq!(abandon_body["generator"]["abandoned_count"], 1);
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_api_feed_show_in_inbox_create_patch_home_session_and_opml() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Clone, Default)]
+    struct CountingOfflineFetcher(Arc<AtomicUsize>);
+
+    impl FeedFetcher for CountingOfflineFetcher {
+        fn fetch_feed(
+            &self,
+            _url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Err(anyhow::anyhow!("offline")))
+        }
+
+        fn fetch_html(
+            &self,
+            _url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Ok(None))
+        }
+    }
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = create_device_token(db.auth(), "test-show-in-inbox", 32).await.unwrap();
+    let auth = format!("Bearer {token}");
+    let fetcher = CountingOfflineFetcher::default();
+    let fetch_counter = Arc::clone(&fetcher.0);
+    let service = RocheService::new(db.clone(), fetcher, crate::config::Config::default());
+    let app = ApiRoutes::router_with_service(service);
+
+    // Mint a web session cookie so we can verify GET /api/v1/auth/session too
+    let code = create_pairing_code(db.auth(), 300).await.unwrap();
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::from(serde_json::json!({ "pairing_code": code }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let session_cookie = login_resp
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("roche_session="))
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    // 1. POST /api/v1/feeds with show_in_inbox: false and default (omitted -> true)
+    let create_hidden = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/feeds")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "url": "https://muted-api.example.com/rss.xml",
+                        "title": "Muted API Feed",
+                        "show_in_inbox": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_hidden.status(), StatusCode::CREATED);
+    let hidden_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(create_hidden.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(hidden_json["show_in_inbox"], false);
+    let hidden_id = hidden_json["id"].as_str().unwrap().to_owned();
+
+    let create_visible = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/feeds")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "url": "https://visible-api.example.com/rss.xml",
+                        "title": "Visible API Feed"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_visible.status(), StatusCode::CREATED);
+    let visible_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(create_visible.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(visible_json["show_in_inbox"], true);
+    let visible_id = visible_json["id"].as_str().unwrap().to_owned();
+
+    // Insert one unread item into each feed
+    let visible_item = db
+        .items()
+        .create(&crate::db::NewItem {
+            feed_id: Some(&visible_id),
+            title: "Visible API Article",
+            url: &Url::parse("https://visible-api.example.com/post-1").unwrap(),
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: crate::domain::ContentType::Article,
+        })
+        .await
+        .unwrap();
+    let hidden_item = db
+        .items()
+        .create(&crate::db::NewItem {
+            feed_id: Some(&hidden_id),
+            title: "Hidden API Article",
+            url: &Url::parse("https://muted-api.example.com/post-1").unwrap(),
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: crate::domain::ContentType::Article,
+        })
+        .await
+        .unwrap();
+
+    // 2. GET /api/v1/home, GET /api/v1/auth/session, GET /api/v1/sync/status exclude hidden feed
+    let home_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/home")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(home_resp.status(), StatusCode::OK);
+    let home_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(home_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(home_json["unread_total"], 1);
+    let home_items = home_json["unread_items"].as_array().unwrap();
+    assert_eq!(home_items.len(), 1);
+    assert_eq!(home_items[0]["id"], visible_item.id);
+    assert_eq!(home_items[0]["feed_show_in_inbox"], true);
+
+    let session_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/auth/session")
+                .header(header::COOKIE, &session_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(session_resp.status(), StatusCode::OK);
+    let session_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(session_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(session_json["authenticated"], true);
+    assert_eq!(session_json["unread_items_count"], 1);
+
+    let sync_status_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/sync/status")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sync_status_resp.status(), StatusCode::OK);
+    let sync_status_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(sync_status_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(sync_status_json["unread_items_count"], 1);
+
+    // 3. Viewing hidden feed specifically via GET /api/v1/items/inbox?inbox_only=true&feed_id=... returns its item!
+    let feed_inbox_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/items/inbox?inbox_only=true&feed_id={hidden_id}"))
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(feed_inbox_resp.status(), StatusCode::OK);
+    let feed_inbox_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(feed_inbox_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let feed_items = feed_inbox_json["items"].as_array().unwrap();
+    assert_eq!(feed_items.len(), 1);
+    assert_eq!(feed_items[0]["id"], hidden_item.id);
+    assert_eq!(feed_items[0]["feed_show_in_inbox"], false);
+
+    // 4. PATCH /api/v1/feeds/{hidden_id}?background=true toggling show_in_inbox -> true
+    //    must NOT trigger any background poll and must immediately update /home & /auth/session
+    let fetches_before_patch = fetch_counter.load(Ordering::SeqCst);
+    let patch_on = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/feeds/{hidden_id}?background=true"))
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"show_in_inbox":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_on.status(), StatusCode::OK);
+    let patch_on_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(patch_on.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(patch_on_json["show_in_inbox"], true);
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(
+        fetch_counter.load(Ordering::SeqCst),
+        fetches_before_patch,
+        "toggling show_in_inbox must not trigger a feed poll"
+    );
+
+    let home_after_on = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/home")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let home_after_on_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(home_after_on.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(home_after_on_json["unread_total"], 2);
+    assert_eq!(home_after_on_json["unread_items"].as_array().unwrap().len(), 2);
+
+    let session_after_on = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/auth/session")
+                .header(header::COOKIE, &session_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let session_after_on_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(session_after_on.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(session_after_on_json["unread_items_count"], 2);
+
+    // 5. Toggle back to false -> OPML export emits rocheShowInInbox="false" only on hidden feed
+    let patch_off = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/feeds/{hidden_id}"))
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"show_in_inbox":false}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_off.status(), StatusCode::OK);
+
+    let export_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/export/feeds")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(export_resp.status(), StatusCode::OK);
+    let opml_xml =
+        String::from_utf8(to_bytes(export_resp.into_body(), usize::MAX).await.unwrap().to_vec())
+            .unwrap();
+    assert!(opml_xml.contains(r#"rocheShowInInbox="false""#));
+    assert_eq!(opml_xml.matches("rocheShowInInbox").count(), 1);
+
+    // Import exported OPML into a fresh DB via POST /api/v1/import/opml
+    let db2 = Db::connect("sqlite::memory:").await.unwrap();
+    let token2 = create_device_token(db2.auth(), "test-opml-rt", 32).await.unwrap();
+    let app2 = ApiRoutes::router_with_fetcher(&db2, FakeFeedFetcher);
+    let import_resp = app2
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/import/opml")
+                .header(header::AUTHORIZATION, format!("Bearer {token2}"))
+                .body(Body::from(opml_xml))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(import_resp.status(), StatusCode::OK);
+    let imported_feeds = db2.feeds().list().await.unwrap();
+    assert_eq!(imported_feeds.len(), 2);
+    let imp_hidden = imported_feeds
+        .iter()
+        .find(|f| f.url.as_str() == "https://muted-api.example.com/rss.xml")
+        .unwrap();
+    let imp_visible = imported_feeds
+        .iter()
+        .find(|f| f.url.as_str() == "https://visible-api.example.com/rss.xml")
+        .unwrap();
+    assert!(!imp_hidden.show_in_inbox);
+    assert!(imp_visible.show_in_inbox);
+
+    // 6. POST /api/v1/items/dismiss-batch over HTTP:
+    //    - {"all_unread": true} dismisses only visible feed item, leaving hidden feed item unread
+    //    - {"feed_id": hidden_id} dismisses the hidden feed item directly
+    let dismiss_all_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/items/dismiss-batch")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"all_unread":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dismiss_all_resp.status(), StatusCode::OK);
+    let dismiss_all_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(dismiss_all_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(dismiss_all_json["archived_count"], 1);
+    assert_eq!(
+        db.items().get(&visible_item.id).await.unwrap().unwrap().status,
+        crate::domain::ItemStatus::Archived
+    );
+    assert_eq!(
+        db.items().get(&hidden_item.id).await.unwrap().unwrap().status,
+        crate::domain::ItemStatus::Unread
+    );
+
+    let dismiss_hidden_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/items/dismiss-batch")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::json!({ "feed_id": hidden_id }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dismiss_hidden_resp.status(), StatusCode::OK);
+    let dismiss_hidden_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(dismiss_hidden_resp.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dismiss_hidden_json["archived_count"], 1);
+    assert_eq!(
+        db.items().get(&hidden_item.id).await.unwrap().unwrap().status,
+        crate::domain::ItemStatus::Archived
+    );
+
+    // 7. Re-subscribing to an archived hidden feed via POST /api/v1/feeds omitting show_in_inbox
+    //    preserves false; explicit show_in_inbox: true re-enables it
+    assert!(db.feeds().archive(&hidden_id).await.unwrap());
+    let resub_omit = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/feeds")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "url": "https://muted-api.example.com/rss.xml"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resub_omit.status(), StatusCode::CREATED);
+    let resub_omit_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(resub_omit.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(resub_omit_json["id"], hidden_id);
+    assert_eq!(resub_omit_json["is_active"], true);
+    assert_eq!(resub_omit_json["show_in_inbox"], false);
+
+    assert!(db.feeds().archive(&hidden_id).await.unwrap());
+    let resub_explicit = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/feeds")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "url": "https://muted-api.example.com/rss.xml",
+                        "show_in_inbox": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resub_explicit.status(), StatusCode::CREATED);
+    let resub_explicit_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(resub_explicit.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(resub_explicit_json["is_active"], true);
+    assert_eq!(resub_explicit_json["show_in_inbox"], true);
+}

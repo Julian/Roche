@@ -1,7 +1,10 @@
 use url::Url;
 
 use crate::{
-    db::{ContentType, Db, EntryKind, FeedType, NewItem, PollBatch, PollItemCandidate},
+    db::{
+        ContentType, CreateFeedParams, Db, EntryKind, FeedType, NewItem, PollBatch,
+        PollItemCandidate,
+    },
     domain::OpmlOutline,
 };
 
@@ -181,12 +184,14 @@ async fn test_import_outlines_unarchives_archived_feed_and_records_activity() {
                     xml_url: canon_variant_url,
                     html_url: None,
                     title: Some("OPML Title".to_string()),
+                    show_in_inbox: true,
                 },
                 OpmlOutline {
                     feed_type: FeedType::Rss,
                     xml_url: untitled_url,
                     html_url: None,
                     title: Some("Backfilled Title".to_string()),
+                    show_in_inbox: true,
                 },
             ],
             30,
@@ -900,6 +905,7 @@ async fn test_feed_thumbnail_url_returned_and_cleared_on_url_change_and_playlist
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -925,6 +931,7 @@ async fn test_feed_thumbnail_url_returned_and_cleared_on_url_change_and_playlist
             None,
             None,
             Some(&playlist_url),
+            None,
             None,
             None,
             None,
@@ -1149,6 +1156,7 @@ async fn test_set_title_if_placeholder_and_opml_url_title_stripping() {
                 xml_url: opml_yt_url.clone(),
                 html_url: None,
                 title: Some(opml_yt_url.to_string()),
+                show_in_inbox: true,
             }],
             30,
         )
@@ -1539,6 +1547,7 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
             None,
             None,
             None,
+            None,
             Some(&tighten),
         )
         .await
@@ -1571,7 +1580,19 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
         ..Default::default()
     };
     db.feeds()
-        .update_with_options(&feed.id, None, None, None, None, None, None, None, None, Some(&relax))
+        .update_with_options(
+            &feed.id,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&relax),
+        )
         .await
         .unwrap();
     db.audio_queue().add_to_audio_queue(&ep1_id, AudioQueuePlacement::End, None).await.unwrap();
@@ -1636,6 +1657,7 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
     db.feeds()
         .update_with_options(
             &feed.id,
+            None,
             None,
             None,
             None,
@@ -1778,6 +1800,7 @@ async fn test_feed_site_url_migration_trigger_opml_and_poll_icon_persistence() {
                 xml_url: opml_feed_url.clone(),
                 html_url: Some("https://realblog.example.com/".to_owned()),
                 title: Some("Real Blog".to_owned()),
+                show_in_inbox: true,
             }],
             30,
         )
@@ -1896,4 +1919,268 @@ async fn test_feed_site_url_migration_trigger_opml_and_poll_icon_persistence() {
     let moved = db.feeds().get(&poll_feed.id).await.unwrap().unwrap();
     assert_eq!(moved.site_url, None);
     assert_eq!(moved.thumbnail_url, None);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_feed_show_in_inbox_migration_trigger_opml_and_reactivation() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    // 1. Default show_in_inbox is true, and CHECK constraint rejects non-(0, 1) values
+    let feed_url = Url::parse("https://inbox-default.example.com/rss.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &feed_url, Some("Default Feed"), None).await.unwrap();
+    assert!(feed.show_in_inbox);
+    let check_err =
+        sqlx::query("UPDATE feed_sources SET show_in_inbox = 2 WHERE collection_id = ?")
+            .bind(&feed.id)
+            .execute(db.pool())
+            .await;
+    assert!(check_err.is_err(), "CHECK constraint must reject show_in_inbox = 2");
+
+    // 2. feed_sources_sync_seq_au trigger bumps entries.sync_seq when show_in_inbox changes
+    //    AND still bumps entries.sync_seq when site_url changes (no regression from 034)
+    let seq0: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&feed.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE feed_sources SET show_in_inbox = 0 WHERE collection_id = ?")
+        .bind(&feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let seq1: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&feed.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(seq1 > seq0, "updating show_in_inbox directly must bump entries.sync_seq");
+    assert!(!db.feeds().get(&feed.id).await.unwrap().unwrap().show_in_inbox);
+
+    assert!(
+        db.feeds()
+            .set_site_url_if_missing(&feed.id, "https://inbox-default.example.com/")
+            .await
+            .unwrap()
+    );
+    let seq2: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&feed.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(seq2 > seq1, "site_url update must still bump entries.sync_seq after migration 035");
+
+    // Updating show_in_inbox via update_with_options updates HLC & sync_seq cleanly
+    let hlc_before: String =
+        sqlx::query_scalar("SELECT hlc FROM feed_sources WHERE collection_id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let seq_before_update: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&feed.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+    );
+    let hlc_after: String =
+        sqlx::query_scalar("SELECT hlc FROM feed_sources WHERE collection_id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let seq_after_update: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&feed.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(hlc_after > hlc_before);
+    assert!(
+        seq_after_update > seq_before_update,
+        "update_with_options(show_in_inbox) must advance entries.sync_seq"
+    );
+    assert!(db.feeds().get(&feed.id).await.unwrap().unwrap().show_in_inbox);
+
+    // 3. OPML import persists outline.show_in_inbox (both false and true)
+    let hidden_url = Url::parse("https://muted-opml.example.com/feed.xml").unwrap();
+    let visible_url = Url::parse("https://visible-opml.example.com/feed.xml").unwrap();
+    let imported = db
+        .feeds()
+        .import_outlines(
+            vec![
+                OpmlOutline {
+                    feed_type: FeedType::Rss,
+                    xml_url: hidden_url.clone(),
+                    html_url: None,
+                    title: Some("Muted OPML".to_owned()),
+                    show_in_inbox: false,
+                },
+                OpmlOutline {
+                    feed_type: FeedType::Rss,
+                    xml_url: visible_url.clone(),
+                    html_url: None,
+                    title: Some("Visible OPML".to_owned()),
+                    show_in_inbox: true,
+                },
+            ],
+            30,
+        )
+        .await
+        .unwrap();
+    assert_eq!(imported.len(), 2);
+    assert!(!imported[0].show_in_inbox);
+    assert!(imported[1].show_in_inbox);
+    assert!(!db.feeds().get(&imported[0].id).await.unwrap().unwrap().show_in_inbox);
+    assert!(db.feeds().get(&imported[1].id).await.unwrap().unwrap().show_in_inbox);
+
+    // 4. Reactivating an archived hidden feed via standard OPML (omitted attr => show_in_inbox=true)
+    //    preserves show_in_inbox=false; explicit show_in_inbox=false on archived visible feed hides it.
+    assert!(db.feeds().archive(&imported[0].id).await.unwrap());
+    assert!(db.feeds().archive(&imported[1].id).await.unwrap());
+    let reactivated = db
+        .feeds()
+        .import_outlines(
+            vec![
+                OpmlOutline {
+                    feed_type: FeedType::Rss,
+                    xml_url: hidden_url,
+                    html_url: None,
+                    title: Some("Muted OPML".to_owned()),
+                    show_in_inbox: true,
+                },
+                OpmlOutline {
+                    feed_type: FeedType::Rss,
+                    xml_url: visible_url,
+                    html_url: None,
+                    title: Some("Visible OPML".to_owned()),
+                    show_in_inbox: false,
+                },
+            ],
+            30,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reactivated.len(), 2);
+    assert!(reactivated[0].is_active);
+    assert!(!reactivated[0].show_in_inbox);
+    assert!(reactivated[1].is_active);
+    assert!(!reactivated[1].show_in_inbox);
+
+    // 5. Hidden feed's own Feed.unread_count MUST still count its unread items
+    let item_url = Url::parse("https://muted-opml.example.com/posts/1").unwrap();
+    let _ = db
+        .items()
+        .create(&crate::db::NewItem {
+            feed_id: Some(&reactivated[0].id),
+            title: "Hidden Unread Item",
+            url: &item_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    assert_eq!(db.feeds().get(&reactivated[0].id).await.unwrap().unwrap().unread_count, 1);
+    let all_feeds = db.feeds().list().await.unwrap();
+    let listed_hidden = all_feeds.iter().find(|f| f.id == reactivated[0].id).unwrap();
+    assert!(!listed_hidden.show_in_inbox);
+    assert_eq!(listed_hidden.unread_count, 1);
+
+    // 6. Re-subscribing to an archived feed via create_with_params:
+    //    - omitting show_in_inbox (None) preserves archived hidden feed's false
+    //    - explicit show_in_inbox: Some(true) enables it
+    //    - explicit show_in_inbox: Some(false) on an archived visible feed hides it
+    let resub_url = Url::parse("https://resub-hidden.example.com/feed.xml").unwrap();
+    let resub_feed = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &resub_url,
+            CreateFeedParams {
+                title: Some("Resub Hidden"),
+                poll_interval: 30,
+                show_in_inbox: Some(false),
+                ..CreateFeedParams::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!resub_feed.show_in_inbox);
+    assert!(db.feeds().archive(&resub_feed.id).await.unwrap());
+
+    let reactivated_none = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &resub_url,
+            CreateFeedParams {
+                title: Some("Resub Hidden"),
+                poll_interval: 30,
+                show_in_inbox: None,
+                ..CreateFeedParams::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(reactivated_none.id, resub_feed.id);
+    assert!(reactivated_none.is_active);
+    assert!(
+        !reactivated_none.show_in_inbox,
+        "re-subscribing without explicit show_in_inbox must preserve archived feed's false"
+    );
+
+    assert!(db.feeds().archive(&resub_feed.id).await.unwrap());
+    let reactivated_true = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &resub_url,
+            CreateFeedParams {
+                title: Some("Resub Hidden"),
+                poll_interval: 30,
+                show_in_inbox: Some(true),
+                ..CreateFeedParams::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(reactivated_true.is_active);
+    assert!(reactivated_true.show_in_inbox);
+
+    assert!(db.feeds().archive(&resub_feed.id).await.unwrap());
+    let reactivated_false = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &resub_url,
+            CreateFeedParams {
+                title: Some("Resub Hidden"),
+                poll_interval: 30,
+                show_in_inbox: Some(false),
+                ..CreateFeedParams::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(reactivated_false.is_active);
+    assert!(!reactivated_false.show_in_inbox);
 }

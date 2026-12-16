@@ -4,6 +4,7 @@
   import { endpoints, type InboxQueryParams } from '../lib/api/endpoints';
   import type { Feed, HomePayload, Item, Tag } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
@@ -23,6 +24,10 @@
     observeIntersection,
     shouldAutoLoadMore,
   } from '../lib/utils/infiniteScroll';
+  import {
+    computeBackfillUnreadDelta,
+    computeUnreadRemovalEffect,
+  } from '../lib/utils/inboxUnread';
   import {
     dismissItem,
     finishItem,
@@ -72,6 +77,7 @@
   let searchDraft = $state('');
   let selectedIdx = $state(-1);
   let batchBusy = $state(false);
+  let feedInboxBusy = $state(false);
   const ytBackfill = new YouTubeBackfillController();
   const kbdActionBusy = new Set<string>();
 
@@ -81,6 +87,7 @@
   let loadMoreController: AbortController | null = null;
   let streamEpoch = 0;
   let removalVersion = 0;
+  let destroyed = false;
   let locallyRemovedIds = new Set<string>();
 
   let statusParam = $derived.by(() => {
@@ -627,6 +634,7 @@
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      destroyed = true;
       unsub();
       widgetsController?.abort();
       feedsTagsController?.abort();
@@ -677,6 +685,41 @@
     }
   }
 
+  async function handleToggleActiveFeedShowInInbox(feed: Feed): Promise<void> {
+    if (feedInboxBusy) return;
+    feedInboxBusy = true;
+    const feedId = feed.id;
+    const nextValue = !feed.show_in_inbox;
+    try {
+      const updated = await endpoints.feeds.update(feedId, { show_in_inbox: nextValue });
+      feedPrefs.syncSingleFeed(updated);
+      if (destroyed) {
+        void refresh.syncUnread();
+        return;
+      }
+      feeds = feeds.map((f) => (f.id === updated.id ? updated : f));
+      toast.show(
+        updated.show_in_inbox
+          ? `Showing '${feedLabel(updated)}' in Inbox`
+          : `Hid '${feedLabel(updated)}' from Inbox`,
+      );
+      await Promise.all([
+        loadHomeWidgets(),
+        loadStream({ preserveSelection: true, preserveLoadedWindow: true }),
+      ]);
+    } catch (err) {
+      if (!destroyed) {
+        toast.show(err instanceof ApiError ? err.message : 'Unable to update feed setting.', {
+          isError: true,
+        });
+      }
+    } finally {
+      if (!destroyed) {
+        feedInboxBusy = false;
+      }
+    }
+  }
+
   async function handleBackfillYouTube(
     feed: Feed,
     options: { silent?: boolean } = {},
@@ -706,9 +749,14 @@
             loadHomeWidgets(),
             loadFeedsAndTags(),
           ]);
-        } else if (response.inserted > 0) {
-          totalUnread += response.inserted;
-          refresh.adjustUnread(response.inserted);
+        } else {
+          const currentFeed = feeds.find((f) => f.id === feed.id) ?? feed;
+          const unreadDelta = computeBackfillUnreadDelta(currentFeed, response.inserted);
+          if (unreadDelta > 0) {
+            totalUnread += unreadDelta;
+            refresh.adjustUnread(unreadDelta);
+          }
+          void loadFeedsAndTags();
         }
       },
     });
@@ -728,10 +776,15 @@
     }
     // Also remove from stream immediately so the item doesn't ghost-flash below while reloading.
     items = items.filter((i) => i.id !== id);
-    if (removed?.source === 'item' && removed.item.feed_id && removed.item.status === 'unread') {
-      const removedFeedId = removed.item.feed_id;
+    const removalEffect = computeUnreadRemovalEffect(
+      removed?.source === 'item' ? removed.item : null,
+    );
+    if (removalEffect.decrementGlobal) {
       totalUnread = Math.max(0, totalUnread - 1);
       refresh.adjustUnread(-1);
+    }
+    if (removalEffect.decrementFeedId) {
+      const removedFeedId = removalEffect.decrementFeedId;
       feeds = feeds.map((f) =>
         f.id === removedFeedId ? { ...f, unread_count: Math.max(0, f.unread_count - 1) } : f,
       );
@@ -783,13 +836,18 @@
     removalVersion += 1;
     minNextPage = 1;
     items = items.filter((i) => i.id !== id);
-    if (statusParam === 'new' && removed && removed.feed_id && removed.status === 'unread') {
-      const removedFeedId = removed.feed_id;
-      totalUnread = Math.max(0, totalUnread - 1);
-      refresh.adjustUnread(-1);
-      feeds = feeds.map((f) =>
-        f.id === removedFeedId ? { ...f, unread_count: Math.max(0, f.unread_count - 1) } : f,
-      );
+    if (statusParam === 'new') {
+      const removalEffect = computeUnreadRemovalEffect(removed);
+      if (removalEffect.decrementGlobal) {
+        totalUnread = Math.max(0, totalUnread - 1);
+        refresh.adjustUnread(-1);
+      }
+      if (removalEffect.decrementFeedId) {
+        const removedFeedId = removalEffect.decrementFeedId;
+        feeds = feeds.map((f) =>
+          f.id === removedFeedId ? { ...f, unread_count: Math.max(0, f.unread_count - 1) } : f,
+        );
+      }
     }
     if (action === 'finish' || action === 'restore' || removed?.in_want_to_read || wasInProgress) {
       void loadHomeWidgets();
@@ -902,7 +960,7 @@
                 <option value="">All active feeds</option>
                 {#each sortedActiveFeeds as feed (feed.id)}
                   <option value={feed.id}>
-                    {feedLabel(feed)}{feed.unread_count > 0 ? ` (${feed.unread_count})` : ''}
+                    {feedLabel(feed)}{!feed.show_in_inbox ? ' · hidden' : ''}{feed.unread_count > 0 ? ` (${feed.unread_count})` : ''}
                   </option>
                 {/each}
               </select>
@@ -987,6 +1045,9 @@
         {/if}
         <h2>{viewTitle}</h2>
         <span class="list-count-badge">{streamCountBadge}</span>
+        {#if activeFeed && !activeFeed.show_in_inbox}
+          <span class="badge badge-dismissed">Hidden from inbox</span>
+        {/if}
       </div>
 
       <div class="inbox-toolbar-actions">
@@ -1006,6 +1067,19 @@
 
         {#if homeData}
           <a class="btn btn-small btn-ghost tablet-rail-jump" href="#home-rail">Widgets ↓</a>
+        {/if}
+
+        {#if activeFeed}
+          {@const feedToToggle = activeFeed}
+          <button
+            type="button"
+            class="btn btn-small btn-ghost"
+            aria-busy={feedInboxBusy}
+            disabled={feedInboxBusy}
+            onclick={() => void handleToggleActiveFeedShowInInbox(feedToToggle)}
+          >
+            {feedToToggle.show_in_inbox ? 'Hide from Inbox' : 'Show in Inbox'}
+          </button>
         {/if}
 
         {#if canBatchDismiss}

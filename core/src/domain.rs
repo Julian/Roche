@@ -381,6 +381,7 @@ pub struct OpmlOutline {
     pub xml_url: Url,
     pub title: Option<String>,
     pub html_url: Option<String>,
+    pub show_in_inbox: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

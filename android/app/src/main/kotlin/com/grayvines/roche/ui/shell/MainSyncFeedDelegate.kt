@@ -51,21 +51,35 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
                 performBackfillYoutubeFeed(action.feedId, silent = action.silent)
             is MainAction.RenameFeed -> performRenameFeed(action.feedId, action.newTitle)
             is MainAction.UpdateFeedUrl -> performUpdateFeedUrl(action.feedId, action.newUrl)
-            is MainAction.SetFeedType -> performSetFeedType(action.feedId, action.feedType)
-            is MainAction.SetFeedIncludeShorts ->
-                performSetFeedIncludeShorts(action.feedId, action.includeShorts)
-            is MainAction.SetFeedFetchFullContent ->
-                performSetFeedFetchFullContent(action.feedId, action.fetchFullContent)
-            is MainAction.UpdatePodcastFeedSettings ->
-                performUpdatePodcastSettings(
-                    feedId = action.feedId,
-                    settings = action.settings,
-                    statusMessage = action.statusMessage,
-                )
+            is MainAction.FeedSettingsAction -> executeFeedSettingsAction(action)
             is MainAction.ApplyTagToFeed -> performApplyTagToFeed(action.feedId, action.tagName)
             is MainAction.ArchiveFeedUnread -> performArchiveFeedUnread(action.feedId)
             is MainAction.ToggleFeedArchive -> performToggleFeedArchive(action.feedId)
             is MainAction.DeleteFeed -> performDeleteFeed(action.feedId)
+        }
+    }
+
+    private suspend fun executeFeedSettingsAction(action: MainAction.FeedSettingsAction) {
+        when (action) {
+            is MainAction.SetFeedType -> performSetFeedType(host, action.feedId, action.feedType)
+            is MainAction.SetFeedIncludeShorts ->
+                performSetFeedIncludeShorts(
+                    host = host,
+                    feedId = action.feedId,
+                    includeShorts = action.includeShorts,
+                    invalidateBackfill = ::invalidateBackfillFeed,
+                )
+            is MainAction.SetFeedFetchFullContent ->
+                performSetFeedFetchFullContent(host, action.feedId, action.fetchFullContent)
+            is MainAction.SetFeedShowInInbox ->
+                performSetFeedShowInInbox(host, action.feedId, action.showInInbox)
+            is MainAction.UpdatePodcastFeedSettings ->
+                performUpdatePodcastSettings(
+                    host = host,
+                    feedId = action.feedId,
+                    settings = action.settings,
+                    statusMessage = action.statusMessage,
+                )
         }
     }
 
@@ -249,72 +263,6 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
                     "Feed URL update failed (${formatErrorDetail(error, "invalid URL")})"
                 )
             }
-    }
-
-    private suspend fun performSetFeedType(feedId: String, feedType: FeedType) {
-        host.repository.feeds
-            .setFeedType(feedId = feedId, targetType = feedType)
-            .onSuccess { updated ->
-                val label = if (updated == FeedType.PODCAST) "Podcast" else "RSS / Newsletter"
-                host.showStatusMessage("Updated feed type to $label")
-            }
-            .onFailure { error ->
-                host.showStatusMessage(
-                    "Feed type update failed (${formatErrorDetail(error, "error")})"
-                )
-            }
-    }
-
-    private suspend fun performSetFeedIncludeShorts(feedId: String, includeShorts: Boolean) {
-        host.repository.feeds
-            .setFeedIncludeShorts(feedId = feedId, includeShorts = includeShorts)
-            .onSuccess { enabled ->
-                invalidateBackfillFeed(feedId)
-                host.updateTransient { state ->
-                    state.copy(feedBackfillCursors = state.feedBackfillCursors - feedId)
-                }
-                val msg = if (enabled) "Including YouTube Shorts" else "Hiding YouTube Shorts"
-                host.showStatusMessage(msg)
-            }
-            .onFailure { error -> showFeedUpdateFailure(error) }
-    }
-
-    private suspend fun performSetFeedFetchFullContent(
-        feedId: String,
-        fetchFullContent: Boolean,
-    ) {
-        host.repository.feeds
-            .setFeedFetchFullContent(feedId = feedId, fetchFullContent = fetchFullContent)
-            .onSuccess { enabled ->
-                val msg =
-                    if (enabled) {
-                        "Always fetching full articles for this feed"
-                    } else {
-                        "Using feed content for this feed"
-                    }
-                host.showStatusMessage(msg)
-            }
-            .onFailure { error -> showFeedUpdateFailure(error) }
-    }
-
-    private suspend fun performUpdatePodcastSettings(
-        feedId: String,
-        settings: PodcastFeedSettings,
-        statusMessage: String?,
-    ) {
-        host.repository.feeds
-            .updatePodcastFeedSettings(feedId = feedId, settings = settings)
-            .onSuccess { updated ->
-                host.syncActiveFeedPlayback(feedId = feedId, settings = updated)
-                if (!statusMessage.isNullOrBlank()) {
-                    host.showStatusMessage(statusMessage)
-                }
-            }
-            .onFailure { error -> showFeedUpdateFailure(error) }
-    }
-
-    private fun showFeedUpdateFailure(error: Throwable) {
-        host.showStatusMessage("Feed update failed (${formatErrorDetail(error, "error")})")
     }
 
     private suspend fun performApplyTagToFeed(feedId: String, tagName: String) {
@@ -632,14 +580,103 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
                 }
             }
     }
+}
 
-    private fun formatErrorDetail(error: Throwable, fallback: String): String =
-        if (error is ProblemDetailsException) {
-            formatProblemDetailsMessage(error)
-        } else {
-            error.message?.takeIf { it.isNotBlank() } ?: fallback
+internal suspend fun performSetFeedType(
+    host: MainViewModel,
+    feedId: String,
+    feedType: FeedType,
+) {
+    host.repository.feeds
+        .setFeedType(feedId = feedId, targetType = feedType)
+        .onSuccess { updated ->
+            val label = if (updated == FeedType.PODCAST) "Podcast" else "RSS / Newsletter"
+            host.showStatusMessage("Updated feed type to $label")
+        }
+        .onFailure { error ->
+            host.showStatusMessage("Feed type update failed (${formatErrorDetail(error, "error")})")
         }
 }
+
+internal suspend fun performSetFeedIncludeShorts(
+    host: MainViewModel,
+    feedId: String,
+    includeShorts: Boolean,
+    invalidateBackfill: (String) -> Unit,
+) {
+    host.repository.feeds
+        .setFeedIncludeShorts(feedId = feedId, includeShorts = includeShorts)
+        .onSuccess { enabled ->
+            invalidateBackfill(feedId)
+            host.updateTransient { state ->
+                state.copy(feedBackfillCursors = state.feedBackfillCursors - feedId)
+            }
+            val msg = if (enabled) "Including YouTube Shorts" else "Hiding YouTube Shorts"
+            host.showStatusMessage(msg)
+        }
+        .onFailure { error -> showFeedUpdateFailure(host, error) }
+}
+
+internal suspend fun performSetFeedFetchFullContent(
+    host: MainViewModel,
+    feedId: String,
+    fetchFullContent: Boolean,
+) {
+    host.repository.feeds
+        .setFeedFetchFullContent(feedId = feedId, fetchFullContent = fetchFullContent)
+        .onSuccess { enabled ->
+            val msg =
+                if (enabled) {
+                    "Always fetching full articles for this feed"
+                } else {
+                    "Using feed content for this feed"
+                }
+            host.showStatusMessage(msg)
+        }
+        .onFailure { error -> showFeedUpdateFailure(host, error) }
+}
+
+internal suspend fun performSetFeedShowInInbox(
+    host: MainViewModel,
+    feedId: String,
+    showInInbox: Boolean,
+) {
+    host.repository.feeds
+        .setFeedShowInInbox(feedId = feedId, showInInbox = showInInbox)
+        .onSuccess { enabled ->
+            val msg = if (enabled) "Showing feed in Inbox" else "Hidden from Inbox"
+            host.showStatusMessage(msg)
+        }
+        .onFailure { error -> showFeedUpdateFailure(host, error) }
+}
+
+internal suspend fun performUpdatePodcastSettings(
+    host: MainViewModel,
+    feedId: String,
+    settings: PodcastFeedSettings,
+    statusMessage: String?,
+) {
+    host.repository.feeds
+        .updatePodcastFeedSettings(feedId = feedId, settings = settings)
+        .onSuccess { updated ->
+            host.syncActiveFeedPlayback(feedId = feedId, settings = updated)
+            if (!statusMessage.isNullOrBlank()) {
+                host.showStatusMessage(statusMessage)
+            }
+        }
+        .onFailure { error -> showFeedUpdateFailure(host, error) }
+}
+
+private fun showFeedUpdateFailure(host: MainViewModel, error: Throwable) {
+    host.showStatusMessage("Feed update failed (${formatErrorDetail(error, "error")})")
+}
+
+internal fun formatErrorDetail(error: Throwable, fallback: String): String =
+    if (error is ProblemDetailsException) {
+        formatProblemDetailsMessage(error)
+    } else {
+        error.message?.takeIf { it.isNotBlank() } ?: fallback
+    }
 
 private const val LABEL_FEED = "feed"
 private const val LABEL_FEEDS = "feeds"

@@ -124,6 +124,7 @@ internal fun buildSnapshot(
                     minDurationSecs = feed.minDurationSecs,
                     includeShorts = feed.includeShorts,
                     fetchFullContent = feed.fetchFullContent,
+                    showInInbox = feed.showInInbox,
                     thumbnailUrl = feed.thumbnailUrl,
                 )
             }
@@ -197,6 +198,7 @@ internal fun toInboxEntry(entity: InboxItemRow, tags: List<String>): InboxEntry 
         feedThumbnailUrl = entity.feedThumbnailUrl,
         feedUrl = entity.feedUrl,
         feedSiteUrl = entity.feedSiteUrl,
+        feedShowsInInbox = entity.feedShowsInInbox,
     )
 
 internal fun createSavedItemEntity(

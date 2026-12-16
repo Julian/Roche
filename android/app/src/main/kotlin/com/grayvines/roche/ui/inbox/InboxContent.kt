@@ -511,7 +511,12 @@ private fun InboxEmptyOrLoadingPane(
         val hasMoreBackfill = cursor?.hasMore != false
         val lastFailed = cursor?.lastFailed == true
         InboxEmptyState(
-            hasEntriesAtAll = state.allEntries.any { it.inFeedInbox },
+            hasEntriesAtAll =
+                hasEntriesInCurrentInboxScope(
+                    allEntries = state.allEntries,
+                    selectedFeed = selectedFeed,
+                    selectedTag = selectedTag,
+                ),
             canResetFilter =
                 state.activeFilter != InboxFilter.ALL ||
                     state.activeFormatFilter != InboxFormatFilter.ALL,
@@ -536,6 +541,18 @@ private fun InboxEmptyOrLoadingPane(
         )
     }
 }
+
+internal fun hasEntriesInCurrentInboxScope(
+    allEntries: List<InboxEntry>,
+    selectedFeed: FeedItem?,
+    selectedTag: String?,
+): Boolean =
+    when {
+        selectedTag != null ->
+            allEntries.any { entry -> entry.tags.any { it.equals(selectedTag, ignoreCase = true) } }
+        selectedFeed != null -> allEntries.any { it.feedId == selectedFeed.id }
+        else -> allEntries.any { it.visibleInFeedInbox }
+    }
 
 @Composable
 internal fun YoutubeBackfillFooter(
@@ -720,6 +737,9 @@ private fun InboxHeaderSection(
             onShowArchiveConfirm = { showArchiveAllConfirm = true },
         )
     }
+    if (selectedFeed != null && !selectedFeed.showInInbox) {
+        ScopedFeedHiddenIndicator(feedId = selectedFeed.id)
+    }
     if (showArchiveAllConfirm) {
         ArchiveAllConfirmDialog(
             unarchivedCount = unarchivedCount,
@@ -744,6 +764,47 @@ private fun resolveInboxHeaderLeadingBadge(
             title = title,
             feedType = feed.feedType,
             size = 22.dp,
+        )
+    }
+}
+
+@Composable
+private fun ScopedFeedHiddenIndicator(feedId: String) {
+    val colors = LocalRocheColors.current
+    val shape = RocheShapes.Pill
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+                .testTag("scoped_feed_hidden_indicator_$feedId"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier.clip(shape)
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.border, shape)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+        ) {
+            Text(
+                text = "Hidden from inbox",
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = "Items stay in this feed",
+            color = colors.textMuted,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

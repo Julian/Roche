@@ -15,10 +15,12 @@ class RefreshStore {
   #timer: ReturnType<typeof setTimeout> | null = null;
   #baselineUnread: number | null = null;
   #errorCount = 0;
+  #pollGen = 0;
+  #unreadSyncGen = 0;
   #listeners = new Set<RefreshCompleteListener>();
 
   syncInitial(isRefreshing: boolean, activeCount: number, unreadCount: number): void {
-    this.unreadCount = unreadCount;
+    this.setUnread(unreadCount);
     this.activeCount = activeCount;
     if (isRefreshing) {
       this.startPolling(unreadCount);
@@ -26,11 +28,32 @@ class RefreshStore {
   }
 
   adjustUnread(delta: number): void {
+    this.#unreadSyncGen += 1;
     this.unreadCount = Math.max(0, this.unreadCount + delta);
   }
 
   setUnread(count: number): void {
+    this.#unreadSyncGen += 1;
     this.unreadCount = Math.max(0, count);
+  }
+
+  async syncUnread(): Promise<number | null> {
+    const gen = ++this.#unreadSyncGen;
+    try {
+      const status = await endpoints.sync.status();
+      if (gen !== this.#unreadSyncGen) {
+        return null;
+      }
+      const nextCount = Math.max(0, status.unread_items_count);
+      const prevCount = this.unreadCount;
+      this.unreadCount = nextCount;
+      if (this.isRefreshing && this.#baselineUnread !== null) {
+        this.#baselineUnread = Math.max(0, this.#baselineUnread + (nextCount - prevCount));
+      }
+      return nextCount;
+    } catch {
+      return null;
+    }
   }
 
   onRefreshComplete(cb: RefreshCompleteListener): () => void {
@@ -73,6 +96,7 @@ class RefreshStore {
   }
 
   stopPolling(): void {
+    this.#pollGen += 1;
     if (this.#timer !== null) {
       clearTimeout(this.#timer);
       this.#timer = null;
@@ -80,6 +104,14 @@ class RefreshStore {
     this.isRefreshing = false;
     this.activeCount = 0;
     this.#baselineUnread = null;
+    this.#errorCount = 0;
+  }
+
+  reset(): void {
+    this.stopPolling();
+    this.#unreadSyncGen += 1;
+    this.unreadCount = 0;
+    this.pendingReloadDelta = null;
   }
 
   private schedulePoll(delayMs: number): void {
@@ -93,16 +125,23 @@ class RefreshStore {
 
   private async pollOnce(): Promise<void> {
     this.#timer = null;
+    const pollGen = this.#pollGen;
+    const unreadGen = ++this.#unreadSyncGen;
     try {
       const status = await endpoints.sync.status();
+      if (pollGen !== this.#pollGen) return;
       this.#errorCount = 0;
-      this.unreadCount = status.unread_items_count;
+      const nextCount = Math.max(0, status.unread_items_count);
+      if (unreadGen === this.#unreadSyncGen) {
+        this.unreadCount = nextCount;
+      }
       this.activeCount = status.active_refresh_count;
       if (status.is_refreshing) {
         this.isRefreshing = true;
         this.schedulePoll(1_500);
       } else {
-        const delta = Math.max(0, status.unread_items_count - (this.#baselineUnread ?? status.unread_items_count));
+        const currentUnread = this.unreadCount;
+        const delta = Math.max(0, currentUnread - (this.#baselineUnread ?? currentUnread));
         this.isRefreshing = false;
         this.#baselineUnread = null;
         if (this.hasDirtyFormOrOpenDetails()) {
@@ -114,6 +153,7 @@ class RefreshStore {
         }
       }
     } catch {
+      if (pollGen !== this.#pollGen) return;
       this.#errorCount += 1;
       if (this.#errorCount >= MAX_POLL_ERRORS) {
         this.stopPolling();

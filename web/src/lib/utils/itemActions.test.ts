@@ -18,6 +18,7 @@ const SAMPLE_ITEM: Item = {
   feed_url: 'https://systems.example/rss',
   feed_site_url: null,
   feed_thumbnail_url: null,
+  feed_show_in_inbox: true,
   title: 'On Distributed Consensus',
   url: 'https://systems.example/consensus',
   author: 'Alice',

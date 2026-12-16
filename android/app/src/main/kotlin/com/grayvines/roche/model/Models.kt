@@ -204,6 +204,7 @@ data class FeedItem(
     val minDurationSecs: Int? = null,
     val includeShorts: Boolean = false,
     val fetchFullContent: Boolean = false,
+    val showInInbox: Boolean = true,
     val thumbnailUrl: String? = null,
 ) {
     val isPaused: Boolean = !isActive
@@ -277,7 +278,11 @@ data class InboxEntry(
     val feedThumbnailUrl: String? = null,
     val feedUrl: String? = null,
     val feedSiteUrl: String? = null,
+    val feedShowsInInbox: Boolean = inFeedInbox,
 ) {
+    val visibleInFeedInbox: Boolean
+        get() = inFeedInbox && feedShowsInInbox
+
     val isPlayableAudio: Boolean
         get() =
             isPlayablePodcastMedia(

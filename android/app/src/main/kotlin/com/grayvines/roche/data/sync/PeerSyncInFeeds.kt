@@ -358,6 +358,7 @@ private fun buildNewFeedSourceEntity(
         isLocalDirty = false,
         includeShorts = fsDto.includeShorts,
         fetchFullContent = fsDto.fetchFullContent,
+        showInInbox = fsDto.showInInbox ?: true,
     )
 }
 
@@ -418,6 +419,8 @@ private fun assembleMergedFeedSource(
         isLocalDirty = mergedDirty,
         includeShorts = if (configWins) fsDto.includeShorts else existing.includeShorts,
         fetchFullContent = if (configWins) fsDto.fetchFullContent else existing.fetchFullContent,
+        showInInbox =
+            if (configWins) fsDto.showInInbox ?: existing.showInInbox else existing.showInInbox,
     )
 }
 

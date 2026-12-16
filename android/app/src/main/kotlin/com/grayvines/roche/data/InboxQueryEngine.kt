@@ -35,7 +35,7 @@ internal fun matchesScope(
                 matchesInboxFilter(entry, filter, formatFilter)
         selectedFeedId != null ->
             entry.feedId == selectedFeedId && matchesInboxFilter(entry, filter, formatFilter)
-        else -> entry.inFeedInbox && matchesInboxFilter(entry, filter, formatFilter)
+        else -> entry.visibleInFeedInbox && matchesInboxFilter(entry, filter, formatFilter)
     }
 
 internal fun matchesInboxFilter(

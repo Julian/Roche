@@ -1527,10 +1527,10 @@ impl ItemRepo<'_> {
 #[cfg(test)]
 impl ItemRepo<'_> {
     pub async fn create(&self, new_item: &NewItem<'_>) -> Result<Item> {
-        let feed_meta: Option<(String, FeedType)> = match new_item.feed_id {
+        let feed_meta: Option<(String, FeedType, bool)> = match new_item.feed_id {
             Some(fid) => {
                 sqlx::query_as(
-                    "SELECT feed_url, source_type FROM feed_sources WHERE collection_id = ?",
+                    "SELECT feed_url, source_type, show_in_inbox FROM feed_sources WHERE collection_id = ?",
                 )
                 .bind(fid)
                 .fetch_optional(self.pool)
@@ -1538,8 +1538,9 @@ impl ItemRepo<'_> {
             }
             None => None,
         };
-        let feed_url = feed_meta.as_ref().map(|(u, _)| u.clone());
-        let feed_type = feed_meta.as_ref().map(|(_, ft)| *ft);
+        let feed_url = feed_meta.as_ref().map(|(u, _, _)| u.clone());
+        let feed_type = feed_meta.as_ref().map(|(_, ft, _)| *ft);
+        let feed_show_in_inbox = feed_meta.as_ref().is_some_and(|(_, _, s)| *s);
         let url_str = new_item.url.as_str();
         let id = deterministic_item_id(feed_url.as_deref(), url_str);
         let canon_url = canonicalize_sync_url(url_str);
@@ -1570,6 +1571,7 @@ impl ItemRepo<'_> {
             feed_site_url: None,
             feed_title: None,
             feed_thumbnail_url: None,
+            feed_show_in_inbox,
             title: new_item.title.to_string(),
             url: new_item.url.clone(),
             author: new_item.author.map(String::from),

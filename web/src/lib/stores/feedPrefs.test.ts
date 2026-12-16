@@ -18,6 +18,7 @@ function makePodcastFeed(id: string, overrides: Partial<Feed> = {}): Feed {
     is_active: true,
     include_shorts: false,
     fetch_full_content: false,
+    show_in_inbox: true,
     last_polled: null,
     last_polled_by: null,
     last_error: null,
