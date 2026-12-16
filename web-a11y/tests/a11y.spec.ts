@@ -275,6 +275,24 @@ function runServerCli(
 
 type BrowserUrlPolicy = 'allow' | 'abort-expected-favicon' | 'block-unexpected';
 
+function isExpectedOfflineFaviconHost(hostname: string): boolean {
+  const host = hostname.replace(/\.+$/, '').toLowerCase();
+  if (!host || !host.includes('.') || host.includes(':')) {
+    return false;
+  }
+  if (/^\d+(?:\.\d+)*$/.test(host)) {
+    return false;
+  }
+  return !(
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.arpa') ||
+    host.endsWith('.ts.net')
+  );
+}
+
 function classifyBrowserRequest(
   rawUrl: string,
   resourceType: string,
@@ -292,9 +310,23 @@ function classifyBrowserRequest(
   if (parsed.origin === allowedOrigin) {
     return 'allow';
   }
-  // FeedFavicon.svelte attempts third-party DuckDuckGo icons with an onerror monogram fallback.
-  // Abort offline so tests never touch DuckDuckGo while exercising the fallback path.
-  if (resourceType === 'image' && parsed.origin === 'https://icons.duckduckgo.com') {
+  // FeedFavicon.svelte attempts bare origin favicon candidates (`/favicon.ico`, `/apple-touch-icon.png`)
+  // on public domains and DuckDuckGo `/ip3/<host>.ico` icons with an onerror monogram fallback.
+  // Abort offline so tests never touch external hosts while keeping strict SSRF/leak checks intact.
+  const isHttp = parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  const hasNoCredsOrQuery =
+    parsed.username === '' && parsed.password === '' && parsed.search === '';
+  const isOriginFavicon =
+    isHttp &&
+    hasNoCredsOrQuery &&
+    isExpectedOfflineFaviconHost(parsed.hostname) &&
+    (parsed.pathname === '/favicon.ico' || parsed.pathname === '/apple-touch-icon.png');
+  const isDdgFavicon =
+    parsed.origin === 'https://icons.duckduckgo.com' &&
+    hasNoCredsOrQuery &&
+    parsed.pathname.startsWith('/ip3/') &&
+    parsed.pathname.endsWith('.ico');
+  if (resourceType === 'image' && (isDdgFavicon || isOriginFavicon)) {
     return 'abort-expected-favicon';
   }
   return 'block-unexpected';
@@ -1882,5 +1914,81 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
     ).toHaveCount(1);
     await flushCssTransitions(page);
     await assertAccessible(page, '/boards (after auto-scroll append)');
+  });
+
+  test('FeedFavicon fetches candidate 0 (/favicon.ico) first, short-circuits on load, and falls back in order', async ({
+    page,
+  }) => {
+    await page.context().addCookies(sessionCookies);
+    // Playwright's Chromium Fetch interception (`_isFavicon`) silently fails bare `/favicon.ico`
+    // requests before firing `page.on('request')`/`page.route()`, whereas Chromium emits CDP
+    // `Network.requestWillBeSent` at the real network layer only when Blink actually initiates a fetch.
+    const cdp = await page.context().newCDPSession(page);
+    let cdpEditorialRequests: string[] = [];
+    const onCdpRequest = (ev: { request?: { url?: string } }) => {
+      const url = ev.request?.url;
+      if (
+        url &&
+        (url.startsWith('https://editorial.example/') ||
+          url === 'https://icons.duckduckgo.com/ip3/editorial.example.ico')
+      ) {
+        cdpEditorialRequests.push(url);
+      }
+    };
+
+    try {
+      await cdp.send('Network.enable');
+      cdp.on('Network.requestWillBeSent', onCdpRequest);
+
+      // 1. Offline fallback chain order: /favicon.ico -> /apple-touch-icon.png -> DDG -> monogram.
+      await gotoAndAssertOk(page, baseUrl, '/feeds', '/feeds');
+      const editorialCard = page.locator('.feed-card', { hasText: 'Editorial Essays' }).first();
+      await expect(editorialCard).toBeVisible();
+      const editorialBadge = editorialCard.locator('.feed-favicon');
+      await expect
+        .poll(() => cdpEditorialRequests)
+        .toEqual([
+          'https://editorial.example/favicon.ico',
+          'https://editorial.example/apple-touch-icon.png',
+          'https://icons.duckduckgo.com/ip3/editorial.example.ico',
+        ]);
+      await expect(editorialBadge).not.toHaveClass(/is-loaded/);
+      await expect(editorialBadge.locator('img')).toHaveCount(0);
+      await expect(editorialBadge).toHaveText('E');
+
+      // 2. Short-circuit on load: after `/favicon.ico` fails, fulfilling `/apple-touch-icon.png`
+      //    with a valid 1x1 PNG activates `.is-loaded`, hides the monogram letter, and never fetches DDG.
+      const png1x1 = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=',
+        'base64'
+      );
+      cdpEditorialRequests = [];
+      await page.route('https://editorial.example/apple-touch-icon.png', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: png1x1,
+        });
+      });
+
+      await gotoAndAssertOk(page, baseUrl, '/feeds', '/feeds');
+      const loadedCard = page.locator('.feed-card', { hasText: 'Editorial Essays' }).first();
+      const loadedBadge = loadedCard.locator('.feed-favicon');
+      await expect(loadedBadge).toHaveClass(/is-loaded/);
+      await expect(loadedBadge.locator('img')).toHaveAttribute(
+        'src',
+        'https://editorial.example/apple-touch-icon.png'
+      );
+      await expect(loadedBadge).toHaveText('');
+      expect(cdpEditorialRequests).toEqual([
+        'https://editorial.example/favicon.ico',
+        'https://editorial.example/apple-touch-icon.png',
+      ]);
+      await assertAccessible(page, '/feeds (with loaded favicon)');
+      await page.unroute('https://editorial.example/apple-touch-icon.png');
+    } finally {
+      cdp.off('Network.requestWillBeSent', onCdpRequest);
+      await cdp.detach().catch(() => {});
+    }
   });
 });

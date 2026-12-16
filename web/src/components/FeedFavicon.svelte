@@ -93,16 +93,13 @@
     const src = activeSrc;
     if (!el || !src) return;
     if (untrack(() => imgLoaded) && untrack(() => trackedKey) === key) return;
-    if (el.complete) {
-      if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-        trackedKey = key;
-        candidateIndex = idx;
-        imgLoaded = true;
-      } else if (el.currentSrc && !isSvgFaviconUrl(src)) {
-        untrack(() => {
-          advanceCandidate(key, idx);
-        });
-      }
+    // Only fast-path already-decoded cached images here. Never advance on `complete && naturalWidth === 0`:
+    // Chromium reports `complete === true` with `naturalWidth === 0` both before layout and while offscreen
+    // for `loading="lazy"` images (which would silently skip candidate 0), and genuine load failures always fire `onerror`.
+    if (el.complete && el.naturalWidth > 0 && el.naturalHeight > 0) {
+      trackedKey = key;
+      candidateIndex = idx;
+      imgLoaded = true;
     }
   });
 </script>
