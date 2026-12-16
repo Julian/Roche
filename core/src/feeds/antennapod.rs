@@ -24,8 +24,8 @@ use crate::{
 pub const ANTENNAPOD_SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 /// Minimum valid SQLite 3 header size (100 bytes).
 const MIN_SQLITE_DB_BYTES: u64 = 100;
-/// Maximum accepted `AntennaPod` `.db` backup file size (64 MiB).
-pub const MAX_ANTENNAPOD_DB_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum accepted `AntennaPod` `.db` backup file size (512 MiB).
+pub const MAX_ANTENNAPOD_DB_BYTES: u64 = 512 * 1024 * 1024;
 /// Maximum number of feeds read from a single `AntennaPod` backup.
 pub const MAX_ANTENNAPOD_FEEDS: usize = 5_000;
 /// Maximum number of episode rows read from a single `AntennaPod` backup.

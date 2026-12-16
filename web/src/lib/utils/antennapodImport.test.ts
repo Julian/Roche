@@ -41,7 +41,7 @@ function emptyReport(overrides: Partial<AntennaPodImportReport> = {}): AntennaPo
 }
 
 describe('validateAntennaPodFileHeader', () => {
-  it('accepts a valid SQLite 3 header within the 64 MiB limit', () => {
+  it('accepts a valid SQLite 3 header within the 512 MiB limit', () => {
     expect(validateAntennaPodFileHeader(sqliteHeaderBytes(), 4096)).toBeNull();
     expect(validateAntennaPodFileHeader(sqliteHeaderBytes(8), MAX_ANTENNAPOD_DB_BYTES)).toBeNull();
   });
@@ -52,10 +52,10 @@ describe('validateAntennaPodFileHeader', () => {
     expect(validateAntennaPodFileHeader(sqliteHeaderBytes(), Number.NaN)).toMatch(/empty/i);
   });
 
-  it('rejects files larger than 64 MiB', () => {
+  it('rejects files larger than 512 MiB', () => {
     expect(
       validateAntennaPodFileHeader(sqliteHeaderBytes(), MAX_ANTENNAPOD_DB_BYTES + 1),
-    ).toMatch(/64 MiB/i);
+    ).toMatch(/512 MiB/i);
   });
 
   it('rejects files shorter than 16 bytes', () => {

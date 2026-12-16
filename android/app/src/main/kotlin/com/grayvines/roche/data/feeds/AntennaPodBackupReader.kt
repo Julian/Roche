@@ -22,7 +22,7 @@ import uniffi.roche_core_ffi.antennapodMapEpisode
 import uniffi.roche_core_ffi.antennapodMapFeed
 import uniffi.roche_core_ffi.antennapodValidateDbHeader
 
-internal const val MAX_ANTENNAPOD_DB_BYTES = 64L * 1024L * 1024L
+internal const val MAX_ANTENNAPOD_DB_BYTES = 512L * 1024L * 1024L
 internal const val MAX_ANTENNAPOD_FEEDS = 5_000
 internal const val MAX_ANTENNAPOD_ITEMS = 250_000
 internal const val MAX_ANTENNAPOD_CHAPTERS = 500_000

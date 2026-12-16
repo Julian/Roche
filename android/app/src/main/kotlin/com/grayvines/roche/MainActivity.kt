@@ -379,6 +379,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private const val COPY_BUFFER_BYTES = 8 * 1024
+private const val BYTES_PER_MIB = 1024L * 1024L
 private const val STALE_TEMP_MAX_AGE_MS = 60L * 60L * 1_000L
 
 internal fun sweepStaleAntennaPodTempFiles(dir: File) {
@@ -403,7 +404,8 @@ internal fun copyBoundedStreamToFile(
             if (read <= 0) break
             total += read
             if (total > maxBytes) {
-                throw IllegalArgumentException("Backup file exceeds the 64 MiB size limit")
+                val maxMib = maxBytes / BYTES_PER_MIB
+                throw IllegalArgumentException("Backup file exceeds the $maxMib MiB size limit")
             }
             out.write(buf, 0, read)
         }

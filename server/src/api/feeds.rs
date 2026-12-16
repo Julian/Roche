@@ -2,13 +2,17 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    body::Bytes,
+    body::Body,
     extract::State,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use roche_core::feeds::{AntennaPodImportReport, validate_antennapod_db_header};
+use futures_util::StreamExt as _;
+use roche_core::feeds::{
+    AntennaPodImportReport, MAX_ANTENNAPOD_DB_BYTES, validate_antennapod_db_header,
+};
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt as _;
 
 use super::{
     BackgroundQuery,
@@ -215,25 +219,67 @@ pub(super) struct AntennaPodImportQuery {
     background: bool,
 }
 
+const ANTENNAPOD_HEADER_PROBE_BYTES: usize = 64;
+
 pub(super) async fn import_antennapod(
     State(service): State<Arc<RocheService>>,
     ProblemQuery(q): ProblemQuery<AntennaPodImportQuery>,
-    body: Bytes,
+    body: Body,
 ) -> Result<Json<AntennaPodImportReport>, ApiError> {
-    let total_bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
-    validate_antennapod_db_header(&body, total_bytes)
-        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let tmp = tokio::task::spawn_blocking(tempfile::NamedTempFile::new)
+        .await
+        .map_err(|e| ApiError::internal(anyhow::anyhow!("AntennaPod temp file task failed: {e}")))?
+        .map_err(|e| {
+            ApiError::internal(anyhow::anyhow!("Failed to create AntennaPod temp file: {e}"))
+        })?;
+    let async_std_file = tmp.reopen().map_err(|e| {
+        ApiError::internal(anyhow::anyhow!("Failed to open AntennaPod temp file: {e}"))
+    })?;
+    let mut writer = tokio::fs::File::from_std(async_std_file);
 
-    let tmp = tokio::task::spawn_blocking(move || -> std::io::Result<tempfile::NamedTempFile> {
-        use std::io::Write as _;
-        let mut file = tempfile::NamedTempFile::new()?;
-        file.write_all(&body)?;
-        file.flush()?;
-        Ok(file)
-    })
-    .await
-    .map_err(|e| ApiError::internal(anyhow::anyhow!("AntennaPod upload write task failed: {e}")))?
-    .map_err(|e| ApiError::internal(anyhow::anyhow!("Failed to buffer AntennaPod backup: {e}")))?;
+    let mut stream = body.into_data_stream();
+    let mut header_buf: Vec<u8> = Vec::with_capacity(ANTENNAPOD_HEADER_PROBE_BYTES);
+    let mut header_validated = false;
+    let mut total_bytes: u64 = 0;
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res
+            .map_err(|e| ApiError::bad_request(format!("Failed reading upload stream: {e}")))?;
+        if chunk.is_empty() {
+            continue;
+        }
+        total_bytes = total_bytes.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        if total_bytes > MAX_ANTENNAPOD_DB_BYTES {
+            return Err(ApiError::payload_too_large_with_limit(
+                format!(
+                    "AntennaPod backup exceeds maximum allowed size of {} MiB",
+                    MAX_ANTENNAPOD_DB_BYTES / (1024 * 1024)
+                ),
+                MAX_ANTENNAPOD_DB_BYTES,
+            ));
+        }
+        if header_buf.len() < ANTENNAPOD_HEADER_PROBE_BYTES {
+            let take = (ANTENNAPOD_HEADER_PROBE_BYTES - header_buf.len()).min(chunk.len());
+            header_buf.extend_from_slice(&chunk[..take]);
+            if !header_validated && header_buf.len() >= ANTENNAPOD_HEADER_PROBE_BYTES {
+                validate_antennapod_db_header(&header_buf, total_bytes)
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+                header_validated = true;
+            }
+        }
+        writer.write_all(&chunk).await.map_err(|e| {
+            ApiError::internal(anyhow::anyhow!("Failed to buffer AntennaPod backup: {e}"))
+        })?;
+    }
+
+    if !header_validated {
+        validate_antennapod_db_header(&header_buf, total_bytes)
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    }
+    writer.flush().await.map_err(|e| {
+        ApiError::internal(anyhow::anyhow!("Failed to flush AntennaPod backup: {e}"))
+    })?;
+    drop(writer);
 
     let report = service.feeds().import_antennapod_db(tmp.path(), q.dry_run).await?;
     drop(tmp);

@@ -1,7 +1,7 @@
 import type { AntennaPodImportReport } from '../api/types';
 
-/** Must match the server/core upload cap (`64 * 1024 * 1024`). */
-export const MAX_ANTENNAPOD_DB_BYTES = 64 * 1024 * 1024;
+/** Must match the server/core upload cap (`512 * 1024 * 1024`). */
+export const MAX_ANTENNAPOD_DB_BYTES = 512 * 1024 * 1024;
 
 /** SQLite 3 database header magic: `"SQLite format 3\0"` (16 bytes). */
 export const SQLITE_HEADER_LENGTH = 16;
@@ -54,7 +54,7 @@ export function validateAntennaPodFileHeader(
     return 'The selected file is empty.';
   }
   if (totalSize > MAX_ANTENNAPOD_DB_BYTES) {
-    return 'Backup file exceeds the 64 MiB size limit.';
+    return `Backup file exceeds the ${MAX_ANTENNAPOD_DB_BYTES / (1024 * 1024)} MiB size limit.`;
   }
   if (bytes.length < SQLITE_HEADER_LENGTH) {
     if (looksLikeXmlOrOpml(bytes)) {
