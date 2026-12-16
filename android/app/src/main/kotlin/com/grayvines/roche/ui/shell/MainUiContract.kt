@@ -40,6 +40,7 @@ import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.reader.ReaderFeatureState
 import com.grayvines.roche.ui.search.SearchFeatureState
+import java.io.File
 import kotlinx.serialization.Serializable
 
 sealed interface InProgressItem {
@@ -369,6 +370,15 @@ sealed interface MainAction {
     data object ArchiveVisibleEntries : EntryMutation
 
     data class ImportOpml(val opmlXml: String) : FeedManagementAction
+
+    data class PreviewAntennaPodImport(
+        val backupFile: File,
+        val displayName: String,
+    ) : FeedManagementAction
+
+    data object ConfirmAntennaPodImport : FeedManagementAction
+
+    data object DismissAntennaPodImport : FeedManagementAction
 
     data class ToggleStar(val entryId: String) : EntryMutation
 

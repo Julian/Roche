@@ -3,6 +3,7 @@ package com.grayvines.roche
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -24,6 +25,7 @@ import com.grayvines.roche.core.readBoundedText
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
+import com.grayvines.roche.data.feeds.MAX_ANTENNAPOD_DB_BYTES
 import com.grayvines.roche.data.sync.PeerSyncScheduler
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
@@ -47,10 +49,13 @@ import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.ShellUiState
 import com.grayvines.roche.ui.shell.VideoLaunchEffect
 import com.grayvines.roche.ui.theme.RocheTheme
+import java.io.File
+import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -79,6 +84,13 @@ class MainActivity : ComponentActivity() {
             ->
             if (uri != null) {
                 exportOpmlToUri(uri)
+            }
+        }
+
+    private val importAntennaPodLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            if (uri != null) {
+                stageAntennaPodBackupFromUri(uri)
             }
         }
 
@@ -129,6 +141,9 @@ class MainActivity : ComponentActivity() {
                         onOpenExternalUrl = ::openUrlInBrowser,
                         onImportOpml = { importOpmlLauncher.launch(OPML_MIME_TYPES) },
                         onExportOpml = { exportOpmlLauncher.launch("roche-feeds.opml") },
+                        onImportAntennaPod = {
+                            importAntennaPodLauncher.launch(ANTENNAPOD_DB_MIME_TYPES)
+                        },
                     )
                 }
             }
@@ -287,6 +302,61 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun stageAntennaPodBackupFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            val staged =
+                withContext(Dispatchers.IO) {
+                    val name = queryDocumentDisplayName(uri) ?: "AntennaPod backup"
+                    val result = copyUriToBoundedTempDb(uri)?.map { file -> file to name }
+                    if (!isActive && result?.isSuccess == true) {
+                        runCatchingIgnoring { result.getOrNull()?.first?.delete() }
+                    }
+                    result
+                }
+            when {
+                staged == null -> {
+                    viewModel.showStatusMessage("Could not read AntennaPod backup")
+                }
+                staged.isFailure -> {
+                    viewModel.showStatusMessage(
+                        staged.exceptionOrNull()?.message ?: "Could not read AntennaPod backup"
+                    )
+                }
+                else -> {
+                    val (file, name) = staged.getOrThrow()
+                    viewModel.dispatch(MainAction.PreviewAntennaPodImport(file, name))
+                }
+            }
+        }
+    }
+
+    private fun queryDocumentDisplayName(uri: Uri): String? {
+        val queried = runCatching {
+            contentResolver
+                .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(0)?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                }
+        }
+            .getOrNull()
+        val fallback = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        return queried ?: fallback
+    }
+
+    private fun copyUriToBoundedTempDb(uri: Uri): Result<File>? {
+        val stream = runCatching { contentResolver.openInputStream(uri) }.getOrNull() ?: return null
+        return stream.use { input ->
+            val dir = File(cacheDir, ANTENNAPOD_STAGING_DIR).apply { mkdirs() }
+            sweepStaleAntennaPodTempFiles(dir)
+            val dest = File.createTempFile("antennapod-", ".db", dir)
+            copyBoundedStreamToFile(input, dest, MAX_ANTENNAPOD_DB_BYTES)
+        }
+    }
+
     companion object {
         internal const val EXTRA_SHARE_PREFILL_URL = "com.grayvines.roche.EXTRA_SHARE_PREFILL_URL"
         internal const val EXTRA_SHARE_PREFILL_TITLE =
@@ -295,10 +365,55 @@ class MainActivity : ComponentActivity() {
             "com.grayvines.roche.EXTRA_SHARE_ERROR_MESSAGE"
         internal const val EXTRA_SHARE_PREFILL_IS_FEED =
             "com.grayvines.roche.EXTRA_SHARE_PREFILL_IS_FEED"
+        private const val ANTENNAPOD_STAGING_DIR = "antennapod-import"
         private val ALLOWED_EXTERNAL_SCHEMES = setOf("http", "https", "mailto")
         private val OPML_MIME_TYPES = arrayOf("text/xml", "application/xml", "text/x-opml", "*/*")
+        private val ANTENNAPOD_DB_MIME_TYPES =
+            arrayOf(
+                "application/octet-stream",
+                "application/x-sqlite3",
+                "application/vnd.sqlite3",
+                "*/*",
+            )
     }
 }
+
+private const val COPY_BUFFER_BYTES = 8 * 1024
+private const val STALE_TEMP_MAX_AGE_MS = 60L * 60L * 1_000L
+
+internal fun sweepStaleAntennaPodTempFiles(dir: File) {
+    val cutoff = System.currentTimeMillis() - STALE_TEMP_MAX_AGE_MS
+    dir.listFiles()?.forEach { file ->
+        if (file.isFile && file.name.startsWith("antennapod-") && file.lastModified() < cutoff) {
+            runCatchingIgnoring { file.delete() }
+        }
+    }
+}
+
+internal fun copyBoundedStreamToFile(
+    input: InputStream,
+    dest: File,
+    maxBytes: Long,
+): Result<File> = runCatching {
+    var total = 0L
+    val buf = ByteArray(COPY_BUFFER_BYTES)
+    dest.outputStream().use { out ->
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException("Backup file exceeds the 64 MiB size limit")
+            }
+            out.write(buf, 0, read)
+        }
+    }
+    if (total == 0L) {
+        throw IllegalArgumentException("Backup file is empty")
+    }
+    dest
+}
+    .onFailure { runCatchingIgnoring { dest.delete() } }
 
 internal data class RootShellConfig(
     val isInitialLoading: Boolean,
@@ -353,6 +468,7 @@ internal fun MainScreenContentHost(
     onOpenExternalUrl: (String) -> Unit,
     onImportOpml: () -> Unit,
     onExportOpml: () -> Unit,
+    onImportAntennaPod: () -> Unit = {},
 ) {
     val slices = remember(viewModel) { MainScreenSlices.fromViewModel(viewModel) }
     MainScreen(
@@ -366,6 +482,7 @@ internal fun MainScreenContentHost(
         onOpenExternalUrl = onOpenExternalUrl,
         onImportOpml = onImportOpml,
         onExportOpml = onExportOpml,
+        onImportAntennaPod = onImportAntennaPod,
         onRevealSavedBearerToken = viewModel::readSavedBearerToken,
     )
 }

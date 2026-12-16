@@ -360,6 +360,7 @@ internal constructor(
     }
 
     override fun onCleared() {
+        syncFeedDelegate.cleanupStagedAntennaPodFile()
         searchFeature.cancelSearch()
         drawLauncherFeature.cancelPendingResolve()
         boardsFeature.cancelBoardReaderLoad()
@@ -426,7 +427,14 @@ internal constructor(
             navController = navController,
             activeAudioEntryId = playerController.state.value.currentEntryId,
         )
+        val prevModal = transientState.value.activeModal
         transientState.update { reduceUiAction(it, action, currentTab = previousTab) }
+        if (
+            prevModal is ActiveModalSheet.AntennaPodImport &&
+                transientState.value.activeModal !is ActiveModalSheet.AntennaPodImport
+        ) {
+            syncFeedDelegate.cleanupStagedAntennaPodFile()
+        }
         handleUiSideEffects(action)
     }
 

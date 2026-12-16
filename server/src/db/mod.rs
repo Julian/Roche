@@ -31,8 +31,9 @@ pub use crate::domain::{
 };
 pub use audio_queue::{AudioQueueRepo, MAX_AUDIO_QUEUE_REORDER_IDS};
 pub(crate) use audio_queue::{
-    MAX_AUTO_QUEUE_PER_POLL, enqueue_audio_entries_in_tx,
+    MAX_AUTO_QUEUE_PER_POLL, enqueue_audio_entries_in_tx, load_audio_queue_entry_ids_in_conn,
     prune_entry_from_audio_queue_if_older_in_tx, remove_entry_from_audio_queue_in_tx,
+    replace_audio_queue_order_in_tx,
 };
 pub use auth::{AuthRepo, DeviceToken};
 pub use boards::{
@@ -56,12 +57,14 @@ pub use catalog::{
     normalize_identifier_value, parse_dynamic_collection_rule, strip_album_edition_suffix,
 };
 pub use error::{DbError, DbResult};
+pub(crate) use feeds::NewFeedRow;
 pub use feeds::{
     BackfillBatchCounts, BackfillVideoCandidate, CreateFeedParams, Feed, FeedRepo, PollBatch,
     PollItemCandidate,
 };
 #[cfg(test)]
 pub use items::NewItem;
+pub(crate) use items::set_favorite_membership_in_tx;
 pub use items::{Item, ItemFilter, ItemPage, ItemRepo, ManualItemInput};
 #[cfg(test)]
 pub use maintenance::verify_and_heal_fts_index;
@@ -131,9 +134,12 @@ pub struct Db {
 }
 
 impl Db {
-    #[cfg(test)]
     pub(crate) async fn begin_write(&self) -> std::result::Result<WriteTx<'_>, sqlx::Error> {
         begin_write(&self.pool, &self.write_lock).await
+    }
+
+    pub(crate) async fn begin_read(&self) -> std::result::Result<ReadTx<'_>, sqlx::Error> {
+        begin_read(&self.pool).await
     }
 
     /// Connects to the SQLite database at `database_path` and runs all embedded migrations.

@@ -6,6 +6,7 @@ import type {
   AddAudioQueueItemRequest,
   AddCollectionEntryRequest,
   AddItemTagRequest,
+  AntennaPodImportReport,
   ArchiveBatchRequest,
   ArchiveBatchResponse,
   AudioQueueResponse,
@@ -318,6 +319,19 @@ export const endpoints = {
     importOpml(opml: string, opts?: { background?: boolean }): Promise<OpmlImportResponse> {
       const qs = opts?.background ? '?background=true' : '';
       return api.post<OpmlImportResponse>(`/api/v1/import/opml${qs}`, { opml });
+    },
+    importAntennaPod(
+      file: Blob | ArrayBuffer,
+      opts?: { dryRun?: boolean; background?: boolean; signal?: AbortSignal },
+    ): Promise<AntennaPodImportReport> {
+      const qs = buildQuery({
+        dry_run: opts?.dryRun,
+        background: opts?.background,
+      });
+      return api.post<AntennaPodImportReport>(`/api/v1/import/antennapod${qs}`, file, {
+        contentType: 'application/octet-stream',
+        signal: opts?.signal,
+      });
     },
   },
 

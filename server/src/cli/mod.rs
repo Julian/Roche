@@ -117,6 +117,58 @@ impl Cli {
                 println!("Imported {imported} feeds from {}", file.display());
                 Ok(())
             }
+            Some(Command::ImportAntennapod { file, dry_run, poll }) => {
+                let report =
+                    crate::RocheServer::import_antennapod_file(&cfg, &file, dry_run, poll).await?;
+                let prefix = if report.dry_run { "[dry-run] " } else { "" };
+                println!(
+                    "{prefix}AntennaPod import from {}:",
+                    crate::util::terminal::sanitize_terminal_text(&file.display().to_string()),
+                );
+                println!(
+                    "  Feeds: {} created, {} matched ({} updated), {} skipped",
+                    report.feeds_created,
+                    report.feeds_matched,
+                    report.feeds_updated,
+                    report.feeds_skipped,
+                );
+                println!(
+                    "  Episodes: {} created, {} updated, {} skipped ({} finished logged, {} favorites, {} chapters)",
+                    report.episodes_created,
+                    report.episodes_updated,
+                    report.episodes_skipped,
+                    report.finished_logged,
+                    report.favorites_added,
+                    report.chapters_imported,
+                );
+                println!("  Up Next queue: {} restored", report.queue_items_restored);
+                if report.warning_count > 0 {
+                    if report.warning_count == report.warnings.len() {
+                        println!("  Warnings ({}):", report.warning_count);
+                    } else {
+                        println!(
+                            "  Warnings ({} total, showing first {}):",
+                            report.warning_count,
+                            report.warnings.len(),
+                        );
+                    }
+                    for warning in &report.warnings {
+                        println!(
+                            "    - {}",
+                            crate::util::terminal::sanitize_terminal_text(warning),
+                        );
+                    }
+                }
+                if report.dry_run {
+                    println!(
+                        "  Dry run only — no changes were written. Re-run without --dry-run to import."
+                    );
+                    if poll {
+                        println!("  Note: --poll is skipped during --dry-run.");
+                    }
+                }
+                Ok(())
+            }
             Some(Command::Export { output }) => {
                 let xml = crate::RocheServer::export_opml(&cfg).await?;
                 if let Some(path) = output {

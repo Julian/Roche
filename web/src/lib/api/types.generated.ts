@@ -96,6 +96,8 @@ export type UpdateFeedRequest = { url?: string, title?: string, poll_interval?: 
 
 export type OpmlImportResponse = { imported_count: number, feeds: Array<Feed>, };
 
+export type AntennaPodImportReport = { dry_run: boolean, feeds_created: number, feeds_matched: number, feeds_updated: number, feeds_skipped: number, episodes_created: number, episodes_updated: number, episodes_skipped: number, finished_logged: number, favorites_added: number, chapters_imported: number, queue_items_restored: number, warning_count: number, warnings: Array<string>, };
+
 export type FeedBackfillRequest = { continuation?: string | null, api_key?: string | null, client_version?: string | null, max_pages?: number | null, skip_known_pages?: boolean | null, archive_only?: boolean | null, };
 
 export type FeedBackfillResponse = { feed_id: string, pages_fetched: number, videos_seen: number, inserted: number, linked: number, existing: number, skipped_shorts: number, continuation: string | null, api_key: string | null, client_version: string | null, has_more: boolean, };

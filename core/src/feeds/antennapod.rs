@@ -1,0 +1,1021 @@
+use std::collections::{HashMap, HashSet};
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use super::podcast::{
+    PodcastChapter, PodcastEpisodeMeta, merge_podcast_metadata_json_with_progress,
+    normalize_podcast_chapters,
+};
+use crate::{
+    domain::{
+        ContentType, InboxState, NewEpisodesAction, PODCAST_FILTER_MAX_CHARS,
+        PODCAST_MIN_DURATION_SECS_MAX, PODCAST_PLAYBACK_SPEED_MAX, PODCAST_PLAYBACK_SPEED_MIN,
+        PODCAST_SKIP_SECS_MAX, PodcastFeedSettings,
+    },
+    html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
+    identity::MAX_FEED_GUID_LEN,
+    media_urls::is_direct_video_url,
+    url_guard::{parse_public_url, resolve_and_validate_thumbnail_url},
+};
+
+/// Standard 16-byte SQLite 3 database header magic bytes.
+pub const ANTENNAPOD_SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+/// Minimum valid SQLite 3 header size (100 bytes).
+const MIN_SQLITE_DB_BYTES: u64 = 100;
+/// Maximum accepted `AntennaPod` `.db` backup file size (64 MiB).
+pub const MAX_ANTENNAPOD_DB_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum number of feeds read from a single `AntennaPod` backup.
+pub const MAX_ANTENNAPOD_FEEDS: usize = 5_000;
+/// Maximum number of episode rows read from a single `AntennaPod` backup.
+pub const MAX_ANTENNAPOD_ITEMS: usize = 250_000;
+/// Maximum number of Up Next queue items restored from a single `AntennaPod` backup.
+pub const MAX_ANTENNAPOD_QUEUE_ITEMS: usize = 2_000;
+/// Maximum total number of `SimpleChapters` rows read from a single `AntennaPod` backup.
+pub const MAX_ANTENNAPOD_CHAPTERS: usize = 500_000;
+/// Maximum number of chapters retained per episode (aligned with `MAX_PODCAST_CHAPTERS`).
+pub const MAX_ANTENNAPOD_CHAPTERS_PER_ITEM: usize = super::podcast::MAX_PODCAST_CHAPTERS;
+/// Maximum number of human-readable warning strings retained in [`AntennaPodImportReport`].
+pub const MAX_ANTENNAPOD_WARNINGS: usize = 50;
+/// Upper progress cap for unplayed (`read != 1`) episodes so Roche does not auto-finish them.
+pub const MAX_ANTENNAPOD_PROGRESS_UNPLAYED: f64 = 0.97;
+/// Upper bound for valid epoch-millisecond timestamps (`9999-12-31T23:59:59.999Z`).
+const MAX_VALID_EPOCH_MS: i64 = 253_402_300_799_999;
+
+const ANTENNAPOD_STATE_NOT_SUBSCRIBED: i64 = 1;
+const ANTENNAPOD_STATE_ARCHIVED: i64 = 2;
+const ANTENNAPOD_NEW_EPISODES_NOTHING: i64 = 2;
+const ANTENNAPOD_NEW_EPISODES_ADD_TO_QUEUE: i64 = 3;
+const ANTENNAPOD_SKIP_SILENCE_OFF: i64 = 0;
+const ANTENNAPOD_SKIP_SILENCE_AGGRESSIVE: i64 = 2;
+const ANTENNAPOD_READ_NEW: i64 = -1;
+const ANTENNAPOD_READ_PLAYED: i64 = 1;
+const MAX_MIME_TYPE_LEN: usize = 128;
+
+/// Summary returned by both dry-run preview and committed `AntennaPod` `.db` imports.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AntennaPodImportReport {
+    pub dry_run: bool,
+    pub feeds_created: usize,
+    pub feeds_matched: usize,
+    pub feeds_updated: usize,
+    pub feeds_skipped: usize,
+    pub episodes_created: usize,
+    pub episodes_updated: usize,
+    pub episodes_skipped: usize,
+    pub finished_logged: usize,
+    pub favorites_added: usize,
+    pub chapters_imported: usize,
+    pub queue_items_restored: usize,
+    pub warning_count: usize,
+    pub warnings: Vec<String>,
+}
+
+impl AntennaPodImportReport {
+    /// Increments `warning_count` and records `msg` while `warnings.len() < MAX_ANTENNAPOD_WARNINGS`.
+    pub fn push_warning(&mut self, msg: impl Into<String>) {
+        self.warning_count = self.warning_count.saturating_add(1);
+        if self.warnings.len() < MAX_ANTENNAPOD_WARNINGS {
+            self.warnings.push(msg.into());
+        }
+    }
+}
+
+/// Validates the SQLite 3 file header and byte length of an `AntennaPod` backup before opening it.
+pub fn validate_antennapod_db_header(header: &[u8], total_bytes: u64) -> Result<()> {
+    if total_bytes == 0 {
+        anyhow::bail!("AntennaPod backup file is empty");
+    }
+    if total_bytes > MAX_ANTENNAPOD_DB_BYTES {
+        anyhow::bail!(
+            "AntennaPod backup exceeds maximum allowed size of {} MiB",
+            MAX_ANTENNAPOD_DB_BYTES / (1024 * 1024)
+        );
+    }
+    if header.starts_with(b"PK\x03\x04") || header.starts_with(b"PK\x05\x06") {
+        anyhow::bail!(
+            "This looks like a ZIP archive, not an AntennaPod SQLite database. \
+             Extract the .db file or export via AntennaPod Settings → Import/Export → Database Export."
+        );
+    }
+    let text_prefix = String::from_utf8_lossy(header);
+    let trimmed_lower =
+        text_prefix.trim_start_matches('\u{feff}').trim_start().to_ascii_lowercase();
+    if trimmed_lower.starts_with("<?xml") || trimmed_lower.starts_with("<opml") {
+        anyhow::bail!(
+            "This looks like an OPML/XML file. Use OPML Import for feed lists, \
+             or export a full backup via AntennaPod Settings → Import/Export → Database Export."
+        );
+    }
+    if header.len() < ANTENNAPOD_SQLITE_MAGIC.len()
+        || &header[..ANTENNAPOD_SQLITE_MAGIC.len()] != ANTENNAPOD_SQLITE_MAGIC
+    {
+        anyhow::bail!(
+            "File is not a valid SQLite 3 database. \
+             Export a backup via AntennaPod Settings → Import/Export → Database Export."
+        );
+    }
+    if total_bytes < MIN_SQLITE_DB_BYTES {
+        anyhow::bail!("SQLite database file is truncated");
+    }
+    Ok(())
+}
+
+/// Raw row extracted from `AntennaPod`'s `Feeds` table.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct RawAntennaPodFeed {
+    pub title: Option<String>,
+    pub custom_title: Option<String>,
+    pub download_url: Option<String>,
+    pub link: Option<String>,
+    pub description: Option<String>,
+    pub language: Option<String>,
+    pub author: Option<String>,
+    pub image_url: Option<String>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub auto_download: i64,
+    pub include_filter: Option<String>,
+    pub exclude_filter: Option<String>,
+    pub minimal_duration_filter: Option<i64>,
+    pub keep_updated: i64,
+    pub feed_playback_speed: Option<f64>,
+    pub feed_skip_intro: i64,
+    pub feed_skip_ending: i64,
+    pub new_episodes_action: i64,
+    pub feed_skip_silence: Option<i64>,
+    pub tags: Option<String>,
+    pub state: i64,
+    pub has_user_touched_episodes: bool,
+}
+
+/// Sanitized, Roche-ready podcast feed derived from an `AntennaPod` `Feeds` row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MappedAntennaPodFeed {
+    pub feed_url: String,
+    pub site_url: Option<String>,
+    pub title: String,
+    pub description: Option<String>,
+    pub language: Option<String>,
+    pub author: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub is_active: bool,
+    pub show_in_inbox: bool,
+    pub podcast_settings: PodcastFeedSettings,
+    pub tags: Vec<String>,
+}
+
+/// Outcome of mapping a single `AntennaPod` `Feeds` row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MappedAntennaPodFeedOutcome {
+    Import(Box<MappedAntennaPodFeed>),
+    Skip { reason: String },
+}
+
+fn clean_opt_str(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_owned()
+    } else {
+        trimmed.chars().take(max_chars).collect()
+    }
+}
+
+fn parse_antennapod_feed_tags(raw: Option<&str>) -> Vec<String> {
+    let Some(raw_str) = raw else {
+        return Vec::new();
+    };
+    let mut tags = Vec::new();
+    let mut seen = HashSet::new();
+    for seg in raw_str.split('\u{001e}') {
+        let trimmed = seg.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("@root") {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        if seen.insert(lower) {
+            tags.push(trimmed.to_owned());
+        }
+    }
+    tags
+}
+
+fn round_speed_2dp(speed: f64) -> f64 {
+    (speed * 100.0).round() / 100.0
+}
+
+fn label_for_skipped_feed(raw: &RawAntennaPodFeed) -> String {
+    clean_opt_str(raw.custom_title.as_deref())
+        .or_else(|| clean_opt_str(raw.title.as_deref()))
+        .unwrap_or_else(|| "Untitled feed".to_owned())
+}
+
+/// Maps an `AntennaPod` `Feeds` row into a validated Roche podcast feed or a skip reason.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn map_antennapod_feed(raw: &RawAntennaPodFeed) -> MappedAntennaPodFeedOutcome {
+    let label = label_for_skipped_feed(raw);
+
+    if clean_opt_str(raw.username.as_deref()).is_some()
+        || clean_opt_str(raw.password.as_deref()).is_some()
+    {
+        return MappedAntennaPodFeedOutcome::Skip {
+            reason: format!(
+                "Skipped password-protected feed '{label}' (credentials are not imported)"
+            ),
+        };
+    }
+
+    let Some(raw_url) = clean_opt_str(raw.download_url.as_deref()) else {
+        return MappedAntennaPodFeedOutcome::Skip {
+            reason: format!("Skipped feed '{label}' with empty download_url"),
+        };
+    };
+    if raw_url.to_ascii_lowercase().starts_with("antennapod_local:") {
+        return MappedAntennaPodFeedOutcome::Skip {
+            reason: format!("Skipped local-folder feed '{label}'"),
+        };
+    }
+    let parsed_feed_url = match parse_public_url(&raw_url) {
+        Ok(url) => url,
+        Err(err) => {
+            return MappedAntennaPodFeedOutcome::Skip {
+                reason: format!("Skipped feed '{label}' with disallowed URL: {err}"),
+            };
+        }
+    };
+
+    let (is_active, show_in_inbox) = match raw.state {
+        ANTENNAPOD_STATE_NOT_SUBSCRIBED => {
+            if !raw.has_user_touched_episodes {
+                return MappedAntennaPodFeedOutcome::Skip {
+                    reason: format!("Skipped unsubscribed preview feed '{label}'"),
+                };
+            }
+            (false, false)
+        }
+        ANTENNAPOD_STATE_ARCHIVED => (false, false),
+        _ => (raw.keep_updated != 0, raw.new_episodes_action != ANTENNAPOD_NEW_EPISODES_NOTHING),
+    };
+
+    let site_url = clean_opt_str(raw.link.as_deref())
+        .and_then(|u| parse_public_url(&u).ok())
+        .map(String::from);
+    let base_url = site_url
+        .as_deref()
+        .and_then(|u| Url::parse(u).ok())
+        .unwrap_or_else(|| parsed_feed_url.clone());
+    let thumbnail_url = clean_opt_str(raw.image_url.as_deref())
+        .and_then(|u| resolve_and_validate_thumbnail_url(&u, Some(&base_url)));
+
+    let title = clean_opt_str(raw.custom_title.as_deref())
+        .or_else(|| clean_opt_str(raw.title.as_deref()))
+        .unwrap_or_else(|| parsed_feed_url.as_str().to_owned());
+    let description = clean_opt_str(raw.description.as_deref())
+        .map(|d| HtmlSanitizer::plain_text_excerpt(&d, MAX_SUMMARY_CHARS))
+        .filter(|d| !d.is_empty());
+    let language = clean_opt_str(raw.language.as_deref()).map(|l| truncate_chars(&l, 64));
+    let author = clean_opt_str(raw.author.as_deref());
+
+    let custom_playback_speed = raw
+        .feed_playback_speed
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| round_speed_2dp(v.clamp(PODCAST_PLAYBACK_SPEED_MIN, PODCAST_PLAYBACK_SPEED_MAX)));
+    let skip_intro_secs = raw.feed_skip_intro.clamp(0, PODCAST_SKIP_SECS_MAX);
+    let skip_ending_secs = raw.feed_skip_ending.clamp(0, PODCAST_SKIP_SECS_MAX);
+    let skip_silence = match raw.feed_skip_silence {
+        Some(ANTENNAPOD_SKIP_SILENCE_OFF) => Some(false),
+        Some(ANTENNAPOD_SKIP_SILENCE_AGGRESSIVE) => Some(true),
+        _ => None,
+    };
+    let new_episodes_action = match raw.new_episodes_action {
+        ANTENNAPOD_NEW_EPISODES_ADD_TO_QUEUE => NewEpisodesAction::QueueBottom,
+        _ => NewEpisodesAction::Inbox,
+    };
+    let min_duration_secs = raw
+        .minimal_duration_filter
+        .filter(|&v| v > 0)
+        .map(|v| v.min(PODCAST_MIN_DURATION_SECS_MAX));
+    let include_filter = raw
+        .include_filter
+        .as_deref()
+        .map_or_else(String::new, |s| truncate_chars(s, PODCAST_FILTER_MAX_CHARS));
+    let exclude_filter = raw
+        .exclude_filter
+        .as_deref()
+        .map_or_else(String::new, |s| truncate_chars(s, PODCAST_FILTER_MAX_CHARS));
+
+    let podcast_settings = PodcastFeedSettings {
+        auto_download_episodes: raw.auto_download != 0 && is_active,
+        custom_playback_speed,
+        skip_intro_secs,
+        skip_ending_secs,
+        skip_silence,
+        new_episodes_action,
+        include_filter,
+        exclude_filter,
+        min_duration_secs,
+    }
+    .sanitize_for_sync();
+
+    MappedAntennaPodFeedOutcome::Import(Box::new(MappedAntennaPodFeed {
+        feed_url: parsed_feed_url.into(),
+        site_url,
+        title,
+        description,
+        language,
+        author,
+        thumbnail_url,
+        is_active,
+        show_in_inbox,
+        podcast_settings,
+        tags: parse_antennapod_feed_tags(raw.tags.as_deref()),
+    }))
+}
+
+/// Raw episode joined from `AntennaPod`'s `FeedItems`, `FeedMedia`, `SimpleChapters`, and `Queue` tables.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RawAntennaPodEpisode {
+    pub title: Option<String>,
+    pub pub_date_ms: Option<i64>,
+    pub read: i64,
+    pub in_queue: bool,
+    pub link: Option<String>,
+    pub description: Option<String>,
+    pub item_identifier: Option<String>,
+    pub image_url: Option<String>,
+    pub podcastindex_chapter_url: Option<String>,
+    pub podcastindex_transcript_url: Option<String>,
+    pub podcastindex_transcript_type: Option<String>,
+    pub media_download_url: Option<String>,
+    pub media_duration_ms: Option<i64>,
+    pub media_position_ms: Option<i64>,
+    pub media_filesize: Option<i64>,
+    pub media_mime_type: Option<String>,
+    pub media_playback_completion_ms: Option<i64>,
+    pub media_last_played_ms: Option<i64>,
+    pub media_played_duration_ms: Option<i64>,
+    pub chapters: Vec<PodcastChapter>,
+    pub fallback_author: Option<String>,
+    pub fallback_thumbnail_url: Option<String>,
+    pub import_now_ms: i64,
+}
+
+/// Sanitized, Roche-ready podcast episode derived from an `AntennaPod` `FeedItems` + `FeedMedia` pair.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MappedAntennaPodEpisode {
+    pub url: String,
+    pub title: String,
+    pub guid: Option<String>,
+    pub published_at_ms: Option<i64>,
+    pub summary: Option<String>,
+    pub content_html: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub creators: Vec<String>,
+    pub content_type: ContentType,
+    pub audio_url: Option<String>,
+    pub video_url: Option<String>,
+    pub duration_secs: Option<i64>,
+    pub file_size: Option<i64>,
+    pub inbox_state: InboxState,
+    pub is_finished: bool,
+    pub read_at_ms: Option<i64>,
+    pub progress: f64,
+    pub interaction_updated_at_ms: Option<i64>,
+    pub played_duration_ms: Option<i64>,
+    pub podcast_meta: PodcastEpisodeMeta,
+    pub metadata_json: String,
+}
+
+/// Outcome of mapping a single `AntennaPod` episode.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MappedAntennaPodEpisodeOutcome {
+    Import(Box<MappedAntennaPodEpisode>),
+    Skip { reason: String },
+}
+
+fn sanitize_mime(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    if trimmed.chars().count() > MAX_MIME_TYPE_LEN || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn valid_epoch_ms(ms: Option<i64>) -> Option<i64> {
+    ms.filter(|m| (1..=MAX_VALID_EPOCH_MS).contains(m))
+}
+
+fn ms_to_duration_secs(ms: Option<i64>) -> Option<i64> {
+    let valid_ms = ms.filter(|&v| v > 0)?;
+    Some((valid_ms.saturating_add(500) / 1_000).max(1))
+}
+
+/// Maps an `AntennaPod` `FeedItems` + optional `FeedMedia` + `SimpleChapters` bundle into a
+/// validated Roche episode or a skip reason.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn map_antennapod_episode(raw: &RawAntennaPodEpisode) -> MappedAntennaPodEpisodeOutcome {
+    let parsed_link = clean_opt_str(raw.link.as_deref()).and_then(|u| parse_public_url(&u).ok());
+    let parsed_media_url =
+        clean_opt_str(raw.media_download_url.as_deref()).and_then(|u| parse_public_url(&u).ok());
+
+    let Some(canonical_url) = parsed_link.or_else(|| parsed_media_url.clone()) else {
+        let title_hint =
+            clean_opt_str(raw.title.as_deref()).unwrap_or_else(|| "Untitled episode".to_owned());
+        return MappedAntennaPodEpisodeOutcome::Skip {
+            reason: format!(
+                "Skipped episode '{title_hint}' with no valid public link or media URL"
+            ),
+        };
+    };
+
+    let title =
+        clean_opt_str(raw.title.as_deref()).unwrap_or_else(|| canonical_url.as_str().to_owned());
+    let guid =
+        clean_opt_str(raw.item_identifier.as_deref()).filter(|g| g.len() <= MAX_FEED_GUID_LEN);
+    let published_at_ms = valid_epoch_ms(raw.pub_date_ms);
+
+    let enclosure_mime_type = sanitize_mime(raw.media_mime_type.as_deref());
+    let file_size = raw.media_filesize.filter(|&n| n > 0);
+    let duration_secs = ms_to_duration_secs(raw.media_duration_ms);
+
+    let (content_type, audio_url, video_url) =
+        parsed_media_url.map_or((ContentType::Article, None, None), |media_url| {
+            let is_video = enclosure_mime_type
+                .as_deref()
+                .is_some_and(|m| m.to_ascii_lowercase().starts_with("video/"))
+                || is_direct_video_url(&media_url);
+            if is_video {
+                (ContentType::Video, None, Some(media_url.into()))
+            } else {
+                (ContentType::Audio, Some(media_url.into()), None)
+            }
+        });
+
+    let content_html = clean_opt_str(raw.description.as_deref())
+        .map(|html| HtmlSanitizer::clean_with_base(&html, Some(&canonical_url)))
+        .filter(|s| !s.trim().is_empty());
+    let summary = content_html
+        .as_deref()
+        .map(|clean| HtmlSanitizer::plain_text_excerpt_from_clean(clean, MAX_SUMMARY_CHARS))
+        .filter(|s| !s.is_empty());
+
+    let thumbnail_url = clean_opt_str(raw.image_url.as_deref())
+        .and_then(|u| resolve_and_validate_thumbnail_url(&u, Some(&canonical_url)))
+        .or_else(|| {
+            clean_opt_str(raw.fallback_thumbnail_url.as_deref())
+                .and_then(|u| parse_public_url(&u).ok())
+                .map(String::from)
+        });
+
+    let creators = clean_opt_str(raw.fallback_author.as_deref()).into_iter().collect();
+
+    let is_finished = raw.read == ANTENNAPOD_READ_PLAYED;
+    let has_position = raw.media_position_ms.is_some_and(|ms| ms > 0);
+    let inbox_state = if is_finished {
+        InboxState::Dismissed
+    } else if raw.read == ANTENNAPOD_READ_NEW || raw.in_queue || has_position {
+        InboxState::Unread
+    } else {
+        InboxState::Dismissed
+    };
+
+    let finished_at_ms = if is_finished {
+        valid_epoch_ms(raw.media_playback_completion_ms)
+            .or_else(|| valid_epoch_ms(raw.media_last_played_ms))
+            .or(published_at_ms)
+    } else {
+        None
+    };
+
+    let pos_ms = raw.media_position_ms.filter(|&ms| ms > 0);
+    let dur_ms = raw.media_duration_ms.filter(|&ms| ms > 0);
+    let progress = if is_finished {
+        1.0
+    } else if let (Some(pos), Some(dur)) = (pos_ms, dur_ms) {
+        #[allow(clippy::cast_precision_loss)]
+        let ratio = (pos as f64) / (dur as f64);
+        if ratio.is_finite() { ratio.clamp(0.0, MAX_ANTENNAPOD_PROGRESS_UNPLAYED) } else { 0.0 }
+    } else {
+        0.0
+    };
+
+    let interaction_updated_at_ms =
+        if is_finished { finished_at_ms } else { valid_epoch_ms(raw.media_last_played_ms) };
+
+    let played_duration_ms = if is_finished {
+        raw.media_played_duration_ms.filter(|&ms| ms > 0).or(dur_ms)
+    } else {
+        pos_ms
+    };
+
+    let podcast_meta = PodcastEpisodeMeta {
+        chapters: normalize_podcast_chapters(raw.chapters.clone()),
+        podcastindex_chapter_url: clean_opt_str(raw.podcastindex_chapter_url.as_deref())
+            .and_then(|u| parse_public_url(&u).ok())
+            .map(String::from),
+        podcastindex_transcript_url: clean_opt_str(raw.podcastindex_transcript_url.as_deref())
+            .and_then(|u| parse_public_url(&u).ok())
+            .map(String::from),
+        podcastindex_transcript_type: sanitize_mime(raw.podcastindex_transcript_type.as_deref()),
+        enclosure_mime_type,
+        enclosure_file_size: file_size,
+        video_url: video_url.clone(),
+    };
+
+    let metadata_json =
+        merge_podcast_metadata_json_with_progress(None, &podcast_meta, played_duration_ms)
+            .map_or_else(|| "{}".to_owned(), |v| v.to_string());
+
+    MappedAntennaPodEpisodeOutcome::Import(Box::new(MappedAntennaPodEpisode {
+        url: canonical_url.into(),
+        title,
+        guid,
+        published_at_ms,
+        summary,
+        content_html,
+        thumbnail_url,
+        creators,
+        content_type,
+        audio_url,
+        video_url,
+        duration_secs,
+        file_size,
+        inbox_state,
+        is_finished,
+        read_at_ms: finished_at_ms,
+        progress,
+        interaction_updated_at_ms,
+        played_duration_ms,
+        podcast_meta,
+        metadata_json,
+    }))
+}
+
+/// Merges imported `AntennaPod` per-podcast settings into an existing Roche feed's settings,
+/// filling only default/unset fields so existing Roche user customizations are never clobbered.
+///
+/// Returns `(merged_settings, changed)`.
+#[must_use]
+pub fn merge_antennapod_feed_settings(
+    existing: &PodcastFeedSettings,
+    imported: &PodcastFeedSettings,
+) -> (PodcastFeedSettings, bool) {
+    let merged = PodcastFeedSettings {
+        auto_download_episodes: existing.auto_download_episodes || imported.auto_download_episodes,
+        custom_playback_speed: existing.custom_playback_speed.or(imported.custom_playback_speed),
+        skip_intro_secs: if existing.skip_intro_secs == 0 {
+            imported.skip_intro_secs
+        } else {
+            existing.skip_intro_secs
+        },
+        skip_ending_secs: if existing.skip_ending_secs == 0 {
+            imported.skip_ending_secs
+        } else {
+            existing.skip_ending_secs
+        },
+        skip_silence: existing.skip_silence.or(imported.skip_silence),
+        new_episodes_action: if existing.new_episodes_action == NewEpisodesAction::Inbox {
+            imported.new_episodes_action
+        } else {
+            existing.new_episodes_action
+        },
+        include_filter: if existing.include_filter.trim().is_empty() {
+            imported.include_filter.clone()
+        } else {
+            existing.include_filter.clone()
+        },
+        exclude_filter: if existing.exclude_filter.trim().is_empty() {
+            imported.exclude_filter.clone()
+        } else {
+            existing.exclude_filter.clone()
+        },
+        min_duration_secs: existing.min_duration_secs.or(imported.min_duration_secs),
+    }
+    .sanitize_for_sync();
+    let changed = merged != *existing;
+    (merged, changed)
+}
+
+/// Merges an ordered list of imported `AntennaPod` queue entry IDs ahead of any existing Roche
+/// Up Next entry IDs not already present in the imported queue.
+///
+/// Deduplicates IDs while preserving order, caps the imported prefix at
+/// [`MAX_ANTENNAPOD_QUEUE_ITEMS`], and is idempotent across repeated imports.
+#[must_use]
+pub fn merge_antennapod_queue_order(
+    imported_ids: &[String],
+    existing_ids: &[String],
+) -> Vec<String> {
+    let mut out = Vec::with_capacity(
+        imported_ids.len().min(MAX_ANTENNAPOD_QUEUE_ITEMS).saturating_add(existing_ids.len()),
+    );
+    let mut seen = HashSet::new();
+
+    for raw in imported_ids {
+        if out.len() >= MAX_ANTENNAPOD_QUEUE_ITEMS {
+            break;
+        }
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    for raw in existing_ids {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
+}
+
+/// Counts how many distinct imported Up Next queue IDs would be newly added or moved to a
+/// different queue position relative to `existing_ids`.
+///
+/// Returns `0` whenever [`merge_antennapod_queue_order`] produces the exact same ordering as
+/// `existing_ids`, ensuring idempotent re-imports always report `0`.
+#[must_use]
+pub fn count_antennapod_queue_changes(imported_ids: &[String], existing_ids: &[String]) -> usize {
+    let merged = merge_antennapod_queue_order(imported_ids, existing_ids);
+    if merged == existing_ids {
+        return 0;
+    }
+
+    let existing_pos: HashMap<&str, usize> =
+        existing_ids.iter().enumerate().map(|(idx, id)| (id.as_str(), idx)).collect();
+    let merged_pos: HashMap<&str, usize> =
+        merged.iter().enumerate().map(|(idx, id)| (id.as_str(), idx)).collect();
+
+    let mut seen = HashSet::new();
+    let mut changed = 0usize;
+    for raw in imported_ids {
+        if seen.len() >= MAX_ANTENNAPOD_QUEUE_ITEMS {
+            break;
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed) {
+            continue;
+        }
+        if merged_pos.get(trimmed) != existing_pos.get(trimmed) {
+            changed += 1;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_antennapod_db_header_checks_magic_and_bounds() {
+        assert!(validate_antennapod_db_header(ANTENNAPOD_SQLITE_MAGIC, 4096).is_ok());
+        assert!(validate_antennapod_db_header(ANTENNAPOD_SQLITE_MAGIC, 0).is_err());
+        assert!(validate_antennapod_db_header(ANTENNAPOD_SQLITE_MAGIC, 50).is_err());
+        assert!(
+            validate_antennapod_db_header(ANTENNAPOD_SQLITE_MAGIC, MAX_ANTENNAPOD_DB_BYTES + 1)
+                .is_err()
+        );
+        let generic_err = validate_antennapod_db_header(b"Not SQLite file!", 4096).unwrap_err();
+        assert!(generic_err.to_string().contains("Database Export"));
+        assert!(validate_antennapod_db_header(b"short", 4096).is_err());
+
+        let zip_err = validate_antennapod_db_header(b"PK\x03\x04rest of zip", 4096).unwrap_err();
+        assert!(zip_err.to_string().contains("ZIP archive"));
+        let zip_empty_err =
+            validate_antennapod_db_header(b"PK\x05\x06empty zip", 4096).unwrap_err();
+        assert!(zip_empty_err.to_string().contains("ZIP archive"));
+
+        let xml_err = validate_antennapod_db_header(b"\xef\xbb\xbf  <?xml version=\"1.0\"?>", 4096)
+            .unwrap_err();
+        assert!(xml_err.to_string().contains("OPML/XML"));
+        let opml_err = validate_antennapod_db_header(b"<OPML version=\"2.0\">", 4096).unwrap_err();
+        assert!(opml_err.to_string().contains("OPML/XML"));
+    }
+
+    fn sample_raw_feed() -> RawAntennaPodFeed {
+        RawAntennaPodFeed {
+            title: Some("Original Name".to_owned()),
+            custom_title: Some("My Custom Show".to_owned()),
+            download_url: Some("https://feeds.example.com/show.xml".to_owned()),
+            link: Some("https://example.com/show".to_owned()),
+            description: Some("<p>A <b>great</b> show.</p>".to_owned()),
+            language: Some("en-US".to_owned()),
+            author: Some("Host Name".to_owned()),
+            image_url: Some("/art/cover.jpg".to_owned()),
+            auto_download: 1,
+            include_filter: Some("  systems  ".to_owned()),
+            exclude_filter: Some("trailer".to_owned()),
+            minimal_duration_filter: Some(600),
+            keep_updated: 1,
+            feed_playback_speed: Some(f64::from(1.25_f32)),
+            feed_skip_intro: 30,
+            feed_skip_ending: 45,
+            new_episodes_action: 3,     // ADD_TO_QUEUE -> QueueBottom
+            feed_skip_silence: Some(2), // AGGRESSIVE -> Some(true)
+            tags: Some("@root\u{001e}Tech\u{001e}\u{001e}tech\u{001e}Favorites".to_owned()),
+            state: 0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_map_antennapod_feed_settings_and_actions() {
+        let raw = sample_raw_feed();
+        let MappedAntennaPodFeedOutcome::Import(mapped) = map_antennapod_feed(&raw) else {
+            panic!("expected Import");
+        };
+        assert_eq!(mapped.title, "My Custom Show");
+        assert_eq!(mapped.feed_url, "https://feeds.example.com/show.xml");
+        assert_eq!(mapped.site_url.as_deref(), Some("https://example.com/show"));
+        assert_eq!(mapped.thumbnail_url.as_deref(), Some("https://example.com/art/cover.jpg"));
+        assert!(mapped.is_active);
+        assert!(mapped.show_in_inbox);
+        assert!(mapped.podcast_settings.auto_download_episodes);
+        assert_eq!(mapped.podcast_settings.custom_playback_speed, Some(1.25));
+        assert_eq!(mapped.podcast_settings.skip_intro_secs, 30);
+        assert_eq!(mapped.podcast_settings.skip_ending_secs, 45);
+        assert_eq!(mapped.podcast_settings.skip_silence, Some(true));
+        assert_eq!(mapped.podcast_settings.new_episodes_action, NewEpisodesAction::QueueBottom);
+        assert_eq!(mapped.podcast_settings.include_filter, "systems");
+        assert_eq!(mapped.podcast_settings.exclude_filter, "trailer");
+        assert_eq!(mapped.podcast_settings.min_duration_secs, Some(600));
+        assert_eq!(mapped.tags, vec!["Tech", "Favorites"]);
+
+        // new_episodes_action == 2 (NOTHING) -> Inbox + show_in_inbox = false, skip_silence 0 -> Some(false)
+        let nothing_feed = RawAntennaPodFeed {
+            new_episodes_action: 2,
+            feed_skip_silence: Some(0),
+            feed_playback_speed: Some(-1.0),
+            minimal_duration_filter: Some(-1),
+            ..raw
+        };
+        let MappedAntennaPodFeedOutcome::Import(m_nothing) = map_antennapod_feed(&nothing_feed)
+        else {
+            panic!("expected Import");
+        };
+        assert!(!m_nothing.show_in_inbox);
+        assert_eq!(m_nothing.podcast_settings.new_episodes_action, NewEpisodesAction::Inbox);
+        assert_eq!(m_nothing.podcast_settings.skip_silence, Some(false));
+        assert_eq!(m_nothing.podcast_settings.custom_playback_speed, None);
+        assert_eq!(m_nothing.podcast_settings.min_duration_secs, None);
+    }
+
+    #[test]
+    fn test_map_antennapod_feed_states_and_security_filters() {
+        let raw = sample_raw_feed();
+
+        // STATE_ARCHIVED (2) forces paused, show_in_inbox = false, auto_download = false
+        let archived =
+            RawAntennaPodFeed { state: 2, auto_download: 1, keep_updated: 1, ..raw.clone() };
+        let MappedAntennaPodFeedOutcome::Import(m_arch) = map_antennapod_feed(&archived) else {
+            panic!("expected Import");
+        };
+        assert!(!m_arch.is_active);
+        assert!(!m_arch.show_in_inbox);
+        assert!(!m_arch.podcast_settings.auto_download_episodes);
+
+        // STATE_NOT_SUBSCRIBED (1) skipped without user history, imported paused with history
+        let preview_untouched =
+            RawAntennaPodFeed { state: 1, has_user_touched_episodes: false, ..raw.clone() };
+        assert!(matches!(
+            map_antennapod_feed(&preview_untouched),
+            MappedAntennaPodFeedOutcome::Skip { .. }
+        ));
+        let preview_touched =
+            RawAntennaPodFeed { state: 1, has_user_touched_episodes: true, ..raw.clone() };
+        let MappedAntennaPodFeedOutcome::Import(m_touched) = map_antennapod_feed(&preview_touched)
+        else {
+            panic!("expected Import for user-touched preview feed");
+        };
+        assert!(!m_touched.is_active);
+        assert!(!m_touched.show_in_inbox);
+        assert!(!m_touched.podcast_settings.auto_download_episodes);
+
+        // Password-protected, local-folder, and SSRF feeds are skipped
+        let secret_feed = RawAntennaPodFeed {
+            username: Some("alice".to_owned()),
+            password: Some("supersecret".to_owned()),
+            ..raw.clone()
+        };
+        let MappedAntennaPodFeedOutcome::Skip { reason } = map_antennapod_feed(&secret_feed) else {
+            panic!("expected Skip");
+        };
+        assert!(!reason.contains("supersecret"), "warning must never leak password");
+
+        let local_feed = RawAntennaPodFeed {
+            download_url: Some("antennapod_local:content://local/folder".to_owned()),
+            ..raw.clone()
+        };
+        assert!(matches!(
+            map_antennapod_feed(&local_feed),
+            MappedAntennaPodFeedOutcome::Skip { .. }
+        ));
+
+        let ssrf_feed = RawAntennaPodFeed {
+            download_url: Some("http://127.0.0.1:8080/internal.xml".to_owned()),
+            ..raw
+        };
+        assert!(matches!(
+            map_antennapod_feed(&ssrf_feed),
+            MappedAntennaPodFeedOutcome::Skip { .. }
+        ));
+    }
+
+    #[test]
+    fn test_map_antennapod_episode_inbox_states_progress_and_chapters() {
+        // 1. Unplayed in-progress episode (read = 0, position > 0 -> InboxState::Unread, progress capped at 0.97)
+        let in_prog = RawAntennaPodEpisode {
+            title: Some("Ep 10".to_owned()),
+            pub_date_ms: Some(1_700_000_000_000),
+            read: 0,
+            in_queue: false,
+            link: Some("https://show.example.com/ep10".to_owned()),
+            description: Some("<p>Notes</p><script>alert(1)</script>".to_owned()),
+            item_identifier: Some("guid-ep-10".to_owned()),
+            media_download_url: Some("https://cdn.example.com/ep10.mp3".to_owned()),
+            media_duration_ms: Some(1_000_000),
+            media_position_ms: Some(995_000), // 99.5% -> capped at 0.97 because read != 1
+            media_filesize: Some(42_000_000),
+            media_mime_type: Some("audio/mpeg".to_owned()),
+            media_last_played_ms: Some(1_700_005_000_000),
+            chapters: vec![PodcastChapter {
+                title: "Intro".to_owned(),
+                start_ms: 0,
+                link: Some("http://127.0.0.1/ssrf".to_owned()),
+                image_url: Some("https://cdn.example.com/ch.png".to_owned()),
+            }],
+            podcastindex_chapter_url: Some("https://cdn.example.com/ch.json".to_owned()),
+            podcastindex_transcript_url: Some("https://cdn.example.com/ep10.vtt".to_owned()),
+            podcastindex_transcript_type: Some("text/vtt".to_owned()),
+            import_now_ms: 1_710_000_000_000,
+            ..Default::default()
+        };
+        let MappedAntennaPodEpisodeOutcome::Import(ep) = map_antennapod_episode(&in_prog) else {
+            panic!("expected Import");
+        };
+        assert_eq!(ep.inbox_state, InboxState::Unread);
+        assert!(!ep.is_finished);
+        assert_eq!(ep.read_at_ms, None);
+        assert!((ep.progress - 0.97).abs() < 1e-9);
+        assert_eq!(ep.played_duration_ms, Some(995_000));
+        assert_eq!(ep.duration_secs, Some(1_000));
+        assert_eq!(ep.content_type, ContentType::Audio);
+        assert_eq!(ep.audio_url.as_deref(), Some("https://cdn.example.com/ep10.mp3"));
+        assert!(!ep.content_html.as_deref().unwrap().contains("<script"));
+        assert_eq!(ep.podcast_meta.chapters.len(), 1);
+        assert!(ep.podcast_meta.chapters[0].link.is_none(), "SSRF chapter link stripped");
+
+        // 2. Unplayed, unqueued, position = 0 -> InboxState::Dismissed (hidden from Inbox, visible in feed)
+        let cleared = RawAntennaPodEpisode { media_position_ms: Some(0), ..in_prog.clone() };
+        let MappedAntennaPodEpisodeOutcome::Import(c) = map_antennapod_episode(&cleared) else {
+            panic!("expected Import");
+        };
+        assert_eq!(c.inbox_state, InboxState::Dismissed);
+        assert!(!c.is_finished);
+
+        // 3. Unplayed, position = 0, but in Queue -> InboxState::Unread (eligible for Up Next)
+        let queued = RawAntennaPodEpisode { media_position_ms: Some(0), in_queue: true, ..in_prog };
+        let MappedAntennaPodEpisodeOutcome::Import(q) = map_antennapod_episode(&queued) else {
+            panic!("expected Import");
+        };
+        assert_eq!(q.inbox_state, InboxState::Unread);
+        assert!(!q.is_finished);
+    }
+
+    #[test]
+    fn test_map_antennapod_episode_video_played_new_and_url_guard() {
+        // 1. Played video podcast episode (read = 1 -> Dismissed, finished, progress = 1.0, video_url set)
+        let played_vid = RawAntennaPodEpisode {
+            title: Some("Video Ep".to_owned()),
+            pub_date_ms: Some(1_700_000_000_000),
+            read: 1,
+            in_queue: true, // even if queued, played stays Dismissed + finished
+            link: None,     // falls back to media_download_url
+            media_download_url: Some("https://cdn.example.com/vid.mp4".to_owned()),
+            media_duration_ms: Some(600_000),
+            media_mime_type: Some("video/mp4".to_owned()),
+            media_playback_completion_ms: Some(1_700_099_000_000),
+            import_now_ms: 1_710_000_000_000,
+            ..Default::default()
+        };
+        let MappedAntennaPodEpisodeOutcome::Import(v) = map_antennapod_episode(&played_vid) else {
+            panic!("expected Import");
+        };
+        assert_eq!(v.content_type, ContentType::Video);
+        assert_eq!(v.url, "https://cdn.example.com/vid.mp4");
+        assert!(v.audio_url.is_none());
+        assert_eq!(v.video_url.as_deref(), Some("https://cdn.example.com/vid.mp4"));
+        assert_eq!(v.inbox_state, InboxState::Dismissed);
+        assert!(v.is_finished);
+        assert_eq!(v.read_at_ms, Some(1_700_099_000_000));
+        assert!((v.progress - 1.0).abs() < 1e-9);
+
+        // 2. New inbox episode (read = -1 -> InboxState::Unread)
+        let new_ep = RawAntennaPodEpisode { read: -1, in_queue: false, ..played_vid };
+        let MappedAntennaPodEpisodeOutcome::Import(n) = map_antennapod_episode(&new_ep) else {
+            panic!("expected Import");
+        };
+        assert_eq!(n.inbox_state, InboxState::Unread);
+        assert!(!n.is_finished);
+
+        // 3. Episode with no valid public URL is skipped
+        let bad = RawAntennaPodEpisode {
+            title: Some("Local Only".to_owned()),
+            link: Some("http://127.0.0.1/local".to_owned()),
+            media_download_url: Some("file:///sdcard/ep.mp3".to_owned()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            map_antennapod_episode(&bad),
+            MappedAntennaPodEpisodeOutcome::Skip { .. }
+        ));
+
+        // 4. Out-of-range / corrupt microsecond epoch timestamps are dropped to None
+        let corrupt_ts = RawAntennaPodEpisode {
+            title: Some("Corrupt TS".to_owned()),
+            pub_date_ms: Some(i64::MAX),
+            read: 1,
+            link: Some("https://show.example.com/corrupt".to_owned()),
+            media_playback_completion_ms: Some(1_700_000_000_000_000), // microseconds (> year 9999)
+            media_last_played_ms: Some(MAX_VALID_EPOCH_MS + 1),
+            import_now_ms: 1_710_000_000_000,
+            ..Default::default()
+        };
+        let MappedAntennaPodEpisodeOutcome::Import(ct) = map_antennapod_episode(&corrupt_ts) else {
+            panic!("expected Import");
+        };
+        assert_eq!(ct.published_at_ms, None);
+        assert_eq!(ct.read_at_ms, None);
+        assert_eq!(ct.interaction_updated_at_ms, None);
+    }
+
+    #[test]
+    fn test_merge_feed_settings_and_queue_order_are_non_clobbering_and_idempotent() {
+        let existing = PodcastFeedSettings {
+            auto_download_episodes: false,
+            custom_playback_speed: Some(1.75),
+            skip_intro_secs: 0,
+            skip_ending_secs: 20,
+            skip_silence: None,
+            new_episodes_action: NewEpisodesAction::Inbox,
+            include_filter: "rust".to_owned(),
+            exclude_filter: String::new(),
+            min_duration_secs: None,
+        };
+        let imported = PodcastFeedSettings {
+            auto_download_episodes: true,
+            custom_playback_speed: Some(1.25), // must NOT overwrite existing 1.75
+            skip_intro_secs: 35,               // fills default 0
+            skip_ending_secs: 60,              // must NOT overwrite existing 20
+            skip_silence: Some(true),          // fills None
+            new_episodes_action: NewEpisodesAction::QueueBottom, // fills Inbox
+            include_filter: "systems".to_owned(), // must NOT overwrite existing "rust"
+            exclude_filter: "trailer".to_owned(), // fills empty
+            min_duration_secs: Some(300),      // fills None
+        };
+        let (merged, changed) = merge_antennapod_feed_settings(&existing, &imported);
+        assert!(changed);
+        assert!(merged.auto_download_episodes);
+        assert_eq!(merged.custom_playback_speed, Some(1.75));
+        assert_eq!(merged.skip_intro_secs, 35);
+        assert_eq!(merged.skip_ending_secs, 20);
+        assert_eq!(merged.skip_silence, Some(true));
+        assert_eq!(merged.new_episodes_action, NewEpisodesAction::QueueBottom);
+        assert_eq!(merged.include_filter, "rust");
+        assert_eq!(merged.exclude_filter, "trailer");
+        assert_eq!(merged.min_duration_secs, Some(300));
+
+        // Second merge is a no-op
+        let (merged2, changed2) = merge_antennapod_feed_settings(&merged, &imported);
+        assert!(!changed2);
+        assert_eq!(merged2, merged);
+
+        // Queue order merge preserves imported prefix, appends non-duplicate existing items, is idempotent
+        let imported_q = vec!["a".to_owned(), "b".to_owned(), "a".to_owned()];
+        let existing_q = vec!["b".to_owned(), "c".to_owned(), "d".to_owned()];
+        let q1 = merge_antennapod_queue_order(&imported_q, &existing_q);
+        assert_eq!(q1, vec!["a", "b", "c", "d"]);
+        assert_eq!(count_antennapod_queue_changes(&imported_q, &existing_q), 2);
+        let q2 = merge_antennapod_queue_order(&imported_q, &q1);
+        assert_eq!(q2, q1);
+        assert_eq!(count_antennapod_queue_changes(&imported_q, &q1), 0);
+        assert_eq!(count_antennapod_queue_changes(&imported_q, &[]), 2);
+        assert_eq!(
+            count_antennapod_queue_changes(
+                &["b".to_owned(), "a".to_owned()],
+                &["a".to_owned(), "b".to_owned(), "c".to_owned()],
+            ),
+            2
+        );
+    }
+}

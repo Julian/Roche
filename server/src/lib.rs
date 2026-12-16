@@ -5,6 +5,7 @@ pub mod config;
 mod content;
 pub mod db;
 pub use roche_core::{boards, domain, feeds, ranking};
+pub mod import_antennapod;
 pub mod import_docs;
 mod ingest;
 mod media;
@@ -553,6 +554,34 @@ impl RocheServer {
             service.feeds().poll_feeds_concurrently(imported).await;
         }
         Ok(count)
+    }
+
+    pub async fn import_antennapod_file(
+        cfg: &config::Config,
+        path: &std::path::Path,
+        dry_run: bool,
+        poll: bool,
+    ) -> anyhow::Result<feeds::AntennaPodImportReport> {
+        let runtime = network_runtime_for(cfg.server.network_mode);
+        if poll && !dry_run {
+            runtime.ensure_online_cli_action("--poll")?;
+        }
+        let db = Self::connect_db(cfg).await?;
+        let report = import_antennapod::import_antennapod_db(&db, path, dry_run).await?;
+        if poll && !dry_run && report.feeds_created > 0 {
+            let service = Self::connect_service(cfg).await?;
+            let active_podcasts: Vec<db::Feed> = service
+                .feeds()
+                .list()
+                .await?
+                .into_iter()
+                .filter(|f| f.is_active && f.feed_type == domain::FeedType::Podcast)
+                .collect();
+            if !active_podcasts.is_empty() {
+                service.feeds().poll_feeds_concurrently(active_podcasts).await;
+            }
+        }
+        Ok(report)
     }
 
     pub async fn export_opml(cfg: &config::Config) -> anyhow::Result<String> {

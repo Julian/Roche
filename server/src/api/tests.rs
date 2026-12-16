@@ -5075,3 +5075,127 @@ async fn test_api_feed_show_in_inbox_create_patch_home_session_and_opml() {
     assert_eq!(resub_explicit_json["is_active"], true);
     assert_eq!(resub_explicit_json["show_in_inbox"], true);
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_api_import_antennapod_dry_run_commit_and_validation() {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = create_device_token(db.auth(), "test-antennapod", 32).await.unwrap();
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+    let auth = format!("Bearer {token}");
+
+    // 1. Invalid non-SQLite upload returns 400 Bad Request
+    let bad_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/import/antennapod")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from("not a sqlite database"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    // Build a synthetic AntennaPod backup .db in a temp file and read its bytes
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    {
+        let opts = SqliteConnectOptions::new().filename(tmp.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE Feeds (id INTEGER PRIMARY KEY, title TEXT, download_url TEXT, keep_updated INTEGER, state INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, pubDate INTEGER, read INTEGER, link TEXT, feed INTEGER, item_identifier TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedMedia (id INTEGER PRIMARY KEY, duration INTEGER, download_url TEXT, position INTEGER, filesize INTEGER, mime_type TEXT, feeditem INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE Queue (id INTEGER PRIMARY KEY, feeditem INTEGER, feed INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO Feeds VALUES (1, 'API Pod', 'https://apipod.example.com/rss.xml', 1, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES (10, 'API Ep 1', 1700000000000, 0, 'https://apipod.example.com/ep1', 1, 'api-guid-1')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES (100, 900000, 'https://cdn.apipod.example.com/ep1.mp3', 450000, 10000000, 'audio/mpeg', 10)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO Queue VALUES (1, 10, 1)").execute(&pool).await.unwrap();
+        pool.close().await;
+    }
+    let db_bytes = std::fs::read(tmp.path()).unwrap();
+
+    // 2. Dry-run returns preview counts without writing to DB
+    let dry_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/import/antennapod?dry_run=true")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(db_bytes.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dry_resp.status(), StatusCode::OK);
+    let dry_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(dry_resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(dry_json["dry_run"], true);
+    assert_eq!(dry_json["feeds_created"], 1);
+    assert_eq!(dry_json["episodes_created"], 1);
+    assert_eq!(dry_json["queue_items_restored"], 1);
+    assert_eq!(db.feeds().list().await.unwrap().len(), 0);
+
+    // 3. Commit persists feed, episode, and Up Next queue
+    let commit_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/import/antennapod")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(db_bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(commit_resp.status(), StatusCode::OK);
+    let commit_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(commit_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(commit_json["dry_run"], false);
+    assert_eq!(commit_json["feeds_created"], 1);
+    assert_eq!(commit_json["episodes_created"], 1);
+    assert_eq!(commit_json["queue_items_restored"], 1);
+    assert_eq!(db.feeds().list().await.unwrap().len(), 1);
+    assert_eq!(db.audio_queue().list_audio_queue().await.unwrap().len(), 1);
+}

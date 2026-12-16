@@ -87,15 +87,15 @@ impl FeedType {
 }
 
 /// Minimum allowed per-podcast playback speed multiplier.
-const PODCAST_PLAYBACK_SPEED_MIN: f64 = 0.5;
+pub(crate) const PODCAST_PLAYBACK_SPEED_MIN: f64 = 0.5;
 /// Maximum allowed per-podcast playback speed multiplier.
-const PODCAST_PLAYBACK_SPEED_MAX: f64 = 3.5;
+pub(crate) const PODCAST_PLAYBACK_SPEED_MAX: f64 = 3.5;
 /// Maximum allowed per-podcast intro/ending skip duration in seconds (1 hour).
-const PODCAST_SKIP_SECS_MAX: i64 = 3_600;
+pub(crate) const PODCAST_SKIP_SECS_MAX: i64 = 3_600;
 /// Maximum allowed character length for per-podcast include/exclude episode filters.
-const PODCAST_FILTER_MAX_CHARS: usize = 1_024;
+pub(crate) const PODCAST_FILTER_MAX_CHARS: usize = 1_024;
 /// Maximum allowed per-podcast minimum episode duration filter in seconds (24 hours).
-const PODCAST_MIN_DURATION_SECS_MAX: i64 = 86_400;
+pub(crate) const PODCAST_MIN_DURATION_SECS_MAX: i64 = 86_400;
 
 /// Action taken when a new podcast episode arrives on a subscribed podcast feed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

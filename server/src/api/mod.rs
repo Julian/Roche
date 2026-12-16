@@ -195,7 +195,9 @@ impl ApiRoutes {
         );
 
         let large_body_routes = Self::with_body_limit(
-            Router::new().route("/api/v1/sync/peer", post(sync::sync_peer)),
+            Router::new()
+                .route("/api/v1/sync/peer", post(sync::sync_peer))
+                .route("/api/v1/import/antennapod", post(feeds::import_antennapod)),
             API_LARGE_BODY_LIMIT,
         );
 

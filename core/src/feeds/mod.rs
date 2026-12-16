@@ -1,3 +1,4 @@
+mod antennapod;
 mod arxiv;
 pub(crate) mod date;
 mod favicon;
@@ -10,6 +11,15 @@ mod youtube;
 mod youtube_browse;
 pub mod youtube_html;
 
+pub use antennapod::{
+    ANTENNAPOD_SQLITE_MAGIC, AntennaPodImportReport, MAX_ANTENNAPOD_CHAPTERS,
+    MAX_ANTENNAPOD_CHAPTERS_PER_ITEM, MAX_ANTENNAPOD_DB_BYTES, MAX_ANTENNAPOD_FEEDS,
+    MAX_ANTENNAPOD_ITEMS, MAX_ANTENNAPOD_PROGRESS_UNPLAYED, MAX_ANTENNAPOD_QUEUE_ITEMS,
+    MAX_ANTENNAPOD_WARNINGS, MappedAntennaPodEpisode, MappedAntennaPodEpisodeOutcome,
+    MappedAntennaPodFeed, MappedAntennaPodFeedOutcome, RawAntennaPodEpisode, RawAntennaPodFeed,
+    count_antennapod_queue_changes, map_antennapod_episode, map_antennapod_feed,
+    merge_antennapod_feed_settings, merge_antennapod_queue_order, validate_antennapod_db_header,
+};
 use anyhow::Result;
 pub use arxiv::{ArxivFeed, ArxivPaper, ArxivParser};
 use chrono::{DateTime, Utc};

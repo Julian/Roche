@@ -2,10 +2,12 @@ use std::sync::Arc;
 
 use axum::{
     Json,
+    body::Bytes,
     extract::State,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use roche_core::feeds::{AntennaPodImportReport, validate_antennapod_db_header};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -203,6 +205,43 @@ pub(super) async fn import_opml(
         let _ = service.feeds().refresh_all_in_background().await;
     }
     Ok(Json(OpmlImportResponse { imported_count: imported.len(), feeds: imported }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct AntennaPodImportQuery {
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    background: bool,
+}
+
+pub(super) async fn import_antennapod(
+    State(service): State<Arc<RocheService>>,
+    ProblemQuery(q): ProblemQuery<AntennaPodImportQuery>,
+    body: Bytes,
+) -> Result<Json<AntennaPodImportReport>, ApiError> {
+    let total_bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
+    validate_antennapod_db_header(&body, total_bytes)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    let tmp = tokio::task::spawn_blocking(move || -> std::io::Result<tempfile::NamedTempFile> {
+        use std::io::Write as _;
+        let mut file = tempfile::NamedTempFile::new()?;
+        file.write_all(&body)?;
+        file.flush()?;
+        Ok(file)
+    })
+    .await
+    .map_err(|e| ApiError::internal(anyhow::anyhow!("AntennaPod upload write task failed: {e}")))?
+    .map_err(|e| ApiError::internal(anyhow::anyhow!("Failed to buffer AntennaPod backup: {e}")))?;
+
+    let report = service.feeds().import_antennapod_db(tmp.path(), q.dry_run).await?;
+    drop(tmp);
+
+    if !q.dry_run && q.background && report.feeds_created > 0 {
+        let _ = service.feeds().refresh_all_in_background().await;
+    }
+    Ok(Json(report))
 }
 
 pub(super) async fn export_feeds_opml(

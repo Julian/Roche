@@ -90,6 +90,17 @@ pub enum Command {
         #[arg(long)]
         poll: bool,
     },
+    /// Import subscriptions, history, chapters, favorites, and Up Next queue from an AntennaPod SQLite `.db` backup
+    ImportAntennapod {
+        /// Path to the AntennaPod `.db` backup file
+        file: PathBuf,
+        /// Preview import counts and warnings without writing to the database
+        #[arg(long)]
+        dry_run: bool,
+        /// Immediately poll newly imported active podcast feeds after committing
+        #[arg(long)]
+        poll: bool,
+    },
     /// Export subscribed feeds as OPML XML
     Export {
         /// Optional output file path (defaults to stdout)
