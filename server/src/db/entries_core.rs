@@ -477,6 +477,33 @@ pub async fn resolve_dedup_entry_id(
     pick_best_dedup_entry_id_in_tx(&mut *conn, &candidates).await
 }
 
+/// Returns `true` when `entry_id` already owns a `feed_guid` identifier that conflicts with
+/// `(feed_id, incoming_feed_guid)` — preventing same-feed different-GUID collisions and
+/// cross-feed collisions when episodes share a generic homepage `<link>`.
+pub async fn entry_has_conflicting_feed_guid_in_tx(
+    conn: &mut SqliteConnection,
+    entry_id: &str,
+    feed_id: &str,
+    incoming_feed_guid: Option<&str>,
+) -> std::result::Result<bool, sqlx::Error> {
+    let existing_guids: Vec<String> =
+        sqlx::query_scalar("SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = ?")
+            .bind(entry_id)
+            .bind(roche_core::identity::SCHEME_FEED_GUID)
+            .fetch_all(&mut *conn)
+            .await?;
+    if existing_guids.is_empty() {
+        return Ok(false);
+    }
+    Ok(incoming_feed_guid.map_or_else(
+        || {
+            let expected_prefix = format!("{feed_id}:");
+            existing_guids.iter().any(|val| !val.starts_with(&expected_prefix))
+        },
+        |fg| existing_guids.iter().any(|val| val != fg),
+    ))
+}
+
 /// Finds the best live non-container entry owning `match_key` using [`DEDUP_CANDIDATE_ORDER_SQL`].
 pub async fn find_best_entry_id_by_url_match_key_in_tx(
     conn: &mut SqliteConnection,

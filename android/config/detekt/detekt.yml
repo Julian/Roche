@@ -23,6 +23,9 @@ style:
   # Domain helper methods on Kotlin data classes are idiomatic.
   DataClassContainsFunctions:
     active: false
+  # Idiomatic Kotlin groups related types and top-level helpers in concept-named files.
+  OneTopLevelClassOrObjectPerFile:
+    active: false
   # Compose code, colour palettes, and tests use literal numbers; named constants add noise.
   MagicNumber:
     excludes: ['**/test/**', '**/androidTest/**']

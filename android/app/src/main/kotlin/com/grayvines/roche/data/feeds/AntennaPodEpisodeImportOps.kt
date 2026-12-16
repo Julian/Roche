@@ -13,6 +13,7 @@ import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.deterministicAutoLogId
+import com.grayvines.roche.core.deterministicFeedGuidItemId
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.encodeCreatorsJson
 import com.grayvines.roche.core.extractArxivIdentifier
@@ -45,6 +46,7 @@ import com.grayvines.roche.playback.PODCAST_META_KEY_TRANSCRIPT_TYPE
 import com.grayvines.roche.playback.PODCAST_META_KEY_TRANSCRIPT_URL
 import com.grayvines.roche.playback.parseMetadataJsonChapters
 import java.time.Instant
+import java.util.UUID
 import kotlin.math.abs
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -134,6 +136,33 @@ internal fun epochMsToUtcIso(ms: Long): String = formatUtcMillisIso(Instant.ofEp
 internal fun isPlayableMappedEpisode(ep: FfiAntennaPodMappedEpisode): Boolean =
     !ep.audioUrl.isNullOrBlank() || !ep.videoUrl.isNullOrBlank()
 
+internal fun hasConflictingFeedGuid(
+    existingGuids: Collection<String>,
+    rocheFeedId: String,
+    incomingFeedGuid: String?,
+): Boolean {
+    if (existingGuids.isEmpty()) return false
+    return if (incomingFeedGuid != null) {
+        existingGuids.any { it != incomingFeedGuid }
+    } else {
+        val prefix = "$rocheFeedId:"
+        existingGuids.any { !it.startsWith(prefix) }
+    }
+}
+
+internal suspend fun entryHasConflictingFeedGuidInDao(
+    dao: RocheDao,
+    entryId: String,
+    rocheFeedId: String,
+    incomingFeedGuid: String?,
+): Boolean {
+    val existingGuids =
+        dao.getIdentifiersForEntry(entryId)
+            .filter { it.scheme.equals(SCHEME_FEED_GUID, ignoreCase = true) }
+            .map { it.value }
+    return hasConflictingFeedGuid(existingGuids, rocheFeedId, incomingFeedGuid)
+}
+
 internal suspend fun findExistingEpisodeIdInDao(
     dao: RocheDao,
     rocheFeedId: String,
@@ -146,18 +175,78 @@ internal suspend fun findExistingEpisodeIdInDao(
     val guidLive = guidRaw?.let { resolveLiveEntryId(dao, it) }
     if (guidLive != null) return guidLive
 
-    val detId = deterministicItemId(feedUrl, mapped.url)
     val byUrl =
-        dao.getEntryById(detId)?.let { resolveLiveEntryId(dao, detId) }
-            ?: resolveDedupEntryIdInDao(dao, mapped.url)
+        if (!mapped.hasSharedUrl) {
+            findNonConflictingByUrlInDao(dao, rocheFeedId, feedUrl, mapped.url, guidVal)
+        } else {
+            null
+        }
     if (byUrl != null) return byUrl
 
+    return findNonConflictingByMediaInDao(dao, rocheFeedId, feedUrl, mapped, guidVal, mediaIndex)
+}
+
+private suspend fun findNonConflictingByUrlInDao(
+    dao: RocheDao,
+    rocheFeedId: String,
+    feedUrl: String,
+    url: String,
+    incomingFeedGuid: String?,
+): String? {
+    val detId = deterministicItemId(feedUrl, url)
+    val candidate =
+        dao.getEntryById(detId)?.let { resolveLiveEntryId(dao, detId) }
+            ?: resolveDedupEntryIdInDao(dao, url)
+            ?: return null
+    val conflict = entryHasConflictingFeedGuidInDao(dao, candidate, rocheFeedId, incomingFeedGuid)
+    return if (conflict) null else candidate
+}
+
+private suspend fun findNonConflictingByMediaInDao(
+    dao: RocheDao,
+    rocheFeedId: String,
+    feedUrl: String,
+    mapped: FfiAntennaPodMappedEpisode,
+    incomingFeedGuid: String?,
+    mediaIndex: FeedMediaUrlIndex,
+): String? {
     val mediaUrl =
-        mapped.audioUrl?.takeIf { it.isNotBlank() } ?: mapped.videoUrl?.takeIf { it.isNotBlank() }
-    return mediaUrl?.let { url ->
-        mediaIndex.findByMediaUrl(rocheFeedId, url)
-            ?: if (url != mapped.url) resolveDedupEntryIdInDao(dao, url) else null
+        mapped.audioUrl?.takeIf { it.isNotBlank() }
+            ?: mapped.videoUrl?.takeIf { it.isNotBlank() }
+            ?: return null
+    val scoped = mediaIndex.findByMediaUrl(rocheFeedId, mediaUrl)
+    if (
+        scoped != null &&
+            !entryHasConflictingFeedGuidInDao(dao, scoped, rocheFeedId, incomingFeedGuid)
+    ) {
+        return scoped
     }
+    return if (!mapped.hasSharedUrl && mediaUrl != mapped.url) {
+        findNonConflictingByUrlInDao(dao, rocheFeedId, feedUrl, mediaUrl, incomingFeedGuid)
+    } else {
+        null
+    }
+}
+
+internal suspend fun chooseNewEpisodeIdInDao(
+    dao: RocheDao,
+    feedUrl: String,
+    mapped: FfiAntennaPodMappedEpisode,
+    reservedIds: Set<String>? = null,
+): String {
+    val candidates = buildList {
+        if (!mapped.hasSharedUrl) {
+            add(deterministicItemId(feedUrl, mapped.url))
+        }
+        mapped.guid?.let { add(deterministicFeedGuidItemId(feedUrl, it)) }
+    }
+    for (cand in candidates) {
+        val reserved = reservedIds != null && cand in reservedIds
+        if (!reserved && dao.getEntryById(cand) == null) {
+            return cand
+        }
+    }
+    return UUID.randomUUID().toString()
 }
 
 internal suspend fun loadExistingEpisodeSnapshot(
@@ -282,75 +371,13 @@ internal fun contentBackfillChanges(
         needsTextBackfill(existing?.duration, mappedDur)
 }
 
-private fun entryFieldsNeedBackfill(
+internal fun entryFieldsNeedBackfill(
     entry: EntryEntity,
     mapped: FfiAntennaPodMappedEpisode,
 ): Boolean =
     needsTextBackfill(entry.summary, mapped.summary) ||
         needsTextBackfill(entry.thumbnailUrl, mapped.thumbnailUrl) ||
         entry.publishedAt.isNullOrBlank() && mapped.publishedAtMs != null
-
-internal suspend fun previewSingleEpisode(
-    dao: RocheDao,
-    rocheFeedId: String,
-    feedUrl: String,
-    mapped: FfiAntennaPodMappedEpisode,
-    nowIso: String,
-    seenNewIds: MutableSet<String>,
-    mediaIndex: FeedMediaUrlIndex,
-    acc: AntennaPodReportAccumulator,
-): MappedEpisodeLink {
-    val playable = isPlayableMappedEpisode(mapped)
-    val existingId = findExistingEpisodeIdInDao(dao, rocheFeedId, feedUrl, mapped, mediaIndex)
-    if (existingId != null) {
-        val snap = loadExistingEpisodeSnapshot(dao, existingId, rocheFeedId)
-        if (snap != null) {
-            val monotonic = computeMonotonicEpisodeState(snap, mapped, nowIso)
-            evaluateExistingEpisodePreview(snap, mapped, monotonic, acc)
-            return MappedEpisodeLink(
-                rocheEntryId = existingId,
-                finishedAfter = snap.isConsumed || mapped.isFinished,
-                inboxAfter = monotonic.inboxState,
-                playable = playable,
-            )
-        }
-    }
-    val detId = deterministicItemId(feedUrl, mapped.url)
-    if (seenNewIds.add(detId)) {
-        acc.episodesCreated++
-        acc.chaptersImported += mapped.chaptersCount.toInt()
-        if (mapped.isFinished) acc.finishedLogged++
-    }
-    return MappedEpisodeLink(
-        rocheEntryId = detId,
-        finishedAfter = mapped.isFinished,
-        inboxAfter = mapped.inboxState,
-        playable = playable,
-    )
-}
-
-private fun evaluateExistingEpisodePreview(
-    snap: ExistingEpisodeSnapshot,
-    mapped: FfiAntennaPodMappedEpisode,
-    monotonic: MonotonicEpisodeState,
-    acc: AntennaPodReportAccumulator,
-) {
-    val metaChanged = backfillEpisodeMetadataJson(snap.entry.metadataJson, mapped) != null
-    val entryChanged =
-        !snap.linkedToFeed ||
-            entryFieldsNeedBackfill(snap.entry, mapped) ||
-            contentBackfillChanges(snap.content, mapped) ||
-            mapped.isFinished && snap.inAudioQueue
-    if (monotonic.stateChanged || metaChanged || entryChanged) {
-        acc.episodesUpdated++
-    }
-    if (!snap.hasChapters && mapped.chaptersCount > 0uL) {
-        acc.chaptersImported += mapped.chaptersCount.toInt()
-    }
-    if (mapped.isFinished && !snap.isConsumed) {
-        acc.finishedLogged++
-    }
-}
 
 internal suspend fun upsertEpisodeInTx(
     dao: RocheDao,
@@ -588,18 +615,26 @@ private suspend fun insertNewEpisodeInTx(
     nodeId: String,
     acc: AntennaPodReportAccumulator,
 ): String {
-    val detId = deterministicItemId(feedUrl, mapped.url)
-    if (dao.getEntryById(detId) != null) return detId
+    val entryId = chooseNewEpisodeIdInDao(dao, feedUrl, mapped, reservedIds = null)
     val markDirty = isSyncableItemUrl(mapped.url)
     if (markDirty) {
-        clearNewEpisodeTombstonesInTx(dao, rocheFeedId, feedUrl, detId, mapped.url)
+        clearNewEpisodeTombstonesInTx(
+            dao = dao,
+            rocheFeedId = rocheFeedId,
+            feedUrl = feedUrl,
+            entryId = entryId,
+            itemUrl = mapped.url,
+            clearUrlTombstones = !mapped.hasSharedUrl,
+        )
     }
     val publishedIso = mapped.publishedAtMs?.let(::epochMsToUtcIso)
     val entryHlc = PersistedHlcClock.tickInTx(dao, nodeId)
-    dao.upsertEntry(buildNewEpisodeEntry(detId, mapped, publishedIso, nowIso, entryHlc, markDirty))
+    dao.upsertEntry(
+        buildNewEpisodeEntry(entryId, mapped, publishedIso, nowIso, entryHlc, markDirty)
+    )
     dao.upsertEntryContent(
         EntryContentEntity(
-            entryId = detId,
+            entryId = entryId,
             contentType = mapped.contentType,
             contentHtml = mapped.contentHtml?.take(MAX_SQLITE_HTML_CHARS),
             audioUrl = mapped.audioUrl,
@@ -612,7 +647,7 @@ private suspend fun insertNewEpisodeInTx(
     val stateHlc = PersistedHlcClock.tickInTx(dao, nodeId)
     dao.upsertEntryState(
         EntryStateEntity(
-            entryId = detId,
+            entryId = entryId,
             inboxState = mapped.inboxState,
             readAt = readAtIso,
             progress = mapped.progress,
@@ -622,14 +657,22 @@ private suspend fun insertNewEpisodeInTx(
             isLocalDirty = markDirty,
         )
     )
-    attachNewEpisodeIdentifiersAndLinks(dao, detId, rocheFeedId, mapped, nowIso, nodeId, markDirty)
+    attachNewEpisodeIdentifiersAndLinks(
+        dao,
+        entryId,
+        rocheFeedId,
+        mapped,
+        nowIso,
+        nodeId,
+        markDirty,
+    )
     if (mapped.isFinished) {
-        insertAutoConsumedLogInTx(dao, detId, readAtIso ?: nowIso, nowIso, nodeId, markDirty)
+        insertAutoConsumedLogInTx(dao, entryId, readAtIso ?: nowIso, nowIso, nodeId, markDirty)
         acc.finishedLogged++
     }
     acc.episodesCreated++
     acc.chaptersImported += mapped.chaptersCount.toInt()
-    return detId
+    return entryId
 }
 
 private fun buildNewEpisodeEntry(
@@ -655,7 +698,7 @@ private fun buildNewEpisodeEntry(
         updatedAt = nowIso,
         hlc = entryHlc,
         isLocalDirty = markDirty,
-        urlMatchKey = canonicalizeUrlMatchKey(mapped.url),
+        urlMatchKey = if (mapped.hasSharedUrl) null else canonicalizeUrlMatchKey(mapped.url),
     )
 
 private suspend fun clearNewEpisodeTombstonesInTx(
@@ -664,9 +707,12 @@ private suspend fun clearNewEpisodeTombstonesInTx(
     feedUrl: String,
     entryId: String,
     itemUrl: String,
+    clearUrlTombstones: Boolean,
 ) {
-    dao.deleteTombstone(TOMBSTONE_ENTITY_ITEM, itemNaturalKey(feedUrl, itemUrl))
-    dao.deleteTombstone(TOMBSTONE_ENTITY_ITEM, itemNaturalKey(null, itemUrl))
+    if (clearUrlTombstones) {
+        dao.deleteTombstone(TOMBSTONE_ENTITY_ITEM, itemNaturalKey(feedUrl, itemUrl))
+        dao.deleteTombstone(TOMBSTONE_ENTITY_ITEM, itemNaturalKey(null, itemUrl))
+    }
     dao.deleteTombstone(
         TOMBSTONE_ENTITY_COLLECTION_ENTRY,
         collectionEntryNaturalKey(rocheFeedId, entryId),
@@ -682,12 +728,14 @@ private suspend fun attachNewEpisodeIdentifiersAndLinks(
     nodeId: String,
     markDirty: Boolean,
 ) {
-    val canonUrl = canonicalizeSyncUrl(mapped.url)
-    if (canonUrl.isNotEmpty()) {
-        dao.insertEntryIdentifierIgnore(EntryIdentifierEntity("url", canonUrl, entryId))
-    }
-    extractArxivIdentifier(mapped.url)?.let { arxiv ->
-        dao.insertEntryIdentifierIgnore(EntryIdentifierEntity(SCHEME_ARXIV, arxiv, entryId))
+    if (!mapped.hasSharedUrl) {
+        val canonUrl = canonicalizeSyncUrl(mapped.url)
+        if (canonUrl.isNotEmpty()) {
+            dao.insertEntryIdentifierIgnore(EntryIdentifierEntity("url", canonUrl, entryId))
+        }
+        extractArxivIdentifier(mapped.url)?.let { arxiv ->
+            dao.insertEntryIdentifierIgnore(EntryIdentifierEntity(SCHEME_ARXIV, arxiv, entryId))
+        }
     }
     mapped.guid?.let { guid ->
         feedGuidIdentifierValue(rocheFeedId, guid)?.let { fgVal ->

@@ -851,3 +851,191 @@ async fn test_antennapod_tombstone_clearing_sync_seq_backfill_dismissed_queue_an
     let matched_ep = db.items().get(&enc_match_id).await.unwrap().unwrap();
     assert!(matched_ep.is_finished, "enclosure-matched episode should be promoted to finished");
 }
+
+#[tokio::test]
+async fn test_antennapod_shared_homepage_and_cross_feed_links_preserve_all_episodes_and_dry_run_parity()
+ {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let tmp = NamedTempFile::new().unwrap();
+    {
+        let opts = SqliteConnectOptions::new().filename(tmp.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE Feeds (id INTEGER PRIMARY KEY, title TEXT, download_url TEXT, link TEXT, keep_updated INTEGER, state INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, pubDate INTEGER, read INTEGER, link TEXT, description TEXT, feed INTEGER, item_identifier TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedMedia (id INTEGER PRIMARY KEY, duration INTEGER, download_url TEXT, position INTEGER, filesize INTEGER, mime_type TEXT, playback_completion_date INTEGER, feeditem INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE Favorites (id INTEGER PRIMARY KEY, feeditem INTEGER, feed INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE Queue (id INTEGER PRIMARY KEY, feeditem INTEGER, feed INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Podcast A (homepage https://show-a.example.com/) & Podcast B (network https://network.example.com/)
+        sqlx::query(
+            "INSERT INTO Feeds VALUES
+             (1, 'Show A', 'https://show-a.example.com/feed.xml', 'https://show-a.example.com/', 1, 0),
+             (2, 'Show B', 'https://show-b.example.com/feed.xml', 'https://network.example.com/', 1, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Podcast A:
+        //  101: shared homepage link, finished (read = 1)
+        //  102: SAME shared homepage link, unplayed, favorited + queued #1 (must NOT collide with finished 101!)
+        //  103: SAME shared homepage link, new (read = -1)
+        //  104: cross-feed shared network link (shared with Podcast B's 201 & 202!), unplayed + queued #2
+        // Podcast B:
+        //  201: SAME cross-feed network link, unique audio, favorited
+        //  202: SAME cross-feed network link, NO media URL (text-only with unique GUID!)
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES
+             (101, 'A Ep 1 Finished', 1700000000000, 1, 'https://show-a.example.com/', '<p>1</p>', 1, 'a-guid-1'),
+             (102, 'A Ep 2 Fav Queued', 1700010000000, 0, 'https://show-a.example.com/', '<p>2</p>', 1, 'a-guid-2'),
+             (103, 'A Ep 3 New', 1700020000000, -1, 'https://show-a.example.com/', '<p>3</p>', 1, 'a-guid-3'),
+             (104, 'A Ep 4 Network Link', 1700030000000, 0, 'https://network.example.com/', '<p>4</p>', 1, 'a-guid-4'),
+             (201, 'B Ep 1 Network Link', 1700040000000, -1, 'https://network.example.com/', '<p>B1</p>', 2, 'b-guid-1'),
+             (202, 'B Ep 2 Text Only Shared', 1700050000000, -1, 'https://network.example.com/', '<p>B2</p>', 2, 'b-guid-2')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES
+             (1001, 600000, 'https://cdn.show-a.example.com/ep1.mp3', 600000, 10000, 'audio/mpeg', 1700005000000, 101),
+             (1002, 600000, 'https://cdn.show-a.example.com/ep2.mp3', 120000, 11000, 'audio/mpeg', 0, 102),
+             (1003, 600000, 'https://cdn.show-a.example.com/ep3.mp3', 0, 12000, 'audio/mpeg', 0, 103),
+             (1004, 600000, 'https://cdn.show-a.example.com/ep4.mp3', 0, 13000, 'audio/mpeg', 0, 104),
+             (2001, 600000, 'https://cdn.show-b.example.com/ep1.mp3', 0, 14000, 'audio/mpeg', 0, 201)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO Favorites VALUES (1, 102, 1), (2, 201, 2)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO Queue VALUES (1, 102, 1), (2, 104, 1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    // 1. Dry-run and commit MUST agree 100% identically on every single count!
+    let dry = import_antennapod_db(&db, tmp.path(), true).await.unwrap();
+    let commit = import_antennapod_db(&db, tmp.path(), false).await.unwrap();
+    assert_eq!(dry.feeds_created, 2);
+    assert_eq!(dry.episodes_created, 6);
+    assert_eq!(dry.episodes_updated, 0);
+    assert_eq!(dry.finished_logged, 1);
+    assert_eq!(dry.favorites_added, 2);
+    assert_eq!(dry.queue_items_restored, 2);
+
+    assert_eq!(commit.feeds_created, dry.feeds_created);
+    assert_eq!(commit.feeds_matched, dry.feeds_matched);
+    assert_eq!(commit.feeds_updated, dry.feeds_updated);
+    assert_eq!(commit.feeds_skipped, dry.feeds_skipped);
+    assert_eq!(commit.episodes_created, dry.episodes_created);
+    assert_eq!(commit.episodes_updated, dry.episodes_updated);
+    assert_eq!(commit.episodes_skipped, dry.episodes_skipped);
+    assert_eq!(commit.finished_logged, dry.finished_logged);
+    assert_eq!(commit.favorites_added, dry.favorites_added);
+    assert_eq!(commit.chapters_imported, dry.chapters_imported);
+    assert_eq!(commit.queue_items_restored, dry.queue_items_restored);
+
+    // 2. All 6 episodes exist as distinct rows with distinct IDs, favorites, and Up Next order preserved
+    let feeds = db.feeds().list().await.unwrap();
+    let feed_a =
+        feeds.iter().find(|f| f.url.as_str() == "https://show-a.example.com/feed.xml").unwrap();
+    let feed_b =
+        feeds.iter().find(|f| f.url.as_str() == "https://show-b.example.com/feed.xml").unwrap();
+    let items_a = db.items().list(None, Some(&feed_a.id), None).await.unwrap();
+    let items_b = db.items().list(None, Some(&feed_b.id), None).await.unwrap();
+    assert_eq!(items_a.len(), 4);
+    assert_eq!(items_b.len(), 2);
+
+    let all_ids: std::collections::HashSet<&str> =
+        items_a.iter().chain(items_b.iter()).map(|i| i.id.as_str()).collect();
+    assert_eq!(all_ids.len(), 6, "every episode must have a distinct entry ID");
+
+    let ep_a1 = items_a.iter().find(|i| i.title == "A Ep 1 Finished").unwrap();
+    let ep_a2 = items_a.iter().find(|i| i.title == "A Ep 2 Fav Queued").unwrap();
+    let ep_a4 = items_a.iter().find(|i| i.title == "A Ep 4 Network Link").unwrap();
+    let show_b_ep1 = items_b.iter().find(|i| i.title == "B Ep 1 Network Link").unwrap();
+    assert!(ep_a1.is_finished);
+    assert!(!ep_a2.is_finished);
+    assert!(ep_a2.is_favorite);
+    assert!(show_b_ep1.is_favorite);
+
+    let queue_ids: Vec<String> =
+        db.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    assert_eq!(queue_ids, vec![ep_a2.id.clone(), ep_a4.id.clone()]);
+
+    // 3. Re-import is 100% idempotent (dry-run & commit both report zero changes)
+    let rerun_dry = import_antennapod_db(&db, tmp.path(), true).await.unwrap();
+    assert_eq!(rerun_dry.episodes_created, 0);
+    assert_eq!(rerun_dry.episodes_updated, 0);
+    assert_eq!(rerun_dry.finished_logged, 0);
+    assert_eq!(rerun_dry.favorites_added, 0);
+    assert_eq!(rerun_dry.queue_items_restored, 0);
+
+    let rerun = import_antennapod_db(&db, tmp.path(), false).await.unwrap();
+    assert_eq!(rerun.episodes_created, 0);
+    assert_eq!(rerun.episodes_updated, 0);
+    assert_eq!(rerun.finished_logged, 0);
+    assert_eq!(rerun.favorites_added, 0);
+    assert_eq!(rerun.queue_items_restored, 0);
+
+    // 4. Subsequent live RSS poll of Show A with the exact same shared homepage <link> does NOT
+    //    duplicate existing episodes and adds a new episode cleanly!
+    let live_rss = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0">
+      <channel>
+        <title>Show A</title>
+        <link>https://show-a.example.com/</link>
+        <item>
+          <title>A Ep 1 Finished</title>
+          <guid isPermaLink="false">a-guid-1</guid>
+          <link>https://show-a.example.com/</link>
+          <enclosure url="https://cdn.show-a.example.com/ep1.mp3" length="10000" type="audio/mpeg"/>
+        </item>
+        <item>
+          <title>A Ep 5 Brand New</title>
+          <guid isPermaLink="false">a-guid-5</guid>
+          <link>https://show-a.example.com/</link>
+          <enclosure url="https://cdn.show-a.example.com/ep5.mp3" length="15000" type="audio/mpeg"/>
+        </item>
+      </channel>
+    </rss>"#;
+    let live_batch = crate::ingest::FeedIngester::parse_feed_content_for_url(
+        FeedType::Podcast,
+        live_rss,
+        Some(&feed_a.url),
+        false,
+    )
+    .unwrap();
+    let polled = db.feeds().record_poll_batch(&feed_a.id, &live_batch).await.unwrap();
+    assert_eq!(polled.len(), 1);
+    assert_eq!(polled[0].1.title, "A Ep 5 Brand New");
+    assert_eq!(db.items().list(None, Some(&feed_a.id), None).await.unwrap().len(), 5);
+}

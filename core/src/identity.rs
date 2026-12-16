@@ -264,6 +264,12 @@ pub fn deterministic_item_id(feed_url: Option<&str>, item_url: &str) -> String {
     deterministic_entity_uuid("item", &item_natural_key(feed_url, item_url))
 }
 
+#[must_use]
+pub fn deterministic_feed_guid_item_id(feed_url: &str, guid: &str) -> String {
+    let key = format!("{}\0guid\0{}", canonicalize_sync_url(feed_url), guid.trim());
+    deterministic_entity_uuid("item", &key)
+}
+
 pub const STARRED_COLLECTION_ID: &str = "533b1315-6e2e-57d3-ba85-dc88531c5a0b";
 pub const UP_NEXT_COLLECTION_ID: &str = "3864ff37-5ed3-5256-9380-f85ff8054f1c";
 pub const WANT_TO_READ_SLUG: &str = "want:read";

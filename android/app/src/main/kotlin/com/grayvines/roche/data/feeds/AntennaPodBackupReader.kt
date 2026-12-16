@@ -9,6 +9,8 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_URI
 import androidx.sqlite.execSQL
+import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.sanitizePublicHttpUrl
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -443,6 +445,7 @@ private fun extractItemRow(
                 pubDateMs = getOptLong(stmt, 3),
                 read = read,
                 inQueue = itemId in queueSet,
+                isSharedLink = false,
                 link = getOptText(stmt, 5),
                 description = getOptText(stmt, 6),
                 itemIdentifier = getOptText(stmt, 8),
@@ -567,12 +570,14 @@ private fun mapBackupRowsViaFfi(backup: ParsedAntennaPodBackup): PreparedAntenna
     val warnings = backup.warnings.toMutableList()
     val mappedFeeds = ArrayList<Pair<Long, FfiAntennaPodMappedFeed>>()
     val feedsById = HashMap<Long, FfiAntennaPodMappedFeed>()
+    val feedHomeUrls = HashMap<Long, Set<String>>()
     var feedsSkipped = 0
     for (row in backup.feeds) {
         val result = antennapodMapFeed(row.raw)
         val mapped = result.feed
         if (mapped != null) {
             feedsById[row.id] = mapped
+            feedHomeUrls[row.id] = buildFeedHomeUrls(mapped)
             mappedFeeds.add(row.id to mapped)
         } else {
             feedsSkipped++
@@ -580,17 +585,75 @@ private fun mapBackupRowsViaFfi(backup: ParsedAntennaPodBackup): PreparedAntenna
         }
     }
 
+    val linkCounts = countCanonicalItemLinks(backup.items, feedsById)
+    val (mappedEpisodes, episodesSkipped) =
+        mapEpisodesViaFfi(backup.items, feedsById, feedHomeUrls, linkCounts, warnings)
+    val finalizedEpisodes = markRepeatingMappedUrlsAsShared(mappedEpisodes)
+
+    return PreparedAntennaPodImport(
+        feeds = mappedFeeds,
+        episodes = finalizedEpisodes,
+        favoriteItemIds = backup.favoriteItemIds,
+        queueItemIds = backup.queueItemIds,
+        feedsSkipped = feedsSkipped,
+        episodesSkipped = episodesSkipped,
+        warnings = warnings,
+    )
+}
+
+private fun buildFeedHomeUrls(mapped: FfiAntennaPodMappedFeed): Set<String> = buildSet {
+    add(canonicalizeSyncUrl(mapped.feedUrl))
+    mapped.siteUrl?.let { add(canonicalizeSyncUrl(it)) }
+}
+
+private fun countCanonicalItemLinks(
+    items: List<ParsedAntennaPodItemRow>,
+    feedsById: Map<Long, FfiAntennaPodMappedFeed>,
+): Map<String, Int> {
+    val counts = HashMap<String, Int>()
+    for (item in items) {
+        val canon = if (item.feedId in feedsById) canonicalPublicLinkOrNull(item.raw.link) else null
+        if (canon != null) {
+            counts[canon] = (counts[canon] ?: 0) + 1
+        }
+    }
+    return counts
+}
+
+private fun isSharedCandidateLink(
+    canonLink: String?,
+    feedId: Long,
+    feedHomeUrls: Map<Long, Set<String>>,
+    linkCounts: Map<String, Int>,
+): Boolean {
+    if (canonLink == null) return false
+    val count = linkCounts[canonLink] ?: 0
+    val repeats = count > 1
+    val matchesHome = feedHomeUrls[feedId]?.contains(canonLink) == true
+    return repeats || matchesHome
+}
+
+private fun mapEpisodesViaFfi(
+    items: List<ParsedAntennaPodItemRow>,
+    feedsById: Map<Long, FfiAntennaPodMappedFeed>,
+    feedHomeUrls: Map<Long, Set<String>>,
+    linkCounts: Map<String, Int>,
+    warnings: MutableList<String>,
+): Pair<List<PreparedAntennaPodEpisode>, Int> {
     val mappedEpisodes = ArrayList<PreparedAntennaPodEpisode>()
     var episodesSkipped = 0
-    for (item in backup.items) {
+    for (item in items) {
         val parentFeed = feedsById[item.feedId]
         if (parentFeed == null) {
             episodesSkipped++
             continue
         }
+        val canonLink = canonicalPublicLinkOrNull(item.raw.link)
+        val isSharedLink = isSharedCandidateLink(canonLink, item.feedId, feedHomeUrls, linkCounts)
         val result =
             antennapodMapEpisode(
                 item.raw.copy(
+                    isSharedLink = isSharedLink,
                     fallbackAuthor = parentFeed.author,
                     fallbackThumbnailUrl = parentFeed.thumbnailUrl,
                 )
@@ -603,17 +666,29 @@ private fun mapBackupRowsViaFfi(backup: ParsedAntennaPodBackup): PreparedAntenna
             result.skipReason?.let(warnings::add)
         }
     }
-
-    return PreparedAntennaPodImport(
-        feeds = mappedFeeds,
-        episodes = mappedEpisodes,
-        favoriteItemIds = backup.favoriteItemIds,
-        queueItemIds = backup.queueItemIds,
-        feedsSkipped = feedsSkipped,
-        episodesSkipped = episodesSkipped,
-        warnings = warnings,
-    )
+    return mappedEpisodes to episodesSkipped
 }
+
+private fun markRepeatingMappedUrlsAsShared(
+    episodes: List<PreparedAntennaPodEpisode>
+): List<PreparedAntennaPodEpisode> {
+    val urlCounts = HashMap<String, Int>(episodes.size)
+    for (ep in episodes) {
+        val canon = canonicalizeSyncUrl(ep.mapped.url)
+        urlCounts[canon] = (urlCounts[canon] ?: 0) + 1
+    }
+    return episodes.map { ep ->
+        val count = urlCounts[canonicalizeSyncUrl(ep.mapped.url)] ?: 0
+        if (count > 1 && !ep.mapped.hasSharedUrl) {
+            ep.copy(mapped = ep.mapped.copy(hasSharedUrl = true))
+        } else {
+            ep
+        }
+    }
+}
+
+private fun canonicalPublicLinkOrNull(rawLink: String?): String? =
+    sanitizePublicHttpUrl(rawLink)?.let(::canonicalizeSyncUrl)?.takeIf { it.isNotEmpty() }
 
 private fun optCol(cols: Set<String>, col: String): String =
     if (col in cols) "$col AS $col" else "NULL AS $col"

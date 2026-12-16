@@ -124,10 +124,14 @@ internal suspend fun previewAntennaPodBackup(
             episodesSkipped = prepared.episodesSkipped,
             initialWarnings = prepared.warnings,
         )
+    val overlay = PreviewBatchOverlay()
     val feedMap = previewFeeds(dao, prepared.feeds, acc)
-    val epMap = previewEpisodes(dao, prepared.episodes, feedMap, nowIso, acc)
+    val epMap = previewEpisodes(dao, prepared.episodes, feedMap, nowIso, overlay, acc)
     previewFavorites(dao, prepared.favoriteItemIds, epMap, acc)
-    val existingQueueIds = dao.getCollectionMemberships(UP_NEXT_COLLECTION_ID).map { it.entryId }
+    val existingQueueIds =
+        dao.getCollectionMemberships(UP_NEXT_COLLECTION_ID)
+            .map { it.entryId }
+            .filterNot { it in overlay.newlyFinishedIds }
     val importedQueueIds = collectRestorableQueueIds(prepared.queueItemIds, epMap)
     acc.queueItemsRestored = antennapodCountQueueChanges(importedQueueIds, existingQueueIds).toInt()
     return acc.build()
@@ -206,12 +210,17 @@ private suspend fun previewFeeds(
             feedMap[apFeedId] = existing.source.collectionId to mapped.feedUrl
         } else {
             val natKey = feedNaturalKey(mapped.feedUrl)
+            val existingDetId = seenNewFeedUrls[natKey]
             val detId =
-                seenNewFeedUrls[natKey]
-                    ?: deterministicFeedId(mapped.feedUrl).also {
+                if (existingDetId != null) {
+                    acc.feedsMatched++
+                    existingDetId
+                } else {
+                    deterministicFeedId(mapped.feedUrl).also {
                         seenNewFeedUrls[natKey] = it
                         acc.feedsCreated++
                     }
+                }
             feedMap[apFeedId] = detId to mapped.feedUrl
         }
     }
@@ -256,22 +265,22 @@ private suspend fun previewEpisodes(
     episodes: List<PreparedAntennaPodEpisode>,
     feedMap: Map<Long, Pair<String, String>>,
     nowIso: String,
+    overlay: PreviewBatchOverlay,
     acc: AntennaPodReportAccumulator,
 ): Map<Long, MappedEpisodeLink> {
     val epMap = HashMap<Long, MappedEpisodeLink>(episodes.size)
-    val seenNewIds = HashSet<String>()
     val mediaIndex = FeedMediaUrlIndex(dao)
     for (ep in episodes) {
         val (rocheFeedId, feedUrl) = feedMap[ep.apFeedId] ?: continue
         epMap[ep.apItemId] =
-            previewSingleEpisode(
+            previewSingleEpisodeWithOverlay(
                 dao = dao,
                 rocheFeedId = rocheFeedId,
                 feedUrl = feedUrl,
                 mapped = ep.mapped,
                 nowIso = nowIso,
-                seenNewIds = seenNewIds,
                 mediaIndex = mediaIndex,
+                overlay = overlay,
                 acc = acc,
             )
     }
