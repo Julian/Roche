@@ -742,6 +742,7 @@ pub struct FfiAntennaPodRawEpisode {
     pub pub_date_ms: Option<i64>,
     pub read: i64,
     pub in_queue: bool,
+    pub is_shared_link: bool,
     pub link: Option<String>,
     pub description: Option<String>,
     pub item_identifier: Option<String>,
@@ -766,6 +767,7 @@ pub struct FfiAntennaPodRawEpisode {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiAntennaPodMappedEpisode {
     pub url: String,
+    pub has_shared_url: bool,
     pub title: String,
     pub guid: Option<String>,
     pub published_at_ms: Option<i64>,
@@ -870,6 +872,7 @@ pub fn antennapod_map_episode(raw: FfiAntennaPodRawEpisode) -> FfiAntennaPodMapp
         pub_date_ms: raw.pub_date_ms,
         read: raw.read,
         in_queue: raw.in_queue,
+        is_shared_link: raw.is_shared_link,
         link: raw.link,
         description: raw.description,
         item_identifier: raw.item_identifier,
@@ -897,6 +900,7 @@ pub fn antennapod_map_episode(raw: FfiAntennaPodRawEpisode) -> FfiAntennaPodMapp
             FfiAntennaPodMappedEpisodeResult {
                 episode: Some(FfiAntennaPodMappedEpisode {
                     url: ep.url,
+                    has_shared_url: ep.has_shared_url,
                     title: ep.title,
                     guid: ep.guid,
                     published_at_ms: ep.published_at_ms,

@@ -340,6 +340,7 @@ async fn read_backup_tables(
                 pub_date_ms: get_opt_i64(&row, "pubdate"),
                 read,
                 in_queue: queue_set.contains(&item_id),
+                is_shared_link: false,
                 link: get_opt_string(&row, "link"),
                 description: get_opt_string(&row, "description"),
                 item_identifier: get_opt_string(&row, "item_identifier"),

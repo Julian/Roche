@@ -2,8 +2,8 @@ use chrono::{DateTime, Datelike, Utc};
 use roche_core::{
     hrw::{MAX_CONSECUTIVE_FAILURES, SERVER_PEER_ID},
     identity::{
-        SCHEME_FEED_GUID, canonicalize_sync_url, deterministic_item_id, feed_guid_identifier_value,
-        item_natural_key,
+        SCHEME_FEED_GUID, canonicalize_sync_url, deterministic_feed_guid_item_id,
+        deterministic_item_id, feed_guid_identifier_value, item_natural_key,
     },
 };
 use sqlx::SqliteConnection;
@@ -283,7 +283,7 @@ impl FeedRepo<'_> {
 
             let keys = PollItemKeys::from_candidate(feed_id, ctx.feed_url.as_deref(), item);
             if let Some(existing_id) =
-                Self::resolve_poll_item_entry_id_in_tx(tx.conn(), &keys).await?
+                Self::resolve_poll_item_entry_id_in_tx(tx.conn(), feed_id, &keys).await?
             {
                 if Self::merge_existing_poll_item_in_tx(
                     &mut tx,
@@ -297,8 +297,10 @@ impl FeedRepo<'_> {
                 {
                     inserted.push((existing_id, item.clone()));
                 }
-            } else if Self::insert_new_poll_item_in_tx(&mut tx, &ctx, item, &keys, now).await? {
-                inserted.push((keys.det_id, item.clone()));
+            } else if let Some(new_id) =
+                Self::insert_new_poll_item_in_tx(&mut tx, &ctx, item, &keys, now).await?
+            {
+                inserted.push((new_id, item.clone()));
             }
         }
 
@@ -454,6 +456,7 @@ impl FeedRepo<'_> {
 
     async fn resolve_poll_item_entry_id_in_tx(
         conn: &mut SqliteConnection,
+        feed_id: &str,
         keys: &PollItemKeys,
     ) -> std::result::Result<Option<String>, sqlx::Error> {
         if let Some(ref fg) = keys.feed_guid_val
@@ -464,8 +467,27 @@ impl FeedRepo<'_> {
         {
             return Ok(Some(canon));
         }
-        resolve_dedup_entry_id(&mut *conn, &keys.det_id, &keys.canon_url, keys.arxiv_id.as_deref())
-            .await
+        let Some(cand) = resolve_dedup_entry_id(
+            &mut *conn,
+            &keys.det_id,
+            &keys.canon_url,
+            keys.arxiv_id.as_deref(),
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        if entries_core::entry_has_conflicting_feed_guid_in_tx(
+            &mut *conn,
+            &cand,
+            feed_id,
+            keys.feed_guid_val.as_deref(),
+        )
+        .await?
+        {
+            return Ok(None);
+        }
+        Ok(Some(cand))
     }
 
     async fn link_entry_to_feed_in_tx(
@@ -774,13 +796,14 @@ impl FeedRepo<'_> {
         .await
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn insert_new_poll_item_in_tx(
         tx: &mut WriteTx<'_>,
         ctx: &PollFeedContext<'_>,
         item: &PollItemCandidate,
         keys: &PollItemKeys,
         now: DateTime<Utc>,
-    ) -> std::result::Result<bool, sqlx::Error> {
+    ) -> std::result::Result<Option<String>, sqlx::Error> {
         if ctx.parent_feed_type == Some(FeedType::Podcast)
             && let Some(ref filter_settings) = ctx.podcast_filter_settings
             && !roche_core::feeds::matches_podcast_episode_filter(
@@ -789,7 +812,7 @@ impl FeedRepo<'_> {
                 keys.clean_duration,
             )
         {
-            return Ok(false);
+            return Ok(None);
         }
 
         let has_podcast_audio =
@@ -813,7 +836,9 @@ impl FeedRepo<'_> {
             crate::db::serialize_creators_json(&item.creators).unwrap_or_else(|| "[]".to_owned());
         let initial_meta_json = Self::build_initial_poll_metadata_json(item);
 
-        let inserted_entry = entries_core::insert_entry_row_or_ignore_in_tx(
+        let mut target_id = keys.det_id.clone();
+        let mut used_guid_fallback_id = false;
+        let mut inserted_entry = entries_core::insert_entry_row_or_ignore_in_tx(
             tx,
             &EntryInsertParams {
                 creators_json: &creators_json,
@@ -823,17 +848,45 @@ impl FeedRepo<'_> {
                 summary: Some(item.summary.as_str()),
                 thumbnail_url: item.thumbnail_url.as_deref(),
                 metadata_json: &initial_meta_json,
-                ..EntryInsertParams::minimal(&keys.det_id, entry_kind, &item.title, now, now)
+                ..EntryInsertParams::minimal(&target_id, entry_kind, &item.title, now, now)
             },
         )
         .await?;
+        if !inserted_entry
+            && let (Some(feed_url), Some(raw_guid)) =
+                (ctx.feed_url.as_deref(), item.guid.as_deref())
+            && entries_core::entry_has_conflicting_feed_guid_in_tx(
+                tx.conn(),
+                &target_id,
+                ctx.feed_id,
+                keys.feed_guid_val.as_deref(),
+            )
+            .await?
+        {
+            target_id = deterministic_feed_guid_item_id(feed_url, raw_guid);
+            used_guid_fallback_id = true;
+            inserted_entry = entries_core::insert_entry_row_or_ignore_in_tx(
+                tx,
+                &EntryInsertParams {
+                    creators_json: &creators_json,
+                    url: Some(item.url.as_str()),
+                    published_at: item.published_at,
+                    release_year: item.published_at.map(|dt| dt.year()),
+                    summary: Some(item.summary.as_str()),
+                    thumbnail_url: item.thumbnail_url.as_deref(),
+                    metadata_json: &initial_meta_json,
+                    ..EntryInsertParams::minimal(&target_id, entry_kind, &item.title, now, now)
+                },
+            )
+            .await?;
+        }
         if !inserted_entry {
-            return Ok(false);
+            return Ok(None);
         }
 
         entries_core::insert_entry_content_in_tx(
             tx.conn(),
-            &keys.det_id,
+            &target_id,
             item.content_html.as_deref(),
             resolved_ct,
         )
@@ -845,12 +898,24 @@ impl FeedRepo<'_> {
             keys.url_match_key.as_deref(),
         )
         .await?;
-        entries_core::ensure_entry_state_in_tx(tx, &keys.det_id, initial_inbox, now).await?;
-        Self::upsert_poll_item_identifiers_in_tx(tx.conn(), &keys.det_id, keys).await?;
-        Self::link_entry_to_feed_in_tx(tx, ctx.feed_id, &keys.det_id, now).await?;
-        Self::upsert_poll_item_enclosures_in_tx(tx.conn(), &keys.det_id, item, keys, now).await?;
+        entries_core::ensure_entry_state_in_tx(tx, &target_id, initial_inbox, now).await?;
+        if used_guid_fallback_id {
+            if let Some(ref fg) = keys.feed_guid_val {
+                entries_core::upsert_entry_identifier_in_tx(
+                    tx.conn(),
+                    &target_id,
+                    SCHEME_FEED_GUID,
+                    fg,
+                )
+                .await?;
+            }
+        } else {
+            Self::upsert_poll_item_identifiers_in_tx(tx.conn(), &target_id, keys).await?;
+        }
+        Self::link_entry_to_feed_in_tx(tx, ctx.feed_id, &target_id, now).await?;
+        Self::upsert_poll_item_enclosures_in_tx(tx.conn(), &target_id, item, keys, now).await?;
 
-        Ok(initial_inbox != InboxState::Dismissed)
+        Ok((initial_inbox != InboxState::Dismissed).then_some(target_id))
     }
 
     async fn auto_queue_new_podcast_episodes_in_tx(

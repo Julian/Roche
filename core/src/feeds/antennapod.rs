@@ -346,6 +346,7 @@ pub struct RawAntennaPodEpisode {
     pub pub_date_ms: Option<i64>,
     pub read: i64,
     pub in_queue: bool,
+    pub is_shared_link: bool,
     pub link: Option<String>,
     pub description: Option<String>,
     pub item_identifier: Option<String>,
@@ -371,6 +372,7 @@ pub struct RawAntennaPodEpisode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MappedAntennaPodEpisode {
     pub url: String,
+    pub has_shared_url: bool,
     pub title: String,
     pub guid: Option<String>,
     pub published_at_ms: Option<i64>,
@@ -426,7 +428,12 @@ pub fn map_antennapod_episode(raw: &RawAntennaPodEpisode) -> MappedAntennaPodEpi
     let parsed_media_url =
         clean_opt_str(raw.media_download_url.as_deref()).and_then(|u| parse_public_url(&u).ok());
 
-    let Some(canonical_url) = parsed_link.or_else(|| parsed_media_url.clone()) else {
+    let chosen = if raw.is_shared_link {
+        parsed_media_url.clone().map(|u| (u, false)).or_else(|| parsed_link.map(|u| (u, true)))
+    } else {
+        parsed_link.or_else(|| parsed_media_url.clone()).map(|u| (u, false))
+    };
+    let Some((canonical_url, has_shared_url)) = chosen else {
         let title_hint =
             clean_opt_str(raw.title.as_deref()).unwrap_or_else(|| "Untitled episode".to_owned());
         return MappedAntennaPodEpisodeOutcome::Skip {
@@ -536,6 +543,7 @@ pub fn map_antennapod_episode(raw: &RawAntennaPodEpisode) -> MappedAntennaPodEpi
 
     MappedAntennaPodEpisodeOutcome::Import(Box::new(MappedAntennaPodEpisode {
         url: canonical_url.into(),
+        has_shared_url,
         title,
         guid,
         published_at_ms,
@@ -957,6 +965,38 @@ mod tests {
         assert_eq!(ct.published_at_ms, None);
         assert_eq!(ct.read_at_ms, None);
         assert_eq!(ct.interaction_updated_at_ms, None);
+    }
+
+    #[test]
+    fn test_map_antennapod_episode_shared_link_handling() {
+        // Shared homepage <link>: prefers media URL (has_shared_url = false), or marks has_shared_url = true when text-only
+        let shared_with_media = RawAntennaPodEpisode {
+            title: Some("Shared Link Audio".to_owned()),
+            is_shared_link: true,
+            link: Some("https://show.example.com/".to_owned()),
+            media_download_url: Some("https://cdn.example.com/ep-unique.mp3".to_owned()),
+            ..Default::default()
+        };
+        let MappedAntennaPodEpisodeOutcome::Import(sm) = map_antennapod_episode(&shared_with_media)
+        else {
+            panic!("expected Import");
+        };
+        assert_eq!(sm.url, "https://cdn.example.com/ep-unique.mp3");
+        assert!(!sm.has_shared_url);
+
+        let shared_text_only = RawAntennaPodEpisode {
+            title: Some("Shared Link Text".to_owned()),
+            is_shared_link: true,
+            link: Some("https://show.example.com/".to_owned()),
+            media_download_url: None,
+            ..Default::default()
+        };
+        let MappedAntennaPodEpisodeOutcome::Import(st) = map_antennapod_episode(&shared_text_only)
+        else {
+            panic!("expected Import");
+        };
+        assert_eq!(st.url, "https://show.example.com/");
+        assert!(st.has_shared_url);
     }
 
     #[test]

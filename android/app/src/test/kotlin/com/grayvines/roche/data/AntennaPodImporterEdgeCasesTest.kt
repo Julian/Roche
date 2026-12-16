@@ -4,6 +4,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import com.grayvines.roche.core.SCHEME_FEED_GUID
+import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_FEED
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
@@ -16,8 +17,11 @@ import com.grayvines.roche.core.feedNaturalKey
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.data.feeds.InvalidAntennaPodBackupException
 import com.grayvines.roche.data.feeds.MAX_ANTENNAPOD_CHAPTERS_PER_ITEM
+import com.grayvines.roche.data.feeds.ParsedFeedCandidateItem
 import com.grayvines.roche.data.feeds.commitAntennaPodBackup
+import com.grayvines.roche.data.feeds.commitAntennaPodBackupWithOutcome
 import com.grayvines.roche.data.feeds.previewAntennaPodBackup
+import com.grayvines.roche.data.feeds.upsertPolledFeedBatch
 import com.grayvines.roche.data.local.AudioQueuePlacement
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
@@ -437,6 +441,213 @@ class AntennaPodImporterEdgeCasesTest {
                 Dispatchers.resetMain()
             }
         }
+
+    @Test
+    fun `shared homepage and cross-feed links preserve all episodes with exact dry-run parity`() =
+        runTest {
+            val env = TestRocheEnv(tempDir)
+            try {
+                val backup = buildSharedLinksFixture(File(tempDir, "shared-links.db"))
+                val preview = previewAntennaPodBackup(env.database, backup, nowMs = FIXED_NOW_MS)
+                assertEquals(2, preview.feedsCreated)
+                assertEquals(6, preview.episodesCreated)
+                assertEquals(0, preview.episodesUpdated)
+                assertEquals(1, preview.finishedLogged)
+                assertEquals(3, preview.favoritesAdded)
+                assertEquals(3, preview.queueItemsRestored)
+
+                val committed =
+                    commitAntennaPodBackupWithOutcome(env.database, backup, nowMs = FIXED_NOW_MS)
+                assertTrue(committed.mutated)
+                assertEquals(preview.copy(dryRun = false), committed.report)
+
+                val dao = env.database.dao()
+                val feedAId = deterministicFeedId("https://network.example.com/show-a/feed.xml")
+                val feedBId = deterministicFeedId("https://network.example.com/show-b/feed.xml")
+                assertEquals(4, dao.getCollectionMemberships(feedAId).size)
+                assertEquals(2, dao.getCollectionMemberships(feedBId).size)
+                assertEquals(3, dao.getCollectionMemberships(STARRED_COLLECTION_ID).size)
+                assertEquals(3, dao.getCollectionMemberships(UP_NEXT_COLLECTION_ID).size)
+
+                // Re-import preview & commit must be 100% idempotent
+                val rePreview =
+                    previewAntennaPodBackup(env.database, backup, nowMs = FIXED_NOW_MS + 30_000L)
+                assertEquals(0, rePreview.feedsCreated)
+                assertEquals(2, rePreview.feedsMatched)
+                assertEquals(0, rePreview.episodesCreated)
+                assertEquals(0, rePreview.episodesUpdated)
+                assertEquals(0, rePreview.favoritesAdded)
+                assertEquals(0, rePreview.queueItemsRestored)
+                assertEquals(0, rePreview.finishedLogged)
+
+                val reCommit =
+                    commitAntennaPodBackupWithOutcome(
+                        env.database,
+                        backup,
+                        nowMs = FIXED_NOW_MS + 60_000L,
+                    )
+                assertFalse(reCommit.mutated)
+                assertEquals(rePreview.copy(dryRun = false), reCommit.report)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun `live podcast poller preserves text-only items sharing homepage link via guid conflict guard`() =
+        runTest {
+            val env = TestRocheEnv(tempDir)
+            try {
+                val dao = env.database.dao()
+                val feedUrl = "https://shared-pod.example.com/feed.xml"
+                val feedId = deterministicFeedId(feedUrl)
+                val feed =
+                    FeedRow(
+                        id = feedId,
+                        title = "Shared Pod",
+                        url = feedUrl,
+                        feedType = FeedType.PODCAST.wireValue,
+                    )
+                dao.upsertFeed(feed, markDirty = false)
+
+                val sharedUrl = "https://shared-pod.example.com/"
+                val candidates =
+                    listOf(
+                        ParsedFeedCandidateItem(
+                            title = "Bonus Note 1",
+                            url = sharedUrl,
+                            author = null,
+                            publishedAt = null,
+                            summary = "First note",
+                            contentHtml = null,
+                            thumbnailUrl = null,
+                            contentType = "article",
+                            guid = "guid-text-1",
+                        ),
+                        ParsedFeedCandidateItem(
+                            title = "Bonus Note 2",
+                            url = sharedUrl,
+                            author = null,
+                            publishedAt = null,
+                            summary = "Second note",
+                            contentHtml = null,
+                            thumbnailUrl = null,
+                            contentType = "article",
+                            guid = "guid-text-2",
+                        ),
+                    )
+                val first =
+                    upsertPolledFeedBatch(
+                        dao = dao,
+                        feed = feed,
+                        candidates = candidates,
+                        nowIso = "2026-08-01T00:00:00.000Z",
+                        markDirty = true,
+                        nodeId = "test-node",
+                    )
+                assertEquals(2, first.newCount)
+                assertEquals(2, dao.getCollectionMemberships(feedId).size)
+                val id1 =
+                    dao.getEntryIdByIdentifier(
+                        SCHEME_FEED_GUID,
+                        feedGuidIdentifierValue(feedId, "guid-text-1")!!,
+                    )
+                val id2 =
+                    dao.getEntryIdByIdentifier(
+                        SCHEME_FEED_GUID,
+                        feedGuidIdentifierValue(feedId, "guid-text-2")!!,
+                    )
+                assertNotNull(id1)
+                assertNotNull(id2)
+                assertFalse(id1 == id2)
+
+                // Re-polling the exact same items matches via feed_guid without duplicating
+                val second =
+                    upsertPolledFeedBatch(
+                        dao = dao,
+                        feed = feed,
+                        candidates = candidates,
+                        nowIso = "2026-08-01T01:00:00.000Z",
+                        markDirty = true,
+                        nodeId = "test-node",
+                    )
+                assertEquals(0, second.newCount)
+                assertEquals(2, dao.getCollectionMemberships(feedId).size)
+            } finally {
+                env.close()
+            }
+        }
+
+    private fun buildSharedLinksFixture(file: File): File {
+        val conn = BundledSQLiteDriver().open(file.absolutePath)
+        try {
+            conn.execSQL(
+                "CREATE TABLE Feeds (" +
+                    "id INTEGER PRIMARY KEY, title TEXT, download_url TEXT, link TEXT)"
+            )
+            conn.execSQL(
+                "CREATE TABLE FeedItems (" +
+                    "id INTEGER PRIMARY KEY, feed INTEGER, title TEXT, pubDate INTEGER, " +
+                    "read INTEGER, link TEXT, item_identifier TEXT)"
+            )
+            conn.execSQL(
+                "CREATE TABLE FeedMedia (" +
+                    "id INTEGER PRIMARY KEY, feeditem INTEGER, download_url TEXT, " +
+                    "duration INTEGER, position INTEGER, mime_type TEXT)"
+            )
+            conn.execSQL(
+                "CREATE TABLE Favorites (id INTEGER PRIMARY KEY, feeditem INTEGER, feed INTEGER)"
+            )
+            conn.execSQL(
+                "CREATE TABLE Queue (id INTEGER PRIMARY KEY, feeditem INTEGER, feed INTEGER)"
+            )
+            val sharedHome = "https://network.example.com/"
+            conn.execSQL(
+                "INSERT INTO Feeds VALUES (1, 'Show A', 'https://network.example.com/show-a/feed.xml', '$sharedHome')"
+            )
+            conn.execSQL(
+                "INSERT INTO Feeds VALUES (2, 'Show B', 'https://network.example.com/show-b/feed.xml', '$sharedHome')"
+            )
+            // Feed A: 2 audio episodes + 2 text-only episodes all sharing homepage link
+            conn.execSQL(
+                "INSERT INTO FeedItems VALUES (1, 1, 'A Audio 1', 1750000000000, -1, '$sharedHome', 'a-guid-1')"
+            )
+            conn.execSQL(
+                "INSERT INTO FeedItems VALUES (2, 1, 'A Audio 2', 1750010000000, -1, '$sharedHome', 'a-guid-2')"
+            )
+            conn.execSQL(
+                "INSERT INTO FeedItems VALUES (3, 1, 'A Text 3', 1750020000000, 1, '$sharedHome', 'a-text-3')"
+            )
+            conn.execSQL(
+                "INSERT INTO FeedItems VALUES (4, 1, 'A Text 4', 1750030000000, -1, '$sharedHome', 'a-text-4')"
+            )
+            // Feed B: 1 audio + 1 text-only sharing same cross-feed network link
+            conn.execSQL(
+                "INSERT INTO FeedItems VALUES (5, 2, 'B Audio 5', 1750040000000, -1, '$sharedHome', 'b-guid-5')"
+            )
+            conn.execSQL(
+                "INSERT INTO FeedItems VALUES (6, 2, 'B Text 6', 1750050000000, -1, '$sharedHome', 'b-text-6')"
+            )
+            conn.execSQL(
+                "INSERT INTO FeedMedia VALUES (11, 1, 'https://cdn.network.example.com/a1.mp3', 600000, 0, 'audio/mpeg')"
+            )
+            conn.execSQL(
+                "INSERT INTO FeedMedia VALUES (12, 2, 'https://cdn.network.example.com/a2.mp3', 600000, 0, 'audio/mpeg')"
+            )
+            conn.execSQL(
+                "INSERT INTO FeedMedia VALUES (15, 5, 'https://cdn.network.example.com/b5.mp3', 600000, 0, 'audio/mpeg')"
+            )
+            conn.execSQL("INSERT INTO Favorites VALUES (1, 1, 1)")
+            conn.execSQL("INSERT INTO Favorites VALUES (2, 2, 1)")
+            conn.execSQL("INSERT INTO Favorites VALUES (3, 5, 2)")
+            conn.execSQL("INSERT INTO Queue VALUES (1, 1, 1)")
+            conn.execSQL("INSERT INTO Queue VALUES (2, 2, 1)")
+            conn.execSQL("INSERT INTO Queue VALUES (3, 5, 2)")
+        } finally {
+            conn.close()
+        }
+        return file
+    }
 
     private fun sampleCleanEpisodeRow(
         id: String,

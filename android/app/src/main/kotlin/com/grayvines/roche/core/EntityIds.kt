@@ -1,5 +1,6 @@
 package com.grayvines.roche.core
 
+import uniffi.roche_core_ffi.deterministicFeedGuidItemId as ffiDeterministicFeedGuidItemId
 import uniffi.roche_core_ffi.entityBoardNaturalKey
 import uniffi.roche_core_ffi.entityCanonicalOrderingJson
 import uniffi.roche_core_ffi.entityCollectionEntryNaturalKey
@@ -85,6 +86,9 @@ internal fun deterministicBoardId(adapterType: String, sourceKey: String): Strin
 
 internal fun deterministicItemId(feedUrl: String?, itemUrl: String): String =
     entityDeterministicItemId(feedUrl, itemUrl)
+
+internal fun deterministicFeedGuidItemId(feedUrl: String, guid: String): String =
+    ffiDeterministicFeedGuidItemId(feedUrl, guid)
 
 internal fun deterministicTagId(name: String): String = entityDeterministicTagId(name)
 

@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use url::Url;
@@ -11,6 +13,7 @@ use super::{
 };
 use crate::{
     html::HtmlSanitizer,
+    identity::canonicalize_sync_url,
     media_urls::{is_direct_audio_url, is_direct_video_url},
     url_guard::{
         is_svg_favicon_url, parse_public_url, resolve_and_validate_favicon_url,
@@ -143,6 +146,29 @@ impl RssParser {
         .flatten()
         .find_map(|img| resolve_raw_thumbnail(img, feed_base_url.as_ref()));
 
+        let shared_podcast_links = is_podcast.then(|| {
+            let mut shared = HashSet::new();
+            if let Some(ref su) = site_url {
+                shared.insert(canonicalize_sync_url(su.as_str()));
+            }
+            if let Some(fu) = feed_url {
+                shared.insert(canonicalize_sync_url(fu.as_str()));
+            }
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for entry in &raw_feed.entries {
+                let entry_base = entry.xml_base.as_deref().or(feed_base_url.as_ref());
+                if let Some(pl) = select_preferred_link(&entry.links, entry_base) {
+                    *counts.entry(canonicalize_sync_url(pl.as_str())).or_insert(0) += 1;
+                }
+            }
+            for (url_key, count) in counts {
+                if count > 1 {
+                    shared.insert(url_key);
+                }
+            }
+            shared
+        });
+
         let parsed_feed = RssFeed {
             title: raw_feed.title,
             description: raw_feed.description,
@@ -160,6 +186,7 @@ impl RssParser {
                     feed_base_url.as_ref(),
                     episode_fallback_thumb.as_deref(),
                     raw_feed.itunes_author.as_deref(),
+                    shared_podcast_links.as_ref(),
                 )
             })
             .collect();
@@ -172,6 +199,7 @@ impl RssParser {
         feed_base_url: Option<&Url>,
         feed_fallback_thumb: Option<&str>,
         feed_itunes_author: Option<&str>,
+        shared_podcast_links: Option<&HashSet<String>>,
     ) -> RssItem {
         let entry_base = entry.xml_base.as_deref().or(feed_base_url);
         let pub_date = entry.published_at.or(entry.updated_at);
@@ -194,11 +222,13 @@ impl RssParser {
             .then_some(entry.guid.as_deref())
             .flatten()
             .and_then(|g| parse_public_url(g).ok());
-        let link = primary_link
-            .clone()
-            .or(guid_permalink)
-            .or_else(|| audio_url.clone())
-            .or_else(|| video_url.clone());
+        let link = Self::select_item_link(
+            primary_link.as_ref(),
+            guid_permalink,
+            audio_url.as_ref(),
+            video_url.as_ref(),
+            shared_podcast_links,
+        );
 
         let base_for_thumb = primary_link.as_ref().or(entry_base);
         let item_thumbnail_url = Self::extract_entry_thumbnail_url(&entry, base_for_thumb);
@@ -207,19 +237,11 @@ impl RssParser {
         });
 
         let title = entry.title.or(entry.media_title).unwrap_or_default();
-        let body = if entry.content_is_plain_text {
-            entry.content_html.as_deref().and_then(HtmlSanitizer::format_atom_plain_text_html)
-        } else {
-            entry.content_html
-        };
-        let summary = if entry.summary_is_plain_text {
-            entry.summary.as_deref().and_then(HtmlSanitizer::format_atom_plain_text_html)
-        } else {
-            entry.summary
-        }
-        .or(entry.itunes_summary)
-        .or(entry.media_description)
-        .or(entry.itunes_subtitle);
+        let body = Self::format_entry_text_field(entry.content_html, entry.content_is_plain_text);
+        let summary = Self::format_entry_text_field(entry.summary, entry.summary_is_plain_text)
+            .or(entry.itunes_summary)
+            .or(entry.media_description)
+            .or(entry.itunes_subtitle);
         let description = summary.clone().or_else(|| body.clone()).unwrap_or_default();
         let content_html = body.or(summary);
 
@@ -280,6 +302,39 @@ impl RssParser {
             podcastindex_transcript_type,
             authors,
             pub_date,
+        }
+    }
+
+    fn format_entry_text_field(raw: Option<String>, is_plain_text: bool) -> Option<String> {
+        if is_plain_text {
+            raw.as_deref().and_then(HtmlSanitizer::format_atom_plain_text_html)
+        } else {
+            raw
+        }
+    }
+
+    fn select_item_link(
+        primary_link: Option<&Url>,
+        guid_permalink: Option<Url>,
+        audio_url: Option<&Url>,
+        video_url: Option<&Url>,
+        shared_podcast_links: Option<&HashSet<String>>,
+    ) -> Option<Url> {
+        let is_shared = |u: &Url| {
+            shared_podcast_links.is_some_and(|set| set.contains(&canonicalize_sync_url(u.as_str())))
+        };
+        if primary_link.is_some_and(is_shared) {
+            guid_permalink
+                .filter(|u| !is_shared(u))
+                .or_else(|| audio_url.cloned())
+                .or_else(|| video_url.cloned())
+                .or_else(|| primary_link.cloned())
+        } else {
+            primary_link
+                .cloned()
+                .or(guid_permalink)
+                .or_else(|| audio_url.cloned())
+                .or_else(|| video_url.cloned())
         }
     }
 
@@ -1557,6 +1612,59 @@ mod tests {
         assert_eq!(
             vec_feed.feed_thumbnail_url.as_deref(),
             Some("https://blog.example.com/brand.svg")
+        );
+    }
+
+    #[test]
+    fn test_podcast_shared_homepage_item_links_prefer_distinct_permalink_or_enclosure() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0">
+          <channel>
+            <title>Shared Link Show</title>
+            <link>https://show.example.com/</link>
+            <item>
+              <title>Ep 1 (non-permalink guid + shared site_url link)</title>
+              <guid isPermaLink="false">ep-guid-1</guid>
+              <link>https://show.example.com/</link>
+              <enclosure url="https://cdn.example.com/ep1.mp3" length="1000" type="audio/mpeg"/>
+            </item>
+            <item>
+              <title>Ep 2 (distinct guid permalink + shared link)</title>
+              <guid isPermaLink="true">https://show.example.com/episodes/2</guid>
+              <link>https://show.example.com/</link>
+              <enclosure url="https://cdn.example.com/ep2.mp3" length="1000" type="audio/mpeg"/>
+            </item>
+            <item>
+              <title>Ep 3 (repeated non-homepage link + video enclosure)</title>
+              <guid isPermaLink="false">ep-guid-3</guid>
+              <link>https://show.example.com/all-episodes</link>
+              <enclosure url="https://cdn.example.com/ep3.mp4" length="2000" type="video/mp4"/>
+            </item>
+            <item>
+              <title>Ep 4 (same repeated non-homepage link + no enclosure -> fallback)</title>
+              <guid isPermaLink="false">ep-guid-4</guid>
+              <link>https://show.example.com/all-episodes</link>
+            </item>
+          </channel>
+        </rss>"#;
+        let feed_url = Url::parse("https://show.example.com/feed.xml").unwrap();
+        let (_, items) = RssParser::parse_with_options(xml, Some(&feed_url), true).unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(
+            items[0].link.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/ep1.mp3")
+        );
+        assert_eq!(
+            items[1].link.as_ref().map(Url::as_str),
+            Some("https://show.example.com/episodes/2")
+        );
+        assert_eq!(
+            items[2].link.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/ep3.mp4")
+        );
+        assert_eq!(
+            items[3].link.as_ref().map(Url::as_str),
+            Some("https://show.example.com/all-episodes")
         );
     }
 }

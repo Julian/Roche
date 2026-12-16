@@ -2184,3 +2184,62 @@ async fn test_feed_show_in_inbox_migration_trigger_opml_and_reactivation() {
     assert!(reactivated_false.is_active);
     assert!(!reactivated_false.show_in_inbox);
 }
+
+#[tokio::test]
+async fn test_podcast_poll_shared_homepage_links_and_text_only_guids_never_collide() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://shared-pod.example.com/feed.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Podcast, &feed_url, Some("Shared Pod"), None).await.unwrap();
+
+    // Includes both audio episodes sharing homepage <link> AND two text-only items sharing the
+    // exact same <link> with distinct <guid> values (exercising deterministic_feed_guid_item_id
+    // fallback in insert_new_poll_item_in_tx + conflict guard in resolve_poll_item_entry_id_in_tx).
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0">
+      <channel>
+        <title>Shared Pod</title>
+        <link>https://shared-pod.example.com/</link>
+        <item>
+          <title>Audio Ep 1</title>
+          <guid isPermaLink="false">guid-a1</guid>
+          <link>https://shared-pod.example.com/</link>
+          <enclosure url="https://cdn.shared-pod.example.com/a1.mp3" length="1000" type="audio/mpeg"/>
+        </item>
+        <item>
+          <title>Audio Ep 2</title>
+          <guid isPermaLink="false">guid-a2</guid>
+          <link>https://shared-pod.example.com/</link>
+          <enclosure url="https://cdn.shared-pod.example.com/a2.mp3" length="2000" type="audio/mpeg"/>
+        </item>
+        <item>
+          <title>Text Note 1</title>
+          <guid isPermaLink="false">guid-t1</guid>
+          <link>https://shared-pod.example.com/</link>
+        </item>
+        <item>
+          <title>Text Note 2</title>
+          <guid isPermaLink="false">guid-t2</guid>
+          <link>https://shared-pod.example.com/</link>
+        </item>
+      </channel>
+    </rss>"#;
+
+    let batch = crate::ingest::FeedIngester::parse_feed_content_for_url(
+        FeedType::Podcast,
+        xml,
+        Some(&feed_url),
+        false,
+    )
+    .unwrap();
+    let inserted = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
+    assert_eq!(inserted.len(), 4, "all 4 distinct-GUID episodes must insert without collapsing");
+
+    let items = db.items().list(None, Some(&feed.id), None).await.unwrap();
+    assert_eq!(items.len(), 4);
+
+    // Re-polling the identical feed must insert 0 duplicates
+    let repolled = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
+    assert_eq!(repolled.len(), 0);
+    assert_eq!(db.items().list(None, Some(&feed.id), None).await.unwrap().len(), 4);
+}

@@ -6,6 +6,7 @@ import com.grayvines.roche.core.SCHEME_FEED_GUID
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
+import com.grayvines.roche.core.deterministicFeedGuidItemId
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractYoutubeVideoId
@@ -32,6 +33,7 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.upsertItems
 import com.grayvines.roche.model.ItemStatus
+import java.util.UUID
 
 private const val CONTENT_TYPE_AUDIO = "audio"
 private const val CONTENT_TYPE_VIDEO = "video"
@@ -53,6 +55,7 @@ private class PolledFeedLookupIndex(existingItems: List<InboxItemRow>) {
             .toMutableMap()
     val byId = existingItems.associateBy { it.id }.toMutableMap()
     val byGuid = HashMap<String, InboxItemRow>()
+    val guidsByEntryId = HashMap<String, MutableSet<String>>()
 
     fun findByGuid(guidValue: String?): InboxItemRow? = guidValue?.let { byGuid[it] }
 
@@ -63,7 +66,19 @@ private class PolledFeedLookupIndex(existingItems: List<InboxItemRow>) {
         byNaturalUrl[canonicalUrlKey] = row
         byId[row.id] = row
         if (matchKey != null) byMatchKey[matchKey] = row
-        if (guidValue != null) byGuid[guidValue] = row
+        recordGuid(guidValue, row)
+    }
+
+    fun putGuidOnly(guidValue: String?, row: InboxItemRow) {
+        byId[row.id] = row
+        recordGuid(guidValue, row)
+    }
+
+    private fun recordGuid(guidValue: String?, row: InboxItemRow) {
+        if (guidValue != null) {
+            byGuid[guidValue] = row
+            guidsByEntryId.getOrPut(row.id) { HashSet() }.add(guidValue)
+        }
     }
 }
 
@@ -224,6 +239,7 @@ private suspend fun processSinglePolledCandidate(
         resolveExistingPolledTarget(
             dao,
             batch,
+            feed.id,
             guidValue,
             cleanUrl,
             canonicalUrlKey,
@@ -276,6 +292,7 @@ private suspend fun processSinglePolledCandidate(
 private suspend fun resolveExistingPolledTarget(
     dao: RocheDao,
     batch: PolledUpsertBatch,
+    feedId: String,
     guidValue: String?,
     cleanUrl: String,
     canonicalUrlKey: String,
@@ -288,7 +305,26 @@ private suspend fun resolveExistingPolledTarget(
     val dedupId = if (localExisting == null) resolveDedupEntryIdInDao(dao, cleanUrl) else null
     val existingItem = localExisting ?: dedupId?.let { dao.getItemById(it) }
     val catalogOnly = if (existingItem == null) dedupId?.let { dao.getEntryById(it) } else null
-    return existingItem to catalogOnly
+    val candidateId = existingItem?.id ?: catalogOnly?.id
+    val conflicts =
+        candidateId != null &&
+            hasConflictingPolledFeedGuid(dao, batch, candidateId, feedId, guidValue)
+    return if (conflicts) null to null else existingItem to catalogOnly
+}
+
+private suspend fun hasConflictingPolledFeedGuid(
+    dao: RocheDao,
+    batch: PolledUpsertBatch,
+    entryId: String,
+    feedId: String,
+    incomingFeedGuid: String?,
+): Boolean {
+    val combined = HashSet<String>()
+    batch.lookup.guidsByEntryId[entryId]?.let(combined::addAll)
+    dao.getIdentifiersForEntry(entryId)
+        .filter { it.scheme.equals(SCHEME_FEED_GUID, ignoreCase = true) }
+        .forEach { combined.add(it.value) }
+    return hasConflictingFeedGuid(combined, feedId, incomingFeedGuid)
 }
 
 private suspend fun resolveGuidMatchedTarget(
@@ -320,10 +356,12 @@ private suspend fun insertNewPolledItem(
     batch: PolledUpsertBatch,
 ): Boolean {
     if (shouldSkipPodcastCandidate(feed, candidate)) return false
+    val (targetId, usedGuidFallbackId) =
+        resolveNewPolledEntryId(dao, batch, detId, feed.url, candidate.guid)
     val dismissedOnBoard = matchKey?.let { dao.isUrlMatchKeyDismissedOnActiveBoard(it) } == true
     val created =
         buildNewPolledItemEntity(
-            detId = detId,
+            detId = targetId,
             feed = feed,
             candidate = candidate,
             cleanUrl = cleanUrl,
@@ -343,8 +381,35 @@ private suspend fun insertNewPolledItem(
     if (!dismissedOnBoard && isPlayableNewPodcastRow(feed, created)) {
         batch.insertedPodcastItems.add(created)
     }
-    batch.lookup.put(canonicalUrlKey, matchKey, guidValue, created)
+    if (usedGuidFallbackId) {
+        batch.lookup.putGuidOnly(guidValue, created)
+    } else {
+        batch.lookup.put(canonicalUrlKey, matchKey, guidValue, created)
+    }
     return !dismissedOnBoard
+}
+
+private suspend fun resolveNewPolledEntryId(
+    dao: RocheDao,
+    batch: PolledUpsertBatch,
+    detId: String,
+    feedUrl: String,
+    rawGuid: String?,
+): Pair<String, Boolean> {
+    val detTaken = detId in batch.lookup.byId || dao.getEntryById(detId) != null
+    if (!detTaken) return detId to false
+    val guidId =
+        rawGuid
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { deterministicFeedGuidItemId(feedUrl, it) }
+    val resolved =
+        if (guidId != null && guidId !in batch.lookup.byId && dao.getEntryById(guidId) == null) {
+            guidId
+        } else {
+            UUID.randomUUID().toString()
+        }
+    return resolved to true
 }
 
 private suspend fun updateExistingPolledItem(
