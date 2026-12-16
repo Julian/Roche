@@ -29,6 +29,7 @@ use crate::{
 const FEED_SELECT_ACTIVE_POLL_SQL: &str = "SELECT fs.collection_id AS id,
        fs.source_type AS feed_type,
        fs.feed_url AS url,
+       fs.site_url,
        fs.feed_title AS title,
        e.summary AS description,
        e.thumbnail_url,
@@ -60,10 +61,13 @@ WHERE fs.is_active = 1";
 #[derive(sqlx::FromRow)]
 struct ExistingFeedPollMeta {
     feed_url: String,
+    site_url: Option<String>,
     source_type: FeedType,
     feed_title: Option<String>,
     entry_title: String,
     summary: Option<String>,
+    thumbnail_url: Option<String>,
+    entry_edited_hlc: Option<String>,
     language: Option<String>,
     last_polled_at: Option<DateTime<Utc>>,
     new_episodes_action: NewEpisodesAction,
@@ -86,8 +90,11 @@ struct ExistingPollItemSnapshot {
     content_trimmed_bytes: Option<i64>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct FeedPollMetaDiff {
     should_update_feed_title: bool,
+    should_update_site_url: bool,
+    should_update_feed_thumb: bool,
     feed_config_changed: bool,
     entry_meta_changed: bool,
 }
@@ -98,6 +105,8 @@ impl FeedPollMetaDiff {
         new_title: Option<&str>,
         new_desc: Option<&str>,
         new_lang: Option<&str>,
+        new_site_url: Option<&str>,
+        new_feed_thumb: Option<&str>,
     ) -> Self {
         let should_update_feed_title = existing_meta.is_some_and(|meta| {
             let Some(cand) = new_title else {
@@ -125,15 +134,33 @@ impl FeedPollMetaDiff {
                     .is_some_and(|t| !is_placeholder_feed_title(Some(t), &meta.feed_url))
                 && is_placeholder_feed_title(Some(&meta.entry_title), &meta.feed_url)
         });
+        let should_update_site_url = existing_meta.is_some_and(|meta| {
+            new_site_url.is_some()
+                && meta.site_url.as_deref().map(str::trim).is_none_or(str::is_empty)
+        });
+        let should_update_feed_thumb = existing_meta.is_some_and(|meta| {
+            new_feed_thumb.is_some()
+                && meta.entry_edited_hlc.is_none()
+                && meta.thumbnail_url.as_deref().map(str::trim).is_none_or(str::is_empty)
+        });
         let feed_config_changed = existing_meta.is_some_and(|meta| {
-            should_update_feed_title || (meta.language.is_none() && new_lang.is_some())
+            should_update_feed_title
+                || should_update_site_url
+                || (meta.language.is_none() && new_lang.is_some())
         });
         let entry_meta_changed = existing_meta.is_some_and(|meta| {
             should_update_feed_title
                 || entry_title_diverged_placeholder
+                || should_update_feed_thumb
                 || (meta.summary.is_none() && new_desc.is_some())
         });
-        Self { should_update_feed_title, feed_config_changed, entry_meta_changed }
+        Self {
+            should_update_feed_title,
+            should_update_site_url,
+            should_update_feed_thumb,
+            feed_config_changed,
+            entry_meta_changed,
+        }
     }
 }
 
@@ -280,6 +307,7 @@ impl FeedRepo<'_> {
         Ok(inserted)
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn load_and_update_feed_poll_meta_in_tx<'f>(
         tx: &mut WriteTx<'_>,
         feed_id: &'f str,
@@ -290,9 +318,22 @@ impl FeedRepo<'_> {
         let new_title = batch.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let new_desc = batch.description.as_deref().filter(|s| !s.is_empty());
         let new_lang = batch.language.as_deref().filter(|s| !s.is_empty());
+        let new_site_url = batch
+            .site_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && roche_core::url_guard::is_syncable_public_url(s))
+            .and_then(|s| roche_core::url_guard::parse_public_url(s).ok())
+            .map(String::from);
+        let new_feed_thumb = batch
+            .feed_thumbnail_url
+            .as_deref()
+            .and_then(|raw| roche_core::url_guard::resolve_and_validate_favicon_url(raw, None));
 
         let existing_meta: Option<ExistingFeedPollMeta> = sqlx::query_as(
-            "SELECT fs.feed_url, fs.source_type, fs.feed_title, e.title AS entry_title, e.summary,
+            "SELECT fs.feed_url, fs.site_url, fs.source_type, fs.feed_title,
+                    e.title AS entry_title, e.summary, e.thumbnail_url,
+                    json_extract(e.metadata_json, '$.edited_hlc') AS entry_edited_hlc,
                     fs.language, fs.last_polled_at, fs.new_episodes_action,
                     fs.include_filter, fs.exclude_filter, fs.min_duration_secs
              FROM feed_sources fs
@@ -303,12 +344,20 @@ impl FeedRepo<'_> {
         .fetch_optional(tx.conn())
         .await?;
 
-        let diff = FeedPollMetaDiff::compute(existing_meta.as_ref(), new_title, new_desc, new_lang);
+        let diff = FeedPollMetaDiff::compute(
+            existing_meta.as_ref(),
+            new_title,
+            new_desc,
+            new_lang,
+            new_site_url.as_deref(),
+            new_feed_thumb.as_deref(),
+        );
 
         let feed_hlc_opt = if diff.feed_config_changed { Some(tx.next_hlc().await?) } else { None };
         sqlx::query(
             "UPDATE feed_sources
              SET feed_title = CASE WHEN ? THEN ? ELSE feed_title END,
+                 site_url = CASE WHEN ? THEN ? ELSE site_url END,
                  language = COALESCE(language, ?),
                  last_polled_at = ?,
                  last_polled_by = ?,
@@ -320,6 +369,8 @@ impl FeedRepo<'_> {
         )
         .bind(diff.should_update_feed_title)
         .bind(new_title)
+        .bind(diff.should_update_site_url)
+        .bind(new_site_url.as_deref())
         .bind(new_lang)
         .bind(now)
         .bind(peer_id)
@@ -328,7 +379,7 @@ impl FeedRepo<'_> {
         .execute(tx.conn())
         .await?;
 
-        // Only update the feed's `entries` row when title or summary actually filled in,
+        // Only update the feed's `entries` row when title, summary, or thumbnail actually filled in,
         // avoiding firing `entries_fts_au` (FTS5 delete+reinsert) on every routine poll.
         if diff.entry_meta_changed {
             let entry_hlc = tx.next_hlc().await?;
@@ -336,12 +387,15 @@ impl FeedRepo<'_> {
                 "UPDATE entries
                  SET title = COALESCE((SELECT feed_title FROM feed_sources WHERE collection_id = ?), title),
                      summary = COALESCE(summary, ?),
+                     thumbnail_url = CASE WHEN ? THEN ? ELSE thumbnail_url END,
                      updated_at = ?,
                      hlc = ?
                  WHERE id = ?",
             )
             .bind(feed_id)
             .bind(new_desc)
+            .bind(diff.should_update_feed_thumb)
+            .bind(new_feed_thumb.as_deref())
             .bind(now)
             .bind(&entry_hlc)
             .bind(feed_id)

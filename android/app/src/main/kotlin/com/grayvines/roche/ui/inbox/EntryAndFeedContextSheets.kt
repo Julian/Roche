@@ -153,14 +153,26 @@ private fun ContextSheetHeaderAndTags(
                 Spacer(modifier = Modifier.height(4.dp))
                 val cleanFeedTitle =
                     remember(entry.feedTitle) { stripInlineMathDelimiters(entry.feedTitle) }
-                Text(
-                    text = "$cleanFeedTitle · ${entry.url}",
-                    color = colors.textMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SiteFaviconBadge(
+                        faviconCandidates = entry.faviconCandidates,
+                        domain = entry.displayDomain,
+                        title = cleanFeedTitle,
+                        size = 14.dp,
+                    )
+                    Text(
+                        text = "$cleanFeedTitle · ${entry.url}",
+                        color = colors.textMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
             }
             CompactStarAndArchiveButtons(
                 entry = entry,
@@ -588,8 +600,7 @@ internal fun FeedContextHeaderRow(feed: FeedItem) {
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         SiteFaviconBadge(
-            primaryFaviconUrl = feed.faviconUrl,
-            fallbackFaviconUrl = feed.fallbackFaviconUrl,
+            faviconCandidates = feed.faviconCandidates,
             domain = feed.displayDomain,
             title = cleanFeedTitle,
             feedType = feed.feedType,

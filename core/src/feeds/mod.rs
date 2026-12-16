@@ -1,5 +1,6 @@
 mod arxiv;
 pub(crate) mod date;
+mod favicon;
 mod opml;
 mod podcast;
 mod podcast_filter;
@@ -13,6 +14,9 @@ use anyhow::Result;
 pub use arxiv::{ArxivFeed, ArxivPaper, ArxivParser};
 use chrono::{DateTime, Utc};
 pub use date::parse_feed_date;
+pub use favicon::{
+    extract_html_favicon_urls, is_valid_favicon_response, pick_best_html_favicon_url,
+};
 pub use opml::{OpmlDocument, OpmlExportEntry, export_opml_xml};
 pub use podcast::{
     PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
@@ -549,8 +553,12 @@ fn parse_arxiv_feed_batch(xml: &str, feed_url: Option<&Url>) -> Result<ParsedFee
     })
 }
 
-fn parse_rss_feed_batch(xml: &str, feed_url: Option<&Url>) -> Result<ParsedFeedBatch> {
-    let (feed, raw_items) = RssParser::parse_with_base(xml, feed_url)?;
+fn parse_rss_feed_batch(
+    xml: &str,
+    feed_url: Option<&Url>,
+    is_podcast: bool,
+) -> Result<ParsedFeedBatch> {
+    let (feed, raw_items) = RssParser::parse_with_options(xml, feed_url, is_podcast)?;
     let items = raw_items
         .into_iter()
         .map(|item| {
@@ -607,7 +615,7 @@ pub fn parse_feed_xml(
     if feed_type == FeedType::Arxiv || http_feed_url.is_some_and(|u| is_arxiv_host(u.host_str())) {
         return parse_arxiv_feed_batch(xml, feed_url);
     }
-    parse_rss_feed_batch(xml, feed_url)
+    parse_rss_feed_batch(xml, feed_url, feed_type == FeedType::Podcast)
 }
 
 #[cfg(test)]

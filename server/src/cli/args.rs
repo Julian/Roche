@@ -634,11 +634,11 @@ pub enum FeedCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Fetch and store missing channel avatars for subscribed YouTube channels
+    /// Fetch and store missing icons and channel avatars for subscribed feeds
     RefreshAvatars {
-        /// Optional feed UUID, unique ID prefix, exact URL, or title (refreshes all YouTube channels when omitted)
+        /// Optional feed UUID, unique ID prefix, exact URL, or title (refreshes all feeds when omitted)
         target: Option<String>,
-        /// Re-fetch and overwrite existing channel avatars
+        /// Re-fetch and overwrite existing feed icons and channel avatars
         #[arg(long)]
         force: bool,
         /// Emit machine-readable JSON output

@@ -26,6 +26,7 @@ import com.grayvines.roche.core.normalizePlainText
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.normalizeTitleText
 import com.grayvines.roche.core.parseDurationToSecondsLong
+import com.grayvines.roche.core.resolveAndValidateFaviconUrl
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.sanitizeHttpUrl
 import com.grayvines.roche.core.sanitizePublicHttpUrl
@@ -247,6 +248,13 @@ private fun normalizeIncomingSyncTitle(
     return normalized.ifEmpty { rawTitle }
 }
 
+internal fun sanitizeIncomingSyncThumbnailUrl(rec: SyncEntryRecordDto): String? =
+    if (rec.feedSource != null) {
+        rec.thumbnailUrl?.let { resolveAndValidateFaviconUrl(it) }
+    } else {
+        sanitizeHttpUrl(rec.thumbnailUrl)
+    }
+
 private fun normalizeIncomingSyncSummary(rawSummary: String?): String? =
     rawSummary
         ?.let(::normalizePlainParagraphs)
@@ -286,7 +294,7 @@ private fun buildNewEntryOutcome(
             publishedAt = clampedPublishedAt,
             releaseYear = effectiveYear,
             summary = normalizeIncomingSyncSummary(rec.summary),
-            thumbnailUrl = sanitizeHttpUrl(rec.thumbnailUrl),
+            thumbnailUrl = sanitizeIncomingSyncThumbnailUrl(rec),
             metadataJson =
                 mergeEntryMetadataJson(
                     EMPTY_JSON_OBJECT,
@@ -419,7 +427,7 @@ private fun buildIncomingBibliographicSnapshot(
         publishedAt = rec.publishedAt?.trim()?.takeIf { it.isNotEmpty() },
         releaseYear = rec.releaseYear,
         summary = normalizeIncomingSyncSummary(rec.summary),
-        thumbnailUrl = sanitizeHttpUrl(rec.thumbnailUrl),
+        thumbnailUrl = sanitizeIncomingSyncThumbnailUrl(rec),
         editedHlc = incomingEditedHlc,
         hlc = entryHlc,
     )

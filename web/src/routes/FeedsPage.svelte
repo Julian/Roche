@@ -520,7 +520,13 @@
           {@const title = feedLabel(feed)}
           <li class="feed-card" class:is-paused={!feed.is_active}>
             <div class="feed-card-top">
-              <FeedFavicon {title} url={feed.url} imageUrl={feed.thumbnail_url} size="lg" />
+              <FeedFavicon
+                {title}
+                siteUrl={feed.site_url}
+                url={feed.url}
+                imageUrl={feed.thumbnail_url}
+                size="lg"
+              />
               <div class="feed-card-body">
                 <div class="feed-title-line">
                   <a

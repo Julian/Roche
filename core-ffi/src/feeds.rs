@@ -11,7 +11,7 @@ use roche_core::{
         backfill_podcast_metadata_json_with_progress, build_youtube_browse_continuation_url,
         build_youtube_browse_post_body, clean_non_placeholder_title, decode_html_entities,
         discover_feed_metadata, export_opml_xml, extract_feed_candidates_from_html,
-        extract_innertube_api_key, extract_innertube_client_version,
+        extract_html_favicon_urls, extract_innertube_api_key, extract_innertube_client_version,
         extract_podcast_metadata_from_value, extract_youtube_html_channel_avatar,
         extract_youtube_html_channel_title, extract_youtube_video_duration_secs,
         extract_yt_initial_data_json, format_plain_description_to_html, is_placeholder_feed_title,
@@ -210,6 +210,7 @@ pub struct FfiOpmlOutline {
     pub feed_type: String,
     pub xml_url: String,
     pub title: Option<String>,
+    pub html_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -224,6 +225,8 @@ pub struct FfiOpmlExportEntry {
 pub struct FfiDiscoveredFeedMetadata {
     pub candidates: Vec<String>,
     pub page_title: Option<String>,
+    pub site_favicon_url: Option<String>,
+    pub site_favicon_urls: Vec<String>,
     pub youtube_channel_id: Option<String>,
     pub youtube_channel_title: Option<String>,
     pub youtube_channel_avatar_url: Option<String>,
@@ -234,6 +237,8 @@ impl From<DiscoveredFeedMetadata> for FfiDiscoveredFeedMetadata {
         Self {
             candidates: meta.candidates.into_iter().map(String::from).collect(),
             page_title: meta.page_title,
+            site_favicon_url: meta.site_favicon_url,
+            site_favicon_urls: meta.site_favicon_urls,
             youtube_channel_id: meta.youtube_channel_id,
             youtube_channel_title: meta.youtube_channel_title,
             youtube_channel_avatar_url: meta
@@ -450,6 +455,7 @@ pub fn opml_parse_document(opml_xml: String) -> Result<Vec<FfiOpmlOutline>, FfiF
             feed_type: o.feed_type.as_str().to_owned(),
             xml_url: o.xml_url.into(),
             title: o.title,
+            html_url: o.html_url,
         })
         .collect();
     Ok(outlines)
@@ -511,6 +517,12 @@ pub fn youtube_extract_html_channel_avatar(raw_html: String, page_url: String) -
 #[must_use]
 pub fn feed_extract_candidates_from_html(raw_html: String, base_url: String) -> Vec<String> {
     extract_feed_candidates_from_html(&raw_html, &base_url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn feed_extract_html_favicon_urls(html: String, page_url: String) -> Vec<String> {
+    extract_html_favicon_urls(&html, &page_url)
 }
 
 #[uniffi::export]
@@ -743,6 +755,7 @@ mod tests {
         let parsed = opml_parse_document(exported).unwrap();
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].feed_type, "podcast");
+        assert_eq!(parsed[0].html_url.as_deref(), Some("https://shows.example.com/"));
     }
 
     #[test]
@@ -772,11 +785,34 @@ mod tests {
     fn test_feed_discover_metadata_and_show_notes_chapters_ffi() {
         let blog_html = r#"<html><head>
             <title>Systems Notes</title>
+            <link rel="icon" type="image/svg+xml" href="/mark.svg">
+            <link rel="apple-touch-icon" sizes="180x180" href="/apple-180.png">
             <link rel="alternate" type="application/rss+xml" href="/index.xml">
         </head><body></body></html>"#;
         let meta =
             feed_discover_metadata(blog_html.to_owned(), "https://systems.example.com".to_owned());
         assert_eq!(meta.page_title.as_deref(), Some("Systems Notes"));
+        assert_eq!(
+            meta.site_favicon_url.as_deref(),
+            Some("https://systems.example.com/apple-180.png")
+        );
+        assert_eq!(
+            meta.site_favicon_urls,
+            vec![
+                "https://systems.example.com/apple-180.png",
+                "https://systems.example.com/mark.svg",
+            ]
+        );
+        assert_eq!(
+            feed_extract_html_favicon_urls(
+                blog_html.to_owned(),
+                "https://systems.example.com".to_owned(),
+            ),
+            vec![
+                "https://systems.example.com/apple-180.png",
+                "https://systems.example.com/mark.svg",
+            ]
+        );
         assert_eq!(
             meta.candidates.first().map(String::as_str),
             Some("https://systems.example.com/index.xml")

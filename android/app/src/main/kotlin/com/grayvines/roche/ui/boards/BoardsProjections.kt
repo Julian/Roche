@@ -16,6 +16,7 @@ import com.grayvines.roche.data.boards.entryDedupRank
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.inferContentType
@@ -81,6 +82,7 @@ private data class EphemeralDedupSets(
     val entryIdByCanonUrl: Map<String, String>,
     val entryIdByArxiv: Map<String, String>,
     val entriesById: Map<String, InboxEntry>,
+    val feedsById: Map<String, FeedItem>,
     val starredIds: Set<String>,
     val inQueueIds: Set<String>,
     val finishedIds: Set<String>,
@@ -216,6 +218,7 @@ private fun buildEphemeralDedupSets(snapshot: RepositorySnapshot): EphemeralDedu
         entryIdByCanonUrl = byCanonUrl,
         entryIdByArxiv = byArxiv,
         entriesById = entriesById,
+        feedsById = snapshot.feeds.associateBy { it.id },
         starredIds = starredIds,
         inQueueIds = snapshot.catalog.wantEntryIds,
         finishedIds = finishedIds,
@@ -260,23 +263,48 @@ private fun reconcileSingleEphemeralItem(
     val linkedEntry = resolvedLinkedId?.let { dedup.entriesById[it] }
     val isFinished = resolveEphemeralFinished(linkedEntry, resolvedLinkedId, item, dedup)
     val linkedFeedId = linkedEntry?.feedId ?: item.linkedFeedId
+    val linkedFeed = linkedFeedId?.let { dedup.feedsById[it] }
     val linkedInboxState = resolveEntryInboxState(linkedEntry) ?: item.linkedInboxState
-    return item.copy(
-        seenAt = state?.seenAt ?: item.seenAt,
-        dismissedAt = if (state != null) state.dismissedAt else item.dismissedAt,
-        linkedEntryId = resolvedLinkedId,
-        isStarred =
-            resolvedLinkedId in dedup.starredIds || resolvedLinkedId == null && item.isStarred,
-        isInQueue =
-            resolvedLinkedId in dedup.inQueueIds || resolvedLinkedId == null && item.isInQueue,
-        isFinished = isFinished,
-        linkedFeedId = linkedFeedId,
-        linkedFeedTitle = resolveLinkedFeedTitle(linkedEntry, item),
-        linkedInboxState = linkedInboxState,
-        linkedReadProgress = linkedEntry?.readProgress ?: item.linkedReadProgress,
-        isDismissedInFeed = isEphemeralDismissedInFeed(linkedFeedId, linkedInboxState, isFinished),
+    return applyLinkedFeedMeta(
+        item =
+            item.copy(
+                seenAt = state?.seenAt ?: item.seenAt,
+                dismissedAt = if (state != null) state.dismissedAt else item.dismissedAt,
+                linkedEntryId = resolvedLinkedId,
+                isStarred =
+                    resolvedLinkedId in dedup.starredIds ||
+                        resolvedLinkedId == null && item.isStarred,
+                isInQueue =
+                    resolvedLinkedId in dedup.inQueueIds ||
+                        resolvedLinkedId == null && item.isInQueue,
+                isFinished = isFinished,
+                linkedFeedId = linkedFeedId,
+                linkedFeedTitle = resolveLinkedFeedTitle(linkedEntry, item),
+                linkedInboxState = linkedInboxState,
+                linkedReadProgress = linkedEntry?.readProgress ?: item.linkedReadProgress,
+                isDismissedInFeed =
+                    isEphemeralDismissedInFeed(linkedFeedId, linkedInboxState, isFinished),
+            ),
+        linkedFeed = linkedFeed,
+        linkedEntry = linkedEntry,
     )
 }
+
+private fun applyLinkedFeedMeta(
+    item: BoardItemView,
+    linkedFeed: FeedItem?,
+    linkedEntry: InboxEntry?,
+): BoardItemView =
+    item.copy(
+        linkedFeedThumbnailUrl =
+            linkedFeed?.thumbnailUrl
+                ?: linkedEntry?.feedThumbnailUrl
+                ?: item.linkedFeedThumbnailUrl,
+        linkedFeedSiteUrl =
+            linkedFeed?.siteUrl ?: linkedEntry?.feedSiteUrl ?: item.linkedFeedSiteUrl,
+        linkedFeedUrl = linkedFeed?.url ?: linkedEntry?.feedUrl ?: item.linkedFeedUrl,
+        linkedFeedType = linkedFeed?.feedType ?: item.linkedFeedType,
+    )
 
 private fun resolveEphemeralFinished(
     linkedEntry: InboxEntry?,

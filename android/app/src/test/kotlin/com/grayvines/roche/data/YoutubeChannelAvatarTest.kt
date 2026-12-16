@@ -32,19 +32,33 @@ class YoutubeChannelAvatarTest {
         val withAvatar =
             sampleFeedItem(thumbnailUrl = "  https://yt3.googleusercontent.com/chan=s900  ")
         assertEquals("https://yt3.googleusercontent.com/chan=s900", withAvatar.faviconUrl)
-        assertEquals("https://www.youtube.com/apple-touch-icon.png", withAvatar.fallbackFaviconUrl)
+        assertEquals("https://www.youtube.com/favicon.ico", withAvatar.fallbackFaviconUrl)
+        assertEquals(
+            listOf(
+                "https://yt3.googleusercontent.com/chan=s900",
+                "https://www.youtube.com/favicon.ico",
+                "https://www.youtube.com/apple-touch-icon.png",
+                "https://icons.duckduckgo.com/ip3/youtube.com.ico",
+            ),
+            withAvatar.faviconCandidates,
+        )
 
         val upperScheme = sampleFeedItem(thumbnailUrl = "HTTPS://yt3.googleusercontent.com/cap")
-        assertEquals("HTTPS://yt3.googleusercontent.com/cap", upperScheme.faviconUrl)
-        assertEquals("https://www.youtube.com/apple-touch-icon.png", upperScheme.fallbackFaviconUrl)
+        assertEquals("https://yt3.googleusercontent.com/cap", upperScheme.faviconUrl)
+        assertEquals("https://www.youtube.com/favicon.ico", upperScheme.fallbackFaviconUrl)
 
         for (unsafe in
             listOf(null, "", "   ", "http://yt3.googleusercontent.com/a", "javascript:1")) {
             val feed = sampleFeedItem(thumbnailUrl = unsafe)
-            assertEquals("https://www.youtube.com/apple-touch-icon.png", feed.faviconUrl)
+            assertEquals("https://www.youtube.com/favicon.ico", feed.faviconUrl)
+            assertEquals("https://www.youtube.com/apple-touch-icon.png", feed.fallbackFaviconUrl)
             assertEquals(
-                "https://icons.duckduckgo.com/ip3/youtube.com.ico",
-                feed.fallbackFaviconUrl,
+                listOf(
+                    "https://www.youtube.com/favicon.ico",
+                    "https://www.youtube.com/apple-touch-icon.png",
+                    "https://icons.duckduckgo.com/ip3/youtube.com.ico",
+                ),
+                feed.faviconCandidates,
             )
         }
     }
@@ -54,15 +68,20 @@ class YoutubeChannelAvatarTest {
         val withAvatar =
             sampleInboxEntry(feedThumbnailUrl = "https://yt3.googleusercontent.com/chan=s900")
         assertEquals("https://yt3.googleusercontent.com/chan=s900", withAvatar.faviconUrl)
-        assertEquals("https://www.youtube.com/apple-touch-icon.png", withAvatar.fallbackFaviconUrl)
+        assertEquals("https://www.youtube.com/favicon.ico", withAvatar.fallbackFaviconUrl)
 
         for (unsafe in
             listOf(null, "", "  ", "http://yt3.googleusercontent.com/a", "data:image/png")) {
             val entry = sampleInboxEntry(feedThumbnailUrl = unsafe)
-            assertEquals("https://www.youtube.com/apple-touch-icon.png", entry.faviconUrl)
+            assertEquals("https://www.youtube.com/favicon.ico", entry.faviconUrl)
+            assertEquals("https://www.youtube.com/apple-touch-icon.png", entry.fallbackFaviconUrl)
             assertEquals(
-                "https://icons.duckduckgo.com/ip3/youtube.com.ico",
-                entry.fallbackFaviconUrl,
+                listOf(
+                    "https://www.youtube.com/favicon.ico",
+                    "https://www.youtube.com/apple-touch-icon.png",
+                    "https://icons.duckduckgo.com/ip3/youtube.com.ico",
+                ),
+                entry.faviconCandidates,
             )
         }
     }

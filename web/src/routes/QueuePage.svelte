@@ -34,6 +34,7 @@
   } from '../lib/utils/queueState';
   import AudioQueueList from '../components/AudioQueueList.svelte';
   import CreatorLinks from '../components/CreatorLinks.svelte';
+  import FeedFavicon from '../components/FeedFavicon.svelte';
   import Icons from '../components/Icons.svelte';
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
   import ItemRow from '../components/ItemRow.svelte';
@@ -606,6 +607,7 @@
                   <ItemRow
                     item={row.item}
                     titleHtml={data.title_html[row.item.id]}
+                    feedThumbnailUrl={row.item.feed_thumbnail_url}
                     returnTo={router.fullPath}
                     showProgress
                     showExcerpt={false}
@@ -723,6 +725,14 @@
                 }}
                 {@const videoDuration = opensExternally ? formatClockDuration(durationSeconds) : null}
                 {@const host = extractDisplayHost(row.entry.url)}
+                {@const showHostFavicon = Boolean(
+                  host &&
+                    (isReader ||
+                      row.entry.kind === 'article' ||
+                      row.entry.kind === 'paper' ||
+                      row.entry.kind === 'podcast_episode' ||
+                      row.entry.kind === 'video'),
+                )}
                 {@const queuedTime = formatQueuedRelativeTime(row.added_at ?? row.entry.created_at)}
                 {@const publishedLabel =
                   formatShortDate(row.entry.published_at) ||
@@ -779,7 +789,18 @@
                           <span>{videoDuration}</span>
                         {/if}
                         {#if host}
-                          <span>{host}</span>
+                          {#if showHostFavicon}
+                            <span class="queue-host-source">
+                              <FeedFavicon
+                                title={host}
+                                url={row.entry.url}
+                                size="sm"
+                              />
+                              <span>{host}</span>
+                            </span>
+                          {:else}
+                            <span>{host}</span>
+                          {/if}
                         {/if}
                         <span>{entryKindLabel(row.entry.kind)}</span>
                         {#if queuedTime && (sort === 'priority' || (sort === 'published_desc' && publishedLabel))}
@@ -1061,6 +1082,12 @@
   .queue-added-time {
     color: var(--ink-soft);
     font-variant-numeric: lining-nums tabular-nums;
+  }
+
+  .queue-host-source {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
   }
 
   .queue-meta-link {

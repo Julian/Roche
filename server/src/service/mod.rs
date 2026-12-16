@@ -79,7 +79,8 @@ use crate::{
     },
     domain::EntryKind,
     ingest::{
-        DynFeedFetcher, FeedFetcher as _, FeedPollLocks, MAX_CONCURRENT_POLLS, MediaIngestContext,
+        DynFeedFetcher, FaviconDiscoveryCooldown, FeedFetcher as _, FeedPollLocks,
+        MAX_CONCURRENT_POLLS, MediaIngestContext,
     },
     media::{MediaStore, ytdlp::DynVideoDownloader},
 };
@@ -100,6 +101,7 @@ pub enum ArticleSnapshotError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "source", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum InProgressRow {
     Item {
         item: Item,
@@ -204,6 +206,7 @@ pub struct RocheService {
     poll_semaphore: Arc<Semaphore>,
     active_refreshes: Arc<AtomicUsize>,
     feed_poll_locks: FeedPollLocks,
+    favicon_cooldown: FaviconDiscoveryCooldown,
     board_reader_cache: BoardReaderCache,
     task_tracker: TaskTracker,
     ep_cache: EpScoreCache,
@@ -231,6 +234,7 @@ impl RocheService {
             poll_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_POLLS)),
             active_refreshes: Arc::new(AtomicUsize::new(0)),
             feed_poll_locks: FeedPollLocks::new(),
+            favicon_cooldown: FaviconDiscoveryCooldown::new(),
             board_reader_cache: BoardReaderCache::new(),
             task_tracker: TaskTracker::new(),
             ep_cache: EpScoreCache::new(),

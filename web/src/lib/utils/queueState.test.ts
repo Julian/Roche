@@ -61,6 +61,8 @@ function makeInProgressItem(id: string): InProgressRow {
     feed_id: 'feed-1',
     feed_title: 'Feed',
     feed_url: 'https://example.org/rss',
+    feed_site_url: null,
+    feed_thumbnail_url: null,
     url: `https://example.org/${id}`,
     title: `Item ${id}`,
     author: 'Writer',

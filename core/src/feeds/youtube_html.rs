@@ -38,12 +38,14 @@ const COMMON_FEED_PATHS: [&str; 6] =
 const SERVER_FALLBACK_FEED_PATHS: [&str; 6] =
     ["/feed.xml", "/rss.xml", "/atom.xml", "/index.xml", "/feed", "/rss"];
 
-/// Discovered RSS/Atom/`YouTube` feed candidates, clean page title, and optional `YouTube`
-/// channel metadata from an HTML document.
+/// Discovered RSS/Atom/`YouTube` feed candidates, clean page title, site favicon URL, and
+/// optional `YouTube` channel metadata from an HTML document.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DiscoveredFeedMetadata {
     pub candidates: Vec<Url>,
     pub page_title: Option<String>,
+    pub site_favicon_url: Option<String>,
+    pub site_favicon_urls: Vec<String>,
     pub youtube_channel_id: Option<String>,
     pub youtube_channel_title: Option<String>,
     pub youtube_channel_avatar_url: Option<String>,
@@ -257,10 +259,14 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
         tags.citation_title.or(tags.raw_og_title).or(tags.html_title),
         if is_yt && !is_yt_video && !is_yt_playlist { tags.og_image_thumbnail } else { None },
     );
+    let site_favicon_urls = super::favicon::rank_favicon_candidates(tags.favicon_candidates);
+    let site_favicon_url = site_favicon_urls.first().cloned();
 
     DiscoveredFeedMetadata {
         candidates: out,
         page_title,
+        site_favicon_url,
+        site_favicon_urls,
         youtube_channel_id,
         youtube_channel_title,
         youtube_channel_avatar_url,
@@ -624,12 +630,14 @@ struct DiscoveryTags {
     meta_name_title: Option<String>,
     author_link_name: Option<String>,
     any_link_name: Option<String>,
+    favicon_candidates: Vec<super::favicon::RawFaviconCandidate>,
 }
 
 struct DiscoveryWalkState {
     effective_base: Option<Url>,
     is_yt_base: bool,
     saw_base_href: bool,
+    favicon_order: usize,
     tags: DiscoveryTags,
 }
 
@@ -639,6 +647,7 @@ fn collect_discovery_tags(raw_html: &str, base_url: Option<&Url>) -> DiscoveryTa
         effective_base: base_url.cloned(),
         is_yt_base: base_url.is_some_and(|u| is_youtube_host(u.host_str())),
         saw_base_href: false,
+        favicon_order: 0,
         tags: DiscoveryTags::default(),
     };
     walk_discovery_nodes(&doc.nodes, false, &mut state);
@@ -669,14 +678,23 @@ fn walk_discovery_nodes(nodes: &[DomNode], inside_author: bool, state: &mut Disc
                     && let Some(href) = el.attr("href")
                 {
                     state.saw_base_href = true;
-                    if let Some(resolved) = resolve_html_url(href, state.effective_base.as_ref())
-                        && validate_public_url(&resolved).is_ok()
-                    {
+                    if let Some(resolved) = super::favicon::resolve_public_base_href(
+                        href,
+                        state.effective_base.as_ref(),
+                    ) {
                         state.effective_base = Some(resolved);
                     }
                 }
             }
             "link" => {
+                let fav_order = state.favicon_order;
+                state.favicon_order += 1;
+                super::favicon::collect_link_favicon_candidate(
+                    el,
+                    state.effective_base.as_ref(),
+                    fav_order,
+                    &mut state.tags.favicon_candidates,
+                );
                 handle_link_element(
                     el,
                     state.effective_base.as_ref(),
@@ -686,6 +704,14 @@ fn walk_discovery_nodes(nodes: &[DomNode], inside_author: bool, state: &mut Disc
                 );
             }
             "meta" => {
+                let fav_order = state.favicon_order;
+                state.favicon_order += 1;
+                super::favicon::collect_meta_favicon_candidate(
+                    el,
+                    state.effective_base.as_ref(),
+                    fav_order,
+                    &mut state.tags.favicon_candidates,
+                );
                 handle_meta_element(el, state.effective_base.as_ref(), &mut state.tags);
             }
             "a" => {

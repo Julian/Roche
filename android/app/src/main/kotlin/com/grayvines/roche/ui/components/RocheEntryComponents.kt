@@ -35,6 +35,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.isHttpsUrl
+import com.grayvines.roche.core.isNonThumbnailUrl
+import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.InboxEntry
@@ -122,8 +125,7 @@ private fun EntrySourceLeadingCluster(
             showStarDot = showStarDot,
         )
         SiteFaviconBadge(
-            primaryFaviconUrl = entry.faviconUrl,
-            fallbackFaviconUrl = entry.fallbackFaviconUrl,
+            faviconCandidates = entry.faviconCandidates,
             domain = entry.displayDomain,
             title = cleanFeedTitle,
             size = faviconSize,
@@ -242,6 +244,15 @@ private fun EntryUnreadDot(testTag: String?) {
     Box(modifier = dotMod)
 }
 
+internal fun resolvePodcastArtworkFallbackUrl(entry: InboxEntry): String? =
+    entry.effectiveThumbnailUrl
+        ?: entry.feedThumbnailUrl?.trim()?.takeIf {
+            entry.isPodcastEpisode &&
+                isHttpsUrl(it) &&
+                isSyncablePublicUrl(it) &&
+                !isNonThumbnailUrl(it)
+        }
+
 @Composable
 internal fun PodcastArtworkBox(
     entry: InboxEntry,
@@ -260,7 +271,7 @@ internal fun PodcastArtworkBox(
     val episodeBitmap =
         rememberEntryThumbnailBitmap(
             primaryKey = entry.thumbnailMediaId,
-            fallbackKey = entry.effectiveThumbnailUrl ?: entry.faviconUrl,
+            fallbackKey = resolvePodcastArtworkFallbackUrl(entry),
         )
     val bitmap = overrideBitmap ?: episodeBitmap
     Box(

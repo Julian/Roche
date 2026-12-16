@@ -919,7 +919,7 @@ async fn run_feeds_refresh_avatars(
 
     let report = service
         .feeds()
-        .refresh_youtube_avatars(feed_id.as_deref(), force, |done, total, outcome| {
+        .refresh_avatars(feed_id.as_deref(), force, |done, total, outcome| {
             if !json {
                 print_avatar_refresh_progress(done, total, outcome);
             }
@@ -929,13 +929,13 @@ async fn run_feeds_refresh_avatars(
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else if report.results.is_empty() {
-        println!("No YouTube feeds found.");
+        println!("No feeds found.");
     } else {
         println!("{}", format_avatar_refresh_summary(&report));
     }
 
     if report.failed > 0 {
-        anyhow::bail!("{} channel avatar refresh(es) failed", report.failed);
+        anyhow::bail!("{} feed icon refresh(es) failed", report.failed);
     }
     Ok(())
 }
@@ -943,9 +943,9 @@ async fn run_feeds_refresh_avatars(
 fn print_avatar_refresh_progress(done: usize, total: usize, outcome: &FeedAvatarRefreshOutcome) {
     let safe_title = sanitize_terminal_text(&outcome.title);
     match outcome.status {
-        "updated" => eprintln!("  [{done}/{total}] Updated avatar: {safe_title}"),
-        "already_set" => eprintln!("  [{done}/{total}] Unchanged avatar: {safe_title}"),
-        "not_found" => eprintln!("  [{done}/{total}] No avatar found: {safe_title}"),
+        "updated" => eprintln!("  [{done}/{total}] Updated icon: {safe_title}"),
+        "already_set" => eprintln!("  [{done}/{total}] Unchanged icon: {safe_title}"),
+        "not_found" => eprintln!("  [{done}/{total}] No icon found: {safe_title}"),
         _ => {
             let err_msg =
                 sanitize_terminal_text(outcome.error.as_deref().unwrap_or("unknown error"));
@@ -963,7 +963,7 @@ fn format_avatar_refresh_summary(report: &FeedAvatarRefreshReport) -> String {
     if report.skipped_non_channel > 0 {
         details.push(format!("{} non-channel skipped", report.skipped_non_channel));
     }
-    format!("Updated {} channel avatar(s) ({})", report.updated, details.join(", "))
+    format!("Updated {} feed icon(s) ({})", report.updated, details.join(", "))
 }
 
 async fn run_feeds_remove(service: &RocheService, target: &str) -> anyhow::Result<()> {

@@ -263,6 +263,14 @@ fn sanitize_sync_feed_source(
         Ok((resolved_type, validated_url)) => {
             fs.source_type = resolved_type;
             fs.feed_url = validated_url.to_string();
+            let had_site_url = fs.site_url.as_deref().is_some_and(|s| !s.trim().is_empty());
+            fs.site_url = sanitize_sync_media_url(fs.site_url.as_deref());
+            if had_site_url && fs.site_url.is_none() {
+                tracing::warn!(
+                    id = %entry_id,
+                    "Clearing invalid or disallowed site_url on synced feed in peer_sync"
+                );
+            }
             true
         }
         Err(err) => {
@@ -286,6 +294,13 @@ fn sanitize_sync_entry_urls(
             return false;
         }
         sanitize_sync_entry_identifiers(&mut entry.identifiers);
+        if entry.thumbnail_url.as_deref().is_some_and(|u| u.trim().len() > MAX_SYNC_URL_LEN) {
+            tracing::warn!(
+                id = %entry.id,
+                "Clearing oversized thumbnail_url on synced feed in peer_sync"
+            );
+            entry.thumbnail_url = None;
+        }
         return true;
     }
 
@@ -397,20 +412,25 @@ pub fn prepare_sync_entry(mut rec: SyncEntryRecord) -> PreparedSyncEntry {
             .filter(|s| !s.is_empty())
     };
 
-    let clean_thumb = rec
-        .thumbnail_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|u| {
-            HtmlSanitizer::resolve_and_validate_thumbnail_url(u, parsed_url.as_ref())
-                .or_else(|| parse_public_url(u).ok().map(String::from))
-        })
-        .or_else(|| {
-            clean_html.as_deref().and_then(|h| {
-                HtmlSanitizer::extract_first_image_url_with_base(h, parsed_url.as_ref())
+    let clean_thumb = if rec.feed_source.is_some() {
+        rec.thumbnail_url
+            .as_deref()
+            .and_then(|u| roche_core::url_guard::resolve_and_validate_favicon_url(u, None))
+    } else {
+        rec.thumbnail_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|u| {
+                HtmlSanitizer::resolve_and_validate_thumbnail_url(u, parsed_url.as_ref())
+                    .or_else(|| parse_public_url(u).ok().map(String::from))
             })
-        });
+            .or_else(|| {
+                clean_html.as_deref().and_then(|h| {
+                    HtmlSanitizer::extract_first_image_url_with_base(h, parsed_url.as_ref())
+                })
+            })
+    };
 
     PreparedSyncEntry::from_sanitized_fields(
         rec,

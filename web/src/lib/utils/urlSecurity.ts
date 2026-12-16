@@ -321,10 +321,262 @@ export function isPublicFaviconHost(rawUrl: string | null | undefined): string |
     }
     const domain = normalizePublicDomainHost(host);
     if (!domain || domain.endsWith('.arpa')) return null;
+    if (domain.startsWith('www.')) {
+      const stripped = domain.slice(4);
+      if (stripped.includes('.')) return stripped;
+    }
     return domain;
   } catch {
     return null;
   }
+}
+
+const FEED_PROXY_HOSTS = new Set([
+  'feeds.feedburner.com',
+  'feeds2.feedburner.com',
+  'feedproxy.google.com',
+  'feedburner.google.com',
+  'feeds.megaphone.fm',
+  'feeds.simplecast.com',
+  'feeds.transistor.fm',
+  'anchor.fm',
+  'feeds.acast.com',
+  'rss.acast.com',
+  'feeds.buzzsprout.com',
+  'rss.buzzsprout.com',
+  'feeds.captivate.fm',
+  'feeds.libsyn.com',
+  'feeds.fireside.fm',
+  'feeds.redcircle.com',
+  'feeds.soundcloud.com',
+  'feeds.podbean.com',
+  'feed.podbean.com',
+  'feeds.spreaker.com',
+  'rss.art19.com',
+  'omnycontent.com',
+]);
+
+/**
+ * Mirrors Rust `core::url_guard::is_feed_proxy_host`: identifies third-party feed-hosting or
+ * feed-proxy domains whose origin favicon represents the hosting platform rather than the publisher.
+ */
+export function isFeedProxyHost(host: string | null | undefined): boolean {
+  if (!host) return false;
+  const normalized = host.trim().replace(/\.+$/, '').toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized === 'feedburner.com' ||
+    normalized.endsWith('.feedburner.com') ||
+    normalized.endsWith('.omnycontent.com') ||
+    FEED_PROXY_HOSTS.has(normalized)
+  );
+}
+
+const FAVICON_NOISE_FULL_MARKERS = [
+  '/images/core/emoji/',
+  '/wp-includes/images/smilies/',
+  '/wpcom-smileys/',
+  'twemoji.maxcdn.com/',
+  '/twemoji/',
+  'twemoji',
+  'feeds.feedburner.com/~',
+  '/spacer.gif',
+  '/blank.gif',
+  '/1x1.gif',
+  '/pixel.gif',
+];
+
+const FAVICON_NOISE_PATH_MARKERS = [
+  '/1x1.',
+  '/1x1/',
+  '/spacer.',
+  '/blank.gif',
+  '/blank.png',
+  '/pixel.gif',
+  '/pixel.png',
+];
+
+function isFaviconNoiseUrl(u: URL): boolean {
+  const fullLower = u.href.toLowerCase();
+  if (FAVICON_NOISE_FULL_MARKERS.some((marker) => fullLower.includes(marker))) {
+    return true;
+  }
+  const pathLower = u.pathname.toLowerCase();
+  return FAVICON_NOISE_PATH_MARKERS.some((marker) => pathLower.includes(marker));
+}
+
+/**
+ * Returns `true` when `rawUrl`'s path ends with `.svg` or `.svgz` (ASCII case-insensitive),
+ * ignoring any query string or fragment (mirrors Rust `core::url_guard::is_svg_favicon_url`).
+ */
+export function isSvgFaviconUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  let pathPart: string;
+  try {
+    pathPart = new URL(trimmed).pathname;
+  } catch {
+    pathPart = trimmed.split('#', 1)[0]?.split('?', 1)[0] ?? '';
+  }
+  const lower = pathPart.toLowerCase();
+  return lower.endsWith('.svg') || lower.endsWith('.svgz');
+}
+
+/** Returns true when a URL's path ends with a small favicon/vector icon extension (`.ico`, `.svg`, `.svgz`). */
+export function isIconAssetUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return false;
+  if (isSvgFaviconUrl(rawUrl)) return true;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  let pathPart: string;
+  try {
+    pathPart = new URL(trimmed).pathname;
+  } catch {
+    pathPart = trimmed.split('#', 1)[0]?.split('?', 1)[0] ?? '';
+  }
+  return pathPart.toLowerCase().endsWith('.ico');
+}
+
+export interface FaviconCandidateInput {
+  imageUrl?: string | null;
+  siteUrl?: string | null;
+  url?: string | null;
+  itemUrl?: string | null;
+  /** Prefer HTTPS when upgrading default-port HTTP origins/icons (defaults to `window.location.protocol === 'https:'`). */
+  preferHttps?: boolean;
+}
+
+function isHttpsOriginEnvironment(): boolean {
+  return typeof window !== 'undefined' && window.location?.protocol === 'https:';
+}
+
+function buildFaviconOrigin(u: URL, preferHttps: boolean): string | null {
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host) return null;
+  const port = u.port;
+  if (u.protocol === 'https:') {
+    // Only omit default HTTPS port 443; preserve explicit non-default ports like https://host:80/.
+    return port && port !== '443' ? `https://${host}:${port}` : `https://${host}`;
+  }
+  if (u.protocol === 'http:') {
+    if (preferHttps) {
+      // Strip default HTTP port 80 when upgrading http:// -> https://.
+      if (!port || port === '80') {
+        return `https://${host}`;
+      }
+      return null;
+    }
+    return port && port !== '80' ? `http://${host}:${port}` : `http://${host}`;
+  }
+  return null;
+}
+
+/**
+ * Builds a deduplicated, ordered list of safe public HTTP(S) favicon candidate URLs:
+ * 1. Validated stored `imageUrl` (public non-IP HTTP(S), allowed port, non-noise; default-port HTTP
+ *    upgraded to HTTPS when running on an HTTPS origin).
+ * 2. Primary origin candidates (`{origin}/favicon.ico`, `{origin}/apple-touch-icon.png`) using the
+ *    first non-proxy public domain from `siteUrl`, `itemUrl`, then `url` that yields a valid origin
+ *    (falling back to a proxy origin only when no non-proxy source exists).
+ * 3. DuckDuckGo fallback `https://icons.duckduckgo.com/ip3/{cleanHost}.ico` for distinct non-proxy
+ *    public hosts (or the proxy host only if no non-proxy host exists).
+ *
+ * Enforces `isPublicFaviconHost` and `safePublicHttpHref` so private, loopback, tailnet, and raw
+ * IP origins never generate external favicon requests.
+ */
+export function resolveFaviconCandidates(input: FaviconCandidateInput): string[] {
+  const preferHttps = input.preferHttps ?? isHttpsOriginEnvironment();
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (candidate: string | null): void => {
+    if (!candidate || seen.has(candidate)) return;
+    seen.add(candidate);
+    out.push(candidate);
+  };
+
+  // 1. Validated stored icon URL.
+  const trimmedImageUrl = input.imageUrl?.trim() ?? '';
+  const safeImageHref =
+    trimmedImageUrl && isPublicFaviconHost(trimmedImageUrl)
+      ? safePublicHttpHref(trimmedImageUrl, { restrictPorts: true })
+      : null;
+  if (safeImageHref) {
+    try {
+      const imgUrl = new URL(safeImageHref);
+      if (imgUrl.hostname.endsWith('.')) {
+        imgUrl.hostname = imgUrl.hostname.slice(0, -1);
+      }
+      if (!isFaviconNoiseUrl(imgUrl)) {
+        if (preferHttps && imgUrl.protocol === 'http:') {
+          if (!imgUrl.port || imgUrl.port === '80') {
+            const upgraded = new URL(imgUrl.href);
+            upgraded.protocol = 'https:';
+            upgraded.port = '';
+            pushUnique(upgraded.href);
+          }
+        } else {
+          pushUnique(imgUrl.href);
+        }
+      }
+    } catch {
+      // Ignore malformed URL
+    }
+  }
+
+  // 2. Public non-IP sources in priority order: siteUrl, itemUrl, url (filtering empty/whitespace).
+  interface ParsedFaviconSource {
+    url: URL;
+    rawHost: string;
+    cleanHost: string;
+    isProxy: boolean;
+  }
+
+  const sources: ParsedFaviconSource[] = [];
+  for (const raw of [input.siteUrl, input.itemUrl, input.url]) {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) continue;
+    const cleanHost = isPublicFaviconHost(trimmed);
+    if (!cleanHost) continue;
+    const safeHref = safePublicHttpHref(trimmed, { restrictPorts: true });
+    if (!safeHref) continue;
+    try {
+      const parsed = new URL(safeHref);
+      const rawHost = parsed.hostname.toLowerCase().replace(/\.$/, '');
+      if (!rawHost) continue;
+      sources.push({
+        url: parsed,
+        rawHost,
+        cleanHost,
+        isProxy: isFeedProxyHost(rawHost),
+      });
+    } catch {
+      // Ignore malformed URL
+    }
+  }
+
+  // Try subsequent non-proxy sources if the first cannot build a valid origin (e.g. http://host:8080/ under preferHttps).
+  const nonProxy = sources.filter((s) => !s.isProxy);
+  const originSearchOrder = nonProxy.length > 0 ? nonProxy : sources;
+  for (const candidate of originSearchOrder) {
+    const origin = buildFaviconOrigin(candidate.url, preferHttps);
+    if (origin) {
+      pushUnique(`${origin}/favicon.ico`);
+      pushUnique(`${origin}/apple-touch-icon.png`);
+      break;
+    }
+  }
+
+  // 3. DuckDuckGo fallback for distinct non-proxy hosts (or proxy host only if none exist).
+  if (nonProxy.length > 0) {
+    for (const src of nonProxy) {
+      pushUnique(`https://icons.duckduckgo.com/ip3/${encodeURIComponent(src.cleanHost)}.ico`);
+    }
+  } else if (sources[0]) {
+    pushUnique(`https://icons.duckduckgo.com/ip3/${encodeURIComponent(sources[0].cleanHost)}.ico`);
+  }
+
+  return out;
 }
 
 export function safeDecodeSegment(raw: string): string {

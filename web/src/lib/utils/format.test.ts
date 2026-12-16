@@ -29,6 +29,8 @@ import {
   releaseTypeLabel,
   releaseTypePluralLabel,
   releaseTypeSortRank,
+  resolveFeedMediaArtworkUrl,
+  resolveItemAudioArtworkUrl,
   returnToEntryBackLabel,
   returnToReaderBackLabel,
   safeDecodeSegment,
@@ -214,6 +216,9 @@ describe('format utilities', () => {
   it('blocks private, local, loopback, and tailnet hosts from public favicon lookups', () => {
     expect(isPublicFaviconHost('https://example.com/post')).toBe('example.com');
     expect(isPublicFaviconHost('https://example.com./post')).toBe('example.com');
+    expect(isPublicFaviconHost('https://www.example.com/post')).toBe('example.com');
+    expect(isPublicFaviconHost('https://www.example.com./post')).toBe('example.com');
+    expect(isPublicFaviconHost('https://www.com/post')).toBe('www.com');
     expect(isPublicFaviconHost('https://localhost:8080/x')).toBeNull();
     expect(isPublicFaviconHost('http://127.0.0.1/x')).toBeNull();
     expect(isPublicFaviconHost('https://93.184.216.34/x')).toBeNull();
@@ -226,6 +231,76 @@ describe('format utilities', () => {
     expect(isPublicFaviconHost('https://[2606:4700:4700::1111]/x')).toBeNull();
     expect(isPublicFaviconHost('https://user:pass@example.com/x')).toBeNull();
     expect(isPublicFaviconHost('https://example.com../x')).toBeNull();
+  });
+
+  it('guards feed media artwork and item audio/video poster fallbacks against favicons', () => {
+    // Podcast & YouTube feeds allow non-icon raster artwork
+    expect(
+      resolveFeedMediaArtworkUrl('https://cdn.example.com/podcast-cover.jpg', 'podcast'),
+    ).toBe('https://cdn.example.com/podcast-cover.jpg');
+    expect(
+      resolveFeedMediaArtworkUrl('https://yt3.googleusercontent.com/ytc/avatar=s900', 'youtube'),
+    ).toBe('https://yt3.googleusercontent.com/ytc/avatar=s900');
+
+    // Podcast/YouTube feeds reject discovered .ico/.svg/.svgz favicons
+    expect(resolveFeedMediaArtworkUrl('https://show.fm/favicon.ico', 'podcast')).toBeNull();
+    expect(resolveFeedMediaArtworkUrl('https://show.fm/logo.svg?v=1', 'podcast')).toBeNull();
+    expect(resolveFeedMediaArtworkUrl('https://show.fm/logo.svgz', 'youtube')).toBeNull();
+
+    // RSS & arXiv feeds NEVER leak tiny PNG or ICO favicons as large poster/audio artwork
+    expect(resolveFeedMediaArtworkUrl('https://blog.example.com/favicon-32x32.png', 'rss')).toBeNull();
+    expect(resolveFeedMediaArtworkUrl('https://arxiv.org/apple-touch-icon.png', 'arxiv')).toBeNull();
+    expect(resolveFeedMediaArtworkUrl('javascript:alert(1)', 'podcast')).toBeNull();
+
+    // Item-level helper prefers non-icon item thumbnail
+    expect(
+      resolveItemAudioArtworkUrl(
+        'https://cdn.example.com/ep-art.png',
+        'https://cdn.example.com/show.jpg',
+        'podcast_episode',
+        'podcast',
+      ),
+    ).toBe('https://cdn.example.com/ep-art.png');
+
+    // Falls back to podcast/YouTube feed artwork when item thumbnail is missing or icon-only
+    expect(
+      resolveItemAudioArtworkUrl(
+        null,
+        'https://cdn.example.com/show.jpg',
+        'podcast_episode',
+        'podcast',
+      ),
+    ).toBe('https://cdn.example.com/show.jpg');
+    expect(
+      resolveItemAudioArtworkUrl(
+        'https://show.fm/favicon.ico',
+        'https://cdn.example.com/show.jpg',
+        'podcast_episode',
+        'podcast',
+      ),
+    ).toBe('https://cdn.example.com/show.jpg');
+
+    // Rejects podcast .ico/.svg and RSS PNG favicons both with and without feedType
+    expect(
+      resolveItemAudioArtworkUrl(null, 'https://show.fm/favicon.ico', 'podcast_episode', 'podcast'),
+    ).toBeNull();
+    expect(
+      resolveItemAudioArtworkUrl(null, 'https://show.fm/logo.svg', 'podcast_episode'),
+    ).toBeNull();
+    expect(
+      resolveItemAudioArtworkUrl(null, 'https://cdn.example.com/show.jpg', 'podcast_episode'),
+    ).toBe('https://cdn.example.com/show.jpg');
+    expect(
+      resolveItemAudioArtworkUrl(null, 'https://blog.example.com/favicon-32x32.png', 'article'),
+    ).toBeNull();
+    expect(
+      resolveItemAudioArtworkUrl(
+        null,
+        'https://blog.example.com/favicon-32x32.png',
+        'podcast_episode',
+        'rss',
+      ),
+    ).toBeNull();
   });
 
   it('validates safe local return_to paths and blocks open redirects', () => {

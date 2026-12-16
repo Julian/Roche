@@ -10,6 +10,7 @@
     safeHttpHref,
     stripMathDelimiters,
   } from '../lib/utils/format';
+  import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
 
@@ -365,7 +366,17 @@
               </span>
               <span class="aq-episode-meta">
                 {#if plainFeed}
-                  <span class="aq-episode-feed">{plainFeed}</span>
+                  <span class="aq-episode-feed-wrap">
+                    <FeedFavicon
+                      title={plainFeed}
+                      siteUrl={item.feed_site_url}
+                      url={item.feed_url}
+                      itemUrl={item.url}
+                      imageUrl={item.feed_thumbnail_url}
+                      size="sm"
+                    />
+                    <span class="aq-episode-feed">{plainFeed}</span>
+                  </span>
                 {/if}
                 {#if plainFeed && durLabel}
                   <span aria-hidden="true">·</span>
@@ -698,11 +709,19 @@
     min-width: 0;
   }
 
+  .aq-episode-feed-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-width: 0;
+    max-width: 15.5rem;
+  }
+
   .aq-episode-feed {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-width: 14rem;
+    min-width: 0;
   }
 
   .aq-episode-dur {

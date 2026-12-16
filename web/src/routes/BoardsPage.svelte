@@ -1269,7 +1269,10 @@
                     >
                       <FeedFavicon
                         title={linkedFeedLabel || story.domain || 'Feed'}
+                        siteUrl={story.linked_feed_site_url}
                         url={story.linked_feed_url ?? story.url}
+                        itemUrl={story.url}
+                        imageUrl={story.linked_feed_thumbnail_url}
                         size="sm"
                       />
                       <span class="board-feed-pill-label">{linkedFeedLabel || 'In Feed'}</span>

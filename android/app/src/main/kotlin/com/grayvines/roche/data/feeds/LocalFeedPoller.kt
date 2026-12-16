@@ -16,7 +16,9 @@ import com.grayvines.roche.core.inferFeedTypeWireValue
 import com.grayvines.roche.core.isArxivUrl
 import com.grayvines.roche.core.isDirectAudioUrl
 import com.grayvines.roche.core.isDirectVideoUrl
+import com.grayvines.roche.core.isEntryUserEdited
 import com.grayvines.roche.core.isHttpOrHttpsUrl
+import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
@@ -26,6 +28,7 @@ import com.grayvines.roche.core.normalizeFeedPlainText
 import com.grayvines.roche.core.normalizePlainText
 import com.grayvines.roche.core.normalizeTitleText
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.core.selectRasterHttpsFaviconUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.core.truncatePlainTextByCodePoints
 import com.grayvines.roche.data.local.DbWriteLock
@@ -80,6 +83,7 @@ internal data class ParsedFeedBatch(
     val language: String?,
     val siteUrl: String?,
     val items: List<ParsedFeedCandidateItem>,
+    val feedThumbnailUrl: String? = null,
 )
 
 internal fun canonicalizeFeedUrl(rawUrl: String): String {
@@ -101,6 +105,7 @@ internal object LocalFeedPoller {
         nowInstant: Instant? = null,
         prefetchedBatch: ParsedFeedBatch? = null,
         clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
+        faviconCooldown: FeedFaviconDiscoveryCooldown = defaultFeedFaviconCooldown,
     ): Result<Int> =
         withContext(Dispatchers.Default) {
             pollFeedInternal(
@@ -111,6 +116,7 @@ internal object LocalFeedPoller {
                 resolveNow = { nowInstant ?: clock() },
                 prefetchedBatch = prefetchedBatch,
                 writeLock = writeLock,
+                faviconCooldown = faviconCooldown,
             )
         }
 
@@ -122,6 +128,7 @@ internal object LocalFeedPoller {
         resolveNow: () -> Instant,
         prefetchedBatch: ParsedFeedBatch?,
         writeLock: DbWriteLock,
+        faviconCooldown: FeedFaviconDiscoveryCooldown,
     ): Result<Int> {
         val fetchUrl = canonicalizeFeedUrl(feed.url)
         val syncableFeed = isSyncablePublicUrl(feed.url)
@@ -155,13 +162,60 @@ internal object LocalFeedPoller {
                 syncableFeed = syncableFeed,
                 nodeId = effectiveNodeId,
             )
+        val effectiveFeed = upsertResult.effectiveFeed ?: feed
+        runPostPollEnrichments(
+            dao = dao,
+            publicWebFetcher = publicWebFetcher,
+            originalFeed = feed,
+            effectiveFeed = effectiveFeed,
+            batch = batch,
+            upsertResult = upsertResult,
+            nowIso = nowIso,
+            syncableFeed = syncableFeed,
+            nodeId = effectiveNodeId,
+            writeLock = writeLock,
+            faviconCooldown = faviconCooldown,
+        )
+        val eligibleCount =
+            batch.items.count {
+                !shouldSkipShortCandidate(effectiveFeed, it) &&
+                    !shouldSkipPodcastCandidate(effectiveFeed, it)
+            }
+        return Result.success(maxOf(upsertResult.newCount, eligibleCount))
+    }
+
+    private suspend fun runPostPollEnrichments(
+        dao: RocheDao,
+        publicWebFetcher: PublicWebFetcher,
+        originalFeed: FeedRow,
+        effectiveFeed: FeedRow,
+        batch: ParsedFeedBatch,
+        upsertResult: PolledUpsertResult,
+        nowIso: String,
+        syncableFeed: Boolean,
+        nodeId: String,
+        writeLock: DbWriteLock,
+        faviconCooldown: FeedFaviconDiscoveryCooldown,
+    ) {
+        discoverFeedFaviconIfMissing(
+            dao = dao,
+            publicWebFetcher = publicWebFetcher,
+            feed = effectiveFeed,
+            batchFeedThumbnailUrl = batch.feedThumbnailUrl,
+            canAutoDiscover = upsertResult.canAutoDiscoverFavicon,
+            nowIso = nowIso,
+            syncableFeed = syncableFeed,
+            nodeId = nodeId,
+            writeLock = writeLock,
+            cooldown = faviconCooldown,
+        )
         enrichYoutubeDurationsIfNeeded(
             dao = dao,
             publicWebFetcher = publicWebFetcher,
-            feed = feed,
+            feed = originalFeed,
             newlyInsertedVideos = upsertResult.insertedVideoItems,
             writeLock = writeLock,
-            nodeId = effectiveNodeId,
+            nodeId = nodeId,
         )
         enrichFullArticlesIfNeeded(
             dao = dao,
@@ -170,15 +224,8 @@ internal object LocalFeedPoller {
             newlyInsertedArticles = upsertResult.insertedArticleItems,
             writeLock = writeLock,
             syncableFeed = syncableFeed,
-            nodeId = effectiveNodeId,
+            nodeId = nodeId,
         )
-        val effectiveFeed = upsertResult.effectiveFeed ?: feed
-        val eligibleCount =
-            batch.items.count {
-                !shouldSkipShortCandidate(effectiveFeed, it) &&
-                    !shouldSkipPodcastCandidate(effectiveFeed, it)
-            }
-        return Result.success(maxOf(upsertResult.newCount, eligibleCount))
     }
 
     private suspend fun fetchAndParseFeedBatch(
@@ -303,8 +350,17 @@ internal object LocalFeedPoller {
             } else {
                 val isFirstPoll = freshFeed.lastPolled.isNullOrBlank()
                 val existingSource = dao.getFeedSourceById(freshFeed.id)
+                val existingEntry = dao.getEntryById(freshFeed.id)
+                val isFeedUserEdited = existingEntry?.metadataJson?.let(::isEntryUserEdited) == true
                 val updatedFeed =
-                    buildUpdatedPolledFeed(freshFeed, batch, nowIso, localPeerId, syncableFeed)
+                    buildUpdatedPolledFeed(
+                        feed = freshFeed,
+                        batch = batch,
+                        nowIso = nowIso,
+                        localPeerId = localPeerId,
+                        syncableFeed = syncableFeed,
+                        allowAutoThumbnail = !isFeedUserEdited,
+                    )
                 val expectedSourceTitle =
                     updatedFeed.title.trim().takeUnless {
                         isUrlPlaceholderFeedTitle(it, updatedFeed.url)
@@ -312,6 +368,8 @@ internal object LocalFeedPoller {
                 val configChanged =
                     updatedFeed.title != freshFeed.title ||
                         updatedFeed.feedType != freshFeed.feedType ||
+                        updatedFeed.siteUrl != freshFeed.siteUrl ||
+                        updatedFeed.thumbnailUrl != freshFeed.thumbnailUrl ||
                         existingSource?.feedTitle != expectedSourceTitle
                 dao.upsertFeed(
                     feed = updatedFeed,
@@ -319,14 +377,18 @@ internal object LocalFeedPoller {
                     nodeId = nodeId,
                 )
                 upsertPolledItems(
-                    dao = dao,
-                    feed = updatedFeed,
-                    candidates = batch.items,
-                    nowIso = nowIso,
-                    markDirty = syncableFeed,
-                    nodeId = nodeId,
-                    isFirstPoll = isFirstPoll,
-                )
+                        dao = dao,
+                        feed = updatedFeed,
+                        candidates = batch.items,
+                        nowIso = nowIso,
+                        markDirty = syncableFeed,
+                        nodeId = nodeId,
+                        isFirstPoll = isFirstPoll,
+                    )
+                    .copy(
+                        canAutoDiscoverFavicon =
+                            !isFeedUserEdited && updatedFeed.thumbnailUrl.isNullOrBlank()
+                    )
             }
         }
 
@@ -390,6 +452,7 @@ internal object LocalFeedPoller {
         nowIso: String,
         localPeerId: String,
         syncableFeed: Boolean,
+        allowAutoThumbnail: Boolean,
     ): FeedRow {
         val batchTitle =
             batch.title?.let(::normalizePlainText)?.takeIf {
@@ -404,9 +467,18 @@ internal object LocalFeedPoller {
             }
         val cleanBatchDescription =
             batch.description?.let(::plainTextExcerpt)?.takeIf { it.isNotEmpty() }
+        val cleanSiteUrl =
+            feed.siteUrl?.takeIf { it.isNotBlank() }
+                ?: batch.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
+        val cleanBatchThumb =
+            if (allowAutoThumbnail && feed.thumbnailUrl.isNullOrBlank()) {
+                selectRasterHttpsFaviconUrl(batch.feedThumbnailUrl, cleanSiteUrl ?: feed.url)
+            } else {
+                null
+            }
         return feed.copy(
             title = resolvedTitle,
-            siteUrl = feed.siteUrl ?: batch.siteUrl,
+            siteUrl = cleanSiteUrl,
             feedType = feed.feedType,
             description = feed.description ?: cleanBatchDescription,
             language = feed.language ?: batch.language,
@@ -416,6 +488,7 @@ internal object LocalFeedPoller {
             lastErrorBy = null,
             consecutiveFailures = 0,
             isLocalDirty = syncableFeed || feed.isLocalDirty,
+            thumbnailUrl = feed.thumbnailUrl?.takeIf { it.isNotBlank() } ?: cleanBatchThumb,
         )
     }
 
@@ -465,6 +538,7 @@ internal object LocalFeedPoller {
             language = ffiBatch.language,
             siteUrl = ffiBatch.siteUrl,
             items = items,
+            feedThumbnailUrl = ffiBatch.feedThumbnailUrl,
         )
     }
 }
@@ -498,7 +572,7 @@ internal fun mapFfiFeedItem(
     val thumbnailUrl =
         item.thumbnailUrl
             ?: sanitizedHtml?.let { extractFirstImgUrl(it, resolvedUrl) }
-            ?: channelArtworkUrl?.takeIf { hasMedia }
+            ?: channelArtworkUrl?.takeIf { hasMedia && !isNonThumbnailUrl(it) }
     val duration = if (hasMedia) item.durationSecs?.let(::formatDurationSecondsLabel) else null
     val publishedAt =
         item.publishedAtEpochSecs?.let { secs ->

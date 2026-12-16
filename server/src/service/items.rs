@@ -853,6 +853,8 @@ mod tests {
             title: Some("Example Blog".to_owned()),
             description: None,
             language: None,
+            site_url: None,
+            feed_thumbnail_url: None,
             items: vec![
                 crate::db::PollItemCandidate {
                     title: "Original Feed Title".to_owned(),

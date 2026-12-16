@@ -276,26 +276,55 @@ internal fun RocheMetaPill(
     horizontalPadding: Dp = 6.dp,
     verticalPadding: Dp = 2.dp,
 ) {
+    RocheMetaPill(
+        textColor = textColor,
+        modifier = modifier,
+        backgroundColor = backgroundColor,
+        borderColor = borderColor,
+        cornerRadius = cornerRadius,
+        horizontalPadding = horizontalPadding,
+        verticalPadding = verticalPadding,
+    ) {
+        RocheMetaPillLabel(text = text, textColor = textColor)
+    }
+}
+
+@Composable
+internal fun RocheMetaPill(
+    textColor: Color,
+    modifier: Modifier = Modifier,
+    backgroundColor: Color = textColor.copy(alpha = 0.14f),
+    borderColor: Color = textColor.copy(alpha = 0.45f),
+    cornerRadius: Dp = RocheCornerRadius.Micro,
+    horizontalPadding: Dp = 6.dp,
+    verticalPadding: Dp = 2.dp,
+    content: @Composable RowScope.() -> Unit,
+) {
     val shape = RoundedCornerShape(cornerRadius)
-    Box(
-        contentAlignment = Alignment.Center,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier =
             modifier
                 .clip(shape)
                 .background(backgroundColor)
                 .border(1.dp, borderColor, shape)
                 .padding(horizontal = horizontalPadding, vertical = verticalPadding),
-    ) {
-        Text(
-            text = text,
-            color = textColor,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+        content = content,
+    )
+}
+
+@Composable
+internal fun RocheMetaPillLabel(text: String, textColor: Color) {
+    Text(
+        text = text,
+        color = textColor,
+        fontFamily = FontFamily.Monospace,
+        fontSize = 10.5.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable

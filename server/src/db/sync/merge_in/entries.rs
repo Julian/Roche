@@ -7,8 +7,9 @@ use roche_core::{
         PollTelemetrySnapshot, extract_entry_edited_hlc, extract_entry_edited_hlc_from_value,
         is_editable_ident_scheme, is_pure_inbox_record, is_reserved_sync_ident_scheme,
         lww_incoming_wins, merge_entry_metadata_json, normalize_incoming_entry_state,
-        pick_richer_text, resolve_merged_entry_fields, resolve_merged_entry_state,
-        resolve_merged_feed_source_title, resolve_merged_poll_telemetry, tombstone_beats_record,
+        pick_richer_text, resolve_edit_merge_authority, resolve_merged_entry_fields,
+        resolve_merged_entry_state, resolve_merged_feed_source_title,
+        resolve_merged_poll_telemetry, tombstone_beats_record,
     },
     feeds::is_url_placeholder_feed_title,
     hlc::{
@@ -21,6 +22,7 @@ use roche_core::{
         deterministic_feed_id, deterministic_item_id, deterministic_tag_id, feed_natural_key,
         is_protected_system_collection_id, item_natural_key, tag_natural_key,
     },
+    url_guard::is_syncable_public_url,
 };
 use sqlx::SqliteConnection;
 
@@ -47,7 +49,10 @@ struct ExistingFeedRow {
     source_type: FeedType,
     entry_kind: EntryKind,
     feed_title: Option<String>,
+    site_url: Option<String>,
     entry_title: String,
+    entry_thumbnail_url: Option<String>,
+    entry_metadata_json: String,
     last_polled_at: Option<DateTime<Utc>>,
     last_polled_by: Option<String>,
     last_error: Option<String>,
@@ -102,8 +107,10 @@ struct NormalizedFeedFields<'a> {
     entry_hlc: String,
     fs_hlc: String,
     clean_feed_title: Option<&'a str>,
+    clean_site_url: Option<&'a str>,
     clean_desc: Option<&'a str>,
     clean_thumb: Option<&'a str>,
+    metadata: Option<&'a serde_json::Value>,
     clean_lang: Option<&'a str>,
     clean_err: Option<&'a str>,
     clean_polled_by: Option<&'a str>,
@@ -131,6 +138,11 @@ impl<'a> NormalizedFeedFields<'a> {
                 let t = rec.title.trim();
                 (!t.is_empty() && !is_url_placeholder_feed_title(t, feed_url)).then_some(t)
             });
+        let clean_site_url = fs
+            .site_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && is_syncable_public_url(s));
         let clean_err = fs.last_error.as_deref().map(str::trim).filter(|s| !s.is_empty());
         Self {
             feed_url,
@@ -139,8 +151,10 @@ impl<'a> NormalizedFeedFields<'a> {
             entry_hlc,
             fs_hlc,
             clean_feed_title,
+            clean_site_url,
             clean_desc: prep.clean_summary.as_deref(),
             clean_thumb: prep.clean_thumb.as_deref(),
+            metadata: rec.metadata.as_ref(),
             clean_lang: fs.language.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             clean_err,
             clean_polled_by: fs.last_polled_by.as_deref().map(str::trim).filter(|s| !s.is_empty()),
@@ -414,10 +428,11 @@ impl SyncRepo<'_> {
         let det_id = deterministic_feed_id(feed_url);
         let existing: Option<ExistingFeedRow> = sqlx::query_as(
             "SELECT fs.collection_id, fs.feed_url, fs.source_type, e.kind AS entry_kind,
-                    fs.feed_title, e.title AS entry_title, fs.last_polled_at,
-                    fs.last_polled_by, fs.last_error, fs.last_error_by, fs.consecutive_failures,
-                    fs.is_active, fs.include_shorts, fs.fetch_full_content, fs.hlc,
-                    e.hlc AS entry_hlc
+                    fs.feed_title, fs.site_url, e.title AS entry_title,
+                    e.thumbnail_url AS entry_thumbnail_url, e.metadata_json AS entry_metadata_json,
+                    fs.last_polled_at, fs.last_polled_by, fs.last_error, fs.last_error_by,
+                    fs.consecutive_failures, fs.is_active, fs.include_shorts,
+                    fs.fetch_full_content, fs.hlc, e.hlc AS entry_hlc
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.collection_id = ?
@@ -518,6 +533,7 @@ impl SyncRepo<'_> {
         now: DateTime<Utc>,
     ) -> Result<FeedMergeOutcome> {
         let config_newer = lww_incoming_wins(&fields.fs_hlc, &existing.hlc);
+        let entry_newer = lww_incoming_wins(&fields.entry_hlc, &existing.entry_hlc);
         let merged_type = if config_newer { fs.source_type } else { existing.source_type };
         let target_kind = entry_kind_for_feed_type(merged_type);
         let kind_mismatch = existing.entry_kind != target_kind;
@@ -579,12 +595,67 @@ impl SyncRepo<'_> {
             ex_telemetry_norm.clone()
         };
 
+        let existing_clean_site_url =
+            existing.site_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let target_site_url = if apply_url_change {
+            fields.clean_site_url
+        } else if !poll_matches_effective_url {
+            existing_clean_site_url
+        } else if config_newer {
+            fields.clean_site_url.or(existing_clean_site_url)
+        } else {
+            existing_clean_site_url.or(fields.clean_site_url)
+        };
+        let site_url_changed = target_site_url != existing.site_url.as_deref();
+
+        let existing_edited_hlc = extract_entry_edited_hlc(&existing.entry_metadata_json);
+        let incoming_edited_hlc = extract_entry_edited_hlc_from_value(fields.metadata);
+        let edit_authority =
+            resolve_edit_merge_authority(existing_edited_hlc.as_deref(), incoming_edited_hlc);
+
+        let existing_clean_thumb =
+            existing.entry_thumbnail_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let target_thumb = if apply_url_change {
+            fields.clean_thumb
+        } else if !poll_matches_effective_url {
+            existing_clean_thumb
+        } else {
+            match edit_authority {
+                EditMergeAuthority::IncomingEdit => fields.clean_thumb,
+                EditMergeAuthority::ExistingEdit => existing_clean_thumb,
+                EditMergeAuthority::Unedited => {
+                    if entry_newer {
+                        fields.clean_thumb.or(existing_clean_thumb)
+                    } else {
+                        existing_clean_thumb.or(fields.clean_thumb)
+                    }
+                }
+            }
+        };
+        let entry_thumb_changed = target_thumb != existing.entry_thumbnail_url.as_deref();
+
+        let merged_metadata_json = if apply_url_change || poll_matches_effective_url {
+            let meta_incoming_wins = edit_authority == EditMergeAuthority::IncomingEdit
+                || (edit_authority == EditMergeAuthority::Unedited && entry_newer);
+            merge_entry_metadata_json(
+                &existing.entry_metadata_json,
+                fields.metadata,
+                meta_incoming_wins,
+            )
+        } else {
+            existing.entry_metadata_json.clone()
+        };
+        let entry_metadata_changed = merged_metadata_json != existing.entry_metadata_json;
+
         if !config_newer
             && !kind_mismatch
             && !apply_url_change
             && target_feed_title == existing.feed_title.as_deref()
             && !entry_title_diverged
             && merged_type == existing.source_type
+            && !site_url_changed
+            && !entry_thumb_changed
+            && !entry_metadata_changed
         {
             if poll_matches_effective_url && merged_telemetry != ex_telemetry_norm {
                 Self::update_feed_poll_telemetry_in_tx(
@@ -632,6 +703,7 @@ impl SyncRepo<'_> {
              SET feed_url = ?,
                  source_type = ?,
                  feed_title = ?,
+                 site_url = ?,
                  language = CASE WHEN ? THEN COALESCE(?, language) ELSE COALESCE(language, ?) END,
                  poll_interval = CASE WHEN ? THEN ? ELSE poll_interval END,
                  is_active = ?,
@@ -657,6 +729,7 @@ impl SyncRepo<'_> {
         .bind(target_feed_url)
         .bind(merged_type)
         .bind(target_feed_title)
+        .bind(target_site_url)
         .bind(config_newer)
         .bind(fields.clean_lang)
         .bind(fields.clean_lang)
@@ -746,7 +819,8 @@ impl SyncRepo<'_> {
 
         let target_entry_hlc = if deferred_url_collision {
             existing.hlc.as_str()
-        } else if minted_hlc.is_some() || config_newer || kind_mismatch {
+        } else if minted_hlc.is_some() || kind_mismatch || apply_url_change || entry_title_diverged
+        {
             max_hlc(&fields.entry_hlc, target_hlc)
         } else {
             fields.entry_hlc.as_str()
@@ -759,11 +833,8 @@ impl SyncRepo<'_> {
                  url = CASE WHEN ? THEN NULL ELSE COALESCE(?, url) END,
                  url_match_key = CASE WHEN ? THEN NULL ELSE COALESCE(?, url_match_key) END,
                  summary = CASE WHEN ? THEN COALESCE(?, summary) ELSE COALESCE(summary, ?) END,
-                 thumbnail_url = CASE
-                     WHEN ? THEN ?
-                     WHEN ? THEN COALESCE(?, thumbnail_url)
-                     ELSE COALESCE(thumbnail_url, ?)
-                 END,
+                 thumbnail_url = ?,
+                 metadata_json = ?,
                  updated_at = ?,
                  hlc = ?
              WHERE id = ?",
@@ -777,11 +848,8 @@ impl SyncRepo<'_> {
         .bind(config_newer)
         .bind(fields.clean_desc)
         .bind(fields.clean_desc)
-        .bind(apply_url_change)
-        .bind(fields.clean_thumb)
-        .bind(config_newer)
-        .bind(fields.clean_thumb)
-        .bind(fields.clean_thumb)
+        .bind(target_thumb)
+        .bind(&merged_metadata_json)
         .bind(now)
         .bind(final_entry_hlc)
         .bind(&existing.collection_id)
@@ -833,6 +901,7 @@ impl SyncRepo<'_> {
             &NewFeedRow {
                 id: &local_id,
                 feed_url: fields.feed_url,
+                site_url: fields.clean_site_url,
                 feed_type: fs.source_type,
                 title: fields.clean_feed_title,
                 description: fields.clean_desc,
@@ -855,6 +924,16 @@ impl SyncRepo<'_> {
             },
         )
         .await?;
+        if fields.metadata.is_some() {
+            let merged_meta = merge_entry_metadata_json("{}", fields.metadata, true);
+            if merged_meta != "{}" {
+                sqlx::query("UPDATE entries SET metadata_json = ? WHERE id = ?")
+                    .bind(&merged_meta)
+                    .bind(&local_id)
+                    .execute(tx.conn())
+                    .await?;
+            }
+        }
 
         Ok(FeedMergeOutcome {
             local_id,

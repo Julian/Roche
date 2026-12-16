@@ -91,6 +91,7 @@ import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
+import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
@@ -680,6 +681,7 @@ private fun InboxHeaderSection(
     onAction: (MainAction) -> Unit,
 ) {
     val hasScopeFilter = selectedFeedId != null || selectedTag != null
+    val selectedFeed = selectedFeedId?.let { id -> state.feeds.firstOrNull { it.id == id } }
     val unarchivedCount = entries.count { it.isNew }
     var showArchiveAllConfirm by rememberSaveable { mutableStateOf(false) }
     val title = resolveInboxHeaderTitle(state, selectedFeedId, selectedTag)
@@ -702,6 +704,7 @@ private fun InboxHeaderSection(
         badgeText = badgeText,
         onBackToHome = onBackToHome,
         navigationAction = scopeBackAction,
+        titleLeadingContent = resolveInboxHeaderLeadingBadge(selectedFeed, title),
     ) {
         InboxHeaderActions(
             state = state,
@@ -726,6 +729,21 @@ private fun InboxHeaderSection(
                 showArchiveAllConfirm = false
                 onAction(MainAction.ArchiveVisibleEntries)
             },
+        )
+    }
+}
+
+private fun resolveInboxHeaderLeadingBadge(
+    selectedFeed: FeedItem?,
+    title: String,
+): (@Composable () -> Unit)? = selectedFeed?.let { feed ->
+    {
+        SiteFaviconBadge(
+            faviconCandidates = feed.faviconCandidates,
+            domain = feed.displayDomain,
+            title = title,
+            feedType = feed.feedType,
+            size = 22.dp,
         )
     }
 }

@@ -31,6 +31,8 @@ pub struct Feed {
     pub id: String,
     pub feed_type: FeedType,
     pub url: Url,
+    #[serde(default)]
+    pub site_url: Option<String>,
     pub title: Option<String>,
     pub description: Option<String>,
     #[serde(default)]
@@ -62,6 +64,7 @@ macro_rules! feed_select_sql {
             "SELECT fs.collection_id AS id,
        fs.source_type AS feed_type,
        fs.feed_url AS url,
+       fs.site_url,
        fs.feed_title AS title,
        e.summary AS description,
        e.thumbnail_url,
@@ -107,6 +110,7 @@ const FEED_SELECT_BY_ID_SQL: &str = feed_select_sql!("WHERE fs.collection_id = ?
 const FEED_SELECT_ALL_SQL: &str = "SELECT fs.collection_id AS id,
        fs.source_type AS feed_type,
        fs.feed_url AS url,
+       fs.site_url,
        fs.feed_title AS title,
        e.summary AS description,
        e.thumbnail_url,
@@ -155,6 +159,7 @@ struct RawFeedRow {
     id: String,
     feed_type: FeedType,
     url: String,
+    site_url: Option<String>,
     title: Option<String>,
     description: Option<String>,
     thumbnail_url: Option<String>,
@@ -195,6 +200,7 @@ impl TryFrom<RawFeedRow> for Feed {
             id: raw.id,
             feed_type: raw.feed_type,
             url,
+            site_url: raw.site_url,
             title: raw.title,
             description: raw.description,
             thumbnail_url: raw.thumbnail_url,
@@ -242,12 +248,26 @@ pub struct PollItemCandidate {
     pub content_type: ContentType,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Default, Clone)]
 pub struct PollBatch {
     pub title: Option<String>,
     pub description: Option<String>,
     pub language: Option<String>,
+    pub site_url: Option<String>,
+    pub feed_thumbnail_url: Option<String>,
     pub items: Vec<PollItemCandidate>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CreateFeedParams<'a> {
+    pub title: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub site_url: Option<&'a str>,
+    pub poll_interval: i64,
+    pub include_shorts: bool,
+    pub fetch_full_content: bool,
+    pub thumbnail_url: Option<&'a str>,
+    pub podcast_settings: Option<&'a PodcastFeedSettingsPatch>,
 }
 
 #[derive(Debug, Clone)]
@@ -314,6 +334,7 @@ async fn reclassify_rss_audio_rows_in_tx(
 pub(super) struct NewFeedRow<'a> {
     pub id: &'a str,
     pub feed_url: &'a str,
+    pub site_url: Option<&'a str>,
     pub feed_type: FeedType,
     pub title: Option<&'a str>,
     pub description: Option<&'a str>,
@@ -434,6 +455,7 @@ impl<'a> FeedRepo<'a> {
         requested_feed_type: Option<FeedType>,
         title: Option<&str>,
         description: Option<&str>,
+        site_url: Option<&str>,
         include_shorts: Option<bool>,
         fetch_full_content: Option<bool>,
         thumbnail_url: Option<&str>,
@@ -488,6 +510,7 @@ impl<'a> FeedRepo<'a> {
              SET is_active = 1,
                  source_type = ?,
                  feed_title = ?,
+                 site_url = COALESCE(?, site_url),
                  include_shorts = COALESCE(?, include_shorts),
                  fetch_full_content = COALESCE(?, fetch_full_content),
                  consecutive_failures = 0,
@@ -498,6 +521,7 @@ impl<'a> FeedRepo<'a> {
         )
         .bind(target_type)
         .bind(resolved_title)
+        .bind(site_url)
         .bind(include_shorts)
         .bind(fetch_full_content)
         .bind(&feed_hlc)
@@ -596,7 +620,7 @@ impl<'a> FeedRepo<'a> {
         .await
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_with_options(
         &self,
         feed_type: FeedType,
@@ -609,10 +633,50 @@ impl<'a> FeedRepo<'a> {
         thumbnail_url: Option<&str>,
         podcast_settings: Option<&PodcastFeedSettingsPatch>,
     ) -> Result<Feed> {
+        self.create_with_params(
+            feed_type,
+            url,
+            CreateFeedParams {
+                title,
+                description,
+                site_url: None,
+                poll_interval,
+                include_shorts,
+                fetch_full_content,
+                thumbnail_url,
+                podcast_settings,
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub async fn create_with_params(
+        &self,
+        feed_type: FeedType,
+        url: &Url,
+        params: CreateFeedParams<'_>,
+    ) -> Result<Feed> {
+        let CreateFeedParams {
+            title,
+            description,
+            site_url,
+            poll_interval,
+            include_shorts,
+            fetch_full_content,
+            thumbnail_url,
+            podcast_settings,
+        } = params;
         let url_str = url.as_str();
         let clean_title = title
             .map(str::trim)
             .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, url_str));
+        let clean_site_url = site_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && roche_core::url_guard::is_syncable_public_url(s))
+            .and_then(|s| roche_core::url_guard::parse_public_url(s).ok())
+            .map(String::from);
+        let clean_thumb = thumbnail_url.map(str::trim).filter(|s| !s.is_empty());
         let id = deterministic_feed_id(url_str);
         let nat_key = feed_natural_key(url_str);
         let now = now_utc();
@@ -628,9 +692,10 @@ impl<'a> FeedRepo<'a> {
             Some(feed_type),
             clean_title,
             description,
+            clean_site_url.as_deref(),
             Some(include_shorts),
             Some(fetch_full_content),
-            thumbnail_url,
+            clean_thumb,
             podcast_settings,
             true,
             now,
@@ -675,10 +740,11 @@ impl<'a> FeedRepo<'a> {
             &NewFeedRow {
                 id: &id,
                 feed_url: url_str,
+                site_url: clean_site_url.as_deref(),
                 feed_type,
                 title: clean_title,
                 description,
-                thumbnail_url,
+                thumbnail_url: clean_thumb,
                 language: None,
                 poll_interval,
                 is_active: true,
@@ -700,12 +766,11 @@ impl<'a> FeedRepo<'a> {
 
         tx.commit().await?;
 
-        let clean_thumb = thumbnail_url.map(str::trim).filter(|s| !s.is_empty());
-
         Ok(Feed {
             id,
             feed_type,
             url: url.clone(),
+            site_url: clean_site_url,
             title: clean_title.map(String::from),
             description: description.map(String::from),
             thumbnail_url: clean_thumb.map(String::from),
@@ -794,15 +859,16 @@ impl<'a> FeedRepo<'a> {
 
         sqlx::query(
             "INSERT OR IGNORE INTO feed_sources
-             (collection_id, feed_url, source_type, feed_title, language, poll_interval,
+             (collection_id, feed_url, site_url, source_type, feed_title, language, poll_interval,
               is_active, include_shorts, fetch_full_content,
               auto_download_episodes, custom_playback_speed, skip_intro_secs, skip_ending_secs,
               skip_silence, new_episodes_action, include_filter, exclude_filter, min_duration_secs,
               last_polled_at, last_polled_by, last_error, last_error_by, consecutive_failures, hlc)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(row.id)
         .bind(row.feed_url)
+        .bind(row.site_url)
         .bind(row.feed_type)
         .bind(row.title)
         .bind(row.language)
@@ -858,6 +924,7 @@ impl<'a> FeedRepo<'a> {
         Ok(imported)
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn import_single_outline_in_tx(
         tx: &mut WriteTx<'_>,
         outline: OpmlOutline,
@@ -872,6 +939,13 @@ impl<'a> FeedRepo<'a> {
             .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, xml_url_str));
+        let clean_site_url = outline
+            .html_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && roche_core::url_guard::is_syncable_public_url(s))
+            .and_then(|s| roche_core::url_guard::parse_public_url(s).ok())
+            .map(String::from);
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &nat_key).await?;
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &id).await?;
 
@@ -882,6 +956,7 @@ impl<'a> FeedRepo<'a> {
             (outline.feed_type == FeedType::Podcast).then_some(FeedType::Podcast),
             clean_title,
             None,
+            clean_site_url.as_deref(),
             None,
             None,
             None,
@@ -920,6 +995,7 @@ impl<'a> FeedRepo<'a> {
             &NewFeedRow {
                 id: &id,
                 feed_url: xml_url_str,
+                site_url: clean_site_url.as_deref(),
                 feed_type: outline.feed_type,
                 title: clean_title,
                 description: None,
@@ -947,6 +1023,7 @@ impl<'a> FeedRepo<'a> {
             id,
             feed_type: outline.feed_type,
             url: outline.xml_url,
+            site_url: clean_site_url,
             title: clean_title.map(String::from),
             description: None,
             thumbnail_url: None,
@@ -1154,6 +1231,7 @@ impl<'a> FeedRepo<'a> {
         sqlx::query(
             "UPDATE feed_sources
              SET feed_url = ?,
+                 site_url = NULL,
                  feed_title = CASE WHEN ? THEN NULL ELSE feed_title END,
                  last_polled_at = NULL,
                  last_polled_by = NULL,
@@ -1466,9 +1544,9 @@ impl<'a> FeedRepo<'a> {
         Ok(true)
     }
 
-    /// Persists a validated public `thumbnail_url` on a feed's `entries` row without churning
-    /// `hlc` or `sync_seq` when the thumbnail is already set (unless `overwrite_existing` is
-    /// `true`) or unchanged.
+    /// Persists a validated public `thumbnail_url` (favicon/artwork/avatar) on a feed's `entries`
+    /// row without churning `hlc` or `sync_seq` when the thumbnail is already set, user-edited
+    /// (`edited_hlc IS NOT NULL`), or unchanged (unless `overwrite_existing` is `true`).
     pub async fn set_thumbnail_url(
         &self,
         feed_id: &str,
@@ -1479,15 +1557,14 @@ impl<'a> FeedRepo<'a> {
         if clean_thumb.is_empty() {
             return Err(DbError::InvalidInput("Thumbnail URL cannot be empty".to_owned()));
         }
-        let parsed_thumb = crate::util::url_guard::parse_public_url(clean_thumb)
-            .map_err(|e| DbError::InvalidInput(format!("Invalid thumbnail URL: {e}")))?;
-        if parsed_thumb.scheme() != "https" {
-            return Err(DbError::InvalidInput("Thumbnail URL must use https".to_owned()));
-        }
+        let validated_thumb =
+            roche_core::url_guard::resolve_and_validate_favicon_url(clean_thumb, None).ok_or_else(
+                || DbError::InvalidInput("Invalid or disallowed thumbnail URL".to_owned()),
+            )?;
 
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let existing: Option<(Option<String>,)> = sqlx::query_as(
-            "SELECT e.thumbnail_url
+        let existing: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT e.thumbnail_url, json_extract(e.metadata_json, '$.edited_hlc')
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.collection_id = ?
@@ -1496,21 +1573,64 @@ impl<'a> FeedRepo<'a> {
         .bind(feed_id)
         .fetch_optional(tx.conn())
         .await?;
-        let Some((current_thumb,)) = existing else {
+        let Some((current_thumb, edited_hlc)) = existing else {
             return Ok(false);
         };
 
         let current_clean = current_thumb.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        if (!overwrite_existing && current_clean.is_some()) || current_clean == Some(clean_thumb) {
+        if (!overwrite_existing && (current_clean.is_some() || edited_hlc.is_some()))
+            || current_clean == Some(validated_thumb.as_str())
+        {
             return Ok(false);
         }
 
         let now = now_utc();
         let entry_hlc = tx.next_hlc().await?;
         sqlx::query("UPDATE entries SET thumbnail_url = ?, updated_at = ?, hlc = ? WHERE id = ?")
-            .bind(clean_thumb)
+            .bind(&validated_thumb)
             .bind(now)
             .bind(&entry_hlc)
+            .bind(feed_id)
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Persists a validated public `site_url` on `feed_sources` when missing, bumping `hlc` and
+    /// `sync_seq` only when a row actually changed.
+    pub async fn set_site_url_if_missing(&self, feed_id: &str, site_url: &str) -> Result<bool> {
+        let clean_site = site_url.trim();
+        if clean_site.is_empty() || !roche_core::url_guard::is_syncable_public_url(clean_site) {
+            return Ok(false);
+        }
+        let Ok(parsed_site) = roche_core::url_guard::parse_public_url(clean_site) else {
+            return Ok(false);
+        };
+        let normalized_site = parsed_site.as_str();
+
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let existing: Option<(Option<String>,)> = sqlx::query_as(
+            "SELECT fs.site_url
+             FROM feed_sources fs
+             JOIN entries e ON e.id = fs.collection_id
+             WHERE fs.collection_id = ?
+               AND e.merged_into_id IS NULL",
+        )
+        .bind(feed_id)
+        .fetch_optional(tx.conn())
+        .await?;
+        let Some((current_site,)) = existing else {
+            return Ok(false);
+        };
+        if current_site.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) {
+            return Ok(false);
+        }
+
+        let feed_hlc = tx.next_hlc().await?;
+        sqlx::query("UPDATE feed_sources SET site_url = ?, hlc = ? WHERE collection_id = ?")
+            .bind(normalized_site)
+            .bind(&feed_hlc)
             .bind(feed_id)
             .execute(tx.conn())
             .await?;

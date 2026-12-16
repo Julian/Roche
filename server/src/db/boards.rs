@@ -280,6 +280,10 @@ pub struct BoardItemView {
     #[serde(default)]
     pub linked_feed_url: Option<String>,
     #[serde(default)]
+    pub linked_feed_site_url: Option<String>,
+    #[serde(default)]
+    pub linked_feed_thumbnail_url: Option<String>,
+    #[serde(default)]
     pub linked_inbox_state: Option<InboxState>,
     #[serde(default)]
     pub linked_read_progress: f64,
@@ -415,6 +419,8 @@ struct EntryStatusFlags {
     feed_id: Option<String>,
     feed_title: Option<String>,
     feed_url: Option<String>,
+    feed_site_url: Option<String>,
+    feed_thumbnail_url: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1260,27 +1266,16 @@ impl<'a> BoardRepo<'a> {
                 });
 
             let linked_entry_id = best_flags.map(|f| f.id.clone());
-            let (
-                in_want_to_read,
-                is_favorite,
-                is_finished,
-                linked_feed_id,
-                linked_feed_title,
-                linked_feed_url,
-                linked_inbox_state,
-                linked_read_progress,
-            ) = best_flags.map_or((false, false, false, None, None, None, None, 0.0), |f| {
-                (
-                    f.in_want_to_read,
-                    f.is_favorite,
-                    f.is_finished,
-                    f.feed_id.clone(),
-                    f.feed_title.clone(),
-                    f.feed_url.clone(),
-                    f.inbox_state,
-                    f.read_progress,
-                )
-            });
+            let in_want_to_read = best_flags.is_some_and(|f| f.in_want_to_read);
+            let is_favorite = best_flags.is_some_and(|f| f.is_favorite);
+            let is_finished = best_flags.is_some_and(|f| f.is_finished);
+            let linked_feed_id = best_flags.and_then(|f| f.feed_id.clone());
+            let linked_feed_title = best_flags.and_then(|f| f.feed_title.clone());
+            let linked_feed_url = best_flags.and_then(|f| f.feed_url.clone());
+            let linked_feed_site_url = best_flags.and_then(|f| f.feed_site_url.clone());
+            let linked_feed_thumbnail_url = best_flags.and_then(|f| f.feed_thumbnail_url.clone());
+            let linked_inbox_state = best_flags.and_then(|f| f.inbox_state);
+            let linked_read_progress = best_flags.map_or(0.0, |f| f.read_progress);
             let dismissed_in_feed = linked_feed_id.is_some()
                 && linked_inbox_state == Some(InboxState::Dismissed)
                 && !is_finished;
@@ -1314,6 +1309,8 @@ impl<'a> BoardRepo<'a> {
                 linked_feed_id,
                 linked_feed_title,
                 linked_feed_url,
+                linked_feed_site_url,
+                linked_feed_thumbnail_url,
                 linked_inbox_state,
                 linked_read_progress,
                 dismissed_in_feed,
@@ -1431,7 +1428,9 @@ impl<'a> BoardRepo<'a> {
                             NULLIF(TRIM(fe_primary.title), ''),
                             fs_primary.feed_url
                         ) AS feed_title,
-                        fs_primary.feed_url AS feed_url
+                        fs_primary.feed_url AS feed_url,
+                        fs_primary.site_url AS feed_site_url,
+                        fe_primary.thumbnail_url AS feed_thumbnail_url
                  FROM entries e
                  LEFT JOIN entry_state es ON es.entry_id = e.id
                  LEFT JOIN feed_sources fs_primary ON fs_primary.collection_id = (
@@ -3592,6 +3591,84 @@ mod tests {
         assert_eq!(
             page.items[0].title_html,
             "Review in <i>Nature</i> of <math><msup><mi>x</mi><mn>2</mn></msup></math> and Vec&lt;T&gt;"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_board_item_view_hydrates_linked_feed_site_url_and_thumbnail_url() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_url = Url::parse("https://feeds.feedburner.com/systemsblog").unwrap();
+        let feed = db
+            .feeds()
+            .create_with_params(
+                crate::domain::FeedType::Rss,
+                &feed_url,
+                crate::db::CreateFeedParams {
+                    site_url: Some("https://systemsblog.example.com/"),
+                    title: Some("Systems Blog"),
+                    description: None,
+                    poll_interval: 30,
+                    include_shorts: false,
+                    fetch_full_content: false,
+                    thumbnail_url: Some("https://systemsblog.example.com/favicon.ico"),
+                    podcast_settings: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let post_url = Url::parse("https://systemsblog.example.com/posts/wal").unwrap();
+        let _ = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: Some(&feed.id),
+                title: "SQLite WAL Internals",
+                url: &post_url,
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: ContentType::Article,
+            })
+            .await
+            .unwrap();
+
+        let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db
+            .boards()
+            .create(&spec, Some("HN Top"), Some(BoardOrderMode::Ranked), 30)
+            .await
+            .unwrap();
+        let _ = db
+            .boards()
+            .record_poll_batch(
+                &board.id,
+                &BoardPollBatch {
+                    items: vec![sample_candidate(
+                        "99501",
+                        1,
+                        "SQLite WAL Internals",
+                        post_url.as_str(),
+                        1_700_000_400,
+                    )],
+                },
+            )
+            .await
+            .unwrap();
+
+        let page = db
+            .boards()
+            .list_items_view(&board.id, BoardOrderMode::Ranked, false, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].linked_feed_id.as_deref(), Some(feed.id.as_str()));
+        assert_eq!(
+            page.items[0].linked_feed_site_url.as_deref(),
+            Some("https://systemsblog.example.com/")
+        );
+        assert_eq!(
+            page.items[0].linked_feed_thumbnail_url.as_deref(),
+            Some("https://systemsblog.example.com/favicon.ico")
         );
     }
 }

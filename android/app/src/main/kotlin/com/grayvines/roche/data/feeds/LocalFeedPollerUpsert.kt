@@ -74,6 +74,7 @@ internal data class PolledUpsertResult(
     val mutated: Boolean = false,
     val fetchFullContent: Boolean = false,
     val effectiveFeed: FeedRow? = null,
+    val canAutoDiscoverFavicon: Boolean = false,
 )
 
 internal fun shouldSkipShortCandidate(

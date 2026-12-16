@@ -195,6 +195,8 @@ internal fun toInboxEntry(entity: InboxItemRow, tags: List<String>): InboxEntry 
         releaseYear = entity.releaseYear,
         interactionUpdatedAt = entity.interactionUpdatedAt,
         feedThumbnailUrl = entity.feedThumbnailUrl,
+        feedUrl = entity.feedUrl,
+        feedSiteUrl = entity.feedSiteUrl,
     )
 
 internal fun createSavedItemEntity(

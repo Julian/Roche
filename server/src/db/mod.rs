@@ -57,7 +57,8 @@ pub use catalog::{
 };
 pub use error::{DbError, DbResult};
 pub use feeds::{
-    BackfillBatchCounts, BackfillVideoCandidate, Feed, FeedRepo, PollBatch, PollItemCandidate,
+    BackfillBatchCounts, BackfillVideoCandidate, CreateFeedParams, Feed, FeedRepo, PollBatch,
+    PollItemCandidate,
 };
 #[cfg(test)]
 pub use items::NewItem;

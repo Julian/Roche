@@ -1079,8 +1079,7 @@ private fun FeedRowIdentityBlock(
     val cleanFeedTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         SiteFaviconBadge(
-            primaryFaviconUrl = feed.faviconUrl,
-            fallbackFaviconUrl = feed.fallbackFaviconUrl,
+            faviconCandidates = feed.faviconCandidates,
             domain = feed.displayDomain,
             title = cleanFeedTitle,
             feedType = feed.feedType,

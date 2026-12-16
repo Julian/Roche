@@ -13,6 +13,7 @@
     formatDuration,
     formatRemainingListeningTime,
     formatShortDate,
+    resolveItemAudioArtworkUrl,
     safeHttpHref,
     stripMathDelimiters,
   } from '../lib/utils/format';
@@ -137,6 +138,7 @@
   );
   let plainTitle = $derived(stripMathDelimiters(item.title));
   let feedTitleText = $derived(item.feed_title ? stripMathDelimiters(item.feed_title).trim() : '');
+  let effectiveFeedThumbnailUrl = $derived(item.feed_thumbnail_url ?? feedThumbnailUrl);
   let excerptText = $derived(showExcerpt && !compact ? clampExcerpt(item.summary, 240) : '');
   let authorText = $derived.by(() => {
     if (compact) return '';
@@ -257,7 +259,11 @@
       titleHtml: titleHtml ?? null,
       feed: feedTitleText || null,
       audioUrl: item.audio_url,
-      artworkUrl: item.thumbnail_url ?? feedThumbnailUrl,
+      artworkUrl: resolveItemAudioArtworkUrl(
+        item.thumbnail_url,
+        effectiveFeedThumbnailUrl,
+        item.entry_kind,
+      ),
       progress: item.read_progress,
       durationSeconds: item.duration,
       isFinished,
@@ -405,8 +411,10 @@
         >
           <FeedFavicon
             title={feedTitleText}
-            url={item.feed_url ?? item.url}
-            imageUrl={feedThumbnailUrl}
+            siteUrl={item.feed_site_url}
+            url={item.feed_url}
+            itemUrl={item.url}
+            imageUrl={effectiveFeedThumbnailUrl}
             size="sm"
           />
           <span>{feedTitleText}</span>

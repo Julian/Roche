@@ -380,6 +380,7 @@ pub struct OpmlOutline {
     pub feed_type: FeedType,
     pub xml_url: Url,
     pub title: Option<String>,
+    pub html_url: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

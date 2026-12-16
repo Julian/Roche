@@ -16,6 +16,8 @@ const SAMPLE_ITEM: Item = {
   feed_id: 'feed-1',
   feed_title: 'Systems Blog',
   feed_url: 'https://systems.example/rss',
+  feed_site_url: null,
+  feed_thumbnail_url: null,
   title: 'On Distributed Consensus',
   url: 'https://systems.example/consensus',
   author: 'Alice',

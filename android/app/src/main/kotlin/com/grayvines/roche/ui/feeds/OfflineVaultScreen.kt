@@ -47,6 +47,7 @@ import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
+import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.formatHumanByteSize
 import com.grayvines.roche.ui.queue.isPlayedOrReadOfflineEntry
 import com.grayvines.roche.ui.shell.MainAction
@@ -346,6 +347,12 @@ private fun OfflineVaultMetaColumn(
             }
             val cleanFeedTitle =
                 remember(entry.feedTitle) { stripInlineMathDelimiters(entry.feedTitle) }
+            SiteFaviconBadge(
+                faviconCandidates = entry.faviconCandidates,
+                domain = entry.displayDomain,
+                title = cleanFeedTitle,
+                size = 14.dp,
+            )
             Text(
                 text = "$cleanFeedTitle · ${entry.contentType.wireValue.uppercase()}$sizePart",
                 color = colors.textMuted,

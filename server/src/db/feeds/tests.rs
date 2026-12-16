@@ -43,9 +43,7 @@ async fn test_polling_backoff_and_cascade_delete() {
             &feed.id,
             &crate::db::PollBatch {
                 title: Some("Example".to_owned()),
-                description: None,
-                language: None,
-                items: Vec::new(),
+                ..crate::db::PollBatch::default()
             },
         )
         .await
@@ -181,11 +179,13 @@ async fn test_import_outlines_unarchives_archived_feed_and_records_activity() {
                 OpmlOutline {
                     feed_type: FeedType::Rss,
                     xml_url: canon_variant_url,
+                    html_url: None,
                     title: Some("OPML Title".to_string()),
                 },
                 OpmlOutline {
                     feed_type: FeedType::Rss,
                     xml_url: untitled_url,
+                    html_url: None,
                     title: Some("Backfilled Title".to_string()),
                 },
             ],
@@ -229,6 +229,8 @@ async fn test_poll_batch_with_audio_enclosure_keeps_rss_feed_type() {
         title: Some("Newsletter Blog".to_owned()),
         description: Some("Mostly text".to_owned()),
         language: Some("en".to_owned()),
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![
             PollItemCandidate {
                 title: "Written Essay".to_owned(),
@@ -288,6 +290,8 @@ async fn test_toggle_feed_type_rss_podcast_reclassifies_audio_items_only() {
         title: Some("Hybrid Feed".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![
             PollItemCandidate {
                 title: "Plain Text".to_owned(),
@@ -392,6 +396,8 @@ async fn test_backfill_rss_audio_enclosure_bumps_entry_hlc() {
         title: Some("Backfill Blog".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![PollItemCandidate {
             title: "Essay".to_owned(),
             url: item_url.clone(),
@@ -420,6 +426,8 @@ async fn test_backfill_rss_audio_enclosure_bumps_entry_hlc() {
         title: Some("Backfill Blog".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![PollItemCandidate {
             title: "Essay".to_owned(),
             url: item_url,
@@ -470,6 +478,8 @@ async fn test_update_feed_url_preserves_id_dedups_items_migrates_tombstones_and_
         title: Some("Systems Blog".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![
             PollItemCandidate {
                 title: "Post 1".to_owned(),
@@ -585,6 +595,8 @@ async fn test_poll_html_backfill_treats_unicode_whitespace_only_content_as_empty
         title: Some("NBSP".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![PollItemCandidate {
             title: "Post".to_owned(),
             url: post_url.clone(),
@@ -609,6 +621,8 @@ async fn test_poll_html_backfill_treats_unicode_whitespace_only_content_as_empty
         title: Some("NBSP".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![PollItemCandidate {
             title: "Post".to_owned(),
             url: post_url,
@@ -708,6 +722,8 @@ async fn test_reverse_order_board_finish_and_dismiss_dedup_when_feed_polls_later
         title: Some("My Blog".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![
             PollItemCandidate {
                 title: "Finished On HN".to_owned(),
@@ -802,6 +818,8 @@ async fn test_reverse_order_board_finish_and_dismiss_dedup_when_feed_polls_later
         title: Some("My Blog".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![PollItemCandidate {
             title: "Manually Saved".to_owned(),
             url: Url::parse("https://www.blog.example.com/posts/manual-saved/?utm_source=rss")
@@ -1037,12 +1055,7 @@ async fn test_poll_batch_heals_url_placeholder_feed_titles_and_preserves_custom_
         .unwrap();
 
     // 1. Poll batch with real channel title heals both feed_sources.feed_title and entries.title
-    let batch = PollBatch {
-        title: Some("3Blue1Brown".to_owned()),
-        description: None,
-        language: None,
-        items: Vec::new(),
-    };
+    let batch = PollBatch { title: Some("3Blue1Brown".to_owned()), ..PollBatch::default() };
     let _ = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
     let healed = db.feeds().get(&feed.id).await.unwrap().unwrap();
     assert_eq!(healed.title.as_deref(), Some("3Blue1Brown"));
@@ -1054,12 +1067,8 @@ async fn test_poll_batch_heals_url_placeholder_feed_titles_and_preserves_custom_
     assert_eq!(entry_title, "3Blue1Brown");
 
     // 2. Subsequent poll with a different upstream title preserves the real/custom title
-    let different_batch = PollBatch {
-        title: Some("Renamed Upstream".to_owned()),
-        description: None,
-        language: None,
-        items: Vec::new(),
-    };
+    let different_batch =
+        PollBatch { title: Some("Renamed Upstream".to_owned()), ..PollBatch::default() };
     let _ = db.feeds().record_poll_batch(&feed.id, &different_batch).await.unwrap();
     assert_eq!(
         db.feeds().get(&feed.id).await.unwrap().unwrap().title.as_deref(),
@@ -1069,12 +1078,7 @@ async fn test_poll_batch_heals_url_placeholder_feed_titles_and_preserves_custom_
     // 3. Host-named feed (e.g. lobste.rs) produces zero HLC churn once populated
     let host_url = Url::parse("https://lobste.rs/rss").unwrap();
     let host_feed = db.feeds().create(FeedType::Rss, &host_url, None, None).await.unwrap();
-    let host_batch = PollBatch {
-        title: Some("lobste.rs".to_owned()),
-        description: None,
-        language: None,
-        items: Vec::new(),
-    };
+    let host_batch = PollBatch { title: Some("lobste.rs".to_owned()), ..PollBatch::default() };
     let _ = db.feeds().record_poll_batch(&host_feed.id, &host_batch).await.unwrap();
     let hlc_host_1: String =
         sqlx::query_scalar("SELECT hlc FROM feed_sources WHERE collection_id = ?")
@@ -1143,6 +1147,7 @@ async fn test_set_title_if_placeholder_and_opml_url_title_stripping() {
             vec![OpmlOutline {
                 feed_type: FeedType::Youtube,
                 xml_url: opml_yt_url.clone(),
+                html_url: None,
                 title: Some(opml_yt_url.to_string()),
             }],
             30,
@@ -1242,6 +1247,8 @@ async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosu
         title: Some("DAI Show".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![
             PollItemCandidate {
                 title: "Episode 42".to_owned(),
@@ -1317,6 +1324,8 @@ async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosu
         title: Some("DAI Show".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![
             PollItemCandidate {
                 title: "Episode 42".to_owned(),
@@ -1494,6 +1503,8 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
         title: Some("Filter Pod".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![
             mk_ep("ep1", "Systems #1", Some(900), 1),
             mk_ep("ep2", "Systems Trailer", Some(900), 2),
@@ -1538,6 +1549,8 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
         title: Some("Filter Pod".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![ep1_enriched, mk_ep("ep6", "Systems New Blocked", Some(900), 6)],
     };
     let inserted_tight = db.feeds().record_poll_batch(&feed.id, &batch_tight).await.unwrap();
@@ -1568,6 +1581,8 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
         title: Some("Filter Pod".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![
             mk_ep("ep102", "Episode 102", Some(600), 12),
             mk_ep("ep101", "Episode 101", Some(600), 11),
@@ -1640,6 +1655,8 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
         title: Some("Filter Pod".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: burst_items,
     };
     let inserted_burst = db.feeds().record_poll_batch(&feed.id, &batch_burst).await.unwrap();
@@ -1685,6 +1702,8 @@ async fn test_repoll_heals_unnormalized_titles_and_respects_user_edits() {
         title: Some("<i>Nature</i> Feed".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![
             mk_article(
                 r#"<span class="j"><i>Nature</i></span> &mdash; Study"#,
@@ -1716,6 +1735,8 @@ async fn test_repoll_heals_unnormalized_titles_and_respects_user_edits() {
         title: Some("Nature Feed".to_owned()),
         description: None,
         language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
         items: vec![
             mk_article("<i>Nature</i> — Study", "https://journal.example.com/1", "Body 1"),
             mk_article("<i>Nature</i> — Edited", "https://journal.example.com/2", "Body 2"),
@@ -1740,4 +1761,139 @@ async fn test_repoll_heals_unnormalized_titles_and_respects_user_edits() {
         .await
         .unwrap();
     assert_eq!(title_2, r#"<span class="j"><i>Nature</i></span> &mdash; Edited"#);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_feed_site_url_migration_trigger_opml_and_poll_icon_persistence() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    // 1. OPML import persists html_url into site_url
+    let opml_feed_url = Url::parse("https://feeds.feedburner.com/realblog").unwrap();
+    let imported = db
+        .feeds()
+        .import_outlines(
+            vec![OpmlOutline {
+                feed_type: FeedType::Rss,
+                xml_url: opml_feed_url.clone(),
+                html_url: Some("https://realblog.example.com/".to_owned()),
+                title: Some("Real Blog".to_owned()),
+            }],
+            30,
+        )
+        .await
+        .unwrap();
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].site_url.as_deref(), Some("https://realblog.example.com/"));
+
+    // 2. feed_sources_sync_seq_au trigger bumps entries.sync_seq when site_url changes
+    let feed_url = Url::parse("https://blog.example.org/rss.xml").unwrap();
+    let feed = db.feeds().create(FeedType::Rss, &feed_url, Some("Org Blog"), None).await.unwrap();
+    assert_eq!(feed.site_url, None);
+    let seq_before: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&feed.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(
+        db.feeds().set_site_url_if_missing(&feed.id, "https://blog.example.org/").await.unwrap()
+    );
+    let seq_after: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&feed.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(seq_after > seq_before, "site_url update must bump entries.sync_seq");
+    assert_eq!(
+        db.feeds().get(&feed.id).await.unwrap().unwrap().site_url.as_deref(),
+        Some("https://blog.example.org/")
+    );
+    // Second set_site_url_if_missing is a no-op
+    assert!(
+        !db.feeds().set_site_url_if_missing(&feed.id, "https://other.example.org/").await.unwrap()
+    );
+
+    // 3. Poll batch persists site_url & .ico/.svg feed_thumbnail_url without overwriting existing or user-edited icons
+    let poll_url = Url::parse("https://svgblog.example.net/feed.xml").unwrap();
+    let poll_feed =
+        db.feeds().create(FeedType::Rss, &poll_url, Some("SVG Blog"), None).await.unwrap();
+    let batch1 = PollBatch {
+        title: Some("SVG Blog".to_owned()),
+        site_url: Some("https://svgblog.example.net/".to_owned()),
+        feed_thumbnail_url: Some("https://svgblog.example.net/icon.svg".to_owned()),
+        ..PollBatch::default()
+    };
+    let _ = db.feeds().record_poll_batch(&poll_feed.id, &batch1).await.unwrap();
+    let after1 = db.feeds().get(&poll_feed.id).await.unwrap().unwrap();
+    assert_eq!(after1.site_url.as_deref(), Some("https://svgblog.example.net/"));
+    assert_eq!(after1.thumbnail_url.as_deref(), Some("https://svgblog.example.net/icon.svg"));
+
+    // Subsequent poll with different icon must NOT overwrite existing thumbnail_url
+    let batch2 = PollBatch {
+        title: Some("SVG Blog".to_owned()),
+        site_url: Some("https://svgblog.example.net/other".to_owned()),
+        feed_thumbnail_url: Some("https://svgblog.example.net/other.ico".to_owned()),
+        ..PollBatch::default()
+    };
+    let _ = db.feeds().record_poll_batch(&poll_feed.id, &batch2).await.unwrap();
+    let after2 = db.feeds().get(&poll_feed.id).await.unwrap().unwrap();
+    assert_eq!(after2.site_url.as_deref(), Some("https://svgblog.example.net/"));
+    assert_eq!(after2.thumbnail_url.as_deref(), Some("https://svgblog.example.net/icon.svg"));
+
+    // 4. User-edited feed entry (edited_hlc set) is protected from non-forced icon overwrite
+    let edited_url = Url::parse("https://edited.example.net/rss.xml").unwrap();
+    let edited_feed =
+        db.feeds().create(FeedType::Rss, &edited_url, Some("Edited Feed"), None).await.unwrap();
+    sqlx::query(
+        r#"UPDATE entries SET metadata_json = '{"edited_hlc":"001795463000001-0000-peer"}' WHERE id = ?"#,
+    )
+    .bind(&edited_feed.id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let edited_batch = PollBatch {
+        title: Some("Edited Feed".to_owned()),
+        site_url: Some("https://edited.example.net/".to_owned()),
+        feed_thumbnail_url: Some("https://edited.example.net/favicon.ico".to_owned()),
+        ..PollBatch::default()
+    };
+    let _ = db.feeds().record_poll_batch(&edited_feed.id, &edited_batch).await.unwrap();
+    assert_eq!(db.feeds().get(&edited_feed.id).await.unwrap().unwrap().thumbnail_url, None);
+    assert!(
+        !db.feeds()
+            .set_thumbnail_url(&edited_feed.id, "https://edited.example.net/favicon.ico", false)
+            .await
+            .unwrap()
+    );
+    // Explicit force=true still works
+    assert!(
+        db.feeds()
+            .set_thumbnail_url(&edited_feed.id, "https://edited.example.net/favicon.ico", true)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        db.feeds().get(&edited_feed.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+        Some("https://edited.example.net/favicon.ico")
+    );
+    // Emoji/tracker URL rejected by set_thumbnail_url
+    assert!(matches!(
+        db.feeds()
+            .set_thumbnail_url(
+                &edited_feed.id,
+                "https://s.w.org/images/core/emoji/14.0.0/72x72/1f600.png",
+                true
+            )
+            .await,
+        Err(crate::db::DbError::InvalidInput(_))
+    ));
+
+    // 5. Updating feed URL clears stale site_url
+    let moved_url = Url::parse("https://moved.example.net/atom.xml").unwrap();
+    assert!(
+        db.feeds().update(&poll_feed.id, None, None, None, None, Some(&moved_url)).await.unwrap()
+    );
+    let moved = db.feeds().get(&poll_feed.id).await.unwrap().unwrap();
+    assert_eq!(moved.site_url, None);
+    assert_eq!(moved.thumbnail_url, None);
 }

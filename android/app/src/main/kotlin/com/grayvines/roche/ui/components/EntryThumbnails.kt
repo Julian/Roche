@@ -12,9 +12,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,9 +49,54 @@ val LocalThumbnailLoader = staticCompositionLocalOf<ThumbnailLoader?> { null }
 
 /**
  * Renders a rounded site favicon badge (`28.dp` on Feeds rows, `14.dp` inline in Inbox meta).
- * Attempts to load and cache the site's favicon via [rememberEntryThumbnailBitmap] and falls back
- * to a crisp brand/domain emblem when offline or before the icon has been fetched.
+ * Attempts to load and cache the site's favicon via [rememberFaviconBitmap] across ordered
+ * [faviconCandidates], falling back to a crisp brand/domain emblem only when no bitmap is loaded.
  */
+@Composable
+fun SiteFaviconBadge(
+    faviconCandidates: List<String>,
+    domain: String,
+    title: String,
+    modifier: Modifier = Modifier,
+    feedType: FeedType? = null,
+    size: Dp = 28.dp,
+) {
+    val colors = LocalRocheColors.current
+    val shape = if (size >= 22.dp) RocheShapes.Small else RocheShapes.Pill
+    val bitmap = rememberFaviconBitmap(faviconCandidates)
+    val brandStyle =
+        remember(domain, title, feedType) {
+            resolveFaviconBrandStyle(domain = domain, title = title, feedType = feedType)
+        }
+    val containerBg =
+        if (bitmap != null) {
+            if (colors.isDark) DARK_FAVICON_LOADED_PLATE else Color.Transparent
+        } else {
+            brandStyle.backgroundColor
+        }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            modifier
+                .size(size)
+                .clip(shape)
+                .background(containerBg)
+                .border(width = 0.75.dp, color = colors.border, shape = shape),
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            SiteFaviconFallbackGlyph(brandStyle = brandStyle, size = size)
+        }
+    }
+}
+
 @Composable
 fun SiteFaviconBadge(
     primaryFaviconUrl: String?,
@@ -59,35 +107,18 @@ fun SiteFaviconBadge(
     feedType: FeedType? = null,
     size: Dp = 28.dp,
 ) {
-    val colors = LocalRocheColors.current
-    val shape = if (size >= 22.dp) RocheShapes.Small else RocheShapes.Pill
-    val bitmap =
-        rememberFaviconBitmap(
-            primaryKey = primaryFaviconUrl,
-            fallbackKey = fallbackFaviconUrl,
-        )
-    val brandStyle = resolveFaviconBrandStyle(domain = domain, title = title, feedType = feedType)
-
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            modifier
-                .size(size)
-                .clip(shape)
-                .background(brandStyle.backgroundColor)
-                .border(width = 0.75.dp, color = colors.border, shape = shape),
-    ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            SiteFaviconFallbackGlyph(brandStyle = brandStyle, size = size)
+    val candidates =
+        remember(primaryFaviconUrl, fallbackFaviconUrl) {
+            listOfNotNull(primaryFaviconUrl, fallbackFaviconUrl)
         }
-    }
+    SiteFaviconBadge(
+        faviconCandidates = candidates,
+        domain = domain,
+        title = title,
+        modifier = modifier,
+        feedType = feedType,
+        size = size,
+    )
 }
 
 @Composable
@@ -207,6 +238,7 @@ private fun resolveFaviconBrandStyle(
     }
 }
 
+private val DARK_FAVICON_LOADED_PLATE = Color(0xE6FFFFFF)
 private val ARXIV_BRAND_BG = Color(0xFFB31B1B)
 private val YOUTUBE_BRAND_BG = Color(0xFFC13832)
 private val PODCAST_BRAND_BG = Color(0xFF28485C)
@@ -279,16 +311,31 @@ internal fun DrawScope.drawArticleImagePlaceholder(
 }
 
 @Composable
+internal fun rememberFaviconBitmap(candidates: List<String>): ImageBitmap? {
+    val cleanCandidates =
+        remember(candidates) {
+            candidates.mapNotNull { it.trim().takeIf(String::isNotBlank) }.distinct()
+        }
+    if (cleanCandidates.isEmpty()) return null
+    val loader = LocalThumbnailLoader.current ?: return null
+    val initialCached = loader.getCachedFavicon(cleanCandidates)
+    var bitmap by remember(cleanCandidates, loader) { mutableStateOf(initialCached) }
+    LaunchedEffect(cleanCandidates, loader) {
+        if (bitmap == null) {
+            bitmap = loader.loadFavicon(cleanCandidates)
+        }
+    }
+    return remember(bitmap) { bitmap?.asImageBitmap() }
+}
+
+@Composable
 internal fun rememberFaviconBitmap(
     primaryKey: String?,
     fallbackKey: String? = null,
-): ImageBitmap? =
-    rememberCachedOrLoadedBitmap(
-        primaryKey = primaryKey,
-        fallbackKey = fallbackKey,
-        getCached = ThumbnailLoader::getCachedFavicon,
-        loadRemote = { key -> loadFavicon(key) },
-    )
+): ImageBitmap? {
+    val candidates = remember(primaryKey, fallbackKey) { listOfNotNull(primaryKey, fallbackKey) }
+    return rememberFaviconBitmap(candidates)
+}
 
 @Composable
 internal fun rememberEntryThumbnailBitmap(

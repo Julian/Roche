@@ -129,6 +129,13 @@ internal const val FEED_THUMBNAIL_SUBQUERY =
         "WHERE ce_f.entryId = e.id " +
         "ORDER BY ce_f.addedAt ASC, ce_f.collectionId ASC LIMIT 1)"
 
+internal const val FEED_SITE_URL_SUBQUERY =
+    "(SELECT NULLIF(fs_f.siteUrl, '') " +
+        "FROM collection_entries ce_f " +
+        "INNER JOIN feed_sources fs_f ON fs_f.collectionId = ce_f.collectionId " +
+        "WHERE ce_f.entryId = e.id " +
+        "ORDER BY ce_f.addedAt ASC, ce_f.collectionId ASC LIMIT 1)"
+
 internal const val AUTHOR_SUBQUERY =
     "(SELECT GROUP_CONCAT(value, ', ') FROM json_each(" +
         "CASE WHEN json_valid(e.creatorsJson) THEN e.creatorsJson ELSE '[]' END))"
@@ -231,7 +238,8 @@ private const val INBOX_COMMON_TAIL_COLUMNS =
         "e.metadataJson AS metadataJson, " +
         "$HACKER_NEWS_ID_SUBQUERY AS hackerNewsId, " +
         "e.releaseYear AS releaseYear, " +
-        "$FEED_THUMBNAIL_SUBQUERY AS feedThumbnailUrl "
+        "$FEED_THUMBNAIL_SUBQUERY AS feedThumbnailUrl, " +
+        "$FEED_SITE_URL_SUBQUERY AS feedSiteUrl "
 
 internal const val INBOX_LIST_COLUMNS =
     INBOX_COMMON_LEAD_COLUMNS +

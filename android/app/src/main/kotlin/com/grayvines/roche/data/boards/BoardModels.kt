@@ -4,8 +4,10 @@ import com.grayvines.roche.core.DiscussionLink
 import com.grayvines.roche.core.HACKER_NEWS_ITEM_URL_PREFIX
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.nowUtcIso
+import com.grayvines.roche.core.resolveFaviconCandidates
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
+import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.formatRelativeTimestamp
 import uniffi.roche_core_ffi.boardHnItemApiUrl
 import uniffi.roche_core_ffi.boardHnParseSectionFromConfig
@@ -175,6 +177,10 @@ data class BoardItemView(
     val isFinished: Boolean = false,
     val linkedFeedId: String? = null,
     val linkedFeedTitle: String? = null,
+    val linkedFeedThumbnailUrl: String? = null,
+    val linkedFeedSiteUrl: String? = null,
+    val linkedFeedUrl: String? = null,
+    val linkedFeedType: FeedType? = null,
     val linkedInboxState: String? = null,
     val linkedReadProgress: Double = 0.0,
     val isDismissedInFeed: Boolean = false,
@@ -197,6 +203,18 @@ data class BoardItemView(
     val displayDomain: String by
         lazy(LazyThreadSafetyMode.PUBLICATION) {
             domain?.takeIf { it.isNotBlank() } ?: extractCleanDomain(url)
+        }
+
+    val linkedFeedFaviconCandidates: List<String> by
+        lazy(LazyThreadSafetyMode.PUBLICATION) {
+            resolveFaviconCandidates(
+                storedIconUrl = linkedFeedThumbnailUrl,
+                siteUrl = linkedFeedSiteUrl,
+                feedUrl = linkedFeedUrl,
+                itemUrl = url,
+                httpsOnly = true,
+                allowSvg = false,
+            )
         }
 
     val formattedPublishedLabel: String by

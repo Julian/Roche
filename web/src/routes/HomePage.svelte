@@ -979,6 +979,7 @@
         {#if activeFeed}
           <FeedFavicon
             title={feedLabel(activeFeed)}
+            siteUrl={activeFeed.site_url}
             url={activeFeed.url}
             imageUrl={activeFeed.thumbnail_url}
             size="md"

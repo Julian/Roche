@@ -10,13 +10,16 @@ use super::{
 };
 use crate::{
     content::{HtmlSanitizer, HttpFetchError, retry_with_delays},
-    db::{BackfillVideoCandidate, Feed},
+    db::{BackfillVideoCandidate, CreateFeedParams, Feed},
     domain::{FeedType, OpmlOutline, PodcastFeedSettingsPatch},
     feeds::{
         FeedSource, OpmlDocument, is_placeholder_feed_title, is_url_placeholder_feed_title,
         parse_youtube_browse_continuation, parse_youtube_browse_html,
     },
-    ingest::{FeedFetcher, FeedIngester, PollOutcome},
+    ingest::{
+        FeedFetcher, FeedIngester, PollOutcome, discover_feed_icon_detailed,
+        discover_feed_icon_with_timeout, is_offline_blocked, probe_favicon_candidates_with_timeout,
+    },
     util::{
         clock::now_utc,
         media_urls::{
@@ -33,6 +36,10 @@ const DEFAULT_INNERTUBE_CLIENT_VERSION: &str = "2.20260401.00.00";
 const YOUTUBE_BACKFILL_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const YOUTUBE_AVATAR_REFRESH_CONCURRENCY: usize = 4;
 const YOUTUBE_AVATAR_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(not(test))]
+const CREATE_FAVICON_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const CREATE_FAVICON_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(50);
 #[cfg(not(test))]
 const YOUTUBE_BACKFILL_PAGE_DELAY: Duration = Duration::from_millis(200);
 #[cfg(test)]
@@ -157,17 +164,18 @@ fn clean_optional_client_version(raw: Option<String>) -> Option<String> {
 #[derive(Debug, Clone)]
 struct AvatarFetchTarget {
     idx: usize,
-    feed_id: String,
+    feed: Feed,
     title: String,
-    channel_id: String,
+    youtube_channel_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 struct DiscoveredFeedTarget {
     feed_type: FeedType,
     feed_url: Url,
+    site_url: Option<String>,
     discovered_title: Option<String>,
-    channel_avatar_url: Option<String>,
+    icon_url: Option<String>,
 }
 
 pub struct FeedService<'a> {
@@ -222,16 +230,20 @@ impl FeedService<'_> {
             .service
             .db
             .feeds()
-            .create_with_options(
+            .create_with_params(
                 target.feed_type,
                 &target.feed_url,
-                effective_title,
-                description.map(str::trim).filter(|d| !d.is_empty()),
-                self.service.config.feeds.default_poll_interval,
-                include_shorts.unwrap_or(false),
-                target.feed_type == FeedType::Rss && fetch_full_content.unwrap_or(false),
-                target.channel_avatar_url.as_deref(),
-                validated_podcast_settings.as_ref(),
+                CreateFeedParams {
+                    site_url: target.site_url.as_deref(),
+                    title: effective_title,
+                    description: description.map(str::trim).filter(|d| !d.is_empty()),
+                    poll_interval: self.service.config.feeds.default_poll_interval,
+                    include_shorts: include_shorts.unwrap_or(false),
+                    fetch_full_content: target.feed_type == FeedType::Rss
+                        && fetch_full_content.unwrap_or(false),
+                    thumbnail_url: target.icon_url.as_deref(),
+                    podcast_settings: validated_podcast_settings.as_ref(),
+                },
             )
             .await?;
 
@@ -262,8 +274,9 @@ impl FeedService<'_> {
                 Ok(DiscoveredFeedTarget {
                     feed_type: initial_type,
                     feed_url: fallback_url,
+                    site_url: None,
                     discovered_title: None,
-                    channel_avatar_url: None,
+                    icon_url: None,
                 })
             }
         })
@@ -319,11 +332,14 @@ impl FeedService<'_> {
         .unwrap_or_default();
 
         if let Some(yt_feed_url) = discovered.candidates.into_iter().find(is_youtube_feed_url) {
+            let site_url = extract_youtube_channel_id(yt_feed_url.as_str())
+                .map(|cid| format!("https://www.youtube.com/channel/{cid}"));
             return Ok(DiscoveredFeedTarget {
                 feed_type: FeedType::Youtube,
                 feed_url: yt_feed_url,
+                site_url,
                 discovered_title: discovered.youtube_channel_title,
-                channel_avatar_url: discovered.youtube_channel_avatar_url,
+                icon_url: discovered.youtube_channel_avatar_url,
             });
         }
 
@@ -335,17 +351,24 @@ impl FeedService<'_> {
     async fn probe_discovered_feed_candidates(
         &self,
         initial_type: FeedType,
+        page_url: &Url,
         candidates: Vec<Url>,
         discovered_title: Option<String>,
         channel_avatar_url: Option<String>,
+        html_favicons: &[String],
     ) -> Option<DiscoveredFeedTarget> {
+        let page_is_public_site =
+            page_url.host_str().is_some_and(|h| !roche_core::url_guard::is_feed_proxy_host(h));
         for cand in candidates {
             if is_youtube_feed_url(&cand) {
+                let site_url = extract_youtube_channel_id(cand.as_str())
+                    .map(|cid| format!("https://www.youtube.com/channel/{cid}"));
                 return Some(DiscoveredFeedTarget {
                     feed_type: FeedType::Youtube,
                     feed_url: cand,
+                    site_url,
                     discovered_title,
-                    channel_avatar_url,
+                    icon_url: channel_avatar_url,
                 });
             }
             if let Ok(Ok(cand_body)) =
@@ -356,17 +379,44 @@ impl FeedService<'_> {
                     FeedType::Podcast => FeedType::Podcast,
                     _ => FeedType::Rss,
                 };
-                let ok = tokio::task::spawn_blocking(move || {
-                    FeedIngester::parse_feed_content(cand_parse_type, &cand_body).is_ok()
+                let cand_clone = cand.clone();
+                let parsed = tokio::task::spawn_blocking(move || {
+                    FeedIngester::parse_feed_content_for_url(
+                        cand_parse_type,
+                        &cand_body,
+                        Some(&cand_clone),
+                        false,
+                    )
                 })
                 .await
-                .unwrap_or(false);
-                if ok {
+                .ok()
+                .and_then(Result::ok);
+                if let Some(batch) = parsed {
+                    let site_url = batch
+                        .site_url
+                        .or_else(|| page_is_public_site.then(|| page_url.as_str().to_owned()));
+                    let batch_title = batch.title.map(|t| t.trim().to_owned()).filter(|t| {
+                        !t.is_empty() && !is_url_placeholder_feed_title(t, cand.as_str())
+                    });
+                    let icon_url = match batch.feed_thumbnail_url {
+                        Some(icon) => Some(icon),
+                        None => {
+                            probe_favicon_candidates_with_timeout(
+                                &self.service.fetcher,
+                                html_favicons,
+                                page_is_public_site.then_some(page_url),
+                                CREATE_FAVICON_DISCOVERY_TIMEOUT,
+                            )
+                            .await
+                            .icon_url
+                        }
+                    };
                     return Some(DiscoveredFeedTarget {
                         feed_type: cand_parse_type,
                         feed_url: cand,
-                        discovered_title: None,
-                        channel_avatar_url: None,
+                        site_url,
+                        discovered_title: batch_title,
+                        icon_url,
                     });
                 }
             }
@@ -374,17 +424,51 @@ impl FeedService<'_> {
         None
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn discover_feed_url_inner(
         &self,
         initial_type: FeedType,
         validated_url: Url,
     ) -> Result<DiscoveredFeedTarget, AppError> {
-        if is_youtube_feed_url(&validated_url) || is_arxiv_host(validated_url.host_str()) {
+        if is_youtube_feed_url(&validated_url) {
+            let site_url = extract_youtube_channel_id(validated_url.as_str())
+                .map(|cid| format!("https://www.youtube.com/channel/{cid}"));
+            let icon_outcome = discover_feed_icon_with_timeout(
+                &self.service.fetcher,
+                FeedType::Youtube,
+                &validated_url,
+                site_url.as_deref(),
+                None,
+                CREATE_FAVICON_DISCOVERY_TIMEOUT,
+            )
+            .await;
             return Ok(DiscoveredFeedTarget {
                 feed_type: initial_type,
                 feed_url: validated_url,
+                site_url,
+                discovered_title: icon_outcome.discovered_title,
+                icon_url: icon_outcome.icon_url,
+            });
+        }
+
+        if is_arxiv_host(validated_url.host_str()) {
+            let site_url = Some("https://arxiv.org/".to_owned());
+            let icon_url = discover_feed_icon_with_timeout(
+                &self.service.fetcher,
+                FeedType::Arxiv,
+                &validated_url,
+                site_url.as_deref(),
+                None,
+                CREATE_FAVICON_DISCOVERY_TIMEOUT,
+            )
+            .await
+            .icon_url;
+            return Ok(DiscoveredFeedTarget {
+                feed_type: initial_type,
+                feed_url: validated_url,
+                site_url,
                 discovered_title: None,
-                channel_avatar_url: None,
+                icon_url,
             });
         }
 
@@ -404,17 +488,44 @@ impl FeedService<'_> {
         .await
         {
             let body_clone = raw_body.clone();
-            let parsed_ok = tokio::task::spawn_blocking(move || {
-                FeedIngester::parse_feed_content(probe_type, &body_clone).is_ok()
+            let url_clone = validated_url.clone();
+            let parsed_batch = tokio::task::spawn_blocking(move || {
+                FeedIngester::parse_feed_content_for_url(
+                    probe_type,
+                    &body_clone,
+                    Some(&url_clone),
+                    false,
+                )
             })
             .await
-            .unwrap_or(false);
-            if parsed_ok {
+            .ok()
+            .and_then(Result::ok);
+            if let Some(batch) = parsed_batch {
+                let site_url = batch.site_url;
+                let discovered_title = batch.title.map(|t| t.trim().to_owned()).filter(|t| {
+                    !t.is_empty() && !is_url_placeholder_feed_title(t, validated_url.as_str())
+                });
+                let icon_url = match batch.feed_thumbnail_url {
+                    Some(icon) => Some(icon),
+                    None => {
+                        discover_feed_icon_with_timeout(
+                            &self.service.fetcher,
+                            initial_type,
+                            &validated_url,
+                            site_url.as_deref(),
+                            None,
+                            CREATE_FAVICON_DISCOVERY_TIMEOUT,
+                        )
+                        .await
+                        .icon_url
+                    }
+                };
                 return Ok(DiscoveredFeedTarget {
                     feed_type: initial_type,
                     feed_url: validated_url,
-                    discovered_title: None,
-                    channel_avatar_url: None,
+                    site_url,
+                    discovered_title,
+                    icon_url,
                 });
             }
             Some(raw_body)
@@ -436,8 +547,9 @@ impl FeedService<'_> {
             return Ok(DiscoveredFeedTarget {
                 feed_type: initial_type,
                 feed_url: validated_url,
+                site_url: None,
                 discovered_title: None,
-                channel_avatar_url: None,
+                icon_url: None,
             });
         };
 
@@ -452,9 +564,11 @@ impl FeedService<'_> {
         if let Some(target) = self
             .probe_discovered_feed_candidates(
                 initial_type,
+                &validated_url,
                 discovered.candidates,
                 discovered.youtube_channel_title,
                 discovered.youtube_channel_avatar_url,
+                &discovered.site_favicon_urls,
             )
             .await
         {
@@ -472,8 +586,9 @@ impl FeedService<'_> {
         Ok(DiscoveredFeedTarget {
             feed_type: initial_type,
             feed_url: validated_url,
+            site_url: None,
             discovered_title: None,
-            channel_avatar_url: None,
+            icon_url: None,
         })
     }
 
@@ -565,7 +680,7 @@ impl FeedService<'_> {
                     if effective_type == FeedType::Youtube && !is_youtube_feed_url(&parsed_url) {
                         let target =
                             self.discover_feed_url_if_needed(FeedType::Youtube, parsed_url).await?;
-                        (target.feed_url, target.discovered_title, target.channel_avatar_url)
+                        (target.feed_url, target.discovered_title, target.icon_url)
                     } else {
                         (parsed_url, None, None)
                     };
@@ -686,12 +801,13 @@ impl FeedService<'_> {
 
     async fn poll_feed_background(svc: RocheService, feed: Feed) -> Option<PollOutcome> {
         let ctx = svc.media_ingest_context();
-        FeedIngester::poll_xml_and_record_outcome(
+        FeedIngester::poll_xml_and_record_outcome_with_cooldown(
             ctx.db,
             ctx.fetcher,
             &feed,
             "background_refresh",
             true,
+            Some(&svc.favicon_cooldown),
         )
         .await
         .ok()
@@ -805,7 +921,12 @@ impl FeedService<'_> {
         let feeds = self.list().await?;
         let outlines: Vec<OpmlOutline> = feeds
             .into_iter()
-            .map(|f| OpmlOutline { feed_type: f.feed_type, xml_url: f.url, title: f.title })
+            .map(|f| OpmlOutline {
+                feed_type: f.feed_type,
+                xml_url: f.url,
+                html_url: f.site_url,
+                title: f.title,
+            })
             .collect();
         Ok(OpmlDocument::to_xml(&outlines))
     }
@@ -1125,10 +1246,10 @@ impl FeedService<'_> {
         }
     }
 
-    /// Fetches and stores `YouTube` channel avatars (`og:image`) for one or all subscribed
-    /// `YouTube` channel feeds, invoking `on_progress(completed, total, &outcome)` as each
-    /// network fetch finishes.
-    pub async fn refresh_youtube_avatars<F>(
+    /// Fetches and stores icons and channel avatars for one or all subscribed feeds
+    /// (`RSS`, `Podcast`, `arXiv`, and `YouTube` channels), invoking
+    /// `on_progress(completed, total, &outcome)` as each network fetch finishes.
+    pub async fn refresh_avatars<F>(
         &self,
         feed_id: Option<&str>,
         force: bool,
@@ -1138,21 +1259,8 @@ impl FeedService<'_> {
         F: FnMut(usize, usize, &FeedAvatarRefreshOutcome),
     {
         let feeds = match feed_id {
-            Some(id) => {
-                let feed = self.get(id).await?;
-                if feed.feed_type != FeedType::Youtube {
-                    return Err(AppError::bad_request(
-                        "Avatar refresh is only supported for YouTube feeds",
-                    ));
-                }
-                vec![feed]
-            }
-            None => self
-                .list()
-                .await?
-                .into_iter()
-                .filter(|f| f.feed_type == FeedType::Youtube)
-                .collect(),
+            Some(id) => vec![self.get(id).await?],
+            None => self.list().await?,
         };
 
         let mut report = FeedAvatarRefreshReport::default();
@@ -1171,7 +1279,7 @@ impl FeedService<'_> {
                     return (
                         target.idx,
                         FeedAvatarRefreshOutcome {
-                            feed_id: target.feed_id,
+                            feed_id: target.feed.id,
                             title: target.title,
                             status: "failed",
                             thumbnail_url: None,
@@ -1179,15 +1287,23 @@ impl FeedService<'_> {
                         },
                     );
                 };
-                let outcome = svc
-                    .feeds()
-                    .refresh_single_youtube_channel_avatar(
-                        target.feed_id,
-                        target.title,
-                        &target.channel_id,
-                        force,
-                    )
-                    .await;
+                let outcome = match target.youtube_channel_id {
+                    Some(channel_id) => {
+                        svc.feeds()
+                            .refresh_single_youtube_channel_avatar(
+                                target.feed,
+                                target.title,
+                                &channel_id,
+                                force,
+                            )
+                            .await
+                    }
+                    None => {
+                        svc.feeds()
+                            .refresh_single_non_youtube_feed_icon(target.feed, target.title, force)
+                            .await
+                    }
+                };
                 (target.idx, outcome)
             });
         }
@@ -1232,19 +1348,24 @@ impl FeedService<'_> {
         let mut to_fetch = Vec::new();
         for (idx, feed) in feeds.into_iter().enumerate() {
             let title = feed.title.clone().unwrap_or_else(|| feed.url.to_string());
-            let Some(channel_id) = extract_youtube_channel_id(feed.url.as_str()) else {
-                report.skipped_non_channel += 1;
-                indexed_results.push((
-                    idx,
-                    FeedAvatarRefreshOutcome {
-                        feed_id: feed.id,
-                        title,
-                        status: "skipped_non_channel",
-                        thumbnail_url: feed.thumbnail_url,
-                        error: None,
-                    },
-                ));
-                continue;
+            let youtube_channel_id = if feed.feed_type == FeedType::Youtube {
+                let Some(channel_id) = extract_youtube_channel_id(feed.url.as_str()) else {
+                    report.skipped_non_channel += 1;
+                    indexed_results.push((
+                        idx,
+                        FeedAvatarRefreshOutcome {
+                            feed_id: feed.id,
+                            title,
+                            status: "skipped_non_channel",
+                            thumbnail_url: feed.thumbnail_url,
+                            error: None,
+                        },
+                    ));
+                    continue;
+                };
+                Some(channel_id)
+            } else {
+                None
             };
             let existing_thumb = feed
                 .thumbnail_url
@@ -1266,18 +1387,130 @@ impl FeedService<'_> {
                 ));
                 continue;
             }
-            to_fetch.push(AvatarFetchTarget { idx, feed_id: feed.id, title, channel_id });
+            to_fetch.push(AvatarFetchTarget { idx, feed, title, youtube_channel_id });
         }
         (indexed_results, to_fetch)
     }
 
+    async fn refresh_single_non_youtube_feed_icon(
+        &self,
+        feed: Feed,
+        title: String,
+        force: bool,
+    ) -> FeedAvatarRefreshOutcome {
+        let mut xml_site_url: Option<String> = None;
+        let mut xml_icon_url: Option<String> = None;
+        let mut xml_fetch_error: Option<String> = None;
+
+        match tokio::time::timeout(
+            YOUTUBE_AVATAR_REQUEST_TIMEOUT,
+            self.service.fetcher.fetch_feed(&feed.url),
+        )
+        .await
+        {
+            Ok(Ok(raw_xml)) => {
+                let feed_type = feed.feed_type;
+                let feed_url = feed.url.clone();
+                if let Ok(Ok(batch)) = tokio::task::spawn_blocking(move || {
+                    FeedIngester::parse_feed_content_for_url(
+                        feed_type,
+                        &raw_xml,
+                        Some(&feed_url),
+                        false,
+                    )
+                })
+                .await
+                {
+                    xml_site_url = batch.site_url;
+                    xml_icon_url = batch.feed_thumbnail_url;
+                }
+            }
+            Ok(Err(err)) => {
+                let msg = sanitize_upstream_error(&err);
+                if is_offline_blocked(&err) {
+                    return FeedAvatarRefreshOutcome::failed(feed.id, title, msg);
+                }
+                xml_fetch_error = Some(msg);
+            }
+            Err(_) => {
+                xml_fetch_error = Some("Timed out fetching feed XML".to_owned());
+            }
+        }
+
+        if let Some(ref site) = xml_site_url
+            && feed.site_url.as_deref().map(str::trim).is_none_or(str::is_empty)
+        {
+            let _ = self.service.db.feeds().set_site_url_if_missing(&feed.id, site).await;
+        }
+
+        let effective_site_url = xml_site_url.as_deref().or(feed.site_url.as_deref());
+        let icon_url = if let Some(icon) = xml_icon_url {
+            icon
+        } else {
+            let outcome = discover_feed_icon_detailed(
+                &self.service.fetcher,
+                feed.feed_type,
+                &feed.url,
+                effective_site_url,
+                None,
+            )
+            .await;
+            if let Some(icon) = outcome.icon_url {
+                icon
+            } else if let Some(err) = outcome.error.or(xml_fetch_error) {
+                return FeedAvatarRefreshOutcome::failed(feed.id, title, err);
+            } else {
+                return FeedAvatarRefreshOutcome::not_found(feed.id, title);
+            }
+        };
+
+        let Some(clean_icon) =
+            roche_core::url_guard::resolve_and_validate_favicon_url(&icon_url, None)
+        else {
+            return FeedAvatarRefreshOutcome::failed(
+                feed.id,
+                title,
+                "Discovered icon URL is not a valid public URL".to_owned(),
+            );
+        };
+
+        match self.service.db.feeds().set_thumbnail_url(&feed.id, &clean_icon, force).await {
+            Ok(true) => {
+                self.service.favicon_cooldown.clear(
+                    &feed.id,
+                    feed.url.as_str(),
+                    effective_site_url,
+                );
+                FeedAvatarRefreshOutcome {
+                    feed_id: feed.id,
+                    title,
+                    status: "updated",
+                    thumbnail_url: Some(clean_icon),
+                    error: None,
+                }
+            }
+            Ok(false) => FeedAvatarRefreshOutcome {
+                feed_id: feed.id,
+                title,
+                status: "already_set",
+                thumbnail_url: feed.thumbnail_url,
+                error: None,
+            },
+            Err(err) => FeedAvatarRefreshOutcome::failed(feed.id, title, err.to_string()),
+        }
+    }
+
     async fn refresh_single_youtube_channel_avatar(
         &self,
-        feed_id: String,
+        feed: Feed,
         title: String,
         channel_id: &str,
         force: bool,
     ) -> FeedAvatarRefreshOutcome {
+        let feed_id = feed.id;
+        let feed_url = feed.url;
+        let existing_site_url = feed.site_url;
+        let existing_thumb = feed.thumbnail_url;
         let channel_url = match Url::parse(&format!("https://www.youtube.com/channel/{channel_id}"))
         {
             Ok(url) => url,
@@ -1289,6 +1522,15 @@ impl FeedService<'_> {
                 );
             }
         };
+
+        if existing_site_url.as_deref().map(str::trim).is_none_or(str::is_empty) {
+            let _ = self
+                .service
+                .db
+                .feeds()
+                .set_site_url_if_missing(&feed_id, channel_url.as_str())
+                .await;
+        }
 
         let raw_html = match self.fetch_youtube_channel_avatar_html(&channel_url).await {
             Ok(Some(html)) => html,
@@ -1330,18 +1572,25 @@ impl FeedService<'_> {
         }
 
         match self.service.db.feeds().set_thumbnail_url(&feed_id, &avatar_url, force).await {
-            Ok(true) => FeedAvatarRefreshOutcome {
-                feed_id,
-                title: display_title,
-                status: "updated",
-                thumbnail_url: Some(avatar_url),
-                error: None,
-            },
+            Ok(true) => {
+                self.service.favicon_cooldown.clear(
+                    &feed_id,
+                    feed_url.as_str(),
+                    Some(channel_url.as_str()),
+                );
+                FeedAvatarRefreshOutcome {
+                    feed_id,
+                    title: display_title,
+                    status: "updated",
+                    thumbnail_url: Some(avatar_url),
+                    error: None,
+                }
+            }
             Ok(false) => FeedAvatarRefreshOutcome {
                 feed_id,
                 title: display_title,
                 status: "already_set",
-                thumbnail_url: Some(avatar_url),
+                thumbnail_url: existing_thumb,
                 error: None,
             },
             Err(err) => FeedAvatarRefreshOutcome::failed(feed_id, display_title, err.to_string()),
@@ -1874,6 +2123,8 @@ mod tests {
                     title: Some("3Blue1Brown".to_owned()),
                     description: None,
                     language: None,
+                    site_url: None,
+                    feed_thumbnail_url: None,
                     items: vec![PollItemCandidate {
                         title: "Existing Video Title".to_owned(),
                         url: Url::parse("https://www.youtube.com/watch?v=existingVid1").unwrap(),
@@ -2224,6 +2475,8 @@ mod tests {
                     title: None,
                     description: None,
                     language: None,
+                    site_url: None,
+                    feed_thumbnail_url: None,
                     items: vec![PollItemCandidate {
                         title: "Shared Video 1".to_owned(),
                         url: Url::parse("https://www.youtube.com/watch?v=sharedVid01").unwrap(),
@@ -2458,6 +2711,16 @@ mod tests {
         let avatar_old = "https://yt3.googleusercontent.com/ytc/old-avatar=s900";
         let avatar_forced = "https://yt3.googleusercontent.com/ytc/forced-avatar=s900";
 
+        let rss_icon = "https://example.com/blog-icon.png";
+        let rss_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0"><channel>
+                <title>Example RSS</title>
+                <link>https://example.com/</link>
+                <image><url>{rss_icon}</url><title>Example RSS</title><link>https://example.com/</link></image>
+            </channel></rss>"#
+        );
+
         let fetcher = MapFeedFetcher(HashMap::from([
             (
                 format!("https://www.youtube.com/channel/{cid_missing}"),
@@ -2476,6 +2739,7 @@ mod tests {
                 "<!DOCTYPE html><html><head><title>YouTube</title></head><body>Terminated</body></html>"
                     .to_owned(),
             ),
+            ("https://example.com/rss.xml".to_owned(), rss_xml),
         ]));
 
         let db = Db::connect("sqlite::memory:").await.unwrap();
@@ -2549,19 +2813,23 @@ mod tests {
             .await
             .unwrap();
 
-        // 1. Targeting a non-YouTube feed returns BadRequest
-        let non_yt =
-            svc.feeds().refresh_youtube_avatars(Some(&feed_rss.id), false, |_, _, _| {}).await;
-        assert!(matches!(non_yt, Err(AppError::BadRequest(_))));
+        // 1. Targeting an RSS feed succeeds and persists its XML icon + site_url
+        let rss_report =
+            svc.feeds().refresh_avatars(Some(&feed_rss.id), false, |_, _, _| {}).await.unwrap();
+        assert_eq!(rss_report.updated, 1);
+        assert_eq!(rss_report.failed, 0);
+        let refreshed_rss = db.feeds().get(&feed_rss.id).await.unwrap().unwrap();
+        assert_eq!(refreshed_rss.thumbnail_url.as_deref(), Some(rss_icon));
+        assert_eq!(refreshed_rss.site_url.as_deref(), Some("https://example.com/"));
 
-        // 2. Bulk refresh without --force updates missing, skips already-set & playlist, marks missing og:image as not_found
-        let report = svc.feeds().refresh_youtube_avatars(None, false, |_, _, _| {}).await.unwrap();
+        // 2. Bulk refresh without --force updates missing YouTube channel, skips already-set (both YouTube & RSS) & playlist, marks missing og:image as not_found
+        let report = svc.feeds().refresh_avatars(None, false, |_, _, _| {}).await.unwrap();
         assert_eq!(report.updated, 1);
-        assert_eq!(report.already_set, 1);
+        assert_eq!(report.already_set, 2);
         assert_eq!(report.skipped_non_channel, 1);
         assert_eq!(report.not_found, 1);
         assert_eq!(report.failed, 0);
-        assert_eq!(report.results.len(), 4);
+        assert_eq!(report.results.len(), 5);
 
         assert_eq!(
             db.feeds().get(&feed_missing.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
@@ -2574,11 +2842,8 @@ mod tests {
         assert_eq!(db.feeds().get(&feed_no_og.id).await.unwrap().unwrap().thumbnail_url, None);
 
         // 3. Targeted refresh with force=true overwrites existing avatar
-        let forced = svc
-            .feeds()
-            .refresh_youtube_avatars(Some(&feed_existing.id), true, |_, _, _| {})
-            .await
-            .unwrap();
+        let forced =
+            svc.feeds().refresh_avatars(Some(&feed_existing.id), true, |_, _, _| {}).await.unwrap();
         assert_eq!(forced.updated, 1);
         assert_eq!(forced.already_set, 0);
         assert_eq!(forced.failed, 0);
@@ -2588,11 +2853,8 @@ mod tests {
         );
 
         // 4. Re-running with force=true when avatar is unchanged reports already_set (no HLC churn)
-        let unchanged = svc
-            .feeds()
-            .refresh_youtube_avatars(Some(&feed_existing.id), true, |_, _, _| {})
-            .await
-            .unwrap();
+        let unchanged =
+            svc.feeds().refresh_avatars(Some(&feed_existing.id), true, |_, _, _| {}).await.unwrap();
         assert_eq!(unchanged.updated, 0);
         assert_eq!(unchanged.already_set, 1);
         assert_eq!(unchanged.failed, 0);
@@ -2669,11 +2931,8 @@ mod tests {
         ))
         .unwrap();
         let av_feed = db.feeds().create(FeedType::Youtube, &av_url, None, None).await.unwrap();
-        let report = svc
-            .feeds()
-            .refresh_youtube_avatars(Some(&av_feed.id), false, |_, _, _| {})
-            .await
-            .unwrap();
+        let report =
+            svc.feeds().refresh_avatars(Some(&av_feed.id), false, |_, _, _| {}).await.unwrap();
         assert_eq!(report.updated, 1);
         assert_eq!(report.results[0].title, "Computerphile");
         assert_eq!(
@@ -2727,11 +2986,8 @@ mod tests {
         .unwrap();
         let consent_feed =
             db.feeds().create(FeedType::Youtube, &consent_url, None, None).await.unwrap();
-        let consent_report = svc
-            .feeds()
-            .refresh_youtube_avatars(Some(&consent_feed.id), false, |_, _, _| {})
-            .await
-            .unwrap();
+        let consent_report =
+            svc.feeds().refresh_avatars(Some(&consent_feed.id), false, |_, _, _| {}).await.unwrap();
         assert_eq!(consent_report.not_found, 1);
         assert_eq!(db.feeds().get(&consent_feed.id).await.unwrap().unwrap().title, None);
     }
@@ -2820,5 +3076,289 @@ mod tests {
         let err = bad_req_svc.feeds().fetch_youtube_browse_html(&browse_url).await;
         assert!(matches!(err, Err(AppError::BadGateway(_))));
         assert_eq!(bad_req_attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_feed_create_opml_and_refresh_avatars_cover_all_feed_types() {
+        struct RichFeedFetcher {
+            feeds: HashMap<String, String>,
+            html: HashMap<String, String>,
+            valid_icons: std::collections::HashSet<String>,
+        }
+
+        impl FeedFetcher for RichFeedFetcher {
+            fn fetch_feed(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                let res = self
+                    .feeds
+                    .get(url.as_str())
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("missing feed {url}"));
+                std::future::ready(res)
+            }
+
+            fn fetch_html(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                std::future::ready(Ok(self.html.get(url.as_str()).cloned()))
+            }
+
+            fn probe_favicon(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<bool>> + Send {
+                std::future::ready(Ok(self.valid_icons.contains(url.as_str())))
+            }
+        }
+
+        let blog_html = r#"<!doctype html><html><head>
+            <title>Essays Blog</title>
+            <link rel="alternate" type="application/rss+xml" href="/feed.xml">
+            <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+        </head><body>Hello</body></html>"#;
+        let blog_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0"><channel>
+                <title>Essays Blog</title>
+                <link>https://essays.example.com/</link>
+            </channel></rss>"#;
+        let pod_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+                <title>Deep Pod</title>
+                <link>https://deeppod.example.com/</link>
+                <itunes:image href="https://cdn.deeppod.example.com/cover.jpg"/>
+            </channel></rss>"#;
+        let arxiv_html = r#"<!doctype html><html><head>
+            <link rel="icon" href="/static/browse/0.3.4/images/icons/favicon-32x32.png" sizes="32x32">
+        </head></html>"#;
+
+        let fetcher = RichFeedFetcher {
+            feeds: HashMap::from([
+                ("https://essays.example.com/".to_owned(), blog_html.to_owned()),
+                ("https://essays.example.com/feed.xml".to_owned(), blog_xml.to_owned()),
+                ("https://feeds.simplecast.com/deeppod".to_owned(), pod_xml.to_owned()),
+            ]),
+            html: HashMap::from([
+                ("https://essays.example.com/".to_owned(), blog_html.to_owned()),
+                ("https://arxiv.org/".to_owned(), arxiv_html.to_owned()),
+            ]),
+            valid_icons: std::collections::HashSet::from([
+                "https://essays.example.com/apple-touch-icon.png".to_owned(),
+                "https://arxiv.org/static/browse/0.3.4/images/icons/favicon-32x32.png".to_owned(),
+            ]),
+        };
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let svc = RocheService::new(db.clone(), fetcher, Config::default());
+
+        // 1. Subscribing via blog HTML page discovers feed URL, site_url, title, and verified favicon
+        let created_blog = svc
+            .feeds()
+            .create(
+                FeedType::Rss,
+                FeedService::parse_source("https://essays.example.com/").unwrap(),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(created_blog.url.as_str(), "https://essays.example.com/feed.xml");
+        assert_eq!(created_blog.site_url.as_deref(), Some("https://essays.example.com/"));
+        assert_eq!(created_blog.title.as_deref(), Some("Essays Blog"));
+        assert_eq!(
+            created_blog.thumbnail_url.as_deref(),
+            Some("https://essays.example.com/apple-touch-icon.png")
+        );
+
+        // 2. OPML export emits htmlUrl and import_opml round-trips it into site_url
+        let opml_xml = svc.feeds().export_opml().await.unwrap();
+        assert!(opml_xml.contains(r#"htmlUrl="https://essays.example.com/""#));
+        let db2 = Db::connect("sqlite::memory:").await.unwrap();
+        let svc2 =
+            RocheService::new(db2.clone(), crate::ingest::OfflineFeedFetcher, Config::default());
+        let imported = svc2.feeds().import_opml(opml_xml).await.unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].site_url.as_deref(), Some("https://essays.example.com/"));
+
+        // 3. Existing Podcast & arXiv feeds with missing icons heal via refresh_avatars
+        let pod_feed = db
+            .feeds()
+            .create(
+                FeedType::Podcast,
+                &Url::parse("https://feeds.simplecast.com/deeppod").unwrap(),
+                Some("Deep Pod"),
+                None,
+            )
+            .await
+            .unwrap();
+        let arxiv_feed = db
+            .feeds()
+            .create(
+                FeedType::Arxiv,
+                &Url::parse("https://rss.arxiv.org/rss/cs.PL").unwrap(),
+                Some("arXiv cs.PL"),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let report = svc.feeds().refresh_avatars(None, false, |_, _, _| {}).await.unwrap();
+        assert_eq!(report.updated, 2);
+        assert_eq!(report.already_set, 1);
+        assert_eq!(report.failed, 0);
+
+        let refreshed_pod = db.feeds().get(&pod_feed.id).await.unwrap().unwrap();
+        assert_eq!(refreshed_pod.site_url.as_deref(), Some("https://deeppod.example.com/"));
+        assert_eq!(
+            refreshed_pod.thumbnail_url.as_deref(),
+            Some("https://cdn.deeppod.example.com/cover.jpg")
+        );
+        let refreshed_arxiv = db.feeds().get(&arxiv_feed.id).await.unwrap().unwrap();
+        assert_eq!(
+            refreshed_arxiv.thumbnail_url.as_deref(),
+            Some("https://arxiv.org/static/browse/0.3.4/images/icons/favicon-32x32.png")
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines, clippy::items_after_statements)]
+    async fn test_slow_favicon_never_aborts_rss_discovery_and_refresh_avatars_surfaces_errors() {
+        struct SlowFaviconFetcher;
+
+        impl FeedFetcher for SlowFaviconFetcher {
+            fn fetch_feed(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                let s = url.as_str().to_owned();
+                async move {
+                    if s == "https://slowicon.example.com/" {
+                        Ok(r#"<!doctype html><html><head>
+                            <link rel="alternate" type="application/rss+xml" href="/feed.xml">
+                            <link rel="icon" href="/slow.png">
+                        </head></html>"#
+                            .to_owned())
+                    } else if s == "https://slowicon.example.com/feed.xml" {
+                        Ok(r#"<?xml version="1.0"?><rss version="2.0"><channel>
+                            <title>Slow Icon Blog</title>
+                            <link>https://slowicon.example.com/</link>
+                        </channel></rss>"#
+                            .to_owned())
+                    } else {
+                        Err(anyhow::anyhow!("upstream HTTP 500"))
+                    }
+                }
+            }
+
+            async fn probe_favicon(&self, _url: &Url) -> anyhow::Result<bool> {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(true)
+            }
+        }
+
+        // 1. A 30s stalled favicon probe is bounded to 3s and NEVER blows discover_feed_url_if_needed's
+        //    15s timeout or discards the discovered RSS feed_url/site_url/title.
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let svc = RocheService::new(db.clone(), SlowFaviconFetcher, Config::default());
+        let created = svc
+            .feeds()
+            .create(
+                FeedType::Rss,
+                FeedService::parse_source("https://slowicon.example.com/").unwrap(),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.url.as_str(), "https://slowicon.example.com/feed.xml");
+        assert_eq!(created.site_url.as_deref(), Some("https://slowicon.example.com/"));
+        assert_eq!(created.title.as_deref(), Some("Slow Icon Blog"));
+        assert_eq!(created.thumbnail_url, None);
+
+        // 2. refresh_avatars surfaces OfflineModeBlocked immediately as failed (not not_found)
+        let offline_svc =
+            RocheService::new(db.clone(), crate::ingest::OfflineFeedFetcher, Config::default());
+        let offline_report = offline_svc
+            .feeds()
+            .refresh_avatars(Some(&created.id), false, |_, _, _| {})
+            .await
+            .unwrap();
+        assert_eq!(offline_report.failed, 1);
+        assert_eq!(offline_report.not_found, 0);
+        assert_eq!(offline_report.results[0].status, "failed");
+
+        // 3. refresh_avatars surfaces upstream fetch_feed error when homepage has no icon
+        struct FailingFeedFetcher;
+        impl FeedFetcher for FailingFeedFetcher {
+            fn fetch_feed(
+                &self,
+                _url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                std::future::ready(Err(anyhow::anyhow!("upstream HTTP 500")))
+            }
+        }
+        let broken_svc = RocheService::new(db.clone(), FailingFeedFetcher, Config::default());
+        let broken_feed = db
+            .feeds()
+            .create(
+                FeedType::Rss,
+                &Url::parse("https://broken-upstream.example.com/rss.xml").unwrap(),
+                Some("Broken RSS"),
+                None,
+            )
+            .await
+            .unwrap();
+        let broken_report = broken_svc
+            .feeds()
+            .refresh_avatars(Some(&broken_feed.id), false, |_, _, _| {})
+            .await
+            .unwrap();
+        assert_eq!(broken_report.failed, 1);
+        assert_eq!(broken_report.not_found, 0);
+
+        // 4. YouTube refresh_avatars backfills missing site_url and preserves None on edited_hlc Ok(false)
+        let cid = "UCEditedYtSiteBackfill01";
+        let yt_feed = db
+            .feeds()
+            .create(
+                FeedType::Youtube,
+                &Url::parse(&format!("https://www.youtube.com/feeds/videos.xml?channel_id={cid}"))
+                    .unwrap(),
+                Some("Edited YT"),
+                None,
+            )
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"UPDATE entries SET metadata_json = '{"edited_hlc":"001800000000500-0001-peer"}' WHERE id = ?"#,
+        )
+        .bind(&yt_feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let yt_fetcher = MapFeedFetcher(HashMap::from([(
+            format!("https://www.youtube.com/channel/{cid}"),
+            r#"<!doctype html><html><head><meta property="og:image" content="https://yt3.googleusercontent.com/ytc/blocked=s900"></head></html>"#
+                .to_owned(),
+        )]));
+        let yt_svc = RocheService::new(db.clone(), yt_fetcher, Config::default());
+        let yt_report =
+            yt_svc.feeds().refresh_avatars(Some(&yt_feed.id), false, |_, _, _| {}).await.unwrap();
+        assert_eq!(yt_report.already_set, 1);
+        assert_eq!(yt_report.results[0].thumbnail_url, None);
+        assert_eq!(
+            db.feeds().get(&yt_feed.id).await.unwrap().unwrap().site_url.as_deref(),
+            Some(format!("https://www.youtube.com/channel/{cid}").as_str())
+        );
     }
 }

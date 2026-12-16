@@ -630,6 +630,47 @@ impl SafeHttpClient {
         Ok(Self::decode_xml_or_text_bytes(&bytes))
     }
 
+    /// Probes a candidate favicon URL using SSRF-safe GET, verifying an HTTP 2xx response
+    /// with a valid image/SVG Content-Type and non-empty image magic bytes (reading only a small
+    /// prefix so large PNGs do not consume memory or fail size limits).
+    pub async fn probe_favicon_image(&self, url: &Url) -> Result<bool, HttpFetchError> {
+        const FAVICON_SNIFF_BYTES: usize = 4_096;
+
+        validate_public_url(url)?;
+        #[cfg(test)]
+        Self::reject_live_test_ip_literal(url)?;
+        let mut response = self
+            .client
+            .get(url.clone())
+            .timeout(self.timeout)
+            .header(
+                reqwest::header::ACCEPT,
+                reqwest::header::HeaderValue::from_static(
+                    "image/avif, image/webp, image/apng, image/svg+xml, image/*, */*;q=0.5",
+                ),
+            )
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Ok(false);
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let mut prefix = Vec::with_capacity(FAVICON_SNIFF_BYTES.min(1024));
+        while prefix.len() < FAVICON_SNIFF_BYTES {
+            let Some(chunk) = response.chunk().await? else {
+                break;
+            };
+            let remaining = FAVICON_SNIFF_BYTES - prefix.len();
+            let take = chunk.len().min(remaining);
+            prefix.extend_from_slice(&chunk[..take]);
+        }
+        Ok(is_valid_favicon_response(content_type.as_deref(), &prefix))
+    }
+
     pub async fn post_json_text(
         &self,
         url: &Url,
@@ -780,6 +821,13 @@ impl SafeHttpClient {
             attempt.follow()
         })
     }
+}
+
+/// Validates an HTTP 2xx favicon probe response by inspecting its `Content-Type` header and
+/// leading response bytes.
+#[must_use]
+pub fn is_valid_favicon_response(content_type: Option<&str>, body_prefix: &[u8]) -> bool {
+    roche_core::feeds::is_valid_favicon_response(content_type, body_prefix, true)
 }
 
 async fn read_bounded_response_bytes_with<F>(
@@ -1234,5 +1282,28 @@ mod tests {
             read_bounded_response_bytes(chunked_resp, 5).await.unwrap_err(),
             HttpFetchError::BodyLimitExceeded { max_bytes: 5 }
         ));
+    }
+
+    #[test]
+    fn test_is_valid_favicon_response_validates_mime_and_magic() {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
+        let ico = [0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10];
+        let svg = br#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>"#;
+        let html_soft_404 = b"<!DOCTYPE html><html><head><title>404</title></head></html>";
+
+        assert!(is_valid_favicon_response(Some("image/png"), &png));
+        assert!(is_valid_favicon_response(Some("image/x-icon; charset=binary"), &ico));
+        assert!(is_valid_favicon_response(Some("application/octet-stream"), &ico));
+        assert!(is_valid_favicon_response(Some("application/ico"), &ico));
+        assert!(is_valid_favicon_response(None, &png));
+        assert!(is_valid_favicon_response(Some("image/svg+xml; charset=utf-8"), svg));
+
+        // Reject empty, HTML soft-404s, text/html, and fake SVG/image payloads
+        assert!(!is_valid_favicon_response(Some("image/png"), &[]));
+        assert!(!is_valid_favicon_response(Some("text/html"), html_soft_404));
+        assert!(!is_valid_favicon_response(Some("image/x-icon"), html_soft_404));
+        assert!(!is_valid_favicon_response(Some("image/svg+xml"), html_soft_404));
+        assert!(!is_valid_favicon_response(Some("image/png"), br#"{"error":"not found"}"#));
+        assert!(!is_valid_favicon_response(Some("text/plain"), &ico));
     }
 }
