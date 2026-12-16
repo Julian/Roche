@@ -68,6 +68,7 @@ import com.grayvines.roche.data.local.updateFeedActiveGraph
 import com.grayvines.roche.data.local.updateFeedFullContentGraph
 import com.grayvines.roche.data.local.updateFeedIncludeShortsGraph
 import com.grayvines.roche.data.local.updateFeedPodcastSettingsGraph
+import com.grayvines.roche.data.local.updateFeedShowInInboxGraph
 import com.grayvines.roche.data.local.updateFeedSiteUrlIfMissingInTx
 import com.grayvines.roche.data.local.updateFeedThumbnailIfMissingInTx
 import com.grayvines.roche.data.local.updateFeedTitleGraph
@@ -180,6 +181,9 @@ internal constructor(
         fetchFullContent: Boolean,
     ): Result<Boolean> =
         setFeedFullContentPref(database, syncManager, mutationNotifier, feedId, fetchFullContent)
+
+    suspend fun setFeedShowInInbox(feedId: String, showInInbox: Boolean): Result<Boolean> =
+        setFeedShowInInboxPref(database, syncManager, mutationNotifier, feedId, showInInbox)
 
     internal suspend fun loadFeedPlaybackTarget(feedId: String): FeedPlaybackTarget? =
         dao.getFeedById(feedId)?.let { feed ->
@@ -521,6 +525,7 @@ internal constructor(
         inputUrl: String,
         titleOverride: String? = null,
         feedType: FeedType? = null,
+        showInInbox: Boolean? = null,
     ): Result<SaveUrlResult> = syncManager.withSyncIndicator {
         withContext(Dispatchers.Default) {
             runSuspendCatching {
@@ -552,6 +557,7 @@ internal constructor(
                         discoveredSiteUrl = discovered.siteUrl,
                         discoveredThumbnailUrl = discovered.thumbnailUrl,
                         requestedFeedType = feedType,
+                        showInInbox = showInInbox,
                     )
                 mutationNotifier.notifyLocalMutation()
                 SaveUrlResult(title = subscribedTitle, kind = SavedResourceKind.FEED)
@@ -563,6 +569,7 @@ internal constructor(
         inputUrl: String,
         titleOverride: String? = null,
         feedType: FeedType? = null,
+        showInInbox: Boolean? = null,
         onComplete: (Result<SaveUrlResult>) -> Unit = {},
     ) {
         val scope =
@@ -575,6 +582,7 @@ internal constructor(
                     inputUrl = inputUrl,
                     titleOverride = titleOverride,
                     feedType = feedType,
+                    showInInbox = showInInbox,
                 )
             onComplete(result)
         }
@@ -652,6 +660,7 @@ internal constructor(
         discoveredSiteUrl: String? = null,
         discoveredThumbnailUrl: String? = null,
         requestedFeedType: FeedType? = null,
+        showInInbox: Boolean? = null,
     ): String {
         val canonicalUrl = canonicalizeFeedUrl(url)
         val cleanTitleOverride = cleanNonPlaceholderTitle(titleOverride, url, canonicalUrl)
@@ -674,6 +683,7 @@ internal constructor(
                 requestedFeedType = requestedFeedType,
                 discoveredSiteUrl = discoveredSiteUrl,
                 discoveredThumbnailUrl = discoveredThumbnailUrl,
+                showInInbox = showInInbox,
             )
         val subscribedEntity = prepared.first ?: return prepared.second
         LocalFeedPoller.pollFeed(
@@ -1215,6 +1225,7 @@ internal suspend fun upsertOrUnarchiveFeedLocked(
     requestedFeedType: FeedType? = null,
     discoveredSiteUrl: String? = null,
     discoveredThumbnailUrl: String? = null,
+    showInInbox: Boolean? = null,
 ): Pair<FeedRow?, String> = database.inWriteTx {
     val dao = database.dao()
     val isPublic = isSyncablePublicUrl(canonicalUrl)
@@ -1231,6 +1242,7 @@ internal suspend fun upsertOrUnarchiveFeedLocked(
             hasPrefetchedBatch = hasPrefetchedBatch,
             discoveredSiteUrl = discoveredSiteUrl,
             discoveredThumbnailUrl = discoveredThumbnailUrl,
+            showInInbox = showInInbox,
         )
     } else {
         val entity =
@@ -1247,6 +1259,7 @@ internal suspend fun upsertOrUnarchiveFeedLocked(
                 nodeId = nodeId,
                 discoveredSiteUrl = discoveredSiteUrl,
                 discoveredThumbnailUrl = discoveredThumbnailUrl,
+                showInInbox = showInInbox,
             )
         val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
         dao.upsertFeed(
@@ -1354,6 +1367,7 @@ private suspend fun buildActiveSubscriptionFeedRow(
     nodeId: String,
     discoveredSiteUrl: String? = null,
     discoveredThumbnailUrl: String? = null,
+    showInInbox: Boolean? = null,
 ): FeedRow {
     val cleanSiteUrl = discoveredSiteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
     if (existingLocal == null) {
@@ -1364,6 +1378,7 @@ private suspend fun buildActiveSubscriptionFeedRow(
             siteUrl = cleanSiteUrl,
             feedType = resolvedNewType,
             lastPolled = null,
+            showInInbox = showInInbox ?: true,
             thumbnailUrl = discoveredThumbnailUrl,
         )
     }
@@ -1387,6 +1402,7 @@ private suspend fun buildActiveSubscriptionFeedRow(
         siteUrl = existingLocal.siteUrl?.takeIf { it.isNotBlank() } ?: cleanSiteUrl,
         feedType = nextFeedType,
         isActive = true,
+        showInInbox = showInInbox ?: existingLocal.showInInbox,
         thumbnailUrl = existingLocal.thumbnailUrl ?: discoveredThumbnailUrl,
     )
 }
@@ -1410,6 +1426,7 @@ private suspend fun reactivateArchivedFeedLocked(
     hasPrefetchedBatch: Boolean,
     discoveredSiteUrl: String? = null,
     discoveredThumbnailUrl: String? = null,
+    showInInbox: Boolean? = null,
 ): Pair<FeedRow?, String> {
     val syncable = isSyncablePublicUrl(existingLocal.url)
     dao.updateFeedActiveGraph(
@@ -1418,6 +1435,8 @@ private suspend fun reactivateArchivedFeedLocked(
         markDirty = syncable,
         nodeId = nodeId,
     )
+    val nextShowInInbox =
+        applyReactivatedShowInInboxInTx(dao, existingLocal, showInInbox, syncable, nodeId)
     val nextTitle =
         resolveSubscribedFeedTitle(
             existingTitle = existingLocal.title,
@@ -1457,12 +1476,32 @@ private suspend fun reactivateArchivedFeedLocked(
                 siteUrl = existingLocal.siteUrl ?: filledSiteUrl,
                 feedType = nextFeedType,
                 isActive = true,
+                showInInbox = nextShowInInbox,
                 thumbnailUrl = existingLocal.thumbnailUrl ?: filledThumb,
             )
         } else {
             null
         }
     return entityToPoll to nextTitle
+}
+
+private suspend fun applyReactivatedShowInInboxInTx(
+    dao: RocheDao,
+    existingLocal: FeedRow,
+    showInInbox: Boolean?,
+    syncable: Boolean,
+    nodeId: String,
+): Boolean {
+    if (showInInbox == null || showInInbox == existingLocal.showInInbox) {
+        return existingLocal.showInInbox
+    }
+    dao.updateFeedShowInInboxGraph(
+        feedId = existingLocal.id,
+        showInInbox = showInInbox,
+        markDirty = syncable,
+        nodeId = nodeId,
+    )
+    return showInInbox
 }
 
 private suspend fun backfillReactivatedFeedSiteAndThumbInTx(
@@ -1552,6 +1591,25 @@ internal suspend fun setFeedFullContentPref(
         dao.updateFeedFullContentGraph(
             feedId = feedId,
             fetchFullContent = fetchFullContent,
+            markDirty = markDirty,
+            nodeId = nodeId,
+        )
+    }
+
+internal suspend fun setFeedShowInInboxPref(
+    database: RocheDatabase,
+    syncManager: SyncManager,
+    mutationNotifier: LocalMutationNotifier,
+    feedId: String,
+    showInInbox: Boolean,
+): Result<Boolean> =
+    updateFeedFlagPref(database, syncManager, mutationNotifier, feedId, showInInbox) {
+        dao,
+        markDirty,
+        nodeId ->
+        dao.updateFeedShowInInboxGraph(
+            feedId = feedId,
+            showInInbox = showInInbox,
             markDirty = markDirty,
             nodeId = nodeId,
         )

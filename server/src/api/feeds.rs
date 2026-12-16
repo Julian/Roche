@@ -35,6 +35,8 @@ pub(super) struct CreateFeedRequest {
     include_shorts: Option<bool>,
     #[cfg_attr(test, ts(optional = nullable))]
     fetch_full_content: Option<bool>,
+    #[cfg_attr(test, ts(optional = nullable))]
+    show_in_inbox: Option<bool>,
     #[serde(flatten)]
     podcast_settings: PodcastFeedSettingsPatch,
 }
@@ -103,6 +105,7 @@ pub(super) async fn feeds_create(
             req.description.as_deref(),
             req.include_shorts,
             req.fetch_full_content,
+            req.show_in_inbox,
             podcast_settings,
         )
         .await?;

@@ -12,6 +12,7 @@ import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.updateFeedActiveGraph
+import com.grayvines.roche.data.local.updateFeedShowInInboxGraph
 import com.grayvines.roche.data.local.updateFeedSiteUrlIfMissingInTx
 import com.grayvines.roche.data.local.updateFeedTitleGraph
 import com.grayvines.roche.data.local.updateFeedTypeGraph
@@ -29,6 +30,7 @@ internal data class ParsedOpmlOutline(
     val xmlUrl: String,
     val title: String?,
     val htmlUrl: String? = null,
+    val showInInbox: Boolean = true,
 )
 
 internal fun parseOpmlDocument(opmlXml: String): List<ParsedOpmlOutline> {
@@ -46,6 +48,7 @@ internal fun parseOpmlDocument(opmlXml: String): List<ParsedOpmlOutline> {
             xmlUrl = outline.xmlUrl,
             title = outline.title,
             htmlUrl = outline.htmlUrl?.trim()?.takeIf(::isSyncablePublicUrl),
+            showInInbox = outline.showInInbox,
         )
     }
 }
@@ -132,14 +135,7 @@ private suspend fun reactivateArchivedOpmlFeed(
         markDirty = true,
         nodeId = nodeId,
     )
-    val existingFeedTitle = dao.getFeedSourceById(existing.id)?.feedTitle
-    val hasOnlyPlaceholderTitle =
-        isPlaceholderFeedTitle(existingFeedTitle, existing.url) &&
-            isPlaceholderFeedTitle(existing.title, existing.url)
-    val titleToFill =
-        cleanTitle
-            ?.takeUnless { isUrlPlaceholderFeedTitle(it, existing.url) }
-            ?.takeIf { hasOnlyPlaceholderTitle }
+    val titleToFill = resolveReactivatedOpmlTitle(dao, existing, cleanTitle)
     if (titleToFill != null) {
         dao.updateFeedTitleGraph(
             feedId = existing.id,
@@ -159,6 +155,37 @@ private suspend fun reactivateArchivedOpmlFeed(
             nodeId = nodeId,
         )
     }
+    val siteUrlToFill = applyReactivatedOpmlSiteAndVisibility(dao, existing, outline, nodeId)
+    val nextShowInInbox = if (!outline.showInInbox) false else existing.showInInbox
+    return existing.copy(
+        isActive = true,
+        title = titleToFill ?: existing.title,
+        siteUrl = existing.siteUrl ?: siteUrlToFill,
+        feedType = if (promoteToPodcast) FeedType.PODCAST.wireValue else existing.feedType,
+        showInInbox = nextShowInInbox,
+    )
+}
+
+private suspend fun resolveReactivatedOpmlTitle(
+    dao: RocheDao,
+    existing: FeedRow,
+    cleanTitle: String?,
+): String? {
+    val existingFeedTitle = dao.getFeedSourceById(existing.id)?.feedTitle
+    val hasOnlyPlaceholderTitle =
+        isPlaceholderFeedTitle(existingFeedTitle, existing.url) &&
+            isPlaceholderFeedTitle(existing.title, existing.url)
+    return cleanTitle
+        ?.takeUnless { isUrlPlaceholderFeedTitle(it, existing.url) }
+        ?.takeIf { hasOnlyPlaceholderTitle }
+}
+
+private suspend fun applyReactivatedOpmlSiteAndVisibility(
+    dao: RocheDao,
+    existing: FeedRow,
+    outline: ParsedOpmlOutline,
+    nodeId: String,
+): String? {
     val siteUrlToFill =
         outline.htmlUrl?.trim()?.takeIf(::isSyncablePublicUrl)?.takeIf {
             existing.siteUrl.isNullOrBlank()
@@ -171,12 +198,15 @@ private suspend fun reactivateArchivedOpmlFeed(
             nodeId = nodeId,
         )
     }
-    return existing.copy(
-        isActive = true,
-        title = titleToFill ?: existing.title,
-        siteUrl = existing.siteUrl ?: siteUrlToFill,
-        feedType = if (promoteToPodcast) FeedType.PODCAST.wireValue else existing.feedType,
-    )
+    if (!outline.showInInbox && existing.showInInbox) {
+        dao.updateFeedShowInInboxGraph(
+            feedId = existing.id,
+            showInInbox = false,
+            markDirty = true,
+            nodeId = nodeId,
+        )
+    }
+    return siteUrlToFill
 }
 
 private suspend fun insertNewOpmlFeed(
@@ -205,6 +235,7 @@ private suspend fun insertNewOpmlFeed(
             siteUrl = outline.htmlUrl?.trim()?.takeIf(::isSyncablePublicUrl),
             feedType = outline.feedType.wireValue,
             lastPolled = null,
+            showInInbox = outline.showInInbox,
         )
     val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
     dao.upsertFeed(

@@ -398,7 +398,7 @@ data class MainScreenSlices(
                         readerFontScale = settingsState.settings.readerFontScale,
                         bottomNavTabs = settingsState.settings.bottomNavTabs,
                         inboxUnreadCount =
-                            inboxState.allEntries.count { it.inFeedInbox && it.isNew },
+                            inboxState.allEntries.count { it.visibleInFeedInbox && it.isNew },
                     )
             return MainScreenSlices(
                 navBackStack = MutableStateFlow(navBackStack),

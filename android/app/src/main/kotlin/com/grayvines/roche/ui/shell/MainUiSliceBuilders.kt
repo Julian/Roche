@@ -273,11 +273,11 @@ internal fun buildShellStateFlow(
 ): StateFlow<ShellUiState> {
     val snapshotHeaderFlow =
         deps.sharedSnapshotFlow
-            .map { snap -> false to snap.entries.count { it.inFeedInbox && it.isNew } }
+            .map { snap -> false to snap.entries.count { it.visibleInFeedInbox && it.isNew } }
             .onStart {
                 if (deps.sharedSnapshotFlow.replayCache.isEmpty()) {
                     val cached = deps.latestSnapshot()
-                    val unread = cached?.entries?.count { it.inFeedInbox && it.isNew } ?: 0
+                    val unread = cached?.entries?.count { it.visibleInFeedInbox && it.isNew } ?: 0
                     emit((cached == null) to unread)
                 }
             }
@@ -299,7 +299,7 @@ internal fun buildShellStateFlow(
         .distinctUntilChanged()
         .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
             val snap = deps.currentLiveSnapshot()
-            val unread = snap?.entries?.count { it.inFeedInbox && it.isNew } ?: 0
+            val unread = snap?.entries?.count { it.visibleInFeedInbox && it.isNew } ?: 0
             buildShellUiStateSnapshot(
                 deps = deps,
                 isLoading = snap == null,

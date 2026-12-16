@@ -14,6 +14,7 @@ function makeEpisode(id: string, title: string, duration = 1800, readProgress = 
     feed_site_url: null,
     feed_title: 'Example Show',
     feed_thumbnail_url: null,
+    feed_show_in_inbox: true,
     url: `https://podcast.example/episodes/${id}`,
     title,
     author: 'Host',

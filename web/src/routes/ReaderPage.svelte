@@ -548,6 +548,7 @@
         { fetch_full_content: nextValue },
         { background: true },
       );
+      feedPrefs.syncSingleFeed(updatedFeed);
       if (destroyed || data?.feed?.id !== feedId) return;
       data = { ...data, feed: updatedFeed };
       const nowEnabled = Boolean(updatedFeed.fetch_full_content);
@@ -558,6 +559,33 @@
         nowEnabled
           ? 'Always fetching full articles for this feed'
           : 'Stopped auto-fetching full articles for this feed',
+      );
+    } catch (err) {
+      if (!destroyed && data?.feed?.id === feedId) {
+        toast.show(err instanceof ApiError ? err.message : 'Unable to update feed setting.', {
+          isError: true,
+        });
+      }
+    } finally {
+      feedPrefBusy = false;
+    }
+  }
+
+  async function toggleFeedShowInInbox(): Promise<void> {
+    if (!data?.feed || feedPrefBusy) return;
+    feedPrefBusy = true;
+    const feedId = data.feed.id;
+    const nextValue = !data.feed.show_in_inbox;
+    try {
+      const updatedFeed = await endpoints.feeds.update(feedId, { show_in_inbox: nextValue });
+      feedPrefs.syncSingleFeed(updatedFeed);
+      void refresh.syncUnread();
+      if (destroyed || data?.feed?.id !== feedId) return;
+      data = { ...data, feed: updatedFeed };
+      toast.show(
+        updatedFeed.show_in_inbox
+          ? 'Showing this feed in Inbox'
+          : 'Hid this feed from Inbox',
       );
     } catch (err) {
       if (!destroyed && data?.feed?.id === feedId) {
@@ -1009,32 +1037,58 @@
   });
 </script>
 
-{#snippet compactToolsAutoFetch()}
+{#snippet compactToolsFeedPrefs()}
   {#if data?.feed}
-    <button
-      type="button"
-      class="btn btn-small btn-ghost"
-      aria-pressed={Boolean(data.feed.fetch_full_content)}
-      aria-busy={feedPrefBusy}
-      disabled={feedPrefBusy}
-      onclick={() => void toggleFeedAutoFetch()}
-    >
-      {#if data.feed.fetch_full_content}<span aria-hidden="true">✓ </span>{/if}Auto-fetch full articles
-    </button>
+    <div class="reader-compact-feed-prefs">
+      {#if canToggleFeedFullContent}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost"
+          aria-pressed={Boolean(data.feed.fetch_full_content)}
+          aria-busy={feedPrefBusy}
+          disabled={feedPrefBusy}
+          onclick={() => void toggleFeedAutoFetch()}
+        >
+          {#if data.feed.fetch_full_content}<span aria-hidden="true">✓ </span>{/if}Auto-fetch full articles
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="btn btn-small btn-ghost"
+        aria-pressed={Boolean(data.feed.show_in_inbox)}
+        aria-busy={feedPrefBusy}
+        disabled={feedPrefBusy}
+        onclick={() => void toggleFeedShowInInbox()}
+      >
+        {#if data.feed.show_in_inbox}<span aria-hidden="true">✓ </span>{/if}Show in Inbox
+      </button>
+    </div>
   {/if}
 {/snippet}
 
-{#snippet railLinksAutoFetch()}
+{#snippet railLinksFeedPrefs()}
   {#if data?.feed}
+    {#if canToggleFeedFullContent}
+      <button
+        type="button"
+        class="reader-rail-link reader-rail-link-btn"
+        aria-pressed={Boolean(data.feed.fetch_full_content)}
+        aria-busy={feedPrefBusy}
+        disabled={feedPrefBusy}
+        onclick={() => void toggleFeedAutoFetch()}
+      >
+        {#if data.feed.fetch_full_content}<span aria-hidden="true">✓ </span>{/if}Always fetch full articles for feed
+      </button>
+    {/if}
     <button
       type="button"
       class="reader-rail-link reader-rail-link-btn"
-      aria-pressed={Boolean(data.feed.fetch_full_content)}
+      aria-pressed={Boolean(data.feed.show_in_inbox)}
       aria-busy={feedPrefBusy}
       disabled={feedPrefBusy}
-      onclick={() => void toggleFeedAutoFetch()}
+      onclick={() => void toggleFeedShowInInbox()}
     >
-      {#if data.feed.fetch_full_content}<span aria-hidden="true">✓ </span>{/if}Always fetch full articles for feed
+      {#if data.feed.show_in_inbox}<span aria-hidden="true">✓ </span>{/if}Show feed in Inbox
     </button>
   {/if}
 {/snippet}
@@ -1093,8 +1147,8 @@
     if (!data) return;
     data = { ...data, detail: updatedDetail ?? { ...data.detail, tags } };
   }}
-  compactToolsExtra={canToggleFeedFullContent && data?.feed ? compactToolsAutoFetch : undefined}
-  railLinksExtra={canToggleFeedFullContent && data?.feed ? railLinksAutoFetch : undefined}
+  compactToolsExtra={data?.feed ? compactToolsFeedPrefs : undefined}
+  railLinksExtra={data?.feed ? railLinksFeedPrefs : undefined}
 >
   {#snippet crumbMeta()}
     {#if data}
@@ -1469,6 +1523,13 @@
     gap: 0.35rem;
     color: var(--ink-soft);
     text-decoration: none;
+  }
+
+  .reader-compact-feed-prefs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
   }
 
   .reader-pdf-toolbar {

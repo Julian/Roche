@@ -32,6 +32,7 @@
   import type { Feed, Tag } from '../lib/api/types';
   import { feedLabel } from '../lib/utils/format';
   import FeedFavicon from './FeedFavicon.svelte';
+  import Icons from './Icons.svelte';
 
   const MAX_COLLAPSED_TAGS = 12;
 
@@ -139,12 +140,14 @@
         <ul class="sidebar-list">
           {#each filteredFeeds as feed (feed.id)}
             {@const label = feedLabel(feed)}
+            {@const hiddenFromInbox = !feed.show_in_inbox}
             <li>
               <a
                 href={buildHref({ feed: feedParam === feed.id ? null : feed.id })}
                 class:is-active={feedParam === feed.id}
+                class:is-hidden-from-inbox={hiddenFromInbox}
                 aria-current={feedParam === feed.id ? 'true' : undefined}
-                title={label}
+                title={hiddenFromInbox ? `${label} — Hidden from inbox` : label}
               >
                 <span class="sidebar-label sidebar-feed-label">
                   <FeedFavicon
@@ -156,8 +159,22 @@
                   />
                   <span class="sidebar-feed-title">{label}</span>
                 </span>
-                {#if feed.unread_count > 0}
-                  <span class="sidebar-count has-unread">{feed.unread_count}</span>
+                {#if hiddenFromInbox || feed.unread_count > 0}
+                  <span class="sidebar-feed-trailing">
+                    {#if hiddenFromInbox}
+                      <span
+                        class="sidebar-inbox-muted-icon"
+                        title="Hidden from inbox"
+                        aria-hidden="true"
+                      >
+                        <Icons name="eye_off" size={12} />
+                      </span>
+                      <span class="sr-only"> (hidden from inbox)</span>
+                    {/if}
+                    {#if feed.unread_count > 0}
+                      <span class="sidebar-count has-unread">{feed.unread_count}</span>
+                    {/if}
+                  </span>
                 {/if}
               </a>
             </li>
@@ -277,6 +294,10 @@
     font-size: 0.85rem;
   }
 
+  .sidebar-list li a.is-hidden-from-inbox {
+    color: var(--ink-faint);
+  }
+
   .sidebar-list li a:hover {
     background: var(--paper-deep);
     color: var(--ink);
@@ -299,6 +320,24 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .sidebar-feed-trailing {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex-shrink: 0;
+  }
+
+  .sidebar-inbox-muted-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-faint);
+    flex-shrink: 0;
+  }
+
+  .sidebar-list li a.is-active .sidebar-inbox-muted-icon {
+    color: var(--accent);
   }
 
   .sidebar-count {

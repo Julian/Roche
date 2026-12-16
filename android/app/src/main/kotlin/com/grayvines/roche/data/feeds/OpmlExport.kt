@@ -16,6 +16,7 @@ internal fun buildLocalOpmlXml(feeds: List<FeedRow>): String =
                     xmlUrl = feed.url,
                     title = feed.title,
                     htmlUrl = feed.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl),
+                    showInInbox = feed.showInInbox,
                 )
             },
         headTitle = LOCAL_OPML_HEAD_TITLE,

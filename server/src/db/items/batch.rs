@@ -84,6 +84,7 @@ impl ItemRepo<'_> {
                             SELECT 1 FROM collection_entries ce
                             JOIN feed_sources fs ON fs.collection_id = ce.collection_id
                             WHERE ce.entry_id = es.entry_id
+                              AND fs.show_in_inbox = 1
                         ) LIMIT ",
                     )
                     .push_bind(max_batch);

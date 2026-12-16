@@ -1105,6 +1105,9 @@ private fun FeedRowIdentityBlock(
                 } else {
                     FeedKindBadge(feedType = feed.feedType)
                 }
+                if (!feed.showInInbox) {
+                    HiddenFromInboxBadge(feedId = feed.id)
+                }
                 Text(
                     text = subtitle,
                     color = colors.textMuted,
@@ -1177,6 +1180,32 @@ private fun ArchivedFeedBadge() {
             lineHeight = 13.sp,
             fontWeight = FontWeight.Normal,
             maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun HiddenFromInboxBadge(feedId: String) {
+    val colors = LocalRocheColors.current
+    val shape = RocheShapes.Pill
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.clip(shape)
+                .background(colors.surfaceElevated)
+                .border(1.dp, colors.border, shape)
+                .padding(horizontal = 5.dp, vertical = 1.dp)
+                .testTag("feed_hidden_from_inbox_badge_$feedId"),
+    ) {
+        Text(
+            text = "Hidden from inbox",
+            color = colors.textMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 9.5.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

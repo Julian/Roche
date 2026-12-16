@@ -26,7 +26,7 @@ mod tests;
 /// (`mode = 'feed'`, `collection_role = 'feed'`) + `feed_sources` tables.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[allow(clippy::struct_field_names)]
+#[allow(clippy::struct_field_names, clippy::struct_excessive_bools)]
 pub struct Feed {
     pub id: String,
     pub feed_type: FeedType,
@@ -52,6 +52,8 @@ pub struct Feed {
     pub include_shorts: bool,
     #[serde(default)]
     pub fetch_full_content: bool,
+    #[serde(default = "crate::util::default_true")]
+    pub show_in_inbox: bool,
     #[serde(flatten)]
     pub podcast_settings: PodcastFeedSettings,
     pub created_at: DateTime<Utc>,
@@ -78,6 +80,7 @@ macro_rules! feed_select_sql {
        fs.is_active,
        fs.include_shorts,
        fs.fetch_full_content,
+       fs.show_in_inbox,
        fs.auto_download_episodes,
        fs.custom_playback_speed,
        fs.skip_intro_secs,
@@ -124,6 +127,7 @@ const FEED_SELECT_ALL_SQL: &str = "SELECT fs.collection_id AS id,
        fs.is_active,
        fs.include_shorts,
        fs.fetch_full_content,
+       fs.show_in_inbox,
        fs.auto_download_episodes,
        fs.custom_playback_speed,
        fs.skip_intro_secs,
@@ -173,6 +177,7 @@ struct RawFeedRow {
     is_active: bool,
     include_shorts: bool,
     fetch_full_content: bool,
+    show_in_inbox: bool,
     auto_download_episodes: bool,
     custom_playback_speed: Option<f64>,
     skip_intro_secs: i64,
@@ -214,6 +219,7 @@ impl TryFrom<RawFeedRow> for Feed {
             is_active: raw.is_active,
             include_shorts: raw.include_shorts,
             fetch_full_content: raw.fetch_full_content,
+            show_in_inbox: raw.show_in_inbox,
             podcast_settings: PodcastFeedSettings {
                 auto_download_episodes: raw.auto_download_episodes,
                 custom_playback_speed: raw.custom_playback_speed,
@@ -266,6 +272,7 @@ pub struct CreateFeedParams<'a> {
     pub poll_interval: i64,
     pub include_shorts: bool,
     pub fetch_full_content: bool,
+    pub show_in_inbox: Option<bool>,
     pub thumbnail_url: Option<&'a str>,
     pub podcast_settings: Option<&'a PodcastFeedSettingsPatch>,
 }
@@ -331,6 +338,7 @@ async fn reclassify_rss_audio_rows_in_tx(
     Ok(())
 }
 
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct NewFeedRow<'a> {
     pub id: &'a str,
     pub feed_url: &'a str,
@@ -344,6 +352,7 @@ pub(super) struct NewFeedRow<'a> {
     pub is_active: bool,
     pub include_shorts: bool,
     pub fetch_full_content: bool,
+    pub show_in_inbox: bool,
     pub podcast_settings: PodcastFeedSettings,
     pub last_polled: Option<DateTime<Utc>>,
     pub last_polled_by: Option<&'a str>,
@@ -372,6 +381,7 @@ struct FeedUpdateRequest<'a> {
     feed_type: Option<FeedType>,
     include_shorts: Option<bool>,
     fetch_full_content: Option<bool>,
+    show_in_inbox: Option<bool>,
     clean_thumb: Option<&'a str>,
     podcast_settings: Option<&'a PodcastFeedSettingsPatch>,
 }
@@ -458,6 +468,7 @@ impl<'a> FeedRepo<'a> {
         site_url: Option<&str>,
         include_shorts: Option<bool>,
         fetch_full_content: Option<bool>,
+        show_in_inbox: Option<bool>,
         thumbnail_url: Option<&str>,
         podcast_settings: Option<&PodcastFeedSettingsPatch>,
         prefer_incoming_title: bool,
@@ -513,6 +524,7 @@ impl<'a> FeedRepo<'a> {
                  site_url = COALESCE(?, site_url),
                  include_shorts = COALESCE(?, include_shorts),
                  fetch_full_content = COALESCE(?, fetch_full_content),
+                 show_in_inbox = COALESCE(?, show_in_inbox),
                  consecutive_failures = 0,
                  last_error = NULL,
                  last_error_by = NULL,
@@ -524,6 +536,7 @@ impl<'a> FeedRepo<'a> {
         .bind(site_url)
         .bind(include_shorts)
         .bind(fetch_full_content)
+        .bind(show_in_inbox)
         .bind(&feed_hlc)
         .bind(&existing_id)
         .execute(tx.conn())
@@ -643,6 +656,7 @@ impl<'a> FeedRepo<'a> {
                 poll_interval,
                 include_shorts,
                 fetch_full_content,
+                show_in_inbox: None,
                 thumbnail_url,
                 podcast_settings,
             },
@@ -664,6 +678,7 @@ impl<'a> FeedRepo<'a> {
             poll_interval,
             include_shorts,
             fetch_full_content,
+            show_in_inbox,
             thumbnail_url,
             podcast_settings,
         } = params;
@@ -695,6 +710,7 @@ impl<'a> FeedRepo<'a> {
             clean_site_url.as_deref(),
             Some(include_shorts),
             Some(fetch_full_content),
+            show_in_inbox,
             clean_thumb,
             podcast_settings,
             true,
@@ -734,6 +750,7 @@ impl<'a> FeedRepo<'a> {
             .map_or_else(PodcastFeedSettings::default, |p| {
                 p.apply_to(PodcastFeedSettings::default())
             });
+        let show_in_inbox = show_in_inbox.unwrap_or(true);
 
         Self::insert_feed_in_tx(
             &mut tx,
@@ -750,6 +767,7 @@ impl<'a> FeedRepo<'a> {
                 is_active: true,
                 include_shorts,
                 fetch_full_content,
+                show_in_inbox,
                 podcast_settings: resolved_podcast_settings.clone(),
                 last_polled: None,
                 last_polled_by: None,
@@ -784,6 +802,7 @@ impl<'a> FeedRepo<'a> {
             is_active: true,
             include_shorts,
             fetch_full_content,
+            show_in_inbox,
             podcast_settings: resolved_podcast_settings,
             created_at: now,
             unread_count: 0,
@@ -860,11 +879,11 @@ impl<'a> FeedRepo<'a> {
         sqlx::query(
             "INSERT OR IGNORE INTO feed_sources
              (collection_id, feed_url, site_url, source_type, feed_title, language, poll_interval,
-              is_active, include_shorts, fetch_full_content,
+              is_active, include_shorts, fetch_full_content, show_in_inbox,
               auto_download_episodes, custom_playback_speed, skip_intro_secs, skip_ending_secs,
               skip_silence, new_episodes_action, include_filter, exclude_filter, min_duration_secs,
               last_polled_at, last_polled_by, last_error, last_error_by, consecutive_failures, hlc)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(row.id)
         .bind(row.feed_url)
@@ -876,6 +895,7 @@ impl<'a> FeedRepo<'a> {
         .bind(row.is_active)
         .bind(row.include_shorts)
         .bind(row.fetch_full_content)
+        .bind(row.show_in_inbox)
         .bind(row.podcast_settings.auto_download_episodes)
         .bind(row.podcast_settings.custom_playback_speed)
         .bind(row.podcast_settings.skip_intro_secs)
@@ -959,6 +979,7 @@ impl<'a> FeedRepo<'a> {
             clean_site_url.as_deref(),
             None,
             None,
+            (!outline.show_in_inbox).then_some(false),
             None,
             None,
             false,
@@ -1005,6 +1026,7 @@ impl<'a> FeedRepo<'a> {
                 is_active: true,
                 include_shorts: false,
                 fetch_full_content: false,
+                show_in_inbox: outline.show_in_inbox,
                 podcast_settings: PodcastFeedSettings::default(),
                 last_polled: None,
                 last_polled_by: None,
@@ -1037,6 +1059,7 @@ impl<'a> FeedRepo<'a> {
             is_active: true,
             include_shorts: false,
             fetch_full_content: false,
+            show_in_inbox: outline.show_in_inbox,
             podcast_settings: PodcastFeedSettings::default(),
             created_at: now,
             unread_count: 0,
@@ -1087,6 +1110,7 @@ impl<'a> FeedRepo<'a> {
             None,
             None,
             None,
+            None,
         )
         .await
     }
@@ -1102,6 +1126,7 @@ impl<'a> FeedRepo<'a> {
         url: Option<&Url>,
         include_shorts: Option<bool>,
         fetch_full_content: Option<bool>,
+        show_in_inbox: Option<bool>,
         thumbnail_url: Option<&str>,
         podcast_settings: Option<&PodcastFeedSettingsPatch>,
     ) -> Result<bool> {
@@ -1114,6 +1139,7 @@ impl<'a> FeedRepo<'a> {
             && url.is_none()
             && include_shorts.is_none()
             && fetch_full_content.is_none()
+            && show_in_inbox.is_none()
             && clean_thumb.is_none()
             && !has_podcast_patch
         {
@@ -1151,6 +1177,7 @@ impl<'a> FeedRepo<'a> {
             feed_type,
             include_shorts,
             fetch_full_content,
+            show_in_inbox,
             clean_thumb,
             podcast_settings,
         };
@@ -1399,6 +1426,16 @@ impl<'a> FeedRepo<'a> {
             .execute(tx.conn())
             .await?;
         }
+        if let Some(show_in_inbox) = req.show_in_inbox {
+            sqlx::query(
+                "UPDATE feed_sources SET show_in_inbox = ?, hlc = ? WHERE collection_id = ?",
+            )
+            .bind(show_in_inbox)
+            .bind(feed_hlc)
+            .bind(id)
+            .execute(tx.conn())
+            .await?;
+        }
         if let Some(active) = req.is_active {
             Self::update_feed_active_state_in_tx(tx.conn(), id, active, feed_hlc).await?;
         }
@@ -1407,6 +1444,7 @@ impl<'a> FeedRepo<'a> {
             || req.poll_interval.is_some()
             || req.include_shorts.is_some()
             || req.fetch_full_content.is_some()
+            || req.show_in_inbox.is_some()
             || req.is_active.is_some())
     }
 

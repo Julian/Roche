@@ -70,6 +70,7 @@ class AuthStore {
   handleUnauthorized(): void {
     this.authenticated = false;
     this.csrfToken = null;
+    refresh.reset();
     smartTube.reset();
     audioQueue.reset();
     feedPrefs.reset();
@@ -123,7 +124,7 @@ class AuthStore {
       this.authenticated = false;
       this.csrfToken = null;
       this.sessionExpiredBanner = false;
-      refresh.stopPolling();
+      refresh.reset();
       player.close();
       audioQueue.reset();
       feedPrefs.reset();

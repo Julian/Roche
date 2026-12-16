@@ -54,6 +54,7 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.podcastSettings
 import com.grayvines.roche.ui.boards.visibleExternalDiscussions
 import com.grayvines.roche.ui.components.CompactStarAndArchiveButtons
 import com.grayvines.roche.ui.components.FilterChipPill
@@ -89,6 +90,7 @@ fun EntryContextBottomSheet(
     isInAudioUpNext: Boolean = false,
     isDownloadingOffline: Boolean = false,
     isSmartTubeConnected: Boolean = false,
+    hasFeedSettings: Boolean = false,
 ) {
     val allTags = remember(availableTags, entry.tags) { (availableTags + entry.tags).distinct() }
 
@@ -113,6 +115,7 @@ fun EntryContextBottomSheet(
                 isInAudioUpNext = isInAudioUpNext,
                 isDownloadingOffline = isDownloadingOffline,
                 isSmartTubeConnected = isSmartTubeConnected,
+                hasFeedSettings = hasFeedSettings,
                 onAction = onAction,
                 onShare = {
                     onAction(MainAction.CloseContextSheet)
@@ -214,6 +217,7 @@ private fun ContextSheetActionsList(
     isInAudioUpNext: Boolean,
     isDownloadingOffline: Boolean,
     isSmartTubeConnected: Boolean,
+    hasFeedSettings: Boolean,
     onAction: (MainAction) -> Unit,
     onShare: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -241,6 +245,7 @@ private fun ContextSheetActionsList(
         buildEntrySecondaryActions(
             entry = entry,
             isLocalPdf = isLocalPdf,
+            hasFeedSettings = hasFeedSettings,
             onAction = onAction,
             onShare = onShare,
             onOpenExternalUrl = onOpenExternalUrl,
@@ -277,6 +282,7 @@ private fun ContextSheetActionsList(
 private fun buildEntrySecondaryActions(
     entry: InboxEntry,
     isLocalPdf: Boolean,
+    hasFeedSettings: Boolean,
     onAction: (MainAction) -> Unit,
     onShare: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -296,6 +302,15 @@ private fun buildEntrySecondaryActions(
                 onClick = { onAction(MainAction.FilterByFeed(entry.feedId)) },
             )
         )
+        if (hasFeedSettings) {
+            add(
+                RocheSheetActionSpec(
+                    label = "Feed Settings…",
+                    onClick = { onAction(MainAction.OpenFeedContextSheet(entry.feedId)) },
+                    modifier = Modifier.testTag("context_feed_settings_btn"),
+                )
+            )
+        }
     }
     if (!isLocalPdf) {
         add(RocheSheetActionSpec(label = "Share…", onClick = onShare))
@@ -573,6 +588,7 @@ fun FeedContextBottomSheet(
             FeedRenameRow(feed = feed, onAction = onAction)
             FeedUrlEditorSection(feed = feed, onAction = onAction)
             FeedTypeSelectorSection(feed = feed, onAction = onAction)
+            FeedInboxVisibilitySection(feed = feed, onAction = onAction)
             FeedPodcastSettingsSection(feed = feed, onAction = onAction)
             FeedRssSettingsSection(feed = feed, onAction = onAction)
             FeedYoutubeSettingsSection(feed = feed, onAction = onAction)
@@ -769,6 +785,35 @@ private fun FeedUrlHeaderRow(
 
 private const val COPIED_FEED_URL_DURATION_MS = 1_800L
 private const val LABEL_ADD_TO_QUEUE = "Add to Queue"
+private const val LABEL_SHOW_IN_INBOX = "Show in Inbox"
+private const val SUBTITLE_SHOW_IN_INBOX =
+    "New items appear in your Inbox stream. You can still view them by opening this feed."
+
+@Composable
+internal fun FeedInboxVisibilitySection(
+    feed: FeedItem,
+    onAction: (MainAction) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val hasTypeSettingsBelow =
+        feed.feedType == FeedType.RSS ||
+            feed.feedType == FeedType.YOUTUBE ||
+            feed.feedType == FeedType.PODCAST ||
+            feed.podcastSettings.hasNonDefaultSettings
+    HorizontalDivider(color = colors.border, thickness = 1.dp)
+    SettingToggleRow(
+        title = LABEL_SHOW_IN_INBOX,
+        subtitle = SUBTITLE_SHOW_IN_INBOX,
+        checked = feed.showInInbox,
+        onCheckedChange = { enabled ->
+            onAction(MainAction.SetFeedShowInInbox(feedId = feed.id, showInInbox = enabled))
+        },
+        modifier = Modifier.testTag("feed_show_in_inbox_toggle"),
+    )
+    if (!hasTypeSettingsBelow) {
+        HorizontalDivider(color = colors.border, thickness = 1.dp)
+    }
+}
 
 @Composable
 internal fun FeedTypeSelectorSection(
@@ -1168,7 +1213,7 @@ fun AddUrlOrFeedBottomSheet(
     initialTitle: String = "",
     defaultMode: AddSheetMode = AddSheetMode.WANT_TO_READ,
     onDismiss: () -> Unit,
-    onSave: (String, String?, String, AddSheetMode, FeedType?) -> Unit,
+    onSave: (String, String?, String, AddSheetMode, FeedType?, Boolean) -> Unit,
 ) {
     var url by rememberSaveable(initialUrl, initialTitle) { mutableStateOf(initialUrl) }
     var title by rememberSaveable(initialUrl, initialTitle) { mutableStateOf(initialTitle) }
@@ -1183,6 +1228,7 @@ fun AddUrlOrFeedBottomSheet(
         }
     var feedTypeManuallyPicked by
         rememberSaveable(initialUrl, defaultMode) { mutableStateOf(false) }
+    var showInInbox by rememberSaveable(initialUrl, defaultMode) { mutableStateOf(true) }
 
     RocheModalBottomSheet(onDismissRequest = onDismiss) {
         AddSheetFormBody(
@@ -1191,6 +1237,7 @@ fun AddUrlOrFeedBottomSheet(
             url = url,
             title = title,
             tags = tags,
+            showInInbox = showInInbox,
             onModeChange = { mode = it },
             onFeedTypeChange = { nextType ->
                 feedType = nextType
@@ -1214,6 +1261,7 @@ fun AddUrlOrFeedBottomSheet(
             },
             onTitleChange = { title = it },
             onTagsChange = { tags = it },
+            onShowInInboxChange = { showInInbox = it },
             onSubmit = {
                 onSave(
                     url,
@@ -1221,6 +1269,7 @@ fun AddUrlOrFeedBottomSheet(
                     tags,
                     mode,
                     if (mode == AddSheetMode.SUBSCRIBE_FEED) feedType else null,
+                    if (mode == AddSheetMode.SUBSCRIBE_FEED) showInInbox else true,
                 )
             },
         )
@@ -1264,7 +1313,6 @@ private fun resolveInitialAddMode(initialUrl: String, defaultMode: AddSheetMode)
 private fun resolveInitialAddFeedType(initialUrl: String): FeedType =
     if (isYoutubeChannelOrFeed(initialUrl)) FeedType.YOUTUBE else FeedType.RSS
 
-@Suppress("LongMethod")
 @Composable
 private fun AddSheetFormBody(
     mode: AddSheetMode,
@@ -1272,22 +1320,18 @@ private fun AddSheetFormBody(
     url: String,
     title: String,
     tags: String,
+    showInInbox: Boolean,
     onModeChange: (AddSheetMode) -> Unit,
     onFeedTypeChange: (FeedType) -> Unit,
     onUrlChange: (String) -> Unit,
     onTitleChange: (String) -> Unit,
     onTagsChange: (String) -> Unit,
+    onShowInInboxChange: (Boolean) -> Unit,
     onSubmit: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val isFeedMode = mode == AddSheetMode.SUBSCRIBE_FEED
-    val urlHint =
-        when {
-            isFeedMode && feedType == FeedType.YOUTUBE ->
-                "YouTube @handle, channel, playlist, or video URL"
-            isFeedMode -> "Blog, Podcast, YouTube @handle / channel, or RSS URL"
-            else -> "Article, PDF, YouTube video, or Media URL"
-        }
+    val urlHint = resolveAddSheetUrlHint(isFeedMode, feedType)
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -1314,14 +1358,10 @@ private fun AddSheetFormBody(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (!isFeedMode && isBareHomepageCandidate(url)) {
-            FilterChipPill(
-                label = "Site homepage? Switch to Subscribe Feed →",
-                selected = false,
-                onClick = { onModeChange(AddSheetMode.SUBSCRIBE_FEED) },
-                modifier = Modifier.testTag("add_sheet_homepage_hint"),
-            )
-        }
+        AddSheetHomepageHintChip(
+            visible = !isFeedMode && isBareHomepageCandidate(url),
+            onSwitchToFeed = { onModeChange(AddSheetMode.SUBSCRIBE_FEED) },
+        )
         RocheOutlinedTextField(
             value = title,
             onValueChange = onTitleChange,
@@ -1329,15 +1369,13 @@ private fun AddSheetFormBody(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (!isFeedMode) {
-            RocheOutlinedTextField(
-                value = tags,
-                onValueChange = onTagsChange,
-                label = { Text("Tags (comma-separated)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        AddSheetModeExtraField(
+            isFeedMode = isFeedMode,
+            tags = tags,
+            showInInbox = showInInbox,
+            onTagsChange = onTagsChange,
+            onShowInInboxChange = onShowInInboxChange,
+        )
         HeaderActionButton(
             label = if (isFeedMode) "Find & Subscribe Feed" else LABEL_ADD_TO_QUEUE,
             style = RocheButtonStyle.PRIMARY,
@@ -1346,6 +1384,52 @@ private fun AddSheetFormBody(
             modifier = Modifier.fillMaxWidth().testTag("add_sheet_submit_btn"),
         )
         Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+private fun resolveAddSheetUrlHint(isFeedMode: Boolean, feedType: FeedType): String =
+    when {
+        isFeedMode && feedType == FeedType.YOUTUBE ->
+            "YouTube @handle, channel, playlist, or video URL"
+        isFeedMode -> "Blog, Podcast, YouTube @handle / channel, or RSS URL"
+        else -> "Article, PDF, YouTube video, or Media URL"
+    }
+
+@Composable
+private fun AddSheetHomepageHintChip(visible: Boolean, onSwitchToFeed: () -> Unit) {
+    if (!visible) return
+    FilterChipPill(
+        label = "Site homepage? Switch to Subscribe Feed →",
+        selected = false,
+        onClick = onSwitchToFeed,
+        modifier = Modifier.testTag("add_sheet_homepage_hint"),
+    )
+}
+
+@Composable
+private fun AddSheetModeExtraField(
+    isFeedMode: Boolean,
+    tags: String,
+    showInInbox: Boolean,
+    onTagsChange: (String) -> Unit,
+    onShowInInboxChange: (Boolean) -> Unit,
+) {
+    if (isFeedMode) {
+        SettingToggleRow(
+            title = LABEL_SHOW_IN_INBOX,
+            subtitle = SUBTITLE_SHOW_IN_INBOX,
+            checked = showInInbox,
+            onCheckedChange = onShowInInboxChange,
+            modifier = Modifier.testTag("add_feed_show_in_inbox_toggle"),
+        )
+    } else {
+        RocheOutlinedTextField(
+            value = tags,
+            onValueChange = onTagsChange,
+            label = { Text("Tags (comma-separated)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

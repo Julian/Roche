@@ -16,7 +16,7 @@ mod queries;
 mod tests;
 
 pub use super::entries_core::{
-    IS_FEED_INBOX_ITEM_SQL, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL,
+    IS_ANY_FEED_ITEM_SQL, IS_FEED_INBOX_ITEM_SQL, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL,
 };
 use super::{
     ContentType, EntryKind, EntryTriageState, InboxState, ItemSortField, ItemStatus,
@@ -54,6 +54,11 @@ pub fn push_item_select_projection(
        fs_primary.site_url AS feed_site_url,
        fs_primary.feed_title AS feed_title,
        fe_primary.thumbnail_url AS feed_thumbnail_url,
+       EXISTS (
+           SELECT 1 FROM collection_entries ce_si
+           JOIN feed_sources fs_si ON fs_si.collection_id = ce_si.collection_id
+           WHERE ce_si.entry_id = i.id AND fs_si.show_in_inbox = 1
+       ) AS feed_show_in_inbox,
        i.title,
        COALESCE(i.url, 'https://roche.local/entry/' || i.id) AS url,
        (SELECT group_concat(value, ', ') FROM json_each(i.creators_json)) AS author,
@@ -210,6 +215,7 @@ const fn default_item_entry_kind() -> EntryKind {
 /// Only rows matching `merged_into_id IS NULL` and [`IS_LIVE_ITEM_SQL`] are exposed as `Item`s.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 #[cfg_attr(test, derive(ts_rs::TS))]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Item {
     pub id: String,
     #[serde(default = "default_item_entry_kind")]
@@ -222,6 +228,8 @@ pub struct Item {
     pub feed_title: Option<String>,
     #[serde(default)]
     pub feed_thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub feed_show_in_inbox: bool,
     pub title: String,
     #[sqlx(try_from = "&'a str")]
     pub url: Url,

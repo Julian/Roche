@@ -43,6 +43,7 @@ use crate::db::{
 };
 
 #[derive(sqlx::FromRow)]
+#[allow(clippy::struct_excessive_bools)]
 struct ExistingFeedRow {
     collection_id: String,
     feed_url: String,
@@ -61,6 +62,7 @@ struct ExistingFeedRow {
     is_active: bool,
     include_shorts: bool,
     fetch_full_content: bool,
+    show_in_inbox: bool,
     hlc: String,
     entry_hlc: String,
 }
@@ -432,7 +434,7 @@ impl SyncRepo<'_> {
                     e.thumbnail_url AS entry_thumbnail_url, e.metadata_json AS entry_metadata_json,
                     fs.last_polled_at, fs.last_polled_by, fs.last_error, fs.last_error_by,
                     fs.consecutive_failures, fs.is_active, fs.include_shorts,
-                    fs.fetch_full_content, fs.hlc, e.hlc AS entry_hlc
+                    fs.fetch_full_content, fs.show_in_inbox, fs.hlc, e.hlc AS entry_hlc
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.collection_id = ?
@@ -677,6 +679,11 @@ impl SyncRepo<'_> {
             if config_newer { fs.include_shorts } else { existing.include_shorts };
         let target_fetch_full_content =
             if config_newer { fs.fetch_full_content } else { existing.fetch_full_content };
+        let target_show_in_inbox = if config_newer {
+            fs.show_in_inbox.unwrap_or(existing.show_in_inbox)
+        } else {
+            existing.show_in_inbox
+        };
         let apply_podcast_settings = config_newer && fs.has_podcast_settings();
         let incoming_podcast_settings = fs.sanitized_podcast_settings();
 
@@ -709,6 +716,7 @@ impl SyncRepo<'_> {
                  is_active = ?,
                  include_shorts = ?,
                  fetch_full_content = ?,
+                 show_in_inbox = ?,
                  auto_download_episodes = CASE WHEN ? THEN ? ELSE auto_download_episodes END,
                  custom_playback_speed = CASE WHEN ? THEN ? ELSE custom_playback_speed END,
                  skip_intro_secs = CASE WHEN ? THEN ? ELSE skip_intro_secs END,
@@ -738,6 +746,7 @@ impl SyncRepo<'_> {
         .bind(target_active)
         .bind(target_include_shorts)
         .bind(target_fetch_full_content)
+        .bind(target_show_in_inbox)
         .bind(apply_podcast_settings)
         .bind(incoming_podcast_settings.auto_download_episodes)
         .bind(apply_podcast_settings)
@@ -911,6 +920,7 @@ impl SyncRepo<'_> {
                 is_active: fs.is_active,
                 include_shorts: fs.include_shorts,
                 fetch_full_content: fs.fetch_full_content,
+                show_in_inbox: fs.show_in_inbox.unwrap_or(true),
                 podcast_settings: fs.sanitized_podcast_settings(),
                 last_polled: clamped_polled_at,
                 last_polled_by: fields.clean_polled_by,

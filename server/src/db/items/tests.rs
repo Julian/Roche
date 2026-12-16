@@ -1129,6 +1129,7 @@ async fn test_item_hydrates_feed_site_url_and_feed_thumbnail_url() {
                 poll_interval: 30,
                 include_shorts: false,
                 fetch_full_content: false,
+                show_in_inbox: None,
                 thumbnail_url: Some("https://exampleblog.org/apple-touch-icon.png"),
                 podcast_settings: None,
             },
@@ -1165,4 +1166,306 @@ async fn test_item_hydrates_feed_site_url_and_feed_thumbnail_url() {
         listed[0].feed_thumbnail_url.as_deref(),
         Some("https://exampleblog.org/apple-touch-icon.png")
     );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_feed_show_in_inbox_filtering_counts_batch_dismiss_and_multi_feed() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let service = crate::service::RocheService::new(
+        db.clone(),
+        crate::ingest::OfflineFeedFetcher,
+        crate::config::Config::default(),
+    );
+
+    let visible_url = Url::parse("https://visible.example.com/feed.xml").unwrap();
+    let hidden_url = Url::parse("https://hidden.example.com/feed.xml").unwrap();
+
+    let visible_feed = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &visible_url,
+            crate::db::CreateFeedParams {
+                title: Some("Visible Feed"),
+                poll_interval: 30,
+                show_in_inbox: Some(true),
+                ..crate::db::CreateFeedParams::default()
+            },
+        )
+        .await
+        .unwrap();
+    let hidden_feed = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &hidden_url,
+            crate::db::CreateFeedParams {
+                title: Some("Hidden Feed"),
+                poll_interval: 30,
+                show_in_inbox: Some(false),
+                ..crate::db::CreateFeedParams::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(visible_feed.show_in_inbox);
+    assert!(!hidden_feed.show_in_inbox);
+
+    let a1 = db
+        .items()
+        .create(&NewItem {
+            feed_id: Some(&visible_feed.id),
+            title: "Visible Only Post",
+            url: &Url::parse("https://visible.example.com/p1").unwrap(),
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    let b1 = db
+        .items()
+        .create(&NewItem {
+            feed_id: Some(&hidden_feed.id),
+            title: "Hidden Only Quantum Post",
+            url: &Url::parse("https://hidden.example.com/p1").unwrap(),
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    // Multi-feed item: attached to hidden feed FIRST (so fs_primary is hidden_feed),
+    // then also linked to visible_feed.
+    let shared = db
+        .items()
+        .create(&NewItem {
+            feed_id: Some(&hidden_feed.id),
+            title: "Shared Multi-Feed Post",
+            url: &Url::parse("https://shared.example.com/p1").unwrap(),
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
+         VALUES (?, ?, ?, '000000000000001-0001-local')",
+    )
+    .bind(&visible_feed.id)
+    .bind(&shared.id)
+    .bind(chrono::Utc::now() + chrono::Duration::seconds(10))
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    // 1. Item.feed_show_in_inbox hydration (including multi-feed item whose primary feed is hidden)
+    let a1_loaded = db.items().get(&a1.id).await.unwrap().unwrap();
+    let b1_loaded = db.items().get(&b1.id).await.unwrap().unwrap();
+    let shared_loaded = db.items().get(&shared.id).await.unwrap().unwrap();
+    assert!(a1_loaded.feed_show_in_inbox);
+    assert!(!b1_loaded.feed_show_in_inbox);
+    assert_eq!(shared_loaded.feed_id.as_deref(), Some(hidden_feed.id.as_str()));
+    assert!(
+        shared_loaded.feed_show_in_inbox,
+        "multi-feed item must have feed_show_in_inbox = true when ANY linked feed shows in inbox"
+    );
+
+    // 2. Global inbox_only = true excludes hidden-only item, includes visible & multi-feed items
+    let inbox_items = db
+        .items()
+        .list_filtered(&ItemFilter {
+            status: Some(ItemStatusFilter::Unread),
+            inbox_only: Some(true),
+            ..ItemFilter::default()
+        })
+        .await
+        .unwrap();
+    let inbox_ids: Vec<&str> = inbox_items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(inbox_ids.len(), 2);
+    assert!(inbox_ids.contains(&a1.id.as_str()));
+    assert!(inbox_ids.contains(&shared.id.as_str()));
+    assert!(!inbox_ids.contains(&b1.id.as_str()));
+
+    // 3. Global unread count excludes hidden-only item; per-feed unread_count still counts hidden feed
+    assert_eq!(db.items().count_unread().await.unwrap(), 2);
+    assert_eq!(db.feeds().get(&visible_feed.id).await.unwrap().unwrap().unread_count, 2);
+    assert_eq!(db.feeds().get(&hidden_feed.id).await.unwrap().unwrap().unread_count, 2);
+
+    // 4. Specific hidden feed view works BOTH with and without inbox_only = true!
+    for inbox_only in [None, Some(true)] {
+        let feed_view = db
+            .items()
+            .list_filtered(&ItemFilter {
+                status: Some(ItemStatusFilter::Unread),
+                feed_id: Some(hidden_feed.id.clone()),
+                inbox_only,
+                ..ItemFilter::default()
+            })
+            .await
+            .unwrap();
+        let ids: Vec<&str> = feed_view.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            ids.len(),
+            2,
+            "hidden feed view must include its items for inbox_only={inbox_only:?}"
+        );
+        assert!(ids.contains(&b1.id.as_str()));
+        assert!(ids.contains(&shared.id.as_str()));
+    }
+
+    // 5. Tag view, In Progress, and Workspace Search still include hidden-feed items
+    let tag = db.tags().add_named_to_item(&b1.id, "deep-dive").await.unwrap();
+    let tagged = db
+        .items()
+        .list_filtered(&ItemFilter { tag_id: Some(tag.id.clone()), ..ItemFilter::default() })
+        .await
+        .unwrap();
+    assert_eq!(tagged.len(), 1);
+    assert_eq!(tagged[0].id, b1.id);
+    assert!(!tagged[0].feed_show_in_inbox);
+
+    assert!(
+        db.items().update(&b1.id, None, None, Some(0.42), ReadAtPatch::Unchanged).await.unwrap()
+    );
+    let in_progress = service.list_in_progress(Some(10)).await.unwrap();
+    assert!(in_progress.iter().any(|row| row.entry_id() == b1.id));
+    let search_res = service.search_workspace("Quantum", 10).await.unwrap();
+    assert!(search_res.inbox_items.iter().any(|i| i.id == b1.id));
+
+    // 6. ArchiveBatchScope::AllUnread dismisses visible + shared, NEVER hidden-only item B1
+    let dismissed_all = db.items().archive_batch(&ArchiveBatchScope::AllUnread).await.unwrap();
+    assert_eq!(dismissed_all, 2);
+    assert_eq!(db.items().get(&a1.id).await.unwrap().unwrap().status, ItemStatus::Archived);
+    assert_eq!(db.items().get(&shared.id).await.unwrap().unwrap().status, ItemStatus::Archived);
+    assert_eq!(db.items().get(&b1.id).await.unwrap().unwrap().status, ItemStatus::Unread);
+    assert_eq!(db.items().count_unread().await.unwrap(), 0);
+    assert_eq!(db.feeds().get(&hidden_feed.id).await.unwrap().unwrap().unread_count, 1);
+
+    // 7. ArchiveBatchScope::Feed { feed_id: hidden_feed.id } DOES dismiss hidden feed's unread items
+    let dismissed_hidden = db
+        .items()
+        .archive_batch(&ArchiveBatchScope::Feed { feed_id: hidden_feed.id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(dismissed_hidden, 1);
+    assert_eq!(db.items().get(&b1.id).await.unwrap().unwrap().status, ItemStatus::Archived);
+    assert_eq!(db.feeds().get(&hidden_feed.id).await.unwrap().unwrap().unread_count, 0);
+    assert_eq!(db.items().count_by_status(ItemStatus::Archived).await.unwrap(), 3);
+
+    // 7b. Global inbox_only = true ALSO excludes hidden-only items for Dismissed and All,
+    //     while specific feed_id = Some(hidden_feed.id) still returns them!
+    for status in [ItemStatusFilter::Dismissed, ItemStatusFilter::All] {
+        let global_filtered = db
+            .items()
+            .list_filtered(&ItemFilter {
+                status: Some(status),
+                inbox_only: Some(true),
+                ..ItemFilter::default()
+            })
+            .await
+            .unwrap();
+        let global_ids: Vec<&str> = global_filtered.iter().map(|i| i.id.as_str()).collect();
+        assert!(
+            !global_ids.contains(&b1.id.as_str()),
+            "global inbox_only must exclude hidden-only item for status={status:?}"
+        );
+        assert!(global_ids.contains(&a1.id.as_str()));
+        assert!(global_ids.contains(&shared.id.as_str()));
+
+        let specific_hidden = db
+            .items()
+            .list_filtered(&ItemFilter {
+                status: Some(status),
+                feed_id: Some(hidden_feed.id.clone()),
+                inbox_only: Some(true),
+                ..ItemFilter::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            specific_hidden.iter().any(|i| i.id == b1.id),
+            "specific hidden feed view must include b1 for status={status:?}"
+        );
+    }
+
+    // 7c. Manual saved item (feed_id: None) hydrates feed_show_in_inbox == false
+    let manual_url = Url::parse("https://manual-saved.example.com/essay").unwrap();
+    let (manual_item, _) =
+        db.items().save_manual_with_tags(&manual_url, "Manual Essay", &[]).await.unwrap();
+    assert!(!manual_item.feed_show_in_inbox);
+    assert!(!db.items().get(&manual_item.id).await.unwrap().unwrap().feed_show_in_inbox);
+
+    // 8. Toggling hidden feed back to show_in_inbox = true immediately surfaces new unread items
+    let b2 = db
+        .items()
+        .create(&NewItem {
+            feed_id: Some(&hidden_feed.id),
+            title: "Hidden Then Shown Post",
+            url: &Url::parse("https://hidden.example.com/p2").unwrap(),
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    assert_eq!(db.items().count_unread().await.unwrap(), 0);
+    assert!(!db.items().get(&b2.id).await.unwrap().unwrap().feed_show_in_inbox);
+
+    // Pausing (is_active = 0) composes cleanly with show_in_inbox = false (still excluded)
+    // and with show_in_inbox = true (still visible in global Inbox until dismissed).
+    assert!(db.feeds().archive(&hidden_feed.id).await.unwrap());
+    assert_eq!(db.items().count_unread().await.unwrap(), 0);
+    assert!(
+        db.items()
+            .list_filtered(&ItemFilter {
+                status: Some(ItemStatusFilter::Unread),
+                inbox_only: Some(true),
+                ..ItemFilter::default()
+            })
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert!(
+        db.feeds()
+            .update_with_options(
+                &hidden_feed.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+    );
+    let paused_visible = db.feeds().get(&hidden_feed.id).await.unwrap().unwrap();
+    assert!(!paused_visible.is_active);
+    assert!(paused_visible.show_in_inbox);
+    assert_eq!(db.items().count_unread().await.unwrap(), 1);
+    assert!(db.items().get(&b2.id).await.unwrap().unwrap().feed_show_in_inbox);
+    let after_toggle = db
+        .items()
+        .list_filtered(&ItemFilter {
+            status: Some(ItemStatusFilter::Unread),
+            inbox_only: Some(true),
+            ..ItemFilter::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(after_toggle.len(), 1);
+    assert_eq!(after_toggle[0].id, b2.id);
 }

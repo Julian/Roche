@@ -127,6 +127,7 @@ internal class MainInboxReaderDelegate(
                     tagCsv = action.tagCsv,
                     explicitMode = action.mode,
                     feedType = action.feedType,
+                    showInInbox = action.showInInbox,
                 )
             is MainAction.DeleteEntry -> performDeleteEntry(action.entryId)
         }
@@ -511,6 +512,7 @@ internal class MainInboxReaderDelegate(
         tagCsv: String,
         explicitMode: AddSheetMode?,
         feedType: FeedType? = null,
+        showInInbox: Boolean? = null,
     ) {
         val rawTrimmed = url.trim()
         if (rawTrimmed.isEmpty()) return
@@ -538,7 +540,7 @@ internal class MainInboxReaderDelegate(
             )
         }
         if (resolvedMode == AddSheetMode.SUBSCRIBE_FEED) {
-            performSubscribeFeedAction(cleanUrl, titleOverride, feedType)
+            performSubscribeFeedAction(cleanUrl, titleOverride, feedType, showInInbox)
         } else {
             val created =
                 host.repository.feeds.addUrlToWantToRead(
@@ -556,6 +558,7 @@ internal class MainInboxReaderDelegate(
         url: String,
         titleOverride: String?,
         feedType: FeedType? = null,
+        showInInbox: Boolean? = null,
     ) {
         val hostLabel = extractCleanDomain(url).ifBlank { url }.take(SNACKBAR_TITLE_LIMIT)
         val kindLabel =
@@ -570,6 +573,7 @@ internal class MainInboxReaderDelegate(
                 inputUrl = url,
                 titleOverride = titleOverride,
                 feedType = feedType,
+                showInInbox = showInInbox,
                 onComplete = ::handleSubscribeFeedResult,
             )
         } else {
@@ -578,6 +582,7 @@ internal class MainInboxReaderDelegate(
                     inputUrl = url,
                     titleOverride = titleOverride,
                     feedType = feedType,
+                    showInInbox = showInInbox,
                 )
             handleSubscribeFeedResult(result)
         }

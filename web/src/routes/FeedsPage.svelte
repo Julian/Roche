@@ -17,6 +17,10 @@
     normalizeUrlInput,
   } from '../lib/utils/format';
   import { isYouTubeChannelInput } from '../lib/utils/video';
+  import {
+    computeBackfillUnreadDelta,
+    shouldRefreshAfterFeedUpdate,
+  } from '../lib/utils/inboxUnread';
   import { YouTubeBackfillController } from '../lib/utils/youtubeBackfill.svelte';
   import {
     buildPodcastCreatePayload,
@@ -45,6 +49,7 @@
   let subTitle = $state('');
   let subIncludeShorts = $state(false);
   let subFetchFullContent = $state(false);
+  let subShowInInbox = $state(true);
   let subPodcast = $state<PodcastSettingsDraft>(createDefaultPodcastSettingsDraft());
   let subBusy = $state(false);
 
@@ -63,6 +68,7 @@
         feed_type: FeedType;
         include_shorts: boolean;
         fetch_full_content: boolean;
+        show_in_inbox: boolean;
         podcast: PodcastSettingsDraft;
       }
     >
@@ -153,6 +159,7 @@
             feed_type: f.feed_type,
             include_shorts: Boolean(f.include_shorts),
             fetch_full_content: Boolean(f.fetch_full_content),
+            show_in_inbox: Boolean(f.show_in_inbox),
             podcast: podcastSettingsDraftFromFeed(f),
           };
         }
@@ -225,6 +232,7 @@
       url,
       feed_type: effectiveType,
       title: subTitle.trim() || null,
+      show_in_inbox: subShowInInbox,
     };
     if (effectiveType === 'youtube') {
       payload.include_shorts = subIncludeShorts;
@@ -240,6 +248,7 @@
       subTitle = '';
       subIncludeShorts = false;
       subFetchFullContent = false;
+      subShowInInbox = true;
       subPodcast = createDefaultPodcastSettingsDraft();
       subType = 'rss';
       subTypeTouched = false;
@@ -265,6 +274,7 @@
       const pollInt = Number.parseInt(String(draft.poll_interval ?? ''), 10);
       const normalizedUrl = normalizeUrlInput(draft.url);
       const urlChanged = normalizedUrl !== feed.url;
+      const showInInboxChanged = Boolean(draft.show_in_inbox) !== Boolean(feed.show_in_inbox);
       const isYouTube = feed.feed_type === 'youtube' || draft.feed_type === 'youtube';
       const isRss = draft.feed_type === 'rss';
       const isPodcast = draft.feed_type === 'podcast';
@@ -279,6 +289,7 @@
           : feed.fetch_full_content
             ? false
             : undefined,
+        show_in_inbox: showInInboxChanged ? draft.show_in_inbox : undefined,
         ...(isPodcast ? buildPodcastUpdatePayload(draft.podcast) : {}),
       };
       const updated = await endpoints.feeds.update(feed.id, payload, { background: true });
@@ -291,11 +302,8 @@
         ytBackfill.clearFeed(feed.id);
       }
       const enabledFullContent = !feed.fetch_full_content && Boolean(updated.fetch_full_content);
-      const shouldRefresh =
-        updated.is_active &&
-        (feed.url !== updated.url ||
-          (!feed.include_shorts && Boolean(updated.include_shorts)) ||
-          enabledFullContent);
+      const shouldRefresh = shouldRefreshAfterFeedUpdate(feed, updated);
+      const showInInboxUpdated = Boolean(feed.show_in_inbox) !== Boolean(updated.show_in_inbox);
       toast.show(
         shouldRefresh
           ? feed.url !== updated.url
@@ -305,6 +313,9 @@
               : 'Updated feed settings (refreshing in background)'
           : 'Updated feed',
       );
+      if (showInInboxUpdated) {
+        await refresh.syncUnread();
+      }
       if (shouldRefresh) refresh.startPolling();
       await loadFeeds({ preserveOpenDrafts: true, forceRefreshDraftId: feed.id });
     } catch (err) {
@@ -322,8 +333,10 @@
     if (busyIds.has(feed.id)) return;
     await ytBackfill.backfill(feed.id, {
       onSuccess: async (response, addedToFeed) => {
-        if (response.inserted > 0) {
-          refresh.adjustUnread(response.inserted);
+        const currentFeed = feeds.find((f) => f.id === feed.id) ?? feed;
+        const unreadDelta = computeBackfillUnreadDelta(currentFeed, response.inserted);
+        if (unreadDelta > 0) {
+          refresh.adjustUnread(unreadDelta);
         }
         if (addedToFeed > 0) {
           await loadFeeds();
@@ -545,6 +558,9 @@
                       <span class="badge">{pBadge}</span>
                     {/each}
                   {/if}
+                  {#if !feed.show_in_inbox}
+                    <span class="badge badge-dismissed">Hidden from inbox</span>
+                  {/if}
                   {#if !feed.is_active}
                     <span class="badge badge-dismissed">Paused</span>
                   {/if}
@@ -681,6 +697,20 @@
                       bind:draft={draft.podcast}
                     />
                   {/if}
+                  <div class="field-check-block mb-sm">
+                    <div class="field field-check">
+                      <input
+                        id={`feed-show-in-inbox-${feed.id}`}
+                        type="checkbox"
+                        aria-describedby={`feed-show-in-inbox-hint-${feed.id}`}
+                        bind:checked={draft.show_in_inbox}
+                      />
+                      <label for={`feed-show-in-inbox-${feed.id}`}>Show in Inbox</label>
+                    </div>
+                    <p id={`feed-show-in-inbox-hint-${feed.id}`} class="field-hint">
+                      Show new items in the main Inbox stream. You can still read them directly from this feed.
+                    </p>
+                  </div>
                   <div class="flex-row flex-center">
                     <button
                       type="submit"
@@ -786,6 +816,20 @@
             </div>
           </details>
         {/if}
+        <div class="field-check-block">
+          <div class="field field-check">
+            <input
+              id="sub-show-in-inbox"
+              type="checkbox"
+              aria-describedby="sub-show-in-inbox-hint"
+              bind:checked={subShowInInbox}
+            />
+            <label for="sub-show-in-inbox">Show in Inbox</label>
+          </div>
+          <p id="sub-show-in-inbox-hint" class="field-hint">
+            Show new items in the main Inbox stream. You can still read them directly from this feed.
+          </p>
+        </div>
         <div class="field">
           <label for="sub-title">Title (optional)</label>
           <input id="sub-title" type="text" placeholder="Auto-detected if blank" bind:value={subTitle} />
@@ -1038,6 +1082,12 @@
   .feed-backfill-note {
     font-size: 0.8rem;
     color: var(--ink-faint);
+  }
+
+  .field-check-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
   }
 
   .field-hint {

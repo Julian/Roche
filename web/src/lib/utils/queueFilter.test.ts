@@ -53,6 +53,7 @@ function makeItem(id: string, overrides: Partial<Item> = {}): Item {
     feed_site_url: null,
     feed_title: 'Example Journal',
     feed_thumbnail_url: null,
+    feed_show_in_inbox: true,
     url: `https://example.org/posts/${id}`,
     title: `Item ${id}`,
     author: null,

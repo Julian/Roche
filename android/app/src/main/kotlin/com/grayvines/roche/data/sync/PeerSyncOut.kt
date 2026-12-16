@@ -1558,6 +1558,7 @@ private fun toSyncFeedSourceDto(source: FeedSourceEntity): SyncFeedSourceDto {
         excludeFilter = sanitizePodcastFilter(source.excludeFilter),
         minDurationSecs = sanitizePodcastMinDuration(source.minDurationSecs),
         siteUrl = source.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl),
+        showInInbox = source.showInInbox,
     )
 }
 

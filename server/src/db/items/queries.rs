@@ -6,8 +6,8 @@ use sqlx::SqliteConnection;
 use sqlx::{QueryBuilder, Sqlite};
 
 use super::{
-    IS_FEED_INBOX_ITEM_SQL, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL, Item,
-    ItemContentProjection, ItemFilter, ItemPage, ItemRepo, item_select_query_builder,
+    IS_ANY_FEED_ITEM_SQL, IS_FEED_INBOX_ITEM_SQL, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL,
+    Item, ItemContentProjection, ItemFilter, ItemPage, ItemRepo, item_select_query_builder,
     push_item_select_projection,
 };
 use crate::db::{
@@ -198,7 +198,11 @@ impl ItemRepo<'_> {
         }
         qb.push(" WHERE i.merged_into_id IS NULL AND ");
         if filter.inbox_only == Some(true) {
-            qb.push(IS_FEED_INBOX_ITEM_SQL);
+            if filter.feed_id.is_some() {
+                qb.push(IS_ANY_FEED_ITEM_SQL);
+            } else {
+                qb.push(IS_FEED_INBOX_ITEM_SQL);
+            }
         } else {
             qb.push(IS_LIVE_ITEM_SQL);
         }
@@ -366,6 +370,7 @@ impl ItemRepo<'_> {
                        SELECT 1 FROM collection_entries ce_f
                        JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
                        WHERE ce_f.entry_id = e.id
+                         AND fs_f.show_in_inbox = 1
                    )"
             }
             ItemStatus::Archived => {

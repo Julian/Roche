@@ -72,6 +72,8 @@ pub struct UpdateFeedInput {
     pub include_shorts: Option<bool>,
     #[cfg_attr(test, ts(optional))]
     pub fetch_full_content: Option<bool>,
+    #[cfg_attr(test, ts(optional))]
+    pub show_in_inbox: Option<bool>,
     #[serde(flatten)]
     pub podcast_settings: PodcastFeedSettingsPatch,
 }
@@ -205,6 +207,7 @@ impl FeedService<'_> {
         description: Option<&str>,
         include_shorts: Option<bool>,
         fetch_full_content: Option<bool>,
+        show_in_inbox: Option<bool>,
         podcast_settings: Option<PodcastFeedSettingsPatch>,
     ) -> Result<Feed, AppError> {
         let validated_podcast_settings = podcast_settings
@@ -241,6 +244,7 @@ impl FeedService<'_> {
                     include_shorts: include_shorts.unwrap_or(false),
                     fetch_full_content: target.feed_type == FeedType::Rss
                         && fetch_full_content.unwrap_or(false),
+                    show_in_inbox,
                     thumbnail_url: target.icon_url.as_deref(),
                     podcast_settings: validated_podcast_settings.as_ref(),
                 },
@@ -607,6 +611,7 @@ impl FeedService<'_> {
             feed_type,
             include_shorts,
             fetch_full_content,
+            show_in_inbox,
             podcast_settings,
         } = input;
         let podcast_settings = (!podcast_settings.is_empty()).then_some(podcast_settings);
@@ -714,6 +719,7 @@ impl FeedService<'_> {
                 validated_url.as_ref(),
                 include_shorts,
                 fetch_full_content,
+                show_in_inbox,
                 discovered_avatar.as_deref(),
                 validated_podcast_settings.as_ref(),
             )
@@ -926,6 +932,7 @@ impl FeedService<'_> {
                 xml_url: f.url,
                 html_url: f.site_url,
                 title: f.title,
+                show_in_inbox: f.show_in_inbox,
             })
             .collect();
         Ok(OpmlDocument::to_xml(&outlines))
@@ -1734,7 +1741,7 @@ mod tests {
         let source = FeedService::parse_source("@3Blue1Brown").unwrap();
         let created = svc
             .feeds()
-            .create(FeedType::Rss, source, Some("3Blue1Brown"), None, Some(true), None, None)
+            .create(FeedType::Rss, source, Some("3Blue1Brown"), None, Some(true), None, None, None)
             .await
             .unwrap();
         assert_eq!(created.feed_type, FeedType::Youtube);
@@ -1792,7 +1799,7 @@ mod tests {
         let broken_source = FeedService::parse_source(broken_handle_url).unwrap();
         let err = svc
             .feeds()
-            .create(FeedType::Youtube, broken_source, None, None, None, None, None)
+            .create(FeedType::Youtube, broken_source, None, None, None, None, None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::BadRequest(_)));
@@ -2899,8 +2906,11 @@ mod tests {
 
         // 1. Subscribing via @handle without an explicit title immediately sets the discovered channel title
         let source = FeedService::parse_source("@3Blue1Brown").unwrap();
-        let created =
-            svc.feeds().create(FeedType::Rss, source, None, None, None, None, None).await.unwrap();
+        let created = svc
+            .feeds()
+            .create(FeedType::Rss, source, None, None, None, None, None, None)
+            .await
+            .unwrap();
         assert_eq!(created.title.as_deref(), Some("3Blue1Brown"));
 
         // 2. Backfilling a YouTube feed whose feed_title was poisoned with its URL heals its title
@@ -2971,6 +2981,7 @@ mod tests {
                 FeedType::Rss,
                 FeedService::parse_source("@3Blue1Brown").unwrap(),
                 Some(&url_title),
+                None,
                 None,
                 None,
                 None,
@@ -3166,6 +3177,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3272,6 +3284,7 @@ mod tests {
             .create(
                 FeedType::Rss,
                 FeedService::parse_source("https://slowicon.example.com/").unwrap(),
+                None,
                 None,
                 None,
                 None,

@@ -139,6 +139,7 @@ async fn run_feeds_action_checked(
             description,
             include_shorts,
             fetch_full_content,
+            hide_from_inbox,
             poll,
             json,
         } => {
@@ -151,6 +152,7 @@ async fn run_feeds_action_checked(
                 description.as_deref(),
                 include_shorts,
                 fetch_full_content,
+                hide_from_inbox,
                 poll,
                 json,
             )
@@ -168,6 +170,8 @@ async fn run_feeds_action_checked(
             no_include_shorts,
             fetch_full_content,
             no_fetch_full_content,
+            show_in_inbox,
+            no_show_in_inbox,
             playback_speed,
             clear_playback_speed,
             auto_download,
@@ -189,6 +193,8 @@ async fn run_feeds_action_checked(
             let full_content_patch = fetch_full_content
                 .then_some(true)
                 .or_else(|| no_fetch_full_content.then_some(false));
+            let show_in_inbox_patch =
+                show_in_inbox.then_some(true).or_else(|| no_show_in_inbox.then_some(false));
             let podcast_patch = PodcastFeedSettingsPatch {
                 auto_download_episodes: auto_download
                     .then_some(true)
@@ -222,6 +228,7 @@ async fn run_feeds_action_checked(
                     is_active,
                     include_shorts: shorts_patch,
                     fetch_full_content: full_content_patch,
+                    show_in_inbox: show_in_inbox_patch,
                     podcast_settings,
                     poll,
                     json,
@@ -261,6 +268,7 @@ struct FeedUpdateParams<'a> {
     is_active: Option<bool>,
     include_shorts: Option<bool>,
     fetch_full_content: Option<bool>,
+    show_in_inbox: Option<bool>,
     podcast_settings: Option<PodcastFeedSettingsPatch>,
     poll: bool,
     json: bool,
@@ -324,6 +332,7 @@ async fn run_feeds_list(
         let title = sanitize_terminal_text(feed.title.as_deref().unwrap_or("(untitled)"));
         let url = sanitize_terminal_text(feed.url.as_str());
         let status = if feed.is_active { "active" } else { "paused" };
+        let inbox = if feed.show_in_inbox { "" } else { "\tinbox=off" };
         let shorts = if feed.feed_type == FeedType::Youtube {
             if feed.include_shorts { "\tshorts=on" } else { "\tshorts=off" }
         } else {
@@ -341,7 +350,7 @@ async fn run_feeds_list(
             String::new()
         };
         println!(
-            "{}\t[{}]\t{status}\tunread={}{shorts}{full}{podcast_summary}\t{title}\t{url}",
+            "{}\t[{}]\t{status}\tunread={}{inbox}{shorts}{full}{podcast_summary}\t{title}\t{url}",
             feed.id,
             feed.feed_type.as_str(),
             feed.unread_count,
@@ -356,6 +365,7 @@ struct FeedAddOptions<'a> {
     description: Option<&'a str>,
     include_shorts: Option<bool>,
     fetch_full_content: Option<bool>,
+    show_in_inbox: Option<bool>,
     json: bool,
 }
 
@@ -388,6 +398,7 @@ async fn add_single_feed_source(
             opts.description,
             opts.include_shorts,
             opts.fetch_full_content,
+            opts.show_in_inbox,
             None,
         )
         .await
@@ -397,12 +408,20 @@ async fn add_single_feed_source(
                 let display =
                     sanitize_terminal_text(feed.title.as_deref().unwrap_or(feed.url.as_str()));
                 let safe_url = sanitize_terminal_text(feed.url.as_str());
-                let option_note = if feed.feed_type == FeedType::Youtube && feed.include_shorts {
-                    " [shorts: on]"
-                } else if feed.feed_type == FeedType::Rss && feed.fetch_full_content {
-                    " [full: on]"
+                let mut notes: Vec<&str> = Vec::new();
+                if feed.feed_type == FeedType::Youtube && feed.include_shorts {
+                    notes.push("shorts: on");
+                }
+                if feed.feed_type == FeedType::Rss && feed.fetch_full_content {
+                    notes.push("full: on");
+                }
+                if !feed.show_in_inbox {
+                    notes.push("inbox: off");
+                }
+                let option_note = if notes.is_empty() {
+                    String::new()
                 } else {
-                    ""
+                    format!(" [{}]", notes.join(", "))
                 };
                 println!(
                     "Subscribed [{}]{option_note}: {display} ({safe_url}) [id={}]",
@@ -450,6 +469,7 @@ async fn run_feeds_add(
     description: Option<&str>,
     include_shorts: bool,
     fetch_full_content: bool,
+    hide_from_inbox: bool,
     poll: bool,
     json: bool,
 ) -> anyhow::Result<()> {
@@ -463,6 +483,7 @@ async fn run_feeds_add(
         description,
         include_shorts: include_shorts.then_some(true),
         fetch_full_content: fetch_full_content.then_some(true),
+        show_in_inbox: hide_from_inbox.then_some(false),
         json,
     };
     let mut added_feeds = Vec::new();
@@ -524,10 +545,11 @@ async fn run_feeds_update(
         && params.is_active.is_none()
         && params.include_shorts.is_none()
         && params.fetch_full_content.is_none()
+        && params.show_in_inbox.is_none()
         && params.podcast_settings.is_none()
     {
         anyhow::bail!(
-            "Specify at least one field to update (--url, --title, --type, --poll-interval, --active/--pause, --include-shorts/--no-include-shorts, --fetch-full-content/--no-fetch-full-content, or podcast settings flags)"
+            "Specify at least one field to update (--url, --title, --type, --poll-interval, --active/--pause, --include-shorts/--no-include-shorts, --fetch-full-content/--no-fetch-full-content, --show-in-inbox/--no-show-in-inbox, or podcast settings flags)"
         );
     }
 
@@ -544,6 +566,7 @@ async fn run_feeds_update(
                 feed_type: params.feed_type,
                 include_shorts: params.include_shorts,
                 fetch_full_content: params.fetch_full_content,
+                show_in_inbox: params.show_in_inbox,
                 podcast_settings: params.podcast_settings.unwrap_or_default(),
             },
             false,
@@ -570,6 +593,7 @@ async fn run_feeds_update(
         let display =
             sanitize_terminal_text(updated.title.as_deref().unwrap_or(updated.url.as_str()));
         let status = if updated.is_active { "active" } else { "paused" };
+        let inbox = if updated.show_in_inbox { "" } else { ", inbox=off" };
         let shorts = if updated.feed_type == FeedType::Youtube {
             if updated.include_shorts { ", shorts=on" } else { ", shorts=off" }
         } else {
@@ -587,7 +611,7 @@ async fn run_feeds_update(
             String::new()
         };
         println!(
-            "Updated [{}] ({status}{shorts}{full}{podcast_summary}): {display} ({}) [id={}]",
+            "Updated [{}] ({status}{inbox}{shorts}{full}{podcast_summary}): {display} ({}) [id={}]",
             updated.feed_type.as_str(),
             sanitize_terminal_text(updated.url.as_str()),
             updated.id

@@ -211,6 +211,7 @@ pub struct FfiOpmlOutline {
     pub xml_url: String,
     pub title: Option<String>,
     pub html_url: Option<String>,
+    pub show_in_inbox: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -219,6 +220,7 @@ pub struct FfiOpmlExportEntry {
     pub xml_url: String,
     pub title: String,
     pub html_url: Option<String>,
+    pub show_in_inbox: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, uniffi::Record)]
@@ -456,6 +458,7 @@ pub fn opml_parse_document(opml_xml: String) -> Result<Vec<FfiOpmlOutline>, FfiF
             xml_url: o.xml_url.into(),
             title: o.title,
             html_url: o.html_url,
+            show_in_inbox: o.show_in_inbox,
         })
         .collect();
     Ok(outlines)
@@ -480,6 +483,7 @@ pub fn opml_export_xml(entries: Vec<FfiOpmlExportEntry>, head_title: String) -> 
             xml_url: entry.xml_url,
             title: entry.title,
             html_url: entry.html_url,
+            show_in_inbox: entry.show_in_inbox,
         })
         .collect();
     export_opml_xml(&core_entries, &head_title)
@@ -741,21 +745,36 @@ mod tests {
         assert!(sanitized.contains(r#""keep":1"#));
 
         let exported = opml_export_xml(
-            vec![FfiOpmlExportEntry {
-                feed_type: "podcast".to_owned(),
-                xml_url: "https://shows.example.com/feed.xml".to_owned(),
-                title: "My\u{0007} Pod".to_owned(),
-                html_url: Some("https://shows.example.com/".to_owned()),
-            }],
+            vec![
+                FfiOpmlExportEntry {
+                    feed_type: "podcast".to_owned(),
+                    xml_url: "https://shows.example.com/feed.xml".to_owned(),
+                    title: "My\u{0007} Pod".to_owned(),
+                    html_url: Some("https://shows.example.com/".to_owned()),
+                    show_in_inbox: true,
+                },
+                FfiOpmlExportEntry {
+                    feed_type: "rss".to_owned(),
+                    xml_url: "https://muted.example.com/feed.xml".to_owned(),
+                    title: "Muted Blog".to_owned(),
+                    html_url: None,
+                    show_in_inbox: false,
+                },
+            ],
             "Roche Feeds Export".to_owned(),
         );
         assert!(!exported.contains('\u{0007}'));
         assert!(exported.contains(r#"rocheFeedType="podcast""#));
         assert!(exported.contains(r#"htmlUrl="https://shows.example.com/""#));
+        assert!(exported.contains(r#"rocheShowInInbox="false""#));
+        assert_eq!(exported.matches("rocheShowInInbox").count(), 1);
         let parsed = opml_parse_document(exported).unwrap();
-        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].feed_type, "podcast");
         assert_eq!(parsed[0].html_url.as_deref(), Some("https://shows.example.com/"));
+        assert!(parsed[0].show_in_inbox);
+        assert_eq!(parsed[1].feed_type, "rss");
+        assert!(!parsed[1].show_in_inbox);
     }
 
     #[test]

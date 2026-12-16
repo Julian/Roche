@@ -299,9 +299,9 @@ internal fun HomeInboxWidget(
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
     val newFeedEntries =
-        remember(state.allEntries) { state.allEntries.filter { it.inFeedInbox && it.isNew } }
+        remember(state.allEntries) { state.allEntries.filter { it.visibleInFeedInbox && it.isNew } }
     val recentFeedEntries =
-        remember(state.allEntries) { state.allEntries.filter { it.inFeedInbox } }
+        remember(state.allEntries) { state.allEntries.filter { it.visibleInFeedInbox } }
     val newCount = newFeedEntries.size
     val filteredNew =
         remember(newFeedEntries, excludeEntryIds) {

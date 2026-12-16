@@ -21,15 +21,18 @@ pub struct OpmlExportEntry {
     pub xml_url: String,
     pub title: String,
     pub html_url: Option<String>,
+    pub show_in_inbox: bool,
 }
 
 fn strip_illegal_xml_control_chars(raw: &str) -> String {
     raw.chars().filter(|&ch| ch >= ' ' || matches!(ch, '\t' | '\n' | '\r')).collect()
 }
 
-/// Generates an OPML 2.0 XML document from feed entries, stripping XML 1.0 illegal control
-/// characters (`< 0x20` except `\t`, `\n`, `\r`) and preserving `rocheFeedType="podcast"` and
-/// optional `htmlUrl`.
+/// Generates an OPML 2.0 XML document from feed entries.
+///
+/// Strips XML 1.0 illegal control characters (`< 0x20` except `\t`, `\n`, `\r`) and preserves
+/// `rocheFeedType="podcast"`, `rocheShowInInbox="false"` (omitted when `true`), and optional
+/// `htmlUrl`.
 #[must_use]
 pub fn export_opml_xml(entries: &[OpmlExportEntry], head_title: &str) -> String {
     let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
@@ -54,6 +57,9 @@ pub fn export_opml_xml(entries: &[OpmlExportEntry], head_title: &str) -> String 
         outline.push_attribute(("type", "rss"));
         if item.feed_type == FeedType::Podcast {
             outline.push_attribute(("rocheFeedType", "podcast"));
+        }
+        if !item.show_in_inbox {
+            outline.push_attribute(("rocheShowInInbox", "false"));
         }
         outline.push_attribute(("text", clean_title.as_str()));
         outline.push_attribute(("title", clean_title.as_str()));
@@ -99,6 +105,7 @@ impl OpmlDocument {
                     let mut title = None;
                     let mut text = None;
                     let mut explicit_podcast = false;
+                    let mut show_in_inbox = true;
 
                     for (key, val) in xml_util::iter_attrs(&tag) {
                         if key.eq_ignore_ascii_case("xmlurl") {
@@ -124,6 +131,13 @@ impl OpmlDocument {
                             && val.trim().eq_ignore_ascii_case("podcast")
                         {
                             explicit_podcast = true;
+                        } else if key.eq_ignore_ascii_case("rocheshowininbox") {
+                            let normalized = val.trim();
+                            if normalized.eq_ignore_ascii_case("false") || normalized == "0" {
+                                show_in_inbox = false;
+                            } else if normalized.eq_ignore_ascii_case("true") || normalized == "1" {
+                                show_in_inbox = true;
+                            }
                         }
                     }
 
@@ -138,6 +152,7 @@ impl OpmlDocument {
                             xml_url: normalized_url,
                             title: title.or(text),
                             html_url,
+                            show_in_inbox,
                         });
                     }
                 }
@@ -158,6 +173,7 @@ impl OpmlDocument {
                 xml_url: item.xml_url.as_str().to_owned(),
                 title: item.title.clone().unwrap_or_else(|| item.xml_url.as_str().to_owned()),
                 html_url: item.html_url.clone(),
+                show_in_inbox: item.show_in_inbox,
             })
             .collect();
         export_opml_xml(&entries, "Roche Feeds")
@@ -226,23 +242,31 @@ mod tests {
                 xml_url: Url::parse("https://blog.example.com/feed.xml").unwrap(),
                 title: Some("Essay Blog".to_owned()),
                 html_url: Some("https://blog.example.com/".to_owned()),
+                show_in_inbox: true,
             },
             OpmlOutline {
                 feed_type: FeedType::Podcast,
                 xml_url: Url::parse("https://shows.example.com/pod.xml").unwrap(),
                 title: Some("Deep Dive Pod".to_owned()),
                 html_url: None,
+                show_in_inbox: false,
             },
         ]);
         assert!(exported.contains(r#"rocheFeedType="podcast""#));
         assert!(exported.contains(r#"htmlUrl="https://blog.example.com/""#));
+        assert!(exported.contains(r#"rocheShowInInbox="false""#));
+        // Default `show_in_inbox: true` must NOT emit `rocheShowInInbox`
+        assert!(!exported.contains(r#"rocheShowInInbox="true""#));
+        assert_eq!(exported.matches("rocheShowInInbox").count(), 1);
 
         let reparsed = OpmlDocument::parse(&exported);
         assert_eq!(reparsed.len(), 2);
         assert_eq!(reparsed[0].feed_type, FeedType::Rss);
         assert_eq!(reparsed[0].html_url.as_deref(), Some("https://blog.example.com/"));
+        assert!(reparsed[0].show_in_inbox);
         assert_eq!(reparsed[1].feed_type, FeedType::Podcast);
         assert_eq!(reparsed[1].html_url, None);
+        assert!(!reparsed[1].show_in_inbox);
 
         // Private/SSRF htmlUrl is stripped while preserving the valid outline itself
         let ssrf_html = r#"<opml version="2.0"><body>
@@ -269,6 +293,7 @@ mod tests {
                 xml_url: "https://shows.example.com/feed.xml".to_owned(),
                 title: "Show\u{0000} &\u{0007} Tell".to_owned(),
                 html_url: Some("https://shows.example.com/".to_owned()),
+                show_in_inbox: true,
             }],
             "Roche Feeds Export",
         );
@@ -277,6 +302,32 @@ mod tests {
         assert!(xml.contains("<title>Roche Feeds Export</title>"));
         assert!(xml.contains(r#"rocheFeedType="podcast""#));
         assert!(xml.contains(r#"htmlUrl="https://shows.example.com/""#));
+        assert!(!xml.contains("rocheShowInInbox"));
+    }
+
+    #[test]
+    fn test_opml_parse_roche_show_in_inbox_variants() {
+        let opml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <opml version="2.0">
+          <body>
+            <outline type="rss" title="Omitted" xmlUrl="https://omitted.example.com/feed.xml" />
+            <outline type="rss" title="False" rocheShowInInbox="false" xmlUrl="https://false.example.com/feed.xml" />
+            <outline type="rss" title="Zero" rocheShowInInbox="0" xmlUrl="https://zero.example.com/feed.xml" />
+            <outline type="rss" title="UpperFalse" ROCHESHOWININBOX=" FALSE " xmlUrl="https://upper.example.com/feed.xml" />
+            <outline type="rss" title="True" rocheShowInInbox="true" xmlUrl="https://true.example.com/feed.xml" />
+            <outline type="rss" title="One" rocheShowInInbox="1" xmlUrl="https://one.example.com/feed.xml" />
+            <outline type="rss" title="Garbage" rocheShowInInbox="maybe" xmlUrl="https://garbage.example.com/feed.xml" />
+          </body>
+        </opml>"#;
+        let outlines = OpmlDocument::parse(opml);
+        assert_eq!(outlines.len(), 7);
+        assert!(outlines[0].show_in_inbox);
+        assert!(!outlines[1].show_in_inbox);
+        assert!(!outlines[2].show_in_inbox);
+        assert!(!outlines[3].show_in_inbox);
+        assert!(outlines[4].show_in_inbox);
+        assert!(outlines[5].show_in_inbox);
+        assert!(outlines[6].show_in_inbox);
     }
 
     #[test]
