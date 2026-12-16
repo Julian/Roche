@@ -9,7 +9,7 @@ detekt = "2.0.0-alpha.7"
 
 # AndroidX
 activity = "1.13.0"
-compose-bom = "2026.09.00"
+compose-bom = "2026.12.00"
 material3 = "1.6.0-alpha02"
 navigation3 = "1.2.1"
 core = "1.19.1"
