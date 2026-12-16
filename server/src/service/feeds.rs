@@ -911,6 +911,27 @@ impl FeedService<'_> {
         Ok(self.service.db.feeds().import_outlines(outlines, default_interval).await?)
     }
 
+    pub async fn import_antennapod_db(
+        &self,
+        path: &std::path::Path,
+        dry_run: bool,
+    ) -> Result<roche_core::feeds::AntennaPodImportReport, AppError> {
+        crate::import_antennapod::import_antennapod_db(&self.service.db, path, dry_run)
+            .await
+            .map_err(|err| match err {
+                crate::import_antennapod::ImportAntennaPodError::InvalidBackup(msg) => {
+                    AppError::bad_request(msg)
+                }
+                crate::import_antennapod::ImportAntennaPodError::Database(e) => {
+                    AppError::Database(e)
+                }
+                crate::import_antennapod::ImportAntennaPodError::Catalog(e) => AppError::from(e),
+                crate::import_antennapod::ImportAntennaPodError::Join(msg) => {
+                    AppError::Internal(anyhow::anyhow!(msg))
+                }
+            })
+    }
+
     pub async fn poll_feeds_concurrently(&self, feeds: Vec<Feed>) {
         SourceRefreshRunner::new(self.service)
             .run_concurrent_batch(

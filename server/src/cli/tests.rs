@@ -41,6 +41,18 @@ fn test_cli_parses_host_and_interface_aliases_at_root_and_subcommand() {
         Some(Command::Import { file: PathBuf::from("feeds.opml"), poll: true })
     );
 
+    let ap_cmd =
+        Cli::try_parse_from(["roche", "import-antennapod", "backup.db", "--dry-run", "--poll"])
+            .unwrap();
+    assert_eq!(
+        ap_cmd.command,
+        Some(Command::ImportAntennapod {
+            file: PathBuf::from("backup.db"),
+            dry_run: true,
+            poll: true,
+        })
+    );
+
     let export_cmd = Cli::try_parse_from(["roche", "export", "-o", "backup.opml"]).unwrap();
     assert_eq!(
         export_cmd.command,

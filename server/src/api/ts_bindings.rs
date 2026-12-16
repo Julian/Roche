@@ -14,7 +14,7 @@ use roche_core::{
         ItemStatusFilter, ListStatusFilter, MediaType, NewEpisodesAction, PodcastFeedSettings,
         PodcastFeedSettingsPatch, ProgressSource, SortOrder,
     },
-    feeds::{PodcastChapter, PodcastEpisodeMeta},
+    feeds::{AntennaPodImportReport, PodcastChapter, PodcastEpisodeMeta},
     ranking::Score,
 };
 use ts_rs::{Config, TS};
@@ -155,6 +155,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<CreateFeedRequest>(&cfg, &mut bundle);
     push_decl::<UpdateFeedInput>(&cfg, &mut bundle);
     push_decl::<OpmlImportResponse>(&cfg, &mut bundle);
+    push_decl::<AntennaPodImportReport>(&cfg, &mut bundle);
     push_decl::<BackfillFeedRequest>(&cfg, &mut bundle);
     push_decl::<FeedBackfillResult>(&cfg, &mut bundle);
     push_decl::<Item>(&cfg, &mut bundle);

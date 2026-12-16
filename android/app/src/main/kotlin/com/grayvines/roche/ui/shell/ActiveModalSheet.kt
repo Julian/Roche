@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.shell
 
+import com.grayvines.roche.data.feeds.AntennaPodImportReport
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.ui.boards.BoardStoryContextTarget
@@ -61,6 +62,15 @@ sealed interface ActiveModalSheet {
     data object CastPicker : ActiveModalSheet
 
     data object SmartTubeRemote : ActiveModalSheet
+
+    data class AntennaPodImport(
+        val stagedFilePath: String,
+        val displayName: String,
+        val isLoadingPreview: Boolean = false,
+        val isImporting: Boolean = false,
+        val previewReport: AntennaPodImportReport? = null,
+        val errorMessage: String? = null,
+    ) : ActiveModalSheet
 }
 
 internal val ActiveModalSheet?.entryContextId: String?
@@ -118,6 +128,9 @@ internal val ActiveModalSheet?.isCastPickerOpen: Boolean
 
 internal val ActiveModalSheet?.isSmartTubeRemoteOpen: Boolean
     get() = this is ActiveModalSheet.SmartTubeRemote
+
+internal val ActiveModalSheet?.antennaPodImport: ActiveModalSheet.AntennaPodImport?
+    get() = this as? ActiveModalSheet.AntennaPodImport
 
 internal val ActiveModalSheet?.isCatalogOverlayModal: Boolean
     get() =

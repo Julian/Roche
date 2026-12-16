@@ -305,7 +305,7 @@ pub fn deterministic_title_entry_id(kind: &str, title: &str) -> String {
 /// `entry_identifiers.scheme` for feed-scoped item `<guid>` / `<id>` / `rdf:about` identity.
 pub const SCHEME_FEED_GUID: &str = "feed_guid";
 /// Maximum allowed byte length for a raw feed item `<guid>` / `<id>`.
-const MAX_FEED_GUID_LEN: usize = 512;
+pub(crate) const MAX_FEED_GUID_LEN: usize = 512;
 
 /// Formats a canonical feed-scoped `<guid>` identifier value (`"{feed_id}:{guid}"`, preserving
 /// case). Returns `None` when either input trims to empty or `raw_guid` exceeds 512 bytes.

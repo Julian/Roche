@@ -2,8 +2,15 @@
   import { onMount, untrack } from 'svelte';
   import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
-  import type { CreateFeedRequest, Feed, FeedType, UpdateFeedRequest } from '../lib/api/types';
+  import type {
+    AntennaPodImportReport,
+    CreateFeedRequest,
+    Feed,
+    FeedType,
+    UpdateFeedRequest,
+  } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { player } from '../lib/stores/player.svelte';
@@ -30,6 +37,7 @@
     podcastSettingsDraftFromFeed,
     type PodcastSettingsDraft,
   } from '../lib/utils/podcastSettings';
+  import AntennaPodImportCard from '../components/AntennaPodImportCard.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import PodcastFeedSettingsFields from '../components/PodcastFeedSettingsFields.svelte';
 
@@ -429,6 +437,22 @@
     } finally {
       opmlBusy = false;
     }
+  }
+
+  async function handleAntennaPodImported(
+    report: AntennaPodImportReport,
+    opts: { background: boolean },
+  ): Promise<void> {
+    refresh.invalidateData();
+    lastDataRevision = refresh.dataRevision;
+    void refresh.syncUnread();
+    if (report.queue_items_restored > 0 || report.finished_logged > 0) {
+      void audioQueue.load(true);
+    }
+    if (opts.background && report.feeds_created > 0) {
+      refresh.startPolling();
+    }
+    await loadFeeds({ preserveOpenDrafts: report.feeds_updated === 0 });
   }
 
   async function copyText(text: string): Promise<void> {
@@ -881,6 +905,9 @@
 
     <section class="rail-block rail-card">
       <h3 class="mt-0">OPML Backup</h3>
+      <p class="rail-card-intro">
+        Export or import feed subscriptions only (RSS, podcasts, YouTube, arXiv).
+      </p>
       <div class="flex-row mb-sm">
         <a
           class="btn btn-small btn-ghost"
@@ -908,6 +935,8 @@
         </form>
       </details>
     </section>
+
+    <AntennaPodImportCard onImported={handleAntennaPodImported} />
   </aside>
 </div>
 
@@ -1096,5 +1125,12 @@
     line-height: 1.4;
     color: var(--ink-soft);
     overflow-wrap: break-word;
+  }
+
+  .rail-card-intro {
+    margin: 0 0 0.65rem;
+    font-size: 0.82rem;
+    line-height: 1.45;
+    color: var(--ink-soft);
   }
 </style>

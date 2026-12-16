@@ -53,6 +53,7 @@ import com.grayvines.roche.playback.smarttube.SmartTubeUiState
 import com.grayvines.roche.ui.components.BottomTabIcon
 import com.grayvines.roche.ui.components.CastIcon
 import com.grayvines.roche.ui.components.DocumentOpmlIcon
+import com.grayvines.roche.ui.components.DownloadTrayIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.LocalCastHeaderController
 import com.grayvines.roche.ui.components.PodcastSpeedStrip
@@ -93,6 +94,7 @@ internal fun SettingsSubpageContent(
     onBack: () -> Unit,
     onImportOpml: () -> Unit = {},
     onExportOpml: () -> Unit = {},
+    onImportAntennaPod: () -> Unit = {},
     onRevealSavedBearerToken: suspend () -> String = { "" },
     castState: ChromecastUiState = ChromecastUiState(),
     smartTubeState: SmartTubeUiState = SmartTubeUiState(),
@@ -121,6 +123,7 @@ internal fun SettingsSubpageContent(
                 feedCount = state.feeds.size,
                 onImportOpml = onImportOpml,
                 onExportOpml = onExportOpml,
+                onImportAntennaPod = onImportAntennaPod,
                 onBack = onBack,
             )
     }
@@ -181,7 +184,7 @@ private fun SettingsPreferencesIndexCard(
             }
         }
     val appearanceSummary = buildAppearanceSummary(state)
-    val dataSummary = "${state.feeds.size} feeds · OPML import & export"
+    val dataSummary = "${state.feeds.size} feeds · OPML & AntennaPod"
 
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         RocheSectionHeader(label = "Preferences")
@@ -460,6 +463,7 @@ internal fun SettingsDataPage(
     feedCount: Int,
     onImportOpml: () -> Unit,
     onExportOpml: () -> Unit,
+    onImportAntennaPod: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -477,6 +481,7 @@ internal fun SettingsDataPage(
                 SettingsDrilldownRow(
                     title = "Import OPML Subscriptions…",
                     subtitle = "Import RSS, Podcasts, YouTube & arXiv feeds from an .opml file",
+                    subtitleMaxLines = 3,
                     onClick = onImportOpml,
                     modifier = Modifier.testTag("import_opml_btn"),
                 ) {
@@ -486,10 +491,26 @@ internal fun SettingsDataPage(
                 SettingsDrilldownRow(
                     title = "Export OPML Backup…",
                     subtitle = "Save all $feedCount subscribed feeds as XML",
+                    subtitleMaxLines = 3,
                     onClick = onExportOpml,
                     modifier = Modifier.testTag("export_opml_btn"),
                 ) {
                     DocumentOpmlIcon(tint = colors.textSecondary, size = 17.dp)
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            RocheSectionHeader(label = "Podcast Migration")
+            RocheSurfaceCard {
+                SettingsDrilldownRow(
+                    title = "Import AntennaPod Backup…",
+                    subtitle =
+                        "Import podcasts, listening history, chapters, favorites & queue. " +
+                            "Export in AntennaPod via Settings → Import/Export → Database Export.",
+                    subtitleMaxLines = 3,
+                    onClick = onImportAntennaPod,
+                    modifier = Modifier.testTag("import_antennapod_btn"),
+                ) {
+                    DownloadTrayIcon(tint = colors.textSecondary, size = 17.dp)
                 }
             }
         }
@@ -764,6 +785,7 @@ internal fun SettingsDrilldownRow(
     subtitle: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    subtitleMaxLines: Int = 1,
     content: @Composable () -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -789,7 +811,7 @@ internal fun SettingsDrilldownRow(
                 text = subtitle,
                 color = colors.textMuted,
                 fontSize = 12.sp,
-                maxLines = 1,
+                maxLines = subtitleMaxLines,
                 overflow = TextOverflow.Ellipsis,
             )
         }

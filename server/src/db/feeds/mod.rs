@@ -339,7 +339,7 @@ async fn reclassify_rss_audio_rows_in_tx(
 }
 
 #[allow(clippy::struct_excessive_bools)]
-pub(super) struct NewFeedRow<'a> {
+pub struct NewFeedRow<'a> {
     pub id: &'a str,
     pub feed_url: &'a str,
     pub site_url: Option<&'a str>,
@@ -810,7 +810,7 @@ impl<'a> FeedRepo<'a> {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub(super) async fn insert_feed_in_tx(
+    pub(crate) async fn insert_feed_in_tx(
         tx: &mut WriteTx<'_>,
         row: &NewFeedRow<'_>,
     ) -> std::result::Result<(), sqlx::Error> {

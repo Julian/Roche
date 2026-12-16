@@ -143,6 +143,42 @@ pub async fn enqueue_audio_entries_in_tx(
     Ok(to_insert.len())
 }
 
+/// Loads all entry IDs currently in [`UP_NEXT_COLLECTION_ID`] in explicit queue order.
+pub async fn load_audio_queue_entry_ids_in_conn(
+    conn: &mut SqliteConnection,
+) -> std::result::Result<Vec<String>, sqlx::Error> {
+    let rows = AudioQueueRepo::load_queue_rows_in_conn(conn).await?;
+    Ok(rows.into_iter().map(|(id, _)| id).collect())
+}
+
+/// Applies an explicit full queue ordering to [`UP_NEXT_COLLECTION_ID`] inside `tx`, inserting
+/// any newly queued IDs (clearing stale tombstones) and updating positions/HLCs only on modified
+/// rows so repeated imports are idempotent.
+pub async fn replace_audio_queue_order_in_tx(
+    tx: &mut WriteTx<'_>,
+    ordered_ids: &[String],
+    now: DateTime<Utc>,
+) -> std::result::Result<(), sqlx::Error> {
+    if ordered_ids.is_empty() {
+        return Ok(());
+    }
+    let rows = AudioQueueRepo::load_queue_rows_in_conn(tx.conn()).await?;
+    let existing_pos: HashMap<String, Option<f64>> = rows.into_iter().collect();
+    let inserted_set: HashSet<&str> = ordered_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !existing_pos.contains_key(*id))
+        .collect();
+    AudioQueueRepo::rewrite_queue_positions_in_tx(
+        tx,
+        ordered_ids,
+        &existing_pos,
+        &inserted_set,
+        now,
+    )
+    .await
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct AudioQueueRepo<'a> {
     pool: &'a SqlitePool,

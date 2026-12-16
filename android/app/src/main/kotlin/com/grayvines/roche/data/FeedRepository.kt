@@ -33,6 +33,7 @@ import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
+import com.grayvines.roche.data.feeds.AntennaPodImportReport
 import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.MAX_OPML_INPUT_CHARS
@@ -43,12 +44,14 @@ import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.feeds.YoutubeBackfillResult
 import com.grayvines.roche.data.feeds.buildLocalOpmlXml
 import com.grayvines.roche.data.feeds.canonicalizeFeedUrl
+import com.grayvines.roche.data.feeds.commitAntennaPodBackupWithOutcome
 import com.grayvines.roche.data.feeds.discoverFeedFromUrl
 import com.grayvines.roche.data.feeds.enrichDocumentEntryOnDevice
 import com.grayvines.roche.data.feeds.enrichWantToReadItemOnDevice
 import com.grayvines.roche.data.feeds.importOpmlOutlinesInDao
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.data.feeds.parseOpmlDocument
+import com.grayvines.roche.data.feeds.previewAntennaPodBackup
 import com.grayvines.roche.data.feeds.validateEditedFeedUrl
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.FeedRow
@@ -219,6 +222,30 @@ internal constructor(
                     syncManager = syncManager,
                     serverApi = serverApi,
                 )
+            }
+        }
+
+    internal suspend fun previewAntennaPodImport(backupFile: File): Result<AntennaPodImportReport> =
+        withContext(Dispatchers.Default) {
+            runSuspendCatching {
+                previewAntennaPodBackup(database = database, backupFile = backupFile)
+            }
+        }
+
+    internal suspend fun importAntennaPodBackup(backupFile: File): Result<AntennaPodImportReport> =
+        withContext(Dispatchers.Default) {
+            runSuspendCatching {
+                catalog.ensureSystemSeeded()
+                val outcome =
+                    commitAntennaPodBackupWithOutcome(
+                        database = database,
+                        backupFile = backupFile,
+                        nodeId = syncManager.currentLocalPeerId(),
+                    )
+                if (outcome.mutated) {
+                    mutationNotifier.notifyLocalMutation()
+                }
+                outcome.report
             }
         }
 

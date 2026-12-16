@@ -104,6 +104,7 @@ import com.grayvines.roche.ui.queue.resolveActiveWantQueue
 import com.grayvines.roche.ui.ranking.FocusedRankBottomSheet
 import com.grayvines.roche.ui.reader.ReaderView
 import com.grayvines.roche.ui.search.SearchOverlay
+import com.grayvines.roche.ui.settings.AntennaPodImportSheet
 import com.grayvines.roche.ui.settings.SettingsSubpageContent
 import com.grayvines.roche.ui.settings.SettingsTabContent
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -142,6 +143,7 @@ fun MainScreen(
     onShareLink: (title: String, url: String) -> Unit = { _, _ -> },
     onImportOpml: () -> Unit = {},
     onExportOpml: () -> Unit = {},
+    onImportAntennaPod: () -> Unit = {},
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit = { draw ->
         onAction(MainAction.LaunchCollectionDraw(draw))
     },
@@ -209,6 +211,7 @@ fun MainScreen(
         }
     val currentOnImportOpml by rememberUpdatedState(onImportOpml)
     val currentOnExportOpml by rememberUpdatedState(onExportOpml)
+    val currentOnImportAntennaPod by rememberUpdatedState(onImportAntennaPod)
     val currentOnOpenCollectionDraw by rememberUpdatedState(onOpenCollectionDraw)
     val currentOnRevealSavedBearerToken by rememberUpdatedState(onRevealSavedBearerToken)
     val activeBackStack =
@@ -293,6 +296,7 @@ fun MainScreen(
                                     onBack = { currentOnAction(MainAction.CloseSettingsSubpage) },
                                     onImportOpml = currentOnImportOpml,
                                     onExportOpml = currentOnExportOpml,
+                                    onImportAntennaPod = currentOnImportAntennaPod,
                                     onRevealSavedBearerToken = currentOnRevealSavedBearerToken,
                                     castState = currentCastState,
                                     smartTubeState = currentSmartTubeState,
@@ -389,6 +393,7 @@ fun MainScreen(
             onShareLink = onShareLink,
             onOpenExternalUrl = onOpenExternalUrl,
             onOpenCollectionDraw = onOpenCollectionDraw,
+            onImportAntennaPod = currentOnImportAntennaPod,
         )
     }
 }
@@ -784,6 +789,7 @@ private fun MainOverlaySheetsHost(
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
+    onImportAntennaPod: () -> Unit = {},
 ) {
     val modalState by modalStateFlow.collectAsStateWithLifecycle()
     MainOverlaySheets(
@@ -795,6 +801,7 @@ private fun MainOverlaySheetsHost(
         onShareLink = onShareLink,
         onOpenExternalUrl = onOpenExternalUrl,
         onOpenCollectionDraw = onOpenCollectionDraw,
+        onImportAntennaPod = onImportAntennaPod,
     )
 }
 
@@ -804,6 +811,7 @@ internal fun MainOverlaySheets(
     onAction: (MainAction) -> Unit,
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onImportAntennaPod: () -> Unit = {},
     castState: ChromecastUiState = ChromecastUiState(),
     smartTubeState: SmartTubeUiState = SmartTubeUiState(),
     onShareLink: (title: String, url: String) -> Unit = { _, _ -> },
@@ -841,6 +849,19 @@ internal fun MainOverlaySheets(
             smartTubeState = smartTubeState,
             onAction = onAction,
             onDismiss = { onAction(MainAction.CloseSmartTubeRemote) },
+        )
+    }
+
+    val antennaPodModal = state.activeModal.antennaPodImport
+    if (antennaPodModal != null) {
+        AntennaPodImportSheet(
+            state = antennaPodModal,
+            onConfirmImport = { onAction(MainAction.ConfirmAntennaPodImport) },
+            onChooseAnotherFile = {
+                onAction(MainAction.DismissAntennaPodImport)
+                onImportAntennaPod()
+            },
+            onDismiss = { onAction(MainAction.DismissAntennaPodImport) },
         )
     }
 
@@ -1038,6 +1059,7 @@ private fun MainSettingsSubpageDestination(
     onBack: () -> Unit,
     onImportOpml: () -> Unit,
     onExportOpml: () -> Unit,
+    onImportAntennaPod: () -> Unit,
     onRevealSavedBearerToken: suspend () -> String,
     castState: ChromecastUiState,
     smartTubeState: SmartTubeUiState,
@@ -1050,6 +1072,7 @@ private fun MainSettingsSubpageDestination(
         onBack = onBack,
         onImportOpml = onImportOpml,
         onExportOpml = onExportOpml,
+        onImportAntennaPod = onImportAntennaPod,
         onRevealSavedBearerToken = onRevealSavedBearerToken,
         castState = castState,
         smartTubeState = smartTubeState,

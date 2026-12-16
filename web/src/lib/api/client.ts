@@ -39,6 +39,7 @@ export function configureApiAuthBridge(next: AuthBridge): void {
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   body?: unknown;
+  contentType?: string;
   keepalive?: boolean;
   skipUnauthorizedHandler?: boolean;
   signal?: AbortSignal;
@@ -97,8 +98,17 @@ async function performRequest<T>(
 
   let body: BodyInit | undefined;
   if (opts.body !== undefined) {
-    body = JSON.stringify(opts.body);
-    headers.set('Content-Type', 'application/json');
+    if (
+      opts.body instanceof Blob ||
+      opts.body instanceof ArrayBuffer ||
+      ArrayBuffer.isView(opts.body)
+    ) {
+      body = opts.body as BodyInit;
+      headers.set('Content-Type', opts.contentType ?? 'application/octet-stream');
+    } else {
+      body = JSON.stringify(opts.body);
+      headers.set('Content-Type', opts.contentType ?? 'application/json');
+    }
   }
 
   const res = await fetch(path, {

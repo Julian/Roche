@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.core.normalizeTagName
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.SyncFallbackOutcome
@@ -17,11 +18,19 @@ import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.ui.settings.formatAntennaPodImportResultMessage
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.first
 
 internal class MainSyncFeedDelegate(private val host: MainViewModel) {
     private val backfillGenerations = ConcurrentHashMap<String, Long>()
+    private val antennaPodImport = AntennaPodImportCoordinator(host)
+
+    internal fun cleanupStagedAntennaPodFile() {
+        antennaPodImport.cleanupStagedFile()
+    }
 
     private fun currentBackfillGen(feedId: String): Long = backfillGenerations[feedId] ?: 0L
 
@@ -46,6 +55,10 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
     private suspend fun executeFeedManagementAction(action: MainAction.FeedManagementAction) {
         when (action) {
             is MainAction.ImportOpml -> performImportOpml(action.opmlXml)
+            is MainAction.PreviewAntennaPodImport ->
+                antennaPodImport.preview(action.backupFile, action.displayName)
+            MainAction.ConfirmAntennaPodImport -> antennaPodImport.confirm()
+            MainAction.DismissAntennaPodImport -> antennaPodImport.dismiss()
             is MainAction.RefreshFeed -> performRefreshFeed(action.feedId)
             is MainAction.BackfillYoutubeFeed ->
                 performBackfillYoutubeFeed(action.feedId, silent = action.silent)
@@ -579,6 +592,150 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
                     host.showStatusMessage(banner)
                 }
             }
+    }
+}
+
+internal class AntennaPodImportCoordinator(private val host: MainViewModel) {
+    private val generation = AtomicLong(0L)
+    @Volatile private var stagedFile: File? = null
+
+    internal suspend fun preview(backupFile: File, displayName: String) {
+        val active = host.currentTransientState().activeModal as? ActiveModalSheet.AntennaPodImport
+        if (active?.isImporting == true) {
+            deleteFileIfDifferentFromStaged(backupFile)
+            return
+        }
+        val gen = generation.incrementAndGet()
+        replaceStagedFile(backupFile)
+        val path = backupFile.absolutePath
+        host.updateTransient {
+            it.copy(
+                activeModal =
+                    ActiveModalSheet.AntennaPodImport(
+                        stagedFilePath = path,
+                        displayName = displayName,
+                        isLoadingPreview = true,
+                    )
+            )
+        }
+        host.repository.feeds
+            .previewAntennaPodImport(backupFile)
+            .onSuccess { report ->
+                if (generation.get() != gen) {
+                    deleteFileIfDifferentFromStaged(backupFile)
+                } else {
+                    updateMatchingModal(path) {
+                        it.copy(
+                            isLoadingPreview = false,
+                            previewReport = report,
+                            errorMessage = null,
+                        )
+                    }
+                }
+            }
+            .onFailure { error ->
+                val detail = formatErrorDetail(error, "Invalid AntennaPod backup")
+                if (generation.get() == gen) {
+                    cleanupStagedFile()
+                    updateMatchingModal(path) {
+                        it.copy(
+                            isLoadingPreview = false,
+                            previewReport = null,
+                            errorMessage = detail,
+                        )
+                    }
+                } else {
+                    deleteFileIfDifferentFromStaged(backupFile)
+                }
+            }
+    }
+
+    internal suspend fun confirm() {
+        val modal = host.currentTransientState().activeModal as? ActiveModalSheet.AntennaPodImport
+        val canConfirm =
+            modal != null &&
+                !modal.isImporting &&
+                !modal.isLoadingPreview &&
+                modal.previewReport != null
+        if (!canConfirm) return
+        if (!host.tryAcquireSyncLock()) {
+            host.showStatusMessage("Another sync or import is already running")
+            return
+        }
+        val targetFile = stagedFile ?: File(modal.stagedFilePath)
+        updateMatchingModal(modal.stagedFilePath) {
+            it.copy(isImporting = true, errorMessage = null)
+        }
+        try {
+            host.repository.feeds
+                .importAntennaPodBackup(targetFile)
+                .onSuccess { report ->
+                    cleanupStagedFile()
+                    clearAntennaPodModal()
+                    host.showStatusMessage(formatAntennaPodImportResultMessage(report))
+                }
+                .onFailure { error ->
+                    cleanupStagedFile()
+                    val detail = formatErrorDetail(error, "Import failed")
+                    updateMatchingModal(modal.stagedFilePath) {
+                        it.copy(isImporting = false, errorMessage = detail)
+                    }
+                }
+        } finally {
+            host.updateTransient { it.copy(isSyncing = false) }
+        }
+    }
+
+    internal fun dismiss() {
+        val modal = host.currentTransientState().activeModal as? ActiveModalSheet.AntennaPodImport
+        if (modal?.isImporting == true) return
+        generation.incrementAndGet()
+        cleanupStagedFile()
+        if (modal != null) clearAntennaPodModal()
+    }
+
+    internal fun cleanupStagedFile() {
+        val old = stagedFile
+        stagedFile = null
+        if (old != null) runCatchingIgnoring { old.delete() }
+    }
+
+    private fun updateMatchingModal(
+        stagedPath: String,
+        transform: (ActiveModalSheet.AntennaPodImport) -> ActiveModalSheet.AntennaPodImport,
+    ) {
+        host.updateTransient { state ->
+            val cur = state.activeModal as? ActiveModalSheet.AntennaPodImport
+            if (cur != null && cur.stagedFilePath == stagedPath) {
+                state.copy(activeModal = transform(cur))
+            } else {
+                state
+            }
+        }
+    }
+
+    private fun clearAntennaPodModal() {
+        host.updateTransient { state ->
+            if (state.activeModal is ActiveModalSheet.AntennaPodImport) {
+                state.copy(activeModal = null)
+            } else {
+                state
+            }
+        }
+    }
+
+    private fun replaceStagedFile(next: File) {
+        val prev = stagedFile
+        stagedFile = next
+        if (prev != null && prev.absolutePath != next.absolutePath) {
+            runCatchingIgnoring { prev.delete() }
+        }
+    }
+
+    private fun deleteFileIfDifferentFromStaged(file: File) {
+        if (stagedFile?.absolutePath != file.absolutePath) {
+            runCatchingIgnoring { file.delete() }
+        }
     }
 }
 

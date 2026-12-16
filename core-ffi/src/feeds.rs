@@ -6,10 +6,12 @@ use chrono::DateTime;
 use roche_core::{
     domain::{FeedType, NewEpisodesAction, PodcastFeedSettings},
     feeds::{
-        DiscoveredFeedMetadata, OpmlDocument, OpmlExportEntry, ParsedFeedBatch, ParsedFeedItem,
-        PodcastChapter, PodcastEpisodeMeta, YouTubeBrowseItem, YouTubeBrowsePage,
-        backfill_podcast_metadata_json_with_progress, build_youtube_browse_continuation_url,
-        build_youtube_browse_post_body, clean_non_placeholder_title, decode_html_entities,
+        DiscoveredFeedMetadata, MappedAntennaPodEpisodeOutcome, MappedAntennaPodFeedOutcome,
+        OpmlDocument, OpmlExportEntry, ParsedFeedBatch, ParsedFeedItem, PodcastChapter,
+        PodcastEpisodeMeta, RawAntennaPodEpisode, RawAntennaPodFeed, YouTubeBrowseItem,
+        YouTubeBrowsePage, backfill_podcast_metadata_json_with_progress,
+        build_youtube_browse_continuation_url, build_youtube_browse_post_body,
+        clean_non_placeholder_title, count_antennapod_queue_changes, decode_html_entities,
         discover_feed_metadata, export_opml_xml, extract_feed_candidates_from_html,
         extract_html_favicon_urls, extract_innertube_api_key, extract_innertube_client_version,
         extract_podcast_metadata_from_value, extract_youtube_html_channel_avatar,
@@ -17,12 +19,14 @@ use roche_core::{
         extract_yt_initial_data_json, format_plain_description_to_html, is_placeholder_feed_title,
         is_sync_placeholder_feed_title, is_url_placeholder_feed_title, is_valid_youtube_api_key,
         is_valid_youtube_client_version, is_valid_youtube_continuation_token,
-        matches_podcast_episode_filter, merge_podcast_metadata_json_with_progress,
-        normalize_podcast_chapters, parse_chapters_from_episode_notes, parse_duration_secs,
-        parse_feed_xml, parse_podcast_filter_terms, parse_podcast_json_chapters,
-        parse_podlove_timestamp_ms, parse_relative_published_at,
-        parse_youtube_browse_continuation_with_options, parse_youtube_browse_html_with_options,
-        resolve_subscribed_feed_title, sanitize_entry_metadata_podcast_fields,
+        map_antennapod_episode, map_antennapod_feed, matches_podcast_episode_filter,
+        merge_antennapod_feed_settings, merge_antennapod_queue_order,
+        merge_podcast_metadata_json_with_progress, normalize_podcast_chapters,
+        parse_chapters_from_episode_notes, parse_duration_secs, parse_feed_xml,
+        parse_podcast_filter_terms, parse_podcast_json_chapters, parse_podlove_timestamp_ms,
+        parse_relative_published_at, parse_youtube_browse_continuation_with_options,
+        parse_youtube_browse_html_with_options, resolve_subscribed_feed_title,
+        sanitize_entry_metadata_podcast_fields, validate_antennapod_db_header,
     },
 };
 use serde_json::Value;
@@ -684,6 +688,273 @@ pub fn feed_resolve_subscribed_title(
     )
 }
 
+#[derive(Debug, Default, Clone, PartialEq, uniffi::Record)]
+pub struct FfiAntennaPodRawFeed {
+    pub title: Option<String>,
+    pub custom_title: Option<String>,
+    pub download_url: Option<String>,
+    pub link: Option<String>,
+    pub description: Option<String>,
+    pub language: Option<String>,
+    pub author: Option<String>,
+    pub image_url: Option<String>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub auto_download: i64,
+    pub include_filter: Option<String>,
+    pub exclude_filter: Option<String>,
+    pub minimal_duration_filter: Option<i64>,
+    pub keep_updated: i64,
+    pub feed_playback_speed: Option<f64>,
+    pub feed_skip_intro: i64,
+    pub feed_skip_ending: i64,
+    pub new_episodes_action: i64,
+    pub feed_skip_silence: Option<i64>,
+    pub tags: Option<String>,
+    pub state: i64,
+    pub has_user_touched_episodes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiAntennaPodMappedFeed {
+    pub feed_url: String,
+    pub site_url: Option<String>,
+    pub title: String,
+    pub description: Option<String>,
+    pub language: Option<String>,
+    pub author: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub is_active: bool,
+    pub show_in_inbox: bool,
+    pub podcast_settings: FfiPodcastFeedSettings,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiAntennaPodMappedFeedResult {
+    pub feed: Option<FfiAntennaPodMappedFeed>,
+    pub skip_reason: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiAntennaPodRawEpisode {
+    pub title: Option<String>,
+    pub pub_date_ms: Option<i64>,
+    pub read: i64,
+    pub in_queue: bool,
+    pub link: Option<String>,
+    pub description: Option<String>,
+    pub item_identifier: Option<String>,
+    pub image_url: Option<String>,
+    pub podcastindex_chapter_url: Option<String>,
+    pub podcastindex_transcript_url: Option<String>,
+    pub podcastindex_transcript_type: Option<String>,
+    pub media_download_url: Option<String>,
+    pub media_duration_ms: Option<i64>,
+    pub media_position_ms: Option<i64>,
+    pub media_filesize: Option<i64>,
+    pub media_mime_type: Option<String>,
+    pub media_playback_completion_ms: Option<i64>,
+    pub media_last_played_ms: Option<i64>,
+    pub media_played_duration_ms: Option<i64>,
+    pub chapters: Vec<FfiPodcastChapter>,
+    pub fallback_author: Option<String>,
+    pub fallback_thumbnail_url: Option<String>,
+    pub import_now_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiAntennaPodMappedEpisode {
+    pub url: String,
+    pub title: String,
+    pub guid: Option<String>,
+    pub published_at_ms: Option<i64>,
+    pub summary: Option<String>,
+    pub content_html: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub creators: Vec<String>,
+    pub content_type: String,
+    pub audio_url: Option<String>,
+    pub video_url: Option<String>,
+    pub duration_secs: Option<i64>,
+    pub file_size: Option<i64>,
+    pub inbox_state: String,
+    pub is_finished: bool,
+    pub read_at_ms: Option<i64>,
+    pub progress: f64,
+    pub interaction_updated_at_ms: Option<i64>,
+    pub played_duration_ms: Option<i64>,
+    pub chapters_count: u64,
+    pub metadata_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiAntennaPodMappedEpisodeResult {
+    pub episode: Option<FfiAntennaPodMappedEpisode>,
+    pub skip_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiAntennaPodMergedFeedSettings {
+    pub settings: FfiPodcastFeedSettings,
+    pub changed: bool,
+}
+
+#[uniffi::export]
+pub fn antennapod_validate_db_header(
+    header: Vec<u8>,
+    total_bytes: u64,
+) -> Result<(), FfiFeedError> {
+    validate_antennapod_db_header(&header, total_bytes).map_err(invalid_input)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn antennapod_map_feed(raw: FfiAntennaPodRawFeed) -> FfiAntennaPodMappedFeedResult {
+    let core_raw = RawAntennaPodFeed {
+        title: raw.title,
+        custom_title: raw.custom_title,
+        download_url: raw.download_url,
+        link: raw.link,
+        description: raw.description,
+        language: raw.language,
+        author: raw.author,
+        image_url: raw.image_url,
+        username: raw.username,
+        password: raw.password,
+        auto_download: raw.auto_download,
+        include_filter: raw.include_filter,
+        exclude_filter: raw.exclude_filter,
+        minimal_duration_filter: raw.minimal_duration_filter,
+        keep_updated: raw.keep_updated,
+        feed_playback_speed: raw.feed_playback_speed,
+        feed_skip_intro: raw.feed_skip_intro,
+        feed_skip_ending: raw.feed_skip_ending,
+        new_episodes_action: raw.new_episodes_action,
+        feed_skip_silence: raw.feed_skip_silence,
+        tags: raw.tags,
+        state: raw.state,
+        has_user_touched_episodes: raw.has_user_touched_episodes,
+    };
+    match map_antennapod_feed(&core_raw) {
+        MappedAntennaPodFeedOutcome::Import(boxed) => {
+            let f = *boxed;
+            FfiAntennaPodMappedFeedResult {
+                feed: Some(FfiAntennaPodMappedFeed {
+                    feed_url: f.feed_url,
+                    site_url: f.site_url,
+                    title: f.title,
+                    description: f.description,
+                    language: f.language,
+                    author: f.author,
+                    thumbnail_url: f.thumbnail_url,
+                    is_active: f.is_active,
+                    show_in_inbox: f.show_in_inbox,
+                    podcast_settings: FfiPodcastFeedSettings::from(f.podcast_settings),
+                    tags: f.tags,
+                }),
+                skip_reason: None,
+            }
+        }
+        MappedAntennaPodFeedOutcome::Skip { reason } => {
+            FfiAntennaPodMappedFeedResult { feed: None, skip_reason: Some(reason) }
+        }
+    }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn antennapod_map_episode(raw: FfiAntennaPodRawEpisode) -> FfiAntennaPodMappedEpisodeResult {
+    let core_raw = RawAntennaPodEpisode {
+        title: raw.title,
+        pub_date_ms: raw.pub_date_ms,
+        read: raw.read,
+        in_queue: raw.in_queue,
+        link: raw.link,
+        description: raw.description,
+        item_identifier: raw.item_identifier,
+        image_url: raw.image_url,
+        podcastindex_chapter_url: raw.podcastindex_chapter_url,
+        podcastindex_transcript_url: raw.podcastindex_transcript_url,
+        podcastindex_transcript_type: raw.podcastindex_transcript_type,
+        media_download_url: raw.media_download_url,
+        media_duration_ms: raw.media_duration_ms,
+        media_position_ms: raw.media_position_ms,
+        media_filesize: raw.media_filesize,
+        media_mime_type: raw.media_mime_type,
+        media_playback_completion_ms: raw.media_playback_completion_ms,
+        media_last_played_ms: raw.media_last_played_ms,
+        media_played_duration_ms: raw.media_played_duration_ms,
+        chapters: raw.chapters.into_iter().map(PodcastChapter::from).collect(),
+        fallback_author: raw.fallback_author,
+        fallback_thumbnail_url: raw.fallback_thumbnail_url,
+        import_now_ms: raw.import_now_ms,
+    };
+    match map_antennapod_episode(&core_raw) {
+        MappedAntennaPodEpisodeOutcome::Import(boxed) => {
+            let ep = *boxed;
+            let chapters_count = u64::try_from(ep.podcast_meta.chapters.len()).unwrap_or(0);
+            FfiAntennaPodMappedEpisodeResult {
+                episode: Some(FfiAntennaPodMappedEpisode {
+                    url: ep.url,
+                    title: ep.title,
+                    guid: ep.guid,
+                    published_at_ms: ep.published_at_ms,
+                    summary: ep.summary,
+                    content_html: ep.content_html,
+                    thumbnail_url: ep.thumbnail_url,
+                    creators: ep.creators,
+                    content_type: ep.content_type.as_str().to_owned(),
+                    audio_url: ep.audio_url,
+                    video_url: ep.video_url,
+                    duration_secs: ep.duration_secs,
+                    file_size: ep.file_size,
+                    inbox_state: ep.inbox_state.as_str().to_owned(),
+                    is_finished: ep.is_finished,
+                    read_at_ms: ep.read_at_ms,
+                    progress: ep.progress,
+                    interaction_updated_at_ms: ep.interaction_updated_at_ms,
+                    played_duration_ms: ep.played_duration_ms,
+                    chapters_count,
+                    metadata_json: ep.metadata_json,
+                }),
+                skip_reason: None,
+            }
+        }
+        MappedAntennaPodEpisodeOutcome::Skip { reason } => {
+            FfiAntennaPodMappedEpisodeResult { episode: None, skip_reason: Some(reason) }
+        }
+    }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn antennapod_merge_feed_settings(
+    existing: FfiPodcastFeedSettings,
+    imported: FfiPodcastFeedSettings,
+) -> FfiAntennaPodMergedFeedSettings {
+    let (merged, changed) = merge_antennapod_feed_settings(
+        &PodcastFeedSettings::from(existing),
+        &PodcastFeedSettings::from(imported),
+    );
+    FfiAntennaPodMergedFeedSettings { settings: FfiPodcastFeedSettings::from(merged), changed }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn antennapod_merge_queue_order(
+    imported_ids: Vec<String>,
+    existing_ids: Vec<String>,
+) -> Vec<String> {
+    merge_antennapod_queue_order(&imported_ids, &existing_ids)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn antennapod_count_queue_changes(imported_ids: Vec<String>, existing_ids: Vec<String>) -> u32 {
+    u32::try_from(count_antennapod_queue_changes(&imported_ids, &existing_ids)).unwrap_or(u32::MAX)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -862,5 +1133,90 @@ mod tests {
         assert_eq!(chapters[0].start_ms, 0);
         assert_eq!(chapters[1].title, "Deep Dive");
         assert_eq!(chapters[1].start_ms, 330_000);
+    }
+
+    #[test]
+    fn test_antennapod_ffi_wrappers_roundtrip() {
+        assert!(antennapod_validate_db_header(b"SQLite format 3\0".to_vec(), 4096).is_ok());
+        assert!(antennapod_validate_db_header(b"not sqlite".to_vec(), 4096).is_err());
+
+        let mapped_feed = antennapod_map_feed(FfiAntennaPodRawFeed {
+            title: Some("Show".to_owned()),
+            download_url: Some("https://pod.example.com/rss.xml".to_owned()),
+            keep_updated: 1,
+            new_episodes_action: 3,
+            feed_skip_silence: Some(2),
+            ..Default::default()
+        });
+        let feed = mapped_feed.feed.unwrap();
+        assert_eq!(feed.podcast_settings.new_episodes_action, "queue_bottom");
+        assert_eq!(feed.podcast_settings.skip_silence, Some(true));
+
+        let mapped_ep = antennapod_map_episode(FfiAntennaPodRawEpisode {
+            title: Some("Ep 1".to_owned()),
+            read: 0,
+            in_queue: false,
+            media_download_url: Some("https://cdn.example.com/ep1.mp3".to_owned()),
+            media_duration_ms: Some(1_000_000),
+            media_position_ms: Some(500_000),
+            import_now_ms: 1_700_000_000_000,
+            ..Default::default()
+        });
+        let ep = mapped_ep.episode.unwrap();
+        assert_eq!(ep.inbox_state, "unread");
+        assert_eq!(ep.content_type, "audio");
+        assert!((ep.progress - 0.5).abs() < 1e-9);
+
+        let cleared_ep = antennapod_map_episode(FfiAntennaPodRawEpisode {
+            title: Some("Ep 2".to_owned()),
+            read: 0,
+            in_queue: false,
+            media_download_url: Some("https://cdn.example.com/ep2.mp3".to_owned()),
+            media_duration_ms: Some(1_000_000),
+            media_position_ms: Some(0),
+            import_now_ms: 1_700_000_000_000,
+            ..Default::default()
+        });
+        assert_eq!(cleared_ep.episode.unwrap().inbox_state, "dismissed");
+
+        let merged = antennapod_merge_feed_settings(
+            FfiPodcastFeedSettings {
+                auto_download_episodes: false,
+                custom_playback_speed: Some(1.5),
+                skip_intro_secs: 0,
+                skip_ending_secs: 0,
+                skip_silence: None,
+                new_episodes_action: "inbox".to_owned(),
+                include_filter: String::new(),
+                exclude_filter: String::new(),
+                min_duration_secs: None,
+            },
+            feed.podcast_settings,
+        );
+        assert!(merged.changed);
+        assert_eq!(merged.settings.custom_playback_speed, Some(1.5));
+        assert_eq!(merged.settings.new_episodes_action, "queue_bottom");
+
+        assert_eq!(
+            antennapod_merge_queue_order(
+                vec!["a".to_owned(), "b".to_owned()],
+                vec!["b".to_owned(), "c".to_owned()],
+            ),
+            vec!["a", "b", "c"]
+        );
+        assert_eq!(
+            antennapod_count_queue_changes(
+                vec!["a".to_owned(), "b".to_owned()],
+                vec!["b".to_owned(), "c".to_owned()],
+            ),
+            2
+        );
+        assert_eq!(
+            antennapod_count_queue_changes(
+                vec!["a".to_owned(), "b".to_owned()],
+                vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
+            ),
+            0
+        );
     }
 }
