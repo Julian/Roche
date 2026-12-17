@@ -1,9 +1,14 @@
 use std::{
-    error::Error as _, future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration,
+    error::Error as _,
+    future::Future,
+    net::SocketAddr,
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    time::Duration,
 };
 
-use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use roche_core::http_body::HttpBodyError;
 use thiserror::Error;
 use url::Url;
 
@@ -57,11 +62,18 @@ pub enum HttpFetchError {
 
     #[error("Invalid outbound HTTP header '{name}'")]
     InvalidHeader { name: String },
+
+    #[error("Unsupported HTTP Content-Encoding: {encoding}")]
+    UnsupportedContentEncoding { encoding: String },
+
+    #[error("Failed to decompress HTTP response body: {reason}")]
+    DecompressionFailed { reason: String },
 }
 
 impl HttpFetchError {
     /// Returns `true` when retrying the request after backoff is likely to succeed (e.g. HTTP 429,
-    /// HTTP 408, 5xx responses, or transient transport errors that are not redirect/DNS-SSRF blocks).
+    /// HTTP 408, 5xx responses, or transient transport errors that are not redirect/DNS-SSRF/TLS-cert
+    /// or permanent decode failures).
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         match self {
@@ -77,14 +89,26 @@ impl HttpFetchError {
                 if err.is_redirect() || err.is_builder() {
                     return false;
                 }
+                let is_decode = err.is_decode();
                 let mut cur: Option<&(dyn std::error::Error + 'static)> = err.source();
                 while let Some(source) = cur {
                     if source.is::<SsrfBlockedError>() {
                         return false;
                     }
-                    if let Some(io_err) = source.downcast_ref::<std::io::Error>()
-                        && io_err.kind() == std::io::ErrorKind::PermissionDenied
-                    {
+                    if let Some(io_err) = source.downcast_ref::<std::io::Error>() {
+                        if io_err.kind() == std::io::ErrorKind::PermissionDenied {
+                            return false;
+                        }
+                        if is_decode
+                            && matches!(
+                                io_err.kind(),
+                                std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput
+                            )
+                        {
+                            return false;
+                        }
+                    }
+                    if is_tls_certificate_error_message(&source.to_string().to_ascii_lowercase()) {
                         return false;
                     }
                     cur = source.source();
@@ -98,7 +122,9 @@ impl HttpFetchError {
             | Self::InvalidPdfMagic { .. }
             | Self::BinaryHtmlResponse { .. }
             | Self::OfflineModeBlocked { .. }
-            | Self::InvalidHeader { .. } => false,
+            | Self::InvalidHeader { .. }
+            | Self::UnsupportedContentEncoding { .. }
+            | Self::DecompressionFailed { .. } => false,
         }
     }
 
@@ -186,11 +212,23 @@ pub trait TextFetcher: Send + Sync {
     }
 }
 
+#[derive(Debug, Clone)]
+struct LegacyTlsConfig {
+    timeout: Duration,
+    user_agent: String,
+    default_headers: reqwest::header::HeaderMap,
+    redirects_enabled: bool,
+}
+
 /// Shared SSRF-hardened HTTP client enforcing [`SafeDnsResolver`], redirect validation,
-/// per-request timeouts, and response body size limits over a single `reqwest::Client` pool.
+/// per-request timeouts, bounded decompression via `roche_core::http_body`, and response body
+/// size limits over a primary `rustls` pool plus a lazily initialized, strictly scoped TLS 1.2
+/// `native-tls` fallback pool for legacy public GET endpoints.
 #[derive(Debug, Clone)]
 pub struct SafeHttpClient {
     client: reqwest::Client,
+    legacy_tls_client: Option<Arc<OnceLock<Result<reqwest::Client, String>>>>,
+    legacy_tls_config: Option<Arc<LegacyTlsConfig>>,
     timeout: Duration,
     redirects_enabled: bool,
 }
@@ -245,8 +283,203 @@ enum FetchValidation {
     PdfMagic,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TlsBackendChoice {
+    Rustls,
+    LegacyNativeTls,
+}
+
+#[derive(Debug)]
+struct FetchedResponseBody {
+    bytes: Vec<u8>,
+    content_type: Option<String>,
+}
+
 const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (compatible; Roche/0.1)";
 const DEFAULT_ACCEPT: &str = "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, application/xhtml+xml, */*;q=0.8";
+const DEFAULT_ACCEPT_ENCODING: &str = "gzip, deflate, br";
+
+fn is_tls_certificate_error_message(lower: &str) -> bool {
+    lower.contains("invalid peer certificate")
+        || lower.contains("certificate")
+        || lower.contains("unknown issuer")
+        || lower.contains("unknown ca")
+        || lower.contains("unknownca")
+        || lower.contains("not valid for name")
+        || lower.contains("not valid yet")
+        || lower.contains("expired")
+        || lower.contains("self-signed")
+        || lower.contains("bad signature")
+        || lower.contains("ca used as end entity")
+        || lower.contains("revoked")
+        || lower.contains("unknown revocation")
+        || lower.contains("bad encoding")
+}
+
+fn is_tls_handshake_error_message(lower: &str) -> bool {
+    lower.contains("tls handshake")
+        || lower.contains("handshake failure")
+        || lower.contains("handshakefailure")
+        || lower.contains("received fatal alert")
+        || lower.contains("protocol version")
+        || lower.contains("protocolversion")
+        || lower.contains("no shared cipher")
+        || lower.contains("insufficient security")
+        || lower.contains("insufficientsecurity")
+        || lower.contains("received corrupt message")
+        || lower.contains("invalid peer message")
+        || lower.contains("inappropriate handshake")
+        || lower.contains("unsolicited extension")
+        || lower.contains("unexpected message")
+}
+
+fn classify_tls_error_chain(
+    targets_https: bool,
+    mut cur: Option<&(dyn std::error::Error + 'static)>,
+) -> bool {
+    let mut has_explicit_tls_error = false;
+    let mut has_socket_drop = false;
+    let mut saw_tls_io_other_wrapper = false;
+    let mut has_wrapped_tls_socket_drop = false;
+
+    while let Some(source) = cur {
+        if source.is::<SsrfBlockedError>() {
+            return false;
+        }
+        if let Some(io_err) = source.downcast_ref::<std::io::Error>() {
+            match io_err.kind() {
+                std::io::ErrorKind::PermissionDenied
+                | std::io::ErrorKind::NotFound
+                | std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::HostUnreachable
+                | std::io::ErrorKind::NetworkUnreachable
+                | std::io::ErrorKind::AddrNotAvailable
+                | std::io::ErrorKind::TimedOut => return false,
+                std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::BrokenPipe => {
+                    has_socket_drop = true;
+                    if saw_tls_io_other_wrapper {
+                        has_wrapped_tls_socket_drop = true;
+                    }
+                }
+                std::io::ErrorKind::Other
+                    if io_err
+                        .source()
+                        .is_some_and(<dyn std::error::Error + 'static>::is::<std::io::Error>) =>
+                {
+                    // `hyper-rustls` wraps `tokio_rustls::TlsConnector::connect` I/O errors via
+                    // `io::Error::other`, distinguishing HTTPS TLS handshake resets from plain
+                    // HTTP connects even when `reqwest`'s `FollowRedirect` retains the initial
+                    // `http://` URL on `err.url()`.
+                    saw_tls_io_other_wrapper = true;
+                }
+                _ => {}
+            }
+        }
+
+        let msg = source.to_string().to_ascii_lowercase();
+        if is_tls_certificate_error_message(&msg) {
+            return false;
+        }
+        if is_tls_handshake_error_message(&msg) {
+            has_explicit_tls_error = true;
+        } else if msg.contains("unexpected eof") || msg.contains("connection reset") {
+            has_socket_drop = true;
+        }
+
+        cur = source.source();
+    }
+
+    has_explicit_tls_error || has_wrapped_tls_socket_drop || (targets_https && has_socket_drop)
+}
+
+/// Returns `true` when a primary `rustls` connect failure on a public HTTPS GET looks like a
+/// legacy TLS 1.2 handshake incompatibility (e.g. IIS 8.5 CBC-only reset or fatal handshake alert)
+/// and is safe to retry once via `legacy_tls_client` (`native-tls`, TLS 1.2+).
+///
+/// Never triggers on certificate verification failures, SSRF/DNS blocks, redirects, timeouts,
+/// HTTP status errors, DNS NXDOMAIN, connection refused, unreachable host/network, or non-HTTPS
+/// requests.
+#[must_use]
+fn should_retry_with_legacy_tls(url: &Url, err: &reqwest::Error) -> bool {
+    if err.is_redirect()
+        || err.is_builder()
+        || err.is_timeout()
+        || err.is_dns()
+        || err.status().is_some()
+        || !err.is_connect()
+    {
+        return false;
+    }
+
+    let targets_https = url.scheme().eq_ignore_ascii_case("https")
+        || err.url().is_some_and(|u| u.scheme().eq_ignore_ascii_case("https"));
+
+    classify_tls_error_chain(targets_https, err.source())
+}
+
+fn extract_content_type(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Joins all HTTP `Content-Encoding` response headers in wire order per RFC 9110 §5.3, trimming
+/// entries and skipping blank values. Preserves non-UTF-8 bytes lossily so malformed headers are
+/// never silently treated as `identity`.
+#[must_use]
+pub fn extract_content_encoding(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let mut joined = String::new();
+    for value in headers.get_all(reqwest::header::CONTENT_ENCODING) {
+        if let Ok(raw) = value.to_str() {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !joined.is_empty() {
+                joined.push_str(", ");
+            }
+            joined.push_str(trimmed);
+        } else {
+            if !joined.is_empty() {
+                joined.push_str(", ");
+            }
+            joined.push_str(&String::from_utf8_lossy(value.as_bytes()));
+        }
+    }
+    (!joined.is_empty()).then_some(joined)
+}
+
+fn has_non_identity_content_encoding(content_encoding: Option<&str>) -> bool {
+    content_encoding.is_some_and(|raw| {
+        raw.split(',')
+            .map(str::trim)
+            .any(|token| !token.is_empty() && !token.eq_ignore_ascii_case("identity"))
+    })
+}
+
+fn map_http_body_error(err: HttpBodyError) -> HttpFetchError {
+    match err {
+        HttpBodyError::ResponseTooLarge { max_bytes } => {
+            HttpFetchError::BodyLimitExceeded { max_bytes }
+        }
+        HttpBodyError::UnsupportedEncoding { encoding } => {
+            HttpFetchError::UnsupportedContentEncoding { encoding }
+        }
+        HttpBodyError::TooManyEncodings { .. } | HttpBodyError::InvalidCompressedStream { .. } => {
+            HttpFetchError::DecompressionFailed { reason: err.to_string() }
+        }
+    }
+}
+
+fn validate_content_encoding_header(content_encoding: Option<&str>) -> Result<(), HttpFetchError> {
+    roche_core::http_body::validate_content_encoding(content_encoding).map_err(map_http_body_error)
+}
 
 impl SafeHttpClient {
     pub fn new(timeout: Duration) -> Result<Self, HttpFetchError> {
@@ -261,11 +494,17 @@ impl SafeHttpClient {
         Self::build_client(timeout, user_agent, "application/json", true)
     }
 
-    /// Returns a lightweight clone sharing the same underlying `reqwest` connection pool with a
-    /// different per-request timeout.
+    /// Returns a lightweight clone sharing the same underlying `reqwest` connection pools (and
+    /// lazy legacy-TLS initializer) with a different per-request timeout.
     #[must_use]
     pub fn with_timeout(&self, timeout: Duration) -> Self {
-        Self { client: self.client.clone(), timeout, redirects_enabled: self.redirects_enabled }
+        Self {
+            client: self.client.clone(),
+            legacy_tls_client: self.legacy_tls_client.clone(),
+            legacy_tls_config: self.legacy_tls_config.clone(),
+            timeout,
+            redirects_enabled: self.redirects_enabled,
+        }
     }
 
     fn build_client(
@@ -278,16 +517,56 @@ impl SafeHttpClient {
         default_headers
             .insert(reqwest::header::ACCEPT, reqwest::header::HeaderValue::from_static(accept));
         default_headers.insert(
+            reqwest::header::ACCEPT_ENCODING,
+            reqwest::header::HeaderValue::from_static(DEFAULT_ACCEPT_ENCODING),
+        );
+        default_headers.insert(
             reqwest::header::ACCEPT_LANGUAGE,
             reqwest::header::HeaderValue::from_static("en-US,en;q=0.9"),
         );
 
+        let client = Self::build_reqwest_client(
+            timeout,
+            user_agent,
+            default_headers.clone(),
+            redirects_enabled,
+            TlsBackendChoice::Rustls,
+        )?;
+        let (legacy_tls_client, legacy_tls_config) = if redirects_enabled {
+            (
+                Some(Arc::new(OnceLock::new())),
+                Some(Arc::new(LegacyTlsConfig {
+                    timeout,
+                    user_agent: user_agent.to_owned(),
+                    default_headers,
+                    redirects_enabled,
+                })),
+            )
+        } else {
+            (None, None)
+        };
+        Ok(Self { client, legacy_tls_client, legacy_tls_config, timeout, redirects_enabled })
+    }
+
+    fn build_reqwest_client(
+        timeout: Duration,
+        user_agent: &str,
+        default_headers: reqwest::header::HeaderMap,
+        redirects_enabled: bool,
+        tls_backend: TlsBackendChoice,
+    ) -> Result<reqwest::Client, HttpFetchError> {
         let redirect_policy = if redirects_enabled {
             Self::redirect_policy()
         } else {
             reqwest::redirect::Policy::none()
         };
-        let client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder();
+        let builder = match tls_backend {
+            TlsBackendChoice::Rustls => builder.tls_backend_rustls(),
+            TlsBackendChoice::LegacyNativeTls => builder.tls_backend_native(),
+        };
+        let client = builder
+            .tls_version_min(reqwest::tls::Version::TLS_1_2)
             .no_proxy()
             .timeout(timeout)
             .dns_resolver(Arc::new(SafeDnsResolver))
@@ -295,7 +574,57 @@ impl SafeHttpClient {
             .default_headers(default_headers)
             .user_agent(user_agent)
             .build()?;
-        Ok(Self { client, timeout, redirects_enabled })
+        Ok(client)
+    }
+
+    fn get_or_init_legacy_tls_client(&self) -> Option<reqwest::Client> {
+        let cell = self.legacy_tls_client.as_ref()?;
+        let cfg = self.legacy_tls_config.as_ref()?;
+        let res = cell.get_or_init(|| {
+            Self::build_reqwest_client(
+                cfg.timeout,
+                &cfg.user_agent,
+                cfg.default_headers.clone(),
+                cfg.redirects_enabled,
+                TlsBackendChoice::LegacyNativeTls,
+            )
+            .map_err(|err| err.to_string())
+        });
+        match res {
+            Ok(client) => Some(client.clone()),
+            Err(reason) => {
+                tracing::warn!(
+                    error = %reason,
+                    "Failed to initialize legacy TLS 1.2 fallback client; keeping primary rustls error"
+                );
+                None
+            }
+        }
+    }
+
+    async fn send_public_get_with_legacy_tls_fallback<F>(
+        &self,
+        url: &Url,
+        build_req: F,
+    ) -> Result<reqwest::Response, HttpFetchError>
+    where
+        F: Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    {
+        match build_req(&self.client).send().await {
+            Ok(response) => Ok(response),
+            Err(err) if should_retry_with_legacy_tls(url, &err) => {
+                let Some(legacy_client) = self.get_or_init_legacy_tls_client() else {
+                    return Err(err.into());
+                };
+                tracing::debug!(
+                    url = %url,
+                    error = %err,
+                    "Primary rustls TLS handshake failed; retrying public GET via legacy TLS 1.2 fallback"
+                );
+                Ok(build_req(&legacy_client).send().await?)
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 
     #[cfg(test)]
@@ -306,25 +635,20 @@ impl SafeHttpClient {
         Ok(())
     }
 
-    pub async fn fetch_bytes(
-        &self,
-        url: &Url,
-        max_bytes: usize,
-    ) -> Result<Vec<u8>, HttpFetchError> {
-        self.fetch_bytes_with_validation(url, max_bytes, FetchValidation::Raw).await
-    }
-
     pub async fn fetch_pdf_bytes(
         &self,
         url: &Url,
         max_bytes: usize,
     ) -> Result<Vec<u8>, HttpFetchError> {
-        self.fetch_bytes_with_validation(url, max_bytes, FetchValidation::PdfMagic).await
+        Ok(self.fetch_bytes_with_validation(url, max_bytes, FetchValidation::PdfMagic).await?.bytes)
     }
 
     pub async fn fetch_text(&self, url: &Url, max_bytes: usize) -> Result<String, HttpFetchError> {
-        let bytes = self.fetch_bytes(url, max_bytes).await?;
-        Ok(Self::decode_xml_or_text_bytes(&bytes))
+        let body = self.fetch_bytes_with_validation(url, max_bytes, FetchValidation::Raw).await?;
+        Ok(roche_core::http_body::decode_xml_or_text_owned(
+            body.bytes,
+            body.content_type.as_deref(),
+        ))
     }
 
     pub async fn fetch_text_conditional(
@@ -337,8 +661,7 @@ impl SafeHttpClient {
         validate_public_url(url)?;
         #[cfg(test)]
         Self::reject_live_test_ip_literal(url)?;
-        let mut req = self.client.get(url.clone()).timeout(self.timeout);
-        let mut sent_conditional = false;
+        let mut conditional_headers = Vec::new();
         for (header_name, raw_val) in [
             (reqwest::header::IF_NONE_MATCH, etag),
             (reqwest::header::IF_MODIFIED_SINCE, last_modified),
@@ -346,11 +669,19 @@ impl SafeHttpClient {
             if let Some(clean) = raw_val.map(str::trim).filter(|s| !s.is_empty())
                 && let Ok(val) = reqwest::header::HeaderValue::from_str(clean)
             {
-                req = req.header(header_name, val);
-                sent_conditional = true;
+                conditional_headers.push((header_name, val));
             }
         }
-        let response = req.send().await?;
+        let sent_conditional = !conditional_headers.is_empty();
+        let response = self
+            .send_public_get_with_legacy_tls_fallback(url, |client| {
+                let mut req = client.get(url.clone()).timeout(self.timeout);
+                for (name, val) in &conditional_headers {
+                    req = req.header(name.clone(), val.clone());
+                }
+                req
+            })
+            .await?;
         if sent_conditional && response.status() == reqwest::StatusCode::NOT_MODIFIED {
             return Ok(ConditionalTextResponse::NotModified);
         }
@@ -366,11 +697,14 @@ impl SafeHttpClient {
             .and_then(|v| v.to_str().ok())
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty() && s.len() <= 256);
-        let bytes =
+        let body =
             Self::read_validated_response_bytes(url, response, max_bytes, FetchValidation::Raw)
                 .await?;
         Ok(ConditionalTextResponse::Modified {
-            text: Self::decode_xml_or_text_bytes(&bytes),
+            text: roche_core::http_body::decode_xml_or_text_owned(
+                body.bytes,
+                body.content_type.as_deref(),
+            ),
             etag: resp_etag,
             last_modified: resp_last_modified,
         })
@@ -378,243 +712,7 @@ impl SafeHttpClient {
 
     #[must_use]
     pub fn decode_xml_or_text_bytes(bytes: &[u8]) -> String {
-        let decoded = if let Some((enc, bom_len)) = Encoding::for_bom(bytes) {
-            enc.decode_without_bom_handling(&bytes[bom_len..]).0.into_owned()
-        } else {
-            match bytes {
-                [b0, 0, b2, 0, ..] if *b0 != 0 && *b2 != 0 => {
-                    UTF_16LE.decode_without_bom_handling(bytes).0.into_owned()
-                }
-                [0, b1, 0, b3, ..] if *b1 != 0 && *b3 != 0 => {
-                    UTF_16BE.decode_without_bom_handling(bytes).0.into_owned()
-                }
-                _ => Self::sniff_declared_encoding(bytes).map_or_else(
-                    || {
-                        std::str::from_utf8(bytes).map_or_else(
-                            |_| WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned(),
-                            str::to_owned,
-                        )
-                    },
-                    |declared| declared.decode_without_bom_handling(bytes).0.into_owned(),
-                ),
-            }
-        };
-
-        let trimmed = decoded.trim_start_matches('\u{FEFF}').trim_start();
-        if let Some(prolog_end) = trimmed.find("?>")
-            && trimmed.starts_with("<?xml")
-        {
-            let prolog = &trimmed[..prolog_end + 2];
-            if let Some(normalized_prolog) = Self::normalize_xml_prolog_encoding(prolog) {
-                return format!("{normalized_prolog}{}", &trimmed[prolog_end + 2..]);
-            }
-        }
-        trimmed.to_owned()
-    }
-
-    fn resolve_declared_encoding(label: &str) -> Option<&'static Encoding> {
-        let enc = Encoding::for_label(label.trim().as_bytes())?;
-        // Per WHATWG HTML §13.2.3.2, non-ASCII-compatible labels (such as UTF-16LE/BE) declared
-        // inside an ASCII-compatible byte stream are remapped to UTF-8 so mislabeled UTF-8
-        // documents are never decoded into UTF-16 garbage.
-        Some(if enc.is_ascii_compatible() { enc } else { UTF_8 })
-    }
-
-    fn starts_with_ascii_tag(slice: &str, prefix: &str, allow_end_or_gt: bool) -> bool {
-        let Some(head) = slice.get(..prefix.len()) else {
-            return false;
-        };
-        if !head.eq_ignore_ascii_case(prefix) {
-            return false;
-        }
-        match slice.as_bytes().get(prefix.len()) {
-            Some(&b) if b.is_ascii_whitespace() || b == b'/' => true,
-            Some(b'>') | None => allow_end_or_gt,
-            Some(_) => false,
-        }
-    }
-
-    fn sniff_declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
-        let head = &bytes[..bytes.len().min(1024)];
-        let ascii: String =
-            head.iter().map(|&b| if b.is_ascii() { char::from(b) } else { ' ' }).collect();
-        let trimmed = ascii.trim_start();
-        if let Some(prolog_end) = trimmed.find("?>")
-            && trimmed.starts_with("<?xml")
-            && trimmed.as_bytes().get(5).is_some_and(u8::is_ascii_whitespace)
-            && let Some((attrs, _)) = Self::parse_tag_attrs(&trimmed[5..prolog_end], false)
-            && let Some(&(_, label)) =
-                attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("encoding"))
-        {
-            return Self::resolve_declared_encoding(label);
-        }
-
-        let mut cursor = 0usize;
-        while let Some(rel) = ascii[cursor..].find('<') {
-            let tag_start = cursor + rel;
-            let rest = &ascii[tag_start..];
-            if let Some(after_comment_open) = rest.strip_prefix("<!--") {
-                let Some(end_rel) = after_comment_open.find("-->") else {
-                    break;
-                };
-                cursor = tag_start + 4 + end_rel + 3;
-                continue;
-            }
-            if Self::starts_with_ascii_tag(rest, "</head", true)
-                || Self::starts_with_ascii_tag(rest, "<body", true)
-            {
-                break;
-            }
-            if Self::starts_with_ascii_tag(rest, "<meta", false) {
-                let Some((attrs, consumed)) = Self::parse_tag_attrs(&rest[5..], true) else {
-                    break;
-                };
-                if let Some(label) = Self::extract_charset_from_meta_attrs(&attrs)
-                    && let Some(enc) = Self::resolve_declared_encoding(label)
-                {
-                    return Some(enc);
-                }
-                cursor = tag_start + 5 + consumed;
-                continue;
-            }
-            cursor = tag_start + 1;
-        }
-        None
-    }
-
-    fn parse_tag_attrs(
-        input: &str,
-        require_closing_gt: bool,
-    ) -> Option<(Vec<(&str, &str)>, usize)> {
-        let bytes = input.as_bytes();
-        let mut pos = 0usize;
-        let mut attrs = Vec::new();
-        while pos < bytes.len() {
-            while pos < bytes.len() && (bytes[pos].is_ascii_whitespace() || bytes[pos] == b'/') {
-                pos += 1;
-            }
-            if pos >= bytes.len() {
-                break;
-            }
-            if bytes[pos] == b'>' {
-                return Some((attrs, pos + 1));
-            }
-            if bytes[pos] == b'=' {
-                pos += 1;
-                continue;
-            }
-            let name_start = pos;
-            while pos < bytes.len()
-                && !bytes[pos].is_ascii_whitespace()
-                && !matches!(bytes[pos], b'=' | b'>' | b'/')
-            {
-                pos += 1;
-            }
-            let name = &input[name_start..pos];
-            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-                pos += 1;
-            }
-            if pos >= bytes.len() || bytes[pos] != b'=' {
-                continue;
-            }
-            pos += 1;
-            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-                pos += 1;
-            }
-            if pos >= bytes.len() {
-                break;
-            }
-            if matches!(bytes[pos], b'"' | b'\'') {
-                let quote = bytes[pos];
-                pos += 1;
-                let val_start = pos;
-                while pos < bytes.len() && bytes[pos] != quote {
-                    pos += 1;
-                }
-                if pos >= bytes.len() {
-                    break;
-                }
-                attrs.push((name, &input[val_start..pos]));
-                pos += 1;
-            } else if bytes[pos] != b'>' {
-                let val_start = pos;
-                while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() && bytes[pos] != b'>' {
-                    pos += 1;
-                }
-                let raw = &input[val_start..pos];
-                let val = if bytes.get(pos) == Some(&b'>') {
-                    raw.strip_suffix('/').unwrap_or(raw)
-                } else {
-                    raw
-                };
-                attrs.push((name, val));
-            }
-        }
-        (!require_closing_gt).then_some((attrs, pos))
-    }
-
-    fn extract_charset_from_meta_attrs<'a>(attrs: &[(&'a str, &'a str)]) -> Option<&'a str> {
-        if let Some(&(_, charset)) = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("charset")) {
-            let trimmed = charset.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
-            }
-        }
-        let is_content_type = attrs
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("http-equiv"))
-            .is_some_and(|(_, v)| v.trim().eq_ignore_ascii_case("content-type"));
-        if !is_content_type {
-            return None;
-        }
-        let (_, content) = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("content"))?;
-        Self::extract_charset_from_content_type(content)
-    }
-
-    fn extract_charset_from_content_type(content: &str) -> Option<&str> {
-        let lower = content.to_ascii_lowercase();
-        let bytes = content.as_bytes();
-        let mut search = 0usize;
-        while let Some(rel) = lower[search..].find("charset") {
-            let idx = search + rel;
-            let after_kw = idx + "charset".len();
-            search = after_kw;
-            if idx > 0 && bytes[idx - 1] != b';' && !bytes[idx - 1].is_ascii_whitespace() {
-                continue;
-            }
-            let rest = content[after_kw..].trim_start_matches(|c: char| c.is_ascii_whitespace());
-            let Some(after_eq) = rest.strip_prefix('=') else {
-                continue;
-            };
-            let val = after_eq.trim_start_matches(|c: char| c.is_ascii_whitespace());
-            if let Some(quote) =
-                val.as_bytes().first().copied().filter(|&b| matches!(b, b'"' | b'\''))
-            {
-                let inner = &val[1..];
-                let end = inner.find(char::from(quote))?;
-                let label = inner[..end].trim();
-                return (!label.is_empty()).then_some(label);
-            }
-            let end = val.find(|c: char| c.is_ascii_whitespace() || c == ';').unwrap_or(val.len());
-            let label = val[..end].trim();
-            return (!label.is_empty()).then_some(label);
-        }
-        None
-    }
-
-    fn normalize_xml_prolog_encoding(prolog: &str) -> Option<String> {
-        let lower = prolog.to_ascii_lowercase();
-        let enc_idx = lower.find("encoding")?;
-        let quote_offset = prolog[enc_idx..].find(['"', '\''])?;
-        let quote_pos = enc_idx + quote_offset;
-        let quote_char = prolog.as_bytes()[quote_pos] as char;
-        let end_offset = prolog[quote_pos + 1..].find(quote_char)?;
-        let end_pos = quote_pos + 1 + end_offset;
-        let declared = prolog[quote_pos + 1..end_pos].trim();
-        if declared.eq_ignore_ascii_case("utf-8") || declared.eq_ignore_ascii_case("utf8") {
-            return None;
-        }
-        Some(format!("{}UTF-8{}", &prolog[..=quote_pos], &prolog[end_pos..]))
+        roche_core::http_body::decode_xml_or_text_bytes(bytes)
     }
 
     pub async fn fetch_html_text(
@@ -622,25 +720,23 @@ impl SafeHttpClient {
         url: &Url,
         max_bytes: usize,
     ) -> Result<String, HttpFetchError> {
-        let bytes =
+        let body =
             self.fetch_bytes_with_validation(url, max_bytes, FetchValidation::HtmlText).await?;
-        if is_valid_pdf_bytes(&bytes) || bytes.contains(&0) {
+        if is_valid_pdf_bytes(&body.bytes) || body.bytes.contains(&0) {
             return Err(HttpFetchError::BinaryHtmlResponse { url: url.to_string() });
         }
-        Ok(Self::decode_xml_or_text_bytes(&bytes))
+        Ok(roche_core::http_body::decode_xml_or_text_owned(
+            body.bytes,
+            body.content_type.as_deref(),
+        ))
     }
 
-    /// Probes a candidate favicon URL using SSRF-safe GET, verifying an HTTP 2xx response
-    /// with a valid image/SVG Content-Type and non-empty image magic bytes (reading only a small
-    /// prefix so large PNGs do not consume memory or fail size limits).
-    pub async fn probe_favicon_image(&self, url: &Url) -> Result<bool, HttpFetchError> {
-        const FAVICON_SNIFF_BYTES: usize = 4_096;
-
-        validate_public_url(url)?;
-        #[cfg(test)]
-        Self::reject_live_test_ip_literal(url)?;
-        let mut response = self
-            .client
+    fn build_favicon_probe_request(
+        &self,
+        client: &reqwest::Client,
+        url: &Url,
+    ) -> reqwest::RequestBuilder {
+        client
             .get(url.clone())
             .timeout(self.timeout)
             .header(
@@ -649,16 +745,25 @@ impl SafeHttpClient {
                     "image/avif, image/webp, image/apng, image/svg+xml, image/*, */*;q=0.5",
                 ),
             )
-            .send()
-            .await?;
+            .header(
+                reqwest::header::ACCEPT_ENCODING,
+                reqwest::header::HeaderValue::from_static("identity"),
+            )
+    }
+
+    async fn inspect_favicon_response(
+        mut response: reqwest::Response,
+    ) -> Result<bool, HttpFetchError> {
+        const FAVICON_SNIFF_BYTES: usize = 4_096;
+
         if !response.status().is_success() {
             return Ok(false);
         }
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
+        let content_encoding = extract_content_encoding(response.headers());
+        if has_non_identity_content_encoding(content_encoding.as_deref()) {
+            return Ok(false);
+        }
+        let content_type = extract_content_type(response.headers());
         let mut prefix = Vec::with_capacity(FAVICON_SNIFF_BYTES.min(1024));
         while prefix.len() < FAVICON_SNIFF_BYTES {
             let Some(chunk) = response.chunk().await? else {
@@ -669,6 +774,21 @@ impl SafeHttpClient {
             prefix.extend_from_slice(&chunk[..take]);
         }
         Ok(is_valid_favicon_response(content_type.as_deref(), &prefix))
+    }
+
+    /// Probes a candidate favicon URL using SSRF-safe GET, verifying an HTTP 2xx response
+    /// with a valid image/SVG Content-Type and non-empty image magic bytes (reading only a small
+    /// prefix so large PNGs do not consume memory or fail size limits).
+    pub async fn probe_favicon_image(&self, url: &Url) -> Result<bool, HttpFetchError> {
+        validate_public_url(url)?;
+        #[cfg(test)]
+        Self::reject_live_test_ip_literal(url)?;
+        let response = self
+            .send_public_get_with_legacy_tls_fallback(url, |client| {
+                self.build_favicon_probe_request(client, url)
+            })
+            .await?;
+        Self::inspect_favicon_response(response).await
     }
 
     pub async fn post_json_text(
@@ -699,10 +819,11 @@ impl SafeHttpClient {
             );
         }
         let response = req.body(json_body.to_owned()).send().await?;
-        let bytes =
+        let body =
             Self::read_validated_response_bytes(url, response, max_bytes, FetchValidation::Raw)
                 .await?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(String::from_utf8(body.bytes)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
     }
 
     pub async fn post_form_text_with_status(
@@ -730,10 +851,18 @@ impl SafeHttpClient {
             .extend_pairs(form.iter().copied())
             .finish();
 
-        let mut req = self.client.post(parsed).timeout(self.timeout).header(
-            reqwest::header::CONTENT_TYPE,
-            reqwest::header::HeaderValue::from_static("application/x-www-form-urlencoded"),
-        );
+        let mut req = self
+            .client
+            .post(parsed)
+            .timeout(self.timeout)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                reqwest::header::HeaderValue::from_static("application/x-www-form-urlencoded"),
+            )
+            .header(
+                reqwest::header::ACCEPT_ENCODING,
+                reqwest::header::HeaderValue::from_static("identity"),
+            );
         for &(name, value) in extra_headers {
             let header_name = name
                 .parse::<reqwest::header::HeaderName>()
@@ -745,9 +874,47 @@ impl SafeHttpClient {
 
         let response = req.body(encoded_body).send().await?;
         let status = response.status().as_u16();
-        let buffer = read_bounded_response_bytes(response, MAX_FORM_RESPONSE_BYTES).await?;
+        let content_encoding = extract_content_encoding(response.headers());
+        validate_content_encoding_header(content_encoding.as_deref())?;
+        let wire_bytes = read_bounded_response_bytes(response, MAX_FORM_RESPONSE_BYTES).await?;
+        let buffer = if wire_bytes.is_empty() {
+            Vec::new()
+        } else {
+            roche_core::http_body::decompress_http_body_owned(
+                wire_bytes,
+                content_encoding.as_deref(),
+                MAX_FORM_RESPONSE_BYTES,
+            )
+            .map_err(map_http_body_error)?
+        };
 
-        Ok((status, String::from_utf8_lossy(&buffer).into_owned()))
+        Ok((
+            status,
+            String::from_utf8(buffer)
+                .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()),
+        ))
+    }
+
+    fn build_public_get_request(
+        &self,
+        client: &reqwest::Client,
+        url: &Url,
+        validation: FetchValidation,
+    ) -> reqwest::RequestBuilder {
+        let mut req = client.get(url.clone()).timeout(self.timeout);
+        if should_send_youtube_consent_cookie(url) {
+            req = req.header(
+                reqwest::header::COOKIE,
+                reqwest::header::HeaderValue::from_static(YOUTUBE_CONSENT_COOKIE),
+            );
+        }
+        if validation == FetchValidation::PdfMagic {
+            req = req.header(
+                reqwest::header::ACCEPT_ENCODING,
+                reqwest::header::HeaderValue::from_static("identity"),
+            );
+        }
+        req
     }
 
     async fn fetch_bytes_with_validation(
@@ -755,18 +922,15 @@ impl SafeHttpClient {
         url: &Url,
         max_bytes: usize,
         validation: FetchValidation,
-    ) -> Result<Vec<u8>, HttpFetchError> {
+    ) -> Result<FetchedResponseBody, HttpFetchError> {
         validate_public_url(url)?;
         #[cfg(test)]
         Self::reject_live_test_ip_literal(url)?;
-        let mut req = self.client.get(url.clone()).timeout(self.timeout);
-        if should_send_youtube_consent_cookie(url) {
-            req = req.header(
-                reqwest::header::COOKIE,
-                reqwest::header::HeaderValue::from_static(YOUTUBE_CONSENT_COOKIE),
-            );
-        }
-        let response = req.send().await?;
+        let response = self
+            .send_public_get_with_legacy_tls_fallback(url, |client| {
+                self.build_public_get_request(client, url, validation)
+            })
+            .await?;
         Self::read_validated_response_bytes(url, response, max_bytes, validation).await
     }
 
@@ -775,14 +939,14 @@ impl SafeHttpClient {
         response: reqwest::Response,
         max_bytes: usize,
         validation: FetchValidation,
-    ) -> Result<Vec<u8>, HttpFetchError> {
+    ) -> Result<FetchedResponseBody, HttpFetchError> {
         let response_status = response.status();
         if !response_status.is_success() {
             return Err(HttpFetchError::HttpStatus { status: response_status });
         }
+        let content_type = extract_content_type(response.headers());
         if validation == FetchValidation::HtmlText
-            && let Some(ct_header) = response.headers().get(reqwest::header::CONTENT_TYPE)
-            && let Ok(ct_str) = ct_header.to_str()
+            && let Some(ct_str) = content_type.as_deref()
         {
             let mime = ct_str.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
             if !mime.is_empty()
@@ -792,10 +956,15 @@ impl SafeHttpClient {
             }
         }
 
+        let content_encoding = extract_content_encoding(response.headers());
+        validate_content_encoding_header(content_encoding.as_deref())?;
+
         let require_pdf_magic = validation == FetchValidation::PdfMagic;
+        let check_pdf_prefix_during_stream =
+            require_pdf_magic && !has_non_identity_content_encoding(content_encoding.as_deref());
         let mut checked_pdf_magic = false;
-        let buffer = read_bounded_response_bytes_with(response, max_bytes, |buf| {
-            if require_pdf_magic && !checked_pdf_magic && buf.len() >= 5 {
+        let wire_bytes = read_bounded_response_bytes_with(response, max_bytes, |buf| {
+            if check_pdf_prefix_during_stream && !checked_pdf_magic && buf.len() >= 5 {
                 if !is_valid_pdf_bytes(buf) {
                     return Err(HttpFetchError::InvalidPdfMagic { url: url.to_string() });
                 }
@@ -804,10 +973,22 @@ impl SafeHttpClient {
             Ok(())
         })
         .await?;
+
+        let buffer = if wire_bytes.is_empty() {
+            Vec::new()
+        } else {
+            roche_core::http_body::decompress_http_body_owned(
+                wire_bytes,
+                content_encoding.as_deref(),
+                max_bytes,
+            )
+            .map_err(map_http_body_error)?
+        };
+
         if require_pdf_magic && !is_valid_pdf_bytes(&buffer) {
             return Err(HttpFetchError::InvalidPdfMagic { url: url.to_string() });
         }
-        Ok(buffer)
+        Ok(FetchedResponseBody { bytes: buffer, content_type })
     }
 
     fn redirect_policy() -> reqwest::redirect::Policy {
@@ -971,6 +1152,14 @@ mod tests {
         assert!(
             !HttpFetchError::ContentLengthExceeded { actual: 2048, max_bytes: 1024 }.is_retryable()
         );
+        assert!(
+            !HttpFetchError::UnsupportedContentEncoding { encoding: "zstd".to_owned() }
+                .is_retryable()
+        );
+        assert!(
+            !HttpFetchError::DecompressionFailed { reason: "corrupt stream".to_owned() }
+                .is_retryable()
+        );
 
         let pdf_err = HttpFetchError::DisallowedContentType {
             url: "https://example.org/paper.pdf".to_owned(),
@@ -1105,14 +1294,66 @@ mod tests {
         let youtube =
             Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890").unwrap();
         let online_in_test = SafeHttpClient::new(Duration::from_secs(2)).unwrap();
+        let resized_client = online_in_test.with_timeout(Duration::from_secs(3));
+
+        // Legacy TLS client is lazily initialized and shared across `with_timeout` clones, and
+        // completely disabled for no-redirect clients (form POSTs).
+        assert!(
+            online_in_test.legacy_tls_client.as_ref().unwrap().get().is_none(),
+            "legacy_tls_client must not initialize eagerly on SafeHttpClient::new"
+        );
+        assert!(Arc::ptr_eq(
+            online_in_test.legacy_tls_client.as_ref().unwrap(),
+            resized_client.legacy_tls_client.as_ref().unwrap(),
+        ));
+        assert!(
+            SafeHttpClient::new_no_redirect(Duration::from_secs(2))
+                .unwrap()
+                .legacy_tls_client
+                .is_none(),
+            "new_no_redirect must disable legacy TLS fallback"
+        );
 
         let dns_err = online_in_test.fetch_text(&youtube, 1024).await.unwrap_err();
         assert!(!dns_err.is_retryable());
+        assert!(
+            online_in_test.legacy_tls_client.as_ref().unwrap().get().is_none(),
+            "SafeDnsResolver block must never trigger or initialize legacy_tls_client"
+        );
+        if let HttpFetchError::Transport(ref req_err) = dns_err {
+            assert!(
+                !should_retry_with_legacy_tls(&youtube, req_err),
+                "SafeDnsResolver PermissionDenied must never trigger legacy TLS fallback"
+            );
+        } else {
+            panic!("expected Transport error from SafeDnsResolver, got: {dns_err:?}");
+        }
         let dns_chain = format!("{:?}", anyhow::Error::from(dns_err));
         assert!(
             dns_chain.contains("Refused live DNS resolution"),
             "expected unit-test DNS guard error, got: {dns_chain}"
         );
+
+        // Even when explicitly initialized, legacy_tls_client must also enforce SafeDnsResolver.
+        let legacy_client = resized_client.get_or_init_legacy_tls_client().unwrap();
+        let legacy_dns_err = legacy_client.get(youtube.clone()).send().await.unwrap_err();
+        assert!(!should_retry_with_legacy_tls(&youtube, &legacy_dns_err));
+        let legacy_chain = format!("{:?}", anyhow::Error::from(legacy_dns_err));
+        assert!(
+            legacy_chain.contains("Refused live DNS resolution"),
+            "legacy_tls_client must also enforce SafeDnsResolver, got: {legacy_chain}"
+        );
+
+        let cond_err = online_in_test
+            .fetch_text_conditional(&youtube, 1024, Some("\"etag\""), None)
+            .await
+            .unwrap_err();
+        assert!(!cond_err.is_retryable());
+        assert!(format!("{:?}", anyhow::Error::from(cond_err)).contains("Refused live DNS"));
+
+        let favicon_err = online_in_test.probe_favicon_image(&youtube).await.unwrap_err();
+        assert!(!favicon_err.is_retryable());
+        assert!(format!("{:?}", anyhow::Error::from(favicon_err)).contains("Refused live DNS"));
 
         let loopback_ip_url = Url::parse("http://127.0.0.1/secret").unwrap();
         let ssrf_err = online_in_test.fetch_text(&loopback_ip_url, 1024).await.unwrap_err();
@@ -1305,5 +1546,829 @@ mod tests {
         assert!(!is_valid_favicon_response(Some("image/svg+xml"), html_soft_404));
         assert!(!is_valid_favicon_response(Some("image/png"), br#"{"error":"not found"}"#));
         assert!(!is_valid_favicon_response(Some("text/plain"), &ico));
+    }
+
+    /// Valid RFC 7932 Brotli encoding of:
+    /// `\xEF\xBB\xBF<?xml version="1.0" encoding="utf-8"?><rss><title>Café — Brotli</title></rss>`
+    const BROTLI_XML_WITH_BOM: &[u8] = &[
+        0x1F, 0x52, 0x00, 0x00, 0x8D, 0xC3, 0x38, 0x46, 0x1C, 0x3F, 0xED, 0xC6, 0x54, 0xCA, 0xBD,
+        0xBC, 0xEB, 0xC9, 0x72, 0xF9, 0x04, 0x52, 0x52, 0x6C, 0x36, 0x9B, 0x40, 0x2D, 0x42, 0x16,
+        0x04, 0x8E, 0x71, 0xC0, 0x7E, 0x2D, 0x8B, 0x2F, 0xD7, 0x42, 0xA3, 0x0C, 0x3B, 0x60, 0xEB,
+        0xF1, 0xD0, 0xE2, 0xF7, 0x90, 0x5F, 0x96, 0x14, 0x33, 0xB7, 0x90, 0x51, 0xA8, 0x22, 0x57,
+        0x44, 0xED, 0x07, 0x35, 0x87, 0x65, 0x87, 0x9F, 0x0B, 0x94, 0x00,
+    ];
+
+    /// Valid RFC 7932 Brotli decompression bomb: 14 compressed bytes -> 128 KiB of `'A'`.
+    const BROTLI_BOMB_128K: &[u8] =
+        &[0x5F, 0xFF, 0xFF, 0x81, 0x5F, 0x22, 0x28, 0x1E, 0x0B, 0x04, 0x72, 0xEF, 0x03, 0x00];
+
+    /// Valid gzip encoding of:
+    /// `\xEF\xBB\xBF<?xml version="1.0" encoding="utf-8"?><rss><title>Café — Gzip</title></rss>`
+    const GZIP_XML_WITH_BOM: &[u8] = &[
+        0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x7B, 0xBF, 0x7B, 0xBF, 0x8D,
+        0x7D, 0x45, 0x6E, 0x8E, 0x42, 0x59, 0x6A, 0x51, 0x71, 0x66, 0x7E, 0x9E, 0xAD, 0x92, 0xA1,
+        0x9E, 0x81, 0x92, 0x42, 0x6A, 0x5E, 0x72, 0x7E, 0x4A, 0x66, 0x5E, 0xBA, 0xAD, 0x52, 0x69,
+        0x49, 0x9A, 0xAE, 0x85, 0x92, 0xBD, 0x9D, 0x4D, 0x51, 0x71, 0xB1, 0x9D, 0x4D, 0x49, 0x66,
+        0x49, 0x4E, 0xAA, 0x9D, 0x73, 0x62, 0xDA, 0xE1, 0x95, 0x0A, 0x8F, 0x1A, 0xA6, 0x28, 0xB8,
+        0x57, 0x65, 0x16, 0xD8, 0xE8, 0x43, 0x44, 0x6D, 0xF4, 0x41, 0x4A, 0x00, 0x51, 0x37, 0xDE,
+        0x7F, 0x51, 0x00, 0x00, 0x00,
+    ];
+
+    /// Valid zlib-wrapped deflate encoding of:
+    /// `\xEF\xBB\xBF<?xml version="1.0" encoding="utf-8"?><rss><title>Café — Deflate</title></rss>`
+    const ZLIB_XML_WITH_BOM: &[u8] = &[
+        0x78, 0x9C, 0x7B, 0xBF, 0x7B, 0xBF, 0x8D, 0x7D, 0x45, 0x6E, 0x8E, 0x42, 0x59, 0x6A, 0x51,
+        0x71, 0x66, 0x7E, 0x9E, 0xAD, 0x92, 0xA1, 0x9E, 0x81, 0x92, 0x42, 0x6A, 0x5E, 0x72, 0x7E,
+        0x4A, 0x66, 0x5E, 0xBA, 0xAD, 0x52, 0x69, 0x49, 0x9A, 0xAE, 0x85, 0x92, 0xBD, 0x9D, 0x4D,
+        0x51, 0x71, 0xB1, 0x9D, 0x4D, 0x49, 0x66, 0x49, 0x4E, 0xAA, 0x9D, 0x73, 0x62, 0xDA, 0xE1,
+        0x95, 0x0A, 0x8F, 0x1A, 0xA6, 0x28, 0xB8, 0xA4, 0xA6, 0xE5, 0x24, 0x96, 0xA4, 0xDA, 0xE8,
+        0x43, 0x24, 0x6C, 0xF4, 0x41, 0xAA, 0x00, 0x3C, 0x38, 0x1F, 0x20,
+    ];
+
+    /// Valid gzip decompression bomb: 163 compressed bytes -> 128 KiB of `'G'`.
+    const GZIP_BOMB_128K: &[u8] = &[
+        0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xFF, 0xED, 0xC1, 0x31, 0x01, 0x00,
+        0x00, 0x00, 0xC2, 0xA0, 0x78, 0xEB, 0xDF, 0xC8, 0xC3, 0x1A, 0x40, 0x01, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0xDC, 0x00, 0x42, 0xD9, 0xEA, 0xCD, 0x00, 0x00, 0x02, 0x00,
+    ];
+
+    /// Valid raw RFC 1951 deflate encoding (no zlib wrapper) of:
+    /// `\xEF\xBB\xBF<?xml version="1.0" encoding="utf-8"?><rss><title>Café — RawDeflate</title></rss>`
+    const RAW_DEFLATE_XML_WITH_BOM: &[u8] = &[
+        0x7B, 0xBF, 0x7B, 0xBF, 0x8D, 0x7D, 0x45, 0x6E, 0x8E, 0x42, 0x59, 0x6A, 0x51, 0x71, 0x66,
+        0x7E, 0x9E, 0xAD, 0x92, 0xA1, 0x9E, 0x81, 0x92, 0x42, 0x6A, 0x5E, 0x72, 0x7E, 0x4A, 0x66,
+        0x5E, 0xBA, 0xAD, 0x52, 0x69, 0x49, 0x9A, 0xAE, 0x85, 0x92, 0xBD, 0x9D, 0x4D, 0x51, 0x71,
+        0xB1, 0x9D, 0x4D, 0x49, 0x66, 0x49, 0x4E, 0xAA, 0x9D, 0x73, 0x62, 0xDA, 0xE1, 0x95, 0x0A,
+        0x8F, 0x1A, 0xA6, 0x28, 0x04, 0x25, 0x96, 0xBB, 0xA4, 0xA6, 0xE5, 0x24, 0x96, 0xA4, 0xDA,
+        0xE8, 0x43, 0xE4, 0x6C, 0xF4, 0x41, 0x0A, 0x01,
+    ];
+
+    /// Valid stacked `Content-Encoding: br, gzip` encoding (inner Brotli wrapped in outer gzip) of
+    /// `BROTLI_XML_WITH_BOM`.
+    const BR_THEN_GZIP_XML_WITH_BOM: &[u8] = &[
+        0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x01, 0x47, 0x00, 0xB8, 0xFF,
+        0x1F, 0x52, 0x00, 0x00, 0x8D, 0xC3, 0x38, 0x46, 0x1C, 0x3F, 0xED, 0xC6, 0x54, 0xCA, 0xBD,
+        0xBC, 0xEB, 0xC9, 0x72, 0xF9, 0x04, 0x52, 0x52, 0x6C, 0x36, 0x9B, 0x40, 0x2D, 0x42, 0x16,
+        0x04, 0x8E, 0x71, 0xC0, 0x7E, 0x2D, 0x8B, 0x2F, 0xD7, 0x42, 0xA3, 0x0C, 0x3B, 0x60, 0xEB,
+        0xF1, 0xD0, 0xE2, 0xF7, 0x90, 0x5F, 0x96, 0x14, 0x33, 0xB7, 0x90, 0x51, 0xA8, 0x22, 0x57,
+        0x44, 0xED, 0x07, 0x35, 0x87, 0x65, 0x87, 0x9F, 0x0B, 0x94, 0x00, 0xD4, 0x01, 0x95, 0x85,
+        0x47, 0x00, 0x00, 0x00,
+    ];
+
+    /// Valid gzip-compressed minimal `%PDF-1.7` document.
+    const GZIP_VALID_PDF: &[u8] = &[
+        0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x53, 0x0D, 0x70, 0x71, 0xD3,
+        0x35, 0xD4, 0x33, 0xE7, 0x32, 0x54, 0x30, 0x50, 0xC8, 0x4F, 0xCA, 0xE2, 0xB2, 0xB1, 0xB1,
+        0xB3, 0xE3, 0x4A, 0xCD, 0x4B, 0x01, 0xB1, 0x55, 0x55, 0x5D, 0xFD, 0xDD, 0xB8, 0x00, 0xD4,
+        0x2D, 0x12, 0x25, 0x23, 0x00, 0x00, 0x00,
+    ];
+
+    /// TLS 1.2 fatal `handshake_failure` (40) alert record.
+    const TLS12_HANDSHAKE_FAILURE_ALERT: &[u8] = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
+    /// TLS 1.2 fatal `bad_certificate` (42) alert record.
+    const TLS12_BAD_CERTIFICATE_ALERT: &[u8] = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x2A];
+    /// TLS 1.2 fatal `certificate_expired` (45) alert record.
+    const TLS12_CERTIFICATE_EXPIRED_ALERT: &[u8] = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x2D];
+
+    struct TestFailingDnsResolver {
+        kind: std::io::ErrorKind,
+        msg: &'static str,
+    }
+
+    impl Resolve for TestFailingDnsResolver {
+        fn resolve(&self, _name: Name) -> Resolving {
+            let kind = self.kind;
+            let msg = self.msg;
+            Box::pin(async move {
+                Err(Box::new(std::io::Error::new(kind, msg))
+                    as Box<dyn std::error::Error + Send + Sync>)
+            })
+        }
+    }
+
+    async fn serve_http_response_with_headers(
+        content_type: &'static str,
+        extra_headers: &'static str,
+        body: Vec<u8>,
+    ) -> (SocketAddr, tokio::sync::oneshot::Receiver<String>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (addr, rx)
+    }
+
+    async fn serve_http_response(
+        content_type: &'static str,
+        content_encoding: Option<&'static str>,
+        body: Vec<u8>,
+    ) -> (SocketAddr, tokio::sync::oneshot::Receiver<String>) {
+        let extra = match content_encoding {
+            Some("br") => "Content-Encoding: br\r\n",
+            Some("gzip") => "Content-Encoding: gzip\r\n",
+            Some("deflate") => "Content-Encoding: deflate\r\n",
+            Some("br, gzip") => "Content-Encoding: br, gzip\r\n",
+            Some("bogus") => "Content-Encoding: bogus\r\n",
+            Some("gzip, gzip, gzip, gzip, gzip") => {
+                "Content-Encoding: gzip, gzip, gzip, gzip, gzip\r\n"
+            }
+            None => "",
+            Some(other) => panic!("unsupported test content_encoding literal: {other}"),
+        };
+        serve_http_response_with_headers(content_type, extra, body).await
+    }
+
+    #[tokio::test]
+    async fn test_shared_decompression_codecs_stacked_headers_and_content_type() {
+        let safe = SafeHttpClient::new(Duration::from_secs(5)).unwrap();
+
+        for (extra_hdrs, compressed, expected) in [
+            (
+                "Content-Encoding: br\r\n",
+                BROTLI_XML_WITH_BOM,
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><rss><title>Café — Brotli</title></rss>",
+            ),
+            (
+                "Content-Encoding: gzip\r\n",
+                GZIP_XML_WITH_BOM,
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><rss><title>Café — Gzip</title></rss>",
+            ),
+            (
+                "Content-Encoding: deflate\r\n",
+                ZLIB_XML_WITH_BOM,
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><rss><title>Café — Deflate</title></rss>",
+            ),
+            (
+                "Content-Encoding: deflate\r\n",
+                RAW_DEFLATE_XML_WITH_BOM,
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><rss><title>Café — RawDeflate</title></rss>",
+            ),
+            (
+                "Content-Encoding: br, gzip\r\n",
+                BR_THEN_GZIP_XML_WITH_BOM,
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><rss><title>Café — Brotli</title></rss>",
+            ),
+            (
+                "Content-Encoding: br\r\nContent-Encoding: gzip\r\n",
+                BR_THEN_GZIP_XML_WITH_BOM,
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><rss><title>Café — Brotli</title></rss>",
+            ),
+        ] {
+            let (addr, req_rx) = serve_http_response_with_headers(
+                "application/rss+xml; charset=utf-8",
+                extra_hdrs,
+                compressed.to_vec(),
+            )
+            .await;
+            let url = Url::parse(&format!("http://{addr}/feed.xml")).unwrap();
+            let resp = safe
+                .build_public_get_request(&safe.client, &url, FetchValidation::Raw)
+                .send()
+                .await
+                .unwrap();
+            let raw_req = req_rx.await.unwrap().to_ascii_lowercase();
+            assert!(
+                raw_req.contains("accept-encoding: gzip, deflate, br"),
+                "expected explicit Accept-Encoding: gzip, deflate, br, got: {raw_req}"
+            );
+            let body = SafeHttpClient::read_validated_response_bytes(
+                &url,
+                resp,
+                16 * 1024,
+                FetchValidation::Raw,
+            )
+            .await
+            .unwrap();
+            let decoded = roche_core::http_body::decode_xml_or_text_owned(
+                body.bytes,
+                body.content_type.as_deref(),
+            );
+            assert_eq!(decoded, expected, "decompression mismatch for {extra_hdrs}");
+        }
+
+        // HTTP Content-Type charset header is captured and honored during owned decoding.
+        let mut latin_payload = b"<rss><title>Caf".to_vec();
+        latin_payload.push(0xE9);
+        latin_payload.push(b' ');
+        latin_payload.push(0x97);
+        latin_payload.extend_from_slice(b" Header</title></rss>");
+        let (ct_addr, _) =
+            serve_http_response("application/xml; charset=windows-1252", None, latin_payload).await;
+        let ct_url = Url::parse(&format!("http://{ct_addr}/latin.xml")).unwrap();
+        let ct_resp = safe
+            .build_public_get_request(&safe.client, &ct_url, FetchValidation::Raw)
+            .send()
+            .await
+            .unwrap();
+        let ct_body = SafeHttpClient::read_validated_response_bytes(
+            &ct_url,
+            ct_resp,
+            16 * 1024,
+            FetchValidation::Raw,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ct_body.content_type.as_deref(), Some("application/xml; charset=windows-1252"));
+        let ct_decoded = roche_core::http_body::decode_xml_or_text_owned(
+            ct_body.bytes,
+            ct_body.content_type.as_deref(),
+        );
+        assert_eq!(ct_decoded, "<rss><title>Café — Header</title></rss>");
+    }
+
+    #[tokio::test]
+    async fn test_decompression_bombs_and_wire_bombs_enforce_byte_limits() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let safe = SafeHttpClient::new(Duration::from_secs(5)).unwrap();
+
+        // 1. Decompression bombs (14B Brotli / 163B gzip -> 128 KiB) abort at max_bytes.
+        for (encoding, bomb) in [("br", BROTLI_BOMB_128K), ("gzip", GZIP_BOMB_128K)] {
+            let (addr, _) =
+                serve_http_response("application/xml", Some(encoding), bomb.to_vec()).await;
+            let url = Url::parse(&format!("http://{addr}/bomb")).unwrap();
+            let resp = safe
+                .build_public_get_request(&safe.client, &url, FetchValidation::Raw)
+                .send()
+                .await
+                .unwrap();
+            let err = SafeHttpClient::read_validated_response_bytes(
+                &url,
+                resp,
+                16 * 1024,
+                FetchValidation::Raw,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(err, HttpFetchError::BodyLimitExceeded { max_bytes: 16_384 }),
+                "expected BodyLimitExceeded for {encoding} bomb, got: {err:?}"
+            );
+            assert!(!err.is_retryable());
+        }
+
+        // 2. Wire bomb (chunked compressed stream exceeding max_bytes on the wire) aborts cleanly.
+        for encoding in ["gzip", "br"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Encoding: {encoding}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let chunk = vec![0u8; 8 * 1024];
+                    for _ in 0..8 {
+                        if stream.write_all(b"2000\r\n").await.is_err()
+                            || stream.write_all(&chunk).await.is_err()
+                            || stream.write_all(b"\r\n").await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    let _ = stream.write_all(b"0\r\n\r\n").await;
+                }
+            });
+            let url = Url::parse(&format!("http://{addr}/wirebomb")).unwrap();
+            let resp = safe
+                .build_public_get_request(&safe.client, &url, FetchValidation::Raw)
+                .send()
+                .await
+                .unwrap();
+            let err = SafeHttpClient::read_validated_response_bytes(
+                &url,
+                resp,
+                16 * 1024,
+                FetchValidation::Raw,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(err, HttpFetchError::BodyLimitExceeded { max_bytes: 16_384 }),
+                "expected BodyLimitExceeded for {encoding} wire bomb, got: {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_corrupt_stacked_and_unsupported_content_encodings_are_rejected() {
+        use crate::util::url_guard::sanitize_upstream_error;
+
+        let safe = SafeHttpClient::new(Duration::from_secs(5)).unwrap();
+
+        // 1. Unsupported Content-Encoding is explicitly rejected (non-retryable, sanitized).
+        let (unsup_addr, _) =
+            serve_http_response("application/xml", Some("bogus"), b"<rss/>".to_vec()).await;
+        let unsup_url = Url::parse(&format!("http://{unsup_addr}/unsup")).unwrap();
+        let unsup_resp = safe
+            .build_public_get_request(&safe.client, &unsup_url, FetchValidation::Raw)
+            .send()
+            .await
+            .unwrap();
+        let unsup_err = SafeHttpClient::read_validated_response_bytes(
+            &unsup_url,
+            unsup_resp,
+            16 * 1024,
+            FetchValidation::Raw,
+        )
+        .await
+        .unwrap_err();
+        assert!(!unsup_err.is_retryable());
+        assert!(matches!(
+            unsup_err,
+            HttpFetchError::UnsupportedContentEncoding { ref encoding } if encoding == "bogus"
+        ));
+        assert_eq!(
+            sanitize_upstream_error(&anyhow::Error::from(unsup_err)),
+            "Unsupported HTTP Content-Encoding: bogus"
+        );
+
+        // 2. Excessive stacked encodings and corrupt streams return non-retryable DecompressionFailed.
+        for (encoding, payload) in [
+            ("gzip, gzip, gzip, gzip, gzip", GZIP_XML_WITH_BOM),
+            ("br", b"not-valid-brotli-bytes".as_slice()),
+            ("gzip", b"not-valid-gzip-bytes".as_slice()),
+        ] {
+            let (bad_addr, _) =
+                serve_http_response("application/xml", Some(encoding), payload.to_vec()).await;
+            let bad_url = Url::parse(&format!("http://{bad_addr}/bad")).unwrap();
+            let bad_resp = safe
+                .build_public_get_request(&safe.client, &bad_url, FetchValidation::Raw)
+                .send()
+                .await
+                .unwrap();
+            let bad_err = SafeHttpClient::read_validated_response_bytes(
+                &bad_url,
+                bad_resp,
+                16 * 1024,
+                FetchValidation::Raw,
+            )
+            .await
+            .unwrap_err();
+            assert!(!bad_err.is_retryable(), "expected non-retryable for {encoding}");
+            assert!(
+                matches!(bad_err, HttpFetchError::DecompressionFailed { .. }),
+                "expected DecompressionFailed for {encoding}, got: {bad_err:?}"
+            );
+            assert_eq!(
+                sanitize_upstream_error(&anyhow::Error::from(bad_err)),
+                "Upstream response decompression or decoding failed"
+            );
+        }
+
+        // 3. Empty 2xx responses (204 No Content or 200 Content-Length: 0) with a valid
+        //    Content-Encoding succeed cleanly with empty bytes (matching RFC 9110 & Android).
+        for raw_http in [
+            "HTTP/1.1 204 No Content\r\nContent-Encoding: gzip\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf).await;
+                    let _ = stream.write_all(raw_http.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+            let url = Url::parse(&format!("http://{addr}/empty")).unwrap();
+            let resp = safe
+                .build_public_get_request(&safe.client, &url, FetchValidation::Raw)
+                .send()
+                .await
+                .unwrap();
+            let body = SafeHttpClient::read_validated_response_bytes(
+                &url,
+                resp,
+                16 * 1024,
+                FetchValidation::Raw,
+            )
+            .await
+            .unwrap();
+            assert_eq!(body.bytes, b"");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_pdf_and_favicon_identity_encoding_and_compressed_upstream_handling() {
+        let safe = SafeHttpClient::new(Duration::from_secs(5)).unwrap();
+
+        // 1. PDF GET sends Accept-Encoding: identity; if upstream still compresses with gzip,
+        //    we decompress and validate %PDF- cleanly.
+        let (pdf_addr, pdf_req_rx) =
+            serve_http_response("application/pdf", Some("gzip"), GZIP_VALID_PDF.to_vec()).await;
+        let pdf_url = Url::parse(&format!("http://{pdf_addr}/paper.pdf")).unwrap();
+        let pdf_resp = safe
+            .build_public_get_request(&safe.client, &pdf_url, FetchValidation::PdfMagic)
+            .send()
+            .await
+            .unwrap();
+        let pdf_raw_req = pdf_req_rx.await.unwrap().to_ascii_lowercase();
+        assert!(
+            pdf_raw_req.contains("accept-encoding: identity"),
+            "PDF fetch must send Accept-Encoding: identity, got: {pdf_raw_req}"
+        );
+        let pdf_body = SafeHttpClient::read_validated_response_bytes(
+            &pdf_url,
+            pdf_resp,
+            16 * 1024,
+            FetchValidation::PdfMagic,
+        )
+        .await
+        .unwrap();
+        assert!(pdf_body.bytes.starts_with(b"%PDF-1.7"));
+
+        // 2. Compressed non-PDF response still fails InvalidPdfMagic after decompression.
+        let (bad_pdf_addr, _) =
+            serve_http_response("application/pdf", Some("gzip"), GZIP_XML_WITH_BOM.to_vec()).await;
+        let bad_pdf_url = Url::parse(&format!("http://{bad_pdf_addr}/fake.pdf")).unwrap();
+        let bad_pdf_resp = safe
+            .build_public_get_request(&safe.client, &bad_pdf_url, FetchValidation::PdfMagic)
+            .send()
+            .await
+            .unwrap();
+        assert!(matches!(
+            SafeHttpClient::read_validated_response_bytes(
+                &bad_pdf_url,
+                bad_pdf_resp,
+                16 * 1024,
+                FetchValidation::PdfMagic,
+            )
+            .await
+            .unwrap_err(),
+            HttpFetchError::InvalidPdfMagic { .. }
+        ));
+
+        // 3. Favicon probe sends Accept-Encoding: identity; forced gzip response returns Ok(false).
+        let (gz_ico_addr, ico_req_rx) =
+            serve_http_response("image/png", Some("gzip"), GZIP_VALID_PDF.to_vec()).await;
+        let gz_ico_url = Url::parse(&format!("http://{gz_ico_addr}/favicon.png")).unwrap();
+        let gz_ico_resp =
+            safe.build_favicon_probe_request(&safe.client, &gz_ico_url).send().await.unwrap();
+        let ico_raw_req = ico_req_rx.await.unwrap().to_ascii_lowercase();
+        assert!(
+            ico_raw_req.contains("accept-encoding: identity"),
+            "favicon probe must send Accept-Encoding: identity, got: {ico_raw_req}"
+        );
+        assert!(!SafeHttpClient::inspect_favicon_response(gz_ico_resp).await.unwrap());
+
+        // 4. Uncompressed valid PNG favicon probe succeeds.
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
+        let (ok_ico_addr, _) = serve_http_response("image/png", None, png.to_vec()).await;
+        let ok_ico_url = Url::parse(&format!("http://{ok_ico_addr}/favicon.png")).unwrap();
+        let ok_ico_resp =
+            safe.build_favicon_probe_request(&safe.client, &ok_ico_url).send().await.unwrap();
+        assert!(SafeHttpClient::inspect_favicon_response(ok_ico_resp).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_should_retry_with_legacy_tls_rejects_non_tls_and_certificate_alerts() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let rustls_client = reqwest::Client::builder()
+            .tls_backend_rustls()
+            .tls_version_min(reqwest::tls::Version::TLS_1_2)
+            .no_proxy()
+            .build()
+            .unwrap();
+
+        // 1. Plain HTTP non-redirected connection drop must NOT retry legacy TLS.
+        let http_drop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_drop_addr = http_drop_listener.local_addr().unwrap();
+        let http_drop_task = tokio::spawn(async move {
+            if let Ok((stream, _)) = http_drop_listener.accept().await {
+                drop(stream);
+            }
+        });
+        let http_url = Url::parse(&format!("http://{http_drop_addr}/feed")).unwrap();
+        let http_err = rustls_client.get(http_url.clone()).send().await.unwrap_err();
+        let _ = http_drop_task.await;
+        assert!(!should_retry_with_legacy_tls(&http_url, &http_err));
+
+        // 2. SafeDnsResolver PermissionDenied & NXDOMAIN on HTTPS must NOT retry legacy TLS.
+        for (kind, host) in [
+            (std::io::ErrorKind::PermissionDenied, "rebind.example"),
+            (std::io::ErrorKind::NotFound, "nxdomain.example"),
+        ] {
+            let dns_client = reqwest::Client::builder()
+                .tls_backend_rustls()
+                .no_proxy()
+                .dns_resolver(Arc::new(TestFailingDnsResolver { kind, msg: "dns error" }))
+                .build()
+                .unwrap();
+            let u = Url::parse(&format!("https://{host}/feed.xml")).unwrap();
+            let err = dns_client.get(u.clone()).send().await.unwrap_err();
+            assert!(!should_retry_with_legacy_tls(&u, &err));
+        }
+
+        // 3. TCP ConnectionRefused on HTTPS must NOT retry legacy TLS.
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+        let refused_url = Url::parse(&format!("https://{closed_addr}/feed.xml")).unwrap();
+        let refused_err = rustls_client.get(refused_url.clone()).send().await.unwrap_err();
+        assert!(!should_retry_with_legacy_tls(&refused_url, &refused_err));
+
+        // 4. Timeout on HTTPS handshake must NOT retry legacy TLS.
+        let slow_tls_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow_tls_addr = slow_tls_listener.local_addr().unwrap();
+        let slow_tls_task = tokio::spawn(async move {
+            if let Ok((_stream, _)) = slow_tls_listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+        let timeout_client = reqwest::Client::builder()
+            .tls_backend_rustls()
+            .no_proxy()
+            .timeout(Duration::from_millis(60))
+            .build()
+            .unwrap();
+        let slow_url = Url::parse(&format!("https://{slow_tls_addr}/slow")).unwrap();
+        let timeout_err = timeout_client.get(slow_url.clone()).send().await.unwrap_err();
+        slow_tls_task.abort();
+        assert!(!should_retry_with_legacy_tls(&slow_url, &timeout_err));
+
+        // 5. Redirect policy rejection must NOT retry legacy TLS.
+        let redir_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redir_addr = redir_listener.local_addr().unwrap();
+        let redir_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = redir_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                let resp = "HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1:443/private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        let redir_client = reqwest::Client::builder()
+            .tls_backend_rustls()
+            .no_proxy()
+            .redirect(SafeHttpClient::redirect_policy())
+            .build()
+            .unwrap();
+        let redir_url = Url::parse(&format!("http://{redir_addr}/start")).unwrap();
+        let redir_err = redir_client.get(redir_url.clone()).send().await.unwrap_err();
+        let _ = redir_task.await;
+        assert!(!should_retry_with_legacy_tls(&redir_url, &redir_err));
+
+        // 6. TLS certificate alerts (bad_certificate, certificate_expired) must NEVER retry
+        //    legacy TLS or be marked retryable.
+        for alert in [TLS12_BAD_CERTIFICATE_ALERT, TLS12_CERTIFICATE_EXPIRED_ALERT] {
+            let (addr, task) = spawn_tls_handshake_failure_server(Some(alert)).await;
+            let url = Url::parse(&format!("https://{addr}/feed.xml")).unwrap();
+            let err = rustls_client.get(url.clone()).send().await.unwrap_err();
+            let _ = task.await;
+            assert!(
+                !should_retry_with_legacy_tls(&url, &err),
+                "certificate alert must never trigger legacy TLS fallback, got err={err:?}"
+            );
+            assert!(
+                !HttpFetchError::from(err).is_retryable(),
+                "certificate alert must not be retryable"
+            );
+        }
+    }
+
+    #[test]
+    fn test_classify_tls_error_chain_rejects_certificate_errors_and_tls_hostnames() {
+        for cert_or_non_handshake_msg in [
+            "invalid peer certificate: Expired",
+            "invalid peer certificate: UnknownIssuer",
+            "invalid peer certificate: NotValidForName (tls.badssl.com)",
+            "certificate not valid for name ssl.example.com",
+            "certificate not valid yet",
+            "self-signed certificate in certificate chain",
+            "bad signature on certificate",
+            "CA used as end entity",
+            "certificate has been revoked",
+            "unknown revocation status",
+            "bad encoding in certificate",
+            "received fatal alert: BadCertificate",
+            "received fatal alert: UnknownCA",
+            // Broad substrings ("tls", "ssl", "cipher") in hostnames/errors must NOT match
+            "failed to connect to tls.badssl.com",
+            "error talking to ssl.example.com",
+            "cipher metadata parse error",
+        ] {
+            let err =
+                std::io::Error::new(std::io::ErrorKind::InvalidData, cert_or_non_handshake_msg);
+            assert!(
+                !classify_tls_error_chain(true, Some(&err)),
+                "must NOT trigger legacy TLS retry for: {cert_or_non_handshake_msg}"
+            );
+        }
+
+        // Genuine handshake failures still classify positively.
+        for handshake_msg in [
+            "received fatal alert: HandshakeFailure",
+            "received fatal alert: ProtocolVersion",
+            "TLS handshake failed: no shared cipher",
+            "received corrupt message of type Handshake",
+        ] {
+            let err = std::io::Error::new(std::io::ErrorKind::InvalidData, handshake_msg);
+            assert!(
+                classify_tls_error_chain(true, Some(&err)),
+                "expected legacy TLS retry for: {handshake_msg}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_send_public_get_with_legacy_tls_fallback_end_to_end_and_lazy_init() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        // 1. Real fallback: primary rustls gets TLS 1.2 handshake_failure -> lazily initializes
+        //    legacy_tls_client and issues the second connection via native-tls.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_server = Arc::clone(&accepts);
+        let server_task = tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let count = accepts_server.fetch_add(1, Ordering::SeqCst) + 1;
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf).await;
+                    if count == 1 {
+                        let _ = stream.write_all(TLS12_HANDSHAKE_FAILURE_ALERT).await;
+                        let _ = stream.shutdown().await;
+                    } else {
+                        drop(stream);
+                    }
+                }
+            }
+        });
+
+        let safe = SafeHttpClient::new(Duration::from_secs(2)).unwrap();
+        assert!(safe.legacy_tls_client.as_ref().unwrap().get().is_none());
+        let url = Url::parse(&format!("https://{addr}/feed.xml")).unwrap();
+        let _ = safe
+            .send_public_get_with_legacy_tls_fallback(&url, |c| c.get(url.clone()))
+            .await
+            .unwrap_err();
+        let _ = server_task.await;
+        assert_eq!(accepts.load(Ordering::SeqCst), 2, "expected rustls attempt + native-tls retry");
+        assert!(
+            safe.legacy_tls_client.as_ref().unwrap().get().is_some(),
+            "legacy_tls_client should be initialized after fallback"
+        );
+
+        // 2. Non-TLS connect error (ConnectionRefused) never initializes legacy_tls_client.
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let fresh_safe = SafeHttpClient::new(Duration::from_secs(2)).unwrap();
+        let closed_url = Url::parse(&format!("https://{closed_addr}/feed.xml")).unwrap();
+        let _ = fresh_safe
+            .send_public_get_with_legacy_tls_fallback(&closed_url, |c| c.get(closed_url.clone()))
+            .await
+            .unwrap_err();
+        assert!(
+            fresh_safe.legacy_tls_client.as_ref().unwrap().get().is_none(),
+            "ConnectionRefused must never initialize legacy_tls_client"
+        );
+
+        // 3. No-redirect client never retries via legacy_tls_client even on handshake_failure.
+        let (no_redir_addr, no_redir_task) =
+            spawn_tls_handshake_failure_server(Some(TLS12_HANDSHAKE_FAILURE_ALERT)).await;
+        let no_redir_client = SafeHttpClient::new_no_redirect(Duration::from_secs(2)).unwrap();
+        let no_redir_url = Url::parse(&format!("https://{no_redir_addr}/feed.xml")).unwrap();
+        let _ = no_redir_client
+            .send_public_get_with_legacy_tls_fallback(&no_redir_url, |c| {
+                c.get(no_redir_url.clone())
+            })
+            .await
+            .unwrap_err();
+        let _ = no_redir_task.await;
+        assert!(no_redir_client.legacy_tls_client.is_none());
+    }
+
+    async fn spawn_tls_handshake_failure_server(
+        reply_bytes: Option<&'static [u8]>,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                if let Some(bytes) = reply_bytes {
+                    let _ = stream.write_all(bytes).await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        });
+        (addr, handle)
+    }
+
+    async fn spawn_http_redirect_server(
+        location: String,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 301 Moved Permanently\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn test_should_retry_with_legacy_tls_triggers_on_https_handshake_failures() {
+        let rustls_client = reqwest::Client::builder()
+            .tls_backend_rustls()
+            .tls_version_min(reqwest::tls::Version::TLS_1_2)
+            .no_proxy()
+            .build()
+            .unwrap();
+
+        // 1. HTTPS server closing/dropping connection during TLS ClientHello (IIS 8.5 pattern).
+        let (eof_tls_addr, eof_tls_task) = spawn_tls_handshake_failure_server(None).await;
+        let eof_url = Url::parse(&format!("https://{eof_tls_addr}/feed.xml")).unwrap();
+        let eof_err = rustls_client.get(eof_url.clone()).send().await.unwrap_err();
+        let _ = eof_tls_task.await;
+        assert!(
+            should_retry_with_legacy_tls(&eof_url, &eof_err),
+            "expected legacy TLS retry on ClientHello EOF/reset, got err={eof_err:?}"
+        );
+
+        // 2. HTTPS server returning TLS 1.2 fatal alert handshake_failure (40).
+        let (alert_addr, alert_task) =
+            spawn_tls_handshake_failure_server(Some(TLS12_HANDSHAKE_FAILURE_ALERT)).await;
+        let alert_url = Url::parse(&format!("https://{alert_addr}/feed.xml")).unwrap();
+        let alert_err = rustls_client.get(alert_url.clone()).send().await.unwrap_err();
+        let _ = alert_task.await;
+        assert!(
+            should_retry_with_legacy_tls(&alert_url, &alert_err),
+            "expected legacy TLS retry on TLS 1.2 handshake_failure alert, got err={alert_err:?}"
+        );
+
+        // 3. HTTP URL redirecting to HTTPS server that fails with TLS 1.2 handshake_failure alert.
+        let (redir_tls_addr, redir_tls_task) =
+            spawn_tls_handshake_failure_server(Some(TLS12_HANDSHAKE_FAILURE_ALERT)).await;
+        let (http_to_https_addr, http_to_https_task) =
+            spawn_http_redirect_server(format!("https://{redir_tls_addr}/feed.xml")).await;
+        let start_http_url = Url::parse(&format!("http://{http_to_https_addr}/feed.xml")).unwrap();
+        let redirected_tls_err =
+            rustls_client.get(start_http_url.clone()).send().await.unwrap_err();
+        let _ = http_to_https_task.await;
+        let _ = redir_tls_task.await;
+        assert!(
+            should_retry_with_legacy_tls(&start_http_url, &redirected_tls_err),
+            "expected legacy TLS retry when HTTP redirected to HTTPS handshake failure, got err={redirected_tls_err:?}"
+        );
+
+        // 4. HTTP URL redirecting to HTTPS server that drops/resets TLS ClientHello (IIS 8.5).
+        let (redir_eof_addr, redir_eof_task) = spawn_tls_handshake_failure_server(None).await;
+        let (http_to_eof_addr, http_to_eof_task) =
+            spawn_http_redirect_server(format!("https://{redir_eof_addr}/feed.xml")).await;
+        let start_http_eof_url =
+            Url::parse(&format!("http://{http_to_eof_addr}/feed.xml")).unwrap();
+        let redirected_eof_err =
+            rustls_client.get(start_http_eof_url.clone()).send().await.unwrap_err();
+        let _ = http_to_eof_task.await;
+        let _ = redir_eof_task.await;
+        assert!(
+            should_retry_with_legacy_tls(&start_http_eof_url, &redirected_eof_err),
+            "expected legacy TLS retry when HTTP redirected to HTTPS ClientHello drop, got err={redirected_eof_err:?}"
+        );
     }
 }

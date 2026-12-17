@@ -41,6 +41,9 @@ opt-level = 2
 [profile.dev.package.brotli]
 opt-level = 2
 
+[profile.dev.package.brotli-decompressor]
+opt-level = 2
+
 [profile.dev.package.zstd-sys]
 opt-level = 2
 

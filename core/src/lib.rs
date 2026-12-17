@@ -13,6 +13,7 @@ pub mod hlc;
 pub mod hrw;
 pub mod html;
 pub mod html_escape;
+pub mod http_body;
 pub mod identity;
 pub mod identity_norm;
 pub mod math;

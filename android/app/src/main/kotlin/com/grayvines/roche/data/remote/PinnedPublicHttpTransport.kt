@@ -232,6 +232,7 @@ internal class PinnedPublicHttpTransport(
                     response = response,
                     request = request,
                     defaultTextMaxBytes = DEFAULT_PUBLIC_TEXT_MAX_BYTES,
+                    maxTextBytesCap = MAX_PUBLIC_FEED_BYTES,
                 )
             }
         }

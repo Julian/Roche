@@ -44,7 +44,7 @@ use crate::{
     },
 };
 
-const MAX_FEED_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
+const MAX_FEED_BYTES: usize = 50 * 1024 * 1024; // 50 MiB
 const MAX_HTML_BYTES: usize = 5 * 1024 * 1024; // 5 MiB
 const MAX_PDF_BYTES: usize = 50 * 1024 * 1024; // 50 MiB
 const DEFAULT_TEXT_FETCH_TIMEOUT: Duration = Duration::from_secs(12);
@@ -71,10 +71,11 @@ impl<F: FeedFetcher> TextFetcher for FetcherAsText<'_, F> {
     ) -> Pin<Box<dyn Future<Output = std::result::Result<String, TextFetchError>> + Send + 'a>>
     {
         Box::pin(async move {
-            let text = tokio::time::timeout(self.timeout, self.fetcher.fetch_feed(url))
-                .await
-                .map_err(|_| TextFetchError::Retryable)?
-                .map_err(|_| TextFetchError::Failed)?;
+            let text =
+                tokio::time::timeout(self.timeout, self.fetcher.fetch_text_bounded(url, max_bytes))
+                    .await
+                    .map_err(|_| TextFetchError::Retryable)?
+                    .map_err(|_| TextFetchError::Failed)?;
             if text.len() <= max_bytes { Ok(text) } else { Err(TextFetchError::Failed) }
         })
     }
@@ -105,6 +106,22 @@ pub enum ConditionalFeedFetch {
 
 pub trait FeedFetcher: Send + Sync + 'static {
     fn fetch_feed(&self, url: &Url) -> impl Future<Output = Result<String>> + Send;
+
+    fn fetch_text_bounded(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> impl Future<Output = Result<String>> + Send {
+        let fut = self.fetch_feed(url);
+        async move {
+            let body = fut.await?;
+            if body.len() <= max_bytes {
+                Ok(body)
+            } else {
+                Err(HttpFetchError::BodyLimitExceeded { max_bytes }.into())
+            }
+        }
+    }
 
     fn fetch_feed_conditional(
         &self,
@@ -143,6 +160,11 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 trait BoxedFeedFetcher: Send + Sync + 'static {
     fn fetch_feed<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<String>>;
+    fn fetch_text_bounded<'a>(
+        &'a self,
+        url: &'a Url,
+        max_bytes: usize,
+    ) -> BoxFuture<'a, Result<String>>;
     fn fetch_feed_conditional<'a>(
         &'a self,
         url: &'a Url,
@@ -161,6 +183,14 @@ trait BoxedFeedFetcher: Send + Sync + 'static {
 impl<T: FeedFetcher> BoxedFeedFetcher for T {
     fn fetch_feed<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<String>> {
         Box::pin(FeedFetcher::fetch_feed(self, url))
+    }
+
+    fn fetch_text_bounded<'a>(
+        &'a self,
+        url: &'a Url,
+        max_bytes: usize,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(FeedFetcher::fetch_text_bounded(self, url, max_bytes))
     }
 
     fn fetch_feed_conditional<'a>(
@@ -214,6 +244,10 @@ impl FeedFetcher for DynFeedFetcher {
         self.0.fetch_feed(url).await
     }
 
+    async fn fetch_text_bounded(&self, url: &Url, max_bytes: usize) -> Result<String> {
+        self.0.fetch_text_bounded(url, max_bytes).await
+    }
+
     async fn fetch_feed_conditional(
         &self,
         url: &Url,
@@ -247,10 +281,13 @@ impl TextFetcher for DynFeedFetcher {
     ) -> Pin<Box<dyn Future<Output = std::result::Result<String, TextFetchError>> + Send + 'a>>
     {
         Box::pin(async move {
-            let text = tokio::time::timeout(DEFAULT_TEXT_FETCH_TIMEOUT, self.0.fetch_feed(url))
-                .await
-                .map_err(|_| TextFetchError::Retryable)?
-                .map_err(|_| TextFetchError::Failed)?;
+            let text = tokio::time::timeout(
+                DEFAULT_TEXT_FETCH_TIMEOUT,
+                self.0.fetch_text_bounded(url, max_bytes),
+            )
+            .await
+            .map_err(|_| TextFetchError::Retryable)?
+            .map_err(|_| TextFetchError::Failed)?;
             if text.len() <= max_bytes { Ok(text) } else { Err(TextFetchError::Failed) }
         })
     }
@@ -282,6 +319,14 @@ impl OfflineFeedFetcher {
 
 impl FeedFetcher for OfflineFeedFetcher {
     fn fetch_feed(&self, url: &Url) -> impl Future<Output = Result<String>> {
+        std::future::ready(Err(Self::reject(url)))
+    }
+
+    fn fetch_text_bounded(
+        &self,
+        url: &Url,
+        _max_bytes: usize,
+    ) -> impl Future<Output = Result<String>> {
         std::future::ready(Err(Self::reject(url)))
     }
 
@@ -330,6 +375,10 @@ impl HttpFeedFetcher {
 impl FeedFetcher for HttpFeedFetcher {
     async fn fetch_feed(&self, url: &Url) -> Result<String> {
         Ok(Self::fetch_with_retry(|| self.client.fetch_text(url, MAX_FEED_BYTES)).await?)
+    }
+
+    async fn fetch_text_bounded(&self, url: &Url, max_bytes: usize) -> Result<String> {
+        Ok(Self::fetch_with_retry(|| self.client.fetch_text(url, max_bytes)).await?)
     }
 
     async fn fetch_feed_conditional(
@@ -3187,5 +3236,10 @@ Second paragraph with a &lt; b.</summary>
             db.feeds().get(&many_feed.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
             Some("https://manylinks.example.com/favicon.ico")
         );
+    }
+
+    #[test]
+    fn test_max_feed_bytes_ceiling_matches_large_podcast_feeds() {
+        assert_eq!(MAX_FEED_BYTES, 50 * 1024 * 1024);
     }
 }

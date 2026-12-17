@@ -19,10 +19,33 @@ pub fn sanitize_upstream_error(err: &anyhow::Error) -> String {
         }
     }
     for cause in err.chain() {
-        if let Some(crate::content::HttpFetchError::OfflineModeBlocked { .. }) =
-            cause.downcast_ref::<crate::content::HttpFetchError>()
-        {
-            return "Outbound HTTP request blocked in offline mode".to_owned();
+        if let Some(fetch_err) = cause.downcast_ref::<crate::content::HttpFetchError>() {
+            match fetch_err {
+                crate::content::HttpFetchError::OfflineModeBlocked { .. } => {
+                    return "Outbound HTTP request blocked in offline mode".to_owned();
+                }
+                crate::content::HttpFetchError::DisallowedContentType { .. } => {
+                    return "Upstream server returned an unsupported content type".to_owned();
+                }
+                crate::content::HttpFetchError::InvalidPdfMagic { .. } => {
+                    return "Upstream response is not a valid PDF document".to_owned();
+                }
+                crate::content::HttpFetchError::BinaryHtmlResponse { .. } => {
+                    return "Upstream response is binary, not HTML".to_owned();
+                }
+                crate::content::HttpFetchError::UnsupportedContentEncoding { encoding } => {
+                    return format!("Unsupported HTTP Content-Encoding: {encoding}");
+                }
+                crate::content::HttpFetchError::DecompressionFailed { .. } => {
+                    return "Upstream response decompression or decoding failed".to_owned();
+                }
+                crate::content::HttpFetchError::BlockedUrl(_)
+                | crate::content::HttpFetchError::Transport(_)
+                | crate::content::HttpFetchError::HttpStatus { .. }
+                | crate::content::HttpFetchError::ContentLengthExceeded { .. }
+                | crate::content::HttpFetchError::BodyLimitExceeded { .. }
+                | crate::content::HttpFetchError::InvalidHeader { .. } => {}
+            }
         }
         if let Some(ssrf) = cause.downcast_ref::<SsrfBlockedError>() {
             return ssrf.0.clone();
@@ -39,6 +62,9 @@ pub fn sanitize_upstream_error(err: &anyhow::Error) -> String {
             }
             if req_err.is_connect() {
                 return "Unable to connect to upstream host".to_owned();
+            }
+            if req_err.is_decode() {
+                return "Upstream response decompression or decoding failed".to_owned();
             }
             return "Upstream HTTP request failed".to_owned();
         }
@@ -77,5 +103,46 @@ mod tests {
         assert!(!safe.contains("TOPSECRET"));
         assert!(!safe.contains("S123"));
         assert!(!safe.contains("G456"));
+    }
+
+    #[test]
+    fn test_sanitize_upstream_error_scrubs_http_fetch_urls_headers_and_codec_details() {
+        let secret_url = "https://feeds.example.com/private?token=SECRET_TOKEN_123&key=K999";
+
+        let disallowed_ct = crate::content::HttpFetchError::DisallowedContentType {
+            url: secret_url.to_owned(),
+            mime: "application/x-evil-raw-header".to_owned(),
+        };
+        let safe_ct = sanitize_upstream_error(&anyhow::Error::from(disallowed_ct));
+        assert_eq!(safe_ct, "Upstream server returned an unsupported content type");
+        assert!(!safe_ct.contains("SECRET_TOKEN_123"));
+        assert!(!safe_ct.contains("x-evil-raw-header"));
+
+        let invalid_pdf =
+            crate::content::HttpFetchError::InvalidPdfMagic { url: secret_url.to_owned() };
+        let safe_pdf = sanitize_upstream_error(&anyhow::Error::from(invalid_pdf));
+        assert_eq!(safe_pdf, "Upstream response is not a valid PDF document");
+        assert!(!safe_pdf.contains("SECRET_TOKEN_123"));
+
+        let binary_html =
+            crate::content::HttpFetchError::BinaryHtmlResponse { url: secret_url.to_owned() };
+        let safe_html = sanitize_upstream_error(&anyhow::Error::from(binary_html));
+        assert_eq!(safe_html, "Upstream response is binary, not HTML");
+        assert!(!safe_html.contains("SECRET_TOKEN_123"));
+
+        let unsupported_enc = crate::content::HttpFetchError::UnsupportedContentEncoding {
+            encoding: "zstd".to_owned(),
+        };
+        assert_eq!(
+            sanitize_upstream_error(&anyhow::Error::from(unsupported_enc)),
+            "Unsupported HTTP Content-Encoding: zstd"
+        );
+
+        let decomp_failed = crate::content::HttpFetchError::DecompressionFailed {
+            reason: "corrupt deflate block at byte 42 from internal decoder".to_owned(),
+        };
+        let safe_decomp = sanitize_upstream_error(&anyhow::Error::from(decomp_failed));
+        assert_eq!(safe_decomp, "Upstream response decompression or decoding failed");
+        assert!(!safe_decomp.contains("byte 42"));
     }
 }

@@ -95,6 +95,10 @@ internal fun canonicalizeFeedUrl(rawUrl: String): String {
 }
 
 internal object LocalFeedPoller {
+    private val endpointIpPortRegex =
+        Regex(
+            """/(?:\[[0-9a-fA-F:.]+(?:%[A-Za-z0-9._-]+)?]|(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F:.]*(?:%[A-Za-z0-9._-]+)?|\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?"""
+        )
 
     suspend fun pollFeed(
         dao: RocheDao,
@@ -256,13 +260,13 @@ internal object LocalFeedPoller {
         return runSuspendCatching {
             parseFeedXml(xml = xml, feedUrl = fetchUrl, feedType = feed.feedType)
         }
-            .onFailure {
+            .onFailure { error ->
                 recordPollFailure(
                     dao = dao,
                     feed = feed,
                     localPeerId = localPeerId,
                     completedIso = formatUtcMillisIso(resolveNow()),
-                    errorMessage = "Feed XML parse failed",
+                    errorMessage = sanitizeFeedParseError(error),
                     syncableFeed = syncableFeed,
                     nodeId = nodeId,
                     writeLock = writeLock,
@@ -426,7 +430,7 @@ internal object LocalFeedPoller {
         }
     }
 
-    private fun sanitizeFeedFetchError(error: Throwable): String =
+    internal fun sanitizeFeedFetchError(error: Throwable): String =
         when (error) {
             is HttpStatusException -> {
                 "HTTP ${error.statusCode}"
@@ -435,15 +439,62 @@ internal object LocalFeedPoller {
                 "HTTP ${error.statusCode}"
             }
             else -> {
-                val firstLine =
-                    error.message
-                        ?.lineSequence()
-                        ?.firstOrNull()
-                        ?.trim()
-                        ?.take(MAX_FEED_ERROR_CHARS)
-                        ?.takeIf { it.isNotEmpty() }
-                firstLine ?: "Feed fetch failed"
+                val firstNonBlankLine =
+                    error.message?.lineSequence()?.firstNotNullOfOrNull { line ->
+                        sanitizeSingleLineErrorDetail(line)
+                    }
+                val scrubbed =
+                    firstNonBlankLine
+                        ?.let { line -> endpointIpPortRegex.replace(line, "") }
+                        ?.let(::sanitizeSingleLineErrorDetail)
+                if (scrubbed == null) {
+                    FEED_FETCH_FAILED_FALLBACK
+                } else {
+                    truncateSafely(scrubbed, MAX_FEED_ERROR_CHARS).trimEnd()
+                }
             }
+        }
+
+    internal fun sanitizeFeedParseError(error: Throwable): String {
+        val rawReason =
+            if (error is FfiFeedException.InvalidInput) {
+                error.reason
+            } else {
+                (error.cause as? FfiFeedException.InvalidInput)?.reason ?: error.message
+            }
+        val detail = sanitizeSingleLineErrorDetail(rawReason)
+        return if (detail == null) {
+            FEED_XML_PARSE_FAILED_PREFIX
+        } else {
+            truncateSafely("$FEED_XML_PARSE_FAILED_PREFIX: $detail", MAX_FEED_ERROR_CHARS).trimEnd()
+        }
+    }
+
+    private fun sanitizeSingleLineErrorDetail(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned =
+            buildString(raw.length) {
+                    var lastWasSpace = true
+                    for (ch in raw) {
+                        if (ch.isWhitespace() && !lastWasSpace) {
+                            append(' ')
+                            lastWasSpace = true
+                        } else if (!ch.isWhitespace() && !ch.isISOControl()) {
+                            append(ch)
+                            lastWasSpace = false
+                        }
+                    }
+                }
+                .trimEnd()
+        return cleaned.takeIf { it.isNotEmpty() }
+    }
+
+    private fun truncateSafely(text: String, maxChars: Int): String =
+        when {
+            maxChars <= 0 || text.isEmpty() -> ""
+            text.length <= maxChars -> text
+            text[maxChars - 1].isHighSurrogate() -> text.substring(0, maxChars - 1)
+            else -> text.substring(0, maxChars)
         }
 
     private fun buildUpdatedPolledFeed(
@@ -522,7 +573,11 @@ internal object LocalFeedPoller {
             try {
                 feedParseXml(xml = cleanXml, feedUrl = feedUrl, feedType = feedType)
             } catch (err: FfiFeedException) {
-                throw IllegalArgumentException(err.message ?: "Invalid feed XML", err)
+                val reason =
+                    when (err) {
+                        is FfiFeedException.InvalidInput -> err.reason
+                    }
+                throw IllegalArgumentException(reason.ifBlank { "Invalid feed XML" }, err)
             }
         val items =
             ffiBatch.items.mapNotNull { item ->
@@ -710,6 +765,8 @@ internal fun resolveRelativeUrl(baseUrl: String, candidate: String): String? = r
 
 internal fun stripLeadingBom(text: String): String = text.removePrefix("\uFEFF")
 
+private const val FEED_FETCH_FAILED_FALLBACK = "Feed fetch failed"
+private const val FEED_XML_PARSE_FAILED_PREFIX = "Feed XML parse failed"
 private const val MAX_SUMMARY_EXCERPT_CHARS = 500
 private const val MAX_FEED_ERROR_CHARS = 120
 private const val MAX_YT_DURATION_ENRICH_PER_POLL = 15
