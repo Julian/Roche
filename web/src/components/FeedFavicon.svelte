@@ -1,34 +1,23 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import {
+    extractDisplayHost,
     faviconInitial,
     faviconToneIndex,
-    isFeedProxyHost,
-    isPublicFaviconHost,
     isSvgFaviconUrl,
-    resolveFaviconCandidates,
-    stripMathDelimiters,
   } from '../lib/utils/format';
+
+  const DDG_FAVICON_PREFIX = 'https://icons.duckduckgo.com/ip3/';
+  const DDG_FAVICON_SUFFIX = '.ico';
 
   interface Props {
     title: string;
-    url?: string | null;
-    siteUrl?: string | null;
-    itemUrl?: string | null;
-    imageUrl?: string | null;
+    candidates?: readonly string[];
     size?: 'sm' | 'md' | 'lg';
   }
 
-  let {
-    title,
-    url = null,
-    siteUrl = null,
-    itemUrl = null,
-    imageUrl = null,
-    size = 'md',
-  }: Props = $props();
+  let { title, candidates = [], size = 'md' }: Props = $props();
 
-  let candidates = $derived(resolveFaviconCandidates({ imageUrl, siteUrl, url, itemUrl }));
   let candidatesKey = $derived(candidates.join('\0'));
 
   let trackedKey = $state('');
@@ -40,15 +29,17 @@
   let isLoaded = $derived(trackedKey === candidatesKey ? imgLoaded : false);
   let activeSrc = $derived(candidates[activeIndex] ?? null);
 
-  let primaryHost = $derived.by(() => {
-    const hosts = [siteUrl, itemUrl, url]
-      .map((raw) => isPublicFaviconHost(raw))
-      .filter((h): h is string => Boolean(h));
-    return hosts.find((h) => !isFeedProxyHost(h)) ?? hosts[0] ?? null;
+  let toneSeed = $derived.by(() => {
+    for (const candidate of candidates) {
+      if (candidate.startsWith(DDG_FAVICON_PREFIX) && candidate.endsWith(DDG_FAVICON_SUFFIX)) {
+        const host = candidate.slice(DDG_FAVICON_PREFIX.length, -DDG_FAVICON_SUFFIX.length);
+        if (host) return host;
+      }
+    }
+    return extractDisplayHost(candidates[0]) ?? title;
   });
-  let cleanTitle = $derived(stripMathDelimiters(title));
-  let tone = $derived(faviconToneIndex(primaryHost ?? cleanTitle));
-  let initial = $derived(faviconInitial(cleanTitle));
+  let tone = $derived(faviconToneIndex(toneSeed));
+  let initial = $derived(faviconInitial(title));
 
   function advanceCandidate(expectedKey: string, expectedIndex: number): void {
     if (candidatesKey !== expectedKey || activeIndex !== expectedIndex) return;

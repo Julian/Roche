@@ -11,7 +11,6 @@
     ALL_SEARCHABLE_KINDS,
     entryKindLabel,
     isDynamicCollection,
-    stripMathDelimiters,
   } from '../lib/utils/format';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import Icons from '../components/Icons.svelte';
@@ -44,7 +43,7 @@
         (a, b) =>
           b.comparison_count - a.comparison_count ||
           b.member_count - a.member_count ||
-          stripMathDelimiters(a.title).localeCompare(stripMathDelimiters(b.title)),
+          a.title.localeCompare(b.title),
       );
   });
 
@@ -56,7 +55,7 @@
         (a, b) =>
           b.comparison_count - a.comparison_count ||
           b.member_count - a.member_count ||
-          stripMathDelimiters(a.title).localeCompare(stripMathDelimiters(b.title)),
+          a.title.localeCompare(b.title),
       );
   });
 
@@ -64,7 +63,7 @@
     if (!data) return [];
     return data.collections
       .filter((c) => isDynamicCollection(c, dynamicIds) && c.member_count === 0)
-      .sort((a, b) => stripMathDelimiters(a.title).localeCompare(stripMathDelimiters(b.title)));
+      .sort((a, b) => a.title.localeCompare(b.title));
   });
 
   let totalActiveLists = $derived(
@@ -144,7 +143,7 @@
       newListTitle = '';
       newListSummary = '';
       showNewListForm = false;
-      toast.show(`Created list '${stripMathDelimiters(created.title)}'`);
+      toast.show(`Created list '${created.title}'`);
       router.navigate(`/lists/${encodeURIComponent(created.slug ?? created.id)}`);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to create list.', {
@@ -170,7 +169,7 @@
     <div class="list-row-main">
       <div class="list-row-head">
         <a class="list-row-title" href={`/lists/${encodeURIComponent(slug)}`}>
-          {stripMathDelimiters(col.title)}
+          {col.title}
         </a>
         <span class="list-count-badge">
           {#if gen && gen.total_pool > 0}
@@ -184,7 +183,7 @@
         {/if}
       </div>
       {#if showMeta && col.summary}
-        <p class="list-row-summary">{stripMathDelimiters(col.summary)}</p>
+        <p class="list-row-summary">{col.summary}</p>
       {/if}
       {#if viewMode === 'previews' && thumbs.length > 0}
         <div class="preview-strip">
@@ -192,7 +191,7 @@
             <img
               class="preview-thumb"
               src={thumbUrl}
-              alt={stripMathDelimiters(title)}
+              alt={title}
               loading="lazy"
               referrerpolicy="no-referrer"
             />
@@ -263,7 +262,10 @@
             {#each data.search_entries as entry (entry.id)}
               <li>
                 <a class="entry-link" href={`/entries/${encodeURIComponent(entry.id)}`}>
-                  <MathTitle html={data.title_html[entry.id]} text={entry.title} />
+                  <MathTitle
+                    html={data.title_html[entry.id]}
+                    text={data.title_plain[entry.id] ?? entry.title}
+                  />
                 </a>
                 <span class="badge">{entryKindLabel(entry.kind)}</span>
                 {#if entry.creators.length > 0 || entry.release_year}
@@ -367,7 +369,7 @@
             {@const slug = col.slug ?? col.id}
             <li>
               <a class="empty-tile" href={`/lists/${encodeURIComponent(slug)}`}>
-                <span>{stripMathDelimiters(col.title)}</span>
+                <span>{col.title}</span>
                 <span class="text-faint">0</span>
               </a>
             </li>

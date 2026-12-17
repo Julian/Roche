@@ -4,7 +4,7 @@
   import type { EntryKind, QuickLogRequest, QuickLogResponse } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { LOGGABLE_KINDS, parseCsvList, stripMathDelimiters } from '../lib/utils/format';
+  import { LOGGABLE_KINDS, parseCsvList } from '../lib/utils/format';
 
   export type QuickLogAction = 'consumed' | 'want' | 'started' | 'abandoned';
 
@@ -146,10 +146,10 @@
           `/rank/${encodeURIComponent(res.rank_slug)}?${wantQ}focus=${encodeURIComponent(res.entry.id)}`,
         );
       } else {
-        const cleanEntryTitle = stripMathDelimiters(res.entry.title);
+        const cleanEntryTitle = res.title_plain || res.entry.title;
         toast.show(
           res.action === 'want'
-            ? `Added '${cleanEntryTitle}' to ${res.queue_title ? stripMathDelimiters(res.queue_title) : 'Queue'}`
+            ? `Added '${cleanEntryTitle}' to ${res.queue_title || 'Queue'}`
             : res.action === 'started'
               ? `Started '${cleanEntryTitle}'`
               : res.action === 'abandoned'

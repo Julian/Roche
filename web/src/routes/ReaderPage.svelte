@@ -4,9 +4,11 @@
   import { endpoints } from '../lib/api/endpoints';
   import type {
     FetchFullContentRequest,
+    ItemDetail,
     ItemReaderPayload,
     PodcastChapter,
   } from '../lib/api/types';
+  import { returnToReaderBackLabel, safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
@@ -21,10 +23,7 @@
     formatDuration,
     formatShortDate,
     resolveItemAudioArtworkUrl,
-    returnToReaderBackLabel,
     safeHttpHref,
-    safeLocalReturnTo,
-    stripMathDelimiters,
   } from '../lib/utils/format';
   import { findActiveChapterIndex } from '../lib/utils/chapters';
   import {
@@ -211,7 +210,12 @@
           autoFinishedFromQueue = false;
           suppressAutoFinish = true;
           if (data && data.detail.id === itemId) {
-            data = { ...data, detail: updated, triage_state: 'new', is_consumed: false };
+            data = {
+              ...data,
+              detail: mergeReaderDetail(data, updated),
+              triage_state: 'new',
+              is_consumed: false,
+            };
           }
           toast.show('Marked unfinished');
         } catch {
@@ -221,6 +225,16 @@
         }
       },
     });
+  }
+
+  function mergeReaderDetail(current: ItemReaderPayload, updated: ItemDetail): ItemDetail {
+    return {
+      ...updated,
+      video_url: current.detail.video_url,
+      metadata: current.detail.metadata,
+      author: current.detail.author,
+      feed_title: current.detail.feed_title,
+    };
   }
 
   let returnTo = $derived.by(() => {
@@ -238,23 +252,16 @@
   let durationDisplay = $derived(
     isVideo ? formatClockDuration(data?.detail.duration) : formatDuration(data?.detail.duration),
   );
-  let feedLabelText = $derived(data?.feed ? feedLabel(data.feed) : null);
-  let authorText = $derived(
-    data?.detail.author ? stripMathDelimiters(data.detail.author).trim() : '',
+  let feedLabelText = $derived(
+    data?.feed ? feedLabel(data.feed, data.feed_title_plain) : null,
   );
-  let detailFeedTitle = $derived(
-    data?.detail.feed_title ? stripMathDelimiters(data.detail.feed_title).trim() : '',
-  );
-  let videoChannelName = $derived(
-    (data?.feed?.title ? stripMathDelimiters(data.feed.title).trim() : '') ||
-      detailFeedTitle ||
-      authorText ||
-      null,
-  );
+  let feedPlainTitle = $derived((data?.feed_title_plain ?? data?.feed?.title ?? '').trim());
+  let authorText = $derived(data?.detail.author?.trim() ?? '');
+  let detailFeedTitle = $derived(data?.detail.feed_title?.trim() ?? '');
+  let videoChannelName = $derived(feedPlainTitle || detailFeedTitle || authorText || null);
   let showAuthor = $derived.by(() => {
     if (!authorText) return false;
-    const feedTitle = data?.feed?.title ? stripMathDelimiters(data.feed.title).trim() : '';
-    if (feedTitle && authorText.toLowerCase() === feedTitle.toLowerCase()) {
+    if (feedPlainTitle && authorText.toLowerCase() === feedPlainTitle.toLowerCase()) {
       return false;
     }
     return true;
@@ -379,7 +386,7 @@
       }
       pdfMode = payload.pdf_mode;
       pdfIframeLoaded = payload.pdf_mode === 'pdf' || payload.pdf_mode === 'split';
-      router.setTitle(stripMathDelimiters(payload.detail.title));
+      router.setTitle(payload.title_plain);
       await tick();
       if (destroyed || activeSignal.aborted) return;
       shellRef?.recomputeReadPct();
@@ -497,7 +504,7 @@
       fetchGen += 1;
       data = updated;
       pdfMode = updated.pdf_mode;
-      router.setTitle(stripMathDelimiters(updated.detail.title));
+      router.setTitle(updated.title_plain);
       autoFinishTriggered = false;
       autoFinishedFromQueue = false;
       lastSentPct = 0;
@@ -651,7 +658,12 @@
         autoFinishTriggered = false;
         autoFinishedFromQueue = false;
         suppressAutoFinish = true;
-        data = { ...data, detail: updated, triage_state: 'new', is_consumed: false };
+        data = {
+          ...data,
+          detail: mergeReaderDetail(data, updated),
+          triage_state: 'new',
+          is_consumed: false,
+        };
         toast.show('Marked unfinished');
       } else {
         const res = await endpoints.items.finish(data.detail.id, {});
@@ -660,7 +672,7 @@
         autoFinishedFromQueue = false;
         data = {
           ...data,
-          detail: res.item,
+          detail: mergeReaderDetail(data, res.item),
           triage_state: 'finished',
           is_consumed: true,
           rank_slug: res.rank_slug ?? data.rank_slug,
@@ -693,7 +705,7 @@
         autoFinishTriggered = false;
         autoFinishedFromQueue = false;
         suppressAutoFinish = true;
-        data = { ...data, detail: updated, triage_state: 'new' };
+        data = { ...data, detail: mergeReaderDetail(data, updated), triage_state: 'new' };
         toast.show('Put back to Inbox');
       } else {
         autoFinishTriggered = false;
@@ -755,7 +767,7 @@
     smartTube.tryPlayUrl({
       url: data.detail.url,
       itemId: data.detail.id,
-      title: stripMathDelimiters(data.detail.title),
+      title: data.title_plain,
       channel: videoChannelName,
       readProgress: data.detail.read_progress,
       duration: data.detail.duration,
@@ -767,7 +779,7 @@
     smartTube.handleYouTubeLinkClick(e, {
       url: data.detail.url,
       itemId: data.detail.id,
-      title: stripMathDelimiters(data.detail.title),
+      title: data.title_plain,
       channel: videoChannelName,
       readProgress: data.detail.read_progress,
       duration: data.detail.duration,
@@ -813,7 +825,7 @@
     player.playOrToggle({
       itemId: data.detail.id,
       feedId: data.detail.feed_id ?? data.feed?.id ?? null,
-      title: data.detail.title,
+      title: data.title_plain,
       titleHtml: data.title_html,
       feed: feedLabelText ?? (detailFeedTitle || null),
       audioUrl: data.detail.audio_url,
@@ -1106,7 +1118,7 @@
   {proseEl}
   contentHtml={data?.content_html}
   headingPrefix="sec"
-  fallbackTitle={data ? stripMathDelimiters(data.detail.title) : null}
+  fallbackTitle={data ? data.title_plain : null}
   backHref={returnTo}
   {backLabel}
   isStarred={Boolean(data?.detail.is_favorite)}
@@ -1145,7 +1157,7 @@
   tagInputId="reader-add-tag"
   onTagsUpdated={(tags, updatedDetail) => {
     if (!data) return;
-    data = { ...data, detail: updatedDetail ?? { ...data.detail, tags } };
+    data = { ...data, detail: { ...data.detail, tags: updatedDetail?.tags ?? tags } };
   }}
   compactToolsExtra={data?.feed ? compactToolsFeedPrefs : undefined}
   railLinksExtra={data?.feed ? railLinksFeedPrefs : undefined}
@@ -1189,10 +1201,10 @@
           rel="noopener noreferrer"
           onclick={isVideo ? handleVideoLinkClick : undefined}
         >
-          <MathTitle html={data.title_html} text={data.detail.title} />{#if isVideo && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
+          <MathTitle html={data.title_html} text={data.title_plain} />{#if isVideo && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
         </a>
       {:else}
-        <MathTitle html={data.title_html} text={data.detail.title} />
+        <MathTitle html={data.title_html} text={data.title_plain} />
       {/if}
     {/if}
   {/snippet}
@@ -1206,10 +1218,7 @@
         >
           <FeedFavicon
             title={feedLabelText}
-            siteUrl={data.feed.site_url}
-            url={data.feed.url}
-            itemUrl={data.detail.url}
-            imageUrl={data.feed.thumbnail_url}
+            candidates={data.favicon_candidates}
             size="sm"
           />
           <span>{feedLabelText}</span>
@@ -1447,7 +1456,7 @@
                     void smartTube.queueVideo({
                       videoId: youtubeVideoId,
                       itemId: data.detail.id,
-                      title: stripMathDelimiters(data.detail.title),
+                      title: data.title_plain,
                       channel: videoChannelName,
                     });
                   }}
@@ -1506,7 +1515,7 @@
           {#if pdfIframeLoaded}
             <iframe
               class="reader-pdf-frame"
-              title={stripMathDelimiters(data.detail.title)}
+              title={data.title_plain}
               src={endpoints.media.url(data.pdf_media_id)}
             ></iframe>
           {/if}

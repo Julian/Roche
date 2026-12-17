@@ -6,16 +6,21 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use roche_core::{identity::canonicalize_sync_url, math::render_inline_math_html};
+use roche_core::{
+    identity::canonicalize_sync_url,
+    math::{render_inline_math_html, strip_inline_math_delimiters},
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
     links::{discussion_link_label, sanitize_non_local_href},
-    render_reader_content_html, resolve_entry_reader_rank_info,
+    render_reader_content_html, resolve_entry_reader_rank_info, resolve_item_favicon_candidates,
+    resolve_web_favicon_candidates, sanitize_item_detail_for_web,
 };
 use crate::{
     api::{
         error::{ApiError, OptionalProblemJson, ProblemPath, ProblemQuery},
+        http_auth::RequestSecurityContext,
         http_media,
     },
     content::{estimate_html_reading_minutes, render_summary_paragraphs_html},
@@ -54,7 +59,10 @@ pub(in crate::api) enum PdfMode {
 pub(in crate::api) struct ItemReaderPayload {
     detail: ItemDetail,
     feed: Option<Feed>,
+    feed_title_plain: Option<String>,
     title_html: String,
+    title_plain: String,
+    favicon_candidates: Vec<String>,
     summary_html: Option<String>,
     content_html: Option<String>,
     reading_minutes: Option<usize>,
@@ -128,6 +136,7 @@ async fn build_item_reader_payload(
     service: &Arc<RocheService>,
     id: &str,
     requested_view: Option<&str>,
+    https_only: bool,
 ) -> Result<ItemReaderPayload, ApiError> {
     let mut detail = service.items().get(id).await?;
     let feed = if let Some(ref fid) = detail.item.feed_id {
@@ -200,6 +209,19 @@ async fn build_item_reader_payload(
     });
 
     let title_html = render_inline_math_html(&detail.item.title);
+    let title_plain = strip_inline_math_delimiters(&detail.item.title);
+    let favicon_candidates = feed.as_ref().map_or_else(
+        || resolve_item_favicon_candidates(&detail.item, https_only),
+        |f| {
+            resolve_web_favicon_candidates(
+                f.thumbnail_url.as_deref(),
+                f.site_url.as_deref(),
+                Some(f.url.as_str()),
+                Some(detail.item.url.as_str()),
+                https_only,
+            )
+        },
+    );
     let summary_html = detail.item.summary.as_deref().and_then(render_summary_paragraphs_html);
     let live_discussions = service
         .boards()
@@ -208,18 +230,10 @@ async fn build_item_reader_payload(
         .unwrap_or_default();
     let discussions = merge_item_discussions(&detail.item, &live_discussions);
 
-    let mut metadata = detail.metadata.clone();
-    if let Some(ref mut meta) = metadata {
-        roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
-    }
+    sanitize_item_detail_for_web(&mut detail);
+    let metadata = detail.metadata.clone();
     let podcast_meta = extract_podcast_metadata_from_value(metadata.as_ref());
-    let video_url = detail
-        .item
-        .video_url
-        .as_deref()
-        .and_then(|u| roche_core::url_guard::parse_public_url(u.trim()).ok())
-        .map(String::from)
-        .or(podcast_meta.video_url);
+    let video_url = detail.item.video_url.clone().or(podcast_meta.video_url);
     let has_direct_video_url = video_url.as_deref().is_some_and(|raw| {
         !url::Url::parse(raw)
             .is_ok_and(|u| roche_core::media_urls::is_youtube_any_host(u.host_str()))
@@ -229,7 +243,7 @@ async fn build_item_reader_payload(
         || detail.item.content_type == ContentType::Audio
         || has_direct_video_url
         || video_media_id.is_some();
-    let chapters = if !podcast_meta.chapters.is_empty() {
+    let mut chapters = if !podcast_meta.chapters.is_empty() {
         podcast_meta.chapters
     } else if has_audio_or_video {
         [
@@ -248,11 +262,20 @@ async fn build_item_reader_payload(
     } else {
         Vec::new()
     };
+    for chapter in &mut chapters {
+        chapter.title = strip_inline_math_delimiters(&chapter.title);
+    }
+
+    let feed_title_plain =
+        feed.as_ref().and_then(|f| f.title.as_deref()).map(strip_inline_math_delimiters);
 
     Ok(ItemReaderPayload {
         detail,
         feed,
+        feed_title_plain,
         title_html,
+        title_plain,
+        favicon_candidates,
         summary_html,
         content_html,
         reading_minutes,
@@ -276,11 +299,12 @@ async fn build_item_reader_payload(
 
 pub(in crate::api) async fn item_reader_get(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemPath(id): ProblemPath<String>,
     ProblemQuery(q): ProblemQuery<ItemReaderQuery>,
 ) -> Result<Json<ItemReaderPayload>, ApiError> {
     let requested_view = q.view.as_deref().map(str::trim);
-    Ok(Json(build_item_reader_payload(&service, &id, requested_view).await?))
+    Ok(Json(build_item_reader_payload(&service, &id, requested_view, sec.forwarded_https).await?))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -296,6 +320,7 @@ pub(in crate::api) struct FetchFullContentRequest {
 
 pub(in crate::api) async fn item_fetch_full_content_post(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemPath(id): ProblemPath<String>,
     OptionalProblemJson(req): OptionalProblemJson<FetchFullContentRequest>,
 ) -> Result<Json<ItemReaderPayload>, ApiError> {
@@ -303,7 +328,7 @@ pub(in crate::api) async fn item_fetch_full_content_post(
         .items()
         .fetch_full_content_with_options(&id, req.undo_auto_finish, req.requeue_non_feed)
         .await?;
-    Ok(Json(build_item_reader_payload(&service, &id, None).await?))
+    Ok(Json(build_item_reader_payload(&service, &id, None, sec.forwarded_https).await?))
 }
 
 fn see_other_no_referrer(url: &str) -> Option<Response> {
@@ -378,7 +403,8 @@ pub(in crate::api) async fn item_finish_post(
         .await
         .ok()
         .flatten();
-    let item = service.items().get(&id).await?;
+    let mut item = service.items().get(&id).await?;
+    sanitize_item_detail_for_web(&mut item);
     Ok(Json(FinishItemResponse { item, has_feed: finished.has_feed, rank_slug }))
 }
 
@@ -402,6 +428,159 @@ pub(in crate::api) async fn item_unfinish_post(
     OptionalProblemJson(req): OptionalProblemJson<UnfinishItemRequest>,
 ) -> Result<Json<ItemDetail>, ApiError> {
     service.items().unfinish_reader_item_with_options(&id, req.requeue).await?;
-    let item = service.items().get(&id).await?;
+    let mut item = service.items().get(&id).await?;
+    sanitize_item_detail_for_web(&mut item);
     Ok(Json(item))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use serde_json::Value;
+    use tower::ServiceExt as _;
+    use url::Url;
+
+    use crate::{
+        api::ApiRoutes,
+        db::{ContentType, Db, FeedType, NewItem},
+        ingest::FeedFetcher,
+        service::create_device_token,
+    };
+
+    #[derive(Clone)]
+    struct DummyReaderFetcher;
+
+    impl FeedFetcher for DummyReaderFetcher {
+        fn fetch_feed(
+            &self,
+            _url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+            std::future::ready(Err(anyhow::anyhow!("unused")))
+        }
+    }
+
+    async fn call_json(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        auth: &str,
+        body: Option<&str>,
+    ) -> Value {
+        let builder =
+            Request::builder().method(method).uri(uri).header(header::AUTHORIZATION, auth);
+        let req = match body {
+            Some(json_str) => builder
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json_str.to_owned())),
+            None => builder.body(Body::empty()),
+        }
+        .expect("build request");
+        let resp = app.clone().oneshot(req).await.expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::OK, "{method} {uri} returned {}", resp.status());
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.expect("read body");
+        serde_json::from_slice(&bytes).expect("parse json")
+    }
+
+    fn assert_detail_sanitized(detail: &Value, ctx: &str) {
+        assert!(
+            detail["video_url"].is_null(),
+            "{ctx}: private item.video_url must be stripped, got {:?}",
+            detail["video_url"]
+        );
+        assert!(
+            detail["metadata"].get("video_url").is_none(),
+            "{ctx}: private metadata.video_url must be stripped, got {:?}",
+            detail["metadata"]
+        );
+        assert_eq!(detail["author"], "Ada & Bob", "{ctx}: author should be plain text");
+        assert_eq!(
+            detail["feed_title"], "Research O(n) & Notes",
+            "{ctx}: feed_title should be plain text"
+        );
+    }
+
+    #[tokio::test]
+    async fn item_mutations_keep_private_video_url_and_markup_sanitized() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "reader-sanitize-test", 32).await.expect("create token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, DummyReaderFetcher);
+
+        let raw_feed_title = "Research $O(n)$ &amp; Notes";
+        let feed_url = Url::parse("https://blog.example.com/rss.xml").expect("parse feed url");
+        let feed = db
+            .feeds()
+            .create(FeedType::Rss, &feed_url, Some(raw_feed_title), None)
+            .await
+            .expect("create feed");
+        let item_url = Url::parse("https://blog.example.com/post-1").expect("parse item url");
+        let item = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&feed.id),
+                title: "Notes on $O(n)$",
+                url: &item_url,
+                author: Some("<i>Ada</i> &amp; Bob"),
+                published_at: None,
+                summary: Some("Summary"),
+                content_type: ContentType::Video,
+            })
+            .await
+            .expect("create item");
+
+        sqlx::query(
+            "UPDATE entries SET metadata_json = '{\"video_url\":\"http://127.0.0.1:8080/private.mp4\"}' WHERE id = ?",
+        )
+        .bind(&item.id)
+        .execute(db.pool())
+        .await
+        .expect("inject private video_url");
+
+        let reader_json =
+            call_json(&app, "GET", &format!("/api/v1/items/{}/reader", item.id), &auth, None).await;
+        assert!(reader_json.get("video_url").is_none());
+        assert_eq!(reader_json["feed"]["title"], raw_feed_title);
+        assert_eq!(reader_json["feed_title_plain"], "Research O(n) & Notes");
+        assert_detail_sanitized(&reader_json["detail"], "reader_get");
+
+        let finish_json = call_json(
+            &app,
+            "POST",
+            &format!("/api/v1/items/{}/finish", item.id),
+            &auth,
+            Some("{}"),
+        )
+        .await;
+        assert_detail_sanitized(&finish_json["item"], "item_finish_post");
+
+        let unfinish_json = call_json(
+            &app,
+            "POST",
+            &format!("/api/v1/items/{}/unfinish", item.id),
+            &auth,
+            Some("{\"requeue\":false}"),
+        )
+        .await;
+        assert_detail_sanitized(&unfinish_json, "item_unfinish_post");
+
+        let tag_json = call_json(
+            &app,
+            "POST",
+            &format!("/api/v1/items/{}/tags", item.id),
+            &auth,
+            Some("{\"name\":\"systems\"}"),
+        )
+        .await;
+        assert_detail_sanitized(&tag_json, "items_add_tag");
+
+        let unarchive_json =
+            call_json(&app, "POST", &format!("/api/v1/items/{}/mark-new", item.id), &auth, None)
+                .await;
+        assert_detail_sanitized(&unarchive_json, "items_unarchive");
+    }
 }

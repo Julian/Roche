@@ -1,24 +1,45 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State};
-use roche_core::math::render_inline_math_html;
+use roche_core::math::{render_inline_math_html, strip_inline_math_delimiters};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::{render_reader_content_html, resolve_entry_reader_rank_info};
+use super::{
+    render_reader_content_html, resolve_board_item_favicon_candidates,
+    resolve_entry_reader_rank_info, sanitize_board_item_plain_fields,
+};
 use crate::{
-    api::error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath},
+    api::{
+        error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath},
+        http_auth::RequestSecurityContext,
+    },
     content::{estimate_html_reading_minutes, render_summary_paragraphs_html},
-    db::{BoardItemState, BoardPromoteAction, Tag},
+    db::{BoardItemState, BoardItemView, BoardPromoteAction, Tag},
     domain::EntryKind,
     service::{BoardDismissOutcome, BoardPromoteResult, BoardReaderView, RocheService},
 };
+
+fn hydrate_board_item_plain_and_favicons(
+    item: &mut Option<BoardItemView>,
+    https_only: bool,
+) -> (Option<String>, Option<Vec<String>>) {
+    item.as_mut().map_or((None, None), |bi| {
+        let plain = strip_inline_math_delimiters(&bi.title);
+        let favs = resolve_board_item_favicon_candidates(bi, https_only);
+        sanitize_board_item_plain_fields(bi, true);
+        (Some(plain), Some(favs))
+    })
+}
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct BoardReaderRichPayload {
     view: BoardReaderView,
+    board_title_plain: String,
     title_html: String,
+    title_plain: String,
+    favicon_candidates: Vec<String>,
     content_html: Option<String>,
     fallback_summary_html: Option<String>,
     reading_minutes: Option<usize>,
@@ -29,6 +50,7 @@ pub(in crate::api) struct BoardReaderRichPayload {
 
 pub(in crate::api) async fn board_reader_view_get(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemPath((board_id, external_id)): ProblemPath<(String, String)>,
 ) -> Result<Json<BoardReaderRichPayload>, ApiError> {
     let mut view = service.boards().open_reader(&board_id, &external_id).await?;
@@ -56,16 +78,23 @@ pub(in crate::api) async fn board_reader_view_get(
     .await?;
 
     let reading_minutes = content_html.as_deref().and_then(estimate_html_reading_minutes);
+    let board_title_plain = strip_inline_math_delimiters(&view.board.title);
     let title_html = render_inline_math_html(&view.item.title);
+    let title_plain = strip_inline_math_delimiters(&view.item.title);
+    let favicon_candidates = resolve_board_item_favicon_candidates(&view.item, sec.forwarded_https);
     let fallback_summary_html = view
         .extracted_summary
         .as_deref()
         .or(view.item.summary.as_deref())
         .and_then(render_summary_paragraphs_html);
+    sanitize_board_item_plain_fields(&mut view.item, false);
 
     Ok(Json(BoardReaderRichPayload {
         view,
+        board_title_plain,
         title_html,
+        title_plain,
+        favicon_candidates,
         content_html,
         fallback_summary_html,
         reading_minutes,
@@ -98,22 +127,29 @@ pub(in crate::api) struct BoardUndismissViewRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct BoardDismissViewResponse {
     outcome: BoardDismissOutcome,
+    replacement_title_plain: Option<String>,
+    replacement_favicon_candidates: Option<Vec<String>>,
     visible_count: i64,
     dismissed_count: i64,
 }
 
 pub(in crate::api) async fn board_dismiss_view_post(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemPath((board_id, external_id)): ProblemPath<(String, String)>,
     OptionalProblemJson(req): OptionalProblemJson<BoardDismissViewRequest>,
 ) -> Result<Json<BoardDismissViewResponse>, ApiError> {
-    let outcome = service
+    let mut outcome = service
         .boards()
         .dismiss(&board_id, &external_id, req.backfill_offset, req.url.as_deref())
         .await?;
+    let (replacement_title_plain, replacement_favicon_candidates) =
+        hydrate_board_item_plain_and_favicons(&mut outcome.replacement_item, sec.forwarded_https);
     let board = service.boards().get(&board_id).await?;
     Ok(Json(BoardDismissViewResponse {
         outcome,
+        replacement_title_plain,
+        replacement_favicon_candidates,
         visible_count: board.visible_count.max(0),
         dismissed_count: (board.item_count - board.visible_count).max(0),
     }))
@@ -145,16 +181,21 @@ pub(in crate::api) async fn board_undismiss_view_post(
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct BoardPromoteViewResponse {
     result: BoardPromoteResult,
+    board_item_title_plain: Option<String>,
+    board_item_favicon_candidates: Option<Vec<String>>,
     rank_slug: Option<String>,
 }
 
 pub(in crate::api) async fn board_promote_view_post(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemPath((board_id, external_id)): ProblemPath<(String, String)>,
     ProblemJson(action): ProblemJson<BoardPromoteAction>,
 ) -> Result<Json<BoardPromoteViewResponse>, ApiError> {
     let is_finish = matches!(action, BoardPromoteAction::Finish { .. });
-    let result = service.boards().promote(&board_id, &external_id, action).await?;
+    let mut result = service.boards().promote(&board_id, &external_id, action).await?;
+    let (board_item_title_plain, board_item_favicon_candidates) =
+        hydrate_board_item_plain_and_favicons(&mut result.board_item, sec.forwarded_https);
     let rank_slug = if is_finish
         && let Ok(Some(ed)) = service.db().catalog().get_entry_detail(&result.entry_id).await
     {
@@ -162,5 +203,10 @@ pub(in crate::api) async fn board_promote_view_post(
     } else {
         None
     };
-    Ok(Json(BoardPromoteViewResponse { result, rank_slug }))
+    Ok(Json(BoardPromoteViewResponse {
+        result,
+        board_item_title_plain,
+        board_item_favicon_candidates,
+        rank_slug,
+    }))
 }

@@ -4,7 +4,7 @@
   import type { CollectionGeneratorState, WebExternalLink } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { entryKindLabel, stripMathDelimiters } from '../lib/utils/format';
+  import { entryKindLabel } from '../lib/utils/format';
   import CreatorLinks from './CreatorLinks.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
@@ -15,6 +15,7 @@
     tags?: string[];
     artistLinks?: Record<string, string>;
     titleHtml?: Record<string, string>;
+    titlePlain?: Record<string, string>;
     onUpdated?: () => void | Promise<void>;
   }
 
@@ -24,6 +25,7 @@
     tags = [],
     artistLinks = {},
     titleHtml = {},
+    titlePlain = {},
     onUpdated,
   }: Props = $props();
 
@@ -33,8 +35,9 @@
   let busy = $state(false);
 
   let listSlug = $derived(generator.collection_slug ?? generator.collection_id);
-  let collectionTitle = $derived(stripMathDelimiters(generator.collection_title));
+  let collectionTitle = $derived(generator.collection_title);
   let drawn = $derived(generator.current_entry);
+  let drawnPlainTitle = $derived(drawn ? (titlePlain[drawn.id] ?? drawn.title) : '');
   let completedCount = $derived(generator.consumed_count + generator.abandoned_count);
   let progressPct = $derived(
     generator.total_pool > 0 ? Math.min(100, Math.round((completedCount / generator.total_pool) * 100)) : 0,
@@ -53,7 +56,7 @@
       });
       finishNotes = '';
       openDrawer = null;
-      toast.show(`Finished '${stripMathDelimiters(res.completed_entry.title)}' — ready to rank`);
+      toast.show(`Finished '${res.completed_title_plain || res.completed_entry.title}' — ready to rank`);
       router.navigate(
         `/rank/${encodeURIComponent(listSlug)}?focus=${encodeURIComponent(res.completed_entry.id)}`,
       );
@@ -71,12 +74,12 @@
     if (!drawn || busy) return;
     busy = true;
     try {
-      await endpoints.catalog.abandonGenerator(listSlug, {
+      const res = await endpoints.catalog.abandonGenerator(listSlug, {
         notes: skipNotes.trim() || null,
       });
       skipNotes = '';
       openDrawer = null;
-      toast.show(`Skipped '${stripMathDelimiters(drawn.title)}' & drew next work`);
+      toast.show(`Skipped '${res.completed_title_plain || drawnPlainTitle}' & drew next work`);
       await onUpdated?.();
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to skip draw.', {
@@ -115,7 +118,7 @@
         <a
           href={`/entries/${encodeURIComponent(drawn.id)}`}
           class="sleeve-art-link"
-          aria-label={stripMathDelimiters(drawn.title)}
+          aria-label={drawnPlainTitle}
         >
           {#if drawn.thumbnail_url}
             <img
@@ -135,7 +138,7 @@
         <div class="sleeve-info">
           <h3 class="album-title">
             <a href={`/entries/${encodeURIComponent(drawn.id)}`}>
-              <MathTitle html={titleHtml[drawn.id]} text={drawn.title} />
+              <MathTitle html={titleHtml[drawn.id]} text={drawnPlainTitle} />
             </a>
           </h3>
 

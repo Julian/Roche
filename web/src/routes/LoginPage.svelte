@@ -2,7 +2,7 @@
   import { ApiError } from '../lib/api/client';
   import { router } from '../lib/router.svelte';
   import { auth } from '../lib/stores/auth.svelte';
-  import { safeLocalReturnTo } from '../lib/utils/format';
+  import { safeLocalReturnTo } from '../lib/returnTo';
 
   let pairingCode = $state('');
   let deviceName = $state('');

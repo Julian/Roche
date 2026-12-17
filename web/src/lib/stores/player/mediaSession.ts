@@ -1,4 +1,3 @@
-import { stripMathDelimiters } from '../../utils/format';
 import { clampCastPlaybackRate } from './playbackPlan';
 import type { AudioTrack } from './storage';
 
@@ -196,8 +195,8 @@ export class PlayerMediaSession {
         ? [{ src: opts.track.artworkUrl }]
         : [];
       ms.metadata = new MediaMetadata({
-        title: stripMathDelimiters(opts.track.title),
-        artist: stripMathDelimiters(opts.track.feed) || 'Roche',
+        title: opts.track.title,
+        artist: opts.track.feed.trim() || 'Roche',
         artwork,
       });
     }

@@ -6,7 +6,6 @@
     entryKindLabel,
     faviconInitial,
     isIconAssetUrl,
-    stripMathDelimiters,
   } from '../../lib/utils/format';
   import CreatorLinks from '../CreatorLinks.svelte';
   import ExternalLinks from '../ExternalLinks.svelte';
@@ -125,7 +124,7 @@
 
 <div class="list-detail-crumb entry-topbar">
   <nav aria-label="Breadcrumb">
-    <a class="reader-back-link" href={backHref}>← {stripMathDelimiters(backLabel)}</a>
+    <a class="reader-back-link" href={backHref}>← {backLabel}</a>
   </nav>
   <div class="entry-topbar-utils">
     {#if data.can_refresh}
@@ -189,7 +188,7 @@
       />
     {:else}
       <div class="entry-art is-portrait entry-art-monogram" aria-hidden="true">
-        {faviconInitial(entry.title)}
+        {faviconInitial(data.title_plain)}
       </div>
     {/if}
   {:else if hasValidImage(entry.thumbnail_url) && !isPublicationIconArt}
@@ -210,9 +209,8 @@
     <h2 class:entry-title-with-icon={isPublicationIconArt}>
       {#if isPublicationIconArt}
         <FeedFavicon
-          title={entry.title}
-          url={entry.url}
-          imageUrl={entry.thumbnail_url}
+          title={data.title_plain}
+          candidates={data.favicon_candidates}
           size="lg"
         />
       {/if}
@@ -224,11 +222,11 @@
             target="_blank"
             rel="noopener noreferrer"
           >
-            <MathTitle html={data.title_html} text={entry.title} /><span class="title-ext-mark" aria-hidden="true">↗</span>
+            <MathTitle html={data.title_html} text={data.title_plain} /><span class="title-ext-mark" aria-hidden="true">↗</span>
             <span class="sr-only"> (opens in new tab)</span>
           </a>
         {:else}
-          <MathTitle html={data.title_html} text={entry.title} />
+          <MathTitle html={data.title_html} text={data.title_plain} />
         {/if}
       </span>
     </h2>
@@ -237,16 +235,16 @@
       <div class="entry-byline">
         {#if isArtist}
           {#if data.artist_subtitle}
-            <span class="byline-part">{stripMathDelimiters(data.artist_subtitle)}</span>
+            <span class="byline-part">{data.artist_subtitle}</span>
           {/if}
           {#if discogSummaryCount}
             <span class="byline-part byline-tabular">{discogSummaryCount}</span>
           {/if}
         {:else}
-          {#if entry.creators.length > 0}
+          {#if data.creators_plain.length > 0}
             <span class="byline-part">
               <CreatorLinks
-                creators={entry.creators}
+                creators={data.creators_plain}
                 artistLinks={data.artist_links}
                 returnTo={returnPathname}
               />

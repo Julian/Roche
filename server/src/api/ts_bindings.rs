@@ -22,16 +22,16 @@ use ts_rs::{Config, TS};
 use super::{
     audio_queue::{AddAudioQueueItemRequest, ReorderAudioQueueRequest},
     auth::{SessionStatusResponse, WebLoginRequest, WebLoginResponse},
-    boards::{BoardsListResponse, UpdateBoardRequest},
+    boards::{BoardItemsPagePayload, BoardsListResponse, UpdateBoardRequest},
     catalog::{
         AddCollectionEntryRequest, CreateCollectionRequest, GeneratorAdvanceRequest,
         GeneratorAdvanceResponse, GeneratorUpdateRequest, LogConsumptionRequest, MergeEntryRequest,
-        UpdateDiaryLogRequest, UpdateEntryRequest,
+        UpdateDiaryLogRequest, UpdateEntryRequest, UpsertEntryResponse,
     },
     feeds::{BackfillFeedRequest, CreateFeedRequest, FeedsListResponse, OpmlImportResponse},
     items::{
         AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, SaveItemRequest,
-        UpdateItemRequest,
+        SaveItemResponse, UpdateItemRequest,
     },
     tags::TagsListResponse,
     tv::{
@@ -44,9 +44,10 @@ use super::{
         DiaryPagePayload, EntryDetailRichPayload, EntryLogRequest, EntryLogResponse,
         EntryParentListLink, EntryQueueToggleRequest, FetchFullContentRequest, FinishItemRequest,
         FinishItemResponse, HomePayload, InboxPagePayload, ItemReaderPayload, ListDetailPayload,
-        ListsOverviewPayload, PdfMode, QueuesPayload, RankSessionPayload, RankSubmitRequest,
-        RankSubmitResponse, ReaderDiscussionLink, RefreshAllResponse, ResolveAddListEntryRequest,
-        RichSearchPayload, UnfinishItemRequest, WantCompleteRequest, WantCompleteResponse,
+        ListsOverviewPayload, PdfMode, QueuesPayload, QuickLogApiResponse, RankSessionPayload,
+        RankSubmitRequest, RankSubmitResponse, ReaderDiscussionLink, RefreshAllResponse,
+        ResolveAddListEntryRequest, ResolveAddListEntryResponse, RichSearchPayload,
+        UnfinishItemRequest, WantCompleteRequest, WantCompleteResponse,
         links::{WebExternalLink, WebLinkIcon},
     },
 };
@@ -58,12 +59,11 @@ use crate::{
         UpsertEntryInput, WantSearchMatch,
     },
     service::{
-        AudioQueueResponse, BoardDismissOutcome, BoardItemsPage, BoardPromoteResult,
-        BoardReaderFallbackReason, BoardReaderView, CreateBoardInput, EntryListAppearance,
-        EntryQueueToggleOutcome, FeedBackfillResult, InProgressRow, ItemDetail, QuickLogInput,
-        QuickLogOutcome, RankedCollectionView, RankedEntryRow, ResolveAddListEntryOutcome,
-        SyncStatus, TvControlAction, TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult,
-        UpdateFeedInput, WorkspaceSearchResults,
+        AudioQueueResponse, BoardDismissOutcome, BoardPromoteResult, BoardReaderFallbackReason,
+        BoardReaderView, CreateBoardInput, EntryListAppearance, EntryQueueToggleOutcome,
+        FeedBackfillResult, InProgressRow, ItemDetail, QuickLogInput, RankedCollectionView,
+        RankedEntryRow, SyncStatus, TvControlAction, TvControlResult, TvDeviceStatus, TvPlayResult,
+        TvQueueResult, UpdateFeedInput, WorkspaceSearchResults,
         enrich::{AlbumTrack, DiscographyAlbum},
         smarttube::{TvPlaybackState, TvPlaybackStatus},
     },
@@ -160,6 +160,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<FeedBackfillResult>(&cfg, &mut bundle);
     push_decl::<Item>(&cfg, &mut bundle);
     push_decl::<ItemDetail>(&cfg, &mut bundle);
+    push_decl::<SaveItemResponse>(&cfg, &mut bundle);
     push_decl::<InboxPagePayload>(&cfg, &mut bundle);
     push_decl::<SaveItemRequest>(&cfg, &mut bundle);
     push_decl::<UpdateItemRequest>(&cfg, &mut bundle);
@@ -175,6 +176,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     // --- Catalog, Lists, Diary & Ranking ---
     push_decl::<CatalogEntry>(&cfg, &mut bundle);
     push_decl::<UpsertEntryInput>(&cfg, &mut bundle);
+    push_decl::<UpsertEntryResponse>(&cfg, &mut bundle);
     push_decl::<UpdateEntryRequest>(&cfg, &mut bundle);
     push_decl::<ConsumptionLogRow>(&cfg, &mut bundle);
     push_decl::<ConsumptionLogView>(&cfg, &mut bundle);
@@ -192,7 +194,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<CreateCollectionRequest>(&cfg, &mut bundle);
     push_decl::<AddCollectionEntryRequest>(&cfg, &mut bundle);
     push_decl::<ResolveAddListEntryRequest>(&cfg, &mut bundle);
-    push_decl::<ResolveAddListEntryOutcome>(&cfg, &mut bundle);
+    push_decl::<ResolveAddListEntryResponse>(&cfg, &mut bundle);
     push_decl::<EntryQueueToggleRequest>(&cfg, &mut bundle);
     push_decl::<EntryQueueToggleOutcome>(&cfg, &mut bundle);
     push_decl::<EntryLogRequest>(&cfg, &mut bundle);
@@ -204,7 +206,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<GeneratorAdvanceRequest>(&cfg, &mut bundle);
     push_decl::<GeneratorAdvanceResponse>(&cfg, &mut bundle);
     push_decl::<QuickLogInput>(&cfg, &mut bundle);
-    push_decl::<QuickLogOutcome>(&cfg, &mut bundle);
+    push_decl::<QuickLogApiResponse>(&cfg, &mut bundle);
     push_decl::<WantCompleteRequest>(&cfg, &mut bundle);
     push_decl::<WantCompleteResponse>(&cfg, &mut bundle);
 
@@ -215,7 +217,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<UpdateBoardRequest>(&cfg, &mut bundle);
     push_decl::<BoardItemState>(&cfg, &mut bundle);
     push_decl::<BoardItemView>(&cfg, &mut bundle);
-    push_decl::<BoardItemsPage>(&cfg, &mut bundle);
+    push_decl::<BoardItemsPagePayload>(&cfg, &mut bundle);
     push_decl::<BoardReaderView>(&cfg, &mut bundle);
     push_decl::<BoardReaderRichPayload>(&cfg, &mut bundle);
     push_decl::<BoardDismissOutcome>(&cfg, &mut bundle);

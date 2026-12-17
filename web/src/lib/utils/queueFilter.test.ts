@@ -194,7 +194,7 @@ describe('sortQueueRows', () => {
     ]);
   });
 
-  it('sorts by title A-Z case-insensitively and ignores inline HTML tags', () => {
+  it('sorts by title A-Z case-insensitively and prefers server titlePlain when present', () => {
     const sorted = sortQueueRows(rows, 'title_asc');
     expect(sorted.map((r) => r.entry.id)).toEqual(['b', 'c', 'a']);
 
@@ -203,7 +203,12 @@ describe('sortQueueRows', () => {
       makeRow('a', { entry: { title: '<i>Aardvark</i>' } }),
       makeRow('z', { entry: { title: '<b>Zebra</b>' } }),
     ];
-    expect(sortQueueRows(tagged, 'title_asc').map((r) => r.entry.id)).toEqual(['a', 'm', 'z']);
+    const titlePlain = { a: 'Aardvark', m: 'Middle', z: 'Zebra' };
+    expect(sortQueueRows(tagged, 'title_asc', titlePlain).map((r) => r.entry.id)).toEqual([
+      'a',
+      'm',
+      'z',
+    ]);
   });
 });
 
@@ -256,12 +261,17 @@ describe('filterQueueRows', () => {
       makeRow('t1', {
         entry: {
           title: 'Review of <i>H<sub>2</sub>O</i> in <em>Nature</em>',
-          creators: ['Caf&eacute; <i>Press</i>'],
+          creators: ['Café Press'],
         },
       }),
     ];
-    expect(filterQueueRows(taggedRows, 'h2o nature', 'all').map((r) => r.entry.id)).toEqual(['t1']);
-    expect(filterQueueRows(taggedRows, 'café press', 'all').map((r) => r.entry.id)).toEqual(['t1']);
+    const titlePlain = { t1: 'Review of H2O in Nature' };
+    expect(filterQueueRows(taggedRows, 'h2o nature', 'all', titlePlain).map((r) => r.entry.id)).toEqual([
+      't1',
+    ]);
+    expect(filterQueueRows(taggedRows, 'café press', 'all', titlePlain).map((r) => r.entry.id)).toEqual([
+      't1',
+    ]);
   });
 });
 
@@ -335,8 +345,8 @@ describe('filterInProgressRows', () => {
         activity_at: '2026-05-10T10:00:00Z',
         item: makeItem('item-tagged', {
           title: '<i>H<sub>2</sub>O</i>',
-          author: 'Fran&ccedil;ois <em>Dupont</em>',
-          feed_title: '<i>Nature</i> &amp; Science',
+          author: 'François Dupont',
+          feed_title: 'Nature & Science',
         }),
       },
       {
@@ -349,17 +359,18 @@ describe('filterInProgressRows', () => {
           entry: {
             kind: 'book',
             title: '<i>Principia</i>',
-            creators: ['Jos&eacute; <b>Silva</b>'],
+            creators: ['José Silva'],
           },
         }).entry,
       },
     ];
-    expect(rowIds(filterInProgressRows(taggedInProgress, 'françois dupont', 'all'))).toEqual([
-      'item-tagged',
-    ]);
-    expect(rowIds(filterInProgressRows(taggedInProgress, 'josé silva', 'all'))).toEqual([
-      'cat-tagged',
-    ]);
+    const titlePlain = { 'item-tagged': 'H2O', 'cat-tagged': 'Principia' };
+    expect(
+      rowIds(filterInProgressRows(taggedInProgress, 'h2o françois dupont', 'all', titlePlain)),
+    ).toEqual(['item-tagged']);
+    expect(
+      rowIds(filterInProgressRows(taggedInProgress, 'principia josé silva', 'all', titlePlain)),
+    ).toEqual(['cat-tagged']);
   });
 });
 

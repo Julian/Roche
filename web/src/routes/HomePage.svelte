@@ -14,7 +14,6 @@
     feedLabel,
     formatDayGroupHeading,
     safeHttpHref,
-    stripMathDelimiters,
   } from '../lib/utils/format';
   import {
     advancePaginationState,
@@ -61,8 +60,12 @@
 
   let items = $state<Item[]>([]);
   let streamTitleHtml = $state<Record<string, string>>({});
+  let streamTitlePlain = $state<Record<string, string>>({});
+  let streamFaviconCandidates = $state<Record<string, string[]>>({});
   let hasMore = $state(false);
   let feeds = $state<Feed[]>([]);
+  let feedTitlePlain = $state<Record<string, string>>({});
+  let feedFavicons = $state<Record<string, string[]>>({});
   let tags = $state<Tag[]>([]);
   let totalUnread = $state(refresh.unreadCount);
   let streamLoading = $state(true);
@@ -122,10 +125,17 @@
     return map;
   });
 
+  function displayFeedLabel(f: Feed): string {
+    return feedLabel(f, feedTitlePlain[f.id]);
+  }
+
   let sortedActiveFeeds = $derived.by(() =>
     [...feeds]
       .filter((f) => f.is_active)
-      .sort((a, b) => b.unread_count - a.unread_count || feedLabel(a).localeCompare(feedLabel(b))),
+      .sort(
+        (a, b) =>
+          b.unread_count - a.unread_count || displayFeedLabel(a).localeCompare(displayFeedLabel(b)),
+      ),
   );
 
   let sortedTags = $derived([...tags].sort((a, b) => a.name.localeCompare(b.name)));
@@ -191,7 +201,7 @@
   });
 
   let viewTitle = $derived.by(() => {
-    if (activeFeed) return feedLabel(activeFeed);
+    if (activeFeed) return displayFeedLabel(activeFeed);
     if (statusParam === 'finished') return 'Finished';
     if (statusParam === 'dismissed') return 'Dismissed';
     if (statusParam === 'all') return 'All Items';
@@ -273,6 +283,8 @@
       ]);
       if (controller.signal.aborted) return;
       feeds = feedsData.feeds;
+      feedTitlePlain = feedsData.title_plain ?? {};
+      feedFavicons = feedsData.favicon_candidates ?? {};
       tags = tagsData.tags;
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -361,6 +373,8 @@
           ? pageData.items.filter((item) => !locallyRemovedIds.has(item.id))
           : pageData.items;
       streamTitleHtml = pageData.title_html ?? {};
+      streamTitlePlain = pageData.title_plain ?? {};
+      streamFaviconCandidates = pageData.favicon_candidates ?? {};
       hasMore = pageData.has_more;
       hasLoadedStreamOnce = true;
       if (!preserveSelection) {
@@ -420,6 +434,12 @@
       items = merged.items;
       if (pageData.title_html) {
         streamTitleHtml = { ...streamTitleHtml, ...pageData.title_html };
+      }
+      if (pageData.title_plain) {
+        streamTitlePlain = { ...streamTitlePlain, ...pageData.title_plain };
+      }
+      if (pageData.favicon_candidates) {
+        streamFaviconCandidates = { ...streamFaviconCandidates, ...pageData.favicon_candidates };
       }
       hasMore = pageData.has_more;
       loadMoreFailed = false;
@@ -497,7 +517,7 @@
 
   $effect(() => {
     if (activeFeed) {
-      router.setTitle(feedLabel(activeFeed));
+      router.setTitle(displayFeedLabel(activeFeed));
     } else if (activeTag) {
       router.setTitle(`#${activeTag.name}`);
     } else if (statusParam !== 'new') {
@@ -530,6 +550,7 @@
     if (!item.feed_id) return;
     void runGuardedStreamAction(`queue:${item.id}`, async () => {
       await toggleItemQueue(item, {
+        titlePlain: streamTitlePlain[item.id],
         onOptimistic: (next) => {
           items = items.map((i) => (i.id === item.id ? { ...i, in_want_to_read: next } : i));
         },
@@ -550,11 +571,13 @@
         });
       } else if (!item.is_finished && !item.feed_id) {
         await finishItem(item, {
+          titlePlain: streamTitlePlain[item.id],
           onRemoved: () => handleStreamItemRemoved(item.id, 'finish'),
           onRestored: handleStreamItemRestored,
         });
       } else if (!item.is_finished) {
         await dismissItem(item, {
+          titlePlain: streamTitlePlain[item.id],
           onRemoved: () => handleStreamItemRemoved(item.id, 'dismiss'),
           onRestored: handleStreamItemRestored,
         });
@@ -600,12 +623,8 @@
             smartTube.tryPlayUrl({
               url: item.url,
               itemId: item.id,
-              title: stripMathDelimiters(item.title),
-              channel: item.feed_title
-                ? stripMathDelimiters(item.feed_title)
-                : item.author
-                  ? stripMathDelimiters(item.author)
-                  : null,
+              title: streamTitlePlain[item.id] ?? item.title,
+              channel: item.feed_title ?? item.author ?? null,
               readProgress: item.read_progress,
               duration: item.duration,
             })
@@ -660,7 +679,7 @@
       const confirmMsg = hasNarrowingFilters
         ? `Dismiss ${dismissCount} shown new items?`
         : feedParam && activeFeed
-          ? `Dismiss ${dismissCount} new items in ${feedLabel(activeFeed)}?`
+          ? `Dismiss ${dismissCount} new items in ${displayFeedLabel(activeFeed)}?`
           : `Dismiss all ${dismissCount} new items in Inbox?`;
       if (!window.confirm(confirmMsg)) {
         return;
@@ -700,8 +719,8 @@
       feeds = feeds.map((f) => (f.id === updated.id ? updated : f));
       toast.show(
         updated.show_in_inbox
-          ? `Showing '${feedLabel(updated)}' in Inbox`
-          : `Hid '${feedLabel(updated)}' from Inbox`,
+          ? `Showing '${displayFeedLabel(updated)}' in Inbox`
+          : `Hid '${displayFeedLabel(updated)}' from Inbox`,
       );
       await Promise.all([
         loadHomeWidgets(),
@@ -894,6 +913,8 @@
     {tagParam}
     {totalUnread}
     {sortedActiveFeeds}
+    {feedTitlePlain}
+    {feedFavicons}
     {sortedTags}
     buildHref={buildHomeHref}
   />
@@ -960,7 +981,7 @@
                 <option value="">All active feeds</option>
                 {#each sortedActiveFeeds as feed (feed.id)}
                   <option value={feed.id}>
-                    {feedLabel(feed)}{!feed.show_in_inbox ? ' · hidden' : ''}{feed.unread_count > 0 ? ` (${feed.unread_count})` : ''}
+                    {displayFeedLabel(feed)}{!feed.show_in_inbox ? ' · hidden' : ''}{feed.unread_count > 0 ? ` (${feed.unread_count})` : ''}
                   </option>
                 {/each}
               </select>
@@ -1007,6 +1028,8 @@
             <ItemRow
               item={row.item}
               titleHtml={homeData.title_html[row.item.id]}
+              titlePlain={homeData.title_plain[row.item.id]}
+              faviconCandidates={homeData.favicon_candidates[row.item.id] ?? []}
               feedThumbnailUrl={row.item.feed_id ? (feedThumbnailById[row.item.feed_id] ?? null) : null}
               {tagIdByLowerName}
               returnTo={router.fullPath}
@@ -1022,6 +1045,7 @@
               ts={row.ts}
               notes={row.notes}
               titleHtml={homeData.title_html[row.entry.id]}
+              titlePlain={homeData.title_plain[row.entry.id]}
               artistLinks={homeData.artist_links}
               isReader={readerIds.has(row.entry.id)}
               returnTo={router.fullPath}
@@ -1036,10 +1060,8 @@
       <div class="list-detail-title-group home-stream-title-group">
         {#if activeFeed}
           <FeedFavicon
-            title={feedLabel(activeFeed)}
-            siteUrl={activeFeed.site_url}
-            url={activeFeed.url}
-            imageUrl={activeFeed.thumbnail_url}
+            title={displayFeedLabel(activeFeed)}
+            candidates={feedFavicons[activeFeed.id] ?? []}
             size="md"
           />
         {/if}
@@ -1105,7 +1127,7 @@
       <div class="pill-bar active-filters" aria-label="Active filters">
         {#if activeFeed}
           <a class="pill is-active" href={buildHomeHref({ feed: null })}>
-            Feed: {feedLabel(activeFeed)} <span aria-hidden="true">×</span><span class="sr-only"> (remove filter)</span>
+            Feed: {displayFeedLabel(activeFeed)} <span aria-hidden="true">×</span><span class="sr-only"> (remove filter)</span>
           </a>
         {/if}
         {#if kindParam}
@@ -1188,9 +1210,9 @@
           </div>
         {:else if statusParam === 'new' && activeFeed && !hasMore}
           <p class="empty">
-            No unread items in {feedLabel(activeFeed)}.
+            No unread items in {displayFeedLabel(activeFeed)}.
             <a href={buildHomeHref({ status: 'all' })}>
-              Show all items in {feedLabel(activeFeed)}
+              Show all items in {displayFeedLabel(activeFeed)}
             </a>
           </p>
         {:else if statusParam === 'new' && !feedParam && !hasNarrowingFilters && !hasMore}
@@ -1215,6 +1237,8 @@
               <ItemRow
                 {item}
                 titleHtml={streamTitleHtml[item.id]}
+                titlePlain={streamTitlePlain[item.id]}
+                faviconCandidates={streamFaviconCandidates[item.id] ?? []}
                 feedThumbnailUrl={item.feed_id ? (feedThumbnailById[item.feed_id] ?? null) : null}
                 returnTo={router.fullPath}
                 selected={visibleStreamItems[selectedIdx]?.id === item.id}

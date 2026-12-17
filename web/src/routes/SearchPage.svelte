@@ -10,7 +10,6 @@
     entryKindLabel,
     formatShortDate,
     statusBadgeClass,
-    stripMathDelimiters,
   } from '../lib/utils/format';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
@@ -145,7 +144,10 @@
           {#each r.catalog_entries as entry (entry.id)}
             <li>
               <a class="result-title" href={`/entries/${encodeURIComponent(entry.id)}`}>
-                <MathTitle html={data.title_html[entry.id]} text={entry.title} />
+                <MathTitle
+                  html={data.title_html[entry.id]}
+                  text={data.title_plain[entry.id] ?? entry.title}
+                />
               </a>
               <span class="badge">{entryKindLabel(entry.kind)}</span>
               {#if entry.creators.length > 0 || entry.release_year}
@@ -172,11 +174,11 @@
                 class="result-title"
                 href={`/lists/${encodeURIComponent(col.slug ?? col.id)}`}
               >
-                {stripMathDelimiters(col.title)}
+                {col.title}
               </a>
               <span class="list-count-badge">{col.member_count}</span>
               {#if col.summary}
-                <div class="result-meta">{stripMathDelimiters(col.summary)}</div>
+                <div class="result-meta">{col.summary}</div>
               {/if}
             </li>
           {/each}
@@ -194,9 +196,12 @@
               : `/entries/${encodeURIComponent(item.entry.id)}`}
             <li>
               <a class="result-title" {href}>
-                <MathTitle html={data.title_html[item.entry.id]} text={item.entry.title} />
+                <MathTitle
+                  html={data.title_html[item.entry.id]}
+                  text={data.title_plain[item.entry.id] ?? item.entry.title}
+                />
               </a>
-              <span class="badge badge-queue">{stripMathDelimiters(item.queue_title)}</span>
+              <span class="badge badge-queue">{item.queue_title}</span>
               {#if item.entry.creators.length > 0}
                 <div class="result-meta">
                   <CreatorLinks creators={item.entry.creators} artistLinks={data.artist_links} />
@@ -213,14 +218,17 @@
         <h3>Feed Inbox ({r.inbox_items.length})</h3>
         <ul class="search-results-list">
           {#each r.inbox_items as item (item.id)}
-            {@const feedTitleText = item.feed_title ? stripMathDelimiters(item.feed_title).trim() : ''}
+            {@const feedTitleText = item.feed_title?.trim() ?? ''}
             {@const sourceLabel = feedTitleText || 'Saved'}
             <li>
               <a
                 class="result-title"
                 href={`/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(router.fullPath)}`}
               >
-                <MathTitle html={data.title_html[item.id]} text={item.title} />
+                <MathTitle
+                  html={data.title_html[item.id]}
+                  text={data.title_plain[item.id] ?? item.title}
+                />
               </a>
               {#if item.is_finished}
                 <span class="badge badge-finished">✓ Finished</span>
@@ -231,10 +239,7 @@
                 <span class="result-feed-source">
                   <FeedFavicon
                     title={sourceLabel}
-                    siteUrl={item.feed_site_url}
-                    url={item.feed_url}
-                    itemUrl={item.url}
-                    imageUrl={item.feed_thumbnail_url}
+                    candidates={data.favicon_candidates[item.id] ?? []}
                     size="sm"
                   />
                   <span>{sourceLabel}</span>
@@ -255,7 +260,10 @@
           {#each r.diary_logs as log (log.id)}
             <li>
               <a class="result-title" href={`/entries/${encodeURIComponent(log.entry.id)}`}>
-                <MathTitle html={data.title_html[log.entry.id]} text={log.entry.title} />
+                <MathTitle
+                  html={data.title_html[log.entry.id]}
+                  text={data.title_plain[log.entry.id] ?? log.entry.title}
+                />
               </a>
               <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
               <div class="result-meta">

@@ -1,7 +1,7 @@
 import { endpoints } from '../api/endpoints';
 import type { Item } from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
-import { clampExcerpt, stripMathDelimiters } from '../utils/format';
+import { clampExcerpt } from '../utils/format';
 import {
   clampPlaybackSpeed,
   formatSpeedDisplay,
@@ -162,6 +162,7 @@ class AudioPlayerStore {
   playItem(
     item: Item,
     opts?: {
+      titlePlain?: string | null;
       titleHtml?: string | null;
       startTimeSeconds?: number | null;
       triggerEl?: HTMLElement | null;
@@ -171,7 +172,7 @@ class AudioPlayerStore {
     this.playOrToggle({
       itemId: item.id,
       feedId: item.feed_id,
-      title: item.title,
+      title: opts?.titlePlain ?? audioQueue.titlePlain[item.id] ?? item.title,
       titleHtml: opts?.titleHtml ?? audioQueue.titleHtml[item.id] ?? null,
       feed: item.feed_title,
       audioUrl: item.audio_url,
@@ -326,7 +327,7 @@ class AudioPlayerStore {
       void audioQueue.moveToEnd(currentId, { silent: true });
     }
     this.playItem(nextItem);
-    toast.show(`Up next: ${clampExcerpt(nextItem.title, 56)}`);
+    toast.show(`Up next: ${clampExcerpt(audioQueue.titlePlain[nextItem.id] ?? nextItem.title, 56)}`);
     return true;
   }
 
@@ -408,7 +409,7 @@ class AudioPlayerStore {
       });
       if (!updated) return false;
       toast.show(
-        `Saved ${formatSpeedDisplay(this.rate)} speed for ${stripMathDelimiters(this.track?.feed ?? '').trim() || 'this podcast'}`,
+        `Saved ${formatSpeedDisplay(this.rate)} speed for ${this.track?.feed?.trim() || 'this podcast'}`,
       );
       return true;
     }
@@ -766,8 +767,8 @@ class AudioPlayerStore {
     this.errorMessage = null;
     const loaded = await chromecast.loadMedia({
       audioUrl: current.audioUrl,
-      title: stripMathDelimiters(current.title),
-      subtitle: stripMathDelimiters(current.feed),
+      title: current.title,
+      subtitle: current.feed,
       artworkUrl: current.artworkUrl,
       currentTime: current.currentTime,
       playbackRate: clampCastPlaybackRate(this.rate),
@@ -956,9 +957,12 @@ class AudioPlayerStore {
     const onUndo = () => this.undoAutoFinishedEpisode(finishedId, wasQueued);
     if (nextItem && nextItem.id !== finishedId) {
       this.playItem(nextItem);
-      toast.show(`Skipped ${trimLabel} outro · Up next: ${clampExcerpt(nextItem.title, 48)}`, {
-        onUndo,
-      });
+      toast.show(
+        `Skipped ${trimLabel} outro · Up next: ${clampExcerpt(audioQueue.titlePlain[nextItem.id] ?? nextItem.title, 48)}`,
+        {
+          onUndo,
+        },
+      );
       return;
     }
 
@@ -983,7 +987,9 @@ class AudioPlayerStore {
     }
     if (nextItem && nextItem.id !== finishedId) {
       this.playItem(nextItem);
-      toast.show(`Up next: ${clampExcerpt(nextItem.title, 56)}`);
+      toast.show(
+        `Up next: ${clampExcerpt(audioQueue.titlePlain[nextItem.id] ?? nextItem.title, 56)}`,
+      );
     }
   }
 

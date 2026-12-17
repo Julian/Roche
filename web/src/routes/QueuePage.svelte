@@ -14,7 +14,6 @@
     extractDisplayHost,
     formatClockDuration,
     formatShortDate,
-    stripMathDelimiters,
   } from '../lib/utils/format';
   import { extractYouTubeVideoId, videoExternalHref } from '../lib/utils/video';
   import { computeQueueUnreadDelta } from '../lib/utils/inboxUnread';
@@ -144,7 +143,7 @@
   let visibleInProgress = $derived.by(() => {
     if (!data) return [];
     if (selectedQueue !== 'all') return [];
-    return filterInProgressRows(data.in_progress, filterQuery, selectedKind);
+    return filterInProgressRows(data.in_progress, filterQuery, selectedKind, data.title_plain);
   });
 
   let visibleQueues = $derived.by(() => {
@@ -152,8 +151,8 @@
       loadedSort === sort || (sort === 'priority' && loadedSort !== 'priority');
     return queueFilteredSource
       .map((qview) => {
-        const filtered = filterQueueRows(qview.rows, filterQuery, selectedKind);
-        const sorted = useLoadedOrder ? filtered : sortQueueRows(filtered, sort);
+        const filtered = filterQueueRows(qview.rows, filterQuery, selectedKind, data?.title_plain);
+        const sorted = useLoadedOrder ? filtered : sortQueueRows(filtered, sort, data?.title_plain);
         return {
           ...qview,
           rows: sorted,
@@ -377,7 +376,7 @@
     try {
       const res = await endpoints.catalog.completeWant(queueSlug, entryId, { rank_after: true });
       audioQueue.pruneLocal(entryId);
-      toast.show(`Finished '${stripMathDelimiters(title)}' & logged to Diary`);
+      toast.show(`Finished '${title}' & logged to Diary`);
       if (res.rank_slug) {
         const focusId = res.logged.entry.id || entryId;
         finishedRows = {
@@ -415,7 +414,7 @@
     setEntryBusy(entryId, true);
     try {
       await endpoints.catalog.removeWant(queueSlug, entryId);
-      toast.show(`Removed '${stripMathDelimiters(title)}' from queue`, {
+      toast.show(`Removed '${title}' from queue`, {
         onUndo: async () => {
           await endpoints.catalog.toggleEntryQueue(entryId, { queue: queueSlug });
           await loadQueues(sort, true);
@@ -546,7 +545,7 @@
                   syncUrl();
                 }}
               >
-                {stripMathDelimiters(qview.collection.title)} ({qview.rows.length})
+                {qview.collection.title} ({qview.rows.length})
               </button>
             {/each}
           </div>
@@ -608,6 +607,8 @@
                   <ItemRow
                     item={row.item}
                     titleHtml={data.title_html[row.item.id]}
+                    titlePlain={data.title_plain[row.item.id]}
+                    faviconCandidates={data.favicon_candidates[row.item.id] ?? []}
                     feedThumbnailUrl={row.item.feed_thumbnail_url}
                     returnTo={router.fullPath}
                     showProgress
@@ -651,6 +652,7 @@
                     ts={row.ts}
                     notes={row.notes}
                     titleHtml={data.title_html[row.entry.id]}
+                    titlePlain={data.title_plain[row.entry.id]}
                     artistLinks={data.artist_links}
                     isReader={readerIds.has(row.entry.id)}
                     returnTo={router.fullPath}
@@ -681,7 +683,7 @@
           <section class="queue-section">
             <div class="section-head">
               <h3>
-                {stripMathDelimiters(qview.collection.title)}
+                {qview.collection.title}
                 <span class="list-count-badge">
                   {#if qview.rows.length !== qview.totalCount}
                     {qview.rows.length} of {qview.totalCount}
@@ -702,7 +704,7 @@
 
             <ol class="queue-list">
               {#each qview.rows as row, idx (row.entry.id)}
-                {@const plainTitle = stripMathDelimiters(row.entry.title)}
+                {@const plainTitle = data.title_plain[row.entry.id] ?? row.entry.title}
                 {@const isReader = readerIds.has(row.entry.id)}
                 {@const encodedReturn = encodeURIComponent(router.fullPath)}
                 {@const detailsHref = isReader
@@ -725,7 +727,7 @@
                   url: row.entry.url,
                   itemId: isReader ? row.entry.id : null,
                   title: plainTitle,
-                  channel: row.entry.creators[0] ? stripMathDelimiters(row.entry.creators[0]) : null,
+                  channel: row.entry.creators[0] ?? null,
                   readProgress: progressFrac,
                   duration: durationSeconds,
                 }}
@@ -777,7 +779,7 @@
                           rel={opensExternally ? 'noopener noreferrer' : undefined}
                           onclick={(e) => smartTube.handleYouTubeLinkClick(e, tvCastTarget)}
                         >
-                          <MathTitle html={data.title_html[row.entry.id]} text={row.entry.title} />{#if canCastTv}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+                          <MathTitle html={data.title_html[row.entry.id]} text={data.title_plain[row.entry.id] ?? row.entry.title} />{#if canCastTv}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
                         </a>
                       </div>
                       <div class="queue-item-meta">
@@ -799,7 +801,7 @@
                             <span class="queue-host-source">
                               <FeedFavicon
                                 title={host}
-                                url={row.entry.url}
+                                candidates={data.favicon_candidates[row.entry.id] ?? []}
                                 size="sm"
                               />
                               <span>{host}</span>
@@ -843,7 +845,7 @@
                             videoId: ytVideoId,
                             itemId: isReader ? row.entry.id : null,
                             title: plainTitle,
-                            channel: row.entry.creators[0] ? stripMathDelimiters(row.entry.creators[0]) : null,
+                            channel: row.entry.creators[0] ?? null,
                           })}
                       >
                         + TV Queue
@@ -868,7 +870,7 @@
                             `/rank/${encodeURIComponent(finishedTarget.rankSlug)}?focus=${encodeURIComponent(finishedTarget.focusId)}`,
                           );
                         } else {
-                          void handleComplete(qview.collection.id, qSlug, row.entry.id, row.entry.title);
+                          void handleComplete(qview.collection.id, qSlug, row.entry.id, plainTitle);
                         }
                       }}
                     >
@@ -883,7 +885,7 @@
                         : `Remove ${plainTitle} from queue`}
                       title={finishedTarget ? 'Dismiss from list' : 'Remove from queue'}
                       disabled={isRowBusy}
-                      onclick={() => void handleRemove(qview.collection.id, qSlug, row.entry.id, row.entry.title)}
+                      onclick={() => void handleRemove(qview.collection.id, qSlug, row.entry.id, plainTitle)}
                     >
                       <Icons name="dismiss" />
                     </button>

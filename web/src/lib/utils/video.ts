@@ -9,7 +9,7 @@ import {
   type FeedBackfillRequest,
   type FeedBackfillResponse,
 } from '../api/types';
-import { isYouTubeChannelId, isYouTubeHandle, safeHttpHref, safePublicHttpHref } from './format';
+import { isYouTubeChannelId, isYouTubeHandle, safeHttpHref } from './format';
 
 export { isYouTubeChannelId, isYouTubeHandle };
 
@@ -165,7 +165,7 @@ export function resolveDirectVideoUrl(
   ];
   for (const raw of candidates) {
     if (typeof raw !== 'string') continue;
-    const href = safePublicHttpHref(raw);
+    const href = safeHttpHref(raw);
     if (href && !isYouTubeUrl(href)) {
       return href;
     }

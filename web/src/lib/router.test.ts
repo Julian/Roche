@@ -77,7 +77,7 @@ describe('matchRoute & activeNavForRoute', () => {
     }
   });
 
-  it('strips inline HTML tags and math delimiters when setting document.title', () => {
+  it('formats document.title cleanly with Roche suffix', () => {
     const fakeDoc = { title: '' };
     const prevDoc = globalThis.document;
     Object.defineProperty(globalThis, 'document', {
@@ -86,7 +86,7 @@ describe('matchRoute & activeNavForRoute', () => {
       writable: true,
     });
     try {
-      router.setTitle('Review in <i>Nature</i>: $o(n)$ &amp; Vec<T>');
+      router.setTitle('  Review in Nature: o(n) & Vec<T>  ');
       expect(fakeDoc.title).toBe('Review in Nature: o(n) & Vec<T> — Roche');
       router.setTitle('Roche');
       expect(fakeDoc.title).toBe('Roche');
@@ -96,6 +96,31 @@ describe('matchRoute & activeNavForRoute', () => {
         configurable: true,
         writable: true,
       });
+    }
+  });
+
+  it('replaceSearch keeps router.search, route.query, and fullPath synced without bumping navVersion', () => {
+    const prevPath = router.pathname;
+    const prevSearch = router.search;
+    const prevNav = router.navVersion;
+    try {
+      router.pathname = '/rank/math-papers';
+      router.search = '?skip=1';
+      const params = new URLSearchParams(router.search);
+      params.set('covered', 'aaaa1111.bbbb2222');
+      params.set('excluded', 'cccc3333');
+      router.replaceSearch(params);
+
+      expect(router.navVersion).toBe(prevNav);
+      expect(router.search).toBe('?skip=1&covered=aaaa1111.bbbb2222&excluded=cccc3333');
+      expect(router.fullPath).toBe(
+        '/rank/math-papers?skip=1&covered=aaaa1111.bbbb2222&excluded=cccc3333',
+      );
+      expect(router.route.query.get('covered')).toBe('aaaa1111.bbbb2222');
+      expect(router.route.query.get('excluded')).toBe('cccc3333');
+    } finally {
+      router.pathname = prevPath;
+      router.search = prevSearch;
     }
   });
 });

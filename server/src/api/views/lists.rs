@@ -4,11 +4,13 @@ use std::{
 };
 
 use axum::{Json, extract::State, http::StatusCode};
+use roche_core::math::strip_inline_math_delimiters;
 use serde::{Deserialize, Serialize};
 
 use super::{
     LIST_PAGE_SIZE, ViewHydrationInput,
     links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
+    sanitize_catalog_creators, sanitize_collection_plain_fields, sanitize_generator_plain_fields,
 };
 use crate::{
     api::error::{ApiError, ProblemJson, ProblemPath, ProblemQuery},
@@ -43,6 +45,31 @@ pub(in crate::api) struct ListsOverviewPayload {
     invalid_kind: Option<String>,
     artist_links: HashMap<String, String>,
     title_html: HashMap<String, String>,
+    title_plain: HashMap<String, String>,
+}
+
+fn sanitize_lists_overview_plain(
+    collections: &mut [CollectionSummary],
+    previews: &mut HashMap<String, Vec<(String, String)>>,
+    generators: &mut HashMap<String, CollectionGeneratorState>,
+    search_entries: Option<&mut [CatalogEntry]>,
+) {
+    for col in collections {
+        sanitize_collection_plain_fields(col);
+    }
+    for items in previews.values_mut() {
+        for (title, _) in items {
+            *title = strip_inline_math_delimiters(title);
+        }
+    }
+    for gen_state in generators.values_mut() {
+        sanitize_generator_plain_fields(gen_state);
+    }
+    if let Some(matched) = search_entries {
+        for entry in matched {
+            sanitize_catalog_creators(entry);
+        }
+    }
 }
 
 pub(in crate::api) async fn lists_overview_get(
@@ -50,7 +77,7 @@ pub(in crate::api) async fn lists_overview_get(
     ProblemQuery(query): ProblemQuery<ListsOverviewQuery>,
 ) -> Result<Json<ListsOverviewPayload>, ApiError> {
     let repo = service.db().catalog();
-    let collections = repo.list_collections(false, false).await?;
+    let mut collections = repo.list_collections(false, false).await?;
     let clean_q = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let raw_kind = query.kind.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let (parsed_kind, invalid_kind) =
@@ -60,7 +87,7 @@ pub(in crate::api) async fn lists_overview_get(
         });
     let is_searching = clean_q.is_some() || parsed_kind.is_some() || invalid_kind.is_some();
 
-    let (search_entries, search_truncated) = if invalid_kind.is_some() {
+    let (mut search_entries, search_truncated) = if invalid_kind.is_some() {
         (Some(Vec::new()), false)
     } else if is_searching {
         let fetch_limit = if parsed_kind.is_none() { 500 } else { CATALOG_SEARCH_LIMIT + 1 };
@@ -79,12 +106,12 @@ pub(in crate::api) async fn lists_overview_get(
         (None, false)
     };
 
-    let previews = repo
+    let mut previews = repo
         .load_collection_preview_thumbnails(&collections, LIST_PREVIEW_THUMB_LIMIT)
         .await
         .unwrap_or_default();
 
-    let generators: HashMap<String, CollectionGeneratorState> =
+    let mut generators: HashMap<String, CollectionGeneratorState> =
         if collections.iter().any(|c| c.has_generator) {
             repo.list_collection_generators(false)
                 .await
@@ -113,6 +140,12 @@ pub(in crate::api) async fn lists_overview_get(
 
     let dynamic_collection_ids: HashSet<String> =
         collections.iter().filter(|c| c.is_dynamic()).map(|c| c.id.clone()).collect();
+    sanitize_lists_overview_plain(
+        &mut collections,
+        &mut previews,
+        &mut generators,
+        search_entries.as_deref_mut(),
+    );
 
     Ok(Json(ListsOverviewPayload {
         collections,
@@ -125,6 +158,7 @@ pub(in crate::api) async fn lists_overview_get(
         invalid_kind,
         artist_links: meta.artist_links,
         title_html: meta.title_html,
+        title_plain: meta.title_plain,
     }))
 }
 
@@ -162,6 +196,7 @@ pub(in crate::api) struct ListDetailPayload {
     generator_external_links: Vec<WebExternalLink>,
     generator_tags: Vec<String>,
     title_html: HashMap<String, String>,
+    title_plain: HashMap<String, String>,
 }
 
 pub(in crate::api) async fn list_detail_get(
@@ -192,7 +227,7 @@ pub(in crate::api) async fn list_detail_get(
         kind: active_kind,
         query: active_q,
     };
-    let page = service
+    let mut page = service
         .catalog()
         .get_ranked_collection_page(
             &slug,
@@ -204,7 +239,7 @@ pub(in crate::api) async fn list_detail_get(
         )
         .await?;
 
-    let generator = if page.view.collection.has_generator {
+    let mut generator = if page.view.collection.has_generator {
         let gen_key = page.view.collection.slug.as_deref().unwrap_or(&page.view.collection.id);
         service.db().catalog().get_collection_generator(gen_key).await.ok()
     } else {
@@ -226,6 +261,14 @@ pub(in crate::api) async fn list_detail_get(
     let meta = hydration.hydrate(&service).await;
 
     let is_dynamic = page.view.collection.is_dynamic();
+    sanitize_collection_plain_fields(&mut page.view.collection);
+    for row in &mut page.view.rows {
+        sanitize_catalog_creators(&mut row.entry);
+    }
+    if let Some(gen_state) = generator.as_mut() {
+        sanitize_generator_plain_fields(gen_state);
+    }
+
     Ok(Json(ListDetailPayload {
         view: page.view,
         is_dynamic,
@@ -244,6 +287,7 @@ pub(in crate::api) async fn list_detail_get(
         generator_external_links,
         generator_tags,
         title_html: meta.title_html,
+        title_plain: meta.title_plain,
     }))
 }
 
@@ -262,12 +306,20 @@ pub(in crate::api) struct ResolveAddListEntryRequest {
     release_year: Option<i32>,
 }
 
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(in crate::api) struct ResolveAddListEntryResponse {
+    #[serde(flatten)]
+    outcome: ResolveAddListEntryOutcome,
+    title_plain: String,
+}
+
 pub(in crate::api) async fn list_add_resolved_entry(
     State(service): State<Arc<RocheService>>,
     ProblemPath(slug): ProblemPath<String>,
     ProblemJson(req): ProblemJson<ResolveAddListEntryRequest>,
-) -> Result<(StatusCode, Json<ResolveAddListEntryOutcome>), ApiError> {
-    let outcome = service
+) -> Result<(StatusCode, Json<ResolveAddListEntryResponse>), ApiError> {
+    let mut outcome = service
         .catalog()
         .resolve_or_create_and_add_to_collection(
             &slug,
@@ -277,5 +329,98 @@ pub(in crate::api) async fn list_add_resolved_entry(
             req.release_year,
         )
         .await?;
-    Ok((StatusCode::CREATED, Json(outcome)))
+    let title_plain = strip_inline_math_delimiters(&outcome.entry.title);
+    sanitize_catalog_creators(&mut outcome.entry);
+    Ok((StatusCode::CREATED, Json(ResolveAddListEntryResponse { outcome, title_plain })))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use serde_json::Value;
+    use tower::ServiceExt as _;
+
+    use crate::{
+        api::ApiRoutes,
+        db::{Db, UpsertEntryInput},
+        domain::{CollectionRole, EntryKind},
+        ingest::FeedFetcher,
+        service::create_device_token,
+    };
+
+    #[derive(Clone)]
+    struct DummyListsFetcher;
+
+    impl FeedFetcher for DummyListsFetcher {
+        fn fetch_feed(
+            &self,
+            _url: &url::Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+            std::future::ready(Err(anyhow::anyhow!("unused")))
+        }
+    }
+
+    #[tokio::test]
+    async fn lists_overview_sanitizes_preview_title_and_preserves_thumbnail_url() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "lists-overview-test", 32).await.expect("create token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, DummyListsFetcher);
+
+        let col = db
+            .catalog()
+            .create_manual_collection(
+                "Favorite <i>Papers</i>",
+                Some("fav-papers"),
+                CollectionRole::List,
+                None,
+                None,
+            )
+            .await
+            .expect("create collection");
+
+        let raw_thumb = "https://cdn.example.com/cover.jpg?a=1&copy=2&price=$5";
+        db.catalog()
+            .upsert_entry(&UpsertEntryInput {
+                id: Some("paper-preview-1".to_owned()),
+                kind: Some(EntryKind::Paper),
+                title: "<i>Bounds</i> for $O(n \\log n)$ &amp; $\\alpha \\le \\beta$".to_owned(),
+                creators: vec!["Ada".to_owned()],
+                url: None,
+                published_at: None,
+                release_year: Some(2025),
+                summary: None,
+                thumbnail_url: Some(raw_thumb.to_owned()),
+                metadata: None,
+                identifiers: Vec::new(),
+                parent_collection_id: Some(col.id.clone()),
+                parent_position: None,
+            })
+            .await
+            .expect("upsert entry");
+
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/catalog/lists/overview")
+            .header(header::AUTHORIZATION, &auth)
+            .body(Body::empty())
+            .expect("build request");
+        let resp = app.oneshot(req).await.expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.expect("read body");
+        let json: Value = serde_json::from_slice(&bytes).expect("parse json");
+
+        let preview = json["previews"][&col.id]
+            .as_array()
+            .expect("collection previews array")
+            .first()
+            .and_then(Value::as_array)
+            .expect("first preview tuple");
+        assert_eq!(preview[0], "Bounds for O(n log n) & α ≤ β");
+        assert_eq!(preview[1], raw_thumb);
+    }
 }

@@ -16,7 +16,6 @@
     formatMonthDay,
     formatMonthYear,
     statusBadgeClass,
-    stripMathDelimiters,
   } from '../lib/utils/format';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import DiaryLogEditForm from '../components/DiaryLogEditForm.svelte';
@@ -62,7 +61,7 @@
     const q = localFilter.trim().toLowerCase();
     const visible = q
       ? data.entries.filter((e) =>
-          `${e.entry.title} ${stripMathDelimiters(e.entry.title)} ${e.entry.creators.map((c) => stripMathDelimiters(c)).join(' ')} ${e.notes ?? ''}`
+          `${e.entry.title} ${data?.title_plain[e.entry.id] ?? ''} ${e.entry.creators.join(' ')} ${e.notes ?? ''}`
             .toLowerCase()
             .includes(q),
         )
@@ -152,7 +151,7 @@
   });
 
   async function handleDeleteLog(logId: string, title: string): Promise<void> {
-    if (!window.confirm(`Delete diary log for '${stripMathDelimiters(title)}'?`)) return;
+    if (!window.confirm(`Delete diary log for '${title}'?`)) return;
     busy = true;
     try {
       await endpoints.catalog.deleteDiaryLog(logId);
@@ -279,6 +278,7 @@
           <ul class="diary-list">
             {#each group.entries as log (log.id)}
               {@const tier = data.diary_tiers[log.entry.id]}
+              {@const plainTitle = data.title_plain[log.entry.id] ?? log.entry.title}
               <li class="diary-entry-row">
                 <span class="diary-date">{formatMonthDay(log.ts)}</span>
 
@@ -298,7 +298,7 @@
                       class="diary-title"
                       href={`/entries/${encodeURIComponent(log.entry.id)}?return_to=${encodeURIComponent(router.fullPath)}`}
                     >
-                      <MathTitle html={data.title_html[log.entry.id]} text={log.entry.title} />
+                      <MathTitle html={data.title_html[log.entry.id]} text={plainTitle} />
                     </a>
                     {#if log.status !== 'consumed'}
                       <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
@@ -331,8 +331,8 @@
                 <button
                   type="button"
                   class="btn btn-small btn-ghost btn-danger-quiet"
-                  aria-label={`Delete diary log for ${stripMathDelimiters(log.entry.title)}`}
-                  onclick={() => void handleDeleteLog(log.id, log.entry.title)}
+                  aria-label={`Delete diary log for ${plainTitle}`}
+                  onclick={() => void handleDeleteLog(log.id, plainTitle)}
                 >
                   ×
                 </button>

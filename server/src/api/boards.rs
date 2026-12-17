@@ -1,12 +1,17 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{Json, extract::State, http::StatusCode};
-use roche_core::boards::BoardOrderMode;
+use roche_core::{boards::BoardOrderMode, math::strip_inline_math_delimiters};
 use serde::{Deserialize, Serialize};
 
 use super::{
     BackgroundQuery,
     error::{ApiError, ProblemJson, ProblemPath, ProblemQuery},
+    http_auth::RequestSecurityContext,
+    views::{
+        render_title_plain_map, resolve_board_item_favicon_candidates,
+        sanitize_board_item_plain_fields,
+    },
 };
 use crate::{
     db::{Board, BoardItemState},
@@ -34,6 +39,17 @@ pub(super) struct UpdateBoardRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct BoardsListResponse {
     boards: Vec<Board>,
+    title_plain: HashMap<String, String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct BoardItemsPagePayload {
+    #[serde(flatten)]
+    page: BoardItemsPage,
+    board_title_plain: String,
+    title_plain: HashMap<String, String>,
+    favicon_candidates: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -56,7 +72,9 @@ pub(super) async fn boards_list(
     State(service): State<Arc<RocheService>>,
 ) -> Result<Json<BoardsListResponse>, ApiError> {
     let boards = service.boards().list().await?;
-    Ok(Json(BoardsListResponse { boards }))
+    let title_plain =
+        boards.iter().map(|b| (b.id.clone(), strip_inline_math_delimiters(&b.title))).collect();
+    Ok(Json(BoardsListResponse { boards, title_plain }))
 }
 
 pub(super) async fn boards_create(
@@ -118,10 +136,11 @@ pub(super) async fn boards_refresh(
 
 pub(super) async fn boards_items(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemPath(id): ProblemPath<String>,
     ProblemQuery(query): ProblemQuery<BoardItemsQuery>,
-) -> Result<Json<BoardItemsPage>, ApiError> {
-    let page = service
+) -> Result<Json<BoardItemsPagePayload>, ApiError> {
+    let mut page = service
         .boards()
         .list_items(
             &id,
@@ -133,7 +152,21 @@ pub(super) async fn boards_items(
             query.live_offset,
         )
         .await?;
-    Ok(Json(page))
+    let board_title_plain = strip_inline_math_delimiters(&page.board.title);
+    let title_plain = render_title_plain_map(
+        page.items.iter().map(|i| (i.external_id.as_str(), i.title.as_str())),
+    );
+    let favicon_candidates = page
+        .items
+        .iter()
+        .map(|i| {
+            (i.external_id.clone(), resolve_board_item_favicon_candidates(i, sec.forwarded_https))
+        })
+        .collect();
+    for item in &mut page.items {
+        sanitize_board_item_plain_fields(item, true);
+    }
+    Ok(Json(BoardItemsPagePayload { page, board_title_plain, title_plain, favicon_candidates }))
 }
 
 pub(super) async fn boards_item_seen(
@@ -610,5 +643,36 @@ mod tests {
         assert_eq!(first["linked_entry_id"], feed_item.id);
         assert_eq!(first["linked_feed_id"], feed.id);
         assert_eq!(first["linked_feed_title"], "Notes Blog");
+    }
+
+    #[tokio::test]
+    async fn boards_endpoints_preserve_raw_board_title_with_plain_sidecars() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "boards-sidecar-test", 32).await.expect("create token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, MockBoardApiFetcher);
+
+        let raw_title = "HN $O(n)$ &amp; Rust";
+        let spec = roche_core::boards::BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db.boards().create(&spec, Some(raw_title), None, 30).await.expect("create");
+
+        let (list_status, list_json) =
+            send_json(&app, "GET", "/api/v1/boards", Some(&auth), None).await;
+        assert_eq!(list_status, StatusCode::OK);
+        assert_eq!(list_json["boards"][0]["title"], raw_title);
+        assert_eq!(list_json["title_plain"][&board.id], "HN O(n) & Rust");
+
+        let (items_status, items_json) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/boards/{}/items", board.id),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(items_status, StatusCode::OK);
+        assert_eq!(items_json["board"]["title"], raw_title);
+        assert_eq!(items_json["board_title_plain"], "HN O(n) & Rust");
     }
 }

@@ -102,7 +102,7 @@ describe('itemActions helpers', () => {
     expect(toastSpy).toHaveBeenCalled();
   });
 
-  it('strips inline HTML tags, entities, and math delimiters from toast titles', async () => {
+  it('prefers server-provided titlePlain in toast titles and falls back to item.title', async () => {
     vi.spyOn(api, 'post').mockResolvedValue({});
     vi.spyOn(audioQueue, 'pruneLocal').mockImplementation(() => {});
     const toastSpy = vi.spyOn(toast, 'show').mockReturnValue(1);
@@ -111,7 +111,9 @@ describe('itemActions helpers', () => {
       ...SAMPLE_ITEM,
       title: '<i>Nature</i> &mdash; $o(n)$ for Costs $5 and $10',
     };
-    await dismissItem(richItem);
+    await dismissItem(richItem, {
+      titlePlain: 'Nature — o(n) for Costs $5 and $10',
+    });
     expect(toastSpy).toHaveBeenLastCalledWith(
       "Dismissed 'Nature — o(n) for Costs $5 and $10'",
       expect.any(Object),

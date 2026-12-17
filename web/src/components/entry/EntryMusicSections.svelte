@@ -19,7 +19,6 @@
     faviconInitial,
     releaseTypeLabel,
     releaseTypePluralLabel,
-    stripMathDelimiters,
   } from '../../lib/utils/format';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
@@ -127,10 +126,13 @@
       href={buildEntryReturnHref(child.id, returnPathname)}
       data-disco-entry-id={includeDataAttr ? child.id : undefined}
     >
-      {@render discoArt(child.thumbnail_url, child.title)}
+      {@render discoArt(child.thumbnail_url, data.child_title_plain[child.id] ?? child.title)}
       <div class="disco-body">
         <div class="disco-title">
-          <MathTitle html={data.child_title_html[child.id]} text={child.title} />
+          <MathTitle
+            html={data.child_title_html[child.id]}
+            text={data.child_title_plain[child.id] ?? child.title}
+          />
         </div>
         <div class="disco-sub byline-tabular">
           {formatReleaseMeta(releaseType, child.release_year, child.kind)}
@@ -172,7 +174,7 @@
             <tr class="disc-row"><td colspan="3">Disc {track.disc}</td></tr>
           {/if}
           {@const spUrl = trackSpotifyUrl(track.spotify_uri)}
-          {@const cleanTrackTitle = stripMathDelimiters(track.title)}
+          {@const cleanTrackTitle = track.title}
           <tr>
             <td class="track-num">{track.number}</td>
             <td>
@@ -186,7 +188,7 @@
                 {cleanTrackTitle}
               {/if}
               {#if track.artists.length > 0}
-                <span class="text-faint ml-xs">· {track.artists.map((a) => stripMathDelimiters(a)).join(', ')}</span>
+                <span class="text-faint ml-xs">· {track.artists.join(', ')}</span>
               {/if}
             </td>
             <td class="track-dur">{formatTrackDuration(track.duration_ms)}</td>
@@ -208,7 +210,7 @@
 
     {#if unifiedDiscography.length === 0}
       <p class="empty disco-empty">
-        No releases found for {stripMathDelimiters(entry.title)} yet.{#if data.can_refresh} Try refreshing metadata to fetch their discography.{/if}
+        No releases found for {data.title_plain} yet.{#if data.can_refresh} Try refreshing metadata to fetch their discography.{/if}
       </p>
     {:else}
       {#if discogTypeCounts.length > 1}
@@ -246,7 +248,7 @@
             {@render libraryDiscoCard(item.child, item.release_type, item.tier, true)}
           {:else if item.external}
             {@const album = item.external}
-            {@const cleanAlbumTitle = stripMathDelimiters(album.title)}
+            {@const cleanAlbumTitle = item.displayTitle}
             {@const isAdding = Boolean(addingKeys[item.key])}
             {@const typeLbl = releaseTypeLabel(item.release_type)}
             <li class="disco-card is-external">

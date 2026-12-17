@@ -11,7 +11,6 @@
     ALL_SEARCHABLE_KINDS,
     entryKindLabel,
     parseCsvList,
-    stripMathDelimiters,
   } from '../lib/utils/format';
   import DrawSleeve from '../components/DrawSleeve.svelte';
   import Pagination from '../components/Pagination.svelte';
@@ -106,7 +105,7 @@
     const q = localFilter.trim().toLowerCase();
     if (!q || q === qParam.trim().toLowerCase()) return data.view.rows;
     return data.view.rows.filter((r) =>
-      `${r.entry.title} ${stripMathDelimiters(r.entry.title)} ${r.entry.creators.map((c) => stripMathDelimiters(c)).join(' ')} ${r.entry.release_year ?? ''}`
+      `${r.entry.title} ${data?.title_plain[r.entry.id] ?? ''} ${r.entry.creators.join(' ')} ${r.entry.release_year ?? ''}`
         .toLowerCase()
         .includes(q),
     );
@@ -210,7 +209,7 @@
       addTitle = '';
       addCreators = '';
       addYear = '';
-      const cleanEntryTitle = stripMathDelimiters(res.entry.title);
+      const cleanEntryTitle = res.title_plain || res.entry.title;
       toast.show(
         res.linked_existing
           ? `Linked '${cleanEntryTitle}' to list`
@@ -227,7 +226,7 @@
   async function handleRemoveEntry(entryId: string, title: string): Promise<void> {
     try {
       await endpoints.catalog.removeListEntry(slug, entryId);
-      toast.show(`Removed '${stripMathDelimiters(title)}' from list`, {
+      toast.show(`Removed '${title}' from list`, {
         onUndo: async () => {
           await endpoints.catalog.addListEntry(slug, { entry_id: entryId });
           await loadDetail();
@@ -280,7 +279,7 @@
 
       <div class="list-detail-head">
         <div class="list-detail-title-group">
-          <h2>{stripMathDelimiters(col.title)}</h2>
+          <h2>{col.title}</h2>
           <span class="list-count-badge">
             {countBadgeText}
           </span>
@@ -298,7 +297,7 @@
 
       {#if col.summary || data.view.comparison_count > 0}
         <p class="lede">
-          {#if col.summary}{stripMathDelimiters(col.summary)}{/if}
+          {#if col.summary}{col.summary}{/if}
           {#if col.summary && data.view.comparison_count > 0} · {/if}
           {#if data.view.comparison_count > 0}
             {data.view.comparison_count} comparison{data.view.comparison_count === 1 ? '' : 's'}
@@ -453,6 +452,7 @@
           artistLinks={data.artist_links}
           readerItemIds={readerIds}
           titleHtml={data.title_html}
+          titlePlain={data.title_plain}
           showRemove={isEditableManual}
           onRemove={handleRemoveEntry}
         />
@@ -475,6 +475,7 @@
           tags={data.generator_tags}
           artistLinks={data.artist_links}
           titleHtml={data.title_html}
+          titlePlain={data.title_plain}
           onUpdated={loadDetail}
         />
       {/if}

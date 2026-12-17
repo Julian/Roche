@@ -8,7 +8,6 @@
     formatDuration,
     formatRemainingListeningTime,
     safeHttpHref,
-    stripMathDelimiters,
   } from '../lib/utils/format';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
@@ -301,8 +300,8 @@
       {#each audioQueue.items as item, idx (item.id)}
         {@const isLoaded = player.isItemLoaded(item.id)}
         {@const isPlaying = player.isItemPlaying(item.id)}
-        {@const plainTitle = stripMathDelimiters(item.title)}
-        {@const plainFeed = item.feed_title ? stripMathDelimiters(item.feed_title).trim() : ''}
+        {@const plainTitle = audioQueue.titlePlain[item.id] ?? item.title}
+        {@const plainFeed = item.feed_title?.trim() ?? ''}
         {@const itemTitleHtml = resolveTitleHtml(item.id)}
         {@const durLabel = itemDurationLabel(item)}
         {@const thumbUrl = safeHttpHref(item.thumbnail_url)}
@@ -362,17 +361,14 @@
             {/if}
             <span class="aq-episode-text">
               <span class="aq-episode-title">
-                <MathTitle html={itemTitleHtml} text={item.title} />
+                <MathTitle html={itemTitleHtml} text={plainTitle} />
               </span>
               <span class="aq-episode-meta">
                 {#if plainFeed}
                   <span class="aq-episode-feed-wrap">
                     <FeedFavicon
                       title={plainFeed}
-                      siteUrl={item.feed_site_url}
-                      url={item.feed_url}
-                      itemUrl={item.url}
-                      imageUrl={item.feed_thumbnail_url}
+                      candidates={audioQueue.faviconCandidates[item.id] ?? []}
                       size="sm"
                     />
                     <span class="aq-episode-feed">{plainFeed}</span>

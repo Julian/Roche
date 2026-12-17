@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { PodcastChapter } from '../lib/api/types';
   import { formatChapterTimestamp } from '../lib/utils/chapters';
-  import { safePublicHttpHref, stripMathDelimiters } from '../lib/utils/format';
+  import { safeHttpHref } from '../lib/utils/format';
 
   const COLLAPSED_LIMIT = 10;
 
@@ -68,10 +68,10 @@
     <ol class="chapters-list">
       {#each visibleChapters as chapter, idx (`${chapter.start_ms}-${idx}`)}
         {@const isActive = idx === activeIndex}
-        {@const cleanTitle = stripMathDelimiters(chapter.title)}
+        {@const cleanTitle = chapter.title}
         {@const timestamp = formatChapterTimestamp(chapter.start_ms)}
-        {@const thumbUrl = safePublicHttpHref(chapter.image_url)}
-        {@const chapterHref = safePublicHttpHref(chapter.link)}
+        {@const thumbUrl = safeHttpHref(chapter.image_url)}
+        {@const chapterHref = safeHttpHref(chapter.link)}
         {@const showThumb = Boolean(thumbUrl && !failedThumbs.has(thumbUrl))}
         {@const buttonLabel = isActive
           ? `Jump to ${timestamp}, ${cleanTitle} (${isPlaying ? 'currently playing' : 'currently paused'})`

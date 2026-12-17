@@ -13,7 +13,6 @@
     formatCommentsLabel,
     formatRelativeAge,
     safeHttpHref,
-    stripMathDelimiters,
   } from '../lib/utils/format';
   import {
     advancePaginationState,
@@ -51,8 +50,15 @@
   ] as const;
 
   let boards = $state<Board[]>([]);
+  let boardTitlePlain = $state<Record<string, string>>({});
   let selectedBoard = $state<Board | null>(null);
   let items = $state<BoardItemView[]>([]);
+  let storyTitlePlain = $state<Record<string, string>>({});
+  let storyFavicons = $state<Record<string, string[]>>({});
+
+  function displayBoardTitle(b: Board): string {
+    return boardTitlePlain[b.id] ?? b.title;
+  }
   let hiddenIds = $state<Set<string>>(new Set());
   let liveIds = $state<Set<string>>(new Set());
   let busyStoryIds = $state<Set<string>>(new Set());
@@ -102,7 +108,7 @@
     return items.filter((item) => {
       if (hiddenIds.has(item.external_id)) return false;
       if (!q) return true;
-      return `${item.title} ${stripMathDelimiters(item.title)} ${item.domain ?? ''} ${item.author ? `${item.author} ${stripMathDelimiters(item.author)}` : ''} ${item.linked_feed_title ? stripMathDelimiters(item.linked_feed_title) : ''}`
+      return `${item.title} ${storyTitlePlain[item.external_id] ?? ''} ${item.domain ?? ''} ${item.author ?? ''} ${item.linked_feed_title ?? ''}`
         .toLowerCase()
         .includes(q);
     });
@@ -209,6 +215,7 @@
       const listRes = await endpoints.boards.list(activeSignal);
       if (activeSignal.aborted) return;
       boards = listRes.boards;
+      boardTitlePlain = listRes.title_plain ?? {};
       if (boards.length === 0) {
         selectedBoard = null;
         items = [];
@@ -221,7 +228,7 @@
       editTitle = found.title;
       editOrderMode = found.order_mode;
       editPollInterval = String(found.poll_interval);
-      router.setTitle(found.title);
+      router.setTitle(displayBoardTitle(found));
 
       const urlQ = urlQParam;
       searchQuery = urlQ;
@@ -244,10 +251,14 @@
       if (activeSignal.aborted) return;
       selectedBoard = pageRes.board;
       boards = boards.map((b) => (b.id === pageRes.board.id ? pageRes.board : b));
+      boardTitlePlain = { ...boardTitlePlain, [pageRes.board.id]: pageRes.board_title_plain };
+      router.setTitle(pageRes.board_title_plain);
       items =
         viewMode === 'dismissed'
           ? pageRes.items.filter((i) => i.is_dismissed)
           : pageRes.items.filter((i) => !i.is_dismissed);
+      storyTitlePlain = pageRes.title_plain ?? {};
+      storyFavicons = pageRes.favicon_candidates ?? {};
       liveIds = pageRes.is_live_page
         ? new Set(items.map((i) => i.external_id))
         : new Set();
@@ -383,7 +394,7 @@
         title: title?.trim() || undefined,
       });
       addTitle = '';
-      toast.show(`Added board '${stripMathDelimiters(created.title)}'`);
+      toast.show(`Added board '${created.title}'`);
       router.navigate(`/boards/${encodeURIComponent(created.id)}`);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to add board.', { isError: true });
@@ -397,7 +408,7 @@
     try {
       await endpoints.boards.refresh(selectedBoard.id, { background: true });
       refresh.startPolling();
-      toast.show(`Refreshing '${stripMathDelimiters(selectedBoard.title)}'…`);
+      toast.show(`Refreshing '${displayBoardTitle(selectedBoard)}'…`);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to refresh board.', {
         isError: true,
@@ -440,7 +451,7 @@
       selectedBoard = updated;
       boards = boards.map((b) => (b.id === updated.id ? updated : b));
       closeSettings(true);
-      const cleanBoardTitle = stripMathDelimiters(updated.title);
+      const cleanBoardTitle = displayBoardTitle(updated);
       toast.show(updated.is_active ? `Resumed '${cleanBoardTitle}'` : `Paused '${cleanBoardTitle}'`);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update board.', {
@@ -453,7 +464,7 @@
 
   async function handleDeleteBoard(): Promise<void> {
     if (!selectedBoard || settingsBusy) return;
-    const cleanBoardTitle = stripMathDelimiters(selectedBoard.title);
+    const cleanBoardTitle = displayBoardTitle(selectedBoard);
     if (!window.confirm(`Delete board '${cleanBoardTitle}'?`)) return;
     settingsBusy = true;
     try {
@@ -523,6 +534,15 @@
         const rep = res.outcome.replacement_item;
         if (rep && !items.some((i) => i.external_id === rep.external_id)) {
           backfilledExtId = rep.external_id;
+          if (res.replacement_title_plain) {
+            storyTitlePlain = { ...storyTitlePlain, [rep.external_id]: res.replacement_title_plain };
+          }
+          if (res.replacement_favicon_candidates) {
+            storyFavicons = {
+              ...storyFavicons,
+              [rep.external_id]: res.replacement_favicon_candidates,
+            };
+          }
           // Insert replacement before any live rows.
           const firstLiveIdx = items.findIndex((i) => liveIds.has(i.external_id));
           if (firstLiveIdx === -1) {
@@ -547,7 +567,7 @@
         }
       }
 
-      const shortTitle = clampExcerpt(story.title, 48);
+      const shortTitle = clampExcerpt(storyTitlePlain[extId] ?? story.title, 48);
       toast.show(`Dismissed '${shortTitle}'`, {
         onUndo: async () => {
           const runUndo = async (): Promise<void> => {
@@ -614,6 +634,12 @@
       } else {
         const res = await endpoints.boards.promoteView(bId, extId, { action: 'star' });
         if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+          if (res.board_item_title_plain) {
+            storyTitlePlain = { ...storyTitlePlain, [extId]: res.board_item_title_plain };
+          }
+          if (res.board_item_favicon_candidates) {
+            storyFavicons = { ...storyFavicons, [extId]: res.board_item_favicon_candidates };
+          }
           items = items.map((i) =>
             i.external_id === extId
               ? {
@@ -650,7 +676,7 @@
     busyStoryIds = new Set([...busyStoryIds, extId]);
     items = items.map((i) => (i.external_id === extId ? { ...i, in_want_to_read: next } : i));
     try {
-      const shortTitle = clampExcerpt(story.title, 48);
+      const shortTitle = clampExcerpt(storyTitlePlain[extId] ?? story.title, 48);
       if (!next && story.linked_entry_id) {
         await removeItemFromQueue(story.linked_entry_id, { url: story.url });
         toast.show(`Removed '${shortTitle}' from Queue`, {
@@ -668,6 +694,12 @@
         const entryId = res.result.entry_id;
         const promotedItem = res.result.item;
         if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+          if (res.board_item_title_plain) {
+            storyTitlePlain = { ...storyTitlePlain, [extId]: res.board_item_title_plain };
+          }
+          if (res.board_item_favicon_candidates) {
+            storyFavicons = { ...storyFavicons, [extId]: res.board_item_favicon_candidates };
+          }
           items = items.map((i) =>
             i.external_id === extId
               ? {
@@ -784,6 +816,12 @@
       const excluded = isDismissedView ? locallyRestoredIds : hiddenIds;
       const merged = mergeAppendItems(items, pageRes.items, (i) => i.external_id, excluded);
       items = merged.items;
+      if (pageRes.title_plain) {
+        storyTitlePlain = { ...storyTitlePlain, ...pageRes.title_plain };
+      }
+      if (pageRes.favicon_candidates) {
+        storyFavicons = { ...storyFavicons, ...pageRes.favicon_candidates };
+      }
       if (pageRes.is_live_page) {
         const nextLive = new Set(liveIds);
         for (const item of merged.fresh) nextLive.add(item.external_id);
@@ -944,7 +982,7 @@
                 class:is-active={b.id === selectedBoard.id}
                 aria-current={b.id === selectedBoard.id ? 'page' : undefined}
               >
-                <span class="sidebar-label">{stripMathDelimiters(b.title)}</span>
+                <span class="sidebar-label">{displayBoardTitle(b)}</span>
                 <span class="sidebar-count">
                   {!b.is_active ? 'Paused' : Math.max(0, b.visible_count)}
                 </span>
@@ -993,7 +1031,7 @@
       </div>
     </aside>
 
-    <section class="boards-main" aria-label={`${stripMathDelimiters(selectedBoard.title)} stories`}>
+    <section class="boards-main" aria-label={`${displayBoardTitle(selectedBoard)} stories`}>
       <div class="boards-mobile-controls">
         <div class="boards-mobile-bar">
           {#if boards.length > 1}
@@ -1007,7 +1045,7 @@
               }}
             >
               {#each boards as b (b.id)}
-                <option value={b.id}>{stripMathDelimiters(b.title)} ({Math.max(0, b.visible_count)})</option>
+                <option value={b.id}>{displayBoardTitle(b)} ({Math.max(0, b.visible_count)})</option>
               {/each}
             </select>
           {/if}
@@ -1045,7 +1083,7 @@
 
       <div class="board-toolbar">
         <div class="board-toolbar-title">
-          <h2>{stripMathDelimiters(selectedBoard.title)}</h2>
+          <h2>{displayBoardTitle(selectedBoard)}</h2>
           <span class="badge">{sourceBadgeLabel(selectedBoard)}</span>
           {#if selectedBoard.snapshot_fetched_at}
             <time class="text-faint board-freshness" datetime={selectedBoard.snapshot_fetched_at}>
@@ -1202,11 +1240,9 @@
       {:else}
         <ol id="roche-board-list" class="board-list">
           {#each visibleItems as story, idx (story.external_id)}
-            {@const plainTitle = stripMathDelimiters(story.title)}
-            {@const linkedFeedLabel = story.linked_feed_title
-              ? stripMathDelimiters(story.linked_feed_title).trim()
-              : ''}
-            {@const cleanAuthor = story.author ? stripMathDelimiters(story.author).trim() : ''}
+            {@const plainTitle = storyTitlePlain[story.external_id] ?? story.title}
+            {@const linkedFeedLabel = story.linked_feed_title?.trim() ?? ''}
+            {@const cleanAuthor = story.author?.trim() ?? ''}
             {@const readerHref = storyReaderHref(story, selectedBoard.id)}
             {@const discHref = safeHttpHref(story.discussion_url)}
             {@const isLive = liveIds.has(story.external_id)}
@@ -1244,7 +1280,7 @@
                     href={readerHref}
                     onclick={() => markFeedBackedStorySeen(story, story.board_id)}
                   >
-                    <MathTitle html={story.title_html} text={story.title} />
+                    <MathTitle html={story.title_html} text={plainTitle} />
                   </a>
                   <button
                     type="button"
@@ -1269,10 +1305,7 @@
                     >
                       <FeedFavicon
                         title={linkedFeedLabel || story.domain || 'Feed'}
-                        siteUrl={story.linked_feed_site_url}
-                        url={story.linked_feed_url ?? story.url}
-                        itemUrl={story.url}
-                        imageUrl={story.linked_feed_thumbnail_url}
+                        candidates={storyFavicons[story.external_id] ?? []}
                         size="sm"
                       />
                       <span class="board-feed-pill-label">{linkedFeedLabel || 'In Feed'}</span>

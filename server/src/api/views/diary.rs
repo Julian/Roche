@@ -4,11 +4,19 @@ use std::{
 };
 
 use axum::{Json, extract::State, http::StatusCode};
+use roche_core::math::strip_inline_math_delimiters;
 use serde::{Deserialize, Serialize};
 
-use super::{LIST_PAGE_SIZE, ViewHydrationInput};
+use super::{
+    LIST_PAGE_SIZE, ViewHydrationInput, resolve_item_favicon_candidates,
+    resolve_web_favicon_candidates, sanitize_catalog_creators, sanitize_collection_plain_fields,
+    sanitize_in_progress_plain_fields, sanitize_opt_plain,
+};
 use crate::{
-    api::error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery},
+    api::{
+        error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery},
+        http_auth::RequestSecurityContext,
+    },
     db::{CatalogEntry, CollectionSummary, ConsumptionLogView, DiaryKindFilter, DiaryQuery},
     domain::{CollectionRole, ConsumptionStatus, EntryKind},
     service::{
@@ -50,6 +58,7 @@ pub(in crate::api) struct DiaryPagePayload {
     #[cfg_attr(test, ts(type = "Record<string, TierLetter>"))]
     diary_tiers: HashMap<String, char>,
     title_html: HashMap<String, String>,
+    title_plain: HashMap<String, String>,
 }
 
 pub(in crate::api) async fn diary_page_get(
@@ -89,7 +98,7 @@ pub(in crate::api) async fn diary_page_get(
     let page_num = q.page.unwrap_or(1).clamp(1, total_pages);
     let offset = (page_num - 1) * DIARY_PAGE_SIZE;
 
-    let entries =
+    let mut entries =
         repo.list_diary(DiaryQuery { limit: DIARY_PAGE_SIZE, offset, ..base_query }).await?;
 
     let cadence_year = q.year.or_else(|| year_counts_map.keys().next_back().copied());
@@ -117,6 +126,9 @@ pub(in crate::api) async fn diary_page_get(
     let catalog_entries: Vec<CatalogEntry> = entries.iter().map(|e| e.entry.clone()).collect();
     let (meta, diary_tiers) =
         tokio::join!(hydration.hydrate(&service), catalog.load_tiers_for_entries(&catalog_entries));
+    for entry in &mut entries {
+        sanitize_catalog_creators(&mut entry.entry);
+    }
 
     Ok(Json(DiaryPagePayload {
         entries,
@@ -132,6 +144,7 @@ pub(in crate::api) async fn diary_page_get(
         artist_links: meta.artist_links,
         diary_tiers,
         title_html: meta.title_html,
+        title_plain: meta.title_plain,
     }))
 }
 
@@ -150,11 +163,14 @@ pub(in crate::api) struct QueuesPayload {
     artist_links: HashMap<String, String>,
     reader_item_ids: HashSet<String>,
     title_html: HashMap<String, String>,
+    title_plain: HashMap<String, String>,
+    favicon_candidates: HashMap<String, Vec<String>>,
     entry_durations: HashMap<String, i64>,
 }
 
 pub(in crate::api) async fn queues_get(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemQuery(q): ProblemQuery<QueuesQuery>,
 ) -> Result<Json<QueuesPayload>, ApiError> {
     let sort = WantQueueSort::parse_optional(q.sort.as_deref());
@@ -163,7 +179,7 @@ pub(in crate::api) async fn queues_get(
     let (collections_res, in_progress_res) =
         tokio::join!(repo.list_collections(true, false), service.list_in_progress(Some(100)));
     let collections = collections_res?;
-    let in_progress = in_progress_res?;
+    let mut in_progress = in_progress_res?;
     let mut want_cols: Vec<CollectionSummary> = collections
         .into_iter()
         .filter(|c| c.role == CollectionRole::Want && c.member_count > 0)
@@ -176,7 +192,7 @@ pub(in crate::api) async fn queues_get(
         catalog.load_want_queues_overview(&want_cols, LIST_PAGE_SIZE, sort),
         repo.want_entry_ids_in(&in_progress_ids),
     );
-    let (queues, mut total_items) = queues_res?;
+    let (mut queues, mut total_items) = queues_res?;
     let in_progress_in_want = in_progress_in_want_res?;
     let in_progress_only_count =
         in_progress.iter().filter(|row| !in_progress_in_want.contains(row.entry_id())).count();
@@ -200,6 +216,33 @@ pub(in crate::api) async fn queues_get(
     );
     let entry_durations = entry_durations_res?;
 
+    let mut favicon_candidates = HashMap::new();
+    for row in &mut in_progress {
+        if let InProgressRow::Item { item, .. } = row {
+            favicon_candidates
+                .entry(item.id.clone())
+                .or_insert_with(|| resolve_item_favicon_candidates(item, sec.forwarded_https));
+        }
+        sanitize_in_progress_plain_fields(row);
+    }
+    for q in &mut queues {
+        sanitize_collection_plain_fields(&mut q.collection);
+        for r in &mut q.rows {
+            if r.entry.url.is_some() {
+                favicon_candidates.entry(r.entry.id.clone()).or_insert_with(|| {
+                    resolve_web_favicon_candidates(
+                        None,
+                        None,
+                        r.entry.url.as_deref(),
+                        None,
+                        sec.forwarded_https,
+                    )
+                });
+            }
+            sanitize_catalog_creators(&mut r.entry);
+        }
+    }
+
     Ok(Json(QueuesPayload {
         in_progress,
         queues,
@@ -207,16 +250,29 @@ pub(in crate::api) async fn queues_get(
         artist_links: meta.artist_links,
         reader_item_ids: meta.reader_item_ids,
         title_html: meta.title_html,
+        title_plain: meta.title_plain,
+        favicon_candidates,
         entry_durations,
     }))
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "QuickLogResponse"))]
+pub(in crate::api) struct QuickLogApiResponse {
+    #[serde(flatten)]
+    outcome: QuickLogOutcome,
+    title_plain: String,
 }
 
 pub(in crate::api) async fn quick_log_post(
     State(service): State<Arc<RocheService>>,
     ProblemJson(req): ProblemJson<QuickLogInput>,
-) -> Result<(StatusCode, Json<QuickLogOutcome>), ApiError> {
-    let outcome = service.catalog().quick_log_entry(req).await?;
-    Ok((StatusCode::CREATED, Json(outcome)))
+) -> Result<(StatusCode, Json<QuickLogApiResponse>), ApiError> {
+    let mut outcome = service.catalog().quick_log_entry(req).await?;
+    let title_plain = strip_inline_math_delimiters(&outcome.entry.title);
+    sanitize_opt_plain(&mut outcome.queue_title);
+    sanitize_catalog_creators(&mut outcome.entry);
+    Ok((StatusCode::CREATED, Json(QuickLogApiResponse { outcome, title_plain })))
 }
 
 #[derive(Debug, Default, Deserialize)]

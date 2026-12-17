@@ -574,12 +574,9 @@ describe('video and YouTube utilities', () => {
     ).toBe('https://cdn.example.com/fallback.mp4');
 
     expect(resolveDirectVideoUrl({ video_url: 'javascript:alert(1)' })).toBeNull();
+    expect(resolveDirectVideoUrl({ video_url: 'data:text/html,<script>alert(1)</script>' })).toBeNull();
     expect(resolveDirectVideoUrl({ video_url: 'https://roche.local/video.mp4' })).toBeNull();
-    expect(resolveDirectVideoUrl({ video_url: 'http://127.0.0.1:8080/video.mp4' })).toBeNull();
-    expect(resolveDirectVideoUrl({ video_url: 'http://10.0.0.5/video.mp4' })).toBeNull();
-    expect(resolveDirectVideoUrl({ video_url: 'http://169.254.169.254/latest' })).toBeNull();
     expect(resolveDirectVideoUrl({ video_url: 'https://user:pass@cdn.example.com/ep.mp4' })).toBeNull();
-    expect(resolveDirectVideoUrl({ video_url: 'https://box.tail1234.ts.net/ep.mp4' })).toBeNull();
     expect(resolveDirectVideoUrl(null)).toBeNull();
   });
 });

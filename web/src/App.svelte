@@ -10,7 +10,7 @@
   import { modals } from './lib/stores/modals.svelte';
   import { pageSearch } from './lib/stores/pageSearch.svelte';
   import { smartTube } from './lib/stores/smarttube.svelte';
-  import { safeLocalReturnTo } from './lib/utils/format';
+  import { safeLocalReturnTo } from './lib/returnTo';
   import { hasOpenAutoPopover } from './lib/utils/popover';
 
   import Masthead from './components/Masthead.svelte';

@@ -4,7 +4,7 @@
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
-  import { formatRemainingListeningTime, stripMathDelimiters } from '../lib/utils/format';
+  import { formatRemainingListeningTime } from '../lib/utils/format';
   import { formatSpeedDisplay, formatTrimClock } from '../lib/utils/playbackTrim';
   import { hidePopoverSafely } from '../lib/utils/popover';
   import AudioQueueList from './AudioQueueList.svelte';
@@ -38,11 +38,9 @@
       : null,
   );
   let plainTrackTitle = $derived(
-    player.track ? stripMathDelimiters(player.track.title) : '',
+    player.track ? (audioQueue.titlePlain[player.track.itemId] ?? player.track.title) : '',
   );
-  let plainTrackFeed = $derived(
-    player.track?.feed ? stripMathDelimiters(player.track.feed).trim() : '',
-  );
+  let plainTrackFeed = $derived(player.track?.feed?.trim() ?? '');
   let isCastingAudio = $derived(chromecast.isConnected && player.track !== null);
   let castDuration = $derived(
     player.track && player.track.duration > 0
@@ -156,7 +154,7 @@
     <div class="player-meta">
       <div class="player-title" title={plainTrackTitle}>
         {#if player.track}
-          <MathTitle html={trackTitleHtml} text={player.track.title} />
+          <MathTitle html={trackTitleHtml} text={plainTrackTitle} />
         {/if}
       </div>
       {#if player.errorMessage}

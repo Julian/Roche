@@ -32,6 +32,7 @@ export async function toggleItemStar(
 export async function toggleItemQueue(
   item: Item,
   callbacks: {
+    titlePlain?: string;
     onOptimistic?: (next: boolean) => void;
     onChanged?: (next: boolean) => void;
     onRevert?: (prev: boolean) => void;
@@ -42,7 +43,7 @@ export async function toggleItemQueue(
   const isVideo = isVideoItem(item);
   callbacks.onOptimistic?.(next);
   try {
-    const shortTitle = clampExcerpt(item.title, 48);
+    const shortTitle = clampExcerpt(callbacks.titlePlain ?? item.title, 48);
     if (next) {
       await addItemToQueue(item.id, item);
       toast.show(
@@ -79,12 +80,13 @@ export async function toggleItemQueue(
 export async function dismissItem(
   item: Pick<Item, 'id' | 'title'>,
   callbacks: {
+    titlePlain?: string;
     onRemoved?: () => void;
     onRestored?: () => void;
   } = {},
 ): Promise<boolean> {
   try {
-    const shortTitle = clampExcerpt(item.title, 48);
+    const shortTitle = clampExcerpt(callbacks.titlePlain ?? item.title, 48);
     await endpoints.items.dismiss(item.id);
     audioQueue.pruneLocal(item.id);
     callbacks.onRemoved?.();
@@ -124,6 +126,7 @@ export async function restoreItem(
 export async function finishItem(
   item: Item,
   callbacks: {
+    titlePlain?: string;
     queueMode?: boolean;
     onFinished?: () => void;
     onFinishedRankTarget?: (target: FinishedRowTarget | null) => void;
@@ -133,7 +136,7 @@ export async function finishItem(
 ): Promise<boolean> {
   const isVideo = isVideoItem(item);
   try {
-    const shortTitle = clampExcerpt(item.title, 48);
+    const shortTitle = clampExcerpt(callbacks.titlePlain ?? item.title, 48);
     const res = await endpoints.items.finish(item.id, {});
     audioQueue.pruneLocal(item.id);
     callbacks.onFinished?.();

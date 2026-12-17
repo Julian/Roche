@@ -7,16 +7,15 @@
   import { modals } from '../lib/stores/modals.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { safeHttpHref, stripMathDelimiters } from '../lib/utils/format';
+  import { safeHttpHref } from '../lib/utils/format';
   import { hasOpenAutoPopover } from '../lib/utils/popover';
   import {
     MAX_K_DEFAULT,
     MIN_K,
     activeCardCount,
-    appendCoveredSignature,
     canMoveDown,
     canMoveUp,
-    clusterSignature,
+    computeSkipCoveredForActiveCluster,
     createRankState,
     dropCardOnTarget,
     excludeCard,
@@ -26,7 +25,6 @@
     isTiedWithAbove,
     jumpCardToSlot,
     manualExcludedIds,
-    mergeExcludedTokens,
     moveCardDown,
     moveCardUp,
     rankNumbersForBuckets,
@@ -58,6 +56,11 @@
   let busy = $derived(submitting || undoing || loading);
   let errorMsg = $state<string | null>(null);
   let loadController: AbortController | null = null;
+  let pendingTransition: {
+    addCovered?: string;
+    roundExcluded?: string;
+    activeIds?: string;
+  } | null = null;
   let unmounted = false;
 
   // Drag state
@@ -99,9 +102,24 @@
     return opts;
   });
 
-  let skipCoveredValue = $derived(
-    appendCoveredSignature(coveredParam, clusterSignature(flattenBuckets(board.buckets))),
-  );
+  let activeCovered = $derived(data?.covered ?? coveredParam);
+  let activeExcluded = $derived(data?.excluded ?? excludedParam);
+  let skipCoveredValue = $derived.by(() => {
+    if (!data) return '';
+    return computeSkipCoveredForActiveCluster(
+      activeCovered,
+      flattenBuckets(board.buckets),
+      data.skip_covered,
+      data.cluster.map((c) => c.id),
+    );
+  });
+
+  let syncedCanonical: {
+    navVersion: number;
+    dataRevision: number;
+    slug: string;
+    search: string;
+  } | null = null;
 
   function writeRankKCookie(k: number): void {
     const clamped = Math.max(MIN_K, Math.min(MAX_K_DEFAULT, k));
@@ -118,8 +136,8 @@
       max_rounds: maxRoundsParam || undefined,
       done: doneParam ? true : undefined,
       random: randomParam || undefined,
-      covered: coveredParam || undefined,
-      excluded: excludedParam || undefined,
+      covered: activeCovered || undefined,
+      excluded: activeExcluded || undefined,
       k: kParam || undefined,
       undo_comp: undefined,
       undo_excluded: undefined,
@@ -129,9 +147,36 @@
     return `/rank/${encodeURIComponent(slug)}${qs}`;
   }
 
+  function syncCanonicalSessionUrl(covered: string, excluded: string): void {
+    const params = new URLSearchParams(router.search);
+    if (covered) {
+      params.set('covered', covered);
+    } else {
+      params.delete('covered');
+    }
+    if (excluded) {
+      params.set('excluded', excluded);
+    } else {
+      params.delete('excluded');
+    }
+    const q = params.toString();
+    const nextSearch = q ? `?${q}` : '';
+    if (nextSearch !== router.search) {
+      syncedCanonical = {
+        navVersion: router.navVersion,
+        dataRevision: refresh.dataRevision,
+        slug,
+        search: nextSearch,
+      };
+      router.replaceSearch(params);
+    }
+  }
+
   async function loadSession(signal: AbortSignal): Promise<void> {
     loading = true;
     errorMsg = null;
+    const transition = pendingTransition;
+    pendingTransition = null;
     try {
       const payload = await endpoints.catalog.rankSession(
         slug,
@@ -145,12 +190,18 @@
           random: randomParam || undefined,
           covered: coveredParam || undefined,
           excluded: excludedParam || undefined,
+          add_covered: transition?.addCovered,
+          round_excluded: transition?.roundExcluded,
+          active_ids: transition?.activeIds,
           k: kParam || undefined,
         },
         signal,
       );
       if (signal.aborted) return;
       data = payload;
+      if (transition) {
+        syncCanonicalSessionUrl(payload.covered, payload.excluded);
+      }
       board = createRankState(
         payload.cluster.map((c) => c.id),
         payload.priority_ids,
@@ -171,9 +222,10 @@
   }
 
   $effect(() => {
-    void router.navVersion;
-    void refresh.dataRevision;
-    void slug;
+    const navVer = router.navVersion;
+    const dataRev = refresh.dataRevision;
+    const curSlug = slug;
+    const curSearch = router.search;
     void wantParam;
     void focusParam;
     void roundParam;
@@ -184,6 +236,18 @@
     void coveredParam;
     void excludedParam;
     void kParam;
+    if (
+      syncedCanonical &&
+      !pendingTransition &&
+      syncedCanonical.navVersion === navVer &&
+      syncedCanonical.dataRevision === dataRev &&
+      syncedCanonical.slug === curSlug &&
+      syncedCanonical.search === curSearch
+    ) {
+      syncedCanonical = null;
+      return;
+    }
+    syncedCanonical = null;
     loadController?.abort();
     const controller = new AbortController();
     loadController = controller;
@@ -272,15 +336,17 @@
     if (clamped <= loadedMaxK) {
       board = resizeClusterInMemory(board, clamped);
     } else {
-      const mergedExcluded = mergeExcludedTokens(
-        excludedParam,
-        manualExcludedIds(board),
-        flattenBuckets(board.buckets),
-      );
+      const manualExcluded = manualExcludedIds(board);
+      const activeIds = flattenBuckets(board.buckets);
+      if (manualExcluded.length > 0 || activeIds.length > 0) {
+        pendingTransition = {
+          roundExcluded: manualExcluded.length > 0 ? manualExcluded.join(',') : undefined,
+          activeIds: activeIds.length > 0 ? activeIds.join(',') : undefined,
+        };
+      }
       navigateAndLoad(
         buildRankUrl({
           k: clamped,
-          excluded: mergedExcluded || undefined,
         }),
       );
     }
@@ -293,8 +359,8 @@
     submitting = true;
     try {
       const kToPersist = activeCount;
-      const prevCovered = coveredParam;
-      const prevExcluded = excludedParam;
+      const prevCovered = activeCovered;
+      const prevExcluded = activeExcluded;
       writeRankKCookie(kToPersist);
       const res = await endpoints.catalog.submitRank(slug, {
         ordering: board.buckets,
@@ -339,16 +405,26 @@
   function handleSkip(e?: Event): void {
     e?.preventDefault();
     if (!data || errorMsg || busy) return;
-    const mergedExcluded = mergeExcludedTokens(
-      excludedParam,
-      manualExcludedIds(board),
-      flattenBuckets(board.buckets),
-    );
+    const manualExcluded = manualExcludedIds(board);
+    const activeIds = flattenBuckets(board.buckets);
+    if (board.excluded.size > 0 || activeExcluded) {
+      pendingTransition = {
+        addCovered: activeIds.join(','),
+        roundExcluded: manualExcluded.length > 0 ? manualExcluded.join(',') : undefined,
+        activeIds: activeIds.join(','),
+      };
+      navigateAndLoad(
+        buildRankUrl({
+          skip: data.skip + 1,
+        }),
+      );
+      return;
+    }
     navigateAndLoad(
       buildRankUrl({
         skip: data.skip + 1,
-        covered: skipCoveredValue || undefined,
-        excluded: mergedExcluded || undefined,
+        covered: data.skip_covered || undefined,
+        excluded: data.excluded || undefined,
       }),
     );
   }
@@ -379,10 +455,10 @@
           ? undefined
           : undoExcludedParam !== null
             ? undoExcludedParam || undefined
-            : excludedParam || undefined;
+            : activeExcluded || undefined;
       const restoredCovered = savedPrev
         ? savedPrev.prevCovered || undefined
-        : coveredParam || undefined;
+        : activeCovered || undefined;
 
       navigateAndLoad(
         buildRankUrl({
@@ -531,7 +607,7 @@
   <p class="empty">Loading ranking session…</p>
 {:else if data}
   {@const listSlug = data.collection.slug ?? slug}
-  {@const collectionTitle = stripMathDelimiters(data.collection.title)}
+  {@const collectionTitle = data.collection.title}
   <nav class="rank-crumb" aria-label="Breadcrumb">
     {#if data.want}
       <a href="/queue">Queue</a> <span aria-hidden="true">/</span> <span>{collectionTitle}</span>
@@ -575,7 +651,10 @@
       {#if data.focus_row}
         <div class="album-kicker">Placement Settled</div>
         <h3 class="settled-title">
-          <MathTitle html={data.title_html[data.focus_row.entry.id]} text={data.focus_row.entry.title} />
+          <MathTitle
+            html={data.title_html[data.focus_row.entry.id]}
+            text={data.title_plain[data.focus_row.entry.id] ?? data.focus_row.entry.title}
+          />
         </h3>
         <p class="lede mb-md">
           Settled at <strong>#{data.focus_row.rank}</strong> of {data.total_rows}
@@ -668,7 +747,7 @@
               {#each bucket as cardId (cardId)}
                 {@const entry = entriesById.get(cardId)}
                 {#if entry}
-                  {@const plainTitle = stripMathDelimiters(entry.title)}
+                  {@const plainTitle = data.title_plain[entry.id] ?? entry.title}
                   {@const rankNum = rankNums.get(cardId) ?? bIdx + 1}
                   {@const tied = isCardTied(board.buckets, cardId)}
                   {@const tiedWithAbove = isTiedWithAbove(board.buckets, cardId)}
@@ -718,7 +797,10 @@
                     <div class="rank-card-body">
                       <div class="rank-card-title">
                         <a href={`/entries/${encodeURIComponent(entry.id)}`} target="_blank" rel="noopener">
-                          <MathTitle html={data.title_html[entry.id]} text={entry.title} />
+                          <MathTitle
+                            html={data.title_html[entry.id]}
+                            text={data.title_plain[entry.id] ?? entry.title}
+                          />
                         </a>
                         {#if cardId === board.focusId}
                           <span class="badge">Focus</span>
@@ -829,7 +911,7 @@
                   disabled={busy}
                   onclick={() => handleRestore(exId)}
                 >
-                  + {stripMathDelimiters(exEntry.title)}
+                  + {data.title_plain[exEntry.id] ?? exEntry.title}
                 </button>
               {/if}
             {/each}

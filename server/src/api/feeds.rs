@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     Json,
@@ -8,8 +8,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures_util::StreamExt as _;
-use roche_core::feeds::{
-    AntennaPodImportReport, MAX_ANTENNAPOD_DB_BYTES, validate_antennapod_db_header,
+use roche_core::{
+    feeds::{AntennaPodImportReport, MAX_ANTENNAPOD_DB_BYTES, validate_antennapod_db_header},
+    math::strip_inline_math_delimiters,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt as _;
@@ -17,6 +18,8 @@ use tokio::io::AsyncWriteExt as _;
 use super::{
     BackgroundQuery,
     error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery, ProblemString},
+    http_auth::RequestSecurityContext,
+    views::resolve_feed_favicon_candidates,
 };
 use crate::{
     db::Feed,
@@ -51,6 +54,8 @@ pub(super) struct CreateFeedRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct FeedsListResponse {
     feeds: Vec<Feed>,
+    title_plain: HashMap<String, String>,
+    favicon_candidates: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -90,9 +95,18 @@ pub(super) struct BackfillFeedRequest {
 
 pub(super) async fn feeds_list(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
 ) -> Result<Json<FeedsListResponse>, ApiError> {
     let feeds = service.feeds().list().await?;
-    Ok(Json(FeedsListResponse { feeds }))
+    let title_plain = feeds
+        .iter()
+        .filter_map(|f| f.title.as_deref().map(|t| (f.id.clone(), strip_inline_math_delimiters(t))))
+        .collect();
+    let favicon_candidates = feeds
+        .iter()
+        .map(|f| (f.id.clone(), resolve_feed_favicon_candidates(f, sec.forwarded_https)))
+        .collect();
+    Ok(Json(FeedsListResponse { feeds, title_plain, favicon_candidates }))
 }
 
 pub(super) async fn feeds_create(
@@ -302,4 +316,83 @@ pub(super) async fn export_feeds_opml(
         xml,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use serde_json::Value;
+    use tower::ServiceExt as _;
+    use url::Url;
+
+    use crate::{
+        api::ApiRoutes,
+        db::{Db, FeedType},
+        ingest::FeedFetcher,
+        service::create_device_token,
+    };
+
+    #[derive(Clone)]
+    struct DummyFeedsFetcher;
+
+    impl FeedFetcher for DummyFeedsFetcher {
+        fn fetch_feed(
+            &self,
+            _url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+            std::future::ready(Err(anyhow::anyhow!("unused")))
+        }
+    }
+
+    #[tokio::test]
+    async fn feeds_list_preserves_raw_feed_title_and_emits_title_plain_sidecar() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "feeds-sidecar-test", 32).await.expect("create token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, DummyFeedsFetcher);
+
+        let raw_title = "Notes on $O(n)$ &amp; ML";
+        let feed_url = Url::parse("https://math.example.com/rss.xml").expect("parse url");
+        let feed = db
+            .feeds()
+            .create(FeedType::Rss, &feed_url, Some(raw_title), None)
+            .await
+            .expect("create feed");
+        let raw_dollar_title = "$uicideboy$ News";
+        let dollar_url = Url::parse("https://music.example.com/rss.xml").expect("parse url");
+        let dollar_feed = db
+            .feeds()
+            .create(FeedType::Rss, &dollar_url, Some(raw_dollar_title), None)
+            .await
+            .expect("create dollar feed");
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/feeds")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("build req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let json: Value = serde_json::from_slice(
+            &to_bytes(resp.into_body(), usize::MAX).await.expect("read body"),
+        )
+        .expect("parse json");
+
+        let feeds = json["feeds"].as_array().expect("feeds array");
+        let find_title =
+            |id: &str| feeds.iter().find(|f| f["id"] == id).and_then(|f| f["title"].as_str());
+        assert_eq!(find_title(&feed.id), Some(raw_title));
+        assert_eq!(find_title(&dollar_feed.id), Some(raw_dollar_title));
+        assert_eq!(json["title_plain"][&feed.id], "Notes on O(n) & ML");
+        assert_eq!(json["title_plain"][&dollar_feed.id], "uicideboy News");
+    }
 }
