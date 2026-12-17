@@ -1762,7 +1762,9 @@ impl ActiveCapture {
         if self.open_tags.len() < MAX_CAPTURE_NESTING_DEPTH {
             self.open_tags.push(local.to_owned());
         }
-        if matches!(self.mode, CaptureMode::PlainText) && is_block_or_break_tag(local) {
+        if matches!(self.mode, CaptureMode::PlainText)
+            && crate::html::policy::is_block_or_break_tag_ignore_ascii_case(local)
+        {
             self.append_boundary_space();
         }
         if (self.is_xhtml_mode() || matches!(self.mode, CaptureMode::RawHtml))
@@ -1785,7 +1787,9 @@ impl ActiveCapture {
             return;
         }
 
-        if matches!(self.mode, CaptureMode::PlainText) && is_block_or_break_tag(local) {
+        if matches!(self.mode, CaptureMode::PlainText)
+            && crate::html::policy::is_block_or_break_tag_ignore_ascii_case(local)
+        {
             self.append_boundary_space();
         }
         if (self.is_xhtml_mode() || matches!(self.mode, CaptureMode::RawHtml))
@@ -1819,7 +1823,9 @@ impl ActiveCapture {
                 self.skipped_xhtml_div = false;
                 continue;
             }
-            if matches!(self.mode, CaptureMode::PlainText) && is_block_or_break_tag(&popped) {
+            if matches!(self.mode, CaptureMode::PlainText)
+                && crate::html::policy::is_block_or_break_tag_ignore_ascii_case(&popped)
+            {
                 self.append_boundary_space();
             }
             if (self.is_xhtml_mode() || matches!(self.mode, CaptureMode::RawHtml))
@@ -2040,38 +2046,6 @@ fn atom_text_capture_mode(tag: &BytesStart<'_>) -> CaptureMode {
     } else {
         CaptureMode::PlainText
     }
-}
-
-fn is_block_or_break_tag(local: &str) -> bool {
-    matches!(
-        local.to_ascii_lowercase().as_str(),
-        "br" | "hr"
-            | "p"
-            | "div"
-            | "h1"
-            | "h2"
-            | "h3"
-            | "h4"
-            | "h5"
-            | "h6"
-            | "li"
-            | "ul"
-            | "ol"
-            | "blockquote"
-            | "pre"
-            | "table"
-            | "tr"
-            | "td"
-            | "th"
-            | "dt"
-            | "dd"
-            | "section"
-            | "article"
-            | "header"
-            | "footer"
-            | "figure"
-            | "figcaption"
-    )
 }
 
 fn atom_html_capture_mode(tag: &BytesStart<'_>) -> CaptureMode {

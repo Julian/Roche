@@ -15,25 +15,28 @@ use roche_core::{
         external_identifier_url_for_kind, sanitize_youtube_music_token,
         strip_youtube_playlist_prefix, validate_branded_https_url_for_scheme,
     },
-    feeds::is_valid_favicon_response,
+    feeds::{
+        is_feed_proxy_host, is_svg_favicon_url, is_valid_favicon_response,
+        resolve_and_validate_favicon_url, resolve_fallback_favicon_url, resolve_favicon_candidates,
+        resolve_origin_favicon_url, upgrade_http_default_port_to_https,
+    },
     identity::{canonicalize_sync_url, canonicalize_url_match_key},
     media_urls::{
         canonical_arxiv_abstract_url, canonicalize_youtube_web_url,
         extract_all_image_urls_from_html, extract_arxiv_id, extract_first_image_url_from_html,
         extract_youtube_channel_path_id, extract_youtube_feed_channel_id,
         extract_youtube_playlist_id_lenient, extract_youtube_video_id, is_arxiv_host,
-        is_direct_audio_url, is_direct_video_url, is_valid_arxiv_id, is_valid_youtube_channel_id,
-        is_valid_youtube_handle, is_valid_youtube_playlist_id, is_youtube_any_host,
-        is_youtube_channel_or_feed, is_youtube_feed_url,
+        is_direct_audio_url, is_direct_video_url, is_emoji_image_url, is_non_thumbnail_url,
+        is_valid_arxiv_id, is_valid_youtube_channel_id, is_valid_youtube_handle,
+        is_valid_youtube_playlist_id, is_youtube_any_host, is_youtube_channel_or_feed,
+        is_youtube_feed_url, resolve_article_image_url,
     },
     url_guard::{
-        extract_clean_domain, extract_query_param, is_allowed_public_port, is_emoji_image_url,
-        is_feed_proxy_host, is_global_ip, is_local_pdf_url, is_loopback_host, is_non_thumbnail_url,
-        is_public_host, is_svg_favicon_url, is_syncable_item_url, is_syncable_public_url,
-        is_syncable_tombstone, is_tailnet_only_host, is_tailscale_cgnat_ipv4,
-        is_tailscale_host_or_ip, is_tailscale_ip_bytes, is_tailscale_ula_bytes, parse_public_url,
-        resolve_and_validate_favicon_url, resolve_article_image_url, resolve_fallback_favicon_url,
-        resolve_favicon_candidates, resolve_origin_favicon_url, upgrade_http_default_port_to_https,
+        extract_clean_domain, extract_query_param, is_allowed_public_port, is_global_ip,
+        is_local_pdf_url, is_loopback_host, is_public_host, is_syncable_item_url,
+        is_syncable_public_url, is_syncable_tombstone, is_tailnet_only_host,
+        is_tailscale_cgnat_ipv4, is_tailscale_host_or_ip, is_tailscale_ip_bytes,
+        is_tailscale_ula_bytes, parse_public_url,
     },
 };
 use url::Url;
@@ -628,6 +631,26 @@ mod tests {
             .as_deref(),
             Some("https://example.com/hero.jpg")
         );
+        // SSRF / tracking pixel / wp-smiley regression checks on Android FFI image extraction.
+        let unsafe_html = concat!(
+            r#"<img src="http://127.0.0.1/secret.png">"#,
+            r#"<img src="http://169.254.169.254/latest.jpg">"#,
+            r#"<img src="https://user:pass@cdn.example.com/creds.jpg">"#,
+            r#"<img src="https://cdn.example.com/pixel.gif" width="1" height="1">"#,
+            r#"<img class="wp-smiley" src="https://cdn.example.com/smile.png">"#,
+            r#"<img src="https://cdn.example.com/real.webp">"#,
+        );
+        assert_eq!(
+            url_extract_first_image_from_html(s(unsafe_html), Some(s("https://example.com/")))
+                .as_deref(),
+            Some("https://cdn.example.com/real.webp")
+        );
+        assert_eq!(
+            url_extract_all_images_from_html(s(unsafe_html), Some(s("https://example.com/"))),
+            vec!["https://cdn.example.com/real.webp".to_owned()]
+        );
+        assert_eq!(url_resolve_article_image(s("http://127.0.0.1/a.png"), None), None);
+        assert_eq!(url_resolve_article_image(s("https://u:p@cdn.example.com/a.png"), None), None);
 
         assert_eq!(
             external_identifier_url(s("imdb"), s("tt0079944"), Some(s("movie"))).as_deref(),

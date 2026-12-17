@@ -5,11 +5,11 @@ use std::{
 };
 
 use roche_core::{
-    feeds::extract_html_favicon_urls,
-    url_guard::{
-        bracket_ipv6_host, is_feed_proxy_host, parse_public_url, resolve_and_validate_favicon_url,
+    feeds::{
+        extract_html_favicon_urls, is_feed_proxy_host, resolve_and_validate_favicon_url,
         upgrade_http_default_port_to_https,
     },
+    url_guard::{bracket_ipv6_host, parse_public_url},
 };
 use url::Url;
 

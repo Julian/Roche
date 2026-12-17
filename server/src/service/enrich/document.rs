@@ -101,7 +101,7 @@ async fn apply_youtube_watch_html_enrichment(
         let formatted_desc = yt_meta
             .description
             .as_deref()
-            .map(HtmlSanitizer::format_plain_text_description_html)
+            .map(HtmlSanitizer::format_strict_plain_text_description_html)
             .filter(|h| !h.trim().is_empty());
         let yt_summary = formatted_desc
             .as_deref()

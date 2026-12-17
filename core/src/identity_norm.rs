@@ -49,14 +49,68 @@ pub(crate) fn is_wikipedia_host(host: &str) -> bool {
     host == "wikipedia.org" || host.ends_with(".wikipedia.org")
 }
 
-pub(crate) fn extract_spotify_web_entity_and_id(raw: &str) -> Option<(String, String)> {
-    let parsed = url::Url::parse(raw).ok()?;
-    let host_ok = parsed.host_str().is_some_and(|h| {
+/// Returns `true` for canonical `MusicBrainz` web hosts (`musicbrainz.org` and
+/// `www.musicbrainz.org`, case-insensitive, optional trailing dot).
+#[must_use]
+pub(crate) fn is_musicbrainz_host(host: Option<&str>) -> bool {
+    host.is_some_and(|h| {
+        let norm = h.trim_end_matches('.');
+        norm.eq_ignore_ascii_case("musicbrainz.org")
+            || norm.eq_ignore_ascii_case("www.musicbrainz.org")
+    })
+}
+
+/// Returns `true` for Spotify web hosts (`open.spotify.com` and `play.spotify.com`,
+/// case-insensitive, optional trailing dot).
+#[must_use]
+pub fn is_spotify_host(host: Option<&str>) -> bool {
+    host.is_some_and(|h| {
         let norm = h.trim_end_matches('.');
         norm.eq_ignore_ascii_case("open.spotify.com")
             || norm.eq_ignore_ascii_case("play.spotify.com")
-    });
-    if !host_ok {
+    })
+}
+
+/// Returns `true` when `raw` is an HTTP(S) URL pointing to a Spotify web host.
+#[must_use]
+pub fn is_spotify_web_url(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https") && is_spotify_host(parsed.host_str())
+    })
+}
+
+/// Validates a bare Spotify base-62 identifier token (15..=30 ASCII alphanumeric characters).
+#[must_use]
+pub fn is_valid_spotify_id(id: &str) -> bool {
+    (15..=30).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn validate_spotify_entity_token(raw: &str) -> Option<String> {
+    let clean = raw.split('?').next().unwrap_or(raw).trim();
+    (!clean.is_empty() && clean.len() <= 64 && clean.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| clean.to_owned())
+}
+
+/// Parses a `spotify:<entity>:<id>` or `spotify:user:<user>:playlist:<id>` URI into
+/// `(lowercase_entity, id)`.
+pub(crate) fn parse_spotify_uri_entity_and_id(raw: &str) -> Option<(String, String)> {
+    let rest = raw.strip_prefix("spotify:")?;
+    let parts: Vec<&str> = rest.split(':').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 4
+        && parts[0].eq_ignore_ascii_case("user")
+        && parts[2].eq_ignore_ascii_case("playlist")
+    {
+        return Some(("playlist".to_owned(), parts[3].to_owned()));
+    }
+    if parts.len() >= 2 {
+        return Some((parts[0].to_ascii_lowercase(), parts[1].to_owned()));
+    }
+    None
+}
+
+pub(crate) fn extract_spotify_web_entity_and_id(raw: &str) -> Option<(String, String)> {
+    let parsed = url::Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || !is_spotify_host(parsed.host_str()) {
         return None;
     }
     let segments: Vec<&str> =
@@ -69,6 +123,47 @@ pub(crate) fn extract_spotify_web_entity_and_id(raw: &str) -> Option<(String, St
     (matches!(entity.as_str(), "album" | "track" | "artist" | "episode" | "show" | "playlist")
         && !ident.is_empty())
     .then(|| (entity, ident.to_owned()))
+}
+
+/// Extracts a validated Spotify entity ID (`album`, `track`, `artist`, etc.) from an HTTP(S)
+/// Spotify web URL (`open.spotify.com` / `play.spotify.com`).
+#[must_use]
+pub fn extract_spotify_web_entity_id(raw: &str, expected_entity: &str) -> Option<String> {
+    let (entity, id) = extract_spotify_web_entity_and_id(raw.trim())?;
+    if !entity.eq_ignore_ascii_case(expected_entity) {
+        return None;
+    }
+    validate_spotify_entity_token(&id)
+}
+
+/// Extracts a validated Spotify entity ID (`album`, `track`, `artist`, etc.).
+///
+/// Accepts a `spotify:<entity>:<id>` URI, an HTTP(S) Spotify web URL, or (when `allow_bare_id`
+/// is `true`) a bare 15..=30 character alphanumeric Spotify ID.
+#[must_use]
+pub fn extract_spotify_entity_id(
+    raw: &str,
+    expected_entity: &str,
+    allow_bare_id: bool,
+) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if allow_bare_id && is_valid_spotify_id(trimmed) {
+        return Some(trimmed.to_owned());
+    }
+    if let Some(uri_rest) = trimmed.strip_prefix("spotify:") {
+        if uri_rest.split(':').count() != 2 {
+            return None;
+        }
+        let (entity, id) = parse_spotify_uri_entity_and_id(trimmed)?;
+        if !entity.eq_ignore_ascii_case(expected_entity) {
+            return None;
+        }
+        return validate_spotify_entity_token(&id);
+    }
+    extract_spotify_web_entity_id(trimmed, expected_entity)
 }
 
 /// Normalizes identifier scheme names (`"musicbrainz-release"` -> `"musicbrainz_release"`).
@@ -111,18 +206,9 @@ pub fn normalize_identifier_value(kind: EntryKind, scheme: &str, raw_value: &str
 
 #[must_use]
 pub fn normalize_spotify_identifier(kind: EntryKind, raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix("spotify:") {
-        let parts: Vec<&str> = rest.split(':').filter(|s| !s.is_empty()).collect();
-        if parts.len() >= 4
-            && parts[0].eq_ignore_ascii_case("user")
-            && parts[2].eq_ignore_ascii_case("playlist")
-        {
-            return format!("spotify:playlist:{}", parts[3]);
-        }
-        if parts.len() >= 2 {
-            return format!("spotify:{}:{}", parts[0].to_ascii_lowercase(), parts[1]);
-        }
-        return raw.to_owned();
+    if raw.starts_with("spotify:") {
+        return parse_spotify_uri_entity_and_id(raw)
+            .map_or_else(|| raw.to_owned(), |(entity, ident)| format!("spotify:{entity}:{ident}"));
     }
     if let Some((entity, ident)) = extract_spotify_web_entity_and_id(raw) {
         return format!("spotify:{entity}:{ident}");
@@ -206,13 +292,7 @@ pub fn normalize_musicbrainz_id(raw: &str, entity_segment: &str) -> Option<Strin
         return Some(trimmed.to_ascii_lowercase());
     }
     let parsed = url::Url::parse(trimmed).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
-    }
-    let host = parsed.host_str()?.trim_end_matches('.');
-    if !host.eq_ignore_ascii_case("musicbrainz.org")
-        && !host.eq_ignore_ascii_case("www.musicbrainz.org")
-    {
+    if !matches!(parsed.scheme(), "http" | "https") || !is_musicbrainz_host(parsed.host_str()) {
         return None;
     }
     let mut segments = parsed.path_segments()?.filter(|s| !s.is_empty());
@@ -538,5 +618,77 @@ mod tests {
             assert_eq!(fold_latin_diacritics_lowercase(&nfc), expected, "NFC mismatch for {input}");
             assert_eq!(fold_latin_diacritics_lowercase(&nfd), expected, "NFD mismatch for {input}");
         }
+    }
+
+    #[test]
+    fn test_extract_spotify_entity_id_handles_uris_urls_bare_ids_and_rejects_invalid() {
+        assert_eq!(
+            extract_spotify_entity_id("spotify:album:1weenld61qoidwYuZ1GESA", "album", true)
+                .as_deref(),
+            Some("1weenld61qoidwYuZ1GESA")
+        );
+        assert_eq!(
+            extract_spotify_entity_id(
+                "HTTPS://open.spotify.com/intl-en/album/1weenld61qoidwYuZ1GESA?si=abc",
+                "album",
+                true
+            )
+            .as_deref(),
+            Some("1weenld61qoidwYuZ1GESA")
+        );
+        assert_eq!(
+            extract_spotify_entity_id(
+                "https://open.spotify.com./album/1weenld61qoidwYuZ1GESA?si=abc",
+                "album",
+                false
+            )
+            .as_deref(),
+            Some("1weenld61qoidwYuZ1GESA")
+        );
+        assert_eq!(
+            extract_spotify_entity_id(
+                "https://play.spotify.com./track/6Fe3Flc9SjE03pqwD6PVQl?si=xyz",
+                "track",
+                false
+            )
+            .as_deref(),
+            Some("6Fe3Flc9SjE03pqwD6PVQl")
+        );
+        assert_eq!(
+            extract_spotify_entity_id("1weenld61qoidwYuZ1GESA", "album", true).as_deref(),
+            Some("1weenld61qoidwYuZ1GESA")
+        );
+        assert_eq!(extract_spotify_entity_id("6Fe3Flc9SjE03pqwD6PVQl", "track", false), None);
+        assert_eq!(extract_spotify_entity_id("shortid", "album", true), None);
+        assert_eq!(
+            extract_spotify_entity_id("spotify:album:1weenld61qoidwYuZ1GESA:extra", "album", true),
+            None
+        );
+        assert_eq!(
+            extract_spotify_entity_id("spotify:track:6Fe3Flc9SjE03pqwD6PVQl", "album", true),
+            None
+        );
+        assert_eq!(
+            extract_spotify_entity_id(
+                "https://evil.example/track/6Fe3Flc9SjE03pqwD6PVQl",
+                "track",
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            extract_spotify_entity_id(
+                "ftp://open.spotify.com/track/6Fe3Flc9SjE03pqwD6PVQl",
+                "track",
+                false
+            ),
+            None
+        );
+        assert_eq!(extract_spotify_entity_id("日本語テストアルバム", "album", true), None);
+        assert_eq!(
+            extract_spotify_web_entity_id("spotify:album:1weenld61qoidwYuZ1GESA", "album"),
+            None
+        );
+        assert_eq!(extract_spotify_web_entity_id("1weenld61qoidwYuZ1GESA", "album"), None);
     }
 }

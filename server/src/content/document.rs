@@ -21,7 +21,8 @@ use super::{
     process::run_bounded_command_stdout,
 };
 use crate::{
-    feeds::ArxivParser,
+    domain::FeedType,
+    feeds::parse_feed_xml,
     util::{
         media_urls::{extract_arxiv_id, is_valid_arxiv_id, strip_arxiv_version},
         url_guard::validate_public_url,
@@ -77,17 +78,17 @@ pub async fn fetch_arxiv_atom_record<F: TextFetcher>(
         if xml.contains("arxiv.org/api/errors") {
             return None;
         }
-        let parsed = ArxivParser::parse(&xml).ok()?;
+        let parsed = parse_feed_xml(&xml, None, FeedType::Arxiv).ok()?;
         let paper = parsed.items.into_iter().next()?;
         let linked_doi = paper.doi;
         let clean_title = roche_core::math::normalize_title_text(&paper.title);
-        if paper.abstract_url.is_none()
+        if paper.url.is_none()
             || clean_title.eq_ignore_ascii_case("error")
             || paper.authors.iter().any(|a| a.eq_ignore_ascii_case("arxiv api core"))
         {
             return None;
         }
-        let raw_summary = paper.summary;
+        let raw_summary = paper.description;
         let clean_summary = HtmlSanitizer::plain_text_truncate(
             &roche_core::math::normalize_plain_text(&raw_summary),
             MAX_SUMMARY_CHARS,

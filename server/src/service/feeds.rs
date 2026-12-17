@@ -365,7 +365,7 @@ impl FeedService<'_> {
         html_favicons: &[String],
     ) -> Option<DiscoveredFeedTarget> {
         let page_is_public_site =
-            page_url.host_str().is_some_and(|h| !roche_core::url_guard::is_feed_proxy_host(h));
+            page_url.host_str().is_some_and(|h| !roche_core::feeds::is_feed_proxy_host(h));
         for cand in candidates {
             if is_youtube_feed_url(&cand) {
                 let site_url = extract_youtube_channel_id(cand.as_str())
@@ -1502,8 +1502,7 @@ impl FeedService<'_> {
             }
         };
 
-        let Some(clean_icon) =
-            roche_core::url_guard::resolve_and_validate_favicon_url(&icon_url, None)
+        let Some(clean_icon) = roche_core::feeds::resolve_and_validate_favicon_url(&icon_url, None)
         else {
             return FeedAvatarRefreshOutcome::failed(
                 feed.id,

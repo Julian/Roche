@@ -16,8 +16,8 @@ use crate::{
     },
     html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
     identity::MAX_FEED_GUID_LEN,
-    media_urls::is_direct_video_url,
-    url_guard::{parse_public_url, resolve_and_validate_thumbnail_url},
+    media_urls::{is_direct_video_url, resolve_and_validate_thumbnail_url},
+    url_guard::parse_public_url,
 };
 
 /// Standard 16-byte SQLite 3 database header magic bytes.
@@ -37,9 +37,9 @@ pub const MAX_ANTENNAPOD_CHAPTERS: usize = 500_000;
 /// Maximum number of chapters retained per episode (aligned with `MAX_PODCAST_CHAPTERS`).
 pub const MAX_ANTENNAPOD_CHAPTERS_PER_ITEM: usize = super::podcast::MAX_PODCAST_CHAPTERS;
 /// Maximum number of human-readable warning strings retained in [`AntennaPodImportReport`].
-pub const MAX_ANTENNAPOD_WARNINGS: usize = 50;
+const MAX_ANTENNAPOD_WARNINGS: usize = 50;
 /// Upper progress cap for unplayed (`read != 1`) episodes so Roche does not auto-finish them.
-pub const MAX_ANTENNAPOD_PROGRESS_UNPLAYED: f64 = 0.97;
+const MAX_ANTENNAPOD_PROGRESS_UNPLAYED: f64 = 0.97;
 /// Upper bound for valid epoch-millisecond timestamps (`9999-12-31T23:59:59.999Z`).
 const MAX_VALID_EPOCH_MS: i64 = 253_402_300_799_999;
 

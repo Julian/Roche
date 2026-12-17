@@ -3,7 +3,7 @@ use super::dom::DomElement;
 const MAX_LANGUAGE_TOKEN_LEN: usize = 32;
 
 /// Canonical language IDs enabled in Roche's curated syntax-highlighting grammar set.
-pub const SUPPORTED_HIGHLIGHT_LANGUAGES: &[&str] = &[
+const SUPPORTED_HIGHLIGHT_LANGUAGES: &[&str] = &[
     "bash",
     "c",
     "cpp",
@@ -35,7 +35,7 @@ fn is_valid_raw_language_token(raw: &str) -> bool {
 /// Validates and canonicalizes a raw code language identifier (e.g. `rs` -> `rust`, `py` ->
 /// `python`, `c++` -> `cpp`) strictly within `[a-z0-9_+#-]{1,32}`.
 #[must_use]
-pub fn canonicalize_code_language(raw: &str) -> Option<String> {
+fn canonicalize_code_language(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if !is_valid_raw_language_token(trimmed) {
         return None;
@@ -96,7 +96,7 @@ pub fn extract_language_hint_from_class(class_attr: &str) -> Option<String> {
 /// Extracts a canonical code language hint from an element's `class`, `data-lang`, or
 /// `data-language` attributes.
 #[must_use]
-pub fn extract_language_hint_from_element(el: &DomElement) -> Option<String> {
+pub(super) fn extract_language_hint_from_element(el: &DomElement) -> Option<String> {
     if let Some(cls) = el.attr("class")
         && let Some(lang) = extract_language_hint_from_class(cls)
     {
@@ -115,7 +115,7 @@ pub fn extract_language_hint_from_element(el: &DomElement) -> Option<String> {
 /// Normalizes an untrusted `code` element `class` attribute into a single strictly whitelisted
 /// `language-<norm>` class token, dropping any other classes.
 #[must_use]
-pub fn normalize_code_class_attr(class_attr: &str) -> Option<String> {
+pub(super) fn normalize_code_class_attr(class_attr: &str) -> Option<String> {
     extract_language_hint_from_class(class_attr).map(|lang| format!("language-{lang}"))
 }
 

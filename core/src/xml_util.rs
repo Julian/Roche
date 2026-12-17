@@ -43,17 +43,12 @@ fn attr_value(attr: &Attribute<'_>) -> String {
 
 /// Iterates over all attributes of `tag` (with checks disabled for HTML/feed leniency), yielding
 /// `(key, decoded_value)` pairs.
-pub fn iter_attrs<'a>(tag: &'a BytesStart<'a>) -> impl Iterator<Item = (&'a str, String)> + 'a {
+pub(crate) fn iter_attrs<'a>(
+    tag: &'a BytesStart<'a>,
+) -> impl Iterator<Item = (&'a str, String)> + 'a {
     let mut attrs = tag.attributes();
     attrs.with_checks(false);
     attrs.flatten().map(|attr| (attr.key.into_inner(), attr_value(&attr)))
-}
-
-/// Finds the first attribute on `tag` whose name matches `name` ASCII-case-insensitively and
-/// returns its decoded value.
-#[must_use]
-pub fn find_attr_ignore_ascii_case(tag: &BytesStart<'_>, name: &str) -> Option<String> {
-    iter_attrs(tag).find_map(|(k, v)| k.eq_ignore_ascii_case(name).then_some(v))
 }
 
 /// Finds the first attribute on `tag` whose name matches `name` ASCII-case-insensitively and

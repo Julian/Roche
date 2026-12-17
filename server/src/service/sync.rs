@@ -415,7 +415,7 @@ pub fn prepare_sync_entry(mut rec: SyncEntryRecord) -> PreparedSyncEntry {
     let clean_thumb = if rec.feed_source.is_some() {
         rec.thumbnail_url
             .as_deref()
-            .and_then(|u| roche_core::url_guard::resolve_and_validate_favicon_url(u, None))
+            .and_then(|u| roche_core::feeds::resolve_and_validate_favicon_url(u, None))
     } else {
         rec.thumbnail_url
             .as_deref()

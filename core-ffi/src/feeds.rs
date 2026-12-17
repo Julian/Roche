@@ -16,17 +16,18 @@ use roche_core::{
         extract_html_favicon_urls, extract_innertube_api_key, extract_innertube_client_version,
         extract_podcast_metadata_from_value, extract_youtube_html_channel_avatar,
         extract_youtube_html_channel_title, extract_youtube_video_duration_secs,
-        extract_yt_initial_data_json, format_plain_description_to_html, is_placeholder_feed_title,
-        is_sync_placeholder_feed_title, is_url_placeholder_feed_title, is_valid_youtube_api_key,
-        is_valid_youtube_client_version, is_valid_youtube_continuation_token,
-        map_antennapod_episode, map_antennapod_feed, matches_podcast_episode_filter,
-        merge_antennapod_feed_settings, merge_antennapod_queue_order,
-        merge_podcast_metadata_json_with_progress, normalize_podcast_chapters,
-        parse_chapters_from_episode_notes, parse_duration_secs, parse_feed_xml,
-        parse_podcast_filter_terms, parse_podcast_json_chapters, parse_podlove_timestamp_ms,
-        parse_relative_published_at, parse_youtube_browse_continuation_with_options,
-        parse_youtube_browse_html_with_options, resolve_subscribed_feed_title,
-        sanitize_entry_metadata_podcast_fields, validate_antennapod_db_header,
+        extract_yt_initial_data_json, format_plain_text_description_html,
+        is_placeholder_feed_title, is_sync_placeholder_feed_title, is_url_placeholder_feed_title,
+        is_valid_youtube_api_key, is_valid_youtube_client_version,
+        is_valid_youtube_continuation_token, map_antennapod_episode, map_antennapod_feed,
+        matches_podcast_episode_filter, merge_antennapod_feed_settings,
+        merge_antennapod_queue_order, merge_podcast_metadata_json_with_progress,
+        normalize_podcast_chapters, parse_chapters_from_episode_notes, parse_duration_secs,
+        parse_feed_xml, parse_podcast_filter_terms, parse_podcast_json_chapters,
+        parse_podlove_timestamp_ms, parse_relative_published_at,
+        parse_youtube_browse_continuation_with_options, parse_youtube_browse_html_with_options,
+        resolve_subscribed_feed_title, sanitize_entry_metadata_podcast_fields,
+        validate_antennapod_db_header,
     },
 };
 use serde_json::Value;
@@ -506,7 +507,7 @@ pub fn youtube_extract_video_duration_secs(raw_html: String) -> Option<i64> {
 #[uniffi::export]
 #[must_use]
 pub fn youtube_format_plain_description_html(raw_text: String) -> String {
-    format_plain_description_to_html(&raw_text)
+    format_plain_text_description_html(&raw_text)
 }
 
 #[uniffi::export]
@@ -1222,5 +1223,31 @@ mod tests {
             ),
             0
         );
+    }
+
+    #[test]
+    fn ffi_youtube_format_plain_description_html_sanitized_contract() {
+        let formatted = youtube_format_plain_description_html(
+            "First line\nSecond line https://example.com/a.\n\nThird line http://127.0.0.1/bad"
+                .to_owned(),
+        );
+        assert_eq!(
+            formatted,
+            "<p>First line<br>Second line <a href=\"https://example.com/a\" rel=\"noopener noreferrer\">https://example.com/a</a>.</p><p>Third line http://127.0.0.1/bad</p>"
+        );
+        assert_eq!(
+            youtube_format_plain_description_html(
+                "<p>Safe <b>HTML</b></p><script>alert(1)</script>".to_owned()
+            ),
+            "<p>Safe <b>HTML</b></p>"
+        );
+        assert_eq!(
+            youtube_format_plain_description_html(
+                "Implement Option<P>\n\nUsage: cli <address> <header> https://example.com"
+                    .to_owned()
+            ),
+            "<p>Implement Option&lt;P&gt;</p><p>Usage: cli &lt;address&gt; &lt;header&gt; <a href=\"https://example.com/\" rel=\"noopener noreferrer\">https://example.com</a></p>"
+        );
+        assert_eq!(youtube_format_plain_description_html("   ".to_owned()), "");
     }
 }

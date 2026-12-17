@@ -1596,7 +1596,7 @@ impl<'a> FeedRepo<'a> {
             return Err(DbError::InvalidInput("Thumbnail URL cannot be empty".to_owned()));
         }
         let validated_thumb =
-            roche_core::url_guard::resolve_and_validate_favicon_url(clean_thumb, None).ok_or_else(
+            roche_core::feeds::resolve_and_validate_favicon_url(clean_thumb, None).ok_or_else(
                 || DbError::InvalidInput("Invalid or disallowed thumbnail URL".to_owned()),
             )?;
 

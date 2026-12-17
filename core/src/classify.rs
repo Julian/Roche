@@ -69,20 +69,27 @@ pub fn resolve_pdf_url(url: &Url) -> Option<Url> {
     arxiv_pdf_url(url).or_else(|| is_direct_pdf_url(url).then(|| url.clone()))
 }
 
+/// Returns the byte offset of the `%PDF-` magic header when it begins at offset
+/// `0..=max_leading_offset`, or `None` otherwise.
+#[must_use]
+pub(crate) fn find_pdf_header_offset(bytes: &[u8], max_leading_offset: usize) -> Option<usize> {
+    const PDF_MAGIC: &[u8; 5] = b"%PDF-";
+    if bytes.len() < PDF_MAGIC.len() {
+        return None;
+    }
+    let scan_end = bytes.len().min(max_leading_offset.saturating_add(PDF_MAGIC.len()));
+    memchr::memmem::find(&bytes[..scan_end], PDF_MAGIC)
+}
+
 #[must_use]
 pub fn is_valid_pdf_bytes(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"%PDF-")
+    has_pdf_magic_header(bytes, 0)
 }
 
 /// Returns `true` when `bytes` contains the `%PDF-` magic header starting at offset `0..=max_leading_offset`.
 #[must_use]
 pub fn has_pdf_magic_header(bytes: &[u8], max_leading_offset: usize) -> bool {
-    let magic = b"%PDF-";
-    if bytes.len() < magic.len() {
-        return false;
-    }
-    let max_start = (bytes.len() - magic.len()).min(max_leading_offset);
-    (0..=max_start).any(|offset| bytes[offset..].starts_with(magic))
+    find_pdf_header_offset(bytes, max_leading_offset).is_some()
 }
 
 #[must_use]
@@ -157,7 +164,12 @@ mod tests {
         assert!(resolve_pdf_url(&yt).is_none());
 
         assert!(has_pdf_magic_header(b"%PDF-1.7", 0));
+        assert!(is_valid_pdf_bytes(b"%PDF-1.7"));
+        assert!(!is_valid_pdf_bytes(b"junk%PDF-1.7"));
         assert!(!has_pdf_magic_header(b"junk%PDF-1.7", 0));
+        assert!(!has_pdf_magic_header(b"junk%PDF-1.7", 3));
+        assert!(has_pdf_magic_header(b"junk%PDF-1.7", 4));
+        assert_eq!(find_pdf_header_offset(b"junk%PDF-1.7", 4), Some(4));
         assert!(has_pdf_magic_header(b"junk%PDF-1.7", 16));
 
         assert!(is_likely_feed_url("https://rss.arxiv.org/rss/cs.AI"));
