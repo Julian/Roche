@@ -5199,3 +5199,386 @@ async fn test_api_import_antennapod_dry_run_commit_and_validation() {
     assert_eq!(db.feeds().list().await.unwrap().len(), 1);
     assert_eq!(db.audio_queue().list_audio_queue().await.unwrap().len(), 1);
 }
+
+async fn gzip_compress_json_bytes(raw: Vec<u8>) -> Vec<u8> {
+    let app = Router::new()
+        .route(
+            "/",
+            axum::routing::get(move || {
+                let body = raw.clone();
+                async move { ([(header::CONTENT_TYPE, "application/json")], body) }
+            }),
+        )
+        .layer(tower_http::compression::CompressionLayer::new());
+    let req = Request::builder()
+        .uri("/")
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.headers().get(header::CONTENT_ENCODING).unwrap(), "gzip");
+    to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec()
+}
+
+#[tokio::test]
+async fn test_peer_sync_gzip_and_identity_requests_succeed_and_advertise_capability() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = create_device_token(db.auth(), "gzip-phone", 32).await.unwrap();
+    let auth = format!("Bearer {token}");
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+
+    let payload = serde_json::json!({
+        "peer_id": "android-gzip-1",
+        "device_name": "Gzip Phone",
+        "network_tier": "wifi",
+        "since_seq": 0,
+        "entries": [{
+            "id": "gzip-book-1",
+            "kind": "book",
+            "title": "Compressed Book Title",
+            "creators": ["Ada"],
+            "hlc": "001795460100000-0000-android-gzip-1"
+        }]
+    });
+    let compressed = gzip_compress_json_bytes(payload.to_string().into_bytes()).await;
+
+    // 1. Valid gzip request (case-insensitive header value `GZIP`) is decompressed & merged.
+    let gzip_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sync/peer")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_ENCODING, "GZIP")
+                .body(Body::from(compressed))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gzip_resp.status(), StatusCode::OK);
+    let gzip_body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(gzip_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(gzip_body["accepts_gzip_requests"], true);
+    assert!(gzip_body["server_head_seq"].as_i64().unwrap() >= 1);
+
+    let persisted_title: Option<String> =
+        sqlx::query_scalar("SELECT title FROM entries WHERE id = 'gzip-book-1'")
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(persisted_title.as_deref(), Some("Compressed Book Title"));
+
+    // 2. Explicit `Content-Encoding: identity` and uncompressed requests both succeed.
+    for encoding in [Some("identity"), None] {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/v1/sync/peer")
+            .header(header::AUTHORIZATION, &auth)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(enc) = encoding {
+            builder = builder.header(header::CONTENT_ENCODING, enc);
+        }
+        let resp = app
+            .clone()
+            .oneshot(
+                builder
+                    .body(Body::from(
+                        serde_json::json!({
+                            "peer_id": "android-gzip-1",
+                            "since_seq": gzip_body["sync_seq"].as_i64().unwrap()
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(body["accepts_gzip_requests"], true);
+        assert_eq!(body["server_head_seq"], gzip_body["server_head_seq"]);
+        assert!(body.get("remaining_counts").is_none());
+    }
+}
+
+#[tokio::test]
+async fn test_peer_sync_gzip_rejects_unsupported_encoding_corrupt_stream_and_bomb() {
+    let (app, auth) = setup_app().await;
+    let send_encoded = |enc: &str, body: Vec<u8>| {
+        let app = app.clone();
+        let auth = auth.clone();
+        let enc = enc.to_owned();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sync/peer")
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::CONTENT_ENCODING, enc)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    // 1. Unsupported encodings (br, deflate, zstd, stacked gzip) -> 415 Unsupported Media Type.
+    for bad_enc in ["br", "deflate", "zstd", "gzip, gzip"] {
+        let resp = send_encoded(bad_enc, br#"{"peer_id":"p1"}"#.to_vec()).await;
+        assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE, "encoding={bad_enc}");
+        assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "application/problem+json");
+        let problem: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(problem["status"], 415);
+    }
+
+    // 2. Corrupt gzip stream and empty gzip body -> 400 Bad Request ProblemDetails.
+    for bad_body in [b"not-a-valid-gzip-stream".to_vec(), Vec::new()] {
+        let resp = send_encoded("gzip", bad_body).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "application/problem+json");
+        let problem: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(problem["status"], 400);
+    }
+
+    // 3. Valid gzip containing invalid JSON -> 400 Bad Request ProblemDetails.
+    let bad_json_gz = gzip_compress_json_bytes(
+        b"{not valid json payload at all, definitely longer than 32 bytes}".to_vec(),
+    )
+    .await;
+    let bad_json_resp = send_encoded("gzip", bad_json_gz).await;
+    assert_eq!(bad_json_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        bad_json_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/problem+json"
+    );
+
+    // 4. Gzip bomb: 65 concatenated 1 MiB compressed members (~65 KiB wire body, 65 MiB
+    // decompressed > 64 MiB API_LARGE_BODY_LIMIT) -> 413 Payload Too Large with max_bytes.
+    let one_mib_gz = gzip_compress_json_bytes(vec![b' '; 1024 * 1024]).await;
+    let mut bomb = Vec::with_capacity(one_mib_gz.len() * 65);
+    for _ in 0..65 {
+        bomb.extend_from_slice(&one_mib_gz);
+    }
+    assert!(bomb.len() < super::API_LARGE_BODY_LIMIT, "wire payload must stay below raw limit");
+
+    let bomb_resp = send_encoded("gzip", bomb).await;
+    assert_eq!(bomb_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(bomb_resp.headers().get(header::CONTENT_TYPE).unwrap(), "application/problem+json");
+    let bomb_problem: serde_json::Value =
+        serde_json::from_slice(&to_bytes(bomb_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(bomb_problem["type"], "urn:roche:problem:payload-too-large");
+    assert_eq!(bomb_problem["status"], 413);
+    assert_eq!(bomb_problem["max_bytes"], u64::try_from(super::API_LARGE_BODY_LIMIT).unwrap());
+}
+
+async fn post_json_request(
+    app: Router,
+    uri: &str,
+    auth: Option<&str>,
+    content_type: Option<&str>,
+    encodings: &[&str],
+    body: Vec<u8>,
+) -> axum::response::Response {
+    let mut builder = Request::builder().method("POST").uri(uri);
+    if let Some(a) = auth {
+        builder = builder.header(header::AUTHORIZATION, a);
+    }
+    if let Some(ct) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, ct);
+    }
+    for enc in encodings {
+        builder = builder.header(header::CONTENT_ENCODING, *enc);
+    }
+    app.oneshot(builder.body(Body::from(body)).unwrap()).await.unwrap()
+}
+
+async fn assert_payload_too_large_problem(resp: axum::response::Response, expected_max_bytes: u64) {
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "application/problem+json");
+    let problem: serde_json::Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(problem["type"], "urn:roche:problem:payload-too-large");
+    assert_eq!(problem["status"], 413);
+    assert_eq!(problem["max_bytes"], expected_max_bytes);
+}
+
+#[tokio::test]
+async fn test_peer_sync_compressed_json_headers_and_x_gzip_handling() {
+    let (app, auth) = setup_app().await;
+    let payload_bytes = serde_json::json!({
+        "peer_id": "android-hdr-1",
+        "device_name": "Header Test Phone",
+        "since_seq": 0
+    })
+    .to_string()
+    .into_bytes();
+    let compressed = gzip_compress_json_bytes(payload_bytes.clone()).await;
+
+    // 1. `Content-Type: application/json; charset=utf-8` succeeds (200).
+    let charset_resp = post_json_request(
+        app.clone(),
+        "/api/v1/sync/peer",
+        Some(&auth),
+        Some("application/json; charset=utf-8"),
+        &[],
+        payload_bytes.clone(),
+    )
+    .await;
+    assert_eq!(charset_resp.status(), StatusCode::OK);
+
+    // 2. Non-JSON and malformed `Content-Type` headers -> 415 Unsupported Media Type.
+    for bad_ct in [
+        Some("text/plain"),
+        Some("application/a/b+json"),
+        Some("application/foo bar+json"),
+        Some("application/+json"),
+        None,
+    ] {
+        let resp = post_json_request(
+            app.clone(),
+            "/api/v1/sync/peer",
+            Some(&auth),
+            bad_ct,
+            &[],
+            payload_bytes.clone(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE, "ct={bad_ct:?}");
+        assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "application/problem+json");
+    }
+
+    // 3. `x-gzip` (case-insensitive) and `identity` + `gzip` (combined or separate headers) -> 200.
+    for encodings in
+        [&["x-gzip"][..], &["X-GZIP"][..], &["identity, gzip"][..], &["identity", "gzip"][..]]
+    {
+        let resp = post_json_request(
+            app.clone(),
+            "/api/v1/sync/peer",
+            Some(&auth),
+            Some("application/json"),
+            encodings,
+            compressed.clone(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK, "encodings={encodings:?}");
+    }
+
+    // 4. Duplicate `Content-Encoding: gzip` headers -> 415 Unsupported Media Type.
+    let dup_gzip = post_json_request(
+        app.clone(),
+        "/api/v1/sync/peer",
+        Some(&auth),
+        Some("application/json"),
+        &["gzip", "gzip"],
+        compressed,
+    )
+    .await;
+    assert_eq!(dup_gzip.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(dup_gzip.headers().get(header::CONTENT_TYPE).unwrap(), "application/problem+json");
+
+    // 5. Large uncompressed (`identity`) body > 64 KiB offloads JSON parsing cleanly (200).
+    let padded_identity =
+        format!("{}{}", " ".repeat(70 * 1024), String::from_utf8(payload_bytes).unwrap());
+    let large_id_resp = post_json_request(
+        app,
+        "/api/v1/sync/peer",
+        Some(&auth),
+        Some("application/json"),
+        &[],
+        padded_identity.into_bytes(),
+    )
+    .await;
+    assert_eq!(large_id_resp.status(), StatusCode::OK);
+}
+
+fn echo_compressed_json(
+    super::error::CompressedProblemJson(val): super::error::CompressedProblemJson<
+        serde_json::Value,
+    >,
+) -> std::future::Ready<axum::Json<serde_json::Value>> {
+    std::future::ready(axum::Json(val))
+}
+
+#[tokio::test]
+async fn test_compressed_problem_json_enforces_exact_route_body_limit() {
+    let bounded_app = ApiRoutes::with_body_limit(
+        Router::new().route("/bounded", axum::routing::post(echo_compressed_json)),
+        1024,
+    );
+
+    // 1. Raw uncompressed wire body exceeding route limit -> 413 with exact `max_bytes = 1024`.
+    let oversized_raw = format!("{{\"pad\":\"{}\"}}", "x".repeat(2048)).into_bytes();
+    let raw_resp = post_json_request(
+        bounded_app.clone(),
+        "/bounded",
+        None,
+        Some("application/json"),
+        &[],
+        oversized_raw.clone(),
+    )
+    .await;
+    assert_payload_too_large_problem(raw_resp, 1024).await;
+
+    // 2. Raw gzip wire body exceeding route limit -> 413 with exact `max_bytes = 1024`.
+    let raw_gz_resp = post_json_request(
+        bounded_app.clone(),
+        "/bounded",
+        None,
+        Some("application/json"),
+        &["gzip"],
+        vec![0x1f_u8; 2048],
+    )
+    .await;
+    assert_payload_too_large_problem(raw_gz_resp, 1024).await;
+
+    // 3. Small gzip wire body decompressing past route limit -> 413 with exact `max_bytes = 1024`.
+    let small_gz_bomb = gzip_compress_json_bytes(oversized_raw).await;
+    assert!(small_gz_bomb.len() < 1024);
+    let gz_bomb_resp = post_json_request(
+        bounded_app,
+        "/bounded",
+        None,
+        Some("application/json"),
+        &["gzip"],
+        small_gz_bomb,
+    )
+    .await;
+    assert_payload_too_large_problem(gz_bomb_resp, 1024).await;
+
+    // 4. Streaming limit holds even when `DefaultBodyLimit::disable()` is applied.
+    let disabled_default_app = Router::new()
+        .route("/disabled", axum::routing::post(echo_compressed_json))
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .route_layer(axum::Extension(super::error::RouteBodyLimit(512)));
+    let disabled_resp = post_json_request(
+        disabled_default_app.clone(),
+        "/disabled",
+        None,
+        Some("application/json"),
+        &[],
+        format!("{{\"pad\":\"{}\"}}", "y".repeat(1024)).into_bytes(),
+    )
+    .await;
+    assert_payload_too_large_problem(disabled_resp, 512).await;
+
+    // 5. Structured `+json` Content-Type within route limit succeeds (200).
+    let ok_resp = post_json_request(
+        disabled_default_app,
+        "/disabled",
+        None,
+        Some("application/vnd.roche+json; charset=utf-8"),
+        &[],
+        br#"{"ok":true}"#.to_vec(),
+    )
+    .await;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+}

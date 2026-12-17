@@ -18,8 +18,8 @@ use super::{
         SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
         SyncCollectionGeneratorRecord, SyncCollectionMembershipGroup,
         SyncCollectionMembershipsSnapshot, SyncCollectionSpec, SyncComparisonRecord,
-        SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord, SyncEntryState,
-        SyncFeedSource, SyncResetReason,
+        SyncConsumptionLogRecord, SyncEntityCounts, SyncEntryContent, SyncEntryRecord,
+        SyncEntryState, SyncFeedSource, SyncResetReason,
     },
     tombstones::SyncTombstone,
 };
@@ -95,9 +95,38 @@ struct RawSyncContentRow {
     entry_id: String,
     content_html: Option<String>,
     content_type: ContentType,
+}
+
+#[derive(sqlx::FromRow)]
+struct RawSyncEntryMediaRow {
+    entry_id: String,
+    id: String,
+    media_type: String,
+    remote_url: Option<String>,
+    duration: Option<i64>,
+}
+
+#[derive(Default)]
+struct AggregatedEntryMedia {
     audio_url: Option<String>,
     video_url: Option<String>,
     duration: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RawRemainingCountsRow {
+    total_entries: i64,
+    feeds: i64,
+    collections: i64,
+    excluded_entries: i64,
+    total_collection_entries: i64,
+    excluded_collection_entries: i64,
+    collection_generators: i64,
+    consumption_log: i64,
+    comparisons: i64,
+    tombstones: i64,
+    boards: i64,
+    board_item_states: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -280,8 +309,31 @@ impl SyncRepo<'_> {
         forced_reset_reason: Option<SyncResetReason>,
         peer_resync_min_retained_seq: i64,
     ) -> Result<PeerSyncResponse> {
-        let mut tx = crate::db::begin_read(self.pool).await?;
+        let tx = crate::db::begin_read(self.pool).await?;
+        Self::collect_peer_sync_response_in_tx(
+            tx,
+            requested_since_seq,
+            max_page_changes,
+            page_budget,
+            server_hlc,
+            now,
+            forced_reset_reason,
+            peer_resync_min_retained_seq,
+        )
+        .await
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn collect_peer_sync_response_in_tx(
+        mut tx: crate::db::ReadTx<'_>,
+        requested_since_seq: i64,
+        max_page_changes: usize,
+        page_budget: usize,
+        server_hlc: String,
+        now: DateTime<Utc>,
+        forced_reset_reason: Option<SyncResetReason>,
+        peer_resync_min_retained_seq: i64,
+    ) -> Result<PeerSyncResponse> {
         let clock: SyncClockRow =
             sqlx::query_as("SELECT current_seq, min_retained_seq FROM sync_clock WHERE id = 1")
                 .fetch_one(tx.conn())
@@ -325,38 +377,23 @@ impl SyncRepo<'_> {
             .await;
         }
 
-        let (mut cutoff_seq, mut has_more, mut used_bytes) = compute_sync_page_cutoff(
+        let (cutoff_seq, has_more, delta) = Self::load_shrinking_sync_page_in_tx(
+            tx.conn(),
             &candidates,
             effective_since,
             clock.current_seq,
             max_page_changes,
             page_budget,
-        );
-        let mut distinct_seqs = distinct_candidate_seqs_up_to(&candidates, cutoff_seq);
-
-        let delta = loop {
-            let can_shrink = distinct_seqs.len() > 1;
-            let stub_budget =
-                if can_shrink { Some(page_budget.saturating_sub(used_bytes)) } else { None };
-            if let Some(page) = Self::load_sync_page_delta_in_tx(
-                tx.conn(),
-                effective_since,
-                cutoff_seq,
-                stub_budget,
-                now,
-            )
-            .await?
-            {
-                break page;
-            }
-            let next_len = (distinct_seqs.len() / 2).max(1);
-            distinct_seqs.truncate(next_len);
-            cutoff_seq = *distinct_seqs.last().unwrap_or(&cutoff_seq);
-            has_more = cutoff_seq < clock.current_seq;
-            used_bytes = sum_candidate_bytes_up_to(&candidates, cutoff_seq);
-        };
+            now,
+        )
+        .await?;
         let collection_memberships_digest = if !has_more && !reset_required {
             Self::load_collection_memberships_digest_in_tx(tx.conn()).await?
+        } else {
+            None
+        };
+        let remaining_counts = if has_more && !reset_required {
+            Some(Self::load_remaining_counts_in_tx(tx.conn(), cutoff_seq).await?)
         } else {
             None
         };
@@ -380,6 +417,87 @@ impl SyncRepo<'_> {
             boards: delta.boards,
             board_item_states: delta.board_item_states,
             collection_memberships_digest,
+            server_head_seq: Some(clock.current_seq),
+            remaining_counts,
+            accepts_gzip_requests: Some(true),
+        })
+    }
+
+    async fn load_shrinking_sync_page_in_tx(
+        conn: &mut SqliteConnection,
+        candidates: &[SyncCandidateRow],
+        effective_since: i64,
+        current_seq: i64,
+        max_page_changes: usize,
+        page_budget: usize,
+        now: DateTime<Utc>,
+    ) -> Result<(i64, bool, SyncPageDelta)> {
+        let (mut cutoff_seq, mut has_more, mut used_bytes) = compute_sync_page_cutoff(
+            candidates,
+            effective_since,
+            current_seq,
+            max_page_changes,
+            page_budget,
+        );
+        let mut distinct_seqs = distinct_candidate_seqs_up_to(candidates, cutoff_seq);
+        let non_public_feed_ids = Self::load_non_public_feed_ids_in_tx(conn).await?;
+
+        let delta = loop {
+            let can_shrink = distinct_seqs.len() > 1;
+            let stub_budget =
+                if can_shrink { Some(page_budget.saturating_sub(used_bytes)) } else { None };
+            if let Some(page) = Self::load_sync_page_delta_in_tx(
+                conn,
+                effective_since,
+                cutoff_seq,
+                stub_budget,
+                now,
+                &non_public_feed_ids,
+            )
+            .await?
+            {
+                break page;
+            }
+            let next_len = (distinct_seqs.len() / 2).max(1);
+            distinct_seqs.truncate(next_len);
+            cutoff_seq = *distinct_seqs.last().unwrap_or(&cutoff_seq);
+            has_more = cutoff_seq < current_seq;
+            used_bytes = sum_candidate_bytes_up_to(candidates, cutoff_seq);
+        };
+        Ok((cutoff_seq, has_more, delta))
+    }
+
+    async fn load_remaining_counts_in_tx(
+        conn: &mut SqliteConnection,
+        cutoff_seq: i64,
+    ) -> Result<SyncEntityCounts> {
+        let mut query = sqlx::query_as::<_, RawRemainingCountsRow>(REMAINING_SYNC_COUNTS_SQL);
+        for _ in 0..REMAINING_SYNC_COUNTS_BIND_COUNT {
+            query = query.bind(cutoff_seq);
+        }
+        let row = query.fetch_one(&mut *conn).await?;
+        let to_u64 = |v: i64| u64::try_from(v.max(0)).unwrap_or(0);
+        let total_entries = to_u64(row.total_entries);
+        let feeds = to_u64(row.feeds);
+        let collections = to_u64(row.collections);
+        let excluded_entries = to_u64(row.excluded_entries);
+        let items = total_entries
+            .saturating_sub(feeds)
+            .saturating_sub(collections)
+            .saturating_sub(excluded_entries);
+        let collection_entries = to_u64(row.total_collection_entries)
+            .saturating_sub(to_u64(row.excluded_collection_entries));
+        Ok(SyncEntityCounts {
+            feeds,
+            collections,
+            items,
+            collection_entries,
+            collection_generators: to_u64(row.collection_generators),
+            consumption_log: to_u64(row.consumption_log),
+            comparisons: to_u64(row.comparisons),
+            tombstones: to_u64(row.tombstones),
+            boards: to_u64(row.boards),
+            board_item_states: to_u64(row.board_item_states),
         })
     }
 
@@ -539,14 +657,13 @@ impl SyncRepo<'_> {
         cutoff_seq: i64,
         stub_budget: Option<usize>,
         now: DateTime<Utc>,
+        non_public_feed_ids: &HashSet<String>,
     ) -> Result<Option<SyncPageDelta>> {
-        let non_public_feed_ids = Self::load_non_public_feed_ids_in_tx(conn).await?;
-
         let mut collection_entries =
             Self::load_outgoing_collection_entries_in_tx(conn, effective_since, cutoff_seq).await?;
         let mut collection_generators =
             Self::load_outgoing_generators_in_tx(conn, effective_since, cutoff_seq).await?;
-        filter_non_public_feed_generators(&non_public_feed_ids, &mut collection_generators);
+        filter_non_public_feed_generators(non_public_feed_ids, &mut collection_generators);
         Self::append_missing_generator_memberships_in_tx(
             conn,
             &mut collection_entries,
@@ -564,19 +681,19 @@ impl SyncRepo<'_> {
             Self::load_outgoing_raw_entries_in_tx(conn, effective_since, cutoff_seq).await?;
 
         filter_non_public_feed_refs(
-            &non_public_feed_ids,
+            non_public_feed_ids,
             &mut collection_entries,
             &mut consumption_log,
             &mut comparisons,
             &mut raw_entries,
         );
-        Self::filter_pure_private_feed_entries_in_tx(conn, &mut raw_entries, &non_public_feed_ids)
+        Self::filter_pure_private_feed_entries_in_tx(conn, &mut raw_entries, non_public_feed_ids)
             .await?;
 
         let Some(future_ref_ids) = Self::append_referenced_entries_in_tx(
             conn,
             &mut raw_entries,
-            &non_public_feed_ids,
+            non_public_feed_ids,
             &collection_entries,
             &collection_generators,
             &consumption_log,
@@ -1330,6 +1447,11 @@ async fn load_entry_identifiers_map(
     Ok(map)
 }
 
+fn is_enclosure_media_id(id: &str) -> bool {
+    const PREFIX: &[u8] = b"enclosure:";
+    id.as_bytes().get(..PREFIX.len()).is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
+}
+
 async fn load_entry_content_map(
     conn: &mut SqliteConnection,
     ids: &[String],
@@ -1337,29 +1459,49 @@ async fn load_entry_content_map(
     let rows: Vec<RawSyncContentRow> = fetch_chunked_by_ids(
         conn,
         ids,
-        "SELECT ec.entry_id,
-                ec.content_html,
-                ec.content_type,
-                (SELECT m.remote_url FROM entry_media m
-                 WHERE m.entry_id = ec.entry_id AND m.media_type = 'audio' AND m.remote_url IS NOT NULL
-                 ORDER BY m.created_at DESC LIMIT 1) AS audio_url,
-                (SELECT m.remote_url FROM entry_media m
-                 WHERE m.entry_id = ec.entry_id
-                   AND m.media_type = 'video'
-                   AND m.remote_url IS NOT NULL
-                   AND m.id LIKE 'enclosure:%'
-                 ORDER BY m.created_at DESC LIMIT 1) AS video_url,
-                (SELECT m.duration FROM entry_media m
-                 WHERE m.entry_id = ec.entry_id AND m.duration IS NOT NULL
-                 ORDER BY m.created_at DESC LIMIT 1) AS duration
-         FROM entry_content ec
-         WHERE ec.entry_id IN (",
+        "SELECT entry_id, content_html, content_type
+         FROM entry_content
+         WHERE entry_id IN (",
         ")",
     )
     .await?;
+    if rows.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let content_entry_ids: Vec<String> = rows.iter().map(|row| row.entry_id.clone()).collect();
+    let media_rows: Vec<RawSyncEntryMediaRow> = fetch_chunked_by_ids(
+        conn,
+        &content_entry_ids,
+        "SELECT entry_id, id, media_type, remote_url, duration
+         FROM entry_media
+         WHERE entry_id IN (",
+        ") AND (remote_url IS NOT NULL OR duration IS NOT NULL)
+         ORDER BY entry_id ASC, created_at DESC",
+    )
+    .await?;
+
+    let mut media_by_entry: HashMap<String, AggregatedEntryMedia> =
+        HashMap::with_capacity(content_entry_ids.len());
+    for media in media_rows {
+        let agg = media_by_entry.entry(media.entry_id).or_default();
+        if agg.audio_url.is_none() && media.media_type == "audio" && media.remote_url.is_some() {
+            agg.audio_url = media.remote_url;
+        } else if agg.video_url.is_none()
+            && media.media_type == "video"
+            && is_enclosure_media_id(&media.id)
+            && media.remote_url.is_some()
+        {
+            agg.video_url = media.remote_url;
+        }
+        if agg.duration.is_none() && media.duration.is_some() {
+            agg.duration = media.duration;
+        }
+    }
+
     Ok(rows
         .into_iter()
         .map(|row| {
+            let media = media_by_entry.remove(&row.entry_id).unwrap_or_default();
             let bounded_html = row.content_html.map(|h| {
                 if h.len() <= MAX_SYNC_INLINE_HTML_BYTES {
                     h
@@ -1367,13 +1509,13 @@ async fn load_entry_content_map(
                     truncate_utf8_bytes(&h, MAX_SYNC_INLINE_HTML_BYTES).to_owned()
                 }
             });
-            let audio_url = row
+            let audio_url = media
                 .audio_url
                 .as_deref()
                 .map(str::trim)
                 .filter(|u| is_syncable_public_url(u))
                 .map(str::to_owned);
-            let video_url = row
+            let video_url = media
                 .video_url
                 .as_deref()
                 .map(str::trim)
@@ -1386,7 +1528,7 @@ async fn load_entry_content_map(
                     content_html: bounded_html,
                     audio_url,
                     video_url,
-                    duration: row.duration,
+                    duration: media.duration,
                 },
             )
         })
@@ -1544,6 +1686,56 @@ async fn load_feed_source_map(
 
 const MEMBERSHIP_SCAN_CHUNK_SIZE: usize = 4_096;
 const MAX_SNAPSHOT_MEMBERSHIPS: usize = 250_000;
+
+const REMAINING_SYNC_COUNTS_BIND_COUNT: usize = 12;
+
+/// Counts remaining syncable rows above `cutoff_seq` across all 8 sync tables using pure covering
+/// `idx_*_sync_seq` index range scans on every large table.
+///
+/// The tiny `feed_sources` and `collection_specs` metadata tables drive `CROSS JOIN` PK lookups
+/// against `entries` and `collection_entries` (preventing SQLite from reordering the join into an
+/// `O(N)` heap scan of `entries`), yielding mutually exclusive `feeds`, `collections`,
+/// `excluded_entries`, and derived `items = total_entries - feeds - collections - excluded_entries`
+/// as well as `collection_entries` excluding dynamic collections.
+const REMAINING_SYNC_COUNTS_SQL: &str = "
+    SELECT
+        (SELECT COUNT(*) FROM entries WHERE sync_seq > ?) AS total_entries,
+        (SELECT COUNT(*)
+         FROM feed_sources fs
+         CROSS JOIN entries e ON e.id = fs.collection_id
+         WHERE e.sync_seq > ?
+           AND NOT EXISTS (
+               SELECT 1 FROM collection_specs cs
+               WHERE cs.collection_id = fs.collection_id
+                 AND ((cs.rule_json IS NOT NULL AND TRIM(cs.rule_json) != '')
+                      OR cs.collection_role = 'system')
+           )) AS feeds,
+        (SELECT COUNT(*)
+         FROM collection_specs cs
+         CROSS JOIN entries e ON e.id = cs.collection_id
+         WHERE e.sync_seq > ?
+           AND NOT EXISTS (SELECT 1 FROM feed_sources fs WHERE fs.collection_id = cs.collection_id)
+           AND (cs.rule_json IS NULL OR TRIM(cs.rule_json) = '')
+           AND cs.collection_role != 'system') AS collections,
+        (SELECT COUNT(*)
+         FROM collection_specs cs
+         CROSS JOIN entries e ON e.id = cs.collection_id
+         WHERE e.sync_seq > ?
+           AND ((cs.rule_json IS NOT NULL AND TRIM(cs.rule_json) != '')
+                OR cs.collection_role = 'system')) AS excluded_entries,
+        (SELECT COUNT(*) FROM collection_entries WHERE sync_seq > ?) AS total_collection_entries,
+        (SELECT COUNT(*)
+         FROM collection_specs cs
+         CROSS JOIN collection_entries ce ON ce.collection_id = cs.collection_id
+         WHERE (cs.rule_json IS NOT NULL AND TRIM(cs.rule_json) != '')
+           AND ce.sync_seq > ?) AS excluded_collection_entries,
+        (SELECT COUNT(*) FROM collection_generators WHERE sync_seq > ?) AS collection_generators,
+        (SELECT COUNT(*) FROM consumption_log WHERE sync_seq > ?) AS consumption_log,
+        (SELECT COUNT(*) FROM comparisons WHERE sync_seq > ?) AS comparisons,
+        (SELECT COUNT(*) FROM sync_tombstones WHERE sync_seq > ?) AS tombstones,
+        (SELECT COUNT(*) FROM boards WHERE sync_seq > ?) AS boards,
+        (SELECT COUNT(*) FROM board_item_states WHERE sync_seq > ?) AS board_item_states
+";
 
 /// Pushes `ORDER BY sync_seq ASC LIMIT ?` into each `UNION ALL` arm so SQLite uses each table's
 /// `idx_*_sync_seq` index instead of scanning and sorting every row above `effective_since`.
@@ -1721,6 +1913,9 @@ fn empty_peer_sync_response(
         boards: Vec::new(),
         board_item_states: Vec::new(),
         collection_memberships_digest,
+        server_head_seq: Some(sync_seq),
+        remaining_counts: None,
+        accepts_gzip_requests: Some(true),
     }
 }
 
@@ -2088,5 +2283,235 @@ mod tests {
             !details.iter().any(|d| d.starts_with("SCAN ") && !d.starts_with("SCAN (subquery-")),
             "expected no real-table SCAN in candidate probe plan:\n{joined}"
         );
+    }
+
+    #[tokio::test]
+    async fn remaining_sync_counts_uses_sync_seq_indexes_for_all_tables() {
+        let db = crate::db::Db::connect("sqlite::memory:").await.expect("in-memory db");
+        let explain_sql = format!("EXPLAIN QUERY PLAN {}", super::REMAINING_SYNC_COUNTS_SQL);
+        let mut query =
+            sqlx::query_as::<_, (i64, i64, i64, String)>(sqlx::AssertSqlSafe(explain_sql));
+        for _ in 0..super::REMAINING_SYNC_COUNTS_BIND_COUNT {
+            query = query.bind(0_i64);
+        }
+        let plan_rows = query.fetch_all(db.pool()).await.expect("explain plan");
+        let details: Vec<&str> = plan_rows.iter().map(|(_, _, _, d)| d.as_str()).collect();
+        let joined = details.join("\n");
+
+        for expected_idx in [
+            "idx_entries_sync_seq",
+            "idx_collection_entries_sync_seq",
+            "idx_collection_generators_sync_seq",
+            "idx_consumption_log_sync_seq",
+            "idx_comparisons_sync_seq",
+            "idx_sync_tombstones_sync_seq",
+            "idx_boards_sync_seq",
+            "idx_board_item_states_sync_seq",
+        ] {
+            let covering = format!("USING COVERING INDEX {expected_idx}");
+            assert!(
+                joined.contains(&covering),
+                "expected remaining_counts query plan to use {covering}:\n{joined}"
+            );
+        }
+        assert!(
+            !joined.contains("USING INDEX idx_entries_sync_seq")
+                && !joined.contains("USING INDEX idx_collection_entries_sync_seq"),
+            "expected no non-covering sync_seq heap scan in remaining_counts plan:\n{joined}"
+        );
+        assert!(
+            !details.iter().any(|d| {
+                d.starts_with("SCAN ")
+                    && *d != "SCAN CONSTANT ROW"
+                    && !d.starts_with("SCAN fs")
+                    && !d.starts_with("SCAN feed_sources")
+                    && !d.starts_with("SCAN cs")
+                    && !d.starts_with("SCAN collection_specs")
+            }),
+            "expected no large-table SCAN in remaining_counts query plan:\n{joined}"
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn load_entry_content_map_batch_media_hydration_parity() {
+        let db = crate::db::Db::connect("sqlite::memory:").await.expect("in-memory db");
+        let mut conn = db.pool().acquire().await.expect("acquire conn");
+
+        for (id, ct) in [
+            ("e-audio-video", "audio"),
+            ("e-fallback", "video"),
+            ("e-private-newest", "audio"),
+            ("e-thumb-only", "article"),
+        ] {
+            sqlx::query("INSERT INTO entries (id, kind, title) VALUES (?, 'article', ?)")
+                .bind(id)
+                .bind(id)
+                .execute(&mut *conn)
+                .await
+                .expect("insert entry");
+            sqlx::query(
+                "INSERT INTO entry_content (entry_id, content_html, content_type)
+                 VALUES (?, '<p>body</p>', ?)",
+            )
+            .bind(id)
+            .bind(ct)
+            .execute(&mut *conn)
+            .await
+            .expect("insert entry_content");
+        }
+
+        let media_seed = [
+            // Entry 1: newer audio wins over older audio; enclosure video wins over non-enclosure
+            // video; newest non-null duration (from non-enclosure video metadata) wins; thumbnail
+            // is ignored for audio_url/video_url.
+            (
+                "a-old",
+                "e-audio-video",
+                "audio",
+                Some("https://cdn.example.com/old.mp3"),
+                Some(100_i64),
+                "2026-01-01T00:00:01+00:00",
+            ),
+            (
+                "a-new",
+                "e-audio-video",
+                "audio",
+                Some("https://cdn.example.com/new.mp3"),
+                Some(200_i64),
+                "2026-01-01T00:00:02+00:00",
+            ),
+            (
+                "enclosure:v-old",
+                "e-audio-video",
+                "video",
+                Some("https://cdn.example.com/old.mp4"),
+                Some(300_i64),
+                "2026-01-01T00:00:03+00:00",
+            ),
+            (
+                "ENCLOSURE:v-new",
+                "e-audio-video",
+                "video",
+                Some("https://cdn.example.com/new.mp4"),
+                None,
+                "2026-01-01T00:00:04+00:00",
+            ),
+            (
+                "yt-meta-newest",
+                "e-audio-video",
+                "video",
+                Some("https://cdn.example.com/not-enclosure.mp4"),
+                Some(999_i64),
+                "2026-01-01T00:00:05+00:00",
+            ),
+            (
+                "thumb-newest",
+                "e-audio-video",
+                "thumbnail",
+                Some("https://cdn.example.com/thumb.jpg"),
+                None,
+                "2026-01-01T00:00:06+00:00",
+            ),
+            // Entry 2: newest audio row has NULL remote_url (local download with duration); falls
+            // back to older audio row for remote_url while keeping newest duration. Non-enclosure
+            // video row must NOT populate video_url.
+            (
+                "fb-audio-old",
+                "e-fallback",
+                "audio",
+                Some("https://cdn.example.com/fallback.mp3"),
+                Some(120_i64),
+                "2026-01-01T00:00:01+00:00",
+            ),
+            (
+                "fb-audio-local",
+                "e-fallback",
+                "audio",
+                None,
+                Some(450_i64),
+                "2026-01-01T00:00:05+00:00",
+            ),
+            (
+                "fb-video-non-enc",
+                "e-fallback",
+                "video",
+                Some("https://cdn.example.com/non-enc.mp4"),
+                None,
+                "2026-01-01T00:00:06+00:00",
+            ),
+            // Entry 3: newest audio remote_url is non-public (loopback) -> filtered out to None
+            // rather than silently resurrecting an older audio URL (matches original SQL LIMIT 1).
+            (
+                "priv-old",
+                "e-private-newest",
+                "audio",
+                Some("https://cdn.example.com/public-old.mp3"),
+                Some(80_i64),
+                "2026-01-01T00:00:01+00:00",
+            ),
+            (
+                "priv-new",
+                "e-private-newest",
+                "audio",
+                Some("http://127.0.0.1/private.mp3"),
+                None,
+                "2026-01-01T00:00:02+00:00",
+            ),
+            // Entry 4: thumbnail only -> audio_url, video_url, duration all None.
+            (
+                "only-thumb",
+                "e-thumb-only",
+                "thumbnail",
+                Some("https://cdn.example.com/cover.png"),
+                None,
+                "2026-01-01T00:00:01+00:00",
+            ),
+        ];
+
+        for (id, entry_id, media_type, remote_url, duration, created_at) in media_seed {
+            sqlx::query(
+                "INSERT INTO entry_media (id, entry_id, media_type, remote_url, duration, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(entry_id)
+            .bind(media_type)
+            .bind(remote_url)
+            .bind(duration)
+            .bind(created_at)
+            .execute(&mut *conn)
+            .await
+            .expect("insert entry_media");
+        }
+
+        let ids = vec![
+            "e-audio-video".to_owned(),
+            "e-fallback".to_owned(),
+            "e-private-newest".to_owned(),
+            "e-thumb-only".to_owned(),
+        ];
+        let hydrated =
+            super::load_entry_content_map(&mut conn, &ids).await.expect("hydrate content map");
+
+        let e1 = hydrated.get("e-audio-video").expect("e-audio-video");
+        assert_eq!(e1.audio_url.as_deref(), Some("https://cdn.example.com/new.mp3"));
+        assert_eq!(e1.video_url.as_deref(), Some("https://cdn.example.com/new.mp4"));
+        assert_eq!(e1.duration, Some(999));
+
+        let e2 = hydrated.get("e-fallback").expect("e-fallback");
+        assert_eq!(e2.audio_url.as_deref(), Some("https://cdn.example.com/fallback.mp3"));
+        assert_eq!(e2.video_url, None);
+        assert_eq!(e2.duration, Some(450));
+
+        let e3 = hydrated.get("e-private-newest").expect("e-private-newest");
+        assert_eq!(e3.audio_url, None);
+        assert_eq!(e3.video_url, None);
+        assert_eq!(e3.duration, Some(80));
+
+        let e4 = hydrated.get("e-thumb-only").expect("e-thumb-only");
+        assert_eq!(e4.audio_url, None);
+        assert_eq!(e4.video_url, None);
+        assert_eq!(e4.duration, None);
     }
 }

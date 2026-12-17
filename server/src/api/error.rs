@@ -1,12 +1,14 @@
 use axum::{
     Json,
+    body::{Bytes, to_bytes},
     extract::{
         FromRequest, FromRequestParts, Path, Query, Request,
         rejection::{JsonRejection, PathRejection, QueryRejection, StringRejection},
     },
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use roche_core::http_body::{HttpBodyError, decompress_http_body_owned};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
@@ -401,6 +403,215 @@ where
     }
 }
 
+const OFFLOAD_JSON_PARSE_THRESHOLD_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompressedJsonEncoding {
+    Identity,
+    Gzip,
+}
+
+const fn is_http_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|ct| {
+        let essence = ct.split(';').next().map_or("", str::trim);
+        let Some((ty, sub)) = essence.split_once('/') else {
+            return false;
+        };
+        if !ty.eq_ignore_ascii_case("application")
+            || sub.is_empty()
+            || !sub.bytes().all(is_http_token_char)
+        {
+            return false;
+        }
+        sub.eq_ignore_ascii_case("json")
+            || sub.rsplit_once('+').is_some_and(|(prefix, suffix)| {
+                !prefix.is_empty() && suffix.eq_ignore_ascii_case("json")
+            })
+    })
+}
+
+fn parse_compressed_json_encoding(headers: &HeaderMap) -> Result<CompressedJsonEncoding, ApiError> {
+    let mut coding: Option<CompressedJsonEncoding> = None;
+    for raw_val in headers.get_all(header::CONTENT_ENCODING) {
+        let Ok(header_str) = raw_val.to_str() else {
+            return Err(ApiError::UnsupportedMediaType(
+                "Invalid non-ASCII Content-Encoding header".to_owned(),
+            ));
+        };
+        for token in header_str.split(',').map(str::trim) {
+            if token.is_empty() || token.eq_ignore_ascii_case("identity") {
+                continue;
+            }
+            if (token.eq_ignore_ascii_case("gzip") || token.eq_ignore_ascii_case("x-gzip"))
+                && coding.is_none()
+            {
+                coding = Some(CompressedJsonEncoding::Gzip);
+            } else {
+                return Err(ApiError::UnsupportedMediaType(
+                    "Unsupported Content-Encoding; expected identity or gzip".to_owned(),
+                ));
+            }
+        }
+    }
+    Ok(coding.unwrap_or(CompressedJsonEncoding::Identity))
+}
+
+fn resolve_body_limit(route_limit: Option<u64>, fallback_limit: usize) -> (usize, u64) {
+    let active_limit =
+        route_limit.map_or(fallback_limit, |limit| usize::try_from(limit).unwrap_or(usize::MAX));
+    let active_limit_u64 = u64::try_from(active_limit).unwrap_or(u64::MAX);
+    (active_limit, active_limit_u64)
+}
+
+fn is_length_limit_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(source) = current {
+        if format!("{source:?}") == "LengthLimitError"
+            || source.to_string() == "length limit exceeded"
+        {
+            return true;
+        }
+        current = source.source();
+    }
+    false
+}
+
+async fn extract_bounded_body_bytes(
+    req: Request,
+    route_limit: Option<u64>,
+    fallback_limit: usize,
+) -> Result<Bytes, ApiError> {
+    let (active_limit, active_limit_u64) = resolve_body_limit(route_limit, fallback_limit);
+    to_bytes(req.into_body(), active_limit).await.map_err(|err| {
+        if is_length_limit_error(&err) {
+            ApiError::payload_too_large_with_limit(
+                format!("Request body exceeded maximum allowed size of {active_limit_u64} bytes"),
+                active_limit_u64,
+            )
+        } else {
+            ApiError::bad_request(format!("Failed to read request body: {err}"))
+        }
+    })
+}
+
+fn deserialize_json_problem<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
+    serde_json::from_slice::<T>(bytes)
+        .map_err(|e| ApiError::bad_request(format!("Invalid JSON payload: {e}")))
+}
+
+fn map_http_body_error(err: HttpBodyError, max_bytes: u64) -> ApiError {
+    match err {
+        HttpBodyError::ResponseTooLarge { .. } => ApiError::payload_too_large_with_limit(
+            format!("Decompressed request body exceeded maximum allowed size of {max_bytes} bytes"),
+            max_bytes,
+        ),
+        HttpBodyError::InvalidCompressedStream { message, .. } => {
+            ApiError::bad_request(format!("Invalid gzip-compressed request body: {message}"))
+        }
+        HttpBodyError::UnsupportedEncoding { encoding } => {
+            ApiError::UnsupportedMediaType(format!("Unsupported Content-Encoding: {encoding}"))
+        }
+        HttpBodyError::TooManyEncodings { .. } => {
+            ApiError::UnsupportedMediaType("Unsupported stacked Content-Encoding".to_owned())
+        }
+    }
+}
+
+async fn decompress_and_parse_gzip_json<T>(
+    wire_bytes: Bytes,
+    max_bytes: u64,
+    max_bytes_usize: usize,
+) -> Result<T, ApiError>
+where
+    T: DeserializeOwned + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let decompressed =
+            decompress_http_body_owned(Vec::from(wire_bytes), Some("gzip"), max_bytes_usize)
+                .map_err(|err| map_http_body_error(err, max_bytes))?;
+        let parsed = deserialize_json_problem::<T>(&decompressed)?;
+        drop(decompressed);
+        Ok(parsed)
+    })
+    .await
+    .map_err(|e| {
+        ApiError::internal(anyhow::anyhow!("Request body decompression task failed: {e}"))
+    })?
+}
+
+/// RFC 9457-compliant JSON extractor that additionally accepts `Content-Encoding: gzip` / `x-gzip`
+/// (case-insensitive) alongside uncompressed / `identity` requests, enforcing streaming-bounded
+/// body reads via the route's [`RouteBodyLimit`] (defaulting to `API_LARGE_BODY_LIMIT`) on both
+/// the raw wire payload and the decompressed JSON stream.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CompressedProblemJson<T>(pub T);
+
+impl<T, S> FromRequest<S> for CompressedProblemJson<T>
+where
+    T: DeserializeOwned + Send + 'static,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
+        let encoding = parse_compressed_json_encoding(req.headers())?;
+        if !has_json_content_type(req.headers()) {
+            return Err(ApiError::UnsupportedMediaType(
+                "Expected request with `Content-Type: application/json`".to_owned(),
+            ));
+        }
+
+        let route_limit = req.extensions().get::<RouteBodyLimit>().map(|limit| limit.0);
+        let (max_bytes_usize, max_bytes_u64) =
+            resolve_body_limit(route_limit, super::API_LARGE_BODY_LIMIT);
+        let wire_bytes =
+            extract_bounded_body_bytes(req, route_limit, super::API_LARGE_BODY_LIMIT).await?;
+
+        let parsed = match encoding {
+            CompressedJsonEncoding::Identity => {
+                if wire_bytes.len() > OFFLOAD_JSON_PARSE_THRESHOLD_BYTES {
+                    tokio::task::spawn_blocking(move || deserialize_json_problem::<T>(&wire_bytes))
+                        .await
+                        .map_err(|e| {
+                            ApiError::internal(anyhow::anyhow!(
+                                "Request JSON parsing task failed: {e}"
+                            ))
+                        })??
+                } else {
+                    deserialize_json_problem::<T>(&wire_bytes)?
+                }
+            }
+            CompressedJsonEncoding::Gzip => {
+                decompress_and_parse_gzip_json::<T>(wire_bytes, max_bytes_u64, max_bytes_usize)
+                    .await?
+            }
+        };
+
+        Ok(Self(parsed))
+    }
+}
+
 /// RFC 9457-compliant optional JSON extractor: treats empty/whitespace bodies as `T::default()`,
 /// enforces `Content-Type: application/json` and [`RouteBodyLimit`] on non-empty bodies, and maps
 /// rejections into `application/problem+json`.
@@ -414,51 +625,20 @@ where
 {
     type Rejection = ApiError;
 
-    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        let max_bytes = req.extensions().get::<RouteBodyLimit>().map(|limit| limit.0);
-        let has_json_content_type =
-            req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(
-                |ct| {
-                    ct.split(';')
-                        .next()
-                        .map(str::trim)
-                        .is_some_and(|mime| mime.eq_ignore_ascii_case("application/json"))
-                },
-            );
-        let bytes = match axum::body::Bytes::from_request(req, state).await {
-            Ok(b) => b,
-            Err(rejection) => {
-                if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                    return Err(max_bytes.map_or_else(
-                        || {
-                            ApiError::payload_too_large(
-                                "Request body exceeded maximum allowed size",
-                            )
-                        },
-                        |limit| {
-                            ApiError::payload_too_large_with_limit(
-                                format!(
-                                    "Request body exceeded maximum allowed size of {limit} bytes"
-                                ),
-                                limit,
-                            )
-                        },
-                    ));
-                }
-                return Err(ApiError::bad_request(rejection.body_text()));
-            }
-        };
+    async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
+        let route_limit = req.extensions().get::<RouteBodyLimit>().map(|limit| limit.0);
+        let has_json = has_json_content_type(req.headers());
+        let bytes =
+            extract_bounded_body_bytes(req, route_limit, super::API_STANDARD_BODY_LIMIT).await?;
         if !bytes.iter().any(|b| !b.is_ascii_whitespace()) {
             return Ok(Self(T::default()));
         }
-        if !has_json_content_type {
+        if !has_json {
             return Err(ApiError::UnsupportedMediaType(
                 "Expected request with `Content-Type: application/json`".to_owned(),
             ));
         }
-        let parsed = serde_json::from_slice::<T>(&bytes)
-            .map_err(|e| ApiError::bad_request(format!("Invalid JSON payload: {e}")))?;
-        Ok(Self(parsed))
+        Ok(Self(deserialize_json_problem::<T>(&bytes)?))
     }
 }
 

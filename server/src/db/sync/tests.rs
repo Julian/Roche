@@ -10480,3 +10480,1587 @@ async fn test_multi_page_full_resync_crosses_min_retained_seq_without_tombstone_
     assert!(ancient_again.reset_required);
     assert_eq!(ancient_again.reset_reason, Some(SyncResetReason::TombstonesPruned));
 }
+
+#[tokio::test]
+async fn test_pure_pull_read_only_fast_path_and_all_write_fallbacks() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_path = temp_dir.path().join("pure-pull-fast-path.db");
+    let db = Db::connect(&db_path).await.unwrap();
+
+    // Seed enough items to span multiple sync pages at max_page_changes = 2.
+    let feed_url = Url::parse("https://fastpull.example.com/rss.xml").unwrap();
+    let feed = db.feeds().create(FeedType::Rss, &feed_url, Some("Fast Pull"), None).await.unwrap();
+    for idx in 1..=5 {
+        let item_url = Url::parse(&format!("https://fastpull.example.com/post-{idx}")).unwrap();
+        db.feeds()
+            .record_poll_batch(
+                &feed.id,
+                &PollBatch {
+                    items: vec![PollItemCandidate {
+                        title: format!("Fast Pull Post {idx}"),
+                        url: item_url,
+                        guid: Some(format!("fp-{idx}")),
+                        creators: Vec::new(),
+                        published_at: Some(Utc::now()),
+                        summary: format!("Summary {idx}"),
+                        content_html: Some(format!("<p>Body {idx}</p>")),
+                        thumbnail_url: None,
+                        audio_url: None,
+                        video_url: None,
+                        duration: None,
+                        podcast_meta: None,
+                        content_type: ContentType::Article,
+                    }],
+                    ..PollBatch::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let head_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+    // 1. Page 1 registers `'server'` and `'android-fast'` on the write path.
+    let (page1, _) = db
+        .sync()
+        .merge_peer_state_with_limit(
+            &PeerSyncRequest {
+                peer_id: "android-fast".to_owned(),
+                device_name: Some("Pixel 9".to_owned()),
+                network_tier: NetworkTier::Wifi,
+                weight: Some(3.5),
+                since_seq: 0,
+                ..PeerSyncRequest::default()
+            },
+            2,
+        )
+        .await
+        .unwrap();
+    assert!(page1.has_more);
+    assert_eq!(page1.server_head_seq, Some(head_seq));
+    assert_eq!(page1.accepts_gzip_requests, Some(true));
+    assert!(page1.remaining_counts.is_some());
+
+    let stored_hlc: String = sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+    // 2. Hold an active WriteTx (`write_lock`) and issue Page 2 as a pure pull with matching
+    // peer metadata and `client_hlc <= sync_clock.last_hlc`. Must succeed lock-free!
+    let active_write = db.begin_write().await.unwrap();
+    let (page2, page2_cands) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        db.sync().merge_peer_state_with_limit(
+            &PeerSyncRequest {
+                peer_id: "android-fast".to_owned(),
+                device_name: Some("Pixel 9".to_owned()),
+                network_tier: NetworkTier::Wifi,
+                weight: Some(3.5),
+                since_seq: page1.sync_seq,
+                client_hlc: Some(stored_hlc.clone()),
+                ..PeerSyncRequest::default()
+            },
+            2,
+        ),
+    )
+    .await
+    .expect("pure-pull continuation page must bypass write_lock on fast path")
+    .unwrap();
+    assert!(page2_cands.is_empty());
+    assert!(page2.sync_seq > page1.sync_seq);
+    assert_eq!(page2.server_head_seq, Some(head_seq));
+    assert_eq!(page2.accepts_gzip_requests, Some(true));
+    assert_ne!(page2.server_hlc, "");
+    assert!(HlcTimestamp::parse(&page2.server_hlc).is_some());
+
+    // Passing `weight: None` on the same Wifi tier also matches existing stored weight (3.5)
+    // and stays lock-free.
+    let (page3, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        db.sync().merge_peer_state_with_limit(
+            &PeerSyncRequest {
+                peer_id: "android-fast".to_owned(),
+                device_name: Some("Pixel 9".to_owned()),
+                network_tier: NetworkTier::Wifi,
+                weight: None,
+                since_seq: page2.sync_seq,
+                ..PeerSyncRequest::default()
+            },
+            2,
+        ),
+    )
+    .await
+    .expect("pure pull with unchanged implicit weight must remain lock-free")
+    .unwrap();
+    assert!(page3.sync_seq > page2.sync_seq);
+
+    active_write.commit().await.unwrap();
+
+    // 3a. Fallback when `device_name` changes.
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fast".to_owned(),
+            device_name: Some("Pixel 9 Pro".to_owned()),
+            network_tier: NetworkTier::Wifi,
+            weight: None,
+            since_seq: head_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let updated_name: String =
+        sqlx::query_scalar("SELECT device_name FROM peer_nodes WHERE peer_id = 'android-fast'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(updated_name, "Pixel 9 Pro");
+
+    // 3b. Fallback when `network_tier` transitions Wifi -> Cellular with `weight: None`
+    // (must cap stored weight to MAX_CELLULAR_PEER_WEIGHT).
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fast".to_owned(),
+            device_name: Some("Pixel 9 Pro".to_owned()),
+            network_tier: NetworkTier::Cellular,
+            weight: None,
+            since_seq: head_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let (tier_after, weight_after): (NetworkTier, f64) = sqlx::query_as(
+        "SELECT network_tier, weight FROM peer_nodes WHERE peer_id = 'android-fast'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(tier_after, NetworkTier::Cellular);
+    assert!(
+        (weight_after - MAX_CELLULAR_PEER_WEIGHT).abs() < 1e-9,
+        "Wifi->Cellular with None weight must cap weight to MAX_CELLULAR_PEER_WEIGHT, got {weight_after}"
+    );
+
+    // 3c. Fallback when explicit `weight` changes.
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fast".to_owned(),
+            device_name: Some("Pixel 9 Pro".to_owned()),
+            network_tier: NetworkTier::Cellular,
+            weight: Some(0.25),
+            since_seq: head_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let explicit_weight: f64 =
+        sqlx::query_scalar("SELECT weight FROM peer_nodes WHERE peer_id = 'android-fast'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!((explicit_weight - 0.25).abs() < 1e-9);
+
+    // 3d. Fallback when peer `last_seen_at` is > 30s stale.
+    let stale_ts = Utc::now() - chrono::Duration::seconds(45);
+    sqlx::query("UPDATE peer_nodes SET last_seen_at = ? WHERE peer_id = 'android-fast'")
+        .bind(stale_ts)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fast".to_owned(),
+            device_name: Some("Pixel 9 Pro".to_owned()),
+            network_tier: NetworkTier::Cellular,
+            weight: Some(0.25),
+            since_seq: head_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let refreshed_seen: DateTime<Utc> =
+        sqlx::query_scalar("SELECT last_seen_at FROM peer_nodes WHERE peer_id = 'android-fast'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(refreshed_seen > stale_ts, "stale last_seen_at (>30s) must refresh via write path");
+
+    // 3e. Fallback when skewed `client_hlc` exceeds `sync_clock.last_hlc`.
+    let skewed_future = Utc::now() + chrono::Duration::minutes(5);
+    let skewed_hlc = HlcTimestamp::from_datetime(skewed_future, "android-fast").encode();
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fast".to_owned(),
+            device_name: Some("Pixel 9 Pro".to_owned()),
+            network_tier: NetworkTier::Cellular,
+            weight: Some(0.25),
+            since_seq: head_seq,
+            client_hlc: Some(skewed_hlc.clone()),
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let witnessed_last_hlc: String =
+        sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(
+        compare_hlc(&witnessed_last_hlc, &skewed_hlc).is_gt(),
+        "skewed client_hlc must fall back to write path and advance sync_clock.last_hlc"
+    );
+
+    // 3f. Fallback on restore rollback epoch update (`since_seq = 0` updates `synced_epoch`)
+    // and `resync_min_retained_seq` clearing.
+    sqlx::query("UPDATE sync_clock SET restore_epoch = 2, min_retained_seq = 1 WHERE id = 1")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let (rollback_resp, _) = db
+        .sync()
+        .merge_peer_state_with_limit(
+            &PeerSyncRequest {
+                peer_id: "android-fast".to_owned(),
+                device_name: Some("Pixel 9 Pro".to_owned()),
+                network_tier: NetworkTier::Cellular,
+                weight: Some(0.25),
+                since_seq: head_seq,
+                ..PeerSyncRequest::default()
+            },
+            2,
+        )
+        .await
+        .unwrap();
+    assert!(rollback_resp.reset_required);
+    assert_eq!(rollback_resp.reset_reason, Some(SyncResetReason::RestoreRollback));
+    assert_eq!(
+        rollback_resp.remaining_counts, None,
+        "reset_required pages must omit remaining_counts"
+    );
+
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fast".to_owned(),
+            device_name: Some("Pixel 9 Pro".to_owned()),
+            network_tier: NetworkTier::Cellular,
+            weight: Some(0.25),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let (synced_epoch, resync_marker): (i64, i64) = sqlx::query_as(
+        "SELECT synced_epoch, resync_min_retained_seq FROM peer_nodes WHERE peer_id = 'android-fast'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(synced_epoch, 2, "since_seq=0 must fall back to write path and update synced_epoch");
+    assert_eq!(resync_marker, 1, "since_seq=0 must record resync_min_retained_seq");
+
+    // Crossing `min_retained_seq` clears `resync_min_retained_seq` back to 0 via write path.
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fast".to_owned(),
+            device_name: Some("Pixel 9 Pro".to_owned()),
+            network_tier: NetworkTier::Cellular,
+            weight: Some(0.25),
+            since_seq: head_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let cleared_marker: i64 = sqlx::query_scalar(
+        "SELECT resync_min_retained_seq FROM peer_nodes WHERE peer_id = 'android-fast'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(cleared_marker, 0);
+
+    // 3g. Fallback when a local collection generator becomes stale (drawn entry consumed).
+    let list = db
+        .catalog()
+        .create_manual_collection("Gen List", Some("gen-list"), CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    let b1 = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Book 1".to_owned(),
+            ..crate::db::UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let b2 = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Book 2".to_owned(),
+            ..crate::db::UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    db.catalog().add_collection_entry(&list.id, &b1.id, None).await.unwrap();
+    db.catalog().add_collection_entry(&list.id, &b2.id, None).await.unwrap();
+    db.catalog()
+        .update_collection_generator(&list.id, Some(true), Some(&b1.id), None)
+        .await
+        .unwrap();
+    // Insert a terminal consumption_log row directly so the generator's current_entry_id is stale.
+    sqlx::query(
+        "INSERT INTO consumption_log (id, entry_id, ts, status, hlc)
+         VALUES ('log-terminal-b1', ?, ?, 'consumed', ?)",
+    )
+    .bind(&b1.id)
+    .bind(Utc::now())
+    .bind(HlcTimestamp::from_datetime(Utc::now(), "server").encode())
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let latest_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fast".to_owned(),
+            device_name: Some("Pixel 9 Pro".to_owned()),
+            network_tier: NetworkTier::Cellular,
+            weight: Some(0.25),
+            since_seq: latest_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let drawn_after: Option<String> = sqlx::query_scalar(
+        "SELECT current_entry_id FROM collection_generators WHERE collection_id = ?",
+    )
+    .bind(&list.id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        drawn_after.as_deref(),
+        Some(b2.id.as_str()),
+        "stale local generator must force write-path fallback and draw remaining entry"
+    );
+
+    db.pool().close().await;
+}
+
+#[tokio::test]
+async fn test_remaining_counts_and_server_head_seq_across_multipage_sync() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    // Seed every syncable entity bucket plus a dynamic collection (which must be excluded!).
+    let feed_url = Url::parse("https://counts.example.com/rss.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &feed_url, Some("Counts Feed"), None).await.unwrap();
+
+    let manual_list = db
+        .catalog()
+        .create_manual_collection(
+            "Counts List",
+            Some("counts-list"),
+            CollectionRole::List,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Dynamic collection — must NOT be counted in `remaining_counts.collections`.
+    sqlx::query("INSERT INTO entries (id, kind, title) VALUES ('dyn-col-1', 'collection', 'Dyn')")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_specs (collection_id, slug, collection_role, rule_json)
+         VALUES ('dyn-col-1', 'dyn-col-1', 'list', '{\"kind\":\"book\"}')",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let mut book_ids = Vec::new();
+    for idx in 1..=3 {
+        let book = db
+            .catalog()
+            .upsert_entry(&crate::db::UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: format!("Counts Book {idx}"),
+                ..crate::db::UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        db.catalog().add_collection_entry(&manual_list.id, &book.id, None).await.unwrap();
+        book_ids.push(book.id);
+    }
+
+    db.catalog()
+        .update_collection_generator(&manual_list.id, Some(true), Some(&book_ids[0]), None)
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(&book_ids[1], ConsumptionStatus::Consumed, Some("Finished"), None)
+        .await
+        .unwrap();
+    db.catalog()
+        .append_comparison(
+            Some(&manual_list.id),
+            &[vec![book_ids[0].clone()], vec![book_ids[1].clone()]],
+            None,
+        )
+        .await
+        .unwrap();
+
+    let spec = roche_core::boards::BoardSourceSpec::for_hacker_news(
+        roche_core::boards::HackerNewsSection::Top,
+    );
+    let board = db.boards().create(&spec, None, None, 30).await.unwrap();
+    db.boards().mark_seen(&board.id, "hn-counts-1").await.unwrap();
+
+    let mut conn = db.pool().acquire().await.unwrap();
+    SyncRepo::record_tombstone_with_hlc(
+        &mut conn,
+        ActivityEntityType::Entry,
+        "deleted-entry-1",
+        Utc::now(),
+        &HlcTimestamp::from_datetime(Utc::now(), "server").encode(),
+    )
+    .await
+    .unwrap();
+    drop(conn);
+
+    // Ensure the feed row is live so feeds bucket is exercised.
+    assert_ne!(feed.id, "");
+
+    let head_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+    let mut cursor = 0_i64;
+    let mut saw_has_more = false;
+    let mut prev_total_remaining = u64::MAX;
+
+    loop {
+        let (resp, _) = db
+            .sync()
+            .merge_peer_state_with_limit(
+                &PeerSyncRequest {
+                    peer_id: "counts-peer".to_owned(),
+                    since_seq: cursor,
+                    ..PeerSyncRequest::default()
+                },
+                2,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.server_head_seq, Some(head_seq));
+        assert_eq!(resp.accepts_gzip_requests, Some(true));
+
+        if resp.has_more {
+            saw_has_more = true;
+            let counts = resp
+                .remaining_counts
+                .as_ref()
+                .expect("intermediate page with has_more must include remaining_counts");
+
+            // Ground-truth verification against SQLite for `sync_seq > resp.sync_seq`.
+            let exp_feeds: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM entries e
+                 JOIN feed_sources fs ON fs.collection_id = e.id
+                 WHERE e.sync_seq > ?",
+            )
+            .bind(resp.sync_seq)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+            let exp_collections: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM entries e
+                 JOIN collection_specs cs ON cs.collection_id = e.id
+                 LEFT JOIN feed_sources fs ON fs.collection_id = e.id
+                 WHERE e.sync_seq > ?
+                   AND fs.collection_id IS NULL
+                   AND (cs.rule_json IS NULL OR TRIM(cs.rule_json) = '')
+                   AND cs.collection_role != 'system'",
+            )
+            .bind(resp.sync_seq)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+            let exp_items: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM entries e
+                 LEFT JOIN feed_sources fs ON fs.collection_id = e.id
+                 LEFT JOIN collection_specs cs ON cs.collection_id = e.id
+                 WHERE e.sync_seq > ?
+                   AND fs.collection_id IS NULL
+                   AND cs.collection_id IS NULL",
+            )
+            .bind(resp.sync_seq)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+            let expected_memberships: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM collection_entries WHERE sync_seq > ?")
+                    .bind(resp.sync_seq)
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+            let expected_generators: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM collection_generators WHERE sync_seq > ?")
+                    .bind(resp.sync_seq)
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+            let expected_diary_rows: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM consumption_log WHERE sync_seq > ?")
+                    .bind(resp.sync_seq)
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+            let exp_comp: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM comparisons WHERE sync_seq > ?")
+                    .bind(resp.sync_seq)
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+            let exp_tomb: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM sync_tombstones WHERE sync_seq > ?")
+                    .bind(resp.sync_seq)
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+            let exp_boards: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM boards WHERE sync_seq > ?")
+                    .bind(resp.sync_seq)
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+            let exp_bis: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM board_item_states WHERE sync_seq > ?")
+                    .bind(resp.sync_seq)
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+
+            assert_eq!(counts.feeds, u64::try_from(exp_feeds).unwrap());
+            assert_eq!(counts.collections, u64::try_from(exp_collections).unwrap());
+            assert_eq!(counts.items, u64::try_from(exp_items).unwrap());
+            assert_eq!(counts.collection_entries, u64::try_from(expected_memberships).unwrap());
+            assert_eq!(counts.collection_generators, u64::try_from(expected_generators).unwrap());
+            assert_eq!(counts.consumption_log, u64::try_from(expected_diary_rows).unwrap());
+            assert_eq!(counts.comparisons, u64::try_from(exp_comp).unwrap());
+            assert_eq!(counts.tombstones, u64::try_from(exp_tomb).unwrap());
+            assert_eq!(counts.boards, u64::try_from(exp_boards).unwrap());
+            assert_eq!(counts.board_item_states, u64::try_from(exp_bis).unwrap());
+
+            let total_remaining = counts.feeds
+                + counts.collections
+                + counts.items
+                + counts.collection_entries
+                + counts.collection_generators
+                + counts.consumption_log
+                + counts.comparisons
+                + counts.tombstones
+                + counts.boards
+                + counts.board_item_states;
+            assert!(
+                total_remaining <= prev_total_remaining,
+                "remaining counts must decrease monotonically across pages"
+            );
+            prev_total_remaining = total_remaining;
+            cursor = resp.sync_seq;
+        } else {
+            assert_eq!(resp.remaining_counts, None, "final page must omit remaining_counts");
+            assert_eq!(resp.sync_seq, head_seq);
+            break;
+        }
+    }
+    assert!(saw_has_more, "expected multi-page sync");
+
+    // Idle catch-up pull also sets server_head_seq + accepts_gzip_requests and omits remaining_counts.
+    let (idle_resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "counts-peer".to_owned(),
+            since_seq: head_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!idle_resp.has_more);
+    assert_eq!(idle_resp.server_head_seq, Some(head_seq));
+    assert_eq!(idle_resp.accepts_gzip_requests, Some(true));
+    assert_eq!(idle_resp.remaining_counts, None);
+}
+
+#[tokio::test]
+async fn test_item_tombstone_index_and_collection_cycle_guard_in_same_batch() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let now = Utc::now();
+    let old_hlc =
+        HlcTimestamp::from_datetime(now - chrono::Duration::minutes(10), "peer-a").encode();
+    let mid_hlc =
+        HlcTimestamp::from_datetime(now - chrono::Duration::minutes(5), "server").encode();
+    let new_hlc = HlcTimestamp::from_datetime(now, "peer-a").encode();
+
+    // Seed two item tombstones at `mid_hlc`:
+    // 1. Feed-scoped tombstone for suppressed-url (incoming entry is older -> suppressed).
+    // 2. Manual tombstone for revived-url (incoming entry is newer -> clears tombstone & inserts).
+    let feed_url = "https://tombindex.example.com/rss.xml";
+    let suppressed_url = "https://tombindex.example.com/suppressed";
+    let revived_url = "https://tombindex.example.com/revived";
+    {
+        let mut conn = db.pool().acquire().await.unwrap();
+        SyncRepo::record_tombstone_with_hlc(
+            &mut conn,
+            ActivityEntityType::Item,
+            &item_natural_key(Some(feed_url), suppressed_url),
+            now - chrono::Duration::minutes(5),
+            &mid_hlc,
+        )
+        .await
+        .unwrap();
+        SyncRepo::record_tombstone_with_hlc(
+            &mut conn,
+            ActivityEntityType::Item,
+            &item_natural_key(None, revived_url),
+            now - chrono::Duration::minutes(5),
+            &mid_hlc,
+        )
+        .await
+        .unwrap();
+    }
+
+    let make_inbox_article = |id: &str, url: &str, hlc: &str| SyncEntryRecord {
+        id: id.to_owned(),
+        kind: EntryKind::Article,
+        title: id.to_owned(),
+        creators: Vec::new(),
+        url: Some(url.to_owned()),
+        published_at: None,
+        release_year: None,
+        summary: None,
+        thumbnail_url: None,
+        metadata: None,
+        identifiers: Vec::new(),
+        merged_into_id: None,
+        created_at: Some(now),
+        updated_at: Some(now),
+        hlc: hlc.to_owned(),
+        content: Some(SyncEntryContent {
+            content_type: ContentType::Article,
+            content_html: Some("<p>body</p>".to_owned()),
+            audio_url: None,
+            video_url: None,
+            duration: None,
+        }),
+        state: Some(SyncEntryState {
+            inbox_state: InboxState::Unread,
+            read_at: None,
+            progress: 0.0,
+            interaction_updated_at: Some(now),
+            hlc: hlc.to_owned(),
+        }),
+        collection_spec: None,
+        feed_source: None,
+    };
+
+    let make_manual_list = |id: &str, title: &str| SyncEntryRecord {
+        id: id.to_owned(),
+        kind: EntryKind::Collection,
+        title: title.to_owned(),
+        creators: Vec::new(),
+        url: None,
+        published_at: None,
+        release_year: None,
+        summary: None,
+        thumbnail_url: None,
+        metadata: None,
+        identifiers: Vec::new(),
+        merged_into_id: None,
+        created_at: Some(now),
+        updated_at: Some(now),
+        hlc: new_hlc.clone(),
+        content: None,
+        state: None,
+        collection_spec: Some(SyncCollectionSpec {
+            slug: Some(id.to_owned()),
+            role: CollectionRole::List,
+            rule_json: None,
+            color: None,
+        }),
+        feed_source: None,
+    };
+
+    let suppressed_id = deterministic_item_id(Some(feed_url), suppressed_url);
+    let revived_id = deterministic_item_id(None, revived_url);
+
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            entries: vec![
+                make_inbox_article(&suppressed_id, suppressed_url, &old_hlc),
+                make_inbox_article(&revived_id, revived_url, &new_hlc),
+                make_manual_list("col-cyc-a", "Cycle A"),
+                make_manual_list("col-cyc-b", "Cycle B"),
+            ],
+            collection_entries: vec![
+                // Valid leaf membership (entry is not a collection -> CTE skipped)
+                SyncCollectionEntryRecord {
+                    collection_id: "col-cyc-a".to_owned(),
+                    entry_id: revived_id.clone(),
+                    position: None,
+                    added_at: now,
+                    hlc: new_hlc.clone(),
+                },
+                // Collection nesting A -> B (allowed) followed by B -> A (cycle -> blocked!)
+                SyncCollectionEntryRecord {
+                    collection_id: "col-cyc-a".to_owned(),
+                    entry_id: "col-cyc-b".to_owned(),
+                    position: None,
+                    added_at: now,
+                    hlc: new_hlc.clone(),
+                },
+                SyncCollectionEntryRecord {
+                    collection_id: "col-cyc-b".to_owned(),
+                    entry_id: "col-cyc-a".to_owned(),
+                    position: None,
+                    added_at: now,
+                    hlc: new_hlc.clone(),
+                },
+            ],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    // Suppressed item (matched via suffix in ItemTombstoneIndex without resolved feed) was skipped.
+    let suppressed_exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM entries WHERE id = ?")
+        .bind(&suppressed_id)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+    assert!(suppressed_exists.is_none(), "stale item must be suppressed by ItemTombstoneIndex");
+
+    // Revived item inserted AND its stale manual tombstone was cleared.
+    let revived_exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM entries WHERE id = ?")
+        .bind(&revived_id)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+    assert!(revived_exists.is_some(), "newer item must beat stale tombstone");
+    let remaining_manual_tomb: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sync_tombstones WHERE entity_type = 'item' AND natural_key = ?",
+    )
+    .bind(item_natural_key(None, revived_url))
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(remaining_manual_tomb, 0, "stale manual tombstone must be cleared");
+
+    // Leaf membership & colA -> colB exist, while cyclic colB -> colA was rejected!
+    let has_edge = |c: &str, e: &str| {
+        let pool = db.pool().clone();
+        let c = c.to_owned();
+        let e = e.to_owned();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+            )
+            .bind(c)
+            .bind(e)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+            .is_some()
+        }
+    };
+    assert!(has_edge("col-cyc-a", &revived_id).await);
+    assert!(has_edge("col-cyc-a", "col-cyc-b").await);
+    assert!(
+        !has_edge("col-cyc-b", "col-cyc-a").await,
+        "same-batch collection cycle must be blocked"
+    );
+}
+
+#[tokio::test]
+async fn test_non_spec_same_batch_cycle_and_max_ancestor_depth_enforcement() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let now = Utc::now();
+    let hlc = HlcTimestamp::from_datetime(now, "peer-depth").encode();
+
+    let make_book = |id: &str| SyncEntryRecord {
+        id: id.to_owned(),
+        kind: EntryKind::Book,
+        title: id.to_owned(),
+        creators: Vec::new(),
+        url: None,
+        published_at: None,
+        release_year: None,
+        summary: None,
+        thumbnail_url: None,
+        metadata: None,
+        identifiers: Vec::new(),
+        merged_into_id: None,
+        created_at: Some(now),
+        updated_at: Some(now),
+        hlc: hlc.clone(),
+        content: None,
+        state: None,
+        collection_spec: None,
+        feed_source: None,
+    };
+    let make_edge = |c: &str, e: &str| SyncCollectionEntryRecord {
+        collection_id: c.to_owned(),
+        entry_id: e.to_owned(),
+        position: None,
+        added_at: now,
+        hlc: hlc.clone(),
+    };
+    let has_edge = |c: &str, e: &str| {
+        let pool = db.pool().clone();
+        let c = c.to_owned();
+        let e = e.to_owned();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+            )
+            .bind(c)
+            .bind(e)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+            .is_some()
+        }
+    };
+
+    // 1. Non-spec same-batch cycle (`book-a -> book-b`, `book-b -> book-a`).
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-depth".to_owned(),
+            entries: vec![make_book("book-a"), make_book("book-b")],
+            collection_entries: vec![make_edge("book-a", "book-b"), make_edge("book-b", "book-a")],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(has_edge("book-a", "book-b").await);
+    assert!(!has_edge("book-b", "book-a").await, "non-spec same-batch cycle must be rejected");
+
+    // 2. MAX_ANCESTOR_DEPTH (128) enforcement on a same-batch chain of non-spec entries.
+    let chain_entries: Vec<SyncEntryRecord> =
+        (0..=129).map(|i| make_book(&format!("chain-{i}"))).collect();
+    let chain_edges: Vec<SyncCollectionEntryRecord> =
+        (0..=128).map(|i| make_edge(&format!("chain-{i}"), &format!("chain-{}", i + 1))).collect();
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-depth".to_owned(),
+            entries: chain_entries,
+            collection_entries: chain_edges,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(has_edge("chain-0", "chain-1").await);
+    assert!(has_edge("chain-127", "chain-128").await);
+    assert!(
+        !has_edge("chain-128", "chain-129").await,
+        "129th edge on non-spec chain must be blocked by MAX_ANCESTOR_DEPTH (128)"
+    );
+    let chain_edge_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM collection_entries WHERE collection_id LIKE 'chain-%'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(chain_edge_count, 128);
+
+    // 3. Attaching a leaf to a depth-128 nested collection (testing both mid-batch invalidation
+    // of `verified_shallow_parents` and fresh-batch enforcement against pre-existing depth-128).
+    for i in 0..=128 {
+        let col_id = format!("deep-col-{i}");
+        sqlx::query("INSERT INTO entries (id, kind, title, hlc) VALUES (?, 'collection', ?, ?)")
+            .bind(&col_id)
+            .bind(&col_id)
+            .bind(&hlc)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_specs (collection_id, slug, collection_role)
+             VALUES (?, NULL, 'list')",
+        )
+        .bind(&col_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+    for i in 1..128 {
+        sqlx::query(
+            "INSERT INTO collection_entries (collection_id, entry_id, hlc) VALUES (?, ?, ?)",
+        )
+        .bind(format!("deep-col-{i}"))
+        .bind(format!("deep-col-{}", i + 1))
+        .bind(&hlc)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+    for leaf_id in ["deep-leaf-ok", "deep-leaf-blocked-same-batch", "deep-leaf-blocked-next-batch"]
+    {
+        sqlx::query("INSERT INTO entries (id, kind, title, hlc) VALUES (?, 'book', ?, ?)")
+            .bind(leaf_id)
+            .bind(leaf_id)
+            .bind(&hlc)
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+
+    // Batch A: deep-col-128 starts at depth 127 (leaf allowed & cached shallow), then
+    // deep-col-0 -> deep-col-1 raises deep-col-128 to depth 128 (must invalidate cache), so the
+    // second leaf in the same batch is blocked!
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-depth".to_owned(),
+            collection_entries: vec![
+                make_edge("deep-col-128", "deep-leaf-ok"),
+                make_edge("deep-col-0", "deep-col-1"),
+                make_edge("deep-col-128", "deep-leaf-blocked-same-batch"),
+            ],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(has_edge("deep-col-128", "deep-leaf-ok").await);
+    assert!(has_edge("deep-col-0", "deep-col-1").await);
+    assert!(
+        !has_edge("deep-col-128", "deep-leaf-blocked-same-batch").await,
+        "attaching a leaf after raising parent to depth 128 in the same batch must be blocked"
+    );
+
+    // Batch B: attaching a fresh leaf to the now pre-existing depth-128 collection must also block.
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-depth".to_owned(),
+            collection_entries: vec![make_edge("deep-col-128", "deep-leaf-blocked-next-batch")],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        !has_edge("deep-col-128", "deep-leaf-blocked-next-batch").await,
+        "attaching a leaf to a pre-existing depth-128 collection must be blocked"
+    );
+}
+
+#[tokio::test]
+async fn test_item_tombstone_index_in_batch_multi_feed_and_mid_batch_clear() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let now = Utc::now();
+    let t_old = now - chrono::Duration::minutes(15);
+    let t_mid = now - chrono::Duration::minutes(10);
+    let t_new = now - chrono::Duration::minutes(5);
+    let hlc_old = HlcTimestamp::from_datetime(t_old, "peer-a").encode();
+    let hlc_mid = HlcTimestamp::from_datetime(t_mid, "peer-a").encode();
+    let hlc_new = HlcTimestamp::from_datetime(t_new, "peer-b").encode();
+
+    let make_inbox_article =
+        |id: &str, url: &str, hlc: &str, identifiers: Vec<crate::db::EntryIdentifier>| {
+            SyncEntryRecord {
+                id: id.to_owned(),
+                kind: EntryKind::Article,
+                title: id.to_owned(),
+                creators: Vec::new(),
+                url: Some(url.to_owned()),
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: None,
+                identifiers,
+                merged_into_id: None,
+                created_at: Some(now),
+                updated_at: Some(now),
+                hlc: hlc.to_owned(),
+                content: Some(SyncEntryContent {
+                    content_type: ContentType::Article,
+                    content_html: Some("<p>body</p>".to_owned()),
+                    audio_url: None,
+                    video_url: None,
+                    duration: None,
+                }),
+                state: Some(SyncEntryState {
+                    inbox_state: InboxState::Unread,
+                    read_at: None,
+                    progress: 0.0,
+                    interaction_updated_at: Some(now),
+                    hlc: hlc.to_owned(),
+                }),
+                collection_spec: None,
+                feed_source: None,
+            }
+        };
+    let entry_exists = |id: &str| {
+        let pool = db.pool().clone();
+        let id = id.to_owned();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT 1 FROM entries WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&pool)
+                .await
+                .unwrap()
+                .is_some()
+        }
+    };
+    let item_tomb_exists = |nat_key: &str| {
+        let pool = db.pool().clone();
+        let nat_key = nat_key.to_owned();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM sync_tombstones WHERE entity_type = 'item' AND natural_key = ?",
+            )
+            .bind(nat_key)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+            .is_some()
+        }
+    };
+
+    // 1. Item tombstone in the SAME PeerSyncRequest.tombstones suppresses entry in entries.
+    let same_batch_url = "https://inbatch.example.com/suppressed-same-req";
+    let same_batch_id = deterministic_item_id(None, same_batch_url);
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            tombstones: vec![SyncTombstone {
+                entity_type: ActivityEntityType::Item,
+                natural_key: item_natural_key(None, same_batch_url),
+                deleted_at: t_new,
+                hlc: hlc_new.clone(),
+            }],
+            entries: vec![make_inbox_article(&same_batch_id, same_batch_url, &hlc_old, Vec::new())],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        !entry_exists(&same_batch_id).await,
+        "in-batch item tombstone must suppress older entry in same PeerSyncRequest"
+    );
+
+    // 2. Multiple tombstones for the same item_url across two feeds (older vs newer).
+    let alpha_feed_url = "https://feed-a.example.com/rss.xml";
+    let beta_feed_url = "https://feed-b.example.com/rss.xml";
+    let alpha_feed = db
+        .feeds()
+        .create(FeedType::Rss, &Url::parse(alpha_feed_url).unwrap(), Some("Feed A"), None)
+        .await
+        .unwrap();
+    let beta_feed = db
+        .feeds()
+        .create(FeedType::Rss, &Url::parse(beta_feed_url).unwrap(), Some("Feed B"), None)
+        .await
+        .unwrap();
+    let shared_url = "https://multi.example.com/shared-post";
+    let alpha_tomb = item_natural_key(Some(alpha_feed_url), shared_url);
+    let beta_tomb = item_natural_key(Some(beta_feed_url), shared_url);
+    {
+        let mut conn = db.pool().acquire().await.unwrap();
+        SyncRepo::record_tombstone_with_hlc(
+            &mut conn,
+            ActivityEntityType::Item,
+            &alpha_tomb,
+            t_old,
+            &hlc_old,
+        )
+        .await
+        .unwrap();
+        SyncRepo::record_tombstone_with_hlc(
+            &mut conn,
+            ActivityEntityType::Item,
+            &beta_tomb,
+            t_new,
+            &hlc_new,
+        )
+        .await
+        .unwrap();
+    }
+
+    // 2a. Unscoped/detached item at hlc_mid matches both via suffix: newer beta_tomb suppresses
+    // without prematurely clearing older alpha_tomb.
+    let alpha_item_id = deterministic_item_id(Some(alpha_feed_url), shared_url);
+    let beta_item_id = deterministic_item_id(Some(beta_feed_url), shared_url);
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            entries: vec![make_inbox_article(&alpha_item_id, shared_url, &hlc_mid, Vec::new())],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        !entry_exists(&alpha_item_id).await,
+        "newer sibling feed tombstone must suppress via suffix"
+    );
+    assert!(
+        item_tomb_exists(&alpha_tomb).await,
+        "older feed tombstone must stay intact when suppressed"
+    );
+    assert!(item_tomb_exists(&beta_tomb).await, "newer feed tombstone must remain intact");
+
+    // 2b. Feed-scoped entries at hlc_mid in the same batch: alpha_feed beats alpha_tomb (clears
+    // alpha_tomb and inserts), while beta_feed loses to beta_tomb (suppressed and keeps beta_tomb).
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            entries: vec![
+                make_inbox_article(&alpha_item_id, shared_url, &hlc_mid, Vec::new()),
+                make_inbox_article(&beta_item_id, shared_url, &hlc_mid, Vec::new()),
+            ],
+            collection_entries: vec![
+                SyncCollectionEntryRecord {
+                    collection_id: alpha_feed.id.clone(),
+                    entry_id: alpha_item_id.clone(),
+                    position: None,
+                    added_at: t_mid,
+                    hlc: hlc_mid.clone(),
+                },
+                SyncCollectionEntryRecord {
+                    collection_id: beta_feed.id.clone(),
+                    entry_id: beta_item_id.clone(),
+                    position: None,
+                    added_at: t_mid,
+                    hlc: hlc_mid.clone(),
+                },
+            ],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(entry_exists(&alpha_item_id).await, "feed A entry must beat older feed A tombstone");
+    assert!(!entry_exists(&beta_item_id).await, "feed B entry must lose to newer feed B tombstone");
+    assert!(!item_tomb_exists(&alpha_tomb).await, "stale feed A tombstone must be cleared");
+    assert!(item_tomb_exists(&beta_tomb).await, "newer feed B tombstone must remain");
+
+    // 3. Stale tombstone cleared mid-batch removes it from ItemTombstoneIndex so a second item
+    // with the same URL (even with an older HLC) is allowed in the same batch.
+    let mid_clear_url = "https://midclear.example.com/revived-twice";
+    let mid_clear_tomb = item_natural_key(None, mid_clear_url);
+    {
+        let mut conn = db.pool().acquire().await.unwrap();
+        SyncRepo::record_tombstone_with_hlc(
+            &mut conn,
+            ActivityEntityType::Item,
+            &mid_clear_tomb,
+            t_mid,
+            &hlc_mid,
+        )
+        .await
+        .unwrap();
+    }
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            entries: vec![
+                make_inbox_article(
+                    "mid-clear-first",
+                    mid_clear_url,
+                    &hlc_new,
+                    vec![crate::db::EntryIdentifier {
+                        scheme: SCHEME_FEED_GUID.to_owned(),
+                        value: "f1:g1".to_owned(),
+                    }],
+                ),
+                make_inbox_article(
+                    "mid-clear-second",
+                    mid_clear_url,
+                    &hlc_old,
+                    vec![crate::db::EntryIdentifier {
+                        scheme: SCHEME_FEED_GUID.to_owned(),
+                        value: "f2:g2".to_owned(),
+                    }],
+                ),
+            ],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(entry_exists("mid-clear-first").await);
+    assert!(
+        entry_exists("mid-clear-second").await,
+        "clearing a stale tombstone mid-batch must update ItemTombstoneIndex for subsequent items"
+    );
+    assert!(!item_tomb_exists(&mid_clear_tomb).await);
+}
+
+#[tokio::test]
+async fn test_pure_pull_read_only_clock_skew_offline_stale_server_and_malformed_hlc_fallbacks() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    // Register client peer and server peer on the write path.
+    let (init_resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fb".to_owned(),
+            device_name: Some("Pixel 9".to_owned()),
+            network_tier: NetworkTier::Wifi,
+            weight: Some(0.8),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let head_seq = init_resp.sync_seq;
+
+    // 1a. Negative clock skew on client peer (`last_seen_at > now`) forces write-path refresh.
+    let future_ts = Utc::now() + chrono::Duration::seconds(120);
+    sqlx::query("UPDATE peer_nodes SET last_seen_at = ? WHERE peer_id = 'android-fb'")
+        .bind(future_ts)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fb".to_owned(),
+            device_name: Some("Pixel 9".to_owned()),
+            network_tier: NetworkTier::Wifi,
+            weight: Some(0.8),
+            since_seq: head_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let client_seen_after: DateTime<Utc> =
+        sqlx::query_scalar("SELECT last_seen_at FROM peer_nodes WHERE peer_id = 'android-fb'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(
+        client_seen_after < future_ts,
+        "future client last_seen_at (negative clock skew) must fall back to write path"
+    );
+
+    // 1b. Negative clock skew on `'server'` peer (`last_seen_at > now`) while client is fresh.
+    sqlx::query("UPDATE peer_nodes SET last_seen_at = ? WHERE peer_id = ?")
+        .bind(future_ts)
+        .bind(SERVER_PEER_ID)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fb".to_owned(),
+            device_name: Some("Pixel 9".to_owned()),
+            network_tier: NetworkTier::Wifi,
+            weight: Some(0.8),
+            since_seq: head_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let server_seen_after_skew: DateTime<Utc> =
+        sqlx::query_scalar("SELECT last_seen_at FROM peer_nodes WHERE peer_id = ?")
+            .bind(SERVER_PEER_ID)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(
+        server_seen_after_skew < future_ts,
+        "future server last_seen_at (negative clock skew) must fall back to write path"
+    );
+
+    // 2. `Offline` tier transition must fall back to write path and drop weight to 0.0.
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fb".to_owned(),
+            device_name: Some("Pixel 9".to_owned()),
+            network_tier: NetworkTier::Offline,
+            weight: None,
+            since_seq: head_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let (offline_tier, offline_weight): (NetworkTier, f64) =
+        sqlx::query_as("SELECT network_tier, weight FROM peer_nodes WHERE peer_id = 'android-fb'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(offline_tier, NetworkTier::Offline);
+    assert!(offline_weight.abs() < 1e-9, "Offline tier must force weight to 0.0");
+
+    // Restore Wifi weight before testing stale server row and malformed client_hlc.
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fb".to_owned(),
+            device_name: Some("Pixel 9".to_owned()),
+            network_tier: NetworkTier::Wifi,
+            weight: Some(0.8),
+            since_seq: head_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    // 3. Stale `'server'` peer row (>30s) while client peer is fresh must fall back to write path.
+    let stale_server_ts = Utc::now() - chrono::Duration::seconds(45);
+    sqlx::query("UPDATE peer_nodes SET last_seen_at = ? WHERE peer_id = ?")
+        .bind(stale_server_ts)
+        .bind(SERVER_PEER_ID)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fb".to_owned(),
+            device_name: Some("Pixel 9".to_owned()),
+            network_tier: NetworkTier::Wifi,
+            weight: Some(0.8),
+            since_seq: head_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let server_seen_refreshed: DateTime<Utc> =
+        sqlx::query_scalar("SELECT last_seen_at FROM peer_nodes WHERE peer_id = ?")
+            .bind(SERVER_PEER_ID)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(
+        server_seen_refreshed > stale_server_ts,
+        "stale 'server' peer row (>30s) must force write-path refresh even when client is fresh"
+    );
+
+    // 4. Malformed `client_hlc` must fall back to write path (ticking `sync_clock.last_hlc`),
+    // whereas a valid `client_hlc <= sync_clock.last_hlc` stays on the read-only fast path.
+    let clock_hlc_before: String =
+        sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fb".to_owned(),
+            device_name: Some("Pixel 9".to_owned()),
+            network_tier: NetworkTier::Wifi,
+            weight: Some(0.8),
+            since_seq: head_seq,
+            client_hlc: Some(clock_hlc_before.clone()),
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let clock_hlc_after_fast: String =
+        sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        clock_hlc_after_fast, clock_hlc_before,
+        "valid pure pull must stay read-only without mutating sync_clock.last_hlc"
+    );
+
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-fb".to_owned(),
+            device_name: Some("Pixel 9".to_owned()),
+            network_tier: NetworkTier::Wifi,
+            weight: Some(0.8),
+            since_seq: head_seq,
+            client_hlc: Some("not-a-valid-hlc".to_owned()),
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let clock_hlc_after_malformed: String =
+        sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(
+        compare_hlc(&clock_hlc_after_malformed, &clock_hlc_before).is_gt(),
+        "malformed client_hlc must fall back to write path and tick sync_clock.last_hlc"
+    );
+}
+
+#[tokio::test]
+async fn test_remaining_counts_excludes_system_entries_and_dynamic_collections_and_memberships() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    // Register peer at baseline so subsequent pulls do not trigger RestoreRollback resets.
+    let (init_resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "excl-peer".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let baseline_seq = init_resp.sync_seq;
+
+    // Anchor row returned alone on page 1 (`max_page_changes = 1`).
+    sqlx::query("INSERT INTO entries (id, kind, title) VALUES ('anchor-book', 'book', 'Anchor')")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let anchor_seq: i64 =
+        sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = 'anchor-book'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(anchor_seq > baseline_seq);
+
+    // Seed: 1 feed, 1 manual list, 1 dynamic collection, 1 system collection, 2 books,
+    // 1 manual membership (counted) and 1 dynamic collection membership (excluded!).
+    let feed_url = Url::parse("https://excl.example.com/rss.xml").unwrap();
+    let _feed = db.feeds().create(FeedType::Rss, &feed_url, Some("Excl Feed"), None).await.unwrap();
+    let manual_list = db
+        .catalog()
+        .create_manual_collection(
+            "Excl Manual List",
+            Some("excl-manual-list"),
+            CollectionRole::List,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    sqlx::query("INSERT INTO entries (id, kind, title) VALUES ('dyn-excl-1', 'collection', 'Dyn')")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_specs (collection_id, slug, collection_role, rule_json)
+         VALUES ('dyn-excl-1', 'dyn-excl-1', 'list', '{\"kind\":\"book\"}')",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    sqlx::query("INSERT INTO entries (id, kind, title) VALUES ('sys-excl-1', 'collection', 'Sys')")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_specs (collection_id, slug, collection_role, rule_json)
+         VALUES ('sys-excl-1', 'sys-excl-1', 'system', NULL)",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let b1 = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Excl Book 1".to_owned(),
+            ..crate::db::UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let b2 = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Excl Book 2".to_owned(),
+            ..crate::db::UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    db.catalog().add_collection_entry(&manual_list.id, &b1.id, None).await.unwrap();
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id) VALUES ('dyn-excl-1', ?)",
+    )
+    .bind(&b2.id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    // Confirm all excluded rows actually lie strictly above `anchor_seq`.
+    for excluded_id in ["dyn-excl-1", "sys-excl-1"] {
+        let seq: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+            .bind(excluded_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert!(seq > anchor_seq, "{excluded_id} must sit above anchor_seq");
+    }
+    let dyn_ce_seq: i64 = sqlx::query_scalar(
+        "SELECT sync_seq FROM collection_entries WHERE collection_id = 'dyn-excl-1' AND entry_id = ?",
+    )
+    .bind(&b2.id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert!(dyn_ce_seq > anchor_seq, "dynamic membership must sit above anchor_seq");
+
+    let (page1, _) = db
+        .sync()
+        .merge_peer_state_with_limit(
+            &PeerSyncRequest {
+                peer_id: "excl-peer".to_owned(),
+                since_seq: baseline_seq,
+                ..PeerSyncRequest::default()
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    assert!(!page1.reset_required);
+    assert!(page1.has_more);
+    assert_eq!(page1.sync_seq, anchor_seq);
+
+    let counts = page1.remaining_counts.expect("page1 must include remaining_counts");
+    assert_eq!(counts.feeds, 1, "feed counted exclusively in feeds");
+    assert_eq!(counts.collections, 1, "only manual list counted; dynamic/system/feed excluded");
+    assert_eq!(counts.items, 2, "only plain books counted; dynamic/system entries excluded");
+    assert_eq!(
+        counts.collection_entries, 1,
+        "only manual membership counted; dynamic collection membership excluded"
+    );
+    assert_eq!(counts.collection_generators, 0);
+    assert_eq!(counts.consumption_log, 0);
+    assert_eq!(counts.comparisons, 0);
+    assert_eq!(counts.tombstones, 0);
+    assert_eq!(counts.boards, 0);
+    assert_eq!(counts.board_item_states, 0);
+}

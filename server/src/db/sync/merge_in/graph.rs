@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use roche_core::{
@@ -33,6 +33,7 @@ use crate::{
         ActivityEntityType, CatalogRepo, CollectionRole, ConsumptionStatus, DbResult as Result,
         EntryKind, HexColor, WriteTx,
         entries_core::{self, EntryInsertParams},
+        query_util::fetch_chunked_by_ids,
     },
     ranking::validate_ordering,
 };
@@ -89,6 +90,41 @@ struct GeneratorTargetState {
     updated_at: DateTime<Utc>,
     hlc: String,
     local_won_conflict: bool,
+}
+
+struct MembershipCycleGuards {
+    dynamic_collections: HashSet<String>,
+    potential_parent_ids: HashSet<String>,
+    known_child_ids: HashSet<String>,
+    verified_shallow_parents: HashSet<String>,
+}
+
+impl MembershipCycleGuards {
+    fn is_dynamic(&self, col_id: &str) -> bool {
+        self.dynamic_collections.contains(col_id)
+    }
+
+    fn can_skip_cycle_check(&self, col_id: &str, entry_id: &str) -> bool {
+        !self.potential_parent_ids.contains(entry_id)
+            && (!self.known_child_ids.contains(col_id)
+                || self.verified_shallow_parents.contains(col_id))
+    }
+
+    fn mark_verified_shallow(&mut self, col_id: &str) {
+        self.verified_shallow_parents.insert(col_id.to_owned());
+    }
+
+    fn record_inserted_edge(&mut self, col_id: String, entry_id: String) {
+        // Attaching a node with outgoing edges (or a previously verified parent) underneath
+        // another node can increase descendant depths; clear cached shallow proofs conservatively.
+        if self.potential_parent_ids.contains(&entry_id)
+            || self.verified_shallow_parents.contains(&entry_id)
+        {
+            self.verified_shallow_parents.clear();
+        }
+        self.potential_parent_ids.insert(col_id);
+        self.known_child_ids.insert(entry_id);
+    }
 }
 
 impl SyncRepo<'_> {
@@ -398,39 +434,148 @@ impl SyncRepo<'_> {
         Ok(true)
     }
 
+    async fn resolve_cached_live_id_in_tx<'a>(
+        conn: &mut SqliteConnection,
+        id_resolver: &super::IdResolver,
+        cache: &mut HashMap<&'a str, Option<String>>,
+        raw_id: &'a str,
+    ) -> Result<Option<String>> {
+        if let Some(cached) = cache.get(raw_id) {
+            return Ok(cached.clone());
+        }
+        let resolved = id_resolver.resolve_live_in_tx(conn, raw_id).await?;
+        cache.insert(raw_id, resolved.clone());
+        Ok(resolved)
+    }
+
+    async fn load_membership_cycle_guards_in_tx(
+        conn: &mut SqliteConnection,
+        parent_col_ids: &HashSet<String>,
+        child_entry_ids: &HashSet<String>,
+    ) -> Result<MembershipCycleGuards> {
+        let spec_ids: Vec<&str> = parent_col_ids
+            .iter()
+            .chain(child_entry_ids.iter().filter(|id| !parent_col_ids.contains(id.as_str())))
+            .map(String::as_str)
+            .collect();
+        let spec_rows: Vec<(String, Option<String>)> = fetch_chunked_by_ids(
+            conn,
+            &spec_ids,
+            "SELECT collection_id, rule_json FROM collection_specs WHERE collection_id IN (",
+            ")",
+        )
+        .await?;
+        let mut dynamic_collections: HashSet<String> = HashSet::new();
+        let mut potential_parent_ids: HashSet<String> = HashSet::with_capacity(spec_rows.len());
+        for (spec_col_id, rule_json) in spec_rows {
+            if rule_json.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                dynamic_collections.insert(spec_col_id.clone());
+            }
+            potential_parent_ids.insert(spec_col_id);
+        }
+
+        // Also treat non-spec entries (e.g., artists or albums) that already own edges in
+        // `collection_entries` as potential cycle participants; plain leaf items skip the CTE.
+        let non_spec_children: Vec<&str> = child_entry_ids
+            .iter()
+            .filter(|id| !potential_parent_ids.contains(id.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !non_spec_children.is_empty() {
+            let existing_parents: Vec<(String,)> = fetch_chunked_by_ids(
+                conn,
+                &non_spec_children,
+                "SELECT DISTINCT collection_id FROM collection_entries WHERE collection_id IN (",
+                ")",
+            )
+            .await?;
+            potential_parent_ids.extend(existing_parents.into_iter().map(|(id,)| id));
+        }
+
+        // Track parent nodes that already appear as children in `collection_entries` so we never
+        // skip `MAX_ANCESTOR_DEPTH` (128) enforcement when attaching leaves to deep collections.
+        let parent_ids: Vec<&str> = parent_col_ids.iter().map(String::as_str).collect();
+        let existing_children: Vec<(String,)> = fetch_chunked_by_ids(
+            conn,
+            &parent_ids,
+            "SELECT DISTINCT entry_id FROM collection_entries WHERE entry_id IN (",
+            ")",
+        )
+        .await?;
+        let known_child_ids: HashSet<String> =
+            existing_children.into_iter().map(|(id,)| id).collect();
+
+        Ok(MembershipCycleGuards {
+            dynamic_collections,
+            potential_parent_ids,
+            known_child_ids,
+            verified_shallow_parents: HashSet::new(),
+        })
+    }
+
     pub(super) async fn merge_incoming_collection_entries_in_tx(
         tx: &mut WriteTx<'_>,
         memberships: &[SyncCollectionEntryRecord],
         ctx: &MergeContext<'_>,
     ) -> Result<()> {
+        let mut live_id_cache: HashMap<&str, Option<String>> = HashMap::new();
+        let mut resolved_edges: Vec<(&SyncCollectionEntryRecord, String, String)> =
+            Vec::with_capacity(memberships.len());
+        let mut parent_col_ids: HashSet<String> = HashSet::new();
+        let mut child_entry_ids: HashSet<String> = HashSet::new();
+
         for ce in memberships {
-            let Some(col_id) =
-                ctx.id_resolver.resolve_live_in_tx(tx.conn(), &ce.collection_id).await?
+            let Some(col_id) = Self::resolve_cached_live_id_in_tx(
+                tx.conn(),
+                &ctx.id_resolver,
+                &mut live_id_cache,
+                &ce.collection_id,
+            )
+            .await?
             else {
                 continue;
             };
-            let Some(entry_id) =
-                ctx.id_resolver.resolve_live_in_tx(tx.conn(), &ce.entry_id).await?
+            let Some(entry_id) = Self::resolve_cached_live_id_in_tx(
+                tx.conn(),
+                &ctx.id_resolver,
+                &mut live_id_cache,
+                &ce.entry_id,
+            )
+            .await?
             else {
                 continue;
             };
             if col_id == entry_id {
                 continue;
             }
+            parent_col_ids.insert(col_id.clone());
+            child_entry_ids.insert(entry_id.clone());
+            resolved_edges.push((ce, col_id, entry_id));
+        }
 
-            let spec_rule: Option<Option<String>> = sqlx::query_scalar(
-                "SELECT rule_json FROM collection_specs WHERE collection_id = ?",
-            )
-            .bind(&col_id)
-            .fetch_optional(tx.conn())
-            .await?;
-            if spec_rule.flatten().as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        if resolved_edges.is_empty() {
+            return Ok(());
+        }
+
+        let mut guards =
+            Self::load_membership_cycle_guards_in_tx(tx.conn(), &parent_col_ids, &child_entry_ids)
+                .await?;
+
+        for (ce, col_id, entry_id) in resolved_edges {
+            if guards.is_dynamic(&col_id) {
                 continue;
             }
-            if CatalogRepo::would_introduce_collection_cycle_in_tx(tx.conn(), &col_id, &entry_id)
+            if !guards.can_skip_cycle_check(&col_id, &entry_id) {
+                if CatalogRepo::would_introduce_collection_cycle_in_tx(
+                    tx.conn(),
+                    &col_id,
+                    &entry_id,
+                )
                 .await?
-            {
-                continue;
+                {
+                    continue;
+                }
+                guards.mark_verified_shallow(&col_id);
             }
 
             let safe_added_at = clamp_incoming_timestamp(ce.added_at, ctx.now);
@@ -461,6 +606,7 @@ impl SyncRepo<'_> {
                 ctx.now,
             )
             .await?;
+            guards.record_inserted_edge(col_id, entry_id);
         }
         Ok(())
     }
@@ -941,6 +1087,40 @@ impl SyncRepo<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Returns `true` if any active local generator's `current_entry_id` is missing from its
+    /// collection pool (or merged) or has reached a terminal consumption status, matching the
+    /// exact mutation predicate of [`Self::advance_stale_local_generators_in_tx`].
+    pub(super) async fn has_stale_local_generators_in_tx(
+        conn: &mut SqliteConnection,
+    ) -> Result<bool> {
+        let has_stale: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(
+                 SELECT 1
+                 FROM collection_generators cg
+                 WHERE cg.current_entry_id IS NOT NULL
+                   AND (
+                       NOT EXISTS (
+                           SELECT 1
+                           FROM collection_entries ce
+                           JOIN entries e ON e.id = ce.entry_id
+                           WHERE ce.collection_id = cg.collection_id
+                             AND ce.entry_id = cg.current_entry_id
+                             AND e.merged_into_id IS NULL
+                       )
+                       OR EXISTS (
+                           SELECT 1
+                           FROM consumption_log cl
+                           WHERE cl.entry_id = cg.current_entry_id
+                             AND cl.status IN ('consumed', 'abandoned')
+                       )
+                   )
+             )",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        Ok(has_stale != 0)
     }
 
     async fn advance_stale_local_generators_in_tx(

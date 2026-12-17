@@ -412,6 +412,31 @@ pub enum SyncResetReason {
     RestoreRollback,
 }
 
+/// Per-entity counts of remaining syncable rows above the current page's `sync_seq` cutoff.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncEntityCounts {
+    #[serde(default)]
+    pub feeds: u64,
+    #[serde(default)]
+    pub collections: u64,
+    #[serde(default)]
+    pub items: u64,
+    #[serde(default)]
+    pub collection_entries: u64,
+    #[serde(default)]
+    pub collection_generators: u64,
+    #[serde(default)]
+    pub consumption_log: u64,
+    #[serde(default)]
+    pub comparisons: u64,
+    #[serde(default)]
+    pub tombstones: u64,
+    #[serde(default)]
+    pub boards: u64,
+    #[serde(default)]
+    pub board_item_states: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerSyncResponse {
     pub server_peer_id: String,
@@ -443,6 +468,12 @@ pub struct PeerSyncResponse {
     pub board_item_states: Vec<SyncBoardItemStateRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection_memberships_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_head_seq: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_counts: Option<SyncEntityCounts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepts_gzip_requests: Option<bool>,
 }
 
 /// Authoritative live memberships for a single manual/want collection returned by
