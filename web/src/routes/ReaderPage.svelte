@@ -26,15 +26,10 @@
     safeHttpHref,
   } from '../lib/utils/format';
   import { findActiveChapterIndex } from '../lib/utils/chapters';
-  import {
-    clampPlaybackSpeed,
-    formatTrimClock,
-    isInsideSkipEndingZone,
-    resolveSkipIntroTarget,
-    shouldTriggerSkipEnding,
-  } from '../lib/utils/playbackTrim';
-  import { ProgressReporter } from '../lib/utils/progressReporter';
+  import { clampPlaybackSpeed, formatTrimClock } from '../lib/utils/playbackTrim';
+  import { createReaderDwell } from '../lib/utils/readerDwell.svelte';
   import { computeScrollProgress, READER_SHORT_PAGE_MAX_SCROLL } from '../lib/utils/readerProgress';
+  import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
     addItemToQueue,
     extractYouTubeVideoId,
@@ -48,6 +43,10 @@
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import ReaderShell from '../components/ReaderShell.svelte';
+  import ReaderVideoPlayer from '../components/ReaderVideoPlayer.svelte';
+  import ReaderFooterActions from '../components/reader/ReaderFooterActions.svelte';
+  import ReaderSideRail from '../components/reader/ReaderSideRail.svelte';
+  import ReaderTopBar from '../components/reader/ReaderTopBar.svelte';
 
   interface Props {
     id: string;
@@ -55,46 +54,38 @@
 
   let { id }: Props = $props();
 
+  const readerFetch = createRouteFetch({
+    initialLoading: true,
+    fallbackError: 'Unable to load article.',
+  });
+  const fetchFull = createRouteFetch({
+    fallbackError: 'Unable to fetch full article from the original page.',
+  });
+
   let data = $state<ItemReaderPayload | null>(null);
-  let loading = $state(true);
-  let errorMsg = $state<string | null>(null);
+  let loading = $derived(readerFetch.loading);
+  let errorMsg = $derived(readerFetch.error);
 
   let pdfMode = $state<'extracted' | 'pdf' | 'split' | null>(null);
   let pdfIframeLoaded = $state(false);
   let suppressAutoFinish = $state(false);
   let autoFinishTriggered = $state(false);
 
-  let shellRef = $state<ReturnType<typeof ReaderShell> | null>(null);
   let proseEl = $state<HTMLElement | null>(null);
-  let videoEl = $state<HTMLVideoElement | null>(null);
+  let videoPlayerRef = $state<ReturnType<typeof ReaderVideoPlayer> | null>(null);
   let videoCurrentTime = $state(-1);
   let videoPlaying = $state(false);
-  let videoError = $state(false);
-  let pendingVideoSeekSec = $state<number | null>(null);
-  let videoAutoFinishSent = false;
-  let videoSkipEndingBypassed = false;
-  let videoIntroApplied = false;
-  let pendingVideoIntroOnPlay = false;
-  let expectedVideoInternalSeek: number | null = null;
+  let videoResetKey = $state(0);
 
   let triageBusy = $state(false);
   let audioQueueBusy = $state(false);
-  let fetchingFull = $state(false);
+  let fetchingFull = $derived(fetchFull.loading);
   let feedPrefBusy = $state(false);
-  let loadController: AbortController | null = null;
-  let fetchFullController: AbortController | null = null;
   let lastSentPct = 0;
   let autoFinishToastId: number | null = null;
   let autoFinishedFromQueue = false;
   let fetchGen = 0;
-  let destroyed = false;
   let pendingProgressBeacon: Promise<void> | null = null;
-  const videoProgress = new ProgressReporter({
-    source: 'video',
-    minIntervalMs: 5_000,
-    minPeriodicDelta: 0,
-    minFlushDelta: 0,
-  });
 
   function dismissAutoFinishToast(): void {
     if (autoFinishToastId !== null) {
@@ -104,11 +95,7 @@
   }
 
   function abortFetchFull(): void {
-    if (fetchFullController !== null) {
-      fetchFullController.abort();
-      fetchFullController = null;
-    }
-    fetchingFull = false;
+    fetchFull.reset();
   }
 
   function sendTrackedProgress(
@@ -139,23 +126,7 @@
   }
 
   function flushProgress(keepalive: boolean): void {
-    if (!data) return;
-    if (
-      !videoAutoFinishSent &&
-      videoEl &&
-      Number.isFinite(videoEl.duration) &&
-      videoEl.duration > 0 &&
-      videoEl.currentTime > 0
-    ) {
-      sendProgressBeacon(
-        data.detail.id,
-        Math.max(0, Math.min(1, videoEl.currentTime / videoEl.duration)),
-        'video',
-        keepalive,
-      );
-      return;
-    }
-    if (!canAutoTrackScroll() || data.triage_state !== 'new') return;
+    if (!data || !canAutoTrackScroll() || data.triage_state !== 'new') return;
     const snap = computeScrollProgress(
       window.scrollY,
       document.documentElement.scrollHeight,
@@ -178,7 +149,7 @@
 
   function triggerScrollAutoFinish(): void {
     if (
-      destroyed ||
+      readerFetch.destroyed ||
       !data ||
       fetchingFull ||
       autoFinishTriggered ||
@@ -205,7 +176,7 @@
         autoFinishToastId = null;
         try {
           const updated = await endpoints.items.unfinish(itemId, { requeue: true });
-          if (destroyed || fetchGen !== snapGen) return;
+          if (readerFetch.destroyed || fetchGen !== snapGen) return;
           autoFinishTriggered = false;
           autoFinishedFromQueue = false;
           suppressAutoFinish = true;
@@ -219,7 +190,7 @@
           }
           toast.show('Marked unfinished');
         } catch {
-          if (!destroyed) {
+          if (!readerFetch.destroyed) {
             toast.show('Could not undo Finished — please try again.', { isError: true });
           }
         }
@@ -348,95 +319,75 @@
       : null,
   );
 
-  async function loadReader(viewParam?: string | null, signal?: AbortSignal): Promise<void> {
-    let localController: AbortController | null = null;
-    if (!signal) {
-      loadController?.abort();
-      localController = new AbortController();
-      loadController = localController;
-    }
-    const activeSignal = signal ?? localController!.signal;
+  const reader = createReaderDwell({
+    showProseTools: () => showProseTools,
+    canAutoTrackScroll,
+    hasDwellContent: () => Boolean(data && (data.content_html || data.summary_html)),
+    onAutoFinish: triggerScrollAutoFinish,
+    onScrollFraction: handleScrollFraction,
+    onFlushProgress: flushProgress,
+    onStar: toggleStar,
+    onQueue: toggleQueue,
+    onDismiss: toggleDismiss,
+    getDiscussionHref: () => data?.discussions.map((d) => safeHttpHref(d.url)).find(Boolean) ?? null,
+    onBack: () => router.navigate(returnTo),
+  });
 
-    loading = true;
-    errorMsg = null;
+  let contentHtml = $derived(data?.content_html ?? null);
+  let hasVisibleToc = $derived(reader.tocItems.length > 0 && pdfMode !== 'pdf');
+
+  $effect(() =>
+    reader.bindProse(proseEl, contentHtml, {
+      idPrefix: 'sec',
+      getFallbackTitle: () => (data ? data.title_plain : null),
+    }),
+  );
+
+  async function loadReader(viewParam?: string | null): Promise<void> {
     autoFinishTriggered = false;
     autoFinishedFromQueue = false;
     lastSentPct = 0;
-    videoCurrentTime = -1;
-    videoPlaying = false;
-    videoError = false;
-    pendingVideoSeekSec = null;
-    videoAutoFinishSent = false;
-    videoSkipEndingBypassed = false;
-    videoIntroApplied = false;
-    pendingVideoIntroOnPlay = false;
-    expectedVideoInternalSeek = null;
-    videoProgress.reset(0);
     abortFetchFull();
-    shellRef?.clearShortDwell();
+    reader.clearShortDwell();
     dismissAutoFinishToast();
-    try {
-      const payload = await endpoints.items.reader(id, { view: viewParam }, activeSignal);
-      if (destroyed || activeSignal.aborted) return;
-      data = payload;
-      if (payload.feed) {
-        feedPrefs.syncSingleFeed(payload.feed);
-      } else if (payload.detail.feed_id && !feedPrefs.loaded) {
-        void feedPrefs.ensureLoaded();
-      }
-      pdfMode = payload.pdf_mode;
-      pdfIframeLoaded = payload.pdf_mode === 'pdf' || payload.pdf_mode === 'split';
-      router.setTitle(payload.title_plain);
-      await tick();
-      if (destroyed || activeSignal.aborted) return;
-      shellRef?.recomputeReadPct();
-      shellRef?.scheduleShortDwell();
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      errorMsg = err instanceof ApiError ? err.message : 'Unable to load article.';
-    } finally {
-      if (!activeSignal.aborted) {
-        loading = false;
-      }
-    }
+    await readerFetch.run(
+      (signal) => endpoints.items.reader(id, { view: viewParam }, signal),
+      {
+        onSuccess: async (payload, signal) => {
+          data = payload;
+          if (payload.feed) {
+            feedPrefs.syncSingleFeed(payload.feed);
+          } else if (payload.detail.feed_id && !feedPrefs.loaded) {
+            void feedPrefs.ensureLoaded();
+          }
+          videoCurrentTime = -1;
+          videoPlaying = false;
+          videoResetKey += 1;
+          pdfMode = payload.pdf_mode;
+          pdfIframeLoaded = payload.pdf_mode === 'pdf' || payload.pdf_mode === 'split';
+          router.setTitle(payload.title_plain);
+          await tick();
+          if (signal.aborted || readerFetch.destroyed) return;
+          reader.recomputeReadPct();
+          reader.scheduleShortDwell();
+        },
+      },
+    );
   }
 
   $effect(() => {
     void id;
     suppressAutoFinish = false;
-    videoError = false;
-    pendingVideoSeekSec = null;
-    videoAutoFinishSent = false;
-    videoProgress.reset(0);
     const initialView = untrack(() => router.route.query.get('view'));
-    loadController?.abort();
-    const controller = new AbortController();
-    loadController = controller;
-    void loadReader(initialView, controller.signal);
-    return () => controller.abort();
+    untrack(() => {
+      void loadReader(initialView);
+    });
+    return () => readerFetch.abort();
   });
 
-  $effect(() => {
-    void directVideoUrl;
-    videoError = false;
-  });
-
-  $effect(() => {
-    if (player.isPlaying && videoEl && !videoEl.paused) {
-      videoEl.pause();
-    }
-  });
-
-  let lastDataRevision = untrack(() => refresh.dataRevision);
-  $effect(() => {
-    const rev = refresh.dataRevision;
-    if (rev !== lastDataRevision) {
-      lastDataRevision = rev;
-      untrack(() => {
-        if (!fetchingFull) {
-          void loadReader(pdfMode);
-        }
-      });
+  watchDataRevision(() => {
+    if (!fetchingFull) {
+      void loadReader(pdfMode);
     }
   });
 
@@ -448,10 +399,7 @@
     });
 
     return () => {
-      destroyed = true;
       unsubAudio();
-      loadController?.abort();
-      abortFetchFull();
       dismissAutoFinishToast();
     };
   });
@@ -476,71 +424,63 @@
 
   async function handleFetchFullArticle(): Promise<void> {
     if (!data || fetchingFull || triageBusy) return;
-    fetchingFull = true;
-    shellRef?.clearShortDwell();
+    reader.clearShortDwell();
     const itemId = data.detail.id;
     const shouldUndoAutoFinish = autoFinishTriggered && data.triage_state === 'finished';
     const requeueNonFeed = autoFinishedFromQueue;
     if (shouldUndoAutoFinish) {
       dismissAutoFinishToast();
     }
-    fetchFullController?.abort();
-    const controller = new AbortController();
-    fetchFullController = controller;
-    try {
-      // Wait for any in-flight progress beacon so it cannot race ahead of or after our reset.
-      if (pendingProgressBeacon) {
-        await pendingProgressBeacon;
-      }
-      if (destroyed || controller.signal.aborted || data?.detail.id !== itemId) return;
-      const body: FetchFullContentRequest = {
-        undo_auto_finish: shouldUndoAutoFinish,
-        requeue_non_feed: requeueNonFeed,
-      };
-      const updated = await endpoints.items.fetchFullContent(itemId, body, {
-        signal: controller.signal,
-      });
-      if (destroyed || controller.signal.aborted || data?.detail.id !== itemId) return;
-      fetchGen += 1;
-      data = updated;
-      pdfMode = updated.pdf_mode;
-      router.setTitle(updated.title_plain);
-      autoFinishTriggered = false;
-      autoFinishedFromQueue = false;
-      lastSentPct = 0;
-      shellRef?.resetReadPct();
-      await tick();
-      if (destroyed || controller.signal.aborted || data?.detail.id !== itemId) return;
-      window.scrollTo({ top: 0, behavior: 'auto' });
-      const maxScroll = shellRef?.recomputeReadPct() ?? 0;
-      const didUndoAutoFinish = shouldUndoAutoFinish && updated.triage_state !== 'finished';
-      // Only re-enable auto-finish if the fetched article is scrollable (or we just reversed an
-      // automatic teaser finish); if the user explicitly clicked Undo and the fetched page still
-      // fits in one viewport, keep suppressAutoFinish=true to avoid re-auto-finishing 4s later.
-      if (maxScroll > READER_SHORT_PAGE_MAX_SCROLL || didUndoAutoFinish) {
-        suppressAutoFinish = false;
-      }
-      shellRef?.scheduleShortDwell();
-      toast.show(
-        didUndoAutoFinish ? 'Full article fetched — marked unread' : 'Full article fetched',
-      );
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      if (destroyed || data?.detail.id !== itemId) return;
-      // Intentionally keep shortDwellTimer cancelled on failed fetch so a paywalled/failed teaser
-      // is not auto-finished behind the error toast.
-      toast.show(
-        err instanceof ApiError
-          ? err.message
-          : 'Unable to fetch full article from the original page.',
-        { isError: true },
-      );
-    } finally {
-      if (fetchFullController === controller) {
-        fetchFullController = null;
-        fetchingFull = false;
-      }
-    }
+    await fetchFull.run(
+      async (signal) => {
+        // Wait for any in-flight progress beacon so it cannot race ahead of or after our reset.
+        if (pendingProgressBeacon) {
+          await pendingProgressBeacon;
+        }
+        if (signal.aborted || data?.detail.id !== itemId) return null;
+        const body: FetchFullContentRequest = {
+          undo_auto_finish: shouldUndoAutoFinish,
+          requeue_non_feed: requeueNonFeed,
+        };
+        return endpoints.items.fetchFullContent(itemId, body, { signal });
+      },
+      {
+        onSuccess: async (updated, signal) => {
+          if (!updated || data?.detail.id !== itemId) return;
+          fetchGen += 1;
+          data = updated;
+          pdfMode = updated.pdf_mode;
+          router.setTitle(updated.title_plain);
+          autoFinishTriggered = false;
+          autoFinishedFromQueue = false;
+          lastSentPct = 0;
+          reader.resetReadPct();
+          await tick();
+          if (signal.aborted || fetchFull.destroyed || data?.detail.id !== itemId) return;
+          window.scrollTo({ top: 0, behavior: 'auto' });
+          const maxScroll = reader.recomputeReadPct();
+          const didUndoAutoFinish = shouldUndoAutoFinish && updated.triage_state !== 'finished';
+          // Only re-enable auto-finish if the fetched article is scrollable (or we just reversed an
+          // automatic teaser finish); if the user explicitly clicked Undo and the fetched page still
+          // fits in one viewport, keep suppressAutoFinish=true to avoid re-auto-finishing 4s later.
+          if (maxScroll > READER_SHORT_PAGE_MAX_SCROLL || didUndoAutoFinish) {
+            suppressAutoFinish = false;
+          }
+          reader.scheduleShortDwell();
+          toast.show(
+            didUndoAutoFinish ? 'Full article fetched — marked unread' : 'Full article fetched',
+          );
+        },
+        onError: (_err, msg) => {
+          // Intentionally keep shortDwellTimer cancelled on failed fetch so a paywalled/failed teaser
+          // is not auto-finished behind the error toast.
+          if (data?.detail.id === itemId) {
+            toast.show(msg, { isError: true });
+          }
+          return false;
+        },
+      },
+    );
   }
 
   async function toggleFeedAutoFetch(): Promise<void> {
@@ -556,7 +496,7 @@
         { background: true },
       );
       feedPrefs.syncSingleFeed(updatedFeed);
-      if (destroyed || data?.feed?.id !== feedId) return;
+      if (readerFetch.destroyed || data?.feed?.id !== feedId) return;
       data = { ...data, feed: updatedFeed };
       const nowEnabled = Boolean(updatedFeed.fetch_full_content);
       if (!prevValue && nowEnabled && updatedFeed.is_active) {
@@ -568,7 +508,7 @@
           : 'Stopped auto-fetching full articles for this feed',
       );
     } catch (err) {
-      if (!destroyed && data?.feed?.id === feedId) {
+      if (!readerFetch.destroyed && data?.feed?.id === feedId) {
         toast.show(err instanceof ApiError ? err.message : 'Unable to update feed setting.', {
           isError: true,
         });
@@ -587,7 +527,7 @@
       const updatedFeed = await endpoints.feeds.update(feedId, { show_in_inbox: nextValue });
       feedPrefs.syncSingleFeed(updatedFeed);
       void refresh.syncUnread();
-      if (destroyed || data?.feed?.id !== feedId) return;
+      if (readerFetch.destroyed || data?.feed?.id !== feedId) return;
       data = { ...data, feed: updatedFeed };
       toast.show(
         updatedFeed.show_in_inbox
@@ -595,7 +535,7 @@
           : 'Hid this feed from Inbox',
       );
     } catch (err) {
-      if (!destroyed && data?.feed?.id === feedId) {
+      if (!readerFetch.destroyed && data?.feed?.id === feedId) {
         toast.show(err instanceof ApiError ? err.message : 'Unable to update feed setting.', {
           isError: true,
         });
@@ -786,42 +726,9 @@
     });
   }
 
-  function seekAndPlayVideo(startSec: number): void {
-    if (!videoEl) return;
-    if (player.isPlaying) {
-      player.pause();
-    }
-    videoError = false;
-    videoIntroApplied = true;
-    pendingVideoIntroOnPlay = false;
-    expectedVideoInternalSeek = null;
-    if (videoEl.readyState >= 1) {
-      const clamped =
-        Number.isFinite(videoEl.duration) && videoEl.duration > 0
-          ? Math.max(0, Math.min(startSec, Math.max(0, videoEl.duration - 1)))
-          : startSec;
-      videoEl.currentTime = clamped;
-      videoCurrentTime = clamped;
-      if (isVideoPodcast && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
-        videoSkipEndingBypassed = isInsideSkipEndingZone(
-          clamped,
-          videoEl.duration,
-          videoSkipEndingSecs,
-        );
-      }
-      pendingVideoSeekSec = null;
-    } else {
-      pendingVideoSeekSec = startSec;
-      videoCurrentTime = startSec;
-    }
-    void videoEl.play().catch(() => {});
-  }
-
   function playCurrentAudio(triggerEl: HTMLElement, startTimeSeconds?: number): void {
     if (!data) return;
-    if (videoEl && !videoEl.paused) {
-      videoEl.pause();
-    }
+    videoPlayerRef?.pause();
     player.playOrToggle({
       itemId: data.detail.id,
       feedId: data.detail.feed_id ?? data.feed?.id ?? null,
@@ -851,26 +758,25 @@
   ): void {
     if (!data) return;
     const startSec = chapter.start_ms / 1000;
-    if (videoEl && (!hasAudio || !videoEl.paused)) {
-      seekAndPlayVideo(startSec);
+    if (videoPlayerRef && (!hasAudio || videoPlaying)) {
+      videoPlayerRef.seekAndPlay(startSec);
       return;
     }
     if (hasAudio) {
       playCurrentAudio(triggerEl, startSec);
       return;
     }
-    if (videoEl) {
-      seekAndPlayVideo(startSec);
-    }
+    videoPlayerRef?.seekAndPlay(startSec);
   }
 
-  function markVideoEpisodeFinished(opts?: { skippedOutroSecs?: number }): void {
-    if (!data || videoAutoFinishSent) return;
-    videoAutoFinishSent = true;
+  function handlePodcastVideoFinished(opts: {
+    skippedOutroSecs?: number;
+    onUndoSuccess: () => void;
+  }): void {
+    if (!data) return;
     const itemId = data.detail.id;
     const wasQueued = audioQueue.has(itemId);
     const snapGen = fetchGen;
-    videoProgress.force(itemId, 1, true);
     audioQueue.pruneLocal(itemId);
     data = {
       ...data,
@@ -878,18 +784,18 @@
       is_consumed: true,
       detail: { ...data.detail, is_finished: true, read_progress: 1, in_want_to_read: false },
     };
-    if (opts?.skippedOutroSecs) {
-      if (videoEl && !videoEl.paused) {
-        videoEl.pause();
-      }
-      videoPlaying = false;
+    if (opts.skippedOutroSecs) {
       toast.show(`Skipped ${formatTrimClock(opts.skippedOutroSecs)} outro · Finished episode`, {
         onUndo: async () => {
           const updated = await endpoints.items.unfinish(itemId, { requeue: true });
-          if (!destroyed && fetchGen === snapGen && data && data.detail.id === itemId) {
-            videoAutoFinishSent = false;
-            videoSkipEndingBypassed = true;
-            data = { ...data, detail: updated, triage_state: 'new', is_consumed: false };
+          if (!readerFetch.destroyed && fetchGen === snapGen && data && data.detail.id === itemId) {
+            opts.onUndoSuccess();
+            data = {
+              ...data,
+              detail: mergeReaderDetail(data, updated),
+              triage_state: 'new',
+              is_consumed: false,
+            };
           }
           if (wasQueued) {
             await audioQueue.add(itemId, 'top', null, { silent: true });
@@ -899,154 +805,6 @@
       });
     }
   }
-
-  function applyVideoSkipIntroIfEligible(): void {
-    if (
-      !videoEl ||
-      !data ||
-      !isVideoPodcast ||
-      videoIntroApplied ||
-      videoSkipIntroSecs <= 0 ||
-      data.detail.read_progress >= 0.01
-    ) {
-      return;
-    }
-    const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 0;
-    if (videoEl.readyState < 1 || dur <= 0) {
-      pendingVideoIntroOnPlay = true;
-      return;
-    }
-    videoIntroApplied = true;
-    pendingVideoIntroOnPlay = false;
-    const introTarget = resolveSkipIntroTarget({
-      skipIntroSecs: videoSkipIntroSecs,
-      durationSecs: dur,
-      progress: data.detail.read_progress,
-    });
-    if (introTarget !== null) {
-      const itemId = data.detail.id;
-      const snapGen = fetchGen;
-      expectedVideoInternalSeek = introTarget;
-      videoEl.currentTime = introTarget;
-      videoCurrentTime = introTarget;
-      toast.show(`Skipped ${formatTrimClock(introTarget)} intro`, {
-        undoLabel: 'Start at 0:00',
-        onUndo: () => {
-          if (!videoEl || destroyed || fetchGen !== snapGen || data?.detail.id !== itemId) {
-            return;
-          }
-          expectedVideoInternalSeek = null;
-          videoEl.currentTime = 0;
-          videoCurrentTime = 0;
-          videoSkipEndingBypassed = false;
-        },
-      });
-    }
-  }
-
-  function handleVideoLoadedMetadata(): void {
-    if (!videoEl || !data) return;
-    if (isVideoPodcast) {
-      videoEl.playbackRate = effectiveVideoRate;
-    }
-    const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 0;
-    if (pendingVideoSeekSec !== null) {
-      const target =
-        dur > 0
-          ? Math.max(0, Math.min(pendingVideoSeekSec, Math.max(0, dur - 1)))
-          : pendingVideoSeekSec;
-      expectedVideoInternalSeek = target;
-      videoEl.currentTime = target;
-      videoCurrentTime = target;
-      videoIntroApplied = true;
-      pendingVideoIntroOnPlay = false;
-      if (isVideoPodcast && dur > 0) {
-        videoSkipEndingBypassed = isInsideSkipEndingZone(target, dur, videoSkipEndingSecs);
-      }
-      pendingVideoSeekSec = null;
-      return;
-    }
-    if (
-      data.detail.read_progress >= 0.01 &&
-      data.detail.read_progress < 0.98 &&
-      dur > 0
-    ) {
-      const resumeSec = dur * data.detail.read_progress;
-      expectedVideoInternalSeek = resumeSec;
-      videoEl.currentTime = resumeSec;
-      videoCurrentTime = resumeSec;
-      videoIntroApplied = true;
-      pendingVideoIntroOnPlay = false;
-      if (isVideoPodcast) {
-        videoSkipEndingBypassed = isInsideSkipEndingZone(resumeSec, dur, videoSkipEndingSecs);
-      }
-      return;
-    }
-    if (pendingVideoIntroOnPlay && videoEl.currentTime < 1) {
-      applyVideoSkipIntroIfEligible();
-    }
-  }
-
-  function handleVideoSeeked(): void {
-    if (!videoEl || !data) return;
-    const ct = videoEl.currentTime;
-    const dur = videoEl.duration;
-    if (
-      expectedVideoInternalSeek !== null &&
-      Number.isFinite(ct) &&
-      Math.abs(ct - expectedVideoInternalSeek) < 1.5
-    ) {
-      expectedVideoInternalSeek = null;
-      return;
-    }
-    expectedVideoInternalSeek = null;
-    videoIntroApplied = true;
-    pendingVideoIntroOnPlay = false;
-    if (Number.isFinite(ct) && Number.isFinite(dur) && dur > 0) {
-      videoCurrentTime = ct;
-      if (isVideoPodcast) {
-        videoSkipEndingBypassed = isInsideSkipEndingZone(ct, dur, videoSkipEndingSecs);
-      }
-    }
-  }
-  function handleVideoTimeUpdate(): void {
-    if (!videoEl || !data) return;
-    if (Number.isFinite(videoEl.currentTime)) {
-      videoCurrentTime = videoEl.currentTime;
-    }
-    if (!Number.isFinite(videoEl.duration) || videoEl.duration <= 0) return;
-    if (
-      isVideoPodcast &&
-      !videoAutoFinishSent &&
-      shouldTriggerSkipEnding({
-        currentTimeSecs: videoEl.currentTime,
-        durationSecs: videoEl.duration,
-        skipEndingSecs: videoSkipEndingSecs,
-        bypassed: videoSkipEndingBypassed,
-      })
-    ) {
-      markVideoEpisodeFinished({ skippedOutroSecs: videoSkipEndingSecs });
-      return;
-    }
-    const frac = Math.max(0, Math.min(1, videoEl.currentTime / videoEl.duration));
-    if (frac >= 0.98) {
-      if (!videoAutoFinishSent) {
-        if (isVideoPodcast) {
-          markVideoEpisodeFinished();
-        } else {
-          videoAutoFinishSent = true;
-          videoProgress.force(data.detail.id, frac, false);
-        }
-      }
-      return;
-    }
-    videoProgress.reportPeriodic(data.detail.id, frac, false);
-  }
-
-  $effect(() => {
-    if (!videoEl || !isVideoPodcast) return;
-    videoEl.playbackRate = effectiveVideoRate;
-  });
 </script>
 
 {#snippet compactToolsFeedPrefs()}
@@ -1106,189 +864,170 @@
 {/snippet}
 
 <ReaderShell
-  bind:this={shellRef}
   {loading}
   ready={Boolean(data)}
   loadingLabel="Loading reader…"
   {errorMsg}
+  readPct={reader.readPct}
+  fontSizeIdx={reader.fontSizeIdx}
+  {hasVisibleToc}
   articleItemId={data?.detail.id ?? ''}
   {pdfMode}
-  hideToc={pdfMode === 'pdf'}
-  {showProseTools}
-  {proseEl}
-  contentHtml={data?.content_html}
-  headingPrefix="sec"
-  fallbackTitle={data ? data.title_plain : null}
-  backHref={returnTo}
-  {backLabel}
-  isStarred={Boolean(data?.detail.is_favorite)}
-  starLabel="Star item"
-  onToggleStar={toggleStar}
-  isInQueue={Boolean(data?.detail.in_want_to_read)}
-  queueButtonLabel={isPlayableAudio ? '+ Want List' : '+ Queue'}
-  inQueueButtonLabel={isPlayableAudio ? '✓ Want List' : '✓ In Queue'}
-  queueButtonTitle={isPlayableAudio
-    ? data?.detail.in_want_to_read
-      ? 'Remove from Want queue (reading/media backlog)'
-      : 'Add to Want queue (reading/media backlog)'
-    : undefined}
-  onToggleQueue={toggleQueue}
-  {isFinished}
-  {isDismissed}
-  finishedLabel={isVideo ? '✓ Watched' : '✓ Finished'}
-  markFinishedLabel={isVideo ? 'Mark Watched' : 'Mark Finished'}
-  restoreLabel="Put Back to Inbox"
-  endPrompt={isVideo && !isFinished ? 'Finished watching?' : null}
-  triageDisabled={triageBusy || fetchingFull}
-  canRank={Boolean(data?.can_rank)}
-  {compareHref}
-  historyHref={data ? `/entries/${encodeURIComponent(data.detail.id)}` : null}
-  editMetadataHref={data ? `/entries/${encodeURIComponent(data.detail.id)}?edit=1` : null}
-  onFinishToggle={handleFinishToggle}
-  onToggleDismiss={toggleDismiss}
-  {canAutoTrackScroll}
-  hasDwellContent={() => Boolean(data && (data.content_html || data.summary_html))}
-  onAutoFinish={triggerScrollAutoFinish}
-  onScrollFraction={handleScrollFraction}
-  onFlushProgress={flushProgress}
-  getDiscussionHref={() => data?.discussions.map((d) => safeHttpHref(d.url)).find(Boolean) ?? null}
-  tags={data?.detail.tags ?? []}
-  tagItemId={data?.detail.id ?? null}
-  tagInputId="reader-add-tag"
-  onTagsUpdated={(tags, updatedDetail) => {
-    if (!data) return;
-    data = { ...data, detail: { ...data.detail, tags: updatedDetail?.tags ?? tags } };
-  }}
-  compactToolsExtra={data?.feed ? compactToolsFeedPrefs : undefined}
-  railLinksExtra={data?.feed ? railLinksFeedPrefs : undefined}
 >
-  {#snippet crumbMeta()}
-    {#if data}
-      {#if data.reading_minutes && !isVideo}
-        <span>{data.reading_minutes} min read</span>
+  <ReaderTopBar
+    backHref={returnTo}
+    {backLabel}
+    isStarred={Boolean(data?.detail.is_favorite)}
+    starLabel="Star item"
+    onToggleStar={toggleStar}
+    isInQueue={Boolean(data?.detail.in_want_to_read)}
+    queueButtonLabel={isPlayableAudio ? '+ Want List' : '+ Queue'}
+    inQueueButtonLabel={isPlayableAudio ? '✓ Want List' : '✓ In Queue'}
+    queueButtonTitle={isPlayableAudio
+      ? data?.detail.in_want_to_read
+        ? 'Remove from Want queue (reading/media backlog)'
+        : 'Add to Want queue (reading/media backlog)'
+      : undefined}
+    onToggleQueue={toggleQueue}
+    {isFinished}
+    {isDismissed}
+    finishedLabel={isVideo ? '✓ Watched' : '✓ Finished'}
+    {showProseTools}
+    {hasVisibleToc}
+    fontSizeIdx={reader.fontSizeIdx}
+    onAdjustFont={reader.adjustFont}
+    tocItems={reader.tocItems}
+    activeTocId={reader.activeTocId}
+    compactToolsExtra={data?.feed ? compactToolsFeedPrefs : undefined}
+  >
+    {#snippet crumbMeta()}
+      {#if data}
+        {#if data.reading_minutes && !isVideo}
+          <span>{data.reading_minutes} min read</span>
+        {/if}
+        {#if durationDisplay && !isVideo}
+          <span>{durationDisplay}</span>
+        {/if}
+        {#if (data.detail.content_type === 'article' || data.detail.content_type === 'paper') && data.detail.read_progress >= 0.05 && data.detail.read_progress < 0.95}
+          <button type="button" class="link-btn" onclick={resumeScroll}>
+            Resume at {Math.round(data.detail.read_progress * 100)}%
+          </button>
+        {/if}
+        {#each data.discussions as disc (disc.url)}
+          {@const discHref = safeHttpHref(disc.url)}
+          {#if discHref}
+            <a
+              class="reader-discussion-link"
+              href={discHref}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {disc.label} ↗
+            </a>
+          {/if}
+        {/each}
       {/if}
-      {#if durationDisplay && !isVideo}
-        <span>{durationDisplay}</span>
-      {/if}
-      {#if (data.detail.content_type === 'article' || data.detail.content_type === 'paper') && data.detail.read_progress >= 0.05 && data.detail.read_progress < 0.95}
-        <button type="button" class="link-btn" onclick={resumeScroll}>
-          Resume at {Math.round(data.detail.read_progress * 100)}%
-        </button>
-      {/if}
-      {#each data.discussions as disc (disc.url)}
-        {@const discHref = safeHttpHref(disc.url)}
-        {#if discHref}
+    {/snippet}
+
+    {#snippet title()}
+      {#if data}
+        {#if itemHref}
           <a
-            class="reader-discussion-link"
-            href={discHref}
-            target="_blank"
+            class="reader-title-link"
+            href={itemHref}
+            target={isVideo && canCastYouTube ? undefined : '_blank'}
             rel="noopener noreferrer"
+            onclick={isVideo ? handleVideoLinkClick : undefined}
           >
-            {disc.label} ↗
+            <MathTitle html={data.title_html} text={data.title_plain} />{#if isVideo && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
+          </a>
+        {:else}
+          <MathTitle html={data.title_html} text={data.title_plain} />
+        {/if}
+      {/if}
+    {/snippet}
+
+    {#snippet metaItems()}
+      {#if data}
+        {#if data.feed && feedLabelText}
+          <a
+            class="feed-meta-link"
+            href={`/?status=all&feed=${encodeURIComponent(data.feed.id)}`}
+          >
+            <FeedFavicon
+              title={feedLabelText}
+              candidates={data.favicon_candidates}
+              size="sm"
+            />
+            <span>{feedLabelText}</span>
           </a>
         {/if}
-      {/each}
-    {/if}
-  {/snippet}
+        {#if showAuthor && authorText}
+          <span>{authorText}</span>
+        {/if}
+        {#if data.detail.published_at}
+          <span>{formatShortDate(data.detail.published_at)}</span>
+        {:else if data.entry_release_year}
+          <span>{data.entry_release_year}</span>
+        {/if}
+      {/if}
+    {/snippet}
 
-  {#snippet title()}
-    {#if data}
-      {#if itemHref}
-        <a
-          class="reader-title-link"
-          href={itemHref}
-          target={isVideo && canCastYouTube ? undefined : '_blank'}
-          rel="noopener noreferrer"
-          onclick={isVideo ? handleVideoLinkClick : undefined}
-        >
-          <MathTitle html={data.title_html} text={data.title_plain} />{#if isVideo && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
-        </a>
-      {:else}
-        <MathTitle html={data.title_html} text={data.title_plain} />
-      {/if}
-    {/if}
-  {/snippet}
-
-  {#snippet metaItems()}
-    {#if data}
-      {#if data.feed && feedLabelText}
-        <a
-          class="feed-meta-link"
-          href={`/?status=all&feed=${encodeURIComponent(data.feed.id)}`}
-        >
-          <FeedFavicon
-            title={feedLabelText}
-            candidates={data.favicon_candidates}
-            size="sm"
-          />
-          <span>{feedLabelText}</span>
-        </a>
-      {/if}
-      {#if showAuthor && authorText}
-        <span>{authorText}</span>
-      {/if}
-      {#if data.detail.published_at}
-        <span>{formatShortDate(data.detail.published_at)}</span>
-      {:else if data.entry_release_year}
-        <span>{data.entry_release_year}</span>
-      {/if}
-    {/if}
-  {/snippet}
-
-  {#snippet quickToolsBefore()}
-    {#if data}
-      {#if hasAudio}
-        <button
-          type="button"
-          class="btn btn-small btn-primary"
-          aria-pressed={isPlayingAudio}
-          onclick={(e) => playCurrentAudio(e.currentTarget as HTMLElement)}
-        >
-          <span aria-hidden="true">{isPlayingAudio ? '❚❚' : '▶'}</span>
-          {isPlayingAudio ? 'Pause' : 'Listen'}
-        </button>
-      {/if}
-      {#if isPlayableAudio}
-        {#if !isFinished && !isDismissed}
+    {#snippet quickToolsBefore()}
+      {#if data}
+        {#if hasAudio}
+          <button
+            type="button"
+            class="btn btn-small btn-primary"
+            aria-pressed={isPlayingAudio}
+            onclick={(e) => playCurrentAudio(e.currentTarget as HTMLElement)}
+          >
+            <span aria-hidden="true">{isPlayingAudio ? '❚❚' : '▶'}</span>
+            {isPlayingAudio ? 'Pause' : 'Listen'}
+          </button>
+        {/if}
+        {#if isPlayableAudio}
+          {#if !isFinished && !isDismissed}
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
+              title="Play next in Up Next"
+              aria-label="Play episode next"
+              disabled={audioQueueBusy}
+              onclick={() => void handlePlayNextInQueue()}
+            >
+              Play Next
+            </button>
+          {/if}
+          {#if (!isFinished && !isDismissed) || inAudioQueue}
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
+              class:is-in-queue={inAudioQueue}
+              title={inAudioQueue ? 'Remove from Up Next' : 'Add to Up Next'}
+              aria-label={inAudioQueue ? 'Remove episode from Up Next' : 'Add episode to Up Next'}
+              aria-pressed={inAudioQueue}
+              disabled={audioQueueBusy}
+              onclick={() => void handleToggleAudioQueue()}
+            >
+              {inAudioQueue ? '✓ Up Next' : '+ Up Next'}
+            </button>
+          {/if}
+        {/if}
+        {#if canFetchFullArticle}
           <button
             type="button"
             class="btn btn-small btn-ghost"
-            title="Play next in Up Next"
-            aria-label="Play episode next"
-            disabled={audioQueueBusy}
-            onclick={() => void handlePlayNextInQueue()}
+            disabled={fetchingFull || triageBusy}
+            aria-busy={fetchingFull}
+            onclick={() => void handleFetchFullArticle()}
           >
-            Play Next
-          </button>
-        {/if}
-        {#if (!isFinished && !isDismissed) || inAudioQueue}
-          <button
-            type="button"
-            class="btn btn-small btn-ghost"
-            class:is-in-queue={inAudioQueue}
-            title={inAudioQueue ? 'Remove from Up Next' : 'Add to Up Next'}
-            aria-label={inAudioQueue ? 'Remove episode from Up Next' : 'Add episode to Up Next'}
-            aria-pressed={inAudioQueue}
-            disabled={audioQueueBusy}
-            onclick={() => void handleToggleAudioQueue()}
-          >
-            {inAudioQueue ? '✓ Up Next' : '+ Up Next'}
+            {fetchingFull ? 'Fetching…' : 'Fetch Full Article'}
           </button>
         {/if}
       {/if}
-      {#if canFetchFullArticle}
-        <button
-          type="button"
-          class="btn btn-small btn-ghost"
-          disabled={fetchingFull || triageBusy}
-          aria-busy={fetchingFull}
-          onclick={() => void handleFetchFullArticle()}
-        >
-          {fetchingFull ? 'Fetching…' : 'Fetch Full Article'}
-        </button>
-      {/if}
-    {/if}
-  {/snippet}
+    {/snippet}
+  </ReaderTopBar>
 
   {#if data}
     {#if data.pdf_media_id}
@@ -1322,74 +1061,22 @@
     {/if}
 
     {#if videoSrc}
-      <div class="reader-media-box">
-        {#if videoError}
-          <div class="video-error-fallback" role="alert">
-            <p class="video-error-msg">Unable to play video stream in this browser.</p>
-            <a
-              class="btn btn-small btn-ghost"
-              href={directVideoUrl ?? videoSrc}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Open video stream ↗<span class="sr-only"> (opens in new tab)</span>
-            </a>
-          </div>
-        {:else}
-          <video
-            bind:this={videoEl}
-            controls
-            preload="metadata"
-            poster={videoPoster ?? undefined}
-            src={videoSrc}
-            onloadedmetadata={handleVideoLoadedMetadata}
-            onseeked={handleVideoSeeked}
-            onplay={() => {
-              videoPlaying = true;
-              if (player.isPlaying) {
-                player.pause();
-              }
-              if (videoEl && videoEl.currentTime < 1) {
-                applyVideoSkipIntroIfEligible();
-              }
-            }}
-            ontimeupdate={handleVideoTimeUpdate}
-            onpause={() => {
-              videoPlaying = false;
-              if (
-                !videoAutoFinishSent &&
-                videoEl &&
-                data &&
-                Number.isFinite(videoEl.duration) &&
-                videoEl.duration > 0
-              ) {
-                sendProgressBeacon(
-                  data.detail.id,
-                  videoEl.currentTime / videoEl.duration,
-                  'video',
-                  true,
-                );
-              }
-            }}
-            onended={() => {
-              videoPlaying = false;
-              if (!data || videoAutoFinishSent) return;
-              if (isVideoPodcast) {
-                markVideoEpisodeFinished();
-              } else {
-                videoAutoFinishSent = true;
-                sendProgressBeacon(data.detail.id, 1, 'video', true);
-              }
-            }}
-            onerror={() => {
-              videoError = true;
-              videoPlaying = false;
-            }}
-          >
-            <track kind="captions" />
-          </video>
-        {/if}
-      </div>
+      <ReaderVideoPlayer
+        bind:this={videoPlayerRef}
+        bind:currentTime={videoCurrentTime}
+        bind:playing={videoPlaying}
+        itemId={data.detail.id}
+        src={videoSrc}
+        fallbackHref={directVideoUrl ?? videoSrc}
+        poster={videoPoster}
+        readProgress={data.detail.read_progress}
+        {isVideoPodcast}
+        playbackRate={effectiveVideoRate}
+        skipIntroSecs={videoSkipIntroSecs}
+        skipEndingSecs={videoSkipEndingSecs}
+        resetKey={videoResetKey}
+        onPodcastFinished={handlePodcastVideoFinished}
+      />
     {:else if isVideo}
       <div class="reader-media-box video-hero-card">
         {#if data.detail.thumbnail_url}
@@ -1523,6 +1210,47 @@
       {/if}
     </div>
   {/if}
+
+  <ReaderFooterActions
+    {isFinished}
+    {isDismissed}
+    finishedLabel={isVideo ? '✓ Watched' : '✓ Finished'}
+    markFinishedLabel={isVideo ? 'Mark Watched' : 'Mark Finished'}
+    restoreLabel="Put Back to Inbox"
+    endPrompt={isVideo && !isFinished ? 'Finished watching?' : null}
+    triageDisabled={triageBusy || fetchingFull}
+    canRank={Boolean(data?.can_rank)}
+    {compareHref}
+    onFinishToggle={handleFinishToggle}
+    onToggleDismiss={toggleDismiss}
+    tags={data?.detail.tags ?? []}
+    tagItemId={data?.detail.id ?? null}
+    tagInputId="reader-add-tag"
+    onTagsUpdated={(tags, updatedDetail) => {
+      if (!data) return;
+      data = { ...data, detail: { ...data.detail, tags: updatedDetail?.tags ?? tags } };
+    }}
+  />
+
+  {#snippet rail()}
+    <ReaderSideRail
+      {hasVisibleToc}
+      tocItems={reader.tocItems}
+      activeTocId={reader.activeTocId}
+      {showProseTools}
+      fontSizeIdx={reader.fontSizeIdx}
+      onAdjustFont={reader.adjustFont}
+      isStarred={Boolean(data?.detail.is_favorite)}
+      onToggleStar={toggleStar}
+      isInQueue={Boolean(data?.detail.in_want_to_read)}
+      onToggleQueue={toggleQueue}
+      editMetadataHref={data ? `/entries/${encodeURIComponent(data.detail.id)}?edit=1` : null}
+      historyHref={data ? `/entries/${encodeURIComponent(data.detail.id)}` : null}
+      {isFinished}
+      {compareHref}
+      railLinksExtra={data?.feed ? railLinksFeedPrefs : undefined}
+    />
+  {/snippet}
 </ReaderShell>
 
 <style>
@@ -1568,27 +1296,6 @@
     border: 1px solid var(--rule);
     padding: 0.9rem 1rem;
     margin: 0 0 1.5rem;
-  }
-
-  .reader-media-box video {
-    width: 100%;
-    max-height: 28rem;
-    background: #000;
-    display: block;
-  }
-
-  .video-error-fallback {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.65rem 1rem;
-  }
-
-  .video-error-msg {
-    margin: 0;
-    font-size: 0.9rem;
-    color: var(--ink-soft);
   }
 
   .video-hero-card {

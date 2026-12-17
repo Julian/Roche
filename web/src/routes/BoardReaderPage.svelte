@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type {
@@ -9,17 +9,21 @@
   } from '../lib/api/types';
   import { safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
-  import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
     formatCommentsLabel,
     formatRelativeAge,
     safeHttpHref,
   } from '../lib/utils/format';
+  import { createReaderDwell } from '../lib/utils/readerDwell.svelte';
+  import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import ReaderShell from '../components/ReaderShell.svelte';
+  import ReaderFooterActions from '../components/reader/ReaderFooterActions.svelte';
+  import ReaderSideRail from '../components/reader/ReaderSideRail.svelte';
+  import ReaderTopBar from '../components/reader/ReaderTopBar.svelte';
 
   interface Props {
     boardId: string;
@@ -28,17 +32,19 @@
 
   let { boardId, externalId }: Props = $props();
 
+  const readerFetch = createRouteFetch({
+    initialLoading: true,
+    fallbackError: 'Unable to load board story.',
+  });
+
   let data = $state<BoardReaderRichPayload | null>(null);
-  let loading = $state(true);
-  let errorMsg = $state<string | null>(null);
+  let loading = $derived(readerFetch.loading);
+  let errorMsg = $derived(readerFetch.error);
 
   let suppressAutoFinish = $state(false);
   let autoFinishTriggered = $state(false);
   let busy = $state(false);
-  let loadController: AbortController | null = null;
-  let destroyed = false;
 
-  let shellRef = $state<ReturnType<typeof ReaderShell> | null>(null);
   let proseEl = $state<HTMLElement | null>(null);
 
   let defaultBack = $derived(`/boards/${encodeURIComponent(boardId)}`);
@@ -111,65 +117,58 @@
     }
   });
 
-  async function loadBoardReader(signal?: AbortSignal): Promise<void> {
-    let localController: AbortController | null = null;
-    if (!signal) {
-      loadController?.abort();
-      localController = new AbortController();
-      loadController = localController;
-    }
-    const activeSignal = signal ?? localController!.signal;
+  const reader = createReaderDwell({
+    showProseTools: () => hasProse,
+    canAutoTrackScroll: () => hasProse,
+    hasDwellContent: () => hasProse,
+    onAutoFinish: triggerAutoFinish,
+    onStar: toggleStar,
+    onQueue: toggleQueue,
+    onDismiss: toggleDismiss,
+    getDiscussionHref: () => discHref,
+    onBack: () => router.navigate(returnTo),
+  });
 
-    loading = true;
-    errorMsg = null;
+  let contentHtml = $derived(data?.content_html ?? null);
+  let hasVisibleToc = $derived(reader.tocItems.length > 0);
+
+  $effect(() =>
+    reader.bindProse(proseEl, contentHtml, {
+      idPrefix: 'bsec',
+      getFallbackTitle: () => (data ? data.title_plain : null),
+    }),
+  );
+
+  async function loadBoardReader(): Promise<void> {
     autoFinishTriggered = false;
-    shellRef?.clearShortDwell();
-    try {
-      const payload = await endpoints.boards.readerView(boardId, externalId, activeSignal);
-      if (destroyed || activeSignal.aborted) return;
-      data = payload;
-      router.setTitle(payload.title_plain);
-      await tick();
-      if (destroyed || activeSignal.aborted) return;
-      shellRef?.recomputeReadPct();
-      shellRef?.scheduleShortDwell();
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      errorMsg = err instanceof ApiError ? err.message : 'Unable to load board story.';
-    } finally {
-      if (!activeSignal.aborted) {
-        loading = false;
-      }
-    }
+    reader.clearShortDwell();
+    await readerFetch.run(
+      (signal) => endpoints.boards.readerView(boardId, externalId, signal),
+      {
+        onSuccess: async (payload, signal) => {
+          data = payload;
+          router.setTitle(payload.title_plain);
+          await tick();
+          if (signal.aborted || readerFetch.destroyed) return;
+          reader.recomputeReadPct();
+          reader.scheduleShortDwell();
+        },
+      },
+    );
   }
 
   $effect(() => {
     void boardId;
     void externalId;
     suppressAutoFinish = false;
-    loadController?.abort();
-    const controller = new AbortController();
-    loadController = controller;
-    void loadBoardReader(controller.signal);
-    return () => controller.abort();
+    untrack(() => {
+      void loadBoardReader();
+    });
+    return () => readerFetch.abort();
   });
 
-  let lastDataRevision = untrack(() => refresh.dataRevision);
-  $effect(() => {
-    const rev = refresh.dataRevision;
-    if (rev !== lastDataRevision) {
-      lastDataRevision = rev;
-      untrack(() => {
-        void loadBoardReader();
-      });
-    }
-  });
-
-  onMount(() => {
-    return () => {
-      destroyed = true;
-      loadController?.abort();
-    };
+  watchDataRevision(() => {
+    void loadBoardReader();
   });
 
   function applyPromoteResponse(
@@ -192,7 +191,7 @@
 
   async function triggerAutoFinish(): Promise<void> {
     if (
-      destroyed ||
+      readerFetch.destroyed ||
       !data ||
       !hasProse ||
       autoFinishTriggered ||
@@ -205,7 +204,7 @@
     autoFinishTriggered = true;
     try {
       const res = await endpoints.boards.promoteView(boardId, externalId, { action: 'finish' });
-      if (destroyed) return;
+      if (readerFetch.destroyed) return;
       const entryId = res.result.entry_id;
       if (data) {
         data = applyPromoteResponse(data, res, {
@@ -390,145 +389,134 @@
 </script>
 
 <ReaderShell
-  bind:this={shellRef}
   {loading}
   ready={Boolean(data && item)}
   loadingLabel="Loading story…"
   {errorMsg}
   showProgressBar={hasProse}
+  readPct={reader.readPct}
+  fontSizeIdx={reader.fontSizeIdx}
+  {hasVisibleToc}
   isBoardReader
   articleItemId={linkedEntryId ?? ''}
-  showProseTools={hasProse}
-  {proseEl}
-  contentHtml={data?.content_html}
-  headingPrefix="bsec"
-  fallbackTitle={data ? data.title_plain : null}
-  backHref={returnTo}
-  backLabel={`Back to ${data?.board_title_plain || data?.view.board.title || 'Boards'}`}
-  {isStarred}
-  starLabel="Star story"
-  starDisabled={busy}
-  onToggleStar={toggleStar}
-  {isInQueue}
-  queueDisabled={busy}
-  onToggleQueue={toggleQueue}
-  {isFinished}
-  {isDismissed}
-  restoreLabel="Restore"
-  triageDisabled={busy}
-  canRank={Boolean(data?.can_rank)}
-  {compareHref}
-  historyHref={linkedEntryId ? `/entries/${encodeURIComponent(linkedEntryId)}` : null}
-  onFinishToggle={handleFinishToggle}
-  onToggleDismiss={toggleDismiss}
-  canAutoTrackScroll={() => hasProse}
-  hasDwellContent={() => hasProse}
-  onAutoFinish={triggerAutoFinish}
-  getDiscussionHref={() => discHref}
-  tags={data?.tags ?? []}
-  tagItemId={linkedEntryId}
-  tagInputId="board-reader-add-tag"
-  onTagsUpdated={(tags) => {
-    if (data) data = { ...data, tags };
-  }}
 >
-  {#snippet crumbMeta()}
-    {#if data}
-      {#if data.reading_minutes}
-        <span>{data.reading_minutes} min read</span>
-      {/if}
-      {#if itemHref && itemHref !== discHref}
-        <a href={itemHref} target="_blank" rel="noopener noreferrer">Original ↗</a>
-      {/if}
-      {#if discHref}
-        <a
-          class="reader-discussion-link"
-          href={discHref}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          {hnLabel} ↗
-        </a>
-      {/if}
-    {/if}
-  {/snippet}
-
-  {#snippet title()}
-    {#if data && item}
-      {#if itemHref}
-        <a
-          class="reader-title-link"
-          href={itemHref}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <MathTitle html={data.title_html} text={data.title_plain} /><span class="title-ext-mark" aria-hidden="true">↗</span>
-        </a>
-      {:else}
-        <MathTitle html={data.title_html} text={data.title_plain} />
-      {/if}
-    {/if}
-  {/snippet}
-
-  {#snippet metaItems()}
-    {#if data && item}
-      {@const linkedFeedLabel = item.linked_feed_title?.trim() ?? ''}
-      {@const boardTitle = data.board_title_plain || data.view.board.title}
-      {@const hasFaviconSource = data.favicon_candidates.length > 0}
-      {#if item.linked_feed_id}
-        <span>{boardTitle}</span>
-        <span class="board-reader-sep-group">
-          <span aria-hidden="true">·</span>
+  <ReaderTopBar
+    backHref={returnTo}
+    backLabel={`Back to ${data?.board_title_plain || data?.view.board.title || 'Boards'}`}
+    {isStarred}
+    starLabel="Star story"
+    starDisabled={busy}
+    onToggleStar={toggleStar}
+    {isInQueue}
+    queueDisabled={busy}
+    onToggleQueue={toggleQueue}
+    {isFinished}
+    {isDismissed}
+    showProseTools={hasProse}
+    {hasVisibleToc}
+    fontSizeIdx={reader.fontSizeIdx}
+    onAdjustFont={reader.adjustFont}
+    tocItems={reader.tocItems}
+    activeTocId={reader.activeTocId}
+  >
+    {#snippet crumbMeta()}
+      {#if data}
+        {#if data.reading_minutes}
+          <span>{data.reading_minutes} min read</span>
+        {/if}
+        {#if itemHref && itemHref !== discHref}
+          <a href={itemHref} target="_blank" rel="noopener noreferrer">Original ↗</a>
+        {/if}
+        {#if discHref}
           <a
-            class="board-reader-feed-link"
-            href={`/?status=all&feed=${encodeURIComponent(item.linked_feed_id)}`}
-            title={`In your subscribed feed: ${linkedFeedLabel || 'Subscribed feed'}`}
+            class="reader-discussion-link"
+            href={discHref}
+            target="_blank"
+            rel="noopener noreferrer"
           >
+            {hnLabel} ↗
+          </a>
+        {/if}
+      {/if}
+    {/snippet}
+
+    {#snippet title()}
+      {#if data && item}
+        {#if itemHref}
+          <a
+            class="reader-title-link"
+            href={itemHref}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <MathTitle html={data.title_html} text={data.title_plain} /><span class="title-ext-mark" aria-hidden="true">↗</span>
+          </a>
+        {:else}
+          <MathTitle html={data.title_html} text={data.title_plain} />
+        {/if}
+      {/if}
+    {/snippet}
+
+    {#snippet metaItems()}
+      {#if data && item}
+        {@const linkedFeedLabel = item.linked_feed_title?.trim() ?? ''}
+        {@const boardTitle = data.board_title_plain || data.view.board.title}
+        {@const hasFaviconSource = data.favicon_candidates.length > 0}
+        {#if item.linked_feed_id}
+          <span>{boardTitle}</span>
+          <span class="board-reader-sep-group">
+            <span aria-hidden="true">·</span>
+            <a
+              class="board-reader-feed-link"
+              href={`/?status=all&feed=${encodeURIComponent(item.linked_feed_id)}`}
+              title={`In your subscribed feed: ${linkedFeedLabel || 'Subscribed feed'}`}
+            >
+              <FeedFavicon
+                title={linkedFeedLabel || item.domain || 'Feed'}
+                candidates={data.favicon_candidates}
+                size="sm"
+              />
+              <span>{linkedFeedLabel || item.domain || 'In Feed'}</span>
+            </a>
+          </span>
+          {#if item.domain && item.domain.toLowerCase() !== linkedFeedLabel.toLowerCase()}
+            <span>· {item.domain}</span>
+          {/if}
+        {:else if item.domain && hasFaviconSource}
+          <span>{boardTitle}</span>
+          <span class="board-reader-source">
+            <span aria-hidden="true">·</span>
             <FeedFavicon
-              title={linkedFeedLabel || item.domain || 'Feed'}
+              title={item.domain}
               candidates={data.favicon_candidates}
               size="sm"
             />
-            <span>{linkedFeedLabel || item.domain || 'In Feed'}</span>
-          </a>
-        </span>
-        {#if item.domain && item.domain.toLowerCase() !== linkedFeedLabel.toLowerCase()}
-          <span>· {item.domain}</span>
-        {/if}
-      {:else if item.domain && hasFaviconSource}
-        <span>{boardTitle}</span>
-        <span class="board-reader-source">
-          <span aria-hidden="true">·</span>
-          <FeedFavicon
-            title={item.domain}
-            candidates={data.favicon_candidates}
-            size="sm"
-          />
-          <span>{item.domain}</span>
-        </span>
-      {:else if hasFaviconSource}
-        <span class="board-reader-source">
-          <FeedFavicon
-            title={boardTitle}
-            candidates={data.favicon_candidates}
-            size="sm"
-          />
+            <span>{item.domain}</span>
+          </span>
+        {:else if hasFaviconSource}
+          <span class="board-reader-source">
+            <FeedFavicon
+              title={boardTitle}
+              candidates={data.favicon_candidates}
+              size="sm"
+            />
+            <span>{boardTitle}</span>
+          </span>
+        {:else}
           <span>{boardTitle}</span>
-        </span>
-      {:else}
-        <span>{boardTitle}</span>
+        {/if}
+        {#if item.score !== null}
+          <span>· {item.score} pts</span>
+        {/if}
+        {#if item.author}
+          <span>· by {item.author}</span>
+        {/if}
+        {#if item.published_at}
+          <span>· {formatRelativeAge(item.published_at)}</span>
+        {/if}
       {/if}
-      {#if item.score !== null}
-        <span>· {item.score} pts</span>
-      {/if}
-      {#if item.author}
-        <span>· by {item.author}</span>
-      {/if}
-      {#if item.published_at}
-        <span>· {formatRelativeAge(item.published_at)}</span>
-      {/if}
-    {/if}
-  {/snippet}
+    {/snippet}
+  </ReaderTopBar>
 
   {#if data && item}
     {#if data.content_html}
@@ -574,6 +562,41 @@
       </section>
     {/if}
   {/if}
+
+  <ReaderFooterActions
+    {isFinished}
+    {isDismissed}
+    restoreLabel="Restore"
+    triageDisabled={busy}
+    canRank={Boolean(data?.can_rank)}
+    {compareHref}
+    onFinishToggle={handleFinishToggle}
+    onToggleDismiss={toggleDismiss}
+    tags={data?.tags ?? []}
+    tagItemId={linkedEntryId}
+    tagInputId="board-reader-add-tag"
+    onTagsUpdated={(tags) => {
+      if (data) data = { ...data, tags };
+    }}
+  />
+
+  {#snippet rail()}
+    <ReaderSideRail
+      {hasVisibleToc}
+      tocItems={reader.tocItems}
+      activeTocId={reader.activeTocId}
+      showProseTools={hasProse}
+      fontSizeIdx={reader.fontSizeIdx}
+      onAdjustFont={reader.adjustFont}
+      {isStarred}
+      onToggleStar={toggleStar}
+      {isInQueue}
+      onToggleQueue={toggleQueue}
+      historyHref={linkedEntryId ? `/entries/${encodeURIComponent(linkedEntryId)}` : null}
+      {isFinished}
+      {compareHref}
+    />
+  {/snippet}
 </ReaderShell>
 
 <style>

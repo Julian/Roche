@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type {
@@ -17,24 +17,23 @@
     formatMonthYear,
     statusBadgeClass,
   } from '../lib/utils/format';
+  import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import DiaryLogEditForm from '../components/DiaryLogEditForm.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import Pagination from '../components/Pagination.svelte';
   import QuickLogForm from '../components/QuickLogForm.svelte';
 
+  const diaryFetch = createRouteFetch({
+    initialLoading: true,
+    fallbackError: 'Unable to load diary.',
+  });
+
   let data = $state<DiaryPagePayload | null>(null);
-  let loading = $state(true);
-  let errorMsg = $state<string | null>(null);
+  let loading = $derived(diaryFetch.loading);
+  let errorMsg = $derived(diaryFetch.error);
   let localFilter = $state('');
   let busy = $state(false);
-  let loadController: AbortController | null = null;
-  let destroyed = false;
-
-  onDestroy(() => {
-    destroyed = true;
-    loadController?.abort();
-  });
 
   let yearParam = $derived(router.route.query.get('year') ?? '');
   let statusParam = $derived.by(() => {
@@ -102,39 +101,25 @@
     return `/diary${qs}`;
   }
 
-  async function loadDiary(signal?: AbortSignal): Promise<void> {
-    if (destroyed) return;
-    let localController: AbortController | null = null;
-    if (!signal) {
-      loadController?.abort();
-      localController = new AbortController();
-      loadController = localController;
-    }
-    const activeSignal = signal ?? localController!.signal;
-
-    loading = true;
-    errorMsg = null;
-    try {
-      const payload = await endpoints.catalog.diaryPage(
-        {
-          year: yearParam || undefined,
-          status: statusParam || undefined,
-          kind: kindParam || undefined,
-          page: pageParam,
+  async function loadDiary(): Promise<void> {
+    await diaryFetch.run(
+      (signal) =>
+        endpoints.catalog.diaryPage(
+          {
+            year: yearParam || undefined,
+            status: statusParam || undefined,
+            kind: kindParam || undefined,
+            page: pageParam,
+          },
+          signal,
+        ),
+      {
+        onSuccess: (payload) => {
+          data = payload;
+          router.setTitle('Diary');
         },
-        activeSignal,
-      );
-      if (destroyed || activeSignal.aborted) return;
-      data = payload;
-      router.setTitle('Diary');
-    } catch (err) {
-      if (destroyed || (err instanceof DOMException && err.name === 'AbortError')) return;
-      errorMsg = err instanceof ApiError ? err.message : 'Unable to load diary.';
-    } finally {
-      if (!destroyed && !activeSignal.aborted) {
-        loading = false;
-      }
-    }
+      },
+    );
   }
 
   $effect(() => {
@@ -143,11 +128,10 @@
     void kindParam;
     void pageParam;
     void refresh.dataRevision;
-    loadController?.abort();
-    const controller = new AbortController();
-    loadController = controller;
-    void loadDiary(controller.signal);
-    return () => controller.abort();
+    untrack(() => {
+      void loadDiary();
+    });
+    return () => diaryFetch.abort();
   });
 
   async function handleDeleteLog(logId: string, title: string): Promise<void> {

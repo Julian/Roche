@@ -229,19 +229,6 @@
 </aside>
 
 <style>
-  .inbox-sidebar {
-    position: sticky;
-    top: 1.25rem;
-    max-height: calc(100vh - 2.5rem);
-    overflow-y: auto;
-    padding-right: 0.75rem;
-    border-right: 1px solid var(--rule-soft);
-  }
-
-  .sidebar-group + .sidebar-group {
-    margin-top: 1.15rem;
-  }
-
   .sidebar-heading-row {
     display: flex;
     align-items: baseline;
@@ -252,15 +239,6 @@
 
   .sidebar-heading-row .sidebar-heading {
     margin-bottom: 0;
-  }
-
-  .sidebar-heading {
-    font-size: 0.7rem;
-    font-weight: 700;
-    letter-spacing: 0.11em;
-    text-transform: uppercase;
-    color: var(--ink-faint);
-    margin-bottom: 0.35rem;
   }
 
   .sidebar-manage-link {
@@ -274,43 +252,14 @@
     text-decoration: underline;
   }
 
-  .sidebar-list {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-  }
-
   .sidebar-format-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.1rem 0.25rem;
   }
 
-  .sidebar-list li a {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.45rem;
-    padding: 0.26rem 0.45rem;
-    border-radius: 2px;
-    color: var(--ink-soft);
-    text-decoration: none;
-    font-size: 0.85rem;
-  }
-
-  .sidebar-list li a.is-hidden-from-inbox {
+  .sidebar-list li a.is-hidden-from-inbox:not(.is-active):not(:hover) {
     color: var(--ink-faint);
-  }
-
-  .sidebar-list li a:hover {
-    background: var(--paper-deep);
-    color: var(--ink);
-  }
-
-  .sidebar-list li a.is-active {
-    background: var(--paper-deep);
-    color: var(--accent);
-    font-weight: 600;
   }
 
   .sidebar-feed-label {
@@ -344,21 +293,9 @@
     color: var(--accent);
   }
 
-  .sidebar-count {
-    font-family: var(--mono);
-    font-size: 0.74rem;
-    color: var(--ink-faint);
-    flex-shrink: 0;
-    font-variant-numeric: tabular-nums;
-  }
-
   .sidebar-count.has-unread {
     color: var(--ink-soft);
     font-weight: 600;
-  }
-
-  .sidebar-list li a.is-active .sidebar-count {
-    color: var(--accent);
   }
 
   .sidebar-feed-filter {
@@ -422,11 +359,5 @@
   .sidebar-tag-more:hover {
     color: var(--ink);
     border-color: var(--ink-soft);
-  }
-
-  @media (max-width: 880px) {
-    .inbox-sidebar {
-      display: none;
-    }
   }
 </style>

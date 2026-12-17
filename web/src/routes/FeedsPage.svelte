@@ -29,6 +29,7 @@
     shouldRefreshAfterFeedUpdate,
   } from '../lib/utils/inboxUnread';
   import { YouTubeBackfillController } from '../lib/utils/youtubeBackfill.svelte';
+  import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
     buildPodcastCreatePayload,
     buildPodcastUpdatePayload,
@@ -41,11 +42,16 @@
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import PodcastFeedSettingsFields from '../components/PodcastFeedSettingsFields.svelte';
 
+  const feedsFetch = createRouteFetch({
+    initialLoading: true,
+    fallbackError: 'Unable to load feeds.',
+  });
+
   let feeds = $state<Feed[]>([]);
   let feedTitlePlain = $state<Record<string, string>>({});
   let feedFavicons = $state<Record<string, string[]>>({});
-  let loading = $state(true);
-  let errorMsg = $state<string | null>(null);
+  let loading = $derived(feedsFetch.loading);
+  let errorMsg = $derived(feedsFetch.error);
 
   // Filters synced with URL
   let statusFilter = $state<'all' | 'active' | 'errors' | 'paused'>('all');
@@ -86,7 +92,6 @@
   let openEditIds = $state<Set<string>>(new Set());
   let busyIds = $state<Set<string>>(new Set());
   const ytBackfill = new YouTubeBackfillController();
-  let loadController: AbortController | null = null;
 
   let activeCount = $derived(feeds.filter((f) => f.is_active).length);
   let pausedCount = $derived(feeds.filter((f) => !f.is_active).length);
@@ -147,50 +152,38 @@
     preserveOpenDrafts?: boolean;
     forceRefreshDraftId?: string;
   }): Promise<void> {
-    loadController?.abort();
-    const controller = new AbortController();
-    loadController = controller;
-    loading = true;
-    errorMsg = null;
-    try {
-      const res = await endpoints.feeds.list(controller.signal);
-      if (controller.signal.aborted) return;
-      feeds = res.feeds;
-      feedTitlePlain = res.title_plain ?? {};
-      feedFavicons = res.favicon_candidates ?? {};
-      feedPrefs.syncFromFeeds(res.feeds);
-      const drafts: typeof editDrafts = {};
-      for (const f of res.feeds) {
-        const existing = editDrafts[f.id];
-        if (
-          opts?.preserveOpenDrafts &&
-          openEditIds.has(f.id) &&
-          f.id !== opts.forceRefreshDraftId &&
-          existing
-        ) {
-          drafts[f.id] = existing;
-        } else {
-          drafts[f.id] = {
-            url: f.url,
-            title: f.title ?? '',
-            poll_interval: String(f.poll_interval),
-            feed_type: f.feed_type,
-            include_shorts: Boolean(f.include_shorts),
-            fetch_full_content: Boolean(f.fetch_full_content),
-            show_in_inbox: Boolean(f.show_in_inbox),
-            podcast: podcastSettingsDraftFromFeed(f),
-          };
+    await feedsFetch.run((signal) => endpoints.feeds.list(signal), {
+      onSuccess: (res) => {
+        feeds = res.feeds;
+        feedTitlePlain = res.title_plain ?? {};
+        feedFavicons = res.favicon_candidates ?? {};
+        feedPrefs.syncFromFeeds(res.feeds);
+        const drafts: typeof editDrafts = {};
+        for (const f of res.feeds) {
+          const existing = editDrafts[f.id];
+          if (
+            opts?.preserveOpenDrafts &&
+            openEditIds.has(f.id) &&
+            f.id !== opts.forceRefreshDraftId &&
+            existing
+          ) {
+            drafts[f.id] = existing;
+          } else {
+            drafts[f.id] = {
+              url: f.url,
+              title: f.title ?? '',
+              poll_interval: String(f.poll_interval),
+              feed_type: f.feed_type,
+              include_shorts: Boolean(f.include_shorts),
+              fetch_full_content: Boolean(f.fetch_full_content),
+              show_in_inbox: Boolean(f.show_in_inbox),
+              podcast: podcastSettingsDraftFromFeed(f),
+            };
+          }
         }
-      }
-      editDrafts = drafts;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      errorMsg = err instanceof ApiError ? err.message : 'Unable to load feeds.';
-    } finally {
-      if (!controller.signal.aborted) {
-        loading = false;
-      }
-    }
+        editDrafts = drafts;
+      },
+    });
   }
 
   $effect(() => {
@@ -211,23 +204,12 @@
     void loadFeeds({ preserveOpenDrafts: true });
   }
 
-  let lastDataRevision = untrack(() => refresh.dataRevision);
-  $effect(() => {
-    const rev = refresh.dataRevision;
-    if (rev !== lastDataRevision) {
-      lastDataRevision = rev;
-      untrack(reloadInPlace);
-    }
-  });
+  const revisionWatcher = watchDataRevision(reloadInPlace);
 
   onMount(() => {
     router.setTitle('Feeds');
     void loadFeeds();
-    const unsub = refresh.onRefreshComplete(reloadInPlace);
-    return () => {
-      unsub();
-      loadController?.abort();
-    };
+    return refresh.onRefreshComplete(reloadInPlace);
   });
 
   function handleSubUrlInput(): void {
@@ -458,7 +440,7 @@
     opts: { background: boolean },
   ): Promise<void> {
     refresh.invalidateData();
-    lastDataRevision = refresh.dataRevision;
+    revisionWatcher.sync();
     void refresh.syncUnread();
     if (report.queue_items_restored > 0 || report.finished_logged > 0) {
       void audioQueue.load(true);

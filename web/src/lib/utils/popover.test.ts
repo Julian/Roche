@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { hasOpenAutoPopover, hasOpenModalDialog, hidePopoverSafely } from './popover';
+import {
+  createPopoverHandlers,
+  hasOpenAutoPopover,
+  hasOpenModalDialog,
+  hidePopoverSafely,
+} from './popover';
 
 describe('popover utilities', () => {
   it('safely returns false in non-DOM environments for open checks', () => {
@@ -36,5 +41,53 @@ describe('popover utilities', () => {
       hidePopover: vi.fn(),
     } as unknown as HTMLElement;
     expect(() => hidePopoverSafely(throwingEl)).not.toThrow();
+  });
+
+  it('coordinates native popover open state, initial focus, and trigger focus restoration', () => {
+    let open = false;
+    const panelFocus = vi.fn();
+    const triggerFocus = vi.fn();
+    const hidePopover = vi.fn();
+    const onBeforeOpen = vi.fn();
+
+    const panelEl = {
+      focus: panelFocus,
+      matches: vi.fn((sel: string) => sel === ':popover-open' && open),
+      hidePopover,
+    } as unknown as HTMLElement;
+    const triggerEl = { focus: triggerFocus } as unknown as HTMLElement;
+
+    const handlers = createPopoverHandlers({
+      getPopoverEl: () => panelEl,
+      getTriggerEl: () => triggerEl,
+      isOpen: () => open,
+      setOpen: (next) => {
+        open = next;
+      },
+      onBeforeOpen,
+    });
+
+    handlers.onbeforetoggle({ newState: 'open' } as ToggleEvent);
+    expect(open).toBe(true);
+    expect(onBeforeOpen).toHaveBeenCalledTimes(1);
+
+    handlers.ontoggle({ newState: 'open' } as ToggleEvent);
+    expect(panelFocus).toHaveBeenCalledTimes(1);
+
+    handlers.close(true);
+    expect(hidePopover).toHaveBeenCalledTimes(1);
+    expect(open).toBe(false);
+    expect(triggerFocus).toHaveBeenCalledTimes(1);
+
+    // Closing without restoring focus does not focus trigger
+    handlers.onbeforetoggle({ newState: 'open' } as ToggleEvent);
+    handlers.close(false);
+    expect(open).toBe(false);
+    expect(triggerFocus).toHaveBeenCalledTimes(1);
+
+    // Native light-dismiss closed toggle syncs state back to false
+    open = true;
+    handlers.ontoggle({ newState: 'closed' } as ToggleEvent);
+    expect(open).toBe(false);
   });
 });

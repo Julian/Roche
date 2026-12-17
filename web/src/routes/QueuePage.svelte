@@ -32,6 +32,7 @@
     deduplicateFinishedWantRow,
     pruneQueuePayload,
   } from '../lib/utils/queueState';
+  import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import AudioQueueList from '../components/AudioQueueList.svelte';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
@@ -42,12 +43,16 @@
   import QuickLogForm from '../components/QuickLogForm.svelte';
   import QuickSaveUrlForm from '../components/QuickSaveUrlForm.svelte';
 
+  const queuesFetch = createRouteFetch({
+    initialLoading: true,
+    fallbackError: 'Unable to load queues.',
+  });
+
   let data = $state<QueuesPayload | null>(null);
-  let loading = $state(true);
-  let errorMsg = $state<string | null>(null);
+  let loading = $derived(queuesFetch.loading);
+  let errorMsg = $derived(queuesFetch.error);
   let busyEntryIds = $state<Record<string, boolean>>({});
   let finishedRows = $state<Record<string, FinishedRowTarget>>({});
-  let loadController: AbortController | null = null;
 
   function parseSortParam(raw: string | null): QueueSortOption {
     if (
@@ -253,56 +258,35 @@
   }
 
   async function loadQueues(sortMode: QueueSortOption = sort, background = false): Promise<void> {
-    loadController?.abort();
-    const controller = new AbortController();
-    loadController = controller;
     const isSortSwitch = background && data !== null && sortMode !== loadedSort;
-    if (!background) {
-      loading = true;
-    }
     loadingSort = isSortSwitch;
-    if (!data) {
-      errorMsg = null;
-    }
-    try {
-      const payload = await endpoints.catalog.queues(sortMode, controller.signal);
-      if (controller.signal.aborted) return;
-      data = payload;
-      finishedRows = {};
-      loadedSort = sortMode;
-      errorMsg = null;
-    } catch (err) {
-      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
-        return;
-      }
-      const msg = err instanceof ApiError ? err.message : 'Unable to load queues.';
-      if (data) {
-        if (isSortSwitch) {
-          sort = loadedSort;
-          syncUrl();
+    await queuesFetch.run((signal) => endpoints.catalog.queues(sortMode, signal), {
+      background,
+      preserveError: Boolean(data),
+      onSuccess: (payload) => {
+        data = payload;
+        finishedRows = {};
+        loadedSort = sortMode;
+      },
+      onError: (_err, msg) => {
+        if (data) {
+          if (isSortSwitch) {
+            sort = loadedSort;
+            syncUrl();
+          }
+          toast.show(msg, { isError: true });
+          return false;
         }
-        toast.show(msg, { isError: true });
-      } else {
-        errorMsg = msg;
-      }
-    } finally {
-      if (loadController === controller && !controller.signal.aborted) {
-        loading = false;
+      },
+      onFinally: () => {
         loadingSort = false;
-      }
-    }
+      },
+    });
   }
 
-  let lastDataRevision = untrack(() => refresh.dataRevision);
-  $effect(() => {
-    const rev = refresh.dataRevision;
-    if (rev !== lastDataRevision) {
-      lastDataRevision = rev;
-      untrack(() => {
-        void audioQueue.load(true);
-        void loadQueues(sort, true);
-      });
-    }
+  watchDataRevision(() => {
+    void audioQueue.load(true);
+    void loadQueues(sort, true);
   });
 
   onMount(() => {
@@ -315,10 +299,7 @@
         void loadQueues(sort, true);
       }
     });
-    return () => {
-      unsub();
-      loadController?.abort();
-    };
+    return unsub;
   });
 
   function hasPendingRankRows(): boolean {

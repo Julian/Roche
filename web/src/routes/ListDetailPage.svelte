@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { ListDetailPayload, ListStatusFilter } from '../lib/api/types';
@@ -12,6 +12,7 @@
     entryKindLabel,
     parseCsvList,
   } from '../lib/utils/format';
+  import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import DrawSleeve from '../components/DrawSleeve.svelte';
   import Pagination from '../components/Pagination.svelte';
   import RankedTable from '../components/RankedTable.svelte';
@@ -30,9 +31,14 @@
     { value: 'all', label: 'All' },
   ];
 
+  const detailFetch = createRouteFetch({
+    initialLoading: true,
+    fallbackError: 'Unable to load list.',
+  });
+
   let data = $state<ListDetailPayload | null>(null);
-  let loading = $state(true);
-  let errorMsg = $state<string | null>(null);
+  let loading = $derived(detailFetch.loading);
+  let errorMsg = $derived(detailFetch.error);
 
   let localFilter = $state('');
   let addTitle = $state('');
@@ -92,13 +98,6 @@
     return String(data.full_total);
   });
   let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
-  let loadController: AbortController | null = null;
-  let destroyed = false;
-
-  onDestroy(() => {
-    destroyed = true;
-    loadController?.abort();
-  });
 
   let displayedRows = $derived.by(() => {
     if (!data) return [];
@@ -137,41 +136,27 @@
     return `/lists/${encodeURIComponent(canonSlug)}${qs}`;
   }
 
-  async function loadDetail(signal?: AbortSignal): Promise<void> {
-    if (destroyed) return;
-    let localController: AbortController | null = null;
-    if (!signal) {
-      loadController?.abort();
-      localController = new AbortController();
-      loadController = localController;
-    }
-    const activeSignal = signal ?? localController!.signal;
-
-    loading = true;
-    errorMsg = null;
-    try {
-      const payload = await endpoints.catalog.listDetail(
-        slug,
-        {
-          page: pageParam,
-          status: statusParam || undefined,
-          tier: tierParam || undefined,
-          kind: kindParam || undefined,
-          q: qParam || undefined,
+  async function loadDetail(): Promise<void> {
+    await detailFetch.run(
+      (signal) =>
+        endpoints.catalog.listDetail(
+          slug,
+          {
+            page: pageParam,
+            status: statusParam || undefined,
+            tier: tierParam || undefined,
+            kind: kindParam || undefined,
+            q: qParam || undefined,
+          },
+          signal,
+        ),
+      {
+        onSuccess: (payload) => {
+          data = payload;
+          router.setTitle(payload.view.collection.title);
         },
-        activeSignal,
-      );
-      if (destroyed || activeSignal.aborted) return;
-      data = payload;
-      router.setTitle(payload.view.collection.title);
-    } catch (err) {
-      if (destroyed || (err instanceof DOMException && err.name === 'AbortError')) return;
-      errorMsg = err instanceof ApiError ? err.message : 'Unable to load list.';
-    } finally {
-      if (!destroyed && !activeSignal.aborted) {
-        loading = false;
-      }
-    }
+      },
+    );
   }
 
   $effect(() => {
@@ -186,11 +171,10 @@
     void kindParam;
     void qParam;
     void refresh.dataRevision;
-    loadController?.abort();
-    const controller = new AbortController();
-    loadController = controller;
-    void loadDetail(controller.signal);
-    return () => controller.abort();
+    untrack(() => {
+      void loadDetail();
+    });
+    return () => detailFetch.abort();
   });
 
   async function handleAddWork(e: SubmitEvent): Promise<void> {

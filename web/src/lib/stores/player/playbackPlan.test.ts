@@ -80,6 +80,25 @@ describe('player playbackPlan helpers', () => {
       }),
     ).toEqual({ kind: 'seek', targetSec: 99, clearFreshStart: true });
 
+    // Unknown/non-finite stream duration still honors explicit pendingSeekTime without discarding deferred intro/fraction
+    expect(
+      resolveLoadedMetadataSeek({
+        durationSecs: 0,
+        pendingSeekTime: 120,
+        pendingSkipIntroSecs: null,
+        pendingSeekFraction: null,
+      }),
+    ).toEqual({ kind: 'seek', targetSec: 120, clearFreshStart: true });
+
+    expect(
+      resolveLoadedMetadataSeek({
+        durationSecs: Number.NaN,
+        pendingSeekTime: null,
+        pendingSkipIntroSecs: 30,
+        pendingSeekFraction: 0.5,
+      }),
+    ).toEqual({ kind: 'none' });
+
     expect(
       resolveLoadedMetadataSeek({
         durationSecs: 40,
@@ -168,5 +187,17 @@ describe('player playbackPlan helpers', () => {
     expect(ctrl.shouldTriggerOutro(582, 600, 30)).toBe(false);
     ctrl.onUserSeek(500, 600, 30);
     expect(ctrl.shouldTriggerOutro(575, 600, 30)).toBe(true);
+
+    // Video-style flow: metadata already loaded before Play -> resolveLateHydratedIntro returns target immediately
+    ctrl.planNewTrack({
+      explicitStartSec: null,
+      progress: 0,
+      estDuration: 0,
+      skipIntroSecs: 0,
+      skipEndingSecs: 20,
+    });
+    expect(ctrl.resolveLateHydratedIntro(45, 0.1, 600)).toBe(45);
+    // Subsequent play events do not re-trigger intro skip
+    expect(ctrl.resolveLateHydratedIntro(45, 0.1, 600)).toBeNull();
   });
 });
