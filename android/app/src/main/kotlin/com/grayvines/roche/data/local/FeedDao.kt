@@ -17,8 +17,14 @@ interface FeedDao {
     @Query("SELECT * FROM feed_sources WHERE collectionId = :id LIMIT 1")
     suspend fun getFeedSourceById(id: String): FeedSourceEntity?
 
+    @Query("SELECT * FROM feed_sources WHERE collectionId IN (:ids)")
+    suspend fun getFeedSourcesByIds(ids: List<String>): List<FeedSourceEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFeedSource(source: FeedSourceEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFeedSources(sources: List<FeedSourceEntity>)
 
     @Query("DELETE FROM feed_sources WHERE collectionId = :id")
     suspend fun deleteFeedSourceById(id: String)
@@ -37,6 +43,12 @@ interface FeedDao {
         expectedLastError: String,
         expectedConsecutiveFailures: Int,
     )
+
+    @Query(
+        "UPDATE feed_sources SET isLocalDirty = 0 " +
+            "WHERE isLocalDirty = 1 AND collectionId IN (:ids)"
+    )
+    suspend fun clearFeedSourcesDirtyByIds(ids: List<String>)
 
     @Query(FEED_ROW_SELECT) suspend fun getAllFeeds(): List<FeedRow>
 

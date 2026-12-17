@@ -19,6 +19,9 @@ interface BoardDao {
     @Query("SELECT * FROM boards WHERE id = :id LIMIT 1")
     suspend fun getBoardById(id: String): BoardEntity?
 
+    @Query("SELECT * FROM boards WHERE id IN (:ids)")
+    suspend fun getBoardsByIds(ids: List<String>): List<BoardEntity>
+
     @Query(
         "SELECT * FROM boards " +
             "WHERE LOWER(adapterType) = LOWER(:adapterType) " +
@@ -29,7 +32,12 @@ interface BoardDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertBoardIgnore(board: BoardEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertBoardsIgnore(boards: List<BoardEntity>): List<Long>
+
     @Update suspend fun updateBoard(board: BoardEntity)
+
+    @Update suspend fun updateBoards(boards: List<BoardEntity>)
 
     @Transaction
     suspend fun upsertBoard(board: BoardEntity) {
@@ -62,6 +70,12 @@ interface BoardDao {
             "WHERE id = :id AND snapshotHlc = :expectedSnapshotHlc"
     )
     suspend fun clearBoardSnapshotDirtyIfSameHlc(id: String, expectedSnapshotHlc: String)
+
+    @Query("UPDATE boards SET isLocalDirty = 0 WHERE isLocalDirty = 1 AND id IN (:ids)")
+    suspend fun clearBoardsDirtyByIds(ids: List<String>)
+
+    @Query("UPDATE boards SET isSnapshotDirty = 0 WHERE isSnapshotDirty = 1 AND id IN (:ids)")
+    suspend fun clearBoardSnapshotsDirtyByIds(ids: List<String>)
 
     @Query("SELECT * FROM board_items ORDER BY boardId ASC, rank ASC")
     suspend fun getAllBoardItems(): List<BoardItemEntity>
@@ -130,8 +144,7 @@ interface BoardDao {
     @Query("DELETE FROM board_items WHERE boardId = :boardId")
     suspend fun deleteBoardItemsForBoard(boardId: String)
 
-    @Transaction
-    suspend fun replaceBoardItemsInTx(
+    suspend fun replaceBoardItemsDirect(
         boardId: String,
         items: List<BoardItemEntity>,
         snapshotFetchedAt: String,
@@ -147,6 +160,15 @@ interface BoardDao {
         }
     }
 
+    @Transaction
+    suspend fun replaceBoardItemsInTx(
+        boardId: String,
+        items: List<BoardItemEntity>,
+        snapshotFetchedAt: String,
+    ) {
+        replaceBoardItemsDirect(boardId, items, snapshotFetchedAt)
+    }
+
     @Query("SELECT * FROM board_item_states")
     suspend fun getAllBoardItemStates(): List<BoardItemStateEntity>
 
@@ -155,6 +177,9 @@ interface BoardDao {
 
     @Query("SELECT * FROM board_item_states WHERE boardId = :boardId")
     suspend fun getBoardItemStatesForBoard(boardId: String): List<BoardItemStateEntity>
+
+    @Query("SELECT * FROM board_item_states WHERE boardId IN (:boardIds)")
+    suspend fun getBoardItemStatesByBoardIds(boardIds: List<String>): List<BoardItemStateEntity>
 
     @Query(
         "SELECT * FROM board_item_states " +
@@ -167,6 +192,8 @@ interface BoardDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBoardItemStates(states: List<BoardItemStateEntity>)
+
+    @Update suspend fun updateBoardItemStates(states: List<BoardItemStateEntity>)
 
     @Query(
         "UPDATE board_item_states SET isLocalDirty = 0 " +

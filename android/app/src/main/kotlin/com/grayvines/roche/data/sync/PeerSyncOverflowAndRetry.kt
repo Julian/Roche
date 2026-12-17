@@ -70,13 +70,7 @@ internal fun buildSinglePeerSyncResult(
     val did413Retry = roundCall.retriedRequestAfter413 != null
     val droppedEntryIds = if (did413Retry) originalTracked.sentEntryIds else emptySet()
     val droppedBoardSnapshotIds =
-        if (did413Retry) {
-            originalTracked.request.boards
-                .filter { !it.snapshotItems.isNullOrEmpty() }
-                .mapTo(LinkedHashSet()) { it.id }
-        } else {
-            emptySet()
-        }
+        if (did413Retry) originalTracked.sentBoardSnapshotIds else emptySet()
     val droppedSnapshotMaxItems =
         if (did413Retry) {
             originalTracked.request.boards.maxOfOrNull { it.snapshotItems?.size ?: 0 } ?: 0
@@ -95,14 +89,14 @@ internal fun buildSinglePeerSyncResult(
                 req.boards,
                 req.boardItemStates,
             )
-            .any { it.isNotEmpty() } || effectiveTracked.sentBoardSnapshotHlcById.isNotEmpty()
+            .any { it.isNotEmpty() } || effectiveTracked.sentBoardSnapshotIds.isNotEmpty()
     return SinglePeerSyncResult(
         response = roundCall.response,
         sentEntryIds = effectiveTracked.sentEntryIds,
         byteOverflowEntryIds = effectiveTracked.byteOverflowEntryIds,
         countOverflowEntryIds = effectiveTracked.countOverflowEntryIds,
         droppedEntryIdsOn413 = droppedEntryIds,
-        sentBoardSnapshotIds = effectiveTracked.sentBoardSnapshotHlcById.keys,
+        sentBoardSnapshotIds = effectiveTracked.sentBoardSnapshotIds,
         deferredBoardSnapshotIds = effectiveTracked.deferredOverflow.boardSnapshotIds,
         droppedBoardSnapshotIdsOn413 = droppedBoardSnapshotIds,
         droppedBoardSnapshotMaxItemCount = droppedSnapshotMaxItems,
@@ -409,7 +403,7 @@ internal fun buildRetriedTrackedRequest(
     retriedRequestAfter413: PeerSyncRequestDto,
 ): TrackedOutgoingSyncBatch {
     val droppedEntryIds = tracked.sentEntryIds
-    val droppedBoardSnapshotIds = tracked.sentBoardSnapshotHlcById.keys
+    val droppedBoardSnapshotIds = tracked.sentBoardSnapshotIds
     val keptMemKeys =
         retriedRequestAfter413.collectionEntries.mapTo(HashSet()) {
             it.collectionId to it.entryId
@@ -418,10 +412,13 @@ internal fun buildRetriedTrackedRequest(
         retriedRequestAfter413.collectionGenerators.mapTo(HashSet()) { it.collectionId }
     val keptLogIds = retriedRequestAfter413.consumptionLog.mapTo(HashSet()) { it.id }
     val keptCompIds = retriedRequestAfter413.comparisons.mapTo(HashSet()) { it.id }
-    val droppedMemKeys = tracked.sentMembershipHlcByKey.keys - keptMemKeys
-    val droppedGenIds = tracked.sentGeneratorHlcById.keys - keptGenIds
-    val droppedLogIds = tracked.sentLogHlcById.keys - keptLogIds
-    val droppedCompIds = tracked.sentComparisonHlcById.keys - keptCompIds
+    val droppedMemKeys =
+        tracked.request.collectionEntries.mapTo(LinkedHashSet()) { it.collectionId to it.entryId } -
+            keptMemKeys
+    val droppedGenIds =
+        tracked.request.collectionGenerators.mapTo(LinkedHashSet()) { it.collectionId } - keptGenIds
+    val droppedLogIds = tracked.request.consumptionLog.mapTo(LinkedHashSet()) { it.id } - keptLogIds
+    val droppedCompIds = tracked.request.comparisons.mapTo(LinkedHashSet()) { it.id } - keptCompIds
     return tracked.copy(
         request = retriedRequestAfter413,
         sentEntryHlcById = emptyMap(),

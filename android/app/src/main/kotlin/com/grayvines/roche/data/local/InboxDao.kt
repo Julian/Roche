@@ -29,7 +29,12 @@ interface InboxDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEntryContentIgnore(content: EntryContentEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertEntryContentsIgnore(contents: List<EntryContentEntity>): List<Long>
+
     @Update suspend fun updateEntryContent(content: EntryContentEntity)
+
+    @Update suspend fun updateEntryContents(contents: List<EntryContentEntity>)
 
     @Transaction
     suspend fun upsertEntryContent(content: EntryContentEntity) {
@@ -47,6 +52,14 @@ interface InboxDao {
             "AND entryId IN (SELECT entryId FROM collection_entries WHERE collectionId = :feedId)"
     )
     suspend fun clearFallbackFeedTitleForFeed(feedId: String)
+
+    @Query(
+        "UPDATE entry_content SET fallbackFeedTitle = NULL " +
+            "WHERE fallbackFeedTitle IS NOT NULL " +
+            "AND entryId IN (" +
+            "SELECT entryId FROM collection_entries WHERE collectionId IN (:feedIds))"
+    )
+    suspend fun clearFallbackFeedTitleForFeeds(feedIds: List<String>)
 
     // --- Satellite `entry_state` ---
 
@@ -67,6 +80,11 @@ interface InboxDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEntryState(state: EntryStateEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertEntryStatesIgnore(states: List<EntryStateEntity>): List<Long>
+
+    @Update suspend fun updateEntryStates(states: List<EntryStateEntity>)
+
     @Query("DELETE FROM entry_state WHERE entryId = :entryId")
     suspend fun deleteEntryStateById(entryId: String)
 
@@ -75,6 +93,34 @@ interface InboxDao {
 
     @Query("UPDATE entry_state SET isLocalDirty = 0 WHERE entryId = :id AND hlc = :expectedHlc")
     suspend fun clearEntryStateDirtyIfSameHlc(id: String, expectedHlc: String)
+
+    @Query("UPDATE entry_state SET isLocalDirty = 0 WHERE isLocalDirty = 1 AND entryId IN (:ids)")
+    suspend fun clearEntryStatesDirtyByIds(ids: List<String>)
+
+    @Query(
+        "SELECT e.* FROM entries e " +
+            "INNER JOIN entry_state es ON es.entryId = e.id " +
+            "WHERE e.id IN (:ids) " +
+            "AND es.inboxState IN ('unread', 'dismissed', 'none')"
+    )
+    suspend fun getInboxStateEntriesByIds(ids: List<String>): List<EntryEntity>
+
+    @Query(
+        "SELECT e.* FROM entries e " +
+            "INNER JOIN entry_state es ON es.entryId = e.id " +
+            "WHERE e.urlMatchKey IN (:matchKeys) " +
+            "AND es.inboxState IN ('unread', 'dismissed', 'none')"
+    )
+    suspend fun getInboxStateEntriesByUrlMatchKeys(matchKeys: List<String>): List<EntryEntity>
+
+    @Query(
+        "SELECT e.* FROM entries e " +
+            "INNER JOIN entry_state es ON es.entryId = e.id " +
+            "WHERE e.urlMatchKey IS NULL " +
+            "AND e.url IS NOT NULL AND e.url != '' " +
+            "AND es.inboxState IN ('unread', 'dismissed', 'none')"
+    )
+    suspend fun getInboxStateEntriesWithNullUrlMatchKey(): List<EntryEntity>
 
     // --- Inbox Projections & Search ---
 

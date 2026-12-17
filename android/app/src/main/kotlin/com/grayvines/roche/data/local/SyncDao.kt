@@ -39,6 +39,9 @@ interface SyncDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTombstone(tombstone: TombstoneEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTombstones(tombstones: List<TombstoneEntity>)
+
     @Query(
         "DELETE FROM sync_tombstones WHERE entityType = :entityType AND naturalKey = :naturalKey"
     )
@@ -134,6 +137,9 @@ interface SyncDao {
             "WHERE +isLocalDirty = 0 AND id > :afterId ORDER BY id ASC LIMIT :limit"
     )
     suspend fun getCleanComparisonIdsAfter(afterId: String, limit: Int): List<String>
+
+    @Query("UPDATE entries SET isLocalDirty = 0 WHERE isLocalDirty = 1 AND id IN (:ids)")
+    suspend fun clearEntriesDirtyByIds(ids: List<String>)
 
     @Query("UPDATE entry_state SET isLocalDirty = 1 WHERE entryId IN (:entryIds)")
     suspend fun markEntryStatesDirtyForEntries(entryIds: List<String>)

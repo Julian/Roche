@@ -87,27 +87,58 @@ internal suspend fun mergeIncomingBoardsInTx(
     }
 }
 
+private data class PendingBoardSnapshot(
+    val items: List<BoardItemEntity>,
+    val fetchedAt: String,
+)
+
+private class BoardListMergeBatch(existingBoards: List<BoardEntity>) {
+    val originalById: Map<String, BoardEntity> = existingBoards.associateBy { it.id }
+    val existingById: MutableMap<String, BoardEntity> =
+        existingBoards.associateByTo(HashMap()) { it.id }
+    val existingByNatKey: MutableMap<String, BoardEntity> =
+        existingBoards.associateByTo(HashMap()) { boardNaturalKey(it.adapterType, it.sourceKey) }
+    val remap: MutableMap<String, String> = HashMap()
+    val touchedBoardIds: MutableSet<String> = LinkedHashSet()
+    val pendingSnapshots: MutableMap<String, PendingBoardSnapshot> = LinkedHashMap()
+
+    fun recordMergedBoard(
+        targetId: String,
+        mergedBoard: BoardEntity,
+        shouldReplaceSnapshot: Boolean,
+        snapshotItems: List<SyncBoardItemDto>?,
+        txCtx: SyncTransactionContext,
+    ) {
+        existingById[targetId] = mergedBoard
+        existingByNatKey[boardNaturalKey(mergedBoard.adapterType, mergedBoard.sourceKey)] =
+            mergedBoard
+        touchedBoardIds.add(targetId)
+        if (shouldReplaceSnapshot && snapshotItems != null) {
+            val fetchedAt =
+                mergedBoard.snapshotFetchedAt?.takeIf { it.isNotBlank() } ?: txCtx.nowIso
+            val itemEntities =
+                mapIncomingBoardItems(targetId, snapshotItems, fetchedAt, txCtx.nowMs)
+            pendingSnapshots[targetId] = PendingBoardSnapshot(itemEntities, fetchedAt)
+        }
+    }
+}
+
 private suspend fun mergeBoardListInTx(
     txCtx: SyncTransactionContext,
     incoming: List<SyncBoardDto>,
 ): Map<String, String> {
     if (incoming.isEmpty()) return emptyMap()
-    val existingBoards = txCtx.dao.getAllBoards()
-    val existingById = existingBoards.associateByTo(HashMap()) { it.id }
-    val existingByNatKey =
-        existingBoards.associateByTo(HashMap()) { boardNaturalKey(it.adapterType, it.sourceKey) }
-    val remap = HashMap<String, String>()
-
+    val batch = BoardListMergeBatch(txCtx.dao.getAllBoards())
     for (dto in incoming) {
-        mergeSingleIncomingBoardInTx(
-            txCtx = txCtx,
-            dto = dto,
-            existingById = existingById,
-            existingByNatKey = existingByNatKey,
-            remap = remap,
-        )
+        mergeSingleIncomingBoardInTx(txCtx, dto, batch)
     }
-    return remap
+    val (boardsToInsert, boardsToUpdate) =
+        partitionChangedRows(batch.touchedBoardIds, batch.originalById, batch.existingById)
+    flushBoardsBatch(txCtx.dao, boardsToInsert, boardsToUpdate)
+    for ((boardId, snapshot) in batch.pendingSnapshots) {
+        txCtx.dao.replaceBoardItemsDirect(boardId, snapshot.items, snapshot.fetchedAt)
+    }
+    return batch.remap
 }
 
 private data class BoardMergeInput(
@@ -127,9 +158,7 @@ private data class BoardMergeInput(
 private suspend fun mergeSingleIncomingBoardInTx(
     txCtx: SyncTransactionContext,
     dto: SyncBoardDto,
-    existingById: MutableMap<String, BoardEntity>,
-    existingByNatKey: MutableMap<String, BoardEntity>,
-    remap: MutableMap<String, String>,
+    batch: BoardListMergeBatch,
 ) {
     val validated =
         boardValidateSourceConfig(
@@ -153,24 +182,30 @@ private suspend fun mergeSingleIncomingBoardInTx(
     }
 
     val existing =
-        existingByNatKey[natKey]
-            ?: existingById[detId]
-            ?: rawId.takeIf { it.isNotEmpty() }?.let { existingById[it] }
+        batch.existingByNatKey[natKey]
+            ?: batch.existingById[detId]
+            ?: rawId.takeIf { it.isNotEmpty() }?.let { batch.existingById[it] }
     val targetId = existing?.id ?: detId
-    recordBoardIdRemaps(remap, rawId, detId, targetId)
+    recordBoardIdRemaps(batch.remap, rawId, detId, targetId)
 
-    val mergeInput = buildBoardMergeInput(txCtx, targetId, validated, dto, existing, configHlc)
+    val mergeInput =
+        buildBoardMergeInput(
+            txCtx = txCtx,
+            targetId = targetId,
+            validated = validated,
+            dto = dto,
+            existing = existing,
+            configHlc = configHlc,
+            pendingSnapshotItemCount = batch.pendingSnapshots[targetId]?.items?.size,
+        )
     val mergedBoard = buildMergedBoardEntity(existing, mergeInput)
-    txCtx.dao.upsertBoard(mergedBoard)
-    existingById[targetId] = mergedBoard
-    existingByNatKey[boardNaturalKey(mergedBoard.adapterType, mergedBoard.sourceKey)] = mergedBoard
-
-    if (mergeInput.shouldReplaceSnapshot && dto.snapshotItems != null) {
-        val fetchedAt = mergedBoard.snapshotFetchedAt?.takeIf { it.isNotBlank() } ?: txCtx.nowIso
-        val itemEntities =
-            mapIncomingBoardItems(targetId, dto.snapshotItems, fetchedAt, txCtx.nowMs)
-        txCtx.dao.replaceBoardItemsInTx(targetId, itemEntities, fetchedAt)
-    }
+    batch.recordMergedBoard(
+        targetId = targetId,
+        mergedBoard = mergedBoard,
+        shouldReplaceSnapshot = mergeInput.shouldReplaceSnapshot,
+        snapshotItems = dto.snapshotItems,
+        txCtx = txCtx,
+    )
 }
 
 private suspend fun buildBoardMergeInput(
@@ -180,6 +215,7 @@ private suspend fun buildBoardMergeInput(
     dto: SyncBoardDto,
     existing: BoardEntity?,
     configHlc: String,
+    pendingSnapshotItemCount: Int? = null,
 ): BoardMergeInput {
     val safeCreatedAt = hlcClampIncomingTimestampIso(dto.createdAt, txCtx.nowMs) ?: txCtx.nowIso
     val safeUpdatedAt = hlcClampIncomingTimestampIso(dto.updatedAt, txCtx.nowMs) ?: txCtx.nowIso
@@ -192,11 +228,12 @@ private suspend fun buildBoardMergeInput(
             .orEmpty()
     val shouldReplaceSnapshot =
         shouldReplaceBoardSnapshot(
-            txCtx.dao,
-            targetId,
-            existing,
-            dto.snapshotItems,
-            incomingSnapHlc,
+            dao = txCtx.dao,
+            targetId = targetId,
+            existing = existing,
+            incomingItems = dto.snapshotItems,
+            incomingSnapHlc = incomingSnapHlc,
+            pendingSnapshotItemCount = pendingSnapshotItemCount,
         )
     return BoardMergeInput(
         targetId = targetId,
@@ -233,12 +270,15 @@ private suspend fun shouldReplaceBoardSnapshot(
     existing: BoardEntity?,
     incomingItems: List<SyncBoardItemDto>?,
     incomingSnapHlc: String,
+    pendingSnapshotItemCount: Int? = null,
 ): Boolean {
     if (incomingItems == null || incomingSnapHlc.isEmpty()) return false
     val existingSnapHlc = existing?.snapshotHlc.orEmpty()
     if (existingSnapHlc.isBlank()) return true
     val cmp = hlcCompare(incomingSnapHlc, existingSnapHlc)
-    return cmp > 0 || cmp == 0 && dao.countBoardItems(targetId) == 0
+    val existingCount =
+        pendingSnapshotItemCount ?: if (cmp == 0) dao.countBoardItems(targetId) else 1
+    return cmp > 0 || cmp == 0 && existingCount == 0
 }
 
 private fun boardIncomingTelemetryFfi(dto: SyncBoardDto): FfiPollTelemetrySnapshot =
@@ -378,7 +418,7 @@ private fun mergeBoardConfigFields(
     )
 }
 
-private fun mapIncomingBoardItems(
+internal fun mapIncomingBoardItems(
     boardId: String,
     incoming: List<SyncBoardItemDto>,
     defaultFetchedAt: String,
@@ -419,20 +459,60 @@ private fun mapIncomingBoardItems(
         }
         .toList()
 
+private data class ScopedBoardStateCache(
+    val knownBoardIds: Set<String>,
+    val liveItemKeys: Set<Pair<String, String>>,
+    val originalByKey: Map<Pair<String, String>, BoardItemStateEntity>,
+    val workingByKey: MutableMap<Pair<String, String>, BoardItemStateEntity>,
+)
+
+private suspend fun loadScopedBoardStateCache(
+    dao: RocheDao,
+    incoming: List<SyncBoardItemStateDto>,
+    boardIdRemap: Map<String, String>,
+): ScopedBoardStateCache {
+    val candidateBoardIds =
+        incoming
+            .mapNotNull { dto ->
+                val rawBoardId = dto.boardId.trim()
+                (boardIdRemap[rawBoardId] ?: rawBoardId).takeIf { it.isNotEmpty() }
+            }
+            .distinct()
+    val knownBoardIds = HashSet<String>(candidateBoardIds.size)
+    for (chunk in candidateBoardIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        for (board in dao.getBoardsByIds(chunk)) {
+            knownBoardIds.add(board.id)
+        }
+    }
+    val liveItemKeys = HashSet<Pair<String, String>>()
+    val originalByKey = HashMap<Pair<String, String>, BoardItemStateEntity>()
+    for (chunk in knownBoardIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        for (item in dao.getBoardItemsByBoardIds(chunk)) {
+            liveItemKeys.add(item.boardId to item.externalId)
+        }
+        for (state in dao.getBoardItemStatesByBoardIds(chunk)) {
+            originalByKey[state.boardId to state.externalId] = state
+        }
+    }
+    return ScopedBoardStateCache(
+        knownBoardIds = knownBoardIds,
+        liveItemKeys = liveItemKeys,
+        originalByKey = originalByKey,
+        workingByKey = HashMap(originalByKey),
+    )
+}
+
 private suspend fun mergeBoardItemStatesInTx(
     txCtx: SyncTransactionContext,
     incoming: List<SyncBoardItemStateDto>,
     boardIdRemap: Map<String, String>,
 ) {
     val dao = txCtx.dao
-    val knownBoardIds = dao.getAllBoards().mapTo(HashSet()) { it.id }
-    if (knownBoardIds.isEmpty()) return
-    val liveItemKeys = dao.getAllBoardItems().mapTo(HashSet()) { it.boardId to it.externalId }
-    val existingByKey =
-        dao.getAllBoardItemStates().associateByTo(HashMap()) { it.boardId to it.externalId }
+    val cache = loadScopedBoardStateCache(dao, incoming, boardIdRemap)
+    if (cache.knownBoardIds.isEmpty()) return
     val cutoffInstant =
         Instant.ofEpochMilli(txCtx.nowMs).minus(BOARD_STATE_GRACE_HOURS, ChronoUnit.HOURS)
-    val toUpsert = ArrayList<BoardItemStateEntity>()
+    val touchedKeys = LinkedHashSet<Pair<String, String>>()
 
     for (dto in incoming) {
         val merged =
@@ -440,18 +520,35 @@ private suspend fun mergeBoardItemStatesInTx(
                 txCtx = txCtx,
                 dto = dto,
                 boardIdRemap = boardIdRemap,
-                knownBoardIds = knownBoardIds,
-                liveItemKeys = liveItemKeys,
-                existingByKey = existingByKey,
+                knownBoardIds = cache.knownBoardIds,
+                liveItemKeys = cache.liveItemKeys,
+                existingByKey = cache.workingByKey,
                 cutoffInstant = cutoffInstant,
             )
         if (merged != null) {
-            existingByKey[merged.boardId to merged.externalId] = merged
-            toUpsert.add(merged)
+            val key = merged.boardId to merged.externalId
+            if (merged != cache.workingByKey[key]) {
+                cache.workingByKey[key] = merged
+                touchedKeys.add(key)
+            }
         }
     }
-    if (toUpsert.isNotEmpty()) {
-        dao.upsertBoardItemStates(toUpsert)
+    flushBoardItemStateChanges(dao, touchedKeys, cache.originalByKey, cache.workingByKey)
+}
+
+private suspend fun flushBoardItemStateChanges(
+    dao: RocheDao,
+    touchedKeys: Set<Pair<String, String>>,
+    originalByKey: Map<Pair<String, String>, BoardItemStateEntity>,
+    workingByKey: Map<Pair<String, String>, BoardItemStateEntity>,
+) {
+    if (touchedKeys.isEmpty()) return
+    val (toInsert, toUpdate) = partitionChangedRows(touchedKeys, originalByKey, workingByKey)
+    for (chunk in toInsert.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        dao.upsertBoardItemStates(chunk)
+    }
+    for (chunk in toUpdate.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        dao.updateBoardItemStates(chunk)
     }
 }
 
