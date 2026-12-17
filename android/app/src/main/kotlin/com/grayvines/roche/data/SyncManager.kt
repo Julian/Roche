@@ -25,6 +25,7 @@ import com.grayvines.roche.data.settings.keepTokenOnDiscovery
 import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.data.settings.parsePairingInput
 import com.grayvines.roche.data.settings.tailscaleHttpsUpgrades
+import com.grayvines.roche.data.sync.IncompleteSyncException
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.sync.PeerSyncCoordinator
 import com.grayvines.roche.data.sync.ServerConnectivityState
@@ -88,10 +89,14 @@ internal constructor(
     private val backgroundSyncRunning = AtomicBoolean(false)
     private val backgroundSyncPending = AtomicBoolean(false)
     private val activeSyncCount = AtomicInteger(0)
+    private val activeMultiPagePullCount = AtomicInteger(0)
     @Volatile private var persistedStatusLoaded = false
 
     private val _isSyncActive = MutableStateFlow(false)
     val isSyncActive: StateFlow<Boolean> = _isSyncActive.asStateFlow()
+
+    private val _isMultiPagePullActive = MutableStateFlow(false)
+    internal val isMultiPagePullActive: StateFlow<Boolean> = _isMultiPagePullActive.asStateFlow()
 
     private val _syncStatus = MutableStateFlow(SyncStatusState())
     val syncStatus: StateFlow<SyncStatusState> = _syncStatus.asStateFlow()
@@ -389,14 +394,17 @@ internal constructor(
         if (resolveAuthorizedServer(currentSettings) == null) {
             serverConnectivity.clearActivePeers()
         }
-        val serverSuccess =
+        val serverResult =
             if (canAttemptServerAutoRequest(currentSettings)) {
-                syncWithServer().takeIf { it.isSuccess }
+                syncWithServer()
             } else {
                 null
             }
+        val serverErr = serverResult?.exceptionOrNull()
+        val skipFallback =
+            serverErr is IncompleteSyncException || serverErr?.let(::isAuthFailure) == true
         return when {
-            serverSuccess != null -> serverSuccess
+            serverResult != null && (serverResult.isSuccess || skipFallback) -> serverResult
             networkTierProvider.currentNetworkTier() == NetworkTier.OFFLINE -> Result.success(0)
             else -> pollBackgroundFallback(currentSettings.peerId)
         }
@@ -579,7 +587,11 @@ internal constructor(
             lastError = err.message ?: DEFAULT_SYNC_FAILED_ERROR,
             isAuthError = authErr,
         )
-        if (authErr || networkTierProvider.currentNetworkTier() == NetworkTier.OFFLINE) {
+        if (
+            authErr ||
+                err is IncompleteSyncException ||
+                networkTierProvider.currentNetworkTier() == NetworkTier.OFFLINE
+        ) {
             throw err
         }
         if (isServerUnreachableFailure(err)) {
@@ -650,6 +662,17 @@ internal constructor(
             onPeersUpdated = serverConnectivity::setActivePeers,
             onSyncCursorUpdated = { cursor ->
                 settings.update { it.copy(lastPeerSyncCursor = cursor) }
+            },
+            onMultiPagePullActiveChanged = { active ->
+                val count =
+                    if (active) {
+                        activeMultiPagePullCount.incrementAndGet()
+                    } else {
+                        activeMultiPagePullCount.decrementAndGet().coerceAtLeast(0).also { next ->
+                            if (next == 0) activeMultiPagePullCount.set(0)
+                        }
+                    }
+                _isMultiPagePullActive.value = count > 0
             },
         )
 }

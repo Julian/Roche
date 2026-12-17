@@ -1748,9 +1748,11 @@ private suspend fun resolveIncomingTargetEntryId(
         } else {
             null
         }
+    val incomingFeedGuids =
+        extractNormalizedIncomingFeedGuids(rec.identifiers, resolvedKind, idRemap)
     return existingById
-        ?: matchIdentifierOwnerId(txCtx, rec.identifiers, resolvedKind, idRemap)
-        ?: matchCanonicalUrlOwnerId(txCtx, rec.url, resolvedKind)
+        ?: matchIdentifierOwnerId(txCtx, rec.identifiers, resolvedKind, idRemap, incomingFeedGuids)
+        ?: matchCanonicalUrlOwnerId(txCtx, rec.url, resolvedKind, incomingFeedGuids)
         ?: rawId.ifEmpty {
             chooseDeterministicEntryId(
                 explicitId = null,
@@ -1768,17 +1770,56 @@ private suspend fun allocateUnoccupiedFeedId(dao: RocheDao, canonUrl: String): S
     return if (occupied) UUID.randomUUID().toString() else detId
 }
 
+private fun extractNormalizedIncomingFeedGuids(
+    identifiers: List<EntryIdentifierDto>,
+    resolvedKind: EntryKind,
+    idRemap: Map<String, String>,
+): Set<String> = buildSet {
+    for (ident in identifiers) {
+        if (normalizeIdentifierScheme(ident.scheme) == SCHEME_FEED_GUID) {
+            val rawVal = normalizeIdentifierValue(resolvedKind, SCHEME_FEED_GUID, ident.value)
+            val remapped = remapFeedGuidValue(rawVal, idRemap)
+            if (remapped.isNotEmpty()) add(remapped)
+        }
+    }
+}
+
+private suspend fun hasConflictingFeedGuid(
+    dao: RocheDao,
+    candidateId: String,
+    incomingFeedGuids: Set<String>,
+): Boolean {
+    if (incomingFeedGuids.isEmpty()) return false
+    val existingFeedGuids =
+        dao.getIdentifiersForEntry(candidateId)
+            .filter { it.scheme == SCHEME_FEED_GUID }
+            .map { it.value }
+    return existingFeedGuids.isNotEmpty() && existingFeedGuids.none { it in incomingFeedGuids }
+}
+
 private suspend fun matchIdentifierOwnerId(
     txCtx: SyncTransactionContext,
     identifiers: List<EntryIdentifierDto>,
     resolvedKind: EntryKind,
     idRemap: Map<String, String>,
+    incomingFeedGuids: Set<String>,
 ): String? {
-    for (ident in identifiers) {
-        val matched = matchSingleIdentifierOwner(txCtx, ident, resolvedKind, idRemap)
-        if (matched != null) return matched
-    }
-    return null
+    // Match strong non-URL identifiers (e.g. `feed_guid`, `doi`, `isbn`) before falling back to
+    // `url` so wire ordering never collapses a GUID-bearing episode into a GUID-less URL owner.
+    val strongMatch =
+        identifiers
+            .asSequence()
+            .filter { normalizeIdentifierScheme(it.scheme) != IDENT_SCHEME_URL }
+            .firstNotNullOfOrNull { ident ->
+                matchSingleIdentifierOwner(txCtx, ident, resolvedKind, idRemap, incomingFeedGuids)
+            }
+    return strongMatch
+        ?: identifiers
+            .asSequence()
+            .filter { normalizeIdentifierScheme(it.scheme) == IDENT_SCHEME_URL }
+            .firstNotNullOfOrNull { ident ->
+                matchSingleIdentifierOwner(txCtx, ident, resolvedKind, idRemap, incomingFeedGuids)
+            }
 }
 
 private suspend fun matchSingleIdentifierOwner(
@@ -1786,6 +1827,7 @@ private suspend fun matchSingleIdentifierOwner(
     ident: EntryIdentifierDto,
     resolvedKind: EntryKind,
     idRemap: Map<String, String>,
+    incomingFeedGuids: Set<String>,
 ): String? {
     val s = normalizeIdentifierScheme(ident.scheme)
     if (s.isEmpty() || crdtIsReservedSyncIdentScheme(s)) return null
@@ -1798,7 +1840,7 @@ private suspend fun matchSingleIdentifierOwner(
             (s != IDENT_SCHEME_URL ||
                 txCtx.dao.getEntryById(resolved)?.let {
                     EntryKind.fromWireValue(it.kind) == resolvedKind
-                } != false)
+                } != false && !hasConflictingFeedGuid(txCtx.dao, resolved, incomingFeedGuids))
     return resolved?.takeIf { compatible }
 }
 
@@ -1806,9 +1848,13 @@ private suspend fun matchCanonicalUrlOwnerId(
     txCtx: SyncTransactionContext,
     rawUrl: String?,
     resolvedKind: EntryKind,
+    incomingFeedGuids: Set<String>,
 ): String? {
     val cleanUrl = rawUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(::canonicalizeSyncUrl)
     val urlOwner = cleanUrl?.let { txCtx.dao.getEntryIdByIdentifier(IDENT_SCHEME_URL, it) }
     val resolved = urlOwner?.let { txCtx.followMergedId(it) ?: it }
-    return resolved?.takeIf { txCtx.dao.getEntryById(it)?.kind == resolvedKind.wireValue }
+    return resolved?.takeIf {
+        txCtx.dao.getEntryById(it)?.kind == resolvedKind.wireValue &&
+            !hasConflictingFeedGuid(txCtx.dao, it, incomingFeedGuids)
+    }
 }

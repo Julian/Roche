@@ -242,8 +242,15 @@ internal constructor(
         client: OkHttpClient,
         okRequest: Request,
         request: HttpRequest,
-    ): ExecuteHopOutcome =
-        executeCancellably(client.newCall(okRequest)) { response ->
+    ): ExecuteHopOutcome {
+        val customReadTimeoutMs = request.readTimeoutMs?.takeIf { it > 0L }
+        val effectiveClient =
+            if (customReadTimeoutMs != null) {
+                client.newBuilder().readTimeout(customReadTimeoutMs, TimeUnit.MILLISECONDS).build()
+            } else {
+                client
+            }
+        return executeCancellably(effectiveClient.newCall(okRequest)) { response ->
             if (response.code in REDIRECT_STATUS_CODES) {
                 ExecuteHopOutcome.Redirect(
                     statusCode = response.code,
@@ -265,6 +272,7 @@ internal constructor(
                 )
             }
         }
+    }
 
     private suspend fun streamFollowingRedirects(
         initialRequest: HttpRequest,

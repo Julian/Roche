@@ -1385,6 +1385,8 @@ async fn upsert_episode_in_tx(
                 .await?;
         }
 
+        let _ = upsert_episode_media_in_tx(tx.conn(), &det_id, mapped, now).await?;
+
         let ce_hlc = tx.next_hlc().await?;
         sqlx::query(
             "INSERT OR IGNORE INTO collection_entries (collection_id, entry_id, added_at, hlc)
@@ -1396,8 +1398,6 @@ async fn upsert_episode_in_tx(
         .bind(&ce_hlc)
         .execute(tx.conn())
         .await?;
-
-        let _ = upsert_episode_media_in_tx(tx.conn(), &det_id, mapped, now).await?;
 
         if mapped.is_finished {
             let fin_ts = read_at.unwrap_or(now);
