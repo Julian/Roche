@@ -579,10 +579,18 @@ pub async fn discover_on_tailnet(
 }
 
 fn build_probe_client() -> Option<reqwest::Client> {
+    let mut default_headers = reqwest::header::HeaderMap::new();
+    default_headers.insert(
+        reqwest::header::ACCEPT_ENCODING,
+        reqwest::header::HeaderValue::from_static("identity"),
+    );
     reqwest::Client::builder()
+        .tls_backend_rustls()
+        .tls_version_min(reqwest::tls::Version::TLS_1_2)
         .no_proxy()
         .timeout(PROBE_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
+        .default_headers(default_headers)
         .build()
         .ok()
 }
@@ -631,8 +639,15 @@ async fn probe_single(client: &reqwest::Client, base_url: &str) -> Option<Discov
         return None;
     }
 
-    let bytes =
+    let content_encoding = crate::content::http::extract_content_encoding(resp.headers());
+    let wire_bytes =
         crate::content::http::read_bounded_response_bytes(resp, MAX_HEALTH_BYTES).await.ok()?;
+    let bytes = roche_core::http_body::decompress_http_body_owned(
+        wire_bytes,
+        content_encoding.as_deref(),
+        MAX_HEALTH_BYTES,
+    )
+    .ok()?;
 
     let body: HealthProbeResponse = serde_json::from_slice(&bytes).ok()?;
     if body.status != "ok" || body.service.as_deref() != Some("roche") {

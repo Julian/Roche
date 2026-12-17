@@ -10,10 +10,11 @@ import java.net.IDN
 import java.net.Proxy
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import java.util.zip.GZIPInputStream
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -32,6 +33,9 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import uniffi.roche_core_ffi.FfiHttpBodyException
+import uniffi.roche_core_ffi.httpDecodeTextBody
+import uniffi.roche_core_ffi.httpDecodeTextBytes
 
 internal fun OkHttpClient.Builder.applyHardenedTransportDefaults(
     dns: Dns,
@@ -105,10 +109,13 @@ internal fun buildOkHttpRequest(request: HttpRequest, canonicalUrl: String): Req
     val hasAcceptEncoding =
         request.headers.keys.any { it.equals(HEADER_ACCEPT_ENCODING, ignoreCase = true) }
     if (!hasAcceptEncoding) {
-        builder.header(
-            HEADER_ACCEPT_ENCODING,
-            if (request.expectBinary) ENCODING_IDENTITY else ENCODING_GZIP,
-        )
+        val encoding =
+            if (request.expectBinary || request.truncateToMaxResponseBytes) {
+                ENCODING_IDENTITY
+            } else {
+                ACCEPT_ENCODING_TEXT
+            }
+        builder.header(HEADER_ACCEPT_ENCODING, encoding)
     }
     request.headers.forEach { (key, value) ->
         if (!key.equals(HEADER_HOST, ignoreCase = true)) {
@@ -186,60 +193,250 @@ internal suspend fun readBoundedHttpResponse(
     response: Response,
     request: HttpRequest,
     defaultTextMaxBytes: Int,
+    maxTextBytesCap: Int = defaultTextMaxBytes,
 ): HttpResponse {
     val statusCode = response.code
     val headers = flattenOkHttpHeaders(response.headers)
-    val bytes =
-        readBoundedResponseBytes(
-            response = response,
+    val maxBytes =
+        resolveResponseByteBudget(
             request = request,
             statusCode = statusCode,
-            headers = headers,
             defaultTextMaxBytes = defaultTextMaxBytes,
+            maxTextBytesCap = maxTextBytesCap,
         )
+    val wireBytes = readBoundedWireBytes(response, request, statusCode, maxBytes)
     val isSuccess = statusCode in HTTP_OK_START..HTTP_OK_END
-    val text = if (request.expectBinary && isSuccess) "" else bytes.toString(Charsets.UTF_8)
+    val text =
+        resolveResponseBodyText(
+            wireBytes = wireBytes,
+            isBinaryRequest = request.expectBinary,
+            isBinarySuccess = request.expectBinary && isSuccess,
+            isTruncatedSuccess = request.truncateToMaxResponseBytes && isSuccess,
+            contentEncoding = extractContentEncoding(response),
+            contentType = response.header(HEADER_CONTENT_TYPE),
+            maxBytes = maxBytes,
+        )
     return HttpResponse(
         statusCode = statusCode,
         body = text,
         headers = headers,
-        bodyBytes = bytes.takeIf { request.expectBinary },
+        bodyBytes = wireBytes.takeIf { request.expectBinary },
     )
 }
 
-internal suspend fun readBoundedResponseBytes(
+private fun resolveResponseBodyText(
+    wireBytes: ByteArray,
+    isBinaryRequest: Boolean,
+    isBinarySuccess: Boolean,
+    isTruncatedSuccess: Boolean,
+    contentEncoding: String?,
+    contentType: String?,
+    maxBytes: Int,
+): String =
+    when {
+        wireBytes.isEmpty() || isBinarySuccess -> ""
+        isTruncatedSuccess -> decodeTextFastOrFfi(wireBytes, contentType)
+        isBinaryRequest -> decodeBinaryErrorText(wireBytes, contentEncoding, contentType, maxBytes)
+        isIdentityOnlyContentEncoding(contentEncoding) ->
+            decodeTextFastOrFfi(wireBytes, contentType)
+        else -> decodeBoundedTextBody(wireBytes, contentEncoding, contentType, maxBytes)
+    }
+
+private fun decodeBinaryErrorText(
+    wireBytes: ByteArray,
+    contentEncoding: String?,
+    contentType: String?,
+    maxBytes: Int,
+): String {
+    if (isIdentityOnlyContentEncoding(contentEncoding)) {
+        return decodeTextFastOrFfi(wireBytes, contentType)
+    }
+    return try {
+        decodeBoundedTextBody(wireBytes, contentEncoding, contentType, maxBytes)
+    } catch (err: IOException) {
+        if (err is ResponseTooLargeException) throw err
+        decodeTextFastOrFfi(wireBytes, contentType)
+    }
+}
+
+private suspend fun readBoundedWireBytes(
     response: Response,
     request: HttpRequest,
     statusCode: Int,
-    headers: Map<String, String>,
-    defaultTextMaxBytes: Int = DEFAULT_PUBLIC_TEXT_MAX_BYTES,
+    maxBytes: Int,
 ): ByteArray {
-    val maxBytes = resolveResponseByteBudget(request, statusCode, defaultTextMaxBytes)
-    val isGzipped = !request.expectBinary && isGzipContentEncoding(headers)
     val declaredLength = response.body.contentLength()
-    if (hasEmptyResponseBody(statusCode, declaredLength)) {
-        return ByteArray(0)
+    return when {
+        hasEmptyResponseBody(statusCode, declaredLength) -> ByteArray(0)
+        request.truncateToMaxResponseBytes && statusCode in HTTP_OK_START..HTTP_OK_END ->
+            drainStreamPrefix(response.body.byteStream(), maxBytes)
+        declaredLength > maxBytes.toLong() ->
+            throw ResponseTooLargeException(maxBytes = maxBytes.toLong())
+        else ->
+            drainStreamWithinBudget(
+                BoundedInputStream(response.body.byteStream(), maxBytes.toLong()),
+                maxBytes,
+            )
     }
-    if (request.truncateToMaxResponseBytes && statusCode in HTTP_OK_START..HTTP_OK_END) {
-        return drainStreamPrefix(response.body.byteStream(), maxBytes)
-    }
-    if (declaredLength > maxBytes.toLong()) {
-        throw ResponseTooLargeException(maxBytes = maxBytes.toLong())
-    }
-    val boundedWireStream = BoundedInputStream(response.body.byteStream(), maxBytes.toLong())
-    val decodedStream =
-        if (isGzipped) {
-            try {
-                GZIPInputStream(boundedWireStream)
-            } catch (err: IOException) {
-                runCatchingIgnoring { boundedWireStream.close() }
-                throw err
-            }
-        } else {
-            boundedWireStream
-        }
-    return drainStreamWithinBudget(decodedStream, maxBytes)
 }
+
+internal fun extractContentEncoding(response: Response): String? =
+    response
+        .headers(HEADER_CONTENT_ENCODING)
+        .mapNotNull { value -> value.trim().takeIf(String::isNotEmpty) }
+        .takeIf(List<String>::isNotEmpty)
+        ?.joinToString(", ")
+
+internal fun isIdentityOnlyContentEncoding(contentEncoding: String?): Boolean {
+    if (contentEncoding == null) return true
+    return contentEncoding.split(',').map(String::trim).all { token ->
+        token.isEmpty() || token.equals(ENCODING_IDENTITY, ignoreCase = true)
+    }
+}
+
+internal fun canDecodeDirectlyAsUtf8(wireBytes: ByteArray, contentType: String?): Boolean {
+    if (hasBomOrUtf16NullPattern(wireBytes) || hasNonUtf8DeclaredCharset(contentType)) {
+        return false
+    }
+    val hasMoreBytes = wireBytes.size > CHARSET_SNIFF_BYTES
+    val essence = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    return when {
+        isDirectUtf8MimeEssence(essence) -> true
+        isNonXhtmlXmlMimeEssence(essence) ->
+            isFastPathXmlPrologSafe(asciiPrefix(wireBytes), hasMoreBytes)
+        else -> isFastPathGenericTextSafe(asciiPrefix(wireBytes), hasMoreBytes)
+    }
+}
+
+private fun decodeTextFastOrFfi(wireBytes: ByteArray, contentType: String?): String =
+    if (canDecodeDirectlyAsUtf8(wireBytes, contentType)) {
+        tryDecodeStrictUtf8(wireBytes) ?: httpDecodeTextBytes(wireBytes, contentType)
+    } else {
+        httpDecodeTextBytes(wireBytes, contentType)
+    }
+
+private fun tryDecodeStrictUtf8(bytes: ByteArray): String? =
+    try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes))
+            .toString()
+    } catch (_: CharacterCodingException) {
+        null
+    }
+
+private fun hasBomOrUtf16NullPattern(bytes: ByteArray): Boolean =
+    hasLeadingBom(bytes) || hasUtf16NulPattern(bytes)
+
+private fun hasLeadingBom(bytes: ByteArray): Boolean =
+    startsWithBytes(bytes, UTF8_BOM_BYTES) ||
+        startsWithBytes(bytes, UTF16_LE_BOM_BYTES) ||
+        startsWithBytes(bytes, UTF16_BE_BOM_BYTES)
+
+private fun startsWithBytes(bytes: ByteArray, prefix: ByteArray): Boolean =
+    bytes.size >= prefix.size && prefix.indices.all { index -> bytes[index] == prefix[index] }
+
+private fun hasUtf16NulPattern(bytes: ByteArray): Boolean {
+    if (bytes.size < UTF16_HEURISTIC_LENGTH) return false
+    val isLePrefix = bytes[0] != ZERO_BYTE && bytes[1] == ZERO_BYTE
+    val isLe = isLePrefix && bytes[2] != ZERO_BYTE && bytes[UTF16_FOURTH_BYTE_INDEX] == ZERO_BYTE
+    val isBePrefix = bytes[0] == ZERO_BYTE && bytes[1] != ZERO_BYTE
+    val isBe = isBePrefix && bytes[2] == ZERO_BYTE && bytes[UTF16_FOURTH_BYTE_INDEX] != ZERO_BYTE
+    return isLe || isBe
+}
+
+private fun hasNonUtf8DeclaredCharset(contentType: String?): Boolean {
+    if (contentType == null || !contentType.contains(PARAM_CHARSET, ignoreCase = true)) {
+        return false
+    }
+    return CHARSET_PARAM_REGEX.findAll(contentType).any { match ->
+        val label = match.groupValues.drop(1).firstOrNull(String::isNotEmpty)?.trim().orEmpty()
+        label.isNotEmpty() && !isUtf8CharsetLabel(label)
+    }
+}
+
+private fun isUtf8CharsetLabel(label: String): Boolean =
+    label.equals(CHARSET_UTF8_DASH, ignoreCase = true) ||
+        label.equals(CHARSET_UTF8_COMPACT, ignoreCase = true)
+
+private fun isDirectUtf8MimeEssence(essence: String): Boolean =
+    essence in DIRECT_UTF8_MIME_TYPES || essence.endsWith(MIME_SUFFIX_JSON)
+
+private fun isNonXhtmlXmlMimeEssence(essence: String): Boolean =
+    essence != CONTENT_TYPE_XHTML &&
+        (essence in XML_MIME_TYPES || essence.endsWith(MIME_SUFFIX_XML))
+
+private fun isFastPathXmlPrologSafe(head: String, hasMoreBytes: Boolean): Boolean {
+    val trimmed = head.trimStart()
+    if (trimmed.isEmpty() && hasMoreBytes) return false
+    val prologEnd = trimmed.indexOf(XML_PROLOG_CLOSE)
+    return when {
+        !startsWithXmlDecl(trimmed) -> true
+        trimmed.length != head.length || prologEnd < 0 -> false
+        else ->
+            isXmlPrologEncodingUtf8OrAbsent(trimmed.substring(XML_DECL_PREFIX.length, prologEnd))
+    }
+}
+
+private fun isXmlPrologEncodingUtf8OrAbsent(prologBody: String): Boolean {
+    if (!prologBody.contains(ATTR_ENCODING, ignoreCase = true)) return true
+    val declared =
+        XML_PROLOG_ENCODING_REGEX.find(prologBody)
+            ?.groupValues
+            ?.drop(1)
+            ?.firstOrNull(String::isNotEmpty)
+            ?.trim()
+            .orEmpty()
+    return declared.isNotEmpty() && isUtf8CharsetLabel(declared)
+}
+
+private fun isFastPathGenericTextSafe(head: String, hasMoreBytes: Boolean): Boolean {
+    val trimmed = head.trimStart()
+    if (trimmed.isEmpty() && hasMoreBytes) return false
+    return !head.contains(HTML_META_PREFIX, ignoreCase = true) && !startsWithXmlDecl(trimmed)
+}
+
+private fun startsWithXmlDecl(text: String): Boolean =
+    text.length > XML_DECL_PREFIX.length &&
+        text.startsWith(XML_DECL_PREFIX) &&
+        text[XML_DECL_PREFIX.length] in ASCII_WHITESPACE_CHARS
+
+private fun asciiPrefix(bytes: ByteArray): String {
+    val len = minOf(bytes.size, CHARSET_SNIFF_BYTES)
+    val chars = CharArray(len)
+    for (i in 0 until len) {
+        val value = bytes[i].toInt() and BYTE_MASK
+        chars[i] = if (value < ASCII_LIMIT) Char(value) else ' '
+    }
+    return String(chars)
+}
+
+private fun decodeBoundedTextBody(
+    wireBytes: ByteArray,
+    contentEncoding: String?,
+    contentType: String?,
+    maxBytes: Int,
+): String =
+    try {
+        httpDecodeTextBody(
+            wireBytes = wireBytes,
+            contentEncoding = contentEncoding,
+            contentType = contentType,
+            maxBytes = maxBytes.coerceAtLeast(0).toULong(),
+        )
+    } catch (err: FfiHttpBodyException) {
+        throw mapFfiHttpBodyException(err, maxBytes)
+    }
+
+private fun mapFfiHttpBodyException(err: FfiHttpBodyException, maxBytes: Int): IOException =
+    when (err) {
+        is FfiHttpBodyException.ResponseTooLarge ->
+            ResponseTooLargeException(maxBytes = maxBytes.toLong()).apply { initCause(err) }
+        is FfiHttpBodyException.UnsupportedEncoding ->
+            IOException("Unsupported Content-Encoding: ${err.encoding}", err)
+        is FfiHttpBodyException.InvalidCompressedStream -> IOException(err.reason, err)
+    }
 
 internal suspend fun drainStreamPrefix(stream: InputStream, maxBytes: Int): ByteArray {
     if (maxBytes <= 0) return ByteArray(0)
@@ -399,6 +596,7 @@ internal fun resolveResponseByteBudget(
     request: HttpRequest,
     statusCode: Int,
     defaultTextMaxBytes: Int = DEFAULT_PUBLIC_TEXT_MAX_BYTES,
+    maxTextBytesCap: Int = defaultTextMaxBytes,
 ): Int {
     val isSuccess = statusCode in HTTP_OK_START..HTTP_OK_END
     val defaultBound =
@@ -407,7 +605,14 @@ internal fun resolveResponseByteBudget(
         } else {
             defaultTextMaxBytes
         }
-    return request.maxResponseBytes?.coerceIn(1, defaultBound) ?: defaultBound
+    val rawUpperCap =
+        when {
+            request.expectBinary && isSuccess -> MAX_MEDIA_BYTES
+            isSuccess -> maxOf(defaultTextMaxBytes, maxTextBytesCap)
+            else -> defaultTextMaxBytes
+        }
+    val upperCap = rawUpperCap.coerceAtLeast(1)
+    return request.maxResponseBytes?.coerceIn(1, upperCap) ?: defaultBound.coerceAtLeast(1)
 }
 
 internal class BoundedInputStream(
@@ -454,8 +659,36 @@ internal fun hasEmptyResponseBody(statusCode: Int, declaredLength: Long): Boolea
     statusCode == HTTP_NO_CONTENT || statusCode == HTTP_NOT_MODIFIED || declaredLength == 0L
 
 private val METHODS_REQUIRING_BODY = setOf("POST", "PUT", "PATCH", "PROPPATCH", "REPORT")
+private val UTF8_BOM_BYTES = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+private val UTF16_LE_BOM_BYTES = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+private val UTF16_BE_BOM_BYTES = byteArrayOf(0xFE.toByte(), 0xFF.toByte())
+private val DIRECT_UTF8_MIME_TYPES = setOf(CONTENT_TYPE_JSON, "text/json", "text/plain")
+private val XML_MIME_TYPES =
+    setOf("application/xml", "text/xml", "application/rss", "text/rss", "application/atom")
+private val CHARSET_PARAM_REGEX =
+    Regex("""(?:^|[;\s])charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s;]+))""", RegexOption.IGNORE_CASE)
+private val XML_PROLOG_ENCODING_REGEX =
+    Regex("""\sencoding\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+private const val CONTENT_TYPE_XHTML = "application/xhtml+xml"
+private const val MIME_SUFFIX_JSON = "+json"
+private const val MIME_SUFFIX_XML = "+xml"
+private const val PARAM_CHARSET = "charset"
+private const val CHARSET_UTF8_DASH = "utf-8"
+private const val CHARSET_UTF8_COMPACT = "utf8"
+private const val XML_DECL_PREFIX = "<?xml"
+private const val XML_PROLOG_CLOSE = "?>"
+private const val ATTR_ENCODING = "encoding"
+private const val HTML_META_PREFIX = "<meta"
+private val ASCII_WHITESPACE_CHARS = charArrayOf(' ', '\t', '\n', '\r', '\u000C')
+private const val CHARSET_SNIFF_BYTES = 1_024
+private const val UTF16_HEURISTIC_LENGTH = 4
+private const val UTF16_FOURTH_BYTE_INDEX = 3
+private const val ZERO_BYTE: Byte = 0
+private const val BYTE_MASK = 0xFF
+private const val ASCII_LIMIT = 0x80
 private const val HTTP_NO_CONTENT = 204
 private const val HTTP_NOT_MODIFIED = 304
+private const val ACCEPT_ENCODING_TEXT = "gzip, deflate, br"
 private const val ENCODING_GZIP = "gzip"
 private const val ENCODING_X_GZIP = "x-gzip"
 private const val ENCODING_IDENTITY = "identity"

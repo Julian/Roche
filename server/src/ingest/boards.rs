@@ -15,6 +15,8 @@ use crate::{
 
 pub const BOARD_ITEM_FETCH_CONCURRENCY: usize = 16;
 const OVERSCAN_EXTRA_IDS: usize = 12;
+const MAX_BOARD_LIST_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
+const MAX_BOARD_ITEM_BYTES: usize = 256 * 1024; // 256 KiB
 
 #[derive(Debug, Clone)]
 pub struct BoardPageFetch {
@@ -70,7 +72,7 @@ impl HackerNewsAdapter {
     ) -> Result<BoardPageFetch> {
         let safe_limit = limit.max(1);
         let stories_url = Url::parse(self.section.api_stories_url())?;
-        let stories_json = fetcher.fetch_feed(&stories_url).await?;
+        let stories_json = fetcher.fetch_text_bounded(&stories_url, MAX_BOARD_LIST_BYTES).await?;
         let story_ids =
             tokio::task::spawn_blocking(move || parse_hn_story_ids(&stories_json)).await??;
         let total_upstream = story_ids.len();
@@ -154,7 +156,7 @@ async fn fetch_and_parse_hn_item<F: FeedFetcher>(
     story_id: u64,
 ) -> Result<Option<BoardPollCandidate>> {
     let item_url = Url::parse(&hn_item_api_url(story_id))?;
-    let body = fetcher.fetch_feed(&item_url).await?;
+    let body = fetcher.fetch_text_bounded(&item_url, MAX_BOARD_ITEM_BYTES).await?;
     let parsed = tokio::task::spawn_blocking(move || -> Result<Option<BoardPollCandidate>> {
         let Some(item) = parse_hn_item_json(&body)? else {
             return Ok(None);

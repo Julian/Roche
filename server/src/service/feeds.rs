@@ -32,6 +32,7 @@ use crate::{
 
 pub const MAX_BACKFILL_PAGES_PER_CALL: usize = 50;
 const MAX_YOUTUBE_CONTINUATION_BYTES: usize = 4096;
+const MAX_DISCOVERY_HTML_BYTES: usize = 5 * 1024 * 1024;
 const DEFAULT_INNERTUBE_CLIENT_VERSION: &str = "2.20260401.00.00";
 const YOUTUBE_BACKFILL_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const YOUTUBE_AVATAR_REFRESH_CONCURRENCY: usize = 4;
@@ -306,7 +307,9 @@ impl FeedService<'_> {
                 Ok(Ok(None)) => {
                     if let Ok(Ok(body)) = tokio::time::timeout(
                         Duration::from_secs(8),
-                        self.service.fetcher.fetch_feed(&candidate_url),
+                        self.service
+                            .fetcher
+                            .fetch_text_bounded(&candidate_url, MAX_DISCOVERY_HTML_BYTES),
                     )
                     .await
                     {
@@ -491,19 +494,19 @@ impl FeedService<'_> {
         )
         .await
         {
-            let body_clone = raw_body.clone();
             let url_clone = validated_url.clone();
-            let parsed_batch = tokio::task::spawn_blocking(move || {
-                FeedIngester::parse_feed_content_for_url(
+            let (parsed_batch, raw_body) = tokio::task::spawn_blocking(move || {
+                let parsed = FeedIngester::parse_feed_content_for_url(
                     probe_type,
-                    &body_clone,
+                    &raw_body,
                     Some(&url_clone),
                     false,
                 )
+                .ok();
+                (parsed, raw_body)
             })
             .await
-            .ok()
-            .and_then(Result::ok);
+            .map_or((None, None), |(parsed, body)| (parsed, Some(body)));
             if let Some(batch) = parsed_batch {
                 let site_url = batch.site_url;
                 let discovered_title = batch.title.map(|t| t.trim().to_owned()).filter(|t| {
@@ -532,7 +535,7 @@ impl FeedService<'_> {
                     icon_url,
                 });
             }
-            Some(raw_body)
+            raw_body
         } else {
             None
         };
@@ -558,9 +561,18 @@ impl FeedService<'_> {
         };
 
         let base_clone = validated_url.clone();
-        let html_for_disc = raw_html.clone();
-        let discovered = tokio::task::spawn_blocking(move || {
-            HtmlSanitizer::discover_feed_metadata(&html_for_disc, &base_clone)
+        let (discovered, looks_like_html) = tokio::task::spawn_blocking(move || {
+            let trimmed = raw_html.trim_start();
+            let prefix_end = trimmed.floor_char_boundary(256.min(trimmed.len()));
+            let lower_prefix = trimmed[..prefix_end].to_ascii_lowercase();
+            let looks_like_html =
+                lower_prefix.contains("<!doctype html") || lower_prefix.contains("<html");
+            let discovered = if raw_html.len() <= MAX_DISCOVERY_HTML_BYTES {
+                HtmlSanitizer::discover_feed_metadata(&raw_html, &base_clone)
+            } else {
+                roche_core::feeds::DiscoveredFeedMetadata::default()
+            };
+            (discovered, looks_like_html)
         })
         .await
         .unwrap_or_default();
@@ -579,9 +591,7 @@ impl FeedService<'_> {
             return Ok(target);
         }
 
-        let lower_prefix =
-            raw_html.trim_start().get(..256).unwrap_or(&raw_html).to_ascii_lowercase();
-        if lower_prefix.contains("<!doctype html") || lower_prefix.contains("<html") {
+        if looks_like_html {
             return Err(AppError::bad_request(format!(
                 "No RSS or Atom feed found at {validated_url}"
             )));
@@ -1196,7 +1206,7 @@ impl FeedService<'_> {
                     Ok(Ok(None)) => {
                         match tokio::time::timeout(
                             request_timeout,
-                            self.service.fetcher.fetch_feed(url),
+                            self.service.fetcher.fetch_text_bounded(url, MAX_DISCOVERY_HTML_BYTES),
                         )
                         .await
                         {

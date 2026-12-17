@@ -15,7 +15,9 @@ ts = ["dep:ts-rs"]
 [dependencies]
 ammonia = "4"
 anyhow = "1"
+brotli-decompressor = "6"
 chrono = { version = "0.4", features = ["serde"] }
+encoding_rs = "0.8"
 flate2 = "1"
 html5ever = "0.40"
 memchr = "2"

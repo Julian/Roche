@@ -251,7 +251,10 @@ class PublicOkHttpSecurityRegressionTest {
                 assertEquals(128L, (declaredErr as ResponseTooLargeException).maxBytes)
 
                 serverThread.join(2_000L)
-                assertEquals(listOf("gzip", "gzip", "gzip"), capturedAcceptEncoding.toList())
+                assertEquals(
+                    listOf("gzip, deflate, br", "gzip, deflate, br", "gzip, deflate, br"),
+                    capturedAcceptEncoding.toList(),
+                )
             }
         }
 

@@ -1429,7 +1429,10 @@ class RocheCatalogAndSyncTest {
             )
             val afterTwo = dao.getFeedById("f-backoff")!!
             assertEquals(2, afterTwo.consecutiveFailures)
-            assertEquals("Feed XML parse failed", afterTwo.lastError)
+            assertEquals(
+                "Feed XML parse failed: Feed XML is empty or missing a supported root element",
+                afterTwo.lastError,
+            )
             assertEquals("peer-b", afterTwo.lastErrorBy)
 
             // Cap at MAX_CONSECUTIVE_FAILURES (20)
