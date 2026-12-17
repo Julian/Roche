@@ -4,7 +4,6 @@ import {
   buildPodcastUpdatePayload,
   countActivePodcastFilters,
   createDefaultPodcastSettingsDraft,
-  formatSpeedLabel,
   getPodcastFeedBadges,
   MAX_PODCAST_FILTER_CHARS,
   parseMinDurationSecsInput,
@@ -160,9 +159,12 @@ describe('podcast feed settings utilities', () => {
   });
 
   it('computes concise feed badges only for non-default podcast settings', () => {
-    expect(formatSpeedLabel(1)).toBe('1.0x');
-    expect(formatSpeedLabel(1.25)).toBe('1.25x');
-    expect(formatSpeedLabel(1.5)).toBe('1.5x');
+    expect(
+      getPodcastFeedBadges({
+        feed_type: 'podcast',
+        custom_playback_speed: 1,
+      }),
+    ).toEqual(['1x']);
 
     // Non-podcast feeds get no podcast badges
     expect(

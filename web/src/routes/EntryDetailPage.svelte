@@ -13,7 +13,6 @@
   import { returnToEntryBackLabel, safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
-  import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
     buildEntryReturnHref,
@@ -22,6 +21,7 @@
   } from '../lib/utils/entryDetail';
   import { entryKindDefaultListSlug, entryKindListTitle } from '../lib/utils/format';
   import { hasOpenAutoPopover } from '../lib/utils/popover';
+  import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import { safeHttpHref } from '../lib/utils/urlSecurity';
   import EntryEditDrawer from '../components/entry/EntryEditDrawer.svelte';
   import EntryHero from '../components/entry/EntryHero.svelte';
@@ -34,9 +34,14 @@
 
   let { id }: Props = $props();
 
+  const entryFetch = createRouteFetch({
+    initialLoading: true,
+    fallbackError: 'Unable to load entry.',
+  });
+
   let data = $state<EntryDetailRichPayload | null>(null);
-  let loading = $state(true);
-  let errorMsg = $state<string | null>(null);
+  let loading = $derived(entryFetch.loading);
+  let errorMsg = $derived(entryFetch.error);
   let enrichingEntryId = $state<string | null>(null);
   let refreshing = $state(false);
   let editOpen = $state(false);
@@ -44,8 +49,6 @@
   let busy = $state(false);
   let addingKeys = $state<Record<string, boolean>>({});
   let failedImages = $state<Record<string, boolean>>({});
-  let loadController: AbortController | null = null;
-  let destroyed = false;
 
   let heroRef = $state<EntryHero | null>(null);
   let musicSectionsRef = $state<EntryMusicSections | null>(null);
@@ -141,46 +144,35 @@
     }
   }
 
-  async function loadEntry(allowAutoEnrich = true, signal?: AbortSignal): Promise<void> {
-    if (destroyed) return;
-    let localController: AbortController | null = null;
-    if (!signal) {
-      loadController?.abort();
-      localController = new AbortController();
-      loadController = localController;
-    }
-    const activeSignal = signal ?? localController!.signal;
-
-    loading = true;
-    errorMsg = null;
-    try {
-      const payload = await endpoints.catalog.entryDetail(
-        id,
-        { merge_preview: mergePreviewParam || undefined },
-        activeSignal,
-      );
-      if (destroyed || activeSignal.aborted) return;
-      data = payload;
-      router.setTitle(payload.title_plain);
-
-      if (allowAutoEnrich && payload.needs_enrich && enrichingEntryId !== payload.detail.entry.id) {
-        void runBackgroundEnrich(payload.detail.entry.id);
-      }
-    } catch (err) {
-      if (destroyed || (err instanceof DOMException && err.name === 'AbortError')) return;
-      errorMsg = err instanceof ApiError ? err.message : 'Unable to load entry.';
-    } finally {
-      if (!destroyed && !activeSignal.aborted) {
-        loading = false;
-      }
-    }
+  async function loadEntry(allowAutoEnrich = true): Promise<void> {
+    await entryFetch.run(
+      (signal) =>
+        endpoints.catalog.entryDetail(
+          id,
+          { merge_preview: mergePreviewParam || undefined },
+          signal,
+        ),
+      {
+        onSuccess: (payload) => {
+          data = payload;
+          router.setTitle(payload.title_plain);
+          if (
+            allowAutoEnrich &&
+            payload.needs_enrich &&
+            enrichingEntryId !== payload.detail.entry.id
+          ) {
+            void runBackgroundEnrich(payload.detail.entry.id);
+          }
+        },
+      },
+    );
   }
 
   async function runBackgroundEnrich(entryId: string): Promise<void> {
     enrichingEntryId = entryId;
     try {
       await endpoints.catalog.enrichEntry(entryId);
-      if (!destroyed && id === entryId) {
+      if (!entryFetch.destroyed && id === entryId) {
         if (editOpen) {
           pendingEnrichReload = true;
         } else {
@@ -201,11 +193,10 @@
     void mergePreviewParam;
     editOpen = false;
     failedImages = {};
-    loadController?.abort();
-    const controller = new AbortController();
-    loadController = controller;
-    void loadEntry(true, controller.signal);
-    return () => controller.abort();
+    untrack(() => {
+      void loadEntry(true);
+    });
+    return () => entryFetch.abort();
   });
 
   $effect(() => {
@@ -214,18 +205,11 @@
     }
   });
 
-  let lastDataRevision = untrack(() => refresh.dataRevision);
-  $effect(() => {
-    const rev = refresh.dataRevision;
-    if (rev !== lastDataRevision) {
-      lastDataRevision = rev;
-      untrack(() => {
-        if (editOpen) {
-          pendingEnrichReload = true;
-        } else {
-          void loadEntry(false);
-        }
-      });
+  watchDataRevision(() => {
+    if (editOpen) {
+      pendingEnrichReload = true;
+    } else {
+      void loadEntry(false);
     }
   });
 
@@ -238,8 +222,6 @@
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      destroyed = true;
-      loadController?.abort();
       window.removeEventListener('keydown', onKeyDown);
     };
   });
@@ -287,7 +269,7 @@
           onUndo: async () => {
             if (busy) return;
             await endpoints.catalog.addListEntry('starred', { entry_id: entryId });
-            if (!destroyed && id === entryId) {
+            if (!entryFetch.destroyed && id === entryId) {
               await loadEntry(false);
             }
           },
@@ -320,7 +302,7 @@
           onUndo: async () => {
             if (busy) return;
             await endpoints.catalog.toggleEntryQueue(entryId, {});
-            if (!destroyed && id === entryId) {
+            if (!entryFetch.destroyed && id === entryId) {
               await loadEntry(false);
             }
           },
@@ -432,7 +414,7 @@
           await endpoints.catalog.addListEntry(listSlug, {
             entry_id: entryId,
           });
-          if (!destroyed && id === entryId) {
+          if (!entryFetch.destroyed && id === entryId) {
             await loadEntry(false);
           }
         },
@@ -460,9 +442,9 @@
         },
         identifiers,
       });
-      if (destroyed || id !== artistId) return;
+      if (entryFetch.destroyed || id !== artistId) return;
       await loadEntry(false);
-      if (destroyed || id !== artistId) return;
+      if (entryFetch.destroyed || id !== artistId) return;
       toast.show(`Added '${created.title_plain || created.title}' to library`, {
         undoLabel: 'Open →',
         onUndo: () => {

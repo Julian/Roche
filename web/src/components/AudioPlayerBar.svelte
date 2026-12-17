@@ -6,7 +6,7 @@
   import { player } from '../lib/stores/player.svelte';
   import { formatRemainingListeningTime } from '../lib/utils/format';
   import { formatSpeedDisplay, formatTrimClock } from '../lib/utils/playbackTrim';
-  import { hidePopoverSafely } from '../lib/utils/popover';
+  import { createPopoverHandlers } from '../lib/utils/popover';
   import AudioQueueList from './AudioQueueList.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
@@ -61,62 +61,42 @@
     return label ? `${label} at ${formatSpeedDisplay(player.rate)}` : null;
   });
 
+  const drawerPopover = createPopoverHandlers({
+    getPopoverEl: () => drawerEl,
+    getTriggerEl: () => drawerTriggerEl,
+    isOpen: () => drawerOpen,
+    setOpen: (open) => {
+      drawerOpen = open;
+    },
+    onBeforeOpen: () => {
+      if (!audioQueue.loaded) {
+        void audioQueue.load();
+      }
+    },
+  });
+
+  const settingsPopover = createPopoverHandlers({
+    getPopoverEl: () => settingsPopoverEl,
+    getTriggerEl: () => speedTriggerEl,
+    isOpen: () => settingsOpen,
+    setOpen: (open) => {
+      settingsOpen = open;
+    },
+    onBeforeOpen: () => {
+      if (!feedPrefs.loaded) {
+        void feedPrefs.ensureLoaded();
+      }
+    },
+  });
+
   $effect(() => {
     void player.track?.itemId;
     void chromecast.isConnected;
     if (!player.track) {
-      closeDrawer(false);
-      closeSettings(false);
+      drawerPopover.close(false);
+      settingsPopover.close(false);
     }
   });
-
-  function handleDrawerBeforeToggle(e: ToggleEvent): void {
-    const isOpen = e.newState === 'open';
-    drawerOpen = isOpen;
-    if (isOpen && !audioQueue.loaded) {
-      void audioQueue.load();
-    }
-  }
-
-  function handleDrawerToggle(e: ToggleEvent): void {
-    if (e.newState === 'open' && drawerOpen) {
-      drawerEl?.focus();
-    } else if (e.newState === 'closed') {
-      drawerOpen = false;
-    }
-  }
-
-  function handleSettingsBeforeToggle(e: ToggleEvent): void {
-    const isOpen = e.newState === 'open';
-    settingsOpen = isOpen;
-    if (isOpen && !feedPrefs.loaded) {
-      void feedPrefs.ensureLoaded();
-    }
-  }
-
-  function handleSettingsToggle(e: ToggleEvent): void {
-    if (e.newState === 'open' && settingsOpen) {
-      settingsPopoverEl?.focus();
-    } else if (e.newState === 'closed') {
-      settingsOpen = false;
-    }
-  }
-
-  function closeDrawer(restoreFocus = false): void {
-    hidePopoverSafely(drawerEl);
-    drawerOpen = false;
-    if (restoreFocus) {
-      drawerTriggerEl?.focus();
-    }
-  }
-
-  function closeSettings(restoreFocus = false): void {
-    hidePopoverSafely(settingsPopoverEl);
-    settingsOpen = false;
-    if (restoreFocus) {
-      speedTriggerEl?.focus();
-    }
-  }
 
   $effect(() => {
     player.bindAudioElement(audioEl);
@@ -334,8 +314,8 @@
     class="up-next-drawer"
     tabindex="-1"
     aria-label="Up Next audio queue"
-    onbeforetoggle={handleDrawerBeforeToggle}
-    ontoggle={handleDrawerToggle}
+    onbeforetoggle={drawerPopover.onbeforetoggle}
+    ontoggle={drawerPopover.ontoggle}
   >
     {#if drawerOpen && player.track}
       <AudioQueueList
@@ -343,13 +323,13 @@
         showHeader
         heading="Up Next"
         titleHtml={audioQueue.titleHtml}
-        onClose={() => closeDrawer(true)}
+        onClose={() => drawerPopover.close(true)}
       />
       <div class="up-next-drawer-footer">
         <a
           class="up-next-full-link"
           href="/queue"
-          onclick={() => closeDrawer(false)}
+          onclick={() => drawerPopover.close(false)}
         >
           Open full Queue page →
         </a>
@@ -364,13 +344,13 @@
     class="up-next-drawer settings-popover"
     tabindex="-1"
     aria-label="Playback speed and trim settings"
-    onbeforetoggle={handleSettingsBeforeToggle}
-    ontoggle={handleSettingsToggle}
+    onbeforetoggle={settingsPopover.onbeforetoggle}
+    ontoggle={settingsPopover.ontoggle}
   >
     {#if settingsOpen && player.track}
       <PlaybackSettingsPopover
-        onClose={() => closeSettings(true)}
-        onNavigate={() => closeSettings(false)}
+        onClose={() => settingsPopover.close(true)}
+        onNavigate={() => settingsPopover.close(false)}
       />
     {/if}
   </section>

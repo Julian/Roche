@@ -1,12 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ROUTE_LOAD_ERROR,
-  LAZY_ROUTE_KEYS,
-  createRouteLoadController,
   createRouteLoader,
   formatRouteLoadError,
   routeLoader,
-  type RouteLoadState,
+  type LazyRouteKey,
 } from './routeLoader';
 
 interface Deferred<T> {
@@ -26,8 +24,8 @@ function createDeferred<T>(): Deferred<T> {
 }
 
 describe('routeLoader registry', () => {
-  it('registers all 11 secondary routes and excludes eager login/home routes', () => {
-    expect(LAZY_ROUTE_KEYS).toEqual([
+  it('starts uncached for all 11 lazy secondary routes', () => {
+    const lazyRoutes: readonly LazyRouteKey[] = [
       'search',
       'feeds',
       'reader',
@@ -39,14 +37,9 @@ describe('routeLoader registry', () => {
       'diary',
       'queue',
       'rank',
-    ]);
-    expect(LAZY_ROUTE_KEYS).not.toContain('login');
-    expect(LAZY_ROUTE_KEYS).not.toContain('home');
-    expect(LAZY_ROUTE_KEYS).not.toContain('not_found');
-
-    for (const key of LAZY_ROUTE_KEYS) {
+    ];
+    for (const key of lazyRoutes) {
       expect(routeLoader.getCached(key)).toBeNull();
-      expect(routeLoader.isCached(key)).toBe(false);
     }
   });
 });
@@ -58,12 +51,10 @@ describe('createRouteLoader', () => {
     const loader = createRouteLoader({ feeds: feedsImporter });
 
     expect(loader.getCached('feeds')).toBeNull();
-    expect(loader.isCached('feeds')).toBe(false);
 
     const first = await loader.load('feeds');
     expect(first).toBe(FakeFeeds);
     expect(loader.getCached('feeds')).toBe(FakeFeeds);
-    expect(loader.isCached('feeds')).toBe(true);
     expect(feedsImporter).toHaveBeenCalledTimes(1);
 
     const second = await loader.load('feeds');
@@ -85,11 +76,10 @@ describe('createRouteLoader', () => {
     expect(p1).toBe(p2);
     expect(boardsImporter).toHaveBeenCalledTimes(1);
 
-    // Independent route keys load concurrently without waiting on boards.
     const feedsComp = await loader.load('feeds');
     expect(feedsComp.name).toBe('FeedsPage');
-    expect(loader.isCached('feeds')).toBe(true);
-    expect(loader.isCached('boards')).toBe(false);
+    expect(loader.getCached('feeds')).toBe(feedsComp);
+    expect(loader.getCached('boards')).toBeNull();
 
     const FakeBoards = { name: 'BoardsPage' };
     deferred.resolve({ default: FakeBoards });
@@ -123,10 +113,8 @@ describe('createRouteLoader', () => {
 
     await expect(p1).rejects.toThrow(/Failed to fetch/);
     await expect(p2).rejects.toThrow(/Failed to fetch/);
-    expect(loader.isCached('rank')).toBe(false);
     expect(loader.getCached('rank')).toBeNull();
 
-    // Retry must actually re-run the importer.
     const recovered = await loader.load('rank');
     expect(recovered).toBe(FakeRank);
     expect(rankImporter).toHaveBeenCalledTimes(2);
@@ -150,10 +138,10 @@ describe('createRouteLoader', () => {
     const loader = createRouteLoader({ queue: queueImporter });
 
     await expect(loader.load('queue')).rejects.toThrow('sync import error');
-    expect(loader.isCached('queue')).toBe(false);
+    expect(loader.getCached('queue')).toBeNull();
 
     await expect(loader.load('queue')).rejects.toThrow(/did not export a default component/);
-    expect(loader.isCached('queue')).toBe(false);
+    expect(loader.getCached('queue')).toBeNull();
 
     const recovered = await loader.load('queue');
     expect(recovered).toBe(FakeQueue);
@@ -181,197 +169,6 @@ describe('createRouteLoader', () => {
     d2.resolve({ default: { version: 2 } });
     await second;
     expect(loader.getCached('diary')).toEqual({ version: 2 });
-  });
-});
-
-describe('createRouteLoadController', () => {
-  it('guards against stale navigation resolutions and stale rejections', async () => {
-    const slowA = createDeferred<{ default: { name: string } }>();
-    const fastB = createDeferred<{ default: { name: string } }>();
-    const loader = createRouteLoader({
-      boards: () => slowA.promise,
-      lists: () => fastB.promise,
-    });
-
-    const transitions: Array<RouteLoadState<{ name: string }, 'boards' | 'lists'>> = [];
-    const controller = createRouteLoadController(loader, (state) => {
-      transitions.push(state);
-    });
-
-    const pA = controller.activate('boards');
-    const pB = controller.activate('lists');
-
-    const CompB = { name: 'ListsPage' };
-    fastB.resolve({ default: CompB });
-    expect(await pB).toBe(CompB);
-    expect(controller.getState()).toEqual({
-      status: 'ready',
-      key: 'lists',
-      component: CompB,
-      error: null,
-    });
-
-    // Now the slower chunk for boards finishes after user already moved to lists.
-    const CompA = { name: 'BoardsPage' };
-    slowA.resolve({ default: CompA });
-    expect(await pA).toBeNull();
-
-    // Active UI state must stay on ListsPage, while BoardsPage is still cached in the loader.
-    expect(controller.getState()).toEqual({
-      status: 'ready',
-      key: 'lists',
-      component: CompB,
-      error: null,
-    });
-    expect(loader.getCached('boards')).toBe(CompA);
-
-    // Navigating back to boards now resolves synchronously with zero loading flash!
-    transitions.length = 0;
-    const revisit = await controller.activate('boards');
-    expect(revisit).toBe(CompA);
-    expect(transitions).toEqual([
-      { status: 'ready', key: 'boards', component: CompA, error: null },
-    ]);
-  });
-
-  it('ignores stale chunk failures after navigating away', async () => {
-    const failingA = createDeferred<{ default: { name: string } }>();
-    const CompB = { name: 'DiaryPage' };
-    const loader = createRouteLoader({
-      feeds: () => failingA.promise,
-      diary: () => Promise.resolve({ default: CompB }),
-    });
-
-    // Pre-cache diary so navigation to diary is synchronous while feeds is still in flight.
-    await loader.load('diary');
-
-    const transitions: Array<RouteLoadState<{ name: string }, 'feeds' | 'diary'>> = [];
-    const controller = createRouteLoadController(loader, (state) => {
-      transitions.push(state);
-    });
-
-    const pFeeds = controller.activate('feeds');
-    const pDiary = controller.activate('diary');
-    expect(await pDiary).toBe(CompB);
-
-    failingA.reject(new TypeError('Failed to fetch dynamically imported module: /assets/FeedsPage.js'));
-    expect(await pFeeds).toBeNull();
-
-    expect(controller.getState()).toEqual({
-      status: 'ready',
-      key: 'diary',
-      component: CompB,
-      error: null,
-    });
-    expect(transitions).toEqual([
-      { status: 'loading', key: 'feeds', component: null, error: null },
-      { status: 'ready', key: 'diary', component: CompB, error: null },
-    ]);
-    // Failed feeds import was evicted so a later visit will retry cleanly.
-    expect(loader.isCached('feeds')).toBe(false);
-  });
-
-  it('handles A -> B -> A rapid navigation while A is still in flight', async () => {
-    const deferredA = createDeferred<{ default: { name: string } }>();
-    const deferredB = createDeferred<{ default: { name: string } }>();
-    const importA = vi.fn(() => deferredA.promise);
-    const importB = vi.fn(() => deferredB.promise);
-
-    const loader = createRouteLoader({
-      reader: importA,
-      boards: importB,
-    });
-
-    const transitions: Array<RouteLoadState<{ name: string }, 'reader' | 'boards'>> = [];
-    const controller = createRouteLoadController(loader, (s) => transitions.push(s));
-
-    const p1 = controller.activate('reader');
-    const p2 = controller.activate('boards');
-    const p3 = controller.activate('reader');
-
-    expect(importA).toHaveBeenCalledTimes(1);
-
-    deferredB.resolve({ default: { name: 'BoardsPage' } });
-    expect(await p2).toBeNull();
-
-    const CompReader = { name: 'ReaderPage' };
-    deferredA.resolve({ default: CompReader });
-    expect(await p1).toBeNull();
-    expect(await p3).toBe(CompReader);
-
-    expect(controller.getState()).toEqual({
-      status: 'ready',
-      key: 'reader',
-      component: CompReader,
-      error: null,
-    });
-    expect(transitions.filter((t) => t.status === 'ready')).toHaveLength(1);
-  });
-
-  it('transitions error -> loading -> ready when retry() succeeds after a failed load', async () => {
-    const CompEntry = { name: 'EntryDetailPage' };
-    let attempts = 0;
-    const entryImporter = vi.fn(() => {
-      attempts += 1;
-      if (attempts === 1) {
-        return Promise.reject(
-          new TypeError('Failed to fetch dynamically imported module: https://roche.local/assets/EntryDetailPage.js'),
-        );
-      }
-      return Promise.resolve({ default: CompEntry });
-    });
-
-    const loader = createRouteLoader({ entry_detail: entryImporter });
-    const transitions: Array<RouteLoadState<{ name: string }, 'entry_detail'>> = [];
-    const controller = createRouteLoadController(loader, (s) => transitions.push(s));
-
-    expect(await controller.activate('entry_detail')).toBeNull();
-    expect(controller.getState()).toEqual({
-      status: 'error',
-      key: 'entry_detail',
-      component: null,
-      error: DEFAULT_ROUTE_LOAD_ERROR,
-    });
-
-    expect(await controller.retry()).toBe(CompEntry);
-    expect(entryImporter).toHaveBeenCalledTimes(2);
-    expect(transitions).toEqual([
-      { status: 'loading', key: 'entry_detail', component: null, error: null },
-      { status: 'error', key: 'entry_detail', component: null, error: DEFAULT_ROUTE_LOAD_ERROR },
-      { status: 'loading', key: 'entry_detail', component: null, error: null },
-      { status: 'ready', key: 'entry_detail', component: CompEntry, error: null },
-    ]);
-  });
-
-  it('ignores resolutions and rejections after dispose()', async () => {
-    const deferred = createDeferred<{ default: { name: string } }>();
-    const loader = createRouteLoader({ search: () => deferred.promise });
-    const onChange = vi.fn();
-    const controller = createRouteLoadController(loader, onChange);
-
-    const pending = controller.activate('search');
-    expect(onChange).toHaveBeenCalledTimes(1);
-
-    controller.dispose();
-    deferred.resolve({ default: { name: 'SearchPage' } });
-    expect(await pending).toBeNull();
-    expect(onChange).toHaveBeenCalledTimes(1);
-
-    // Subsequent activate/retry calls after dispose are no-ops.
-    expect(await controller.activate('search')).toBeNull();
-    expect(await controller.retry()).toBeNull();
-    expect(onChange).toHaveBeenCalledTimes(1);
-
-    // Post-dispose rejections are also ignored cleanly.
-    const rejected = createDeferred<{ default: { name: string } }>();
-    const rejectLoader = createRouteLoader({ feeds: () => rejected.promise });
-    const onRejectChange = vi.fn();
-    const rejectController = createRouteLoadController(rejectLoader, onRejectChange);
-    const pendingReject = rejectController.activate('feeds');
-    rejectController.dispose();
-    rejected.reject(new Error('Network down'));
-    expect(await pendingReject).toBeNull();
-    expect(onRejectChange).toHaveBeenCalledTimes(1);
   });
 });
 

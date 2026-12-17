@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { CollectionSummary, ListsOverviewPayload } from '../lib/api/types';
@@ -12,15 +12,21 @@
     entryKindLabel,
     isDynamicCollection,
   } from '../lib/utils/format';
+  import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
 
   const VIEW_KEY = 'roche_lists_view_v1';
 
+  const overviewFetch = createRouteFetch({
+    initialLoading: true,
+    fallbackError: 'Unable to load lists.',
+  });
+
   let data = $state<ListsOverviewPayload | null>(null);
-  let loading = $state(true);
-  let errorMsg = $state<string | null>(null);
+  let loading = $derived(overviewFetch.loading);
+  let errorMsg = $derived(overviewFetch.error);
 
   let viewMode = $state<'previews' | 'compact'>('previews');
   let showNewListForm = $state(false);
@@ -82,24 +88,19 @@
     (data?.collections ?? []).filter((c) => c.comparison_count > 0).length,
   );
 
-  async function loadOverview(signal: AbortSignal): Promise<void> {
-    loading = true;
-    errorMsg = null;
-    try {
-      const payload = await endpoints.catalog.listsOverview(
-        { q: qParam || undefined, kind: kindParam || undefined },
-        signal,
-      );
-      if (signal.aborted) return;
-      data = payload;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      errorMsg = err instanceof ApiError ? err.message : 'Unable to load lists.';
-    } finally {
-      if (!signal.aborted) {
-        loading = false;
-      }
-    }
+  async function loadOverview(): Promise<void> {
+    await overviewFetch.run(
+      (signal) =>
+        endpoints.catalog.listsOverview(
+          { q: qParam || undefined, kind: kindParam || undefined },
+          signal,
+        ),
+      {
+        onSuccess: (payload) => {
+          data = payload;
+        },
+      },
+    );
   }
 
   onMount(() => {
@@ -116,9 +117,10 @@
     void refresh.dataRevision;
     searchQ = qParam;
     searchKind = kindParam;
-    const controller = new AbortController();
-    void loadOverview(controller.signal);
-    return () => controller.abort();
+    untrack(() => {
+      void loadOverview();
+    });
+    return () => overviewFetch.abort();
   });
 
   function setDensity(next: 'previews' | 'compact'): void {

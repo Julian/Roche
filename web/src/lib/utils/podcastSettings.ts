@@ -4,11 +4,12 @@ import type {
   PodcastFeedSettings,
   PodcastFeedSettingsPatch,
 } from '../api/types';
+import {
+  clampPlaybackSpeed,
+  clampTrimSeconds,
+  formatSpeedDisplay,
+} from './playbackTrim';
 
-export const PODCAST_SPEED_PRESETS = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] as const;
-export const MIN_PLAYBACK_SPEED = 0.5;
-export const MAX_PLAYBACK_SPEED = 3.5;
-export const MAX_SKIP_SECS = 3600;
 export const MAX_MIN_DURATION_SECS = 86400;
 export const MAX_PODCAST_FILTER_CHARS = 1024;
 
@@ -63,15 +64,15 @@ export function podcastSettingsDraftFromFeed(
 ): PodcastSettingsDraft {
   const speed =
     typeof feed.custom_playback_speed === 'number' && Number.isFinite(feed.custom_playback_speed)
-      ? String(Math.round(feed.custom_playback_speed * 100) / 100)
+      ? String(clampPlaybackSpeed(feed.custom_playback_speed))
       : '';
   const skipIntro =
     typeof feed.skip_intro_secs === 'number' && Number.isFinite(feed.skip_intro_secs)
-      ? String(Math.max(0, Math.min(MAX_SKIP_SECS, Math.round(feed.skip_intro_secs))))
+      ? String(clampTrimSeconds(feed.skip_intro_secs))
       : '0';
   const skipEnding =
     typeof feed.skip_ending_secs === 'number' && Number.isFinite(feed.skip_ending_secs)
-      ? String(Math.max(0, Math.min(MAX_SKIP_SECS, Math.round(feed.skip_ending_secs))))
+      ? String(clampTrimSeconds(feed.skip_ending_secs))
       : '0';
   const minDur =
     typeof feed.min_duration_secs === 'number' &&
@@ -98,16 +99,13 @@ export function parsePlaybackSpeedInput(raw: NumericDraftInput): number | null {
   if (!str) return null;
   const parsed = Number(str);
   if (!Number.isFinite(parsed)) return null;
-  const clamped = Math.max(MIN_PLAYBACK_SPEED, Math.min(MAX_PLAYBACK_SPEED, parsed));
-  return Math.round(clamped * 100) / 100;
+  return clampPlaybackSpeed(parsed);
 }
 
 export function parseSkipSecondsInput(raw: NumericDraftInput): number {
   const str = raw == null ? '' : String(raw).trim();
   if (!str) return 0;
-  const parsed = Number(str);
-  if (!Number.isFinite(parsed)) return 0;
-  return Math.max(0, Math.min(MAX_SKIP_SECS, Math.round(parsed)));
+  return clampTrimSeconds(Number(str));
 }
 
 export function parseMinDurationSecsInput(raw: NumericDraftInput): number | null {
@@ -120,11 +118,6 @@ export function parseMinDurationSecsInput(raw: NumericDraftInput): number | null
 
 function normalizePodcastFilterInput(raw: string | null | undefined): string {
   return (raw ?? '').trim().slice(0, MAX_PODCAST_FILTER_CHARS);
-}
-
-export function formatSpeedLabel(speed: number): string {
-  const rounded = Math.round(speed * 100) / 100;
-  return Number.isInteger(rounded) ? `${rounded.toFixed(1)}x` : `${rounded}x`;
 }
 
 /**
@@ -203,21 +196,16 @@ export function getPodcastFeedBadges(
     typeof feed.custom_playback_speed === 'number' &&
     Number.isFinite(feed.custom_playback_speed)
   ) {
-    badges.push(formatSpeedLabel(feed.custom_playback_speed));
+    badges.push(formatSpeedDisplay(feed.custom_playback_speed));
   }
 
   if (feed.auto_download_episodes) {
     badges.push('Auto-DL');
   }
 
-  const intro =
-    typeof feed.skip_intro_secs === 'number' && Number.isFinite(feed.skip_intro_secs)
-      ? Math.max(0, Math.round(feed.skip_intro_secs))
-      : 0;
+  const intro = typeof feed.skip_intro_secs === 'number' ? clampTrimSeconds(feed.skip_intro_secs) : 0;
   const ending =
-    typeof feed.skip_ending_secs === 'number' && Number.isFinite(feed.skip_ending_secs)
-      ? Math.max(0, Math.round(feed.skip_ending_secs))
-      : 0;
+    typeof feed.skip_ending_secs === 'number' ? clampTrimSeconds(feed.skip_ending_secs) : 0;
   if (intro > 0 && ending > 0) {
     badges.push(`Skip ${intro}s/${ending}s`);
   } else if (intro > 0) {

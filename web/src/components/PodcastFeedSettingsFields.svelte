@@ -2,17 +2,19 @@
   import { untrack } from 'svelte';
   import { formatClockDuration } from '../lib/utils/format';
   import {
+    formatSpeedDisplay,
+    MAX_TRIM_SECS,
+    PLAYBACK_SPEED_MAX,
+    PLAYBACK_SPEED_MIN,
+    PODCAST_SPEED_PRESETS,
+  } from '../lib/utils/playbackTrim';
+  import {
     countActivePodcastFilters,
-    formatSpeedLabel,
     MAX_MIN_DURATION_SECS,
-    MAX_PLAYBACK_SPEED,
     MAX_PODCAST_FILTER_CHARS,
-    MAX_SKIP_SECS,
-    MIN_PLAYBACK_SPEED,
     parseMinDurationSecsInput,
     parsePlaybackSpeedInput,
     parseSkipSecondsInput,
-    PODCAST_SPEED_PRESETS,
     type PodcastSettingsDraft,
   } from '../lib/utils/podcastSettings';
 
@@ -75,7 +77,7 @@
           aria-pressed={isPresetActive(preset)}
           onclick={() => selectSpeedPreset(preset)}
         >
-          {formatSpeedLabel(preset)}
+          {formatSpeedDisplay(preset)}
         </button>
       {/each}
     </div>
@@ -85,15 +87,15 @@
         class="speed-number-input"
         type="number"
         inputmode="decimal"
-        min={MIN_PLAYBACK_SPEED}
-        max={MAX_PLAYBACK_SPEED}
+        min={PLAYBACK_SPEED_MIN}
+        max={PLAYBACK_SPEED_MAX}
         step="0.01"
         placeholder="Default"
         aria-describedby={`${idPrefix}-speed-hint`}
         bind:value={draft.custom_playback_speed}
       />
       <span id={`${idPrefix}-speed-hint`} class="podcast-field-hint">
-        {MIN_PLAYBACK_SPEED}x–{MAX_PLAYBACK_SPEED}x (leave blank for global default)
+        {PLAYBACK_SPEED_MIN}x–{PLAYBACK_SPEED_MAX}x (leave blank for global default)
       </span>
     </div>
   </div>
@@ -140,7 +142,7 @@
           type="number"
           inputmode="numeric"
           min="0"
-          max={MAX_SKIP_SECS}
+          max={MAX_TRIM_SECS}
           step="1"
           bind:value={draft.skip_intro_secs}
         />
@@ -158,7 +160,7 @@
           type="number"
           inputmode="numeric"
           min="0"
-          max={MAX_SKIP_SECS}
+          max={MAX_TRIM_SECS}
           step="1"
           bind:value={draft.skip_ending_secs}
         />

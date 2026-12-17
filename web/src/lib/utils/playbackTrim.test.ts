@@ -5,6 +5,8 @@ import {
   formatSpeedDisplay,
   formatTrimClock,
   isInsideSkipEndingZone,
+  PLAYER_SPEED_PRESETS,
+  PODCAST_SPEED_PRESETS,
   resolveSkipIntroTarget,
   shouldTriggerSkipEnding,
 } from './playbackTrim';
@@ -23,7 +25,9 @@ describe('playbackTrim utilities', () => {
 
     expect(formatSpeedDisplay(1)).toBe('1x');
     expect(formatSpeedDisplay(1.25)).toBe('1.25x');
+    expect(formatSpeedDisplay(2)).toBe('2x');
     expect(formatSpeedDisplay(2.5)).toBe('2.5x');
+    expect(PLAYER_SPEED_PRESETS).toEqual([0.75, ...PODCAST_SPEED_PRESETS]);
 
     expect(formatTrimClock(0)).toBe('0s');
     expect(formatTrimClock(45)).toBe('45s');

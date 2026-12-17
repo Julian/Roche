@@ -3,7 +3,8 @@ import { formatClockDuration } from './format';
 export const PLAYBACK_SPEED_MIN = 0.5;
 export const PLAYBACK_SPEED_MAX = 3.5;
 export const PLAYBACK_SPEED_STEP = 0.05;
-export const PLAYER_SPEED_PRESETS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3] as const;
+export const PODCAST_SPEED_PRESETS = [1, 1.25, 1.5, 1.75, 2, 2.5, 3] as const;
+export const PLAYER_SPEED_PRESETS = [0.75, ...PODCAST_SPEED_PRESETS] as const;
 const TRIM_SAFETY_MARGIN_SECS = 5;
 export const MAX_TRIM_SECS = 3600;
 

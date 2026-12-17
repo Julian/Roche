@@ -105,8 +105,14 @@ export function resolveLoadedMetadataSeek(opts: {
 }): LoadedMetadataSeekAction {
   const { durationSecs, pendingSeekTime, pendingSkipIntroSecs, pendingSeekFraction } = opts;
   if (pendingSeekTime !== null) {
-    const targetSec = Math.max(0, Math.min(pendingSeekTime, Math.max(0, durationSecs - 1)));
+    const targetSec =
+      Number.isFinite(durationSecs) && durationSecs > 0
+        ? Math.max(0, Math.min(pendingSeekTime, Math.max(0, durationSecs - 1)))
+        : Math.max(0, pendingSeekTime);
     return { kind: 'seek', targetSec, clearFreshStart: true };
+  }
+  if (!Number.isFinite(durationSecs) || durationSecs <= 0) {
+    return { kind: 'none' };
   }
   if (pendingSkipIntroSecs !== null) {
     const introTarget = resolveSkipIntroTarget({

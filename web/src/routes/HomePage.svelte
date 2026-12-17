@@ -35,6 +35,7 @@
     toggleItemStar,
   } from '../lib/utils/itemActions';
   import { handleListKeyDown } from '../lib/utils/listNav';
+  import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
     isVideoItem,
     shouldAutoBackfillYouTube,
@@ -54,9 +55,17 @@
 
   const PER_PAGE = 40;
 
+  const widgetsFetch = createRouteFetch({ fallbackError: 'Unable to load dashboard widgets.' });
+  const feedsTagsFetch = createRouteFetch({ fallbackError: 'Unable to load feeds and tags.' });
+  const streamFetch = createRouteFetch({
+    initialLoading: true,
+    fallbackError: 'Unable to load stream.',
+  });
+  const loadMoreFetch = createRouteFetch({ fallbackError: 'Unable to load more items.' });
+
   let homeData = $state<HomePayload | null>(null);
   let metaLoaded = $state(false);
-  let metaError = $state<string | null>(null);
+  let metaError = $derived(widgetsFetch.error ?? feedsTagsFetch.error);
 
   let items = $state<Item[]>([]);
   let streamTitleHtml = $state<Record<string, string>>({});
@@ -68,13 +77,13 @@
   let feedFavicons = $state<Record<string, string[]>>({});
   let tags = $state<Tag[]>([]);
   let totalUnread = $state(refresh.unreadCount);
-  let streamLoading = $state(true);
-  let loadingMore = $state(false);
+  let streamLoading = $derived(streamFetch.loading);
+  let loadingMore = $derived(loadMoreFetch.loading);
   let loadMoreFailed = $state(false);
   let minNextPage = $state(1);
   let consecutiveZeroFresh = $state(0);
   let streamStatusAnnouncement = $state('');
-  let streamError = $state<string | null>(null);
+  let streamError = $derived(streamFetch.error);
   let hasLoadedStreamOnce = $state(false);
 
   let searchDraft = $state('');
@@ -84,13 +93,8 @@
   const ytBackfill = new YouTubeBackfillController();
   const kbdActionBusy = new Set<string>();
 
-  let widgetsController: AbortController | null = null;
-  let feedsTagsController: AbortController | null = null;
-  let streamController: AbortController | null = null;
-  let loadMoreController: AbortController | null = null;
   let streamEpoch = 0;
   let removalVersion = 0;
-  let destroyed = false;
   let locallyRemovedIds = new Set<string>();
 
   let statusParam = $derived.by(() => {
@@ -256,40 +260,31 @@
   }
 
   async function loadHomeWidgets(): Promise<void> {
-    widgetsController?.abort();
-    const controller = new AbortController();
-    widgetsController = controller;
-    metaError = null;
-    try {
-      const payload = await endpoints.home.get({ include_unread: false }, controller.signal);
-      if (controller.signal.aborted) return;
-      homeData = payload;
-      totalUnread = payload.unread_total;
-      refresh.setUnread(payload.unread_total);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      metaError = err instanceof ApiError ? err.message : 'Unable to load dashboard widgets.';
-    }
+    await widgetsFetch.run(
+      (signal) => endpoints.home.get({ include_unread: false }, signal),
+      {
+        onSuccess: (payload) => {
+          homeData = payload;
+          totalUnread = payload.unread_total;
+          refresh.setUnread(payload.unread_total);
+        },
+      },
+    );
   }
 
   async function loadFeedsAndTags(): Promise<void> {
-    feedsTagsController?.abort();
-    const controller = new AbortController();
-    feedsTagsController = controller;
-    try {
-      const [feedsData, tagsData] = await Promise.all([
-        endpoints.feeds.list(controller.signal),
-        endpoints.tags.list(controller.signal),
-      ]);
-      if (controller.signal.aborted) return;
-      feeds = feedsData.feeds;
-      feedTitlePlain = feedsData.title_plain ?? {};
-      feedFavicons = feedsData.favicon_candidates ?? {};
-      tags = tagsData.tags;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      metaError = err instanceof ApiError ? err.message : 'Unable to load feeds and tags.';
-    }
+    await feedsTagsFetch.run(
+      (signal) =>
+        Promise.all([endpoints.feeds.list(signal), endpoints.tags.list(signal)]),
+      {
+        onSuccess: ([feedsData, tagsData]) => {
+          feeds = feedsData.feeds;
+          feedTitlePlain = feedsData.title_plain ?? {};
+          feedFavicons = feedsData.favicon_candidates ?? {};
+          tags = tagsData.tags;
+        },
+      },
+    );
   }
 
   function buildStreamParams(page: number, perPage: number): InboxQueryParams {
@@ -329,28 +324,17 @@
   }
 
   async function loadStream(options: {
-    signal?: AbortSignal;
     preserveSelection?: boolean;
     preserveLoadedWindow?: boolean;
     clearOnError?: boolean;
   } = {}): Promise<void> {
     const {
-      signal,
       preserveSelection = false,
       preserveLoadedWindow = false,
       clearOnError = false,
     } = options;
-    let localController: AbortController | null = null;
-    if (!signal) {
-      streamController?.abort();
-      localController = new AbortController();
-      streamController = localController;
-    }
-    const activeSignal = signal ?? localController!.signal;
 
-    loadMoreController?.abort();
-    loadMoreController = null;
-    loadingMore = false;
+    loadMoreFetch.reset();
     loadMoreFailed = false;
     minNextPage = 1;
     consecutiveZeroFresh = 0;
@@ -363,37 +347,34 @@
       ? computeReloadWindowPerPage(items.length, PER_PAGE)
       : PER_PAGE;
 
-    streamLoading = true;
-    streamError = null;
-    try {
-      const pageData = await endpoints.items.inbox(buildStreamParams(1, perPage), activeSignal);
-      if (activeSignal.aborted || streamEpoch !== expectedEpoch) return;
-      items =
-        locallyRemovedIds.size > 0
-          ? pageData.items.filter((item) => !locallyRemovedIds.has(item.id))
-          : pageData.items;
-      streamTitleHtml = pageData.title_html ?? {};
-      streamTitlePlain = pageData.title_plain ?? {};
-      streamFaviconCandidates = pageData.favicon_candidates ?? {};
-      hasMore = pageData.has_more;
-      hasLoadedStreamOnce = true;
-      if (!preserveSelection) {
-        selectedIdx = -1;
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      if (streamEpoch !== expectedEpoch) return;
-      if (clearOnError) {
-        items = [];
-        hasMore = false;
-      }
-      hasLoadedStreamOnce = true;
-      streamError = err instanceof ApiError ? err.message : 'Unable to load stream.';
-    } finally {
-      if (!activeSignal.aborted && streamEpoch === expectedEpoch) {
-        streamLoading = false;
-      }
-    }
+    await streamFetch.run(
+      (signal) => endpoints.items.inbox(buildStreamParams(1, perPage), signal),
+      {
+        onSuccess: (pageData) => {
+          if (streamEpoch !== expectedEpoch) return;
+          items =
+            locallyRemovedIds.size > 0
+              ? pageData.items.filter((item) => !locallyRemovedIds.has(item.id))
+              : pageData.items;
+          streamTitleHtml = pageData.title_html ?? {};
+          streamTitlePlain = pageData.title_plain ?? {};
+          streamFaviconCandidates = pageData.favicon_candidates ?? {};
+          hasMore = pageData.has_more;
+          hasLoadedStreamOnce = true;
+          if (!preserveSelection) {
+            selectedIdx = -1;
+          }
+        },
+        onError: () => {
+          if (streamEpoch !== expectedEpoch) return false;
+          if (clearOnError) {
+            items = [];
+            hasMore = false;
+          }
+          hasLoadedStreamOnce = true;
+        },
+      },
+    );
   }
 
   async function loadMoreStream(
@@ -413,73 +394,60 @@
       perPage: PER_PAGE,
       minNextPage,
     });
-    loadMoreController?.abort();
-    const controller = new AbortController();
-    loadMoreController = controller;
-    loadingMore = true;
-    try {
-      const pageData = await endpoints.items.inbox(
-        buildStreamParams(requestedPage, PER_PAGE),
-        controller.signal,
-      );
-      if (controller.signal.aborted || streamEpoch !== expectedEpoch) {
-        return { freshCount: 0, completed: false };
-      }
-      const merged = mergeAppendItems(
-        items,
-        pageData.items,
-        (item) => item.id,
-        locallyRemovedIds,
-      );
-      items = merged.items;
-      if (pageData.title_html) {
-        streamTitleHtml = { ...streamTitleHtml, ...pageData.title_html };
-      }
-      if (pageData.title_plain) {
-        streamTitlePlain = { ...streamTitlePlain, ...pageData.title_plain };
-      }
-      if (pageData.favicon_candidates) {
-        streamFaviconCandidates = { ...streamFaviconCandidates, ...pageData.favicon_candidates };
-      }
-      hasMore = pageData.has_more;
-      loadMoreFailed = false;
-      const hadConcurrentRemoval = removalVersion > removalsAtStart;
-      const nextPageState = advancePaginationState({
-        freshCount: merged.fresh.length,
-        hasMore: pageData.has_more,
-        requestedPage,
-        minNextPage,
-        consecutiveZeroFresh,
-        hadConcurrentRemoval,
-      });
-      minNextPage = nextPageState.minNextPage;
-      consecutiveZeroFresh = nextPageState.consecutiveZeroFresh;
-      if (merged.fresh.length > 0) {
-        streamStatusAnnouncement = pageData.has_more
-          ? `Loaded ${merged.fresh.length} more item${merged.fresh.length === 1 ? '' : 's'}.`
-          : `Loaded ${merged.fresh.length} more item${merged.fresh.length === 1 ? '' : 's'}. End of stream.`;
-      } else if (!pageData.has_more) {
-        streamStatusAnnouncement = 'End of stream.';
-      }
-      return { freshCount: merged.fresh.length, completed: true };
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        return { freshCount: 0, completed: false };
-      }
-      if (streamEpoch !== expectedEpoch) return { freshCount: 0, completed: false };
-      loadMoreFailed = true;
-      toast.show(err instanceof ApiError ? err.message : 'Unable to load more items.', {
-        isError: true,
-      });
-      return { freshCount: 0, completed: false };
-    } finally {
-      if (loadMoreController === controller) {
-        loadMoreController = null;
-      }
-      if (!controller.signal.aborted && streamEpoch === expectedEpoch) {
-        loadingMore = false;
-      }
-    }
+
+    let result = { freshCount: 0, completed: false };
+    await loadMoreFetch.run(
+      (signal) => endpoints.items.inbox(buildStreamParams(requestedPage, PER_PAGE), signal),
+      {
+        onSuccess: (pageData) => {
+          if (streamEpoch !== expectedEpoch) return;
+          const merged = mergeAppendItems(
+            items,
+            pageData.items,
+            (item) => item.id,
+            locallyRemovedIds,
+          );
+          items = merged.items;
+          if (pageData.title_html) {
+            streamTitleHtml = { ...streamTitleHtml, ...pageData.title_html };
+          }
+          if (pageData.title_plain) {
+            streamTitlePlain = { ...streamTitlePlain, ...pageData.title_plain };
+          }
+          if (pageData.favicon_candidates) {
+            streamFaviconCandidates = { ...streamFaviconCandidates, ...pageData.favicon_candidates };
+          }
+          hasMore = pageData.has_more;
+          loadMoreFailed = false;
+          const hadConcurrentRemoval = removalVersion > removalsAtStart;
+          const nextPageState = advancePaginationState({
+            freshCount: merged.fresh.length,
+            hasMore: pageData.has_more,
+            requestedPage,
+            minNextPage,
+            consecutiveZeroFresh,
+            hadConcurrentRemoval,
+          });
+          minNextPage = nextPageState.minNextPage;
+          consecutiveZeroFresh = nextPageState.consecutiveZeroFresh;
+          if (merged.fresh.length > 0) {
+            streamStatusAnnouncement = pageData.has_more
+              ? `Loaded ${merged.fresh.length} more item${merged.fresh.length === 1 ? '' : 's'}.`
+              : `Loaded ${merged.fresh.length} more item${merged.fresh.length === 1 ? '' : 's'}. End of stream.`;
+          } else if (!pageData.has_more) {
+            streamStatusAnnouncement = 'End of stream.';
+          }
+          result = { freshCount: merged.fresh.length, completed: true };
+        },
+        onError: (_err, msg) => {
+          if (streamEpoch !== expectedEpoch) return false;
+          loadMoreFailed = true;
+          toast.show(msg, { isError: true });
+          return false;
+        },
+      },
+    );
+    return result;
   }
 
   $effect(() => {
@@ -500,11 +468,10 @@
     void feedParam;
     void tagParam;
     void qParam;
-    streamController?.abort();
-    const controller = new AbortController();
-    streamController = controller;
-    void loadStream({ signal: controller.signal, clearOnError: true });
-    return () => controller.abort();
+    untrack(() => {
+      void loadStream({ clearOnError: true });
+    });
+    return () => streamFetch.abort();
   });
 
   $effect(() => {
@@ -591,14 +558,7 @@
     void loadStream({ preserveSelection: true, preserveLoadedWindow: true });
   }
 
-  let lastDataRevision = untrack(() => refresh.dataRevision);
-  $effect(() => {
-    const rev = refresh.dataRevision;
-    if (rev !== lastDataRevision) {
-      lastDataRevision = rev;
-      untrack(reloadInPlace);
-    }
-  });
+  watchDataRevision(reloadInPlace);
 
   onMount(() => {
     void Promise.all([loadHomeWidgets(), loadFeedsAndTags()]).finally(() => {
@@ -653,12 +613,7 @@
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      destroyed = true;
       unsub();
-      widgetsController?.abort();
-      feedsTagsController?.abort();
-      streamController?.abort();
-      loadMoreController?.abort();
       window.removeEventListener('keydown', onKeyDown);
     };
   });
@@ -712,7 +667,7 @@
     try {
       const updated = await endpoints.feeds.update(feedId, { show_in_inbox: nextValue });
       feedPrefs.syncSingleFeed(updated);
-      if (destroyed) {
+      if (streamFetch.destroyed) {
         void refresh.syncUnread();
         return;
       }
@@ -727,13 +682,13 @@
         loadStream({ preserveSelection: true, preserveLoadedWindow: true }),
       ]);
     } catch (err) {
-      if (!destroyed) {
+      if (!streamFetch.destroyed) {
         toast.show(err instanceof ApiError ? err.message : 'Unable to update feed setting.', {
           isError: true,
         });
       }
     } finally {
-      if (!destroyed) {
+      if (!streamFetch.destroyed) {
         feedInboxBusy = false;
       }
     }

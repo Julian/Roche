@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError } from '../lib/api/client';
+  import { untrack } from 'svelte';
   import { endpoints } from '../lib/api/endpoints';
   import type { RichSearchPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
@@ -11,13 +11,16 @@
     formatShortDate,
     statusBadgeClass,
   } from '../lib/utils/format';
+  import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import MathTitle from '../components/MathTitle.svelte';
 
+  const searchFetch = createRouteFetch({ fallbackError: 'Search failed.' });
+
   let data = $state<RichSearchPayload | null>(null);
-  let loading = $state(false);
-  let errorMsg = $state<string | null>(null);
+  let loading = $derived(searchFetch.loading);
+  let errorMsg = $derived(searchFetch.error);
   let draft = $state('');
 
   let qParam = $derived((router.route.query.get('q') ?? '').trim());
@@ -36,38 +39,25 @@
 
   let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
 
-  async function runSearch(query: string, signal: AbortSignal): Promise<void> {
-    if (!query) {
-      data = null;
-      errorMsg = null;
-      loading = false;
-      router.setTitle('Search');
-      return;
-    }
-    loading = true;
-    errorMsg = null;
-    router.setTitle(`Search: ${query}`);
-    try {
-      const payload = await endpoints.home.searchRich(query, 24, signal);
-      if (signal.aborted) return;
-      data = payload;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      errorMsg = err instanceof ApiError ? err.message : 'Search failed.';
-    } finally {
-      if (!signal.aborted) {
-        loading = false;
-      }
-    }
-  }
-
   $effect(() => {
     void refresh.dataRevision;
     const query = qParam;
     draft = query;
-    const controller = new AbortController();
-    void runSearch(query, controller.signal);
-    return () => controller.abort();
+    if (!query) {
+      searchFetch.reset();
+      data = null;
+      router.setTitle('Search');
+      return;
+    }
+    router.setTitle(`Search: ${query}`);
+    untrack(() => {
+      void searchFetch.run((signal) => endpoints.home.searchRich(query, 24, signal), {
+        onSuccess: (payload) => {
+          data = payload;
+        },
+      });
+    });
+    return () => searchFetch.abort();
   });
 
   function handleSubmit(e: SubmitEvent): void {

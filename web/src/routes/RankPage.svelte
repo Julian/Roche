@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { CatalogEntry, RankSessionPayload } from '../lib/api/types';
@@ -9,6 +9,7 @@
   import { toast } from '../lib/stores/toast.svelte';
   import { safeHttpHref } from '../lib/utils/format';
   import { hasOpenAutoPopover } from '../lib/utils/popover';
+  import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import {
     MAX_K_DEFAULT,
     MIN_K,
@@ -48,20 +49,23 @@
 
   let { slug }: Props = $props();
 
+  const sessionFetch = createRouteFetch({
+    initialLoading: true,
+    fallbackError: 'Unable to load ranking session.',
+  });
+
   let data = $state<RankSessionPayload | null>(null);
   let board = $state<RankBucketState>(createRankState([], [], null));
-  let loading = $state(true);
+  let loading = $derived(sessionFetch.loading);
   let submitting = $state(false);
   let undoing = $state(false);
   let busy = $derived(submitting || undoing || loading);
-  let errorMsg = $state<string | null>(null);
-  let loadController: AbortController | null = null;
+  let errorMsg = $derived(sessionFetch.error);
   let pendingTransition: {
     addCovered?: string;
     roundExcluded?: string;
     activeIds?: string;
   } | null = null;
-  let unmounted = false;
 
   // Drag state
   let draggedId = $state<string | null>(null);
@@ -172,53 +176,48 @@
     }
   }
 
-  async function loadSession(signal: AbortSignal): Promise<void> {
-    loading = true;
-    errorMsg = null;
+  async function loadSession(): Promise<void> {
     const transition = pendingTransition;
     pendingTransition = null;
-    try {
-      const payload = await endpoints.catalog.rankSession(
-        slug,
-        {
-          want: wantParam ? true : undefined,
-          focus: focusParam || undefined,
-          round: roundParam || undefined,
-          skip: skipParam || undefined,
-          max_rounds: maxRoundsParam || undefined,
-          done: doneParam ? true : undefined,
-          random: randomParam || undefined,
-          covered: coveredParam || undefined,
-          excluded: excludedParam || undefined,
-          add_covered: transition?.addCovered,
-          round_excluded: transition?.roundExcluded,
-          active_ids: transition?.activeIds,
-          k: kParam || undefined,
+    await sessionFetch.run(
+      (signal) =>
+        endpoints.catalog.rankSession(
+          slug,
+          {
+            want: wantParam ? true : undefined,
+            focus: focusParam || undefined,
+            round: roundParam || undefined,
+            skip: skipParam || undefined,
+            max_rounds: maxRoundsParam || undefined,
+            done: doneParam ? true : undefined,
+            random: randomParam || undefined,
+            covered: coveredParam || undefined,
+            excluded: excludedParam || undefined,
+            add_covered: transition?.addCovered,
+            round_excluded: transition?.roundExcluded,
+            active_ids: transition?.activeIds,
+            k: kParam || undefined,
+          },
+          signal,
+        ),
+      {
+        onSuccess: (payload) => {
+          data = payload;
+          if (transition) {
+            syncCanonicalSessionUrl(payload.covered, payload.excluded);
+          }
+          board = createRankState(
+            payload.cluster.map((c) => c.id),
+            payload.priority_ids,
+            payload.focus_id,
+          );
+          draggedId = null;
+          dropTargetId = null;
+          dropZone = null;
+          router.setTitle(`${payload.want ? 'Prioritize' : 'Rank'}: ${payload.collection.title}`);
         },
-        signal,
-      );
-      if (signal.aborted) return;
-      data = payload;
-      if (transition) {
-        syncCanonicalSessionUrl(payload.covered, payload.excluded);
-      }
-      board = createRankState(
-        payload.cluster.map((c) => c.id),
-        payload.priority_ids,
-        payload.focus_id,
-      );
-      draggedId = null;
-      dropTargetId = null;
-      dropZone = null;
-      router.setTitle(`${payload.want ? 'Prioritize' : 'Rank'}: ${payload.collection.title}`);
-    } catch (err) {
-      if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
-      errorMsg = err instanceof ApiError ? err.message : 'Unable to load ranking session.';
-    } finally {
-      if (!signal.aborted) {
-        loading = false;
-      }
-    }
+      },
+    );
   }
 
   $effect(() => {
@@ -245,27 +244,27 @@
       syncedCanonical.search === curSearch
     ) {
       syncedCanonical = null;
+      untrack(() => sessionFetch.reset());
       return;
     }
     syncedCanonical = null;
-    loadController?.abort();
-    const controller = new AbortController();
-    loadController = controller;
-    void loadSession(controller.signal);
-    return () => controller.abort();
+    untrack(() => {
+      void loadSession();
+    });
+    return () => sessionFetch.abort();
   });
 
   function navigateAndLoad(url: string): void {
     const beforeNav = router.navVersion;
-    loading = true;
+    sessionFetch.loading = true;
     try {
       router.navigate(url);
     } catch (err) {
-      loading = false;
+      sessionFetch.loading = false;
       throw err;
     }
     if (router.navVersion === beforeNav) {
-      loading = false;
+      sessionFetch.loading = false;
     }
   }
 
@@ -378,7 +377,7 @@
       } catch {
         // Ignore storage errors
       }
-      if (unmounted || router.navVersion !== startNavVersion) return;
+      if (sessionFetch.destroyed || router.navVersion !== startNavVersion) return;
       const undoExcludedToken =
         res.undo_excluded !== null ? res.undo_excluded || UNDO_EMPTY_SENTINEL : undefined;
       navigateAndLoad(
@@ -448,7 +447,7 @@
         // Ignore
       }
 
-      if (unmounted || router.navVersion !== startNavVersion) return;
+      if (sessionFetch.destroyed || router.navVersion !== startNavVersion) return;
       const restoredExcluded = savedPrev
         ? savedPrev.prevExcluded || undefined
         : undoExcludedParam === UNDO_EMPTY_SENTINEL
@@ -594,8 +593,6 @@
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      unmounted = true;
-      loadController?.abort();
       window.removeEventListener('keydown', onKeyDown);
     };
   });

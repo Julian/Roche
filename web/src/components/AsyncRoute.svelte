@@ -1,12 +1,10 @@
 <script lang="ts" generics="K extends LazyRouteKey">
-  import { onDestroy, untrack } from 'svelte';
+  import type { Component } from 'svelte';
   import {
-    createRouteLoadController,
+    formatRouteLoadError,
     routeLoader,
-    type LazyRouteComponent,
     type LazyRouteKey,
     type LazyRoutePropsMap,
-    type RouteLoadState,
   } from '../lib/routeLoader';
 
   type Props = {
@@ -15,68 +13,51 @@
     ? { props?: LazyRoutePropsMap[K] }
     : { props: LazyRoutePropsMap[K] });
 
-  const EMPTY_PROPS: Record<string, never> = {};
+  let { route, props: routeProps }: Props = $props();
 
-  let componentProps: Props = $props();
-  let route = $derived(componentProps.route);
-  let routeProps = $derived((componentProps.props ?? EMPTY_PROPS) as LazyRoutePropsMap[K]);
-
-  const initialRoute = untrack(() => componentProps.route);
-  const initialCached = routeLoader.getCached(initialRoute);
-  let loadState = $state.raw<RouteLoadState<LazyRouteComponent<K>, K>>(
-    initialCached
-      ? { status: 'ready', key: initialRoute, component: initialCached, error: null }
-      : { status: 'loading', key: initialRoute, component: null, error: null },
+  let retryCount = $state(0);
+  let loaded = $state.raw<{ key: LazyRouteKey; component: Component<LazyRoutePropsMap[K]> } | null>(
+    null,
   );
+  let error = $state<{ key: LazyRouteKey; message: string } | null>(null);
 
-  const controller = createRouteLoadController(routeLoader, (nextState) => {
-    if (
-      loadState.status === nextState.status &&
-      loadState.key === nextState.key &&
-      loadState.component === nextState.component &&
-      loadState.error === nextState.error
-    ) {
-      return;
-    }
-    loadState = nextState as RouteLoadState<LazyRouteComponent<K>, K>;
-  });
-
-  let cachedForCurrent = $derived(routeLoader.getCached(route));
   let resolvedComponent = $derived(
-    cachedForCurrent ??
-      (loadState.status === 'ready' && loadState.key === route ? loadState.component : null),
+    routeLoader.getCached(route) ?? (loaded?.key === route ? loaded.component : null),
   );
-  let activeError = $derived(
-    !resolvedComponent && loadState.status === 'error' && loadState.key === route
-      ? loadState.error
-      : null,
-  );
+  let activeError = $derived(!resolvedComponent && error?.key === route ? error.message : null);
 
   $effect(() => {
-    const currentRoute = route;
-    untrack(() => {
-      void controller.activate(currentRoute);
-    });
+    const key = route;
+    void retryCount;
+    if (routeLoader.getCached(key)) {
+      error = null;
+      return;
+    }
+    error = null;
+    let cancelled = false;
+    void routeLoader.load(key).then(
+      (component) => {
+        if (!cancelled) loaded = { key, component };
+      },
+      (err: unknown) => {
+        if (!cancelled) error = { key, message: formatRouteLoadError(err) };
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
   });
-
-  onDestroy(() => {
-    controller.dispose();
-  });
-
-  function handleRetry(): void {
-    void controller.retry();
-  }
 </script>
 
 {#if resolvedComponent}
   {@const RouteComponent = resolvedComponent}
-  <RouteComponent {...routeProps} />
+  <RouteComponent {...(routeProps ?? ({} as LazyRoutePropsMap[K]))} />
 {:else if activeError}
   <section class="route-load-error" role="alert">
     <h2>Couldn’t load page</h2>
     <p class="lede">{activeError}</p>
     <div class="flex-row flex-center">
-      <button type="button" class="btn btn-primary" onclick={handleRetry}>Retry</button>
+      <button type="button" class="btn btn-primary" onclick={() => (retryCount += 1)}>Retry</button>
       <a class="btn btn-ghost" href="/">Return Home</a>
     </div>
   </section>
