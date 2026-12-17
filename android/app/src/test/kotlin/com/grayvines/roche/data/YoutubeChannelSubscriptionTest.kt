@@ -261,10 +261,12 @@ class YoutubeChannelSubscriptionTest {
             listOf("First line", "Second line", "", "Visit https://example.com/a.")
                 .joinToString("\n")
         val htmlDesc = formatPlainDescToHtml(rawDesc)
-        assertTrue(htmlDesc.contains("<p>First line<br/>Second line</p>"))
-        assertTrue(
-            htmlDesc.contains("""<a href="https://example.com/a">https://example.com/a</a>.""")
-        )
+        assertTrue(htmlDesc.contains("<p>First line<br>Second line</p>"))
+        val expectedLink =
+            """<a href="https://example.com/a" rel="noopener noreferrer">""" +
+                "https://example.com/a</a>."
+        assertTrue(htmlDesc.contains(expectedLink))
+        assertEquals("<p>Safe</p>", formatPlainDescToHtml("<p>Safe</p><script>alert(1)</script>"))
     }
 
     @Test

@@ -23,9 +23,9 @@ use crate::{
         extract_arxiv_id_from_text, extract_doi_from_text, extract_metadata_from_plain_text,
         is_placeholder_entry_title, normalize_isbn,
     },
-    domain::{ContentType, EntryKind},
+    domain::{ContentType, EntryKind, FeedType},
     external_links::external_identifier_url_for_kind,
-    feeds::{ArxivParser, RssParser, YouTubeParser},
+    feeds::parse_feed_xml,
     hrw::{FeedPollState, NetworkTier, PeerNode, should_peer_poll_feed},
     identity::{
         board_natural_key, canonicalize_and_digest_memberships, deterministic_board_id,
@@ -661,19 +661,25 @@ fn test_cross_stack_poll_decision_matrix() {
 }
 
 fn assert_youtube_xml_fixture(fixture: &FeedXmlFixtureVector) {
-    let parsed = YouTubeParser::parse(&fixture.xml).unwrap();
-    assert_eq!(parsed.channel_title, fixture.expected_feed_title, "{}", fixture.name);
+    let parsed = parse_feed_xml(&fixture.xml, None, FeedType::Youtube).unwrap();
+    assert_eq!(
+        parsed.title.as_deref().unwrap_or(""),
+        fixture.expected_feed_title,
+        "{}",
+        fixture.name
+    );
     assert_eq!(parsed.items.len(), fixture.expected_items.len(), "{}", fixture.name);
     for (item, exp) in parsed.items.iter().zip(&fixture.expected_items) {
+        let watch_url = item.url.as_ref().unwrap();
         assert_eq!(item.title, exp.title, "{}", fixture.name);
-        assert_eq!(item.watch_url.as_str(), exp.url, "{}", fixture.name);
+        assert_eq!(watch_url.as_str(), exp.url, "{}", fixture.name);
         assert_eq!(
-            deterministic_item_id(Some(&fixture.feed_url), item.watch_url.as_str()),
+            deterministic_item_id(Some(&fixture.feed_url), watch_url.as_str()),
             exp.expected_item_id,
             "{}",
             fixture.name
         );
-        assert_eq!(youtube_thumbnail_url(&item.watch_url), exp.thumbnail_url, "{}", fixture.name);
+        assert_eq!(youtube_thumbnail_url(watch_url), exp.thumbnail_url, "{}", fixture.name);
         assert_eq!(
             item.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
             exp.published_at,
@@ -693,11 +699,16 @@ fn assert_youtube_xml_fixture(fixture: &FeedXmlFixtureVector) {
 }
 
 fn assert_arxiv_xml_fixture(fixture: &FeedXmlFixtureVector) {
-    let parsed = ArxivParser::parse(&fixture.xml).unwrap();
-    assert_eq!(parsed.title, fixture.expected_feed_title, "{}", fixture.name);
+    let parsed = parse_feed_xml(&fixture.xml, None, FeedType::Arxiv).unwrap();
+    assert_eq!(
+        parsed.title.as_deref().unwrap_or(""),
+        fixture.expected_feed_title,
+        "{}",
+        fixture.name
+    );
     assert_eq!(parsed.items.len(), fixture.expected_items.len(), "{}", fixture.name);
     for (item, exp) in parsed.items.iter().zip(&fixture.expected_items) {
-        let url_str = item.abstract_url.as_ref().unwrap().as_str();
+        let url_str = item.url.as_ref().unwrap().as_str();
         assert_eq!(item.title, exp.title, "{}", fixture.name);
         assert_eq!(url_str, exp.url, "{}", fixture.name);
         assert_eq!(
@@ -711,22 +722,27 @@ fn assert_arxiv_xml_fixture(fixture: &FeedXmlFixtureVector) {
         assert_eq!(joined_authors, exp.author, "{}", fixture.name);
         if let Some(ref needle) = exp.description_contains {
             assert!(
-                item.summary.contains(needle),
+                item.description.contains(needle),
                 "{}: expected '{}' in '{}'",
                 fixture.name,
                 needle,
-                item.summary
+                item.description
             );
         }
     }
 }
 
 fn assert_rss_xml_fixture(fixture: &FeedXmlFixtureVector) {
-    let (feed, items) = RssParser::parse(&fixture.xml).unwrap();
-    assert_eq!(feed.title, fixture.expected_feed_title, "{}", fixture.name);
-    assert_eq!(items.len(), fixture.expected_items.len(), "{}", fixture.name);
-    for (item, exp) in items.iter().zip(&fixture.expected_items) {
-        let url_str = item.link.as_ref().unwrap().as_str();
+    let feed = parse_feed_xml(&fixture.xml, None, FeedType::Rss).unwrap();
+    assert_eq!(
+        feed.title.as_deref().unwrap_or(""),
+        fixture.expected_feed_title,
+        "{}",
+        fixture.name
+    );
+    assert_eq!(feed.items.len(), fixture.expected_items.len(), "{}", fixture.name);
+    for (item, exp) in feed.items.iter().zip(&fixture.expected_items) {
+        let url_str = item.url.as_ref().unwrap().as_str();
         assert_eq!(item.title, exp.title, "{}", fixture.name);
         assert_eq!(url_str, exp.url, "{}", fixture.name);
         assert_eq!(
@@ -741,13 +757,18 @@ fn assert_rss_xml_fixture(fixture: &FeedXmlFixtureVector) {
             "{}",
             fixture.name
         );
-        assert_eq!(item.duration, exp.duration_secs, "{}", fixture.name);
-        assert_eq!(item.thumbnail_url, exp.thumbnail_url, "{}", fixture.name);
+        assert_eq!(item.duration_secs, exp.duration_secs, "{}", fixture.name);
+        assert_eq!(
+            item.effective_thumbnail_url(feed.episode_fallback_thumbnail_url.as_deref()),
+            exp.thumbnail_url,
+            "{}",
+            fixture.name
+        );
         assert_eq!(item.authors, exp.authors, "{}", fixture.name);
         let joined_authors = (!item.authors.is_empty()).then(|| item.authors.join(", "));
         assert_eq!(joined_authors, exp.author, "{}", fixture.name);
         assert_eq!(
-            item.pub_date.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            item.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
             exp.published_at,
             "{}",
             fixture.name

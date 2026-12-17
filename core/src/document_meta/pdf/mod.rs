@@ -7,7 +7,7 @@ use chrono::{DateTime, Datelike, Utc};
 
 pub use self::layout::{LayoutLine, extract_pdf_pages_lines};
 use self::{
-    stream::{MAX_PDF_SCAN_BYTES, find_pdf_dict_string, find_subslice},
+    stream::{MAX_PDF_SCAN_BYTES, find_pdf_dict_string},
     xmp::{extract_xmp_packet, parse_xmp_metadata},
 };
 use super::{
@@ -24,11 +24,7 @@ use super::{
 const PDF_HEADER_SCAN_BYTES: usize = 1_024;
 
 pub(super) fn find_pdf_header_offset(pdf_bytes: &[u8]) -> Option<usize> {
-    if pdf_bytes.len() < 5 {
-        return None;
-    }
-    let scan_end = pdf_bytes.len().min(PDF_HEADER_SCAN_BYTES);
-    find_subslice(&pdf_bytes[..scan_end], b"%PDF-")
+    crate::classify::find_pdf_header_offset(pdf_bytes, PDF_HEADER_SCAN_BYTES - 5)
 }
 
 #[derive(Debug, Default)]

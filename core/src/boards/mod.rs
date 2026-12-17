@@ -7,9 +7,8 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use self::hacker_news::{HN_WEB_HOST, is_valid_hn_item_id};
 pub use self::hacker_news::{
-    HackerNewsSection, ParsedHnItem, extract_domain, extract_hn_item_id, hn_item_api_url,
-    parse_hn_item_json, parse_hn_item_json_with_fallback, parse_hn_story_ids,
-    parse_hn_story_ids_lenient,
+    HackerNewsSection, ParsedHnItem, extract_hn_item_id, hn_item_api_url, parse_hn_item_json,
+    parse_hn_item_json_with_fallback, parse_hn_story_ids, parse_hn_story_ids_lenient,
 };
 use crate::{identity::canonicalize_sync_url, url_guard::parse_public_url};
 

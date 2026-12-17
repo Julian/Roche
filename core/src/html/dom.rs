@@ -7,7 +7,7 @@ use html5ever::{
     tendril::{StrTendril, TendrilSink},
 };
 
-use super::policy::{is_block_tag, is_void_tag};
+use super::policy::{is_block_or_break_tag, is_void_tag};
 use crate::html_escape::push_escaped_html;
 
 const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
@@ -85,7 +85,7 @@ impl ParsedHtmlDocument {
     /// Extracts the children of the document's `<body>` element (falling back to non-`<head>`
     /// children when no explicit `<body>` exists).
     #[must_use]
-    pub fn into_body_children(mut self) -> Vec<DomNode> {
+    pub(super) fn into_body_children(mut self) -> Vec<DomNode> {
         if let Some(body) = take_first_element(&mut self.nodes, "body") {
             return body.children;
         }
@@ -229,7 +229,7 @@ fn push_escaped_text(out: &mut String, text: &str) {
 /// Extracts the plain text of the first non-empty `<p>` element in `nodes`, inserting spaces at
 /// `<br>` and nested block boundaries.
 #[must_use]
-pub fn extract_first_paragraph_from_nodes(nodes: &[DomNode]) -> Option<String> {
+pub(super) fn extract_first_paragraph_from_nodes(nodes: &[DomNode]) -> Option<String> {
     for node in nodes {
         let DomNode::Element(el) = node else {
             continue;
@@ -268,7 +268,7 @@ fn collect_paragraph_text(nodes: &[DomNode], buf: &mut String) {
 /// Extracts whitespace-normalized plain text from parsed DOM nodes, skipping subtrees rooted at
 /// tags in `skip_tags` and inserting spaces across `<br>` and block-element boundaries.
 #[must_use]
-pub fn extract_plain_text(nodes: &[DomNode], skip_tags: &[&str]) -> String {
+pub(super) fn extract_plain_text(nodes: &[DomNode], skip_tags: &[&str]) -> String {
     let mut state = ExcerptCollector {
         collapsed: String::new(),
         target_scan_chars: usize::MAX,
@@ -283,6 +283,17 @@ pub fn extract_plain_text(nodes: &[DomNode], skip_tags: &[&str]) -> String {
 /// from parsed DOM nodes.
 #[must_use]
 pub fn extract_plain_text_excerpt(nodes: &[DomNode], max_chars: usize) -> String {
+    extract_plain_text_excerpt_skipping(nodes, max_chars, &[])
+}
+
+/// Extracts a whitespace-collapsed plain-text excerpt of at most `max_chars` characters directly
+/// from parsed DOM nodes while skipping subtrees rooted at any tag in `skip_tags`.
+#[must_use]
+pub(super) fn extract_plain_text_excerpt_skipping(
+    nodes: &[DomNode],
+    max_chars: usize,
+    skip_tags: &[&str],
+) -> String {
     if max_chars == 0 {
         return String::new();
     }
@@ -292,14 +303,14 @@ pub fn extract_plain_text_excerpt(nodes: &[DomNode], max_chars: usize) -> String
         collected_chars: 0,
         pending_space: false,
     };
-    state.walk(nodes, &[]);
+    state.walk(nodes, skip_tags);
     truncate_excerpt(&state.collapsed, max_chars)
 }
 
 /// Truncates a whitespace-collapsed string to at most `max_chars` characters with a trailing `…`,
 /// preferring word boundaries in the final third of the budget.
 #[must_use]
-pub fn truncate_excerpt(collapsed: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_excerpt(collapsed: &str, max_chars: usize) -> String {
     let total_chars = collapsed.chars().count();
     if total_chars <= max_chars {
         return collapsed.to_owned();
@@ -373,10 +384,6 @@ impl ExcerptCollector {
             self.pending_space = true;
         }
     }
-}
-
-fn is_block_or_break_tag(tag: &str) -> bool {
-    tag == "br" || is_block_tag(tag)
 }
 
 #[derive(Debug)]

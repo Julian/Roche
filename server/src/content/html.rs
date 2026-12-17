@@ -1,6 +1,6 @@
 pub use roche_core::html::{ExtractedSnapshot, MAX_SUMMARY_CHARS};
 use roche_core::{
-    feeds::youtube_html::{self, DiscoveredFeedMetadata, YouTubeWatchMetadata},
+    feeds::{self, DiscoveredFeedMetadata, YouTubeWatchMetadata},
     html::HtmlSanitizer as CoreHtmlSanitizer,
 };
 use url::Url;
@@ -71,20 +71,27 @@ impl HtmlSanitizer {
     /// (channel ID and channel avatar URL) from an HTML document.
     #[must_use]
     pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedMetadata {
-        youtube_html::discover_feed_metadata(raw_html, base_url)
+        feeds::discover_feed_metadata(raw_html, base_url)
     }
 
     /// Extracts lightweight watch-page metadata (title, channel/author, description, thumbnail,
     /// duration) from a `YouTube` watch page HTML response without spawning `yt-dlp`.
     #[must_use]
     pub fn parse_youtube_watch_metadata(raw_html: &str, base_url: &Url) -> YouTubeWatchMetadata {
-        youtube_html::parse_youtube_watch_metadata(raw_html, base_url)
+        feeds::parse_youtube_watch_metadata(raw_html, base_url)
     }
 
     /// Formats a plain-text description into sanitized HTML paragraphs (`<p>` / `<br>`) with
     /// escaped HTML entities and linkified public HTTP(S) URLs.
     #[must_use]
     pub fn format_plain_text_description_html(raw: &str) -> String {
-        youtube_html::format_plain_text_description_html(raw)
+        feeds::format_plain_text_description_html(raw)
+    }
+
+    /// Formats a guaranteed plain-text description (such as `YouTube` `<media:description>`) into
+    /// sanitized HTML paragraphs without passing angle-bracket tags through as raw HTML.
+    #[must_use]
+    pub fn format_strict_plain_text_description_html(raw: &str) -> String {
+        feeds::format_strict_plain_text_description_html(raw)
     }
 }

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use url::Url;
 
-use crate::url_guard::{resolve_and_validate_thumbnail_url, validate_public_url};
+use crate::{media_urls::resolve_and_validate_thumbnail_url, url_guard::validate_public_url};
 
 const MAX_PROSE_ID_LEN: usize = 128;
 
@@ -12,7 +12,7 @@ pub const META_CLEAN_CONTENT_TAGS: [&str; 6] =
 
 /// Container tags whose entire contents must be discarded during article prose preprocessing and
 /// final sanitization.
-pub const PROSE_CLEAN_CONTENT_TAGS: [&str; 15] = [
+pub(crate) const PROSE_CLEAN_CONTENT_TAGS: [&str; 15] = [
     "head",
     "title",
     "script",
@@ -55,7 +55,7 @@ pub(crate) const PLAIN_TEXT_SKIP_TAGS: [&str; 17] = [
 
 /// Strictly safe presentation `MathML` element allowlist shared across HTML preprocessing and
 /// sanitization.
-pub const SAFE_MATHML_TAGS: [&str; 22] = [
+pub(super) const SAFE_MATHML_TAGS: [&str; 22] = [
     "math",
     "mi",
     "mn",
@@ -81,7 +81,7 @@ pub const SAFE_MATHML_TAGS: [&str; 22] = [
 ];
 
 /// Result of inspecting a candidate `MathML` layout attribute during `ammonia` attribute filtering.
-pub enum MathMlAttrFilter<'a> {
+pub(super) enum MathMlAttrFilter<'a> {
     Keep(Cow<'a, str>),
     Drop,
     NotHandled,
@@ -89,7 +89,7 @@ pub enum MathMlAttrFilter<'a> {
 
 /// Configures an `ammonia::Builder` to preserve strictly safe presentation `MathML` tags and
 /// non-URL layout attributes while stripping `<annotation>` / `<annotation-xml>` subtrees.
-pub fn configure_safe_mathml(builder: &mut ammonia::Builder<'_>) {
+pub(super) fn configure_safe_mathml(builder: &mut ammonia::Builder<'_>) {
     builder.add_clean_content_tags(["annotation", "annotation-xml"]);
     builder.add_tags(SAFE_MATHML_TAGS);
     builder.add_tag_attributes("math", ["display"]);
@@ -125,7 +125,7 @@ pub fn configure_safe_mathml(builder: &mut ammonia::Builder<'_>) {
 /// Validates and clamps presentation `MathML` layout attributes so untrusted markup cannot inject
 /// invalid variants, scripts, or unbounded CSS lengths.
 #[must_use]
-pub fn filter_mathml_layout_attr<'a>(
+pub(super) fn filter_mathml_layout_attr<'a>(
     element: &str,
     attribute: &str,
     value: &'a str,
@@ -220,7 +220,7 @@ fn is_safe_mathml_length(raw: &str) -> bool {
 /// Validates a DOM `id` attribute and prefixes it with `prose-` (idempotently) so article anchors
 /// can never collide with Roche's own page element IDs.
 #[must_use]
-pub fn normalize_prose_id(raw: &str) -> Option<Cow<'_, str>> {
+pub(super) fn normalize_prose_id(raw: &str) -> Option<Cow<'_, str>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_PROSE_ID_LEN {
         return None;
@@ -240,7 +240,7 @@ pub fn normalize_prose_id(raw: &str) -> Option<Cow<'_, str>> {
 /// against `fallback_base`, enforcing public HTTP(S) safety and rejecting internal `.roche.local`
 /// hosts.
 #[must_use]
-pub fn resolve_public_canonical_url(raw: &str, fallback_base: Option<&Url>) -> Option<Url> {
+pub(super) fn resolve_public_canonical_url(raw: &str, fallback_base: Option<&Url>) -> Option<Url> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -265,7 +265,7 @@ pub fn resolve_public_canonical_url(raw: &str, fallback_base: Option<&Url>) -> O
 
 /// Returns `true` for HTML5 void elements that never carry a closing tag.
 #[must_use]
-pub fn is_void_tag(tag: &str) -> bool {
+pub(crate) fn is_void_tag(tag: &str) -> bool {
     matches!(
         tag,
         "area"
@@ -285,9 +285,9 @@ pub fn is_void_tag(tag: &str) -> bool {
     )
 }
 
-/// Returns `true` for HTML block-level container elements.
+/// Returns `true` for HTML block-level container elements (expects lowercase ASCII tag name).
 #[must_use]
-pub fn is_block_tag(tag: &str) -> bool {
+pub(crate) fn is_block_tag(tag: &str) -> bool {
     matches!(
         tag,
         "address"
@@ -333,10 +333,67 @@ pub fn is_block_tag(tag: &str) -> bool {
     )
 }
 
+/// Returns `true` for `<br>` or any HTML block-level element (expects lowercase ASCII tag name).
+#[must_use]
+pub(crate) fn is_block_or_break_tag(tag: &str) -> bool {
+    tag == "br" || is_block_tag(tag)
+}
+
+/// ASCII case-insensitive variant of [`is_block_or_break_tag`] without heap allocation.
+#[must_use]
+pub(crate) fn is_block_or_break_tag_ignore_ascii_case(tag: &str) -> bool {
+    // 10 is the exact max byte length across `is_block_tag` (`blockquote` / `figcaption`).
+    let bytes = tag.as_bytes();
+    if bytes.is_empty() || bytes.len() > 10 || !bytes.is_ascii() {
+        return false;
+    }
+    let mut buf = [0u8; 10];
+    for (dst, &src) in buf.iter_mut().zip(bytes) {
+        *dst = src.to_ascii_lowercase();
+    }
+    std::str::from_utf8(&buf[..bytes.len()]).is_ok_and(is_block_or_break_tag)
+}
+
+/// Returns `true` for core prose HTML block container tags (`p`, `div`, `ul`, `ol`, `li`,
+/// `h1`–`h6`, `blockquote`, `pre`, `table`) matched ASCII case-insensitively without allocation.
+///
+/// Intentionally excludes semantic tags frequently used as CLI/prose angle-bracket placeholders
+/// (`<address>`, `<header>`, `<main>`, `<summary>`, `<form>`).
+#[must_use]
+pub(crate) fn is_core_prose_block_tag_ignore_ascii_case(tag: &str) -> bool {
+    // 10 is the exact max byte length in this set (`blockquote`).
+    let bytes = tag.as_bytes();
+    if bytes.is_empty() || bytes.len() > 10 || !bytes.is_ascii() {
+        return false;
+    }
+    let mut buf = [0u8; 10];
+    for (dst, &src) in buf.iter_mut().zip(bytes) {
+        *dst = src.to_ascii_lowercase();
+    }
+    std::str::from_utf8(&buf[..bytes.len()]).is_ok_and(|lower| {
+        matches!(
+            lower,
+            "p" | "div"
+                | "ul"
+                | "ol"
+                | "li"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "blockquote"
+                | "pre"
+                | "table"
+        )
+    })
+}
+
 /// Validates and resolves a candidate thumbnail `<img>` from parsed HTML attributes, rejecting tiny
 /// icons (`<= 32px`), `WordPress` smilies/emojis, footnote backarrows, SVGs, and non-public URLs.
 #[must_use]
-pub fn resolve_thumbnail_from_img_attrs(
+pub(crate) fn resolve_thumbnail_from_img_attrs(
     src: Option<&str>,
     width: Option<&str>,
     height: Option<&str>,
@@ -365,8 +422,16 @@ pub fn resolve_thumbnail_from_img_attrs(
 }
 
 fn is_small_thumbnail_dimension(raw: &str) -> bool {
-    let trimmed = raw.trim().trim_end_matches("px").trim();
-    trimmed.parse::<u32>().is_ok_and(|dim| dim <= 32)
+    let trimmed = raw.trim();
+    let without_px = if trimmed.len() >= 2
+        && trimmed.as_bytes()[trimmed.len() - 2..].eq_ignore_ascii_case(b"px")
+    {
+        &trimmed[..trimmed.len() - 2]
+    } else {
+        trimmed
+    }
+    .trim();
+    without_px.parse::<u32>().is_ok_and(|dim| dim <= 32)
 }
 
 #[cfg(test)]
@@ -391,5 +456,29 @@ mod tests {
         assert!(resolve_public_canonical_url("https://roche.local/doc", None).is_none());
         assert!(resolve_public_canonical_url("http://127.0.0.1/doc", None).is_none());
         assert!(resolve_public_canonical_url("javascript:alert(1)", None).is_none());
+    }
+
+    #[test]
+    fn test_block_tag_ignore_ascii_case_helpers() {
+        for tag in ["BLOCKQUOTE", "FigCaption", "BR", "P", "Div", "H6", "TABLE"] {
+            assert!(is_block_or_break_tag_ignore_ascii_case(tag), "expected true for {tag}");
+        }
+        for non_block in ["", "span", "B", "a", "superlongtagname", "p\u{00e9}"] {
+            assert!(
+                !is_block_or_break_tag_ignore_ascii_case(non_block),
+                "expected false for {non_block}"
+            );
+        }
+
+        for core in ["P", "DIV", "BLOCKQUOTE", "Pre", "H1", "Table", "UL", "OL", "LI"] {
+            assert!(is_core_prose_block_tag_ignore_ascii_case(core), "expected true for {core}");
+        }
+        for excluded in ["address", "header", "main", "summary", "form", "br", "span", "figcaption"]
+        {
+            assert!(
+                !is_core_prose_block_tag_ignore_ascii_case(excluded),
+                "expected false for {excluded}"
+            );
+        }
     }
 }

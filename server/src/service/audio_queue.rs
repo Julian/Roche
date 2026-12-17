@@ -2,11 +2,11 @@ use std::collections::HashMap;
 
 use roche_core::{
     domain::{AudioQueuePlacement, compute_remaining_duration_secs},
-    math::{render_inline_math_html, strip_inline_math_delimiters},
-    url_guard::{
+    feeds::{
         resolve_and_validate_favicon_url, resolve_favicon_candidates,
         upgrade_http_default_port_to_https,
     },
+    math::{render_inline_math_html, strip_inline_math_delimiters},
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +34,7 @@ pub struct AudioQueueResponse {
 
 impl AudioQueueResponse {
     /// Resolves SSRF-safe, deduplicated favicon candidate URLs for web clients using
-    /// `roche_core::url_guard::resolve_favicon_candidates`. When `https_only` is true (the web
+    /// `roche_core::feeds::resolve_favicon_candidates`. When `https_only` is true (the web
     /// request arrived over HTTPS), upgrades default-port `http://` stored icon URLs to `https://`
     /// and drops non-default-port `http://` icons to avoid mixed-content blocks.
     #[must_use]

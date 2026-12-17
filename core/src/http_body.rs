@@ -15,7 +15,7 @@ use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
 use thiserror::Error;
 
 /// Maximum number of stacked `Content-Encoding` layers permitted on a single HTTP response.
-pub const MAX_CONTENT_ENCODING_LAYERS: usize = 4;
+const MAX_CONTENT_ENCODING_LAYERS: usize = 4;
 
 const DECOMPRESS_CHUNK_BYTES: usize = 16 * 1024;
 const BROTLI_BUFFER_BYTES: usize = 4096;
@@ -95,37 +95,19 @@ pub fn validate_content_encoding(content_encoding: Option<&str>) -> Result<(), H
     parse_content_encodings(content_encoding).map(|_| ())
 }
 
-/// Decompresses a borrowed HTTP response body according to its `Content-Encoding` header while
+/// Decompresses an owned HTTP response body according to its `Content-Encoding` header while
 /// strictly enforcing `max_bytes` on every decompressed layer.
 ///
 /// Comma-separated coding tokens are trimmed, ASCII-lowercased, stripped of empty entries and
 /// `"identity"`, capped at [`MAX_CONTENT_ENCODING_LAYERS`], and decoded in reverse order per
-/// RFC 9110 §8.4.
+/// RFC 9110 §8.4. When no compression codings apply and `wire_bytes.len() <= max_bytes`, returns
+/// `wire_bytes` directly without cloning.
 ///
 /// Supported codings:
 /// - `"gzip"` / `"x-gzip"` (including multi-member gzip streams per RFC 1952)
 /// - `"deflate"` (zlib-wrapped RFC 9110 §8.4.2 first, falling back to raw RFC 1951 deflate on
 ///   stream errors)
 /// - `"br"` (Brotli per RFC 7932)
-pub fn decompress_http_body(
-    wire_bytes: &[u8],
-    content_encoding: Option<&str>,
-    max_bytes: usize,
-) -> Result<Vec<u8>, HttpBodyError> {
-    let codings = parse_content_encodings(content_encoding)?;
-    if codings.len == 0 {
-        if wire_bytes.len() > max_bytes {
-            return Err(HttpBodyError::ResponseTooLarge { max_bytes });
-        }
-        return Ok(wire_bytes.to_vec());
-    }
-    decompress_layers(wire_bytes, codings.as_slice(), max_bytes)
-}
-
-/// Owned zero-copy variant of [`decompress_http_body`].
-///
-/// When no compression codings apply (absent, blank, or `"identity"` only) and
-/// `wire_bytes.len() <= max_bytes`, returns `wire_bytes` directly without cloning.
 pub fn decompress_http_body_owned(
     wire_bytes: Vec<u8>,
     content_encoding: Option<&str>,
@@ -298,13 +280,13 @@ fn read_bounded_stream<R: Read>(
 /// Decodes raw XML, HTML, or plain-text bytes into a Rust `String` without an HTTP `Content-Type`
 /// header.
 ///
-/// Equivalent to `decode_xml_or_text_bytes_with_content_type(bytes, None)`.
+/// Equivalent to `decode_xml_or_text_owned(bytes.to_vec(), None)`.
 #[must_use]
 pub fn decode_xml_or_text_bytes(bytes: &[u8]) -> String {
-    decode_xml_or_text_bytes_with_content_type(bytes, None)
+    decode_xml_or_text_owned(bytes.to_vec(), None)
 }
 
-/// Decodes raw XML, HTML, JSON, or plain-text bytes into a Rust `String`, honoring an optional
+/// Decodes owned XML, HTML, JSON, or plain-text bytes into a Rust `String`, honoring an optional
 /// HTTP `Content-Type` header with MIME-aware charset precedence.
 ///
 /// Charset precedence:
@@ -316,43 +298,6 @@ pub fn decode_xml_or_text_bytes(bytes: &[u8]) -> String {
 ///    for `text/html`, `application/xhtml+xml`, or absent `Content-Type` that does not look like
 ///    JSON/XML/RSS/Atom/RDF)
 /// 6. Valid `UTF-8`, falling back to `WINDOWS_1252`
-///
-/// A single leading `\u{FEFF}` BOM is stripped if present. Leading whitespace before an XML
-/// declaration (`<?xml ...?>`) is trimmed and non-`UTF-8` prolog encodings are normalized to
-/// `UTF-8` only when `content_type` permits XML; leading whitespace in JSON, `text/plain`, and
-/// non-`<?xml` payloads is preserved verbatim.
-#[must_use]
-pub fn decode_xml_or_text_bytes_with_content_type(
-    bytes: &[u8],
-    content_type: Option<&str>,
-) -> String {
-    let mime = classify_mime(content_type);
-    let decoded = if let Some((enc, bom_len)) = Encoding::for_bom(bytes) {
-        enc.decode_without_bom_handling(&bytes[bom_len..]).0.into_owned()
-    } else {
-        match bytes {
-            [b0, 0, b2, 0, ..] if *b0 != 0 && *b2 != 0 => {
-                UTF_16LE.decode_without_bom_handling(bytes).0.into_owned()
-            }
-            [0, b1, 0, b3, ..] if *b1 != 0 && *b3 != 0 => {
-                UTF_16BE.decode_without_bom_handling(bytes).0.into_owned()
-            }
-            _ => detect_declared_encoding(bytes, content_type, mime).map_or_else(
-                || {
-                    std::str::from_utf8(bytes).map_or_else(
-                        |_| WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned(),
-                        str::to_owned,
-                    )
-                },
-                |declared| declared.decode_without_bom_handling(bytes).0.into_owned(),
-            ),
-        }
-    };
-
-    finalize_decoded_text(decoded, mime)
-}
-
-/// Owned zero-copy variant of [`decode_xml_or_text_bytes_with_content_type`].
 ///
 /// When the resolved encoding is `UTF-8` with no BOM and `bytes` is valid `UTF-8`, converts the
 /// `Vec<u8>` into a `String` without copying, and returns it directly whenever no leading BOM,
@@ -387,20 +332,8 @@ pub fn decode_xml_or_text_owned(bytes: Vec<u8>, content_type: Option<&str>) -> S
     finalize_decoded_text(decoded, mime)
 }
 
-/// Decompresses a borrowed HTTP response body within `max_bytes` and decodes it to text using
-/// [`decompress_http_body`] followed by [`decode_xml_or_text_owned`].
-pub fn decode_http_text_body(
-    wire_bytes: &[u8],
-    content_encoding: Option<&str>,
-    content_type: Option<&str>,
-    max_bytes: usize,
-) -> Result<String, HttpBodyError> {
-    let decoded_bytes = decompress_http_body(wire_bytes, content_encoding, max_bytes)?;
-    Ok(decode_xml_or_text_owned(decoded_bytes, content_type))
-}
-
-/// Owned zero-copy variant of [`decode_http_text_body`], combining [`decompress_http_body_owned`]
-/// and [`decode_xml_or_text_owned`].
+/// Decompresses an owned HTTP response body within `max_bytes` and decodes it to text, combining
+/// [`decompress_http_body_owned`] and [`decode_xml_or_text_owned`].
 pub fn decode_http_text_body_owned(
     wire_bytes: Vec<u8>,
     content_encoding: Option<&str>,
@@ -897,21 +830,25 @@ mod tests {
 
     #[test]
     fn decompress_identity_empty_and_none_enforces_exact_bounds() {
-        assert_eq!(decompress_http_body(b"hello", None, 5).unwrap(), b"hello");
-        assert_eq!(decompress_http_body(b"hello", Some(""), 5).unwrap(), b"hello");
-        assert_eq!(decompress_http_body(b"hello", Some("identity"), 5).unwrap(), b"hello");
+        assert_eq!(decompress_http_body_owned(b"hello".to_vec(), None, 5).unwrap(), b"hello");
+        assert_eq!(decompress_http_body_owned(b"hello".to_vec(), Some(""), 5).unwrap(), b"hello");
         assert_eq!(
-            decompress_http_body(b"hello", Some(" , IDENTITY , identity "), 5).unwrap(),
+            decompress_http_body_owned(b"hello".to_vec(), Some("identity"), 5).unwrap(),
             b"hello"
         );
-        assert_eq!(decompress_http_body(b"", None, 0).unwrap(), b"");
+        assert_eq!(
+            decompress_http_body_owned(b"hello".to_vec(), Some(" , IDENTITY , identity "), 5)
+                .unwrap(),
+            b"hello"
+        );
+        assert_eq!(decompress_http_body_owned(Vec::new(), None, 0).unwrap(), b"");
 
         assert_eq!(
-            decompress_http_body(b"hello!", None, 5).unwrap_err(),
+            decompress_http_body_owned(b"hello!".to_vec(), None, 5).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 5 }
         );
         assert_eq!(
-            decompress_http_body(b"x", Some("identity"), 0).unwrap_err(),
+            decompress_http_body_owned(b"x".to_vec(), Some("identity"), 0).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 0 }
         );
     }
@@ -919,19 +856,25 @@ mod tests {
     #[test]
     fn decompress_gzip_x_gzip_and_multi_member_gzip() {
         let gz = gzip_compress(b"hello gzip");
-        assert_eq!(decompress_http_body(&gz, Some("gzip"), 64).unwrap(), b"hello gzip");
-        assert_eq!(decompress_http_body(&gz, Some("  X-GZIP "), 64).unwrap(), b"hello gzip");
+        assert_eq!(
+            decompress_http_body_owned(gz.clone(), Some("gzip"), 64).unwrap(),
+            b"hello gzip"
+        );
+        assert_eq!(decompress_http_body_owned(gz, Some("  X-GZIP "), 64).unwrap(), b"hello gzip");
 
         // Multi-member gzip stream (RFC 1952 concatenation of two gzip members).
         let mut multi = gzip_compress(b"first-");
         multi.extend_from_slice(&gzip_compress(b"second"));
-        assert_eq!(decompress_http_body(&multi, Some("gzip"), 12).unwrap(), b"first-second");
         assert_eq!(
-            decompress_http_body(&multi, Some("gzip"), 11).unwrap_err(),
+            decompress_http_body_owned(multi.clone(), Some("gzip"), 12).unwrap(),
+            b"first-second"
+        );
+        assert_eq!(
+            decompress_http_body_owned(multi.clone(), Some("gzip"), 11).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 11 }
         );
         assert_eq!(
-            decompress_http_body(&multi, Some("gzip"), 6).unwrap_err(),
+            decompress_http_body_owned(multi, Some("gzip"), 6).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 6 }
         );
     }
@@ -941,16 +884,22 @@ mod tests {
         let payload = b"deflate payload with repeated text repeated text repeated text";
 
         let zlib = zlib_compress(payload);
-        assert_eq!(decompress_http_body(&zlib, Some("deflate"), payload.len()).unwrap(), payload);
         assert_eq!(
-            decompress_http_body(&zlib, Some("deflate"), payload.len() - 1).unwrap_err(),
+            decompress_http_body_owned(zlib.clone(), Some("deflate"), payload.len()).unwrap(),
+            payload
+        );
+        assert_eq!(
+            decompress_http_body_owned(zlib, Some("deflate"), payload.len() - 1).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: payload.len() - 1 }
         );
 
         let raw = raw_deflate_compress(payload);
-        assert_eq!(decompress_http_body(&raw, Some("DEFLATE"), payload.len()).unwrap(), payload);
         assert_eq!(
-            decompress_http_body(&raw, Some("deflate"), payload.len() - 1).unwrap_err(),
+            decompress_http_body_owned(raw.clone(), Some("DEFLATE"), payload.len()).unwrap(),
+            payload
+        );
+        assert_eq!(
+            decompress_http_body_owned(raw, Some("deflate"), payload.len() - 1).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: payload.len() - 1 }
         );
 
@@ -958,26 +907,26 @@ mod tests {
         // back to raw DeflateDecoder and returning InvalidCompressedStream.
         let zlib_bomb = zlib_compress(&vec![b'Z'; 128 * 1024]);
         assert_eq!(
-            decompress_http_body(&zlib_bomb, Some("deflate"), 1024).unwrap_err(),
+            decompress_http_body_owned(zlib_bomb, Some("deflate"), 1024).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 1024 }
         );
 
         // Raw RFC 1951 deflate bomb is also aborted at max_bytes.
         let raw_bomb = raw_deflate_compress(&vec![b'R'; 128 * 1024]);
         assert_eq!(
-            decompress_http_body(&raw_bomb, Some("deflate"), 1024).unwrap_err(),
+            decompress_http_body_owned(raw_bomb, Some("deflate"), 1024).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 1024 }
         );
 
         // Gzip bomb and stacked outer bomb are aborted at max_bytes.
         let gz_bomb = gzip_compress(&vec![b'G'; 128 * 1024]);
         assert_eq!(
-            decompress_http_body(&gz_bomb, Some("gzip"), 1024).unwrap_err(),
+            decompress_http_body_owned(gz_bomb, Some("gzip"), 1024).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 1024 }
         );
         let stacked_bomb = gzip_compress(&zlib_compress(&vec![b'S'; 128 * 1024]));
         assert_eq!(
-            decompress_http_body(&stacked_bomb, Some("deflate, gzip"), 1024).unwrap_err(),
+            decompress_http_body_owned(stacked_bomb, Some("deflate, gzip"), 1024).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 1024 }
         );
     }
@@ -987,29 +936,35 @@ mod tests {
         let expected_xml =
             "<?xml version=\"1.0\" encoding=\"utf-8\"?><rss><title>Café — Brotli</title></rss>";
         let decoded_text =
-            decode_http_text_body(BROTLI_XML_WITH_BOM, Some("br"), None, 1024).unwrap();
+            decode_http_text_body_owned(BROTLI_XML_WITH_BOM.to_vec(), Some("br"), None, 1024)
+                .unwrap();
         assert_eq!(decoded_text, expected_xml);
 
         // Exact boundary checks on Brotli, including max_bytes == 0.
-        assert_eq!(decompress_http_body(BROTLI_HELLO, Some("br"), 5).unwrap(), b"hello");
         assert_eq!(
-            decompress_http_body(BROTLI_HELLO, Some("br"), 4).unwrap_err(),
+            decompress_http_body_owned(BROTLI_HELLO.to_vec(), Some("br"), 5).unwrap(),
+            b"hello"
+        );
+        assert_eq!(
+            decompress_http_body_owned(BROTLI_HELLO.to_vec(), Some("br"), 4).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 4 }
         );
-        assert_eq!(decompress_http_body(BROTLI_EMPTY, Some("br"), 0).unwrap(), b"");
+        assert_eq!(decompress_http_body_owned(BROTLI_EMPTY.to_vec(), Some("br"), 0).unwrap(), b"");
         assert_eq!(
-            decompress_http_body(BROTLI_HELLO, Some("br"), 0).unwrap_err(),
+            decompress_http_body_owned(BROTLI_HELLO.to_vec(), Some("br"), 0).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 0 }
         );
 
         // 14-byte Brotli bomb decompressing to 128 KiB must abort cleanly at max_bytes.
         assert!(BROTLI_BOMB_128K.len() < 100);
         assert_eq!(
-            decompress_http_body(BROTLI_BOMB_128K, Some("br"), 64 * 1024).unwrap_err(),
+            decompress_http_body_owned(BROTLI_BOMB_128K.to_vec(), Some("br"), 64 * 1024)
+                .unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 64 * 1024 }
         );
         // Full 128 KiB succeeds when ceiling equals exact expanded size.
-        let expanded = decompress_http_body(BROTLI_BOMB_128K, Some("br"), 128 * 1024).unwrap();
+        let expanded =
+            decompress_http_body_owned(BROTLI_BOMB_128K.to_vec(), Some("br"), 128 * 1024).unwrap();
         assert_eq!(expanded.len(), 128 * 1024);
         assert!(expanded.iter().all(|&b| b == b'A'));
     }
@@ -1022,12 +977,14 @@ mod tests {
         // Decoded in reverse order: deflate first, then gzip.
         let gzip_then_deflate = zlib_compress(&gzip_compress(original));
         assert_eq!(
-            decompress_http_body(&gzip_then_deflate, Some("gzip, deflate"), 1024).unwrap(),
+            decompress_http_body_owned(gzip_then_deflate.clone(), Some("gzip, deflate"), 1024)
+                .unwrap(),
             original
         );
         // Wrong order must fail.
         assert!(matches!(
-            decompress_http_body(&gzip_then_deflate, Some("deflate, gzip"), 1024).unwrap_err(),
+            decompress_http_body_owned(gzip_then_deflate, Some("deflate, gzip"), 1024)
+                .unwrap_err(),
             HttpBodyError::InvalidCompressedStream { encoding, .. } if encoding == "gzip"
         ));
 
@@ -1035,8 +992,8 @@ mod tests {
         // Mixed case, extra spaces, and ignored "identity" tokens.
         let deflate_then_gzip = gzip_compress(&raw_deflate_compress(original));
         assert_eq!(
-            decompress_http_body(
-                &deflate_then_gzip,
+            decompress_http_body_owned(
+                deflate_then_gzip,
                 Some(" identity , DEFLATE , , X-GZip , identity "),
                 1024
             )
@@ -1048,15 +1005,24 @@ mod tests {
         let four_layers =
             gzip_compress(&zlib_compress(&gzip_compress(&raw_deflate_compress(original))));
         assert_eq!(
-            decompress_http_body(&four_layers, Some("deflate, gzip, deflate, gzip"), 1024).unwrap(),
+            decompress_http_body_owned(
+                four_layers.clone(),
+                Some("deflate, gzip, deflate, gzip"),
+                1024
+            )
+            .unwrap(),
             original
         );
 
         // 5 layers (> MAX_CONTENT_ENCODING_LAYERS) is rejected.
         let five_layers = gzip_compress(&four_layers);
         assert_eq!(
-            decompress_http_body(&five_layers, Some("deflate, gzip, deflate, gzip, gzip"), 1024)
-                .unwrap_err(),
+            decompress_http_body_owned(
+                five_layers,
+                Some("deflate, gzip, deflate, gzip, gzip"),
+                1024
+            )
+            .unwrap_err(),
             HttpBodyError::TooManyEncodings { count: 5, max: MAX_CONTENT_ENCODING_LAYERS }
         );
     }
@@ -1064,21 +1030,23 @@ mod tests {
     #[test]
     fn decompress_rejects_unknown_encodings_and_corrupt_or_truncated_streams() {
         assert_eq!(
-            decompress_http_body(b"payload", Some("foo"), 1024).unwrap_err(),
+            decompress_http_body_owned(b"payload".to_vec(), Some("foo"), 1024).unwrap_err(),
             HttpBodyError::UnsupportedEncoding { encoding: "foo".to_owned() }
         );
         assert_eq!(
-            decompress_http_body(b"payload", Some("gzip, ZSTD"), 1024).unwrap_err(),
+            decompress_http_body_owned(b"payload".to_vec(), Some("gzip, ZSTD"), 1024).unwrap_err(),
             HttpBodyError::UnsupportedEncoding { encoding: "zstd".to_owned() }
         );
 
         // Sanitization of control characters, repeated whitespace, and long unsupported tokens.
         assert_eq!(
-            decompress_http_body(b"payload", Some("bad\u{001b}[31m\nenc"), 1024).unwrap_err(),
+            decompress_http_body_owned(b"payload".to_vec(), Some("bad\u{001b}[31m\nenc"), 1024)
+                .unwrap_err(),
             HttpBodyError::UnsupportedEncoding { encoding: "bad[31menc".to_owned() }
         );
         let long_header = format!("  BAD   {}  ", "X".repeat(64));
-        let long_err = decompress_http_body(b"payload", Some(&long_header), 1024).unwrap_err();
+        let long_err =
+            decompress_http_body_owned(b"payload".to_vec(), Some(&long_header), 1024).unwrap_err();
         let HttpBodyError::UnsupportedEncoding { encoding: sanitized } = long_err else {
             panic!("expected UnsupportedEncoding, got: {long_err:?}");
         };
@@ -1088,7 +1056,7 @@ mod tests {
 
         // 0-byte wire input for gzip, deflate, and br cleanly returns InvalidCompressedStream.
         for coding in ["gzip", "x-gzip", "deflate", "br"] {
-            let empty_err = decompress_http_body(b"", Some(coding), 1024).unwrap_err();
+            let empty_err = decompress_http_body_owned(Vec::new(), Some(coding), 1024).unwrap_err();
             assert!(
                 matches!(empty_err, HttpBodyError::InvalidCompressedStream { ref encoding, .. } if encoding == coding),
                 "expected InvalidCompressedStream for empty {coding}, got: {empty_err:?}"
@@ -1097,8 +1065,12 @@ mod tests {
 
         // Corrupt bytes for gzip, deflate, br
         for coding in ["gzip", "deflate", "br"] {
-            let err = decompress_http_body(b"not a valid compressed stream", Some(coding), 1024)
-                .unwrap_err();
+            let err = decompress_http_body_owned(
+                b"not a valid compressed stream".to_vec(),
+                Some(coding),
+                1024,
+            )
+            .unwrap_err();
             assert!(
                 matches!(err, HttpBodyError::InvalidCompressedStream { ref encoding, .. } if encoding == coding),
                 "expected InvalidCompressedStream for {coding}, got: {err:?}"
@@ -1108,25 +1080,28 @@ mod tests {
         // Truncated streams for gzip, zlib, raw deflate, br
         let gz = gzip_compress(b"hello world from gzip");
         assert!(matches!(
-            decompress_http_body(&gz[..gz.len() / 2], Some("gzip"), 1024).unwrap_err(),
+            decompress_http_body_owned(gz[..gz.len() / 2].to_vec(), Some("gzip"), 1024)
+                .unwrap_err(),
             HttpBodyError::InvalidCompressedStream { ref encoding, .. } if encoding == "gzip"
         ));
 
         let zl = zlib_compress(b"hello world from zlib");
         assert!(matches!(
-            decompress_http_body(&zl[..zl.len() / 2], Some("deflate"), 1024).unwrap_err(),
+            decompress_http_body_owned(zl[..zl.len() / 2].to_vec(), Some("deflate"), 1024)
+                .unwrap_err(),
             HttpBodyError::InvalidCompressedStream { ref encoding, .. } if encoding == "deflate"
         ));
 
         let rd = raw_deflate_compress(b"hello world from raw deflate");
         assert!(matches!(
-            decompress_http_body(&rd[..rd.len() / 2], Some("deflate"), 1024).unwrap_err(),
+            decompress_http_body_owned(rd[..rd.len() / 2].to_vec(), Some("deflate"), 1024)
+                .unwrap_err(),
             HttpBodyError::InvalidCompressedStream { ref encoding, .. } if encoding == "deflate"
         ));
 
         assert!(matches!(
-            decompress_http_body(
-                &BROTLI_XML_WITH_BOM[..BROTLI_XML_WITH_BOM.len() / 2],
+            decompress_http_body_owned(
+                BROTLI_XML_WITH_BOM[..BROTLI_XML_WITH_BOM.len() / 2].to_vec(),
                 Some("br"),
                 1024
             )
@@ -1139,14 +1114,14 @@ mod tests {
         let len = bad_crc_gz.len();
         bad_crc_gz[len - 5] ^= 0xFF;
         assert!(matches!(
-            decompress_http_body(&bad_crc_gz, Some("gzip"), 5).unwrap_err(),
+            decompress_http_body_owned(bad_crc_gz, Some("gzip"), 5).unwrap_err(),
             HttpBodyError::InvalidCompressedStream { ref encoding, .. } if encoding == "gzip"
         ));
 
         let mut trailing_garbage_gz = gzip_compress(b"hello");
         trailing_garbage_gz.extend_from_slice(b"junk");
         assert!(matches!(
-            decompress_http_body(&trailing_garbage_gz, Some("gzip"), 64).unwrap_err(),
+            decompress_http_body_owned(trailing_garbage_gz, Some("gzip"), 64).unwrap_err(),
             HttpBodyError::InvalidCompressedStream { ref encoding, .. } if encoding == "gzip"
         ));
 
@@ -1155,7 +1130,7 @@ mod tests {
         let zlen = bad_adler.len();
         bad_adler[zlen - 1] ^= 0xFF;
         assert!(matches!(
-            decompress_http_body(&bad_adler, Some("deflate"), 64).unwrap_err(),
+            decompress_http_body_owned(bad_adler, Some("deflate"), 64).unwrap_err(),
             HttpBodyError::InvalidCompressedStream { ref encoding, .. } if encoding == "deflate"
         ));
     }
@@ -1165,28 +1140,30 @@ mod tests {
         // Test exact boundary around 0 bytes and around DECOMPRESS_CHUNK_BYTES (16 KiB).
         let empty_gz = gzip_compress(b"");
         let one_gz = gzip_compress(b"a");
-        assert_eq!(decompress_http_body(&empty_gz, Some("gzip"), 0).unwrap(), b"");
+        assert_eq!(decompress_http_body_owned(empty_gz, Some("gzip"), 0).unwrap(), b"");
         assert_eq!(
-            decompress_http_body(&one_gz, Some("gzip"), 0).unwrap_err(),
+            decompress_http_body_owned(one_gz, Some("gzip"), 0).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 0 }
         );
 
         let empty_zl = zlib_compress(b"");
         let one_zl = zlib_compress(b"a");
-        assert_eq!(decompress_http_body(&empty_zl, Some("deflate"), 0).unwrap(), b"");
+        assert_eq!(decompress_http_body_owned(empty_zl, Some("deflate"), 0).unwrap(), b"");
         assert_eq!(
-            decompress_http_body(&one_zl, Some("deflate"), 0).unwrap_err(),
+            decompress_http_body_owned(one_zl, Some("deflate"), 0).unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: 0 }
         );
 
         let exact_chunk = vec![b'k'; DECOMPRESS_CHUNK_BYTES];
         let chunk_gz = gzip_compress(&exact_chunk);
         assert_eq!(
-            decompress_http_body(&chunk_gz, Some("gzip"), DECOMPRESS_CHUNK_BYTES).unwrap(),
+            decompress_http_body_owned(chunk_gz.clone(), Some("gzip"), DECOMPRESS_CHUNK_BYTES)
+                .unwrap(),
             exact_chunk
         );
         assert_eq!(
-            decompress_http_body(&chunk_gz, Some("gzip"), DECOMPRESS_CHUNK_BYTES - 1).unwrap_err(),
+            decompress_http_body_owned(chunk_gz, Some("gzip"), DECOMPRESS_CHUNK_BYTES - 1)
+                .unwrap_err(),
             HttpBodyError::ResponseTooLarge { max_bytes: DECOMPRESS_CHUNK_BYTES - 1 }
         );
     }
@@ -1298,10 +1275,8 @@ mod tests {
             "<style>/* <meta charset=\"windows-1252\"> */</style>",
             "</head><body>Café — résumé</body></html>",
         );
-        let decoded_rawtext = decode_xml_or_text_bytes_with_content_type(
-            rawtext_decoys.as_bytes(),
-            Some("text/html"),
-        );
+        let decoded_rawtext =
+            decode_xml_or_text_owned(rawtext_decoys.as_bytes().to_vec(), Some("text/html"));
         assert!(decoded_rawtext.contains("Café — résumé"), "got: {decoded_rawtext}");
 
         // Real <meta charset=...> after <title>/<style> still takes effect.
@@ -1310,8 +1285,7 @@ mod tests {
                 .to_vec();
         after_title_html.push(0xE9);
         after_title_html.extend_from_slice(b"</body></html>");
-        let decoded_after_title =
-            decode_xml_or_text_bytes_with_content_type(&after_title_html, Some("text/html"));
+        let decoded_after_title = decode_xml_or_text_owned(after_title_html, Some("text/html"));
         assert!(decoded_after_title.contains("<body>Café</body>"), "got: {decoded_after_title}");
     }
 
@@ -1321,7 +1295,7 @@ mod tests {
         let json_payload = r#"{"a":"<meta charset='shift_jis'>","b":"<meta charset=windows-1252>","c":"Café — \"quoted\""}"#;
         for ct in [Some("application/json"), Some("text/json"), Some("application/ld+json"), None] {
             assert_eq!(
-                decode_xml_or_text_bytes_with_content_type(json_payload.as_bytes(), ct),
+                decode_xml_or_text_owned(json_payload.as_bytes().to_vec(), ct),
                 json_payload,
                 "failed for content_type={ct:?}"
             );
@@ -1335,7 +1309,7 @@ mod tests {
         );
         for ct in [Some("application/rss+xml"), Some("application/xml"), Some("text/xml"), None] {
             assert_eq!(
-                decode_xml_or_text_bytes_with_content_type(rss_payload.as_bytes(), ct),
+                decode_xml_or_text_owned(rss_payload.as_bytes().to_vec(), ct),
                 rss_payload,
                 "failed for content_type={ct:?}"
             );
@@ -1354,18 +1328,12 @@ mod tests {
         // 3. text/plain preserves leading indentation/newlines AND ignores <meta> / <?xml>.
         let plain_payload = "\n    indented text\n<meta charset='latin1'>\nCafé — plain";
         assert_eq!(
-            decode_xml_or_text_bytes_with_content_type(
-                plain_payload.as_bytes(),
-                Some("text/plain")
-            ),
+            decode_xml_or_text_owned(plain_payload.as_bytes().to_vec(), Some("text/plain")),
             plain_payload
         );
         let plain_xml_like = "  <?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\nCafé";
         assert_eq!(
-            decode_xml_or_text_bytes_with_content_type(
-                plain_xml_like.as_bytes(),
-                Some("text/plain")
-            ),
+            decode_xml_or_text_owned(plain_xml_like.as_bytes().to_vec(), Some("text/plain")),
             plain_xml_like
         );
     }
@@ -1375,8 +1343,8 @@ mod tests {
         // <?xml-stylesheet ...?> with "encoding" in href MUST NOT be corrupted.
         let stylesheet_xml = r#"<?xml-stylesheet type="text/xsl" href="/static/encoding.xsl" media="screen"?><rss><title>Café</title></rss>"#;
         assert_eq!(
-            decode_xml_or_text_bytes_with_content_type(
-                stylesheet_xml.as_bytes(),
+            decode_xml_or_text_owned(
+                stylesheet_xml.as_bytes().to_vec(),
                 Some("application/rss+xml")
             ),
             stylesheet_xml
@@ -1390,7 +1358,7 @@ mod tests {
         spaced_xml.push(0xE9);
         spaced_xml.extend_from_slice(b"</rss>");
         assert_eq!(
-            decode_xml_or_text_bytes_with_content_type(&spaced_xml, Some("application/xml")),
+            decode_xml_or_text_owned(spaced_xml, Some("application/xml")),
             r#"<?xml version="1.0" encoding = "UTF-8" standalone="yes"?><rss>Café</rss>"#
         );
 
@@ -1426,8 +1394,8 @@ mod tests {
         // End-to-end UTF-8 HTML with decoy title param and empty preceding charset param.
         let html = "<!doctype html><html><body>Café — résumé</body></html>";
         assert_eq!(
-            decode_xml_or_text_bytes_with_content_type(
-                html.as_bytes(),
+            decode_xml_or_text_owned(
+                html.as_bytes().to_vec(),
                 Some(
                     r#"text/html; title="why charset=iso-8859-1 fails"; charset=""; charset=utf-8"#
                 )
@@ -1473,8 +1441,8 @@ mod tests {
         // 1. Shift_JIS via HTTP Content-Type header (no XML prolog, no HTML meta).
         let (sjis_bytes, _, had_errors) = SHIFT_JIS.encode("日本語フィード・テスト");
         assert!(!had_errors);
-        let decoded_sjis = decode_xml_or_text_bytes_with_content_type(
-            &sjis_bytes,
+        let decoded_sjis = decode_xml_or_text_owned(
+            sjis_bytes.to_vec(),
             Some("text/plain; charset=\"Shift_JIS\""),
         );
         assert_eq!(decoded_sjis, "日本語フィード・テスト");
@@ -1484,8 +1452,8 @@ mod tests {
             r#"<?xml version="1.0" encoding="Shift_JIS"?><rss><title>日本語</title></rss>"#,
         );
         assert!(!had_errors);
-        let decoded_xml_wins = decode_xml_or_text_bytes_with_content_type(
-            &sjis_xml,
+        let decoded_xml_wins = decode_xml_or_text_owned(
+            sjis_xml.to_vec(),
             Some("application/xml; charset=ISO-8859-1"),
         );
         assert_eq!(
@@ -1498,27 +1466,22 @@ mod tests {
             r#"<!doctype html><html><head><meta charset="utf-8"></head><body>日本語</body></html>"#,
         );
         assert!(!had_errors);
-        let decoded_ct_wins = decode_xml_or_text_bytes_with_content_type(
-            &sjis_html,
-            Some("text/html; charset=shift_jis"),
-        );
+        let decoded_ct_wins =
+            decode_xml_or_text_owned(sjis_html.to_vec(), Some("text/html; charset=shift_jis"));
         assert!(decoded_ct_wins.contains("<body>日本語</body>"), "got: {decoded_ct_wins}");
 
         // 4. BOM takes precedence over conflicting HTTP Content-Type charset.
         let mut utf8_bom_bytes = vec![0xEF, 0xBB, 0xBF];
         utf8_bom_bytes.extend_from_slice("Café — BOM wins".as_bytes());
         assert_eq!(
-            decode_xml_or_text_bytes_with_content_type(
-                &utf8_bom_bytes,
-                Some("text/plain; charset=ISO-8859-1")
-            ),
+            decode_xml_or_text_owned(utf8_bom_bytes, Some("text/plain; charset=ISO-8859-1")),
             "Café — BOM wins"
         );
 
         // 5. Single-quoted Content-Type charset, trailing params, and decoy x-charset param.
         assert_eq!(
-            decode_xml_or_text_bytes_with_content_type(
-                b"Caf\xE9 \x97 News",
+            decode_xml_or_text_owned(
+                b"Caf\xE9 \x97 News".to_vec(),
                 Some("text/plain; x-charset=utf-8; charset='windows-1252'; format=flowed")
             ),
             "Café — News"
@@ -1528,8 +1491,8 @@ mod tests {
         //    is remapped to UTF-8 rather than decoded as UTF-16 garbage.
         let mislabeled_xml =
             r#"<?xml version="1.0" encoding="utf-16"?><rss><title>Café</title></rss>"#;
-        let decoded_mislabeled = decode_xml_or_text_bytes_with_content_type(
-            mislabeled_xml.as_bytes(),
+        let decoded_mislabeled = decode_xml_or_text_owned(
+            mislabeled_xml.as_bytes().to_vec(),
             Some("application/xml; charset=utf-16"),
         );
         assert_eq!(
@@ -1547,8 +1510,8 @@ mod tests {
 
         // 8. Combined gzip + Content-Type charset decode helper.
         let gzipped_sjis = gzip_compress(&sjis_bytes);
-        let decoded_combined = decode_http_text_body(
-            &gzipped_sjis,
+        let decoded_combined = decode_http_text_body_owned(
+            gzipped_sjis,
             Some("gzip"),
             Some("text/plain; charset=Shift_JIS"),
             1024,
@@ -1562,7 +1525,7 @@ mod tests {
             b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><rss><title>Caf\xE9</title></rss>";
         for ct in ["application/octet-stream", "text/rss", "application/rss", "application/atom"] {
             assert_eq!(
-                decode_xml_or_text_bytes_with_content_type(latin1_rss, Some(ct)),
+                decode_xml_or_text_owned(latin1_rss.to_vec(), Some(ct)),
                 r#"<?xml version="1.0" encoding="UTF-8"?><rss><title>Café</title></rss>"#,
                 "expected XML prolog decode for {ct}"
             );

@@ -2,7 +2,8 @@ use crate::{
     boards::{HN_WEB_HOST, is_valid_hn_item_id},
     domain::EntryKind,
     identity_norm::{
-        extract_spotify_web_entity_and_id, is_wikipedia_host, normalize_identifier_scheme,
+        extract_spotify_web_entity_and_id, is_musicbrainz_host, is_spotify_host, is_wikipedia_host,
+        normalize_identifier_scheme, parse_spotify_uri_entity_and_id,
     },
     media_urls::{
         is_arxiv_host, is_valid_youtube_channel_id, is_valid_youtube_video_id, is_youtube_host,
@@ -141,7 +142,7 @@ fn is_allowed_host_for_scheme(scheme: &str, host: &str) -> bool {
     match scheme {
         "wikipedia" => is_wikipedia_host(host),
         "bandcamp" => host == "bandcamp.com" || host.ends_with(".bandcamp.com"),
-        "spotify" => matches!(host, "open.spotify.com" | "play.spotify.com"),
+        "spotify" => is_spotify_host(Some(host)),
         "youtube_music" => host == "music.youtube.com",
         "youtube" => is_youtube_host(Some(host)),
         "imdb" => matches!(host, "imdb.com" | "www.imdb.com" | "m.imdb.com"),
@@ -160,7 +161,7 @@ fn is_allowed_host_for_scheme(scheme: &str, host: &str) -> bool {
         "arxiv" => is_arxiv_host(Some(host)),
         "wikidata" => matches!(host, "wikidata.org" | "www.wikidata.org"),
         "musicbrainz_release" | "musicbrainz_artist" | "musicbrainz_recording" | "musicbrainz" => {
-            matches!(host, "musicbrainz.org" | "www.musicbrainz.org")
+            is_musicbrainz_host(Some(host))
         }
         "apple_music" => matches!(host, "music.apple.com" | "itunes.apple.com"),
         "tidal" => matches!(host, "tidal.com" | "listen.tidal.com" | "www.tidal.com"),
@@ -277,21 +278,10 @@ const fn musicbrainz_prefix_for_kind(kind: Option<EntryKind>) -> Option<&'static
 }
 
 fn format_spotify_external_url(v: &str, kind: Option<EntryKind>) -> Option<String> {
-    if let Some(rest) = v.strip_prefix("spotify:") {
-        let parts: Vec<&str> = rest.split(':').filter(|s| !s.is_empty()).collect();
-        if parts.len() >= 4
-            && parts[0].eq_ignore_ascii_case("user")
-            && parts[2].eq_ignore_ascii_case("playlist")
-            && is_safe_bare_identifier(parts[3])
-        {
-            return Some(format!("https://open.spotify.com/playlist/{}", parts[3]));
-        }
-        return (parts.len() >= 2
-            && is_safe_bare_identifier(parts[0])
-            && is_safe_bare_identifier(parts[1]))
-        .then(|| {
-            format!("https://open.spotify.com/{}/{}", parts[0].to_ascii_lowercase(), parts[1])
-        });
+    if v.starts_with("spotify:") {
+        let (entity, id) = parse_spotify_uri_entity_and_id(v)?;
+        return (is_safe_bare_identifier(&entity) && is_safe_bare_identifier(&id))
+            .then(|| format!("https://open.spotify.com/{entity}/{id}"));
     }
     if let Some((entity, id)) = extract_spotify_web_entity_and_id(v) {
         return Some(format!("https://open.spotify.com/{entity}/{id}"));

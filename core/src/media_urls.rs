@@ -6,9 +6,9 @@ use url::Url;
 use crate::{
     html::{
         dom::{parse_html_document, walk_elements},
-        policy::META_CLEAN_CONTENT_TAGS,
+        policy::{META_CLEAN_CONTENT_TAGS, resolve_thumbnail_from_img_attrs},
     },
-    url_guard::{parse_public_url, resolve_article_image_url},
+    url_guard::{has_ascii_control_byte, parse_public_url},
 };
 
 #[must_use]
@@ -142,7 +142,7 @@ fn is_youtube_web_host(host: Option<&str>) -> bool {
 /// Returns `true` for privacy-enhanced `YouTube` embed hosts (`youtube-nocookie.com` and
 /// `www.youtube-nocookie.com`).
 #[must_use]
-pub fn is_youtube_nocookie_host(host: Option<&str>) -> bool {
+fn is_youtube_nocookie_host(host: Option<&str>) -> bool {
     host.is_some_and(|raw| {
         let trimmed = raw.trim_end_matches('.');
         trimmed.eq_ignore_ascii_case("youtube-nocookie.com")
@@ -429,7 +429,7 @@ pub fn canonicalize_youtube_web_url(raw_url: &str) -> String {
     format!("https://www.youtube.com{path}{query_suffix}")
 }
 
-pub fn youtube_feed_url_for_channel_id(channel_id: &str) -> Result<Url> {
+pub(crate) fn youtube_feed_url_for_channel_id(channel_id: &str) -> Result<Url> {
     parse_public_url(&format!("https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"))
 }
 
@@ -508,7 +508,102 @@ pub fn is_direct_video_url(url: &Url) -> bool {
     })
 }
 
-const MAX_IMG_TAG_SCAN_BYTES: usize = 4_096;
+const MAX_IMG_SRC_URL_BYTES: usize = 4_096;
+
+const EMOJI_IMAGE_URL_MARKERS: [&str; 5] = [
+    "/images/core/emoji/",
+    "/wp-includes/images/smilies/",
+    "/wpcom-smileys/",
+    "twemoji.maxcdn.com/",
+    "/twemoji/",
+];
+
+const TRACKING_IMAGE_URL_MARKERS: [&str; 5] =
+    ["feeds.feedburner.com/~", "/spacer.gif", "/blank.gif", "/1x1.gif", "/pixel.gif"];
+
+pub(crate) fn has_disallowed_image_scheme(candidate: &str) -> bool {
+    let lower = candidate.to_ascii_lowercase();
+    lower.starts_with("data:")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("blob:")
+}
+
+pub(crate) fn is_tracking_image_url(raw_url: &str) -> bool {
+    let full_lower = raw_url.to_ascii_lowercase();
+    TRACKING_IMAGE_URL_MARKERS.iter().any(|marker| full_lower.contains(marker))
+}
+
+/// Returns `true` when `raw_url` points to a known WordPress/Twemoji inline emoji asset.
+#[must_use]
+pub fn is_emoji_image_url(raw_url: &str) -> bool {
+    let lower = raw_url.to_ascii_lowercase();
+    EMOJI_IMAGE_URL_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+/// Returns `true` when `raw_url` points to an icon, vector graphic, emoji asset, or tracking pixel
+/// that should not be used as an article thumbnail.
+#[must_use]
+pub fn is_non_thumbnail_url(raw_url: &str) -> bool {
+    let path_part =
+        raw_url.split('#').next().unwrap_or(raw_url).split('?').next().unwrap_or(raw_url);
+    if Path::new(path_part).extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("svg")
+            || ext.eq_ignore_ascii_case("svgz")
+            || ext.eq_ignore_ascii_case("ico")
+    }) {
+        return true;
+    }
+    is_emoji_image_url(raw_url) || is_tracking_image_url(raw_url)
+}
+
+/// Resolves and validates a candidate thumbnail image URL against an optional `base_url`,
+/// rejecting SSRF targets, non-HTTP(S) schemes, embedded credentials, non-canonical IPv4 literals,
+/// emojis, tracking pixels, and `.svg`/`.ico` assets.
+#[must_use]
+pub(crate) fn resolve_and_validate_thumbnail_url(
+    raw: &str,
+    base_url: Option<&Url>,
+) -> Option<String> {
+    let candidate = raw.trim();
+    if candidate.is_empty()
+        || has_ascii_control_byte(candidate)
+        || has_disallowed_image_scheme(candidate)
+    {
+        return None;
+    }
+    let parsed = if candidate.starts_with("//") {
+        let base = base_url?;
+        if !matches!(base.scheme(), "http" | "https") {
+            return None;
+        }
+        let abs = format!("{}:{candidate}", base.scheme());
+        parse_public_url(&abs).ok()?
+    } else {
+        match Url::parse(candidate) {
+            Ok(_) => parse_public_url(candidate).ok()?,
+            Err(url::ParseError::RelativeUrlWithoutBase) => {
+                let joined = base_url?.join(candidate).ok()?;
+                parse_public_url(joined.as_str()).ok()?
+            }
+            Err(_) => return None,
+        }
+    };
+    if is_non_thumbnail_url(parsed.as_str()) {
+        return None;
+    }
+    Some(parsed.into())
+}
+
+/// Resolves an article `<img src>` URL against an optional `base_url`, unescaping `&amp;` and
+/// enforcing full public-URL SSRF validation alongside emoji, tracking-pixel, and `.svg`/`.ico`
+/// filtering.
+#[must_use]
+pub fn resolve_article_image_url(raw_url: &str, base_url: Option<&str>) -> Option<String> {
+    let candidate = raw_url.trim().replace("&amp;", "&");
+    let parsed_base = base_url.and_then(|b| Url::parse(b.trim()).ok());
+    resolve_and_validate_thumbnail_url(&candidate, parsed_base.as_ref())
+}
 
 fn contains_ascii_img_tag_hint(html: &str) -> bool {
     let bytes = html.as_bytes();
@@ -525,7 +620,11 @@ fn contains_ascii_img_tag_hint(html: &str) -> bool {
     false
 }
 
-fn scan_html_img_srcs(html: &str, mut on_src: impl FnMut(&str) -> bool) {
+fn scan_html_article_images(
+    html: &str,
+    base_url: Option<&Url>,
+    mut on_url: impl FnMut(String) -> bool,
+) {
     if !contains_ascii_img_tag_hint(html) {
         return;
     }
@@ -534,43 +633,61 @@ fn scan_html_img_srcs(html: &str, mut on_src: impl FnMut(&str) -> bool) {
         if el.tag == "img"
             && let Some(raw_src) = el.attr("src")
             && !raw_src.is_empty()
-            && raw_src.len() <= MAX_IMG_TAG_SCAN_BYTES
+            && raw_src.len() <= MAX_IMG_SRC_URL_BYTES
+            && let Some(resolved) = resolve_thumbnail_from_img_attrs(
+                Some(raw_src),
+                el.attr("width"),
+                el.attr("height"),
+                el.attr("class"),
+                el.attr("alt"),
+                base_url,
+            )
         {
-            return on_src(raw_src);
+            return on_url(resolved);
         }
         true
     });
 }
 
-/// Extracts the first resolved article thumbnail image URL from raw HTML in guaranteed linear time.
+/// Scans HTML for the first valid raster `<img src="...">` URL (resolving relative URLs against
+/// `base_url`), enforcing public-URL SSRF validation and skipping tracking pixels (`<= 32px`),
+/// inline emojis, footnote icons, `.svg`/`.ico` images, and non-prose subtrees.
 #[must_use]
-pub fn extract_first_image_url_from_html(html: &str, base_url: Option<&str>) -> Option<String> {
+pub(crate) fn extract_first_image_url_with_base(
+    html: &str,
+    base_url: Option<&Url>,
+) -> Option<String> {
     if html.trim().is_empty() {
         return None;
     }
     let mut found = None;
-    scan_html_img_srcs(html, |raw_src| {
-        if let Some(resolved) = resolve_article_image_url(raw_src, base_url) {
-            found = Some(resolved);
-            return false;
-        }
-        true
+    scan_html_article_images(html, base_url, |resolved| {
+        found = Some(resolved);
+        false
     });
     found
 }
 
-/// Extracts all distinct resolved article image URLs from raw HTML in document order in linear time.
+/// Extracts the first resolved, SSRF-validated article thumbnail image URL from raw HTML in
+/// guaranteed linear time.
+#[must_use]
+pub fn extract_first_image_url_from_html(html: &str, base_url: Option<&str>) -> Option<String> {
+    let parsed_base = base_url.and_then(|b| Url::parse(b.trim()).ok());
+    extract_first_image_url_with_base(html, parsed_base.as_ref())
+}
+
+/// Extracts all distinct resolved, SSRF-validated article image URLs from raw HTML in document
+/// order in linear time.
 #[must_use]
 pub fn extract_all_image_urls_from_html(html: &str, base_url: Option<&str>) -> Vec<String> {
     if html.trim().is_empty() {
         return Vec::new();
     }
+    let parsed_base = base_url.and_then(|b| Url::parse(b.trim()).ok());
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    scan_html_img_srcs(html, |raw_src| {
-        if let Some(resolved) = resolve_article_image_url(raw_src, base_url)
-            && seen.insert(resolved.clone())
-        {
+    scan_html_article_images(html, parsed_base.as_ref(), |resolved| {
+        if seen.insert(resolved.clone()) {
             out.push(resolved);
         }
         true
@@ -795,6 +912,102 @@ mod tests {
                 true
             ),
             None
+        );
+    }
+
+    #[test]
+    fn test_article_image_extraction_enforces_ssrf_and_skips_tracking_pixels_and_emojis() {
+        assert!(is_emoji_image_url("https://s.w.org/images/core/emoji/15/72x72/1f600.png"));
+        assert!(is_emoji_image_url(
+            "https://example.com/wp-includes/images/smilies/icon_smile.gif"
+        ));
+        assert!(is_non_thumbnail_url("https://example.com/icon.svg?v=2"));
+        assert_eq!(
+            resolve_article_image_url("/b.jpg", Some("https://example.com/post/")).as_deref(),
+            Some("https://example.com/b.jpg")
+        );
+        assert_eq!(
+            resolve_article_image_url("https://example.com/a.jpg?x=1&amp;y=2", None).as_deref(),
+            Some("https://example.com/a.jpg?x=1&y=2")
+        );
+
+        // SSRF targets (loopback, private, link-local, CGNAT, Tailnet, credentialed, non-canonical
+        // IPv4, disallowed ports, and protocol-relative private hosts) must all be rejected.
+        for bad in [
+            "http://127.0.0.1/secret.png",
+            "http://localhost/secret.png",
+            "http://192.168.1.5/cam.jpg",
+            "http://10.0.0.1/internal.png",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.64.0.1/tailnet.png",
+            "http://[::1]/secret.png",
+            "http://[fe80::1]/linklocal.png",
+            "http://[fd00::1]/ula.png",
+            "http://[::ffff:127.0.0.1]/mapped.png",
+            "https://nas.local/avatar.png",
+            "https://svc.internal/avatar.png",
+            "https://roche.tail1234.ts.net/avatar.png",
+            "https://user:pass@example.com/img.png",
+            "http://0x5db8d822/img.png",
+            "//127.0.0.1/secret.png",
+            "//0x5db8d822/img.png",
+            "https://example.com:6379/img.png",
+            "javascript:alert(1)",
+            "data:image/png;base64,AAAA",
+        ] {
+            assert_eq!(
+                resolve_article_image_url(bad, Some("https://example.com/post/")),
+                None,
+                "resolve_article_image_url must reject {bad}"
+            );
+        }
+        // Relative image against a private base_url must also be rejected.
+        assert_eq!(
+            resolve_article_image_url("/internal.png", Some("http://127.0.0.1/post/")),
+            None
+        );
+
+        let html = concat!(
+            r#"<img src="http://127.0.0.1/ssrf.png">"#,
+            r#"<img src="http://169.254.169.254/latest/meta-data">"#,
+            r#"<img src="http://100.64.0.42/cgnat.png">"#,
+            r#"<img src="https://user:pass@example.com/cred.png">"#,
+            r#"<img src="https://example.com/pixel.png" width="1" height="1">"#,
+            r#"<img src="https://example.com/small.png" width="32px">"#,
+            r#"<img class="wp-smiley" src="https://example.com/smile.png">"#,
+            r#"<img class="emoji" src="https://example.com/wave.png">"#,
+            r#"<img alt="↩" src="https://example.com/backarrow.png">"#,
+            r#"<img src="https://example.com/vector.svg">"#,
+            r#"<img src="/hero-1.png" width="640" height="480">"#,
+            r#"<img src="gallery/hero-2.webp">"#,
+        );
+        assert_eq!(
+            extract_first_image_url_from_html(html, Some("https://example.com/posts/1/"))
+                .as_deref(),
+            Some("https://example.com/hero-1.png")
+        );
+        assert_eq!(
+            extract_all_image_urls_from_html(html, Some("https://example.com/posts/1/")),
+            vec![
+                "https://example.com/hero-1.png",
+                "https://example.com/posts/1/gallery/hero-2.webp"
+            ]
+        );
+        assert_eq!(
+            extract_all_image_urls_from_html(
+                r#"<img src="/secret.png">"#,
+                Some("https://box.tail1234.ts.net/post/")
+            ),
+            Vec::<String>::new()
+        );
+        // Quoted `>` inside attributes must not truncate `<img>` parsing.
+        assert_eq!(
+            extract_first_image_url_from_html(
+                r#"<img alt="a > b" src="https://example.com/hero.jpg">"#,
+                None,
+            )
+            .as_deref(),
+            Some("https://example.com/hero.jpg")
         );
     }
 }

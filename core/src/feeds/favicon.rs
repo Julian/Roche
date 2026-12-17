@@ -1,17 +1,287 @@
 use std::collections::HashSet;
 
-use url::Url;
+use url::{Host, Url};
 
 use crate::{
     html::{
         dom::{DomElement, DomNode, parse_html_document},
         policy::META_CLEAN_CONTENT_TAGS,
     },
-    url_guard::{is_svg_favicon_url, parse_public_url, resolve_and_validate_favicon_url},
+    media_urls::{has_disallowed_image_scheme, is_emoji_image_url, is_tracking_image_url},
+    url_guard::{
+        MAX_SYNC_URL_LEN, bracket_ipv6_host, clean_display_host, has_ascii_control_byte,
+        parse_public_url, validate_public_host,
+    },
 };
 
+const FAVICON_TRACKING_PATH_MARKERS: [&str; 7] =
+    ["/1x1.", "/1x1/", "/spacer.", "/blank.gif", "/blank.png", "/pixel.gif", "/pixel.png"];
+
+const FEED_PROXY_HOSTS: [&str; 22] = [
+    "feeds.feedburner.com",
+    "feeds2.feedburner.com",
+    "feedproxy.google.com",
+    "feedburner.google.com",
+    "feeds.megaphone.fm",
+    "feeds.simplecast.com",
+    "feeds.transistor.fm",
+    "anchor.fm",
+    "feeds.acast.com",
+    "rss.acast.com",
+    "feeds.buzzsprout.com",
+    "rss.buzzsprout.com",
+    "feeds.captivate.fm",
+    "feeds.libsyn.com",
+    "feeds.fireside.fm",
+    "feeds.redcircle.com",
+    "feeds.soundcloud.com",
+    "feeds.podbean.com",
+    "feed.podbean.com",
+    "feeds.spreaker.com",
+    "rss.art19.com",
+    "omnycontent.com",
+];
+
+/// Builds `{scheme}://{host}{:port}/apple-touch-icon.png` for a valid HTTP(S) URL.
+#[must_use]
+pub fn resolve_origin_favicon_url(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str().filter(|h| !h.is_empty())?;
+    let port_part = parsed.port().map_or_else(String::new, |p| format!(":{p}"));
+    Some(format!("{scheme}://{host}{port_part}/apple-touch-icon.png"))
+}
+
+/// Resolves a `DuckDuckGo` fallback favicon URL for public non-IP domain names, blocking private,
+/// local, tailnet, non-HTTP(S), and raw IP hosts so internal hostnames are never leaked.
+#[must_use]
+pub fn resolve_fallback_favicon_url(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let Host::Domain(domain) = parsed.host()? else {
+        return None;
+    };
+    validate_public_host(&Host::Domain(domain)).ok()?;
+    let clean = clean_display_host(domain)?;
+    Some(format!("https://icons.duckduckgo.com/ip3/{clean}.ico"))
+}
+
+/// Returns `true` when `url`'s path ends with `.svg` or `.svgz` (ASCII case-insensitive),
+/// ignoring any query string or fragment.
+#[must_use]
+pub fn is_svg_favicon_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let path_part = Url::parse(trimmed).map_or_else(
+        |_| {
+            trimmed
+                .split('#')
+                .next()
+                .unwrap_or(trimmed)
+                .split('?')
+                .next()
+                .unwrap_or(trimmed)
+                .to_owned()
+        },
+        |parsed| parsed.path().to_owned(),
+    );
+    std::path::Path::new(&path_part)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg") || ext.eq_ignore_ascii_case("svgz"))
+}
+
+/// Returns `true` when `host` is a known third-party feed-hosting or feed-proxy domain.
+///
+/// Examples include `FeedBurner`, Megaphone, Simplecast, Transistor, Anchor, Acast, and Buzzsprout,
+/// whose origin favicon represents the hosting platform rather than the publisher.
+#[must_use]
+pub fn is_feed_proxy_host(host: &str) -> bool {
+    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
+    normalized == "feedburner.com"
+        || normalized.ends_with(".feedburner.com")
+        || normalized.ends_with(".omnycontent.com")
+        || FEED_PROXY_HOSTS.contains(&normalized.as_str())
+}
+
+fn is_favicon_noise_url(parsed: &Url) -> bool {
+    let full = parsed.as_str();
+    if is_emoji_image_url(full) || is_tracking_image_url(full) {
+        return true;
+    }
+    if full.to_ascii_lowercase().contains("twemoji") {
+        return true;
+    }
+    let path_lower = parsed.path().to_ascii_lowercase();
+    FAVICON_TRACKING_PATH_MARKERS.iter().any(|marker| path_lower.contains(marker))
+}
+
+/// Resolves and validates a candidate favicon/feed-icon URL against an optional `base_url`.
+///
+/// Enforces [`parse_public_url`] (SSRF-safe HTTP(S), allowed ports, no private/loopback/tailnet
+/// targets or embedded credentials) and sync length limits, blocks emoji and tracking-pixel
+/// assets, and allows `.ico`, `.png`, `.webp`, `.jpg`, `.jpeg`, `.gif`, `.avif`, `.svg`, and
+/// extensionless CDN icon URLs.
+#[must_use]
+pub fn resolve_and_validate_favicon_url(raw: &str, base_url: Option<&str>) -> Option<String> {
+    let candidate = raw.trim();
+    if candidate.is_empty()
+        || has_ascii_control_byte(candidate)
+        || has_disallowed_image_scheme(candidate)
+    {
+        return None;
+    }
+    let parsed = if candidate.starts_with("//") {
+        let base = Url::parse(base_url?.trim()).ok()?;
+        if !matches!(base.scheme(), "http" | "https") {
+            return None;
+        }
+        let abs = format!("{}:{candidate}", base.scheme());
+        parse_public_url(&abs).ok()?
+    } else {
+        match Url::parse(candidate) {
+            Ok(_) => parse_public_url(candidate).ok()?,
+            Err(url::ParseError::RelativeUrlWithoutBase) => {
+                let base = parse_public_url(base_url?.trim()).ok()?;
+                let joined = base.join(candidate).ok()?;
+                parse_public_url(joined.as_str()).ok()?
+            }
+            Err(_) => return None,
+        }
+    };
+    if parsed.as_str().len() > MAX_SYNC_URL_LEN || is_favicon_noise_url(&parsed) {
+        return None;
+    }
+    Some(parsed.into())
+}
+
+fn url_is_feed_proxy(url: &Url) -> bool {
+    url.host_str().is_some_and(is_feed_proxy_host)
+}
+
+/// Upgrades a public default-port `http://` URL (`http://host/...` or `http://host:80/...`) to
+/// `https://host/...`.
+///
+/// Returns `None` if `raw` is not a valid public URL, is already `https://`, or specifies a
+/// non-default port such as `:8080`.
+#[must_use]
+pub fn upgrade_http_default_port_to_https(raw: &str) -> Option<String> {
+    let mut parsed = parse_public_url(raw).ok()?;
+    if parsed.scheme() != "http" {
+        return None;
+    }
+    if parsed.port().is_some_and(|p| p != 80) {
+        return None;
+    }
+    let _ = parsed.set_port(None);
+    parsed.set_scheme("https").ok()?;
+    Some(parsed.into())
+}
+
+fn build_origin_for_favicon(parsed: &Url, https_only: bool) -> Option<String> {
+    let host = parsed.host_str().filter(|h| !h.is_empty())?;
+    let host_lower = bracket_ipv6_host(host).to_ascii_lowercase();
+    let port = parsed.port();
+    let (scheme, effective_port) = match parsed.scheme() {
+        "https" => ("https", port),
+        "http" if !https_only => ("http", port),
+        "http" if port.is_none() || port == Some(80) => ("https", None),
+        _ => return None,
+    };
+    Some(effective_port.map_or_else(
+        || format!("{scheme}://{host_lower}"),
+        |p| format!("{scheme}://{host_lower}:{p}"),
+    ))
+}
+
+fn non_empty_trimmed(opt: Option<&str>) -> Option<&str> {
+    opt.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Builds a clean, deduplicated, ordered list of public favicon URLs for a feed or item:
+/// 1. Validated `stored_icon_url` (skipped if `https_only` & `http://`, or `!allow_svg` & SVG).
+/// 2. Primary site origin candidates (`{origin}/favicon.ico`, `{origin}/apple-touch-icon.png`),
+///    preferring the first non-proxy public URL from `site_url`, `item_url`, then `feed_url`
+///    (upgrading default-port `http://` to `https://` when `https_only` is `true`).
+/// 3. `DuckDuckGo` fallback `https://icons.duckduckgo.com/ip3/{clean_host}.ico` for distinct
+///    non-proxy public domain hosts (falling back to a proxy host only when no non-proxy host
+///    exists).
+#[must_use]
+pub fn resolve_favicon_candidates(
+    stored_icon_url: Option<&str>,
+    site_url: Option<&str>,
+    feed_url: Option<&str>,
+    item_url: Option<&str>,
+    https_only: bool,
+    allow_svg: bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_unique = |candidate: String| {
+        if seen.insert(candidate.clone()) {
+            out.push(candidate);
+        }
+    };
+
+    let base_hint = non_empty_trimmed(site_url)
+        .or_else(|| non_empty_trimmed(feed_url))
+        .or_else(|| non_empty_trimmed(item_url));
+    if let Some(raw_stored) = non_empty_trimmed(stored_icon_url)
+        && let Some(valid) = resolve_and_validate_favicon_url(raw_stored, base_hint)
+    {
+        let scheme_ok = !https_only || valid.starts_with("https://");
+        let format_ok = allow_svg || !is_svg_favicon_url(&valid);
+        if scheme_ok && format_ok {
+            push_unique(valid);
+        }
+    }
+
+    let parsed_sources: Vec<Url> = [site_url, item_url, feed_url]
+        .into_iter()
+        .flatten()
+        .filter_map(|raw| parse_public_url(raw).ok())
+        .collect();
+
+    let primary_origin = parsed_sources
+        .iter()
+        .filter(|u| !url_is_feed_proxy(u))
+        .find_map(|u| build_origin_for_favicon(u, https_only))
+        .or_else(|| parsed_sources.iter().find_map(|u| build_origin_for_favicon(u, https_only)));
+    if let Some(origin) = primary_origin {
+        push_unique(format!("{origin}/favicon.ico"));
+        push_unique(format!("{origin}/apple-touch-icon.png"));
+    }
+
+    let mut added_non_proxy_ddg = false;
+    for src in parsed_sources.iter().filter(|u| !url_is_feed_proxy(u)) {
+        if let Some(ddg) = resolve_fallback_favicon_url(src.as_str()) {
+            added_non_proxy_ddg = true;
+            push_unique(ddg);
+        }
+    }
+    if !added_non_proxy_ddg {
+        for src in &parsed_sources {
+            if let Some(ddg) = resolve_fallback_favicon_url(src.as_str()) {
+                push_unique(ddg);
+                break;
+            }
+        }
+    }
+
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FaviconKind {
+enum FaviconKind {
     LinkAppleTouch,
     LinkIcon,
     LinkFluid,
@@ -19,7 +289,7 @@ pub enum FaviconKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeclaredIconSize {
+enum DeclaredIconSize {
     Square(u32),
     Any,
     Unspecified,
@@ -27,13 +297,13 @@ pub enum DeclaredIconSize {
 }
 
 #[derive(Debug, Clone)]
-pub struct RawFaviconCandidate {
-    pub url: String,
-    pub kind: FaviconKind,
-    pub declared_size: DeclaredIconSize,
-    pub is_svg: bool,
-    pub format_rank: u8,
-    pub doc_order: usize,
+pub(super) struct RawFaviconCandidate {
+    url: String,
+    kind: FaviconKind,
+    declared_size: DeclaredIconSize,
+    is_svg: bool,
+    format_rank: u8,
+    doc_order: usize,
 }
 
 impl RawFaviconCandidate {
@@ -136,7 +406,7 @@ fn parse_declared_icon_size(raw: Option<&str>) -> DeclaredIconSize {
 /// Resolves an HTML `<base href="...">` against `current_base` while enforcing [`parse_public_url`]
 /// so malicious/private/non-canonical base URLs cannot hijack relative link resolution.
 #[must_use]
-pub fn resolve_public_base_href(raw: &str, current_base: Option<&Url>) -> Option<Url> {
+pub(super) fn resolve_public_base_href(raw: &str, current_base: Option<&Url>) -> Option<Url> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -172,7 +442,7 @@ fn raster_format_rank(url: &str, mime_essence: &str) -> u8 {
     }
 }
 
-pub fn collect_link_favicon_candidate(
+pub(super) fn collect_link_favicon_candidate(
     el: &DomElement,
     base: Option<&Url>,
     doc_order: usize,
@@ -222,7 +492,7 @@ pub fn collect_link_favicon_candidate(
     });
 }
 
-pub fn collect_meta_favicon_candidate(
+pub(super) fn collect_meta_favicon_candidate(
     el: &DomElement,
     base: Option<&Url>,
     doc_order: usize,
@@ -253,7 +523,7 @@ pub fn collect_meta_favicon_candidate(
     });
 }
 
-pub fn rank_favicon_candidates(mut candidates: Vec<RawFaviconCandidate>) -> Vec<String> {
+pub(super) fn rank_favicon_candidates(mut candidates: Vec<RawFaviconCandidate>) -> Vec<String> {
     candidates.sort_by_key(RawFaviconCandidate::sort_key);
     let mut seen = HashSet::with_capacity(candidates.len());
     let mut out = Vec::with_capacity(candidates.len());
@@ -345,16 +615,6 @@ pub fn extract_html_favicon_urls(html: &str, page_url: &str) -> Vec<String> {
     rank_favicon_candidates(state.candidates)
 }
 
-/// Returns the single highest-ranked valid public favicon URL declared in `html`.
-#[must_use]
-pub fn pick_best_html_favicon_url(html: &str, page_url: &str) -> Option<String> {
-    extract_html_favicon_urls(html, page_url).into_iter().next()
-}
-
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
-}
-
 fn starts_with_ascii_ci(haystack: &[u8], prefix: &[u8]) -> bool {
     haystack.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
@@ -375,10 +635,10 @@ fn skip_leading_xml_prolog_and_comments(bytes: &[u8]) -> Option<&[u8]> {
     loop {
         rest = trim_leading_ascii_ws(rest);
         if let Some(after_comment) = rest.strip_prefix(b"<!--") {
-            let end = find_subslice(after_comment, b"-->")?;
+            let end = memchr::memmem::find(after_comment, b"-->")?;
             rest = &after_comment[end + 3..];
         } else if let Some(after_pi) = rest.strip_prefix(b"<?") {
-            let end = find_subslice(after_pi, b"?>")?;
+            let end = memchr::memmem::find(after_pi, b"?>")?;
             rest = &after_pi[end + 2..];
         } else {
             return Some(rest);
@@ -545,10 +805,6 @@ mod tests {
                 "https://blog.example.com/brand.svg",
             ]
         );
-        assert_eq!(
-            pick_best_html_favicon_url(html, "https://blog.example.com/posts/hello").as_deref(),
-            Some("https://blog.example.com/apple-180.png")
-        );
     }
 
     #[test]
@@ -670,5 +926,295 @@ mod tests {
         assert!(!is_valid_favicon_response(Some("image/x-icon"), &zero_image_ico, false));
         assert!(!is_valid_favicon_response(Some("application/octet-stream"), fake_bmp_text, false));
         assert!(!is_valid_favicon_response(Some("image/bmp"), fake_bmp_text, false));
+    }
+
+    #[test]
+    fn test_origin_fallback_svg_and_feed_proxy_detection() {
+        let messy = "https://www.ArsTechnica.com:8443/2026/04/my article [draft]|v2?q=a b#s";
+        assert_eq!(
+            resolve_origin_favicon_url(messy).as_deref(),
+            Some("https://www.arstechnica.com:8443/apple-touch-icon.png")
+        );
+        assert_eq!(
+            resolve_fallback_favicon_url(messy).as_deref(),
+            Some("https://icons.duckduckgo.com/ip3/arstechnica.com.ico")
+        );
+        assert_eq!(resolve_fallback_favicon_url("https://93.184.216.34/feed.xml"), None);
+        assert_eq!(resolve_fallback_favicon_url("https://roche.tail1234.ts.net/feed.xml"), None);
+        assert_eq!(resolve_fallback_favicon_url("localpdf://tax-return-2025.pdf"), None);
+        assert_eq!(resolve_fallback_favicon_url("ftp://example.com/file"), None);
+        assert_eq!(resolve_fallback_favicon_url("mailto:user@example.com"), None);
+        assert_eq!(resolve_fallback_favicon_url("https://example.com../rss.xml"), None);
+
+        assert!(is_svg_favicon_url("https://example.com/favicon.svg"));
+        assert!(is_svg_favicon_url("https://example.com/icon.SVG?v=2#top"));
+        assert!(is_svg_favicon_url("https://example.com/icon.svgz"));
+        assert!(is_svg_favicon_url("/static/mark.svg?rev=3"));
+        assert!(!is_svg_favicon_url("https://example.svg"));
+        assert!(!is_svg_favicon_url("https://example.com/favicon.png"));
+        assert!(!is_svg_favicon_url("https://example.com/favicon.ico"));
+
+        // Feed proxy hosts
+        for proxy in [
+            "feeds.feedburner.com",
+            "FEEDS2.FEEDBURNER.COM.",
+            "feedproxy.google.com",
+            "feeds.megaphone.fm",
+            "feeds.simplecast.com",
+            "feeds.transistor.fm",
+            "anchor.fm",
+            "feeds.acast.com",
+            "feeds.buzzsprout.com",
+            "feeds.captivate.fm",
+            "feeds.libsyn.com",
+            "feeds.fireside.fm",
+            "feeds.redcircle.com",
+            "feeds.soundcloud.com",
+            "feeds.podbean.com",
+            "feeds.spreaker.com",
+        ] {
+            assert!(is_feed_proxy_host(proxy), "expected proxy host: {proxy}");
+        }
+        assert!(!is_feed_proxy_host("blog.example.com"));
+        assert!(!is_feed_proxy_host("rss.arxiv.org"));
+        assert!(!is_feed_proxy_host("feeds.npr.org"));
+    }
+
+    #[test]
+    fn test_resolve_and_validate_favicon_url_accepts_valid_and_rejects_ssrf() {
+        // Valid favicon formats including .ico, .svg, raster, relative, and protocol-relative
+        assert_eq!(
+            resolve_and_validate_favicon_url("https://example.com/favicon.ico", None).as_deref(),
+            Some("https://example.com/favicon.ico")
+        );
+        assert_eq!(
+            resolve_and_validate_favicon_url("https://example.com/logo.svg?v=1", None).as_deref(),
+            Some("https://example.com/logo.svg?v=1")
+        );
+        assert_eq!(
+            resolve_and_validate_favicon_url(
+                "/assets/icon.png",
+                Some("https://blog.example.com/post")
+            )
+            .as_deref(),
+            Some("https://blog.example.com/assets/icon.png")
+        );
+        assert_eq!(
+            resolve_and_validate_favicon_url(
+                "//cdn.example.com/icon.webp",
+                Some("https://blog.example.com/")
+            )
+            .as_deref(),
+            Some("https://cdn.example.com/icon.webp")
+        );
+        assert_eq!(
+            resolve_and_validate_favicon_url(
+                "https://yt3.googleusercontent.com/ytc/avatar=s900",
+                None
+            )
+            .as_deref(),
+            Some("https://yt3.googleusercontent.com/ytc/avatar=s900")
+        );
+
+        // SSRF, parser-differential, disallowed schemes, emoji, and tracking pixels rejected
+        for bad in [
+            "",
+            "   ",
+            "data:image/png;base64,iVBORw0KGgo=",
+            "javascript:alert(1)",
+            "http://127.0.0.1/favicon.ico",
+            "http://192.168.1.5/favicon.ico",
+            "https://roche.tail1234.ts.net/favicon.ico",
+            "https://user:pass@example.com/favicon.ico",
+            "http://0x5db8d822/favicon.ico",
+            "https://example.com\\@127.0.0.1/favicon.ico",
+            "https://example.com:6379/favicon.ico",
+            "https://s.w.org/images/core/emoji/15/72x72/1f600.png",
+            "https://twemoji.maxcdn.com/v/latest/72x72/1f600.png",
+            "https://cdn.jsdelivr.net/gh/twitter/twemoji@14/assets/svg/1f600.svg",
+            "https://example.com/img/1x1.png",
+            "https://example.com/spacer.gif",
+            "https://feeds.feedburner.com/~r/blog/~4/abc",
+        ] {
+            assert_eq!(
+                resolve_and_validate_favicon_url(bad, Some("https://example.com/")),
+                None,
+                "expected favicon rejection for {bad}"
+            );
+        }
+        assert_eq!(
+            resolve_and_validate_favicon_url(
+                "//0x5db8d822/favicon.ico",
+                Some("https://example.com/")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn test_resolve_favicon_candidates_ordering_proxy_https_and_svg_flags() {
+        // 1. Proxy feed URL prefers site_url / item_url and omits feedburner DDG fallback
+        let cands = resolve_favicon_candidates(
+            Some("https://stratechery.com/wp-content/icon.png"),
+            Some("https://stratechery.com/"),
+            Some("https://feeds.feedburner.com/stratechery"),
+            Some("https://stratechery.com/2026/post"),
+            true,
+            true,
+        );
+        assert_eq!(
+            cands,
+            vec![
+                "https://stratechery.com/wp-content/icon.png",
+                "https://stratechery.com/favicon.ico",
+                "https://stratechery.com/apple-touch-icon.png",
+                "https://icons.duckduckgo.com/ip3/stratechery.com.ico",
+            ]
+        );
+
+        // 2. https_only skips HTTP stored icon & upgrades default-port HTTP site origin to HTTPS
+        let https_only = resolve_favicon_candidates(
+            Some("http://legacy.example.com/icon.png"),
+            Some("http://legacy.example.com/blog"),
+            None,
+            None,
+            true,
+            true,
+        );
+        assert_eq!(
+            https_only,
+            vec![
+                "https://legacy.example.com/favicon.ico",
+                "https://legacy.example.com/apple-touch-icon.png",
+                "https://icons.duckduckgo.com/ip3/legacy.example.com.ico",
+            ]
+        );
+
+        // 3. allow_svg=false skips SVG stored icon; allow_svg=true keeps it first
+        let no_svg = resolve_favicon_candidates(
+            Some("https://rust-lang.org/favicon.svg"),
+            Some("https://www.rust-lang.org/"),
+            None,
+            None,
+            true,
+            false,
+        );
+        assert_eq!(
+            no_svg,
+            vec![
+                "https://www.rust-lang.org/favicon.ico",
+                "https://www.rust-lang.org/apple-touch-icon.png",
+                "https://icons.duckduckgo.com/ip3/rust-lang.org.ico",
+            ]
+        );
+        let with_svg = resolve_favicon_candidates(
+            Some("https://rust-lang.org/favicon.svg"),
+            Some("https://www.rust-lang.org/"),
+            None,
+            None,
+            true,
+            true,
+        );
+        assert_eq!(with_svg[0], "https://rust-lang.org/favicon.svg");
+
+        // 4. Distinct non-proxy hosts (e.g. arxiv.org item + rss.arxiv.org feed) include both DDG fallbacks
+        let arxiv = resolve_favicon_candidates(
+            None,
+            None,
+            Some("https://rss.arxiv.org/rss/cs.AI"),
+            Some("https://arxiv.org/abs/2501.00001"),
+            true,
+            true,
+        );
+        assert_eq!(
+            arxiv,
+            vec![
+                "https://arxiv.org/favicon.ico",
+                "https://arxiv.org/apple-touch-icon.png",
+                "https://icons.duckduckgo.com/ip3/arxiv.org.ico",
+                "https://icons.duckduckgo.com/ip3/rss.arxiv.org.ico",
+            ]
+        );
+
+        // 5. Proxy-only feed with no site_url or item_url falls back to proxy origin + DDG
+        let proxy_only = resolve_favicon_candidates(
+            None,
+            None,
+            Some("https://feeds.simplecast.com/show123"),
+            None,
+            true,
+            true,
+        );
+        assert_eq!(
+            proxy_only,
+            vec![
+                "https://feeds.simplecast.com/favicon.ico",
+                "https://feeds.simplecast.com/apple-touch-icon.png",
+                "https://icons.duckduckgo.com/ip3/feeds.simplecast.com.ico",
+            ]
+        );
+
+        // 6. Private/local URLs produce empty list
+        assert_eq!(
+            resolve_favicon_candidates(
+                Some("http://127.0.0.1/icon.ico"),
+                Some("http://192.168.1.1/"),
+                Some("https://node.tail1234.ts.net/rss.xml"),
+                Some("localpdf://doc-1"),
+                false,
+                true,
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn test_favicon_upgrade_https_and_candidate_edge_cases() {
+        assert_eq!(
+            upgrade_http_default_port_to_https("http://example.com/favicon.ico").as_deref(),
+            Some("https://example.com/favicon.ico")
+        );
+        assert_eq!(
+            upgrade_http_default_port_to_https("http://example.com:80/icon.png?v=1").as_deref(),
+            Some("https://example.com/icon.png?v=1")
+        );
+        assert_eq!(upgrade_http_default_port_to_https("https://example.com/favicon.ico"), None);
+        assert_eq!(upgrade_http_default_port_to_https("http://example.com:8080/favicon.ico"), None);
+        assert_eq!(upgrade_http_default_port_to_https("http://127.0.0.1/favicon.ico"), None);
+
+        // Blank site_url does not shadow feed_url for relative stored_icon_url resolution
+        let blank_site = resolve_favicon_candidates(
+            Some("/brand.png"),
+            Some("   "),
+            Some("https://blog.example.com/rss.xml"),
+            None,
+            true,
+            true,
+        );
+        assert_eq!(blank_site[0], "https://blog.example.com/brand.png");
+
+        // Explicit https://host:80 preserves port 80 instead of stripping it
+        let https_port80 = resolve_favicon_candidates(
+            None,
+            Some("https://weird.example.com:80/"),
+            None,
+            None,
+            true,
+            true,
+        );
+        assert_eq!(https_port80[0], "https://weird.example.com:80/favicon.ico");
+
+        // http://host:8080 with https_only=true falls through to subsequent https:// non-proxy source
+        let fallthrough = resolve_favicon_candidates(
+            None,
+            Some("http://legacy.example.com:8080/"),
+            Some("https://modern.example.com/feed.xml"),
+            None,
+            true,
+            true,
+        );
+        assert_eq!(fallthrough[0], "https://modern.example.com/favicon.ico");
+        assert_eq!(fallthrough[1], "https://modern.example.com/apple-touch-icon.png");
     }
 }

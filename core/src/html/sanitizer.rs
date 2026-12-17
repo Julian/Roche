@@ -9,7 +9,7 @@ use super::{
     policy::{
         META_CLEAN_CONTENT_TAGS, MathMlAttrFilter, PLAIN_TEXT_SKIP_TAGS, PROSE_CLEAN_CONTENT_TAGS,
         configure_safe_mathml, filter_mathml_layout_attr, normalize_prose_id,
-        resolve_public_canonical_url, resolve_thumbnail_from_img_attrs,
+        resolve_public_canonical_url,
     },
     semantic,
 };
@@ -21,11 +21,10 @@ use crate::{
     feeds::youtube_html::{extract_json_duration_fallbacks, parse_meta_duration_secs},
     html_escape::push_escaped_html,
     math::{normalize_plain_text, normalize_title_text},
-    media_urls::is_youtube_any_host,
-    url_guard::{
-        decode_percent_utf8, resolve_and_validate_thumbnail_url, sanitize_public_http_href,
-        validate_public_url,
+    media_urls::{
+        extract_first_image_url_with_base, is_youtube_any_host, resolve_and_validate_thumbnail_url,
     },
+    url_guard::{decode_percent_utf8, sanitize_public_http_href, validate_public_url},
 };
 
 pub const MAX_SUMMARY_CHARS: usize = 320;
@@ -219,14 +218,19 @@ impl HtmlSanitizer {
         dom::extract_plain_text(&nodes, &PLAIN_TEXT_SKIP_TAGS)
     }
 
-    /// Converts raw HTML into a single-line plain-text excerpt of at most `max_chars` characters.
+    /// Converts raw HTML into a single-line plain-text excerpt of at most `max_chars` characters
+    /// in a single `html5ever` fragment parse, skipping `<script>`, `<style>`, `<noscript>`,
+    /// `<template>`, `<svg>`, `MathML` annotations, and other non-prose containers.
     #[must_use]
     pub fn plain_text_excerpt(html_or_text: &str, max_chars: usize) -> String {
         if html_or_text.trim().is_empty() || max_chars == 0 {
             return String::new();
         }
-        let cleaned = Self::clean(html_or_text);
-        Self::plain_text_excerpt_from_clean(&cleaned, max_chars)
+        if !html_or_text.contains('<') && !html_or_text.contains('&') {
+            return Self::plain_text_truncate(html_or_text, max_chars);
+        }
+        let nodes = dom::parse_html_fragment(html_or_text);
+        dom::extract_plain_text_excerpt_skipping(&nodes, max_chars, &PLAIN_TEXT_SKIP_TAGS)
     }
 
     /// Converts HTML or math/generic-bearing text into a single-line plain-text excerpt of at most
@@ -484,28 +488,7 @@ impl HtmlSanitizer {
     /// `<script>` / `<style>` / `<noscript>` / `<template>` / `<svg>` / `<math>` subtrees.
     #[must_use]
     pub fn extract_first_image_url_with_base(html: &str, base_url: Option<&Url>) -> Option<String> {
-        if !html.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"<img")) {
-            return None;
-        }
-        let doc = dom::parse_html_document(html);
-        let mut found = None;
-        dom::walk_elements(&doc.nodes, &META_CLEAN_CONTENT_TAGS, &mut |el| {
-            if el.tag == "img"
-                && let Some(url) = resolve_thumbnail_from_img_attrs(
-                    el.attr("src"),
-                    el.attr("width"),
-                    el.attr("height"),
-                    el.attr("class"),
-                    el.attr("alt"),
-                    base_url,
-                )
-            {
-                found = Some(url);
-                return false;
-            }
-            true
-        });
-        found
+        extract_first_image_url_with_base(html, base_url)
     }
 
     #[must_use]
@@ -1040,6 +1023,20 @@ mod tests {
             "<html><body><p>First line<br>Second line</p></body></html>",
         );
         assert_eq!(snap.summary.as_deref(), Some("First line Second line"));
+
+        // Single-pass plain_text_excerpt must strip all non-prose containers and MathML annotations.
+        let unsafe_html = concat!(
+            "<head><title>Hidden Title</title><style>.x{color:red}</style></head>",
+            "<script>evil()</script><noscript>NoJS</noscript><template>Tpl</template>",
+            "<svg><text>SvgIcon</text></svg><iframe src='https://evil.example'>IfBody</iframe>",
+            "<textarea>Draft</textarea>",
+            r#"<p>Keep <math><semantics><mrow><mi>x</mi></mrow><annotation encoding="application/x-tex">x_tex</annotation><annotation-xml encoding="text/html"><b>injected</b></annotation-xml></semantics></math> here.</p>"#,
+        );
+        assert_eq!(HtmlSanitizer::plain_text_excerpt(unsafe_html, 320), "Keep x here.");
+        assert_eq!(
+            HtmlSanitizer::plain_text_excerpt("  Plain   text\nline  ", 320),
+            "Plain text line"
+        );
     }
 
     #[test]

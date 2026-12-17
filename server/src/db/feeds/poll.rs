@@ -331,7 +331,7 @@ impl FeedRepo<'_> {
         let new_feed_thumb = batch
             .feed_thumbnail_url
             .as_deref()
-            .and_then(|raw| roche_core::url_guard::resolve_and_validate_favicon_url(raw, None));
+            .and_then(|raw| roche_core::feeds::resolve_and_validate_favicon_url(raw, None));
 
         let existing_meta: Option<ExistingFeedPollMeta> = sqlx::query_as(
             "SELECT fs.feed_url, fs.site_url, fs.source_type, fs.feed_title,

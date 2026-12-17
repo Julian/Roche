@@ -16,7 +16,9 @@ use super::{
         PROSE_CLEAN_CONTENT_TAGS, is_block_tag, is_void_tag, resolve_thumbnail_from_img_attrs,
     },
 };
-use crate::{media_urls::is_valid_youtube_video_id, url_guard::resolve_and_validate_thumbnail_url};
+use crate::media_urls::{
+    is_valid_youtube_video_id, is_youtube_any_host, resolve_and_validate_thumbnail_url,
+};
 
 /// Typographic styling flags lifted from stylesheet rules, semantic classes, or inline `style`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -763,16 +765,8 @@ fn recognize_video_iframe_url(
     title: Option<String>,
 ) -> Option<RecognizedVideoEmbed> {
     let parsed = parse_embed_iframe_url(raw_src, base_url)?;
-    let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
 
-    if matches!(
-        host.as_str(),
-        "youtube.com"
-            | "www.youtube.com"
-            | "m.youtube.com"
-            | "youtube-nocookie.com"
-            | "www.youtube-nocookie.com"
-    ) {
+    if is_youtube_any_host(parsed.host_str()) {
         let mut segments = parsed.path_segments()?;
         let prefix = segments.next()?;
         let candidate = segments.next()?;
@@ -789,7 +783,10 @@ fn recognize_video_iframe_url(
                 title,
             });
         }
-    } else if host == "player.vimeo.com" {
+    } else if parsed
+        .host_str()
+        .is_some_and(|h| h.trim_end_matches('.').eq_ignore_ascii_case("player.vimeo.com"))
+    {
         let mut segments = parsed.path_segments()?;
         let prefix = segments.next()?;
         let candidate = segments.next()?;

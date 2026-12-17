@@ -13,15 +13,15 @@ use super::{
     },
 };
 use crate::{
-    media_urls,
-    url_guard::{parse_public_url, resolve_and_validate_thumbnail_url},
+    media_urls::{self, resolve_and_validate_thumbnail_url},
+    url_guard::parse_public_url,
 };
 
 const MAX_RELATIVE_TIME_UNITS: i64 = 100_000;
 const MAX_YT_API_KEY_LEN: usize = 256;
 const MAX_YT_CLIENT_VERSION_LEN: usize = 64;
 const MAX_YT_CONTINUATION_LEN: usize = 4_096;
-pub const DEFAULT_YOUTUBE_CLIENT_VERSION: &str = "2.20260101.00.00";
+const DEFAULT_YOUTUBE_CLIENT_VERSION: &str = "2.20260101.00.00";
 
 /// Validates a `YouTube` `InnerTube` API key (`^[A-Za-z0-9_-]{1,256}$`).
 #[must_use]
@@ -213,7 +213,7 @@ pub fn parse_youtube_browse_continuation_with_options(
 /// Parses a `YouTube` badge clock duration such as `"13:39"`, `"1:02:05"`, or `"45"` into whole
 /// seconds, ignoring non-numeric labels like `"SHORTS"`, `"LIVE"`, or `"UPCOMING"`.
 #[must_use]
-pub fn parse_clock_duration_secs(raw: &str) -> Option<i64> {
+fn parse_clock_duration_secs(raw: &str) -> Option<i64> {
     parse_clock_duration_parts(raw, false).map(|(secs, _)| secs).filter(|&total| total > 0)
 }
 

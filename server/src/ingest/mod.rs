@@ -34,7 +34,7 @@ use crate::{
     },
     db::{Db, DbError, Feed, FeedRepo, PollBatch, PollItemCandidate},
     domain::{ContentType, FeedType, MediaType},
-    feeds::{ArxivParser, RssParser, YouTubeParser, is_placeholder_feed_title},
+    feeds::{ParsedFeedBatch, is_placeholder_feed_title, parse_feed_xml},
     media::{MediaStore, ytdlp::DynVideoDownloader},
     util::{
         media_urls::{
@@ -1381,202 +1381,210 @@ impl FeedIngester {
         Self::parse_feed_content_for_url(feed_type, content, None, false)
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn parse_feed_content_for_url(
         feed_type: FeedType,
         content: &str,
         feed_url: Option<&Url>,
         include_shorts: bool,
     ) -> Result<PollBatch> {
-        match feed_type {
+        let batch = parse_feed_xml(content, feed_url, feed_type)?;
+        Ok(match batch.resolved_feed_type {
             FeedType::Rss | FeedType::Podcast => {
-                let is_podcast_feed = feed_type == FeedType::Podcast;
-                let (rss_feed, items) =
-                    RssParser::parse_with_options(content, feed_url, is_podcast_feed)?;
-                let parsed_items = items
-                    .into_iter()
-                    .filter_map(|item| {
-                        let mut podcast_meta = item.podcast_episode_meta();
-                        let raw_url = item.link?;
-                        let url = crate::util::media_urls::canonical_arxiv_abstract_url(&raw_url)
-                            .unwrap_or(raw_url);
-                        let url_ct = classify_url(&url);
-                        let content_type = if is_podcast_feed && item.audio_url.is_some() {
-                            ContentType::Audio
-                        } else if is_podcast_feed && item.video_url.is_some() {
-                            ContentType::Video
-                        } else {
-                            url_ct
-                        };
-                        let audio_url = item.audio_url.map(String::from).or_else(|| {
-                            (content_type == ContentType::Audio).then(|| url.as_str().to_owned())
-                        });
-                        let video_url = item.video_url.map(String::from);
-                        if podcast_meta.video_url.is_none() {
-                            podcast_meta.video_url.clone_from(&video_url);
-                        }
-                        let podcast_meta = (!podcast_meta.is_empty()).then_some(podcast_meta);
-                        let duration = (audio_url.is_some() || video_url.is_some())
-                            .then_some(item.duration)
-                            .flatten();
-                        let clean_desc = if item.description.trim().is_empty() {
-                            String::new()
-                        } else {
-                            HtmlSanitizer::clean_with_base(&item.description, Some(&url))
-                        };
-                        let content_html = item
-                            .content_html
-                            .as_deref()
-                            .map(|raw| {
-                                if raw == item.description {
-                                    clean_desc.clone()
-                                } else {
-                                    HtmlSanitizer::clean_with_base(raw, Some(&url))
-                                }
-                            })
-                            .filter(|h| !h.trim().is_empty())
-                            .or_else(|| Some(clean_desc.clone()));
-                        let thumbnail_url = item
-                            .thumbnail_url
-                            .or_else(|| {
-                                item.content_html
-                                    .as_deref()
-                                    .or(Some(item.description.as_str()))
-                                    .and_then(|raw| {
-                                        HtmlSanitizer::extract_first_image_url_with_base(
-                                            raw,
-                                            Some(&url),
-                                        )
-                                    })
-                            })
-                            .or_else(|| youtube_thumbnail_url(&url));
-                        let summary = HtmlSanitizer::plain_text_excerpt_from_clean(
-                            &clean_desc,
-                            MAX_SUMMARY_CHARS,
-                        );
-                        Some(PollItemCandidate {
-                            title: item.title,
-                            url,
-                            guid: item.guid,
-                            creators: item.authors,
-                            published_at: item.pub_date,
-                            summary,
-                            content_html,
-                            thumbnail_url,
-                            audio_url,
-                            video_url,
-                            duration,
-                            podcast_meta,
-                            content_type,
-                        })
-                    })
-                    .take(MAX_ITEMS_PER_POLL)
-                    .collect();
-                Ok(PollBatch {
-                    title: Some(rss_feed.title),
-                    description: Some(HtmlSanitizer::plain_text_truncate(
-                        &rss_feed.description,
-                        MAX_SUMMARY_CHARS,
-                    )),
-                    language: Some(rss_feed.language),
-                    site_url: rss_feed.site_url.map(String::from),
-                    feed_thumbnail_url: rss_feed.feed_thumbnail_url,
-                    items: parsed_items,
-                })
+                let is_podcast_feed = batch.resolved_feed_type == FeedType::Podcast;
+                Self::map_rss_or_podcast_batch(batch, is_podcast_feed)
             }
-            FeedType::Youtube => {
-                let yt_feed = YouTubeParser::parse(content)?;
-                let site_url = yt_feed.site_url.map(String::from).or_else(|| {
-                    feed_url
-                        .and_then(|u| {
-                            crate::util::media_urls::extract_youtube_channel_id(u.as_str())
-                        })
-                        .map(|cid| format!("https://www.youtube.com/channel/{cid}"))
+            FeedType::Youtube => Self::map_youtube_batch(batch, feed_url, include_shorts),
+            FeedType::Arxiv => Self::map_arxiv_batch(batch),
+        })
+    }
+
+    fn map_rss_or_podcast_batch(batch: ParsedFeedBatch, is_podcast_feed: bool) -> PollBatch {
+        let episode_fallback_thumb = batch.episode_fallback_thumbnail_url;
+        let parsed_items = batch
+            .items
+            .into_iter()
+            .filter_map(|item| {
+                let mut podcast_meta = item.podcast_episode_meta();
+                let resolved_item_thumb =
+                    item.effective_thumbnail_url(episode_fallback_thumb.as_deref());
+                let raw_url = item.url?;
+                let url = crate::util::media_urls::canonical_arxiv_abstract_url(&raw_url)
+                    .unwrap_or(raw_url);
+                let url_ct = classify_url(&url);
+                let content_type = if is_podcast_feed && item.audio_url.is_some() {
+                    ContentType::Audio
+                } else if is_podcast_feed && item.video_url.is_some() {
+                    ContentType::Video
+                } else {
+                    url_ct
+                };
+                let audio_url = item.audio_url.map(String::from).or_else(|| {
+                    (content_type == ContentType::Audio).then(|| url.as_str().to_owned())
                 });
-                let parsed_items = yt_feed
-                    .items
-                    .into_iter()
-                    .filter(|video| include_shorts || !video.is_short)
-                    .take(MAX_ITEMS_PER_POLL)
-                    .map(|video| {
-                        let clean_desc =
-                            HtmlSanitizer::format_plain_text_description_html(&video.description);
-                        let summary = HtmlSanitizer::plain_text_excerpt_from_clean(
-                            &clean_desc,
-                            MAX_SUMMARY_CHARS,
-                        );
-                        let thumbnail_url =
-                            video.thumbnail_url.or_else(|| youtube_thumbnail_url(&video.watch_url));
-                        PollItemCandidate {
-                            title: video.title,
-                            url: video.watch_url,
-                            guid: None,
-                            creators: video.author.into_iter().collect(),
-                            published_at: video.published_at,
-                            content_html: (!clean_desc.is_empty()).then_some(clean_desc),
-                            thumbnail_url,
-                            audio_url: None,
-                            video_url: None,
-                            duration: None,
-                            podcast_meta: None,
-                            summary,
-                            content_type: ContentType::Video,
+                let video_url = item.video_url.map(String::from);
+                if podcast_meta.video_url.is_none() {
+                    podcast_meta.video_url.clone_from(&video_url);
+                }
+                let podcast_meta = (!podcast_meta.is_empty()).then_some(podcast_meta);
+                let duration = (audio_url.is_some() || video_url.is_some())
+                    .then_some(item.duration_secs)
+                    .flatten();
+                let clean_desc = if item.description.trim().is_empty() {
+                    String::new()
+                } else {
+                    HtmlSanitizer::clean_with_base(&item.description, Some(&url))
+                };
+                let content_html = item
+                    .content_html
+                    .as_deref()
+                    .map(|raw| {
+                        if raw == item.description {
+                            clean_desc.clone()
+                        } else {
+                            HtmlSanitizer::clean_with_base(raw, Some(&url))
                         }
                     })
-                    .collect();
-                Ok(PollBatch {
-                    title: Some(yt_feed.channel_title),
-                    description: None,
-                    language: None,
-                    site_url,
-                    feed_thumbnail_url: None,
-                    items: parsed_items,
-                })
-            }
-            FeedType::Arxiv => {
-                let arxiv_feed = ArxivParser::parse_with_base(content, feed_url)?;
-                let site_url = arxiv_feed
-                    .site_url
-                    .map(String::from)
-                    .or_else(|| Some("https://arxiv.org/".to_owned()));
-                let parsed_items = arxiv_feed
-                    .items
-                    .into_iter()
-                    .filter_map(|paper| {
-                        let url = paper.abstract_url?;
-                        let content_html =
-                            HtmlSanitizer::format_plain_text_paragraphs_html(&paper.summary);
-                        let summary = HtmlSanitizer::plain_text_truncate(
-                            &roche_core::math::normalize_plain_text(&paper.summary),
-                            MAX_SUMMARY_CHARS,
-                        );
-                        Some(PollItemCandidate {
-                            title: paper.title,
-                            url,
-                            guid: None,
-                            creators: paper.authors,
-                            published_at: paper.published_at,
-                            content_html,
-                            thumbnail_url: None,
-                            audio_url: None,
-                            video_url: None,
-                            duration: None,
-                            podcast_meta: None,
-                            summary,
-                            content_type: ContentType::Paper,
-                        })
+                    .filter(|h| !h.trim().is_empty())
+                    .or_else(|| Some(clean_desc.clone()));
+                let thumbnail_url = resolved_item_thumb
+                    .or_else(|| {
+                        item.content_html.as_deref().or(Some(item.description.as_str())).and_then(
+                            |raw| HtmlSanitizer::extract_first_image_url_with_base(raw, Some(&url)),
+                        )
                     })
-                    .take(MAX_ITEMS_PER_POLL)
-                    .collect();
-                Ok(PollBatch {
-                    title: Some(arxiv_feed.title),
-                    description: None,
-                    language: None,
-                    site_url,
-                    feed_thumbnail_url: None,
-                    items: parsed_items,
+                    .or_else(|| youtube_thumbnail_url(&url));
+                let summary =
+                    HtmlSanitizer::plain_text_excerpt_from_clean(&clean_desc, MAX_SUMMARY_CHARS);
+                Some(PollItemCandidate {
+                    title: item.title,
+                    url,
+                    guid: item.guid,
+                    creators: item.authors,
+                    published_at: item.published_at,
+                    summary,
+                    content_html,
+                    thumbnail_url,
+                    audio_url,
+                    video_url,
+                    duration,
+                    podcast_meta,
+                    content_type,
                 })
-            }
+            })
+            .take(MAX_ITEMS_PER_POLL)
+            .collect();
+        PollBatch {
+            title: Some(batch.title.unwrap_or_default()),
+            description: Some(HtmlSanitizer::plain_text_truncate(
+                batch.description.as_deref().unwrap_or(""),
+                MAX_SUMMARY_CHARS,
+            )),
+            language: Some(batch.language.unwrap_or_default()),
+            site_url: batch.site_url.map(String::from),
+            feed_thumbnail_url: batch.feed_thumbnail_url,
+            items: parsed_items,
+        }
+    }
+
+    fn map_youtube_batch(
+        batch: ParsedFeedBatch,
+        feed_url: Option<&Url>,
+        include_shorts: bool,
+    ) -> PollBatch {
+        let site_url = batch.site_url.map(String::from).or_else(|| {
+            feed_url
+                .and_then(|u| crate::util::media_urls::extract_youtube_channel_id(u.as_str()))
+                .map(|cid| format!("https://www.youtube.com/channel/{cid}"))
+        });
+        let channel_author_fallback =
+            batch.title.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+        let parsed_items = batch
+            .items
+            .into_iter()
+            .filter(|video| include_shorts || !video.is_short)
+            .filter_map(|video| {
+                let watch_url = video.url?;
+                let clean_desc = if video.is_youtube_plain_description {
+                    HtmlSanitizer::format_strict_plain_text_description_html(&video.description)
+                } else if let Some(ref raw_content) = video.content_html {
+                    HtmlSanitizer::format_plain_text_description_html(raw_content)
+                } else {
+                    HtmlSanitizer::format_plain_text_description_html(&video.description)
+                };
+                let summary =
+                    HtmlSanitizer::plain_text_excerpt_from_clean(&clean_desc, MAX_SUMMARY_CHARS);
+                let thumbnail_url =
+                    video.thumbnail_url.or_else(|| youtube_thumbnail_url(&watch_url));
+                let creators = if video.authors.is_empty() {
+                    channel_author_fallback.clone().into_iter().collect()
+                } else {
+                    video.authors
+                };
+                Some(PollItemCandidate {
+                    title: video.title,
+                    url: watch_url,
+                    guid: None,
+                    creators,
+                    published_at: video.published_at,
+                    content_html: (!clean_desc.is_empty()).then_some(clean_desc),
+                    thumbnail_url,
+                    audio_url: None,
+                    video_url: None,
+                    duration: None,
+                    podcast_meta: None,
+                    summary,
+                    content_type: ContentType::Video,
+                })
+            })
+            .take(MAX_ITEMS_PER_POLL)
+            .collect();
+        PollBatch {
+            title: Some(batch.title.unwrap_or_default()),
+            description: None,
+            language: None,
+            site_url,
+            feed_thumbnail_url: None,
+            items: parsed_items,
+        }
+    }
+
+    fn map_arxiv_batch(batch: ParsedFeedBatch) -> PollBatch {
+        let site_url =
+            batch.site_url.map(String::from).or_else(|| Some("https://arxiv.org/".to_owned()));
+        let parsed_items = batch
+            .items
+            .into_iter()
+            .filter_map(|paper| {
+                let url = paper.url?;
+                let summary = HtmlSanitizer::plain_text_truncate(
+                    &roche_core::math::normalize_plain_text(&paper.description),
+                    MAX_SUMMARY_CHARS,
+                );
+                Some(PollItemCandidate {
+                    title: paper.title,
+                    url,
+                    guid: None,
+                    creators: paper.authors,
+                    published_at: paper.published_at,
+                    content_html: paper.content_html,
+                    thumbnail_url: None,
+                    audio_url: None,
+                    video_url: None,
+                    duration: None,
+                    podcast_meta: None,
+                    summary,
+                    content_type: ContentType::Paper,
+                })
+            })
+            .take(MAX_ITEMS_PER_POLL)
+            .collect();
+        PollBatch {
+            title: Some(batch.title.unwrap_or_default()),
+            description: None,
+            language: None,
+            site_url,
+            feed_thumbnail_url: None,
+            items: parsed_items,
         }
     }
 }
@@ -3241,5 +3249,34 @@ Second paragraph with a &lt; b.</summary>
     #[test]
     fn test_max_feed_bytes_ceiling_matches_large_podcast_feeds() {
         assert_eq!(MAX_FEED_BYTES, 50 * 1024 * 1024);
+    }
+
+    #[test]
+    fn test_parse_youtube_media_description_escapes_literal_html_tags() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"
+              xmlns:media="http://search.yahoo.com/mrss/"
+              xmlns="http://www.w3.org/2005/Atom">
+          <title>HTML Tutorial Channel</title>
+          <entry>
+            <yt:videoId>dQw4w9WgXcQ</yt:videoId>
+            <title>HTML Basics</title>
+            <link rel="alternate" href="https://www.youtube.com/watch?v=dQw4w9WgXcQ"/>
+            <media:group>
+              <media:description>Write &lt;p&gt;hello&lt;/p&gt; in Option&lt;P&gt;
+See https://example.com/docs</media:description>
+            </media:group>
+          </entry>
+        </feed>"#;
+        let batch = FeedIngester::parse_feed_content(FeedType::Youtube, xml).unwrap();
+        assert_eq!(batch.items.len(), 1);
+        let item = &batch.items[0];
+        assert_eq!(item.creators, vec!["HTML Tutorial Channel"]);
+        assert_eq!(
+            item.content_html.as_deref(),
+            Some(
+                "<p>Write &lt;p&gt;hello&lt;/p&gt; in Option&lt;P&gt;<br>See <a href=\"https://example.com/docs\" rel=\"noopener noreferrer\">https://example.com/docs</a></p>"
+            )
+        );
     }
 }

@@ -67,11 +67,6 @@ impl RankBoard {
     }
 
     #[must_use]
-    pub const fn bucket_count(&self) -> usize {
-        self.buckets.len()
-    }
-
-    #[must_use]
     pub fn len(&self) -> usize {
         self.buckets.iter().map(Vec::len).sum()
     }
