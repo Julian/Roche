@@ -5,6 +5,8 @@ import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.local.ComparisonEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.DiaryDao
+import com.grayvines.roche.data.local.InboxItemRow
+import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.SeedData
 import com.grayvines.roche.data.local.SyncDao
@@ -47,6 +49,9 @@ fun tailnetNetworkTierProvider(
 
 fun tailnetServerApi(transport: HttpTransport): RocheServerApi =
     RocheServerApi(vpnCheck = VpnTransportCheck { true }, transport = transport)
+
+internal suspend fun RocheDao.loadAllPreviewItemsForTest(): List<InboxItemRow> =
+    loadBulkPreviewItems(this, getAllFeeds())
 
 fun mockRepository(
     database: RocheDatabase,

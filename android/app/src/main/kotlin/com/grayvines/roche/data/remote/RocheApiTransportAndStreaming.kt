@@ -57,25 +57,6 @@ fun interface VpnTransportCheck {
 internal fun exceedsByteBudget(bytesWritten: Long, incoming: Long, maxBytes: Long): Boolean =
     maxBytes <= 0L || incoming > maxBytes - bytesWritten
 
-internal fun resolveNextRedirectHop(
-    effectiveRequest: HttpRequest,
-    statusCode: Int,
-    location: String?,
-    hop: Int,
-    maxRedirects: Int,
-): HttpRequest? =
-    if (hop >= maxRedirects || location == null) {
-        null
-    } else {
-        resolveRedirectUrl(effectiveRequest.url, location)?.let { nextUrl ->
-            buildRedirectedRequest(
-                currentRequest = effectiveRequest,
-                statusCode = statusCode,
-                nextUrl = nextUrl,
-            )
-        }
-    }
-
 internal fun openPartFileChannel(targetFile: File): Pair<File, FileChannel>? = runCatching {
     (targetFile.parentFile ?: targetFile.absoluteFile.parentFile)?.let { parent ->
         Files.createDirectories(parent.toPath())

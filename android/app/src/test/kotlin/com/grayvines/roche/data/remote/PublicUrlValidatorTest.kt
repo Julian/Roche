@@ -72,22 +72,20 @@ class PublicUrlValidatorTest {
         assertTrue(crossOriginRedirect.requirePublicIp)
         assertFalse(crossOriginRedirect.headers.containsKey("Authorization"))
         assertThrows(IOException::class.java) {
-            PublicUrlValidator.ensurePublicTarget(crossOriginRedirect.url)
+            validatePublicHttpTarget(crossOriginRedirect.url)
         }
     }
 
     @Test
     fun `server DNS check blocks local poisoning and public http upgrades when cleartext blocked`() {
         assertThrows(IOException::class.java) {
-            PublicUrlValidator.ensureResolvedServerTarget(
-                rawUrl = "https://roche",
-                resolveAddresses = { arrayOf(InetAddress.getByName("192.168.1.1")) },
-            )
+            ServerPinnedDns(resolveAddresses = { arrayOf(InetAddress.getByName("192.168.1.1")) })
+                .lookup("roche")
         }
         assertThrows(IOException::class.java) {
-            PublicUrlValidator.ensureResolvedServerTarget(
+            validateServerHttpTarget(
                 rawUrl = "http://100.64.0.9:8080/health",
-                resolveAddresses = { arrayOf(InetAddress.getByName("100.64.0.9")) },
+                isVpnActive = { true },
             )
         }
         assertThrows(IOException::class.java) {
@@ -119,13 +117,8 @@ class PublicUrlValidatorTest {
             assertFalse(isPublicInetAddress(addr), "Expected non-public IP: $ip")
             assertThrows(
                 IOException::class.java,
-                {
-                    PublicUrlValidator.ensurePublicTarget(
-                        rawUrl = "https://example.com/feed.xml",
-                        resolveAddresses = { arrayOf(addr) },
-                    )
-                },
-                "Expected ensurePublicTarget to block resolved IP: $ip",
+                { PublicPinnedDns(resolveAddresses = { arrayOf(addr) }).lookup("example.com") },
+                "Expected PublicPinnedDns to block resolved IP: $ip",
             )
         }
 

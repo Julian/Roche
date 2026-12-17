@@ -51,15 +51,19 @@ class SnapshotLoadPerformanceAndParityTest {
             seedParityEntries(dao)
 
             val feeds = dao.getAllFeeds()
-            val legacy = dao.getAllPreviewItems()
             val bulk = loadBulkPreviewItems(dao, feeds)
+            assertEquals(dao.countItems(), bulk.size)
+            assertEquals(
+                listOf("ep-pod", "art-multi", "saved-archived", "saved-want", "orphan-linked"),
+                bulk.map { it.id },
+            )
+            val sqlByIds = dao.getPreviewItemsByIds(bulk.map { it.id })
 
-            assertEquals(legacy.size, bulk.size)
-            assertEquals(legacy.map { it.id }, bulk.map { it.id })
+            assertEquals(sqlByIds.size, bulk.size)
 
-            val legacyById = legacy.associateBy { it.id }
+            val expectedById = sqlByIds.associateBy { it.id }
             val bulkById = bulk.associateBy { it.id }
-            for ((id, expected) in legacyById) {
+            for ((id, expected) in expectedById) {
                 val actual = requireNotNull(bulkById[id])
                 if (expected.entryKind == "podcast_episode") {
                     assertNull(actual.contentText)

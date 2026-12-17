@@ -24,6 +24,7 @@ import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
+import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
@@ -328,15 +329,16 @@ class DataSyncRemediationTest {
             val oldHlc = HlcTimestamp.create(1_700_000_000_000L, 0, "android-peer-1").encode()
             seedManualWantToReadItem(dao, itemId, itemUrl, nowIso, oldHlc)
 
-            // 2. Collection generator lifecycle + tombstone
-            val listId = catalog.createCustomList("Gen List")
-            catalog.setCollectionGeneratorEnabled(listId, enabled = true)
-            assertNotNull(dao.getCollectionGenerator(listId))
-            assertTrue(catalog.removeCollectionGenerator(listId))
-            assertNull(dao.getCollectionGenerator(listId))
-            val localGenTomb = dao.getTombstone(TOMBSTONE_ENTITY_COLLECTION_GENERATOR, listId)
-            assertNotNull(localGenTomb)
-            assertTrue(localGenTomb!!.isLocalDirty)
+            // 2. Collection generator lifecycle + tombstone (via real deleteCustomList path)
+            val deletedListId = catalog.createCustomList("Deleted Gen List")
+            catalog.setCollectionGeneratorEnabled(deletedListId, enabled = true)
+            assertNotNull(dao.getCollectionGenerator(deletedListId))
+            catalog.deleteCustomList(deletedListId)
+            assertNull(dao.getCollectionGenerator(deletedListId))
+            val deletedGenTomb =
+                dao.getTombstone(TOMBSTONE_ENTITY_COLLECTION_GENERATOR, deletedListId)
+            assertNotNull(deletedGenTomb)
+            assertTrue(deletedGenTomb!!.isLocalDirty)
 
             // Outgoing sync includes collection_generator tombstone
             val outgoing =
@@ -347,8 +349,21 @@ class DataSyncRemediationTest {
             assertTrue(
                 outgoing.tombstones.any {
                     it.entityType == TOMBSTONE_ENTITY_COLLECTION_GENERATOR &&
-                        it.naturalKey == listId
+                        it.naturalKey == deletedListId
                 }
+            )
+
+            // Seed a live list with a generator tombstone to verify incoming sync anti-resurrection
+            val listId = catalog.createCustomList("Gen List")
+            val tombHlc = HlcTimestamp.create(1_750_000_000_000L, 0, "android-peer-1").encode()
+            dao.upsertTombstone(
+                TombstoneEntity(
+                    entityType = TOMBSTONE_ENTITY_COLLECTION_GENERATOR,
+                    naturalKey = listId,
+                    deletedAt = nowIso,
+                    hlc = tombHlc,
+                    isLocalDirty = true,
+                )
             )
 
             // Incoming manual item tombstone deletes the inboxState="none" Want-to-Read item,

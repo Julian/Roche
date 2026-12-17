@@ -68,9 +68,6 @@ internal fun computeEpisodeRemainingSeconds(entry: InboxEntry): Long? {
     }
 }
 
-internal fun computeQueueRemainingSeconds(entries: List<InboxEntry>): Long =
-    entries.mapNotNull(::computeEpisodeRemainingSeconds).sum()
-
 internal fun formatQueueRemainingLabel(entries: List<InboxEntry>): String? {
     val remainingList = entries.mapNotNull(::computeEpisodeRemainingSeconds)
     if (remainingList.isEmpty()) return null

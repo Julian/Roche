@@ -59,8 +59,8 @@ class CatalogEpCacheTest {
         runTest {
             val fixture = seedEpCacheFixture(catalog)
             catalog.getSnapshot()
-            catalog.loadCollectionEntries(fixture.wantBooksId)
-            catalog.loadCollectionEntries(fixture.wantGamesId)
+            catalog.loadCollectionPage(fixture.wantBooksId)
+            catalog.loadCollectionPage(fixture.wantGamesId)
             val baseline = catalog.epCacheStats
             assertEquals(1, baseline.globalRecomputes)
             assertEquals(2, baseline.localRecomputes)
@@ -72,7 +72,7 @@ class CatalogEpCacheTest {
                 notes = "Finished",
             )
             catalog.getSnapshot()
-            catalog.loadCollectionEntries(fixture.wantBooksId)
+            catalog.loadCollectionPage(fixture.wantBooksId)
 
             // 2. Toggle and advance a generator draw
             val initialDraw =
@@ -99,7 +99,7 @@ class CatalogEpCacheTest {
                 )
             catalog.addCollectionEntry(fixture.albumListId, extraAlbum)
             catalog.getSnapshot()
-            catalog.loadCollectionEntries(fixture.wantGamesId)
+            catalog.loadCollectionPage(fixture.wantGamesId)
 
             val after = catalog.epCacheStats
             assertEquals(baseline.globalRecomputes, after.globalRecomputes)
@@ -113,8 +113,8 @@ class CatalogEpCacheTest {
         runTest {
             val fixture = seedEpCacheFixture(catalog)
             catalog.getSnapshot()
-            catalog.loadCollectionEntries(fixture.wantBooksId)
-            catalog.loadCollectionEntries(fixture.wantGamesId)
+            catalog.loadCollectionPage(fixture.wantBooksId)
+            catalog.loadCollectionPage(fixture.wantGamesId)
             val before = catalog.epCacheStats
 
             val book3 =
@@ -125,8 +125,18 @@ class CatalogEpCacheTest {
                 ordering = listOf(listOf(fixture.book2), listOf(book3)),
                 scopeCollectionId = fixture.wantBooksId,
             )
-            val warmBooks = catalog.loadCollectionEntries(fixture.wantBooksId)
-            val warmGames = catalog.loadCollectionEntries(fixture.wantGamesId)
+            val warmBooks =
+                loadSmallCollectionRanked(
+                    dao,
+                    dao.getCollectionSpecById(fixture.wantBooksId)!!,
+                    catalog.epScoreCache,
+                )
+            val warmGames =
+                loadSmallCollectionRanked(
+                    dao,
+                    dao.getCollectionSpecById(fixture.wantGamesId)!!,
+                    catalog.epScoreCache,
+                )
             val after = catalog.epCacheStats
 
             assertEquals(before.globalRecomputes, after.globalRecomputes)
@@ -180,7 +190,7 @@ class CatalogEpCacheTest {
             assertEquals(before.localRecomputes, after.localRecomputes)
 
             val moviesSpec = dao.getCollectionSpecBySlug(MOVIES_SLUG)!!
-            val warmMovies = catalog.loadCollectionEntries(moviesSpec.collectionId)
+            val warmMovies = catalog.loadCollectionPage(moviesSpec.collectionId).entries
             val coldMovies = loadSmallCollectionRanked(dao, moviesSpec, epScoreCache = null)
             assertRankedListParity(warmMovies, coldMovies)
 
@@ -235,7 +245,7 @@ class CatalogEpCacheTest {
         assertTrue(catalog.epCacheStats.globalRecomputes > before.globalRecomputes)
 
         val moviesSpec = dao.getCollectionSpecBySlug(MOVIES_SLUG)!!
-        val ranked = catalog.loadCollectionEntries(moviesSpec.collectionId)
+        val ranked = catalog.loadCollectionPage(moviesSpec.collectionId).entries
         val coldRanked = loadSmallCollectionRanked(dao, moviesSpec, epScoreCache = null)
         assertFalse(ranked.any { it.entry.id == dup })
         val canonRanked = ranked.first { it.entry.id == canon }
@@ -296,7 +306,7 @@ class CatalogEpCacheTest {
         val expectedIds =
             setOf(STATELESS_ART_ID, STATELESS_PAPER_ID, STATELESS_VIDEO_ID, STATELESS_POD_ID)
         assertEquals(expectedIds.size, dao.countItems())
-        assertEquals(expectedIds, dao.getAllPreviewItems().map { it.id }.toSet())
+        assertEquals(expectedIds, dao.loadAllPreviewItemsForTest().map { it.id }.toSet())
 
         val repoSnap = repository.snapshot.first()
         val entriesById = repoSnap.entries.associateBy { it.id }
@@ -332,7 +342,7 @@ class CatalogEpCacheTest {
 
             val expectedBase =
                 buildSnapshot(
-                    items = dao.getAllPreviewItems(),
+                    items = dao.loadAllPreviewItemsForTest(),
                     feeds = dao.getAllFeeds(),
                     tags = dao.getAllTags(),
                     itemTags = dao.getAllItemTags(),

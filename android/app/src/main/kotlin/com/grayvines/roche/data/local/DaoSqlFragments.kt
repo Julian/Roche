@@ -16,19 +16,15 @@ internal const val CONSUMED_LOG_EXISTS_EXPR =
     "EXISTS (SELECT 1 FROM consumption_log cl " +
         "WHERE cl.entryId = e.id AND cl.status = 'consumed')"
 
-private const val ACTIVE_STARTED_PREDICATE_ON_CL_E =
-    "(cl_e.status = 'consumed' OR (cl_e.status = 'started' AND NOT EXISTS (" +
+private const val UNABANDONED_STARTED_CL_E_EXPR =
+    "(cl_e.status = 'started' AND NOT EXISTS (" +
         "SELECT 1 FROM consumption_log cl_ab " +
         "WHERE cl_ab.entryId = cl_e.entryId AND cl_ab.status = 'abandoned' " +
         "AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_ab.ts) >= " +
-        "strftime('%Y-%m-%dT%H:%M:%fZ', cl_e.ts))))"
+        "strftime('%Y-%m-%dT%H:%M:%fZ', cl_e.ts)))"
 
-private const val ACTIVE_STARTED_PREDICATE_ON_CL_TR =
-    "(cl_tr.status = 'consumed' OR (cl_tr.status = 'started' AND NOT EXISTS (" +
-        "SELECT 1 FROM consumption_log cl_tab " +
-        "WHERE cl_tab.entryId = cl_tr.entryId AND cl_tab.status = 'abandoned' " +
-        "AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_tab.ts) >= " +
-        "strftime('%Y-%m-%dT%H:%M:%fZ', cl_tr.ts))))"
+private const val ACTIVE_STARTED_PREDICATE_ON_CL_E =
+    "(cl_e.status = 'consumed' OR $UNABANDONED_STARTED_CL_E_EXPR)"
 
 internal const val ALBUM_ENGAGED_TRACK_EXISTS_EXPR =
     "(e.kind = 'album' AND NOT EXISTS (" +
@@ -37,11 +33,11 @@ internal const val ALBUM_ENGAGED_TRACK_EXISTS_EXPR =
         ") AND EXISTS (" +
         "SELECT 1 FROM collection_entries ce_tr " +
         "INNER JOIN entries e_tr ON e_tr.id = ce_tr.entryId " +
-        "INNER JOIN consumption_log cl_tr ON cl_tr.entryId = e_tr.id " +
+        "INNER JOIN consumption_log cl_e ON cl_e.entryId = e_tr.id " +
         "WHERE ce_tr.collectionId = e.id " +
         "AND e_tr.kind = 'song' " +
         "AND COALESCE(e_tr.mergedIntoId, '') = '' " +
-        "AND $ACTIVE_STARTED_PREDICATE_ON_CL_TR" +
+        "AND $ACTIVE_STARTED_PREDICATE_ON_CL_E" +
         "))"
 
 internal const val ENGAGED_ENTRY_EXISTS_EXPR =
@@ -51,23 +47,15 @@ internal const val ENGAGED_ENTRY_EXISTS_EXPR =
 
 internal const val STARTED_ONLY_ENTRY_EXISTS_EXPR =
     "(NOT $CONSUMED_LOG_EXISTS_EXPR AND (" +
-        "EXISTS (SELECT 1 FROM consumption_log cl_s " +
-        "WHERE cl_s.entryId = e.id AND cl_s.status = 'started' AND NOT EXISTS (" +
-        "SELECT 1 FROM consumption_log cl_ab " +
-        "WHERE cl_ab.entryId = cl_s.entryId AND cl_ab.status = 'abandoned' " +
-        "AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_ab.ts) >= " +
-        "strftime('%Y-%m-%dT%H:%M:%fZ', cl_s.ts))) " +
+        "EXISTS (SELECT 1 FROM consumption_log cl_e " +
+        "WHERE cl_e.entryId = e.id AND $UNABANDONED_STARTED_CL_E_EXPR) " +
         "OR $ALBUM_ENGAGED_TRACK_EXISTS_EXPR))"
 
 private const val ENGAGED_CORE_IDS_UNION =
     "SELECT DISTINCT entryId FROM consumption_log WHERE status = 'consumed' " +
         "UNION " +
         "SELECT cl_e.entryId FROM consumption_log cl_e " +
-        "WHERE cl_e.status = 'started' AND NOT EXISTS (" +
-        "SELECT 1 FROM consumption_log cl_ab " +
-        "WHERE cl_ab.entryId = cl_e.entryId AND cl_ab.status = 'abandoned' " +
-        "AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_ab.ts) >= " +
-        "strftime('%Y-%m-%dT%H:%M:%fZ', cl_e.ts)) " +
+        "WHERE $UNABANDONED_STARTED_CL_E_EXPR " +
         "UNION " +
         "SELECT e.id FROM entries e " +
         "WHERE e.kind = 'album' AND $ACTIVE_ENTRY_WHERE AND $ALBUM_ENGAGED_TRACK_EXISTS_EXPR "
@@ -111,15 +99,24 @@ internal const val EXCLUDED_ENTRY_IDS_PREDICATE =
 internal const val COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE =
     "(:excludedJson IS NULL OR ce.entryId NOT IN (SELECT value FROM json_each(:excludedJson)))"
 
+private const val SYSTEM_COLLECTION_IDS_SQL =
+    "'$STARRED_COLLECTION_ID', '$UP_NEXT_COLLECTION_ID', '$WANT_TO_READ_COLLECTION_ID'"
+
+private const val PRIMARY_FEED_ORDER_LIMIT =
+    "WHERE ce_f.entryId = e.id ORDER BY ce_f.addedAt ASC, ce_f.collectionId ASC LIMIT 1"
+
+private const val PRIMARY_FEED_SOURCE_FROM =
+    "FROM collection_entries ce_f " +
+        "INNER JOIN feed_sources fs_f ON fs_f.collectionId = ce_f.collectionId "
+
+private const val PRIMARY_FEED_ENTRY_FROM =
+    "${PRIMARY_FEED_SOURCE_FROM}INNER JOIN entries fe ON fe.id = fs_f.collectionId "
+
 internal const val FEED_ID_SUBQUERY =
     "(SELECT ce_f.collectionId FROM collection_entries ce_f " +
         "LEFT JOIN collection_specs cs_f ON cs_f.collectionId = ce_f.collectionId " +
         "WHERE ce_f.entryId = e.id " +
-        "AND ce_f.collectionId NOT IN (" +
-        "'$STARRED_COLLECTION_ID', " +
-        "'$UP_NEXT_COLLECTION_ID', " +
-        "'$WANT_TO_READ_COLLECTION_ID'" +
-        ") " +
+        "AND ce_f.collectionId NOT IN ($SYSTEM_COLLECTION_IDS_SQL) " +
         "AND (EXISTS (SELECT 1 FROM feed_sources fs_x WHERE fs_x.collectionId = ce_f.collectionId) " +
         "OR cs_f.role = 'feed' " +
         "OR (cs_f.collectionId IS NULL AND NOT EXISTS (" +
@@ -129,35 +126,19 @@ internal const val FEED_ID_SUBQUERY =
         "ORDER BY ce_f.addedAt ASC, ce_f.collectionId ASC LIMIT 1)"
 
 internal const val FEED_URL_SUBQUERY =
-    "(SELECT fs_f.feedUrl FROM collection_entries ce_f " +
-        "INNER JOIN feed_sources fs_f ON fs_f.collectionId = ce_f.collectionId " +
-        "WHERE ce_f.entryId = e.id " +
-        "ORDER BY ce_f.addedAt ASC, ce_f.collectionId ASC LIMIT 1)"
+    "(SELECT fs_f.feedUrl $PRIMARY_FEED_SOURCE_FROM$PRIMARY_FEED_ORDER_LIMIT)"
 
 internal const val FEED_TITLE_EXPR =
     "COALESCE((" +
         "SELECT COALESCE(NULLIF(fs_f.feedTitle, ''), NULLIF(fe.title, ''), fs_f.feedUrl) " +
-        "FROM collection_entries ce_f " +
-        "INNER JOIN feed_sources fs_f ON fs_f.collectionId = ce_f.collectionId " +
-        "INNER JOIN entries fe ON fe.id = fs_f.collectionId " +
-        "WHERE ce_f.entryId = e.id " +
-        "ORDER BY ce_f.addedAt ASC, ce_f.collectionId ASC LIMIT 1" +
+        "$PRIMARY_FEED_ENTRY_FROM$PRIMARY_FEED_ORDER_LIMIT" +
         "), NULLIF(ec.fallbackFeedTitle, ''), 'Saved Link')"
 
 internal const val FEED_THUMBNAIL_SUBQUERY =
-    "(SELECT NULLIF(fe.thumbnailUrl, '') " +
-        "FROM collection_entries ce_f " +
-        "INNER JOIN feed_sources fs_f ON fs_f.collectionId = ce_f.collectionId " +
-        "INNER JOIN entries fe ON fe.id = fs_f.collectionId " +
-        "WHERE ce_f.entryId = e.id " +
-        "ORDER BY ce_f.addedAt ASC, ce_f.collectionId ASC LIMIT 1)"
+    "(SELECT NULLIF(fe.thumbnailUrl, '') $PRIMARY_FEED_ENTRY_FROM$PRIMARY_FEED_ORDER_LIMIT)"
 
 internal const val FEED_SITE_URL_SUBQUERY =
-    "(SELECT NULLIF(fs_f.siteUrl, '') " +
-        "FROM collection_entries ce_f " +
-        "INNER JOIN feed_sources fs_f ON fs_f.collectionId = ce_f.collectionId " +
-        "WHERE ce_f.entryId = e.id " +
-        "ORDER BY ce_f.addedAt ASC, ce_f.collectionId ASC LIMIT 1)"
+    "(SELECT NULLIF(fs_f.siteUrl, '') $PRIMARY_FEED_SOURCE_FROM$PRIMARY_FEED_ORDER_LIMIT)"
 
 internal const val FEED_SHOWS_IN_INBOX_EXPR =
     "EXISTS (SELECT 1 FROM collection_entries ce_fi " +
@@ -182,15 +163,17 @@ internal const val HACKER_NEWS_ID_SUBQUERY =
         "WHERE ei_hn.entryId = e.id AND ei_hn.scheme = 'hacker_news' " +
         "ORDER BY ei_hn.value ASC LIMIT 1)"
 
-internal const val STATUS_EXPR =
-    "CASE WHEN es.inboxState = 'dismissed' " +
+private const val DISMISSED_OR_READ_NON_WANT_ES_EXPR =
+    "(es.inboxState = 'dismissed' " +
         "OR (COALESCE(es.inboxState, 'none') = 'none' AND es.readAt IS NOT NULL AND NOT EXISTS (" +
         "SELECT 1 FROM collection_entries ce_wtr " +
         "LEFT JOIN collection_specs cs_wtr ON cs_wtr.collectionId = ce_wtr.collectionId " +
-        "WHERE ce_wtr.entryId = e.id " +
+        "WHERE ce_wtr.entryId = es.entryId " +
         "AND (ce_wtr.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
-        "OR LOWER(COALESCE(cs_wtr.role, '')) = 'want'))) " +
-        "THEN 'archived' ELSE 'unread' END"
+        "OR LOWER(COALESCE(cs_wtr.role, '')) = 'want'))))"
+
+internal const val STATUS_EXPR =
+    "CASE WHEN $DISMISSED_OR_READ_NON_WANT_ES_EXPR THEN 'archived' ELSE 'unread' END"
 
 internal const val CONTENT_TYPE_EXPR =
     "COALESCE(ec.contentType, CASE e.kind " +
@@ -295,8 +278,7 @@ internal const val INBOX_SELECT_LIST_PREFIX = "$INBOX_LIST_COLUMNS$INBOX_FROM_WH
 
 internal const val INBOX_SELECT_FULL_PREFIX = "$INBOX_FULL_COLUMNS$INBOX_FROM_WHERE"
 
-internal const val INBOX_SELECT_LIST_CTE =
-    "$LIVE_INBOX_IDS_CTE$INBOX_LIST_COLUMNS$INBOX_CTE_FROM_WHERE"
+internal const val INBOX_SELECT_SEARCH_PREFIX = "$INBOX_SEARCH_COLUMNS$INBOX_FROM_WHERE"
 
 internal const val LIVE_INBOX_RAW_PREVIEW_SQL =
     "$LIVE_INBOX_IDS_CTE" +
@@ -334,9 +316,7 @@ internal const val LEGACY_FEED_LINKS_SQL =
         "SELECT cs.collectionId AS collectionId " +
         "FROM collection_specs cs " +
         "WHERE cs.role = 'feed' " +
-        "AND cs.collectionId NOT IN (" +
-        "'$STARRED_COLLECTION_ID', '$UP_NEXT_COLLECTION_ID', '$WANT_TO_READ_COLLECTION_ID'" +
-        ") " +
+        "AND cs.collectionId NOT IN ($SYSTEM_COLLECTION_IDS_SQL) " +
         "AND NOT EXISTS (SELECT 1 FROM feed_sources fs WHERE fs.collectionId = cs.collectionId) " +
         "UNION " +
         "SELECT e_f.id AS collectionId " +
@@ -344,14 +324,10 @@ internal const val LEGACY_FEED_LINKS_SQL =
         "LEFT JOIN collection_specs cs ON cs.collectionId = e_f.id " +
         "WHERE e_f.kind IN ('publication', 'podcast', 'channel', 'collection') " +
         "AND cs.collectionId IS NULL " +
-        "AND e_f.id NOT IN (" +
-        "'$STARRED_COLLECTION_ID', '$UP_NEXT_COLLECTION_ID', '$WANT_TO_READ_COLLECTION_ID'" +
-        ") " +
+        "AND e_f.id NOT IN ($SYSTEM_COLLECTION_IDS_SQL) " +
         "AND NOT EXISTS (SELECT 1 FROM feed_sources fs WHERE fs.collectionId = e_f.id)" +
         ") legacy_feeds " +
         "INNER JOIN collection_entries ce ON ce.collectionId = legacy_feeds.collectionId"
-
-internal const val INBOX_SELECT_SEARCH_PREFIX = "$INBOX_SEARCH_COLUMNS$INBOX_FROM_WHERE"
 
 internal const val CATALOG_STAMP_SELECT =
     "SELECT " +
@@ -413,96 +389,70 @@ internal const val DIARY_LOG_ROW_ENTRIES_CROSS_SELECT =
         "CROSS JOIN consumption_log cl ON cl.entryId = e.id " +
         "WHERE $DIARY_ACTIVE_ENTRY_WHERE"
 
+private const val DIARY_DISTINCT_JOIN_TAIL =
+    ") d CROSS JOIN entries e ON e.id = d.entryId " +
+        "CROSS JOIN consumption_log cl ON cl.entryId = e.id "
+
 internal const val DIARY_DISTINCT_LOGGED_ALL_FROM =
     "FROM (SELECT DISTINCT entryId FROM consumption_log " +
-        "WHERE ts >= :minTs AND ts < :maxTs) d " +
-        "CROSS JOIN entries e ON e.id = d.entryId " +
-        "CROSS JOIN consumption_log cl ON cl.entryId = e.id "
+        "WHERE ts >= :minTs AND ts < :maxTs$DIARY_DISTINCT_JOIN_TAIL"
 
 internal const val DIARY_DISTINCT_LOGGED_BY_STATUS_FROM =
     "FROM (SELECT DISTINCT entryId FROM consumption_log " +
-        "WHERE status = :status AND ts >= :minTs AND ts < :maxTs) d " +
-        "CROSS JOIN entries e ON e.id = d.entryId " +
-        "CROSS JOIN consumption_log cl ON cl.entryId = e.id "
+        "WHERE status = :status AND ts >= :minTs AND ts < :maxTs$DIARY_DISTINCT_JOIN_TAIL"
+
+private const val DIARY_MONTH_SELECT = "SELECT SUBSTR(cl.ts, 1, 7) AS monthKey, COUNT(*) AS count "
+private const val DIARY_MONTH_GROUP_ORDER = "GROUP BY monthKey ORDER BY monthKey DESC"
+private const val DIARY_KIND_COUNTS_SELECT = "SELECT e.kind AS kind, COUNT(*) AS count "
+private const val DIARY_KIND_COUNTS_GROUP_ORDER = "GROUP BY e.kind ORDER BY count DESC, e.kind ASC"
+private const val DIARY_LOG_PAGE_SELECT = "SELECT $DIARY_LOG_ROW_COLUMNS "
+private const val DIARY_LOG_PAGE_ORDER_LIMIT =
+    "ORDER BY cl.ts DESC, cl.id DESC LIMIT :limit OFFSET :offset"
+private const val DIARY_TS_WINDOW_WHERE = "AND cl.ts >= :minTs AND cl.ts < :maxTs "
+private const val DIARY_STATUS_TS_WINDOW_WHERE = "AND +cl.status = :status $DIARY_TS_WINDOW_WHERE"
+private const val DIARY_NON_SONG_WHERE =
+    "WHERE $DIARY_ACTIVE_ENTRY_WHERE AND e.kind IN $DIARY_NON_SONG_KIND_IN "
+private const val DIARY_LOGGED_KIND_WHERE = "WHERE $DIARY_ACTIVE_ENTRY_WHERE AND e.kind = :kind "
 
 internal const val DIARY_MONTH_NON_SONG_ALL_SQL =
-    "SELECT SUBSTR(cl.ts, 1, 7) AS monthKey, COUNT(*) AS count " +
-        "$DIARY_DISTINCT_LOGGED_ALL_FROM" +
-        "WHERE e.kind IN $DIARY_NON_SONG_KIND_IN AND $DIARY_ACTIVE_ENTRY_WHERE " +
-        "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-        "GROUP BY monthKey ORDER BY monthKey DESC"
+    "$DIARY_MONTH_SELECT$DIARY_DISTINCT_LOGGED_ALL_FROM" +
+        "$DIARY_NON_SONG_WHERE$DIARY_TS_WINDOW_WHERE$DIARY_MONTH_GROUP_ORDER"
 
 internal const val DIARY_MONTH_NON_SONG_BY_STATUS_SQL =
-    "SELECT SUBSTR(cl.ts, 1, 7) AS monthKey, COUNT(*) AS count " +
-        "$DIARY_DISTINCT_LOGGED_BY_STATUS_FROM" +
-        "WHERE e.kind IN $DIARY_NON_SONG_KIND_IN AND $DIARY_ACTIVE_ENTRY_WHERE " +
-        "AND +cl.status = :status " +
-        "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-        "GROUP BY monthKey ORDER BY monthKey DESC"
+    "$DIARY_MONTH_SELECT$DIARY_DISTINCT_LOGGED_BY_STATUS_FROM" +
+        "$DIARY_NON_SONG_WHERE$DIARY_STATUS_TS_WINDOW_WHERE$DIARY_MONTH_GROUP_ORDER"
 
 internal const val DIARY_MONTH_LOGGED_KIND_ALL_SQL =
-    "SELECT SUBSTR(cl.ts, 1, 7) AS monthKey, COUNT(*) AS count " +
-        "$DIARY_DISTINCT_LOGGED_ALL_FROM" +
-        "WHERE e.kind = :kind AND $DIARY_ACTIVE_ENTRY_WHERE " +
-        "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-        "GROUP BY monthKey ORDER BY monthKey DESC"
+    "$DIARY_MONTH_SELECT$DIARY_DISTINCT_LOGGED_ALL_FROM" +
+        "$DIARY_LOGGED_KIND_WHERE$DIARY_TS_WINDOW_WHERE$DIARY_MONTH_GROUP_ORDER"
 
 internal const val DIARY_MONTH_LOGGED_KIND_BY_STATUS_SQL =
-    "SELECT SUBSTR(cl.ts, 1, 7) AS monthKey, COUNT(*) AS count " +
-        "$DIARY_DISTINCT_LOGGED_BY_STATUS_FROM" +
-        "WHERE e.kind = :kind AND $DIARY_ACTIVE_ENTRY_WHERE " +
-        "AND +cl.status = :status " +
-        "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-        "GROUP BY monthKey ORDER BY monthKey DESC"
+    "$DIARY_MONTH_SELECT$DIARY_DISTINCT_LOGGED_BY_STATUS_FROM" +
+        "$DIARY_LOGGED_KIND_WHERE$DIARY_STATUS_TS_WINDOW_WHERE$DIARY_MONTH_GROUP_ORDER"
 
 internal const val DIARY_NON_SONG_KIND_COUNTS_ALL_SQL =
-    "SELECT e.kind AS kind, COUNT(*) AS count " +
-        "$DIARY_DISTINCT_LOGGED_ALL_FROM" +
-        "WHERE e.kind IN $DIARY_NON_SONG_KIND_IN AND $DIARY_ACTIVE_ENTRY_WHERE " +
-        "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-        "GROUP BY e.kind ORDER BY count DESC, e.kind ASC"
+    "$DIARY_KIND_COUNTS_SELECT$DIARY_DISTINCT_LOGGED_ALL_FROM" +
+        "$DIARY_NON_SONG_WHERE$DIARY_TS_WINDOW_WHERE$DIARY_KIND_COUNTS_GROUP_ORDER"
 
 internal const val DIARY_NON_SONG_KIND_COUNTS_BY_STATUS_SQL =
-    "SELECT e.kind AS kind, COUNT(*) AS count " +
-        "$DIARY_DISTINCT_LOGGED_BY_STATUS_FROM" +
-        "WHERE e.kind IN $DIARY_NON_SONG_KIND_IN AND $DIARY_ACTIVE_ENTRY_WHERE " +
-        "AND +cl.status = :status " +
-        "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-        "GROUP BY e.kind ORDER BY count DESC, e.kind ASC"
+    "$DIARY_KIND_COUNTS_SELECT$DIARY_DISTINCT_LOGGED_BY_STATUS_FROM" +
+        "$DIARY_NON_SONG_WHERE$DIARY_STATUS_TS_WINDOW_WHERE$DIARY_KIND_COUNTS_GROUP_ORDER"
 
 internal const val DIARY_LOG_PAGE_NON_SONG_ALL_SQL =
-    "SELECT $DIARY_LOG_ROW_COLUMNS " +
-        "$DIARY_DISTINCT_LOGGED_ALL_FROM" +
-        "WHERE $DIARY_ACTIVE_ENTRY_WHERE " +
-        "AND e.kind IN $DIARY_NON_SONG_KIND_IN " +
-        "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-        "ORDER BY cl.ts DESC, cl.id DESC LIMIT :limit OFFSET :offset"
+    "$DIARY_LOG_PAGE_SELECT$DIARY_DISTINCT_LOGGED_ALL_FROM" +
+        "$DIARY_NON_SONG_WHERE$DIARY_TS_WINDOW_WHERE$DIARY_LOG_PAGE_ORDER_LIMIT"
 
 internal const val DIARY_LOG_PAGE_NON_SONG_BY_STATUS_SQL =
-    "SELECT $DIARY_LOG_ROW_COLUMNS " +
-        "$DIARY_DISTINCT_LOGGED_BY_STATUS_FROM" +
-        "WHERE $DIARY_ACTIVE_ENTRY_WHERE " +
-        "AND e.kind IN $DIARY_NON_SONG_KIND_IN " +
-        "AND +cl.status = :status " +
-        "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-        "ORDER BY cl.ts DESC, cl.id DESC LIMIT :limit OFFSET :offset"
+    "$DIARY_LOG_PAGE_SELECT$DIARY_DISTINCT_LOGGED_BY_STATUS_FROM" +
+        "$DIARY_NON_SONG_WHERE$DIARY_STATUS_TS_WINDOW_WHERE$DIARY_LOG_PAGE_ORDER_LIMIT"
 
 internal const val DIARY_LOG_PAGE_LOGGED_KIND_ALL_SQL =
-    "SELECT $DIARY_LOG_ROW_COLUMNS " +
-        "$DIARY_DISTINCT_LOGGED_ALL_FROM" +
-        "WHERE $DIARY_ACTIVE_ENTRY_WHERE " +
-        "AND e.kind = :kind " +
-        "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-        "ORDER BY cl.ts DESC, cl.id DESC LIMIT :limit OFFSET :offset"
+    "$DIARY_LOG_PAGE_SELECT$DIARY_DISTINCT_LOGGED_ALL_FROM" +
+        "$DIARY_LOGGED_KIND_WHERE$DIARY_TS_WINDOW_WHERE$DIARY_LOG_PAGE_ORDER_LIMIT"
 
 internal const val DIARY_LOG_PAGE_LOGGED_KIND_BY_STATUS_SQL =
-    "SELECT $DIARY_LOG_ROW_COLUMNS " +
-        "$DIARY_DISTINCT_LOGGED_BY_STATUS_FROM" +
-        "WHERE $DIARY_ACTIVE_ENTRY_WHERE " +
-        "AND e.kind = :kind " +
-        "AND +cl.status = :status " +
-        "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-        "ORDER BY cl.ts DESC, cl.id DESC LIMIT :limit OFFSET :offset"
+    "$DIARY_LOG_PAGE_SELECT$DIARY_DISTINCT_LOGGED_BY_STATUS_FROM" +
+        "$DIARY_LOGGED_KIND_WHERE$DIARY_STATUS_TS_WINDOW_WHERE$DIARY_LOG_PAGE_ORDER_LIMIT"
 
 internal const val DIARY_ACTIVE_STARTED_ENTRIES_SQL =
     "WITH started_candidates AS (" +
@@ -518,56 +468,33 @@ internal const val DIARY_ACTIVE_STARTED_ENTRIES_SQL =
         "WHERE cl.status = 'started' " +
         "AND $DIARY_VISIBLE_ENTRY_WHERE " +
         ") " +
-        "SELECT sc.id AS id, " +
-        "sc.entryId AS entryId, " +
-        "e.kind AS kind, " +
-        "e.title AS title, " +
-        "e.creatorsJson AS creatorsJson, " +
-        "e.releaseYear AS releaseYear, " +
-        "e.url AS url, " +
-        "e.thumbnailUrl AS thumbnailUrl, " +
-        "sc.ts AS ts, " +
-        "sc.status AS status, " +
-        "sc.notes AS notes " +
-        "FROM started_candidates sc " +
-        "INNER JOIN entries e ON e.id = sc.entryId " +
-        "WHERE sc.rn = 1 " +
+        "SELECT $DIARY_LOG_ROW_COLUMNS " +
+        "FROM started_candidates cl " +
+        "INNER JOIN entries e ON e.id = cl.entryId " +
+        "WHERE cl.rn = 1 " +
         "AND NOT EXISTS (" +
         "SELECT 1 FROM consumption_log cl_later " +
-        "WHERE cl_later.entryId = sc.entryId " +
+        "WHERE cl_later.entryId = cl.entryId " +
         "AND cl_later.status IN ('consumed', 'abandoned') " +
         "AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_later.ts) >= " +
-        "strftime('%Y-%m-%dT%H:%M:%fZ', sc.ts)" +
+        "strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts)" +
         ") " +
         "AND NOT EXISTS (" +
         "SELECT 1 FROM entry_state es " +
-        "WHERE es.entryId = sc.entryId " +
+        "WHERE es.entryId = cl.entryId " +
         "AND (" +
         "es.inboxState = 'deleted' " +
         "OR (" +
-        "(" +
-        "es.inboxState = 'dismissed' " +
-        "OR (" +
-        "COALESCE(es.inboxState, 'none') = 'none' " +
-        "AND es.readAt IS NOT NULL " +
-        "AND NOT EXISTS (" +
-        "SELECT 1 FROM collection_entries ce_w " +
-        "LEFT JOIN collection_specs cs_w ON cs_w.collectionId = ce_w.collectionId " +
-        "WHERE ce_w.entryId = sc.entryId " +
-        "AND (ce_w.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
-        "OR LOWER(COALESCE(cs_w.role, '')) = 'want')" +
-        ")" +
-        ")" +
-        ") " +
+        "$DISMISSED_OR_READ_NON_WANT_ES_EXPR " +
         "AND COALESCE(" +
         "strftime('%Y-%m-%dT%H:%M:%fZ', es.interactionUpdatedAt), " +
         "strftime('%Y-%m-%dT%H:%M:%fZ', es.readAt), " +
         "strftime('%Y-%m-%dT%H:%M:%fZ', es.updatedAt)" +
-        ") >= strftime('%Y-%m-%dT%H:%M:%fZ', sc.ts)" +
+        ") >= strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts)" +
         ")" +
         ")" +
         ") " +
-        "ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', sc.ts) DESC, sc.id DESC " +
+        "ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts) DESC, cl.id DESC " +
         "LIMIT :limit"
 
 internal const val FEED_ROW_SELECT =

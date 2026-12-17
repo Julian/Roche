@@ -649,7 +649,9 @@ class CatalogDiaryAndWorkspaceSearchTest {
                 writeLock = database.writeLock,
             )
             assertNull(dao.getFeedById("feed-deleted-midpoll"))
-            assertTrue(dao.getAllPreviewItems().none { it.feedId == "feed-deleted-midpoll" })
+            assertTrue(
+                dao.loadAllPreviewItemsForTest().none { it.feedId == "feed-deleted-midpoll" }
+            )
 
             // Local-only shared PDFs (`localpdf://...`) are never evicted by global disk quota
             val cacheDir = File(tempDir, "localpdf_quota")

@@ -73,7 +73,9 @@ class PeerIndependenceEdgeCasesTest {
                 assertEquals(1, serverCalls.get())
                 assertTrue(coldRepo.sync.syncStatus.value.isAuthError)
                 assertTrue(
-                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                    env.database.dao().loadAllPreviewItemsForTest().any {
+                        it.url == ARTICLE_ONE_URL
+                    }
                 )
 
                 serverMode.set(ServerBehavior.HealthyWithRemotePeers)
@@ -224,7 +226,9 @@ class PeerIndependenceEdgeCasesTest {
                 val local = outcome as SyncFallbackOutcome.ServerUnreachablePolledLocally
                 assertEquals(1, local.polledSourceCount)
                 assertTrue(
-                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                    env.database.dao().loadAllPreviewItemsForTest().any {
+                        it.url == ARTICLE_ONE_URL
+                    }
                 )
             } finally {
                 env.close()
@@ -257,7 +261,9 @@ class PeerIndependenceEdgeCasesTest {
                 val unpaired = outcome as SyncFallbackOutcome.UnpairedPolledLocally
                 assertEquals(1, unpaired.polledSourceCount)
                 assertTrue(
-                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                    env.database.dao().loadAllPreviewItemsForTest().any {
+                        it.url == ARTICLE_ONE_URL
+                    }
                 )
                 assertEquals(
                     "Not paired · Refreshed 1 feed",
@@ -316,7 +322,9 @@ class PeerIndependenceEdgeCasesTest {
                 val polled = repo.sync.pollDueFeedsOnDeviceNow().getOrThrow()
                 assertEquals(1, polled)
                 assertTrue(
-                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                    env.database.dao().loadAllPreviewItemsForTest().any {
+                        it.url == ARTICLE_ONE_URL
+                    }
                 )
                 assertFalse(allowSyncFinish.isCompleted)
 

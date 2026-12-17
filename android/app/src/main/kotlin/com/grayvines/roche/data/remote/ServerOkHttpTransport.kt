@@ -15,7 +15,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
 import okhttp3.OkHttpClient
-import okhttp3.Request
+import okhttp3.Response
 
 /**
  * Anti-DNS-rebinding [Dns] validator for Roche server connections (Tailnet, loopback, or
@@ -112,19 +112,12 @@ internal fun createServerOkHttpClient(
             } else {
                 ServerPinnedDns(allowEmulatorLoopback = config.allowEmulatorLoopback)
             }
-    val builder = baseClient?.newBuilder() ?: OkHttpClient.Builder()
-    val existingInterceptors =
-        builder.interceptors().filterNot { it is PublicUrlRedirectInterceptor }
-    builder.interceptors().clear()
-    builder.networkInterceptors().clear()
-    existingInterceptors.forEach(builder::addInterceptor)
-    return builder
-        .applyHardenedTransportDefaults(
-            dns = effectiveDns,
-            connectTimeoutMs = config.connectTimeoutMs,
-            readTimeoutMs = config.readTimeoutMs,
-        )
-        .build()
+    return buildHardenedOkHttpClient(
+        baseClient = baseClient,
+        dns = effectiveDns,
+        connectTimeoutMs = config.connectTimeoutMs,
+        readTimeoutMs = config.readTimeoutMs,
+    )
 }
 
 /**
@@ -181,7 +174,25 @@ internal constructor(
     )
 
     override suspend fun execute(request: HttpRequest): HttpResponse =
-        withContext(Dispatchers.IO) { executeFollowingRedirects(request) }
+        withContext(Dispatchers.IO) {
+            followRedirects(
+                initialRequest = request,
+                maxRedirects = MAX_REDIRECTS,
+                isStream = false,
+            ) { response, effectiveRequest ->
+                val defaultTextMaxBytes =
+                    if (effectiveRequest.requirePublicIp) {
+                        DEFAULT_PUBLIC_TEXT_MAX_BYTES
+                    } else {
+                        MAX_RESPONSE_CHARS
+                    }
+                readBoundedHttpResponse(
+                    response = response,
+                    request = effectiveRequest,
+                    defaultTextMaxBytes = defaultTextMaxBytes,
+                )
+            }
+        }
 
     override suspend fun streamToFile(
         request: HttpRequest,
@@ -192,7 +203,18 @@ internal constructor(
             false
         } else {
             withContext(Dispatchers.IO) {
-                streamFollowingRedirects(request, targetFile, maxBytes)
+                try {
+                    followRedirects(
+                        initialRequest = request,
+                        maxRedirects = STREAM_MAX_REDIRECTS,
+                        isStream = true,
+                    ) { response, effectiveRequest ->
+                        handleStreamResponse(response, effectiveRequest, targetFile, maxBytes)
+                    }
+                } catch (_: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    false
+                }
             }
         }
 
@@ -212,122 +234,67 @@ internal constructor(
         ownedPublicToShutdown?.let { clients -> shutdownOkHttpClient(clients.executeClient) }
     }
 
-    private suspend fun executeFollowingRedirects(initialRequest: HttpRequest): HttpResponse {
+    private suspend fun <T> followRedirects(
+        initialRequest: HttpRequest,
+        maxRedirects: Int,
+        isStream: Boolean,
+        onTerminalResponse: suspend (Response, HttpRequest) -> T,
+    ): T {
         var currentRequest = initialRequest
-        var finalResponse: HttpResponse? = null
-        var hop = 0
-        while (hop <= MAX_REDIRECTS && finalResponse == null) {
+        for (hop in 0..maxRedirects) {
             currentCoroutineContext().ensureActive()
-            val (canonicalUrl, client) = prepareHopTarget(currentRequest, isStream = false)
+            val (canonicalUrl, baseClient) = prepareHopTarget(currentRequest, isStream = isStream)
             val effectiveRequest = currentRequest.copy(url = canonicalUrl)
-            val okRequest = buildOkHttpRequest(effectiveRequest, canonicalUrl)
-            when (val outcome = executeSingleHop(client, okRequest, effectiveRequest)) {
-                is ExecuteHopOutcome.Completed -> finalResponse = outcome.response
-                is ExecuteHopOutcome.Redirect ->
+            val client = resolveHopClient(baseClient, effectiveRequest, isStream)
+            val okRequest =
+                buildOkHttpRequest(
+                    request =
+                        if (isStream) {
+                            effectiveRequest.copy(expectBinary = true)
+                        } else {
+                            effectiveRequest
+                        },
+                    canonicalUrl = canonicalUrl,
+                )
+            val outcome =
+                executeCancellably(client.newCall(okRequest)) { response ->
+                    if (response.code in REDIRECT_STATUS_CODES) {
+                        ServerHopOutcome.Redirect(
+                            statusCode = response.code,
+                            location = extractRedirectLocation(response),
+                        )
+                    } else {
+                        ServerHopOutcome.Completed(onTerminalResponse(response, effectiveRequest))
+                    }
+                }
+            when (outcome) {
+                is ServerHopOutcome.Completed -> return outcome.value
+                is ServerHopOutcome.Redirect ->
                     currentRequest =
                         resolveNextServerRedirect(
                             currentRequest = effectiveRequest,
                             statusCode = outcome.statusCode,
                             location = outcome.location,
                             hop = hop,
-                            maxRedirects = MAX_REDIRECTS,
+                            maxRedirects = maxRedirects,
                         )
             }
-            hop++
         }
-        return finalResponse ?: throw IOException(TOO_MANY_REDIRECTS_MESSAGE)
+        throw IOException(TOO_MANY_REDIRECTS_MESSAGE)
     }
 
-    private suspend fun executeSingleHop(
-        client: OkHttpClient,
-        okRequest: Request,
+    private fun resolveHopClient(
+        baseClient: OkHttpClient,
         request: HttpRequest,
-    ): ExecuteHopOutcome {
-        val customReadTimeoutMs = request.readTimeoutMs?.takeIf { it > 0L }
-        val effectiveClient =
-            if (customReadTimeoutMs != null) {
-                client.newBuilder().readTimeout(customReadTimeoutMs, TimeUnit.MILLISECONDS).build()
-            } else {
-                client
-            }
-        return executeCancellably(effectiveClient.newCall(okRequest)) { response ->
-            if (response.code in REDIRECT_STATUS_CODES) {
-                ExecuteHopOutcome.Redirect(
-                    statusCode = response.code,
-                    location = extractRedirectLocation(response),
-                )
-            } else {
-                val defaultTextMaxBytes =
-                    if (request.requirePublicIp) {
-                        DEFAULT_PUBLIC_TEXT_MAX_BYTES
-                    } else {
-                        MAX_RESPONSE_CHARS
-                    }
-                ExecuteHopOutcome.Completed(
-                    readBoundedHttpResponse(
-                        response = response,
-                        request = request,
-                        defaultTextMaxBytes = defaultTextMaxBytes,
-                    )
-                )
-            }
+        isStream: Boolean,
+    ): OkHttpClient {
+        val customReadTimeoutMs = if (isStream) null else request.readTimeoutMs?.takeIf { it > 0L }
+        return if (customReadTimeoutMs != null) {
+            baseClient.newBuilder().readTimeout(customReadTimeoutMs, TimeUnit.MILLISECONDS).build()
+        } else {
+            baseClient
         }
     }
-
-    private suspend fun streamFollowingRedirects(
-        initialRequest: HttpRequest,
-        targetFile: File,
-        maxBytes: Long,
-    ): Boolean {
-        var currentRequest: HttpRequest? = initialRequest
-        var hop = 0
-        var succeeded = false
-        while (currentRequest != null && hop <= STREAM_MAX_REDIRECTS && !succeeded) {
-            currentCoroutineContext().ensureActive()
-            when (val outcome = executeStreamHopAttempt(currentRequest, targetFile, maxBytes)) {
-                StreamHopOutcome.Success -> succeeded = true
-                StreamHopOutcome.Failed -> currentRequest = null
-                is StreamHopOutcome.Redirect ->
-                    currentRequest =
-                        resolveNextStreamRedirect(
-                            currentRequest = outcome.effectiveRequest,
-                            statusCode = outcome.statusCode,
-                            location = outcome.location,
-                            hop = hop,
-                        )
-            }
-            hop++
-        }
-        return succeeded
-    }
-
-    private suspend fun executeStreamHopAttempt(
-        request: HttpRequest,
-        targetFile: File,
-        maxBytes: Long,
-    ): StreamHopOutcome =
-        try {
-            val (canonicalUrl, client) = prepareHopTarget(request, isStream = true)
-            val effectiveRequest = request.copy(url = canonicalUrl)
-            val okRequest =
-                buildOkHttpRequest(effectiveRequest.copy(expectBinary = true), canonicalUrl)
-            executeCancellably(client.newCall(okRequest)) { response ->
-                when {
-                    response.code in REDIRECT_STATUS_CODES ->
-                        StreamHopOutcome.Redirect(
-                            effectiveRequest = effectiveRequest,
-                            statusCode = response.code,
-                            location = extractRedirectLocation(response),
-                        )
-                    handleStreamResponse(response, effectiveRequest, targetFile, maxBytes) ->
-                        StreamHopOutcome.Success
-                    else -> StreamHopOutcome.Failed
-                }
-            }
-        } catch (_: IOException) {
-            currentCoroutineContext().ensureActive()
-            StreamHopOutcome.Failed
-        }
 
     private fun prepareHopTarget(
         request: HttpRequest,
@@ -382,18 +349,13 @@ internal constructor(
         hop: Int,
         maxRedirects: Int,
     ): HttpRequest {
-        val errorMessage =
-            when {
-                location == null -> REDIRECT_MISSING_LOCATION_MESSAGE
-                hop >= maxRedirects -> TOO_MANY_REDIRECTS_MESSAGE
-                else -> null
-            }
-        if (errorMessage != null) {
-            throw IOException(errorMessage)
-        }
         val nextRaw =
-            resolveRedirectUrl(currentRequest.url, checkNotNull(location))
-                ?: throw IOException(INVALID_REDIRECT_TARGET_MESSAGE)
+            resolveNextRedirectLocation(
+                currentUrl = currentRequest.url,
+                location = location,
+                hop = hop,
+                maxRedirects = maxRedirects,
+            )
         val rawSameOrigin = isSameOriginHost(currentRequest.url, nextRaw)
         val nextTarget =
             if (currentRequest.requirePublicIp || !rawSameOrigin) {
@@ -412,48 +374,17 @@ internal constructor(
             canonicalNextUrl = nextTarget.canonicalUrl,
         )
     }
-
-    private suspend fun resolveNextStreamRedirect(
-        currentRequest: HttpRequest,
-        statusCode: Int,
-        location: String?,
-        hop: Int,
-    ): HttpRequest? =
-        try {
-            resolveNextServerRedirect(
-                currentRequest = currentRequest,
-                statusCode = statusCode,
-                location = location,
-                hop = hop,
-                maxRedirects = STREAM_MAX_REDIRECTS,
-            )
-        } catch (_: IOException) {
-            currentCoroutineContext().ensureActive()
-            null
-        }
 }
 
-internal data class PublicHopClients(
+private data class PublicHopClients(
     val executeClient: OkHttpClient,
     val streamClient: OkHttpClient,
 )
 
-internal sealed interface ExecuteHopOutcome {
-    data class Completed(val response: HttpResponse) : ExecuteHopOutcome
+private sealed interface ServerHopOutcome<out T> {
+    data class Completed<T>(val value: T) : ServerHopOutcome<T>
 
-    data class Redirect(val statusCode: Int, val location: String?) : ExecuteHopOutcome
-}
-
-internal sealed interface StreamHopOutcome {
-    data object Success : StreamHopOutcome
-
-    data object Failed : StreamHopOutcome
-
-    data class Redirect(
-        val effectiveRequest: HttpRequest,
-        val statusCode: Int,
-        val location: String?,
-    ) : StreamHopOutcome
+    data class Redirect(val statusCode: Int, val location: String?) : ServerHopOutcome<Nothing>
 }
 
 private const val EMULATOR_LOOPBACK_HOST = "10.0.2.2"

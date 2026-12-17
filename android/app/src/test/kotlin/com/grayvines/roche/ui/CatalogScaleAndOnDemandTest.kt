@@ -13,6 +13,7 @@ import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.DEFAULT_COLLECTION_PAGE_SIZE
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.catalog.computeQuantilesWithUncompared
+import com.grayvines.roche.data.catalog.loadSmallCollectionRanked
 import com.grayvines.roche.data.catalog.splitComparedBands
 import com.grayvines.roche.data.insertConsumptionLogsIgnore
 import com.grayvines.roche.data.local.BoardEntity
@@ -145,7 +146,9 @@ class CatalogScaleAndOnDemandTest {
             val fullUiEntries = viewModel.listsState.value.activeCollection.entries
             assertEquals((1..620).toList(), fullUiEntries.map { it.rank })
             assertEquals(
-                catalog.loadCollectionEntries(songsId).map { it.entry.id },
+                loadSmallCollectionRanked(env.database.dao(), songsSpec, epScoreCache = null).map {
+                    it.entry.id
+                },
                 fullUiEntries.map { it.entry.id },
             )
 

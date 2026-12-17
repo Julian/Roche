@@ -281,7 +281,6 @@ internal fun isValidDnsLabel(label: String): Boolean =
         !label.endsWith('-') &&
         label.all { it in 'a'..'z' || it in '0'..'9' || it == '-' }
 
-internal const val DEFAULT_ROCHE_PORT = 8080
 private const val FALLBACK_ROCHE_HTTPS_PORT = 8443
 private const val HOST_ROCHE = "roche"
 private const val HOST_LOCALHOST = "localhost"

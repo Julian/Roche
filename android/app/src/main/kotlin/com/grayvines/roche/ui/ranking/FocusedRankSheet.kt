@@ -988,17 +988,6 @@ private fun RankTieAllButton(active: Boolean, onClick: () -> Unit) {
     }
 }
 
-internal fun computeDisplayGroupRanks(
-    orderedItems: List<RankClusterCandidate>,
-    tiedWithAboveIds: Set<String>,
-): List<Int> = RankBoardState.fromCandidates(orderedItems, tiedWithAboveIds).displayRanks()
-
-internal fun buildOrderingGroups(
-    orderedItems: List<RankClusterCandidate>,
-    tiedWithAboveIds: Set<String>,
-): List<List<String>> =
-    RankBoardState.fromCandidates(orderedItems, tiedWithAboveIds).toOrderingGroups()
-
 private const val MIN_SAVED_BOARD_SLOTS = 3
 private val RANK_WIDE_BREAKPOINT = 600.dp
 private const val AUTO_SCROLL_EDGE_DP = 52f

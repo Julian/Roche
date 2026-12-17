@@ -18,7 +18,6 @@ import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.STARRED_SLUG
 import com.grayvines.roche.core.STARRED_TITLE
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
-import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_GENERATOR
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_FEED
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
@@ -1594,6 +1593,49 @@ private fun resolveFeedEntryTitleAfterUrl(
     return if (useFallbackTitle) newFeedUrl else entry.title
 }
 
+private suspend fun RocheDao.applyFeedSourceUpdateInTx(
+    source: FeedSourceEntity,
+    updated: FeedSourceEntity,
+    markDirty: Boolean,
+    hlc: String,
+) {
+    upsertFeedSource(
+        updated.copy(
+            hlc = hlc,
+            isLocalDirty = markDirty || source.isLocalDirty,
+        )
+    )
+}
+
+private suspend fun RocheDao.updateFeedSourceInTx(
+    feedId: String,
+    markDirty: Boolean = true,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+    skipIfUnchanged: Boolean = true,
+    transform: (FeedSourceEntity) -> FeedSourceEntity,
+): Boolean = executeInTransaction {
+    val source = getFeedSourceById(feedId)
+    if (source == null) {
+        false
+    } else {
+        applyFeedSourceTransformInTx(source, markDirty, nodeId, skipIfUnchanged, transform)
+    }
+}
+
+private suspend fun RocheDao.applyFeedSourceTransformInTx(
+    source: FeedSourceEntity,
+    markDirty: Boolean,
+    nodeId: String,
+    skipIfUnchanged: Boolean,
+    transform: (FeedSourceEntity) -> FeedSourceEntity,
+): Boolean {
+    val transformed = transform(source)
+    if (skipIfUnchanged && transformed == source) return false
+    val hlc = PersistedHlcClock.tickInTx(this, nodeId)
+    applyFeedSourceUpdateInTx(source, transformed, markDirty, hlc)
+    return true
+}
+
 internal suspend fun RocheDao.updateFeedTitleGraph(
     feedId: String,
     cleanTitle: String,
@@ -1614,13 +1656,7 @@ internal suspend fun RocheDao.updateFeedTitleGraph(
             )
         }
         getFeedSourceById(feedId)?.let { source ->
-            upsertFeedSource(
-                source.copy(
-                    feedTitle = cleanTitle,
-                    hlc = hlc,
-                    isLocalDirty = markDirty || source.isLocalDirty,
-                )
-            )
+            applyFeedSourceUpdateInTx(source, source.copy(feedTitle = cleanTitle), markDirty, hlc)
         }
         clearFallbackFeedTitleForFeed(feedId)
     }
@@ -1667,13 +1703,7 @@ internal suspend fun RocheDao.updateFeedSiteUrlIfMissingInTx(
     val source = getFeedSourceById(feedId) ?: return false
     if (!source.siteUrl.isNullOrBlank()) return false
     val hlc = PersistedHlcClock.tickInTx(this, nodeId)
-    upsertFeedSource(
-        source.copy(
-            siteUrl = clean,
-            hlc = hlc,
-            isLocalDirty = markDirty || source.isLocalDirty,
-        )
-    )
+    applyFeedSourceUpdateInTx(source, source.copy(siteUrl = clean), markDirty, hlc)
     return true
 }
 
@@ -1690,13 +1720,7 @@ internal suspend fun RocheDao.updateFeedTitleIfPlaceholderInTx(
     val resolvedTitle = resolveHealedFeedTitle(source, entry, clean) ?: return false
     val hlc = PersistedHlcClock.tickInTx(this, nodeId)
     if (source.feedTitle != resolvedTitle) {
-        upsertFeedSource(
-            source.copy(
-                feedTitle = resolvedTitle,
-                hlc = hlc,
-                isLocalDirty = markDirty || source.isLocalDirty,
-            )
-        )
+        applyFeedSourceUpdateInTx(source, source.copy(feedTitle = resolvedTitle), markDirty, hlc)
     }
     if (entry.title != resolvedTitle) {
         upsertEntry(
@@ -1736,99 +1760,43 @@ internal suspend fun RocheDao.updateFeedIncludeShortsGraph(
     includeShorts: Boolean,
     markDirty: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-): Boolean = executeInTransaction {
-    val source = getFeedSourceById(feedId)
-    if (source == null || source.includeShorts == includeShorts) {
-        false
-    } else {
-        val hlc = PersistedHlcClock.tickInTx(this, nodeId)
-        updateFeedIncludeShorts(
-            feedId = feedId,
-            includeShorts = includeShorts,
-            hlc = hlc,
-            isLocalDirty = markDirty || source.isLocalDirty,
-        )
-        true
-    }
-}
+): Boolean =
+    updateFeedSourceInTx(feedId, markDirty, nodeId) { it.copy(includeShorts = includeShorts) }
 
 internal suspend fun RocheDao.updateFeedFullContentGraph(
     feedId: String,
     fetchFullContent: Boolean,
     markDirty: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-): Boolean = executeInTransaction {
-    val source = getFeedSourceById(feedId)
-    if (source == null || source.fetchFullContent == fetchFullContent) {
-        false
-    } else {
-        val hlc = PersistedHlcClock.tickInTx(this, nodeId)
-        updateFeedFetchFullContent(
-            feedId = feedId,
-            fetchFullContent = fetchFullContent,
-            hlc = hlc,
-            isLocalDirty = markDirty || source.isLocalDirty,
-        )
-        true
-    }
-}
+): Boolean =
+    updateFeedSourceInTx(feedId, markDirty, nodeId) { it.copy(fetchFullContent = fetchFullContent) }
 
 internal suspend fun RocheDao.updateFeedShowInInboxGraph(
     feedId: String,
     showInInbox: Boolean,
     markDirty: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-): Boolean = executeInTransaction {
-    val source = getFeedSourceById(feedId)
-    if (source == null || source.showInInbox == showInInbox) {
-        false
-    } else {
-        val hlc = PersistedHlcClock.tickInTx(this, nodeId)
-        updateFeedShowInInbox(
-            feedId = feedId,
-            showInInbox = showInInbox,
-            hlc = hlc,
-            isLocalDirty = markDirty || source.isLocalDirty,
-        )
-        true
-    }
-}
+): Boolean = updateFeedSourceInTx(feedId, markDirty, nodeId) { it.copy(showInInbox = showInInbox) }
 
 internal suspend fun RocheDao.updateFeedPodcastSettingsGraph(
     feedId: String,
     settings: PodcastFeedSettings,
     markDirty: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-): Boolean = executeInTransaction {
-    val source = getFeedSourceById(feedId)
-    if (source == null) {
-        false
-    } else {
-        val clean = settings.normalized()
-        val updated =
-            source.copy(
-                autoDownloadEpisodes = clean.autoDownloadEpisodes,
-                customPlaybackSpeed = clean.customPlaybackSpeed,
-                skipIntroSecs = clean.skipIntroSecs,
-                skipEndingSecs = clean.skipEndingSecs,
-                skipSilence = clean.skipSilence,
-                newEpisodesAction = clean.newEpisodesAction.wireValue,
-                includeFilter = clean.includeFilter,
-                excludeFilter = clean.excludeFilter,
-                minDurationSecs = clean.minDurationSecs,
-            )
-        if (updated == source) {
-            false
-        } else {
-            val hlc = PersistedHlcClock.tickInTx(this, nodeId)
-            upsertFeedSource(
-                updated.copy(
-                    hlc = hlc,
-                    isLocalDirty = markDirty || source.isLocalDirty,
-                )
-            )
-            true
-        }
+): Boolean {
+    val clean = settings.normalized()
+    return updateFeedSourceInTx(feedId, markDirty, nodeId) { source ->
+        source.copy(
+            autoDownloadEpisodes = clean.autoDownloadEpisodes,
+            customPlaybackSpeed = clean.customPlaybackSpeed,
+            skipIntroSecs = clean.skipIntroSecs,
+            skipEndingSecs = clean.skipEndingSecs,
+            skipSilence = clean.skipSilence,
+            newEpisodesAction = clean.newEpisodesAction.wireValue,
+            includeFilter = clean.includeFilter,
+            excludeFilter = clean.excludeFilter,
+            minDurationSecs = clean.minDurationSecs,
+        )
     }
 }
 
@@ -1838,27 +1806,16 @@ internal suspend fun RocheDao.updateFeedActiveGraph(
     markDirty: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
 ) {
-    executeInTransaction {
-        val hlc = PersistedHlcClock.tickInTx(this, nodeId)
-        getFeedSourceById(feedId)?.let { source ->
-            val updated =
-                if (isActive) {
-                    source.copy(
-                        isActive = true,
-                        lastError = null,
-                        lastErrorBy = null,
-                        consecutiveFailures = 0,
-                        hlc = hlc,
-                        isLocalDirty = markDirty || source.isLocalDirty,
-                    )
-                } else {
-                    source.copy(
-                        isActive = false,
-                        hlc = hlc,
-                        isLocalDirty = markDirty || source.isLocalDirty,
-                    )
-                }
-            upsertFeedSource(updated)
+    updateFeedSourceInTx(feedId, markDirty, nodeId, skipIfUnchanged = false) { source ->
+        if (isActive) {
+            source.copy(
+                isActive = true,
+                lastError = null,
+                lastErrorBy = null,
+                consecutiveFailures = 0,
+            )
+        } else {
+            source.copy(isActive = false)
         }
     }
 }
@@ -1884,12 +1841,11 @@ internal suspend fun RocheDao.updateFeedTypeGraph(
             val expectedFeedKind = entryKindForFeedTypeWire(normalizedTarget)
             if (currentType != normalizedTarget) {
                 val fsHlc = PersistedHlcClock.tickInTx(this, nodeId)
-                upsertFeedSource(
-                    source.copy(
-                        sourceType = normalizedTarget,
-                        hlc = fsHlc,
-                        isLocalDirty = markDirty || source.isLocalDirty,
-                    )
+                applyFeedSourceUpdateInTx(
+                    source,
+                    source.copy(sourceType = normalizedTarget),
+                    markDirty,
+                    fsHlc,
                 )
             }
             if (feedEntry.kind != expectedFeedKind) {
@@ -2043,31 +1999,6 @@ private suspend fun RocheDao.resolveDemotedFeedItemTarget(
 
 internal suspend fun RocheDao.entryHasCatalogHistory(entryId: String): Boolean =
     hasCatalogHistoryRaw(entryId, buildSqlContainsPattern("\"$entryId\"")) != 0
-
-internal suspend fun RocheDao.deleteCollectionGeneratorWithTombstone(
-    collectionId: String,
-    recordTombstone: Boolean = true,
-    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-) {
-    val cleanId = collectionId.trim()
-    if (cleanId.isEmpty()) return
-    executeInTransaction {
-        deleteCollectionGenerator(cleanId)
-        if (recordTombstone) {
-            val nowIso = nowUtcIso()
-            val hlc = PersistedHlcClock.tickInTx(this, nodeId)
-            upsertTombstone(
-                TombstoneEntity(
-                    entityType = TOMBSTONE_ENTITY_COLLECTION_GENERATOR,
-                    naturalKey = cleanId,
-                    deletedAt = nowIso,
-                    hlc = hlc,
-                    isLocalDirty = true,
-                )
-            )
-        }
-    }
-}
 
 internal suspend fun RocheDao.deleteEntryCascade(entryId: String) {
     deleteEntryContentById(entryId)

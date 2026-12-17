@@ -14,9 +14,7 @@ import kotlinx.serialization.json.contentOrNull
 
 internal val rocheJson: Json = coreJson
 
-internal const val DEFAULT_POLL_INTERVAL = 30
 internal const val DEFAULT_ERROR_TITLE = "HTTP Error"
-internal const val DEFAULT_FEED_TYPE = "rss"
 internal const val DEFAULT_CONTENT_TYPE = "article"
 internal const val DEFAULT_ITEM_STATUS = "unread"
 internal const val ARCHIVED_ITEM_STATUS = "archived"

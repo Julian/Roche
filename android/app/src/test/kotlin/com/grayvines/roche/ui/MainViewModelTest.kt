@@ -47,15 +47,16 @@ import com.grayvines.roche.playback.AudioPlayerBackend
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.playback.createManagedPlayerController
+import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.extractPlainTextHeadings
 import com.grayvines.roche.reader.mapBlockHeadingIndices
 import com.grayvines.roche.reader.parseHtmlArticleBlocks
 import com.grayvines.roche.reader.resolveSafeAnchorHref
 import com.grayvines.roche.ui.feeds.FeedSortOrder
-import com.grayvines.roche.ui.feeds.sortAndFilterFeeds
-import com.grayvines.roche.ui.ranking.buildOrderingGroups
-import com.grayvines.roche.ui.ranking.computeDisplayGroupRanks
+import com.grayvines.roche.ui.feeds.FeedStatusFilter
+import com.grayvines.roche.ui.feeds.FeedTypeFilter
+import com.grayvines.roche.ui.feeds.filterAndSortFeeds
 import com.grayvines.roche.ui.settings.buildPeerMeshHealthSummary
 import com.grayvines.roche.ui.shell.AddSheetMode
 import com.grayvines.roche.ui.shell.MainAction
@@ -438,7 +439,7 @@ class MainViewModelTest {
         }
 
     @Test
-    internal fun `observeFeeds observeTags and sortAndFilterFeeds sort case insensitively`() =
+    internal fun `observeFeeds observeTags and filterAndSortFeeds sort case insensitively`() =
         runTest {
             val mixedFeeds =
                 listOf(
@@ -470,10 +471,13 @@ class MainViewModelTest {
                 state.tags.map { it.name },
             )
             val unreadSorted =
-                sortAndFilterFeeds(
-                    feeds = state.feeds.mapIndexed { idx, feed -> feed.copy(unreadCount = idx) },
+                filterAndSortFeeds(
+                    activeFeeds =
+                        state.feeds.mapIndexed { idx, feed -> feed.copy(unreadCount = idx) },
+                    archivedFeeds = emptyList(),
+                    statusFilter = FeedStatusFilter.UNREAD,
+                    typeFilter = FeedTypeFilter.ALL,
                     sortOrder = FeedSortOrder.UNREAD_FIRST,
-                    unreadOnly = true,
                 )
             assertEquals(
                 listOf("Hacker News", "danluu.com", "arXiv cs.LG"),
@@ -911,7 +915,7 @@ class MainViewModelTest {
             )
 
             // Actual episode completion DOES mark ep-2 100% read & archived and autoplays ep-1
-            viewModel.playerController.completeActiveEpisodeNow()
+            viewModel.playerController.handleActiveEpisodeFinished()
             viewModel.playerState.first { it.currentEntryId == "ep-1" && !it.isBuffering }
             val afterEp2CompletedInbox =
                 viewModel.inboxState.first {
@@ -2110,12 +2114,13 @@ class MainViewModelTest {
 
                 // Verify tie-grouping & display rank helpers
                 val cands = wantRankState.rankSession!!.cluster
-                val tiedGroups = buildOrderingGroups(cands, setOf(cands[1].entryId))
+                val tiedBoard = RankBoardState.fromCandidates(cands, setOf(cands[1].entryId))
+                val tiedGroups = tiedBoard.toOrderingGroups()
                 assertEquals(1, tiedGroups.size)
                 assertEquals(2, tiedGroups[0].size)
                 assertEquals(
                     listOf(1, 1),
-                    computeDisplayGroupRanks(cands, setOf(cands[1].entryId)),
+                    tiedBoard.displayRanks(),
                 )
 
                 viewModel.dispatch(MainAction.CloseRankSession)
@@ -2171,7 +2176,12 @@ class MainViewModelTest {
                 )
                 assertEquals(
                     "Mirror",
-                    repository.catalog.loadCollectionEntries(customListId).single().entry.title,
+                    repository.catalog
+                        .loadCollectionPage(customListId)
+                        .entries
+                        .single()
+                        .entry
+                        .title,
                 )
             } finally {
                 modalJob.cancel()

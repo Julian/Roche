@@ -337,94 +337,95 @@ internal constructor(
         failedKeys[key] = now
     }
 
+    private suspend fun resolveRemoteImageSource(
+        mediaId: String,
+        policy: ImageSourcePolicy,
+    ): RemoteImageSource? =
+        when {
+            isHttpsUrl(mediaId) -> RemoteImageSource.PublicHttps(mediaId)
+            policy == ImageSourcePolicy.EXTERNAL_HTTPS_ONLY || isHttpOrHttpsUrl(mediaId) -> null
+            else -> resolveServerMediaSource(mediaId)
+        }
+
+    private suspend fun resolveServerMediaSource(mediaId: String): RemoteImageSource? {
+        val currentSettings = settings.settings.first()
+        val serverUrl = currentSettings.serverUrl
+        val token = currentSettings.bearerToken
+        return if (serverUrl.isNotBlank() && token.isNotBlank() && isServerReachable(serverUrl)) {
+            RemoteImageSource.ServerMedia(serverUrl, token, mediaId)
+        } else {
+            null
+        }
+    }
+
     private suspend fun fetchAndCacheRemotePayload(
         mediaId: String,
         policy: ImageSourcePolicy,
     ): Pair<FetchedImagePayload?, Boolean> {
-        if (diskCache.cacheDir != null) {
-            val (file, attempted) = streamRemoteFileToDiskCache(mediaId, policy)
-            return file?.let { FetchedImagePayload.FromFile(it) } to attempted
-        }
         var attempted = false
-        val bytes = runSuspendCatching {
-            val rawBytes =
-                when {
-                    isHttpsUrl(mediaId) -> {
-                        attempted = true
-                        publicWebFetcher.fetchImageBytes(
-                            imageUrl = mediaId,
-                            maxBytes = ThumbnailLoader.MAX_THUMBNAIL_BYTES.toInt(),
-                        )
-                    }
-                    policy == ImageSourcePolicy.EXTERNAL_HTTPS_ONLY ||
-                        isHttpOrHttpsUrl(mediaId) -> {
-                        null
-                    }
-                    else -> {
-                        val currentSettings = settings.settings.first()
-                        val serverUrl = currentSettings.serverUrl
-                        val token = currentSettings.bearerToken
-                        if (
-                            serverUrl.isNotBlank() &&
-                                token.isNotBlank() &&
-                                isServerReachable(serverUrl)
-                        ) {
-                            attempted = true
-                            serverApi.fetchMediaBytes(serverUrl, token, mediaId)
-                        } else {
-                            null
-                        }
-                    }
-                }
-            rawBytes?.takeIf { it.size in 1..ThumbnailLoader.MAX_THUMBNAIL_BYTES }
-        }
-            .getOrNull()
-        return bytes?.let { FetchedImagePayload.FromBytes(it) } to attempted
-    }
-
-    private suspend fun streamRemoteFileToDiskCache(
-        mediaId: String,
-        policy: ImageSourcePolicy,
-    ): Pair<File?, Boolean> {
-        var attempted = false
-        var tmpFile: File? = null
-        val committedFile =
-            try {
-                runSuspendCatching {
-                    val fileKey = diskCacheKey(mediaId)
-                    val stagingFile = diskCache.createStagingFile(fileKey)
-                    tmpFile = stagingFile
-                    val (streamed, didAttempt) =
-                        if (stagingFile != null) {
-                            streamRemoteSourceToFile(
-                                serverApi = serverApi,
-                                publicWebFetcher = publicWebFetcher,
-                                settings = settings,
-                                mediaId = mediaId,
-                                policy = policy,
-                                stagingFile = stagingFile,
-                                isServerReachable = isServerReachable,
-                            )
-                        } else {
-                            false to false
-                        }
-                    attempted = didAttempt
-                    val validFile = stagingFile?.takeIf {
-                        streamed &&
-                            it.isFile &&
-                            it.length() in 1..ThumbnailLoader.MAX_THUMBNAIL_BYTES
-                    }
-                    validFile?.let { diskCache.commitStagedFile(fileKey, it, clockMs()) }
-                }
-                    .getOrNull()
-            } finally {
-                tmpFile?.let { file ->
-                    if (file.exists()) {
-                        runCatchingIgnoring { file.delete() }
-                    }
+        val payload = runSuspendCatching {
+            resolveRemoteImageSource(mediaId, policy)?.let { source ->
+                if (diskCache.cacheDir != null) {
+                    streamSourceToDiskCache(mediaId, source) { attempted = true }
+                        ?.let(FetchedImagePayload::FromFile)
+                } else {
+                    attempted = true
+                    fetchSourceBytes(source)
+                        ?.takeIf { it.size in 1..ThumbnailLoader.MAX_THUMBNAIL_BYTES }
+                        ?.let(FetchedImagePayload::FromBytes)
                 }
             }
-        return committedFile to attempted
+        }
+            .getOrNull()
+        return payload to attempted
+    }
+
+    private suspend fun fetchSourceBytes(source: RemoteImageSource): ByteArray? =
+        when (source) {
+            is RemoteImageSource.PublicHttps ->
+                publicWebFetcher.fetchImageBytes(
+                    imageUrl = source.url,
+                    maxBytes = ThumbnailLoader.MAX_THUMBNAIL_BYTES.toInt(),
+                )
+            is RemoteImageSource.ServerMedia ->
+                serverApi.fetchMediaBytes(source.serverUrl, source.token, source.mediaId)
+        }
+
+    private suspend fun streamSourceToDiskCache(
+        mediaId: String,
+        source: RemoteImageSource,
+        onAttempt: () -> Unit,
+    ): File? {
+        val fileKey = diskCacheKey(mediaId)
+        val stagingFile = diskCache.createStagingFile(fileKey) ?: return null
+        return try {
+            onAttempt()
+            val streamed =
+                when (source) {
+                    is RemoteImageSource.PublicHttps ->
+                        publicWebFetcher.streamImageToFile(
+                            imageUrl = source.url,
+                            targetFile = stagingFile,
+                            maxBytes = ThumbnailLoader.MAX_THUMBNAIL_BYTES,
+                        )
+                    is RemoteImageSource.ServerMedia ->
+                        serverApi.streamMediaToFile(
+                            serverUrl = source.serverUrl,
+                            token = source.token,
+                            mediaId = source.mediaId,
+                            targetFile = stagingFile,
+                            maxBytes = ThumbnailLoader.MAX_THUMBNAIL_BYTES,
+                        )
+                }
+            val validFile = stagingFile.takeIf {
+                streamed && it.isFile && it.length() in 1..ThumbnailLoader.MAX_THUMBNAIL_BYTES
+            }
+            validFile?.let { diskCache.commitStagedFile(fileKey, it, clockMs()) }
+        } finally {
+            if (stagingFile.exists()) {
+                runCatchingIgnoring { stagingFile.delete() }
+            }
+        }
     }
 
     private companion object {
@@ -456,48 +457,20 @@ internal fun createBitmapDecoders(decoder: (ByteArray) -> Bitmap?): ImageDecoder
         )
     }
 
+private sealed interface RemoteImageSource {
+    data class PublicHttps(val url: String) : RemoteImageSource
+
+    data class ServerMedia(
+        val serverUrl: String,
+        val token: String,
+        val mediaId: String,
+    ) : RemoteImageSource
+}
+
 internal fun bitmapSizeKiB(bitmap: Bitmap): Int =
     (bitmap.width.toLong() * bitmap.height.toLong() * BYTES_PER_PIXEL / KIB_BYTES)
         .toInt()
         .coerceAtLeast(1)
-
-internal suspend fun streamRemoteSourceToFile(
-    serverApi: RocheServerApi,
-    publicWebFetcher: PublicWebFetcher,
-    settings: SettingsRepository,
-    mediaId: String,
-    policy: ImageSourcePolicy,
-    stagingFile: File,
-    isServerReachable: (String) -> Boolean = { true },
-): Pair<Boolean, Boolean> =
-    when {
-        isHttpsUrl(mediaId) -> {
-            publicWebFetcher.streamImageToFile(
-                imageUrl = mediaId,
-                targetFile = stagingFile,
-                maxBytes = ThumbnailLoader.MAX_THUMBNAIL_BYTES,
-            ) to true
-        }
-        policy == ImageSourcePolicy.EXTERNAL_HTTPS_ONLY || isHttpOrHttpsUrl(mediaId) -> {
-            false to false
-        }
-        else -> {
-            val currentSettings = settings.settings.first()
-            val serverUrl = currentSettings.serverUrl
-            val token = currentSettings.bearerToken
-            if (serverUrl.isNotBlank() && token.isNotBlank() && isServerReachable(serverUrl)) {
-                serverApi.streamMediaToFile(
-                    serverUrl = serverUrl,
-                    token = token,
-                    mediaId = mediaId,
-                    targetFile = stagingFile,
-                    maxBytes = ThumbnailLoader.MAX_THUMBNAIL_BYTES,
-                ) to true
-            } else {
-                false to false
-            }
-        }
-    }
 
 internal fun <T : Any> decodeImagePayload(
     payload: FetchedImagePayload?,

@@ -126,18 +126,13 @@ internal class PublicUrlRedirectInterceptor(
         location: String?,
         hop: Int,
     ): Pair<Request, String> {
-        val errorMessage =
-            when {
-                location == null -> REDIRECT_MISSING_LOCATION_MESSAGE
-                hop >= maxRedirects -> TOO_MANY_REDIRECTS_MESSAGE
-                else -> null
-            }
-        if (errorMessage != null) {
-            throw IOException(errorMessage)
-        }
         val nextRaw =
-            resolveRedirectUrl(currentUrl, checkNotNull(location))
-                ?: throw IOException(INVALID_REDIRECT_TARGET_MESSAGE)
+            resolveNextRedirectLocation(
+                currentUrl = currentUrl,
+                location = location,
+                hop = hop,
+                maxRedirects = maxRedirects,
+            )
         val nextTarget = validateAndUpgradePublicUrl(nextRaw, isCleartextPermitted)
         val nextRequest =
             buildRedirectedOkHttpRequest(
@@ -157,25 +152,17 @@ internal fun createPublicOkHttpClient(
 ): OkHttpClient {
     val effectiveDns =
         config.dns ?: baseClient?.dns as? PublicPinnedDns ?: DEFAULT_PUBLIC_PINNED_DNS
-    val builder = baseClient?.newBuilder() ?: OkHttpClient.Builder()
-    val existingInterceptors =
-        builder.interceptors().filterNot { it is PublicUrlRedirectInterceptor }
-    builder.interceptors().clear()
-    builder.networkInterceptors().clear()
-    builder.addInterceptor(
-        PublicUrlRedirectInterceptor(
-            maxRedirects = config.maxRedirects,
-            isCleartextPermitted = config.isCleartextPermitted,
-        )
+    return buildHardenedOkHttpClient(
+        baseClient = baseClient,
+        dns = effectiveDns,
+        connectTimeoutMs = config.connectTimeoutMs.toLong(),
+        readTimeoutMs = config.readTimeoutMs.toLong(),
+        leadingInterceptor =
+            PublicUrlRedirectInterceptor(
+                maxRedirects = config.maxRedirects,
+                isCleartextPermitted = config.isCleartextPermitted,
+            ),
     )
-    existingInterceptors.forEach(builder::addInterceptor)
-    return builder
-        .applyHardenedTransportDefaults(
-            dns = effectiveDns,
-            connectTimeoutMs = config.connectTimeoutMs.toLong(),
-            readTimeoutMs = config.readTimeoutMs.toLong(),
-        )
-        .build()
 }
 
 internal fun createPublicHopOkHttpClient(
@@ -185,19 +172,12 @@ internal fun createPublicHopOkHttpClient(
     readTimeoutMs: Long = READ_TIMEOUT_MS,
 ): OkHttpClient {
     val effectiveDns = dns ?: baseClient?.dns as? PublicPinnedDns ?: DEFAULT_PUBLIC_PINNED_DNS
-    val builder = baseClient?.newBuilder() ?: OkHttpClient.Builder()
-    val existingInterceptors =
-        builder.interceptors().filterNot { it is PublicUrlRedirectInterceptor }
-    builder.interceptors().clear()
-    builder.networkInterceptors().clear()
-    existingInterceptors.forEach(builder::addInterceptor)
-    return builder
-        .applyHardenedTransportDefaults(
-            dns = effectiveDns,
-            connectTimeoutMs = connectTimeoutMs,
-            readTimeoutMs = readTimeoutMs,
-        )
-        .build()
+    return buildHardenedOkHttpClient(
+        baseClient = baseClient,
+        dns = effectiveDns,
+        connectTimeoutMs = connectTimeoutMs,
+        readTimeoutMs = readTimeoutMs,
+    )
 }
 
 internal class PinnedPublicHttpTransport(

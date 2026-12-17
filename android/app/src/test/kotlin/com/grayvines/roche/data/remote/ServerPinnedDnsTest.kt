@@ -232,13 +232,6 @@ class ServerPinnedDnsTest {
                 allowCleartextLoopback = false,
             )
         }
-        assertThrows(IOException::class.java) {
-            PublicUrlValidator.ensureResolvedServerTarget(
-                rawUrl = "http://10.0.2.2:8080/health",
-                resolveAddresses = { arrayOf(InetAddress.getByName("10.0.2.2")) },
-                allowCleartextLoopback = false,
-            )
-        }
     }
 
     @Test

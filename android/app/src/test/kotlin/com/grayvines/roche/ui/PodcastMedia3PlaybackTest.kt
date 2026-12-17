@@ -16,8 +16,8 @@ import com.grayvines.roche.data.mockRepository
 import com.grayvines.roche.data.remote.HttpRequest
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.PublicPinnedDns
-import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.remote.flattenOkHttpHeaders
+import com.grayvines.roche.data.remote.validateAndUpgradePublicUrl
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.tailnetNetworkTierProvider
 import com.grayvines.roche.model.ContentType
@@ -166,23 +166,19 @@ class PodcastMedia3PlaybackTest {
             java.net.InetAddress.getByAddress("cdn.example.com", byteArrayOf(93, -72, -40, 34))
         val loopbackAddr =
             java.net.InetAddress.getByAddress("rebind.example.com", byteArrayOf(127, 0, 0, 1))
+        val upgraded =
+            validateAndUpgradePublicUrl(
+                rawUrl = "http://cdn.example.com/ep1.mp3",
+                isCleartextPermitted = { false },
+            )
+        assertEquals("https://cdn.example.com/ep1.mp3", upgraded.canonicalUrl)
         assertEquals(
-            "https://cdn.example.com/ep1.mp3",
-            PublicUrlValidator.resolvePublicTarget(
-                    rawUrl = "http://cdn.example.com/ep1.mp3",
-                    resolveAddresses = { arrayOf(publicAddr) },
-                    isCleartextPermitted = { false },
-                    upgradeCleartext = true,
-                )
-                .canonicalUrl,
+            listOf(publicAddr),
+            PublicPinnedDns(resolveAddresses = { arrayOf(publicAddr) }).lookup(upgraded.asciiHost),
         )
         val rebindErr = runCatching {
-            PublicUrlValidator.resolvePublicTarget(
-                rawUrl = "https://rebind.example.com/ep1.mp3",
-                resolveAddresses = { arrayOf(loopbackAddr) },
-                isCleartextPermitted = { false },
-                upgradeCleartext = true,
-            )
+            PublicPinnedDns(resolveAddresses = { arrayOf(loopbackAddr) })
+                .lookup("rebind.example.com")
         }
             .exceptionOrNull()
         assertTrue(rebindErr is java.io.IOException)

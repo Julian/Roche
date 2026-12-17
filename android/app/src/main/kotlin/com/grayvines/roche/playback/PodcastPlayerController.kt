@@ -603,10 +603,6 @@ class PodcastPlayerController(
         }
     }
 
-    fun completeActiveEpisodeNow() {
-        handleActiveEpisodeFinished()
-    }
-
     internal fun flushCurrentProgressIfNeeded() {
         val s = _state.value
         val hasValidBounds = s.positionMs > 0L && s.durationMs > 0L

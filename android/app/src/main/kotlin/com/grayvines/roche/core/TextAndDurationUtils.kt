@@ -1,10 +1,19 @@
 package com.grayvines.roche.core
 
+import com.grayvines.roche.model.PodcastFeedSettings
 import java.util.Locale
 import kotlinx.serialization.json.Json
+import uniffi.roche_core_ffi.FfiPodcastFeedSettings
+import uniffi.roche_core_ffi.feedCleanNonPlaceholderTitle
 import uniffi.roche_core_ffi.feedDecodeHtmlEntities
+import uniffi.roche_core_ffi.feedIsPlaceholderTitle
+import uniffi.roche_core_ffi.feedIsSyncPlaceholderTitle
+import uniffi.roche_core_ffi.feedIsUrlPlaceholderTitle
 import uniffi.roche_core_ffi.feedParseDurationSecs
+import uniffi.roche_core_ffi.feedResolveSubscribedTitle
 import uniffi.roche_core_ffi.htmlPlainText
+import uniffi.roche_core_ffi.podcastMatchesEpisodeFilter
+import uniffi.roche_core_ffi.podcastParseFilterTerms
 
 private const val MAX_HTML_TAG_SCAN_CHARS = 2_048
 private const val ARTICLE_WORDS_PER_MINUTE = 180
@@ -155,3 +164,52 @@ private fun findClosingHtmlTagIndex(text: String, start: Int, len: Int): Int {
     val closeIdx = text.indexOf('>', minCloseIdx)
     return if (closeIdx in minCloseIdx..maxCloseIdx) closeIdx else -1
 }
+
+internal fun isUrlPlaceholderFeedTitle(title: String?, feedUrl: String): Boolean =
+    feedIsUrlPlaceholderTitle(title, feedUrl)
+
+internal fun isSyncPlaceholderFeedTitle(title: String?, feedUrl: String): Boolean =
+    feedIsSyncPlaceholderTitle(title, feedUrl)
+
+internal fun isPlaceholderFeedTitle(title: String?, feedUrl: String): Boolean =
+    feedIsPlaceholderTitle(title, feedUrl)
+
+internal fun cleanNonPlaceholderTitle(
+    rawTitle: String?,
+    primaryUrl: String,
+    secondaryUrl: String = primaryUrl,
+): String? = feedCleanNonPlaceholderTitle(rawTitle, primaryUrl, secondaryUrl)
+
+internal fun resolveSubscribedFeedTitle(
+    existingTitle: String,
+    existingUrl: String,
+    cleanTitleOverride: String?,
+    fallbackTitle: String,
+): String =
+    feedResolveSubscribedTitle(existingTitle, existingUrl, cleanTitleOverride, fallbackTitle)
+
+internal fun parsePodcastFilterTerms(raw: String): List<String> = podcastParseFilterTerms(raw)
+
+internal fun matchesPodcastEpisodeFilter(
+    settings: PodcastFeedSettings,
+    title: String,
+    durationSecs: Long?,
+): Boolean =
+    podcastMatchesEpisodeFilter(
+        settings = settings.toFfiSettings(),
+        title = title,
+        durationSecs = durationSecs,
+    )
+
+internal fun PodcastFeedSettings.toFfiSettings(): FfiPodcastFeedSettings =
+    FfiPodcastFeedSettings(
+        autoDownloadEpisodes = autoDownloadEpisodes,
+        customPlaybackSpeed = customPlaybackSpeed?.toDouble(),
+        skipIntroSecs = skipIntroSecs.toLong(),
+        skipEndingSecs = skipEndingSecs.toLong(),
+        skipSilence = skipSilence,
+        newEpisodesAction = newEpisodesAction.wireValue,
+        includeFilter = includeFilter,
+        excludeFilter = excludeFilter,
+        minDurationSecs = minDurationSecs?.toLong(),
+    )

@@ -19,69 +19,8 @@ import java.util.Locale
 private const val SCHEME_HTTP = "http"
 private const val SCHEME_HTTPS = "https"
 
-internal data class ResolvedPublicTarget(
-    val canonicalUrl: String,
-    val scheme: String,
-    val asciiHost: String,
-    val port: Int,
-    val addresses: List<InetAddress>,
-)
-
 internal object PublicUrlValidator {
     fun ensurePublicUrlSyntax(rawUrl: String): String = validatePublicHttpTarget(rawUrl).asciiHost
-
-    fun resolvePublicTarget(
-        rawUrl: String,
-        resolveAddresses: (String) -> Array<InetAddress> = InetAddress::getAllByName,
-        isCleartextPermitted: (String) -> Boolean = ::isCleartextAllowed,
-        upgradeCleartext: Boolean = false,
-    ): ResolvedPublicTarget {
-        val candidateUrl =
-            if (upgradeCleartext) {
-                upgradePublicHttp(rawUrl, isCleartextPermitted)
-            } else {
-                rawUrl
-            }
-        val validated = validatePublicHttpTarget(candidateUrl)
-        val lookupHost = unwrapSingleIpv6Brackets(validated.asciiHost)
-        val resolved = runCatching {
-            resolveAddresses(lookupHost)
-        }
-            .getOrElse { err ->
-                throw IOException("Failed to resolve upstream host: ${validated.asciiHost}", err)
-            }
-        if (resolved.isEmpty() || resolved.any { !isPublicInetAddress(it) }) {
-            throw IOException(
-                "Blocked private or local IP for upstream host: ${validated.asciiHost}"
-            )
-        }
-        val effectivePort =
-            if (validated.port > 0) {
-                validated.port
-            } else if (validated.scheme == SCHEME_HTTPS) {
-                DEFAULT_HTTPS_PORT
-            } else {
-                DEFAULT_HTTP_PORT
-            }
-        return ResolvedPublicTarget(
-            canonicalUrl = validated.canonicalUrl,
-            scheme = validated.scheme,
-            asciiHost = validated.asciiHost,
-            port = effectivePort,
-            addresses = resolved.toList(),
-        )
-    }
-
-    fun ensurePublicTarget(
-        rawUrl: String,
-        resolveAddresses: (String) -> Array<InetAddress> = InetAddress::getAllByName,
-    ): String =
-        resolvePublicTarget(
-                rawUrl = rawUrl,
-                resolveAddresses = resolveAddresses,
-                upgradeCleartext = false,
-            )
-            .canonicalUrl
 
     fun isServerEndpointAllowed(
         rawServerUrl: String,
@@ -99,37 +38,6 @@ internal object PublicUrlValidator {
         if (violation != null) {
             throw IOException(violation)
         }
-    }
-
-    fun ensureResolvedServerTarget(
-        rawUrl: String,
-        resolveAddresses: (String) -> Array<InetAddress> = InetAddress::getAllByName,
-        allowCleartextLoopback: Boolean = BuildConfig.DEBUG,
-    ): String {
-        val uri = parseHttpUriOrThrow(rawUrl)
-        val scheme = uri.scheme.orEmpty().lowercase(Locale.ROOT)
-        val asciiHost = extractAsciiHostOrThrow(uri)
-        val port = extractPortOrThrow(uri)
-        val canonicalUrl = reconstructCanonicalHttpUrl(uri, scheme, asciiHost, port)
-        if (isLoopbackHost(asciiHost, allowEmulatorLoopback = allowCleartextLoopback)) {
-            if (scheme != SCHEME_HTTPS && !allowCleartextLoopback) {
-                checkCleartextServerPolicy(scheme, asciiHost)
-            }
-            return canonicalUrl
-        }
-        val lookupHost = unwrapSingleIpv6Brackets(asciiHost)
-        checkCleartextServerPolicy(scheme, asciiHost)
-        val resolved = runCatching {
-            resolveAddresses(lookupHost)
-        }
-            .getOrElse { err ->
-                throw IOException("Failed to resolve server host: $asciiHost", err)
-            }
-        val addrViolation = serverAddrViolation(asciiHost, resolved)
-        if (addrViolation != null) {
-            throw IOException(addrViolation)
-        }
-        return canonicalUrl
     }
 
     fun upgradePublicHttp(
@@ -250,17 +158,6 @@ internal fun serverEndpointViolation(
         "HTTPS required for $asciiHost; run 'roche serve' and tap Discover on Tailnet"
     } else {
         null
-    }
-}
-
-internal fun checkCleartextServerPolicy(
-    scheme: String,
-    asciiHost: String,
-) {
-    if (scheme != SCHEME_HTTPS) {
-        throw IOException(
-            "HTTPS required for $asciiHost; run 'roche serve' and tap Discover on Tailnet"
-        )
     }
 }
 
@@ -390,8 +287,6 @@ internal fun extractPortOrThrow(uri: URI): Int {
 }
 
 private const val MAX_VALID_TCP_PORT = 65_535
-private const val DEFAULT_HTTP_PORT = 80
-private const val DEFAULT_HTTPS_PORT = 443
 private const val IPV4_BYTE_LENGTH = 4
 private const val IPV6_BYTE_LENGTH = 16
 private const val IPV6_MAPPED_PREFIX_ZERO_LEN = 10

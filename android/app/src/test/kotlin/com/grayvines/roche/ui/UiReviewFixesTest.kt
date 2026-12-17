@@ -35,7 +35,6 @@ import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureState
 import com.grayvines.roche.ui.search.SearchFeatureModel
 import com.grayvines.roche.ui.search.SearchFeatureState
-import com.grayvines.roche.ui.settings.syncSavedBearerTokenChange
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScrollStateHolder
 import com.grayvines.roche.ui.shell.ReaderUiState
@@ -615,53 +614,6 @@ class UiReviewFixesTest {
         } finally {
             env.close()
         }
-    }
-
-    @Test
-    fun `syncSavedBearerTokenChange clears pairingCode only when bearerToken updates to new non-blank value`() {
-        // Unchanged token (e.g. failed pairing attempt) preserves pairing code.
-        val unchanged =
-            syncSavedBearerTokenChange(
-                savedBearerToken = "",
-                lastSavedBearerToken = "",
-                currentBearerToken = "",
-                currentPairingCode = "HOST#CODE-123",
-            )
-        assertEquals("HOST#CODE-123", unchanged.pairingCode)
-
-        // Pairing succeeds: new non-blank token updates bearerToken and clears pairingCode.
-        val paired =
-            syncSavedBearerTokenChange(
-                savedBearerToken = "tok-paired-1",
-                lastSavedBearerToken = "",
-                currentBearerToken = "",
-                currentPairingCode = "HOST#CODE-123",
-            )
-        assertEquals("tok-paired-1", paired.lastSavedBearerToken)
-        assertEquals("tok-paired-1", paired.bearerToken)
-        assertEquals("", paired.pairingCode)
-
-        // Re-pairing to a rotated token also clears pairingCode.
-        val repaired =
-            syncSavedBearerTokenChange(
-                savedBearerToken = "tok-paired-2",
-                lastSavedBearerToken = "tok-paired-1",
-                currentBearerToken = "tok-paired-1",
-                currentPairingCode = "HOST#CODE-456",
-            )
-        assertEquals("tok-paired-2", repaired.bearerToken)
-        assertEquals("", repaired.pairingCode)
-
-        // Clearing bearerToken to blank does not wipe an in-progress pairingCode.
-        val clearedToken =
-            syncSavedBearerTokenChange(
-                savedBearerToken = "",
-                lastSavedBearerToken = "tok-paired-2",
-                currentBearerToken = "",
-                currentPairingCode = "HOST#NEXT-789",
-            )
-        assertEquals("", clearedToken.lastSavedBearerToken)
-        assertEquals("HOST#NEXT-789", clearedToken.pairingCode)
     }
 
     private class FakeImage
