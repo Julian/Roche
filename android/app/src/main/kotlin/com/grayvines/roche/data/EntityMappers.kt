@@ -90,11 +90,15 @@ internal fun buildSnapshot(
             items.map { entity -> toInboxEntry(entity, tagNamesByItemId[entity.id].orEmpty()) }
         }
 
-    val unreadByFeedId =
-        domainEntries
-            .filter { it.isNew && it.feedId != null }
-            .groupingBy { it.feedId!! }
-            .eachCount()
+    val unreadByFeedId = HashMap<String, Int>(feeds.size)
+    val unreadByTagName = HashMap<String, Int>(tags.size)
+    for (entry in domainEntries) {
+        if (!entry.isNew) continue
+        entry.feedId?.let { fid -> unreadByFeedId[fid] = (unreadByFeedId[fid] ?: 0) + 1 }
+        for (tag in entry.tags) {
+            unreadByTagName[tag] = (unreadByTagName[tag] ?: 0) + 1
+        }
+    }
 
     val domainFeeds =
         feeds
@@ -132,13 +136,6 @@ internal fun buildSnapshot(
                 compareBy<FeedItem, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
                     .thenBy { it.title }
             )
-
-    val unreadByTagName =
-        domainEntries
-            .filter { it.isNew }
-            .flatMap { entry -> entry.tags }
-            .groupingBy { it }
-            .eachCount()
 
     val domainTags =
         tags

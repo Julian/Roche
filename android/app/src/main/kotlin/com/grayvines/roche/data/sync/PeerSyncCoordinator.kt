@@ -26,13 +26,12 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
-internal const val MAX_DELTA_CONTINUATION_PAGES = 2_000
+internal const val MAX_DELTA_CONTINUATION_PAGES = 10_000
 internal const val FLAG_LOCAL_THROUGHPUT_WEIGHT = "local_throughput_weight"
 private const val MAX_OVERFLOW_PUSH_ROUNDS = 50
 private const val COOPERATIVE_POLL_SLICE_SIZE = 4
 private const val NANOS_PER_SECOND = 1_000_000_000.0
-private const val INCOMPLETE_SYNC_ERROR =
-    "Sync incomplete: more server changes remain; tap Sync again to resume"
+private const val INCOMPLETE_SYNC_ERROR = "Sync failed: server changes did not finish syncing"
 
 internal class IncompleteSyncException(message: String) : IllegalStateException(message)
 
@@ -80,8 +79,11 @@ internal data class SyncCycleOutcome(
     val settings: Settings,
     val latestPeers: List<PeerNodeDto>,
     val caughtUp: Boolean = true,
-    val pullIncomplete: Boolean = false,
-)
+    val incompleteReason: String? = null,
+) {
+    val pullIncomplete: Boolean
+        get() = incompleteReason != null
+}
 
 internal class PeerSyncCoordinator(
     private val dao: RocheDao,
@@ -123,7 +125,7 @@ internal class PeerSyncCoordinator(
                 sinceSeqOverride = sinceSeqOverride,
             ) ?: return null
         if (initialCycle.pullIncomplete) {
-            throw IncompleteSyncException(INCOMPLETE_SYNC_ERROR)
+            throw IncompleteSyncException(initialCycle.incompleteReason ?: INCOMPLETE_SYNC_ERROR)
         }
 
         val feedPollOutcome =
@@ -170,7 +172,7 @@ internal class PeerSyncCoordinator(
                 allowReconcile = false,
             )
         if (postPollCycle?.pullIncomplete == true) {
-            throw IncompleteSyncException(INCOMPLETE_SYNC_ERROR)
+            throw IncompleteSyncException(postPollCycle.incompleteReason ?: INCOMPLETE_SYNC_ERROR)
         }
     }
 
@@ -202,7 +204,9 @@ internal class PeerSyncCoordinator(
                 settings = attempt.settings,
                 latestPeers = initialPeers,
                 caughtUp = false,
-                pullIncomplete = true,
+                incompleteReason =
+                    "Sync failed: server requested repeated reset " +
+                        "(${attempt.round.response.resetReason ?: "unknown"})",
             )
         } else {
             finishSyncCycle(
@@ -300,7 +304,9 @@ internal class PeerSyncCoordinator(
                     settings = cont.settings,
                     latestPeers = latestPeers,
                     caughtUp = false,
-                    pullIncomplete = true,
+                    incompleteReason =
+                        "Sync failed: server reset cursor mid-sync " +
+                            "(${cont.resetReason ?: "unknown"})",
                 )
             }
             else -> {
@@ -348,13 +354,13 @@ internal class PeerSyncCoordinator(
             } else {
                 PostDrainReconcileOutcome(settings = drain.settings)
             }
-        val pullIncomplete =
-            cont.pullIncomplete || drain.pullIncomplete || reconcileOutcome.pullIncomplete
+        val incompleteReason =
+            cont.incompleteReason ?: drain.incompleteReason ?: reconcileOutcome.incompleteReason
         return SyncCycleOutcome(
             settings = reconcileOutcome.settings,
             latestPeers = reconcileOutcome.latestPeers ?: latestPeers,
             caughtUp = drain.caughtUp && !reconcileOutcome.pullIncomplete,
-            pullIncomplete = pullIncomplete,
+            incompleteReason = incompleteReason,
         )
     }
 
@@ -396,14 +402,20 @@ internal class PeerSyncCoordinator(
                 onMultiPagePullActiveChanged(false)
             }
         }
-        val pullIncomplete = !state.resetTriggered && (state.hasMore || state.aborted)
+        val incompleteReason =
+            when {
+                state.resetTriggered -> null
+                state.aborted -> "Sync failed: server sync cursor did not advance"
+                state.hasMore -> "Sync failed: exceeded $MAX_DELTA_CONTINUATION_PAGES sync pages"
+                else -> null
+            }
         val caughtUp = !state.hasMore && !state.resetTriggered && !state.aborted
         return ContinuationOutcome(
             settings = state.settings,
             resetTriggered = state.resetTriggered,
             resetReason = state.resetReason,
             caughtUp = caughtUp,
-            pullIncomplete = pullIncomplete,
+            incompleteReason = incompleteReason,
             collectionMembershipsDigest = if (caughtUp) state.lastDigest else null,
         )
     }
@@ -518,7 +530,7 @@ internal class PeerSyncCoordinator(
         return ContinuationOutcome(
             settings = state.settings,
             caughtUp = fullyDrained,
-            pullIncomplete = state.pullIncomplete,
+            incompleteReason = state.incompleteReason,
             collectionMembershipsDigest =
                 if (fullyDrained) state.collectionMembershipsDigest else null,
         )
@@ -548,7 +560,7 @@ internal class PeerSyncCoordinator(
             )
         if (nextRound == null) {
             state.caughtUp = false
-            state.pullIncomplete = true
+            state.incompleteReason = "Sync failed: server could not accept follow-up sync batch"
             state.collectionMembershipsDigest = null
             return false
         }
@@ -557,7 +569,9 @@ internal class PeerSyncCoordinator(
             onSyncCursorUpdated("0")
             state.settings = state.settings.copy(lastPeerSyncCursor = "0")
             state.caughtUp = false
-            state.pullIncomplete = true
+            state.incompleteReason =
+                "Sync failed: server reset cursor while uploading changes " +
+                    "(${nextRound.response.resetReason ?: "unknown"})"
             state.collectionMembershipsDigest = null
             onPagePeers(nextRound.response.activePeers)
             return false
@@ -573,8 +587,12 @@ internal class PeerSyncCoordinator(
             )
         state.settings = contOutcome.settings
         state.caughtUp = contOutcome.caughtUp
-        if (contOutcome.pullIncomplete || contOutcome.resetTriggered) {
-            state.pullIncomplete = true
+        if (contOutcome.incompleteReason != null) {
+            state.incompleteReason = contOutcome.incompleteReason
+        } else if (contOutcome.resetTriggered) {
+            state.incompleteReason =
+                "Sync failed: server reset cursor mid-sync " +
+                    "(${contOutcome.resetReason ?: "unknown"})"
         }
         state.collectionMembershipsDigest = contOutcome.collectionMembershipsDigest
         if (contOutcome.resetTriggered) return false
@@ -688,7 +706,7 @@ private data class ContinuationOutcome(
     val resetTriggered: Boolean = false,
     val resetReason: String? = null,
     val caughtUp: Boolean = false,
-    val pullIncomplete: Boolean = false,
+    val incompleteReason: String? = null,
     val collectionMembershipsDigest: String? = null,
 )
 
@@ -906,8 +924,11 @@ private suspend fun <T> pollCooperativeEntitySlice(
 internal data class PostDrainReconcileOutcome(
     val settings: Settings,
     val latestPeers: List<PeerNodeDto>? = null,
-    val pullIncomplete: Boolean = false,
-)
+    val incompleteReason: String? = null,
+) {
+    val pullIncomplete: Boolean
+        get() = incompleteReason != null
+}
 
 internal suspend fun runPostDrainReconcile(
     dao: RocheDao,
@@ -919,18 +940,18 @@ internal suspend fun runPostDrainReconcile(
 ): PostDrainReconcileOutcome {
     var latestSettings = settings
     var latestPeers: List<PeerNodeDto>? = null
-    var pullIncomplete = false
+    var incompleteReason: String? = null
     val pullHook: suspend (Long) -> PullResyncResult = { sinceSeq ->
         val remap = HashMap<String, String>()
         val res = runPull(latestSettings, sinceSeq, remap)
         if (res != null) {
             latestSettings = res.settings
             latestPeers = res.latestPeers
-            if (res.pullIncomplete) {
-                pullIncomplete = true
+            if (res.incompleteReason != null) {
+                incompleteReason = res.incompleteReason
             }
         } else {
-            pullIncomplete = true
+            incompleteReason = "Sync failed: reconciliation pull could not complete"
         }
         PullResyncResult(
             caughtUp = res?.caughtUp == true,
@@ -953,6 +974,6 @@ internal suspend fun runPostDrainReconcile(
     return PostDrainReconcileOutcome(
         settings = latestSettings,
         latestPeers = latestPeers,
-        pullIncomplete = pullIncomplete,
+        incompleteReason = incompleteReason,
     )
 }

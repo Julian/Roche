@@ -87,6 +87,31 @@ interface InboxDao {
     @Query("$INBOX_SELECT_LIST_CTE ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC")
     suspend fun getAllPreviewItems(): List<InboxItemRow>
 
+    @Query(LIVE_INBOX_RAW_PREVIEW_SQL)
+    suspend fun getAllLiveRawPreviewRows(): List<RawInboxPreviewRow>
+
+    @Query(
+        "SELECT ce.entryId AS entryId, ce.collectionId AS collectionId, ce.addedAt AS addedAt " +
+            "FROM feed_sources fs " +
+            "INNER JOIN entries fe ON fe.id = fs.collectionId " +
+            "INNER JOIN collection_entries ce ON ce.collectionId = fs.collectionId " +
+            "WHERE fe.mergedIntoId IS NULL"
+    )
+    suspend fun getAllFeedSourceMemberships(): List<FeedEntryLinkRow>
+
+    @Query(LEGACY_FEED_LINKS_SQL) suspend fun getAllNonFeedSourceFeedLinks(): List<FeedEntryLinkRow>
+
+    @Query("SELECT DISTINCT entryId FROM consumption_log WHERE status = 'consumed'")
+    suspend fun getAllConsumedEntryIds(): List<String>
+
+    @Query(
+        "SELECT entryId AS entryId, MIN(value) AS hackerNewsId " +
+            "FROM entry_identifiers " +
+            "WHERE scheme = 'hacker_news' " +
+            "GROUP BY entryId"
+    )
+    suspend fun getAllHackerNewsIds(): List<EntryHackerNewsIdRow>
+
     @Query("$INBOX_SELECT_LIST_PREFIX AND e.id IN (:ids)")
     suspend fun getPreviewItemsByIds(ids: List<String>): List<InboxItemRow>
 

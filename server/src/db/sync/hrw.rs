@@ -177,6 +177,7 @@ impl SyncRepo<'_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn upsert_peer_in_tx(
         conn: &mut SqliteConnection,
         peer_id: &str,
@@ -185,6 +186,7 @@ impl SyncRepo<'_> {
         measured_weight: Option<f64>,
         now: DateTime<Utc>,
         mark_synced_epoch: Option<i64>,
+        mark_resync_min_retained_seq: Option<i64>,
     ) -> std::result::Result<(), sqlx::Error> {
         let initial_weight = bound_peer_weight(network_tier, measured_weight);
         let bounded_measured = measured_weight.map(|w| bound_peer_weight(network_tier, Some(w)));
@@ -194,9 +196,10 @@ impl SyncRepo<'_> {
             NetworkTier::Wifi | NetworkTier::Wired => MAX_PEER_WEIGHT,
         };
         let initial_epoch = mark_synced_epoch.unwrap_or(0);
+        let initial_resync_min_retained_seq = mark_resync_min_retained_seq.unwrap_or(0);
         sqlx::query(
-            "INSERT INTO peer_nodes (peer_id, device_name, network_tier, weight, last_seen_at, synced_epoch)
-             VALUES (?, ?, ?, ?, ?, ?)
+            "INSERT INTO peer_nodes (peer_id, device_name, network_tier, weight, last_seen_at, synced_epoch, resync_min_retained_seq)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(peer_id) DO UPDATE SET
                  device_name = excluded.device_name,
                  network_tier = excluded.network_tier,
@@ -210,7 +213,8 @@ impl SyncRepo<'_> {
                  synced_epoch = CASE
                      WHEN ? IS NOT NULL THEN MAX(peer_nodes.synced_epoch, ?)
                      ELSE peer_nodes.synced_epoch
-                 END",
+                 END,
+                 resync_min_retained_seq = COALESCE(?, peer_nodes.resync_min_retained_seq)",
         )
         .bind(peer_id)
         .bind(device_name)
@@ -218,11 +222,13 @@ impl SyncRepo<'_> {
         .bind(initial_weight)
         .bind(now)
         .bind(initial_epoch)
+        .bind(initial_resync_min_retained_seq)
         .bind(bounded_measured)
         .bind(bounded_measured)
         .bind(max_tier_weight)
         .bind(mark_synced_epoch)
         .bind(initial_epoch)
+        .bind(mark_resync_min_retained_seq)
         .execute(conn)
         .await?;
         Ok(())

@@ -6,6 +6,9 @@ import com.grayvines.roche.data.local.DiaryMonthCountRow
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 
+private val FEED_VOLUME_DIARY_KINDS: Set<EntryKind> =
+    setOf(EntryKind.PODCAST_EPISODE, EntryKind.ARTICLE, EntryKind.VIDEO, EntryKind.PAPER)
+
 internal suspend fun loadDiaryLogSliceFromDao(
     dao: DiaryDao,
     status: ConsumptionStatus?,
@@ -65,7 +68,12 @@ private suspend fun loadDiaryYearCountsForFilter(dao: DiaryDao, kindFilter: Diar
     when (kindFilter) {
         DiaryKindFilter.DefaultNonSong -> dao.getDiaryYearCountsNonSong()
         DiaryKindFilter.All -> dao.getDiaryYearCounts()
-        is DiaryKindFilter.Only -> dao.getDiaryYearCountsForKind(kindFilter.kind.wireValue)
+        is DiaryKindFilter.Only ->
+            if (kindFilter.kind in FEED_VOLUME_DIARY_KINDS) {
+                dao.getDiaryYearCountsForLoggedKind(kindFilter.kind.wireValue)
+            } else {
+                dao.getDiaryYearCountsForKind(kindFilter.kind.wireValue)
+            }
     }
 
 private suspend fun loadDiaryMonthCountsForFilter(
@@ -85,20 +93,22 @@ private suspend fun loadDiaryMonthCountsForFilter(
                 else -> dao.getDiaryMonthCountsByStatus(status.wireValue, minTs, maxTs)
             }
         is DiaryKindFilter.Only ->
-            if (
-                kindFilter.kind == EntryKind.SONG &&
-                    status != null &&
-                    status != ConsumptionStatus.CONSUMED
-            ) {
-                dao.getDiaryMonthSongStatus(status.wireValue, minTs, maxTs)
-            } else {
-                dao.getDiaryMonthCountsForKind(
-                    kind = kindFilter.kind.wireValue,
-                    status = status?.wireValue,
-                    minTs = minTs,
-                    maxTs = maxTs,
-                )
-            }
+            loadDiaryMonthCountsForSingleKind(dao, kindFilter.kind, status, minTs, maxTs)
+    }
+
+private suspend fun loadDiaryMonthCountsForSingleKind(
+    dao: DiaryDao,
+    kind: EntryKind,
+    status: ConsumptionStatus?,
+    minTs: String,
+    maxTs: String,
+): List<DiaryMonthCountRow> =
+    when {
+        kind == EntryKind.SONG && status != null && status != ConsumptionStatus.CONSUMED ->
+            dao.getDiaryMonthSongStatus(status.wireValue, minTs, maxTs)
+        kind in FEED_VOLUME_DIARY_KINDS ->
+            dao.getDiaryMonthCountsForLoggedKind(kind.wireValue, status?.wireValue, minTs, maxTs)
+        else -> dao.getDiaryMonthCountsForKind(kind.wireValue, status?.wireValue, minTs, maxTs)
     }
 
 private suspend fun loadDiaryLogRowsForFilter(
@@ -120,26 +130,39 @@ private suspend fun loadDiaryLogRowsForFilter(
                 dao.getDiaryLogPageByStatus(status.wireValue, minTs, maxTs, limit, offset)
             }
         is DiaryKindFilter.Only ->
-            if (kindFilter.kind == EntryKind.SONG) {
-                if (status == null) {
-                    dao.getDiaryLogPageForSong(minTs, maxTs, limit, offset)
-                } else {
-                    dao.getDiaryLogPageForSongByStatus(
-                        status.wireValue,
-                        minTs,
-                        maxTs,
-                        limit,
-                        offset,
-                    )
-                }
-            } else {
-                dao.getDiaryLogPageForKind(
-                    kind = kindFilter.kind.wireValue,
-                    status = status?.wireValue,
-                    minTs = minTs,
-                    maxTs = maxTs,
-                    limit = limit,
-                    offset = offset,
-                )
-            }
+            loadDiaryLogRowsForSingleKind(dao, kindFilter.kind, status, minTs, maxTs, limit, offset)
+    }
+
+private suspend fun loadDiaryLogRowsForSingleKind(
+    dao: DiaryDao,
+    kind: EntryKind,
+    status: ConsumptionStatus?,
+    minTs: String,
+    maxTs: String,
+    limit: Int,
+    offset: Int,
+): List<DiaryLogRow> =
+    when {
+        kind == EntryKind.SONG && status == null ->
+            dao.getDiaryLogPageForSong(minTs, maxTs, limit, offset)
+        kind == EntryKind.SONG && status != null ->
+            dao.getDiaryLogPageForSongByStatus(status.wireValue, minTs, maxTs, limit, offset)
+        kind in FEED_VOLUME_DIARY_KINDS ->
+            dao.getDiaryLogPageForLoggedKind(
+                kind = kind.wireValue,
+                status = status?.wireValue,
+                minTs = minTs,
+                maxTs = maxTs,
+                limit = limit,
+                offset = offset,
+            )
+        else ->
+            dao.getDiaryLogPageForKind(
+                kind = kind.wireValue,
+                status = status?.wireValue,
+                minTs = minTs,
+                maxTs = maxTs,
+                limit = limit,
+                offset = offset,
+            )
     }

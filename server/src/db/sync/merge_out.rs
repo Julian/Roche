@@ -234,6 +234,7 @@ impl SyncRepo<'_> {
         server_hlc: String,
         now: DateTime<Utc>,
         forced_reset_reason: Option<SyncResetReason>,
+        peer_resync_min_retained_seq: i64,
     ) -> Result<PeerSyncResponse> {
         self.collect_peer_sync_response_inner(
             requested_since_seq,
@@ -242,6 +243,7 @@ impl SyncRepo<'_> {
             server_hlc,
             now,
             forced_reset_reason,
+            peer_resync_min_retained_seq,
         )
         .await
     }
@@ -262,10 +264,12 @@ impl SyncRepo<'_> {
             server_hlc,
             now,
             None,
+            0,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn collect_peer_sync_response_inner(
         &self,
         requested_since_seq: i64,
@@ -274,6 +278,7 @@ impl SyncRepo<'_> {
         server_hlc: String,
         now: DateTime<Utc>,
         forced_reset_reason: Option<SyncResetReason>,
+        peer_resync_min_retained_seq: i64,
     ) -> Result<PeerSyncResponse> {
         let mut tx = crate::db::begin_read(self.pool).await?;
 
@@ -283,7 +288,12 @@ impl SyncRepo<'_> {
                 .await?;
 
         let clamped_since = requested_since_seq.max(0);
-        let reset_reason = resolve_sync_reset_reason(clamped_since, &clock, forced_reset_reason);
+        let reset_reason = resolve_sync_reset_reason(
+            clamped_since,
+            &clock,
+            forced_reset_reason,
+            peer_resync_min_retained_seq,
+        );
         let reset_required = reset_reason.is_some();
         let effective_since = if reset_required { 0 } else { clamped_since };
 
@@ -1659,6 +1669,7 @@ const fn resolve_sync_reset_reason(
     clamped_since: i64,
     clock: &SyncClockRow,
     forced_reset_reason: Option<SyncResetReason>,
+    peer_resync_min_retained_seq: i64,
 ) -> Option<SyncResetReason> {
     if let Some(reason) = forced_reset_reason {
         return Some(reason);
@@ -1666,7 +1677,10 @@ const fn resolve_sync_reset_reason(
     if clamped_since > 0 && clamped_since > clock.current_seq {
         return Some(SyncResetReason::RestoreRollback);
     }
-    if clamped_since > 0 && clamped_since < clock.min_retained_seq {
+    if clamped_since > 0
+        && clamped_since < clock.min_retained_seq
+        && peer_resync_min_retained_seq < clock.min_retained_seq
+    {
         return Some(SyncResetReason::TombstonesPruned);
     }
     None

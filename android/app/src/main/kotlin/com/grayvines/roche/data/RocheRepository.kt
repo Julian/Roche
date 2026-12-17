@@ -90,7 +90,18 @@ data class RepositorySnapshot(
     val diaryRevisionStamp: String = "",
     val catalogRevisionStamp: String = "",
     val audioQueueEntryIds: List<String> = emptyList(),
-)
+) {
+    val visibleInboxUnreadCount: Int by
+        lazy(LazyThreadSafetyMode.PUBLICATION) {
+            var count = 0
+            for (entry in entries) {
+                if (entry.visibleInFeedInbox && entry.isNew) {
+                    count++
+                }
+            }
+            count
+        }
+}
 
 class RocheRepository
 internal constructor(

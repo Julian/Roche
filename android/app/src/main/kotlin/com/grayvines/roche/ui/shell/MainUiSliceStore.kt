@@ -320,7 +320,7 @@ internal fun reduceCoreEntries(
     val entriesChanged = hasCoreEntriesChanged(prev, input)
     val entryProj = resolveCoreEntryProjections(prev, input, entriesChanged)
     val buckets = resolveCoreScopeBuckets(prev, input, entryProj.entries, entriesChanged)
-    val queue = resolveCoreQueueEntries(prev, input, entryProj.entries, entriesChanged)
+    val queue = resolveCoreQueueEntries(prev, input, entryProj.entryById, entriesChanged)
     val feedProj =
         if (prev == null || input.snapshot.feeds !== prev.snapshot.feeds) {
             buildFeedProjections(input.snapshot.feeds)
@@ -382,11 +382,11 @@ private fun resolveCoreScopeBuckets(
 private fun resolveCoreQueueEntries(
     prev: CoreEntriesDerived?,
     input: CoreEntriesInput,
-    entries: List<InboxEntry>,
+    entryById: Map<String, InboxEntry>,
     entriesChanged: Boolean,
 ): List<InboxEntry> =
     if (entriesChanged || prev == null || input.queueItemIds != prev.queueItemIds) {
-        computeQueueEntries(entries, input.queueItemIds)
+        computeQueueEntriesById(entryById, input.queueItemIds)
     } else {
         prev.queueEntries
     }

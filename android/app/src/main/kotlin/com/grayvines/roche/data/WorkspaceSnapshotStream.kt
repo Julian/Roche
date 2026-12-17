@@ -63,8 +63,10 @@ internal constructor(
             .conflate()
             .mapLatest { (stamp, activePeers) ->
                 beforeSnapshotLoad?.invoke()
-                unifiedSnapshotLoader.loadSnapshot(activePeers, observedStamp = stamp).also {
-                    latestSnapshot = it
+                unifiedSnapshotLoader.loadSnapshot(activePeers, observedStamp = stamp).also { snap
+                    ->
+                    snap.visibleInboxUnreadCount
+                    latestSnapshot = snap
                 }
             }
             .flowOn(Dispatchers.Default)

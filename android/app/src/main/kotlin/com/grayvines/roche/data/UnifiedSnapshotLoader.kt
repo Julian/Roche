@@ -176,10 +176,11 @@ internal class UnifiedSnapshotLoader(
         if (existing != null && existing.stamp == inboxStamp) {
             return InboxTxRead.Cached(existing)
         }
+        val feeds = dao.getAllFeeds()
         val tables =
             ProjectedInboxTables(
-                items = dao.getAllPreviewItems(),
-                feeds = dao.getAllFeeds(),
+                items = loadBulkPreviewItems(dao, feeds),
+                feeds = feeds,
                 tags = dao.getAllTags(),
                 itemTags = dao.getAllItemTags(),
                 audioQueueEntryIds = dao.getAudioQueueEntryIds(),

@@ -23,7 +23,6 @@ import com.grayvines.roche.ui.boards.BoardPaginationState
 import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.boards.reconcileBoardPaginationMap
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
-import com.grayvines.roche.ui.home.computeInProgressItems
 import com.grayvines.roche.ui.inbox.EntryProjections
 import com.grayvines.roche.ui.inbox.FeedProjections
 import com.grayvines.roche.ui.inbox.resolveVisible
@@ -273,11 +272,11 @@ internal fun buildShellStateFlow(
 ): StateFlow<ShellUiState> {
     val snapshotHeaderFlow =
         deps.sharedSnapshotFlow
-            .map { snap -> false to snap.entries.count { it.visibleInFeedInbox && it.isNew } }
+            .map { snap -> false to snap.visibleInboxUnreadCount }
             .onStart {
                 if (deps.sharedSnapshotFlow.replayCache.isEmpty()) {
                     val cached = deps.latestSnapshot()
-                    val unread = cached?.entries?.count { it.visibleInFeedInbox && it.isNew } ?: 0
+                    val unread = cached?.visibleInboxUnreadCount ?: 0
                     emit((cached == null) to unread)
                 }
             }
@@ -299,7 +298,7 @@ internal fun buildShellStateFlow(
         .distinctUntilChanged()
         .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
             val snap = deps.currentLiveSnapshot()
-            val unread = snap?.entries?.count { it.visibleInFeedInbox && it.isNew } ?: 0
+            val unread = snap?.visibleInboxUnreadCount ?: 0
             buildShellUiStateSnapshot(
                 deps = deps,
                 isLoading = snap == null,
@@ -1128,10 +1127,21 @@ private fun RepositorySnapshot?.toSettingsSnapshotKey(): SettingsSnapshotKey {
         )
     }
     val starredIds = HashSet<String>(catalog.starredEntryIds)
+    var offlineCount = 0
+    val inProgressIds = HashSet<String>()
     for (entry in entries) {
         if (entry.isFavorite) {
             starredIds.add(entry.id)
         }
+        if (entry.isCachedOffline) {
+            offlineCount++
+        }
+        if (entry.isInProgress) {
+            inProgressIds.add(entry.id)
+        }
+    }
+    for (started in catalog.activeStartedEntries) {
+        inProgressIds.add(started.entryId)
     }
     return SettingsSnapshotKey(
         activePeers = activePeers,
@@ -1142,8 +1152,8 @@ private fun RepositorySnapshot?.toSettingsSnapshotKey(): SettingsSnapshotKey {
         consumedCount = catalog.consumedCount,
         wantItemCount = catalog.wantItemCount,
         totalStarredCount = starredIds.size,
-        inProgressCount = computeInProgressItems(entries, catalog.activeStartedEntries).size,
-        offlineEntryCount = entries.count { it.isCachedOffline },
+        inProgressCount = inProgressIds.size,
+        offlineEntryCount = offlineCount,
     )
 }
 

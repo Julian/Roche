@@ -25,8 +25,11 @@ interface ListStatusDao {
     ): List<String>
 
     @Query(
-        "SELECT e.kind AS kind, COUNT(*) AS count FROM entries e " +
-            "WHERE $ACTIVE_ENTRY_WHERE AND $ENGAGED_OR_COMPARED_EXPR " +
+        "$ENGAGED_ENTRY_IDS_CTE" +
+            "SELECT e.kind AS kind, COUNT(*) AS count " +
+            "FROM engaged_ids g " +
+            "CROSS JOIN entries e ON e.id = g.id " +
+            "WHERE $ACTIVE_ENTRY_WHERE " +
             "GROUP BY e.kind"
     )
     suspend fun getEngagedEntryCountsByKind(comparedJson: String?): List<KindCountRow>
@@ -170,10 +173,12 @@ interface ListStatusDao {
     ): List<EntryEntity>
 
     @Query(
-        "SELECT e.id AS id, e.kind AS kind, e.thumbnailUrl AS thumbnailUrl FROM entries e " +
+        "$ENGAGED_NO_COMPARED_IDS_CTE" +
+            "SELECT e.id AS id, e.kind AS kind, e.thumbnailUrl AS thumbnailUrl " +
+            "FROM engaged_ids g " +
+            "CROSS JOIN entries e ON e.id = g.id " +
             "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
             "AND e.thumbnailUrl IS NOT NULL AND e.thumbnailUrl != '' " +
-            "AND $ENGAGED_ENTRY_EXISTS_EXPR " +
             "LIMIT :limit"
     )
     suspend fun getKindEngagedThumbs(
