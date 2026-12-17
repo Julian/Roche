@@ -3,6 +3,9 @@ package com.grayvines.roche.data.remote
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.settings.tailscaleDiscoveryUrls
 import java.io.File
+import java.net.URI
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Authenticated RPC client for the user's self-hosted Roche server over Tailnet/loopback.
@@ -15,6 +18,8 @@ class RocheServerApi(
     private val vpnCheck: VpnTransportCheck = VpnTransportCheck { false },
     private val transport: HttpTransport,
 ) {
+    private val gzipSupportedOrigins = ConcurrentHashMap<String, Boolean>()
+
     private suspend fun executeServerRequest(
         serverUrl: String,
         request: HttpRequest,
@@ -167,18 +172,25 @@ class RocheServerApi(
         token: String,
         request: PeerSyncRequestDto,
     ): PeerSyncResponseDto? {
-        val response =
+        val payload = buildPeerSyncRequestPayload(request)
+        val originKey = normalizeOriginKey(serverUrl)
+        val useGzip =
+            gzipSupportedOrigins[originKey] == true && payload.length >= GZIP_MIN_PAYLOAD_BYTES
+        var response =
             executeServerRequest(
                 serverUrl = serverUrl,
-                request =
-                    HttpRequest(
-                        method = METHOD_POST,
-                        url = "${serverUrl.trimEnd('/')}/api/v1/sync/peer",
-                        headers = authHeaders(token),
-                        body = buildPeerSyncRequestPayload(request),
-                        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
-                    ),
+                request = buildSyncPeerHttpRequest(serverUrl, token, payload, useGzip),
             )
+        var retriedWithoutGzip = false
+        if (useGzip && response.statusCode == HTTP_UNSUPPORTED_MEDIA_TYPE_CODE) {
+            gzipSupportedOrigins[originKey] = false
+            retriedWithoutGzip = true
+            response =
+                executeServerRequest(
+                    serverUrl = serverUrl,
+                    request = buildSyncPeerHttpRequest(serverUrl, token, payload, false),
+                )
+        }
         if (
             response.statusCode == HTTP_NOT_FOUND_CODE ||
                 response.statusCode == HTTP_METHOD_NOT_ALLOWED_CODE
@@ -186,7 +198,9 @@ class RocheServerApi(
             return null
         }
         ensureSuccess(response)
-        return parsePeerSyncResponseJson(response.body)
+        val parsed = parsePeerSyncResponseJson(response.body)
+        recordGzipCapability(originKey, parsed.acceptsGzipRequests, retriedWithoutGzip)
+        return parsed
     }
 
     internal suspend fun fetchMembershipSnapshot(
@@ -202,6 +216,8 @@ class RocheServerApi(
                         url = "${serverUrl.trimEnd('/')}/api/v1/sync/collection-memberships",
                         headers = authHeaders(token),
                         readTimeoutMs = SYNC_READ_TIMEOUT_MS,
+                        writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
+                        callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
                     ),
             )
         if (
@@ -245,6 +261,51 @@ class RocheServerApi(
     internal suspend fun exportOpml(serverUrl: String, token: String): String =
         serverJson(serverUrl, METHOD_GET, "/api/v1/export/feeds", token)
 
+    private fun buildSyncPeerHttpRequest(
+        serverUrl: String,
+        token: String,
+        payload: String,
+        compressBodyGzip: Boolean,
+    ): HttpRequest =
+        HttpRequest(
+            method = METHOD_POST,
+            url = "${serverUrl.trimEnd('/')}/api/v1/sync/peer",
+            headers = authHeaders(token),
+            body = payload,
+            readTimeoutMs = SYNC_READ_TIMEOUT_MS,
+            writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
+            callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
+            compressBodyGzip = compressBodyGzip,
+        )
+
+    private fun recordGzipCapability(
+        originKey: String,
+        acceptsGzip: Boolean?,
+        retriedWithoutGzip: Boolean,
+    ) {
+        if (acceptsGzip == false) {
+            gzipSupportedOrigins[originKey] = false
+        } else if (acceptsGzip == true && !retriedWithoutGzip) {
+            gzipSupportedOrigins.putIfAbsent(originKey, true)
+        }
+    }
+
+    private fun normalizeOriginKey(serverUrl: String): String {
+        val parsedOrigin = runCatching {
+            val url = URI.create(serverUrl.trim().replace(" ", "%20")).toURL()
+            val scheme = url.protocol.lowercase(Locale.ROOT)
+            val host = url.host.lowercase(Locale.ROOT)
+            val port = url.port.takeIf { it != UNSPECIFIED_PORT } ?: url.defaultPort
+            if (host.isNotBlank() && port != UNSPECIFIED_PORT) {
+                "$scheme://$host:$port"
+            } else {
+                null
+            }
+        }
+            .getOrNull()
+        return parsedOrigin ?: serverUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
+    }
+
     private fun itemPath(itemId: String): String = "$ITEMS_PATH/${encodePathSegment(itemId)}"
 
     private companion object {
@@ -253,5 +314,8 @@ class RocheServerApi(
         private const val METHOD_POST = "POST"
         private const val HTTP_NOT_FOUND_CODE = 404
         private const val HTTP_METHOD_NOT_ALLOWED_CODE = 405
+        private const val HTTP_UNSUPPORTED_MEDIA_TYPE_CODE = 415
+        private const val UNSPECIFIED_PORT = -1
+        private const val GZIP_MIN_PAYLOAD_BYTES = 4_096
     }
 }

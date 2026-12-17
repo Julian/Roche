@@ -49,7 +49,12 @@ import java.net.URI
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.roche_core_ffi.FfiFeedException
 import uniffi.roche_core_ffi.FfiParsedFeedItem
 import uniffi.roche_core_ffi.crdtPickRicherText
@@ -58,6 +63,8 @@ import uniffi.roche_core_ffi.urlExtractFirstImageFromHtml
 
 internal const val MAX_PARSED_FEED_ENTRIES = 1_000
 private const val MAX_FULL_ARTICLE_ENRICH_PER_POLL = 15
+private const val ENRICHMENT_MAX_CONCURRENCY = 4
+private const val ENRICHMENT_ITEM_TIMEOUT_MS = 15_000L
 
 internal data class ParsedFeedCandidateItem(
     val title: String,
@@ -288,19 +295,17 @@ internal object LocalFeedPoller {
             newlyInsertedArticles
                 .sortedByDescending { it.publishedAt ?: it.createdAt }
                 .take(MAX_FULL_ARTICLE_ENRICH_PER_POLL)
-        for (item in candidates) {
-            runSuspendCatching {
-                fetchFullArticleOnDevice(
-                    dao = dao,
-                    writeLock = writeLock,
-                    publicWebFetcher = publicWebFetcher,
-                    item = item,
-                    onlyIfBlank = false,
-                    onlyIfRicher = true,
-                    markDirty = syncableFeed,
-                    nodeId = nodeId,
-                )
-            }
+        runBoundedEnrichments(candidates) { item ->
+            fetchFullArticleOnDevice(
+                dao = dao,
+                writeLock = writeLock,
+                publicWebFetcher = publicWebFetcher,
+                item = item,
+                onlyIfBlank = false,
+                onlyIfRicher = true,
+                markDirty = syncableFeed,
+                nodeId = nodeId,
+            )
         }
     }
 
@@ -318,20 +323,18 @@ internal object LocalFeedPoller {
                 .filter { it.duration.isNullOrBlank() && extractYoutubeVideoId(it.url) != null }
                 .sortedByDescending { it.publishedAt ?: it.createdAt }
                 .take(MAX_YT_DURATION_ENRICH_PER_POLL)
-        for (item in candidates) {
-            runSuspendCatching {
-                val html = publicWebFetcher.fetchHtml(item.url).getOrNull()
-                val duration = html?.let { extractVideoDurationFromHtml(it, item.url) }
-                if (duration != null) {
-                    writeLock.withLock {
-                        dao.applyDocumentEnrichment(
-                            DocumentEnrichmentPatch(
-                                entryId = item.id,
-                                duration = duration,
-                                nodeId = nodeId,
-                            )
+        runBoundedEnrichments(candidates) { item ->
+            val html = publicWebFetcher.fetchHtml(item.url).getOrNull()
+            val duration = html?.let { extractVideoDurationFromHtml(it, item.url) }
+            if (duration != null) {
+                writeLock.withLock {
+                    dao.applyDocumentEnrichment(
+                        DocumentEnrichmentPatch(
+                            entryId = item.id,
+                            duration = duration,
+                            nodeId = nodeId,
                         )
-                    }
+                    )
                 }
             }
         }
@@ -764,6 +767,27 @@ internal fun resolveRelativeUrl(baseUrl: String, candidate: String): String? = r
     .getOrNull()
 
 internal fun stripLeadingBom(text: String): String = text.removePrefix("\uFEFF")
+
+internal suspend fun <T> runBoundedEnrichments(
+    items: List<T>,
+    action: suspend (T) -> Unit,
+) {
+    if (items.isEmpty()) return
+    val permits = Semaphore(ENRICHMENT_MAX_CONCURRENCY)
+    coroutineScope {
+        for (item in items) {
+            launch { runSingleBoundedEnrichment(permits, item, action) }
+        }
+    }
+}
+
+private suspend fun <T> runSingleBoundedEnrichment(
+    permits: Semaphore,
+    item: T,
+    action: suspend (T) -> Unit,
+) = permits.withPermit {
+    withTimeoutOrNull(ENRICHMENT_ITEM_TIMEOUT_MS) { runSuspendCatching { action(item) } }
+}
 
 private const val FEED_FETCH_FAILED_FALLBACK = "Feed fetch failed"
 private const val FEED_XML_PARSE_FAILED_PREFIX = "Feed XML parse failed"

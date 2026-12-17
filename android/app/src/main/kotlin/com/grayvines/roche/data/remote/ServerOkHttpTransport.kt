@@ -283,17 +283,33 @@ internal constructor(
         throw IOException(TOO_MANY_REDIRECTS_MESSAGE)
     }
 
-    private fun resolveHopClient(
+    internal fun resolveHopClient(
         baseClient: OkHttpClient,
         request: HttpRequest,
         isStream: Boolean,
     ): OkHttpClient {
-        val customReadTimeoutMs = if (isStream) null else request.readTimeoutMs?.takeIf { it > 0L }
-        return if (customReadTimeoutMs != null) {
-            baseClient.newBuilder().readTimeout(customReadTimeoutMs, TimeUnit.MILLISECONDS).build()
-        } else {
-            baseClient
+        if (isStream) return baseClient
+        val customReadTimeoutMs = request.readTimeoutMs?.takeIf { it > 0L }
+        val customWriteTimeoutMs = request.writeTimeoutMs?.takeIf { it > 0L }
+        val customCallTimeoutMs = request.callTimeoutMs?.takeIf { it > 0L }
+        if (
+            customReadTimeoutMs == null &&
+                customWriteTimeoutMs == null &&
+                customCallTimeoutMs == null
+        ) {
+            return baseClient
         }
+        val builder = baseClient.newBuilder()
+        if (customReadTimeoutMs != null) {
+            builder.readTimeout(customReadTimeoutMs, TimeUnit.MILLISECONDS)
+        }
+        if (customWriteTimeoutMs != null) {
+            builder.writeTimeout(customWriteTimeoutMs, TimeUnit.MILLISECONDS)
+        }
+        if (customCallTimeoutMs != null) {
+            builder.callTimeout(customCallTimeoutMs, TimeUnit.MILLISECONDS)
+        }
+        return builder.build()
     }
 
     private fun prepareHopTarget(
