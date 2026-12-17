@@ -515,61 +515,11 @@ impl SyncRepo<'_> {
         max_page_changes: usize,
     ) -> Result<Vec<SyncCandidateRow>> {
         let probe_limit = i64::try_from(max_page_changes.saturating_add(1)).unwrap_or(i64::MAX);
-        let rows: Vec<SyncCandidateRow> = sqlx::query_as(concat!(
-            "SELECT sync_seq,
-                    256 + LENGTH(title) + COALESCE(LENGTH(summary), 0)
-                        + COALESCE((
-                            SELECT MIN(LENGTH(ec.content_html), 512000)
-                            FROM entry_content ec WHERE ec.entry_id = entries.id
-                        ), 0) AS est_bytes
-             FROM entries
-             WHERE sync_seq > ? AND ",
-            exclude_dynamic_or_system_collection_sql!(),
-            " UNION ALL
-             SELECT ce.sync_seq, 128 AS est_bytes
-             FROM collection_entries ce
-             LEFT JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-             WHERE ce.sync_seq > ?
-               AND (cs.rule_json IS NULL OR TRIM(cs.rule_json) = '')
-             UNION ALL
-             SELECT sync_seq, 128 AS est_bytes FROM collection_generators WHERE sync_seq > ?
-             UNION ALL
-             SELECT sync_seq, 192 + COALESCE(LENGTH(notes), 0) AS est_bytes
-             FROM consumption_log WHERE sync_seq > ?
-             UNION ALL
-             SELECT sync_seq, 192 + LENGTH(ordering_json) AS est_bytes
-             FROM comparisons WHERE sync_seq > ?
-             UNION ALL
-             SELECT sync_seq, 128 + LENGTH(natural_key) AS est_bytes
-             FROM sync_tombstones WHERE sync_seq > ?
-             UNION ALL
-             SELECT sync_seq,
-                    512 + COALESCE((
-                        SELECT SUM(
-                            256 + LENGTH(bi.title) + LENGTH(bi.url)
-                                + COALESCE(LENGTH(bi.summary), 0)
-                                + COALESCE(LENGTH(bi.self_text_html), 0)
-                        )
-                        FROM board_items bi WHERE bi.board_id = boards.id
-                    ), 0) AS est_bytes
-             FROM boards WHERE sync_seq > ?
-             UNION ALL
-             SELECT sync_seq, 128 AS est_bytes
-             FROM board_item_states WHERE sync_seq > ?
-             ORDER BY sync_seq ASC
-             LIMIT ?"
-        ))
-        .bind(effective_since)
-        .bind(effective_since)
-        .bind(effective_since)
-        .bind(effective_since)
-        .bind(effective_since)
-        .bind(effective_since)
-        .bind(effective_since)
-        .bind(effective_since)
-        .bind(probe_limit)
-        .fetch_all(&mut *conn)
-        .await?;
+        let mut query = sqlx::query_as::<_, SyncCandidateRow>(PROBE_OUTGOING_CANDIDATES_SQL);
+        for _ in 0..8 {
+            query = query.bind(effective_since).bind(probe_limit);
+        }
+        let rows = query.bind(probe_limit).fetch_all(&mut *conn).await?;
         Ok(rows)
     }
 
@@ -1585,6 +1535,92 @@ async fn load_feed_source_map(
 const MEMBERSHIP_SCAN_CHUNK_SIZE: usize = 4_096;
 const MAX_SNAPSHOT_MEMBERSHIPS: usize = 250_000;
 
+/// Pushes `ORDER BY sync_seq ASC LIMIT ?` into each `UNION ALL` arm so SQLite uses each table's
+/// `idx_*_sync_seq` index instead of scanning and sorting every row above `effective_since`.
+const PROBE_OUTGOING_CANDIDATES_SQL: &str = concat!(
+    "SELECT sync_seq, est_bytes FROM (
+         SELECT sync_seq,
+                256 + LENGTH(title) + COALESCE(LENGTH(summary), 0)
+                    + COALESCE((
+                        SELECT MIN(LENGTH(ec.content_html), 512000)
+                        FROM entry_content ec WHERE ec.entry_id = entries.id
+                    ), 0) AS est_bytes
+         FROM entries
+         WHERE sync_seq > ? AND ",
+    exclude_dynamic_or_system_collection_sql!(),
+    " ORDER BY sync_seq ASC
+         LIMIT ?
+     )
+     UNION ALL
+     SELECT sync_seq, est_bytes FROM (
+         SELECT ce.sync_seq, 128 AS est_bytes
+         FROM collection_entries ce
+         LEFT JOIN collection_specs cs ON cs.collection_id = ce.collection_id
+         WHERE ce.sync_seq > ?
+           AND (cs.rule_json IS NULL OR TRIM(cs.rule_json) = '')
+         ORDER BY ce.sync_seq ASC
+         LIMIT ?
+     )
+     UNION ALL
+     SELECT sync_seq, est_bytes FROM (
+         SELECT sync_seq, 128 AS est_bytes
+         FROM collection_generators
+         WHERE sync_seq > ?
+         ORDER BY sync_seq ASC
+         LIMIT ?
+     )
+     UNION ALL
+     SELECT sync_seq, est_bytes FROM (
+         SELECT sync_seq, 192 + COALESCE(LENGTH(notes), 0) AS est_bytes
+         FROM consumption_log
+         WHERE sync_seq > ?
+         ORDER BY sync_seq ASC
+         LIMIT ?
+     )
+     UNION ALL
+     SELECT sync_seq, est_bytes FROM (
+         SELECT sync_seq, 192 + LENGTH(ordering_json) AS est_bytes
+         FROM comparisons
+         WHERE sync_seq > ?
+         ORDER BY sync_seq ASC
+         LIMIT ?
+     )
+     UNION ALL
+     SELECT sync_seq, est_bytes FROM (
+         SELECT sync_seq, 128 + LENGTH(natural_key) AS est_bytes
+         FROM sync_tombstones
+         WHERE sync_seq > ?
+         ORDER BY sync_seq ASC
+         LIMIT ?
+     )
+     UNION ALL
+     SELECT sync_seq, est_bytes FROM (
+         SELECT sync_seq,
+                512 + COALESCE((
+                    SELECT SUM(
+                        256 + LENGTH(bi.title) + LENGTH(bi.url)
+                            + COALESCE(LENGTH(bi.summary), 0)
+                            + COALESCE(LENGTH(bi.self_text_html), 0)
+                    )
+                    FROM board_items bi WHERE bi.board_id = boards.id
+                ), 0) AS est_bytes
+         FROM boards
+         WHERE sync_seq > ?
+         ORDER BY sync_seq ASC
+         LIMIT ?
+     )
+     UNION ALL
+     SELECT sync_seq, est_bytes FROM (
+         SELECT sync_seq, 128 AS est_bytes
+         FROM board_item_states
+         WHERE sync_seq > ?
+         ORDER BY sync_seq ASC
+         LIMIT ?
+     )
+     ORDER BY sync_seq ASC
+     LIMIT ?"
+);
+
 const LIVE_MANUAL_COLLECTION_MEMBERSHIPS_FIRST_SQL: &str = "
     SELECT ce.collection_id, ce.entry_id, fs.feed_url
     FROM collection_entries ce
@@ -2004,5 +2040,39 @@ mod tests {
         let (cutoff3, has_more3, _) = compute_sync_page_cutoff(&multi_seq, 10, 12, 100, 1_500);
         assert_eq!(cutoff3, 11);
         assert!(has_more3);
+    }
+
+    #[tokio::test]
+    async fn probe_outgoing_candidates_uses_sync_seq_indexes_in_every_arm() {
+        let db = crate::db::Db::connect("sqlite::memory:").await.expect("in-memory db");
+        let explain_sql = format!("EXPLAIN QUERY PLAN {}", super::PROBE_OUTGOING_CANDIDATES_SQL);
+        let mut query =
+            sqlx::query_as::<_, (i64, i64, i64, String)>(sqlx::AssertSqlSafe(explain_sql));
+        for _ in 0..8 {
+            query = query.bind(0_i64).bind(2_001_i64);
+        }
+        let plan_rows = query.bind(2_001_i64).fetch_all(db.pool()).await.expect("explain plan");
+        let details: Vec<&str> = plan_rows.iter().map(|(_, _, _, d)| d.as_str()).collect();
+        let joined = details.join("\n");
+
+        for expected_idx in [
+            "idx_entries_sync_seq",
+            "idx_collection_entries_sync_seq",
+            "idx_collection_generators_sync_seq",
+            "idx_consumption_log_sync_seq",
+            "idx_comparisons_sync_seq",
+            "idx_sync_tombstones_sync_seq",
+            "idx_boards_sync_seq",
+            "idx_board_item_states_sync_seq",
+        ] {
+            assert!(
+                joined.contains(expected_idx),
+                "expected query plan to use {expected_idx}:\n{joined}"
+            );
+        }
+        assert!(
+            !details.iter().any(|d| d.starts_with("SCAN ") && !d.starts_with("SCAN (subquery-")),
+            "expected no real-table SCAN in candidate probe plan:\n{joined}"
+        );
     }
 }

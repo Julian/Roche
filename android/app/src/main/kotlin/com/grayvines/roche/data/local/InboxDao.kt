@@ -43,7 +43,8 @@ interface InboxDao {
 
     @Query(
         "UPDATE entry_content SET fallbackFeedTitle = NULL " +
-            "WHERE entryId IN (SELECT entryId FROM collection_entries WHERE collectionId = :feedId)"
+            "WHERE fallbackFeedTitle IS NOT NULL " +
+            "AND entryId IN (SELECT entryId FROM collection_entries WHERE collectionId = :feedId)"
     )
     suspend fun clearFallbackFeedTitleForFeed(feedId: String)
 

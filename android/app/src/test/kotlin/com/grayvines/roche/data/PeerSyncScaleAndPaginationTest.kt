@@ -18,6 +18,7 @@ import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.SyncCollectionEntryDto
 import com.grayvines.roche.data.remote.SyncConsumptionLogDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
+import com.grayvines.roche.data.sync.IncompleteSyncException
 import com.grayvines.roche.data.sync.MAX_DELTA_CONTINUATION_PAGES
 import com.grayvines.roche.data.sync.PeerSyncCoordinator
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
@@ -199,8 +200,12 @@ class PeerSyncScaleAndPaginationTest {
                 )
             configureTestServer(cursor = "10")
 
-            coordinator.syncAndCooperativePoll(env.settings.settings.first())
+            val err = runCatching {
+                coordinator.syncAndCooperativePoll(env.settings.settings.first())
+            }
+                .exceptionOrNull()
 
+            assertTrue(err is IncompleteSyncException)
             assertEquals(2, callCount)
             assertEquals("0", env.settings.settings.first().lastPeerSyncCursor)
         }

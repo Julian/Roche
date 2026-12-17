@@ -77,7 +77,7 @@ internal suspend fun mergeIncomingGraphEdgesInTx(
         suppressedEntryIds = suppressedEntryIds,
     )
     if (shouldEnforceItemTombstones(response, redirects, txCtx)) {
-        enforceLinkedItemTombstones(txCtx)
+        enforceLinkedItemTombstones(txCtx, response, redirects)
     }
     mergeConsumptionLogsInDao(
         txCtx = txCtx,
@@ -129,16 +129,38 @@ private suspend fun shouldEnforceItemTombstones(
     }
 }
 
-private suspend fun enforceLinkedItemTombstones(txCtx: SyncTransactionContext) {
+private suspend fun enforceLinkedItemTombstones(
+    txCtx: SyncTransactionContext,
+    response: PeerSyncResponseDto,
+    redirects: MergeRedirectIndex,
+) {
     val dao = txCtx.dao
     val itemTombstones = txCtx.tombstonesFor(TOMBSTONE_ENTITY_ITEM)
     if (itemTombstones.isEmpty()) return
     val tombstonedItemUrls = extractTombstonedItemUrls(itemTombstones.keys)
-    val matchedEntries =
-        dao.getInboxStateEntriesWithUrl().filter { entry ->
-            val rawUrl = entry.url?.takeIf { it.isNotBlank() }
-            rawUrl != null && canonicalizeSyncUrl(rawUrl) in tombstonedItemUrls
+    val requiresFullScan =
+        response.tombstones.any {
+            it.entityType.equals(TOMBSTONE_ENTITY_ITEM, ignoreCase = true)
+        } ||
+            response.entries.any { rec ->
+                rec.feedSource != null ||
+                    rec.id.isBlank() ||
+                    rec.collectionSpec
+                        ?.role
+                        .equals(CollectionRole.WANT.wireValue, ignoreCase = true)
+            }
+    val candidateEntries =
+        if (requiresFullScan) {
+            dao.getInboxStateEntriesWithUrl()
+        } else {
+            loadPageScopedItemTombstoneCandidates(dao, response, redirects)
         }
+    val matchedEntries = candidateEntries.filter { entry ->
+        val rawUrl = entry.url?.takeIf { it.isNotBlank() }
+        entry.mergedIntoId.isNullOrBlank() &&
+            rawUrl != null &&
+            canonicalizeSyncUrl(rawUrl) in tombstonedItemUrls
+    }
     if (matchedEntries.isEmpty()) return
     val matchedIds = matchedEntries.map { it.id }
     val feedUrlsByColId =
@@ -158,6 +180,35 @@ private suspend fun enforceLinkedItemTombstones(txCtx: SyncTransactionContext) {
             itemTombstones = itemTombstones,
         )
     }
+}
+
+private suspend fun loadPageScopedItemTombstoneCandidates(
+    dao: RocheDao,
+    response: PeerSyncResponseDto,
+    redirects: MergeRedirectIndex,
+): List<EntryEntity> {
+    val candidateIds =
+        LinkedHashSet<String>(response.entries.size + response.collectionEntries.size)
+    for (rec in response.entries) {
+        addRawAndRedirected(candidateIds, rec.id, redirects)
+    }
+    for (ce in response.collectionEntries) {
+        addRawAndRedirected(candidateIds, ce.entryId, redirects)
+    }
+    for (tomb in response.tombstones) {
+        if (tomb.entityType.equals(TOMBSTONE_ENTITY_COLLECTION_ENTRY, ignoreCase = true)) {
+            val sep = tomb.naturalKey.indexOf('\u0000')
+            if (sep >= 0 && sep + 1 < tomb.naturalKey.length) {
+                addRawAndRedirected(candidateIds, tomb.naturalKey.substring(sep + 1), redirects)
+            }
+        }
+    }
+    if (candidateIds.isEmpty()) return emptyList()
+    val result = ArrayList<EntryEntity>(candidateIds.size)
+    for (chunk in candidateIds.chunked(LOG_SYNC_BIND_CHUNK_SIZE)) {
+        result.addAll(dao.getEntriesByIds(chunk))
+    }
+    return result
 }
 
 private suspend fun loadWantCollectionIds(txCtx: SyncTransactionContext): Set<String> = buildSet {

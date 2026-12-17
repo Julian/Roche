@@ -1255,7 +1255,13 @@ impl SyncRepo<'_> {
             Ok(Some((existing_id, false, incoming_won_hlc)))
         } else {
             let rec_id = prep.record.id.trim();
-            let preferred_id = if (is_active_inbox && det_inbox_id.is_some()) || rec_id.is_empty() {
+            let has_incoming_feed_guid = idents.iter().any(|i| {
+                crate::db::normalize_identifier_scheme(&i.scheme)
+                    == roche_core::identity::SCHEME_FEED_GUID
+            });
+            let preferred_id = if rec_id.is_empty()
+                || (is_active_inbox && det_inbox_id.is_some() && !has_incoming_feed_guid)
+            {
                 det_inbox_id
             } else {
                 Some(rec_id.to_owned())
@@ -1422,8 +1428,13 @@ impl SyncRepo<'_> {
         {
             return Ok(Some(by_ident));
         }
-        if let (Some(det_id), Some(c_url)) = (det_inbox_id, prep.canon_url.as_deref()) {
-            return Ok(resolve_dedup_entry_id(tx, det_id, c_url, prep.arxiv_id.as_deref()).await?);
+        if let (Some(det_id), Some(c_url)) = (det_inbox_id, prep.canon_url.as_deref())
+            && let Some(found) =
+                resolve_dedup_entry_id(tx, det_id, c_url, prep.arxiv_id.as_deref()).await?
+            && !existing_entry_has_conflicting_feed_guid_in_tx(tx, &found, target_kind, idents)
+                .await?
+        {
+            return Ok(Some(found));
         }
         Ok(None)
     }
@@ -2012,4 +2023,38 @@ async fn build_work_identifiers_in_tx(
         idents.push(EntryIdentifier { scheme: "arxiv".to_owned(), value: aid.clone() });
     }
     Ok(idents)
+}
+
+async fn existing_entry_has_conflicting_feed_guid_in_tx(
+    tx: &mut SqliteConnection,
+    existing_entry_id: &str,
+    target_kind: EntryKind,
+    incoming_idents: &[EntryIdentifier],
+) -> Result<bool> {
+    let incoming_guids: HashSet<String> = incoming_idents
+        .iter()
+        .filter(|i| {
+            crate::db::normalize_identifier_scheme(&i.scheme)
+                == roche_core::identity::SCHEME_FEED_GUID
+        })
+        .map(|i| {
+            crate::db::normalize_identifier_value(
+                target_kind,
+                roche_core::identity::SCHEME_FEED_GUID,
+                &i.value,
+            )
+        })
+        .filter(|v| !v.is_empty())
+        .collect();
+    if incoming_guids.is_empty() {
+        return Ok(false);
+    }
+    let existing_guids: Vec<String> =
+        sqlx::query_scalar("SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = ?")
+            .bind(existing_entry_id)
+            .bind(roche_core::identity::SCHEME_FEED_GUID)
+            .fetch_all(&mut *tx)
+            .await?;
+    Ok(!existing_guids.is_empty()
+        && existing_guids.iter().all(|g| !incoming_guids.contains(g.as_str())))
 }

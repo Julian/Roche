@@ -9945,3 +9945,373 @@ async fn test_peer_sync_feed_show_in_inbox_lww_and_legacy_peer_compat() {
         "legacy peer URL migration omitting show_in_inbox must preserve local show_in_inbox = false"
     );
 }
+
+#[tokio::test]
+async fn test_multi_page_podcast_catchup_drains_all_entries_and_uses_sync_seq_indexes() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let now = Utc::now();
+    let hlc = HlcTimestamp::from_datetime(now, SERVER_PEER_ID).encode();
+    let feed_id = "pod-scale-feed";
+    let episode_count = 3_200usize;
+
+    let mut tx = db.begin_write().await.unwrap();
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+         VALUES (?, 'podcast', 'Scale Podcast', ?, ?, ?)",
+    )
+    .bind(feed_id)
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .execute(tx.conn())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_specs (collection_id, slug, collection_role)
+         VALUES (?, NULL, 'feed')",
+    )
+    .bind(feed_id)
+    .execute(tx.conn())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO feed_sources
+         (collection_id, feed_url, source_type, feed_title, poll_interval, is_active, hlc)
+         VALUES (?, 'https://scale-pod.example.com/rss.xml', 'podcast', 'Scale Podcast', 30, 1, ?)",
+    )
+    .bind(feed_id)
+    .bind(&hlc)
+    .execute(tx.conn())
+    .await
+    .unwrap();
+
+    for i in 0..episode_count {
+        let ep_id = format!("pod-ep-{i:05}");
+        let ep_title = format!("Episode {i}");
+        let ep_url = format!("https://scale-pod.example.com/ep/{i}");
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, url, created_at, updated_at, hlc)
+             VALUES (?, 'podcast_episode', ?, ?, ?, ?, ?)",
+        )
+        .bind(&ep_id)
+        .bind(&ep_title)
+        .bind(&ep_url)
+        .bind(now)
+        .bind(now)
+        .bind(&hlc)
+        .execute(tx.conn())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_content (entry_id, content_html, content_type)
+             VALUES (?, '<p>Show notes</p>', 'audio')",
+        )
+        .bind(&ep_id)
+        .execute(tx.conn())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_state (entry_id, inbox_state, progress, updated_at, hlc)
+             VALUES (?, 'dismissed', 0.0, ?, ?)",
+        )
+        .bind(&ep_id)
+        .bind(now)
+        .bind(&hlc)
+        .execute(tx.conn())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(feed_id)
+        .bind(&ep_id)
+        .bind(now)
+        .bind(&hlc)
+        .execute(tx.conn())
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    // Paginate from 0 using the production page-change cap (2,000) and verify complete catch-up.
+    let mut cursor = 0i64;
+    let mut pages = 0usize;
+    let mut seen_episode_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_memberships: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    loop {
+        let (resp, _) = db
+            .sync()
+            .merge_peer_state(&PeerSyncRequest {
+                peer_id: "android-scale-peer".to_owned(),
+                since_seq: cursor,
+                ..PeerSyncRequest::default()
+            })
+            .await
+            .unwrap();
+        pages += 1;
+        assert!(resp.sync_seq > cursor, "page {pages} must strictly advance sync_seq");
+        for entry in resp.entries {
+            if entry.kind == EntryKind::PodcastEpisode {
+                seen_episode_ids.insert(entry.id);
+            }
+        }
+        for ce in resp.collection_entries {
+            seen_memberships.insert((ce.collection_id, ce.entry_id));
+        }
+        cursor = resp.sync_seq;
+        if !resp.has_more {
+            break;
+        }
+        assert!(pages < 20, "unexpectedly many pages ({pages}) for {episode_count} episodes");
+    }
+
+    assert!(pages >= 3, "expected multiple pages for {episode_count} episodes + memberships");
+    assert_eq!(seen_episode_ids.len(), episode_count);
+    assert_eq!(seen_memberships.len(), episode_count);
+}
+
+#[tokio::test]
+async fn test_peer_sync_preserves_distinct_shared_url_podcast_episodes_by_feed_guid() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let now = Utc::now();
+    let hlc = HlcTimestamp::from_datetime(now, "android-peer").encode();
+    let feed_url = "https://shared-sync.example.com/feed.xml";
+    let feed_id = roche_core::identity::deterministic_feed_id(feed_url);
+    let shared_url = "https://shared-sync.example.com/";
+
+    let ep1_id = roche_core::identity::deterministic_feed_guid_item_id(feed_url, "guid-1");
+    let ep2_id = roche_core::identity::deterministic_feed_guid_item_id(feed_url, "guid-2");
+
+    let feed_entry = SyncEntryRecord {
+        id: feed_id.clone(),
+        kind: EntryKind::Podcast,
+        title: "Shared Link Podcast".to_owned(),
+        creators: Vec::new(),
+        url: Some(shared_url.to_owned()),
+        published_at: None,
+        release_year: None,
+        summary: None,
+        thumbnail_url: None,
+        metadata: None,
+        identifiers: Vec::new(),
+        merged_into_id: None,
+        created_at: Some(now),
+        updated_at: Some(now),
+        hlc: hlc.clone(),
+        content: None,
+        state: None,
+        collection_spec: Some(SyncCollectionSpec {
+            slug: None,
+            role: CollectionRole::Feed,
+            rule_json: None,
+            color: None,
+        }),
+        feed_source: Some(SyncFeedSource {
+            feed_url: feed_url.to_owned(),
+            source_type: FeedType::Podcast,
+            feed_title: Some("Shared Link Podcast".to_owned()),
+            site_url: Some(shared_url.to_owned()),
+            language: None,
+            poll_interval: 30,
+            is_active: true,
+            include_shorts: false,
+            fetch_full_content: false,
+            show_in_inbox: Some(true),
+            auto_download_episodes: None,
+            custom_playback_speed: None,
+            skip_intro_secs: None,
+            skip_ending_secs: None,
+            skip_silence: None,
+            new_episodes_action: None,
+            include_filter: None,
+            exclude_filter: None,
+            min_duration_secs: None,
+            last_polled_at: None,
+            last_polled_by: None,
+            last_error: None,
+            last_error_by: None,
+            consecutive_failures: 0,
+            hlc: hlc.clone(),
+        }),
+    };
+
+    let make_ep = |id: &str, guid: &str, title: &str, audio: &str| SyncEntryRecord {
+        id: id.to_owned(),
+        kind: EntryKind::PodcastEpisode,
+        title: title.to_owned(),
+        creators: Vec::new(),
+        url: Some(shared_url.to_owned()),
+        published_at: Some(now),
+        release_year: None,
+        summary: None,
+        thumbnail_url: None,
+        metadata: None,
+        identifiers: vec![crate::db::EntryIdentifier {
+            scheme: roche_core::identity::SCHEME_FEED_GUID.to_owned(),
+            value: roche_core::identity::feed_guid_identifier_value(&feed_id, guid).unwrap(),
+        }],
+        merged_into_id: None,
+        created_at: Some(now),
+        updated_at: Some(now),
+        hlc: hlc.clone(),
+        content: Some(SyncEntryContent {
+            content_type: ContentType::Audio,
+            content_html: Some(format!("<p>{title}</p>")),
+            audio_url: Some(audio.to_owned()),
+            video_url: None,
+            duration: Some(1800),
+        }),
+        state: Some(SyncEntryState {
+            inbox_state: InboxState::Unread,
+            read_at: None,
+            progress: 0.0,
+            interaction_updated_at: None,
+            hlc: hlc.clone(),
+        }),
+        collection_spec: None,
+        feed_source: None,
+    };
+
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-peer".to_owned(),
+            since_seq: 0,
+            entries: vec![
+                feed_entry,
+                make_ep(&ep1_id, "guid-1", "Ep 1", "https://cdn.example.com/1.mp3"),
+                make_ep(&ep2_id, "guid-2", "Ep 2", "https://cdn.example.com/2.mp3"),
+            ],
+            collection_entries: vec![
+                SyncCollectionEntryRecord {
+                    collection_id: feed_id.clone(),
+                    entry_id: ep1_id.clone(),
+                    position: None,
+                    added_at: now,
+                    hlc: hlc.clone(),
+                },
+                SyncCollectionEntryRecord {
+                    collection_id: feed_id.clone(),
+                    entry_id: ep2_id.clone(),
+                    position: None,
+                    added_at: now,
+                    hlc: hlc.clone(),
+                },
+            ],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM entries WHERE kind = 'podcast_episode'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(count, 2, "distinct feed_guid podcast episodes sharing a URL must not collapse");
+    let e1_title: String = sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+        .bind(&ep1_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let e2_title: String = sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+        .bind(&ep2_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(e1_title, "Ep 1");
+    assert_eq!(e2_title, "Ep 2");
+
+    // Verify strong non-URL `feed_guid` matching beats an older GUID-less shared-URL entry,
+    // and that a multi-`feed_guid` canonical entry `{guid-2, guid-2-alias}` still matches `{guid-2}`
+    // via URL fallback without falsely flagging a conflict.
+    let mut tx = db.begin_write().await.unwrap();
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, url, created_at, updated_at, hlc)
+         VALUES ('legacy-guidless-ep', 'podcast_episode', 'Legacy Ep', 'https://legacy-show.example.com/', ?, ?, ?)",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(&hlc)
+    .execute(tx.conn())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_identifiers (scheme, value, entry_id)
+         VALUES ('url', 'https://legacy-show.example.com', 'legacy-guidless-ep')",
+    )
+    .execute(tx.conn())
+    .await
+    .unwrap();
+    let guid_alias =
+        roche_core::identity::feed_guid_identifier_value(&feed_id, "guid-2-alias").unwrap();
+    sqlx::query("INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES (?, ?, ?)")
+        .bind(roche_core::identity::SCHEME_FEED_GUID)
+        .bind(&guid_alias)
+        .bind(&ep2_id)
+        .execute(tx.conn())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    // Upsert an existing feed_guid entry whose URL now matches the GUID-less legacy entry:
+    // `feed_guid` pass-1 must match `ep2_id` rather than collapsing into `legacy-guidless-ep`.
+    let mut tx = db.begin_write().await.unwrap();
+    let guid2_val = roche_core::identity::feed_guid_identifier_value(&feed_id, "guid-2").unwrap();
+    let (resolved_id, created) = crate::db::CatalogRepo::upsert_entry_with_created_in_tx(
+        &mut tx,
+        &crate::db::UpsertEntryInput {
+            id: None,
+            kind: Some(EntryKind::PodcastEpisode),
+            title: "Ep 2 Updated".to_owned(),
+            creators: Vec::new(),
+            url: Some("https://legacy-show.example.com/".to_owned()),
+            published_at: Some(now),
+            release_year: None,
+            summary: None,
+            thumbnail_url: None,
+            metadata: None,
+            identifiers: vec![crate::db::EntryIdentifier {
+                scheme: roche_core::identity::SCHEME_FEED_GUID.to_owned(),
+                value: guid2_val.clone(),
+            }],
+            parent_collection_id: None,
+            parent_position: None,
+        },
+        EntryKind::PodcastEpisode,
+        "Ep 2 Updated",
+        now,
+        Some(now),
+        Some(&hlc),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(!created);
+    assert_eq!(resolved_id, ep2_id, "feed_guid must win over GUID-less shared URL owner");
+
+    // Multi-`feed_guid` canonical entry `{guid-2, guid-2-alias}` receiving `{guid-2}` via merge_peer_state
+    // with an unrecognized raw id must still resolve to `ep2_id` (not treat as conflicting).
+    let mut alias_rec =
+        make_ep("unseen-remote-id", "guid-2", "Ep 2 Alias Sync", "https://cdn.example.com/2.mp3");
+    alias_rec.hlc =
+        HlcTimestamp::from_datetime(now + chrono::Duration::seconds(5), "android-peer").encode();
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-peer".to_owned(),
+            since_seq: 0,
+            entries: vec![alias_rec],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let ep_count_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM entries WHERE kind = 'podcast_episode'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(ep_count_after, 3, "ep1 + ep2 + legacy-guidless-ep must remain 3 distinct episodes");
+}

@@ -15,6 +15,7 @@ import com.grayvines.roche.data.remote.formatProblemDetailsMessage
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.extractNormalizedServerHost
 import com.grayvines.roche.data.settings.normalizeServerUrl
+import com.grayvines.roche.data.sync.IncompleteSyncException
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.PodcastFeedSettings
@@ -583,7 +584,8 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
                     val banner =
                         if (
                             error is ProblemDetailsException &&
-                                error.problemType == RocheProblemTypes.TOKEN_INVALID
+                                error.problemType == RocheProblemTypes.TOKEN_INVALID ||
+                                error is IncompleteSyncException
                         ) {
                             detail
                         } else {

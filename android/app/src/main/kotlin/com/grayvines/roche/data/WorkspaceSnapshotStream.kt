@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
@@ -43,8 +44,20 @@ internal constructor(
                     .onStart { catalog.ensureSystemSeeded() }
                     .distinctUntilChanged(),
                 syncManager.activePeers,
-            ) { stamp, _ ->
-                stamp to syncManager.activePeers.value
+                syncManager.isMultiPagePullActive,
+            ) { stamp, activePeers, multiPagePullActive ->
+                Triple(stamp, activePeers, multiPagePullActive)
+            }
+            .let { upstream ->
+                flow {
+                    var hasEmittedInitial = false
+                    upstream.collect { (stamp, activePeers, multiPagePullActive) ->
+                        if (!multiPagePullActive || !hasEmittedInitial) {
+                            hasEmittedInitial = true
+                            emit(stamp to activePeers)
+                        }
+                    }
+                }
             }
             .distinctUntilChanged()
             .conflate()

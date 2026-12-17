@@ -1029,9 +1029,21 @@ impl CatalogRepo<'_> {
             None
         };
 
-        // 2. Upfront deduplication across all normalized identifiers (walking merged chains)
+        // 2. Upfront deduplication across all normalized identifiers (walking merged chains).
+        // Evaluate strong non-URL identifiers (such as `feed_guid`, `doi`, `isbn`) before falling
+        // back to `url`, so a GUID-bearing episode never collapses into an older GUID-less entry
+        // that happens to share the same show homepage URL.
+        let incoming_feed_guids: HashSet<&str> = normalized_idents
+            .iter()
+            .filter(|ident| ident.scheme == roche_core::identity::SCHEME_FEED_GUID)
+            .map(|ident| ident.value.as_str())
+            .collect();
         if matched_id.is_none() {
-            for ident in &normalized_idents {
+            let ordered_idents = normalized_idents
+                .iter()
+                .filter(|ident| ident.scheme != "url")
+                .chain(normalized_idents.iter().filter(|ident| ident.scheme == "url"));
+            for ident in ordered_idents {
                 let raw_owner = entries_core::find_entry_id_by_identifier_in_tx(
                     tx.conn(),
                     &ident.scheme,
@@ -1044,6 +1056,21 @@ impl CatalogRepo<'_> {
                 {
                     if roche_core::identity::is_protected_system_collection_id(&canon_owner) {
                         continue;
+                    }
+                    // Never collapse distinct feed episodes sharing a homepage/network <link> URL.
+                    if ident.scheme == "url" && !incoming_feed_guids.is_empty() {
+                        let owner_guids: Vec<String> = sqlx::query_scalar(
+                            "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = ?",
+                        )
+                        .bind(&canon_owner)
+                        .bind(roche_core::identity::SCHEME_FEED_GUID)
+                        .fetch_all(tx.conn())
+                        .await?;
+                        if !owner_guids.is_empty()
+                            && owner_guids.iter().all(|g| !incoming_feed_guids.contains(g.as_str()))
+                        {
+                            continue;
+                        }
                     }
                     // Avoid colliding a podcast episode with a podcast/feed when both mention feed_url
                     let owner_kind = sqlx::query_scalar!(

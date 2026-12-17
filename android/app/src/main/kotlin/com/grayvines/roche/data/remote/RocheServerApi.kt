@@ -176,6 +176,7 @@ class RocheServerApi(
                         url = "${serverUrl.trimEnd('/')}/api/v1/sync/peer",
                         headers = authHeaders(token),
                         body = buildPeerSyncRequestPayload(request),
+                        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
                     ),
             )
         if (
@@ -200,6 +201,7 @@ class RocheServerApi(
                         method = METHOD_GET,
                         url = "${serverUrl.trimEnd('/')}/api/v1/sync/collection-memberships",
                         headers = authHeaders(token),
+                        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
                     ),
             )
         if (

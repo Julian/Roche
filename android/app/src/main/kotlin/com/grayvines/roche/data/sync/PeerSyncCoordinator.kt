@@ -26,11 +26,15 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
-internal const val MAX_DELTA_CONTINUATION_PAGES = 250
+internal const val MAX_DELTA_CONTINUATION_PAGES = 2_000
 internal const val FLAG_LOCAL_THROUGHPUT_WEIGHT = "local_throughput_weight"
 private const val MAX_OVERFLOW_PUSH_ROUNDS = 50
 private const val COOPERATIVE_POLL_SLICE_SIZE = 4
 private const val NANOS_PER_SECOND = 1_000_000_000.0
+private const val INCOMPLETE_SYNC_ERROR =
+    "Sync incomplete: more server changes remain; tap Sync again to resume"
+
+internal class IncompleteSyncException(message: String) : IllegalStateException(message)
 
 internal data class FeedPollSample(
     val itemsProcessed: Int,
@@ -76,6 +80,7 @@ internal data class SyncCycleOutcome(
     val settings: Settings,
     val latestPeers: List<PeerNodeDto>,
     val caughtUp: Boolean = true,
+    val pullIncomplete: Boolean = false,
 )
 
 internal class PeerSyncCoordinator(
@@ -87,6 +92,7 @@ internal class PeerSyncCoordinator(
     private val catalogStore: CatalogSyncPort? = null,
     private val onPeersUpdated: (List<PeerNodeDto>) -> Unit = {},
     private val onSyncCursorUpdated: suspend (String) -> Unit = {},
+    private val onMultiPagePullActiveChanged: (Boolean) -> Unit = {},
 ) {
     init {
         require(catalogStore == null || catalogStore.writeLock === writeLock) {
@@ -116,6 +122,9 @@ internal class PeerSyncCoordinator(
                 weightOverride = initialWeightOverride,
                 sinceSeqOverride = sinceSeqOverride,
             ) ?: return null
+        if (initialCycle.pullIncomplete) {
+            throw IncompleteSyncException(INCOMPLETE_SYNC_ERROR)
+        }
 
         val feedPollOutcome =
             if (networkTier != NetworkTier.OFFLINE) {
@@ -154,11 +163,15 @@ internal class PeerSyncCoordinator(
         currentSettings: Settings,
         measuredWeight: Double?,
     ) {
-        runFullSyncCycle(
-            currentSettings = currentSettings,
-            weightOverride = measuredWeight,
-            allowReconcile = false,
-        )
+        val postPollCycle =
+            runFullSyncCycle(
+                currentSettings = currentSettings,
+                weightOverride = measuredWeight,
+                allowReconcile = false,
+            )
+        if (postPollCycle?.pullIncomplete == true) {
+            throw IncompleteSyncException(INCOMPLETE_SYNC_ERROR)
+        }
     }
 
     private suspend fun runFullSyncCycle(
@@ -185,7 +198,12 @@ internal class PeerSyncCoordinator(
         onPeersUpdated(initialPeers)
         return if (attempt.round.response.resetRequired) {
             persistPendingResetMode(dao, writeLock, attempt.round.response.resetReason)
-            SyncCycleOutcome(attempt.settings, initialPeers, caughtUp = false)
+            SyncCycleOutcome(
+                settings = attempt.settings,
+                latestPeers = initialPeers,
+                caughtUp = false,
+                pullIncomplete = true,
+            )
         } else {
             finishSyncCycle(
                 workingSettings = attempt.settings,
@@ -278,7 +296,12 @@ internal class PeerSyncCoordinator(
                 )
             }
             cont.resetTriggered -> {
-                SyncCycleOutcome(cont.settings, latestPeers, caughtUp = false)
+                SyncCycleOutcome(
+                    settings = cont.settings,
+                    latestPeers = latestPeers,
+                    caughtUp = false,
+                    pullIncomplete = true,
+                )
             }
             else -> {
                 drainAndReconcileSyncCycle(
@@ -306,7 +329,7 @@ internal class PeerSyncCoordinator(
             clearPendingResetModeIfSet(dao, writeLock)
         }
         val serverDigest = drain.collectionMembershipsDigest
-        val (finalSettings, refreshedPeers) =
+        val reconcileOutcome =
             if (allowReconcile && drain.caughtUp && !serverDigest.isNullOrBlank()) {
                 runPostDrainReconcile(dao, writeLock, serverApi, drain.settings, serverDigest) {
                     curSettings,
@@ -323,9 +346,16 @@ internal class PeerSyncCoordinator(
                     )
                 }
             } else {
-                drain.settings to null
+                PostDrainReconcileOutcome(settings = drain.settings)
             }
-        return SyncCycleOutcome(finalSettings, refreshedPeers ?: latestPeers, drain.caughtUp)
+        val pullIncomplete =
+            cont.pullIncomplete || drain.pullIncomplete || reconcileOutcome.pullIncomplete
+        return SyncCycleOutcome(
+            settings = reconcileOutcome.settings,
+            latestPeers = reconcileOutcome.latestPeers ?: latestPeers,
+            caughtUp = drain.caughtUp && !reconcileOutcome.pullIncomplete,
+            pullIncomplete = pullIncomplete,
+        )
     }
 
     private suspend fun applyCursorAndContinuePages(
@@ -345,23 +375,35 @@ internal class PeerSyncCoordinator(
                 lastDigest = firstResp.collectionMembershipsDigest,
             )
         var page = 0
-        while (state.hasMore && page < MAX_DELTA_CONTINUATION_PAGES) {
-            val pageResp =
-                fetchContinuationPage(
-                    currentSettings = state.settings,
-                    sinceSeq = state.pageSeq,
-                    weightOverride = weightOverride,
-                    idRemapSink = idRemapSink,
-                )
-            applyContinuationPageResponse(state, pageResp, onPagePeers)
-            page++
+        val enteredMultiPage = state.hasMore
+        if (enteredMultiPage) {
+            onMultiPagePullActiveChanged(true)
         }
+        try {
+            while (state.hasMore && page < MAX_DELTA_CONTINUATION_PAGES) {
+                val pageResp =
+                    fetchContinuationPage(
+                        currentSettings = state.settings,
+                        sinceSeq = state.pageSeq,
+                        weightOverride = weightOverride,
+                        idRemapSink = idRemapSink,
+                    )
+                applyContinuationPageResponse(state, pageResp, onPagePeers)
+                page++
+            }
+        } finally {
+            if (enteredMultiPage) {
+                onMultiPagePullActiveChanged(false)
+            }
+        }
+        val pullIncomplete = !state.resetTriggered && (state.hasMore || state.aborted)
         val caughtUp = !state.hasMore && !state.resetTriggered && !state.aborted
         return ContinuationOutcome(
             settings = state.settings,
             resetTriggered = state.resetTriggered,
             resetReason = state.resetReason,
             caughtUp = caughtUp,
+            pullIncomplete = pullIncomplete,
             collectionMembershipsDigest = if (caughtUp) state.lastDigest else null,
         )
     }
@@ -476,6 +518,7 @@ internal class PeerSyncCoordinator(
         return ContinuationOutcome(
             settings = state.settings,
             caughtUp = fullyDrained,
+            pullIncomplete = state.pullIncomplete,
             collectionMembershipsDigest =
                 if (fullyDrained) state.collectionMembershipsDigest else null,
         )
@@ -505,6 +548,7 @@ internal class PeerSyncCoordinator(
             )
         if (nextRound == null) {
             state.caughtUp = false
+            state.pullIncomplete = true
             state.collectionMembershipsDigest = null
             return false
         }
@@ -513,6 +557,7 @@ internal class PeerSyncCoordinator(
             onSyncCursorUpdated("0")
             state.settings = state.settings.copy(lastPeerSyncCursor = "0")
             state.caughtUp = false
+            state.pullIncomplete = true
             state.collectionMembershipsDigest = null
             onPagePeers(nextRound.response.activePeers)
             return false
@@ -528,6 +573,9 @@ internal class PeerSyncCoordinator(
             )
         state.settings = contOutcome.settings
         state.caughtUp = contOutcome.caughtUp
+        if (contOutcome.pullIncomplete || contOutcome.resetTriggered) {
+            state.pullIncomplete = true
+        }
         state.collectionMembershipsDigest = contOutcome.collectionMembershipsDigest
         if (contOutcome.resetTriggered) return false
         return state.updateAfterRound(nextRound, attemptedForcedIds, prevProgress)
@@ -640,6 +688,7 @@ private data class ContinuationOutcome(
     val resetTriggered: Boolean = false,
     val resetReason: String? = null,
     val caughtUp: Boolean = false,
+    val pullIncomplete: Boolean = false,
     val collectionMembershipsDigest: String? = null,
 )
 
@@ -854,6 +903,12 @@ private suspend fun <T> pollCooperativeEntitySlice(
         .filterNotNull()
 }
 
+internal data class PostDrainReconcileOutcome(
+    val settings: Settings,
+    val latestPeers: List<PeerNodeDto>? = null,
+    val pullIncomplete: Boolean = false,
+)
+
 internal suspend fun runPostDrainReconcile(
     dao: RocheDao,
     writeLock: DbWriteLock,
@@ -861,15 +916,21 @@ internal suspend fun runPostDrainReconcile(
     settings: Settings,
     serverDigest: String,
     runPull: suspend (Settings, Long, MutableMap<String, String>) -> SyncCycleOutcome?,
-): Pair<Settings, List<PeerNodeDto>?> {
+): PostDrainReconcileOutcome {
     var latestSettings = settings
     var latestPeers: List<PeerNodeDto>? = null
+    var pullIncomplete = false
     val pullHook: suspend (Long) -> PullResyncResult = { sinceSeq ->
         val remap = HashMap<String, String>()
         val res = runPull(latestSettings, sinceSeq, remap)
         if (res != null) {
             latestSettings = res.settings
             latestPeers = res.latestPeers
+            if (res.pullIncomplete) {
+                pullIncomplete = true
+            }
+        } else {
+            pullIncomplete = true
         }
         PullResyncResult(
             caughtUp = res?.caughtUp == true,
@@ -889,5 +950,9 @@ internal suspend fun runPostDrainReconcile(
             ),
         serverDigest = serverDigest,
     )
-    return latestSettings to latestPeers
+    return PostDrainReconcileOutcome(
+        settings = latestSettings,
+        latestPeers = latestPeers,
+        pullIncomplete = pullIncomplete,
+    )
 }

@@ -23,6 +23,7 @@ data class HttpRequest(
     val maxResponseBytes: Int? = null,
     val requireImageContentType: Boolean = false,
     val truncateToMaxResponseBytes: Boolean = false,
+    val readTimeoutMs: Long? = null,
 )
 
 @Suppress("ArrayInDataClass")
@@ -127,6 +128,7 @@ internal fun buildRedirectedRequest(
         headers = nextHeaders,
         body = if (switchToGet) null else currentRequest.body,
         requirePublicIp = currentRequest.requirePublicIp || !sameOrigin,
+        readTimeoutMs = if (sameOrigin) currentRequest.readTimeoutMs else null,
     )
 }
 
@@ -299,5 +301,6 @@ internal const val MAX_REDIRECTS = 5
 internal const val STREAM_MAX_REDIRECTS = 5
 internal const val CONNECT_TIMEOUT_MS = 10_000L
 internal const val READ_TIMEOUT_MS = 15_000L
+internal const val SYNC_READ_TIMEOUT_MS = 120_000L
 internal const val STREAM_CONNECT_TIMEOUT_MS = 15_000L
 internal const val STREAM_READ_TIMEOUT_MS = 60_000L
