@@ -261,7 +261,9 @@ class PeerIndependenceSyncFallbackTest {
                 assertFalse(repo.sync.syncStatus.value.isAuthError)
                 assertTrue(repo.sync.activePeers.value.isEmpty())
                 assertTrue(
-                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                    env.database.dao().loadAllPreviewItemsForTest().any {
+                        it.url == ARTICLE_ONE_URL
+                    }
                 )
 
                 seedDueFeed(env.database.dao(), FEED_TWO_ID, FEED_TWO_URL)
@@ -275,7 +277,9 @@ class PeerIndependenceSyncFallbackTest {
                 assertNotNull(repo.sync.syncStatus.value.lastError)
                 assertFalse(repo.sync.syncStatus.value.isAuthError)
                 assertTrue(
-                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_TWO_URL }
+                    env.database.dao().loadAllPreviewItemsForTest().any {
+                        it.url == ARTICLE_TWO_URL
+                    }
                 )
             } finally {
                 env.close()
@@ -312,7 +316,9 @@ class PeerIndependenceSyncFallbackTest {
                 assertNotNull(repo.sync.syncStatus.value.lastError)
                 assertTrue(repo.sync.activePeers.value.isEmpty())
                 assertTrue(
-                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                    env.database.dao().loadAllPreviewItemsForTest().any {
+                        it.url == ARTICLE_ONE_URL
+                    }
                 )
 
                 vpnActive.set(true)
@@ -465,7 +471,9 @@ class PeerIndependenceSyncFallbackTest {
 
                 assertTrue(repo.feeds.refreshFeed(FEED_ONE_ID).isSuccess)
                 assertTrue(
-                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                    env.database.dao().loadAllPreviewItemsForTest().any {
+                        it.url == ARTICLE_ONE_URL
+                    }
                 )
                 awaitBackgroundScopeIdle(bgJob)
                 assertEquals(1, serverCalls.get())
@@ -512,7 +520,9 @@ class PeerIndependenceSyncFallbackTest {
                 assertTrue(repo.sync.activePeers.value.isEmpty())
                 assertTrue(repo.sync.isServerInBackoff())
                 assertTrue(
-                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                    env.database.dao().loadAllPreviewItemsForTest().any {
+                        it.url == ARTICLE_ONE_URL
+                    }
                 )
             } finally {
                 env.close()
@@ -547,14 +557,18 @@ class PeerIndependenceSyncFallbackTest {
                 serverMode.set(ServerBehavior.HttpError(HTTP_SERVICE_UNAVAILABLE, UNAVAILABLE_BODY))
                 assertEquals(1, repo.sync.pollDueFeedsOnDeviceNow().getOrThrow())
                 assertTrue(
-                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                    env.database.dao().loadAllPreviewItemsForTest().any {
+                        it.url == ARTICLE_ONE_URL
+                    }
                 )
                 assertTrue(repo.sync.isServerInBackoff())
 
                 seedDueFeed(env.database.dao(), FEED_TWO_ID, FEED_TWO_URL)
                 assertEquals(1, repo.sync.pollDueFeedsOnDeviceNow().getOrThrow())
                 assertTrue(
-                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_TWO_URL }
+                    env.database.dao().loadAllPreviewItemsForTest().any {
+                        it.url == ARTICLE_TWO_URL
+                    }
                 )
             } finally {
                 env.close()

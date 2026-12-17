@@ -140,7 +140,7 @@ class RocheCatalogAndSyncTest {
             // Global quality comparison ranks Stalker > Solaris
             catalog.recordComparison(listOf(listOf(movieB), listOf(movieA)), null)
             repository.snapshot.first()
-            val rankedMovies = catalog.loadCollectionEntries(moviesSpec.collectionId)
+            val rankedMovies = catalog.loadCollectionPage(moviesSpec.collectionId).entries
             assertEquals(listOf(movieB, movieA), rankedMovies.map { it.entry.id })
 
             // Want queue priority comparison is strictly local and never bleeds into global quality
@@ -168,7 +168,8 @@ class RocheCatalogAndSyncTest {
                 scopeCollectionId = wantMoviesSpec.collectionId,
             )
             repository.snapshot.first()
-            val wantRanked = catalog.loadCollectionEntries(wantMoviesSpec.collectionId)
+            val wantRanked =
+                catalog.loadCollectionPage(wantMoviesSpec.collectionId).entries.sortedBy { it.rank }
             assertEquals(listOf(wantD, wantC), wantRanked.map { it.entry.id })
             assertTrue(wantRanked.all { it.tier == null })
 
@@ -177,10 +178,10 @@ class RocheCatalogAndSyncTest {
             repository.snapshot.first()
             assertEquals(
                 listOf(wantC),
-                catalog.loadCollectionEntries(wantMoviesSpec.collectionId).map { it.entry.id },
+                catalog.loadCollectionPage(wantMoviesSpec.collectionId).entries.map { it.entry.id },
             )
             assertTrue(
-                catalog.loadCollectionEntries(moviesSpec.collectionId).any {
+                catalog.loadCollectionPage(moviesSpec.collectionId).entries.any {
                     it.entry.id == wantD
                 }
             )
@@ -510,11 +511,13 @@ class RocheCatalogAndSyncTest {
                 val booksSpec = peerSnap.lists.first { it.slug == "books" }
                 assertEquals(
                     listOf(bookA, bookB),
-                    peerCatalog.loadCollectionEntries(booksSpec.collectionId).map { it.entry.id },
+                    peerCatalog.loadCollectionPage(booksSpec.collectionId).entries.map {
+                        it.entry.id
+                    },
                 )
                 val articlesSpec = peerSnap.lists.first { it.slug == "articles" }
                 assertTrue(
-                    peerCatalog.loadCollectionEntries(articlesSpec.collectionId).any {
+                    peerCatalog.loadCollectionPage(articlesSpec.collectionId).entries.any {
                         it.entry.id == "remote-art-1"
                     }
                 )
@@ -563,7 +566,7 @@ class RocheCatalogAndSyncTest {
             assertEquals(1, listAfterOne.entryCount)
             assertEquals(
                 listOf(finished1.entryId),
-                catalog.loadCollectionEntries(listId).map { it.entry.id },
+                catalog.loadCollectionPage(listId).entries.map { it.entry.id },
             )
             // Synthesized ARTIST row is present in dynamic `artists` list, NOT in Diary or
             // consumedCount
@@ -651,11 +654,11 @@ class RocheCatalogAndSyncTest {
                 }
             )
             assertTrue(snap.recentDiaryEntries.none { it.entryId == dupId })
-            val customMembers = catalog.loadCollectionEntries(customListId).map { it.entry.id }
+            val customMembers = catalog.loadCollectionPage(customListId).entries.map { it.entry.id }
             assertEquals(listOf(canonId), customMembers)
             val moviesSpec = snap.lists.first { it.slug == "movies" }
             val rankedMovies =
-                catalog.loadCollectionEntries(moviesSpec.collectionId).map { it.entry.id }
+                catalog.loadCollectionPage(moviesSpec.collectionId).entries.map { it.entry.id }
             assertEquals(listOf(canonId, otherId), rankedMovies)
         }
 
@@ -894,7 +897,7 @@ class RocheCatalogAndSyncTest {
                 HttpResponse(statusCode = 200, body = schemeXml)
             }
             LocalFeedPoller.pollFeed(dao, schemeFetcher, errFeed, "peer-1", database.writeLock)
-            val parsedItem = dao.getAllPreviewItems().single { it.feedId == "f-err" }
+            val parsedItem = dao.loadAllPreviewItemsForTest().single { it.feedId == "f-err" }
             assertEquals("ValidLinkBadAudio", parsedItem.title)
             assertEquals(null, parsedItem.audioUrl)
             assertEquals("https://feeds.example.com/ep1", parsedItem.url)

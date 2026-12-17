@@ -84,9 +84,6 @@ interface InboxDao {
     @Query("$INBOX_SELECT_FULL_PREFIX AND e.id = :id LIMIT 1")
     suspend fun getItemById(id: String): InboxItemRow?
 
-    @Query("$INBOX_SELECT_LIST_CTE ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC")
-    suspend fun getAllPreviewItems(): List<InboxItemRow>
-
     @Query(LIVE_INBOX_RAW_PREVIEW_SQL)
     suspend fun getAllLiveRawPreviewRows(): List<RawInboxPreviewRow>
 

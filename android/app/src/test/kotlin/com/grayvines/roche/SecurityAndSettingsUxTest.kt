@@ -16,6 +16,8 @@ import com.grayvines.roche.data.feeds.writeSharedPdfToItemDir
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.remote.serverEndpointViolation
+import com.grayvines.roche.data.remote.validatePublicHttpTarget
+import com.grayvines.roche.data.remote.validateServerHttpTarget
 import com.grayvines.roche.data.settings.ENCRYPTED_TOKEN_PREFIX
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
@@ -40,7 +42,6 @@ import com.grayvines.roche.ui.shell.resolveNextBearerToken
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
-import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -79,10 +80,7 @@ class SecurityAndSettingsUxTest {
         }
 
         val canonical =
-            PublicUrlValidator.ensurePublicTarget(
-                rawUrl = "HTTPS://Example.COM:443/feed.xml?a=1#frag",
-                resolveAddresses = { arrayOf(InetAddress.getByName("93.184.216.34")) },
-            )
+            validatePublicHttpTarget("HTTPS://Example.COM:443/feed.xml?a=1#frag").canonicalUrl
         assertEquals("https://example.com:443/feed.xml?a=1", canonical)
     }
 
@@ -120,8 +118,9 @@ class SecurityAndSettingsUxTest {
             serverEndpointViolation("http", "127.0.0.1", { false }, allowCleartextLoopback = false)
         )
         assertThrows(IOException::class.java) {
-            PublicUrlValidator.ensureResolvedServerTarget(
-                "http://127.0.0.1:8080/api/v1/health",
+            validateServerHttpTarget(
+                rawUrl = "http://127.0.0.1:8080/api/v1/health",
+                isVpnActive = { false },
                 allowCleartextLoopback = false,
             )
         }

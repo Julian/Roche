@@ -528,26 +528,36 @@ class RocheApiClientTest {
             )
         assertEquals("https://feeds.example.com/old.xml", effective.url)
 
-        val sameOriginRelative =
-            resolveNextRedirectHop(
-                effectiveRequest = effective,
-                statusCode = TEST_HTTP_301,
+        val sameOriginNextUrl =
+            resolveNextRedirectLocation(
+                currentUrl = effective.url,
                 location = "/new/index.xml",
                 hop = 0,
                 maxRedirects = MAX_REDIRECTS,
-            )!!
+            )
+        val sameOriginRelative =
+            buildRedirectedRequest(
+                currentRequest = effective,
+                statusCode = TEST_HTTP_301,
+                nextUrl = sameOriginNextUrl,
+            )
         assertEquals("https://feeds.example.com/new/index.xml", sameOriginRelative.url)
         assertEquals("Bearer secret", sameOriginRelative.headers["authorization"])
         assertEquals("sid=abc", sameOriginRelative.headers["cookie"])
 
-        val crossOrigin =
-            resolveNextRedirectHop(
-                effectiveRequest = effective,
-                statusCode = TEST_HTTP_302,
+        val crossOriginNextUrl =
+            resolveNextRedirectLocation(
+                currentUrl = effective.url,
                 location = "https://cdn.other-domain.example/feed.xml",
                 hop = 0,
                 maxRedirects = MAX_REDIRECTS,
-            )!!
+            )
+        val crossOrigin =
+            buildRedirectedRequest(
+                currentRequest = effective,
+                statusCode = TEST_HTTP_302,
+                nextUrl = crossOriginNextUrl,
+            )
         assertFalse(crossOrigin.headers.keys.any { it.equals("Authorization", ignoreCase = true) })
         assertFalse(crossOrigin.headers.keys.any { it.equals("Cookie", ignoreCase = true) })
         assertFalse(

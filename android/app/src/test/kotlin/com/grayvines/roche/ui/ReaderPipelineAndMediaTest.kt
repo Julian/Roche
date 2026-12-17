@@ -224,7 +224,7 @@ internal class ReaderPipelineAndMediaTest {
             assertEquals("page-0-$MAX_ZOOM_RENDER_WIDTH_PX", zoomed?.image)
             assertEquals(listOf(MAX_RENDER_WIDTH_PX, MAX_ZOOM_RENDER_WIDTH_PX), renderedWidths)
         } finally {
-            session.closeAsync()
+            session.close()
         }
     }
 
@@ -264,7 +264,6 @@ internal class ReaderPipelineAndMediaTest {
                     backend = backend,
                     canonicalPath = "/tmp/hung.pdf",
                     renderTimeoutMs = 100L,
-                    closeAwaitTimeoutMs = 80L,
                 )
             try {
                 val result = session.renderPageBitmap(pageIndex = 0, targetWidthPx = 900)
@@ -272,7 +271,7 @@ internal class ReaderPipelineAndMediaTest {
                 assertTrue(renderStarted.await(1, TimeUnit.SECONDS))
 
                 // Close while native render is STILL blocked; must return promptly without leak
-                session.closeAsync()
+                session.close()
                 assertEquals(0, closeCount.get())
 
                 // Once slow native render finally returns, worker thread closes backend once

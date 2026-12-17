@@ -69,7 +69,6 @@ internal open class PdfDocumentSession<T : Any>(
     val canonicalPath: String = "",
     private val maxPages: Int = MAX_PDF_PAGES,
     private val renderTimeoutMs: Long = PDF_PAGE_RENDER_TIMEOUT_MS,
-    private val closeAwaitTimeoutMs: Long = CLOSE_AWAIT_TIMEOUT_MS,
 ) : AutoCloseable {
     private val closeRequested = AtomicBoolean(false)
     private val backendClosed = AtomicBoolean(false)
@@ -163,25 +162,6 @@ internal open class PdfDocumentSession<T : Any>(
             Thread.currentThread().interrupt()
             null
         }
-
-    suspend fun closeAsync() {
-        closeRequested.set(true)
-        evictCaches()
-        val closeFuture = runCatching {
-            renderExecutor.submit { closeBackendOnWorkerThread() }
-        }
-            .getOrNull()
-        renderExecutor.shutdown()
-        if (closeFuture != null) {
-            runCatchingIgnoring {
-                runInterruptible(Dispatchers.IO) {
-                    closeFuture.get(closeAwaitTimeoutMs, TimeUnit.MILLISECONDS)
-                }
-            }
-        }
-        closed = true
-        evictCaches()
-    }
 
     private fun closeBackendOnWorkerThread() {
         if (backendClosed.compareAndSet(false, true)) {
@@ -340,4 +320,3 @@ private const val MIN_ASPECT = 0.35f
 private const val MAX_ASPECT = 2.5f
 private const val MAX_CACHED_PDF_PAGES = 6
 private const val MAX_CACHED_ZOOM_PDF_PAGES = 3
-private const val CLOSE_AWAIT_TIMEOUT_MS = 2_000L

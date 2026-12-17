@@ -16,9 +16,6 @@ interface BoardDao {
     @Query("SELECT * FROM boards WHERE isActive = 1 ORDER BY title COLLATE NOCASE ASC, id ASC")
     suspend fun getActiveBoards(): List<BoardEntity>
 
-    @Query("SELECT * FROM boards WHERE isLocalDirty = 1 OR isSnapshotDirty = 1")
-    suspend fun getDirtyBoards(): List<BoardEntity>
-
     @Query("SELECT * FROM boards WHERE id = :id LIMIT 1")
     suspend fun getBoardById(id: String): BoardEntity?
 

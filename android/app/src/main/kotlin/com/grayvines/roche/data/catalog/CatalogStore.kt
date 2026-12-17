@@ -29,7 +29,6 @@ import com.grayvines.roche.data.local.EntryIdentifierEntity
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
-import com.grayvines.roche.data.local.deleteCollectionGeneratorWithTombstone
 import com.grayvines.roche.data.local.deleteEntryCascade
 import com.grayvines.roche.data.local.deleteMemberWithTombstoneInTx
 import com.grayvines.roche.data.local.followMergedIdInDao
@@ -195,12 +194,6 @@ internal constructor(
         )
     }
 
-    suspend fun loadCollectionEntries(collectionIdOrSlug: String): List<RankedCatalogEntry> {
-        ensureSystemSeeded()
-        val spec = resolveCollectionSpec(collectionIdOrSlug) ?: return emptyList()
-        return loadSmallCollectionRanked(dao, spec, epScoreCache)
-    }
-
     suspend fun loadEntryDetail(
         entryId: String,
         previousEntryId: String? = null,
@@ -245,9 +238,6 @@ internal constructor(
         return resolved.isNotEmpty() &&
             dao.hasCollectionMembership(STARRED_COLLECTION_ID, resolved) > 0
     }
-
-    suspend fun findWantCollectionForEntry(entryId: String): String? =
-        findWantCollectionsForEntry(entryId).firstOrNull()
 
     suspend fun findWantCollectionsForEntry(entryId: String): List<String> {
         ensureSystemSeeded()
@@ -337,31 +327,6 @@ internal constructor(
         }
         notifyLocalMutation()
         return result
-    }
-
-    suspend fun removeCollectionGenerator(collectionIdOrSlug: String): Boolean {
-        val removed = mutationMutex.withLock {
-            ensureSystemSeeded()
-            val existing =
-                resolveCollectionSpec(collectionIdOrSlug)?.let { spec ->
-                    dao.getCollectionGenerator(spec.collectionId)
-                }
-            if (existing == null) {
-                false
-            } else {
-                val nodeId = resolveLocalPeerId()
-                dao.deleteCollectionGeneratorWithTombstone(
-                    collectionId = existing.collectionId,
-                    recordTombstone = true,
-                    nodeId = nodeId,
-                )
-                true
-            }
-        }
-        if (removed) {
-            notifyLocalMutation()
-        }
-        return removed
     }
 
     suspend fun finishActiveDraw(
@@ -1377,19 +1342,6 @@ internal constructor(
         }
     }
 
-    internal suspend fun deleteConsumedLogsForEntry(entryId: String): Int {
-        val deleted = mutationMutex.withLock {
-            ensureSystemSeeded()
-            val nowIso = nowUtcIso()
-            val nodeId = resolveLocalPeerId()
-            dao.executeInTransaction { deleteConsumedLogsInDao(dao, entryId, nowIso, nodeId) }
-        }
-        if (deleted > 0) {
-            notifyLocalMutation()
-        }
-        return deleted
-    }
-
     internal suspend fun logFeedItemCompletionInTx(
         itemId: String,
         nowIso: String,
@@ -1422,9 +1374,6 @@ internal constructor(
     internal fun notifyLocalMutation() {
         mutationNotifier.notifyLocalMutation()
     }
-
-    internal suspend fun getEntryIdentifierSchemes(entryId: String): Set<String> =
-        dao.getIdentifiersForEntry(entryId).map { it.scheme.lowercase(Locale.ROOT) }.toSet()
 
     internal suspend fun <T> withLockedDao(block: suspend (RocheDao) -> T): T =
         mutationMutex.withLock {

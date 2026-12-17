@@ -8,7 +8,6 @@ import kotlinx.serialization.Serializable
 
 private const val DEFAULT_ONLINE_TIER_WEIGHT = 1.0
 private const val OFFLINE_TIER_WEIGHT = 0.0
-internal const val SYNC_RESET_REASON_TOMBSTONES_PRUNED = "tombstones_pruned"
 internal const val SYNC_RESET_REASON_RESTORE_ROLLBACK = "restore_rollback"
 
 enum class NetworkTier(val wireValue: String, val defaultWeight: Double, val displayLabel: String) {

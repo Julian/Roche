@@ -962,39 +962,6 @@ private fun BearerTokenInputField(
     )
 }
 
-internal data class ServerCredentialSyncResult(
-    val lastSavedBearerToken: String,
-    val bearerToken: String,
-    val pairingCode: String,
-)
-
-internal fun syncSavedBearerTokenChange(
-    savedBearerToken: String,
-    lastSavedBearerToken: String,
-    currentBearerToken: String,
-    currentPairingCode: String,
-): ServerCredentialSyncResult {
-    if (savedBearerToken == lastSavedBearerToken) {
-        return ServerCredentialSyncResult(
-            lastSavedBearerToken = lastSavedBearerToken,
-            bearerToken = currentBearerToken,
-            pairingCode = currentPairingCode,
-        )
-    }
-    val nextBearerToken =
-        if (currentBearerToken.trim() != savedBearerToken) {
-            savedBearerToken
-        } else {
-            currentBearerToken
-        }
-    val nextPairingCode = if (savedBearerToken.isNotBlank()) "" else currentPairingCode
-    return ServerCredentialSyncResult(
-        lastSavedBearerToken = savedBearerToken,
-        bearerToken = nextBearerToken,
-        pairingCode = nextPairingCode,
-    )
-}
-
 internal fun isCleartextRemoteServerInput(
     rawServerUrl: String,
     allowCleartextLoopback: Boolean = BuildConfig.DEBUG,

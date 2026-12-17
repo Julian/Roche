@@ -27,7 +27,6 @@ internal const val SCHEME_TIDAL = "tidal"
 internal const val SCHEME_DEEZER = "deezer"
 internal const val SCHEME_QOBUZ = "qobuz"
 internal const val SCHEME_AMAZON_MUSIC = "amazon_music"
-internal const val SCHEME_BANDCAMP = "bandcamp"
 internal const val SCHEME_YOUTUBE = "youtube"
 internal const val SCHEME_HACKER_NEWS = "hacker_news"
 internal const val SCHEME_FEED_GUID = "feed_guid"
@@ -49,7 +48,6 @@ internal val WANT_TO_READ_BASE_SLUGS: Set<String> =
 internal const val SCHEME_DOI = "doi"
 internal const val SCHEME_ARXIV = "arxiv"
 internal const val SCHEME_ISBN = "isbn"
-internal const val SCHEME_ISRC = "isrc"
 
 internal data class DerivedCollectionId(
     val slug: String,

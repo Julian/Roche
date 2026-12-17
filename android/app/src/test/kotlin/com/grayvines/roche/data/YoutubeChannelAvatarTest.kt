@@ -237,12 +237,12 @@ class YoutubeChannelAvatarTest {
                 assertEquals(SAMPLE_AVATAR_URL, feedEntry.thumbnailUrl)
                 assertTrue(feedEntry.isLocalDirty)
 
-                val previewItem = dao.getAllPreviewItems().single()
+                val previewItem = dao.loadAllPreviewItemsForTest().single()
                 assertEquals(SAMPLE_AVATAR_URL, previewItem.feedThumbnailUrl)
 
                 val snapshot =
                     buildSnapshot(
-                        items = dao.getAllPreviewItems(),
+                        items = dao.loadAllPreviewItemsForTest(),
                         feeds = dao.getAllFeeds(),
                         tags = emptyList(),
                         itemTags = emptyList(),

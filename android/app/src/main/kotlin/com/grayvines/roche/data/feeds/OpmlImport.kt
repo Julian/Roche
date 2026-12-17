@@ -20,9 +20,11 @@ import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.model.FeedType
 import java.util.UUID
 import uniffi.roche_core_ffi.FfiFeedException
+import uniffi.roche_core_ffi.FfiOpmlExportEntry
+import uniffi.roche_core_ffi.opmlExportXml
 import uniffi.roche_core_ffi.opmlParseDocument
 
-internal const val MAX_OPML_OUTLINES = 2_000
+private const val LOCAL_OPML_HEAD_TITLE = "Roche Feeds Export"
 internal const val MAX_OPML_INPUT_CHARS = 10 * 1024 * 1024
 
 internal data class ParsedOpmlOutline(
@@ -246,3 +248,18 @@ private suspend fun insertNewOpmlFeed(
     )
     return row
 }
+
+internal fun buildLocalOpmlXml(feeds: List<FeedRow>): String =
+    opmlExportXml(
+        entries =
+            feeds.map { feed ->
+                FfiOpmlExportEntry(
+                    feedType = feed.feedType,
+                    xmlUrl = feed.url,
+                    title = feed.title,
+                    htmlUrl = feed.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl),
+                    showInInbox = feed.showInInbox,
+                )
+            },
+        headTitle = LOCAL_OPML_HEAD_TITLE,
+    )

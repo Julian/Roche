@@ -245,10 +245,16 @@ class EpParallelAndComponentCacheTest {
             val results =
                 listOf(
                         async {
-                            cache.resolveGlobal(listOf(compA, compB), MergeRedirectIndex.EMPTY)
+                            cache.resolveGlobalInternal(
+                                listOf(compA, compB),
+                                MergeRedirectIndex.EMPTY,
+                            )
                         },
                         async {
-                            cache.resolveGlobal(listOf(compA, compB), MergeRedirectIndex.EMPTY)
+                            cache.resolveGlobalInternal(
+                                listOf(compA, compB),
+                                MergeRedirectIndex.EMPTY,
+                            )
                         },
                     )
                     .awaitAll()
@@ -256,14 +262,14 @@ class EpParallelAndComponentCacheTest {
             assertEquals(results[0].scores, results[1].scores)
 
             // Touch compA so compB becomes least recently used, then insert compC (cap=2 evicts B).
-            cache.resolveGlobal(listOf(compA), MergeRedirectIndex.EMPTY)
+            cache.resolveGlobalInternal(listOf(compA), MergeRedirectIndex.EMPTY)
             assertEquals(2, cache.stats.componentSolves)
-            cache.resolveGlobal(listOf(compA, compC), MergeRedirectIndex.EMPTY)
+            cache.resolveGlobalInternal(listOf(compA, compC), MergeRedirectIndex.EMPTY)
             assertEquals(3, cache.stats.componentSolves)
 
             // Updating B adds a new component solve while A remains cached.
             val updated =
-                cache.resolveGlobal(listOf(compA, compB, compB2), MergeRedirectIndex.EMPTY)
+                cache.resolveGlobalInternal(listOf(compA, compB, compB2), MergeRedirectIndex.EMPTY)
             assertEquals(4, cache.stats.componentSolves)
             assertTrue(updated.scores.getValue("b1").mean > updated.scores.getValue("b3").mean)
         }
@@ -293,15 +299,19 @@ class EpParallelAndComponentCacheTest {
                 }
 
             val leader =
-                async(Dispatchers.IO) { cache.resolveGlobal(comparisons, MergeRedirectIndex.EMPTY) }
+                async(Dispatchers.IO) {
+                    cache.resolveGlobalInternal(comparisons, MergeRedirectIndex.EMPTY)
+                }
             assertTrue(enteredSolve.await(5, TimeUnit.SECONDS))
 
             val cancelledWaiter =
                 launch(Dispatchers.IO) {
-                    cache.resolveGlobal(comparisons, MergeRedirectIndex.EMPTY)
+                    cache.resolveGlobalInternal(comparisons, MergeRedirectIndex.EMPTY)
                 }
             val activeWaiter =
-                async(Dispatchers.IO) { cache.resolveGlobal(comparisons, MergeRedirectIndex.EMPTY) }
+                async(Dispatchers.IO) {
+                    cache.resolveGlobalInternal(comparisons, MergeRedirectIndex.EMPTY)
+                }
 
             // Allow both waiters to register on Claim.Wait, then cancel one waiter while leader
             // is still blocked. Must terminate promptly without spinning.
@@ -326,13 +336,13 @@ class EpParallelAndComponentCacheTest {
         val comp = makeGlobalComp("c-null", "2026-01-01T00:00:00Z", """[["x1"],["x2"]]""")
         val compExtra = makeGlobalComp("c-extra", "2026-01-02T00:00:00Z", """[["y1"],["y2"]]""")
 
-        val first = cache.resolveGlobal(listOf(comp), MergeRedirectIndex.EMPTY)
+        val first = cache.resolveGlobalInternal(listOf(comp), MergeRedirectIndex.EMPTY)
         assertEquals(1, cache.stats.componentSolves)
         assertEquals(EpRankingEngine.Score(), first.scores.getValue("x1"))
         assertEquals(EpRankingEngine.Score(), first.scores.getValue("x2"))
 
         // Changing scope key with an unrelated component must reuse the cached null result for x.
-        val second = cache.resolveGlobal(listOf(comp, compExtra), MergeRedirectIndex.EMPTY)
+        val second = cache.resolveGlobalInternal(listOf(comp, compExtra), MergeRedirectIndex.EMPTY)
         assertEquals(2, cache.stats.componentSolves)
         assertEquals(EpRankingEngine.Score(), second.scores.getValue("x1"))
     }

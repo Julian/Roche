@@ -28,6 +28,7 @@ import okhttp3.Dns
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -36,6 +37,50 @@ import okhttp3.Response
 import uniffi.roche_core_ffi.FfiHttpBodyException
 import uniffi.roche_core_ffi.httpDecodeTextBody
 import uniffi.roche_core_ffi.httpDecodeTextBytes
+
+internal fun buildHardenedOkHttpClient(
+    baseClient: OkHttpClient?,
+    dns: Dns,
+    connectTimeoutMs: Long,
+    readTimeoutMs: Long,
+    leadingInterceptor: Interceptor? = null,
+): OkHttpClient {
+    val builder = baseClient?.newBuilder() ?: OkHttpClient.Builder()
+    val existingInterceptors =
+        builder.interceptors().filterNot { it is PublicUrlRedirectInterceptor }
+    builder.interceptors().clear()
+    builder.networkInterceptors().clear()
+    if (leadingInterceptor != null) {
+        builder.addInterceptor(leadingInterceptor)
+    }
+    existingInterceptors.forEach(builder::addInterceptor)
+    return builder
+        .applyHardenedTransportDefaults(
+            dns = dns,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+        )
+        .build()
+}
+
+internal fun resolveNextRedirectLocation(
+    currentUrl: String,
+    location: String?,
+    hop: Int,
+    maxRedirects: Int,
+): String {
+    val errorMessage =
+        when {
+            location == null -> REDIRECT_MISSING_LOCATION_MESSAGE
+            hop >= maxRedirects -> TOO_MANY_REDIRECTS_MESSAGE
+            else -> null
+        }
+    if (errorMessage != null) {
+        throw IOException(errorMessage)
+    }
+    return resolveRedirectUrl(currentUrl, checkNotNull(location))
+        ?: throw IOException(INVALID_REDIRECT_TARGET_MESSAGE)
+}
 
 internal fun OkHttpClient.Builder.applyHardenedTransportDefaults(
     dns: Dns,
@@ -648,13 +693,6 @@ internal class BoundedInputStream(
     override fun close() = delegate.close()
 }
 
-internal fun isGzipContentEncoding(headers: Map<String, String>): Boolean =
-    headers.entries.any { (k, v) ->
-        k.equals(HEADER_CONTENT_ENCODING, ignoreCase = true) &&
-            (v.trim().equals(ENCODING_GZIP, ignoreCase = true) ||
-                v.trim().equals(ENCODING_X_GZIP, ignoreCase = true))
-    }
-
 internal fun hasEmptyResponseBody(statusCode: Int, declaredLength: Long): Boolean =
     statusCode == HTTP_NO_CONTENT || statusCode == HTTP_NOT_MODIFIED || declaredLength == 0L
 
@@ -689,8 +727,6 @@ private const val ASCII_LIMIT = 0x80
 private const val HTTP_NO_CONTENT = 204
 private const val HTTP_NOT_MODIFIED = 304
 private const val ACCEPT_ENCODING_TEXT = "gzip, deflate, br"
-private const val ENCODING_GZIP = "gzip"
-private const val ENCODING_X_GZIP = "x-gzip"
 private const val ENCODING_IDENTITY = "identity"
 private const val ASCII_CONTROL_MAX = '\u001F'
 private const val ASCII_DELETE = '\u007F'

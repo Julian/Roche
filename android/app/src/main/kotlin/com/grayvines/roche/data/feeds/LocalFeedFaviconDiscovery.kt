@@ -67,10 +67,6 @@ internal class FeedFaviconDiscoveryCooldown(
     fun clear(feedId: String, feedUrl: String) {
         misses.remove(key(feedId, feedUrl))
     }
-
-    fun clearAll() {
-        misses.clear()
-    }
 }
 
 internal val defaultFeedFaviconCooldown = FeedFaviconDiscoveryCooldown()

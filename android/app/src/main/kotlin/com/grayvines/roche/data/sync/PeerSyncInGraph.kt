@@ -654,12 +654,6 @@ private suspend fun mergeConsumptionLogsInDao(
     }
 }
 
-internal fun resolveSyncIncomingLogId(
-    log: SyncConsumptionLogDto,
-    entryId: String,
-    status: ConsumptionStatus,
-): String = resolveIncomingLogIdDetails(log, entryId, status).logId
-
 internal fun resolveIncomingLogIdDetails(
     log: SyncConsumptionLogDto,
     entryId: String,

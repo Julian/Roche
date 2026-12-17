@@ -15,7 +15,6 @@ import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.ui.queue.QueueFeatureModel
 import com.grayvines.roche.ui.queue.computeEpisodeRemainingSeconds
 import com.grayvines.roche.ui.queue.computeQueueCountBadge
-import com.grayvines.roche.ui.queue.computeQueueRemainingSeconds
 import com.grayvines.roche.ui.queue.formatEpisodeQueueSubtitle
 import com.grayvines.roche.ui.queue.formatQueueRemainingLabel
 import com.grayvines.roche.ui.shell.QueueUiState
@@ -100,7 +99,6 @@ class AudioQueueUiTest {
         assertEquals(0L, computeEpisodeRemainingSeconds(epAlmostDone))
         assertEquals(0L, computeEpisodeRemainingSeconds(epFinished))
         assertNull(computeEpisodeRemainingSeconds(epNoDur))
-        assertEquals(5_040L, computeQueueRemainingSeconds(listOf(epFull, epHalf, epNoDur)))
         assertEquals("1h 24m left", formatQueueRemainingLabel(listOf(epFull, epHalf, epNoDur)))
         assertNull(formatQueueRemainingLabel(listOf(epNoDur)))
         assertEquals("Tech Pod · 24m left", formatEpisodeQueueSubtitle(epHalf))

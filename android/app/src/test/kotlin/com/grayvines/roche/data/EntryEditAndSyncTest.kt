@@ -543,7 +543,8 @@ class EntryEditAndSyncTest {
                     pdfInputStream = ByteArrayInputStream(pdfBytes),
                     awaitPdfCacheCopy = true,
                 )
-                val saved = env.database.dao().getAllPreviewItems().single { it.url == pdfUrl }
+                val saved =
+                    env.database.dao().loadAllPreviewItemsForTest().single { it.url == pdfUrl }
                 assertEquals("subnlogn.pdf", saved.title)
 
                 // Run on-device document enrichment (same routine used by background save +

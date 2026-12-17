@@ -146,10 +146,10 @@ class EpPersistenceAndSchemaInvariantsTest {
                     ordering = listOf(listOf(b1), listOf(b2)),
                     scopeCollectionId = UP_NEXT_COLLECTION_ID,
                 )
-                catalog.loadCollectionEntries(UP_NEXT_COLLECTION_ID)
+                catalog.loadCollectionPage(UP_NEXT_COLLECTION_ID)
                 val localRecomputesBefore = catalog.epCacheStats.localRecomputes
                 catalog.getSnapshot()
-                catalog.loadCollectionEntries(UP_NEXT_COLLECTION_ID)
+                catalog.loadCollectionPage(UP_NEXT_COLLECTION_ID)
                 assertEquals(localRecomputesBefore, catalog.epCacheStats.localRecomputes)
             } finally {
                 env.close()

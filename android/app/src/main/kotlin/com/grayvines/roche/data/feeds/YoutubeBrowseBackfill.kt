@@ -7,9 +7,13 @@ import uniffi.roche_core_ffi.FfiFeedException
 import uniffi.roche_core_ffi.FfiYoutubeBrowseItem
 import uniffi.roche_core_ffi.youtubeBuildBrowseContinuationUrl
 import uniffi.roche_core_ffi.youtubeBuildBrowsePostBody
+import uniffi.roche_core_ffi.youtubeExtractHtmlChannelAvatar
+import uniffi.roche_core_ffi.youtubeExtractHtmlChannelTitle
 import uniffi.roche_core_ffi.youtubeExtractInnertubeApiKey
 import uniffi.roche_core_ffi.youtubeExtractInnertubeClientVersion
+import uniffi.roche_core_ffi.youtubeExtractVideoDurationSecs
 import uniffi.roche_core_ffi.youtubeExtractYtInitialDataJson
+import uniffi.roche_core_ffi.youtubeFormatPlainDescriptionHtml
 import uniffi.roche_core_ffi.youtubeIsValidApiKey
 import uniffi.roche_core_ffi.youtubeIsValidClientVersion
 import uniffi.roche_core_ffi.youtubeIsValidContinuationToken
@@ -146,3 +150,20 @@ private fun FfiYoutubeBrowseItem.toCandidateItem(defaultAuthor: String?): Parsed
         isShort = isShort,
     )
 }
+
+internal fun extractYoutubeChannelAvatar(rawHtml: String, pageUrl: String): String? =
+    youtubeExtractHtmlChannelAvatar(rawHtml = rawHtml, pageUrl = pageUrl)
+
+internal fun extractYoutubeChannelTitle(rawHtml: String, pageUrl: String): String? =
+    youtubeExtractHtmlChannelTitle(rawHtml = rawHtml, pageUrl = pageUrl)
+
+internal fun extractVideoDurationFromHtml(rawHtml: String, pageUrl: String = ""): String? {
+    if (rawHtml.isBlank() && pageUrl.isBlank()) return null
+    return youtubeExtractVideoDurationSecs(rawHtml)?.let(::formatDurationSecondsLabel)
+}
+
+internal fun extractVideoDurationLabel(rawHtml: String): String? =
+    youtubeExtractVideoDurationSecs(rawHtml)?.let(::formatDurationSecondsLabel)
+
+internal fun formatPlainDescToHtml(rawText: String): String =
+    youtubeFormatPlainDescriptionHtml(rawText)

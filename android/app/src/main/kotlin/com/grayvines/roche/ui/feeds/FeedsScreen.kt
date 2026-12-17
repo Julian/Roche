@@ -645,15 +645,6 @@ internal fun resolveFeedTypeFilters(feeds: List<FeedItem>): List<FeedTypeFilter>
     if (FeedType.ARXIV in types) add(FeedTypeFilter.ARXIV)
 }
 
-internal fun sortAndFilterFeeds(
-    feeds: List<FeedItem>,
-    sortOrder: FeedSortOrder,
-    unreadOnly: Boolean,
-): List<FeedItem> {
-    val base = if (unreadOnly) feeds.filter { it.unreadCount > 0 } else feeds
-    return sortFeeds(base, sortOrder)
-}
-
 internal fun filterAndSortFeeds(
     activeFeeds: List<FeedItem>,
     archivedFeeds: List<FeedItem>,

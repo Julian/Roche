@@ -19,7 +19,6 @@ import uniffi.roche_core_ffi.hrwTargetPollIntervalSecs
 import uniffi.roche_core_ffi.hrwUpdateThroughputEwma
 
 internal const val SERVER_PEER_ID = "server"
-internal const val DEFAULT_POLL_INTERVAL_MINUTES = 30
 internal const val DEFAULT_ONLINE_PEER_WEIGHT = 1.0
 internal const val MIN_PEER_WEIGHT = 0.2
 internal const val MAX_PEER_WEIGHT = 10.0

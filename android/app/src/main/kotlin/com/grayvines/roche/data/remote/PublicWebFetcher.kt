@@ -99,33 +99,6 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
         response.body
     }
 
-    internal suspend fun postJson(
-        url: String,
-        body: String,
-        headers: Map<String, String> = emptyMap(),
-    ): Result<String> = runSuspendCatching {
-        val trimmed = url.trim()
-        PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
-        val mergedHeaders = buildMap {
-            put(HEADER_USER_AGENT, EXTERNAL_BROWSER_USER_AGENT)
-            put(HEADER_ACCEPT, PUBLIC_JSON_ACCEPT)
-            putAll(headers)
-        }
-        val response =
-            transport.execute(
-                HttpRequest(
-                    method = METHOD_POST_PUBLIC,
-                    url = trimmed,
-                    headers = mergedHeaders,
-                    body = body,
-                    requirePublicIp = true,
-                    maxResponseBytes = MAX_PUBLIC_JSON_BYTES,
-                )
-            )
-        ensureExternalSuccess(response)
-        response.body
-    }
-
     internal suspend fun postYoutubeJson(url: String, jsonBody: String): String {
         val trimmed = url.trim()
         PublicUrlValidator.ensurePublicUrlSyntax(trimmed)

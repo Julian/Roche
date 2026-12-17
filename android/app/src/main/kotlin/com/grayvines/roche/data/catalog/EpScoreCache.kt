@@ -240,21 +240,6 @@ internal class EpScoreCache(
             }
     }
 
-    suspend fun resolveGlobal(
-        comparisons: List<ComparisonEntity>,
-        redirects: MergeRedirectIndex,
-        dao: DiaryDao? = null,
-        persistToSqlite: Boolean = true,
-    ): CachedEpScores =
-        resolveGlobalInternal(
-            comparisons = comparisons,
-            redirects = redirects,
-            stamp = null,
-            dao = dao,
-            persistToSqlite = persistToSqlite,
-            countHit = true,
-        )
-
     suspend fun resolveLocalFromDao(
         dao: RocheDao,
         scopeCollectionId: String,
@@ -289,22 +274,6 @@ internal class EpScoreCache(
                 )
             }
     }
-
-    suspend fun resolveLocal(
-        scopeCollectionId: String,
-        comparisons: List<ComparisonEntity>,
-        redirects: MergeRedirectIndex,
-        dao: DiaryDao? = null,
-        persistToSqlite: Boolean = true,
-    ): CachedEpScores =
-        resolveLocalInternal(
-            scopeCollectionId = scopeCollectionId,
-            comparisons = comparisons,
-            redirects = redirects,
-            stamp = null,
-            dao = dao,
-            persistToSqlite = persistToSqlite,
-        )
 
     fun evictUnusedScopes(activeScopeIds: Set<String>) {
         synchronized(lock) {
@@ -553,13 +522,13 @@ internal class EpScoreCache(
             }
         }
 
-    private suspend fun resolveGlobalInternal(
+    internal suspend fun resolveGlobalInternal(
         comparisons: List<ComparisonEntity>,
         redirects: MergeRedirectIndex,
-        stamp: EpScopeStamp?,
-        dao: DiaryDao?,
-        persistToSqlite: Boolean,
-        countHit: Boolean,
+        stamp: EpScopeStamp? = null,
+        dao: DiaryDao? = null,
+        persistToSqlite: Boolean = true,
+        countHit: Boolean = true,
     ): CachedEpScores {
         if (comparisons.isEmpty()) {
             clearGlobalIfMonotonic(stamp)

@@ -431,7 +431,6 @@ class PinnedPublicHttpTransportTest {
                     )
                 )
             assertEquals(smallPlain, xGzipOk.body)
-            assertTrue(isGzipContentEncoding(mapOf("Content-Encoding" to "x-gzip")))
 
             // Compressed payload is tiny (~40 bytes) but inflates to 4096 bytes > 256 byte cap!
             val bombErr = runCatching {
@@ -493,27 +492,26 @@ class PinnedPublicHttpTransportTest {
         }
 
     @Test
-    fun `PublicUrlValidator resolvePublicTarget upgrades cleartext rejects mixed DNS and defaults fail closed`() {
+    fun `validateAndUpgradePublicUrl upgrades cleartext PublicPinnedDns rejects mixed DNS and defaults fail closed`() {
         val publicIp = InetAddress.getByName("93.184.216.34")
         val privateIp = InetAddress.getByName("10.0.0.5")
 
         val upgraded =
-            PublicUrlValidator.resolvePublicTarget(
+            validateAndUpgradePublicUrl(
                 rawUrl = "http://feeds.example.com/rss.xml",
-                resolveAddresses = { arrayOf(publicIp) },
-                upgradeCleartext = true,
+                isCleartextPermitted = { false },
             )
         assertEquals("https://feeds.example.com/rss.xml", upgraded.canonicalUrl)
         assertEquals("https", upgraded.scheme)
-        assertEquals(443, upgraded.port)
-        assertEquals(listOf(publicIp), upgraded.addresses)
+        assertEquals(
+            listOf(publicIp),
+            PublicPinnedDns(resolveAddresses = { arrayOf(publicIp) }).lookup(upgraded.asciiHost),
+        )
 
         // Mixed public + private DNS response must be rejected completely
         assertThrows(IOException::class.java) {
-            PublicUrlValidator.resolvePublicTarget(
-                rawUrl = "https://rebind.example.com/rss.xml",
-                resolveAddresses = { arrayOf(publicIp, privateIp) },
-            )
+            PublicPinnedDns(resolveAddresses = { arrayOf(publicIp, privateIp) })
+                .lookup("rebind.example.com")
         }
 
         // Default NetworkTierProvider fails closed on VPN status

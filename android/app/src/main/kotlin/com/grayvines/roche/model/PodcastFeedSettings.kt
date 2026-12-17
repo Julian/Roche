@@ -3,8 +3,6 @@ package com.grayvines.roche.model
 import uniffi.roche_core_ffi.FfiPodcastFeedSettings
 import uniffi.roche_core_ffi.podcastSanitizeFeedSettings
 
-internal const val MIN_PODCAST_PLAYBACK_SPEED = 0.50f
-internal const val MAX_PODCAST_PLAYBACK_SPEED = 3.50f
 internal const val MAX_PODCAST_SKIP_SECONDS = 3_600
 internal const val MAX_PODCAST_FILTER_LENGTH = 1_024
 internal const val MAX_PODCAST_MIN_DURATION_SECONDS = 86_400

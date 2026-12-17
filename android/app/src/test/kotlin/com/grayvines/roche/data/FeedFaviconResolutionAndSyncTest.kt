@@ -141,7 +141,7 @@ class FeedFaviconResolutionAndSyncTest {
                     )
                 )
 
-                val row = dao.getAllPreviewItems().single()
+                val row = dao.loadAllPreviewItemsForTest().single()
                 assertEquals("https://systems.example.com/", row.feedSiteUrl)
                 assertEquals("https://systems.example.com/favicon.ico", row.feedThumbnailUrl)
 
