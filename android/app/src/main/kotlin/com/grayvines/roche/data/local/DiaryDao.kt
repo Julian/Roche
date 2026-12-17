@@ -4,7 +4,6 @@ import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
-import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 
 @Dao
 interface DiaryDao {
@@ -67,8 +66,9 @@ interface DiaryDao {
     ): List<ComparedMemberStubRow>
 
     @Query(
-        "SELECT COUNT(*) FROM entries e " +
-            "CROSS JOIN consumption_log cl ON cl.entryId = e.id " +
+        "SELECT COALESCE(SUM(d.cnt), 0) " +
+            "FROM (SELECT entryId, COUNT(*) AS cnt FROM consumption_log GROUP BY entryId) d " +
+            "CROSS JOIN entries e ON e.id = d.entryId " +
             "WHERE e.kind IN $DIARY_NON_SONG_KIND_IN AND $DIARY_ACTIVE_ENTRY_WHERE"
     )
     suspend fun countDiaryLogsNonSong(): Int
@@ -84,7 +84,8 @@ interface DiaryDao {
 
     @Query(
         "SELECT SUBSTR(cl.ts, 1, 4) AS year, COUNT(*) AS count " +
-            "FROM entries e " +
+            "FROM (SELECT DISTINCT entryId FROM consumption_log) d " +
+            "CROSS JOIN entries e ON e.id = d.entryId " +
             "CROSS JOIN consumption_log cl ON cl.entryId = e.id " +
             "WHERE e.kind IN $DIARY_NON_SONG_KIND_IN AND $DIARY_ACTIVE_ENTRY_WHERE " +
             "AND cl.ts GLOB '[0-9][0-9][0-9][0-9]*' " +
@@ -101,6 +102,17 @@ interface DiaryDao {
             "GROUP BY year ORDER BY year DESC"
     )
     suspend fun getDiaryYearCountsForKind(kind: String): List<DiaryYearCountRow>
+
+    @Query(
+        "SELECT SUBSTR(cl.ts, 1, 4) AS year, COUNT(*) AS count " +
+            "FROM (SELECT DISTINCT entryId FROM consumption_log) d " +
+            "CROSS JOIN entries e ON e.id = d.entryId " +
+            "CROSS JOIN consumption_log cl ON cl.entryId = e.id " +
+            "WHERE e.kind = :kind AND $DIARY_ACTIVE_ENTRY_WHERE " +
+            "AND cl.ts GLOB '[0-9][0-9][0-9][0-9]*' " +
+            "GROUP BY year ORDER BY year DESC"
+    )
+    suspend fun getDiaryYearCountsForLoggedKind(kind: String): List<DiaryYearCountRow>
 
     @Query(
         "SELECT SUBSTR(cl.ts, 1, 7) AS monthKey, COUNT(*) AS count " +
@@ -138,20 +150,29 @@ interface DiaryDao {
     )
     suspend fun getDiaryMonthCountsConsumed(minTs: String, maxTs: String): List<DiaryMonthCountRow>
 
-    @Query(
-        "SELECT SUBSTR(cl.ts, 1, 7) AS monthKey, COUNT(*) AS count " +
-            "FROM entries e " +
-            "CROSS JOIN consumption_log cl ON cl.entryId = e.id " +
-            "WHERE e.kind IN $DIARY_NON_SONG_KIND_IN AND $DIARY_ACTIVE_ENTRY_WHERE " +
-            "AND (:status IS NULL OR +cl.status = :status) " +
-            "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-            "GROUP BY monthKey ORDER BY monthKey DESC"
-    )
+    @Query(DIARY_MONTH_NON_SONG_ALL_SQL)
+    suspend fun getDiaryMonthCountsNonSongAll(
+        minTs: String,
+        maxTs: String,
+    ): List<DiaryMonthCountRow>
+
+    @Query(DIARY_MONTH_NON_SONG_BY_STATUS_SQL)
+    suspend fun getDiaryMonthCountsNonSongByStatus(
+        status: String,
+        minTs: String,
+        maxTs: String,
+    ): List<DiaryMonthCountRow>
+
     suspend fun getDiaryMonthCountsNonSong(
         status: String?,
         minTs: String,
         maxTs: String,
-    ): List<DiaryMonthCountRow>
+    ): List<DiaryMonthCountRow> =
+        if (status == null) {
+            getDiaryMonthCountsNonSongAll(minTs, maxTs)
+        } else {
+            getDiaryMonthCountsNonSongByStatus(status, minTs, maxTs)
+        }
 
     @Query(
         "SELECT SUBSTR(cl.ts, 1, 7) AS monthKey, COUNT(*) AS count " +
@@ -169,6 +190,33 @@ interface DiaryDao {
         maxTs: String,
     ): List<DiaryMonthCountRow>
 
+    @Query(DIARY_MONTH_LOGGED_KIND_ALL_SQL)
+    suspend fun getDiaryMonthCountsForLoggedKindAll(
+        kind: String,
+        minTs: String,
+        maxTs: String,
+    ): List<DiaryMonthCountRow>
+
+    @Query(DIARY_MONTH_LOGGED_KIND_BY_STATUS_SQL)
+    suspend fun getDiaryMonthCountsForLoggedKindByStatus(
+        kind: String,
+        status: String,
+        minTs: String,
+        maxTs: String,
+    ): List<DiaryMonthCountRow>
+
+    suspend fun getDiaryMonthCountsForLoggedKind(
+        kind: String,
+        status: String?,
+        minTs: String,
+        maxTs: String,
+    ): List<DiaryMonthCountRow> =
+        if (status == null) {
+            getDiaryMonthCountsForLoggedKindAll(kind, minTs, maxTs)
+        } else {
+            getDiaryMonthCountsForLoggedKindByStatus(kind, status, minTs, maxTs)
+        }
+
     @Query(
         "SELECT SUBSTR(cl.ts, 1, 7) AS monthKey, COUNT(*) AS count " +
             "FROM consumption_log cl " +
@@ -184,20 +232,26 @@ interface DiaryDao {
         maxTs: String,
     ): List<DiaryMonthCountRow>
 
-    @Query(
-        "SELECT e.kind AS kind, COUNT(*) AS count " +
-            "FROM entries e " +
-            "CROSS JOIN consumption_log cl ON cl.entryId = e.id " +
-            "WHERE e.kind IN $DIARY_NON_SONG_KIND_IN AND $DIARY_ACTIVE_ENTRY_WHERE " +
-            "AND (:status IS NULL OR +cl.status = :status) " +
-            "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-            "GROUP BY e.kind ORDER BY count DESC, e.kind ASC"
-    )
+    @Query(DIARY_NON_SONG_KIND_COUNTS_ALL_SQL)
+    suspend fun getDiaryNonSongKindCountsAll(minTs: String, maxTs: String): List<KindCountRow>
+
+    @Query(DIARY_NON_SONG_KIND_COUNTS_BY_STATUS_SQL)
+    suspend fun getDiaryNonSongKindCountsByStatus(
+        status: String,
+        minTs: String,
+        maxTs: String,
+    ): List<KindCountRow>
+
     suspend fun getDiaryNonSongKindCounts(
         status: String?,
         minTs: String,
         maxTs: String,
-    ): List<KindCountRow>
+    ): List<KindCountRow> =
+        if (status == null) {
+            getDiaryNonSongKindCountsAll(minTs, maxTs)
+        } else {
+            getDiaryNonSongKindCountsByStatus(status, minTs, maxTs)
+        }
 
     @Query(
         "SELECT EXISTS(" +
@@ -243,20 +297,35 @@ interface DiaryDao {
         offset: Int,
     ): List<DiaryLogRow>
 
-    @Query(
-        "$DIARY_LOG_ROW_ENTRIES_CROSS_SELECT " +
-            "AND e.kind IN $DIARY_NON_SONG_KIND_IN " +
-            "AND (:status IS NULL OR +cl.status = :status) " +
-            "AND cl.ts >= :minTs AND cl.ts < :maxTs " +
-            "ORDER BY cl.ts DESC, cl.id DESC LIMIT :limit OFFSET :offset"
-    )
+    @Query(DIARY_LOG_PAGE_NON_SONG_ALL_SQL)
+    suspend fun getDiaryLogPageNonSongAll(
+        minTs: String,
+        maxTs: String,
+        limit: Int,
+        offset: Int,
+    ): List<DiaryLogRow>
+
+    @Query(DIARY_LOG_PAGE_NON_SONG_BY_STATUS_SQL)
+    suspend fun getDiaryLogPageNonSongByStatus(
+        status: String,
+        minTs: String,
+        maxTs: String,
+        limit: Int,
+        offset: Int,
+    ): List<DiaryLogRow>
+
     suspend fun getDiaryLogPageNonSong(
         status: String?,
         minTs: String,
         maxTs: String,
         limit: Int,
         offset: Int,
-    ): List<DiaryLogRow>
+    ): List<DiaryLogRow> =
+        if (status == null) {
+            getDiaryLogPageNonSongAll(minTs, maxTs, limit, offset)
+        } else {
+            getDiaryLogPageNonSongByStatus(status, minTs, maxTs, limit, offset)
+        }
 
     @Query(
         "$DIARY_LOG_ROW_ENTRIES_CROSS_SELECT " +
@@ -273,6 +342,39 @@ interface DiaryDao {
         limit: Int,
         offset: Int,
     ): List<DiaryLogRow>
+
+    @Query(DIARY_LOG_PAGE_LOGGED_KIND_ALL_SQL)
+    suspend fun getDiaryLogPageForLoggedKindAll(
+        kind: String,
+        minTs: String,
+        maxTs: String,
+        limit: Int,
+        offset: Int,
+    ): List<DiaryLogRow>
+
+    @Query(DIARY_LOG_PAGE_LOGGED_KIND_BY_STATUS_SQL)
+    suspend fun getDiaryLogPageForLoggedKindByStatus(
+        kind: String,
+        status: String,
+        minTs: String,
+        maxTs: String,
+        limit: Int,
+        offset: Int,
+    ): List<DiaryLogRow>
+
+    suspend fun getDiaryLogPageForLoggedKind(
+        kind: String,
+        status: String?,
+        minTs: String,
+        maxTs: String,
+        limit: Int,
+        offset: Int,
+    ): List<DiaryLogRow> =
+        if (status == null) {
+            getDiaryLogPageForLoggedKindAll(kind, minTs, maxTs, limit, offset)
+        } else {
+            getDiaryLogPageForLoggedKindByStatus(kind, status, minTs, maxTs, limit, offset)
+        }
 
     @Query(
         "SELECT $DIARY_LOG_ROW_COLUMNS " +
@@ -350,72 +452,7 @@ interface DiaryDao {
         limit: Int = DEFAULT_EXTRA_SEARCH_LIMIT,
     ): List<DiaryLogRow>
 
-    @Query(
-        "WITH started_candidates AS (" +
-            "SELECT cl.id, cl.entryId, cl.ts, cl.status, cl.notes, cl.createdAt, " +
-            "ROW_NUMBER() OVER (" +
-            "PARTITION BY cl.entryId " +
-            "ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts) DESC, " +
-            "strftime('%Y-%m-%dT%H:%M:%fZ', cl.createdAt) DESC, " +
-            "cl.id DESC" +
-            ") AS rn " +
-            "FROM consumption_log cl " +
-            "INNER JOIN entries e ON e.id = cl.entryId " +
-            "WHERE cl.status = 'started' " +
-            "AND $DIARY_VISIBLE_ENTRY_WHERE " +
-            ") " +
-            "SELECT sc.id AS id, " +
-            "sc.entryId AS entryId, " +
-            "e.kind AS kind, " +
-            "e.title AS title, " +
-            "e.creatorsJson AS creatorsJson, " +
-            "e.releaseYear AS releaseYear, " +
-            "e.url AS url, " +
-            "e.thumbnailUrl AS thumbnailUrl, " +
-            "sc.ts AS ts, " +
-            "sc.status AS status, " +
-            "sc.notes AS notes " +
-            "FROM started_candidates sc " +
-            "INNER JOIN entries e ON e.id = sc.entryId " +
-            "WHERE sc.rn = 1 " +
-            "AND NOT EXISTS (" +
-            "SELECT 1 FROM consumption_log cl_later " +
-            "WHERE cl_later.entryId = sc.entryId " +
-            "AND cl_later.status IN ('consumed', 'abandoned') " +
-            "AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_later.ts) >= " +
-            "strftime('%Y-%m-%dT%H:%M:%fZ', sc.ts)" +
-            ") " +
-            "AND NOT EXISTS (" +
-            "SELECT 1 FROM entry_state es " +
-            "WHERE es.entryId = sc.entryId " +
-            "AND (" +
-            "es.inboxState = 'deleted' " +
-            "OR (" +
-            "(" +
-            "es.inboxState = 'dismissed' " +
-            "OR (" +
-            "COALESCE(es.inboxState, 'none') = 'none' " +
-            "AND es.readAt IS NOT NULL " +
-            "AND NOT EXISTS (" +
-            "SELECT 1 FROM collection_entries ce_w " +
-            "LEFT JOIN collection_specs cs_w ON cs_w.collectionId = ce_w.collectionId " +
-            "WHERE ce_w.entryId = sc.entryId " +
-            "AND (ce_w.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
-            "OR LOWER(COALESCE(cs_w.role, '')) = 'want')" +
-            ")" +
-            ")" +
-            ") " +
-            "AND COALESCE(" +
-            "strftime('%Y-%m-%dT%H:%M:%fZ', es.interactionUpdatedAt), " +
-            "strftime('%Y-%m-%dT%H:%M:%fZ', es.readAt), " +
-            "strftime('%Y-%m-%dT%H:%M:%fZ', es.updatedAt)" +
-            ") >= strftime('%Y-%m-%dT%H:%M:%fZ', sc.ts)" +
-            ")" +
-            ")" +
-            ") " +
-            "ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', sc.ts) DESC, sc.id DESC " +
-            "LIMIT :limit"
-    )
+    @Query(DIARY_ACTIVE_STARTED_ENTRIES_SQL)
     suspend fun getActiveStartedEntries(limit: Int = 100): List<DiaryLogRow>
 
     @Query(

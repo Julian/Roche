@@ -6,6 +6,7 @@ import androidx.room3.Room
 import androidx.room3.RoomDatabase
 import androidx.room3.migration.Migration
 import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import kotlin.coroutines.CoroutineContext
@@ -72,7 +73,7 @@ abstract class RocheDatabase : RoomDatabase() {
             allowMainThreadQueries: Boolean = false,
         ): RocheDatabase =
             Room.inMemoryDatabaseBuilder<RocheDatabase>()
-                .setDriver(BundledSQLiteDriver())
+                .setDriver(ConfiguredBundledSQLiteDriver())
                 .addCallback(schemaCallback())
                 .apply {
                     if (queryCoroutineContext != null) {
@@ -86,7 +87,7 @@ abstract class RocheDatabase : RoomDatabase() {
 
         fun create(context: Context): RocheDatabase =
             Room.databaseBuilder<RocheDatabase>(context.applicationContext, DATABASE_NAME)
-                .setDriver(BundledSQLiteDriver())
+                .setDriver(ConfiguredBundledSQLiteDriver())
                 .addCallback(schemaCallback())
                 .addMigrations(MIGRATION_21_22)
                 .fallbackToDestructiveMigration(dropAllTables = true)
@@ -138,12 +139,12 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
         )
 
     override suspend fun onCreate(connection: SQLiteConnection) {
-        connection.execSQL("PRAGMA recursive_triggers = ON")
+        configureConnectionPragmas(connection)
         installTableRevisionTriggers(connection)
     }
 
     override suspend fun onOpen(connection: SQLiteConnection) {
-        connection.execSQL("PRAGMA recursive_triggers = ON")
+        configureConnectionPragmas(connection)
         installTableRevisionTriggers(connection)
     }
 
@@ -200,4 +201,17 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
             }
         return rowCount >= expectedRows
     }
+}
+
+internal class ConfiguredBundledSQLiteDriver(
+    private val delegate: BundledSQLiteDriver = BundledSQLiteDriver()
+) : SQLiteDriver by delegate {
+    override fun open(fileName: String): SQLiteConnection =
+        delegate.open(fileName).also(::configureConnectionPragmas)
+}
+
+internal fun configureConnectionPragmas(connection: SQLiteConnection) {
+    connection.execSQL("PRAGMA recursive_triggers = ON")
+    connection.execSQL("PRAGMA cache_size = -8192")
+    connection.execSQL("PRAGMA temp_store = MEMORY")
 }

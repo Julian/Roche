@@ -232,6 +232,13 @@ impl TagIndex {
     }
 }
 
+struct PeerSyncResetState {
+    forced_reset_reason: Option<SyncResetReason>,
+    mark_synced_epoch: Option<i64>,
+    mark_resync_min_retained_seq: Option<i64>,
+    existing_resync_min_retained_seq: i64,
+}
+
 impl SyncRepo<'_> {
     pub async fn merge_peer_state_prepared(
         &self,
@@ -272,24 +279,8 @@ impl SyncRepo<'_> {
         };
 
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let (pre_merge_seq, restore_epoch): (i64, i64) =
-            sqlx::query_as("SELECT current_seq, restore_epoch FROM sync_clock WHERE id = 1")
-                .fetch_one(tx.conn())
-                .await?;
-        let existing_peer_epoch: i64 = if !peer_id.is_empty() && peer_id != SERVER_PEER_ID {
-            sqlx::query_scalar("SELECT synced_epoch FROM peer_nodes WHERE peer_id = ?")
-                .bind(peer_id)
-                .fetch_optional(tx.conn())
-                .await?
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        let cursor_ahead_of_server = req.since_seq > 0 && req.since_seq > pre_merge_seq;
-        let peer_needs_restore_reset = req.since_seq > 0 && existing_peer_epoch < restore_epoch;
-        let forced_reset_reason = (cursor_ahead_of_server || peer_needs_restore_reset)
-            .then_some(SyncResetReason::RestoreRollback);
-        let mark_synced_epoch = (req.since_seq <= 0).then_some(restore_epoch);
+        let peer_reset =
+            Self::prepare_peer_sync_reset_state_in_tx(tx.conn(), peer_id, req.since_seq).await?;
 
         Self::ensure_server_peer_in_tx(tx.conn(), now).await?;
         if !peer_id.is_empty() && peer_id != SERVER_PEER_ID {
@@ -300,7 +291,8 @@ impl SyncRepo<'_> {
                 req.network_tier,
                 measured_weight,
                 now,
-                mark_synced_epoch,
+                peer_reset.mark_synced_epoch,
+                peer_reset.mark_resync_min_retained_seq,
             )
             .await?;
         }
@@ -360,11 +352,55 @@ impl SyncRepo<'_> {
                 max_page_changes.max(1),
                 server_hlc,
                 now,
-                forced_reset_reason,
+                peer_reset.forced_reset_reason,
+                peer_reset.existing_resync_min_retained_seq,
             )
             .await?;
 
         Ok((response, inserted_candidates))
+    }
+
+    async fn prepare_peer_sync_reset_state_in_tx(
+        conn: &mut SqliteConnection,
+        peer_id: &str,
+        since_seq: i64,
+    ) -> Result<PeerSyncResetState> {
+        let (pre_merge_seq, restore_epoch, pre_merge_min_retained_seq): (i64, i64, i64) =
+            sqlx::query_as(
+                "SELECT current_seq, restore_epoch, min_retained_seq FROM sync_clock WHERE id = 1",
+            )
+            .fetch_one(&mut *conn)
+            .await?;
+        let (existing_peer_epoch, existing_resync_min_retained_seq): (i64, i64) =
+            if !peer_id.is_empty() && peer_id != SERVER_PEER_ID {
+                sqlx::query_as(
+                "SELECT synced_epoch, resync_min_retained_seq FROM peer_nodes WHERE peer_id = ?",
+            )
+            .bind(peer_id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .unwrap_or((0, 0))
+            } else {
+                (0, 0)
+            };
+        let cursor_ahead_of_server = since_seq > 0 && since_seq > pre_merge_seq;
+        let peer_needs_restore_reset = since_seq > 0 && existing_peer_epoch < restore_epoch;
+        let forced_reset_reason = (cursor_ahead_of_server || peer_needs_restore_reset)
+            .then_some(SyncResetReason::RestoreRollback);
+        let mark_synced_epoch = (since_seq <= 0).then_some(restore_epoch);
+        let mark_resync_min_retained_seq = if since_seq <= 0 {
+            Some(pre_merge_min_retained_seq)
+        } else if since_seq >= pre_merge_min_retained_seq {
+            Some(0)
+        } else {
+            None
+        };
+        Ok(PeerSyncResetState {
+            forced_reset_reason,
+            mark_synced_epoch,
+            mark_resync_min_retained_seq,
+            existing_resync_min_retained_seq,
+        })
     }
 
     #[cfg(test)]

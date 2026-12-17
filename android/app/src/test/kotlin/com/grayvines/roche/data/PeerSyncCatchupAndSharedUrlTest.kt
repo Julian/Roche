@@ -208,7 +208,7 @@ class PeerSyncCatchupAndSharedUrlTest {
                         settings = curSettings,
                         latestPeers = emptyList(),
                         caughtUp = false,
-                        pullIncomplete = true,
+                        incompleteReason = "Sync failed: test pull incomplete",
                     )
                 },
             )

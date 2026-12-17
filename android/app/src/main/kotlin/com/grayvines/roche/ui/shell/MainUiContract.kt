@@ -1082,9 +1082,16 @@ internal fun computeQueueEntries(
     queueItemIds: List<String>,
 ): List<InboxEntry> {
     if (queueItemIds.isEmpty() || allEntries.isEmpty()) return emptyList()
-    val byId = allEntries.associateBy { it.id }
+    return computeQueueEntriesById(allEntries.associateBy { it.id }, queueItemIds)
+}
+
+internal fun computeQueueEntriesById(
+    entryById: Map<String, InboxEntry>,
+    queueItemIds: List<String>,
+): List<InboxEntry> {
+    if (queueItemIds.isEmpty() || entryById.isEmpty()) return emptyList()
     return queueItemIds.mapNotNull { id ->
-        byId[id]?.takeIf { !it.isArchived && !it.isFinished && it.isPlayableAudio }
+        entryById[id]?.takeIf { !it.isArchived && !it.isFinished && it.isPlayableAudio }
     }
 }
 

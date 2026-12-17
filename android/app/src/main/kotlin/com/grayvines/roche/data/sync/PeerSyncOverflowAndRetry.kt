@@ -163,7 +163,7 @@ internal class OverflowDrainState(
     val budgets: DrainBudgets,
     var caughtUp: Boolean,
     var collectionMembershipsDigest: String?,
-    var pullIncomplete: Boolean = false,
+    var incompleteReason: String? = null,
 ) {
     fun hasRemainingWork(): Boolean =
         queues.remainingIds.isNotEmpty() ||

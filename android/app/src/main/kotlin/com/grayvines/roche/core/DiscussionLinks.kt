@@ -38,15 +38,29 @@ internal fun parseMetadataJsonObject(rawMetadataJson: String?): JsonObject? {
     return runCatching { coreJson.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
 }
 
-internal fun parseDiscussionLinks(metadataJson: String?): List<DiscussionLink> =
-    metadataJson?.let(::discussionsParseFromMetadata)?.map(FfiDiscussionLink::toDomain).orEmpty()
+private fun mayContainDiscussionsKey(metadataJson: String?): Boolean {
+    if (metadataJson.isNullOrBlank() || metadataJson == "{}") return false
+    return metadataJson.contains(METADATA_KEY_DISCUSSIONS) || metadataJson.contains("\\u")
+}
+
+internal fun parseDiscussionLinks(metadataJson: String?): List<DiscussionLink> {
+    if (!mayContainDiscussionsKey(metadataJson)) return emptyList()
+    return metadataJson
+        ?.let(::discussionsParseFromMetadata)
+        ?.map(FfiDiscussionLink::toDomain)
+        .orEmpty()
+}
 
 internal fun extractDiscussionsForEntry(
     metadataJson: String?,
     hackerNewsId: String? = null,
-): List<DiscussionLink> =
-    discussionsExtractForEntry(metadataJson.orEmpty(), hackerNewsId)
+): List<DiscussionLink> {
+    if (hackerNewsId.isNullOrBlank() && !mayContainDiscussionsKey(metadataJson)) {
+        return emptyList()
+    }
+    return discussionsExtractForEntry(metadataJson.orEmpty(), hackerNewsId)
         .map(FfiDiscussionLink::toDomain)
+}
 
 internal fun mergeDiscussionLinkLists(
     existing: List<DiscussionLink>,

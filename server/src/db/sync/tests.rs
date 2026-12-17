@@ -10315,3 +10315,168 @@ async fn test_peer_sync_preserves_distinct_shared_url_podcast_episodes_by_feed_g
             .unwrap();
     assert_eq!(ep_count_after, 3, "ep1 + ep2 + legacy-guidless-ep must remain 3 distinct episodes");
 }
+
+#[tokio::test]
+async fn test_multi_page_full_resync_crosses_min_retained_seq_without_tombstone_reset_loop() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://resync-pod.example.com/feed.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Podcast, &feed_url, Some("Resync Pod"), None).await.unwrap();
+
+    // Seed 24 items, then delete the 18th and prune its tombstone so `min_retained_seq` sits
+    // well past page 1's cutoff when paginating with `max_page_changes = 4`.
+    let batch_items: Vec<PollItemCandidate> = (1..=24)
+        .map(|idx| PollItemCandidate {
+            title: format!("Episode {idx}"),
+            url: Url::parse(&format!("https://resync-pod.example.com/ep/{idx}")).unwrap(),
+            guid: Some(format!("guid-{idx}")),
+            creators: Vec::new(),
+            published_at: None,
+            summary: format!("Summary {idx}"),
+            content_html: None,
+            thumbnail_url: None,
+            audio_url: Some(format!("https://resync-pod.example.com/ep/{idx}.mp3")),
+            video_url: None,
+            duration: Some(1200),
+            podcast_meta: None,
+            content_type: ContentType::Audio,
+        })
+        .collect();
+    db.feeds()
+        .record_poll_batch(
+            &feed.id,
+            &PollBatch {
+                title: Some("Resync Pod".to_owned()),
+                description: None,
+                language: None,
+                site_url: None,
+                feed_thumbnail_url: None,
+                items: batch_items,
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut item_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM entries WHERE kind = 'podcast_episode' ORDER BY sync_seq ASC",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(item_ids.len(), 24);
+
+    let doomed_id = item_ids.remove(17);
+    assert!(db.items().delete(&doomed_id).await.unwrap());
+    let old_del = Utc::now() - chrono::Duration::days(40);
+    sqlx::query("UPDATE sync_tombstones SET deleted_at = ?, recorded_at = ?")
+        .bind(old_del)
+        .bind(old_del)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let pruned = db.sync().prune_tombstones_older_than_days(30).await.unwrap();
+    assert_eq!(pruned, 1);
+
+    let min_retained_seq: i64 =
+        sqlx::query_scalar("SELECT min_retained_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(min_retained_seq > 10, "expected min_retained_seq > 10, got {min_retained_seq}");
+
+    // 1. A genuinely stale peer with cursor < min_retained_seq MUST still get TombstonesPruned.
+    let (stale_resp, _) = db
+        .sync()
+        .merge_peer_state_with_limit(
+            &PeerSyncRequest {
+                peer_id: "android-resync-peer".to_owned(),
+                since_seq: 1,
+                ..PeerSyncRequest::default()
+            },
+            4,
+        )
+        .await
+        .unwrap();
+    assert!(stale_resp.reset_required);
+    assert_eq!(stale_resp.reset_reason, Some(SyncResetReason::TombstonesPruned));
+
+    // 2. Peer resets to since_seq = 0 and paginates with max_page_changes = 4.
+    // Intermediate pages with `0 < cursor < min_retained_seq` MUST NOT trigger TombstonesPruned!
+    let mut cursor = 0i64;
+    let mut pages = 0usize;
+    let mut saw_intermediate_below_min_retained = false;
+    let mut received_ids: HashSet<String> = HashSet::new();
+    loop {
+        if cursor > 0 && cursor < min_retained_seq {
+            saw_intermediate_below_min_retained = true;
+        }
+        let (resp, _) = db
+            .sync()
+            .merge_peer_state_with_limit(
+                &PeerSyncRequest {
+                    peer_id: "android-resync-peer".to_owned(),
+                    since_seq: cursor,
+                    ..PeerSyncRequest::default()
+                },
+                4,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !resp.reset_required,
+            "page {pages} (since_seq={cursor}, min_retained={min_retained_seq}) must not loop on reset_required"
+        );
+        for entry in &resp.entries {
+            received_ids.insert(entry.id.clone());
+        }
+        pages += 1;
+        assert!(pages <= 100, "pagination did not terminate");
+        if !resp.has_more {
+            cursor = resp.sync_seq;
+            break;
+        }
+        assert!(resp.sync_seq > cursor, "page {pages} must strictly advance cursor");
+        cursor = resp.sync_seq;
+    }
+
+    assert!(
+        saw_intermediate_below_min_retained,
+        "test must exercise intermediate pages below min_retained_seq"
+    );
+    for id in &item_ids {
+        assert!(received_ids.contains(id), "missing synced episode {id}");
+    }
+    assert!(!received_ids.contains(&doomed_id), "deleted episode must not be emitted");
+
+    // 3. Once the peer crossed min_retained_seq (and synced at cursor >= min_retained_seq),
+    // resync_min_retained_seq is cleared so an old cursor later still triggers TombstonesPruned.
+    let (post_resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-resync-peer".to_owned(),
+            since_seq: cursor,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!post_resp.reset_required);
+    let stored_resync_seq: i64 = sqlx::query_scalar(
+        "SELECT resync_min_retained_seq FROM peer_nodes WHERE peer_id = 'android-resync-peer'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored_resync_seq, 0, "resync_min_retained_seq must clear after crossing");
+
+    let (ancient_again, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-resync-peer".to_owned(),
+            since_seq: 1,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(ancient_again.reset_required);
+    assert_eq!(ancient_again.reset_reason, Some(SyncResetReason::TombstonesPruned));
+}

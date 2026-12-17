@@ -12,8 +12,6 @@ import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.ui.shell.computeActiveFeeds
 import com.grayvines.roche.ui.shell.computeArchivedFeeds
-import com.grayvines.roche.ui.shell.computeOfflineEntries
-import com.grayvines.roche.ui.shell.computeStarredEntries
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -114,15 +112,19 @@ internal class InboxFeedsFeatureModel(
 internal fun buildEntryProjections(effectiveEntries: List<InboxEntry>): EntryProjections {
     if (effectiveEntries.isEmpty()) return EntryProjections()
     val byId = LinkedHashMap<String, InboxEntry>(effectiveEntries.size)
+    val starred = ArrayList<InboxEntry>()
+    val offline = ArrayList<InboxEntry>()
     for (entry in effectiveEntries) {
         byId[entry.id] = entry
+        if (entry.isFavorite) starred.add(entry)
+        if (entry.isCachedOffline) offline.add(entry)
     }
     return EntryProjections(
         entries = effectiveEntries,
         entryById = byId,
         readableEntryIds = byId.keys,
-        starredEntries = computeStarredEntries(effectiveEntries),
-        offlineEntries = computeOfflineEntries(effectiveEntries),
+        starredEntries = starred,
+        offlineEntries = offline,
     )
 }
 
