@@ -4,7 +4,7 @@ use axum::{Extension, Json, extract::State};
 
 use super::{
     AuthenticatedDevice,
-    error::{ApiError, ProblemJson},
+    error::{ApiError, CompressedProblemJson},
 };
 use crate::{
     db::{PeerSyncRequest, PeerSyncResponse, SyncCollectionMembershipsSnapshot},
@@ -21,7 +21,7 @@ pub(super) async fn sync_status(
 pub(super) async fn sync_peer(
     State(service): State<Arc<RocheService>>,
     device: Option<Extension<AuthenticatedDevice>>,
-    ProblemJson(req): ProblemJson<PeerSyncRequest>,
+    CompressedProblemJson(req): CompressedProblemJson<PeerSyncRequest>,
 ) -> Result<Json<PeerSyncResponse>, ApiError> {
     let Extension(device) =
         device.ok_or_else(|| ApiError::forbidden("Peer sync requires a device bearer token"))?;

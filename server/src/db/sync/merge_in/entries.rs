@@ -96,12 +96,6 @@ struct EntryStateRow {
     hlc: String,
 }
 
-#[derive(sqlx::FromRow)]
-struct ItemTombstoneRow {
-    natural_key: String,
-    hlc: String,
-}
-
 struct NormalizedFeedFields<'a> {
     feed_url: &'a str,
     raw_entry_title: &'a str,
@@ -1165,6 +1159,7 @@ impl SyncRepo<'_> {
             &entry_hlc,
             state_hlc_opt.as_deref(),
             is_active_inbox,
+            ctx,
         )
         .await?;
         if tombstone_action == ItemTombstoneAction::SkipEntry {
@@ -1327,6 +1322,7 @@ impl SyncRepo<'_> {
         entry_hlc: &str,
         state_hlc_opt: Option<&str>,
         is_active_inbox: bool,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<ItemTombstoneAction> {
         let rec = &prep.record;
         let carries_item_payload = rec.state.is_some() || rec.content.is_some();
@@ -1337,29 +1333,15 @@ impl SyncRepo<'_> {
             return Ok(ItemTombstoneAction::Allow);
         }
 
+        ctx.item_tombstones.ensure_loaded(&mut *tx).await?;
         let nat_feed = item_natural_key(resolved_feed_url, item_url);
         let nat_manual = item_natural_key(None, item_url);
-        let item_tombs: Vec<ItemTombstoneRow> = if resolved_feed_url.is_some() {
-            sqlx::query_as(
-                "SELECT natural_key, hlc FROM sync_tombstones
-                 WHERE entity_type = 'item' AND natural_key IN (?, ?)",
-            )
-            .bind(&nat_feed)
-            .bind(&nat_manual)
-            .fetch_all(&mut *tx)
-            .await?
-        } else {
-            let suffix_like = format!("%\0{}", crate::db::escape_like_literal(item_url));
-            sqlx::query_as(
-                "SELECT natural_key, hlc FROM sync_tombstones
-                 WHERE entity_type = 'item'
-                   AND (natural_key = ? OR natural_key LIKE ? ESCAPE '\\')",
-            )
-            .bind(&nat_manual)
-            .bind(&suffix_like)
-            .fetch_all(&mut *tx)
-            .await?
-        };
+        let item_tombs = ctx.item_tombstones.matching_for_item(
+            resolved_feed_url,
+            &nat_feed,
+            &nat_manual,
+            item_url,
+        );
 
         let max_inc_hlc = state_hlc_opt.map_or(entry_hlc, |sh| max_hlc(sh, entry_hlc));
         let rec_id = rec.id.trim();
@@ -1367,9 +1349,8 @@ impl SyncRepo<'_> {
         let exact_suffix = format!("\0{item_url}");
 
         let mut suppressed = false;
-        let mut stale_exact_keys: Vec<&str> = Vec::new();
-        for tomb in &item_tombs {
-            let tk = tomb.natural_key.as_str();
+        let mut stale_exact_keys: Vec<String> = Vec::new();
+        for (tk, tomb_hlc) in item_tombs {
             if tk != nat_feed && tk != nat_manual && !tk.ends_with(&exact_suffix) {
                 continue;
             }
@@ -1381,15 +1362,16 @@ impl SyncRepo<'_> {
             if !exact_scope && !legacy_feed_fallback {
                 continue;
             }
-            if tombstone_beats_record(&tomb.hlc, max_inc_hlc) {
+            if tombstone_beats_record(tomb_hlc, max_inc_hlc) {
                 suppressed = true;
             } else if exact_scope {
-                stale_exact_keys.push(tk);
+                stale_exact_keys.push(tk.to_owned());
             }
         }
         if !suppressed {
             for stale in stale_exact_keys {
-                Self::clear_tombstone(tx, ActivityEntityType::Item, stale).await?;
+                Self::clear_tombstone(tx, ActivityEntityType::Item, &stale).await?;
+                ctx.item_tombstones.remove(&stale);
             }
             return Ok(ItemTombstoneAction::Allow);
         }

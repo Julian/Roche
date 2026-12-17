@@ -5,18 +5,21 @@ mod tombstones;
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use roche_core::{
     crdt::tombstone_beats_record,
-    hrw::{NetworkTier, SERVER_PEER_ID, bound_peer_weight},
+    hlc::{HlcTimestamp, compare_hlc, max_hlc},
+    hrw::{
+        MAX_CELLULAR_PEER_WEIGHT, MAX_PEER_WEIGHT, NetworkTier, SERVER_PEER_ID, bound_peer_weight,
+    },
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
     SyncRepo,
     models::{
-        InsertedItemCandidate, MAX_PEER_SYNC_PAGE_CHANGES, PeerSyncRequest, PeerSyncResponse,
-        PreparedSyncBoard, PreparedSyncEntry, SyncResetReason,
+        InsertedItemCandidate, MAX_PEER_SYNC_PAGE_BYTES, MAX_PEER_SYNC_PAGE_CHANGES,
+        PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncEntry, SyncResetReason,
     },
 };
 use crate::db::{
@@ -24,11 +27,15 @@ use crate::db::{
     query_util::{fetch_chunked_with_builder, push_bound_id_list},
 };
 
+const PURE_PULL_PEER_FRESHNESS_SECS: i64 = 30;
+const SERVER_PEER_DEVICE_NAME: &str = "Roche Headless Peer";
+
 pub(super) struct MergeContext<'a> {
     pub peer_id: &'a str,
     pub now: DateTime<Utc>,
     pub id_resolver: IdResolver,
     pub tag_index: TagIndex,
+    pub item_tombstones: ItemTombstoneIndex,
     pub deferred_entry_deletes: Vec<(String, DateTime<Utc>, String)>,
 }
 
@@ -39,7 +46,97 @@ impl<'a> MergeContext<'a> {
             now,
             id_resolver: IdResolver::default(),
             tag_index: TagIndex::default(),
+            item_tombstones: ItemTombstoneIndex::default(),
             deferred_entry_deletes: Vec::new(),
+        }
+    }
+}
+
+/// Lazily loaded in-memory index of `sync_tombstones` rows with `entity_type = 'item'` keyed by
+/// both exact `natural_key` and canonical item URL suffix (after the first `\0`, matching
+/// `apply_item_tombstone_in_tx`) to avoid per-item `LIKE '%\0<url>'` table scans during batch
+/// merges.
+#[derive(Debug, Default)]
+pub(super) struct ItemTombstoneIndex {
+    loaded: bool,
+    by_exact: HashMap<String, String>,
+    by_suffix: HashMap<String, Vec<String>>,
+}
+
+impl ItemTombstoneIndex {
+    pub async fn ensure_loaded(
+        &mut self,
+        tx: &mut SqliteConnection,
+    ) -> std::result::Result<(), sqlx::Error> {
+        if self.loaded {
+            return Ok(());
+        }
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT natural_key, hlc FROM sync_tombstones WHERE entity_type = 'item'",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for (natural_key, hlc) in rows {
+            if let Some((_, suffix)) = natural_key.split_once('\0') {
+                self.by_suffix.entry(suffix.to_owned()).or_default().push(natural_key.clone());
+            }
+            self.by_exact.insert(natural_key, hlc);
+        }
+        self.loaded = true;
+        Ok(())
+    }
+
+    pub fn matching_for_item(
+        &self,
+        resolved_feed_url: Option<&str>,
+        nat_feed: &str,
+        nat_manual: &str,
+        item_url: &str,
+    ) -> Vec<(&str, &str)> {
+        if resolved_feed_url.is_some() {
+            let mut out = Vec::with_capacity(2);
+            if let Some((k, hlc)) = self.by_exact.get_key_value(nat_feed) {
+                out.push((k.as_str(), hlc.as_str()));
+            }
+            if nat_manual != nat_feed
+                && let Some((k, hlc)) = self.by_exact.get_key_value(nat_manual)
+            {
+                out.push((k.as_str(), hlc.as_str()));
+            }
+            return out;
+        }
+
+        let mut out = Vec::new();
+        let seen_manual = if let Some((k, hlc)) = self.by_exact.get_key_value(nat_manual) {
+            out.push((k.as_str(), hlc.as_str()));
+            true
+        } else {
+            false
+        };
+        if let Some(keys) = self.by_suffix.get(item_url) {
+            for key in keys {
+                if seen_manual && key.as_str() == nat_manual {
+                    continue;
+                }
+                if let Some((k, hlc)) = self.by_exact.get_key_value(key) {
+                    out.push((k.as_str(), hlc.as_str()));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn remove(&mut self, natural_key: &str) {
+        if self.by_exact.remove(natural_key).is_none() {
+            return;
+        }
+        if let Some((_, suffix)) = natural_key.split_once('\0')
+            && let Some(keys) = self.by_suffix.get_mut(suffix)
+        {
+            keys.retain(|existing| existing != natural_key);
+            if keys.is_empty() {
+                self.by_suffix.remove(suffix);
+            }
         }
     }
 }
@@ -239,6 +336,122 @@ struct PeerSyncResetState {
     existing_resync_min_retained_seq: i64,
 }
 
+#[derive(sqlx::FromRow)]
+struct PurePullClockRow {
+    current_seq: i64,
+    min_retained_seq: i64,
+    last_hlc: String,
+    restore_epoch: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct PurePullPeerRow {
+    device_name: String,
+    network_tier: NetworkTier,
+    weight: f64,
+    last_seen_at: DateTime<Utc>,
+    synced_epoch: i64,
+    resync_min_retained_seq: i64,
+}
+
+const fn compute_peer_sync_reset_state(
+    pre_merge_seq: i64,
+    restore_epoch: i64,
+    pre_merge_min_retained_seq: i64,
+    existing_peer_epoch: i64,
+    existing_resync_min_retained_seq: i64,
+    since_seq: i64,
+) -> PeerSyncResetState {
+    let cursor_ahead_of_server = since_seq > 0 && since_seq > pre_merge_seq;
+    let peer_needs_restore_reset = since_seq > 0 && existing_peer_epoch < restore_epoch;
+    let forced_reset_reason = if cursor_ahead_of_server || peer_needs_restore_reset {
+        Some(SyncResetReason::RestoreRollback)
+    } else {
+        None
+    };
+    let mark_synced_epoch = if since_seq <= 0 { Some(restore_epoch) } else { None };
+    let mark_resync_min_retained_seq = if since_seq <= 0 {
+        Some(pre_merge_min_retained_seq)
+    } else if since_seq >= pre_merge_min_retained_seq {
+        Some(0)
+    } else {
+        None
+    };
+    PeerSyncResetState {
+        forced_reset_reason,
+        mark_synced_epoch,
+        mark_resync_min_retained_seq,
+        existing_resync_min_retained_seq,
+    }
+}
+
+fn expected_existing_peer_weight(
+    network_tier: NetworkTier,
+    measured_weight: Option<f64>,
+    stored_weight: f64,
+) -> f64 {
+    if network_tier == NetworkTier::Offline {
+        0.0
+    } else if let Some(w) = measured_weight {
+        bound_peer_weight(network_tier, Some(w))
+    } else if stored_weight > 0.0 {
+        let max_tier_weight = match network_tier {
+            NetworkTier::Offline => 0.0,
+            NetworkTier::Cellular => MAX_CELLULAR_PEER_WEIGHT,
+            NetworkTier::Wifi | NetworkTier::Wired => MAX_PEER_WEIGHT,
+        };
+        stored_weight.min(max_tier_weight)
+    } else {
+        bound_peer_weight(network_tier, None)
+    }
+}
+
+const fn is_pure_pull_request(
+    req: &PeerSyncRequest,
+    prepared_entries: &[PreparedSyncEntry],
+    prepared_boards: &[PreparedSyncBoard],
+) -> bool {
+    prepared_entries.is_empty()
+        && req.collection_entries.is_empty()
+        && req.collection_generators.is_empty()
+        && req.consumption_log.is_empty()
+        && req.comparisons.is_empty()
+        && req.tombstones.is_empty()
+        && prepared_boards.is_empty()
+        && req.board_item_states.is_empty()
+}
+
+fn client_hlc_within_clock(client_hlc: Option<&str>, last_hlc: &str) -> bool {
+    let Some(raw_client_hlc) = client_hlc.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    HlcTimestamp::parse(raw_client_hlc)
+        .is_some_and(|parsed| compare_hlc(&parsed.encode(), last_hlc).is_le())
+}
+
+fn is_peer_fresh(now: DateTime<Utc>, last_seen: DateTime<Utc>, freshness_limit: Duration) -> bool {
+    let age = now.signed_duration_since(last_seen);
+    age >= Duration::zero() && age <= freshness_limit
+}
+
+fn peer_row_matches_pure_pull(
+    peer: &PurePullPeerRow,
+    device_name: &str,
+    network_tier: NetworkTier,
+    measured_weight: Option<f64>,
+    now: DateTime<Utc>,
+    freshness_limit: Duration,
+    peer_reset: &PeerSyncResetState,
+) -> bool {
+    let expected_weight = expected_existing_peer_weight(network_tier, measured_weight, peer.weight);
+    peer.device_name == device_name
+        && peer.network_tier == network_tier
+        && (peer.weight - expected_weight).abs() <= f64::EPSILON
+        && is_peer_fresh(now, peer.last_seen_at, freshness_limit)
+        && peer_reset.mark_synced_epoch.is_none_or(|e| peer.synced_epoch >= e)
+        && peer_reset.mark_resync_min_retained_seq.is_none_or(|v| peer.resync_min_retained_seq == v)
+}
+
 impl SyncRepo<'_> {
     pub async fn merge_peer_state_prepared(
         &self,
@@ -278,6 +491,22 @@ impl SyncRepo<'_> {
             req.weight.map(|w| bound_peer_weight(req.network_tier, Some(w)))
         };
 
+        if is_pure_pull_request(req, prepared_entries, prepared_boards)
+            && let Some(response) = self
+                .try_read_only_pure_pull(
+                    req,
+                    peer_id,
+                    device_name,
+                    measured_weight,
+                    now,
+                    now_ms,
+                    max_page_changes,
+                )
+                .await?
+        {
+            return Ok((response, Vec::new()));
+        }
+
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let peer_reset =
             Self::prepare_peer_sync_reset_state_in_tx(tx.conn(), peer_id, req.since_seq).await?;
@@ -303,45 +532,14 @@ impl SyncRepo<'_> {
         witness_request_hlcs(&mut tx, req, prepared_entries, prepared_boards, now_ms).await?;
 
         let mut ctx = MergeContext::new(safe_peer, now);
-
-        Self::apply_incoming_entry_tombstones(&mut tx, &req.tombstones, &mut ctx).await?;
-
-        let inserted_candidates = Self::merge_incoming_entries_in_tx(
+        let inserted_candidates = Self::apply_incoming_sync_payload_in_tx(
             &mut tx,
+            req,
             prepared_entries,
-            &req.collection_entries,
+            prepared_boards,
             &mut ctx,
         )
         .await?;
-
-        Self::apply_incoming_graph_tombstones(tx.conn(), &req.tombstones, &mut ctx).await?;
-
-        if !req.collection_entries.is_empty() {
-            Self::merge_incoming_collection_entries_in_tx(&mut tx, &req.collection_entries, &ctx)
-                .await?;
-        }
-        if !req.consumption_log.is_empty() {
-            Self::merge_incoming_consumption_log_in_tx(&mut tx, &req.consumption_log, &ctx).await?;
-        }
-        if !req.comparisons.is_empty() {
-            Self::merge_incoming_comparisons_in_tx(tx.conn(), &req.comparisons, &ctx).await?;
-        }
-        Self::merge_incoming_generators_in_tx(&mut tx, &req.collection_generators, &ctx).await?;
-
-        let board_id_remap = if prepared_boards.is_empty() {
-            HashMap::new()
-        } else {
-            Self::merge_incoming_boards_in_tx(tx.conn(), prepared_boards, &ctx).await?
-        };
-        if !req.board_item_states.is_empty() {
-            Self::merge_incoming_board_item_states_in_tx(
-                tx.conn(),
-                &req.board_item_states,
-                &board_id_remap,
-                &ctx,
-            )
-            .await?;
-        }
 
         let server_hlc = tx.next_hlc_at(now_ms).await?;
         tx.commit().await?;
@@ -358,6 +556,165 @@ impl SyncRepo<'_> {
             .await?;
 
         Ok((response, inserted_candidates))
+    }
+
+    async fn apply_incoming_sync_payload_in_tx(
+        tx: &mut WriteTx<'_>,
+        req: &PeerSyncRequest,
+        prepared_entries: &[PreparedSyncEntry],
+        prepared_boards: &[PreparedSyncBoard],
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<Vec<InsertedItemCandidate>> {
+        Self::apply_incoming_entry_tombstones(tx, &req.tombstones, ctx).await?;
+
+        let inserted_candidates = if prepared_entries.is_empty() {
+            Vec::new()
+        } else {
+            Self::merge_incoming_entries_in_tx(tx, prepared_entries, &req.collection_entries, ctx)
+                .await?
+        };
+
+        Self::apply_incoming_graph_tombstones(tx.conn(), &req.tombstones, ctx).await?;
+
+        if !req.collection_entries.is_empty() {
+            Self::merge_incoming_collection_entries_in_tx(tx, &req.collection_entries, ctx).await?;
+        }
+        if !req.consumption_log.is_empty() {
+            Self::merge_incoming_consumption_log_in_tx(tx, &req.consumption_log, ctx).await?;
+        }
+        if !req.comparisons.is_empty() {
+            Self::merge_incoming_comparisons_in_tx(tx.conn(), &req.comparisons, ctx).await?;
+        }
+        Self::merge_incoming_generators_in_tx(tx, &req.collection_generators, ctx).await?;
+
+        let board_id_remap = if prepared_boards.is_empty() {
+            HashMap::new()
+        } else {
+            Self::merge_incoming_boards_in_tx(tx.conn(), prepared_boards, ctx).await?
+        };
+        if !req.board_item_states.is_empty() {
+            Self::merge_incoming_board_item_states_in_tx(
+                tx.conn(),
+                &req.board_item_states,
+                &board_id_remap,
+                ctx,
+            )
+            .await?;
+        }
+
+        Ok(inserted_candidates)
+    }
+
+    async fn is_server_peer_fresh_in_tx(
+        conn: &mut SqliteConnection,
+        now: DateTime<Utc>,
+        freshness_limit: Duration,
+    ) -> Result<bool> {
+        let server_row: Option<(String, DateTime<Utc>)> =
+            sqlx::query_as("SELECT device_name, last_seen_at FROM peer_nodes WHERE peer_id = ?")
+                .bind(SERVER_PEER_ID)
+                .fetch_optional(conn)
+                .await?;
+        Ok(server_row.is_some_and(|(name, last_seen)| {
+            name == SERVER_PEER_DEVICE_NAME && is_peer_fresh(now, last_seen, freshness_limit)
+        }))
+    }
+
+    /// Lock-free read-snapshot fast path for pure-pull sync pages (when all 8 incoming arrays are
+    /// empty). Falls back to `Ok(None)` — releasing the `ReadTx` before any write lock acquisition
+    /// — whenever peer metadata, freshness, reset markers, HLC causality, or stale local
+    /// generators require a write transaction.
+    #[allow(clippy::too_many_arguments)]
+    async fn try_read_only_pure_pull(
+        &self,
+        req: &PeerSyncRequest,
+        peer_id: &str,
+        device_name: &str,
+        measured_weight: Option<f64>,
+        now: DateTime<Utc>,
+        now_ms: i64,
+        max_page_changes: usize,
+    ) -> Result<Option<PeerSyncResponse>> {
+        let mut tx = crate::db::begin_read(self.pool).await?;
+
+        let clock: PurePullClockRow = sqlx::query_as(
+            "SELECT current_seq, min_retained_seq, last_hlc, restore_epoch
+             FROM sync_clock
+             WHERE id = 1",
+        )
+        .fetch_one(tx.conn())
+        .await?;
+
+        if !client_hlc_within_clock(req.client_hlc.as_deref(), &clock.last_hlc) {
+            return Ok(None);
+        }
+
+        let freshness_limit = Duration::seconds(PURE_PULL_PEER_FRESHNESS_SECS);
+        if !Self::is_server_peer_fresh_in_tx(tx.conn(), now, freshness_limit).await? {
+            return Ok(None);
+        }
+
+        let (existing_peer_epoch, existing_resync_min_retained_seq, peer_row) =
+            if !peer_id.is_empty() && peer_id != SERVER_PEER_ID {
+                let Some(peer) = sqlx::query_as::<_, PurePullPeerRow>(
+                    "SELECT device_name, network_tier, weight, last_seen_at,
+                            synced_epoch, resync_min_retained_seq
+                     FROM peer_nodes
+                     WHERE peer_id = ?",
+                )
+                .bind(peer_id)
+                .fetch_optional(tx.conn())
+                .await?
+                else {
+                    return Ok(None);
+                };
+                (peer.synced_epoch, peer.resync_min_retained_seq, Some(peer))
+            } else {
+                (0, 0, None)
+            };
+
+        let peer_reset = compute_peer_sync_reset_state(
+            clock.current_seq,
+            clock.restore_epoch,
+            clock.min_retained_seq,
+            existing_peer_epoch,
+            existing_resync_min_retained_seq,
+            req.since_seq,
+        );
+
+        if let Some(ref peer) = peer_row
+            && !peer_row_matches_pure_pull(
+                peer,
+                device_name,
+                req.network_tier,
+                measured_weight,
+                now,
+                freshness_limit,
+                &peer_reset,
+            )
+        {
+            return Ok(None);
+        }
+
+        if Self::has_stale_local_generators_in_tx(tx.conn()).await? {
+            return Ok(None);
+        }
+
+        let now_hlc = HlcTimestamp::new(now_ms, 0, SERVER_PEER_ID).encode();
+        // Pure pulls write no rows, so max(last_hlc, now) preserves causality without a clock bump.
+        let server_hlc = max_hlc(&clock.last_hlc, &now_hlc).to_owned();
+        let response = Self::collect_peer_sync_response_in_tx(
+            tx,
+            req.since_seq,
+            max_page_changes.max(1),
+            MAX_PEER_SYNC_PAGE_BYTES,
+            server_hlc,
+            now,
+            peer_reset.forced_reset_reason,
+            peer_reset.existing_resync_min_retained_seq,
+        )
+        .await?;
+        Ok(Some(response))
     }
 
     async fn prepare_peer_sync_reset_state_in_tx(
@@ -383,24 +740,14 @@ impl SyncRepo<'_> {
             } else {
                 (0, 0)
             };
-        let cursor_ahead_of_server = since_seq > 0 && since_seq > pre_merge_seq;
-        let peer_needs_restore_reset = since_seq > 0 && existing_peer_epoch < restore_epoch;
-        let forced_reset_reason = (cursor_ahead_of_server || peer_needs_restore_reset)
-            .then_some(SyncResetReason::RestoreRollback);
-        let mark_synced_epoch = (since_seq <= 0).then_some(restore_epoch);
-        let mark_resync_min_retained_seq = if since_seq <= 0 {
-            Some(pre_merge_min_retained_seq)
-        } else if since_seq >= pre_merge_min_retained_seq {
-            Some(0)
-        } else {
-            None
-        };
-        Ok(PeerSyncResetState {
-            forced_reset_reason,
-            mark_synced_epoch,
-            mark_resync_min_retained_seq,
+        Ok(compute_peer_sync_reset_state(
+            pre_merge_seq,
+            restore_epoch,
+            pre_merge_min_retained_seq,
+            existing_peer_epoch,
             existing_resync_min_retained_seq,
-        })
+            since_seq,
+        ))
     }
 
     #[cfg(test)]

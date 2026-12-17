@@ -154,6 +154,17 @@ impl<'a> AuthRepo<'a> {
     /// Returns `Ok(false)` if this token is bound to a different `peer_id` or another token
     /// already owns `peer_id`.
     pub async fn bind_or_verify_peer_id(&self, token_id: &str, peer_id: &str) -> Result<bool> {
+        let fast_current: Option<Option<String>> =
+            sqlx::query_scalar("SELECT bound_peer_id FROM device_tokens WHERE id = ?")
+                .bind(token_id)
+                .fetch_optional(self.pool)
+                .await?;
+        match fast_current {
+            None => return Ok(false),
+            Some(Some(bound)) => return Ok(bound == peer_id),
+            Some(None) => {}
+        }
+
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let current: Option<Option<String>> =
             sqlx::query_scalar("SELECT bound_peer_id FROM device_tokens WHERE id = ?")
@@ -318,5 +329,74 @@ impl<'a> AuthRepo<'a> {
     #[cfg(test)]
     pub async fn count_web_sessions(&self) -> Result<i64> {
         Ok(sqlx::query_scalar("SELECT COUNT(*) FROM web_sessions").fetch_one(self.pool).await?)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::time::Duration;
+
+    use crate::db::Db;
+
+    #[tokio::test]
+    async fn bind_or_verify_peer_id_uses_lock_free_fast_path_for_bound_and_missing_tokens() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db_path = temp_dir.path().join("auth-fast-path.db");
+        let db = Db::connect(&db_path).await.unwrap();
+
+        db.auth().create_device_token("tok-1", "Phone 1", "hash-1").await.unwrap();
+        db.auth().create_device_token("tok-2", "Phone 2", "hash-2").await.unwrap();
+
+        // First-time binding writes `bound_peer_id`.
+        assert!(db.auth().bind_or_verify_peer_id("tok-1", "peer-alpha").await.unwrap());
+        let bound: Option<String> =
+            sqlx::query_scalar("SELECT bound_peer_id FROM device_tokens WHERE id = 'tok-1'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(bound.as_deref(), Some("peer-alpha"));
+
+        // Second token cannot hijack an already-claimed peer_id.
+        assert!(!db.auth().bind_or_verify_peer_id("tok-2", "peer-alpha").await.unwrap());
+
+        // Hold an exclusive write transaction on `write_lock`. Verification of an already-bound
+        // token (match or mismatch) and rejection of an unknown token must complete immediately
+        // on the lock-free read path without waiting for `write_lock`.
+        let active_write = db.begin_write().await.unwrap();
+
+        let matched = tokio::time::timeout(
+            Duration::from_secs(2),
+            db.auth().bind_or_verify_peer_id("tok-1", "peer-alpha"),
+        )
+        .await
+        .expect("bound matching peer verification must not wait on write lock")
+        .unwrap();
+        assert!(matched);
+
+        let mismatched = tokio::time::timeout(
+            Duration::from_secs(2),
+            db.auth().bind_or_verify_peer_id("tok-1", "peer-other"),
+        )
+        .await
+        .expect("bound mismatched peer rejection must not wait on write lock")
+        .unwrap();
+        assert!(!mismatched);
+
+        let missing = tokio::time::timeout(
+            Duration::from_secs(2),
+            db.auth().bind_or_verify_peer_id("tok-unknown", "peer-alpha"),
+        )
+        .await
+        .expect("unknown token rejection must not wait on write lock")
+        .unwrap();
+        assert!(!missing);
+
+        active_write.commit().await.unwrap();
+
+        // Unbound token `tok-2` can still bind cleanly to a distinct peer_id once unlocked.
+        assert!(db.auth().bind_or_verify_peer_id("tok-2", "peer-beta").await.unwrap());
+
+        db.pool().close().await;
     }
 }
