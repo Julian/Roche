@@ -28,20 +28,30 @@ import com.grayvines.roche.data.settings.tailscaleHttpsUpgrades
 import com.grayvines.roche.data.sync.IncompleteSyncException
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.sync.PeerSyncCoordinator
+import com.grayvines.roche.data.sync.SYNC_DETAIL_CANCELLING
+import com.grayvines.roche.data.sync.SYNC_HEADLINE_CANCELLING
 import com.grayvines.roche.data.sync.ServerConnectivityState
+import com.grayvines.roche.data.sync.SyncEntityKind
+import com.grayvines.roche.data.sync.SyncPhase
+import com.grayvines.roche.data.sync.SyncProgressState
+import com.grayvines.roche.data.sync.SyncProgressTracker
 import com.grayvines.roche.data.sync.filterFreshActivePeers
 import com.grayvines.roche.data.sync.pollCooperativeBoardsOnDevice
 import com.grayvines.roche.data.sync.pollCooperativeFeedsOnDevice
 import com.grayvines.roche.media.OfflineCacheManager
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -85,53 +95,62 @@ internal constructor(
 ) : LocalMutationNotifier {
     private val dao = database.dao()
     private val syncMutex = Mutex()
-    private val statusLoadMutex = Mutex()
-    private val backgroundSyncRunning = AtomicBoolean(false)
-    private val backgroundSyncPending = AtomicBoolean(false)
-    private val activeSyncCount = AtomicInteger(0)
-    private val activeMultiPagePullCount = AtomicInteger(0)
-    @Volatile private var persistedStatusLoaded = false
+    private val indicator = SyncIndicatorController()
+    private val statusStore = SyncStatusStore(database, serverConnectivity)
+    private val fallbackRunner =
+        SyncFallbackRunner(
+            settings = settings,
+            networkTierProvider = networkTierProvider,
+            serverConnectivity = serverConnectivity,
+            statusStore = statusStore,
+            catalogSync = catalogSync,
+            includeCooperativePoll = backgroundScope == null,
+            pollOfflineSources = { peerId, token -> pollOfflineLocalSources(peerId, token) },
+            createCoordinator = { tier, token -> peerSyncCoordinator(tier, runToken = token) },
+            onPostSyncSuccess = { onFallbackServerSyncSucceeded() },
+        )
 
-    private val _isSyncActive = MutableStateFlow(false)
-    val isSyncActive: StateFlow<Boolean> = _isSyncActive.asStateFlow()
+    private val backgroundSyncJob = CoalescedBackgroundJob {
+        if (canRunBackgroundSync()) {
+            syncWithServerInternal(includeCooperativePoll = false)
+            true
+        } else {
+            false
+        }
+    }
+    private val autoDownloadJob =
+        CoalescedBackgroundJob(Dispatchers.Default) {
+            autoDownloadEpisodesBestEffort()
+            true
+        }
+    private val cooperativePollJob =
+        CoalescedBackgroundJob(Dispatchers.Default) {
+            runBackgroundCooperativePollPass()
+            true
+        }
 
-    private val _isMultiPagePullActive = MutableStateFlow(false)
-    internal val isMultiPagePullActive: StateFlow<Boolean> = _isMultiPagePullActive.asStateFlow()
-
-    private val _syncStatus = MutableStateFlow(SyncStatusState())
-    val syncStatus: StateFlow<SyncStatusState> = _syncStatus.asStateFlow()
-
+    val isSyncActive: StateFlow<Boolean> = indicator.isSyncActive
+    internal val isMultiPagePullActive: StateFlow<Boolean> = indicator.isMultiPagePullActive
+    val syncProgress: StateFlow<SyncProgressState> = indicator.syncProgress
+    val syncStatus: StateFlow<SyncStatusState> = statusStore.syncStatus
     internal val activePeers: StateFlow<List<PeerNodeDto>> = serverConnectivity.activePeers
+
+    fun cancelActiveSync(): Boolean =
+        indicator.cancelActiveSync(onBeforeJobCancel = backgroundSyncJob::clearPending)
+
+    internal fun markSyncCancelling() = indicator.markCancelling()
 
     internal fun isServerInBackoff(): Boolean = serverConnectivity.isServerInBackoff()
 
-    internal fun resetServerBackoff() {
-        serverConnectivity.resetBackoff()
-    }
+    internal fun resetServerBackoff() = serverConnectivity.resetBackoff()
 
-    internal fun recordServerTransportFailure() {
-        serverConnectivity.recordTransportFailure()
-    }
+    internal fun recordServerTransportFailure() = serverConnectivity.recordTransportFailure()
 
-    internal suspend fun recordServerAuthFailure(error: Throwable) {
-        val currentStatus = ensureSyncStatusLoaded()
-        serverConnectivity.clearActivePeers()
-        recordSyncStatus(
-            lastSyncedAtIso = currentStatus.lastSyncedAtIso,
-            lastError = error.message ?: DEFAULT_SYNC_FAILED_ERROR,
-            isAuthError = true,
-        )
-    }
+    internal suspend fun recordServerAuthFailure(error: Throwable) =
+        statusStore.recordAuthFailure(error)
 
-    internal suspend fun clearServerConfigState(clearLastSyncedAt: Boolean = false) {
-        val currentStatus = ensureSyncStatusLoaded()
-        serverConnectivity.clearServerState()
-        recordSyncStatus(
-            lastSyncedAtIso = if (clearLastSyncedAt) null else currentStatus.lastSyncedAtIso,
-            lastError = null,
-            isAuthError = false,
-        )
-    }
+    internal suspend fun clearServerConfigState(clearLastSyncedAt: Boolean = false) =
+        statusStore.clearConfigState(clearLastSyncedAt)
 
     internal fun canAttemptServerAutoRequest(currentSettings: Settings): Boolean =
         resolveAuthorizedServer(currentSettings) != null && !isServerInBackoff()
@@ -140,64 +159,23 @@ internal constructor(
 
     internal suspend fun currentLocalPeerId(): String = settings.currentLocalPeerId()
 
-    internal suspend fun <T> withSyncIndicator(block: suspend () -> T): T {
-        if (activeSyncCount.getAndIncrement() == 0) {
-            _isSyncActive.value = true
-        }
-        return try {
-            block()
-        } finally {
-            if (activeSyncCount.decrementAndGet() <= 0) {
-                activeSyncCount.set(0)
-                _isSyncActive.value = false
-            }
-        }
-    }
+    internal suspend fun <T> withSyncIndicator(block: suspend () -> T): T =
+        indicator.withSyncIndicator(block)
 
-    internal suspend fun loadPersistedSyncStatus(): SyncStatusState = ensureSyncStatusLoaded()
+    internal suspend fun loadPersistedSyncStatus(): SyncStatusState = statusStore.ensureLoaded()
 
-    internal suspend fun ensureSyncStatusLoaded(): SyncStatusState {
-        if (persistedStatusLoaded) return _syncStatus.value
-        return statusLoadMutex.withLock {
-            if (persistedStatusLoaded) {
-                _syncStatus.value
-            } else {
-                val loaded = readPersistedSyncStatus(database.syncDao())
-                _syncStatus.value = loaded
-                serverConnectivity.setAuthBlocked(loaded.isAuthError)
-                persistedStatusLoaded = true
-                loaded
-            }
-        }
-    }
+    internal suspend fun ensureSyncStatusLoaded(): SyncStatusState = statusStore.ensureLoaded()
 
     internal suspend fun discoverServer(
         tailnetDomains: List<String> = emptyList()
     ): Result<String> = runSuspendCatching {
-        val savedUrl = settings.settings.first().serverUrl
-        val domains = tailnetDomains.ifEmpty { networkTierProvider.activeTailnetDomains() }
-        val discovered =
-            serverApi.discoverServer(
-                tailnetDomains = domains,
-                extraCandidates = tailscaleHttpsUpgrades(savedUrl),
+        val (preferredUrl, configChanged) =
+            discoverAndSaveServerUrl(
+                settings = settings,
+                serverApi = serverApi,
+                networkTierProvider = networkTierProvider,
+                tailnetDomains = tailnetDomains,
             )
-                ?: error(
-                    "No Roche server found on Tailnet (ensure Tailscale is active and 'roche serve' is running)"
-                )
-        val preferredUrl = normalizeServerUrl(discovered.preferredUrl)
-        check(preferredUrl.isNotBlank()) { "Discovered server returned an invalid URL" }
-        var configChanged = false
-        settings.update { current ->
-            val preservedToken =
-                if (keepTokenOnDiscovery(current.serverUrl, preferredUrl)) {
-                    current.bearerToken
-                } else {
-                    ""
-                }
-            configChanged =
-                preferredUrl != current.serverUrl || preservedToken != current.bearerToken
-            current.copy(serverUrl = preferredUrl, bearerToken = preservedToken)
-        }
         if (configChanged) {
             clearServerConfigState(clearLastSyncedAt = false)
         } else {
@@ -211,34 +189,48 @@ internal constructor(
         pairingCode: String,
         deviceName: String,
     ): Result<String> = runSuspendCatching {
-        val (parsedUrl, cleanCode) = parsePairingInput(serverUrl, pairingCode)
-        check(cleanCode.isNotBlank()) { "Enter a valid pairing code" }
-        val resolvedUrl =
-            resolvePairingUrl(
-                parsedUrl = parsedUrl,
-                savedRawUrl = settings.settings.first().serverUrl,
+        val token =
+            pairAndSaveDeviceToken(
+                serverUrl = serverUrl,
+                pairingCode = pairingCode,
+                deviceName = deviceName,
+                settings = settings,
                 serverApi = serverApi,
                 networkTierProvider = networkTierProvider,
             )
-        check(resolvedUrl.isNotBlank()) {
-            "Could not auto-discover Roche server on Tailnet; paste the full https://...#code bundle"
-        }
-        val token =
-            serverApi.pairDevice(
-                serverUrl = resolvedUrl,
-                code = cleanCode,
-                deviceName = deviceName.trim().ifBlank { "Roche Android" },
-            )
-        settings.update { it.copy(serverUrl = resolvedUrl, bearerToken = token) }
         clearServerConfigState(clearLastSyncedAt = false)
         token
     }
 
-    suspend fun syncWithServer(): Result<Int> = withSyncIndicator {
-        withContext(Dispatchers.Default) { syncMutex.withLock { executeSyncWithServerLocked() } }
-    }
+    private suspend fun <T> runCancellableLocked(block: suspend (runToken: Long) -> T): T =
+        withSyncIndicator {
+            withContext(Dispatchers.Default) {
+                syncMutex.withLock { runTrackedCancellableScope(block) }
+            }
+        }
 
-    private suspend fun executeSyncWithServerLocked(): Result<Int> {
+    private suspend fun <T> runTrackedCancellableScope(block: suspend (runToken: Long) -> T): T =
+        coroutineScope {
+            val runToken = indicator.beginTrackedRun(coroutineContext.job)
+            try {
+                block(runToken)
+            } finally {
+                indicator.endTrackedRun(runToken)
+            }
+        }
+
+    suspend fun syncWithServer(): Result<Int> =
+        syncWithServerInternal(includeCooperativePoll = true)
+
+    private suspend fun syncWithServerInternal(includeCooperativePoll: Boolean): Result<Int> =
+        runCancellableLocked { runToken ->
+            executeSyncWithServerLocked(includeCooperativePoll, runToken)
+        }
+
+    private suspend fun executeSyncWithServerLocked(
+        includeCooperativePoll: Boolean,
+        runToken: Long,
+    ): Result<Int> {
         ensureSyncStatusLoaded()
         var ranServerSync = false
         val result = runSuspendCatching {
@@ -247,12 +239,17 @@ internal constructor(
             val currentTier = networkTierProvider.currentNetworkTier()
             if (currentSettings.serverUrl.isBlank()) {
                 check(currentTier != NetworkTier.OFFLINE) { OFFLINE_ERROR }
-                pollOfflineLocalSources(currentSettings.peerId)
+                pollOfflineLocalSources(currentSettings.peerId, runToken)
             } else {
                 check(currentSettings.bearerToken.isNotBlank()) { PAIR_BEFORE_SYNC_ERROR }
                 ranServerSync = true
-                peerSyncCoordinator(currentTier).syncAndCooperativePoll(currentSettings)
-                    ?: error(PEER_SYNC_UNAVAILABLE_ERROR)
+                val syncedCount =
+                    peerSyncCoordinator(currentTier, runToken = runToken)
+                        .syncAndCooperativePoll(
+                            currentSettings = currentSettings,
+                            includeCooperativePoll = includeCooperativePoll,
+                        )
+                syncedCount ?: error(PEER_SYNC_UNAVAILABLE_ERROR)
             }
         }
         result
@@ -269,19 +266,21 @@ internal constructor(
             isAuthError = false,
         )
         if (ranServerSync) {
-            autoDownloadEpisodesBestEffort()
+            triggerAutoDownloadEpisodes()
         }
     }
 
     private suspend fun onSyncWithServerFailed(err: Throwable) {
         RocheLog.warn(SYNC_LOG_TAG, DEFAULT_SYNC_FAILED_ERROR, err)
-        serverConnectivity.clearActivePeers()
+        if (err !is IncompleteSyncException) {
+            serverConnectivity.clearActivePeers()
+        }
         val authErr = isAuthFailure(err)
         if (isServerUnreachableFailure(err)) {
             serverConnectivity.recordTransportFailure()
         }
         recordSyncStatus(
-            lastSyncedAtIso = _syncStatus.value.lastSyncedAtIso,
+            lastSyncedAtIso = syncStatus.value.lastSyncedAtIso,
             lastError = err.message ?: DEFAULT_SYNC_FAILED_ERROR,
             isAuthError = authErr,
         )
@@ -290,98 +289,42 @@ internal constructor(
     suspend fun syncWithLocalFallback(
         requirePairedWhenServerConfigured: Boolean = false,
         forceServerAttempt: Boolean = true,
-    ): Result<SyncFallbackOutcome> = withSyncIndicator {
-        withContext(Dispatchers.Default) {
-            syncMutex.withLock {
-                runSuspendCatching {
-                    syncWithFallbackLocked(
-                        requirePairedWhenServerConfigured = requirePairedWhenServerConfigured,
-                        forceServerAttempt = forceServerAttempt,
-                    )
-                }
-            }
+    ): Result<SyncFallbackOutcome> = runCancellableLocked { runToken ->
+        runSuspendCatching {
+            fallbackRunner.run(
+                requirePairedWhenServerConfigured = requirePairedWhenServerConfigured,
+                forceServerAttempt = forceServerAttempt,
+                runToken = runToken,
+            )
         }
     }
 
-    private suspend fun syncWithFallbackLocked(
-        requirePairedWhenServerConfigured: Boolean,
-        forceServerAttempt: Boolean,
-    ): SyncFallbackOutcome {
-        ensureSyncStatusLoaded()
-        catalogSync.ensureSystemSeeded()
-        val currentSettings = settings.settings.first()
-        val currentTier = networkTierProvider.currentNetworkTier()
-        if (
-            currentSettings.serverUrl.isNotBlank() &&
-                currentSettings.bearerToken.isBlank() &&
-                requirePairedWhenServerConfigured
-        ) {
-            recordSyncStatus(
-                lastSyncedAtIso = _syncStatus.value.lastSyncedAtIso,
-                lastError = PAIR_BEFORE_SYNC_ERROR,
-                isAuthError = false,
-            )
-            error(PAIR_BEFORE_SYNC_ERROR)
-        }
-        check(currentTier != NetworkTier.OFFLINE) { OFFLINE_ERROR }
-        if (forceServerAttempt) {
-            serverConnectivity.resetBackoff()
-        }
-        return when {
-            currentSettings.serverUrl.isBlank() -> syncStandaloneSources(currentSettings.peerId)
-            currentSettings.bearerToken.isBlank() ->
-                syncUnpairedServerSources(currentSettings.peerId)
-            else ->
-                syncPairedServerWithFallback(
+    suspend fun pollDueFeedsOnDeviceNow(): Result<Int> = runCancellableLocked { runToken ->
+        runSuspendCatching {
+            ensureSyncStatusLoaded()
+            catalogSync.ensureSystemSeeded()
+            val currentTier = networkTierProvider.currentNetworkTier()
+            check(currentTier != NetworkTier.OFFLINE) { OFFLINE_ERROR }
+            val currentSettings = settings.settings.first()
+            val outcome =
+                pollTrackedSourcesOnDevice(
+                    database = database,
+                    publicWebFetcher = publicWebFetcher,
+                    boardAdapterRegistry = boardAdapterRegistry,
+                    peerId = currentSettings.peerId,
+                    activePeers = activePeersForLocalPoll(currentSettings),
+                    onProgressUpdated = indicator.progressUpdater(runToken),
+                )
+            if (outcome.polledCount > 0 && canAttemptServerAutoRequest(currentSettings)) {
+                syncAfterLocalPoll(
                     currentSettings = currentSettings,
                     currentTier = currentTier,
-                    forceServerAttempt = forceServerAttempt,
+                    measuredWeight = outcome.measuredWeight,
+                    runToken = runToken,
                 )
-        }
-    }
-
-    suspend fun pollDueFeedsOnDeviceNow(): Result<Int> = withSyncIndicator {
-        withContext(Dispatchers.Default) {
-            syncMutex.withLock {
-                runSuspendCatching {
-                    ensureSyncStatusLoaded()
-                    catalogSync.ensureSystemSeeded()
-                    val currentTier = networkTierProvider.currentNetworkTier()
-                    check(currentTier != NetworkTier.OFFLINE) { OFFLINE_ERROR }
-                    val currentSettings = settings.settings.first()
-                    val effectivePeers = activePeersForLocalPoll(currentSettings)
-                    database.inWriteTx { pruneExpiredBoardStatesInDao(dao) }
-                    val pollOutcome =
-                        pollCooperativeFeedsOnDevice(
-                            dao = dao,
-                            publicWebFetcher = publicWebFetcher,
-                            localPeerId = currentSettings.peerId,
-                            activePeers = effectivePeers,
-                            writeLock = database.writeLock,
-                        )
-                    val boardPollOutcome =
-                        pollCooperativeBoardsOnDevice(
-                            dao = dao,
-                            publicWebFetcher = publicWebFetcher,
-                            localPeerId = currentSettings.peerId,
-                            activePeers = effectivePeers,
-                            adapterRegistry = boardAdapterRegistry,
-                            writeLock = database.writeLock,
-                        )
-                    val totalPolled =
-                        pollOutcome.polledFeedsCount + boardPollOutcome.polledFeedsCount
-                    if (totalPolled > 0 && canAttemptServerAutoRequest(currentSettings)) {
-                        syncAfterLocalPoll(
-                            currentSettings = currentSettings,
-                            currentTier = currentTier,
-                            measuredWeight =
-                                boardPollOutcome.measuredWeight ?: pollOutcome.measuredWeight,
-                        )
-                    }
-                    autoDownloadEpisodesBestEffort()
-                    totalPolled
-                }
             }
+            triggerAutoDownloadEpisodes()
+            outcome.polledCount
         }
     }
 
@@ -411,25 +354,7 @@ internal constructor(
     }
 
     override fun notifyLocalMutation() {
-        val scope = backgroundScope ?: return
-        backgroundSyncPending.set(true)
-        if (!backgroundSyncRunning.compareAndSet(false, true)) return
-        scope.launch {
-            try {
-                while (backgroundSyncPending.compareAndSet(true, false)) {
-                    if (canRunBackgroundSync()) {
-                        syncWithServer()
-                    } else {
-                        backgroundSyncPending.set(false)
-                    }
-                }
-            } finally {
-                backgroundSyncRunning.set(false)
-                if (backgroundSyncPending.get()) {
-                    notifyLocalMutation()
-                }
-            }
-        }
+        backgroundScope?.let(backgroundSyncJob::schedule)
     }
 
     internal fun resolveAuthorizedServer(currentSettings: Settings): AuthorizedServerEndpoint? =
@@ -438,27 +363,35 @@ internal constructor(
             isVpnActive = networkTierProvider::isVpnTransportActive,
         )
 
-    private suspend fun pollBackgroundFallback(peerId: String): Result<Int> = withSyncIndicator {
-        withContext(Dispatchers.Default) {
-            syncMutex.withLock {
-                runSuspendCatching {
-                    catalogSync.ensureSystemSeeded()
-                    pollOfflineLocalSources(peerId)
-                }
+    private suspend fun pollBackgroundFallback(peerId: String): Result<Int> =
+        runCancellableLocked { runToken ->
+            runSuspendCatching {
+                catalogSync.ensureSystemSeeded()
+                pollOfflineLocalSources(peerId, runToken)
             }
         }
-    }
 
-    private suspend fun pollOfflineLocalSources(peerId: String): Int {
-        val polled =
-            pollLocalSourcesOnDevice(
+    private suspend fun pollOfflineLocalSources(peerId: String, runToken: Long): Int {
+        val outcome =
+            pollTrackedSourcesOnDevice(
                 database = database,
                 publicWebFetcher = publicWebFetcher,
                 boardAdapterRegistry = boardAdapterRegistry,
                 peerId = peerId,
+                activePeers = emptyList(),
+                onProgressUpdated = indicator.progressUpdater(runToken),
             )
-        autoDownloadEpisodesBestEffort()
-        return polled
+        triggerAutoDownloadEpisodes()
+        return outcome.polledCount
+    }
+
+    private suspend fun triggerAutoDownloadEpisodes() {
+        val scope = backgroundScope
+        if (scope == null) {
+            autoDownloadEpisodesBestEffort()
+        } else {
+            autoDownloadJob.schedule(scope)
+        }
     }
 
     private suspend fun autoDownloadEpisodesBestEffort() {
@@ -468,147 +401,76 @@ internal constructor(
             }
     }
 
+    private fun scheduleBackgroundCooperativePoll() {
+        backgroundScope?.let(cooperativePollJob::schedule)
+    }
+
+    private suspend fun runBackgroundCooperativePollPass() {
+        runSuspendCatching {
+            ensureSyncStatusLoaded()
+            val currentTier = networkTierProvider.currentNetworkTier()
+            val currentSettings = settings.settings.first()
+            val canPoll =
+                currentTier != NetworkTier.OFFLINE &&
+                    resolveAuthorizedServer(currentSettings) != null
+            if (canPoll) {
+                val outcome =
+                    pollTrackedSourcesOnDevice(
+                        database = database,
+                        publicWebFetcher = publicWebFetcher,
+                        boardAdapterRegistry = boardAdapterRegistry,
+                        peerId = currentSettings.peerId,
+                        activePeers = activePeersForLocalPoll(currentSettings),
+                    )
+                if (outcome.attemptedCount > 0) {
+                    pushBackgroundCooperativePollIfEligible(outcome.measuredWeight)
+                }
+            }
+        }
+            .onFailure { err ->
+                RocheLog.warn(SYNC_LOG_TAG, "Background cooperative poll failed", err)
+            }
+    }
+
+    private suspend fun pushBackgroundCooperativePollIfEligible(measuredWeight: Double?) {
+        val pushed = syncMutex.withLock {
+            val freshTier = networkTierProvider.currentNetworkTier()
+            val freshSettings = settings.settings.first()
+            if (freshTier != NetworkTier.OFFLINE && canAttemptServerAutoRequest(freshSettings)) {
+                runPostPollServerPush(
+                    currentSettings = freshSettings,
+                    currentTier = freshTier,
+                    measuredWeight = measuredWeight,
+                    runToken = null,
+                )
+                true
+            } else {
+                false
+            }
+        }
+        if (pushed) {
+            triggerAutoDownloadEpisodes()
+        }
+    }
+
+    private suspend fun onFallbackServerSyncSucceeded() {
+        triggerAutoDownloadEpisodes()
+        if (backgroundScope != null) {
+            scheduleBackgroundCooperativePoll()
+        }
+    }
+
     private suspend fun recordSyncStatus(
         lastSyncedAtIso: String?,
         lastError: String?,
         isAuthError: Boolean,
-    ) {
-        val next =
-            SyncStatusState(
-                lastSyncedAtIso = lastSyncedAtIso,
-                lastError = lastError,
-                isAuthError = isAuthError,
-            )
-        statusLoadMutex.withLock {
-            persistedStatusLoaded = true
-            _syncStatus.value = next
-            serverConnectivity.setAuthBlocked(isAuthError)
-            persistSyncStatusFlags(database, next)
-        }
-    }
-
-    private suspend fun syncStandaloneSources(peerId: String): SyncFallbackOutcome {
-        val polled = pollOfflineLocalSources(peerId)
-        recordSyncStatus(
-            lastSyncedAtIso = nowUtcIso(),
-            lastError = null,
-            isAuthError = false,
-        )
-        return SyncFallbackOutcome.PolledLocally(polled)
-    }
-
-    private suspend fun syncUnpairedServerSources(peerId: String): SyncFallbackOutcome {
-        serverConnectivity.clearActivePeers()
-        val polled = pollOfflineLocalSources(peerId)
-        recordSyncStatus(
-            lastSyncedAtIso = _syncStatus.value.lastSyncedAtIso,
-            lastError = PAIR_TO_SYNC_ERROR,
-            isAuthError = false,
-        )
-        return SyncFallbackOutcome.UnpairedPolledLocally(polled)
-    }
-
-    private suspend fun syncPairedServerWithFallback(
-        currentSettings: Settings,
-        currentTier: NetworkTier,
-        forceServerAttempt: Boolean,
-    ): SyncFallbackOutcome =
-        when {
-            resolveAuthorizedServer(currentSettings) == null ->
-                pollAfterUnauthorizedEndpoint(currentSettings)
-            !forceServerAttempt && isServerInBackoff() ->
-                pollWhileServerInBackoff(currentSettings.peerId)
-            else -> attemptPairedServerSync(currentSettings, currentTier)
-        }
-
-    private suspend fun pollAfterUnauthorizedEndpoint(
-        currentSettings: Settings
-    ): SyncFallbackOutcome {
-        val reason =
-            resolveServerEndpointError(
-                serverUrl = currentSettings.serverUrl,
-                isVpnActive = networkTierProvider::isVpnTransportActive,
-            )
-        serverConnectivity.clearActivePeers()
-        recordSyncStatus(
-            lastSyncedAtIso = _syncStatus.value.lastSyncedAtIso,
-            lastError = reason,
-            isAuthError = false,
-        )
-        val polled = pollOfflineLocalSources(currentSettings.peerId)
-        return SyncFallbackOutcome.ServerUnreachablePolledLocally(
-            polledSourceCount = polled,
-            serverError = reason,
-        )
-    }
-
-    private suspend fun pollWhileServerInBackoff(peerId: String): SyncFallbackOutcome {
-        val polled = pollOfflineLocalSources(peerId)
-        return SyncFallbackOutcome.ServerUnreachablePolledLocally(
-            polledSourceCount = polled,
-            serverError = _syncStatus.value.lastError ?: SERVER_UNREACHABLE_ERROR,
-        )
-    }
-
-    private suspend fun attemptPairedServerSync(
-        currentSettings: Settings,
-        currentTier: NetworkTier,
-    ): SyncFallbackOutcome {
-        val serverResult = runSuspendCatching {
-            peerSyncCoordinator(currentTier).syncAndCooperativePoll(currentSettings)
-                ?: error(PEER_SYNC_UNAVAILABLE_ERROR)
-        }
-        return serverResult.fold(
-            onSuccess = { syncedCount ->
-                serverConnectivity.resetBackoff()
-                recordSyncStatus(
-                    lastSyncedAtIso = nowUtcIso(),
-                    lastError = null,
-                    isAuthError = false,
-                )
-                autoDownloadEpisodesBestEffort()
-                SyncFallbackOutcome.SyncedWithServer(syncedCount)
-            },
-            onFailure = { err ->
-                handlePairedServerSyncFailure(currentSettings.peerId, err)
-            },
-        )
-    }
-
-    private suspend fun handlePairedServerSyncFailure(
-        peerId: String,
-        err: Throwable,
-    ): SyncFallbackOutcome {
-        RocheLog.warn(SYNC_LOG_TAG, DEFAULT_SYNC_FAILED_ERROR, err)
-        serverConnectivity.clearActivePeers()
-        val authErr = isAuthFailure(err)
-        recordSyncStatus(
-            lastSyncedAtIso = _syncStatus.value.lastSyncedAtIso,
-            lastError = err.message ?: DEFAULT_SYNC_FAILED_ERROR,
-            isAuthError = authErr,
-        )
-        if (
-            authErr ||
-                err is IncompleteSyncException ||
-                networkTierProvider.currentNetworkTier() == NetworkTier.OFFLINE
-        ) {
-            throw err
-        }
-        if (isServerUnreachableFailure(err)) {
-            serverConnectivity.recordTransportFailure()
-        }
-        val polled = pollOfflineLocalSources(peerId)
-        return SyncFallbackOutcome.ServerUnreachablePolledLocally(
-            polledSourceCount = polled,
-            serverError = err.message ?: SERVER_UNREACHABLE_ERROR,
-        )
-    }
+    ) = statusStore.record(lastSyncedAtIso, lastError, isAuthError)
 
     private fun activePeersForLocalPoll(currentSettings: Settings): List<PeerNodeDto> {
         val serverUnavailable =
             resolveAuthorizedServer(currentSettings) == null ||
                 isServerInBackoff() ||
-                _syncStatus.value.lastError != null
+                syncStatus.value.lastError != null
         return if (serverUnavailable) {
             emptyList()
         } else {
@@ -623,26 +485,42 @@ internal constructor(
         currentSettings: Settings,
         currentTier: NetworkTier,
         measuredWeight: Double?,
+        runToken: Long,
     ) {
         if (backgroundScope != null) {
             notifyLocalMutation()
         } else {
-            runSuspendCatching {
-                peerSyncCoordinator(currentTier)
-                    .syncAndCooperativePoll(
-                        currentSettings = currentSettings,
-                        initialWeightOverride = measuredWeight,
-                    )
-            }
-                .onFailure { err ->
-                    RocheLog.warn(SYNC_LOG_TAG, "Post-poll sync failed", err)
-                    if (isAuthFailure(err)) {
-                        recordServerAuthFailure(err)
-                    } else if (isServerUnreachableFailure(err)) {
-                        recordServerTransportFailure()
-                    }
-                }
+            runPostPollServerPush(
+                currentSettings = currentSettings,
+                currentTier = currentTier,
+                measuredWeight = measuredWeight,
+                runToken = runToken,
+            )
         }
+    }
+
+    private suspend fun runPostPollServerPush(
+        currentSettings: Settings,
+        currentTier: NetworkTier,
+        measuredWeight: Double?,
+        runToken: Long?,
+    ) {
+        runSuspendCatching {
+            peerSyncCoordinator(currentTier, runToken = runToken)
+                .syncAndCooperativePoll(
+                    currentSettings = currentSettings,
+                    initialWeightOverride = measuredWeight,
+                    includeCooperativePoll = false,
+                )
+        }
+            .onFailure { err ->
+                RocheLog.warn(SYNC_LOG_TAG, "Post-poll sync failed", err)
+                if (isAuthFailure(err)) {
+                    recordServerAuthFailure(err)
+                } else if (isServerUnreachableFailure(err)) {
+                    recordServerTransportFailure()
+                }
+            }
     }
 
     private suspend fun canRunBackgroundSync(): Boolean {
@@ -651,7 +529,10 @@ internal constructor(
             canAttemptServerAutoRequest(settings.settings.first())
     }
 
-    private fun peerSyncCoordinator(networkTier: NetworkTier): PeerSyncCoordinator =
+    private fun peerSyncCoordinator(
+        networkTier: NetworkTier,
+        runToken: Long? = null,
+    ): PeerSyncCoordinator =
         PeerSyncCoordinator(
             dao = dao,
             serverApi = serverApi,
@@ -663,19 +544,507 @@ internal constructor(
             onSyncCursorUpdated = { cursor ->
                 settings.update { it.copy(lastPeerSyncCursor = cursor) }
             },
-            onMultiPagePullActiveChanged = { active ->
-                val count =
-                    if (active) {
-                        activeMultiPagePullCount.incrementAndGet()
-                    } else {
-                        activeMultiPagePullCount.decrementAndGet().coerceAtLeast(0).also { next ->
-                            if (next == 0) activeMultiPagePullCount.set(0)
-                        }
-                    }
-                _isMultiPagePullActive.value = count > 0
-            },
+            onMultiPagePullActiveChanged = indicator::onMultiPagePullChanged,
+            onProgressUpdated =
+                if (runToken != null) indicator.progressUpdater(runToken) else NOOP_SYNC_PROGRESS,
         )
 }
+
+private class SyncFallbackRunner(
+    private val settings: SettingsRepository,
+    private val networkTierProvider: NetworkTierProvider,
+    private val serverConnectivity: ServerConnectivityState,
+    private val statusStore: SyncStatusStore,
+    private val catalogSync: CatalogSyncPort,
+    private val includeCooperativePoll: Boolean,
+    private val pollOfflineSources: suspend (peerId: String, runToken: Long) -> Int,
+    private val createCoordinator: (NetworkTier, Long) -> PeerSyncCoordinator,
+    private val onPostSyncSuccess: suspend () -> Unit,
+) {
+    suspend fun run(
+        requirePairedWhenServerConfigured: Boolean,
+        forceServerAttempt: Boolean,
+        runToken: Long,
+    ): SyncFallbackOutcome {
+        statusStore.ensureLoaded()
+        catalogSync.ensureSystemSeeded()
+        val currentSettings = settings.settings.first()
+        val currentTier = networkTierProvider.currentNetworkTier()
+        if (
+            currentSettings.serverUrl.isNotBlank() &&
+                currentSettings.bearerToken.isBlank() &&
+                requirePairedWhenServerConfigured
+        ) {
+            statusStore.record(
+                lastSyncedAtIso = statusStore.syncStatus.value.lastSyncedAtIso,
+                lastError = PAIR_BEFORE_SYNC_ERROR,
+                isAuthError = false,
+            )
+            error(PAIR_BEFORE_SYNC_ERROR)
+        }
+        check(currentTier != NetworkTier.OFFLINE) { OFFLINE_ERROR }
+        if (forceServerAttempt) {
+            serverConnectivity.resetBackoff()
+        }
+        return when {
+            currentSettings.serverUrl.isBlank() ->
+                syncStandaloneSources(currentSettings.peerId, runToken)
+            currentSettings.bearerToken.isBlank() ->
+                syncUnpairedServerSources(currentSettings.peerId, runToken)
+            else ->
+                syncPairedServerWithFallback(
+                    currentSettings = currentSettings,
+                    currentTier = currentTier,
+                    forceServerAttempt = forceServerAttempt,
+                    runToken = runToken,
+                )
+        }
+    }
+
+    private suspend fun syncStandaloneSources(peerId: String, runToken: Long): SyncFallbackOutcome {
+        val polled = pollOfflineSources(peerId, runToken)
+        statusStore.record(
+            lastSyncedAtIso = nowUtcIso(),
+            lastError = null,
+            isAuthError = false,
+        )
+        return SyncFallbackOutcome.PolledLocally(polled)
+    }
+
+    private suspend fun syncUnpairedServerSources(
+        peerId: String,
+        runToken: Long,
+    ): SyncFallbackOutcome {
+        serverConnectivity.clearActivePeers()
+        val polled = pollOfflineSources(peerId, runToken)
+        statusStore.record(
+            lastSyncedAtIso = statusStore.syncStatus.value.lastSyncedAtIso,
+            lastError = PAIR_TO_SYNC_ERROR,
+            isAuthError = false,
+        )
+        return SyncFallbackOutcome.UnpairedPolledLocally(polled)
+    }
+
+    private suspend fun syncPairedServerWithFallback(
+        currentSettings: Settings,
+        currentTier: NetworkTier,
+        forceServerAttempt: Boolean,
+        runToken: Long,
+    ): SyncFallbackOutcome {
+        val authorized =
+            resolveAuthorizedEndpoint(
+                currentSettings = currentSettings,
+                isVpnActive = networkTierProvider::isVpnTransportActive,
+            )
+        return when {
+            authorized == null -> pollAfterUnauthorizedEndpoint(currentSettings, runToken)
+            !forceServerAttempt && serverConnectivity.isServerInBackoff() ->
+                pollWhileServerInBackoff(currentSettings.peerId, runToken)
+            else -> attemptPairedServerSync(currentSettings, currentTier, runToken)
+        }
+    }
+
+    private suspend fun pollAfterUnauthorizedEndpoint(
+        currentSettings: Settings,
+        runToken: Long,
+    ): SyncFallbackOutcome {
+        val reason =
+            resolveServerEndpointError(
+                serverUrl = currentSettings.serverUrl,
+                isVpnActive = networkTierProvider::isVpnTransportActive,
+            )
+        serverConnectivity.clearActivePeers()
+        statusStore.record(
+            lastSyncedAtIso = statusStore.syncStatus.value.lastSyncedAtIso,
+            lastError = reason,
+            isAuthError = false,
+        )
+        val polled = pollOfflineSources(currentSettings.peerId, runToken)
+        return SyncFallbackOutcome.ServerUnreachablePolledLocally(
+            polledSourceCount = polled,
+            serverError = reason,
+        )
+    }
+
+    private suspend fun pollWhileServerInBackoff(
+        peerId: String,
+        runToken: Long,
+    ): SyncFallbackOutcome {
+        val polled = pollOfflineSources(peerId, runToken)
+        return SyncFallbackOutcome.ServerUnreachablePolledLocally(
+            polledSourceCount = polled,
+            serverError = statusStore.syncStatus.value.lastError ?: SERVER_UNREACHABLE_ERROR,
+        )
+    }
+
+    private suspend fun attemptPairedServerSync(
+        currentSettings: Settings,
+        currentTier: NetworkTier,
+        runToken: Long,
+    ): SyncFallbackOutcome {
+        val serverResult = runSuspendCatching {
+            val syncedCount =
+                createCoordinator(currentTier, runToken)
+                    .syncAndCooperativePoll(
+                        currentSettings = currentSettings,
+                        includeCooperativePoll = includeCooperativePoll,
+                    )
+            syncedCount ?: error(PEER_SYNC_UNAVAILABLE_ERROR)
+        }
+        return serverResult.fold(
+            onSuccess = { syncedCount ->
+                serverConnectivity.resetBackoff()
+                statusStore.record(
+                    lastSyncedAtIso = nowUtcIso(),
+                    lastError = null,
+                    isAuthError = false,
+                )
+                onPostSyncSuccess()
+                SyncFallbackOutcome.SyncedWithServer(syncedCount)
+            },
+            onFailure = { err ->
+                handlePairedServerSyncFailure(currentSettings.peerId, err, runToken)
+            },
+        )
+    }
+
+    private suspend fun handlePairedServerSyncFailure(
+        peerId: String,
+        err: Throwable,
+        runToken: Long,
+    ): SyncFallbackOutcome {
+        RocheLog.warn(SYNC_LOG_TAG, DEFAULT_SYNC_FAILED_ERROR, err)
+        if (err !is IncompleteSyncException) {
+            serverConnectivity.clearActivePeers()
+        }
+        val authErr = isAuthFailure(err)
+        statusStore.record(
+            lastSyncedAtIso = statusStore.syncStatus.value.lastSyncedAtIso,
+            lastError = err.message ?: DEFAULT_SYNC_FAILED_ERROR,
+            isAuthError = authErr,
+        )
+        if (
+            authErr ||
+                err is IncompleteSyncException ||
+                networkTierProvider.currentNetworkTier() == NetworkTier.OFFLINE
+        ) {
+            throw err
+        }
+        if (isServerUnreachableFailure(err)) {
+            serverConnectivity.recordTransportFailure()
+        }
+        val polled = pollOfflineSources(peerId, runToken)
+        return SyncFallbackOutcome.ServerUnreachablePolledLocally(
+            polledSourceCount = polled,
+            serverError = err.message ?: SERVER_UNREACHABLE_ERROR,
+        )
+    }
+}
+
+private class SyncIndicatorController {
+    private val lock = Any()
+    private var activeSyncCount: Int = 0
+    private var nextRunToken: Long = 0L
+    private var currentRunningToken: Long = NO_RUN_TOKEN
+    private var cancelledRunToken: Long = NO_RUN_TOKEN
+    private var activeRunningJob: Job? = null
+    private var activeMultiPagePullCount: Int = 0
+
+    private val _isSyncActive = MutableStateFlow(false)
+    val isSyncActive: StateFlow<Boolean> = _isSyncActive.asStateFlow()
+
+    private val _isMultiPagePullActive = MutableStateFlow(false)
+    val isMultiPagePullActive: StateFlow<Boolean> = _isMultiPagePullActive.asStateFlow()
+
+    private val _syncProgress = MutableStateFlow(SyncProgressState.Idle)
+    val syncProgress: StateFlow<SyncProgressState> = _syncProgress.asStateFlow()
+
+    suspend fun <T> withSyncIndicator(block: suspend () -> T): T {
+        enter()
+        return try {
+            block()
+        } finally {
+            exit()
+        }
+    }
+
+    fun enter(): Long =
+        synchronized(lock) {
+            activeSyncCount += 1
+            val token = ++nextRunToken
+            _isSyncActive.value = true
+            token
+        }
+
+    fun exit() {
+        synchronized(lock) {
+            activeSyncCount = (activeSyncCount - 1).coerceAtLeast(0)
+            if (activeSyncCount == 0) {
+                cancelledRunToken = NO_RUN_TOKEN
+                _isSyncActive.value = false
+                _syncProgress.value = SyncProgressState.Idle
+            }
+        }
+    }
+
+    fun beginTrackedRun(job: Job): Long =
+        synchronized(lock) {
+            val token = ++nextRunToken
+            activeRunningJob = job
+            currentRunningToken = token
+            cancelledRunToken = NO_RUN_TOKEN
+            if (_syncProgress.value.phase == SyncPhase.CANCELLING) {
+                _syncProgress.value = SyncProgressState.Idle
+            }
+            token
+        }
+
+    fun endTrackedRun(token: Long) {
+        synchronized(lock) {
+            if (currentRunningToken == token) {
+                activeRunningJob = null
+                currentRunningToken = NO_RUN_TOKEN
+                if (cancelledRunToken == token) {
+                    cancelledRunToken = NO_RUN_TOKEN
+                }
+                if (_syncProgress.value.phase == SyncPhase.CANCELLING) {
+                    _syncProgress.value = SyncProgressState.Idle
+                }
+            }
+        }
+    }
+
+    fun updateProgress(token: Long, state: SyncProgressState) {
+        synchronized(lock) {
+            val blocked =
+                activeSyncCount == 0 || currentRunningToken != token || cancelledRunToken == token
+            if (!blocked) {
+                _syncProgress.value = state
+            }
+        }
+    }
+
+    fun progressUpdater(token: Long): (SyncProgressState) -> Unit = { state ->
+        updateProgress(token, state)
+    }
+
+    fun markCancelling() {
+        synchronized(lock) {
+            if (activeSyncCount > 0) {
+                if (currentRunningToken != NO_RUN_TOKEN) {
+                    cancelledRunToken = currentRunningToken
+                }
+                transitionToCancellingLocked()
+            }
+        }
+    }
+
+    fun cancelActiveSync(onBeforeJobCancel: () -> Unit = {}): Boolean {
+        var jobToCancel: Job? = null
+        val cancelled =
+            synchronized(lock) {
+                if (activeSyncCount == 0 && activeRunningJob == null) {
+                    false
+                } else {
+                    jobToCancel = activeRunningJob
+                    if (currentRunningToken != NO_RUN_TOKEN) {
+                        cancelledRunToken = currentRunningToken
+                    }
+                    if (activeSyncCount > 0) {
+                        transitionToCancellingLocked()
+                    }
+                    true
+                }
+            }
+        if (cancelled) {
+            onBeforeJobCancel()
+            jobToCancel?.cancel()
+        }
+        return cancelled
+    }
+
+    fun onMultiPagePullChanged(active: Boolean) {
+        synchronized(lock) {
+            activeMultiPagePullCount =
+                if (active) {
+                    activeMultiPagePullCount + 1
+                } else {
+                    (activeMultiPagePullCount - 1).coerceAtLeast(0)
+                }
+            _isMultiPagePullActive.value = activeMultiPagePullCount > 0
+        }
+    }
+
+    private fun transitionToCancellingLocked() {
+        _syncProgress.value =
+            _syncProgress.value.copy(
+                isActive = true,
+                phase = SyncPhase.CANCELLING,
+                headline = SYNC_HEADLINE_CANCELLING,
+                detail = SYNC_DETAIL_CANCELLING,
+                overallFraction = null,
+                canCancel = false,
+            )
+    }
+}
+
+private class SyncStatusStore(
+    private val database: RocheDatabase,
+    private val serverConnectivity: ServerConnectivityState,
+) {
+    private val statusLoadMutex = Mutex()
+    @Volatile private var persistedStatusLoaded = false
+
+    private val _syncStatus = MutableStateFlow(SyncStatusState())
+    val syncStatus: StateFlow<SyncStatusState> = _syncStatus.asStateFlow()
+
+    suspend fun ensureLoaded(): SyncStatusState {
+        if (persistedStatusLoaded) return _syncStatus.value
+        return statusLoadMutex.withLock {
+            if (persistedStatusLoaded) {
+                _syncStatus.value
+            } else {
+                val loaded = readPersistedSyncStatus(database.syncDao())
+                _syncStatus.value = loaded
+                serverConnectivity.setAuthBlocked(loaded.isAuthError)
+                persistedStatusLoaded = true
+                loaded
+            }
+        }
+    }
+
+    suspend fun record(lastSyncedAtIso: String?, lastError: String?, isAuthError: Boolean) {
+        val next =
+            SyncStatusState(
+                lastSyncedAtIso = lastSyncedAtIso,
+                lastError = lastError,
+                isAuthError = isAuthError,
+            )
+        statusLoadMutex.withLock {
+            persistedStatusLoaded = true
+            _syncStatus.value = next
+            serverConnectivity.setAuthBlocked(isAuthError)
+            persistSyncStatusFlags(database, next)
+        }
+    }
+
+    suspend fun recordAuthFailure(error: Throwable) {
+        val current = ensureLoaded()
+        serverConnectivity.clearActivePeers()
+        record(
+            lastSyncedAtIso = current.lastSyncedAtIso,
+            lastError = error.message ?: DEFAULT_SYNC_FAILED_ERROR,
+            isAuthError = true,
+        )
+    }
+
+    suspend fun clearConfigState(clearLastSyncedAt: Boolean) {
+        val current = ensureLoaded()
+        serverConnectivity.clearServerState()
+        record(
+            lastSyncedAtIso = if (clearLastSyncedAt) null else current.lastSyncedAtIso,
+            lastError = null,
+            isAuthError = false,
+        )
+    }
+}
+
+private class CoalescedBackgroundJob(
+    private val dispatcher: CoroutineDispatcher? = null,
+    private val work: suspend () -> Boolean,
+) {
+    private val running = AtomicBoolean(false)
+    private val pending = AtomicBoolean(false)
+
+    fun clearPending() {
+        pending.set(false)
+    }
+
+    fun schedule(scope: CoroutineScope) {
+        pending.set(true)
+        if (!running.compareAndSet(false, true)) return
+        scope.launch(dispatcher ?: EmptyCoroutineContext) {
+            try {
+                while (pending.compareAndSet(true, false)) {
+                    if (!work()) {
+                        pending.set(false)
+                    }
+                }
+            } finally {
+                running.set(false)
+                if (pending.get()) {
+                    schedule(scope)
+                }
+            }
+        }
+    }
+}
+
+internal suspend fun discoverAndSaveServerUrl(
+    settings: SettingsRepository,
+    serverApi: RocheServerApi,
+    networkTierProvider: NetworkTierProvider,
+    tailnetDomains: List<String>,
+): Pair<String, Boolean> {
+    val savedUrl = settings.settings.first().serverUrl
+    val domains = tailnetDomains.ifEmpty { networkTierProvider.activeTailnetDomains() }
+    val discovered =
+        serverApi.discoverServer(
+            tailnetDomains = domains,
+            extraCandidates = tailscaleHttpsUpgrades(savedUrl),
+        )
+            ?: error(
+                "No Roche server found on Tailnet (ensure Tailscale is active and 'roche serve' is running)"
+            )
+    val preferredUrl = normalizeServerUrl(discovered.preferredUrl)
+    check(preferredUrl.isNotBlank()) { "Discovered server returned an invalid URL" }
+    var configChanged = false
+    settings.update { current ->
+        val preservedToken =
+            if (keepTokenOnDiscovery(current.serverUrl, preferredUrl)) {
+                current.bearerToken
+            } else {
+                ""
+            }
+        configChanged = preferredUrl != current.serverUrl || preservedToken != current.bearerToken
+        current.copy(serverUrl = preferredUrl, bearerToken = preservedToken)
+    }
+    return preferredUrl to configChanged
+}
+
+internal suspend fun pairAndSaveDeviceToken(
+    serverUrl: String,
+    pairingCode: String,
+    deviceName: String,
+    settings: SettingsRepository,
+    serverApi: RocheServerApi,
+    networkTierProvider: NetworkTierProvider,
+): String {
+    val (parsedUrl, cleanCode) = parsePairingInput(serverUrl, pairingCode)
+    check(cleanCode.isNotBlank()) { "Enter a valid pairing code" }
+    val resolvedUrl =
+        resolvePairingUrl(
+            parsedUrl = parsedUrl,
+            savedRawUrl = settings.settings.first().serverUrl,
+            serverApi = serverApi,
+            networkTierProvider = networkTierProvider,
+        )
+    check(resolvedUrl.isNotBlank()) {
+        "Could not auto-discover Roche server on Tailnet; paste the full https://...#code bundle"
+    }
+    val token =
+        serverApi.pairDevice(
+            serverUrl = resolvedUrl,
+            code = cleanCode,
+            deviceName = deviceName.trim().ifBlank { "Roche Android" },
+        )
+    settings.update { it.copy(serverUrl = resolvedUrl, bearerToken = token) }
+    return token
+}
+
+internal val NOOP_SYNC_PROGRESS: (SyncProgressState) -> Unit = {}
+
+private const val NO_RUN_TOKEN = 0L
 
 private const val SYNC_LOG_TAG = "SyncManager"
 private const val FLAG_LAST_SYNCED_AT_ISO = "last_synced_at_iso"
@@ -777,32 +1146,57 @@ internal suspend fun resolvePairingUrl(
     }
 }
 
-internal suspend fun pollLocalSourcesOnDevice(
+internal data class LocalSourcesPollResult(
+    val polledCount: Int,
+    val attemptedCount: Int,
+    val measuredWeight: Double?,
+)
+
+internal suspend fun pollTrackedSourcesOnDevice(
     database: RocheDatabase,
     publicWebFetcher: PublicWebFetcher,
     boardAdapterRegistry: BoardAdapterRegistry,
     peerId: String,
-): Int {
+    activePeers: List<PeerNodeDto>,
+    onProgressUpdated: ((SyncProgressState) -> Unit)? = null,
+): LocalSourcesPollResult {
     val dao = database.dao()
     database.inWriteTx { pruneExpiredBoardStatesInDao(dao) }
-    val pollOutcome =
-        pollCooperativeFeedsOnDevice(
-            dao = dao,
-            publicWebFetcher = publicWebFetcher,
-            localPeerId = peerId,
-            activePeers = emptyList(),
-            writeLock = database.writeLock,
+    val tracker = onProgressUpdated?.let { SyncProgressTracker(onUpdate = it) }
+    return try {
+        val feedOutcome =
+            pollCooperativeFeedsOnDevice(
+                dao = dao,
+                publicWebFetcher = publicWebFetcher,
+                localPeerId = peerId,
+                activePeers = activePeers,
+                writeLock = database.writeLock,
+                onProgressInit = { total ->
+                    tracker?.setLocalPollTotal(SyncEntityKind.FEEDS, total)
+                },
+                onEntityPolled = { tracker?.onLocalSourcePolled(SyncEntityKind.FEEDS) },
+            )
+        val boardOutcome =
+            pollCooperativeBoardsOnDevice(
+                dao = dao,
+                publicWebFetcher = publicWebFetcher,
+                localPeerId = peerId,
+                activePeers = activePeers,
+                adapterRegistry = boardAdapterRegistry,
+                writeLock = database.writeLock,
+                onProgressInit = { total ->
+                    tracker?.setLocalPollTotal(SyncEntityKind.BOARDS, total)
+                },
+                onEntityPolled = { tracker?.onLocalSourcePolled(SyncEntityKind.BOARDS) },
+            )
+        LocalSourcesPollResult(
+            polledCount = feedOutcome.polledFeedsCount + boardOutcome.polledFeedsCount,
+            attemptedCount = feedOutcome.attemptedFeedsCount + boardOutcome.attemptedFeedsCount,
+            measuredWeight = boardOutcome.measuredWeight ?: feedOutcome.measuredWeight,
         )
-    val boardPollOutcome =
-        pollCooperativeBoardsOnDevice(
-            dao = dao,
-            publicWebFetcher = publicWebFetcher,
-            localPeerId = peerId,
-            activePeers = emptyList(),
-            adapterRegistry = boardAdapterRegistry,
-            writeLock = database.writeLock,
-        )
-    return pollOutcome.polledFeedsCount + boardPollOutcome.polledFeedsCount
+    } finally {
+        tracker?.finish()
+    }
 }
 
 internal suspend fun persistSyncStatusFlags(

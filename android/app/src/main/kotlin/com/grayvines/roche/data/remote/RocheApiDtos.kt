@@ -215,6 +215,20 @@ data class PeerSyncRequestDto(
 )
 
 @Serializable
+data class SyncEntityCountsDto(
+    val feeds: Long = 0L,
+    val collections: Long = 0L,
+    val items: Long = 0L,
+    @SerialName("collection_entries") val collectionEntries: Long = 0L,
+    @SerialName("collection_generators") val collectionGenerators: Long = 0L,
+    @SerialName("consumption_log") val consumptionLog: Long = 0L,
+    val comparisons: Long = 0L,
+    val tombstones: Long = 0L,
+    val boards: Long = 0L,
+    @SerialName("board_item_states") val boardItemStates: Long = 0L,
+)
+
+@Serializable
 data class PeerSyncResponseDto(
     @SerialName("server_peer_id") val serverPeerId: String = "",
     @SerialName("sync_seq") val syncSeq: Long = 0L,
@@ -235,6 +249,9 @@ data class PeerSyncResponseDto(
     val boards: List<SyncBoardDto> = emptyList(),
     @SerialName("board_item_states") val boardItemStates: List<SyncBoardItemStateDto> = emptyList(),
     @SerialName("collection_memberships_digest") val collectionMembershipsDigest: String? = null,
+    @SerialName("server_head_seq") val serverHeadSeq: Long? = null,
+    @SerialName("remaining_counts") val remainingCounts: SyncEntityCountsDto? = null,
+    @SerialName("accepts_gzip_requests") val acceptsGzipRequests: Boolean? = null,
 )
 
 @Serializable

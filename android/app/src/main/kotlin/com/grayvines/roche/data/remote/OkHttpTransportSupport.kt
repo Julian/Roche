@@ -15,6 +15,7 @@ import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPOutputStream
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -29,6 +30,8 @@ import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -177,18 +180,36 @@ internal fun buildOkHttpRequestBody(
 ): RequestBody? {
     val rawBody = request.body
     if (rawBody != null) {
-        val hasContentType =
-            request.headers.keys.any { it.equals(HEADER_CONTENT_TYPE, ignoreCase = true) }
-        if (!hasContentType) {
+        val existingContentType =
+            request.headers.entries
+                .firstOrNull { (key, _) -> key.equals(HEADER_CONTENT_TYPE, ignoreCase = true) }
+                ?.value
+        if (existingContentType == null) {
             builder.header(HEADER_CONTENT_TYPE, CONTENT_TYPE_JSON)
         }
-        return rawBody.toByteArray(Charsets.UTF_8).toRequestBody(contentType = null)
+        val plainBytes = rawBody.toByteArray(Charsets.UTF_8)
+        return if (request.compressBodyGzip) {
+            builder.removeHeader(HEADER_CONTENT_LENGTH)
+            builder.header(HEADER_CONTENT_ENCODING, ENCODING_GZIP)
+            val mediaType = existingContentType?.toMediaTypeOrNull() ?: JSON_MEDIA_TYPE
+            gzipCompressBytes(plainBytes).toRequestBody(contentType = mediaType)
+        } else {
+            plainBytes.toRequestBody(contentType = null)
+        }
     }
     return if (request.method.uppercase(Locale.ROOT) in METHODS_REQUIRING_BODY) {
         ByteArray(0).toRequestBody(contentType = null)
     } else {
         null
     }
+}
+
+internal fun gzipCompressBytes(plainBytes: ByteArray): ByteArray {
+    val initialCapacity =
+        (plainBytes.size / GZIP_INITIAL_BUFFER_DIVISOR).coerceAtLeast(GZIP_MIN_BUFFER_BYTES)
+    val out = ByteArrayOutputStream(initialCapacity)
+    GZIPOutputStream(out).use { gzip -> gzip.write(plainBytes) }
+    return out.toByteArray()
 }
 
 internal suspend fun <T> executeCancellably(
@@ -728,6 +749,11 @@ private const val HTTP_NO_CONTENT = 204
 private const val HTTP_NOT_MODIFIED = 304
 private const val ACCEPT_ENCODING_TEXT = "gzip, deflate, br"
 private const val ENCODING_IDENTITY = "identity"
+private const val ENCODING_GZIP = "gzip"
+private const val HEADER_CONTENT_LENGTH = "Content-Length"
+private const val GZIP_MIN_BUFFER_BYTES = 256
+private const val GZIP_INITIAL_BUFFER_DIVISOR = 2
+private val JSON_MEDIA_TYPE = CONTENT_TYPE_JSON.toMediaType()
 private const val ASCII_CONTROL_MAX = '\u001F'
 private const val ASCII_DELETE = '\u007F'
 private const val MIN_BRACKETED_HOST_LENGTH = 2
