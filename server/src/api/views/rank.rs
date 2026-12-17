@@ -11,7 +11,10 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{ViewHydrationInput, links::web_primary_open_url};
+use super::{
+    ViewHydrationInput, links::web_primary_open_url, sanitize_catalog_creators,
+    sanitize_collection_plain_fields,
+};
 use crate::{
     api::{
         error::{ApiError, ProblemJson, ProblemPath, ProblemQuery},
@@ -71,6 +74,12 @@ pub(in crate::api) struct RankSessionApiQuery {
     #[serde(default)]
     excluded: Option<String>,
     #[serde(default)]
+    add_covered: Option<String>,
+    #[serde(default)]
+    round_excluded: Option<String>,
+    #[serde(default)]
+    active_ids: Option<String>,
+    #[serde(default)]
     k: Option<usize>,
 }
 
@@ -94,6 +103,10 @@ pub(in crate::api) struct RankSessionPayload {
     artist_links: HashMap<String, String>,
     open_urls: HashMap<String, String>,
     title_html: HashMap<String, String>,
+    title_plain: HashMap<String, String>,
+    covered: String,
+    excluded: String,
+    skip_covered: String,
     settled: bool,
     focus_missing: bool,
 }
@@ -190,6 +203,31 @@ fn is_cluster_ids_covered(cluster_ids: &[String], covered: &[HashSet<String>]) -
         .any(|prev| cluster_ids.iter().all(|id| prev.contains(short_cluster_token_slice(id))))
 }
 
+fn parse_csv_ids(raw: Option<&str>) -> Vec<&str> {
+    raw.map_or_default(|s| s.split(',').map(str::trim).filter(|id| !id.is_empty()).collect())
+}
+
+fn resolve_rank_session_tokens(q: &RankSessionApiQuery) -> (String, String) {
+    let add_covered_ids = parse_csv_ids(q.add_covered.as_deref());
+    let effective_covered = if add_covered_ids.is_empty() {
+        append_covered_signature(q.covered.as_deref(), "")
+    } else {
+        append_covered_signature(
+            q.covered.as_deref(),
+            &cluster_signature_from_ids(&add_covered_ids),
+        )
+    };
+    let round_excluded_ids = parse_csv_ids(q.round_excluded.as_deref());
+    let active_tokens: HashSet<String> =
+        parse_csv_ids(q.active_ids.as_deref()).into_iter().map(short_cluster_token).collect();
+    let effective_excluded = if round_excluded_ids.is_empty() && active_tokens.is_empty() {
+        merge_excluded_tokens(q.excluded.as_deref(), &[], &HashSet::new())
+    } else {
+        merge_excluded_tokens(q.excluded.as_deref(), &round_excluded_ids, &active_tokens)
+    };
+    (effective_covered, effective_excluded)
+}
+
 pub(in crate::api) async fn rank_session_get(
     State(service): State<Arc<RocheService>>,
     headers: HeaderMap,
@@ -205,10 +243,11 @@ pub(in crate::api) async fn rank_session_get(
     let effective_k = explicit_k.or(cookie_k).unwrap_or(MAX_K_DEFAULT).clamp(MIN_K, MAX_K_DEFAULT);
 
     let focus_clean = q.focus.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let covered_sets = parse_covered_signatures(q.covered.as_deref());
-    let excluded_tokens = parse_excluded_tokens(q.excluded.as_deref());
+    let (effective_covered, effective_excluded) = resolve_rank_session_tokens(&q);
+    let covered_sets = parse_covered_signatures(Some(&effective_covered));
+    let excluded_tokens = parse_excluded_tokens(Some(&effective_excluded));
 
-    let session = service
+    let mut session = service
         .catalog()
         .prepare_rank_session(
             &slug,
@@ -228,6 +267,9 @@ pub(in crate::api) async fn rank_session_get(
 
     let effective_want = q.want || session.is_priority_scope;
     let settled = session.cluster.entries.len() < 2;
+    let dealt_ids: Vec<&str> = session.cluster.entries.iter().map(|e| e.id.as_str()).collect();
+    let skip_covered =
+        append_covered_signature(Some(&effective_covered), &cluster_signature_from_ids(&dealt_ids));
     let mut hydration = ViewHydrationInput::default();
     let mut open_urls = HashMap::new();
     for entry in &session.cluster.entries {
@@ -240,6 +282,14 @@ pub(in crate::api) async fn rank_session_get(
         hydration.push_title(&fr.entry.id, &fr.entry.title);
     }
     let meta = hydration.hydrate(&service).await;
+
+    sanitize_collection_plain_fields(&mut session.collection);
+    for entry in &mut session.cluster.entries {
+        sanitize_catalog_creators(entry);
+    }
+    if let Some(ref mut fr) = session.focus_row {
+        sanitize_catalog_creators(&mut fr.entry);
+    }
 
     Ok(Json(RankSessionPayload {
         collection: session.collection,
@@ -258,6 +308,10 @@ pub(in crate::api) async fn rank_session_get(
         artist_links: meta.artist_links,
         open_urls,
         title_html: meta.title_html,
+        title_plain: meta.title_plain,
+        covered: effective_covered,
+        excluded: effective_excluded,
+        skip_covered,
         settled,
         focus_missing: session.focus_missing,
     }))
@@ -352,4 +406,123 @@ pub(in crate::api) async fn comparison_undo_post(
 ) -> Result<StatusCode, ApiError> {
     let _ = service.catalog().delete_comparison_returning_scope(&id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use serde_json::Value;
+    use tower::ServiceExt as _;
+
+    use crate::{
+        api::ApiRoutes,
+        db::{Db, UpsertEntryInput},
+        domain::{CollectionRole, ConsumptionStatus, EntryKind},
+        ingest::FeedFetcher,
+        service::create_device_token,
+    };
+
+    #[derive(Clone)]
+    struct DummyRankFetcher;
+
+    impl FeedFetcher for DummyRankFetcher {
+        fn fetch_feed(
+            &self,
+            _url: &url::Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+            std::future::ready(Err(anyhow::anyhow!("unused")))
+        }
+    }
+
+    #[tokio::test]
+    async fn rank_session_get_emits_title_plain_and_canonical_covered_excluded_tokens() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "rank-session-test", 32).await.expect("create token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, DummyRankFetcher);
+
+        let col = db
+            .catalog()
+            .create_manual_collection(
+                "Papers $O(n \\log n)$",
+                Some("math-papers"),
+                CollectionRole::List,
+                None,
+                None,
+            )
+            .await
+            .expect("create collection");
+
+        let mut ids = Vec::new();
+        for (idx, title) in [
+            "Order $a \\ll b \\gg c$ and $\\alpha \\le \\beta$",
+            "Fraction $\\frac{1}{2}$ in $\\mathbb{R}$",
+            "Complexity $O(n \\log n)$",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let entry = db
+                .catalog()
+                .upsert_entry(&UpsertEntryInput {
+                    id: Some(format!("paper{idx}000-full-uuid")),
+                    kind: Some(EntryKind::Paper),
+                    title: title.to_owned(),
+                    creators: vec!["Alice &amp; Bob".to_owned()],
+                    url: None,
+                    published_at: None,
+                    release_year: Some(2025),
+                    summary: None,
+                    thumbnail_url: None,
+                    metadata: None,
+                    identifiers: Vec::new(),
+                    parent_collection_id: Some(col.id.clone()),
+                    parent_position: None,
+                })
+                .await
+                .expect("upsert entry");
+            db.catalog()
+                .log_consumption(&entry.id, ConsumptionStatus::Consumed, None, None)
+                .await
+                .expect("log consumed");
+            ids.push(entry.id);
+        }
+
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/api/v1/catalog/rank/math-papers/session?excluded=paper000&add_covered={},{}&round_excluded={}&active_ids={}",
+                ids[1], ids[0], ids[2], ids[0]
+            ))
+            .header(header::AUTHORIZATION, &auth)
+            .body(Body::empty())
+            .expect("build request");
+        let resp = app.oneshot(req).await.expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.expect("read body");
+        let json: Value = serde_json::from_slice(&bytes).expect("parse json");
+
+        assert_eq!(json["collection"]["title"], "Papers O(n log n)");
+        assert_eq!(json["covered"], "paper000.paper100");
+        // paper000 was removed via active_ids, paper200 was added via round_excluded.
+        assert_eq!(json["excluded"], "paper200");
+        let cluster = json["cluster"].as_array().expect("cluster array");
+        assert!(cluster.len() >= 2, "expected rankable cluster of at least 2 entries");
+        assert!(
+            json["skip_covered"].as_str().expect("skip_covered").starts_with("paper000.paper100")
+        );
+        // Verify title_plain strips inline LaTeX accurately for dealt entries.
+        for entry in cluster {
+            let id = entry["id"].as_str().expect("entry id");
+            let plain = json["title_plain"][id].as_str().expect("title_plain entry");
+            assert!(!plain.contains('$'), "title_plain should strip delimiters: {plain}");
+            assert_eq!(entry["creators"][0], "Alice & Bob");
+        }
+        assert_eq!(json["title_plain"][&ids[0]], "Order a ≪ b ≫ c and α ≤ β");
+        assert_eq!(json["title_plain"][&ids[1]], "Fraction 1/2 in ℝ");
+    }
 }

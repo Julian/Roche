@@ -30,6 +30,8 @@ function addToastMessage(placement: AudioQueuePlacement): string {
 class AudioQueueStore {
   items = $state<Item[]>([]);
   titleHtml = $state<Record<string, string>>({});
+  titlePlain = $state<Record<string, string>>({});
+  faviconCandidates = $state<Record<string, string[]>>({});
   loading = $state(false);
   loaded = $state(false);
   error = $state<string | null>(null);
@@ -68,6 +70,16 @@ class AudioQueueStore {
       delete nextHtml[entryId];
       this.titleHtml = nextHtml;
     }
+    if (entryId in this.titlePlain) {
+      const nextPlain = { ...this.titlePlain };
+      delete nextPlain[entryId];
+      this.titlePlain = nextPlain;
+    }
+    if (entryId in this.faviconCandidates) {
+      const nextFav = { ...this.faviconCandidates };
+      delete nextFav[entryId];
+      this.faviconCandidates = nextFav;
+    }
     this.remainingDurationSecs = computeRemainingDuration(nextItems);
   }
 
@@ -75,6 +87,12 @@ class AudioQueueStore {
     this.items = Array.isArray(res.items) ? res.items : [];
     this.titleHtml =
       res.title_html && typeof res.title_html === 'object' ? { ...res.title_html } : {};
+    this.titlePlain =
+      res.title_plain && typeof res.title_plain === 'object' ? { ...res.title_plain } : {};
+    this.faviconCandidates =
+      res.favicon_candidates && typeof res.favicon_candidates === 'object'
+        ? { ...res.favicon_candidates }
+        : {};
     const fallbackRemaining = computeRemainingDuration(this.items);
     this.remainingDurationSecs =
       typeof res.remaining_duration_secs === 'number' &&
@@ -158,6 +176,8 @@ class AudioQueueStore {
     if (!entryId) return false;
     const prevItems = [...this.items];
     const prevTitleHtml = { ...this.titleHtml };
+    const prevTitlePlain = { ...this.titlePlain };
+    const prevFaviconCandidates = { ...this.faviconCandidates };
     const prevRemaining = this.remainingDurationSecs;
     const prevIdx = prevItems.findIndex((item) => item.id === entryId);
 
@@ -168,6 +188,16 @@ class AudioQueueStore {
       const nextHtml = { ...this.titleHtml };
       delete nextHtml[entryId];
       this.titleHtml = nextHtml;
+    }
+    if (entryId in this.titlePlain) {
+      const nextPlain = { ...this.titlePlain };
+      delete nextPlain[entryId];
+      this.titlePlain = nextPlain;
+    }
+    if (entryId in this.faviconCandidates) {
+      const nextFav = { ...this.faviconCandidates };
+      delete nextFav[entryId];
+      this.faviconCandidates = nextFav;
     }
     this.remainingDurationSecs = computeRemainingDuration(nextItems);
 
@@ -188,6 +218,8 @@ class AudioQueueStore {
       if (myGen === this.#mutationGen) {
         this.items = prevItems;
         this.titleHtml = prevTitleHtml;
+        this.titlePlain = prevTitlePlain;
+        this.faviconCandidates = prevFaviconCandidates;
         this.remainingDurationSecs = prevRemaining;
       } else {
         void this.load(true);
@@ -316,6 +348,8 @@ class AudioQueueStore {
   async clear(): Promise<boolean> {
     const prevItems = [...this.items];
     const prevTitleHtml = { ...this.titleHtml };
+    const prevTitlePlain = { ...this.titlePlain };
+    const prevFaviconCandidates = { ...this.faviconCandidates };
     const prevRemaining = this.remainingDurationSecs;
     if (prevItems.length === 0) return true;
 
@@ -323,6 +357,8 @@ class AudioQueueStore {
     const myGen = ++this.#mutationGen;
     this.items = [];
     this.titleHtml = {};
+    this.titlePlain = {};
+    this.faviconCandidates = {};
     this.remainingDurationSecs = 0;
 
     try {
@@ -340,6 +376,8 @@ class AudioQueueStore {
       if (myGen === this.#mutationGen) {
         this.items = prevItems;
         this.titleHtml = prevTitleHtml;
+        this.titlePlain = prevTitlePlain;
+        this.faviconCandidates = prevFaviconCandidates;
         this.remainingDurationSecs = prevRemaining;
       } else {
         void this.load(true);
@@ -409,6 +447,8 @@ class AudioQueueStore {
     this.#inFlightLoad = null;
     this.items = [];
     this.titleHtml = {};
+    this.titlePlain = {};
+    this.faviconCandidates = {};
     this.loading = false;
     this.loaded = false;
     this.error = null;

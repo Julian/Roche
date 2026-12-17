@@ -13,7 +13,7 @@ import type {
   Board,
   BoardDismissViewRequest,
   BoardDismissViewResponse,
-  BoardItemsPage,
+  BoardItemsPagePayload,
   BoardItemState,
   BoardPromoteAction,
   BoardPromoteViewResponse,
@@ -69,10 +69,11 @@ import type {
   RankSubmitResponse,
   RefreshAllResponse,
   ReorderAudioQueueRequest,
-  ResolveAddListEntryOutcome,
   ResolveAddListEntryRequest,
+  ResolveAddListEntryResponse,
   RichSearchPayload,
   SaveItemRequest,
+  SaveItemResponse,
   SessionStatus,
   SortOrder,
   SyncStatus,
@@ -90,6 +91,7 @@ import type {
   UpdateFeedRequest,
   UpdateItemRequest,
   UpsertEntryInput,
+  UpsertEntryResponse,
   WantCompleteRequest,
   WantCompleteResponse,
   WebLoginRequest,
@@ -175,6 +177,9 @@ export interface RankSessionQueryParams {
   random?: number | string | null;
   covered?: string | null;
   excluded?: string | null;
+  add_covered?: string | null;
+  round_excluded?: string | null;
+  active_ids?: string | null;
   k?: number | string | null;
 }
 
@@ -240,8 +245,8 @@ export const endpoints = {
       const qs = buildQuery(params as Record<string, string | number | boolean | null | undefined>);
       return getJson<InboxPagePayload>(`/api/v1/items/inbox${qs}`, signal);
     },
-    save(body: SaveItemRequest): Promise<ItemDetail> {
-      return api.post<ItemDetail>('/api/v1/items/save', body);
+    save(body: SaveItemRequest): Promise<SaveItemResponse> {
+      return api.post<SaveItemResponse>('/api/v1/items/save', body);
     },
     update(id: string, body: UpdateItemRequest, opts?: MutateOpts): Promise<ItemDetail> {
       return patchJson<ItemDetail>(`/api/v1/items/${enc(id)}`, body, opts);
@@ -362,11 +367,11 @@ export const endpoints = {
       id: string,
       params?: BoardItemsQueryParams,
       signal?: AbortSignal,
-    ): Promise<BoardItemsPage> {
+    ): Promise<BoardItemsPagePayload> {
       const qs = params
         ? buildQuery(params as Record<string, string | number | boolean | null | undefined>)
         : '';
-      return getJson<BoardItemsPage>(`/api/v1/boards/${enc(id)}/items${qs}`, signal);
+      return getJson<BoardItemsPagePayload>(`/api/v1/boards/${enc(id)}/items${qs}`, signal);
     },
     markSeen(boardId: string, externalId: string, opts?: MutateOpts): Promise<BoardItemState> {
       return postJson<BoardItemState>(
@@ -489,8 +494,8 @@ export const endpoints = {
     resolveAddListEntry(
       slug: string,
       body: ResolveAddListEntryRequest,
-    ): Promise<ResolveAddListEntryOutcome> {
-      return api.post<ResolveAddListEntryOutcome>(
+    ): Promise<ResolveAddListEntryResponse> {
+      return api.post<ResolveAddListEntryResponse>(
         `/api/v1/catalog/lists/${enc(slug)}/entries/resolve`,
         body,
       );
@@ -525,8 +530,8 @@ export const endpoints = {
         body,
       );
     },
-    upsertEntry(body: UpsertEntryInput): Promise<CatalogEntry> {
-      return api.post<CatalogEntry>('/api/v1/catalog/entries', body);
+    upsertEntry(body: UpsertEntryInput): Promise<UpsertEntryResponse> {
+      return api.post<UpsertEntryResponse>('/api/v1/catalog/entries', body);
     },
     updateEntry(id: string, body: UpdateEntryRequest): Promise<EntryDetailView> {
       return api.patch<EntryDetailView>(`/api/v1/catalog/entries/${enc(id)}`, body);

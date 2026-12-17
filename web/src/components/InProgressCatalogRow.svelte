@@ -5,7 +5,7 @@
   import { router } from '../lib/router.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { entryKindLabel, formatShortDate, stripMathDelimiters } from '../lib/utils/format';
+  import { entryKindLabel, formatShortDate } from '../lib/utils/format';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
   import { extractYouTubeVideoId, isVideoItem, videoExternalHref } from '../lib/utils/video';
   import CreatorLinks from './CreatorLinks.svelte';
@@ -17,6 +17,7 @@
     ts: string;
     notes?: string | null;
     titleHtml?: string;
+    titlePlain?: string;
     artistLinks?: Record<string, string>;
     isReader?: boolean;
     returnTo?: string;
@@ -32,6 +33,7 @@
     ts,
     notes = null,
     titleHtml,
+    titlePlain,
     artistLinks = {},
     isReader = false,
     returnTo = '/queue',
@@ -53,7 +55,7 @@
         ? `/entries/${encodeURIComponent(entry.id)}?return_to=${encodeURIComponent(returnTo)}`
         : `/entries/${encodeURIComponent(entry.id)}`,
   );
-  let plainTitle = $derived(stripMathDelimiters(entry.title));
+  let plainTitle = $derived(titlePlain ?? entry.title);
   let isVideo = $derived(isVideoItem(entry));
   let externalVideoHref = $derived(videoExternalHref(entry));
   let youtubeVideoId = $derived(extractYouTubeVideoId(entry.url));
@@ -73,7 +75,7 @@
       url: entry.url,
       itemId: isReader ? entry.id : null,
       title: plainTitle,
-      channel: entry.creators[0] ? stripMathDelimiters(entry.creators[0]) : null,
+      channel: entry.creators[0] ?? null,
       duration: durationSeconds,
     });
   }
@@ -161,7 +163,7 @@
         rel={opensExternally ? 'noopener noreferrer' : undefined}
         onclick={handleVideoPrimaryClick}
       >
-        <MathTitle html={titleHtml} text={entry.title} />{#if canCastYouTube}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+        <MathTitle html={titleHtml} text={plainTitle} />{#if canCastYouTube}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
       </a>
       {#if finishedRankTarget}
         <span class="badge badge-finished">{isVideo ? '✓ Watched' : '✓ Finished'}</span>
@@ -210,7 +212,7 @@
             videoId: youtubeVideoId,
             itemId: isReader ? entry.id : null,
             title: plainTitle,
-            channel: entry.creators[0] ? stripMathDelimiters(entry.creators[0]) : null,
+            channel: entry.creators[0] ?? null,
           })}
       >
         + TV Queue

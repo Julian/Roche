@@ -137,18 +137,18 @@ describe('PlayerMediaSession', () => {
     vi.stubGlobal('navigator', { mediaSession: mockMediaSession });
     vi.stubGlobal('MediaMetadata', FakeMediaMetadata);
 
-    const htmlTrack: AudioTrack = {
+    const plainTrack: AudioTrack = {
       ...SAMPLE_TRACK,
-      title: 'Review in <i>Nature</i>: $o(n)$ &amp; H<sub>2</sub>O',
-      feed: '<em>Science</em> &mdash; Weekly',
+      title: 'Review in Nature: o(n) & H2O',
+      feed: 'Science — Weekly',
     };
     const ms = new PlayerMediaSession();
     ms.syncMetadata({
-      track: htmlTrack,
+      track: plainTrack,
       isPlaying: true,
       hasNextQueued: false,
       positionInput: {
-        track: htmlTrack,
+        track: plainTrack,
         isCasting: false,
         castDuration: 0,
         audioEl: null,

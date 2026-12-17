@@ -3,8 +3,6 @@
 
 export const MIN_K = 2;
 export const MAX_K_DEFAULT = 5;
-const MAX_COVERED_CLUSTERS = 12;
-const MAX_EXCLUDED_TOKENS = 24;
 
 export type ExclusionReason = 'manual' | 'size';
 
@@ -325,47 +323,34 @@ export function manualExcludedIds(state: RankBucketState): string[] {
   return out;
 }
 
-function shortClusterToken(id: string): string {
-  return id.slice(0, 8);
-}
+const MAX_COVERED_CLUSTERS = 12;
 
-export function clusterSignature(ids: string[]): string {
-  const tokens = Array.from(new Set(ids.map(shortClusterToken))).sort();
-  return tokens.join('.');
-}
-
-export function appendCoveredSignature(existing: string | null | undefined, sig: string): string {
-  const list = (existing ?? '')
+/**
+ * Computes the `#rank-skip-form input[name="covered"]` value for the currently active
+ * in-memory cluster. Uses the server-supplied `serverSkipCovered` verbatim when the
+ * active IDs still match the dealt cluster, and shrinks/updates immediately on in-memory
+ * downward resize or card exclusion without requiring a server round-trip.
+ */
+export function computeSkipCoveredForActiveCluster(
+  baseCovered: string,
+  activeIds: readonly string[],
+  serverSkipCovered: string,
+  dealtIds: readonly string[],
+): string {
+  if (
+    activeIds.length === dealtIds.length &&
+    activeIds.every((id) => dealtIds.includes(id))
+  ) {
+    return serverSkipCovered;
+  }
+  const tokens = [...new Set(activeIds.map((id) => id.trim().slice(0, 8)).filter(Boolean))].sort();
+  const sig = tokens.join('.');
+  const list = baseCovered
     .trim()
     .split('|')
     .filter(Boolean);
   if (sig && !list.includes(sig)) {
     list.push(sig);
   }
-  if (list.length > MAX_COVERED_CLUSTERS) {
-    list.splice(0, list.length - MAX_COVERED_CLUSTERS);
-  }
-  return list.join('|');
-}
-
-export function mergeExcludedTokens(
-  existing: string | null | undefined,
-  newlyExcludedIds: string[],
-  activeIds: string[],
-): string {
-  const activeTokens = new Set(activeIds.map(shortClusterToken));
-  const list = (existing ?? '')
-    .trim()
-    .split('.')
-    .filter((tok) => tok && !activeTokens.has(tok));
-  for (const rawId of newlyExcludedIds) {
-    const tok = shortClusterToken(rawId);
-    if (tok && !activeTokens.has(tok) && !list.includes(tok)) {
-      list.push(tok);
-    }
-  }
-  if (list.length > MAX_EXCLUDED_TOKENS) {
-    list.splice(0, list.length - MAX_EXCLUDED_TOKENS);
-  }
-  return list.join('.');
+  return list.slice(-MAX_COVERED_CLUSTERS).join('|');
 }

@@ -266,7 +266,28 @@ pub async fn load_artist_id_by_lower_name(
     service: &RocheService,
     creator_names: &[String],
 ) -> HashMap<String, String> {
-    service.db().catalog().find_artist_ids_by_names(creator_names).await.unwrap_or_default()
+    let mut lookup = Vec::with_capacity(creator_names.len());
+    let mut alias_pairs = Vec::new();
+    for raw in creator_names {
+        let stripped = roche_core::math::strip_inline_math_delimiters(raw);
+        let raw_key = raw.trim().to_lowercase();
+        let clean_key = stripped.trim().to_lowercase();
+        lookup.push(raw.clone());
+        if clean_key != raw_key && !clean_key.is_empty() {
+            lookup.push(stripped);
+            alias_pairs.push((raw_key, clean_key));
+        }
+    }
+    let mut map =
+        service.db().catalog().find_artist_ids_by_names(&lookup).await.unwrap_or_default();
+    for (raw_key, clean_key) in alias_pairs {
+        if !map.contains_key(&clean_key)
+            && let Some(id) = map.get(&raw_key).cloned()
+        {
+            map.insert(clean_key, id);
+        }
+    }
+    map
 }
 
 #[must_use]

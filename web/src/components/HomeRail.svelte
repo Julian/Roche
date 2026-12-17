@@ -4,7 +4,6 @@
     consumptionStatusLabel,
     formatMonthDay,
     statusBadgeClass,
-    stripMathDelimiters,
   } from '../lib/utils/format';
   import { videoExternalHref } from '../lib/utils/video';
   import CreatorLinks from './CreatorLinks.svelte';
@@ -44,6 +43,7 @@
       tags={gen.current_entry ? (data.generator_tags[gen.current_entry.id] ?? []) : []}
       artistLinks={data.artist_links}
       titleHtml={data.title_html}
+      titlePlain={data.title_plain}
       onUpdated={onWidgetsChanged}
     />
   {/each}
@@ -87,6 +87,8 @@
           <ItemRow
             {item}
             titleHtml={data.title_html[item.id]}
+            titlePlain={data.title_plain[item.id]}
+            faviconCandidates={data.favicon_candidates[item.id] ?? []}
             feedThumbnailUrl={item.feed_id ? (feedThumbnailById[item.feed_id] ?? null) : null}
             {tagIdByLowerName}
             {returnTo}
@@ -112,6 +114,7 @@
       <ul class="home-diary-list">
         {#each data.recent_diary as log (log.id)}
           {@const tier = data.diary_tiers[log.entry.id]}
+          {@const plainTitle = data.title_plain[log.entry.id] ?? log.entry.title}
           {@const extHref = videoExternalHref(log.entry)}
           {@const detailsHref = readerIds.has(log.entry.id)
             ? `/reader/${encodeURIComponent(log.entry.id)}?return_to=${encodeURIComponent(returnTo)}`
@@ -126,11 +129,11 @@
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  <MathTitle html={data.title_html[log.entry.id]} text={log.entry.title} /><span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
+                  <MathTitle html={data.title_html[log.entry.id]} text={plainTitle} /><span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
                 </a>
               {:else}
                 <a class="home-diary-title" href={`/entries/${encodeURIComponent(log.entry.id)}`}>
-                  <MathTitle html={data.title_html[log.entry.id]} text={log.entry.title} />
+                  <MathTitle html={data.title_html[log.entry.id]} text={plainTitle} />
                 </a>
               {/if}
               {#if log.entry.creators.length > 0 || extHref}
@@ -145,7 +148,7 @@
                     <a
                       class="home-diary-details"
                       href={detailsHref}
-                      aria-label={`Details for ${stripMathDelimiters(log.entry.title)}`}
+                      aria-label={`Details for ${data.title_plain[log.entry.id] ?? log.entry.title}`}
                     >
                       Details
                     </a>

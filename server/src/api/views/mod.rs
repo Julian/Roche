@@ -9,7 +9,11 @@ mod reader;
 
 use std::collections::{HashMap, HashSet};
 
-use roche_core::math::render_inline_math_html;
+use roche_core::{
+    feeds::sanitize_entry_metadata_podcast_fields,
+    math::{render_inline_math_html, strip_inline_math_delimiters},
+    url_guard::parse_public_url,
+};
 use url::Url;
 
 use self::links::load_artist_id_by_lower_name;
@@ -19,13 +23,19 @@ pub(super) use self::{
         BoardDismissViewRequest, BoardDismissViewResponse, BoardPromoteViewResponse,
         BoardReaderRichPayload, BoardUndismissViewRequest, BoardUndismissViewResponse,
     },
-    diary::{DiaryPagePayload, QueuesPayload, WantCompleteRequest, WantCompleteResponse},
+    diary::{
+        DiaryPagePayload, QueuesPayload, QuickLogApiResponse, WantCompleteRequest,
+        WantCompleteResponse,
+    },
     entries::{
         EntryDetailRichPayload, EntryLogRequest, EntryLogResponse, EntryParentListLink,
         EntryQueueToggleRequest,
     },
     home::{HomePayload, InboxPagePayload, RefreshAllResponse, RichSearchPayload},
-    lists::{ListDetailPayload, ListsOverviewPayload, ResolveAddListEntryRequest},
+    lists::{
+        ListDetailPayload, ListsOverviewPayload, ResolveAddListEntryRequest,
+        ResolveAddListEntryResponse,
+    },
     rank::{RankSessionPayload, RankSubmitRequest, RankSubmitResponse},
     reader::{
         FetchFullContentRequest, FinishItemRequest, FinishItemResponse, ItemReaderPayload, PdfMode,
@@ -52,19 +62,20 @@ pub(super) use self::{
 use super::error::ApiError;
 use crate::{
     content::sanitize_and_harden_reader_html,
-    db::CatalogEntry,
+    db::{BoardItemView, CatalogEntry, CollectionGeneratorState, CollectionSummary, Feed, Item},
     domain::{ConsumptionStatus, EntryKind},
-    service::{InProgressRow, RocheService},
+    service::{AudioQueueResponse, InProgressRow, ItemDetail, RocheService},
 };
 
 pub(super) const LIST_PAGE_SIZE: usize = 200;
 
-/// Hydrated per-view presentation metadata (`artist_links`, `reader_item_ids`, `title_html`)
-/// shared across dashboard, search, list, queue, diary, and ranking view assemblers.
+/// Hydrated per-view presentation metadata (`artist_links`, `reader_item_ids`, `title_html`,
+/// `title_plain`) shared across dashboard, search, list, queue, diary, and ranking view assemblers.
 pub(super) struct HydratedViewMeta {
     pub(super) artist_links: HashMap<String, String>,
     pub(super) reader_item_ids: HashSet<String>,
     pub(super) title_html: HashMap<String, String>,
+    pub(super) title_plain: HashMap<String, String>,
 }
 
 /// Accumulates creators, reader-openable entry candidates, and `(id, title)` pairs across a view
@@ -102,22 +113,174 @@ impl<'a> ViewHydrationInput<'a> {
             load_artist_id_by_lower_name(service, &self.creators),
             load_existing_reader_item_ids(service, self.reader_entries),
         );
-        let title_html = render_title_html_map(self.title_pairs);
-        HydratedViewMeta { artist_links, reader_item_ids, title_html }
+        let (title_html, title_plain) = render_title_maps(self.title_pairs);
+        HydratedViewMeta { artist_links, reader_item_ids, title_html, title_plain }
     }
 }
 
-pub(super) fn render_title_html_map<'a, I>(pairs: I) -> HashMap<String, String>
+pub(in crate::api) fn render_title_maps<'a, I>(
+    pairs: I,
+) -> (HashMap<String, String>, HashMap<String, String>)
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut title_html = HashMap::new();
+    let mut title_plain = HashMap::new();
+    for (id, title) in pairs {
+        if !title_html.contains_key(id) {
+            title_html.insert(id.to_owned(), render_inline_math_html(title));
+            title_plain.insert(id.to_owned(), strip_inline_math_delimiters(title));
+        }
+    }
+    (title_html, title_plain)
+}
+
+pub(in crate::api) fn render_title_plain_map<'a, I>(pairs: I) -> HashMap<String, String>
 where
     I: IntoIterator<Item = (&'a str, &'a str)>,
 {
     let mut map = HashMap::new();
     for (id, title) in pairs {
         if !map.contains_key(id) {
-            map.insert(id.to_owned(), render_inline_math_html(title));
+            map.insert(id.to_owned(), strip_inline_math_delimiters(title));
         }
     }
     map
+}
+
+/// Resolves SSRF-safe, deduplicated favicon candidate URLs for web clients.
+pub(in crate::api) fn resolve_web_favicon_candidates(
+    stored_icon_url: Option<&str>,
+    site_url: Option<&str>,
+    feed_url: Option<&str>,
+    item_url: Option<&str>,
+    https_only: bool,
+) -> Vec<String> {
+    AudioQueueResponse::resolve_web_favicon_candidates(
+        stored_icon_url,
+        site_url,
+        feed_url,
+        item_url,
+        https_only,
+    )
+}
+
+pub(in crate::api) fn resolve_item_favicon_candidates(
+    item: &Item,
+    https_only: bool,
+) -> Vec<String> {
+    resolve_web_favicon_candidates(
+        item.feed_thumbnail_url.as_deref(),
+        item.feed_site_url.as_deref(),
+        item.feed_url.as_deref(),
+        Some(item.url.as_str()),
+        https_only,
+    )
+}
+
+pub(in crate::api) fn resolve_feed_favicon_candidates(
+    feed: &Feed,
+    https_only: bool,
+) -> Vec<String> {
+    resolve_web_favicon_candidates(
+        feed.thumbnail_url.as_deref(),
+        feed.site_url.as_deref(),
+        Some(feed.url.as_str()),
+        None,
+        https_only,
+    )
+}
+
+pub(in crate::api) fn resolve_board_item_favicon_candidates(
+    item: &BoardItemView,
+    https_only: bool,
+) -> Vec<String> {
+    resolve_web_favicon_candidates(
+        item.linked_feed_thumbnail_url.as_deref(),
+        item.linked_feed_site_url.as_deref(),
+        item.linked_feed_url.as_deref().or(Some(item.url.as_str())),
+        Some(item.url.as_str()),
+        https_only,
+    )
+}
+
+pub(in crate::api) fn sanitize_opt_plain(opt: &mut Option<String>) {
+    if let Some(val) = opt.as_mut() {
+        *val = strip_inline_math_delimiters(val);
+    }
+}
+
+pub(in crate::api) fn sanitize_item_plain_fields(item: &mut Item, sanitize_summary: bool) {
+    sanitize_opt_plain(&mut item.feed_title);
+    sanitize_opt_plain(&mut item.author);
+    if sanitize_summary {
+        sanitize_opt_plain(&mut item.summary);
+    }
+}
+
+pub(in crate::api) fn sanitize_catalog_creators(entry: &mut CatalogEntry) {
+    for creator in &mut entry.creators {
+        *creator = strip_inline_math_delimiters(creator);
+    }
+}
+
+pub(in crate::api) fn sanitize_in_progress_plain_fields(row: &mut InProgressRow) {
+    match row {
+        InProgressRow::Item { item, .. } => sanitize_item_plain_fields(item, true),
+        InProgressRow::Catalog { entry, .. } => sanitize_catalog_creators(entry),
+    }
+}
+
+pub(in crate::api) fn sanitize_collection_plain_fields(col: &mut CollectionSummary) {
+    col.title = strip_inline_math_delimiters(&col.title);
+    sanitize_opt_plain(&mut col.summary);
+}
+
+pub(in crate::api) fn sanitize_generator_plain_fields(generator: &mut CollectionGeneratorState) {
+    generator.collection_title = strip_inline_math_delimiters(&generator.collection_title);
+    if let Some(entry) = generator.current_entry.as_mut() {
+        sanitize_catalog_creators(entry);
+    }
+}
+
+pub(in crate::api) fn collect_item_favicons_and_sanitize(
+    items: &mut [Item],
+    https_only: bool,
+    sanitize_summary: bool,
+    out: &mut HashMap<String, Vec<String>>,
+) {
+    for item in items {
+        out.entry(item.id.clone())
+            .or_insert_with(|| resolve_item_favicon_candidates(item, https_only));
+        sanitize_item_plain_fields(item, sanitize_summary);
+    }
+}
+
+/// Sanitizes an `ItemDetail` payload returned to web clients: strips non-public/SSRF `video_url`
+/// values on both `item.video_url` and `metadata`, sanitizes podcast metadata fields, and strips
+/// inline HTML/LaTeX from plain-rendered `feed_title` and `author`.
+pub(in crate::api) fn sanitize_item_detail_for_web(detail: &mut ItemDetail) {
+    if let Some(ref mut meta) = detail.metadata {
+        sanitize_entry_metadata_podcast_fields(meta);
+    }
+    detail.item.video_url = detail
+        .item
+        .video_url
+        .as_deref()
+        .and_then(|u| parse_public_url(u.trim()).ok())
+        .map(String::from);
+    sanitize_item_plain_fields(&mut detail.item, false);
+}
+
+pub(in crate::api) fn sanitize_board_item_plain_fields(
+    item: &mut BoardItemView,
+    sanitize_summary: bool,
+) {
+    sanitize_opt_plain(&mut item.author);
+    sanitize_opt_plain(&mut item.linked_feed_title);
+    if sanitize_summary {
+        sanitize_opt_plain(&mut item.summary);
+    }
 }
 
 async fn load_existing_reader_item_ids<'a, I>(service: &RocheService, entries: I) -> HashSet<String>
@@ -197,4 +360,128 @@ pub(super) async fn render_reader_content_html(
     .await
     .map_err(|e| ApiError::internal(anyhow::anyhow!("{err_context}: {e}")))?;
     Ok((!rendered.trim().is_empty()).then_some(rendered))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use serde::Deserialize;
+
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct CrossStackInlineMathVectors {
+        inline_math: Vec<InlineMathVector>,
+    }
+
+    #[derive(Deserialize)]
+    struct InlineMathVector {
+        input: String,
+        expected: String,
+    }
+
+    #[test]
+    fn title_plain_maps_match_all_cross_stack_inline_math_vectors() {
+        let vectors_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../testdata/cross_stack_vectors.json");
+        let raw = std::fs::read_to_string(&vectors_path).expect("read cross_stack_vectors.json");
+        let parsed: CrossStackInlineMathVectors =
+            serde_json::from_str(&raw).expect("parse cross_stack_vectors.json");
+        assert_eq!(parsed.inline_math.len(), 9, "expected all 9 golden inline_math vectors");
+
+        let keyed: Vec<(String, &str)> = parsed
+            .inline_math
+            .iter()
+            .enumerate()
+            .map(|(idx, v)| (format!("vec-{idx}"), v.input.as_str()))
+            .collect();
+        let (html_map, plain_map) =
+            render_title_maps(keyed.iter().map(|(id, input)| (id.as_str(), *input)));
+        let plain_only_map =
+            render_title_plain_map(keyed.iter().map(|(id, input)| (id.as_str(), *input)));
+
+        for (idx, vec_case) in parsed.inline_math.iter().enumerate() {
+            let key = format!("vec-{idx}");
+            assert_eq!(
+                plain_map.get(&key).map(String::as_str),
+                Some(vec_case.expected.as_str()),
+                "render_title_maps title_plain mismatch for {:?}",
+                vec_case.input
+            );
+            assert_eq!(
+                plain_only_map.get(&key).map(String::as_str),
+                Some(vec_case.expected.as_str()),
+                "render_title_plain_map mismatch for {:?}",
+                vec_case.input
+            );
+            assert!(
+                html_map.contains_key(&key),
+                "render_title_maps must emit title_html for {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_web_favicon_candidates_enforces_https_upgrade_proxy_preference_and_ssrf_guard() {
+        // HTTPS page upgrades default-port http:// stored icon & prefers non-proxy site host.
+        let https_cands = resolve_web_favicon_candidates(
+            Some("http://blog.example.com:80/icon.png"),
+            Some("https://blog.example.com/"),
+            Some("https://feeds.feedburner.com/example"),
+            None,
+            true,
+        );
+        assert_eq!(
+            https_cands.first().map(String::as_str),
+            Some("https://blog.example.com/icon.png")
+        );
+        assert!(https_cands.iter().any(|u| u == "https://blog.example.com/favicon.ico"));
+        assert!(
+            https_cands
+                .iter()
+                .any(|u| u == "https://icons.duckduckgo.com/ip3/blog.example.com.ico")
+        );
+        assert!(https_cands.iter().all(|u| !u.contains("feedburner.com")));
+
+        // HTTPS page drops non-default-port http:// stored icon (mixed content) while HTTP keeps it.
+        let non_default_https = resolve_web_favicon_candidates(
+            Some("http://example.com:8080/icon.png"),
+            Some("https://example.com/"),
+            None,
+            None,
+            true,
+        );
+        assert!(!non_default_https.iter().any(|u| u.contains(":8080")));
+        let non_default_http = resolve_web_favicon_candidates(
+            Some("http://example.com:8080/icon.png"),
+            Some("https://example.com/"),
+            None,
+            None,
+            false,
+        );
+        assert_eq!(
+            non_default_http.first().map(String::as_str),
+            Some("http://example.com:8080/icon.png")
+        );
+
+        // Web allows SVG icons, and blocks loopback/private/tailnet/credentialed SSRF targets.
+        let svg_cands = resolve_web_favicon_candidates(
+            Some("https://example.com/logo.svg"),
+            Some("https://example.com/"),
+            None,
+            None,
+            true,
+        );
+        assert_eq!(svg_cands.first().map(String::as_str), Some("https://example.com/logo.svg"));
+
+        let ssrf_cands = resolve_web_favicon_candidates(
+            Some("http://127.0.0.1/icon.png"),
+            Some("http://100.64.0.1/"),
+            Some("http://roche.ts.net/feed.xml"),
+            Some("http://[::1]/post"),
+            true,
+        );
+        assert!(ssrf_cands.is_empty(), "private/loopback/tailnet hosts must yield no candidates");
+    }
 }

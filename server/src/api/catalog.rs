@@ -2,9 +2,16 @@ use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
 use chrono::{DateTime, Utc};
+use roche_core::math::strip_inline_math_delimiters;
 use serde::{Deserialize, Serialize};
 
-use super::error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath};
+use super::{
+    error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath},
+    views::{
+        sanitize_catalog_creators, sanitize_collection_plain_fields,
+        sanitize_generator_plain_fields,
+    },
+};
 use crate::{
     db::{
         CatalogEntry, CollectionGeneratorState, CollectionSummary, ConsumptionLogView,
@@ -87,14 +94,23 @@ pub(super) struct GeneratorAdvanceRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct GeneratorAdvanceResponse {
     completed_entry: CatalogEntry,
+    completed_title_plain: String,
     generator: CollectionGeneratorState,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct UpsertEntryResponse {
+    #[serde(flatten)]
+    entry: CatalogEntry,
+    title_plain: String,
 }
 
 pub(super) async fn catalog_lists_create(
     State(service): State<Arc<RocheService>>,
     ProblemJson(req): ProblemJson<CreateCollectionRequest>,
 ) -> Result<(StatusCode, Json<CollectionSummary>), ApiError> {
-    let created = service
+    let mut created = service
         .db()
         .catalog()
         .create_manual_collection(
@@ -105,6 +121,7 @@ pub(super) async fn catalog_lists_create(
             req.color.as_deref(),
         )
         .await?;
+    sanitize_collection_plain_fields(&mut created);
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -130,9 +147,11 @@ pub(super) async fn catalog_list_remove_entry(
 pub(super) async fn catalog_entries_upsert(
     State(service): State<Arc<RocheService>>,
     ProblemJson(input): ProblemJson<UpsertEntryInput>,
-) -> Result<(StatusCode, Json<CatalogEntry>), ApiError> {
-    let entry = service.db().catalog().upsert_entry(&input).await?;
-    Ok((StatusCode::CREATED, Json(entry)))
+) -> Result<(StatusCode, Json<UpsertEntryResponse>), ApiError> {
+    let mut entry = service.db().catalog().upsert_entry(&input).await?;
+    let title_plain = strip_inline_math_delimiters(&entry.title);
+    sanitize_catalog_creators(&mut entry);
+    Ok((StatusCode::CREATED, Json(UpsertEntryResponse { entry, title_plain })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -327,7 +346,7 @@ pub(super) async fn catalog_list_generator_patch(
     ProblemPath(slug_or_id): ProblemPath<String>,
     ProblemJson(req): ProblemJson<GeneratorUpdateRequest>,
 ) -> Result<Json<CollectionGeneratorState>, ApiError> {
-    let state = service
+    let mut state = service
         .db()
         .catalog()
         .update_collection_generator(
@@ -337,6 +356,7 @@ pub(super) async fn catalog_list_generator_patch(
             req.drawn_at,
         )
         .await?;
+    sanitize_generator_plain_fields(&mut state);
     Ok(Json(state))
 }
 
@@ -345,12 +365,15 @@ pub(super) async fn catalog_list_generator_finish(
     ProblemPath(slug_or_id): ProblemPath<String>,
     OptionalProblemJson(req): OptionalProblemJson<GeneratorAdvanceRequest>,
 ) -> Result<Json<GeneratorAdvanceResponse>, ApiError> {
-    let (completed_entry, generator) = service
+    let (mut completed_entry, mut generator) = service
         .db()
         .catalog()
         .finish_active_generator_entry(&slug_or_id, req.notes.as_deref())
         .await?;
-    Ok(Json(GeneratorAdvanceResponse { completed_entry, generator }))
+    let completed_title_plain = strip_inline_math_delimiters(&completed_entry.title);
+    sanitize_catalog_creators(&mut completed_entry);
+    sanitize_generator_plain_fields(&mut generator);
+    Ok(Json(GeneratorAdvanceResponse { completed_entry, completed_title_plain, generator }))
 }
 
 pub(super) async fn catalog_list_generator_abandon(
@@ -358,10 +381,13 @@ pub(super) async fn catalog_list_generator_abandon(
     ProblemPath(slug_or_id): ProblemPath<String>,
     OptionalProblemJson(req): OptionalProblemJson<GeneratorAdvanceRequest>,
 ) -> Result<Json<GeneratorAdvanceResponse>, ApiError> {
-    let (completed_entry, generator) = service
+    let (mut completed_entry, mut generator) = service
         .db()
         .catalog()
         .abandon_active_generator_entry(&slug_or_id, req.notes.as_deref())
         .await?;
-    Ok(Json(GeneratorAdvanceResponse { completed_entry, generator }))
+    let completed_title_plain = strip_inline_math_delimiters(&completed_entry.title);
+    sanitize_catalog_creators(&mut completed_entry);
+    sanitize_generator_plain_fields(&mut generator);
+    Ok(Json(GeneratorAdvanceResponse { completed_entry, completed_title_plain, generator }))
 }

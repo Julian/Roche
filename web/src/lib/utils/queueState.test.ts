@@ -133,6 +133,8 @@ function makePayload(
     artist_links: {},
     reader_item_ids: [],
     title_html: {},
+    title_plain: {},
+    favicon_candidates: {},
     entry_durations: {},
   };
 }

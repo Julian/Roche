@@ -4,7 +4,7 @@ use std::{
 };
 
 use axum::{Json, extract::State};
-use roche_core::math::render_inline_math_html;
+use roche_core::math::{render_inline_math_html, strip_inline_math_delimiters};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -12,10 +12,14 @@ use super::{
         WebExternalLink, collect_web_external_links, extract_entry_tags,
         load_artist_id_by_lower_name,
     },
-    render_title_html_map,
+    render_title_maps, resolve_web_favicon_candidates, sanitize_catalog_creators,
+    sanitize_collection_plain_fields, sanitize_opt_plain,
 };
 use crate::{
-    api::error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery},
+    api::{
+        error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery},
+        http_auth::RequestSecurityContext,
+    },
     content::render_summary_paragraphs_html,
     db::{CollectionSummary, ConsumptionLogView, EntryDetailView},
     domain::{CollectionRole, ConsumptionStatus, EntryKind},
@@ -61,12 +65,17 @@ pub(in crate::api) struct EntryDetailRichPayload {
     tags: Vec<String>,
     tracks: Vec<AlbumTrack>,
     external_discography: Vec<DiscographyAlbum>,
+    external_discography_title_plain: Vec<String>,
     want_queue_slug: Option<String>,
     parent_lists: Vec<EntryParentListLink>,
     available_manual_lists: Vec<CollectionSummary>,
     title_html: String,
+    title_plain: String,
+    creators_plain: Vec<String>,
     summary_html: Option<String>,
     child_title_html: HashMap<String, String>,
+    child_title_plain: HashMap<String, String>,
+    favicon_candidates: Vec<String>,
     merge_preview: Option<EntryDetailView>,
     merge_preview_error: Option<String>,
 }
@@ -74,6 +83,7 @@ pub(in crate::api) struct EntryDetailRichPayload {
 #[allow(clippy::too_many_lines)]
 pub(in crate::api) async fn entry_detail_rich_get(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemPath(id): ProblemPath<String>,
     ProblemQuery(q): ProblemQuery<EntryDetailRichQuery>,
 ) -> Result<Json<EntryDetailRichPayload>, ApiError> {
@@ -100,7 +110,7 @@ pub(in crate::api) async fn entry_detail_rich_get(
     let catalog = service.catalog();
     let repo = catalog.repo();
     let items = service.items();
-    let (artist_links, appearances, collections_res, reader_ids_res, child_tiers) = tokio::join!(
+    let (artist_links, mut appearances, collections_res, reader_ids_res, child_tiers) = tokio::join!(
         load_artist_id_by_lower_name(&service, &relevant_creators),
         catalog.load_entry_ranked_appearances(&detail),
         repo.list_collections(true, false),
@@ -118,7 +128,7 @@ pub(in crate::api) async fn entry_detail_rich_get(
                 .then(|| col.slug.clone().unwrap_or_else(|| col.id.clone()))
         });
 
-    let parent_lists: Vec<EntryParentListLink> = detail
+    let mut parent_lists: Vec<EntryParentListLink> = detail
         .parents
         .iter()
         .filter(|p| p.kind == EntryKind::Collection)
@@ -139,7 +149,7 @@ pub(in crate::api) async fn entry_detail_rich_get(
         })
         .collect();
     let joined_list_ids: HashSet<&str> = parent_lists.iter().map(|p| p.id.as_str()).collect();
-    let available_manual_lists: Vec<CollectionSummary> = all_lists
+    let mut available_manual_lists: Vec<CollectionSummary> = all_lists
         .into_iter()
         .filter(|c| {
             c.is_manual()
@@ -149,7 +159,7 @@ pub(in crate::api) async fn entry_detail_rich_get(
         })
         .collect();
 
-    let (merge_preview, merge_preview_error) = if let Some(raw_target) =
+    let (mut merge_preview, merge_preview_error) = if let Some(raw_target) =
         q.merge_preview.as_deref().map(str::trim).filter(|s| !s.is_empty())
     {
         match repo.resolve_entry(raw_target, None, None).await {
@@ -180,12 +190,12 @@ pub(in crate::api) async fn entry_detail_rich_get(
     };
 
     let has_reader_item = reader_ids_res.is_ok_and(|ids| ids.contains(&detail.entry.id));
-    let tracks =
+    let mut tracks =
         if detail.entry.kind == EntryKind::Album { extract_album_tracks(&detail) } else { vec![] };
     let external_links = collect_web_external_links(&detail.entry, None);
     let tags = extract_entry_tags(&detail.entry);
 
-    let artist_subtitle = if detail.entry.kind == EntryKind::Artist {
+    let mut artist_subtitle = if detail.entry.kind == EntryKind::Artist {
         detail
             .entry
             .metadata
@@ -239,9 +249,55 @@ pub(in crate::api) async fn entry_detail_rich_get(
     };
 
     let title_html = render_inline_math_html(&detail.entry.title);
+    let title_plain = strip_inline_math_delimiters(&detail.entry.title);
+    let creators_plain: Vec<String> =
+        detail.entry.creators.iter().map(|c| strip_inline_math_delimiters(c)).collect();
+    let external_discography_title_plain: Vec<String> =
+        external_discography.iter().map(|a| strip_inline_math_delimiters(&a.title)).collect();
     let summary_html = detail.entry.summary.as_deref().and_then(render_summary_paragraphs_html);
-    let child_title_html =
-        render_title_html_map(detail.children.iter().map(|c| (c.id.as_str(), c.title.as_str())));
+    let (child_title_html, mut child_title_plain) =
+        render_title_maps(detail.children.iter().map(|c| (c.id.as_str(), c.title.as_str())));
+    for parent in &detail.parents {
+        child_title_plain
+            .entry(parent.id.clone())
+            .or_insert_with(|| strip_inline_math_delimiters(&parent.title));
+    }
+    if let Some(ref mut preview) = merge_preview {
+        child_title_plain
+            .entry(preview.entry.id.clone())
+            .or_insert_with(|| strip_inline_math_delimiters(&preview.entry.title));
+        sanitize_catalog_creators(&mut preview.entry);
+    }
+    let favicon_candidates = resolve_web_favicon_candidates(
+        detail.entry.thumbnail_url.as_deref(),
+        None,
+        detail.entry.url.as_deref(),
+        None,
+        sec.forwarded_https,
+    );
+
+    sanitize_opt_plain(&mut artist_subtitle);
+    for track in &mut tracks {
+        track.title = strip_inline_math_delimiters(&track.title);
+        for artist in &mut track.artists {
+            *artist = strip_inline_math_delimiters(artist);
+        }
+    }
+    for app in &mut appearances {
+        app.title = strip_inline_math_delimiters(&app.title);
+    }
+    for list in &mut parent_lists {
+        list.title = strip_inline_math_delimiters(&list.title);
+    }
+    for list in &mut available_manual_lists {
+        sanitize_collection_plain_fields(list);
+    }
+    for child in &mut detail.children {
+        sanitize_catalog_creators(child);
+    }
+    for parent in &mut detail.parents {
+        sanitize_catalog_creators(parent);
+    }
 
     Ok(Json(EntryDetailRichPayload {
         detail,
@@ -257,12 +313,17 @@ pub(in crate::api) async fn entry_detail_rich_get(
         tags,
         tracks,
         external_discography,
+        external_discography_title_plain,
         want_queue_slug,
         parent_lists,
         available_manual_lists,
         title_html,
+        title_plain,
+        creators_plain,
         summary_html,
         child_title_html,
+        child_title_plain,
+        favicon_candidates,
         merge_preview,
         merge_preview_error,
     }))
@@ -289,7 +350,8 @@ pub(in crate::api) async fn entry_queue_toggle_post(
     ProblemPath(id): ProblemPath<String>,
     OptionalProblemJson(req): OptionalProblemJson<EntryQueueToggleRequest>,
 ) -> Result<Json<EntryQueueToggleOutcome>, ApiError> {
-    let outcome = service.catalog().toggle_entry_want_queue(&id, req.queue.as_deref()).await?;
+    let mut outcome = service.catalog().toggle_entry_want_queue(&id, req.queue.as_deref()).await?;
+    outcome.queue_title = strip_inline_math_delimiters(&outcome.queue_title);
     Ok(Json(outcome))
 }
 
@@ -334,7 +396,32 @@ pub(in crate::api) async fn entry_log_post(
 
 #[cfg(test)]
 mod tests {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use serde_json::{Value, json};
+    use tower::ServiceExt as _;
+
     use super::*;
+    use crate::{
+        api::ApiRoutes,
+        db::{Db, UpsertEntryInput},
+        ingest::FeedFetcher,
+        service::create_device_token,
+    };
+
+    #[derive(Clone)]
+    struct DummyEntryFetcher;
+
+    impl FeedFetcher for DummyEntryFetcher {
+        fn fetch_feed(
+            &self,
+            _url: &url::Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+            std::future::ready(Err(anyhow::anyhow!("unused")))
+        }
+    }
 
     #[test]
     fn entry_log_request_accepts_consumption_status_aliases_and_rejects_invalid() {
@@ -349,5 +436,125 @@ mod tests {
         let err = serde_json::from_str::<EntryLogRequest>(r#"{"status":"paused"}"#)
             .expect_err("invalid status should fail");
         assert!(err.to_string().contains("Unknown consumption status 'paused'"));
+    }
+
+    #[tokio::test]
+    async fn entry_detail_preserves_raw_editable_creators_with_plain_sidecar() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "entry-creators-test", 32).await.expect("create token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, DummyEntryFetcher);
+
+        let album = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                id: Some("album-raw-creators".to_owned()),
+                kind: Some(EntryKind::Album),
+                title: "Album $O(n)$".to_owned(),
+                creators: vec![
+                    "$uicideboy$".to_owned(),
+                    "A$AP Rocky & A$AP Ferg".to_owned(),
+                    "<i>Ada</i> &amp; Bob".to_owned(),
+                ],
+                url: None,
+                published_at: None,
+                release_year: Some(2024),
+                summary: None,
+                thumbnail_url: None,
+                metadata: None,
+                identifiers: Vec::new(),
+                parent_collection_id: None,
+                parent_position: None,
+            })
+            .await
+            .expect("upsert album");
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/catalog/entries/{}/detail", album.id))
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("build album req"),
+            )
+            .await
+            .expect("album oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let json: Value = serde_json::from_slice(
+            &to_bytes(resp.into_body(), usize::MAX).await.expect("album body"),
+        )
+        .expect("parse album json");
+
+        assert_eq!(json["detail"]["entry"]["title"], "Album $O(n)$");
+        assert_eq!(json["title_plain"], "Album O(n)");
+        assert_eq!(json["detail"]["entry"]["creators"][0], "$uicideboy$");
+        assert_eq!(json["detail"]["entry"]["creators"][1], "A$AP Rocky & A$AP Ferg");
+        assert_eq!(json["detail"]["entry"]["creators"][2], "<i>Ada</i> &amp; Bob");
+        assert_eq!(json["creators_plain"][0], "uicideboy");
+        assert_eq!(
+            json["creators_plain"][1],
+            strip_inline_math_delimiters("A$AP Rocky & A$AP Ferg")
+        );
+        assert_eq!(json["creators_plain"][2], "Ada & Bob");
+    }
+
+    #[tokio::test]
+    async fn entry_detail_preserves_raw_external_discography_with_plain_sidecar() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "entry-discog-test", 32).await.expect("create token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, DummyEntryFetcher);
+
+        let artist = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                id: Some("artist-raw-discog".to_owned()),
+                kind: Some(EntryKind::Artist),
+                title: "$uicideboy$".to_owned(),
+                creators: Vec::new(),
+                url: None,
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: Some(json!({
+                    "discography": [
+                        {
+                            "title": "<i>Live</i> $O(n)$ &amp; Tape",
+                            "release_year": 2024,
+                            "release_type": "album"
+                        }
+                    ]
+                })),
+                identifiers: Vec::new(),
+                parent_collection_id: None,
+                parent_position: None,
+            })
+            .await
+            .expect("upsert artist");
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/catalog/entries/{}/detail", artist.id))
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("build artist req"),
+            )
+            .await
+            .expect("artist oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let json: Value = serde_json::from_slice(
+            &to_bytes(resp.into_body(), usize::MAX).await.expect("artist body"),
+        )
+        .expect("parse artist json");
+
+        assert_eq!(json["detail"]["entry"]["title"], "$uicideboy$");
+        assert_eq!(json["external_discography"][0]["title"], "<i>Live</i> $O(n)$ &amp; Tape");
+        assert_eq!(json["external_discography_title_plain"][0], "Live O(n) & Tape");
     }
 }

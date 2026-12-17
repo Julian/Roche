@@ -72,15 +72,24 @@ describe('entryDetail utilities', () => {
 
     const taggedA = makeAlbumEntry('t1', '<i>Aardvark</i>', 2020);
     const taggedB = makeAlbumEntry('t2', 'Boreal', 2020);
+    const extMath: DiscographyAlbum = {
+      title: '<i>C</i> $O(n)$',
+      release_year: 2020,
+      release_type: 'album',
+      thumbnail_url: null,
+      apple_music_id: null,
+      track_count: 5,
+    };
     const taggedPayload = {
       child_release_types: { t1: 'album', t2: 'album' },
+      child_title_plain: { t1: 'Aardvark', t2: 'Boreal' },
       child_tiers: {},
-      external_discography: [],
+      external_discography: [extMath],
+      external_discography_title_plain: ['C O(n)'],
     } as unknown as EntryDetailRichPayload;
-    expect(buildUnifiedDiscography(taggedPayload, [taggedB, taggedA]).map((i) => i.title)).toEqual([
-      '<i>Aardvark</i>',
-      'Boreal',
-    ]);
+    const sortedTagged = buildUnifiedDiscography(taggedPayload, [taggedB, taggedA]);
+    expect(sortedTagged.map((i) => i.title)).toEqual(['<i>Aardvark</i>', 'Boreal', '<i>C</i> $O(n)$']);
+    expect(sortedTagged.map((i) => i.displayTitle)).toEqual(['Aardvark', 'Boreal', 'C O(n)']);
   });
 
   it('formats discography summary counts, release metadata, external keys, return hrefs, and Spotify URLs', () => {

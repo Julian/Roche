@@ -2,7 +2,12 @@
   import { onMount, tick, untrack } from 'svelte';
   import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
-  import type { BoardReaderRichPayload } from '../lib/api/types';
+  import type {
+    BoardItemView,
+    BoardPromoteViewResponse,
+    BoardReaderRichPayload,
+  } from '../lib/api/types';
+  import { safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -10,8 +15,6 @@
     formatCommentsLabel,
     formatRelativeAge,
     safeHttpHref,
-    safeLocalReturnTo,
-    stripMathDelimiters,
   } from '../lib/utils/format';
   import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
   import FeedFavicon from '../components/FeedFavicon.svelte';
@@ -125,7 +128,7 @@
       const payload = await endpoints.boards.readerView(boardId, externalId, activeSignal);
       if (destroyed || activeSignal.aborted) return;
       data = payload;
-      router.setTitle(stripMathDelimiters(payload.view.item.title));
+      router.setTitle(payload.title_plain);
       await tick();
       if (destroyed || activeSignal.aborted) return;
       shellRef?.recomputeReadPct();
@@ -169,6 +172,24 @@
     };
   });
 
+  function applyPromoteResponse(
+    current: BoardReaderRichPayload,
+    res: BoardPromoteViewResponse,
+    fallbackItem: BoardItemView,
+  ): BoardReaderRichPayload {
+    return {
+      ...current,
+      title_plain: res.board_item_title_plain ?? current.title_plain,
+      favicon_candidates: res.board_item_favicon_candidates ?? current.favicon_candidates,
+      rank_slug: res.rank_slug ?? current.rank_slug,
+      view: {
+        ...current.view,
+        linked_entry: res.result.item,
+        item: res.result.board_item ?? fallbackItem,
+      },
+    };
+  }
+
   async function triggerAutoFinish(): Promise<void> {
     if (
       destroyed ||
@@ -187,21 +208,13 @@
       if (destroyed) return;
       const entryId = res.result.entry_id;
       if (data) {
-        data = {
-          ...data,
-          rank_slug: res.rank_slug ?? data.rank_slug,
-          view: {
-            ...data.view,
-            linked_entry: res.result.item,
-            item: res.result.board_item ?? {
-              ...data.view.item,
-              linked_entry_id: entryId,
-              is_finished: true,
-              in_want_to_read: false,
-              dismissed_at: null,
-            },
-          },
-        };
+        data = applyPromoteResponse(data, res, {
+          ...data.view.item,
+          linked_entry_id: entryId,
+          is_finished: true,
+          in_want_to_read: false,
+          dismissed_at: null,
+        });
       }
       toast.show('Marked finished', {
         onUndo: async () => {
@@ -238,18 +251,11 @@
         data = { ...data, view: { ...data.view, item: { ...item, is_favorite: next } } };
       } else {
         const res = await endpoints.boards.promoteView(boardId, externalId, { action: 'star' });
-        data = {
-          ...data,
-          view: {
-            ...data.view,
-            linked_entry: res.result.item,
-            item: res.result.board_item ?? {
-              ...item,
-              linked_entry_id: res.result.entry_id,
-              is_favorite: true,
-            },
-          },
-        };
+        data = applyPromoteResponse(data, res, {
+          ...item,
+          linked_entry_id: res.result.entry_id,
+          is_favorite: true,
+        });
       }
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update star.', { isError: true });
@@ -284,18 +290,11 @@
         });
       } else {
         const res = await endpoints.boards.promoteView(boardId, externalId, { action: 'queue' });
-        data = {
-          ...data,
-          view: {
-            ...data.view,
-            linked_entry: res.result.item,
-            item: res.result.board_item ?? {
-              ...item,
-              linked_entry_id: res.result.entry_id,
-              in_want_to_read: true,
-            },
-          },
-        };
+        data = applyPromoteResponse(data, res, {
+          ...item,
+          linked_entry_id: res.result.entry_id,
+          in_want_to_read: true,
+        });
         const isVideo = isVideoItem(res.result.item) || isVideoItem({ url: item.url });
         toast.show(isVideo ? 'Added to Video Queue' : 'Added to Queue');
       }
@@ -318,23 +317,15 @@
         toast.show('Marked unfinished');
       } else {
         const res = await endpoints.boards.promoteView(boardId, externalId, { action: 'finish' });
-        data = {
-          ...data,
-          rank_slug: res.rank_slug ?? data.rank_slug,
-          view: {
-            ...data.view,
-            linked_entry: res.result.item,
-            item: res.result.board_item ?? {
-              ...item,
-              linked_entry_id: res.result.entry_id,
-              is_finished: true,
-              in_want_to_read: false,
-              is_dismissed: false,
-              dismissed_at: null,
-              dismissed_in_feed: false,
-            },
-          },
-        };
+        data = applyPromoteResponse(data, res, {
+          ...item,
+          linked_entry_id: res.result.entry_id,
+          is_finished: true,
+          in_want_to_read: false,
+          is_dismissed: false,
+          dismissed_at: null,
+          dismissed_in_feed: false,
+        });
         if (rankAfter && res.rank_slug) {
           toast.show('Marked finished & logged to Diary');
           router.navigate(
@@ -411,9 +402,9 @@
   {proseEl}
   contentHtml={data?.content_html}
   headingPrefix="bsec"
-  fallbackTitle={item ? stripMathDelimiters(item.title) : null}
+  fallbackTitle={data ? data.title_plain : null}
   backHref={returnTo}
-  backLabel={`Back to ${data?.view.board.title ? stripMathDelimiters(data.view.board.title) : 'Boards'}`}
+  backLabel={`Back to ${data?.board_title_plain || data?.view.board.title || 'Boards'}`}
   {isStarred}
   starLabel="Star story"
   starDisabled={busy}
@@ -471,26 +462,19 @@
           target="_blank"
           rel="noopener noreferrer"
         >
-          <MathTitle html={data.title_html} text={item.title} /><span class="title-ext-mark" aria-hidden="true">↗</span>
+          <MathTitle html={data.title_html} text={data.title_plain} /><span class="title-ext-mark" aria-hidden="true">↗</span>
         </a>
       {:else}
-        <MathTitle html={data.title_html} text={item.title} />
+        <MathTitle html={data.title_html} text={data.title_plain} />
       {/if}
     {/if}
   {/snippet}
 
   {#snippet metaItems()}
     {#if data && item}
-      {@const linkedFeedLabel = item.linked_feed_title
-        ? stripMathDelimiters(item.linked_feed_title).trim()
-        : ''}
-      {@const boardTitle = stripMathDelimiters(data.view.board.title)}
-      {@const hasFaviconSource = Boolean(
-        item.linked_feed_thumbnail_url ||
-          item.linked_feed_site_url ||
-          item.linked_feed_url ||
-          itemHref,
-      )}
+      {@const linkedFeedLabel = item.linked_feed_title?.trim() ?? ''}
+      {@const boardTitle = data.board_title_plain || data.view.board.title}
+      {@const hasFaviconSource = data.favicon_candidates.length > 0}
       {#if item.linked_feed_id}
         <span>{boardTitle}</span>
         <span class="board-reader-sep-group">
@@ -502,10 +486,7 @@
           >
             <FeedFavicon
               title={linkedFeedLabel || item.domain || 'Feed'}
-              siteUrl={item.linked_feed_site_url}
-              url={item.linked_feed_url ?? item.url}
-              itemUrl={item.url}
-              imageUrl={item.linked_feed_thumbnail_url}
+              candidates={data.favicon_candidates}
               size="sm"
             />
             <span>{linkedFeedLabel || item.domain || 'In Feed'}</span>
@@ -520,10 +501,7 @@
           <span aria-hidden="true">·</span>
           <FeedFavicon
             title={item.domain}
-            siteUrl={item.linked_feed_site_url}
-            url={item.linked_feed_url ?? item.url}
-            itemUrl={item.url}
-            imageUrl={item.linked_feed_thumbnail_url}
+            candidates={data.favicon_candidates}
             size="sm"
           />
           <span>{item.domain}</span>
@@ -532,10 +510,7 @@
         <span class="board-reader-source">
           <FeedFavicon
             title={boardTitle}
-            siteUrl={item.linked_feed_site_url}
-            url={item.linked_feed_url ?? item.url}
-            itemUrl={item.url}
-            imageUrl={item.linked_feed_thumbnail_url}
+            candidates={data.favicon_candidates}
             size="sm"
           />
           <span>{boardTitle}</span>
@@ -547,7 +522,7 @@
         <span>· {item.score} pts</span>
       {/if}
       {#if item.author}
-        <span>· by {stripMathDelimiters(item.author)}</span>
+        <span>· by {item.author}</span>
       {/if}
       {#if item.published_at}
         <span>· {formatRelativeAge(item.published_at)}</span>

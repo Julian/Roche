@@ -5,12 +5,13 @@ import type {
   EntryKind,
   TierLetter,
 } from '../api/types';
-import { releaseTypeLabel, releaseTypeSortRank, stripMathDelimiters } from './format';
+import { releaseTypeLabel, releaseTypeSortRank } from './format';
 
 export interface UnifiedDiscogItem {
   key: string;
   source: 'library' | 'external';
   title: string;
+  displayTitle: string;
   release_year: number | null;
   release_type: string;
   thumbnail_url: string | null;
@@ -44,6 +45,7 @@ export function buildUnifiedDiscography(
       key: `lib:${child.id}`,
       source: 'library',
       title: child.title,
+      displayTitle: data.child_title_plain?.[child.id] ?? child.title,
       release_year: child.release_year,
       release_type: rt,
       thumbnail_url: child.thumbnail_url,
@@ -57,6 +59,7 @@ export function buildUnifiedDiscography(
       key: externalAlbumKey(ext, idx),
       source: 'external',
       title: ext.title,
+      displayTitle: data.external_discography_title_plain?.[idx] ?? ext.title,
       release_year: ext.release_year,
       release_type: ext.release_type || 'album',
       thumbnail_url: ext.thumbnail_url,
@@ -70,9 +73,7 @@ export function buildUnifiedDiscography(
     const ra = releaseTypeSortRank(a.release_type);
     const rb = releaseTypeSortRank(b.release_type);
     if (ra !== rb) return ra - rb;
-    return stripMathDelimiters(a.title)
-      .toLowerCase()
-      .localeCompare(stripMathDelimiters(b.title).toLowerCase());
+    return a.displayTitle.toLowerCase().localeCompare(b.displayTitle.toLowerCase());
   });
   return items;
 }

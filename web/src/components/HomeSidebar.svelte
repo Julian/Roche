@@ -43,6 +43,8 @@
     tagParam: string;
     totalUnread: number;
     sortedActiveFeeds: Feed[];
+    feedTitlePlain?: Record<string, string>;
+    feedFavicons?: Record<string, string[]>;
     sortedTags: Tag[];
     buildHref: (overrides: HomeHrefOverrides) => string;
   }
@@ -54,6 +56,8 @@
     tagParam,
     totalUnread,
     sortedActiveFeeds,
+    feedTitlePlain = {},
+    feedFavicons = {},
     sortedTags,
     buildHref,
   }: Props = $props();
@@ -64,7 +68,9 @@
   let filteredFeeds = $derived.by(() => {
     const q = sidebarFeedFilter.trim().toLowerCase();
     if (!q) return sortedActiveFeeds;
-    return sortedActiveFeeds.filter((f) => feedLabel(f).toLowerCase().includes(q));
+    return sortedActiveFeeds.filter((f) =>
+      feedLabel(f, feedTitlePlain[f.id]).toLowerCase().includes(q),
+    );
   });
 
   let visibleTags = $derived.by(() => {
@@ -139,7 +145,7 @@
       {:else}
         <ul class="sidebar-list">
           {#each filteredFeeds as feed (feed.id)}
-            {@const label = feedLabel(feed)}
+            {@const label = feedLabel(feed, feedTitlePlain[feed.id])}
             {@const hiddenFromInbox = !feed.show_in_inbox}
             <li>
               <a
@@ -152,9 +158,7 @@
                 <span class="sidebar-label sidebar-feed-label">
                   <FeedFavicon
                     title={label}
-                    siteUrl={feed.site_url}
-                    url={feed.url}
-                    imageUrl={feed.thumbnail_url}
+                    candidates={feedFavicons[feed.id] ?? []}
                     size="sm"
                   />
                   <span class="sidebar-feed-title">{label}</span>

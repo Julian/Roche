@@ -5,17 +5,17 @@ import type {
   EntryKind,
   FeedType,
 } from '../api/types';
-import { KNOWN_LIST_SLUG_LABELS, isIconAssetUrl, safeHttpHref } from './urlSecurity';
+import { isIconAssetUrl, safeHttpHref } from './urlSecurity';
 
 export * from './dates';
-export { decodeHtmlEntities, stripMathDelimiters } from './inlineText';
 export * from './urlSecurity';
 
-import { stripMathDelimiters } from './inlineText';
-
-/** Returns the display label for a feed (cleaned trimmed title, falling back to URL). */
-export function feedLabel(feed: { title?: string | null; url: string }): string {
-  const cleaned = feed.title ? stripMathDelimiters(feed.title).trim() : '';
+/** Returns the display label for a feed (preferring server-normalized plain title, falling back to raw title or URL). */
+export function feedLabel(
+  feed: { title?: string | null; url: string },
+  plainTitle?: string | null,
+): string {
+  const cleaned = (plainTitle ?? feed.title ?? '').trim();
   return cleaned || feed.url;
 }
 
@@ -46,7 +46,7 @@ export function faviconToneIndex(seed: string): number {
 }
 
 export function faviconInitial(title: string): string {
-  const cleaned = stripMathDelimiters(title).trim().replace(/^the\s+/i, '');
+  const cleaned = title.trim().replace(/^the\s+/i, '');
   const first = Array.from(cleaned).find((ch) => /[\p{L}\p{N}]/u.test(ch));
   return first ? first.toLocaleUpperCase() : 'R';
 }
@@ -180,11 +180,6 @@ export function releaseTypeSortRank(releaseType: string | null | undefined): num
   }
 }
 
-export function listSlugLabel(slug: string): string {
-  const clean = slug.trim().toLowerCase();
-  return KNOWN_LIST_SLUG_LABELS[clean] ?? 'List';
-}
-
 export function entryKindListTitle(kind: EntryKind): string {
   switch (kind) {
     case 'movie':
@@ -309,7 +304,7 @@ export function feedTypeLabel(ft: FeedType): string {
 
 export function clampExcerpt(text: string | null | undefined, maxChars = 220): string {
   if (!text) return '';
-  const flat = stripMathDelimiters(text).replace(/\s+/g, ' ').trim();
+  const flat = text.replace(/\s+/g, ' ').trim();
   if (flat.length <= maxChars) return flat;
   return `${flat.slice(0, maxChars).trimEnd()}…`;
 }

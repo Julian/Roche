@@ -8,12 +8,17 @@ use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ViewHydrationInput,
+    ViewHydrationInput, collect_item_favicons_and_sanitize,
     links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
-    render_title_html_map,
+    render_title_maps, resolve_item_favicon_candidates, sanitize_catalog_creators,
+    sanitize_collection_plain_fields, sanitize_generator_plain_fields,
+    sanitize_in_progress_plain_fields,
 };
 use crate::{
-    api::error::{ApiError, ProblemQuery},
+    api::{
+        error::{ApiError, ProblemQuery},
+        http_auth::RequestSecurityContext,
+    },
     db::{CatalogEntry, CollectionGeneratorState, ConsumptionLogView, Item, ItemFilter, ItemPage},
     domain::{CollectionRole, ConsumptionStatus, ItemSortField, ItemStatusFilter},
     service::{InProgressRow, RocheService, WorkspaceSearchResults},
@@ -25,16 +30,26 @@ pub(in crate::api) struct InboxPagePayload {
     #[serde(flatten)]
     page: ItemPage,
     title_html: HashMap<String, String>,
+    title_plain: HashMap<String, String>,
+    favicon_candidates: HashMap<String, Vec<String>>,
 }
 
 pub(in crate::api) async fn inbox_page_get(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemQuery(filter): ProblemQuery<ItemFilter>,
 ) -> Result<Json<InboxPagePayload>, ApiError> {
-    let page = service.items().list_page(&filter).await?;
-    let title_html =
-        render_title_html_map(page.items.iter().map(|i| (i.id.as_str(), i.title.as_str())));
-    Ok(Json(InboxPagePayload { page, title_html }))
+    let mut page = service.items().list_page(&filter).await?;
+    let (title_html, title_plain) =
+        render_title_maps(page.items.iter().map(|i| (i.id.as_str(), i.title.as_str())));
+    let mut favicon_candidates = HashMap::with_capacity(page.items.len());
+    collect_item_favicons_and_sanitize(
+        &mut page.items,
+        sec.forwarded_https,
+        true,
+        &mut favicon_candidates,
+    );
+    Ok(Json(InboxPagePayload { page, title_html, title_plain, favicon_candidates }))
 }
 
 #[derive(Debug, Serialize)]
@@ -80,12 +95,15 @@ pub(in crate::api) struct HomePayload {
     diary_tiers: HashMap<String, char>,
     reader_item_ids: HashSet<String>,
     title_html: HashMap<String, String>,
+    title_plain: HashMap<String, String>,
+    favicon_candidates: HashMap<String, Vec<String>>,
     is_refreshing: bool,
 }
 
 #[allow(clippy::too_many_lines)]
 pub(in crate::api) async fn home_get(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemQuery(query): ProblemQuery<HomeQuery>,
 ) -> Result<Json<HomePayload>, ApiError> {
     let wtr_filter = ItemFilter {
@@ -134,20 +152,21 @@ pub(in crate::api) async fn home_get(
         }),
         repo.list_collections(true, false),
     );
-    let active_generators = active_generators_res?;
+    let mut active_generators = active_generators_res?;
     let unread_page = unread_page_res?;
     let in_progress_all = in_progress_res?;
     let want_to_read_page = want_to_read_page_res?;
     let unread_total = unread_total_res?;
-    let recent_diary = recent_diary_res?;
+    let mut recent_diary = recent_diary_res?;
     let collections = collections_res?;
 
-    let in_progress: Vec<InProgressRow> = in_progress_all.into_iter().take(4).collect();
-    let in_progress_ids: HashSet<&str> = in_progress.iter().map(InProgressRow::entry_id).collect();
-    let unread_items: Vec<Item> = unread_page.map_or_default(|page| {
+    let mut in_progress: Vec<InProgressRow> = in_progress_all.into_iter().take(4).collect();
+    let in_progress_ids: HashSet<String> =
+        in_progress.iter().map(|r| r.entry_id().to_owned()).collect();
+    let mut unread_items: Vec<Item> = unread_page.map_or_default(|page| {
         page.items.into_iter().filter(|i| !in_progress_ids.contains(i.id.as_str())).collect()
     });
-    let want_to_read_items: Vec<Item> = want_to_read_page
+    let mut want_to_read_items: Vec<Item> = want_to_read_page
         .items
         .into_iter()
         .filter(|i| !in_progress_ids.contains(i.id.as_str()))
@@ -191,6 +210,34 @@ pub(in crate::api) async fn home_get(
     let (meta, diary_tiers) =
         tokio::join!(hydration.hydrate(&service), catalog.load_tiers_for_entries(&diary_entries));
 
+    let mut favicon_candidates = HashMap::new();
+    for row in &mut in_progress {
+        if let InProgressRow::Item { item, .. } = row {
+            favicon_candidates
+                .entry(item.id.clone())
+                .or_insert_with(|| resolve_item_favicon_candidates(item, sec.forwarded_https));
+        }
+        sanitize_in_progress_plain_fields(row);
+    }
+    collect_item_favicons_and_sanitize(
+        &mut unread_items,
+        sec.forwarded_https,
+        true,
+        &mut favicon_candidates,
+    );
+    collect_item_favicons_and_sanitize(
+        &mut want_to_read_items,
+        sec.forwarded_https,
+        true,
+        &mut favicon_candidates,
+    );
+    for g in &mut active_generators {
+        sanitize_generator_plain_fields(g);
+    }
+    for d in &mut recent_diary {
+        sanitize_catalog_creators(&mut d.entry);
+    }
+
     Ok(Json(HomePayload {
         in_progress,
         unread_items,
@@ -206,6 +253,8 @@ pub(in crate::api) async fn home_get(
         diary_tiers,
         reader_item_ids: meta.reader_item_ids,
         title_html: meta.title_html,
+        title_plain: meta.title_plain,
+        favicon_candidates,
         is_refreshing: service.is_refreshing(),
     }))
 }
@@ -225,10 +274,13 @@ pub(in crate::api) struct RichSearchPayload {
     artist_links: HashMap<String, String>,
     reader_item_ids: HashSet<String>,
     title_html: HashMap<String, String>,
+    title_plain: HashMap<String, String>,
+    favicon_candidates: HashMap<String, Vec<String>>,
 }
 
 pub(in crate::api) async fn search_rich_get(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemQuery(q): ProblemQuery<RichSearchQuery>,
 ) -> Result<Json<RichSearchPayload>, ApiError> {
     let trimmed = q.q.trim();
@@ -245,9 +297,11 @@ pub(in crate::api) async fn search_rich_get(
             artist_links: HashMap::new(),
             reader_item_ids: HashSet::new(),
             title_html: HashMap::new(),
+            title_plain: HashMap::new(),
+            favicon_candidates: HashMap::new(),
         }));
     }
-    let results = service.search_workspace(trimmed, q.limit.unwrap_or(24)).await?;
+    let mut results = service.search_workspace(trimmed, q.limit.unwrap_or(24)).await?;
     let mut hydration = ViewHydrationInput::default();
     for e in &results.catalog_entries {
         hydration.push_entry(e, false);
@@ -262,10 +316,34 @@ pub(in crate::api) async fn search_rich_get(
         hydration.push_entry(&d.entry, false);
     }
     let meta = hydration.hydrate(&service).await;
+
+    let mut favicon_candidates = HashMap::with_capacity(results.inbox_items.len());
+    collect_item_favicons_and_sanitize(
+        &mut results.inbox_items,
+        sec.forwarded_https,
+        true,
+        &mut favicon_candidates,
+    );
+    for col in &mut results.collections {
+        sanitize_collection_plain_fields(col);
+    }
+    for w in &mut results.want_entries {
+        w.queue_title = roche_core::math::strip_inline_math_delimiters(&w.queue_title);
+        sanitize_catalog_creators(&mut w.entry);
+    }
+    for e in &mut results.catalog_entries {
+        sanitize_catalog_creators(e);
+    }
+    for d in &mut results.diary_logs {
+        sanitize_catalog_creators(&mut d.entry);
+    }
+
     Ok(Json(RichSearchPayload {
         results,
         artist_links: meta.artist_links,
         reader_item_ids: meta.reader_item_ids,
         title_html: meta.title_html,
+        title_plain: meta.title_plain,
+        favicon_candidates,
     }))
 }

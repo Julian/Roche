@@ -10,6 +10,7 @@
     EntryQueueToggleOutcome,
     UpdateEntryRequest,
   } from '../lib/api/types';
+  import { returnToEntryBackLabel, safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
@@ -19,17 +20,9 @@
     buildUnifiedDiscography,
     formatDiscogSummaryCount,
   } from '../lib/utils/entryDetail';
-  import {
-    entryKindDefaultListSlug,
-    entryKindListTitle,
-    stripMathDelimiters,
-  } from '../lib/utils/format';
+  import { entryKindDefaultListSlug, entryKindListTitle } from '../lib/utils/format';
   import { hasOpenAutoPopover } from '../lib/utils/popover';
-  import {
-    returnToEntryBackLabel,
-    safeHttpHref,
-    safeLocalReturnTo,
-  } from '../lib/utils/urlSecurity';
+  import { safeHttpHref } from '../lib/utils/urlSecurity';
   import EntryEditDrawer from '../components/entry/EntryEditDrawer.svelte';
   import EntryHero from '../components/entry/EntryHero.svelte';
   import EntryMusicSections from '../components/entry/EntryMusicSections.svelte';
@@ -73,10 +66,11 @@
     if (safeReturnTo) {
       return returnToEntryBackLabel(safeReturnTo, (refId) => {
         if (!data) return undefined;
-        const raw =
+        return (
+          data.child_title_plain[refId] ??
           data.detail.parents.find((p) => p.id === refId)?.title ??
-          data.detail.children.find((c) => c.id === refId)?.title;
-        return raw ? stripMathDelimiters(raw) : undefined;
+          data.detail.children.find((c) => c.id === refId)?.title
+        );
       });
     }
     if (defaultListSlug && data) return entryKindListTitle(data.detail.entry.kind);
@@ -167,7 +161,7 @@
       );
       if (destroyed || activeSignal.aborted) return;
       data = payload;
-      router.setTitle(stripMathDelimiters(payload.detail.entry.title));
+      router.setTitle(payload.title_plain);
 
       if (allowAutoEnrich && payload.needs_enrich && enrichingEntryId !== payload.detail.entry.id) {
         void runBackgroundEnrich(payload.detail.entry.id);
@@ -268,7 +262,7 @@
   async function handleStarToggle(): Promise<void> {
     if (!data || busy) return;
     const entryId = data.detail.entry.id;
-    const entryTitle = stripMathDelimiters(data.detail.entry.title);
+    const entryTitle = data.title_plain;
     const wasStarred = isStarred;
     busy = true;
     let toggled = false;
@@ -318,7 +312,7 @@
       busy = false;
     }
     if (res) {
-      const cleanQueueTitle = stripMathDelimiters(res.queue_title);
+      const cleanQueueTitle = res.queue_title;
       if (res.in_queue) {
         toast.show(`Added to ${cleanQueueTitle}`);
       } else {
@@ -432,7 +426,7 @@
       busy = false;
     }
     if (removed) {
-      toast.show(`Removed from ${stripMathDelimiters(listTitle)}`, {
+      toast.show(`Removed from ${listTitle}`, {
         onUndo: async () => {
           if (busy) return;
           await endpoints.catalog.addListEntry(listSlug, {
@@ -469,7 +463,7 @@
       if (destroyed || id !== artistId) return;
       await loadEntry(false);
       if (destroyed || id !== artistId) return;
-      toast.show(`Added '${stripMathDelimiters(created.title)}' to library`, {
+      toast.show(`Added '${created.title_plain || created.title}' to library`, {
         undoLabel: 'Open →',
         onUndo: () => {
           router.navigate(buildEntryReturnHref(created.id, router.pathname));
@@ -501,7 +495,7 @@
     busy = true;
     try {
       await endpoints.catalog.mergeEntry(data.detail.entry.id, canonicalId);
-      toast.show(`Merged into '${stripMathDelimiters(canonicalTitle)}'`);
+      toast.show(`Merged into '${canonicalTitle}'`);
       router.navigate(`/entries/${encodeURIComponent(canonicalId)}`, { replace: true });
       return true;
     } catch (err) {

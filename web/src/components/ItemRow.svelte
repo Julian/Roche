@@ -15,7 +15,6 @@
     formatShortDate,
     resolveItemAudioArtworkUrl,
     safeHttpHref,
-    stripMathDelimiters,
   } from '../lib/utils/format';
   import {
     dismissItem,
@@ -37,6 +36,8 @@
   interface Props {
     item: Item;
     titleHtml?: string;
+    titlePlain?: string;
+    faviconCandidates?: readonly string[];
     feedThumbnailUrl?: string | null;
     returnTo?: string;
     selected?: boolean;
@@ -59,6 +60,8 @@
   let {
     item,
     titleHtml,
+    titlePlain,
+    faviconCandidates = [],
     feedThumbnailUrl = null,
     returnTo = '/',
     selected = false,
@@ -136,13 +139,13 @@
   let effectivePrimary = $derived<'dismiss' | 'done'>(
     primaryMode === 'auto' ? (item.feed_id ? 'dismiss' : 'done') : primaryMode,
   );
-  let plainTitle = $derived(stripMathDelimiters(item.title));
-  let feedTitleText = $derived(item.feed_title ? stripMathDelimiters(item.feed_title).trim() : '');
+  let plainTitle = $derived(titlePlain ?? item.title);
+  let feedTitleText = $derived(item.feed_title?.trim() ?? '');
   let effectiveFeedThumbnailUrl = $derived(item.feed_thumbnail_url ?? feedThumbnailUrl);
   let excerptText = $derived(showExcerpt && !compact ? clampExcerpt(item.summary, 240) : '');
   let authorText = $derived.by(() => {
     if (compact) return '';
-    const raw = item.author ? stripMathDelimiters(item.author).trim() : '';
+    const raw = item.author?.trim() ?? '';
     if (!raw) return '';
     const feedNorm = feedTitleText.toLowerCase();
     if (feedNorm && raw.toLowerCase() === feedNorm) return '';
@@ -196,6 +199,7 @@
       await toggleItemQueue(
         { ...item, in_want_to_read: inQueue },
         {
+          titlePlain: plainTitle,
           onOptimistic: (next) => {
             inQueue = next;
           },
@@ -215,6 +219,7 @@
     busyTriage = true;
     try {
       await dismissItem(item, {
+        titlePlain: plainTitle,
         onRemoved: () => onTriageRemoved?.(item.id, 'dismiss'),
         onRestored: () => onTriageRestored?.(),
       });
@@ -240,6 +245,7 @@
     busyTriage = true;
     try {
       await finishItem(item, {
+        titlePlain: plainTitle,
         queueMode,
         onFinished: () => onFinished?.(item.id),
         onFinishedRankTarget: (target) => onFinishedRankTarget?.(item.id, target),
@@ -255,7 +261,7 @@
     player.playOrToggle({
       itemId: item.id,
       feedId: item.feed_id,
-      title: item.title,
+      title: plainTitle,
       titleHtml: titleHtml ?? null,
       feed: feedTitleText || null,
       audioUrl: item.audio_url,
@@ -301,7 +307,7 @@
       url: item.url,
       itemId: item.id,
       title: plainTitle,
-      channel: feedTitleText || (item.author ? stripMathDelimiters(item.author).trim() : null),
+      channel: feedTitleText || (item.author?.trim() || null),
       readProgress: item.read_progress,
       duration: item.duration,
     });
@@ -359,7 +365,7 @@
         rel={opensExternally ? 'noopener noreferrer' : undefined}
         onclick={handleVideoPrimaryClick}
       >
-        <MathTitle html={titleHtml} text={item.title} />
+        <MathTitle html={titleHtml} text={titlePlain ?? item.title} />
         {#if canCastYouTube}
           <span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>
         {:else if opensExternally}
@@ -411,10 +417,7 @@
         >
           <FeedFavicon
             title={feedTitleText}
-            siteUrl={item.feed_site_url}
-            url={item.feed_url}
-            itemUrl={item.url}
-            imageUrl={effectiveFeedThumbnailUrl}
+            candidates={faviconCandidates}
             size="sm"
           />
           <span>{feedTitleText}</span>
@@ -531,7 +534,7 @@
             videoId: youtubeVideoId,
             itemId: item.id,
             title: plainTitle,
-            channel: feedTitleText || (item.author ? stripMathDelimiters(item.author).trim() : null),
+            channel: feedTitleText || (item.author?.trim() || null),
           })}
       >
         + TV Queue

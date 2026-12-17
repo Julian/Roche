@@ -672,7 +672,7 @@ mod tests {
         // Duration totals: ep2=1200 (rem 1200), ep3=None (0), ep1=600 (rem 300), ep4=1800 (rem 1800)
         let mut q_with_rich_title = q;
         q_with_rich_title[0].title = "Ep 2 in <i>Nature</i> &amp; H<sub>2</sub>O".to_owned();
-        let resp = crate::service::AudioQueueResponse::from_items(q_with_rich_title);
+        let resp = crate::service::AudioQueueResponse::from_items(q_with_rich_title, false);
         assert_eq!(resp.total_count, 4);
         assert_eq!(resp.total_duration_secs, 3600);
         assert_eq!(resp.remaining_duration_secs, 3300);

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { RankedEntryRow } from '../lib/api/types';
-  import { entryKindLabel, stripMathDelimiters } from '../lib/utils/format';
+  import { entryKindLabel } from '../lib/utils/format';
   import CreatorLinks from './CreatorLinks.svelte';
   import MathTitle from './MathTitle.svelte';
   import ScoreMark from './ScoreMark.svelte';
@@ -11,6 +11,7 @@
     artistLinks?: Record<string, string>;
     readerItemIds?: Set<string>;
     titleHtml?: Record<string, string>;
+    titlePlain?: Record<string, string>;
     showRemove?: boolean;
     onRemove?: (entryId: string, title: string) => void;
   }
@@ -21,6 +22,7 @@
     artistLinks = {},
     readerItemIds = new Set(),
     titleHtml = {},
+    titlePlain = {},
     showRemove = false,
     onRemove,
   }: Props = $props();
@@ -47,6 +49,7 @@
       {@const prevTier = idx > 0 ? rows[idx - 1]?.tier : row.tier}
       {@const isTierBreak = rankedMode && idx > 0 && row.tier !== prevTier}
       {@const hasReader = readerItemIds.has(row.entry.id)}
+      {@const plainTitle = titlePlain[row.entry.id] ?? row.entry.title}
       <tr class:tier-break={isTierBreak}>
         <td class="rank-col">
           {#if row.is_unranked}
@@ -78,7 +81,7 @@
             <div class="work-info">
               <div class="work-title-row">
                 <a class="work-title" href={`/entries/${encodeURIComponent(row.entry.id)}`}>
-                  <MathTitle html={titleHtml[row.entry.id]} text={row.entry.title} />
+                  <MathTitle html={titleHtml[row.entry.id]} text={plainTitle} />
                 </a>
                 {#if hasReader}
                   <a
@@ -117,9 +120,9 @@
             <button
               type="button"
               class="btn btn-small btn-ghost btn-danger-quiet"
-              aria-label={`Remove ${stripMathDelimiters(row.entry.title)} from list`}
+              aria-label={`Remove ${plainTitle} from list`}
               title="Remove from list"
-              onclick={() => onRemove?.(row.entry.id, row.entry.title)}
+              onclick={() => onRemove?.(row.entry.id, plainTitle)}
             >
               ×
             </button>

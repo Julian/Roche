@@ -2,10 +2,14 @@ use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
 use chrono::{DateTime, Utc};
+use roche_core::math::strip_inline_math_delimiters;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::error::{ApiError, ProblemJson, ProblemPath};
+use super::{
+    error::{ApiError, ProblemJson, ProblemPath},
+    views::sanitize_item_detail_for_web,
+};
 use crate::{
     db::Media,
     domain::{ItemStatus, ProgressSource, ReadAtPatch},
@@ -73,6 +77,14 @@ pub(super) struct AddItemTagRequest {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct SaveItemResponse {
+    #[serde(flatten)]
+    detail: ItemDetail,
+    title_plain: String,
+}
+
+#[derive(Debug, Serialize)]
 pub(super) struct ItemMediaListResponse {
     media: Vec<Media>,
 }
@@ -81,16 +93,19 @@ pub(super) async fn items_get(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
 ) -> Result<Json<ItemDetail>, ApiError> {
-    let detail = service.items().get(&id).await?;
+    let mut detail = service.items().get(&id).await?;
+    sanitize_item_detail_for_web(&mut detail);
     Ok(Json(detail))
 }
 
 pub(super) async fn items_save(
     State(service): State<Arc<RocheService>>,
     ProblemJson(req): ProblemJson<SaveItemRequest>,
-) -> Result<(StatusCode, Json<ItemDetail>), ApiError> {
-    let detail = service.items().save(&req.url, req.title.as_deref(), &req.tags).await?;
-    Ok((StatusCode::CREATED, Json(detail)))
+) -> Result<(StatusCode, Json<SaveItemResponse>), ApiError> {
+    let mut detail = service.items().save(&req.url, req.title.as_deref(), &req.tags).await?;
+    let title_plain = strip_inline_math_delimiters(&detail.item.title);
+    sanitize_item_detail_for_web(&mut detail);
+    Ok((StatusCode::CREATED, Json(SaveItemResponse { detail, title_plain })))
 }
 
 pub(super) async fn items_update(
@@ -107,7 +122,7 @@ pub(super) async fn items_update(
             None => ReadAtPatch::Unchanged,
         },
     };
-    let detail = service
+    let mut detail = service
         .items()
         .update_with_source(
             &id,
@@ -118,6 +133,7 @@ pub(super) async fn items_update(
             req.progress_source,
         )
         .await?;
+    sanitize_item_detail_for_web(&mut detail);
     Ok(Json(detail))
 }
 
@@ -125,7 +141,8 @@ pub(super) async fn items_archive(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
 ) -> Result<Json<ItemDetail>, ApiError> {
-    let detail = service.items().archive(&id).await?;
+    let mut detail = service.items().archive(&id).await?;
+    sanitize_item_detail_for_web(&mut detail);
     Ok(Json(detail))
 }
 
@@ -144,7 +161,8 @@ pub(super) async fn items_unarchive(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
 ) -> Result<Json<ItemDetail>, ApiError> {
-    let detail = service.items().unarchive(&id).await?;
+    let mut detail = service.items().unarchive(&id).await?;
+    sanitize_item_detail_for_web(&mut detail);
     Ok(Json(detail))
 }
 
@@ -153,8 +171,9 @@ pub(super) async fn items_add_tag(
     ProblemPath(item_id): ProblemPath<String>,
     ProblemJson(req): ProblemJson<AddItemTagRequest>,
 ) -> Result<Json<ItemDetail>, ApiError> {
-    let detail =
+    let mut detail =
         service.items().add_tag(&item_id, req.tag_id.as_deref(), req.name.as_deref()).await?;
+    sanitize_item_detail_for_web(&mut detail);
     Ok(Json(detail))
 }
 

@@ -1,13 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
-  import { stripMathDelimiters } from '../lib/utils/format';
   import Icons from './Icons.svelte';
   import MediaScrubber from './MediaScrubber.svelte';
 
   let playback = $derived(smartTube.activePlayback);
-  let playbackTitle = $derived(playback ? stripMathDelimiters(playback.title) : '');
-  let playbackChannel = $derived(playback?.channel ? stripMathDelimiters(playback.channel) : '');
+  let playbackTitle = $derived(playback?.title ?? '');
+  let playbackChannel = $derived(playback?.channel ?? '');
   let isPlaying = $derived(playback?.state === 'playing' || playback?.state === 'buffering');
   let duration = $derived(playback && playback.duration > 0 ? playback.duration : 0);
   let resetKey = $derived(`${playback?.videoId ?? ''}:${playback?.deviceId ?? ''}`);
