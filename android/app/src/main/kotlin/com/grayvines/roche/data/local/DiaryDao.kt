@@ -490,14 +490,26 @@ interface DiaryDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertConsumptionLogIgnore(log: ConsumptionLogEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertConsumptionLogsIgnoreBatch(logs: List<ConsumptionLogEntity>): List<Long>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertConsumptionLog(log: ConsumptionLogEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConsumptionLogs(logs: List<ConsumptionLogEntity>)
 
     @Query("UPDATE consumption_log SET isLocalDirty = 0 WHERE id = :id AND hlc = :expectedHlc")
     suspend fun clearLogDirtyIfSameHlc(id: String, expectedHlc: String)
 
+    @Query("UPDATE consumption_log SET isLocalDirty = 0 WHERE isLocalDirty = 1 AND id IN (:ids)")
+    suspend fun clearLogsDirtyByIds(ids: List<String>)
+
     @Query("DELETE FROM consumption_log WHERE id = :id")
     suspend fun deleteConsumptionLogById(id: String)
+
+    @Query("DELETE FROM consumption_log WHERE id IN (:ids)")
+    suspend fun deleteConsumptionLogsByIds(ids: List<String>)
 
     @Query("UPDATE consumption_log SET entryId = :canonicalId WHERE entryId = :dupId")
     suspend fun repointConsumptionLogsToEntry(dupId: String, canonicalId: String)
@@ -557,6 +569,9 @@ interface DiaryDao {
     @Query("SELECT * FROM comparisons WHERE id = :id LIMIT 1")
     suspend fun getComparisonById(id: String): ComparisonEntity?
 
+    @Query("SELECT * FROM comparisons WHERE id IN (:ids)")
+    suspend fun getComparisonsByIds(ids: List<String>): List<ComparisonEntity>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertComparisonIgnore(comparison: ComparisonEntity)
 
@@ -565,6 +580,9 @@ interface DiaryDao {
 
     @Query("UPDATE comparisons SET isLocalDirty = 0 WHERE id = :id AND hlc = :expectedHlc")
     suspend fun clearComparisonDirtyIfSameHlc(id: String, expectedHlc: String)
+
+    @Query("UPDATE comparisons SET isLocalDirty = 0 WHERE isLocalDirty = 1 AND id IN (:ids)")
+    suspend fun clearComparisonsDirtyByIds(ids: List<String>)
 
     @Query("DELETE FROM comparisons WHERE id = :id") suspend fun deleteComparisonById(id: String)
 }

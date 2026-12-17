@@ -2,12 +2,15 @@ package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
 import com.grayvines.roche.data.local.BoardEntity
+import com.grayvines.roche.data.local.BoardItemStateEntity
+import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.CollectionEntryKeyRow
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.FeedSourceEntity
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.SQLITE_DELETE_CHUNK_SIZE
+import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.entryHasCatalogHistory
 import com.grayvines.roche.data.local.isDynamic
 import uniffi.roche_core_ffi.FfiPollTelemetrySnapshot
@@ -24,7 +27,13 @@ internal data class SentFeedSourceVersion(
     val lastPolledAt: String,
     val lastError: String,
     val consecutiveFailures: Int,
-)
+) {
+    fun matches(row: FeedSourceEntity): Boolean =
+        row.hlc == hlc &&
+            row.lastPolledAt.orEmpty() == lastPolledAt &&
+            row.lastError.orEmpty() == lastError &&
+            row.consecutiveFailures == consecutiveFailures
+}
 
 internal data class SentBoardVersion(
     val hlc: String,
@@ -32,7 +41,14 @@ internal data class SentBoardVersion(
     val lastPolledAt: String,
     val lastError: String = "",
     val consecutiveFailures: Int = 0,
-)
+) {
+    fun matches(row: BoardEntity): Boolean =
+        row.hlc == hlc &&
+            row.snapshotHlc == snapshotHlc &&
+            row.lastPolledAt.orEmpty() == lastPolledAt &&
+            row.lastError.orEmpty() == lastError &&
+            row.consecutiveFailures == consecutiveFailures
+}
 
 internal fun FeedSourceEntity.toSentVersion(): SentFeedSourceVersion =
     SentFeedSourceVersion(
@@ -474,133 +490,237 @@ internal suspend fun acknowledgeSentAndDeferredRows(
     dao: RocheDao,
     sentBatch: TrackedOutgoingSyncBatch,
 ) {
-    clearSentEntityAndGraphDirtyRows(dao, sentBatch)
-    clearSentBoardDirtyRows(dao, sentBatch)
-    clearSkippedLocalOnlyRows(dao, sentBatch.skippedLocalOnly)
+    val skipped = sentBatch.skippedLocalOnly
+    batchClearEntriesDirty(dao, mergeAckMaps(sentBatch.sentEntryHlcById, skipped.entryHlcById))
+    batchClearEntryStatesDirty(dao, mergeAckMaps(sentBatch.sentStateHlcById, skipped.stateHlcById))
+    batchClearFeedSourcesDirty(
+        dao,
+        mergeAckMaps(sentBatch.sentFeedSourceVersionById, skipped.feedSourceVersionById),
+    )
+    batchClearMembershipsDirty(
+        dao,
+        mergeAckMaps(sentBatch.sentMembershipHlcByKey, skipped.membershipHlcByKey),
+    )
+    batchClearGeneratorsDirty(
+        dao,
+        mergeAckMaps(sentBatch.sentGeneratorHlcById, skipped.generatorHlcById),
+    )
+    batchClearLogsDirty(dao, mergeAckMaps(sentBatch.sentLogHlcById, skipped.logHlcById))
+    batchClearComparisonsDirty(
+        dao,
+        mergeAckMaps(sentBatch.sentComparisonHlcById, skipped.comparisonHlcById),
+    )
+    batchClearTombstonesDirty(
+        dao,
+        mergeAckMaps(sentBatch.sentTombstoneHlcByKey, skipped.tombstoneHlcByKey),
+    )
+    batchClearBoardsDirty(
+        dao = dao,
+        expectedVersionById =
+            mergeAckMaps(sentBatch.sentBoardVersionById, skipped.boardVersionById),
+        expectedSnapshotHlcById =
+            mergeAckMaps(sentBatch.sentBoardSnapshotHlcById, skipped.boardSnapshotHlcById),
+    )
+    batchClearBoardItemStatesDirty(
+        dao,
+        mergeAckMaps(sentBatch.sentBoardItemStateHlcByKey, skipped.boardItemStateHlcByKey),
+    )
     markDeferredOverflowDirty(dao, sentBatch)
 }
 
-private suspend fun clearSentEntityAndGraphDirtyRows(
-    dao: RocheDao,
-    sentBatch: TrackedOutgoingSyncBatch,
+private fun <K, V> mergeAckMaps(primary: Map<K, V>, secondary: Map<K, V>): Map<K, V> =
+    when {
+        secondary.isEmpty() -> primary
+        primary.isEmpty() -> secondary
+        else ->
+            HashMap<K, V>(primary.size + secondary.size).apply {
+                putAll(primary)
+                putAll(secondary)
+            }
+    }
+
+private suspend fun <T, V> batchClearByIdCas(
+    expectedById: Map<String, V>,
+    fetchChunk: suspend (List<String>) -> List<T>,
+    clearChunk: suspend (List<String>) -> Unit,
+    idOf: (T) -> String,
+    matches: (T, V) -> Boolean,
 ) {
-    for ((id, hlc) in sentBatch.sentEntryHlcById) {
-        dao.clearEntryDirtyIfSameHlc(id, hlc)
-    }
-    for ((id, hlc) in sentBatch.sentStateHlcById) {
-        dao.clearEntryStateDirtyIfSameHlc(id, hlc)
-    }
-    for ((id, version) in sentBatch.sentFeedSourceVersionById) {
-        dao.clearFeedSourceDirtyIfSameHlc(
-            id = id,
-            expectedHlc = version.hlc,
-            expectedLastPolledAt = version.lastPolledAt,
-            expectedLastError = version.lastError,
-            expectedConsecutiveFailures = version.consecutiveFailures,
-        )
-    }
-    for ((key, hlc) in sentBatch.sentMembershipHlcByKey) {
-        dao.clearMemberDirtyIfSameHlc(key.first, key.second, hlc)
-    }
-    for ((colId, hlc) in sentBatch.sentGeneratorHlcById) {
-        dao.clearGeneratorDirtyIfSameHlc(colId, hlc)
-    }
-    for ((id, hlc) in sentBatch.sentLogHlcById) {
-        dao.clearLogDirtyIfSameHlc(id, hlc)
-    }
-    for ((id, hlc) in sentBatch.sentComparisonHlcById) {
-        dao.clearComparisonDirtyIfSameHlc(id, hlc)
-    }
-    for ((key, hlc) in sentBatch.sentTombstoneHlcByKey) {
-        dao.clearTombstoneDirtyIfSameHlc(key.first, key.second, hlc)
+    if (expectedById.isEmpty()) return
+    for (chunk in expectedById.keys.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        val matchingIds =
+            fetchChunk(chunk).mapNotNull { row ->
+                val id = idOf(row)
+                val expected = expectedById[id]
+                id.takeIf { expected != null && matches(row, expected) }
+            }
+        if (matchingIds.isNotEmpty()) {
+            clearChunk(matchingIds)
+        }
     }
 }
 
-private suspend fun clearSentBoardDirtyRows(
+private suspend fun batchClearEntriesDirty(
     dao: RocheDao,
-    sentBatch: TrackedOutgoingSyncBatch,
+    expectedHlcById: Map<String, String>,
+) =
+    batchClearByIdCas(
+        expectedById = expectedHlcById,
+        fetchChunk = dao::getEntriesByIds,
+        clearChunk = dao::clearEntriesDirtyByIds,
+        idOf = { it.id },
+        matches = { row, hlc -> row.isLocalDirty && row.hlc == hlc },
+    )
+
+private suspend fun batchClearEntryStatesDirty(
+    dao: RocheDao,
+    expectedHlcById: Map<String, String>,
+) =
+    batchClearByIdCas(
+        expectedById = expectedHlcById,
+        fetchChunk = dao::getEntryStatesByIds,
+        clearChunk = dao::clearEntryStatesDirtyByIds,
+        idOf = { it.entryId },
+        matches = { row, hlc -> row.isLocalDirty && row.hlc == hlc },
+    )
+
+private suspend fun batchClearFeedSourcesDirty(
+    dao: RocheDao,
+    expectedById: Map<String, SentFeedSourceVersion>,
+) =
+    batchClearByIdCas(
+        expectedById = expectedById,
+        fetchChunk = dao::getFeedSourcesByIds,
+        clearChunk = dao::clearFeedSourcesDirtyByIds,
+        idOf = { it.collectionId },
+        matches = { row, version -> row.isLocalDirty && version.matches(row) },
+    )
+
+private suspend fun batchClearMembershipsDirty(
+    dao: RocheDao,
+    expectedHlcByKey: Map<Pair<String, String>, String>,
 ) {
-    for ((boardId, version) in sentBatch.sentBoardVersionById) {
-        dao.clearBoardDirtyIfSameHlc(
-            id = boardId,
-            expectedHlc = version.hlc,
-            expectedSnapshotHlc = version.snapshotHlc,
-            expectedLastPolledAt = version.lastPolledAt,
-            expectedLastError = version.lastError,
-            expectedConsecutiveFailures = version.consecutiveFailures,
-        )
+    if (expectedHlcByKey.isEmpty()) return
+    val entryIds = expectedHlcByKey.keys.map { it.second }.distinct()
+    val toUpdate = ArrayList<CollectionEntryEntity>()
+    for (chunk in entryIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        for (row in dao.getMembershipsByEntryIds(chunk)) {
+            val expectedHlc = expectedHlcByKey[row.collectionId to row.entryId]
+            if (row.isLocalDirty && expectedHlc != null && row.hlc == expectedHlc) {
+                toUpdate.add(row.copy(isLocalDirty = false))
+            }
+        }
     }
-    for ((boardId, snapshotHlc) in sentBatch.sentBoardSnapshotHlcById) {
-        dao.clearBoardSnapshotDirtyIfSameHlc(boardId, snapshotHlc)
-    }
-    for ((key, hlc) in sentBatch.sentBoardItemStateHlcByKey) {
-        dao.clearBoardItemStateDirtyIfSameHlc(key.first, key.second, hlc)
+    for (chunk in toUpdate.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        dao.updateCollectionEntries(chunk)
     }
 }
 
-private suspend fun clearSkippedLocalOnlyRows(
+private suspend fun batchClearGeneratorsDirty(
     dao: RocheDao,
-    skipped: SkippedLocalOnlyDirtyRows,
+    expectedHlcById: Map<String, String>,
+) =
+    batchClearByIdCas(
+        expectedById = expectedHlcById,
+        fetchChunk = dao::getCollectionGeneratorsByIds,
+        clearChunk = dao::clearGeneratorsDirtyByIds,
+        idOf = { it.collectionId },
+        matches = { row, hlc -> row.isLocalDirty && row.hlc == hlc },
+    )
+
+private suspend fun batchClearLogsDirty(
+    dao: RocheDao,
+    expectedHlcById: Map<String, String>,
+) =
+    batchClearByIdCas(
+        expectedById = expectedHlcById,
+        fetchChunk = dao::getConsumptionLogsByIds,
+        clearChunk = dao::clearLogsDirtyByIds,
+        idOf = { it.id },
+        matches = { row, hlc -> row.isLocalDirty && row.hlc == hlc },
+    )
+
+private suspend fun batchClearComparisonsDirty(
+    dao: RocheDao,
+    expectedHlcById: Map<String, String>,
+) =
+    batchClearByIdCas(
+        expectedById = expectedHlcById,
+        fetchChunk = dao::getComparisonsByIds,
+        clearChunk = dao::clearComparisonsDirtyByIds,
+        idOf = { it.id },
+        matches = { row, hlc -> row.isLocalDirty && row.hlc == hlc },
+    )
+
+private suspend fun batchClearTombstonesDirty(
+    dao: RocheDao,
+    expectedHlcByKey: Map<Pair<String, String>, String>,
 ) {
-    clearSkippedLocalOnlyEntriesAndGraph(dao, skipped)
-    clearSkippedLocalOnlyBoards(dao, skipped)
+    if (expectedHlcByKey.isEmpty()) return
+    val toUpdate = ArrayList<TombstoneEntity>()
+    for (row in dao.getDirtyTombstones()) {
+        val expectedHlc = expectedHlcByKey[row.entityType to row.naturalKey]
+        if (row.isLocalDirty && expectedHlc != null && row.hlc == expectedHlc) {
+            toUpdate.add(row.copy(isLocalDirty = false))
+        }
+    }
+    for (chunk in toUpdate.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        dao.upsertTombstones(chunk)
+    }
 }
 
-private suspend fun clearSkippedLocalOnlyEntriesAndGraph(
+private suspend fun batchClearBoardsDirty(
     dao: RocheDao,
-    skipped: SkippedLocalOnlyDirtyRows,
+    expectedVersionById: Map<String, SentBoardVersion>,
+    expectedSnapshotHlcById: Map<String, String>,
 ) {
-    for ((id, hlc) in skipped.entryHlcById) {
-        dao.clearEntryDirtyIfSameHlc(id, hlc)
-    }
-    for ((id, hlc) in skipped.stateHlcById) {
-        dao.clearEntryStateDirtyIfSameHlc(id, hlc)
-    }
-    for ((id, version) in skipped.feedSourceVersionById) {
-        dao.clearFeedSourceDirtyIfSameHlc(
-            id = id,
-            expectedHlc = version.hlc,
-            expectedLastPolledAt = version.lastPolledAt,
-            expectedLastError = version.lastError,
-            expectedConsecutiveFailures = version.consecutiveFailures,
-        )
-    }
-    for ((key, hlc) in skipped.membershipHlcByKey) {
-        dao.clearMemberDirtyIfSameHlc(key.first, key.second, hlc)
-    }
-    for ((colId, hlc) in skipped.generatorHlcById) {
-        dao.clearGeneratorDirtyIfSameHlc(colId, hlc)
-    }
-    for ((id, hlc) in skipped.logHlcById) {
-        dao.clearLogDirtyIfSameHlc(id, hlc)
-    }
-    for ((id, hlc) in skipped.comparisonHlcById) {
-        dao.clearComparisonDirtyIfSameHlc(id, hlc)
-    }
-    for ((key, hlc) in skipped.tombstoneHlcByKey) {
-        dao.clearTombstoneDirtyIfSameHlc(key.first, key.second, hlc)
+    val allBoardIds = (expectedVersionById.keys + expectedSnapshotHlcById.keys).distinct()
+    if (allBoardIds.isEmpty()) return
+    for (chunk in allBoardIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        clearBoardsDirtyChunk(dao, chunk, expectedVersionById, expectedSnapshotHlcById)
     }
 }
 
-private suspend fun clearSkippedLocalOnlyBoards(
+private suspend fun clearBoardsDirtyChunk(
     dao: RocheDao,
-    skipped: SkippedLocalOnlyDirtyRows,
+    chunk: List<String>,
+    expectedVersionById: Map<String, SentBoardVersion>,
+    expectedSnapshotHlcById: Map<String, String>,
 ) {
-    for ((boardId, version) in skipped.boardVersionById) {
-        dao.clearBoardDirtyIfSameHlc(
-            id = boardId,
-            expectedHlc = version.hlc,
-            expectedSnapshotHlc = version.snapshotHlc,
-            expectedLastPolledAt = version.lastPolledAt,
-            expectedLastError = version.lastError,
-            expectedConsecutiveFailures = version.consecutiveFailures,
-        )
+    val rows = dao.getBoardsByIds(chunk)
+    val dirtyIds = rows.mapNotNull { row ->
+        row.id.takeIf { row.isLocalDirty && expectedVersionById[row.id]?.matches(row) == true }
     }
-    for ((boardId, snapshotHlc) in skipped.boardSnapshotHlcById) {
-        dao.clearBoardSnapshotDirtyIfSameHlc(boardId, snapshotHlc)
+    val snapshotIds = rows.mapNotNull { row ->
+        row.id.takeIf {
+            row.isSnapshotDirty && expectedSnapshotHlcById[row.id] == row.snapshotHlc
+        }
     }
-    for ((key, hlc) in skipped.boardItemStateHlcByKey) {
-        dao.clearBoardItemStateDirtyIfSameHlc(key.first, key.second, hlc)
+    if (dirtyIds.isNotEmpty()) {
+        dao.clearBoardsDirtyByIds(dirtyIds)
+    }
+    if (snapshotIds.isNotEmpty()) {
+        dao.clearBoardSnapshotsDirtyByIds(snapshotIds)
+    }
+}
+
+private suspend fun batchClearBoardItemStatesDirty(
+    dao: RocheDao,
+    expectedHlcByKey: Map<Pair<String, String>, String>,
+) {
+    if (expectedHlcByKey.isEmpty()) return
+    val boardIds = expectedHlcByKey.keys.map { it.first }.distinct()
+    val toUpdate = ArrayList<BoardItemStateEntity>()
+    for (chunk in boardIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        for (row in dao.getBoardItemStatesByBoardIds(chunk)) {
+            val expectedHlc = expectedHlcByKey[row.boardId to row.externalId]
+            if (row.isLocalDirty && expectedHlc != null && row.hlc == expectedHlc) {
+                toUpdate.add(row.copy(isLocalDirty = false))
+            }
+        }
+    }
+    for (chunk in toUpdate.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        dao.updateBoardItemStates(chunk)
     }
 }
 

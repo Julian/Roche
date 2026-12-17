@@ -69,7 +69,6 @@ private const val MAX_SYNC_BOARD_ITEM_STATES = 8_000
 private const val ENTRY_JSON_BASE_BYTES = 512
 private const val BOARD_ITEM_JSON_BASE_BYTES = 256
 private const val UTF8_JSON_ESCAPE_FACTOR = 2
-private const val SQLITE_CONTENT_CHUNK_SIZE = 500
 
 internal data class PeerSyncRequestConfig(
     val peerId: String,
@@ -111,7 +110,22 @@ internal data class TrackedOutgoingSyncBatch(
     val markDeferredRowsDirty: Boolean = false,
 ) {
     val sentEntryIds: Set<String>
-        get() = sentEntryHlcById.keys
+        get() =
+            if (request.entries.isNotEmpty()) {
+                request.entries.mapTo(LinkedHashSet(request.entries.size)) { it.id }
+            } else {
+                sentEntryHlcById.keys
+            }
+
+    val sentBoardSnapshotIds: Set<String>
+        get() =
+            if (request.boards.isNotEmpty()) {
+                request.boards
+                    .filter { !it.snapshotItems.isNullOrEmpty() }
+                    .mapTo(LinkedHashSet()) { it.id }
+            } else {
+                sentBoardSnapshotHlcById.keys
+            }
 }
 
 private data class OutgoingGraphSnapshot(
@@ -506,7 +520,7 @@ private suspend fun loadEntryContentsByIds(
     val fetchIds = entryIds.filter { it !in unsyncedFeedIds }
     if (fetchIds.isEmpty()) return emptyMap()
     val result = HashMap<String, EntryContentEntity>(fetchIds.size)
-    for (chunk in fetchIds.chunked(SQLITE_CONTENT_CHUNK_SIZE)) {
+    for (chunk in fetchIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         for (row in dao.getEntryContentsByIds(chunk)) {
             result[row.entryId] = row
         }
@@ -772,7 +786,7 @@ private suspend fun loadFullCleanMemberships(
     }
     val clean = ArrayList<CollectionEntryEntity>()
     var hitCap = false
-    for (chunk in loadedEntryIds.chunked(SQLITE_CONTENT_CHUNK_SIZE)) {
+    for (chunk in loadedEntryIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         val left = remaining - clean.size
         if (left <= 0) {
             hitCap = true
@@ -807,7 +821,7 @@ private suspend fun loadFullCleanLogs(
     }
     val clean = ArrayList<ConsumptionLogEntity>()
     var hitCap = false
-    for (chunk in loadedEntryIds.chunked(SQLITE_CONTENT_CHUNK_SIZE)) {
+    for (chunk in loadedEntryIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         val left = remaining - clean.size
         if (left <= 0) {
             hitCap = true
@@ -902,7 +916,7 @@ private suspend fun fetchMissingEntriesInto(
     maxTotal: Int = Int.MAX_VALUE,
 ) {
     val missing = ids.filter { it !in byId }
-    for (chunk in missing.chunked(SQLITE_CONTENT_CHUNK_SIZE)) {
+    for (chunk in missing.chunked(SYNC_BIND_CHUNK_SIZE)) {
         if (byId.size >= maxTotal) break
         for (entry in dao.getEntriesByIds(chunk)) {
             if (byId.size >= maxTotal) break
@@ -974,7 +988,7 @@ private suspend fun loadDeltaBoardItemsByBoardId(
     val dirtySnapshotBoardIds = dirtyBoards.filter { it.isSnapshotDirty }.map { it.id }
     if (dirtySnapshotBoardIds.isEmpty()) return emptyMap()
     return dirtySnapshotBoardIds
-        .chunked(SQLITE_CONTENT_CHUNK_SIZE)
+        .chunked(SYNC_BIND_CHUNK_SIZE)
         .flatMap { dao.getBoardItemsByBoardIds(it) }
         .groupBy { it.boardId }
 }
@@ -997,7 +1011,7 @@ private suspend fun loadEntryIdsInUnsyncedFeeds(
 ): Set<String> {
     if (unsyncedFeedIds.isEmpty()) return emptySet()
     val result = HashSet<String>()
-    for (chunk in unsyncedFeedIds.chunked(SQLITE_CONTENT_CHUNK_SIZE)) {
+    for (chunk in unsyncedFeedIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         for (mem in dao.getMembershipsByColIds(chunk)) {
             result.add(mem.entryId)
         }
@@ -1033,7 +1047,7 @@ private suspend fun loadDeltaEntries(
         byId[entry.id] = entry
     }
     val missingIds = candidateEntryIds.filter { it !in byId }
-    for (chunk in missingIds.chunked(SQLITE_CONTENT_CHUNK_SIZE)) {
+    for (chunk in missingIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         for (entry in dao.getEntriesByIds(chunk)) {
             byId[entry.id] = entry
         }
@@ -1053,7 +1067,7 @@ private suspend fun loadDeltaStatesById(
         byId[state.entryId] = state
     }
     val missingIds = candidateEntryIds.filter { it !in byId }
-    for (chunk in missingIds.chunked(SQLITE_CONTENT_CHUNK_SIZE)) {
+    for (chunk in missingIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         for (state in dao.getEntryStatesByIds(chunk)) {
             byId[state.entryId] = state
         }
@@ -1067,7 +1081,7 @@ private suspend fun loadDeltaIdentsByEntryId(
 ): Map<String, List<EntryIdentifierDto>> {
     if (candidateEntryIds.isEmpty()) return emptyMap()
     val result = HashMap<String, MutableList<EntryIdentifierDto>>()
-    for (chunk in candidateEntryIds.chunked(SQLITE_CONTENT_CHUNK_SIZE)) {
+    for (chunk in candidateEntryIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         for (ident in dao.getEntryIdentsByEntryIds(chunk)) {
             result
                 .getOrPut(ident.entryId) { ArrayList() }
@@ -1693,37 +1707,80 @@ private data class WireBoardBatchInputs(
     val deferredSnapshotIds: MutableSet<String>,
 )
 
+private data class BoardSnapshotSelection(
+    val wireItems: List<SyncBoardItemDto>?,
+    val bytesUsed: Int,
+    val attached: Boolean,
+    val ackSnapshot: Boolean,
+    val deferred: Boolean,
+)
+
+private fun selectBoardWireSnapshot(
+    board: BoardEntity,
+    inputs: WireBoardBatchInputs,
+    usedSnapshotBytes: Int,
+    attachedAnySnapshot: Boolean,
+): BoardSnapshotSelection {
+    val rawItems = inputs.snap.boardItemsByBoardId[board.id].orEmpty()
+    val wantsSnapshot = shouldAttachBoardSnapshot(board, rawItems, inputs.config.isInitialFullSync)
+    val isQuarantined = board.id in inputs.config.quarantinedBoardSnapshotIds
+    if (!wantsSnapshot || isQuarantined) {
+        return BoardSnapshotSelection(
+            wireItems = null,
+            bytesUsed = 0,
+            attached = false,
+            ackSnapshot = false,
+            deferred = false,
+        )
+    }
+    val syncableItems =
+        rawItems.filter { isSyncablePublicUrl(it.url.trim()) }.take(inputs.maxSnapshotItems)
+    val snapshotBytes = estimateBoardSnapshotBytes(syncableItems)
+    val fitsBudget =
+        usedSnapshotBytes + snapshotBytes <= inputs.remainingSnapshotBudget ||
+            !inputs.hasEntries && !attachedAnySnapshot
+    return if (fitsBudget) {
+        BoardSnapshotSelection(
+            wireItems = syncableItems.map(::toSyncBoardItemDto),
+            bytesUsed = snapshotBytes,
+            attached = true,
+            ackSnapshot = board.isSnapshotDirty,
+            deferred = false,
+        )
+    } else {
+        BoardSnapshotSelection(
+            wireItems = null,
+            bytesUsed = 0,
+            attached = false,
+            ackSnapshot = false,
+            deferred = true,
+        )
+    }
+}
+
 private fun buildWireBoardBatch(inputs: WireBoardBatchInputs): PreparedOutgoingWireBoards {
-    val isInitial = inputs.config.isInitialFullSync
     var usedSnapshotBytes = 0
     var attachedAnySnapshot = false
     val wireBoards = ArrayList<SyncBoardDto>(inputs.boards.size)
     val sentVersions = LinkedHashMap<String, SentBoardVersion>(inputs.boards.size)
     val sentSnapshotHlcs = LinkedHashMap<String, String>()
     for (board in inputs.boards) {
-        val rawItems = inputs.snap.boardItemsByBoardId[board.id].orEmpty()
-        val syncableItems =
-            rawItems.filter { isSyncablePublicUrl(it.url.trim()) }.take(inputs.maxSnapshotItems)
-        val wantsSnapshot = shouldAttachBoardSnapshot(board, rawItems, isInitial)
-        val isQuarantined = board.id in inputs.config.quarantinedBoardSnapshotIds
-        val snapshotBytes = if (wantsSnapshot) estimateBoardSnapshotBytes(syncableItems) else 0
-        val fitsBudget =
-            usedSnapshotBytes + snapshotBytes <= inputs.remainingSnapshotBudget ||
-                !inputs.hasEntries && !attachedAnySnapshot
-        val wireSnapshotItems =
-            if (wantsSnapshot && !isQuarantined && fitsBudget) {
-                usedSnapshotBytes += snapshotBytes
-                attachedAnySnapshot = true
-                sentSnapshotHlcs[board.id] = board.snapshotHlc
-                syncableItems.map(::toSyncBoardItemDto)
-            } else {
-                if (wantsSnapshot && !isQuarantined) {
-                    inputs.deferredSnapshotIds.add(board.id)
-                }
-                null
-            }
-        sentVersions[board.id] = board.toSentVersion()
-        wireBoards.add(toSyncBoardDto(board, wireSnapshotItems))
+        val selection =
+            selectBoardWireSnapshot(board, inputs, usedSnapshotBytes, attachedAnySnapshot)
+        if (selection.attached) {
+            usedSnapshotBytes += selection.bytesUsed
+            attachedAnySnapshot = true
+        }
+        if (selection.ackSnapshot) {
+            sentSnapshotHlcs[board.id] = board.snapshotHlc
+        }
+        if (selection.deferred) {
+            inputs.deferredSnapshotIds.add(board.id)
+        }
+        if (board.isLocalDirty) {
+            sentVersions[board.id] = board.toSentVersion()
+        }
+        wireBoards.add(toSyncBoardDto(board, selection.wireItems))
     }
     return PreparedOutgoingWireBoards(
         wireBoards = wireBoards,
@@ -1778,9 +1835,10 @@ private fun selectOutgoingBoardStates(
     val sent = sorted.take(MAX_SYNC_BOARD_ITEM_STATES)
     sorted.drop(MAX_SYNC_BOARD_ITEM_STATES).mapTo(deferredKeys) { it.boardId to it.externalId }
     val wireStates = sent.map(::toSyncBoardItemStateDto)
-    val sentStateHlcs = sent.associate { state ->
-        Pair(state.boardId, state.externalId) to state.hlc
-    }
+    val sentStateHlcs =
+        sent
+            .filter { it.isLocalDirty }
+            .associate { state -> Pair(state.boardId, state.externalId) to state.hlc }
     return SelectedBoardStates(wireStates, sentStateHlcs, skippedDirty, deferredKeys)
 }
 
@@ -1879,27 +1937,31 @@ private fun assembleTrackedBatch(
     val wireStateIds = part.wireEntries.filter { it.state != null }.mapTo(HashSet()) { it.id }
     return TrackedOutgoingSyncBatch(
         request = request,
-        sentEntryHlcById = part.budgetEntries.associate { it.id to it.hlc },
+        sentEntryHlcById =
+            part.budgetEntries.filter { it.isLocalDirty }.associate { it.id to it.hlc },
         sentStateHlcById =
-            part.budgetEntries
-                .filter { it.id in wireStateIds }
-                .mapNotNull { e -> snap.statesById[e.id]?.let { e.id to it.hlc } }
-                .toMap(),
+            collectSentDirtyStateHlcs(part.budgetEntries, wireStateIds, snap.statesById),
         sentFeedSourceVersionById =
-            part.budgetEntries
-                .filter { it.id !in slices.unsyncedFeedIds }
-                .mapNotNull { e -> snap.feedSourcesById[e.id]?.let { e.id to it.toSentVersion() } }
-                .toMap(),
+            collectSentDirtyFeedVersions(
+                part.budgetEntries,
+                slices.unsyncedFeedIds,
+                snap.feedSourcesById,
+            ),
         sentMembershipHlcByKey =
-            filtered.memberships.associate { Pair(it.collectionId, it.entryId) to it.hlc },
-        sentGeneratorHlcById = filtered.generators.associate { it.collectionId to it.hlc },
-        sentLogHlcById = filtered.logs.associate { it.id to it.hlc },
+            filtered.memberships
+                .filter { it.isLocalDirty }
+                .associate { Pair(it.collectionId, it.entryId) to it.hlc },
+        sentGeneratorHlcById =
+            filtered.generators.filter { it.isLocalDirty }.associate { it.collectionId to it.hlc },
+        sentLogHlcById = filtered.logs.filter { it.isLocalDirty }.associate { it.id to it.hlc },
         sentComparisonHlcById =
             filtered.comparisons
-                .filter { it.id in sentComparisonIds }
+                .filter { it.isLocalDirty && it.id in sentComparisonIds }
                 .associate { it.id to it.hlc },
         sentTombstoneHlcByKey =
-            slices.sentTombstones.associate { Pair(it.entityType, it.naturalKey) to it.hlc },
+            slices.sentTombstones
+                .filter { it.isLocalDirty }
+                .associate { Pair(it.entityType, it.naturalKey) to it.hlc },
         sentBoardVersionById = boardSlice.sentBoardVersionById,
         sentBoardSnapshotHlcById = boardSlice.sentBoardSnapshotHlcById,
         sentBoardItemStateHlcByKey = boardSlice.sentBoardItemStateHlcByKey,
@@ -1912,6 +1974,32 @@ private fun assembleTrackedBatch(
         markDeferredRowsDirty = config.isInitialFullSync,
     )
 }
+
+private fun collectSentDirtyStateHlcs(
+    budgetEntries: List<EntryEntity>,
+    wireStateIds: Set<String>,
+    statesById: Map<String, EntryStateEntity>,
+): Map<String, String> =
+    budgetEntries
+        .filter { it.id in wireStateIds }
+        .mapNotNull { entry ->
+            statesById[entry.id]?.takeIf { it.isLocalDirty }?.let { entry.id to it.hlc }
+        }
+        .toMap()
+
+private fun collectSentDirtyFeedVersions(
+    budgetEntries: List<EntryEntity>,
+    unsyncedFeedIds: Set<String>,
+    feedSourcesById: Map<String, FeedSourceEntity>,
+): Map<String, SentFeedSourceVersion> =
+    budgetEntries
+        .filter { it.id !in unsyncedFeedIds }
+        .mapNotNull { entry ->
+            feedSourcesById[entry.id]
+                ?.takeIf { it.isLocalDirty }
+                ?.let { entry.id to it.toSentVersion() }
+        }
+        .toMap()
 
 private fun buildPeerSyncRequestDto(
     config: PeerSyncRequestConfig,

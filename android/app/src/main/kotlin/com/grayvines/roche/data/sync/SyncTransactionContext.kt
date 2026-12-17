@@ -1,11 +1,16 @@
 package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.resolveOrSynthesizeHlc
+import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.CollectionSpecEntity
+import com.grayvines.roche.data.local.EntryContentEntity
+import com.grayvines.roche.data.local.EntryEntity
+import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedSourceEntity
 import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.PersistedHlcClock
@@ -16,8 +21,9 @@ import uniffi.roche_core_ffi.FfiPollTelemetrySnapshot
 import uniffi.roche_core_ffi.crdtResolveMergedPollTelemetry
 import uniffi.roche_core_ffi.crdtTombstoneBeatsRecord
 
-private const val KNOWN_ID_BIND_CHUNK_SIZE = 450
-private const val MAX_MERGE_REDIRECT_HOPS = 16
+internal const val SYNC_BIND_CHUNK_SIZE = 450
+internal const val MAX_MERGE_REDIRECT_HOPS = 16
+private const val SQLITE_IGNORE_ROW_ID = -1L
 
 /**
  * Per-transaction shared cache and helper context for incoming peer-sync reconciliation.
@@ -34,6 +40,7 @@ internal class SyncTransactionContext(
     val nowMs: Long,
 ) {
     private var tombstonesByType: MutableMap<String, MutableMap<String, TombstoneEntity>>? = null
+    private val pendingTombstoneUpserts = LinkedHashMap<Pair<String, String>, TombstoneEntity>()
     private var feedsById: MutableMap<String, FeedSourceEntity>? = null
     private var feedIdByCanonUrl: MutableMap<String, String>? = null
     private var specsById: MutableMap<String, CollectionSpecEntity>? = null
@@ -67,11 +74,23 @@ internal class SyncTransactionContext(
                 hlc = hlc,
                 isLocalDirty = false,
             )
-        dao.upsertTombstone(entity)
-        map[naturalKey] = entity
+        if (current != entity) {
+            map[naturalKey] = entity
+            pendingTombstoneUpserts[entityType.lowercase(Locale.ROOT) to naturalKey] = entity
+        }
+    }
+
+    suspend fun flushPendingTombstones() {
+        if (pendingTombstoneUpserts.isEmpty()) return
+        val rows = pendingTombstoneUpserts.values.toList()
+        pendingTombstoneUpserts.clear()
+        for (chunk in rows.chunked(SYNC_BIND_CHUNK_SIZE)) {
+            dao.upsertTombstones(chunk)
+        }
     }
 
     suspend fun deleteTombstone(entityType: String, naturalKey: String) {
+        pendingTombstoneUpserts.remove(entityType.lowercase(Locale.ROOT) to naturalKey)
         dao.deleteTombstone(entityType, naturalKey)
         tombstonesByType?.get(entityType.lowercase(Locale.ROOT))?.remove(naturalKey)
     }
@@ -251,7 +270,7 @@ internal class SyncTransactionContext(
                 .filter { it.isNotEmpty() && it !in verifiedKnownIds && it !in verifiedMissingIds }
                 .distinct()
                 .toList()
-        for (chunk in toQuery.chunked(KNOWN_ID_BIND_CHUNK_SIZE)) {
+        for (chunk in toQuery.chunked(SYNC_BIND_CHUNK_SIZE)) {
             val found = dao.getExistingEntryIdsIn(chunk).toHashSet()
             verifiedKnownIds.addAll(found)
             for (id in chunk) {
@@ -373,4 +392,255 @@ internal fun sameOptionalTimestamp(a: String?, b: String?): Boolean {
     val instA = parseIsoInstant(cleanA)
     val instB = parseIsoInstant(cleanB)
     return instA != null && instB != null && instA == instB
+}
+
+private fun EntryEntity.withNormalizedUrlMatchKey(): EntryEntity {
+    val normalizedKey = url?.let(::canonicalizeUrlMatchKey)
+    return if (urlMatchKey == normalizedKey) this else copy(urlMatchKey = normalizedKey)
+}
+
+internal suspend fun upsertEntryDirect(
+    dao: RocheDao,
+    entity: EntryEntity,
+    existing: EntryEntity? = null,
+) {
+    val normalized = entity.withNormalizedUrlMatchKey()
+    if (existing != null && normalized == existing) return
+    if (existing == null) {
+        if (dao.insertEntryIgnore(normalized) == SQLITE_IGNORE_ROW_ID) {
+            dao.updateEntry(normalized)
+        }
+    } else {
+        dao.updateEntry(normalized)
+    }
+}
+
+internal suspend fun upsertEntryContentDirect(
+    dao: RocheDao,
+    content: EntryContentEntity,
+    existing: EntryContentEntity? = null,
+) {
+    if (existing != null && content == existing) return
+    if (existing == null) {
+        if (dao.insertEntryContentIgnore(content) == SQLITE_IGNORE_ROW_ID) {
+            dao.updateEntryContent(content)
+        }
+    } else {
+        dao.updateEntryContent(content)
+    }
+}
+
+internal suspend fun upsertEntryStateDirect(
+    dao: RocheDao,
+    state: EntryStateEntity,
+    existing: EntryStateEntity? = null,
+) {
+    if (existing != null && state == existing) return
+    val single = listOf(state)
+    if (existing == null) {
+        if (dao.insertEntryStatesIgnore(single).firstOrNull() == SQLITE_IGNORE_ROW_ID) {
+            dao.updateEntryStates(single)
+        }
+    } else {
+        dao.updateEntryStates(single)
+    }
+}
+
+internal suspend fun upsertCollectionSpecDirect(
+    dao: RocheDao,
+    spec: CollectionSpecEntity,
+    existing: CollectionSpecEntity? = null,
+): CollectionSpecEntity {
+    val cleanSlug = spec.slug?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanRule = spec.ruleJson?.trim()?.takeIf { it.isNotEmpty() }
+    val hasConflictingOwner =
+        cleanSlug != null && dao.findOtherCollectionIdBySlug(cleanSlug, spec.collectionId) != null
+    val safeSlug = if (hasConflictingOwner) null else cleanSlug
+    val safeSpec = spec.copy(slug = safeSlug, ruleJson = cleanRule)
+    if (existing == null) {
+        if (dao.insertCollectionSpecIgnore(safeSpec) == SQLITE_IGNORE_ROW_ID) {
+            dao.updateCollectionSpec(safeSpec)
+        }
+    } else if (safeSpec != existing) {
+        dao.updateCollectionSpec(safeSpec)
+    }
+    return safeSpec
+}
+
+internal suspend fun flushEntriesBatch(
+    dao: RocheDao,
+    toInsert: List<EntryEntity>,
+    toUpdate: List<EntryEntity>,
+) {
+    flushInsertAndUpdateBatch(
+        toInsert = toInsert.map(EntryEntity::withNormalizedUrlMatchKey),
+        toUpdate = toUpdate.map(EntryEntity::withNormalizedUrlMatchKey),
+        insertIgnore = dao::insertEntriesIgnore,
+        update = dao::updateEntries,
+    )
+}
+
+internal suspend fun flushEntryContentsBatch(
+    dao: RocheDao,
+    toInsert: List<EntryContentEntity>,
+    toUpdate: List<EntryContentEntity>,
+) {
+    flushInsertAndUpdateBatch(
+        toInsert = toInsert,
+        toUpdate = toUpdate,
+        insertIgnore = dao::insertEntryContentsIgnore,
+        update = dao::updateEntryContents,
+    )
+}
+
+internal suspend fun flushEntryStatesBatch(
+    dao: RocheDao,
+    toInsert: List<EntryStateEntity>,
+    toUpdate: List<EntryStateEntity>,
+) {
+    flushInsertAndUpdateBatch(
+        toInsert = toInsert,
+        toUpdate = toUpdate,
+        insertIgnore = dao::insertEntryStatesIgnore,
+        update = dao::updateEntryStates,
+    )
+}
+
+internal suspend fun flushBoardsBatch(
+    dao: RocheDao,
+    toInsert: List<BoardEntity>,
+    toUpdate: List<BoardEntity>,
+) {
+    flushInsertAndUpdateBatch(
+        toInsert = toInsert,
+        toUpdate = toUpdate,
+        insertIgnore = dao::insertBoardsIgnore,
+        update = dao::updateBoards,
+    )
+}
+
+internal fun <K, V> partitionChangedRows(
+    touchedKeys: Set<K>,
+    originalByKey: Map<K, V>,
+    workingByKey: Map<K, V>,
+): Pair<List<V>, List<V>> {
+    val toInsert = ArrayList<V>()
+    val toUpdate = ArrayList<V>()
+    for (key in touchedKeys) {
+        val current = workingByKey[key] ?: continue
+        val original = originalByKey[key]
+        if (original == null) {
+            toInsert.add(current)
+        } else if (current != original) {
+            toUpdate.add(current)
+        }
+    }
+    return toInsert to toUpdate
+}
+
+private suspend fun <T> flushInsertAndUpdateBatch(
+    toInsert: List<T>,
+    toUpdate: List<T>,
+    insertIgnore: suspend (List<T>) -> List<Long>,
+    update: suspend (List<T>) -> Unit,
+) {
+    val fallbackUpdates = ArrayList<T>()
+    for (chunk in toInsert.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        val rowIds = insertIgnore(chunk)
+        for (idx in chunk.indices) {
+            if (rowIds[idx] == SQLITE_IGNORE_ROW_ID) {
+                fallbackUpdates.add(chunk[idx])
+            }
+        }
+    }
+    val allUpdates = if (fallbackUpdates.isEmpty()) toUpdate else toUpdate + fallbackUpdates
+    for (chunk in allUpdates.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        update(chunk)
+    }
+}
+
+internal data class TargetedInboxUrlLookup(
+    val entriesById: Map<String, EntryEntity>,
+    val urlIdentOwnerByCanonUrl: Map<String, String>,
+)
+
+internal suspend fun loadTargetedInboxEntriesByUrls(
+    dao: RocheDao,
+    canonUrls: Set<String>,
+    extraEntryIds: Set<String> = emptySet(),
+): TargetedInboxUrlLookup {
+    val nonEmptyUrls = canonUrls.filter { it.isNotEmpty() }
+    val matchKeys = LinkedHashSet<String>(nonEmptyUrls.size)
+    val unindexedUrls = LinkedHashSet<String>()
+    for (url in nonEmptyUrls) {
+        val matchKey = canonicalizeUrlMatchKey(url)
+        if (matchKey != null) matchKeys.add(matchKey) else unindexedUrls.add(url)
+    }
+    val urlIdentOwnerByCanonUrl = HashMap<String, String>()
+    val lookupIds = LinkedHashSet<String>(extraEntryIds)
+    for (chunk in nonEmptyUrls.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        for (ident in dao.getIdentifiersBySchemeValues(IDENT_SCHEME_URL, chunk)) {
+            urlIdentOwnerByCanonUrl[ident.value] = ident.entryId
+            lookupIds.add(ident.entryId)
+        }
+    }
+    val entriesById = fetchTargetedInboxEntries(dao, lookupIds, matchKeys, unindexedUrls)
+    return TargetedInboxUrlLookup(entriesById, urlIdentOwnerByCanonUrl)
+}
+
+private suspend fun fetchTargetedInboxEntries(
+    dao: RocheDao,
+    lookupIds: Set<String>,
+    matchKeys: Set<String>,
+    unindexedUrls: Set<String>,
+): Map<String, EntryEntity> {
+    val entriesById = LinkedHashMap<String, EntryEntity>()
+    addInboxEntriesByIds(dao, lookupIds, entriesById)
+    addInboxEntriesByMatchKeys(dao, matchKeys, entriesById)
+    addUnindexedInboxEntries(dao, unindexedUrls, entriesById)
+    return entriesById
+}
+
+private suspend fun addInboxEntriesByIds(
+    dao: RocheDao,
+    lookupIds: Set<String>,
+    out: MutableMap<String, EntryEntity>,
+) {
+    for (chunk in lookupIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        for (entry in dao.getInboxStateEntriesByIds(chunk)) {
+            out[entry.id] = entry
+        }
+    }
+}
+
+private suspend fun addInboxEntriesByMatchKeys(
+    dao: RocheDao,
+    matchKeys: Set<String>,
+    out: MutableMap<String, EntryEntity>,
+) {
+    if (matchKeys.isEmpty()) return
+    for (chunk in matchKeys.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        for (entry in dao.getInboxStateEntriesByUrlMatchKeys(chunk)) {
+            out[entry.id] = entry
+        }
+    }
+    for (entry in dao.getInboxStateEntriesWithNullUrlMatchKey()) {
+        val key = entry.url?.let(::canonicalizeUrlMatchKey)
+        if (key != null && key in matchKeys) {
+            out.putIfAbsent(entry.id, entry)
+        }
+    }
+}
+
+private suspend fun addUnindexedInboxEntries(
+    dao: RocheDao,
+    unindexedUrls: Set<String>,
+    out: MutableMap<String, EntryEntity>,
+) {
+    if (unindexedUrls.isEmpty()) return
+    for (entry in dao.getInboxStateEntriesWithUrl()) {
+        if (canonicalizeSyncUrl(entry.url.orEmpty()) in unindexedUrls) {
+            out.putIfAbsent(entry.id, entry)
+        }
+    }
 }

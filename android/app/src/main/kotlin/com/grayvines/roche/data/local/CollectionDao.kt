@@ -48,7 +48,12 @@ interface CollectionDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCollectionSpecIgnore(spec: CollectionSpecEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCollectionSpecsIgnore(specs: List<CollectionSpecEntity>): List<Long>
+
     @Update suspend fun updateCollectionSpec(spec: CollectionSpecEntity)
+
+    @Update suspend fun updateCollectionSpecs(specs: List<CollectionSpecEntity>)
 
     @Transaction
     suspend fun upsertCollectionSpec(spec: CollectionSpecEntity) {
@@ -264,6 +269,8 @@ interface CollectionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCollectionEntries(entries: List<CollectionEntryEntity>)
 
+    @Update suspend fun updateCollectionEntries(entries: List<CollectionEntryEntity>)
+
     @Query(
         "DELETE FROM collection_entries " +
             "WHERE collectionId = :collectionId AND entryId = :entryId"
@@ -321,8 +328,14 @@ interface CollectionDao {
     @Query("SELECT * FROM collection_generators WHERE collectionId = :collectionId LIMIT 1")
     suspend fun getCollectionGenerator(collectionId: String): CollectionGeneratorEntity?
 
+    @Query("SELECT * FROM collection_generators WHERE collectionId IN (:ids)")
+    suspend fun getCollectionGeneratorsByIds(ids: List<String>): List<CollectionGeneratorEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCollectionGenerator(generator: CollectionGeneratorEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCollectionGenerators(generators: List<CollectionGeneratorEntity>)
 
     @Query("DELETE FROM collection_generators WHERE collectionId = :collectionId")
     suspend fun deleteCollectionGenerator(collectionId: String)
@@ -332,6 +345,12 @@ interface CollectionDao {
             "WHERE collectionId = :collectionId AND hlc = :expectedHlc"
     )
     suspend fun clearGeneratorDirtyIfSameHlc(collectionId: String, expectedHlc: String)
+
+    @Query(
+        "UPDATE collection_generators SET isLocalDirty = 0 " +
+            "WHERE isLocalDirty = 1 AND collectionId IN (:ids)"
+    )
+    suspend fun clearGeneratorsDirtyByIds(ids: List<String>)
 }
 
 data class EntryWithAddedAt(

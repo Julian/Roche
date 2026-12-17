@@ -11,6 +11,7 @@ import com.grayvines.roche.core.UP_NEXT_SLUG
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.decodeCreatorsJson
 import com.grayvines.roche.core.deriveCollectionIdentity
@@ -306,6 +307,7 @@ private fun buildNewEntryOutcome(
             updatedAt = clampedUpdatedAt,
             hlc = entryHlc,
             isLocalDirty = false,
+            urlMatchKey = cleanUrl?.let(::canonicalizeUrlMatchKey),
         )
     return MergedEntryOutcome(
         entity = entity,
@@ -393,6 +395,7 @@ private fun assembleMergedEntryEntity(
         updatedAt = nextUpdatedAt,
         hlc = merged.hlc,
         isLocalDirty = nextDirty,
+        urlMatchKey = merged.url?.let(::canonicalizeUrlMatchKey),
     )
 }
 
@@ -440,10 +443,11 @@ internal suspend fun mergeIncomingSpecInDao(
     resolvedKind: EntryKind,
     existingEntry: EntryEntity?,
     entryIncomingWins: Boolean,
+    mergedEntryTitle: String? = null,
 ) {
     if (existingEntry != null && !entryIncomingWins) return
     val dao = txCtx.dao
-    val existing = dao.getCollectionSpecById(targetId)
+    val existing = txCtx.specsById()[targetId]
     val cleanColor = normalizeHexColorTolerant(specDto.color) ?: existing?.color
     if (isProtectedSystemCollectionId(targetId)) {
         if (existingEntry == null) {
@@ -452,7 +456,7 @@ internal suspend fun mergeIncomingSpecInDao(
     } else if (existing == null || !isProtectedSpec(existing)) {
         val cleanSlug =
             if (effectiveRole == CollectionRole.TAG) {
-                val entryTitle = dao.getEntryById(targetId)?.title.orEmpty()
+                val entryTitle = mergedEntryTitle ?: dao.getEntryById(targetId)?.title.orEmpty()
                 "$TAG_SLUG_PREFIX${normalizeTagName(entryTitle)}"
             } else {
                 specDto.slug?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
@@ -466,18 +470,16 @@ internal suspend fun mergeIncomingSpecInDao(
                 ruleJson = null,
                 color = cleanColor,
             )
-        dao.upsertCollectionSpec(updatedSpec)
-        val persistedSpec = dao.getCollectionSpecById(targetId)
-        if (persistedSpec != null) {
-            txCtx.onSpecUpserted(persistedSpec)
-        }
+        val persistedSpec = upsertCollectionSpecDirect(dao, updatedSpec, existing)
+        txCtx.onSpecUpserted(persistedSpec)
         insertIncomingSpecIdentifier(
             dao = dao,
             targetId = targetId,
             role = effectiveRole,
             resolvedKind = resolvedKind,
             cleanSlug = cleanSlug,
-            persistedSlug = persistedSpec?.slug,
+            persistedSlug = persistedSpec.slug,
+            existingSlug = existing?.slug,
         )
     }
 }
@@ -489,11 +491,15 @@ private suspend fun insertIncomingSpecIdentifier(
     resolvedKind: EntryKind,
     cleanSlug: String?,
     persistedSlug: String?,
+    existingSlug: String?,
 ) {
     if (cleanSlug.isNullOrEmpty() || persistedSlug != cleanSlug) return
     if (role == CollectionRole.TAG) {
         val tagVal = cleanSlug.removePrefix(TAG_SLUG_PREFIX)
-        if (tagVal.isNotEmpty()) {
+        val alreadyMatches =
+            existingSlug == persistedSlug &&
+                dao.getEntryIdByIdentifier(IDENT_SCHEME_TAG, tagVal) == targetId
+        if (tagVal.isNotEmpty() && !alreadyMatches) {
             dao.replaceEntryIdentifier(targetId, IDENT_SCHEME_TAG, tagVal)
         }
     } else if (resolvedKind == EntryKind.COLLECTION) {
@@ -519,8 +525,8 @@ private suspend fun mergeProtectedSystemSpecInDao(
             ruleJson = null,
             color = cleanColor,
         )
-    txCtx.dao.upsertCollectionSpec(spec)
-    txCtx.onSpecUpserted(spec)
+    val persisted = upsertCollectionSpecDirect(txCtx.dao, spec, txCtx.specsById()[targetId])
+    txCtx.onSpecUpserted(persisted)
     txCtx.dao.insertEntryIdentifierIgnore(EntryIdentifierEntity(IDENT_SCHEME_SLUG, slug, targetId))
 }
 
@@ -534,40 +540,14 @@ internal fun resolveIncomingStateHlc(
         stateDto.interactionUpdatedAt ?: rec.updatedAt ?: rec.createdAt,
     )
 
-internal suspend fun mergeContentAndStateInDao(
-    txCtx: SyncTransactionContext,
+internal fun buildMergedEntryContentEntity(
     targetId: String,
-    rec: SyncEntryRecordDto,
-    mergedEntry: EntryEntity,
-    entryIncomingWins: Boolean,
-) {
-    mergeEntryContentRowInDao(
-        txCtx.dao,
-        targetId,
-        rec.content,
-        mergedEntry.summary,
-        entryIncomingWins,
-    )
-    rec.state?.let { stateDto ->
-        mergeEntryStateRowInDao(
-            txCtx = txCtx,
-            targetId = targetId,
-            rec = rec,
-            stateDto = stateDto,
-            mergedEntry = mergedEntry,
-        )
-    }
-}
-
-private suspend fun mergeEntryContentRowInDao(
-    dao: RocheDao,
-    targetId: String,
+    existingContent: EntryContentEntity?,
     contentDto: SyncEntryContentDto?,
     summary: String?,
     entryIncomingWins: Boolean,
-) {
-    val existingContent = dao.getEntryContentById(targetId)
-    if (contentDto == null && existingContent == null) return
+): EntryContentEntity? {
+    if (contentDto == null && existingContent == null) return null
     val richerHtml =
         pickRicherString(existingContent?.contentHtml, contentDto?.contentHtml)
             ?.take(MAX_SQLITE_HTML_CHARS)
@@ -585,18 +565,16 @@ private suspend fun mergeEntryContentRowInDao(
             richerHtml = richerHtml,
             entryIncomingWins = entryIncomingWins,
         )
-    dao.upsertEntryContent(
-        EntryContentEntity(
-            entryId = targetId,
-            contentType = rawType,
-            contentText = existingContent?.contentText,
-            contentHtml = richerHtml,
-            audioUrl = mergedAudio,
-            videoUrl = mergedVideo,
-            duration = mergedDuration,
-            thumbnailMediaId = existingContent?.thumbnailMediaId,
-            fallbackFeedTitle = existingContent?.fallbackFeedTitle,
-        )
+    return EntryContentEntity(
+        entryId = targetId,
+        contentType = rawType,
+        contentText = existingContent?.contentText,
+        contentHtml = richerHtml,
+        audioUrl = mergedAudio,
+        videoUrl = mergedVideo,
+        duration = mergedDuration,
+        thumbnailMediaId = existingContent?.thumbnailMediaId,
+        fallbackFeedTitle = existingContent?.fallbackFeedTitle,
     )
 }
 
@@ -695,14 +673,14 @@ private fun resolveMergedContentType(
     }
 }
 
-private suspend fun mergeEntryStateRowInDao(
+internal fun buildMergedEntryStateIfAccepted(
     txCtx: SyncTransactionContext,
     targetId: String,
+    existingState: EntryStateEntity?,
     rec: SyncEntryRecordDto,
     stateDto: SyncEntryStateDto,
     mergedEntry: EntryEntity,
-) {
-    val existingState = txCtx.dao.getEntryStateById(targetId)
+): EntryStateEntity? {
     val stateHlc = resolveIncomingStateHlc(txCtx, rec, stateDto)
     val hlcCmp =
         if (existingState == null || existingState.hlc.isBlank()) {
@@ -710,31 +688,29 @@ private suspend fun mergeEntryStateRowInDao(
         } else {
             compareHlc(stateHlc, existingState.hlc)
         }
-    if (existingState != null && hlcCmp < 0) return
+    if (existingState != null && hlcCmp < 0) return null
 
     val clampedReadAt = hlcClampIncomingTimestampIso(stateDto.readAt, txCtx.nowMs)
     val clampedInteractionUpdatedAt =
         hlcClampIncomingTimestampIso(stateDto.interactionUpdatedAt, txCtx.nowMs)
     val mergedUpdatedAt =
         clampedInteractionUpdatedAt ?: mergedEntry.updatedAt.ifBlank { txCtx.nowIso }
-    val nextState =
-        buildMergedEntryStateEntity(
-            targetId = targetId,
-            existingState = existingState,
-            incomingSnap =
-                FfiEntryStateSnapshot(
-                    inboxState =
-                        normalizeInboxState(stateDto.inboxState, fallback = INBOX_STATE_UNREAD),
-                    readAt = clampedReadAt,
-                    progress = stateDto.progress,
-                    interactionUpdatedAt = clampedInteractionUpdatedAt,
-                    hlc = stateHlc,
-                ),
-            hlcCmp = hlcCmp,
-            mergedUpdatedAt = mergedUpdatedAt,
-            nowMs = txCtx.nowMs,
-        )
-    txCtx.dao.upsertEntryState(nextState)
+    return buildMergedEntryStateEntity(
+        targetId = targetId,
+        existingState = existingState,
+        incomingSnap =
+            FfiEntryStateSnapshot(
+                inboxState =
+                    normalizeInboxState(stateDto.inboxState, fallback = INBOX_STATE_UNREAD),
+                readAt = clampedReadAt,
+                progress = stateDto.progress,
+                interactionUpdatedAt = clampedInteractionUpdatedAt,
+                hlc = stateHlc,
+            ),
+        hlcCmp = hlcCmp,
+        mergedUpdatedAt = mergedUpdatedAt,
+        nowMs = txCtx.nowMs,
+    )
 }
 
 private fun buildMergedEntryStateEntity(
@@ -759,7 +735,7 @@ private fun buildMergedEntryStateEntity(
         entryId = targetId,
         inboxState = merged.inboxState,
         readAt = merged.readAt,
-        progress = merged.progress,
+        progress = normalizeProgressZero(merged.progress),
         interactionUpdatedAt = merged.interactionUpdatedAt,
         updatedAt = mergedUpdatedAt,
         isCachedOffline = existingState?.isCachedOffline ?: false,
@@ -767,6 +743,9 @@ private fun buildMergedEntryStateEntity(
         isLocalDirty = isLocalDirty,
     )
 }
+
+internal fun normalizeProgressZero(progress: Double): Double =
+    if (progress == 0.0) 0.0 else progress
 
 private fun equalHlcMatchesIncoming(
     merged: FfiEntryStateSnapshot,
@@ -886,7 +865,7 @@ private suspend fun deleteSingleUrlIdentifier(
     }
 }
 
-private fun collectIncomingIdentRows(
+internal fun collectIncomingIdentRows(
     identOwner: String,
     resolvedKind: EntryKind,
     rec: SyncEntryRecordDto,

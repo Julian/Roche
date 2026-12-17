@@ -2,6 +2,7 @@ package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_FEED
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.extractEntryEditedHlc
 import com.grayvines.roche.core.isSyncablePublicUrl
@@ -73,7 +74,7 @@ internal suspend fun mergeIncomingFeedSourceInDao(
     entryHlc: String,
     ctx: IncomingEntriesMergeCtx,
 ) {
-    val existing = dao.getFeedSourceById(targetId)
+    val existing = ctx.txCtx.feedSourcesById()[targetId]
     val allowIncomingFeedUrl =
         canAcceptSyncedFeedUrl(targetId, existing, fsDto.feedUrl, ctx.txCtx.feedIdByCanonUrl())
     if (existing == null && !allowIncomingFeedUrl) return
@@ -125,13 +126,15 @@ private suspend fun persistMergedFeedAndEntry(
         )
     val alignedEntry = buildAlignedFeedEntry(outcome, mergeInput, mergeResult, urlChanged)
     if (existingEntry == null || alignedEntry != existingEntry) {
-        dao.upsertEntry(alignedEntry)
+        upsertEntryDirect(dao, alignedEntry, existingEntry)
     }
     ctx.txCtx.onEntryUpserted(alignedEntry.id)
     ensureFeedCollectionSpec(ctx.txCtx, targetId)
-    dao.upsertFeedSource(merged)
+    if (existing == null || merged != existing) {
+        dao.upsertFeedSource(merged)
+    }
     updateFeedUrlIndexesAfterMerge(dao, targetId, existing, merged, urlChanged, ctx)
-    dao.clearFallbackFeedTitleForFeed(targetId)
+    ctx.syncedFeedIds.add(targetId)
     if (!mergeResult.deferredUrlCollision) {
         mergeIncomingIdentifiersInDao(
             dao = dao,
@@ -527,15 +530,15 @@ private fun resolveMergedFeedSourceType(
     }
 
 private suspend fun ensureFeedCollectionSpec(txCtx: SyncTransactionContext, targetId: String) {
-    if (txCtx.dao.getCollectionSpecById(targetId) != null) return
+    if (txCtx.specsById()[targetId] != null) return
     val spec =
         CollectionSpecEntity(
             collectionId = targetId,
             slug = null,
             role = TOMBSTONE_ENTITY_FEED,
         )
-    txCtx.dao.upsertCollectionSpec(spec)
-    txCtx.onSpecUpserted(spec)
+    val persisted = upsertCollectionSpecDirect(txCtx.dao, spec, existing = null)
+    txCtx.onSpecUpserted(persisted)
 }
 
 private fun buildAlignedFeedEntry(
@@ -581,6 +584,7 @@ private fun buildAlignedFeedEntry(
         thumbnailUrl = nextThumb,
         hlc = nextHlc,
         isLocalDirty = nextDirty,
+        urlMatchKey = nextUrl?.let(::canonicalizeUrlMatchKey),
     )
 }
 

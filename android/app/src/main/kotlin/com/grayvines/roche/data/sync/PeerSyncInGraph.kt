@@ -12,6 +12,7 @@ import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.canonicalOrderingJson
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.deterministicAutoLogId
@@ -69,7 +70,11 @@ internal suspend fun mergeIncomingGraphEdgesInTx(
     response: PeerSyncResponseDto,
     redirects: MergeRedirectIndex,
     suppressedEntryIds: Set<String> = emptySet(),
+    onEntityStage: (SyncEntityKind) -> Unit = {},
 ) {
+    if (response.collectionEntries.isNotEmpty()) {
+        onEntityStage(SyncEntityKind.MEMBERSHIPS)
+    }
     mergeCollectionEntriesInDao(
         txCtx = txCtx,
         incoming = response.collectionEntries,
@@ -79,16 +84,25 @@ internal suspend fun mergeIncomingGraphEdgesInTx(
     if (shouldEnforceItemTombstones(response, redirects, txCtx)) {
         enforceLinkedItemTombstones(txCtx, response, redirects)
     }
+    if (response.consumptionLog.isNotEmpty()) {
+        onEntityStage(SyncEntityKind.DIARY)
+    }
     mergeConsumptionLogsInDao(
         txCtx = txCtx,
         incoming = response.consumptionLog,
         redirects = redirects,
     )
+    if (response.comparisons.isNotEmpty()) {
+        onEntityStage(SyncEntityKind.RANKINGS)
+    }
     mergeIncomingComparisonsInDao(
         txCtx = txCtx,
         incoming = response.comparisons,
         redirects = redirects,
     )
+    if (response.collectionEntries.isEmpty() && response.collectionGenerators.isNotEmpty()) {
+        onEntityStage(SyncEntityKind.MEMBERSHIPS)
+    }
     mergeIncomingGeneratorsInDao(
         txCtx = txCtx,
         catalogStore = catalogStore,
@@ -103,12 +117,16 @@ private suspend fun shouldEnforceItemTombstones(
     redirects: MergeRedirectIndex,
     txCtx: SyncTransactionContext,
 ): Boolean {
-    val hasItemTombstone =
-        response.tombstones.any { it.entityType.equals(TOMBSTONE_ENTITY_ITEM, ignoreCase = true) }
+    val hasRelevantTombstone =
+        response.tombstones.any { tomb ->
+            val type = tomb.entityType.trim()
+            type.equals(TOMBSTONE_ENTITY_ITEM, ignoreCase = true) ||
+                type.equals(TOMBSTONE_ENTITY_COLLECTION_ENTRY, ignoreCase = true)
+        }
     val hasInboxOrFeedEntry =
         response.entries.any { it.feedSource != null || it.state != null || it.content != null }
     return when {
-        hasItemTombstone || hasInboxOrFeedEntry -> {
+        hasRelevantTombstone || hasInboxOrFeedEntry -> {
             true
         }
         response.collectionEntries.isEmpty() -> {
@@ -138,9 +156,10 @@ private suspend fun enforceLinkedItemTombstones(
     val itemTombstones = txCtx.tombstonesFor(TOMBSTONE_ENTITY_ITEM)
     if (itemTombstones.isEmpty()) return
     val tombstonedItemUrls = extractTombstonedItemUrls(itemTombstones.keys)
-    val requiresFullScan =
+    if (tombstonedItemUrls.isEmpty()) return
+    val requiresTargetedUrlLookup =
         response.tombstones.any {
-            it.entityType.equals(TOMBSTONE_ENTITY_ITEM, ignoreCase = true)
+            it.entityType.trim().equals(TOMBSTONE_ENTITY_ITEM, ignoreCase = true)
         } ||
             response.entries.any { rec ->
                 rec.feedSource != null ||
@@ -150,8 +169,8 @@ private suspend fun enforceLinkedItemTombstones(
                         .equals(CollectionRole.WANT.wireValue, ignoreCase = true)
             }
     val candidateEntries =
-        if (requiresFullScan) {
-            dao.getInboxStateEntriesWithUrl()
+        if (requiresTargetedUrlLookup) {
+            loadTargetedInboxEntriesByUrls(dao, tombstonedItemUrls).entriesById.values.toList()
         } else {
             loadPageScopedItemTombstoneCandidates(dao, response, redirects)
         }
@@ -196,7 +215,7 @@ private suspend fun loadPageScopedItemTombstoneCandidates(
         addRawAndRedirected(candidateIds, ce.entryId, redirects)
     }
     for (tomb in response.tombstones) {
-        if (tomb.entityType.equals(TOMBSTONE_ENTITY_COLLECTION_ENTRY, ignoreCase = true)) {
+        if (tomb.entityType.trim().equals(TOMBSTONE_ENTITY_COLLECTION_ENTRY, ignoreCase = true)) {
             val sep = tomb.naturalKey.indexOf('\u0000')
             if (sep >= 0 && sep + 1 < tomb.naturalKey.length) {
                 addRawAndRedirected(candidateIds, tomb.naturalKey.substring(sep + 1), redirects)
@@ -205,7 +224,7 @@ private suspend fun loadPageScopedItemTombstoneCandidates(
     }
     if (candidateIds.isEmpty()) return emptyList()
     val result = ArrayList<EntryEntity>(candidateIds.size)
-    for (chunk in candidateIds.chunked(LOG_SYNC_BIND_CHUNK_SIZE)) {
+    for (chunk in candidateIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         result.addAll(dao.getEntriesByIds(chunk))
     }
     return result
@@ -225,7 +244,7 @@ private suspend fun loadEntryStatesByIdsChunked(
     entryIds: List<String>,
 ): Map<String, EntryStateEntity> {
     val result = HashMap<String, EntryStateEntity>(entryIds.size)
-    for (chunk in entryIds.chunked(LOG_SYNC_BIND_CHUNK_SIZE)) {
+    for (chunk in entryIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         for (state in dao.getEntryStatesByIds(chunk)) {
             result[state.entryId] = state
         }
@@ -238,7 +257,7 @@ private suspend fun loadMembershipsByEntryIds(
     entryIds: List<String>,
 ): Map<String, List<String>> {
     val result = HashMap<String, MutableList<String>>(entryIds.size)
-    for (chunk in entryIds.chunked(LOG_SYNC_BIND_CHUNK_SIZE)) {
+    for (chunk in entryIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         for (mem in dao.getMembershipsByEntryIds(chunk)) {
             result.getOrPut(mem.entryId) { ArrayList() }.add(mem.collectionId)
         }
@@ -341,7 +360,7 @@ private suspend fun mergeCollectionEntriesInDao(
             tombstones = tombstones,
             childrenByParent = childrenByParent,
         )
-    val upserts = ArrayList<CollectionEntryEntity>()
+    val upserts = LinkedHashMap<Pair<String, String>, CollectionEntryEntity>()
     val linkedFeedIds = HashSet<String>()
 
     for (ce in incoming) {
@@ -350,19 +369,20 @@ private suspend fun mergeCollectionEntriesInDao(
             txCtx.deleteTombstone(TOMBSTONE_ENTITY_COLLECTION_ENTRY, natKey)
         }
         resolved.entity?.let { row ->
-            existingMemberships[row.collectionId to row.entryId] = row
+            val key = row.collectionId to row.entryId
+            existingMemberships[key] = row
             childrenByParent.getOrPut(row.collectionId) { HashSet() }.add(row.entryId)
-            upserts.add(row)
+            upserts[key] = row
             if (row.collectionId in feedIds) {
                 linkedFeedIds.add(row.collectionId)
             }
         }
     }
-    if (upserts.isNotEmpty()) {
-        dao.upsertCollectionEntries(upserts)
+    for (chunk in upserts.values.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        dao.upsertCollectionEntries(chunk)
     }
-    for (fid in linkedFeedIds) {
-        dao.clearFallbackFeedTitleForFeed(fid)
+    for (chunk in linkedFeedIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        dao.clearFallbackFeedTitleForFeeds(chunk)
     }
 }
 
@@ -398,7 +418,7 @@ private suspend fun loadBatchExistingMemberships(
     val entryIds =
         incoming.mapNotNull { resolveKnownEntryId(it.entryId, redirects, knownEntryIds) }.distinct()
     val result = HashMap<Pair<String, String>, CollectionEntryEntity>(entryIds.size)
-    for (chunk in entryIds.chunked(LOG_SYNC_BIND_CHUNK_SIZE)) {
+    for (chunk in entryIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         for (mem in dao.getMembershipsByEntryIds(chunk)) {
             result[mem.collectionId to mem.entryId] = mem
         }
@@ -423,7 +443,7 @@ private suspend fun loadCycleCheckEdgesForBatch(
         resolveKnownEntryId(ce.collectionId, redirects, knownEntryIds)?.let(parentIds::add)
     }
     val childrenByParent = HashMap<String, MutableSet<String>>()
-    for (chunk in parentIds.chunked(LOG_SYNC_BIND_CHUNK_SIZE)) {
+    for (chunk in parentIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         for (mem in dao.getMembershipsByEntryIds(chunk)) {
             childrenByParent.getOrPut(mem.collectionId) { HashSet() }.add(mem.entryId)
         }
@@ -525,14 +545,16 @@ private fun mergeCollectionEntryEntity(
     if (existing != null && !outcome.changed) return null
     val isLocalDirty =
         existing != null && compareHlc(memHlc, existing.hlc) <= 0 && existing.isLocalDirty
-    return CollectionEntryEntity(
-        collectionId = colId,
-        entryId = entryId,
-        position = outcome.state.position,
-        addedAt = outcome.state.addedAt,
-        hlc = outcome.state.hlc,
-        isLocalDirty = isLocalDirty,
-    )
+    val next =
+        CollectionEntryEntity(
+            collectionId = colId,
+            entryId = entryId,
+            position = outcome.state.position,
+            addedAt = outcome.state.addedAt,
+            hlc = outcome.state.hlc,
+            isLocalDirty = isLocalDirty,
+        )
+    return next.takeIf { it != existing }
 }
 
 private fun isInvalidOrSuppressedEdge(
@@ -564,13 +586,13 @@ private suspend fun loadExistingLogsForSyncBatch(
     candidateEntryIds: Set<String>,
 ): LoadedSyncExistingLogs {
     val existingById = HashMap<String, ConsumptionLogEntity>(candidateLogIds.size)
-    for (chunk in candidateLogIds.chunked(LOG_SYNC_BIND_CHUNK_SIZE)) {
+    for (chunk in candidateLogIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         for (row in dao.getConsumptionLogsByIds(chunk)) {
             existingById[row.id] = row
         }
     }
     val existingConsumedByEntry = HashMap<String, MutableList<ConsumptionLogEntity>>()
-    for (chunk in candidateEntryIds.chunked(LOG_SYNC_BIND_CHUNK_SIZE)) {
+    for (chunk in candidateEntryIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         for (row in dao.getConsumedLogsForEntries(chunk)) {
             existingById.putIfAbsent(row.id, row)
             existingConsumedByEntry.getOrPut(row.entryId) { ArrayList() }.add(row)
@@ -641,13 +663,24 @@ private suspend fun mergeConsumptionLogsInDao(
     plan.clearedTombstoneIds.forEach {
         txCtx.deleteTombstone(TOMBSTONE_ENTITY_CONSUMPTION_LOG, it)
     }
-    plan.replacedAutoLogIds.forEach { dao.deleteConsumptionLogById(it) }
+    for (chunk in plan.replacedAutoLogIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        dao.deleteConsumptionLogsByIds(chunk)
+    }
+    val logsToInsert = ArrayList<ConsumptionLogEntity>()
+    val logsToUpsert = ArrayList<ConsumptionLogEntity>()
     for (row in plan.toInsert) {
-        if (row.id in loaded.existingById) {
-            dao.upsertConsumptionLog(row)
-        } else {
-            dao.insertConsumptionLogIgnore(row)
+        val prev = loaded.existingById[row.id]
+        if (prev == null) {
+            logsToInsert.add(row)
+        } else if (prev != row) {
+            logsToUpsert.add(row)
         }
+    }
+    for (chunk in logsToInsert.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        dao.insertConsumptionLogsIgnoreBatch(chunk)
+    }
+    for (chunk in logsToUpsert.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        dao.upsertConsumptionLogs(chunk)
     }
     if (plan.maxConsumedHlcByEntry.isNotEmpty()) {
         prunePromotedWantMemberships(txCtx, plan.maxConsumedHlcByEntry)
@@ -680,8 +713,6 @@ internal fun normalizeSyncLogTimestamp(
     }
     return existingTs ?: fallbackIso
 }
-
-private const val LOG_SYNC_BIND_CHUNK_SIZE = 450
 
 private class IncomingLogsAcc(
     private val txCtx: SyncTransactionContext,
@@ -821,7 +852,7 @@ private suspend fun prunePromotedWantMemberships(
 ) {
     val wantIds = buildWantAndQueueCollectionIds(txCtx.specsById().values)
     val toRemove = ArrayList<Pair<String, String>>()
-    for (chunk in maxConsumedHlcByEntry.keys.chunked(LOG_SYNC_BIND_CHUNK_SIZE)) {
+    for (chunk in maxConsumedHlcByEntry.keys.chunked(SYNC_BIND_CHUNK_SIZE)) {
         txCtx.dao
             .getMembershipsByEntryIds(chunk)
             .filter { shouldPruneMembershipForConsumption(it, wantIds, maxConsumedHlcByEntry) }
@@ -872,8 +903,8 @@ private suspend fun mergeIncomingComparisonsInDao(
             redirects = redirects,
         )
     }
-    if (toInsert.isNotEmpty()) {
-        txCtx.dao.insertComparisonsIgnore(toInsert)
+    for (chunk in toInsert.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        txCtx.dao.insertComparisonsIgnore(chunk)
     }
 }
 
@@ -945,6 +976,7 @@ private suspend fun mergeIncomingGeneratorsInDao(
         )
     val candidateIds =
         (localByColId.keys + remoteByColId.keys).distinct().filter { it != STARRED_COLLECTION_ID }
+    val changedGenerators = ArrayList<CollectionGeneratorEntity>()
     for (colId in candidateIds) {
         val merged =
             reconcileSingleGeneratorInDao(
@@ -957,8 +989,11 @@ private suspend fun mergeIncomingGeneratorsInDao(
                 allowLocalAutoAdvance = allowLocalAutoAdvance,
             )
         if (merged != localByColId[colId]) {
-            txCtx.dao.upsertCollectionGenerator(merged)
+            changedGenerators.add(merged)
         }
+    }
+    for (chunk in changedGenerators.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        txCtx.dao.upsertCollectionGenerators(chunk)
     }
 }
 
@@ -1247,10 +1282,11 @@ private suspend fun repointGeneratorCurrentEntriesInDao(
     val updatedGenerators = ArrayList<CollectionGeneratorEntity>()
     for (gen in generators.values) {
         if (gen.collectionId != dupId && gen.currentEntryId == dupId) {
-            val updated = gen.copy(currentEntryId = canonId, updatedAt = nowIso)
-            dao.upsertCollectionGenerator(updated)
-            updatedGenerators.add(updated)
+            updatedGenerators.add(gen.copy(currentEntryId = canonId, updatedAt = nowIso))
         }
+    }
+    for (chunk in updatedGenerators.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        dao.upsertCollectionGenerators(chunk)
     }
     for (updated in updatedGenerators) {
         generators[updated.collectionId] = updated
@@ -1311,10 +1347,11 @@ private suspend fun backfillCanonicalEntryOnFold(
 ) {
     val dup = dao.getEntryById(dupId) ?: return
     val canon = dao.getEntryById(canonId) ?: return
+    val nextUrl = firstNonBlank(canon.url, dup.url)
     val updated =
         canon.copy(
             creatorsJson = pickNonEmptyJson(canon.creatorsJson, dup.creatorsJson, "[]"),
-            url = firstNonBlank(canon.url, dup.url),
+            url = nextUrl,
             publishedAt = firstNonBlank(canon.publishedAt, dup.publishedAt),
             releaseYear = canon.releaseYear ?: dup.releaseYear,
             summary = firstNonBlank(canon.summary, dup.summary),
@@ -1326,9 +1363,10 @@ private suspend fun backfillCanonicalEntryOnFold(
                     incomingWins = false,
                 ),
             updatedAt = nowIso,
+            urlMatchKey = nextUrl?.let(::canonicalizeUrlMatchKey),
         )
     if (updated != canon) {
-        dao.upsertEntry(updated)
+        upsertEntryDirect(dao, updated, canon)
     }
 }
 
@@ -1375,7 +1413,7 @@ private suspend fun mergeFoldedEntryContentInDao(
                         ?: dupContent.fallbackFeedTitle,
             )
         }
-    dao.upsertEntryContent(merged)
+    upsertEntryContentDirect(dao, merged, canonContent)
     dao.deleteEntryContentById(dupId)
 }
 
@@ -1397,14 +1435,14 @@ private suspend fun mergeFoldedEntryStateInDao(
             entryId = canonId,
             inboxState = folded.inboxState,
             readAt = folded.readAt,
-            progress = folded.progress,
+            progress = normalizeProgressZero(folded.progress),
             interactionUpdatedAt = folded.interactionUpdatedAt,
             updatedAt = nowIso,
             isCachedOffline = canonState?.isCachedOffline == true || dupState.isCachedOffline,
             hlc = folded.hlc,
             isLocalDirty = canonState?.isLocalDirty == true || dupState.isLocalDirty,
         )
-    dao.upsertEntryState(merged)
+    upsertEntryStateDirect(dao, merged, canonState)
     dao.deleteEntryStateById(dupId)
 }
 
