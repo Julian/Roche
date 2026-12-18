@@ -879,7 +879,7 @@ impl ItemRepo<'_> {
         conn: &mut SqliteConnection,
         entry_id: &str,
     ) -> std::result::Result<bool, sqlx::Error> {
-        let non_comp_preserved: Option<i64> = sqlx::query_scalar(
+        let preserved: Option<i64> = sqlx::query_scalar(
             "SELECT 1
              WHERE EXISTS (SELECT 1 FROM consumption_log WHERE entry_id = ?)
                 OR EXISTS (
@@ -887,28 +887,19 @@ impl ItemRepo<'_> {
                     JOIN collection_specs cs ON cs.collection_id = ce.collection_id
                     WHERE ce.entry_id = ? AND cs.collection_role IN ('list', 'want')
                 )
-                OR EXISTS (SELECT 1 FROM collection_generators WHERE current_entry_id = ?)",
+                OR EXISTS (
+                    SELECT 1 FROM collection_generators
+                    WHERE current_entry_id = ? AND current_entry_id IS NOT NULL
+                )
+                OR EXISTS (SELECT 1 FROM comparison_entries WHERE entry_id = ?)",
         )
+        .bind(entry_id)
         .bind(entry_id)
         .bind(entry_id)
         .bind(entry_id)
         .fetch_optional(&mut *conn)
         .await?;
-        if non_comp_preserved.is_some() {
-            return Ok(true);
-        }
-
-        let quoted_id_pattern = crate::db::json_string_like_pattern(entry_id);
-        let candidate_orderings: Vec<String> = sqlx::query_scalar(
-            "SELECT ordering_json FROM comparisons WHERE ordering_json LIKE ? ESCAPE '\\'",
-        )
-        .bind(&quoted_id_pattern)
-        .fetch_all(&mut *conn)
-        .await?;
-        Ok(candidate_orderings.iter().any(|raw| {
-            serde_json::from_str::<Vec<Vec<String>>>(raw)
-                .is_ok_and(|groups| groups.iter().flatten().any(|id| id == entry_id))
-        }))
+        Ok(preserved.is_some())
     }
 
     async fn detach_want_and_starred_for_delete_in_tx(

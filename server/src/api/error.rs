@@ -1,3 +1,5 @@
+use std::io::BufReader;
+
 use axum::{
     Json,
     body::{Bytes, to_bytes},
@@ -8,7 +10,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use roche_core::http_body::{HttpBodyError, decompress_http_body_owned};
+use roche_core::http_body::BoundedGzipReader;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
@@ -520,24 +522,6 @@ fn deserialize_json_problem<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiE
         .map_err(|e| ApiError::bad_request(format!("Invalid JSON payload: {e}")))
 }
 
-fn map_http_body_error(err: HttpBodyError, max_bytes: u64) -> ApiError {
-    match err {
-        HttpBodyError::ResponseTooLarge { .. } => ApiError::payload_too_large_with_limit(
-            format!("Decompressed request body exceeded maximum allowed size of {max_bytes} bytes"),
-            max_bytes,
-        ),
-        HttpBodyError::InvalidCompressedStream { message, .. } => {
-            ApiError::bad_request(format!("Invalid gzip-compressed request body: {message}"))
-        }
-        HttpBodyError::UnsupportedEncoding { encoding } => {
-            ApiError::UnsupportedMediaType(format!("Unsupported Content-Encoding: {encoding}"))
-        }
-        HttpBodyError::TooManyEncodings { .. } => {
-            ApiError::UnsupportedMediaType("Unsupported stacked Content-Encoding".to_owned())
-        }
-    }
-}
-
 async fn decompress_and_parse_gzip_json<T>(
     wire_bytes: Bytes,
     max_bytes: u64,
@@ -547,12 +531,27 @@ where
     T: DeserializeOwned + Send + 'static,
 {
     tokio::task::spawn_blocking(move || {
-        let decompressed =
-            decompress_http_body_owned(Vec::from(wire_bytes), Some("gzip"), max_bytes_usize)
-                .map_err(|err| map_http_body_error(err, max_bytes))?;
-        let parsed = deserialize_json_problem::<T>(&decompressed)?;
-        drop(decompressed);
-        Ok(parsed)
+        if wire_bytes.is_empty() {
+            return Err(ApiError::bad_request(
+                "Invalid gzip-compressed request body: empty compressed stream",
+            ));
+        }
+        let mut reader = BoundedGzipReader::new(wire_bytes.as_ref(), max_bytes_usize);
+        let parsed = serde_json::from_reader::<_, T>(BufReader::new(&mut reader));
+        if reader.limit_exceeded() {
+            return Err(ApiError::payload_too_large_with_limit(
+                format!(
+                    "Decompressed request body exceeded maximum allowed size of {max_bytes} bytes"
+                ),
+                max_bytes,
+            ));
+        }
+        if let Some(gzip_err) = reader.take_stream_error() {
+            return Err(ApiError::bad_request(format!(
+                "Invalid gzip-compressed request body: {gzip_err}"
+            )));
+        }
+        parsed.map_err(|e| ApiError::bad_request(format!("Invalid JSON payload: {e}")))
     })
     .await
     .map_err(|e| {
@@ -859,5 +858,124 @@ mod tests {
         assert_eq!(db_prob.problem_type, PROBLEM_TYPE_BLANK);
         assert_eq!(db_prob.detail.as_deref(), Some("An unexpected database error occurred"));
         assert!(!db_prob.detail.as_deref().unwrap_or("").contains("nonexistent_secret_table_xyz"));
+    }
+
+    async fn gzip_bytes_for_test(raw: Vec<u8>) -> Vec<u8> {
+        use axum::{
+            Router,
+            body::{Body, to_bytes},
+            extract::Request,
+            routing::get,
+        };
+        use tower::ServiceExt as _;
+        use tower_http::compression::{CompressionLayer, predicate::SizeAbove};
+
+        let app = Router::new()
+            .route(
+                "/",
+                get(move || {
+                    let body = raw.clone();
+                    async move { ([(header::CONTENT_TYPE, "application/json")], body) }
+                }),
+            )
+            .layer(CompressionLayer::new().compress_when(SizeAbove::new(0)));
+        let req = Request::builder()
+            .uri("/")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.headers().get(header::CONTENT_ENCODING).unwrap(), "gzip");
+        to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec()
+    }
+
+    #[tokio::test]
+    async fn test_streaming_gzip_json_decompression_valid_limits_trailing_and_corrupt() {
+        use axum::body::Bytes;
+
+        use super::decompress_and_parse_gzip_json;
+
+        // 1. Valid gzip JSON (with trailing whitespace) succeeds, including at exact max_bytes.
+        let valid_raw = br#"{"peer":"ok"}   "#.to_vec();
+        let exact_limit = valid_raw.len();
+        let valid_gz = gzip_bytes_for_test(valid_raw).await;
+        let parsed: serde_json::Value = decompress_and_parse_gzip_json(
+            Bytes::from(valid_gz.clone()),
+            u64::try_from(exact_limit).unwrap(),
+            exact_limit,
+        )
+        .await
+        .unwrap();
+        assert_eq!(parsed, serde_json::json!({"peer": "ok"}));
+
+        // 2. Exceeding max_bytes by 1 byte (even via trailing whitespace) -> 413 with max_bytes.
+        let over_limit = exact_limit - 1;
+        let err_413 = decompress_and_parse_gzip_json::<serde_json::Value>(
+            Bytes::from(valid_gz.clone()),
+            u64::try_from(over_limit).unwrap(),
+            over_limit,
+        )
+        .await
+        .unwrap_err();
+        let (st_413, prob_413) = err_413.to_problem_details();
+        assert_eq!(st_413, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(prob_413.problem_type, PROBLEM_TYPE_PAYLOAD_TOO_LARGE);
+        assert_eq!(prob_413.max_bytes, Some(u64::try_from(over_limit).unwrap()));
+
+        // 3. Multi-member gzip stream exceeding max_bytes -> 413 with max_bytes.
+        let part_a = gzip_bytes_for_test(br#"{"k":""#.to_vec()).await;
+        let part_b = gzip_bytes_for_test(format!("{}\"}}", "a".repeat(512)).into_bytes()).await;
+        let mut multi = Vec::with_capacity(part_a.len() + part_b.len());
+        multi.extend_from_slice(&part_a);
+        multi.extend_from_slice(&part_b);
+        let multi_err =
+            decompress_and_parse_gzip_json::<serde_json::Value>(Bytes::from(multi), 128, 128)
+                .await
+                .unwrap_err();
+        let (multi_st, multi_prob) = multi_err.to_problem_details();
+        assert_eq!(multi_st, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(multi_prob.max_bytes, Some(128));
+
+        // 4. Trailing non-whitespace garbage after valid JSON -> 400 Bad Request.
+        let trailing_gz = gzip_bytes_for_test(br#"{"peer":"ok"} trailing"#.to_vec()).await;
+        let trailing_err = decompress_and_parse_gzip_json::<serde_json::Value>(
+            Bytes::from(trailing_gz),
+            1024,
+            1024,
+        )
+        .await
+        .unwrap_err();
+        let (tr_st, tr_prob) = trailing_err.to_problem_details();
+        assert_eq!(tr_st, StatusCode::BAD_REQUEST);
+        assert!(tr_prob.detail.as_deref().unwrap_or("").contains("Invalid JSON"));
+
+        // 5. Corrupt gzip, empty body, trailing non-gzip junk after a valid member, and truncated
+        //    gzip trailer (both under limit and at exact `max_bytes` boundary) -> 400 Bad Request.
+        let mut with_trailing_junk = valid_gz.clone();
+        with_trailing_junk.extend_from_slice(b"trailing-non-gzip-junk");
+        let mut truncated = valid_gz;
+        truncated.truncate(truncated.len().saturating_sub(4));
+        for (bad, limit) in [
+            (Bytes::new(), 1024),
+            (Bytes::from_static(b"not-a-gzip"), 1024),
+            (Bytes::from(with_trailing_junk), 1024),
+            (Bytes::from(truncated.clone()), 1024),
+            (Bytes::from(truncated), exact_limit),
+        ] {
+            let err = decompress_and_parse_gzip_json::<serde_json::Value>(
+                bad,
+                u64::try_from(limit).unwrap(),
+                limit,
+            )
+            .await
+            .unwrap_err();
+            let (st, prob) = err.to_problem_details();
+            assert_eq!(st, StatusCode::BAD_REQUEST);
+            assert!(
+                prob.detail.as_deref().unwrap_or("").contains("Invalid gzip-compressed"),
+                "unexpected detail: {:?}",
+                prob.detail
+            );
+        }
     }
 }

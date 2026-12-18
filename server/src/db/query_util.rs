@@ -67,7 +67,13 @@ where
     let mut out = Vec::new();
     for chunk in ids.chunks(SQLITE_BIND_CHUNK) {
         let mut qb = build_query(chunk);
-        let rows: Vec<T> = qb.build_query_as().fetch_all(&mut *conn).await?;
+        // Only cache full fixed-size chunks so variable-length `IN (...)` tail chunks never
+        // thrash SQLite's per-connection prepared-statement LRU cache.
+        let rows: Vec<T> = qb
+            .build_query_as()
+            .persistent(chunk.len() == SQLITE_BIND_CHUNK)
+            .fetch_all(&mut *conn)
+            .await?;
         out.extend(rows);
     }
     Ok(out)
@@ -88,7 +94,11 @@ where
     let mut out = Vec::new();
     for chunk in ids.chunks(SQLITE_BIND_CHUNK) {
         let mut qb = build_query(chunk);
-        let rows: Vec<T> = qb.build_query_scalar().fetch_all(&mut *conn).await?;
+        let rows: Vec<T> = qb
+            .build_query_scalar()
+            .persistent(chunk.len() == SQLITE_BIND_CHUNK)
+            .fetch_all(&mut *conn)
+            .await?;
         out.extend(rows);
     }
     Ok(out)
@@ -125,7 +135,7 @@ where
     let mut total = 0u64;
     for chunk in ids.chunks(step) {
         let mut qb = build_query(chunk);
-        let res = qb.build().execute(&mut *conn).await?;
+        let res = qb.build().persistent(chunk.len() == step).execute(&mut *conn).await?;
         total = total.saturating_add(res.rows_affected());
     }
     Ok(total)

@@ -14,11 +14,12 @@ use roche_core::{
     },
     identity::{
         STARRED_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG,
-        canonical_ordering_json, collection_entry_natural_key, deterministic_comparison_id,
+        canonical_ordering_json, collection_entry_natural_key,
+        deterministic_auto_consumption_log_id, deterministic_comparison_id,
         deterministic_system_collection_id, is_protected_system_collection_id,
     },
 };
-use sqlx::SqliteConnection;
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::super::{
     SyncRepo,
@@ -52,6 +53,111 @@ struct ExistingMembershipRow {
     position: Option<f64>,
     added_at: DateTime<Utc>,
     hlc: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct PrefetchedMembershipRow {
+    collection_id: String,
+    entry_id: String,
+    position: Option<f64>,
+    added_at: DateTime<Utc>,
+    hlc: String,
+}
+
+struct PreparedComparison<'a> {
+    comp: &'a SyncComparisonRecord,
+    scope_id: Option<String>,
+    ord_json: String,
+    comp_id: String,
+    comp_hlc: String,
+    was_rewritten: bool,
+}
+
+struct ResolvedMembershipBatch<'a> {
+    edges: Vec<(&'a SyncCollectionEntryRecord, String, String)>,
+    parent_col_ids: HashSet<String>,
+    child_entry_ids: HashSet<String>,
+}
+
+struct ConsumptionLogBatchCache {
+    /// `Some((hlc, status))` = known present; `None` = known absent; missing key = uncached.
+    existing_logs: HashMap<String, Option<(String, ConsumptionStatus)>>,
+    /// Log IDs in this batch that `engage_consumed_parents_in_tx -> ensure_once_consumed_in_tx`
+    /// may insert (and clear tombstones for) mid-batch.
+    auto_log_ids: HashSet<String>,
+    tombstones: HashMap<String, String>,
+    tombstones_may_have_cleared: bool,
+}
+
+impl ConsumptionLogBatchCache {
+    async fn check_tombstone_in_tx(
+        &mut self,
+        conn: &mut SqliteConnection,
+        tomb_keys: &[&str],
+        log_hlc: &str,
+    ) -> Result<bool> {
+        if !self.tombstones_may_have_cleared {
+            return Ok(SyncRepo::check_and_clear_prefetched_tombstones_in_tx(
+                conn,
+                ActivityEntityType::ConsumptionLog,
+                &mut self.tombstones,
+                tomb_keys,
+                log_hlc,
+            )
+            .await?);
+        }
+        if self.tombstones.is_empty()
+            || !tomb_keys.iter().any(|k| {
+                let t = k.trim();
+                !t.is_empty() && self.tombstones.contains_key(t)
+            })
+        {
+            return Ok(false);
+        }
+        let suppressed = SyncRepo::check_and_clear_any_tombstone_in_tx(
+            conn,
+            ActivityEntityType::ConsumptionLog,
+            tomb_keys,
+            log_hlc,
+        )
+        .await?;
+        if !suppressed {
+            for raw in tomb_keys {
+                let t = raw.trim();
+                if !t.is_empty() {
+                    self.tombstones.remove(t);
+                }
+            }
+        }
+        Ok(suppressed)
+    }
+
+    async fn get_existing_in_tx(
+        &mut self,
+        conn: &mut SqliteConnection,
+        log_id: &str,
+    ) -> Result<Option<(String, ConsumptionStatus)>> {
+        if let Some(cached) = self.existing_logs.get(log_id) {
+            return Ok(cached.clone());
+        }
+        let fetched: Option<(String, ConsumptionStatus)> =
+            sqlx::query_as("SELECT hlc, status FROM consumption_log WHERE id = ?")
+                .bind(log_id)
+                .fetch_optional(&mut *conn)
+                .await?;
+        self.existing_logs.insert(log_id.to_owned(), fetched.clone());
+        Ok(fetched)
+    }
+
+    fn on_consumed_parent_engagement(&mut self, id_resolver: &mut super::IdResolver) {
+        id_resolver.invalidate_negative_cache();
+        self.tombstones_may_have_cleared = true;
+        for auto_id in &self.auto_log_ids {
+            if self.existing_logs.get(auto_id).is_some_and(Option::is_none) {
+                self.existing_logs.remove(auto_id);
+            }
+        }
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -284,6 +390,7 @@ impl SyncRepo<'_> {
                 entries_core::upsert_entry_identifier_in_tx(tx, &target_id, "slug", &slug).await?;
             }
         }
+        ctx.id_resolver.record(rec.id.trim(), &target_id);
         Ok(())
     }
 
@@ -396,6 +503,7 @@ impl SyncRepo<'_> {
         let Some(canon_kind) = canon_kind else {
             return Ok(false);
         };
+        let mut mutated_merge = false;
         match existing_dup {
             None => {
                 if (rec.kind == EntryKind::Collection) != (canon_kind == EntryKind::Collection) {
@@ -413,6 +521,7 @@ impl SyncRepo<'_> {
                     },
                 )
                 .await?;
+                mutated_merge = true;
             }
             Some((None, dup_kind, dup_hlc)) => {
                 if (dup_kind == EntryKind::Collection) != (canon_kind == EntryKind::Collection)
@@ -426,26 +535,56 @@ impl SyncRepo<'_> {
                 {
                     CatalogRepo::fold_live_duplicate_in_tx(tx, raw_dup, &canon_resolved, ctx.now)
                         .await?;
+                    mutated_merge = true;
                 }
             }
             Some((Some(_), _, _)) => {}
         }
         ctx.id_resolver.record_alias(raw_dup, &canon_resolved);
+        if mutated_merge {
+            ctx.id_resolver.invalidate_live_cache();
+        }
         Ok(true)
     }
 
-    async fn resolve_cached_live_id_in_tx<'a>(
+    async fn prefetch_existing_memberships_in_tx(
         conn: &mut SqliteConnection,
-        id_resolver: &super::IdResolver,
-        cache: &mut HashMap<&'a str, Option<String>>,
-        raw_id: &'a str,
-    ) -> Result<Option<String>> {
-        if let Some(cached) = cache.get(raw_id) {
-            return Ok(cached.clone());
+        edges: &[(&SyncCollectionEntryRecord, String, String)],
+    ) -> Result<HashMap<(String, String), ExistingMembershipRow>> {
+        let mut unique_pairs: Vec<(&str, &str)> = Vec::with_capacity(edges.len());
+        let mut seen: HashSet<(&str, &str)> = HashSet::with_capacity(edges.len());
+        for (_, col_id, entry_id) in edges {
+            let pair = (col_id.as_str(), entry_id.as_str());
+            if seen.insert(pair) {
+                unique_pairs.push(pair);
+            }
         }
-        let resolved = id_resolver.resolve_live_in_tx(conn, raw_id).await?;
-        cache.insert(raw_id, resolved.clone());
-        Ok(resolved)
+        let mut out = HashMap::new();
+        for chunk in unique_pairs.chunks(200) {
+            let mut qb = QueryBuilder::<Sqlite>::new("WITH k(cid, eid) AS (");
+            qb.push_values(chunk, |mut b, (cid, eid)| {
+                b.push_bind(*cid).push_bind(*eid);
+            });
+            qb.push(
+                ") SELECT ce.collection_id, ce.entry_id, ce.position, ce.added_at, ce.hlc
+                   FROM k
+                   JOIN collection_entries ce
+                     ON ce.collection_id = k.cid AND ce.entry_id = k.eid",
+            );
+            let rows: Vec<PrefetchedMembershipRow> =
+                qb.build_query_as().fetch_all(&mut *conn).await?;
+            for row in rows {
+                out.insert(
+                    (row.collection_id, row.entry_id),
+                    ExistingMembershipRow {
+                        position: row.position,
+                        added_at: row.added_at,
+                        hlc: row.hlc,
+                    },
+                );
+            }
+        }
+        Ok(out)
     }
 
     async fn load_membership_cycle_guards_in_tx(
@@ -513,35 +652,26 @@ impl SyncRepo<'_> {
         })
     }
 
-    pub(super) async fn merge_incoming_collection_entries_in_tx(
-        tx: &mut WriteTx<'_>,
-        memberships: &[SyncCollectionEntryRecord],
-        ctx: &MergeContext<'_>,
-    ) -> Result<()> {
-        let mut live_id_cache: HashMap<&str, Option<String>> = HashMap::new();
-        let mut resolved_edges: Vec<(&SyncCollectionEntryRecord, String, String)> =
-            Vec::with_capacity(memberships.len());
-        let mut parent_col_ids: HashSet<String> = HashSet::new();
-        let mut child_entry_ids: HashSet<String> = HashSet::new();
+    async fn resolve_incoming_membership_edges_in_tx<'a>(
+        conn: &mut SqliteConnection,
+        memberships: &'a [SyncCollectionEntryRecord],
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<ResolvedMembershipBatch<'a>> {
+        let raw_member_ids: Vec<String> = memberships
+            .iter()
+            .flat_map(|ce| [ce.collection_id.clone(), ce.entry_id.clone()])
+            .collect();
+        ctx.id_resolver.prefetch_live_ids_in_tx(conn, &raw_member_ids).await?;
 
+        let mut edges = Vec::with_capacity(memberships.len());
+        let mut parent_col_ids = HashSet::new();
+        let mut child_entry_ids = HashSet::new();
         for ce in memberships {
-            let Some(col_id) = Self::resolve_cached_live_id_in_tx(
-                tx.conn(),
-                &ctx.id_resolver,
-                &mut live_id_cache,
-                &ce.collection_id,
-            )
-            .await?
+            let Some(col_id) = ctx.id_resolver.resolve_live_in_tx(conn, &ce.collection_id).await?
             else {
                 continue;
             };
-            let Some(entry_id) = Self::resolve_cached_live_id_in_tx(
-                tx.conn(),
-                &ctx.id_resolver,
-                &mut live_id_cache,
-                &ce.entry_id,
-            )
-            .await?
+            let Some(entry_id) = ctx.id_resolver.resolve_live_in_tx(conn, &ce.entry_id).await?
             else {
                 continue;
             };
@@ -550,18 +680,43 @@ impl SyncRepo<'_> {
             }
             parent_col_ids.insert(col_id.clone());
             child_entry_ids.insert(entry_id.clone());
-            resolved_edges.push((ce, col_id, entry_id));
+            edges.push((ce, col_id, entry_id));
         }
+        Ok(ResolvedMembershipBatch { edges, parent_col_ids, child_entry_ids })
+    }
 
-        if resolved_edges.is_empty() {
+    pub(super) async fn merge_incoming_collection_entries_in_tx(
+        tx: &mut WriteTx<'_>,
+        memberships: &[SyncCollectionEntryRecord],
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<()> {
+        let resolved =
+            Self::resolve_incoming_membership_edges_in_tx(tx.conn(), memberships, ctx).await?;
+        if resolved.edges.is_empty() {
             return Ok(());
         }
 
-        let mut guards =
-            Self::load_membership_cycle_guards_in_tx(tx.conn(), &parent_col_ids, &child_entry_ids)
-                .await?;
+        let mut guards = Self::load_membership_cycle_guards_in_tx(
+            tx.conn(),
+            &resolved.parent_col_ids,
+            &resolved.child_entry_ids,
+        )
+        .await?;
+        let nat_keys: Vec<String> = resolved
+            .edges
+            .iter()
+            .map(|(_, col_id, entry_id)| collection_entry_natural_key(col_id, entry_id))
+            .collect();
+        let mut ce_tombstones = Self::prefetch_tombstones_in_tx(
+            tx.conn(),
+            ActivityEntityType::CollectionEntry,
+            &nat_keys,
+        )
+        .await?;
+        let mut existing_memberships =
+            Self::prefetch_existing_memberships_in_tx(tx.conn(), &resolved.edges).await?;
 
-        for (ce, col_id, entry_id) in resolved_edges {
+        for ((ce, col_id, entry_id), nat_key) in resolved.edges.into_iter().zip(nat_keys) {
             if guards.is_dynamic(&col_id) {
                 continue;
             }
@@ -581,11 +736,11 @@ impl SyncRepo<'_> {
             let safe_added_at = clamp_incoming_timestamp(ce.added_at, ctx.now);
             let ce_hlc =
                 resolve_or_synthesize_hlc(&ce.hlc, Some(safe_added_at), ctx.now, ctx.peer_id);
-            let nat_key = collection_entry_natural_key(&col_id, &entry_id);
-            if Self::check_and_clear_tombstone_in_tx(
+            if Self::check_and_clear_prefetched_tombstones_in_tx(
                 tx.conn(),
                 ActivityEntityType::CollectionEntry,
-                &nat_key,
+                &mut ce_tombstones,
+                &[nat_key.as_str()],
                 &ce_hlc,
             )
             .await?
@@ -603,6 +758,7 @@ impl SyncRepo<'_> {
                 &col_id,
                 &entry_id,
                 &inc_snap,
+                &mut existing_memberships,
                 ctx.now,
             )
             .await?;
@@ -616,18 +772,12 @@ impl SyncRepo<'_> {
         col_id: &str,
         entry_id: &str,
         inc_snap: &CollectionEntryMergeSnapshot,
+        existing_memberships: &mut HashMap<(String, String), ExistingMembershipRow>,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        let existing: Option<ExistingMembershipRow> = sqlx::query_as(
-            "SELECT position, added_at, hlc
-             FROM collection_entries
-             WHERE collection_id = ? AND entry_id = ?",
-        )
-        .bind(col_id)
-        .bind(entry_id)
-        .fetch_optional(&mut *conn)
-        .await?;
-        let ex_snap = existing.as_ref().map(|ex| CollectionEntryMergeSnapshot {
+        let key = (col_id.to_owned(), entry_id.to_owned());
+        let existing = existing_memberships.get(&key);
+        let ex_snap = existing.map(|ex| CollectionEntryMergeSnapshot {
             position: ex.position,
             added_at: ex.added_at,
             hlc: ex.hlc.clone(),
@@ -645,6 +795,14 @@ impl SyncRepo<'_> {
             .bind(&outcome.state.hlc)
             .execute(&mut *conn)
             .await?;
+            existing_memberships.insert(
+                key,
+                ExistingMembershipRow {
+                    position: outcome.state.position,
+                    added_at: outcome.state.added_at,
+                    hlc: outcome.state.hlc,
+                },
+            );
         } else if outcome.changed {
             sqlx::query(
                 "UPDATE collection_entries
@@ -658,6 +816,14 @@ impl SyncRepo<'_> {
             .bind(entry_id)
             .execute(&mut *conn)
             .await?;
+            existing_memberships.insert(
+                key,
+                ExistingMembershipRow {
+                    position: outcome.state.position,
+                    added_at: outcome.state.added_at,
+                    hlc: outcome.state.hlc,
+                },
+            );
         }
         Ok(())
     }
@@ -665,60 +831,94 @@ impl SyncRepo<'_> {
     pub(super) async fn merge_incoming_consumption_log_in_tx(
         tx: &mut WriteTx<'_>,
         logs: &[SyncConsumptionLogRecord],
-        ctx: &MergeContext<'_>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
+        let log_entry_ids: Vec<String> =
+            logs.iter().map(|log| log.entry_id.trim().to_owned()).collect();
+        ctx.id_resolver.prefetch_live_ids_in_tx(tx.conn(), &log_entry_ids).await?;
+
+        let mut prepared = Vec::with_capacity(logs.len());
         for log in logs {
-            Self::merge_single_consumption_log_in_tx(tx, log, ctx).await?;
+            let raw_ent = log.entry_id.trim();
+            let Some(entry_id) = ctx.id_resolver.resolve_live_in_tx(tx.conn(), raw_ent).await?
+            else {
+                continue;
+            };
+            let log_hlc = resolve_or_synthesize_hlc(
+                &log.hlc,
+                log.created_at.or(Some(log.ts)),
+                ctx.now,
+                ctx.peer_id,
+            );
+            let resolved_id = resolve_incoming_consumption_log_id(
+                &log.id,
+                raw_ent,
+                &entry_id,
+                log.ts.timestamp_millis(),
+                log.status.as_str(),
+            );
+            prepared.push((log, entry_id, log_hlc, resolved_id));
         }
-        Ok(())
-    }
-
-    async fn merge_single_consumption_log_in_tx(
-        tx: &mut WriteTx<'_>,
-        log: &SyncConsumptionLogRecord,
-        ctx: &MergeContext<'_>,
-    ) -> Result<()> {
-        let raw_ent = log.entry_id.trim();
-        let Some(entry_id) = ctx.id_resolver.resolve_live_in_tx(tx.conn(), raw_ent).await? else {
+        if prepared.is_empty() {
             return Ok(());
-        };
-        let log_hlc = resolve_or_synthesize_hlc(
-            &log.hlc,
-            log.created_at.or(Some(log.ts)),
-            ctx.now,
-            ctx.peer_id,
-        );
+        }
 
-        let resolved_id = resolve_incoming_consumption_log_id(
-            &log.id,
-            raw_ent,
-            &entry_id,
-            log.ts.timestamp_millis(),
-            log.status.as_str(),
-        );
-        let tomb_keys: Vec<&str> = resolved_id.tombstone_keys.iter().map(String::as_str).collect();
-        if Self::check_and_clear_any_tombstone_in_tx(
+        let log_tomb_keys: Vec<String> =
+            prepared.iter().flat_map(|(_, _, _, rid)| rid.tombstone_keys.iter().cloned()).collect();
+        let tombstones = Self::prefetch_tombstones_in_tx(
             tx.conn(),
             ActivityEntityType::ConsumptionLog,
-            &tomb_keys,
-            &log_hlc,
+            &log_tomb_keys,
         )
-        .await?
-        {
-            return Ok(());
-        }
+        .await?;
 
-        let safe_log_ts = clamp_incoming_upper_timestamp(log.ts, ctx.now);
-        Self::upsert_synced_consumption_log_in_tx(
-            tx,
-            &resolved_id.log_id,
-            &entry_id,
-            log,
-            safe_log_ts,
-            &log_hlc,
-            ctx.now,
+        let mut auto_log_ids: HashSet<String> = HashSet::new();
+        let mut unique_log_ids: Vec<&str> = Vec::with_capacity(prepared.len());
+        let mut existing_logs: HashMap<String, Option<(String, ConsumptionStatus)>> =
+            HashMap::with_capacity(prepared.len());
+        for (_, entry_id, _, rid) in &prepared {
+            if rid.is_auto_log || rid.log_id == deterministic_auto_consumption_log_id(entry_id) {
+                auto_log_ids.insert(rid.log_id.clone());
+            }
+            if existing_logs.insert(rid.log_id.clone(), None).is_none() {
+                unique_log_ids.push(rid.log_id.as_str());
+            }
+        }
+        let existing_rows: Vec<(String, String, ConsumptionStatus)> = fetch_chunked_by_ids(
+            tx.conn(),
+            &unique_log_ids,
+            "SELECT id, hlc, status FROM consumption_log WHERE id IN (",
+            ")",
         )
-        .await
+        .await?;
+        for (id, hlc, status) in existing_rows {
+            existing_logs.insert(id, Some((hlc, status)));
+        }
+        let mut cache = ConsumptionLogBatchCache {
+            existing_logs,
+            auto_log_ids,
+            tombstones,
+            tombstones_may_have_cleared: false,
+        };
+
+        for (log, entry_id, log_hlc, resolved_id) in prepared {
+            let tomb_keys: Vec<&str> =
+                resolved_id.tombstone_keys.iter().map(String::as_str).collect();
+            if cache.check_tombstone_in_tx(tx.conn(), &tomb_keys, &log_hlc).await? {
+                continue;
+            }
+            Self::upsert_synced_consumption_log_in_tx(
+                tx,
+                &resolved_id.log_id,
+                &entry_id,
+                log,
+                &log_hlc,
+                &mut cache,
+                ctx,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     async fn upsert_synced_consumption_log_in_tx(
@@ -726,16 +926,14 @@ impl SyncRepo<'_> {
         resolved_log_id: &str,
         entry_id: &str,
         log: &SyncConsumptionLogRecord,
-        safe_log_ts: DateTime<Utc>,
         log_hlc: &str,
-        now: DateTime<Utc>,
+        cache: &mut ConsumptionLogBatchCache,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
-        let existing_row: Option<(String, ConsumptionStatus)> =
-            sqlx::query_as("SELECT hlc, status FROM consumption_log WHERE id = ?")
-                .bind(resolved_log_id)
-                .fetch_optional(tx.conn())
-                .await?;
-        if let Some((ex_hlc, ex_status)) = existing_row {
+        let safe_log_ts = clamp_incoming_upper_timestamp(log.ts, ctx.now);
+        if let Some((ex_hlc, ex_status)) =
+            cache.get_existing_in_tx(tx.conn(), resolved_log_id).await?
+        {
             if lww_incoming_wins(log_hlc, &ex_hlc) {
                 let clean_notes = log.notes.as_deref().map(str::trim).filter(|s| !s.is_empty());
                 sqlx::query(
@@ -750,6 +948,9 @@ impl SyncRepo<'_> {
                 .bind(resolved_log_id)
                 .execute(tx.conn())
                 .await?;
+                cache
+                    .existing_logs
+                    .insert(resolved_log_id.to_owned(), Some((log_hlc.to_owned(), log.status)));
                 if ex_status != ConsumptionStatus::Consumed
                     && log.status == ConsumptionStatus::Consumed
                 {
@@ -757,34 +958,59 @@ impl SyncRepo<'_> {
                         tx,
                         entry_id,
                         safe_log_ts,
-                        now,
+                        ctx.now,
                         log_hlc,
                     )
                     .await?;
+                    cache.on_consumed_parent_engagement(&mut ctx.id_resolver);
                 }
             }
             return Ok(());
         }
 
-        let _ = CatalogRepo::log_consumption_with_id_in_tx(
+        let (saved_log_id, _, inserted_new) = CatalogRepo::log_consumption_with_id_in_tx(
             tx,
             resolved_log_id,
             entry_id,
             log.status,
             log.notes.as_deref(),
             safe_log_ts,
-            now,
+            ctx.now,
             Some(log_hlc),
         )
         .await?;
+        if inserted_new {
+            cache.existing_logs.insert(saved_log_id, Some((log_hlc.to_owned(), log.status)));
+        } else {
+            // Auto-log dedup or `ON CONFLICT` preserves `max_hlc(existing_hlc, sync_hlc)` in
+            // SQLite; evict from cache so any later same-batch log targeting this ID reads the
+            // true persisted `(hlc, status)`.
+            cache.existing_logs.remove(&saved_log_id);
+            cache.existing_logs.remove(resolved_log_id);
+        }
+        if log.status == ConsumptionStatus::Consumed {
+            cache.on_consumed_parent_engagement(&mut ctx.id_resolver);
+        }
         Ok(())
     }
 
-    pub(super) async fn merge_incoming_comparisons_in_tx(
+    async fn prepare_incoming_comparisons_in_tx<'a>(
         tx: &mut SqliteConnection,
-        comparisons: &[SyncComparisonRecord],
-        ctx: &MergeContext<'_>,
-    ) -> Result<()> {
+        comparisons: &'a [SyncComparisonRecord],
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<Vec<PreparedComparison<'a>>> {
+        let comp_raw_ids: Vec<String> = comparisons
+            .iter()
+            .flat_map(|comp| {
+                comp.scope_collection_id
+                    .iter()
+                    .cloned()
+                    .chain(comp.ordering.iter().flatten().cloned())
+            })
+            .collect();
+        ctx.id_resolver.prefetch_live_ids_in_tx(tx, &comp_raw_ids).await?;
+
+        let mut prepared = Vec::with_capacity(comparisons.len());
         for comp in comparisons {
             let raw_scope_opt =
                 comp.scope_collection_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -827,35 +1053,71 @@ impl SyncRepo<'_> {
                 ctx.now,
                 ctx.peer_id,
             );
-            let comp_keys = if was_rewritten {
-                [comp_id.as_str(), comp.id.trim()]
+            prepared.push(PreparedComparison {
+                comp,
+                scope_id,
+                ord_json,
+                comp_id,
+                comp_hlc,
+                was_rewritten,
+            });
+        }
+        Ok(prepared)
+    }
+
+    pub(super) async fn merge_incoming_comparisons_in_tx(
+        tx: &mut SqliteConnection,
+        comparisons: &[SyncComparisonRecord],
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<()> {
+        let prepared = Self::prepare_incoming_comparisons_in_tx(tx, comparisons, ctx).await?;
+        if prepared.is_empty() {
+            return Ok(());
+        }
+
+        let comp_tomb_keys: Vec<String> = prepared
+            .iter()
+            .flat_map(|p| {
+                let raw_key =
+                    if p.was_rewritten { p.comp.id.trim().to_owned() } else { String::new() };
+                [p.comp_id.clone(), raw_key]
+            })
+            .collect();
+        let mut comp_tombstones =
+            Self::prefetch_tombstones_in_tx(tx, ActivityEntityType::Comparison, &comp_tomb_keys)
+                .await?;
+
+        for p in prepared {
+            let comp_keys = if p.was_rewritten {
+                [p.comp_id.as_str(), p.comp.id.trim()]
             } else {
-                [comp_id.as_str(), ""]
+                [p.comp_id.as_str(), ""]
             };
-            if Self::check_and_clear_any_tombstone_in_tx(
+            if Self::check_and_clear_prefetched_tombstones_in_tx(
                 tx,
                 ActivityEntityType::Comparison,
+                &mut comp_tombstones,
                 &comp_keys,
-                &comp_hlc,
+                &p.comp_hlc,
             )
             .await?
             {
                 continue;
             }
 
-            let safe_comp_ts = clamp_incoming_upper_timestamp(comp.ts, ctx.now);
+            let safe_comp_ts = clamp_incoming_upper_timestamp(p.comp.ts, ctx.now);
             let safe_comp_created =
-                clamp_incoming_timestamp(comp.created_at.unwrap_or(ctx.now), ctx.now);
+                clamp_incoming_timestamp(p.comp.created_at.unwrap_or(ctx.now), ctx.now);
             sqlx::query(
                 "INSERT OR IGNORE INTO comparisons (id, ts, scope_collection_id, ordering_json, created_at, hlc)
                  VALUES (?, ?, ?, ?, ?, ?)",
             )
-            .bind(&comp_id)
+            .bind(&p.comp_id)
             .bind(safe_comp_ts)
-            .bind(scope_id)
-            .bind(&ord_json)
+            .bind(p.scope_id)
+            .bind(&p.ord_json)
             .bind(safe_comp_created)
-            .bind(&comp_hlc)
+            .bind(&p.comp_hlc)
             .execute(&mut *tx)
             .await?;
         }
@@ -865,7 +1127,7 @@ impl SyncRepo<'_> {
     async fn resolve_comparison_redirects_in_tx(
         tx: &mut SqliteConnection,
         ordering: &[Vec<String>],
-        ctx: &MergeContext<'_>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<Option<HashMap<String, String>>> {
         let mut redirects = HashMap::new();
         for group in ordering {
@@ -889,8 +1151,17 @@ impl SyncRepo<'_> {
     pub(super) async fn merge_incoming_generators_in_tx(
         tx: &mut WriteTx<'_>,
         generators: &[SyncCollectionGeneratorRecord],
-        ctx: &MergeContext<'_>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
+        if !generators.is_empty() {
+            let gen_raw_ids: Vec<String> = generators
+                .iter()
+                .flat_map(|g| {
+                    std::iter::once(g.collection_id.clone()).chain(g.current_entry_id.clone())
+                })
+                .collect();
+            ctx.id_resolver.prefetch_live_ids_in_tx(tx.conn(), &gen_raw_ids).await?;
+        }
         for inc in generators {
             Self::merge_single_generator_in_tx(tx, inc, ctx).await?;
         }
@@ -900,7 +1171,7 @@ impl SyncRepo<'_> {
     async fn merge_single_generator_in_tx(
         tx: &mut WriteTx<'_>,
         inc: &SyncCollectionGeneratorRecord,
-        ctx: &MergeContext<'_>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         let Some(col_id) =
             ctx.id_resolver.resolve_live_in_tx(tx.conn(), &inc.collection_id).await?
@@ -974,7 +1245,14 @@ impl SyncRepo<'_> {
             hlc: outcome.state.hlc,
             local_won_conflict: outcome.local_won_conflict,
         };
-        Self::reconcile_generator_target_in_tx(tx, &col_id, &mut target, ctx.now).await?;
+        Self::reconcile_generator_target_in_tx(
+            tx,
+            &col_id,
+            &mut target,
+            &mut ctx.id_resolver,
+            ctx.now,
+        )
+        .await?;
         Self::persist_generator_target_in_tx(tx, &col_id, local_gen.as_ref(), &target, ctx.now)
             .await
     }
@@ -1038,13 +1316,12 @@ impl SyncRepo<'_> {
         tx: &mut WriteTx<'_>,
         col_id: &str,
         target: &mut GeneratorTargetState,
+        id_resolver: &mut super::IdResolver,
         now: DateTime<Utc>,
     ) -> Result<()> {
         let now_ms = now.timestamp_millis();
         if let Some(ref cur_id) = target.current_entry_id {
-            if let Some(canon_entry_id) =
-                CatalogRepo::follow_merged_id_in_tx(tx.conn(), cur_id).await?
-            {
+            if let Some(canon_entry_id) = id_resolver.follow_db_id_in_tx(tx.conn(), cur_id).await? {
                 let in_pool: Option<i64> = sqlx::query_scalar(
                     "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
                 )
@@ -1171,5 +1448,253 @@ impl SyncRepo<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use chrono::Utc;
+    use roche_core::{
+        hlc::HlcTimestamp,
+        identity::{
+            deterministic_auto_consumption_log_id, deterministic_comparison_id,
+            deterministic_title_entry_id,
+        },
+    };
+
+    use super::{MergeContext, SyncComparisonRecord, SyncConsumptionLogRecord, SyncRepo};
+    use crate::db::{ActivityEntityType, ConsumptionStatus, Db};
+
+    fn hlc(wall_ms: i64, counter: u16, node: &str) -> String {
+        HlcTimestamp::new(wall_ms, counter, node).encode()
+    }
+
+    #[tokio::test]
+    async fn auto_log_dedup_does_not_downgrade_cached_hlc_in_same_batch() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let hlc_low = hlc(now_ms - 30_000, 1, "peer-a");
+        let hlc_mid = hlc(now_ms - 15_000, 1, "peer-a");
+        let hlc_high = hlc(now_ms - 5_000, 1, "server");
+
+        {
+            let mut tx = db.begin_write().await.unwrap();
+            sqlx::query(
+                "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+                 VALUES ('e-dedup', 'book', 'Test Book', ?, ?, ?)",
+            )
+            .bind(now)
+            .bind(now)
+            .bind(&hlc_low)
+            .execute(tx.conn())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO consumption_log (id, entry_id, ts, status, notes, created_at, hlc)
+                 VALUES ('manual-log-1', 'e-dedup', ?, 'consumed', 'original notes', ?, ?)",
+            )
+            .bind(now)
+            .bind(now)
+            .bind(&hlc_high)
+            .execute(tx.conn())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let logs = vec![
+            // L1: auto-log with older HLC dedups onto existing `manual-log-1` (`inserted_new=false`).
+            SyncConsumptionLogRecord {
+                id: deterministic_auto_consumption_log_id("e-dedup"),
+                entry_id: "e-dedup".to_owned(),
+                ts: now,
+                status: ConsumptionStatus::Consumed,
+                notes: None,
+                created_at: Some(now),
+                hlc: hlc_low,
+            },
+            // L2: mid HLC (< hlc_high) targeting `manual-log-1` must NOT downgrade it!
+            SyncConsumptionLogRecord {
+                id: "manual-log-1".to_owned(),
+                entry_id: "e-dedup".to_owned(),
+                ts: now,
+                status: ConsumptionStatus::Started,
+                notes: Some("downgraded".to_owned()),
+                created_at: Some(now),
+                hlc: hlc_mid,
+            },
+        ];
+
+        let mut tx = db.begin_write().await.unwrap();
+        let mut ctx = MergeContext::new("peer-a", now);
+        SyncRepo::merge_incoming_consumption_log_in_tx(&mut tx, &logs, &mut ctx).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let (status, notes, stored_hlc): (ConsumptionStatus, Option<String>, String) =
+            sqlx::query_as(
+                "SELECT status, notes, hlc FROM consumption_log WHERE id = 'manual-log-1'",
+            )
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(status, ConsumptionStatus::Consumed);
+        assert_eq!(notes.as_deref(), Some("original notes"));
+        assert_eq!(stored_hlc, hlc_high);
+    }
+
+    #[tokio::test]
+    async fn parent_auto_log_and_cleared_tombstone_stay_coherent_in_same_batch() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let hlc_seed = hlc(now_ms - 60_000, 1, "server");
+        let hlc_ep = hlc(now_ms - 10_000, 1, "peer-a");
+        // Tombstone HLC > hlc_parent_edit so a stale prefetched tombstone would wrongly suppress L2
+        // if we didn't notice L1's `ensure_once_consumed_in_tx` cleared it in SQLite.
+        let hlc_parent_edit = hlc(now_ms + 2_000, 1, "peer-a");
+        let hlc_tomb = hlc(now_ms + 5_000, 1, "peer-other");
+        let parent_auto_id = deterministic_auto_consumption_log_id("pod-parent");
+
+        {
+            let mut tx = db.begin_write().await.unwrap();
+            sqlx::query(
+                "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+                 VALUES ('pod-parent', 'podcast', 'Great Podcast', ?, ?, ?),
+                        ('ep-child', 'podcast_episode', 'Episode 1', ?, ?, ?)",
+            )
+            .bind(now)
+            .bind(now)
+            .bind(&hlc_seed)
+            .bind(now)
+            .bind(now)
+            .bind(&hlc_seed)
+            .execute(tx.conn())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
+                 VALUES ('pod-parent', 'ep-child', ?, ?)",
+            )
+            .bind(now)
+            .bind(&hlc_seed)
+            .execute(tx.conn())
+            .await
+            .unwrap();
+            SyncRepo::record_tombstone_with_hlc(
+                tx.conn(),
+                ActivityEntityType::ConsumptionLog,
+                &parent_auto_id,
+                now,
+                &hlc_tomb,
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let logs = vec![
+            // L1 consumes child episode -> engages `pod-parent`, inserts `parent_auto_id`, and
+            // clears its tombstone in SQLite.
+            SyncConsumptionLogRecord {
+                id: "ep-consumed-1".to_owned(),
+                entry_id: "ep-child".to_owned(),
+                ts: now,
+                status: ConsumptionStatus::Consumed,
+                notes: None,
+                created_at: Some(now),
+                hlc: hlc_ep,
+            },
+            // L2 updates `parent_auto_id` with newer HLC (`hlc_parent_edit` > L1's minted HLC)
+            // changing status & notes; must neither be suppressed by the cleared tombstone nor hit
+            // a stale negative cache entry in `existing_logs`.
+            SyncConsumptionLogRecord {
+                id: parent_auto_id.clone(),
+                entry_id: "pod-parent".to_owned(),
+                ts: now,
+                status: ConsumptionStatus::Abandoned,
+                notes: Some("edited parent".to_owned()),
+                created_at: Some(now),
+                hlc: hlc_parent_edit.clone(),
+            },
+        ];
+
+        let mut tx = db.begin_write().await.unwrap();
+        let mut ctx = MergeContext::new("peer-a", now);
+        SyncRepo::merge_incoming_consumption_log_in_tx(&mut tx, &logs, &mut ctx).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let (status, notes, stored_hlc): (ConsumptionStatus, Option<String>, String) =
+            sqlx::query_as("SELECT status, notes, hlc FROM consumption_log WHERE id = ?")
+                .bind(&parent_auto_id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(status, ConsumptionStatus::Abandoned);
+        assert_eq!(notes.as_deref(), Some("edited parent"));
+        assert_eq!(stored_hlc, hlc_parent_edit);
+    }
+
+    #[tokio::test]
+    async fn consumed_album_artist_synthesis_invalidates_negative_id_cache_for_comparisons() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let hlc_val = hlc(now.timestamp_millis(), 1, "peer-a");
+        let artist_id = deterministic_title_entry_id("artist", "bill evans");
+
+        {
+            let mut tx = db.begin_write().await.unwrap();
+            sqlx::query(
+                "INSERT INTO entries (id, kind, title, creators_json, created_at, updated_at, hlc)
+                 VALUES ('alb-evans', 'album', 'Sunday at the Village Vanguard', '[\"Bill Evans\"]', ?, ?, ?)",
+            )
+            .bind(now)
+            .bind(now)
+            .bind(&hlc_val)
+            .execute(tx.conn())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let logs = vec![SyncConsumptionLogRecord {
+            id: "log-alb-evans".to_owned(),
+            entry_id: "alb-evans".to_owned(),
+            ts: now,
+            status: ConsumptionStatus::Consumed,
+            notes: None,
+            created_at: Some(now),
+            hlc: hlc_val.clone(),
+        }];
+        let ordering = vec![vec![artist_id.clone()], vec!["alb-evans".to_owned()]];
+        let comp_id = deterministic_comparison_id(None, now.timestamp_millis(), &ordering);
+        let comparisons = vec![SyncComparisonRecord {
+            id: comp_id.clone(),
+            ts: now,
+            scope_collection_id: None,
+            ordering: ordering.clone(),
+            created_at: Some(now),
+            hlc: hlc_val,
+        }];
+
+        let mut tx = db.begin_write().await.unwrap();
+        let mut ctx = MergeContext::new("peer-a", now);
+        // Populate negative cache entry for `artist_id -> None` before consumption synthesis.
+        assert_eq!(ctx.id_resolver.resolve_live_in_tx(tx.conn(), &artist_id).await.unwrap(), None);
+        SyncRepo::merge_incoming_consumption_log_in_tx(&mut tx, &logs, &mut ctx).await.unwrap();
+        SyncRepo::merge_incoming_comparisons_in_tx(tx.conn(), &comparisons, &mut ctx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let stored_ord: String =
+            sqlx::query_scalar("SELECT ordering_json FROM comparisons WHERE id = ?")
+                .bind(&comp_id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        let parsed: Vec<Vec<String>> = serde_json::from_str(&stored_ord).unwrap();
+        assert_eq!(parsed, ordering);
     }
 }

@@ -248,6 +248,86 @@ fn decompress_single_layer(
     }
 }
 
+/// Streaming multi-member gzip decoder (`RFC 1952`) enforcing an exact decompressed byte ceiling
+/// (`max_bytes`) without buffering the full decompressed payload in memory.
+pub struct BoundedGzipReader<R: Read> {
+    decoder: MultiGzDecoder<R>,
+    max_bytes: usize,
+    bytes_read: usize,
+    limit_exceeded: bool,
+    stream_error: Option<String>,
+}
+
+impl<R: Read> BoundedGzipReader<R> {
+    #[must_use]
+    pub fn new(reader: R, max_bytes: usize) -> Self {
+        Self {
+            decoder: MultiGzDecoder::new(reader),
+            max_bytes,
+            bytes_read: 0,
+            limit_exceeded: false,
+            stream_error: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn limit_exceeded(&self) -> bool {
+        self.limit_exceeded
+    }
+
+    pub const fn take_stream_error(&mut self) -> Option<String> {
+        self.stream_error.take()
+    }
+}
+
+impl<R: Read> Read for BoundedGzipReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.limit_exceeded {
+            return Err(std::io::Error::other("decompressed stream exceeded maximum size"));
+        }
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let remaining = self.max_bytes.saturating_sub(self.bytes_read);
+        loop {
+            if remaining == 0 {
+                let mut probe = [0u8; 1];
+                match self.decoder.read(&mut probe) {
+                    Ok(0) => return Ok(0),
+                    Ok(_) => {
+                        self.limit_exceeded = true;
+                        return Err(std::io::Error::other(
+                            "decompressed stream exceeded maximum size",
+                        ));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(err) => {
+                        if self.stream_error.is_none() {
+                            self.stream_error = Some(err.to_string());
+                        }
+                        return Err(err);
+                    }
+                }
+            } else {
+                let to_read = buf.len().min(remaining);
+                match self.decoder.read(&mut buf[..to_read]) {
+                    Ok(n) => {
+                        self.bytes_read = self.bytes_read.saturating_add(n);
+                        return Ok(n);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(err) => {
+                        if self.stream_error.is_none() {
+                            self.stream_error = Some(err.to_string());
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn read_bounded_stream<R: Read>(
     mut reader: R,
     encoding: &str,
@@ -1539,5 +1619,36 @@ mod tests {
             ctrl_only,
             HttpBodyError::UnsupportedEncoding { ref encoding } if encoding == "unknown"
         ));
+    }
+
+    #[test]
+    fn test_bounded_gzip_reader_enforces_exact_limit_and_multi_member_streams() {
+        let part1 = gzip_compress(b"hello ");
+        let part2 = gzip_compress(b"world");
+        let mut combined = Vec::new();
+        combined.extend_from_slice(&part1);
+        combined.extend_from_slice(&part2);
+
+        // Exact limit (11 bytes) succeeds across concatenated multi-member gzip streams.
+        let mut exact = BoundedGzipReader::new(combined.as_slice(), 11);
+        let mut out = String::new();
+        exact.read_to_string(&mut out).unwrap();
+        assert_eq!(out, "hello world");
+        assert!(!exact.limit_exceeded());
+        assert!(exact.take_stream_error().is_none());
+
+        // One byte over limit triggers `limit_exceeded` without reporting a stream error.
+        let mut over = BoundedGzipReader::new(combined.as_slice(), 10);
+        let mut buf = Vec::new();
+        assert!(over.read_to_end(&mut buf).is_err());
+        assert!(over.limit_exceeded());
+        assert!(over.take_stream_error().is_none());
+
+        // Corrupt gzip reports stream error without setting `limit_exceeded`.
+        let mut corrupt = BoundedGzipReader::new(&b"not-gzip"[..], 1024);
+        let mut buf2 = Vec::new();
+        assert!(corrupt.read_to_end(&mut buf2).is_err());
+        assert!(!corrupt.limit_exceeded());
+        assert!(corrupt.take_stream_error().is_some());
     }
 }
