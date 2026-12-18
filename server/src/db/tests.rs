@@ -541,7 +541,7 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
     pre_pool.close().await;
     drop(pre_pool);
 
-    // 2. Connect via Db::connect and verify (a) all 22 remaining regular tables end with STRICT
+    // 2. Connect via Db::connect and verify (a) all 23 remaining regular tables end with STRICT
     //    and activity_log / maintenance_runs were dropped by 033, (b) wrong storage class is
     //    rejected, and (c) FK check + FTS work end-to-end.
     let db = Db::connect(&db_path).await.unwrap();
@@ -557,7 +557,7 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
     .fetch_all(db.pool())
     .await
     .unwrap();
-    assert_eq!(regular_tables.len(), 22, "Expected all 22 regular tables in schema");
+    assert_eq!(regular_tables.len(), 23, "Expected all 23 regular tables in schema");
     assert!(
         !regular_tables
             .iter()

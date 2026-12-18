@@ -12,7 +12,7 @@ use roche_core::{
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
-    SyncRepo,
+    CachedMembershipDigest, MembershipDigestCache, MembershipDigestCacheKey, SyncRepo,
     models::{
         MAX_PEER_SYNC_PAGE_BYTES, MAX_SYNC_INLINE_HTML_BYTES, PeerSyncResponse,
         SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
@@ -26,9 +26,10 @@ use super::{
 use crate::{
     db::{
         CollectionRole, ContentType, DbResult as Result, EntryIdentifier, EntryKind, FeedType,
-        InboxState, ItemRepo,
+        InboxState,
         query_util::{
-            SQLITE_BIND_CHUNK, fetch_chunked_by_ids, fetch_chunked_with_builder, push_bound_id_list,
+            SQLITE_BIND_CHUNK, fetch_chunked_by_ids, fetch_chunked_scalar_by_ids,
+            fetch_chunked_with_builder, push_bound_id_list,
         },
     },
     domain::{NewEpisodesAction, PodcastFeedSettings},
@@ -57,6 +58,8 @@ macro_rules! exclude_dynamic_or_system_collection_sql {
 struct SyncClockRow {
     current_seq: i64,
     min_retained_seq: i64,
+    restore_epoch: i64,
+    memberships_version: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -310,7 +313,7 @@ impl SyncRepo<'_> {
         peer_resync_min_retained_seq: i64,
     ) -> Result<PeerSyncResponse> {
         let tx = crate::db::begin_read(self.pool).await?;
-        Self::collect_peer_sync_response_in_tx(
+        self.collect_peer_sync_response_in_tx_cached(
             tx,
             requested_since_seq,
             max_page_changes,
@@ -324,7 +327,8 @@ impl SyncRepo<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn collect_peer_sync_response_in_tx(
+    pub(super) async fn collect_peer_sync_response_in_tx_cached(
+        &self,
         mut tx: crate::db::ReadTx<'_>,
         requested_since_seq: i64,
         max_page_changes: usize,
@@ -334,10 +338,17 @@ impl SyncRepo<'_> {
         forced_reset_reason: Option<SyncResetReason>,
         peer_resync_min_retained_seq: i64,
     ) -> Result<PeerSyncResponse> {
-        let clock: SyncClockRow =
-            sqlx::query_as("SELECT current_seq, min_retained_seq FROM sync_clock WHERE id = 1")
-                .fetch_one(tx.conn())
-                .await?;
+        let clock: SyncClockRow = sqlx::query_as(
+            "SELECT current_seq, min_retained_seq, restore_epoch, memberships_version
+             FROM sync_clock
+             WHERE id = 1",
+        )
+        .fetch_one(tx.conn())
+        .await?;
+        let digest_cache_key = MembershipDigestCacheKey {
+            restore_epoch: clock.restore_epoch,
+            memberships_version: clock.memberships_version,
+        };
 
         let clamped_since = requested_since_seq.max(0);
         let reset_reason = resolve_sync_reset_reason(
@@ -358,6 +369,8 @@ impl SyncRepo<'_> {
                 now,
                 reset_reason,
                 active_peers,
+                digest_cache_key,
+                self.memberships_digest_cache,
             )
             .await;
         }
@@ -373,6 +386,8 @@ impl SyncRepo<'_> {
                 now,
                 reset_reason,
                 active_peers,
+                digest_cache_key,
+                self.memberships_digest_cache,
             )
             .await;
         }
@@ -388,7 +403,12 @@ impl SyncRepo<'_> {
         )
         .await?;
         let collection_memberships_digest = if !has_more && !reset_required {
-            Self::load_collection_memberships_digest_in_tx(tx.conn()).await?
+            Self::load_collection_memberships_digest_in_tx(
+                tx.conn(),
+                digest_cache_key,
+                self.memberships_digest_cache,
+            )
+            .await?
         } else {
             None
         };
@@ -507,56 +527,64 @@ impl SyncRepo<'_> {
         &self,
     ) -> Result<SyncCollectionMembershipsSnapshot> {
         let mut tx = crate::db::begin_read(self.pool).await?;
-        let sync_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
-            .fetch_one(tx.conn())
-            .await?;
+        let (sync_seq, restore_epoch, memberships_version): (i64, i64, i64) = sqlx::query_as(
+            "SELECT current_seq, restore_epoch, memberships_version
+             FROM sync_clock
+             WHERE id = 1",
+        )
+        .fetch_one(tx.conn())
+        .await?;
+        let cache_key = MembershipDigestCacheKey { restore_epoch, memberships_version };
+        let collection_ids = Self::load_live_manual_collection_ids_in_tx(tx.conn()).await?;
         let mut hasher = CollectionMembershipsDigestHasher::new();
         let mut collections: Vec<SyncCollectionMembershipGroup> = Vec::new();
         let mut total_rows = 0usize;
-        let mut last_key: Option<(String, String)> = None;
-        loop {
-            let raw_chunk = Self::fetch_live_manual_memberships_chunk_in_tx(
-                tx.conn(),
-                last_key.as_ref().map(|(c, e)| (c.as_str(), e.as_str())),
-            )
-            .await?;
-            if raw_chunk.is_empty() {
-                break;
+
+        for collection_id in collection_ids {
+            let mut entry_ids: Vec<String> = Vec::new();
+            let mut last_entry_id: Option<String> = None;
+            loop {
+                let raw_chunk = Self::fetch_live_collection_members_chunk_in_tx(
+                    tx.conn(),
+                    &collection_id,
+                    last_entry_id.as_deref(),
+                )
+                .await?;
+                if raw_chunk.is_empty() {
+                    break;
+                }
+                let raw_len = raw_chunk.len();
+                last_entry_id = raw_chunk.last().map(|(e, _)| e.clone());
+                for (entry_id, entry_feed_url) in raw_chunk {
+                    if entry_feed_url.as_deref().is_some_and(|u| !is_syncable_public_url(u)) {
+                        continue;
+                    }
+                    total_rows = total_rows.saturating_add(1);
+                    if total_rows > MAX_SNAPSHOT_MEMBERSHIPS {
+                        self.memberships_digest_cache.put(cache_key, None);
+                        return Err(crate::db::DbError::InvalidInput(format!(
+                            "Collection memberships snapshot exceeds limit ({MAX_SNAPSHOT_MEMBERSHIPS})"
+                        )));
+                    }
+                    hasher.update(&collection_id, &entry_id);
+                    entry_ids.push(entry_id);
+                }
+                if raw_len < MEMBERSHIP_SCAN_CHUNK_SIZE {
+                    break;
+                }
             }
-            let raw_len = raw_chunk.len();
-            last_key = raw_chunk.last().map(|(c, e, _)| (c.clone(), e.clone()));
-            for (collection_id, entry_id, entry_feed_url) in raw_chunk {
-                if entry_feed_url.as_deref().is_some_and(|u| !is_syncable_public_url(u)) {
-                    continue;
-                }
-                total_rows = total_rows.saturating_add(1);
-                if total_rows > MAX_SNAPSHOT_MEMBERSHIPS {
-                    return Err(crate::db::DbError::InvalidInput(format!(
-                        "Collection memberships snapshot exceeds limit ({MAX_SNAPSHOT_MEMBERSHIPS})"
-                    )));
-                }
-                hasher.update(&collection_id, &entry_id);
-                if let Some(last) = collections.last_mut()
-                    && last.collection_id == collection_id
-                {
-                    last.entry_ids.push(entry_id);
-                } else {
-                    collections.push(SyncCollectionMembershipGroup {
-                        collection_id,
-                        entry_ids: vec![entry_id],
-                    });
-                }
-            }
-            if raw_len < MEMBERSHIP_SCAN_CHUNK_SIZE {
-                break;
+            if !entry_ids.is_empty() {
+                collections.push(SyncCollectionMembershipGroup { collection_id, entry_ids });
             }
         }
         tx.commit().await?;
 
         let digest = hasher.finalize();
+        self.memberships_digest_cache.put(cache_key, Some(digest.clone()));
         Ok(SyncCollectionMembershipsSnapshot { sync_seq, digest, collections })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn finish_empty_peer_sync_response(
         mut tx: crate::db::ReadTx<'_>,
         sync_seq: i64,
@@ -564,11 +592,18 @@ impl SyncRepo<'_> {
         now: DateTime<Utc>,
         reset_reason: Option<SyncResetReason>,
         active_peers: Vec<PeerNode>,
+        digest_cache_key: MembershipDigestCacheKey,
+        digest_cache: &MembershipDigestCache,
     ) -> Result<PeerSyncResponse> {
         let collection_memberships_digest = if reset_reason.is_some() {
             None
         } else {
-            Self::load_collection_memberships_digest_in_tx(tx.conn()).await?
+            Self::load_collection_memberships_digest_in_tx(
+                tx.conn(),
+                digest_cache_key,
+                digest_cache,
+            )
+            .await?
         };
         tx.commit().await?;
         Ok(empty_peer_sync_response(
@@ -583,53 +618,80 @@ impl SyncRepo<'_> {
 
     async fn load_collection_memberships_digest_in_tx(
         conn: &mut SqliteConnection,
+        cache_key: MembershipDigestCacheKey,
+        cache: &MembershipDigestCache,
     ) -> Result<Option<String>> {
+        if let CachedMembershipDigest::Hit(hit) = cache.get(cache_key) {
+            return Ok(hit);
+        }
+        let digest = Self::compute_collection_memberships_digest_in_tx(conn).await?;
+        cache.put(cache_key, digest.clone());
+        Ok(digest)
+    }
+
+    async fn compute_collection_memberships_digest_in_tx(
+        conn: &mut SqliteConnection,
+    ) -> Result<Option<String>> {
+        let collection_ids = Self::load_live_manual_collection_ids_in_tx(conn).await?;
         let mut hasher = CollectionMembershipsDigestHasher::new();
         let mut total_rows = 0usize;
-        let mut last_key: Option<(String, String)> = None;
-        loop {
-            let raw_chunk = Self::fetch_live_manual_memberships_chunk_in_tx(
-                conn,
-                last_key.as_ref().map(|(c, e)| (c.as_str(), e.as_str())),
-            )
-            .await?;
-            if raw_chunk.is_empty() {
-                break;
-            }
-            let raw_len = raw_chunk.len();
-            last_key = raw_chunk.last().map(|(c, e, _)| (c.clone(), e.clone()));
-            for (collection_id, entry_id, entry_feed_url) in &raw_chunk {
-                if entry_feed_url.as_deref().is_some_and(|u| !is_syncable_public_url(u)) {
-                    continue;
+        for collection_id in &collection_ids {
+            let mut last_entry_id: Option<String> = None;
+            loop {
+                let raw_chunk = Self::fetch_live_collection_members_chunk_in_tx(
+                    conn,
+                    collection_id,
+                    last_entry_id.as_deref(),
+                )
+                .await?;
+                if raw_chunk.is_empty() {
+                    break;
                 }
-                total_rows = total_rows.saturating_add(1);
-                if total_rows > MAX_SNAPSHOT_MEMBERSHIPS {
-                    return Ok(None);
+                let raw_len = raw_chunk.len();
+                last_entry_id = raw_chunk.last().map(|(e, _)| e.clone());
+                for (entry_id, entry_feed_url) in &raw_chunk {
+                    if entry_feed_url.as_deref().is_some_and(|u| !is_syncable_public_url(u)) {
+                        continue;
+                    }
+                    total_rows = total_rows.saturating_add(1);
+                    if total_rows > MAX_SNAPSHOT_MEMBERSHIPS {
+                        return Ok(None);
+                    }
+                    hasher.update(collection_id, entry_id);
                 }
-                hasher.update(collection_id, entry_id);
-            }
-            if raw_len < MEMBERSHIP_SCAN_CHUNK_SIZE {
-                break;
+                if raw_len < MEMBERSHIP_SCAN_CHUNK_SIZE {
+                    break;
+                }
             }
         }
         Ok(Some(hasher.finalize()))
     }
 
-    async fn fetch_live_manual_memberships_chunk_in_tx(
+    async fn load_live_manual_collection_ids_in_tx(
         conn: &mut SqliteConnection,
-        after: Option<(&str, &str)>,
-    ) -> Result<Vec<(String, String, Option<String>)>> {
+    ) -> Result<Vec<String>> {
+        let mut collection_ids: Vec<String> =
+            sqlx::query_scalar(LIVE_MANUAL_COLLECTION_IDS_SQL).fetch_all(&mut *conn).await?;
+        collection_ids.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        Ok(collection_ids)
+    }
+
+    async fn fetch_live_collection_members_chunk_in_tx(
+        conn: &mut SqliteConnection,
+        collection_id: &str,
+        after_entry_id: Option<&str>,
+    ) -> Result<Vec<(String, Option<String>)>> {
         let limit = i64::try_from(MEMBERSHIP_SCAN_CHUNK_SIZE).unwrap_or(4096);
-        let rows: Vec<(String, String, Option<String>)> = if let Some((col_id, entry_id)) = after {
-            sqlx::query_as(LIVE_MANUAL_COLLECTION_MEMBERSHIPS_AFTER_SQL)
-                .bind(col_id)
-                .bind(col_id)
+        let rows: Vec<(String, Option<String>)> = if let Some(entry_id) = after_entry_id {
+            sqlx::query_as(LIVE_COLLECTION_MEMBERS_AFTER_SQL)
+                .bind(collection_id)
                 .bind(entry_id)
                 .bind(limit)
                 .fetch_all(&mut *conn)
                 .await?
         } else {
-            sqlx::query_as(LIVE_MANUAL_COLLECTION_MEMBERSHIPS_FIRST_SQL)
+            sqlx::query_as(LIVE_COLLECTION_MEMBERS_FIRST_SQL)
+                .bind(collection_id)
                 .bind(limit)
                 .fetch_all(&mut *conn)
                 .await?
@@ -853,16 +915,73 @@ impl SyncRepo<'_> {
             return Ok(());
         }
 
-        let mut drop_ids: HashSet<String> = HashSet::new();
-        for entry_id in in_private_feed {
-            if in_syncable_collection.contains(&entry_id) {
-                continue;
-            }
-            if !ItemRepo::entry_has_catalog_history_in_tx(&mut *conn, &entry_id).await? {
-                drop_ids.insert(entry_id);
-            }
+        let mut remaining: Vec<String> =
+            in_private_feed.into_iter().filter(|id| !in_syncable_collection.contains(id)).collect();
+        if remaining.is_empty() {
+            return Ok(());
         }
-        if !drop_ids.is_empty() {
+
+        let retain_unmatched = |remaining: &mut Vec<String>, matched: Vec<String>| {
+            if !matched.is_empty() {
+                let preserved: HashSet<String> = matched.into_iter().collect();
+                remaining.retain(|id| !preserved.contains(id));
+            }
+        };
+
+        let log_matches = fetch_chunked_scalar_by_ids::<String, _>(
+            conn,
+            &remaining,
+            "SELECT DISTINCT entry_id FROM consumption_log WHERE entry_id IN (",
+            ")",
+        )
+        .await?;
+        retain_unmatched(&mut remaining, log_matches);
+        if remaining.is_empty() {
+            return Ok(());
+        }
+
+        let list_want_matches = fetch_chunked_scalar_by_ids::<String, _>(
+            conn,
+            &remaining,
+            "SELECT DISTINCT ce.entry_id
+             FROM collection_entries ce
+             JOIN collection_specs cs ON cs.collection_id = ce.collection_id
+             WHERE cs.collection_role IN ('list', 'want')
+               AND ce.entry_id IN (",
+            ")",
+        )
+        .await?;
+        retain_unmatched(&mut remaining, list_want_matches);
+        if remaining.is_empty() {
+            return Ok(());
+        }
+
+        let generator_matches = fetch_chunked_scalar_by_ids::<String, _>(
+            conn,
+            &remaining,
+            "SELECT DISTINCT current_entry_id
+             FROM collection_generators
+             WHERE current_entry_id IS NOT NULL
+               AND current_entry_id IN (",
+            ")",
+        )
+        .await?;
+        retain_unmatched(&mut remaining, generator_matches);
+        if remaining.is_empty() {
+            return Ok(());
+        }
+
+        let comparison_matches = fetch_chunked_scalar_by_ids::<String, _>(
+            conn,
+            &remaining,
+            "SELECT DISTINCT entry_id FROM comparison_entries WHERE entry_id IN (",
+            ")",
+        )
+        .await?;
+        retain_unmatched(&mut remaining, comparison_matches);
+
+        if !remaining.is_empty() {
+            let drop_ids: HashSet<String> = remaining.into_iter().collect();
             raw_entries.retain(|row| !drop_ids.contains(&row.id));
         }
         Ok(())
@@ -1428,7 +1547,7 @@ async fn load_entry_identifiers_map(
         conn,
         ids,
         "SELECT entry_id, scheme, value FROM entry_identifiers WHERE entry_id IN (",
-        ") ORDER BY scheme ASC, value ASC",
+        ") ORDER BY entry_id ASC, scheme ASC, value ASC",
     )
     .await?;
     let mut map: HashMap<String, Vec<EntryIdentifier>> = HashMap::new();
@@ -1739,12 +1858,13 @@ const REMAINING_SYNC_COUNTS_SQL: &str = "
 
 /// Pushes `ORDER BY sync_seq ASC LIMIT ?` into each `UNION ALL` arm so SQLite uses each table's
 /// `idx_*_sync_seq` index instead of scanning and sorting every row above `effective_since`.
-const PROBE_OUTGOING_CANDIDATES_SQL: &str = concat!(
+/// Uses `OCTET_LENGTH(...)` for O(1) UTF-8 byte-size estimation without reading overflow pages.
+pub(super) const PROBE_OUTGOING_CANDIDATES_SQL: &str = concat!(
     "SELECT sync_seq, est_bytes FROM (
          SELECT sync_seq,
-                256 + LENGTH(title) + COALESCE(LENGTH(summary), 0)
+                256 + OCTET_LENGTH(title) + COALESCE(OCTET_LENGTH(summary), 0)
                     + COALESCE((
-                        SELECT MIN(LENGTH(ec.content_html), 512000)
+                        SELECT MIN(OCTET_LENGTH(ec.content_html), 512000)
                         FROM entry_content ec WHERE ec.entry_id = entries.id
                     ), 0) AS est_bytes
          FROM entries
@@ -1773,7 +1893,7 @@ const PROBE_OUTGOING_CANDIDATES_SQL: &str = concat!(
      )
      UNION ALL
      SELECT sync_seq, est_bytes FROM (
-         SELECT sync_seq, 192 + COALESCE(LENGTH(notes), 0) AS est_bytes
+         SELECT sync_seq, 192 + COALESCE(OCTET_LENGTH(notes), 0) AS est_bytes
          FROM consumption_log
          WHERE sync_seq > ?
          ORDER BY sync_seq ASC
@@ -1781,7 +1901,7 @@ const PROBE_OUTGOING_CANDIDATES_SQL: &str = concat!(
      )
      UNION ALL
      SELECT sync_seq, est_bytes FROM (
-         SELECT sync_seq, 192 + LENGTH(ordering_json) AS est_bytes
+         SELECT sync_seq, 192 + OCTET_LENGTH(ordering_json) AS est_bytes
          FROM comparisons
          WHERE sync_seq > ?
          ORDER BY sync_seq ASC
@@ -1789,7 +1909,7 @@ const PROBE_OUTGOING_CANDIDATES_SQL: &str = concat!(
      )
      UNION ALL
      SELECT sync_seq, est_bytes FROM (
-         SELECT sync_seq, 128 + LENGTH(natural_key) AS est_bytes
+         SELECT sync_seq, 128 + OCTET_LENGTH(natural_key) AS est_bytes
          FROM sync_tombstones
          WHERE sync_seq > ?
          ORDER BY sync_seq ASC
@@ -1800,9 +1920,9 @@ const PROBE_OUTGOING_CANDIDATES_SQL: &str = concat!(
          SELECT sync_seq,
                 512 + COALESCE((
                     SELECT SUM(
-                        256 + LENGTH(bi.title) + LENGTH(bi.url)
-                            + COALESCE(LENGTH(bi.summary), 0)
-                            + COALESCE(LENGTH(bi.self_text_html), 0)
+                        256 + OCTET_LENGTH(bi.title) + OCTET_LENGTH(bi.url)
+                            + COALESCE(OCTET_LENGTH(bi.summary), 0)
+                            + COALESCE(OCTET_LENGTH(bi.self_text_html), 0)
                     )
                     FROM board_items bi WHERE bi.board_id = boards.id
                 ), 0) AS est_bytes
@@ -1823,37 +1943,35 @@ const PROBE_OUTGOING_CANDIDATES_SQL: &str = concat!(
      LIMIT ?"
 );
 
-const LIVE_MANUAL_COLLECTION_MEMBERSHIPS_FIRST_SQL: &str = "
-    SELECT ce.collection_id, ce.entry_id, fs.feed_url
-    FROM collection_entries ce
-    JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-    JOIN entries c ON c.id = ce.collection_id
-    JOIN entries e ON e.id = ce.entry_id
-    LEFT JOIN feed_sources fs ON fs.collection_id = ce.entry_id
+pub(super) const LIVE_MANUAL_COLLECTION_IDS_SQL: &str = "
+    SELECT cs.collection_id
+    FROM collection_specs cs
+    JOIN entries c ON c.id = cs.collection_id
     WHERE cs.collection_role IN ('list', 'want')
       AND (cs.rule_json IS NULL OR TRIM(cs.rule_json) = '')
       AND (c.merged_into_id IS NULL OR c.merged_into_id = '')
+";
+
+pub(super) const LIVE_COLLECTION_MEMBERS_FIRST_SQL: &str = "
+    SELECT ce.entry_id, fs.feed_url
+    FROM collection_entries ce
+    CROSS JOIN entries e ON e.id = ce.entry_id
+    LEFT JOIN feed_sources fs ON fs.collection_id = ce.entry_id
+    WHERE ce.collection_id = ?
       AND (e.merged_into_id IS NULL OR e.merged_into_id = '')
-    ORDER BY ce.collection_id COLLATE BINARY ASC, ce.entry_id COLLATE BINARY ASC
+    ORDER BY ce.entry_id COLLATE BINARY ASC
     LIMIT ?
 ";
 
-const LIVE_MANUAL_COLLECTION_MEMBERSHIPS_AFTER_SQL: &str = "
-    SELECT ce.collection_id, ce.entry_id, fs.feed_url
+pub(super) const LIVE_COLLECTION_MEMBERS_AFTER_SQL: &str = "
+    SELECT ce.entry_id, fs.feed_url
     FROM collection_entries ce
-    JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-    JOIN entries c ON c.id = ce.collection_id
-    JOIN entries e ON e.id = ce.entry_id
+    CROSS JOIN entries e ON e.id = ce.entry_id
     LEFT JOIN feed_sources fs ON fs.collection_id = ce.entry_id
-    WHERE cs.collection_role IN ('list', 'want')
-      AND (cs.rule_json IS NULL OR TRIM(cs.rule_json) = '')
-      AND (c.merged_into_id IS NULL OR c.merged_into_id = '')
+    WHERE ce.collection_id = ?
+      AND ce.entry_id COLLATE BINARY > ?
       AND (e.merged_into_id IS NULL OR e.merged_into_id = '')
-      AND (
-          ce.collection_id COLLATE BINARY > ?
-          OR (ce.collection_id COLLATE BINARY = ? AND ce.entry_id COLLATE BINARY > ?)
-      )
-    ORDER BY ce.collection_id COLLATE BINARY ASC, ce.entry_id COLLATE BINARY ASC
+    ORDER BY ce.entry_id COLLATE BINARY ASC
     LIMIT ?
 ";
 
@@ -2266,7 +2384,7 @@ mod tests {
 
         for expected_idx in [
             "idx_entries_sync_seq",
-            "idx_collection_entries_sync_seq",
+            "idx_collection_entries_sync_seq_collection",
             "idx_collection_generators_sync_seq",
             "idx_consumption_log_sync_seq",
             "idx_comparisons_sync_seq",
@@ -2279,6 +2397,10 @@ mod tests {
                 "expected query plan to use {expected_idx}:\n{joined}"
             );
         }
+        assert!(
+            joined.contains("USING COVERING INDEX idx_collection_entries_sync_seq_collection"),
+            "expected collection_entries arm to use covering index:\n{joined}"
+        );
         assert!(
             !details.iter().any(|d| d.starts_with("SCAN ") && !d.starts_with("SCAN (subquery-")),
             "expected no real-table SCAN in candidate probe plan:\n{joined}"
@@ -2300,7 +2422,7 @@ mod tests {
 
         for expected_idx in [
             "idx_entries_sync_seq",
-            "idx_collection_entries_sync_seq",
+            "idx_collection_entries_sync_seq_collection",
             "idx_collection_generators_sync_seq",
             "idx_consumption_log_sync_seq",
             "idx_comparisons_sync_seq",
@@ -2316,7 +2438,7 @@ mod tests {
         }
         assert!(
             !joined.contains("USING INDEX idx_entries_sync_seq")
-                && !joined.contains("USING INDEX idx_collection_entries_sync_seq"),
+                && !joined.contains("USING INDEX idx_collection_entries_sync_seq_collection"),
             "expected no non-covering sync_seq heap scan in remaining_counts plan:\n{joined}"
         );
         assert!(

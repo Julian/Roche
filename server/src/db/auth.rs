@@ -122,7 +122,12 @@ impl<'a> AuthRepo<'a> {
         Ok(self.validate_device_token_id(token_hash).await?.is_some())
     }
 
-    pub async fn validate_device_token_id(&self, token_hash: &str) -> Result<Option<String>> {
+    /// Read-only device token lookup returning `(token_id, should_touch_last_used)` so
+    /// authenticated API and peer-sync requests never block on SQLite's write lock.
+    pub async fn lookup_valid_device_token_id(
+        &self,
+        token_hash: &str,
+    ) -> Result<Option<(String, bool)>> {
         let row: Option<(String, bool)> = sqlx::query_as(
             "SELECT id,
                     (last_used_at IS NULL OR datetime(last_used_at) <= datetime('now', '-60 seconds'))
@@ -132,19 +137,28 @@ impl<'a> AuthRepo<'a> {
         .bind(token_hash)
         .fetch_optional(self.pool)
         .await?;
+        Ok(row)
+    }
 
-        let Some((id, should_update)) = row else {
+    /// Updates `device_tokens.last_used_at` for an active device under the serialized write lock.
+    pub async fn touch_device_token_last_used(&self, id: &str) -> Result<()> {
+        let now = now_utc();
+        let _write_guard = self.write_lock.acquire().await?;
+        sqlx::query("UPDATE device_tokens SET last_used_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(id)
+            .execute(self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn validate_device_token_id(&self, token_hash: &str) -> Result<Option<String>> {
+        let Some((id, should_update)) = self.lookup_valid_device_token_id(token_hash).await? else {
             return Ok(None);
         };
 
         if should_update {
-            let now = now_utc();
-            let _write_guard = self.write_lock.acquire().await?;
-            sqlx::query("UPDATE device_tokens SET last_used_at = ? WHERE id = ?")
-                .bind(now)
-                .bind(&id)
-                .execute(self.pool)
-                .await?;
+            self.touch_device_token_last_used(&id).await?;
         }
 
         Ok(Some(id))

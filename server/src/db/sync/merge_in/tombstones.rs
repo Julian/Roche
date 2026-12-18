@@ -29,6 +29,51 @@ struct ItemTombstoneCandidate {
     state_hlc: String,
 }
 
+const FIND_FEED_ITEM_TOMBSTONE_CANDIDATES_SQL: &str = "WITH candidate_ids(id) AS (
+     SELECT id FROM entries WHERE id = ?
+     UNION
+     SELECT id FROM entries WHERE url = ? AND url IS NOT NULL
+     UNION
+     SELECT entry_id FROM entry_identifiers WHERE scheme = 'url' AND value = ?
+ )
+ SELECT e.id, e.hlc AS entry_hlc, es.hlc AS state_hlc
+ FROM candidate_ids c
+ JOIN entries e ON e.id = c.id
+ JOIN entry_state es ON es.entry_id = e.id
+ WHERE e.merged_into_id IS NULL
+   AND es.inbox_state IN ('unread', 'dismissed')
+   AND (
+       e.id = ?
+       OR EXISTS (
+           SELECT 1 FROM collection_entries ce
+           JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+           WHERE ce.entry_id = e.id
+             AND (fs.feed_url = ? OR fs.collection_id = ?)
+       )
+   )";
+
+const FIND_MANUAL_ITEM_TOMBSTONE_CANDIDATES_SQL: &str = "WITH candidate_ids(id) AS (
+     SELECT id FROM entries WHERE id = ?
+     UNION
+     SELECT id FROM entries WHERE url = ? AND url IS NOT NULL
+     UNION
+     SELECT entry_id FROM entry_identifiers WHERE scheme = 'url' AND value = ?
+ )
+ SELECT e.id, e.hlc AS entry_hlc, es.hlc AS state_hlc
+ FROM candidate_ids c
+ JOIN entries e ON e.id = c.id
+ JOIN entry_state es ON es.entry_id = e.id
+ WHERE e.merged_into_id IS NULL
+   AND es.inbox_state IN ('unread', 'dismissed', 'none')
+   AND (
+       e.id = ?
+       OR NOT EXISTS (
+           SELECT 1 FROM collection_entries ce
+           JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+           WHERE ce.entry_id = e.id
+       )
+   )";
+
 #[derive(Clone, Copy)]
 enum SimpleTombstoneTable {
     CollectionGenerator,
@@ -218,10 +263,7 @@ impl SyncRepo<'_> {
         let deferred = std::mem::take(&mut ctx.deferred_entry_deletes);
         for (raw_key, deleted_at, tomb_hlc) in deferred {
             let key = raw_key.trim();
-            if key.is_empty()
-                || is_protected_system_collection_id(key)
-                || Self::is_protected_collection_spec_in_tx(&mut *conn, key).await?
-            {
+            if key.is_empty() || is_protected_system_collection_id(key) {
                 continue;
             }
             let existing: Option<(String, Option<String>)> =
@@ -229,29 +271,33 @@ impl SyncRepo<'_> {
                     .bind(key)
                     .fetch_optional(&mut *conn)
                     .await?;
-            if existing.as_ref().is_some_and(|(h, merged_into_id)| {
-                merged_into_id.as_deref().is_some_and(|m| !m.trim().is_empty())
+            if let Some((ref h, ref merged_into_id)) = existing {
+                if Self::is_protected_collection_spec_in_tx(&mut *conn, key).await?
+                    || merged_into_id.as_deref().is_some_and(|m| !m.trim().is_empty())
                     || !tombstone_beats_record(&tomb_hlc, h)
-            }) {
-                continue;
-            }
-            if !ItemRepo::entry_has_catalog_history_in_tx(&mut *conn, key).await? {
+                {
+                    continue;
+                }
+                if ItemRepo::entry_has_catalog_history_in_tx(&mut *conn, key).await? {
+                    continue;
+                }
                 sqlx::query("DELETE FROM entries WHERE id = ?")
                     .bind(key)
                     .execute(&mut *conn)
                     .await?;
+                ctx.id_resolver.invalidate_deleted(key);
                 if ctx.tag_index.is_loaded() {
                     ctx.tag_index.remove(key);
                 }
-                Self::record_tombstone_with_hlc(
-                    &mut *conn,
-                    ActivityEntityType::Entry,
-                    key,
-                    deleted_at,
-                    &tomb_hlc,
-                )
-                .await?;
             }
+            Self::record_tombstone_with_hlc(
+                &mut *conn,
+                ActivityEntityType::Entry,
+                key,
+                deleted_at,
+                &tomb_hlc,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -358,72 +404,23 @@ impl SyncRepo<'_> {
     ) -> Result<Vec<ItemTombstoneCandidate>> {
         if let Some(cf) = canon_feed_opt {
             let parent_feed_id = deterministic_feed_id(cf);
-            Ok(sqlx::query_as(
-                "SELECT e.id, e.hlc AS entry_hlc, es.hlc AS state_hlc
-                 FROM entries e
-                 JOIN entry_state es ON es.entry_id = e.id
-                 WHERE e.merged_into_id IS NULL
-                   AND es.inbox_state IN ('unread', 'dismissed')
-                   AND (
-                       e.id = ?
-                       OR (
-                           (
-                               e.url = ?
-                               OR EXISTS (
-                                   SELECT 1 FROM entry_identifiers ei
-                                   WHERE ei.entry_id = e.id
-                                     AND ei.scheme = 'url'
-                                     AND ei.value = ?
-                               )
-                           )
-                           AND EXISTS (
-                               SELECT 1 FROM collection_entries ce
-                               JOIN feed_sources fs ON fs.collection_id = ce.collection_id
-                               WHERE ce.entry_id = e.id
-                                 AND (fs.feed_url = ? OR fs.collection_id = ?)
-                           )
-                       )
-                   )",
-            )
-            .bind(det_id)
-            .bind(canon_item)
-            .bind(canon_item)
-            .bind(cf)
-            .bind(&parent_feed_id)
-            .fetch_all(&mut *conn)
-            .await?)
+            Ok(sqlx::query_as(FIND_FEED_ITEM_TOMBSTONE_CANDIDATES_SQL)
+                .bind(det_id)
+                .bind(canon_item)
+                .bind(canon_item)
+                .bind(det_id)
+                .bind(cf)
+                .bind(&parent_feed_id)
+                .fetch_all(&mut *conn)
+                .await?)
         } else {
-            Ok(sqlx::query_as(
-                "SELECT e.id, e.hlc AS entry_hlc, es.hlc AS state_hlc
-                 FROM entries e
-                 JOIN entry_state es ON es.entry_id = e.id
-                 WHERE e.merged_into_id IS NULL
-                   AND es.inbox_state IN ('unread', 'dismissed', 'none')
-                   AND (
-                       e.id = ?
-                       OR (
-                           (
-                               e.url = ?
-                               OR EXISTS (
-                                   SELECT 1 FROM entry_identifiers ei
-                                   WHERE ei.entry_id = e.id
-                                     AND ei.scheme = 'url'
-                                     AND ei.value = ?
-                               )
-                           )
-                           AND NOT EXISTS (
-                               SELECT 1 FROM collection_entries ce
-                               JOIN feed_sources fs ON fs.collection_id = ce.collection_id
-                               WHERE ce.entry_id = e.id
-                           )
-                       )
-                   )",
-            )
-            .bind(det_id)
-            .bind(canon_item)
-            .bind(canon_item)
-            .fetch_all(&mut *conn)
-            .await?)
+            Ok(sqlx::query_as(FIND_MANUAL_ITEM_TOMBSTONE_CANDIDATES_SQL)
+                .bind(det_id)
+                .bind(canon_item)
+                .bind(canon_item)
+                .bind(det_id)
+                .fetch_all(&mut *conn)
+                .await?)
         }
     }
 
@@ -631,6 +628,7 @@ impl SyncRepo<'_> {
                 .bind(&tag.id)
                 .execute(&mut *conn)
                 .await?;
+            ctx.id_resolver.invalidate_deleted(&tag.id);
             ctx.tag_index.remove(&tag.id);
         }
         Self::record_tombstone_with_hlc(
@@ -649,7 +647,7 @@ impl SyncRepo<'_> {
         key: &str,
         deleted_at: DateTime<Utc>,
         tomb_hlc: &str,
-        ctx: &MergeContext<'_>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         let Some((raw_col, raw_entry)) = key.split_once('\0') else {
             return Ok(());
@@ -711,9 +709,7 @@ impl SyncRepo<'_> {
         tomb_hlc: &str,
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
-        if is_protected_system_collection_id(key)
-            || Self::is_protected_collection_spec_in_tx(&mut *conn, key).await?
-        {
+        if is_protected_system_collection_id(key) {
             return Ok(());
         }
         let existing: Option<(String, Option<String>)> =
@@ -721,19 +717,22 @@ impl SyncRepo<'_> {
                 .bind(key)
                 .fetch_optional(&mut *conn)
                 .await?;
-        if existing.as_ref().is_some_and(|(h, merged_into_id)| {
-            merged_into_id.as_deref().is_some_and(|m| !m.trim().is_empty())
+        if let Some((ref h, ref merged_into_id)) = existing {
+            if Self::is_protected_collection_spec_in_tx(&mut *conn, key).await?
+                || merged_into_id.as_deref().is_some_and(|m| !m.trim().is_empty())
                 || !tombstone_beats_record(tomb_hlc, h)
-        }) {
-            return Ok(());
-        }
-        if ItemRepo::entry_has_catalog_history_in_tx(&mut *conn, key).await? {
-            ctx.deferred_entry_deletes.push((key.to_owned(), deleted_at, tomb_hlc.to_owned()));
-            return Ok(());
-        }
-        sqlx::query("DELETE FROM entries WHERE id = ?").bind(key).execute(&mut *conn).await?;
-        if ctx.tag_index.is_loaded() {
-            ctx.tag_index.remove(key);
+            {
+                return Ok(());
+            }
+            if ItemRepo::entry_has_catalog_history_in_tx(&mut *conn, key).await? {
+                ctx.deferred_entry_deletes.push((key.to_owned(), deleted_at, tomb_hlc.to_owned()));
+                return Ok(());
+            }
+            sqlx::query("DELETE FROM entries WHERE id = ?").bind(key).execute(&mut *conn).await?;
+            ctx.id_resolver.invalidate_deleted(key);
+            if ctx.tag_index.is_loaded() {
+                ctx.tag_index.remove(key);
+            }
         }
         Self::record_tombstone_with_hlc(
             &mut *conn,
@@ -762,5 +761,324 @@ impl SyncRepo<'_> {
         let entity_type = table.entity_type();
         Self::record_tombstone_with_hlc(&mut *conn, entity_type, key, deleted_at, tomb_hlc).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::collections::HashSet;
+
+    use chrono::Utc;
+    use roche_core::{
+        hlc::HlcTimestamp,
+        identity::{deterministic_feed_id, deterministic_item_id},
+    };
+
+    use super::{
+        FIND_FEED_ITEM_TOMBSTONE_CANDIDATES_SQL, FIND_MANUAL_ITEM_TOMBSTONE_CANDIDATES_SQL,
+        MergeContext, SyncRepo,
+    };
+    use crate::db::Db;
+
+    async fn seed_entry_with_state(
+        conn: &mut sqlx::SqliteConnection,
+        id: &str,
+        url: Option<&str>,
+        inbox_state: &str,
+        merged_into_id: Option<&str>,
+        hlc: &str,
+    ) {
+        let now = Utc::now();
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, url, merged_into_id, created_at, updated_at, hlc)
+             VALUES (?, 'article', ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(url)
+        .bind(merged_into_id)
+        .bind(now)
+        .bind(now)
+        .bind(hlc)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_state (entry_id, inbox_state, progress, updated_at, hlc)
+             VALUES (?, ?, 0.0, ?, ?)",
+        )
+        .bind(id)
+        .bind(inbox_state)
+        .bind(now)
+        .bind(hlc)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
+
+    async fn seed_feed(
+        conn: &mut sqlx::SqliteConnection,
+        feed_id: &str,
+        feed_url: &str,
+        hlc: &str,
+    ) {
+        let now = Utc::now();
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+             VALUES (?, 'publication', ?, ?, ?, ?)",
+        )
+        .bind(feed_id)
+        .bind(feed_id)
+        .bind(now)
+        .bind(now)
+        .bind(hlc)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_specs (collection_id, collection_role) VALUES (?, 'feed')",
+        )
+        .bind(feed_id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO feed_sources (collection_id, feed_url, source_type, poll_interval, is_active, hlc)
+             VALUES (?, ?, 'rss', 30, 1, ?)",
+        )
+        .bind(feed_id)
+        .bind(feed_url)
+        .bind(hlc)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn find_item_tombstone_candidates_uses_indexed_union_seeks_without_table_scans() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let mut conn = db.pool().acquire().await.unwrap();
+        let hlc = HlcTimestamp::from_datetime(Utc::now(), "peer-plan").encode();
+        let feed_url = "https://example.org/feed.xml";
+        let feed_id = deterministic_feed_id(feed_url);
+        seed_feed(&mut conn, &feed_id, feed_url, &hlc).await;
+        for i in 0..32 {
+            let id = format!("noise-item-{i}");
+            let url = format!("https://example.org/post/{i}");
+            seed_entry_with_state(&mut conn, &id, Some(&url), "unread", None, &hlc).await;
+        }
+        sqlx::query("ANALYZE").execute(&mut *conn).await.unwrap();
+
+        let feed_plan_sql = format!("EXPLAIN QUERY PLAN {FIND_FEED_ITEM_TOMBSTONE_CANDIDATES_SQL}");
+        let feed_plan: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(feed_plan_sql))
+                .bind("det-id")
+                .bind("https://example.org/post/1")
+                .bind("https://example.org/post/1")
+                .bind("det-id")
+                .bind(feed_url)
+                .bind(&feed_id)
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+        let feed_details: Vec<&str> = feed_plan.iter().map(|r| r.3.as_str()).collect();
+        for line in &feed_details {
+            assert!(
+                !line.contains("SCAN entry_state")
+                    && !line.contains("SCAN entries")
+                    && !line.contains("SCAN entry_identifiers"),
+                "feed tombstone query must not scan base tables; plan={feed_details:?}"
+            );
+        }
+        assert!(
+            feed_details.iter().any(|d| d.contains("idx_entries_url")),
+            "expected idx_entries_url seek in feed plan={feed_details:?}"
+        );
+
+        let manual_plan_sql =
+            format!("EXPLAIN QUERY PLAN {FIND_MANUAL_ITEM_TOMBSTONE_CANDIDATES_SQL}");
+        let manual_plan: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(manual_plan_sql))
+                .bind("det-id")
+                .bind("https://example.org/post/1")
+                .bind("https://example.org/post/1")
+                .bind("det-id")
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+        let manual_details: Vec<&str> = manual_plan.iter().map(|r| r.3.as_str()).collect();
+        for line in &manual_details {
+            assert!(
+                !line.contains("SCAN entry_state")
+                    && !line.contains("SCAN entries")
+                    && !line.contains("SCAN entry_identifiers"),
+                "manual tombstone query must not scan base tables; plan={manual_details:?}"
+            );
+        }
+        assert!(
+            manual_details.iter().any(|d| d.contains("idx_entries_url")),
+            "expected idx_entries_url seek in manual plan={manual_details:?}"
+        );
+    }
+
+    async fn seed_tombstone_semantics_fixture(
+        conn: &mut sqlx::SqliteConnection,
+        now: chrono::DateTime<Utc>,
+        hlc: &str,
+        primary_feed_url: &str,
+        other_feed_url: &str,
+        target_url: &str,
+    ) -> (String, String) {
+        let primary_feed_id = deterministic_feed_id(primary_feed_url);
+        let other_feed_id = deterministic_feed_id(other_feed_url);
+        seed_feed(conn, &primary_feed_id, primary_feed_url, hlc).await;
+        seed_feed(conn, &other_feed_id, other_feed_url, hlc).await;
+
+        let det_feed_a_id = deterministic_item_id(Some(primary_feed_url), target_url);
+        let det_manual_id = deterministic_item_id(None, target_url);
+
+        seed_entry_with_state(conn, &det_feed_a_id, Some(target_url), "unread", None, hlc).await;
+        seed_entry_with_state(conn, "feed-a-by-url", Some(target_url), "dismissed", None, hlc)
+            .await;
+        seed_entry_with_state(
+            conn,
+            "feed-a-by-ident",
+            Some("https://site.example.org/raw-utm"),
+            "unread",
+            None,
+            hlc,
+        )
+        .await;
+        sqlx::query("INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('url', ?, ?)")
+            .bind(target_url)
+            .bind("feed-a-by-ident")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        seed_entry_with_state(conn, "feed-a-none", Some(target_url), "none", None, hlc).await;
+        seed_entry_with_state(
+            conn,
+            "feed-a-merged",
+            Some(target_url),
+            "unread",
+            Some(&det_feed_a_id),
+            hlc,
+        )
+        .await;
+        seed_entry_with_state(conn, "feed-b-item", Some(target_url), "unread", None, hlc).await;
+        seed_entry_with_state(conn, &det_manual_id, Some(target_url), "unread", None, hlc).await;
+        seed_entry_with_state(conn, "manual-none", Some(target_url), "none", None, hlc).await;
+
+        for (cid, eid) in [
+            (&primary_feed_id, "feed-a-by-url"),
+            (&primary_feed_id, "feed-a-by-ident"),
+            (&primary_feed_id, "feed-a-none"),
+            (&primary_feed_id, "feed-a-merged"),
+            (&other_feed_id, "feed-b-item"),
+        ] {
+            sqlx::query(
+                "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(cid)
+            .bind(eid)
+            .bind(now)
+            .bind(hlc)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        (det_feed_a_id, det_manual_id)
+    }
+
+    #[tokio::test]
+    async fn find_item_tombstone_candidates_preserves_exact_feed_and_manual_semantics() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let mut conn = db.pool().acquire().await.unwrap();
+        let now = Utc::now();
+        let hlc = HlcTimestamp::from_datetime(now, "peer-sem").encode();
+        let primary_feed_url = "https://feeds.example.org/a.xml";
+        let other_feed_url = "https://feeds.example.org/b.xml";
+        let target_url = "https://site.example.org/shared-story";
+
+        let (det_feed_a_id, det_manual_id) = seed_tombstone_semantics_fixture(
+            &mut conn,
+            now,
+            &hlc,
+            primary_feed_url,
+            other_feed_url,
+            target_url,
+        )
+        .await;
+
+        let feed_cands = SyncRepo::find_item_tombstone_candidates_in_tx(
+            &mut conn,
+            &det_feed_a_id,
+            Some(primary_feed_url),
+            target_url,
+        )
+        .await
+        .unwrap();
+        let feed_ids: HashSet<&str> = feed_cands.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(feed_cands.len(), feed_ids.len(), "candidates must be deduplicated");
+        assert_eq!(
+            feed_ids,
+            HashSet::from([det_feed_a_id.as_str(), "feed-a-by-url", "feed-a-by-ident"])
+        );
+
+        let manual_cands = SyncRepo::find_item_tombstone_candidates_in_tx(
+            &mut conn,
+            &det_manual_id,
+            None,
+            target_url,
+        )
+        .await
+        .unwrap();
+        let manual_ids: HashSet<&str> = manual_cands.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(manual_cands.len(), manual_ids.len(), "candidates must be deduplicated");
+        assert!(manual_ids.contains(det_manual_id.as_str()));
+        assert!(manual_ids.contains("manual-none"));
+        assert!(!manual_ids.contains("feed-a-by-url"));
+        assert!(!manual_ids.contains("feed-b-item"));
+    }
+
+    #[tokio::test]
+    async fn apply_entry_tombstone_short_circuits_history_scan_when_entry_does_not_exist() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let mut conn = db.pool().acquire().await.unwrap();
+        let now = Utc::now();
+        let hlc = HlcTimestamp::from_datetime(now, "peer-short").encode();
+        let missing_id = "missing-entry-id";
+
+        // Seed a stray comparison mentioning `missing_id`: if `entry_has_catalog_history_in_tx`
+        // were called when `existing.is_none()`, deletion would be deferred instead of recording
+        // the tombstone immediately.
+        sqlx::query(
+            "INSERT INTO comparisons (id, ts, scope_collection_id, ordering_json, created_at, hlc)
+             VALUES ('comp-stray', ?, NULL, ?, ?, ?)",
+        )
+        .bind(now)
+        .bind(format!(r#"[["{missing_id}"],["other-id"]]"#))
+        .bind(now)
+        .bind(&hlc)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        let mut ctx = MergeContext::new("peer-short", now);
+        SyncRepo::apply_entry_tombstone_in_tx(&mut conn, missing_id, now, &hlc, &mut ctx)
+            .await
+            .unwrap();
+        assert_eq!(ctx.deferred_entry_deletes.len(), 0);
+
+        let recorded: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM sync_tombstones WHERE entity_type = 'entry' AND natural_key = ?",
+        )
+        .bind(missing_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(recorded.as_deref(), Some(hlc.as_str()));
     }
 }

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Duration, Utc};
 use roche_core::{
     crdt::tombstone_beats_record,
-    hlc::{HlcTimestamp, compare_hlc},
+    hlc::{HlcTimestamp, MAX_CLOCK_DRIFT_MS, MAX_HLC_WALL_MS, compare_hlc},
     hrw::{
         MAX_CELLULAR_PEER_WEIGHT, MAX_PEER_WEIGHT, NetworkTier, SERVER_PEER_ID, bound_peer_weight,
     },
@@ -24,7 +24,9 @@ use super::{
 };
 use crate::db::{
     ActivityEntityType, CatalogRepo, DbResult as Result, WriteTx,
-    query_util::{fetch_chunked_with_builder, push_bound_id_list},
+    query_util::{
+        SQLITE_BIND_CHUNK, fetch_chunked_by_ids, fetch_chunked_with_builder, push_bound_id_list,
+    },
 };
 
 const PURE_PULL_PEER_FRESHNESS_SECS: i64 = 30;
@@ -52,23 +54,37 @@ impl<'a> MergeContext<'a> {
     }
 }
 
-/// Lazily loaded in-memory index of `sync_tombstones` rows with `entity_type = 'item'` keyed by
-/// both exact `natural_key` and canonical item URL suffix (after the first `\0`, matching
-/// `apply_item_tombstone_in_tx`) to avoid per-item `LIKE '%\0<url>'` table scans during batch
-/// merges.
+/// Lazily / batch-scoped in-memory index of `sync_tombstones` rows with `entity_type = 'item'`
+/// keyed by both exact `natural_key` and canonical item URL suffix (after the first `\0`, matching
+/// `apply_item_tombstone_in_tx`).
+///
+/// Small/moderate batches load only the exact keys or URL suffixes referenced by the incoming
+/// entries instead of materializing every historical item tombstone in SQLite; large suffix-lookup
+/// batches fall back to loading all item tombstones once.
 #[derive(Debug, Default)]
 pub(super) struct ItemTombstoneIndex {
-    loaded: bool,
+    loaded_all: bool,
+    loaded_exact: HashSet<String>,
+    loaded_suffixes: HashSet<String>,
     by_exact: HashMap<String, String>,
     by_suffix: HashMap<String, Vec<String>>,
 }
 
 impl ItemTombstoneIndex {
+    fn insert_row(&mut self, natural_key: String, hlc: String) {
+        if !self.by_exact.contains_key(&natural_key)
+            && let Some((_, suffix)) = natural_key.split_once('\0')
+        {
+            self.by_suffix.entry(suffix.to_owned()).or_default().push(natural_key.clone());
+        }
+        self.by_exact.insert(natural_key, hlc);
+    }
+
     pub async fn ensure_loaded(
         &mut self,
         tx: &mut SqliteConnection,
     ) -> std::result::Result<(), sqlx::Error> {
-        if self.loaded {
+        if self.loaded_all {
             return Ok(());
         }
         let rows: Vec<(String, String)> = sqlx::query_as(
@@ -77,12 +93,124 @@ impl ItemTombstoneIndex {
         .fetch_all(&mut *tx)
         .await?;
         for (natural_key, hlc) in rows {
-            if let Some((_, suffix)) = natural_key.split_once('\0') {
-                self.by_suffix.entry(suffix.to_owned()).or_default().push(natural_key.clone());
-            }
-            self.by_exact.insert(natural_key, hlc);
+            self.insert_row(natural_key, hlc);
         }
-        self.loaded = true;
+        self.loaded_all = true;
+        Ok(())
+    }
+
+    pub async fn preload_for_batch(
+        &mut self,
+        tx: &mut SqliteConnection,
+        exact_keys: &[String],
+        suffix_urls: &[String],
+    ) -> std::result::Result<(), sqlx::Error> {
+        if self.loaded_all || (exact_keys.is_empty() && suffix_urls.is_empty()) {
+            return Ok(());
+        }
+
+        let mut unloaded_suffixes: Vec<&str> = Vec::new();
+        let mut seen_suffixes: HashSet<&str> = HashSet::new();
+        for suf in suffix_urls {
+            let s = suf.as_str();
+            if !s.is_empty() && !self.loaded_suffixes.contains(s) && seen_suffixes.insert(s) {
+                unloaded_suffixes.push(s);
+            }
+        }
+        if unloaded_suffixes.len() > SQLITE_BIND_CHUNK {
+            return self.ensure_loaded(tx).await;
+        }
+        if !unloaded_suffixes.is_empty() {
+            // SQLite's `TEXT` `substr()`/`length()` stop at embedded NUL bytes (`\0`), whereas
+            // `item_natural_key` uses `\0` as the `<feed_url|manual>\0<item_url>` delimiter.
+            // Cast to `BLOB` so `instr`/`substr` operate on exact byte offsets (including UTF-8).
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT natural_key, hlc
+                 FROM sync_tombstones
+                 WHERE entity_type = 'item'
+                   AND instr(CAST(natural_key AS BLOB), X'00') > 0
+                   AND CAST(
+                       substr(
+                           CAST(natural_key AS BLOB),
+                           instr(CAST(natural_key AS BLOB), X'00') + 1
+                       ) AS TEXT
+                   ) IN (",
+            );
+            push_bound_id_list(&mut qb, &unloaded_suffixes);
+            qb.push(")");
+            let rows: Vec<(String, String)> = qb.build_query_as().fetch_all(&mut *tx).await?;
+            for (natural_key, hlc) in rows {
+                self.insert_row(natural_key, hlc);
+            }
+            for suf in unloaded_suffixes {
+                self.loaded_suffixes.insert(suf.to_owned());
+            }
+        }
+
+        let mut unloaded_exact: Vec<&str> = Vec::new();
+        let mut seen_exact: HashSet<&str> = HashSet::new();
+        for key in exact_keys {
+            let k = key.as_str();
+            let covered_by_suffix =
+                k.split_once('\0').is_some_and(|(_, suf)| self.loaded_suffixes.contains(suf));
+            if !k.is_empty()
+                && !covered_by_suffix
+                && !self.loaded_exact.contains(k)
+                && seen_exact.insert(k)
+            {
+                unloaded_exact.push(k);
+            }
+        }
+        if !unloaded_exact.is_empty() {
+            let rows: Vec<(String, String)> =
+                fetch_chunked_with_builder(tx, &unloaded_exact, |chunk| {
+                    let mut qb = QueryBuilder::<Sqlite>::new(
+                        "SELECT natural_key, hlc
+                         FROM sync_tombstones
+                         WHERE entity_type = 'item' AND natural_key IN (",
+                    );
+                    push_bound_id_list(&mut qb, chunk);
+                    qb.push(")");
+                    qb
+                })
+                .await?;
+            for (natural_key, hlc) in rows {
+                self.insert_row(natural_key, hlc);
+            }
+            for key in unloaded_exact {
+                self.loaded_exact.insert(key.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn ensure_loaded_for_item(
+        &mut self,
+        tx: &mut SqliteConnection,
+        resolved_feed_url: Option<&str>,
+        nat_feed: &str,
+        nat_manual: &str,
+        item_url: &str,
+    ) -> std::result::Result<(), sqlx::Error> {
+        if self.loaded_all {
+            return Ok(());
+        }
+        if resolved_feed_url.is_some() {
+            let mut missing = Vec::with_capacity(2);
+            for k in [nat_feed, nat_manual] {
+                let covered = self.loaded_exact.contains(k)
+                    || k.split_once('\0')
+                        .is_some_and(|(_, suf)| self.loaded_suffixes.contains(suf));
+                if !covered && !missing.iter().any(|existing| existing == k) {
+                    missing.push(k.to_owned());
+                }
+            }
+            if !missing.is_empty() {
+                self.preload_for_batch(tx, &missing, &[]).await?;
+            }
+        } else if !self.loaded_suffixes.contains(item_url) {
+            self.preload_for_batch(tx, &[], &[item_url.to_owned()]).await?;
+        }
         Ok(())
     }
 
@@ -139,11 +267,46 @@ impl ItemTombstoneIndex {
             }
         }
     }
+
+    #[cfg(test)]
+    pub const fn is_fully_loaded(&self) -> bool {
+        self.loaded_all
+    }
+}
+
+fn resolve_id_from_fetched(
+    start: &str,
+    fetched: &HashMap<String, Option<String>>,
+    live_cache: &HashMap<String, Option<String>>,
+) -> Option<String> {
+    let mut cur = start;
+    let mut visited: HashSet<&str> = HashSet::with_capacity(4);
+    for _ in 0..32 {
+        if !visited.insert(cur) {
+            return None;
+        }
+        if let Some(merged_into_id) = fetched.get(cur) {
+            match merged_into_id {
+                None => return Some(cur.to_owned()),
+                Some(next_id) => cur = next_id.as_str(),
+            }
+        } else {
+            return live_cache.get(cur)?.clone();
+        }
+    }
+    None
 }
 
 #[derive(Debug, Default)]
 pub(super) struct IdResolver {
     remap: HashMap<String, String>,
+    live_cache: HashMap<String, Option<String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CachedIdLookup<'a> {
+    Hit(Option<&'a str>),
+    Miss,
 }
 
 impl IdResolver {
@@ -153,13 +316,35 @@ impl IdResolver {
             self.remap.insert(trimmed.to_owned(), canonical_id.to_owned());
         }
         self.remap.insert(canonical_id.to_owned(), canonical_id.to_owned());
+        self.live_cache.insert(canonical_id.to_owned(), Some(canonical_id.to_owned()));
     }
 
     pub fn record_alias(&mut self, from_id: &str, to_id: &str) {
         let trimmed = from_id.trim();
         if !trimmed.is_empty() {
             self.remap.insert(trimmed.to_owned(), to_id.to_owned());
+            self.live_cache.remove(trimmed);
         }
+    }
+
+    pub fn invalidate_live_cache(&mut self) {
+        self.live_cache.clear();
+    }
+
+    /// Drops only negative (`None`) entries from `live_cache`, e.g. after side-effect entry
+    /// synthesis (`artist` rows created while consuming an album/song) without discarding valid
+    /// positive live ID resolutions.
+    pub fn invalidate_negative_cache(&mut self) {
+        self.live_cache.retain(|_, resolved| resolved.is_some());
+    }
+
+    pub fn invalidate_deleted(&mut self, id: &str) {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.remap.retain(|k, v| k != trimmed && v != trimmed);
+        self.live_cache.retain(|k, v| k != trimmed && v.as_deref() != Some(trimmed));
     }
 
     pub fn mapped<'a>(&'a self, raw_id: &'a str) -> &'a str {
@@ -167,8 +352,132 @@ impl IdResolver {
         self.remap.get(trimmed).map_or(trimmed, String::as_str)
     }
 
+    /// Returns the cached `CatalogRepo::follow_merged_id_in_tx` result for a local DB `entries.id`
+    /// without applying peer-ID `remap` translation.
+    pub fn follow_db_id_cached(&self, db_id: &str) -> CachedIdLookup<'_> {
+        let trimmed = db_id.trim();
+        if trimmed.is_empty() {
+            return CachedIdLookup::Hit(None);
+        }
+        self.live_cache
+            .get(trimmed)
+            .map_or(CachedIdLookup::Miss, |resolved| CachedIdLookup::Hit(resolved.as_deref()))
+    }
+
+    /// Prefetches `CatalogRepo::follow_merged_id_in_tx` results for local DB `entries.id` values
+    /// without applying peer-ID `remap` translation.
+    pub async fn prefetch_db_ids_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        db_ids: &[String],
+    ) -> std::result::Result<(), sqlx::Error> {
+        let mut initial_targets: Vec<String> = Vec::new();
+        let mut seen_initial: HashSet<String> = HashSet::new();
+        for raw_id in db_ids {
+            let trimmed = raw_id.trim();
+            if !trimmed.is_empty()
+                && !self.live_cache.contains_key(trimmed)
+                && seen_initial.insert(trimmed.to_owned())
+            {
+                initial_targets.push(trimmed.to_owned());
+            }
+        }
+        self.prefetch_db_ids_owned_in_tx(tx, initial_targets).await
+    }
+
+    async fn prefetch_db_ids_owned_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        initial_targets: Vec<String>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        if initial_targets.is_empty() {
+            return Ok(());
+        }
+
+        let mut fetched: HashMap<String, Option<String>> =
+            HashMap::with_capacity(initial_targets.len());
+        let mut frontier: Vec<String> = initial_targets.clone();
+        for _ in 0..32 {
+            if frontier.is_empty() {
+                break;
+            }
+            let rows: Vec<(String, Option<String>)> = fetch_chunked_by_ids(
+                tx,
+                &frontier,
+                "SELECT id, merged_into_id FROM entries WHERE id IN (",
+                ")",
+            )
+            .await?;
+            for (id, merged_into_id) in rows {
+                fetched.insert(id, merged_into_id);
+            }
+            let mut next_frontier = Vec::new();
+            let mut next_seen: HashSet<&str> = HashSet::new();
+            for id in &frontier {
+                if let Some(Some(next_id)) = fetched.get(id)
+                    && !self.live_cache.contains_key(next_id)
+                    && !fetched.contains_key(next_id)
+                    && next_seen.insert(next_id.as_str())
+                {
+                    next_frontier.push(next_id.clone());
+                }
+            }
+            frontier = next_frontier;
+        }
+
+        for (id, merged_into_id) in &fetched {
+            if merged_into_id.is_none() {
+                self.live_cache.insert(id.clone(), Some(id.clone()));
+            }
+        }
+        for start in initial_targets {
+            let resolved = resolve_id_from_fetched(&start, &fetched, &self.live_cache);
+            self.live_cache.insert(start, resolved);
+        }
+        Ok(())
+    }
+
+    pub async fn prefetch_live_ids_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        raw_ids: &[String],
+    ) -> std::result::Result<(), sqlx::Error> {
+        let mut mapped_targets: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for raw_id in raw_ids {
+            let mapped = self.mapped(raw_id);
+            if !mapped.is_empty()
+                && !self.live_cache.contains_key(mapped)
+                && seen.insert(mapped.to_owned())
+            {
+                mapped_targets.push(mapped.to_owned());
+            }
+        }
+        self.prefetch_db_ids_owned_in_tx(tx, mapped_targets).await
+    }
+
+    /// Cached equivalent of `CatalogRepo::follow_merged_id_in_tx` for a local DB `entries.id`
+    /// without applying peer-ID `remap` translation.
+    pub async fn follow_db_id_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        db_id: &str,
+    ) -> std::result::Result<Option<String>, sqlx::Error> {
+        let trimmed = db_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if let Some(cached) = self.live_cache.get(trimmed) {
+            return Ok(cached.clone());
+        }
+        let key = trimmed.to_owned();
+        let resolved = CatalogRepo::follow_merged_id_in_tx(tx, &key).await?;
+        self.live_cache.insert(key, resolved.clone());
+        Ok(resolved)
+    }
+
     pub async fn resolve_live_in_tx(
-        &self,
+        &mut self,
         tx: &mut SqliteConnection,
         raw_id: &str,
     ) -> std::result::Result<Option<String>, sqlx::Error> {
@@ -176,11 +485,15 @@ impl IdResolver {
         if mapped.is_empty() {
             return Ok(None);
         }
-        CatalogRepo::follow_merged_id_in_tx(tx, mapped).await
+        if let Some(cached) = self.live_cache.get(mapped) {
+            return Ok(cached.clone());
+        }
+        let key = mapped.to_owned();
+        self.follow_db_id_in_tx(tx, &key).await
     }
 
     pub async fn resolve_or_fallback_in_tx(
-        &self,
+        &mut self,
         tx: &mut SqliteConnection,
         raw_id: &str,
     ) -> std::result::Result<String, sqlx::Error> {
@@ -507,6 +820,12 @@ impl SyncRepo<'_> {
             return Ok((response, Vec::new()));
         }
 
+        // Scan all incoming HLCs off the write lock to find the single maximum drift-clamped
+        // valid HLC, avoiding up to 155k `tx.witness_hlc` calls (and counter runaway on repeated
+        // identical timestamps) inside `WriteTx`.
+        let max_request_hlc =
+            find_max_request_hlc(req, prepared_entries, prepared_boards, now_ms).map(str::to_owned);
+
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let peer_reset =
             Self::prepare_peer_sync_reset_state_in_tx(tx.conn(), peer_id, req.since_seq).await?;
@@ -526,10 +845,9 @@ impl SyncRepo<'_> {
             .await?;
         }
 
-        if let Some(ref client_hlc) = req.client_hlc {
-            tx.witness_hlc(client_hlc, now_ms).await?;
+        if let Some(ref max_hlc) = max_request_hlc {
+            tx.witness_hlc(max_hlc, now_ms).await?;
         }
-        witness_request_hlcs(&mut tx, req, prepared_entries, prepared_boards, now_ms).await?;
 
         let mut ctx = MergeContext::new(safe_peer, now);
         let inserted_candidates = Self::apply_incoming_sync_payload_in_tx(
@@ -708,17 +1026,18 @@ impl SyncRepo<'_> {
         } else {
             clock.last_hlc
         };
-        let response = Self::collect_peer_sync_response_in_tx(
-            tx,
-            req.since_seq,
-            max_page_changes.max(1),
-            MAX_PEER_SYNC_PAGE_BYTES,
-            server_hlc,
-            now,
-            peer_reset.forced_reset_reason,
-            peer_reset.existing_resync_min_retained_seq,
-        )
-        .await?;
+        let response = self
+            .collect_peer_sync_response_in_tx_cached(
+                tx,
+                req.since_seq,
+                max_page_changes.max(1),
+                MAX_PEER_SYNC_PAGE_BYTES,
+                server_hlc,
+                now,
+                peer_reset.forced_reset_reason,
+                peer_reset.existing_resync_min_retained_seq,
+            )
+            .await?;
         Ok(Some(response))
     }
 
@@ -843,70 +1162,178 @@ impl SyncRepo<'_> {
         }
         Ok(false)
     }
+
+    pub(super) async fn prefetch_tombstones_in_tx(
+        conn: &mut SqliteConnection,
+        entity_type: ActivityEntityType,
+        keys: &[String],
+    ) -> std::result::Result<HashMap<String, String>, sqlx::Error> {
+        let mut unique: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for raw in keys {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+                unique.push(trimmed.to_owned());
+            }
+        }
+        Self::prefetch_tombstones_owned_in_tx(conn, entity_type, unique).await
+    }
+
+    async fn prefetch_tombstones_owned_in_tx(
+        conn: &mut SqliteConnection,
+        entity_type: ActivityEntityType,
+        unique: Vec<String>,
+    ) -> std::result::Result<HashMap<String, String>, sqlx::Error> {
+        if unique.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(String, String)> = fetch_chunked_with_builder(conn, &unique, |chunk| {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT natural_key, hlc FROM sync_tombstones WHERE entity_type = ",
+            );
+            qb.push_bind(entity_type).push(" AND natural_key IN (");
+            push_bound_id_list(&mut qb, chunk);
+            qb.push(")");
+            qb
+        })
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    pub(super) async fn check_and_clear_prefetched_tombstones_in_tx(
+        conn: &mut SqliteConnection,
+        entity_type: ActivityEntityType,
+        prefetched: &mut HashMap<String, String>,
+        natural_keys: &[&str],
+        incoming_hlc: &str,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        if prefetched.is_empty() {
+            return Ok(false);
+        }
+        let mut stale: Vec<String> = Vec::new();
+        for raw in natural_keys {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(tomb_hlc) = prefetched.get(trimmed) {
+                if tombstone_beats_record(tomb_hlc, incoming_hlc) {
+                    return Ok(true);
+                }
+                if !stale.iter().any(|existing| existing == trimmed) {
+                    stale.push(trimmed.to_owned());
+                }
+            }
+        }
+        for stale_key in stale {
+            Self::clear_tombstone(conn, entity_type, &stale_key).await?;
+            prefetched.remove(&stale_key);
+        }
+        Ok(false)
+    }
 }
 
-async fn witness_request_hlcs(
-    tx: &mut WriteTx<'_>,
-    req: &PeerSyncRequest,
-    prepared_entries: &[PreparedSyncEntry],
-    prepared_boards: &[PreparedSyncBoard],
+/// Zero-allocation HLC validation matching [`HlcTimestamp::parse`] so scanning up to ~155k
+/// incoming HLC strings off the write lock allocates no `String` per timestamp.
+fn parse_valid_hlc_wall_counter(raw: &str) -> Option<(i64, u16)> {
+    const WALL_WIDTH: usize = 15;
+    const COUNTER_WIDTH: usize = 4;
+    let trimmed = raw.trim();
+    if trimmed.len() < WALL_WIDTH + 1 + COUNTER_WIDTH + 2 {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.get(WALL_WIDTH) != Some(&b'-')
+        || bytes.get(WALL_WIDTH + 1 + COUNTER_WIDTH) != Some(&b'-')
+    {
+        return None;
+    }
+    let wall_str = trimmed.get(..WALL_WIDTH)?;
+    if !wall_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let wall_ms = wall_str.parse::<i64>().ok()?;
+    let counter_str = trimmed.get(WALL_WIDTH + 1..WALL_WIDTH + 1 + COUNTER_WIDTH)?;
+    if !counter_str.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    let counter = u16::from_str_radix(counter_str, 16).ok()?;
+    let node_id = trimmed.get(WALL_WIDTH + 1 + COUNTER_WIDTH + 1..)?.trim();
+    if node_id.is_empty()
+        || node_id.len() > 64
+        || !node_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+    {
+        return None;
+    }
+    Some((wall_ms, counter))
+}
+
+/// Finds the single maximum valid HLC string across the entire peer sync request after applying
+/// the exact future-drift clamping rules of [`roche_core::hlc::HlcClock::witness`].
+fn find_max_request_hlc<'a>(
+    req: &'a PeerSyncRequest,
+    prepared_entries: &'a [PreparedSyncEntry],
+    prepared_boards: &'a [PreparedSyncBoard],
     now_ms: i64,
-) -> std::result::Result<(), sqlx::Error> {
+) -> Option<&'a str> {
+    let phys = now_ms.clamp(0, MAX_HLC_WALL_MS);
+    let max_allowed_wall = phys.saturating_add(MAX_CLOCK_DRIFT_MS).min(MAX_HLC_WALL_MS);
+    let mut best: Option<((i64, u16), &'a str)> = None;
+
+    let mut consider = |raw: &'a str| {
+        if raw.is_empty() {
+            return;
+        }
+        let Some((wall_ms, counter)) = parse_valid_hlc_wall_counter(raw) else {
+            return;
+        };
+        let eff = if wall_ms > max_allowed_wall {
+            (max_allowed_wall, 0)
+        } else {
+            (wall_ms.clamp(0, MAX_HLC_WALL_MS), counter)
+        };
+        if best.is_none_or(|(best_eff, _)| eff > best_eff) {
+            best = Some((eff, raw));
+        }
+    };
+
+    if let Some(ref client_hlc) = req.client_hlc {
+        consider(client_hlc);
+    }
     for prep in prepared_entries {
         let entry = &prep.record;
-        if !entry.hlc.is_empty() {
-            tx.witness_hlc(&entry.hlc, now_ms).await?;
+        consider(&entry.hlc);
+        if let Some(ref st) = entry.state {
+            consider(&st.hlc);
         }
-        if let Some(ref st) = entry.state
-            && !st.hlc.is_empty()
-        {
-            tx.witness_hlc(&st.hlc, now_ms).await?;
-        }
-        if let Some(ref fs) = entry.feed_source
-            && !fs.hlc.is_empty()
-        {
-            tx.witness_hlc(&fs.hlc, now_ms).await?;
+        if let Some(ref fs) = entry.feed_source {
+            consider(&fs.hlc);
         }
     }
     for ce in &req.collection_entries {
-        if !ce.hlc.is_empty() {
-            tx.witness_hlc(&ce.hlc, now_ms).await?;
-        }
+        consider(&ce.hlc);
     }
     for gen_rec in &req.collection_generators {
-        if !gen_rec.hlc.is_empty() {
-            tx.witness_hlc(&gen_rec.hlc, now_ms).await?;
-        }
+        consider(&gen_rec.hlc);
     }
     for log in &req.consumption_log {
-        if !log.hlc.is_empty() {
-            tx.witness_hlc(&log.hlc, now_ms).await?;
-        }
+        consider(&log.hlc);
     }
     for comp in &req.comparisons {
-        if !comp.hlc.is_empty() {
-            tx.witness_hlc(&comp.hlc, now_ms).await?;
-        }
+        consider(&comp.hlc);
     }
     for tomb in &req.tombstones {
-        if !tomb.hlc.is_empty() {
-            tx.witness_hlc(&tomb.hlc, now_ms).await?;
-        }
+        consider(&tomb.hlc);
     }
     for board in prepared_boards {
-        if !board.record.hlc.is_empty() {
-            tx.witness_hlc(&board.record.hlc, now_ms).await?;
-        }
-        if !board.record.snapshot_hlc.is_empty() {
-            tx.witness_hlc(&board.record.snapshot_hlc, now_ms).await?;
-        }
+        consider(&board.record.hlc);
+        consider(&board.record.snapshot_hlc);
     }
     for st in &req.board_item_states {
-        if !st.hlc.is_empty() {
-            tx.witness_hlc(&st.hlc, now_ms).await?;
-        }
+        consider(&st.hlc);
     }
-    Ok(())
+
+    best.map(|(_, raw)| raw)
 }
 
 #[cfg(test)]
@@ -1652,5 +2079,199 @@ mod tests {
             item_tombs, 0,
             "stale item tombstone must not be recorded over newer entries.hlc"
         );
+    }
+
+    #[test]
+    fn single_max_hlc_witness_clamps_drift_and_skips_invalid() {
+        use roche_core::hlc::{HlcClock, MAX_CLOCK_DRIFT_MS};
+
+        use super::find_max_request_hlc;
+        use crate::db::SyncCollectionEntryRecord;
+
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let max_allowed_wall = now_ms + MAX_CLOCK_DRIFT_MS;
+
+        // 1. Drift-clamping parity: a far-future HLC (`counter=99`) clamps to
+        //    `(max_allowed_wall, 0)`, so a boundary HLC at `(max_allowed_wall, 50)` MUST win.
+        let boundary_hlc = HlcTimestamp::new(max_allowed_wall, 50, "peer-boundary").encode();
+        let far_future_hlc =
+            HlcTimestamp::new(max_allowed_wall + 600_000, 99, "peer-future").encode();
+        let older_hlc = HlcTimestamp::new(now_ms + 10_000, 12, "peer-old").encode();
+
+        let req_drift = PeerSyncRequest {
+            peer_id: "peer-drift".to_owned(),
+            client_hlc: Some("not-a-valid-hlc".to_owned()),
+            collection_entries: vec![SyncCollectionEntryRecord {
+                collection_id: "c1".to_owned(),
+                entry_id: "e1".to_owned(),
+                position: None,
+                added_at: now,
+                hlc: far_future_hlc,
+            }],
+            consumption_log: vec![SyncConsumptionLogRecord {
+                id: "l1".to_owned(),
+                entry_id: "e1".to_owned(),
+                ts: now,
+                status: ConsumptionStatus::Started,
+                notes: None,
+                created_at: Some(now),
+                hlc: boundary_hlc.clone(),
+            }],
+            tombstones: vec![SyncTombstone {
+                entity_type: ActivityEntityType::Entry,
+                natural_key: "e2".to_owned(),
+                deleted_at: now,
+                hlc: older_hlc,
+            }],
+            ..PeerSyncRequest::default()
+        };
+        let selected = find_max_request_hlc(&req_drift, &[], &[], now_ms);
+        assert_eq!(selected, Some(boundary_hlc.as_str()));
+
+        // Verify HlcClock advancement matches witnessing the drift-clamped maximum.
+        let mut clock_single = HlcClock::new("server", None);
+        let advanced = clock_single.witness_str(selected.unwrap(), now_ms);
+        assert_eq!(advanced.wall_ms, max_allowed_wall);
+        assert_eq!(advanced.counter, 51);
+
+        // 2. Invalid-only HLCs are skipped cleanly (returns None).
+        let req_invalid = PeerSyncRequest {
+            peer_id: "peer-bad".to_owned(),
+            client_hlc: Some("001750000000000-ZZZZ-badhex".to_owned()),
+            tombstones: vec![SyncTombstone {
+                entity_type: ActivityEntityType::Entry,
+                natural_key: "e3".to_owned(),
+                deleted_at: now,
+                hlc: "garbage".to_owned(),
+            }],
+            ..PeerSyncRequest::default()
+        };
+        assert_eq!(find_max_request_hlc(&req_invalid, &[], &[], now_ms), None);
+    }
+
+    #[tokio::test]
+    async fn single_max_hlc_witness_prevents_counter_runaway_on_70k_identical_timestamps() {
+        use super::{super::models::SyncBoardItemStateRecord, find_max_request_hlc};
+        use crate::db::SyncCollectionEntryRecord;
+
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        // 70,000 identical future-within-drift timestamps must advance counter by 1 (not
+        // overflow u16::MAX = 65,535 and push wall_ms forward).
+        let repeated_wall = now_ms + 60_000;
+        let repeated_hlc = HlcTimestamp::new(repeated_wall, 0, "peer-bulk").encode();
+        let req_bulk = PeerSyncRequest {
+            peer_id: "peer-bulk".to_owned(),
+            client_hlc: Some(repeated_hlc.clone()),
+            collection_entries: (0..25_000)
+                .map(|i| SyncCollectionEntryRecord {
+                    collection_id: "missing-col".to_owned(),
+                    entry_id: format!("missing-{i}"),
+                    position: None,
+                    added_at: now,
+                    hlc: repeated_hlc.clone(),
+                })
+                .collect(),
+            consumption_log: (0..25_000)
+                .map(|i| SyncConsumptionLogRecord {
+                    id: format!("log-{i}"),
+                    entry_id: format!("missing-{i}"),
+                    ts: now,
+                    status: ConsumptionStatus::Started,
+                    notes: None,
+                    created_at: Some(now),
+                    hlc: repeated_hlc.clone(),
+                })
+                .collect(),
+            board_item_states: (0..20_000)
+                .map(|i| SyncBoardItemStateRecord {
+                    board_id: "missing-board".to_owned(),
+                    external_id: format!("ext-{i}"),
+                    seen_at: None,
+                    dismissed_at: None,
+                    last_seen_in_snapshot_at: now,
+                    updated_at: now,
+                    hlc: repeated_hlc.clone(),
+                })
+                .collect(),
+            ..PeerSyncRequest::default()
+        };
+        let bulk_selected = find_max_request_hlc(&req_bulk, &[], &[], now_ms).unwrap();
+        assert_eq!(bulk_selected, repeated_hlc);
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let mut tx = db.begin_write().await.unwrap();
+        tx.witness_hlc(bulk_selected, now_ms).await.unwrap();
+        let server_hlc = tx.next_hlc_at(now_ms).await.unwrap();
+        tx.commit().await.unwrap();
+        let parsed_server = HlcTimestamp::parse(&server_hlc).unwrap();
+        assert_eq!(
+            parsed_server.wall_ms, repeated_wall,
+            "wall_ms must not drift from u16 counter overflow"
+        );
+        assert_eq!(
+            parsed_server.counter, 2,
+            "single witness (counter=1) + next_hlc_at (counter=2), zero runaway"
+        );
+    }
+
+    #[tokio::test]
+    async fn item_tombstone_index_scoped_preload_matches_exact_and_nul_delimited_suffixes() {
+        use super::ItemTombstoneIndex;
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let tomb_hlc = HlcTimestamp::from_datetime(now, "peer-tomb").encode();
+        let mut conn = db.pool().acquire().await.unwrap();
+        let exact_url = roche_core::identity::canonicalize_sync_url("https://site.example/a");
+        let suffix_url =
+            roche_core::identity::canonicalize_sync_url("https://site.example/café-post");
+        let exact_key = item_natural_key(Some("https://feed.example/rss"), &exact_url);
+        let manual_suffix_key = item_natural_key(None, &suffix_url);
+        let feed_suffix_key = item_natural_key(Some("https://feed2.example/rss"), &suffix_url);
+        let raw_utf8_suffix = "https://site.example/raw-café";
+        let raw_utf8_key = format!("https://feed3.example/rss\0{raw_utf8_suffix}");
+        let unrelated_key =
+            item_natural_key(Some("https://other.example/rss"), "https://other.example/ignored");
+        for key in [&exact_key, &manual_suffix_key, &feed_suffix_key, &raw_utf8_key, &unrelated_key]
+        {
+            SyncRepo::record_tombstone_with_hlc(
+                &mut conn,
+                ActivityEntityType::Item,
+                key,
+                now,
+                &tomb_hlc,
+            )
+            .await
+            .unwrap();
+        }
+        let mut tomb_idx = ItemTombstoneIndex::default();
+        tomb_idx
+            .preload_for_batch(
+                &mut conn,
+                std::slice::from_ref(&exact_key),
+                &[suffix_url.clone(), raw_utf8_suffix.to_owned()],
+            )
+            .await
+            .unwrap();
+        assert!(!tomb_idx.is_fully_loaded());
+        assert_eq!(
+            tomb_idx.matching_for_item(
+                Some("https://feed.example/rss"),
+                &exact_key,
+                &item_natural_key(None, &exact_url),
+                &exact_url,
+            ),
+            vec![(exact_key.as_str(), tomb_hlc.as_str())]
+        );
+        let suffix_matches =
+            tomb_idx.matching_for_item(None, &manual_suffix_key, &manual_suffix_key, &suffix_url);
+        assert_eq!(suffix_matches.len(), 2);
+        assert!(suffix_matches.iter().any(|(k, _)| *k == manual_suffix_key));
+        assert!(suffix_matches.iter().any(|(k, _)| *k == feed_suffix_key));
+        let utf8_matches =
+            tomb_idx.matching_for_item(None, &raw_utf8_key, &raw_utf8_key, raw_utf8_suffix);
+        assert_eq!(utf8_matches, vec![(raw_utf8_key.as_str(), tomb_hlc.as_str())]);
     }
 }

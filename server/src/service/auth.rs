@@ -348,14 +348,35 @@ impl AuthService<'_> {
         self.create_web_session_token(&trimmed_name).await
     }
 
+    fn claim_touch_slot(&self, cache_key: String) -> bool {
+        let comp =
+            self.service.web_session_last_touch.entry(cache_key).and_compute_with(|maybe_entry| {
+                if maybe_entry.is_some() {
+                    moka::ops::compute::Op::Nop
+                } else {
+                    moka::ops::compute::Op::Put(())
+                }
+            });
+        matches!(comp, moka::ops::compute::CompResult::Inserted(_))
+    }
+
     pub async fn authenticate_device(&self, bearer_token: &str) -> Result<String, AppError> {
         let token_hash = hash_token(bearer_token);
-        self.service
-            .db
-            .auth()
-            .validate_device_token_id(&token_hash)
-            .await?
-            .ok_or_else(|| AppError::token_invalid("Invalid or revoked bearer token"))
+        let Some((token_id, db_needs_touch)) =
+            self.service.db.auth().lookup_valid_device_token_id(&token_hash).await?
+        else {
+            return Err(AppError::token_invalid("Invalid or revoked bearer token"));
+        };
+
+        if db_needs_touch && self.claim_touch_slot(format!("device:{token_id}")) {
+            let db = self.service.db.clone();
+            let tid = token_id.clone();
+            self.service.spawn_background(async move {
+                let _ = db.auth().touch_device_token_last_used(&tid).await;
+            });
+        }
+
+        Ok(token_id)
     }
 
     pub async fn authenticate_web_session(
@@ -369,25 +390,12 @@ impl AuthService<'_> {
             return Err(AppError::token_invalid("Invalid or expired web session"));
         };
 
-        if db_needs_touch {
-            let comp =
-                self.service.web_session_last_touch.entry(session_id.clone()).and_compute_with(
-                    |maybe_entry| {
-                        if maybe_entry.is_some() {
-                            moka::ops::compute::Op::Nop
-                        } else {
-                            moka::ops::compute::Op::Put(())
-                        }
-                    },
-                );
-            let should_spawn = matches!(comp, moka::ops::compute::CompResult::Inserted(_));
-            if should_spawn {
-                let db = self.service.db.clone();
-                let sid = session_id.clone();
-                self.service.spawn_background(async move {
-                    let _ = db.auth().touch_web_session_last_used(&sid).await;
-                });
-            }
+        if db_needs_touch && self.claim_touch_slot(session_id.clone()) {
+            let db = self.service.db.clone();
+            let sid = session_id.clone();
+            self.service.spawn_background(async move {
+                let _ = db.auth().touch_web_session_last_used(&sid).await;
+            });
         }
 
         Ok(session_id)
@@ -561,6 +569,60 @@ mod tests {
                 .await
                 .unwrap();
         assert!(last_used.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_authenticate_device_is_lock_free_and_updates_last_used_asynchronously() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db_path = temp_dir.path().join("auth-async-touch.db");
+        let db = Db::connect(&db_path).await.unwrap();
+        let token = create_device_token(db.auth(), "async-phone", 32).await.unwrap();
+        let hashed = hash_token(&token);
+        let service = RocheService::new(
+            db.clone(),
+            crate::ingest::OfflineFeedFetcher,
+            crate::config::Config::default(),
+        );
+
+        // Hold an exclusive write transaction so any synchronous write_lock acquisition would hang.
+        let active_write = db.begin_write().await.unwrap();
+
+        let token_id = tokio::time::timeout(
+            Duration::from_secs(2),
+            service.auth().authenticate_device(&token),
+        )
+        .await
+        .expect("authenticate_device must not block on write_lock")
+        .unwrap();
+        assert_ne!(token_id, "");
+
+        // A second immediate auth call within the 60s throttle window reuses the touch slot and
+        // does not spawn a duplicate background touch task.
+        let token_id_2 = tokio::time::timeout(
+            Duration::from_secs(2),
+            service.auth().authenticate_device(&token),
+        )
+        .await
+        .expect("second authenticate_device must not block on write_lock")
+        .unwrap();
+        assert_eq!(token_id_2, token_id);
+        assert_eq!(service.background_task_count(), 1);
+
+        active_write.commit().await.unwrap();
+        assert!(service.shutdown_background_tasks(Duration::from_secs(5)).await);
+
+        let last_used: Option<String> =
+            sqlx::query_scalar("SELECT last_used_at FROM device_tokens WHERE token = ?")
+                .bind(&hashed)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert!(
+            last_used.is_some(),
+            "background touch task must persist device_tokens.last_used_at once write_lock releases"
+        );
+
+        db.pool().close().await;
     }
 
     #[test]

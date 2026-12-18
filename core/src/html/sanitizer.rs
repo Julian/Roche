@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::HashSet};
+use std::{borrow::Cow, cell::RefCell, collections::HashSet, sync::LazyLock};
 
 use chrono::{DateTime, Datelike, Utc};
 use url::Url;
@@ -28,6 +28,80 @@ use crate::{
 };
 
 pub const MAX_SUMMARY_CHARS: usize = 320;
+
+thread_local! {
+    static ACTIVE_BASE_URL: RefCell<Option<Url>> = const { RefCell::new(None) };
+}
+
+struct ActiveBaseUrlGuard {
+    prev: Option<Url>,
+}
+
+impl ActiveBaseUrlGuard {
+    fn push(base: Option<Url>) -> Self {
+        let prev = ACTIVE_BASE_URL.with(|cell| cell.replace(base));
+        Self { prev }
+    }
+}
+
+impl Drop for ActiveBaseUrlGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        ACTIVE_BASE_URL.with(|cell| {
+            let _ = cell.replace(prev);
+        });
+    }
+}
+
+struct ThreadLocalUrlRelative;
+
+impl ammonia::UrlRelativeEvaluate<'_> for ThreadLocalUrlRelative {
+    fn evaluate<'a>(&self, url: &'a str) -> Option<Cow<'a, str>> {
+        ACTIVE_BASE_URL.with(|cell| {
+            cell.borrow().as_ref().map_or_else(
+                || Some(Cow::Borrowed(url)),
+                |base| base.join(url).ok().map(|joined| Cow::Owned(joined.into())),
+            )
+        })
+    }
+}
+
+static SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
+    let mut builder = ammonia::Builder::default();
+    builder.url_schemes(HashSet::from(["http", "https", "mailto"]));
+    builder.add_clean_content_tags(PROSE_CLEAN_CONTENT_TAGS);
+    configure_safe_mathml(&mut builder);
+    builder.add_allowed_classes("figure", ["paper-equation", "video-embed"]);
+    builder.add_allowed_classes("span", ["paper-eqno"]);
+    builder.add_tag_attributes("code", ["class"]);
+    builder.add_generic_attributes(["id"]);
+    builder.set_tag_attribute_value("img", "referrerpolicy", "no-referrer");
+    builder.set_tag_attribute_value("img", "loading", "lazy");
+    builder.set_tag_attribute_value("img", "decoding", "async");
+    builder.url_relative(ammonia::UrlRelative::Custom(Box::new(ThreadLocalUrlRelative)));
+    builder.attribute_filter(|element, attribute, value| {
+        if attribute.eq_ignore_ascii_case("id") {
+            return normalize_prose_id(value);
+        }
+        if element.eq_ignore_ascii_case("code") && attribute.eq_ignore_ascii_case("class") {
+            return normalize_code_class_attr(value).map(Cow::Owned);
+        }
+        match filter_mathml_layout_attr(element, attribute, value) {
+            MathMlAttrFilter::Keep(v) => return Some(v),
+            MathMlAttrFilter::Drop => return None,
+            MathMlAttrFilter::NotHandled => {}
+        }
+        ACTIVE_BASE_URL.with(|cell| {
+            HtmlSanitizer::filter_sanitized_url_attr(
+                element,
+                attribute,
+                value,
+                cell.borrow().as_ref(),
+            )
+        })
+    });
+    builder
+});
 
 pub struct HtmlSanitizer;
 
@@ -99,7 +173,7 @@ impl HtmlSanitizer {
     pub fn clean_with_base(html: &str, base_url: Option<&Url>) -> String {
         let valid_base = base_url.filter(|base| validate_public_url(base).is_ok());
         let prepared = semantic::preprocess_semantic_fragment(html, valid_base);
-        Self::sanitize_prepared_html(&prepared, base_url)
+        Self::sanitize_prepared_html_with_valid_base(&prepared, valid_base)
     }
 
     /// Extracts the primary article body from a full HTML5 webpage, applying inline `<style>`
@@ -119,7 +193,7 @@ impl HtmlSanitizer {
                 ..semantic::PreprocessDomOptions::default()
             },
         );
-        Self::sanitize_prepared_html(&preprocessed.html, base_url)
+        Self::sanitize_prepared_html_with_valid_base(&preprocessed.html, valid_base)
     }
 
     /// Preprocesses an HTML fragment for reader rendering without running `ammonia`.
@@ -132,39 +206,9 @@ impl HtmlSanitizer {
         semantic::preprocess_reader_fragment(raw_html, valid_base)
     }
 
-    fn sanitize_prepared_html(html: &str, base_url: Option<&Url>) -> String {
-        let valid_base = base_url.filter(|base| validate_public_url(base).is_ok()).cloned();
-        let filter_base = valid_base.clone();
-
-        let mut builder = ammonia::Builder::default();
-        builder.url_schemes(HashSet::from(["http", "https", "mailto"]));
-        builder.add_clean_content_tags(PROSE_CLEAN_CONTENT_TAGS);
-        configure_safe_mathml(&mut builder);
-        builder.add_allowed_classes("figure", ["paper-equation", "video-embed"]);
-        builder.add_allowed_classes("span", ["paper-eqno"]);
-        builder.add_tag_attributes("code", ["class"]);
-        builder.add_generic_attributes(["id"]);
-        builder.set_tag_attribute_value("img", "referrerpolicy", "no-referrer");
-        builder.set_tag_attribute_value("img", "loading", "lazy");
-        builder.set_tag_attribute_value("img", "decoding", "async");
-        if let Some(base) = valid_base {
-            builder.url_relative(ammonia::UrlRelative::RewriteWithBase(base));
-        }
-        builder.attribute_filter(move |element, attribute, value| {
-            if attribute.eq_ignore_ascii_case("id") {
-                return normalize_prose_id(value);
-            }
-            if element.eq_ignore_ascii_case("code") && attribute.eq_ignore_ascii_case("class") {
-                return normalize_code_class_attr(value).map(Cow::Owned);
-            }
-            match filter_mathml_layout_attr(element, attribute, value) {
-                MathMlAttrFilter::Keep(v) => return Some(v),
-                MathMlAttrFilter::Drop => return None,
-                MathMlAttrFilter::NotHandled => {}
-            }
-            Self::filter_sanitized_url_attr(element, attribute, value, filter_base.as_ref())
-        });
-        builder.clean(html).to_string()
+    fn sanitize_prepared_html_with_valid_base(html: &str, valid_base: Option<&Url>) -> String {
+        let _guard = ActiveBaseUrlGuard::push(valid_base.cloned());
+        SANITIZER_BUILDER.clean(html).to_string()
     }
 
     fn filter_sanitized_url_attr<'a>(
@@ -424,10 +468,11 @@ impl HtmlSanitizer {
     ) -> (String, Option<String>, Option<String>) {
         let css_rules = semantic::parse_stylesheet_typographic_rules_from_dom(&doc);
         let body_nodes = doc.into_body_children();
+        let valid_base = effective_base.filter(|base| validate_public_url(base).is_ok());
         let preprocessed = semantic::preprocess_parsed_dom(
             body_nodes,
             &css_rules,
-            effective_base,
+            valid_base,
             semantic::PreprocessDomOptions {
                 extract_article: true,
                 find_first_image: meta_image.is_none(),
@@ -435,7 +480,8 @@ impl HtmlSanitizer {
                 preserve_img_class: false,
             },
         );
-        let sanitized = Self::sanitize_prepared_html(&preprocessed.html, effective_base);
+        let sanitized =
+            Self::sanitize_prepared_html_with_valid_base(&preprocessed.html, valid_base);
         let thumb = meta_image.or(preprocessed.first_thumbnail);
         let sum = meta_summary
             .or_else(|| {
@@ -1894,5 +1940,107 @@ mod tests {
             ),
             "Using Vec<T>, Result<T, E>, and Option<U> in Rust."
         );
+    }
+
+    fn fresh_builder_sanitize_for_parity(html: &str, base_url: Option<&Url>) -> String {
+        let valid_base = base_url.filter(|base| validate_public_url(base).is_ok()).cloned();
+        let filter_base = valid_base.clone();
+        let mut builder = ammonia::Builder::default();
+        builder.url_schemes(HashSet::from(["http", "https", "mailto"]));
+        builder.add_clean_content_tags(PROSE_CLEAN_CONTENT_TAGS);
+        configure_safe_mathml(&mut builder);
+        builder.add_allowed_classes("figure", ["paper-equation", "video-embed"]);
+        builder.add_allowed_classes("span", ["paper-eqno"]);
+        builder.add_tag_attributes("code", ["class"]);
+        builder.add_generic_attributes(["id"]);
+        builder.set_tag_attribute_value("img", "referrerpolicy", "no-referrer");
+        builder.set_tag_attribute_value("img", "loading", "lazy");
+        builder.set_tag_attribute_value("img", "decoding", "async");
+        if let Some(base) = valid_base {
+            builder.url_relative(ammonia::UrlRelative::RewriteWithBase(base));
+        }
+        builder.attribute_filter(move |element, attribute, value| {
+            if attribute.eq_ignore_ascii_case("id") {
+                return normalize_prose_id(value);
+            }
+            if element.eq_ignore_ascii_case("code") && attribute.eq_ignore_ascii_case("class") {
+                return normalize_code_class_attr(value).map(Cow::Owned);
+            }
+            match filter_mathml_layout_attr(element, attribute, value) {
+                MathMlAttrFilter::Keep(v) => return Some(v),
+                MathMlAttrFilter::Drop => return None,
+                MathMlAttrFilter::NotHandled => {}
+            }
+            HtmlSanitizer::filter_sanitized_url_attr(
+                element,
+                attribute,
+                value,
+                filter_base.as_ref(),
+            )
+        });
+        builder.clean(html).to_string()
+    }
+
+    #[test]
+    fn test_cached_ammonia_builder_matches_fresh_builder_parity_and_isolates_threads() {
+        let normalize_img_attr_order = |s: &str| {
+            // `ammonia` iterates a HashMap when injecting static `<img>` attributes.
+            s.replace(r#" referrerpolicy="no-referrer""#, "")
+                .replace(r#" loading="lazy""#, "")
+                .replace(r#" decoding="async""#, "")
+        };
+        let public_base = Url::parse("https://blog.example.org/posts/2026/").unwrap();
+        let private_base = Url::parse("https://roche.tail1234.ts.net/posts/2026/").unwrap();
+        let cases = [
+            r##"<p id="sec-1"><a href="/about">About</a> <a href="sub/page">Rel</a> <a href="#fn1">Fn</a> <a href="mailto:hi@example.org">Mail</a> <a href="javascript:alert(1)">XSS</a> <a href="http://127.0.0.1/x">Priv</a></p>"##,
+            r#"<figure class="paper-equation"><math display="block"><mfrac><mi mathvariant="bold">x</mi><mn>2</mn></mfrac><annotation>drop</annotation></math><span class="paper-eqno">(1)</span></figure>"#,
+            r#"<pre><code class="language-rust">fn main() {}</code></pre><img src="/img/pic.png" alt="Pic"><img src="//cdn.example.org/hero.webp" alt="CDN">"#,
+            r#"<script>alert(1)</script><blockquote cite="/source"><p>Quote</p></blockquote>"#,
+        ];
+
+        for html in cases {
+            for base in [None, Some(&public_base), Some(&private_base)] {
+                let expected = fresh_builder_sanitize_for_parity(html, base);
+                let valid_base = base.filter(|u| validate_public_url(u).is_ok());
+                let actual =
+                    HtmlSanitizer::sanitize_prepared_html_with_valid_base(html, valid_base);
+                assert_eq!(
+                    normalize_img_attr_order(&actual),
+                    normalize_img_attr_order(&expected),
+                    "cached builder diverged for base={base:?} html={html}"
+                );
+                if expected.contains("<img") {
+                    assert!(actual.contains(r#"referrerpolicy="no-referrer""#));
+                    assert!(actual.contains(r#"loading="lazy""#));
+                    assert!(actual.contains(r#"decoding="async""#));
+                }
+            }
+        }
+
+        // Concurrent threads with distinct base URLs must never bleed base URLs across threads.
+        let handles: Vec<_> = (0..8)
+            .map(|idx| {
+                std::thread::spawn(move || {
+                    let base = Url::parse(&format!("https://site{idx}.example.org/dir/")).unwrap();
+                    for _ in 0..64 {
+                        let out = HtmlSanitizer::clean_with_base(
+                            r#"<p><a href="page.html">P</a><img src="/pic.png"></p>"#,
+                            Some(&base),
+                        );
+                        assert!(
+                            out.contains(&format!("https://site{idx}.example.org/dir/page.html"))
+                        );
+                        assert!(out.contains(&format!("https://site{idx}.example.org/pic.png")));
+                        let no_base =
+                            HtmlSanitizer::clean(r##"<a href="#local">L</a><img src="/rel.png">"##);
+                        assert!(no_base.contains(r##"href="#local""##));
+                        assert!(!no_base.contains("rel.png"));
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
     }
 }

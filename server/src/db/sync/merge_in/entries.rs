@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use roche_core::{
     crdt::{
         EditMergeAuthority, EntryBibliographicSnapshot, EntryStateSnapshot, FeedTitleMergeInput,
@@ -22,9 +22,10 @@ use roche_core::{
         deterministic_feed_id, deterministic_item_id, deterministic_tag_id, feed_natural_key,
         is_protected_system_collection_id, item_natural_key, tag_natural_key,
     },
+    identity_norm::choose_deterministic_entry_id,
     url_guard::is_syncable_public_url,
 };
-use sqlx::SqliteConnection;
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::super::{
     SyncRepo,
@@ -38,8 +39,12 @@ use crate::db::{
     ActivityEntityType, CatalogRepo, CollectionRole, ContentType, DbResult as Result,
     EntryIdentifier, EntryKind, FeedRepo, FeedType, HexColor, InboxState, MediaRepo,
     PollItemCandidate, UpsertEntryInput, WriteTx,
-    entries_core::{self, resolve_dedup_entry_id},
+    entries_core::{self, EntryInsertParams},
     feeds::{NewFeedRow, entry_kind_for_feed_type},
+    query_util::{
+        fetch_chunked_by_ids, fetch_chunked_scalar_by_ids, fetch_chunked_with_builder,
+        push_bound_id_list,
+    },
 };
 
 #[derive(sqlx::FromRow)]
@@ -67,7 +72,7 @@ struct ExistingFeedRow {
     entry_hlc: String,
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct ExistingEntryRow {
     kind: EntryKind,
     title: String,
@@ -82,7 +87,46 @@ struct ExistingEntryRow {
 }
 
 #[derive(sqlx::FromRow)]
+struct PrefetchedEntryRow {
+    id: String,
+    kind: EntryKind,
+    title: String,
+    creators_json: String,
+    url: Option<String>,
+    published_at: Option<DateTime<Utc>>,
+    release_year: Option<i32>,
+    summary: Option<String>,
+    thumbnail_url: Option<String>,
+    metadata_json: String,
+    hlc: String,
+}
+
+impl From<PrefetchedEntryRow> for ExistingEntryRow {
+    fn from(row: PrefetchedEntryRow) -> Self {
+        Self {
+            kind: row.kind,
+            title: row.title,
+            creators_json: row.creators_json,
+            url: row.url,
+            published_at: row.published_at,
+            release_year: row.release_year,
+            summary: row.summary,
+            thumbnail_url: row.thumbnail_url,
+            metadata_json: row.metadata_json,
+            hlc: row.hlc,
+        }
+    }
+}
+
+#[derive(Clone, sqlx::FromRow)]
 struct ExistingContentRow {
+    content_html: Option<String>,
+    content_type: ContentType,
+}
+
+#[derive(sqlx::FromRow)]
+struct PrefetchedContentRow {
+    entry_id: String,
     content_html: Option<String>,
     content_type: ContentType,
 }
@@ -94,6 +138,573 @@ struct EntryStateRow {
     progress: f64,
     interaction_updated_at: Option<DateTime<Utc>>,
     hlc: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct PrefetchedEntryStateRow {
+    entry_id: String,
+    inbox_state: InboxState,
+    read_at: Option<DateTime<Utc>>,
+    progress: f64,
+    interaction_updated_at: Option<DateTime<Utc>>,
+    hlc: String,
+}
+
+const fn is_dedup_container_kind(kind: EntryKind) -> bool {
+    matches!(
+        kind,
+        EntryKind::Publication
+            | EntryKind::Podcast
+            | EntryKind::Channel
+            | EntryKind::Collection
+            | EntryKind::Artist
+    )
+}
+
+const fn has_content_payload(prep: &PreparedSyncEntry) -> bool {
+    prep.record.content.is_some()
+        || prep.clean_html.is_some()
+        || prep.clean_audio_url.is_some()
+        || prep.clean_video_url.is_some()
+}
+
+struct Pass1bItem<'a> {
+    prep: &'a PreparedSyncEntry,
+    final_title: &'a str,
+    entry_hlc: String,
+    state_hlc_opt: Option<String>,
+    resolved_feed_url: Option<String>,
+    det_inbox_id: Option<String>,
+    url_match_key: Option<String>,
+    is_active_inbox: bool,
+    work_idents: Vec<EntryIdentifier>,
+}
+
+#[derive(Default)]
+struct Pass1bCache {
+    entry_tombstones: HashMap<String, String>,
+    prefetched_entry_tombstone_keys: HashSet<String>,
+    ident_owners: HashMap<String, HashMap<String, String>>,
+    prefetched_ident_lookups: HashMap<String, HashSet<String>>,
+    existing_entries: HashMap<String, ExistingEntryRow>,
+    prefetched_entry_ids: HashSet<String>,
+    spec_ids: HashSet<String>,
+    prefetched_spec_ids: HashSet<String>,
+    owned_idents: HashMap<String, HashMap<String, HashSet<String>>>,
+    prefetched_owned_ident_ids: HashSet<String>,
+    existing_contents: HashMap<String, ExistingContentRow>,
+    prefetched_content_ids: HashSet<String>,
+    existing_states: HashMap<String, EntryStateRow>,
+    prefetched_state_ids: HashSet<String>,
+    present_url_match_keys: HashSet<String>,
+    prefetched_url_match_keys: HashSet<String>,
+}
+
+impl Pass1bCache {
+    async fn prefetch_in_tx(
+        tx: &mut SqliteConnection,
+        items: &[Pass1bItem<'_>],
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<Self> {
+        let mut cache = Self::default();
+        if items.is_empty() {
+            return Ok(cache);
+        }
+        cache.prefetch_tombstones_in_tx(tx, items, ctx).await?;
+        cache.prefetch_identifiers_in_tx(tx, items, ctx).await?;
+        cache.prefetch_candidate_rows_in_tx(tx, items, ctx).await?;
+        cache.prefetch_url_match_keys_in_tx(tx, items, ctx).await?;
+        Ok(cache)
+    }
+
+    async fn prefetch_tombstones_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        items: &[Pass1bItem<'_>],
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<()> {
+        let mut rec_ids: Vec<String> = Vec::new();
+        let mut exact_item_keys: Vec<String> = Vec::new();
+        let mut suffix_item_urls: Vec<String> = Vec::new();
+        for item in items {
+            let rec = &item.prep.record;
+            let rec_id = rec.id.trim();
+            if !rec_id.is_empty() && self.prefetched_entry_tombstone_keys.insert(rec_id.to_owned())
+            {
+                rec_ids.push(rec_id.to_owned());
+            }
+            if (rec.state.is_some() || rec.content.is_some())
+                && let Some(ref item_url) = item.prep.canon_url
+            {
+                if item.resolved_feed_url.is_some() {
+                    exact_item_keys
+                        .push(item_natural_key(item.resolved_feed_url.as_deref(), item_url));
+                    exact_item_keys.push(item_natural_key(None, item_url));
+                } else {
+                    suffix_item_urls.push(item_url.clone());
+                }
+            }
+        }
+        if !rec_ids.is_empty() {
+            self.entry_tombstones =
+                SyncRepo::prefetch_tombstones_in_tx(tx, ActivityEntityType::Entry, &rec_ids)
+                    .await?;
+        }
+        if !exact_item_keys.is_empty() || !suffix_item_urls.is_empty() {
+            ctx.item_tombstones.preload_for_batch(tx, &exact_item_keys, &suffix_item_urls).await?;
+        }
+        Ok(())
+    }
+
+    async fn prefetch_identifiers_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        items: &[Pass1bItem<'_>],
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<()> {
+        let mut by_scheme: HashMap<String, Vec<String>> = HashMap::new();
+        for item in items {
+            let rec = &item.prep.record;
+            let clean_url = rec.url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let mut push_lookup = |scheme: String, val: String| {
+                if !scheme.is_empty() && !val.is_empty() {
+                    let set = self.prefetched_ident_lookups.entry(scheme.clone()).or_default();
+                    if set.insert(val.clone()) {
+                        by_scheme.entry(scheme).or_default().push(val);
+                    }
+                }
+            };
+            for ident in
+                normalize_new_entry_identifiers(rec.kind, clean_url, item.prep, &item.work_idents)
+            {
+                push_lookup(ident.scheme, ident.value);
+            }
+            if let Some(ref aid) = item.prep.arxiv_id {
+                push_lookup("arxiv".to_owned(), aid.clone());
+            }
+            if let Some(ref c_url) = item.prep.canon_url {
+                push_lookup("url".to_owned(), c_url.clone());
+            }
+        }
+        let mut discovered_owners: Vec<String> = Vec::new();
+        for (scheme, values) in by_scheme {
+            let rows: Vec<(String, String)> = fetch_chunked_with_builder(tx, &values, |chunk| {
+                let mut qb = QueryBuilder::<Sqlite>::new(
+                    "SELECT value, entry_id FROM entry_identifiers WHERE scheme = ",
+                );
+                qb.push_bind(scheme.clone()).push(" AND value IN (");
+                push_bound_id_list(&mut qb, chunk);
+                qb.push(")");
+                qb
+            })
+            .await?;
+            let scheme_map = self.ident_owners.entry(scheme).or_default();
+            for (val, entry_id) in rows {
+                discovered_owners.push(entry_id.clone());
+                scheme_map.insert(val, entry_id);
+            }
+        }
+        if !discovered_owners.is_empty() {
+            ctx.id_resolver.prefetch_db_ids_in_tx(tx, &discovered_owners).await?;
+        }
+        Ok(())
+    }
+
+    async fn prefetch_candidate_rows_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        items: &[Pass1bItem<'_>],
+        ctx: &MergeContext<'_>,
+    ) -> Result<()> {
+        let mut all_check_ids: Vec<String> = Vec::new();
+        let mut push_id = |id: &str| {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && self.prefetched_entry_ids.insert(trimmed.to_owned()) {
+                all_check_ids.push(trimmed.to_owned());
+            }
+        };
+        for item in items {
+            let rec_id = item.prep.record.id.trim();
+            if !rec_id.is_empty() {
+                push_id(rec_id);
+                if let super::CachedIdLookup::Hit(Some(live)) =
+                    ctx.id_resolver.follow_db_id_cached(rec_id)
+                {
+                    push_id(live);
+                }
+            }
+            if let Some(ref det_id) = item.det_inbox_id {
+                push_id(det_id);
+                if let super::CachedIdLookup::Hit(Some(live)) =
+                    ctx.id_resolver.follow_db_id_cached(det_id)
+                {
+                    push_id(live);
+                }
+            }
+        }
+        for owners in self.ident_owners.values() {
+            for owner_id in owners.values() {
+                if let super::CachedIdLookup::Hit(Some(live)) =
+                    ctx.id_resolver.follow_db_id_cached(owner_id)
+                {
+                    push_id(live);
+                }
+            }
+        }
+        if all_check_ids.is_empty() {
+            return Ok(());
+        }
+
+        let entry_rows: Vec<PrefetchedEntryRow> = fetch_chunked_by_ids(
+            tx,
+            &all_check_ids,
+            "SELECT id, kind, title, creators_json, url, published_at, release_year,
+                    summary, thumbnail_url, metadata_json, hlc
+             FROM entries WHERE id IN (",
+            ")",
+        )
+        .await?;
+        for row in entry_rows {
+            let id = row.id.clone();
+            self.existing_entries.insert(id, ExistingEntryRow::from(row));
+        }
+
+        let spec_rows: Vec<String> = fetch_chunked_scalar_by_ids(
+            tx,
+            &all_check_ids,
+            "SELECT collection_id FROM collection_specs WHERE collection_id IN (",
+            ")",
+        )
+        .await?;
+        self.prefetched_spec_ids.extend(all_check_ids.iter().cloned());
+        self.spec_ids.extend(spec_rows);
+
+        let existing_ids: Vec<String> = self.existing_entries.keys().cloned().collect();
+        if existing_ids.is_empty() {
+            return Ok(());
+        }
+        self.prefetch_existing_satellites_in_tx(tx, &existing_ids, items).await
+    }
+
+    async fn prefetch_existing_satellites_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        existing_ids: &[String],
+        items: &[Pass1bItem<'_>],
+    ) -> Result<()> {
+        let owned_rows: Vec<(String, String, String)> = fetch_chunked_by_ids(
+            tx,
+            existing_ids,
+            "SELECT entry_id, scheme, value FROM entry_identifiers WHERE entry_id IN (",
+            ")",
+        )
+        .await?;
+        self.prefetched_owned_ident_ids.extend(existing_ids.iter().cloned());
+        for (entry_id, scheme, value) in owned_rows {
+            self.owned_idents.entry(entry_id).or_default().entry(scheme).or_default().insert(value);
+        }
+
+        if items.iter().any(|it| has_content_payload(it.prep)) {
+            let content_rows: Vec<PrefetchedContentRow> = fetch_chunked_by_ids(
+                tx,
+                existing_ids,
+                "SELECT entry_id, content_html, content_type
+                 FROM entry_content WHERE entry_id IN (",
+                ")",
+            )
+            .await?;
+            self.prefetched_content_ids.extend(existing_ids.iter().cloned());
+            for row in content_rows {
+                self.existing_contents.insert(
+                    row.entry_id,
+                    ExistingContentRow {
+                        content_html: row.content_html,
+                        content_type: row.content_type,
+                    },
+                );
+            }
+        }
+
+        if items.iter().any(|it| it.prep.record.state.is_some()) {
+            let state_rows: Vec<PrefetchedEntryStateRow> = fetch_chunked_by_ids(
+                tx,
+                existing_ids,
+                "SELECT entry_id, inbox_state, read_at, progress, interaction_updated_at, hlc
+                 FROM entry_state WHERE entry_id IN (",
+                ")",
+            )
+            .await?;
+            self.prefetched_state_ids.extend(existing_ids.iter().cloned());
+            for row in state_rows {
+                self.existing_states.insert(
+                    row.entry_id,
+                    EntryStateRow {
+                        inbox_state: row.inbox_state,
+                        read_at: row.read_at,
+                        progress: row.progress,
+                        interaction_updated_at: row.interaction_updated_at,
+                        hlc: row.hlc,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn prefetch_url_match_keys_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        items: &[Pass1bItem<'_>],
+        ctx: &MergeContext<'_>,
+    ) -> Result<()> {
+        let mut keys: Vec<String> = Vec::new();
+        for item in items {
+            if item.det_inbox_id.is_none() {
+                continue;
+            }
+            let rec_id = item.prep.record.id.trim();
+            if !rec_id.is_empty()
+                && matches!(
+                    ctx.id_resolver.follow_db_id_cached(rec_id),
+                    super::CachedIdLookup::Hit(Some(_))
+                )
+            {
+                continue;
+            }
+            if let Some(ref mk) = item.url_match_key
+                && !mk.is_empty()
+                && self.prefetched_url_match_keys.insert(mk.clone())
+            {
+                keys.push(mk.clone());
+            }
+        }
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let present: Vec<String> = fetch_chunked_scalar_by_ids(
+            tx,
+            &keys,
+            "SELECT DISTINCT url_match_key
+             FROM entries
+             WHERE merged_into_id IS NULL
+               AND url_match_key IS NOT NULL
+               AND url_match_key IN (",
+            ")",
+        )
+        .await?;
+        self.present_url_match_keys.extend(present);
+        Ok(())
+    }
+
+    async fn find_identifier_owner_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        scheme: &str,
+        val: &str,
+    ) -> Result<Option<String>> {
+        if scheme.is_empty() || val.is_empty() {
+            return Ok(None);
+        }
+        if self.prefetched_ident_lookups.get(scheme).is_some_and(|vals| vals.contains(val)) {
+            return Ok(self.ident_owners.get(scheme).and_then(|m| m.get(val)).cloned());
+        }
+        let found = entries_core::find_entry_id_by_identifier_in_tx(tx, scheme, val).await?;
+        self.prefetched_ident_lookups.entry(scheme.to_owned()).or_default().insert(val.to_owned());
+        if let Some(ref owner) = found {
+            self.ident_owners
+                .entry(scheme.to_owned())
+                .or_default()
+                .insert(val.to_owned(), owner.clone());
+        }
+        Ok(found)
+    }
+
+    fn is_identifier_known_absent(&self, scheme: &str, val: &str) -> bool {
+        self.prefetched_ident_lookups.get(scheme).is_some_and(|vals| vals.contains(val))
+            && !self.ident_owners.get(scheme).is_some_and(|m| m.contains_key(val))
+    }
+
+    fn is_identifier_known_present(&self, entry_id: &str, scheme: &str, val: &str) -> bool {
+        self.owned_idents
+            .get(entry_id)
+            .and_then(|m| m.get(scheme))
+            .is_some_and(|vals| vals.contains(val))
+            || self.ident_owners.get(scheme).is_some_and(|m| m.contains_key(val))
+    }
+
+    fn record_inserted_identifier(&mut self, entry_id: &str, scheme: String, val: String) {
+        self.prefetched_ident_lookups.entry(scheme.clone()).or_default().insert(val.clone());
+        self.ident_owners
+            .entry(scheme.clone())
+            .or_default()
+            .insert(val.clone(), entry_id.to_owned());
+        if self.prefetched_owned_ident_ids.contains(entry_id) {
+            self.owned_idents
+                .entry(entry_id.to_owned())
+                .or_default()
+                .entry(scheme)
+                .or_default()
+                .insert(val);
+        }
+    }
+
+    fn invalidate_identifier_lookup(&mut self, scheme: &str, val: &str) {
+        if let Some(vals) = self.prefetched_ident_lookups.get_mut(scheme) {
+            vals.remove(val);
+        }
+        if let Some(owners) = self.ident_owners.get_mut(scheme) {
+            owners.remove(val);
+        }
+    }
+
+    fn record_deleted_editable_idents(&mut self, entry_id: &str) {
+        if let Some(by_scheme) = self.owned_idents.get_mut(entry_id) {
+            for scheme in ["doi", "isbn", "arxiv"] {
+                by_scheme.remove(scheme);
+            }
+        }
+        for scheme in ["doi", "isbn", "arxiv"] {
+            if let Some(owners) = self.ident_owners.get_mut(scheme) {
+                owners.retain(|_, owner| owner != entry_id);
+            }
+        }
+    }
+
+    fn record_deleted_identifier(&mut self, entry_id: &str, scheme: &str, val: &str) {
+        if let Some(vals) = self.owned_idents.get_mut(entry_id).and_then(|m| m.get_mut(scheme)) {
+            vals.remove(val);
+        }
+        if let Some(owners) = self.ident_owners.get_mut(scheme)
+            && owners.get(val).is_some_and(|owner| owner == entry_id)
+        {
+            owners.remove(val);
+        }
+    }
+
+    fn record_new_entry(
+        &mut self,
+        entry_id: &str,
+        row: ExistingEntryRow,
+        idents: &[EntryIdentifier],
+        url_match_key: Option<&str>,
+    ) {
+        self.prefetched_entry_ids.insert(entry_id.to_owned());
+        self.existing_entries.insert(entry_id.to_owned(), row);
+        self.prefetched_spec_ids.insert(entry_id.to_owned());
+        self.prefetched_owned_ident_ids.insert(entry_id.to_owned());
+        self.prefetched_content_ids.insert(entry_id.to_owned());
+        self.prefetched_state_ids.insert(entry_id.to_owned());
+        let owned = self.owned_idents.entry(entry_id.to_owned()).or_default();
+        for ident in idents {
+            self.prefetched_ident_lookups
+                .entry(ident.scheme.clone())
+                .or_default()
+                .insert(ident.value.clone());
+            self.ident_owners
+                .entry(ident.scheme.clone())
+                .or_default()
+                .insert(ident.value.clone(), entry_id.to_owned());
+            owned.entry(ident.scheme.clone()).or_default().insert(ident.value.clone());
+        }
+        if let Some(mk) = url_match_key.filter(|s| !s.is_empty()) {
+            self.present_url_match_keys.insert(mk.to_owned());
+        }
+    }
+
+    fn invalidate_entry_after_fallback(
+        &mut self,
+        entry_id: &str,
+        db_created: bool,
+        idents: &[EntryIdentifier],
+        url_match_key: Option<&str>,
+    ) {
+        self.prefetched_entry_ids.remove(entry_id);
+        self.existing_entries.remove(entry_id);
+        self.prefetched_owned_ident_ids.remove(entry_id);
+        self.owned_idents.remove(entry_id);
+        if db_created {
+            self.prefetched_spec_ids.insert(entry_id.to_owned());
+            self.prefetched_content_ids.insert(entry_id.to_owned());
+            self.prefetched_state_ids.insert(entry_id.to_owned());
+        } else {
+            self.prefetched_content_ids.remove(entry_id);
+            self.prefetched_state_ids.remove(entry_id);
+        }
+        self.existing_contents.remove(entry_id);
+        self.existing_states.remove(entry_id);
+        for ident in idents {
+            self.invalidate_identifier_lookup(&ident.scheme, &ident.value);
+        }
+        if let Some(mk) = url_match_key.filter(|s| !s.is_empty()) {
+            self.present_url_match_keys.insert(mk.to_owned());
+        }
+    }
+
+    async fn get_existing_entry_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        entry_id: &str,
+    ) -> Result<Option<ExistingEntryRow>> {
+        if self.prefetched_entry_ids.contains(entry_id) {
+            return Ok(self.existing_entries.get(entry_id).cloned());
+        }
+        let fetched: Option<ExistingEntryRow> = sqlx::query_as(
+            "SELECT kind, title, creators_json, url, published_at, release_year,
+                    summary, thumbnail_url, metadata_json, hlc
+             FROM entries WHERE id = ?",
+        )
+        .bind(entry_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        self.prefetched_entry_ids.insert(entry_id.to_owned());
+        if let Some(ref row) = fetched {
+            self.existing_entries.insert(entry_id.to_owned(), row.clone());
+        }
+        Ok(fetched)
+    }
+
+    async fn get_existing_content_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        entry_id: &str,
+    ) -> Result<Option<ExistingContentRow>> {
+        if self.prefetched_content_ids.contains(entry_id) {
+            return Ok(self.existing_contents.get(entry_id).cloned());
+        }
+        let fetched: Option<ExistingContentRow> = sqlx::query_as(
+            "SELECT content_html, content_type FROM entry_content WHERE entry_id = ?",
+        )
+        .bind(entry_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        self.prefetched_content_ids.insert(entry_id.to_owned());
+        if let Some(ref row) = fetched {
+            self.existing_contents.insert(entry_id.to_owned(), row.clone());
+        }
+        Ok(fetched)
+    }
+
+    async fn get_existing_state_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        entry_id: &str,
+    ) -> Result<Option<EntryStateRow>> {
+        if self.prefetched_state_ids.contains(entry_id) {
+            return Ok(self.existing_states.get(entry_id).cloned());
+        }
+        let fetched: Option<EntryStateRow> = sqlx::query_as(
+            "SELECT inbox_state, read_at, progress, interaction_updated_at, hlc
+             FROM entry_state WHERE entry_id = ?",
+        )
+        .bind(entry_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        self.prefetched_state_ids.insert(entry_id.to_owned());
+        if let Some(ref row) = fetched {
+            self.existing_states.insert(entry_id.to_owned(), row.clone());
+        }
+        Ok(fetched)
+    }
 }
 
 struct NormalizedFeedFields<'a> {
@@ -180,6 +791,13 @@ struct WorkMergeTarget<'a> {
     now: DateTime<Utc>,
 }
 
+struct WorkUpsertOutcome {
+    target_id: String,
+    was_created_new: bool,
+    db_created_new: bool,
+    incoming_won_entry_hlc: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ItemTombstoneAction {
     Allow,
@@ -200,17 +818,11 @@ type Pass1aPartition<'a> = (
     Vec<(&'a PreparedSyncEntry, &'a SyncFeedSource)>,
 );
 
-async fn partition_pass_1a_entries<'a>(
-    conn: &mut SqliteConnection,
+fn partition_pass_1a_entries<'a>(
     entries: &'a [PreparedSyncEntry],
+    feed_url_by_id: &HashMap<String, String>,
     pending_merges: &mut Vec<(&'a PreparedSyncEntry, String)>,
-) -> Result<Pass1aPartition<'a>> {
-    let existing_feed_ids: HashSet<String> =
-        sqlx::query_scalar("SELECT collection_id FROM feed_sources")
-            .fetch_all(conn)
-            .await?
-            .into_iter()
-            .collect();
+) -> Pass1aPartition<'a> {
     let mut existing_feeds = Vec::new();
     let mut new_feeds = Vec::new();
     let mut spec_entries = Vec::new();
@@ -223,7 +835,7 @@ async fn partition_pass_1a_entries<'a>(
             continue;
         }
         if let Some(ref fs) = rec.feed_source {
-            if existing_feed_ids.contains(rec.id.trim()) {
+            if feed_url_by_id.contains_key(rec.id.trim()) {
                 existing_feeds.push((prep, fs));
             } else {
                 new_feeds.push((prep, fs));
@@ -232,7 +844,7 @@ async fn partition_pass_1a_entries<'a>(
             spec_entries.push((prep, cs));
         }
     }
-    Ok((spec_entries, existing_feeds, new_feeds))
+    (spec_entries, existing_feeds, new_feeds)
 }
 
 fn record_feed_url_mapping(
@@ -254,14 +866,25 @@ impl SyncRepo<'_> {
         incoming_memberships: &[SyncCollectionEntryRecord],
         ctx: &mut MergeContext<'_>,
     ) -> Result<Vec<InsertedItemCandidate>> {
-        let mut inserted_candidates = Vec::new();
         let mut pending_merges: Vec<(&PreparedSyncEntry, String)> = Vec::new();
-        let mut feed_url_by_id: HashMap<String, String> = HashMap::new();
+        let needs_feed_map = entries.iter().any(|e| e.record.feed_source.is_some())
+            || !incoming_memberships.is_empty();
+        let mut feed_url_by_id: HashMap<String, String> = if needs_feed_map {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT collection_id, feed_url FROM feed_sources",
+            )
+            .fetch_all(tx.conn())
+            .await?
+            .into_iter()
+            .collect()
+        } else {
+            HashMap::new()
+        };
 
         // Pass 1a: Feeds (existing local collection_ids first, retrying deferred URL swaps,
         // then new/URL-matched feeds), Tags, and Manual Lists/Want Collections so parent IDs map cleanly
         let (spec_entries, existing_feeds, new_feeds) =
-            partition_pass_1a_entries(tx.conn(), entries, &mut pending_merges).await?;
+            partition_pass_1a_entries(entries, &feed_url_by_id, &mut pending_merges);
         Self::merge_pass_1a_feeds_in_tx(tx, existing_feeds, new_feeds, &mut feed_url_by_id, ctx)
             .await?;
         for (prep, cs) in spec_entries {
@@ -273,6 +896,59 @@ impl SyncRepo<'_> {
             build_incoming_parent_feed_map(incoming_memberships, &feed_url_by_id);
 
         // Pass 1b: Regular Catalog Works & Inbox Items
+        let inserted_candidates = Self::merge_pass_1b_entries_in_tx(
+            tx,
+            entries,
+            &incoming_parent_feed,
+            &feed_url_by_id,
+            ctx,
+        )
+        .await?;
+
+        // Pass 2: Merge redirects (`merged_into_id`)
+        Self::apply_pending_merges_in_tx(tx, &pending_merges, ctx).await?;
+
+        Ok(inserted_candidates)
+    }
+
+    async fn merge_pass_1b_entries_in_tx(
+        tx: &mut WriteTx<'_>,
+        entries: &[PreparedSyncEntry],
+        incoming_parent_feed: &HashMap<&str, &str>,
+        feed_url_by_id: &HashMap<String, String>,
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<Vec<InsertedItemCandidate>> {
+        let work_items = Self::prepare_pass_1b_items_in_tx(
+            tx.conn(),
+            entries,
+            incoming_parent_feed,
+            feed_url_by_id,
+            ctx,
+        )
+        .await?;
+        if work_items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut cache = Pass1bCache::prefetch_in_tx(tx.conn(), &work_items, ctx).await?;
+        let mut inserted_candidates = Vec::new();
+        for item in &work_items {
+            if let Some(cand) =
+                Self::merge_single_work_or_item_in_tx(tx, item, &mut cache, ctx).await?
+            {
+                inserted_candidates.push(cand);
+            }
+        }
+        Ok(inserted_candidates)
+    }
+
+    async fn prepare_pass_1b_items_in_tx<'a>(
+        conn: &mut SqliteConnection,
+        entries: &'a [PreparedSyncEntry],
+        incoming_parent_feed: &HashMap<&str, &str>,
+        feed_url_by_id: &HashMap<String, String>,
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<Vec<Pass1bItem<'a>>> {
+        let mut drafts: Vec<(&'a PreparedSyncEntry, &'a str)> = Vec::new();
         for prep in entries {
             let rec = &prep.record;
             if rec.merged_into_id.as_deref().is_some_and(|s| !s.trim().is_empty())
@@ -282,23 +958,78 @@ impl SyncRepo<'_> {
             {
                 continue;
             }
-            if let Some(cand) = Self::merge_single_work_or_item_in_tx(
-                tx,
-                prep,
-                &incoming_parent_feed,
-                &feed_url_by_id,
-                ctx,
-            )
-            .await?
-            {
-                inserted_candidates.push(cand);
+            let clean_title = rec.title.trim();
+            let final_title = if clean_title.is_empty() {
+                rec.url.as_deref().map_or("", str::trim)
+            } else {
+                clean_title
+            };
+            if final_title.is_empty() {
+                continue;
             }
+            drafts.push((prep, final_title));
+        }
+        if drafts.is_empty() {
+            return Ok(Vec::new());
         }
 
-        // Pass 2: Merge redirects (`merged_into_id`)
-        Self::apply_pending_merges_in_tx(tx, &pending_merges, ctx).await?;
+        let feed_guid_feed_ids: Vec<String> = drafts
+            .iter()
+            .flat_map(|(prep, _)| prep.record.identifiers.iter())
+            .filter(|ident| {
+                crate::db::normalize_identifier_scheme(&ident.scheme)
+                    == roche_core::identity::SCHEME_FEED_GUID
+            })
+            .filter_map(|ident| {
+                ident.value.split_once(':').map(|(raw_feed_id, _)| raw_feed_id.to_owned())
+            })
+            .collect();
+        if !feed_guid_feed_ids.is_empty() {
+            ctx.id_resolver.prefetch_live_ids_in_tx(conn, &feed_guid_feed_ids).await?;
+        }
 
-        Ok(inserted_candidates)
+        let mut work_items: Vec<Pass1bItem<'a>> = Vec::with_capacity(drafts.len());
+        let mut initial_db_ids: Vec<String> = Vec::with_capacity(drafts.len() * 2);
+        for (prep, final_title) in drafts {
+            let rec = &prep.record;
+            let (entry_hlc, state_hlc_opt) = resolve_work_hlcs(rec, ctx);
+            let resolved_feed_url =
+                resolve_parent_feed_url(rec.id.trim(), incoming_parent_feed, feed_url_by_id, ctx);
+            let is_active_inbox = rec.state.as_ref().is_some_and(|s| {
+                matches!(s.inbox_state, InboxState::Unread | InboxState::Dismissed)
+            });
+            let det_inbox_id = prep
+                .canon_url
+                .as_deref()
+                .map(|u| deterministic_item_id(resolved_feed_url.as_deref(), u));
+            let url_match_key = prep
+                .canon_url
+                .as_deref()
+                .and_then(roche_core::identity::canonicalize_url_match_key);
+            let work_idents =
+                build_work_identifiers_in_tx(conn, prep, &mut ctx.id_resolver).await?;
+            let rec_id = rec.id.trim();
+            if !rec_id.is_empty() {
+                initial_db_ids.push(rec_id.to_owned());
+            }
+            if let Some(ref det_id) = det_inbox_id {
+                initial_db_ids.push(det_id.clone());
+            }
+            work_items.push(Pass1bItem {
+                prep,
+                final_title,
+                entry_hlc,
+                state_hlc_opt,
+                resolved_feed_url,
+                det_inbox_id,
+                url_match_key,
+                is_active_inbox,
+                work_idents,
+            });
+        }
+
+        ctx.id_resolver.prefetch_db_ids_in_tx(conn, &initial_db_ids).await?;
+        Ok(work_items)
     }
 
     async fn merge_pass_1a_feeds_in_tx(
@@ -1109,221 +1840,185 @@ impl SyncRepo<'_> {
 
     async fn merge_single_work_or_item_in_tx(
         tx: &mut WriteTx<'_>,
-        prep: &PreparedSyncEntry,
-        incoming_parent_feed: &HashMap<&str, &str>,
-        feed_url_by_id: &HashMap<String, String>,
+        item: &Pass1bItem<'_>,
+        cache: &mut Pass1bCache,
         ctx: &mut MergeContext<'_>,
     ) -> Result<Option<InsertedItemCandidate>> {
+        let prep = item.prep;
         let rec = &prep.record;
-        let clean_title = rec.title.trim();
-        let final_title = if clean_title.is_empty() {
-            rec.url.as_deref().map_or("", str::trim)
-        } else {
-            clean_title
-        };
-        if final_title.is_empty() {
-            return Ok(None);
+        let rec_id = rec.id.trim();
+        if !rec_id.is_empty() {
+            let suppressed = if cache.prefetched_entry_tombstone_keys.contains(rec_id) {
+                Self::check_and_clear_prefetched_tombstones_in_tx(
+                    tx.conn(),
+                    ActivityEntityType::Entry,
+                    &mut cache.entry_tombstones,
+                    &[rec_id],
+                    &item.entry_hlc,
+                )
+                .await?
+            } else {
+                Self::check_and_clear_tombstone_in_tx(
+                    tx.conn(),
+                    ActivityEntityType::Entry,
+                    rec_id,
+                    &item.entry_hlc,
+                )
+                .await?
+            };
+            if suppressed {
+                return Ok(None);
+            }
         }
 
-        let (entry_hlc, state_hlc_opt) = resolve_work_hlcs(rec, ctx);
-
-        if !rec.id.trim().is_empty()
-            && Self::check_and_clear_tombstone_in_tx(
-                tx.conn(),
-                ActivityEntityType::Entry,
-                rec.id.trim(),
-                &entry_hlc,
-            )
-            .await?
-        {
-            return Ok(None);
-        }
-
-        let resolved_feed_url = Self::resolve_parent_feed_url_in_tx(
-            tx.conn(),
-            rec.id.trim(),
-            incoming_parent_feed,
-            feed_url_by_id,
-            ctx,
-        )
-        .await?;
-        let is_active_inbox = rec
-            .state
-            .as_ref()
-            .is_some_and(|s| matches!(s.inbox_state, InboxState::Unread | InboxState::Dismissed));
-
-        let tombstone_action = Self::check_item_tombstone_suppression_in_tx(
-            tx.conn(),
-            prep,
-            resolved_feed_url.as_deref(),
-            &entry_hlc,
-            state_hlc_opt.as_deref(),
-            is_active_inbox,
-            ctx,
-        )
-        .await?;
+        let tombstone_action =
+            Self::check_item_tombstone_suppression_in_tx(tx.conn(), item, ctx).await?;
         if tombstone_action == ItemTombstoneAction::SkipEntry {
             return Ok(None);
         }
         let suppress_payload = tombstone_action == ItemTombstoneAction::SuppressPayload;
-        let det_inbox_id = prep
-            .canon_url
-            .as_deref()
-            .map(|u| deterministic_item_id(resolved_feed_url.as_deref(), u));
         let target = WorkMergeTarget {
-            target_kind: prep.record.kind,
-            final_title,
-            entry_hlc: &entry_hlc,
+            target_kind: rec.kind,
+            final_title: item.final_title,
+            entry_hlc: &item.entry_hlc,
             now: ctx.now,
         };
-        let work_idents = build_work_identifiers_in_tx(tx.conn(), prep, &ctx.id_resolver).await?;
-        let Some((target_id, was_created_new, incoming_won_entry_hlc)) =
-            Self::upsert_or_merge_work_entry_in_tx(
-                tx,
-                prep,
-                &target,
-                work_idents,
-                det_inbox_id,
-                is_active_inbox,
-            )
-            .await?
+        let Some(outcome) =
+            Self::upsert_or_merge_work_entry_in_tx(tx, item, &target, cache, ctx).await?
         else {
             return Ok(None);
         };
-        ctx.id_resolver.record(&rec.id, &target_id);
+        ctx.id_resolver.record(&rec.id, &outcome.target_id);
 
         if !suppress_payload {
             Self::merge_entry_content_in_tx(
                 tx.conn(),
-                &target_id,
+                &outcome.target_id,
                 prep,
-                incoming_won_entry_hlc,
+                outcome.incoming_won_entry_hlc,
+                outcome.db_created_new,
                 ctx.now,
+                cache,
             )
             .await?;
         }
-        let was_new_inbox_item =
-            if let Some(st) = (!suppress_payload).then_some(rec.state.as_ref()).flatten() {
-                let st_hlc = state_hlc_opt.as_deref().unwrap_or(entry_hlc.as_str());
-                Self::merge_entry_state_in_tx(tx.conn(), &target_id, st, st_hlc, ctx.now).await?
-            } else {
-                false
-            };
+        let was_new_inbox_item = if let Some(st) =
+            (!suppress_payload).then_some(rec.state.as_ref()).flatten()
+        {
+            let st_hlc = item.state_hlc_opt.as_deref().unwrap_or(item.entry_hlc.as_str());
+            Self::merge_entry_state_in_tx(tx.conn(), &outcome.target_id, st, st_hlc, ctx.now, cache)
+                .await?
+        } else {
+            false
+        };
 
         Ok(build_inserted_item_candidate(
             prep,
-            target_id,
-            final_title,
+            outcome.target_id,
+            item.final_title,
             was_new_inbox_item,
-            was_created_new,
+            outcome.was_created_new,
         ))
     }
 
     async fn upsert_or_merge_work_entry_in_tx(
         tx: &mut WriteTx<'_>,
-        prep: &PreparedSyncEntry,
+        item: &Pass1bItem<'_>,
         target: &WorkMergeTarget<'_>,
-        idents: Vec<EntryIdentifier>,
-        det_inbox_id: Option<String>,
-        is_active_inbox: bool,
-    ) -> Result<Option<(String, bool, bool)>> {
-        let pre_matched_id = Self::resolve_existing_work_or_item_id_in_tx(
-            tx.conn(),
-            prep,
-            target.target_kind,
-            &idents,
-            det_inbox_id.as_deref(),
-        )
-        .await?;
+        cache: &mut Pass1bCache,
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<Option<WorkUpsertOutcome>> {
+        let pre_matched_id =
+            Self::resolve_existing_work_or_item_id_in_tx(tx.conn(), item, cache, ctx).await?;
         if let Some(existing_id) = pre_matched_id {
-            if Self::is_immutable_or_collection_target_in_tx(tx.conn(), &existing_id).await? {
+            if Self::is_immutable_or_collection_target_in_tx(tx.conn(), &existing_id, cache).await?
+            {
                 return Ok(None);
             }
-            let incoming_won_hlc = Self::merge_into_existing_entry_row_in_tx(
+            let incoming_won_entry_hlc = Self::merge_into_existing_entry_row_in_tx(
                 tx.conn(),
                 &existing_id,
-                prep,
+                item,
                 target,
-                &idents,
+                cache,
             )
             .await?;
-            Ok(Some((existing_id, false, incoming_won_hlc)))
+            Ok(Some(WorkUpsertOutcome {
+                target_id: existing_id,
+                was_created_new: false,
+                db_created_new: false,
+                incoming_won_entry_hlc,
+            }))
         } else {
-            let rec_id = prep.record.id.trim();
-            let has_incoming_feed_guid = idents.iter().any(|i| {
+            let rec_id = item.prep.record.id.trim();
+            let has_incoming_feed_guid = item.work_idents.iter().any(|i| {
                 crate::db::normalize_identifier_scheme(&i.scheme)
                     == roche_core::identity::SCHEME_FEED_GUID
             });
             let preferred_id = if rec_id.is_empty()
-                || (is_active_inbox && det_inbox_id.is_some() && !has_incoming_feed_guid)
+                || (item.is_active_inbox && item.det_inbox_id.is_some() && !has_incoming_feed_guid)
             {
-                det_inbox_id
+                item.det_inbox_id.clone()
             } else {
                 Some(rec_id.to_owned())
             };
             if let Some(ref pid) = preferred_id
-                && Self::is_immutable_or_collection_target_in_tx(tx.conn(), pid).await?
+                && Self::is_immutable_or_collection_target_in_tx(tx.conn(), pid, cache).await?
             {
                 return Ok(None);
             }
-            let created_id =
-                Self::insert_new_work_or_item_in_tx(tx, prep, preferred_id, target, idents).await?;
-            Ok(Some((created_id, true, true)))
+            let (created_id, db_created_new) =
+                Self::insert_new_work_or_item_in_tx(tx, item, preferred_id, target, cache, ctx)
+                    .await?;
+            Ok(Some(WorkUpsertOutcome {
+                target_id: created_id,
+                was_created_new: true,
+                db_created_new,
+                incoming_won_entry_hlc: true,
+            }))
         }
     }
 
     async fn is_immutable_or_collection_target_in_tx(
         tx: &mut SqliteConnection,
         entry_id: &str,
+        cache: &mut Pass1bCache,
     ) -> Result<bool> {
         if is_protected_system_collection_id(entry_id) {
             return Ok(true);
         }
-        let existing_kind: Option<EntryKind> =
+        let existing_kind = if cache.prefetched_entry_ids.contains(entry_id) {
+            cache.existing_entries.get(entry_id).map(|row| row.kind)
+        } else {
             sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
                 .bind(entry_id)
                 .fetch_optional(&mut *tx)
-                .await?;
+                .await?
+        };
         if existing_kind == Some(EntryKind::Collection) {
             return Ok(true);
+        }
+        if cache.prefetched_spec_ids.contains(entry_id) {
+            return Ok(cache.spec_ids.contains(entry_id));
         }
         let has_spec: Option<i64> =
             sqlx::query_scalar("SELECT 1 FROM collection_specs WHERE collection_id = ? LIMIT 1")
                 .bind(entry_id)
                 .fetch_optional(&mut *tx)
                 .await?;
-        Ok(has_spec.is_some())
-    }
-
-    async fn resolve_parent_feed_url_in_tx(
-        tx: &mut SqliteConnection,
-        trimmed_entry_id: &str,
-        incoming_parent_feed: &HashMap<&str, &str>,
-        feed_url_by_id: &HashMap<String, String>,
-        ctx: &MergeContext<'_>,
-    ) -> Result<Option<String>> {
-        let Some(raw_fid) = incoming_parent_feed.get(trimmed_entry_id) else {
-            return Ok(None);
-        };
-        let mapped_fid = ctx.id_resolver.mapped(raw_fid);
-        if let Some(u) = feed_url_by_id.get(mapped_fid) {
-            return Ok(Some(u.clone()));
+        cache.prefetched_spec_ids.insert(entry_id.to_owned());
+        if has_spec.is_some() {
+            cache.spec_ids.insert(entry_id.to_owned());
         }
-        Ok(sqlx::query_scalar("SELECT feed_url FROM feed_sources WHERE collection_id = ?")
-            .bind(mapped_fid)
-            .fetch_optional(&mut *tx)
-            .await?)
+        Ok(has_spec.is_some())
     }
 
     async fn check_item_tombstone_suppression_in_tx(
         tx: &mut SqliteConnection,
-        prep: &PreparedSyncEntry,
-        resolved_feed_url: Option<&str>,
-        entry_hlc: &str,
-        state_hlc_opt: Option<&str>,
-        is_active_inbox: bool,
+        item: &Pass1bItem<'_>,
         ctx: &mut MergeContext<'_>,
     ) -> Result<ItemTombstoneAction> {
+        let prep = item.prep;
         let rec = &prep.record;
         let carries_item_payload = rec.state.is_some() || rec.content.is_some();
         let Some(ref item_url) = prep.canon_url else {
@@ -1333,9 +2028,12 @@ impl SyncRepo<'_> {
             return Ok(ItemTombstoneAction::Allow);
         }
 
-        ctx.item_tombstones.ensure_loaded(&mut *tx).await?;
+        let resolved_feed_url = item.resolved_feed_url.as_deref();
         let nat_feed = item_natural_key(resolved_feed_url, item_url);
         let nat_manual = item_natural_key(None, item_url);
+        ctx.item_tombstones
+            .ensure_loaded_for_item(&mut *tx, resolved_feed_url, &nat_feed, &nat_manual, item_url)
+            .await?;
         let item_tombs = ctx.item_tombstones.matching_for_item(
             resolved_feed_url,
             &nat_feed,
@@ -1343,7 +2041,9 @@ impl SyncRepo<'_> {
             item_url,
         );
 
-        let max_inc_hlc = state_hlc_opt.map_or(entry_hlc, |sh| max_hlc(sh, entry_hlc));
+        let entry_hlc = item.entry_hlc.as_str();
+        let max_inc_hlc =
+            item.state_hlc_opt.as_deref().map_or(entry_hlc, |sh| max_hlc(sh, entry_hlc));
         let rec_id = rec.id.trim();
         let det_manual_id = deterministic_entity_uuid("item", &nat_manual);
         let exact_suffix = format!("\0{item_url}");
@@ -1358,7 +2058,7 @@ impl SyncRepo<'_> {
                 || (resolved_feed_url.is_none() && tk == nat_manual)
                 || (!rec_id.is_empty() && deterministic_entity_uuid("item", tk) == rec_id);
             let legacy_feed_fallback =
-                resolved_feed_url.is_none() && is_active_inbox && rec_id != det_manual_id;
+                resolved_feed_url.is_none() && item.is_active_inbox && rec_id != det_manual_id;
             if !exact_scope && !legacy_feed_fallback {
                 continue;
             }
@@ -1394,72 +2094,301 @@ impl SyncRepo<'_> {
 
     async fn resolve_existing_work_or_item_id_in_tx(
         tx: &mut SqliteConnection,
-        prep: &PreparedSyncEntry,
-        target_kind: EntryKind,
-        idents: &[EntryIdentifier],
-        det_inbox_id: Option<&str>,
+        item: &Pass1bItem<'_>,
+        cache: &mut Pass1bCache,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<Option<String>> {
-        let rec_id = prep.record.id.trim();
+        let target_kind = item.prep.record.kind;
+        let rec_id = item.prep.record.id.trim();
         if !rec_id.is_empty()
-            && let Some(by_id) = CatalogRepo::follow_merged_id_in_tx(tx, rec_id).await?
+            && let Some(by_id) = ctx.id_resolver.follow_db_id_in_tx(tx, rec_id).await?
         {
             return Ok(Some(by_id));
         }
-        if let Some(by_ident) =
-            Self::find_existing_entry_by_identifiers_in_tx(tx, target_kind, idents).await?
+        if let Some(by_ident) = Self::find_existing_entry_by_identifiers_in_tx(
+            tx,
+            target_kind,
+            &item.work_idents,
+            cache,
+            ctx,
+        )
+        .await?
         {
             return Ok(Some(by_ident));
         }
-        if let (Some(det_id), Some(c_url)) = (det_inbox_id, prep.canon_url.as_deref())
+        if item.det_inbox_id.is_some()
+            && item.prep.canon_url.is_some()
             && let Some(found) =
-                resolve_dedup_entry_id(tx, det_id, c_url, prep.arxiv_id.as_deref()).await?
-            && !existing_entry_has_conflicting_feed_guid_in_tx(tx, &found, target_kind, idents)
-                .await?
+                Self::resolve_dedup_entry_id_cached_in_tx(tx, item, cache, ctx).await?
+            && !existing_entry_has_conflicting_feed_guid_in_tx(
+                tx,
+                &found,
+                target_kind,
+                &item.work_idents,
+                cache,
+            )
+            .await?
         {
             return Ok(Some(found));
         }
         Ok(None)
     }
 
+    async fn resolve_dedup_entry_id_cached_in_tx(
+        tx: &mut SqliteConnection,
+        item: &Pass1bItem<'_>,
+        cache: &mut Pass1bCache,
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<Option<String>> {
+        let Some(det_id) = item.det_inbox_id.as_deref() else {
+            return Ok(None);
+        };
+        let Some(canon_url) = item.prep.canon_url.as_deref() else {
+            return Ok(None);
+        };
+        let mut candidates: Vec<String> = Vec::with_capacity(4);
+        let mut push_unique = |id: String| {
+            if !candidates.iter().any(|existing| existing == &id) {
+                candidates.push(id);
+            }
+        };
+
+        if !det_id.is_empty()
+            && let Some(found) = ctx.id_resolver.follow_db_id_in_tx(tx, det_id).await?
+        {
+            push_unique(found);
+        }
+        if let Some(aid) = item.prep.arxiv_id.as_deref()
+            && let Some(raw_id) = cache.find_identifier_owner_in_tx(tx, "arxiv", aid).await?
+            && let Some(canon) = ctx.id_resolver.follow_db_id_in_tx(tx, &raw_id).await?
+        {
+            push_unique(canon);
+        }
+        if !canon_url.is_empty()
+            && let Some(raw_id) = cache.find_identifier_owner_in_tx(tx, "url", canon_url).await?
+            && let Some(canon) = ctx.id_resolver.follow_db_id_in_tx(tx, &raw_id).await?
+        {
+            push_unique(canon);
+        }
+        if let Some(match_key) = item.url_match_key.as_deref().filter(|s| !s.is_empty()) {
+            let may_exist = !cache.prefetched_url_match_keys.contains(match_key)
+                || cache.present_url_match_keys.contains(match_key);
+            if may_exist
+                && let Some(found) =
+                    entries_core::find_best_entry_id_by_url_match_key_in_tx(tx, match_key).await?
+            {
+                push_unique(found);
+            }
+        }
+
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        if candidates.len() == 1
+            && let Some(row) = cache.existing_entries.get(&candidates[0])
+        {
+            return Ok((!is_dedup_container_kind(row.kind)).then(|| candidates.remove(0)));
+        }
+        Ok(entries_core::pick_best_dedup_entry_id_in_tx(tx, &candidates).await?)
+    }
+
     async fn insert_new_work_or_item_in_tx(
         tx: &mut WriteTx<'_>,
-        prep: &PreparedSyncEntry,
+        item: &Pass1bItem<'_>,
         preferred_id: Option<String>,
         target: &WorkMergeTarget<'_>,
-        idents: Vec<EntryIdentifier>,
-    ) -> Result<String> {
+        cache: &mut Pass1bCache,
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<(String, bool)> {
+        let prep = item.prep;
         let rec = &prep.record;
         let clamped_updated =
             clamp_incoming_timestamp(rec.updated_at.unwrap_or(target.now), target.now);
         let clamped_created = clamp_incoming_timestamp_opt(rec.created_at, target.now);
         let clamped_published =
             rec.published_at.map(|ts| clamp_incoming_upper_timestamp(ts, target.now));
+
+        let clean_creators: Vec<String> = rec
+            .creators
+            .iter()
+            .map(|c| c.trim())
+            .filter(|c| !c.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let clean_url = rec.url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let normalized_idents =
+            normalize_new_entry_identifiers(target.target_kind, clean_url, prep, &item.work_idents);
+        let det_id = choose_deterministic_entry_id(
+            preferred_id.as_deref(),
+            target.target_kind,
+            target.final_title,
+            &clean_creators,
+            &normalized_idents,
+        );
+        let direct_params = DirectInsertWorkParams {
+            det_id: &det_id,
+            prep,
+            target,
+            clean_creators: &clean_creators,
+            clean_url,
+            normalized_idents: &normalized_idents,
+            url_match_key: item.url_match_key.as_deref(),
+            clamped_updated,
+            clamped_created,
+            clamped_published,
+        };
+        if can_direct_insert_new_work(
+            target.target_kind,
+            preferred_id.as_deref(),
+            &det_id,
+            &normalized_idents,
+            cache,
+            ctx,
+        ) {
+            let id = Self::direct_insert_new_work_in_tx(tx, &direct_params, cache).await?;
+            return Ok((id, true));
+        }
+        Self::fallback_upsert_new_work_in_tx(
+            tx,
+            preferred_id,
+            &item.work_idents,
+            &direct_params,
+            cache,
+            ctx,
+        )
+        .await
+    }
+
+    async fn fallback_upsert_new_work_in_tx(
+        tx: &mut WriteTx<'_>,
+        preferred_id: Option<String>,
+        work_idents: &[EntryIdentifier],
+        params: &DirectInsertWorkParams<'_>,
+        cache: &mut Pass1bCache,
+        ctx: &mut MergeContext<'_>,
+    ) -> Result<(String, bool)> {
+        let rec = &params.prep.record;
         let upsert_input = UpsertEntryInput {
             id: preferred_id,
-            kind: Some(target.target_kind),
-            title: target.final_title.to_owned(),
+            kind: Some(params.target.target_kind),
+            title: params.target.final_title.to_owned(),
             creators: rec.creators.clone(),
             url: rec.url.clone(),
-            published_at: clamped_published,
+            published_at: params.clamped_published,
             release_year: rec.release_year,
-            summary: prep.clean_summary.clone(),
-            thumbnail_url: prep.clean_thumb.clone(),
+            summary: params.prep.clean_summary.clone(),
+            thumbnail_url: params.prep.clean_thumb.clone(),
             metadata: rec.metadata.clone(),
-            identifiers: idents,
+            identifiers: work_idents.to_vec(),
             parent_collection_id: None,
             parent_position: None,
         };
-        let (created_id, _) = CatalogRepo::upsert_entry_with_created_in_tx(
+        let (created_id, db_created) = CatalogRepo::upsert_entry_with_created_in_tx(
             tx,
             &upsert_input,
-            target.target_kind,
-            target.final_title,
-            clamped_updated,
-            clamped_created,
-            Some(target.entry_hlc),
+            params.target.target_kind,
+            params.target.final_title,
+            params.clamped_updated,
+            params.clamped_created,
+            Some(params.target.entry_hlc),
         )
         .await?;
-        Ok(created_id)
+        let match_key = params.clean_url.and_then(|u| {
+            params
+                .url_match_key
+                .map(str::to_owned)
+                .or_else(|| roche_core::identity::canonicalize_url_match_key(u))
+        });
+        cache.invalidate_entry_after_fallback(
+            &created_id,
+            db_created,
+            params.normalized_idents,
+            match_key.as_deref(),
+        );
+        if matches!(params.target.target_kind, EntryKind::Album | EntryKind::Song)
+            && !params.clean_creators.is_empty()
+        {
+            ctx.id_resolver.invalidate_negative_cache();
+            cache.prefetched_entry_ids.retain(|id| cache.existing_entries.contains_key(id));
+        }
+        Ok((created_id, db_created))
+    }
+
+    async fn direct_insert_new_work_in_tx(
+        tx: &mut WriteTx<'_>,
+        params: &DirectInsertWorkParams<'_>,
+        cache: &mut Pass1bCache,
+    ) -> Result<String> {
+        let creators_json =
+            serde_json::to_string(params.clean_creators).unwrap_or_else(|_| "[]".to_owned());
+        let metadata_json = params
+            .prep
+            .record
+            .metadata
+            .as_ref()
+            .filter(|v| v.is_object())
+            .and_then(|v| serde_json::to_string(v).ok())
+            .unwrap_or_else(|| "{}".to_owned());
+        let clean_summary =
+            params.prep.clean_summary.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let clean_thumb =
+            params.prep.clean_thumb.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let effective_release_year = params
+            .prep
+            .record
+            .release_year
+            .or_else(|| params.clamped_published.map(|dt| dt.year()));
+        entries_core::insert_entry_row_in_tx(
+            tx,
+            &EntryInsertParams {
+                creators_json: &creators_json,
+                url: params.clean_url,
+                published_at: params.clamped_published,
+                release_year: effective_release_year,
+                summary: clean_summary,
+                thumbnail_url: clean_thumb,
+                metadata_json: &metadata_json,
+                hlc: Some(params.target.entry_hlc),
+                ..EntryInsertParams::minimal(
+                    params.det_id,
+                    params.target.target_kind,
+                    params.target.final_title,
+                    params.clamped_created.unwrap_or(params.clamped_updated),
+                    params.clamped_updated,
+                )
+            },
+        )
+        .await?;
+        for ident in params.normalized_idents {
+            entries_core::upsert_entry_identifier_in_tx(
+                tx.conn(),
+                params.det_id,
+                &ident.scheme,
+                &ident.value,
+            )
+            .await?;
+        }
+        let inserted_match_key = params.url_match_key.map(str::to_owned).or_else(|| {
+            params.clean_url.and_then(roche_core::identity::canonicalize_url_match_key)
+        });
+        cache.record_new_entry(
+            params.det_id,
+            ExistingEntryRow {
+                kind: params.target.target_kind,
+                title: params.target.final_title.to_owned(),
+                creators_json,
+                url: params.clean_url.map(str::to_owned),
+                published_at: params.clamped_published,
+                release_year: effective_release_year,
+                summary: clean_summary.map(str::to_owned),
+                thumbnail_url: clean_thumb.map(str::to_owned),
+                metadata_json,
+                hlc: params.target.entry_hlc.to_owned(),
+            },
+            params.normalized_idents,
+            inserted_match_key.as_deref(),
+        );
+        Ok(params.det_id.to_owned())
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1468,23 +2397,16 @@ impl SyncRepo<'_> {
         target_id: &str,
         prep: &PreparedSyncEntry,
         incoming_won_entry_hlc: bool,
+        db_created_new: bool,
         now: DateTime<Utc>,
+        cache: &mut Pass1bCache,
     ) -> Result<()> {
         let rec = &prep.record;
-        if rec.content.is_none()
-            && prep.clean_html.is_none()
-            && prep.clean_audio_url.is_none()
-            && prep.clean_video_url.is_none()
-        {
+        if !has_content_payload(prep) {
             return Ok(());
         }
 
-        let existing_content: Option<ExistingContentRow> = sqlx::query_as(
-            "SELECT content_html, content_type FROM entry_content WHERE entry_id = ?",
-        )
-        .bind(target_id)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let existing_content = cache.get_existing_content_in_tx(tx, target_id).await?;
 
         let merged_html = existing_content.as_ref().map_or_else(
             || prep.clean_html.clone(),
@@ -1516,6 +2438,11 @@ impl SyncRepo<'_> {
             .bind(merged_ct)
             .execute(&mut *tx)
             .await?;
+            cache.prefetched_content_ids.insert(target_id.to_owned());
+            cache.existing_contents.insert(
+                target_id.to_owned(),
+                ExistingContentRow { content_html: merged_html, content_type: merged_ct },
+            );
         }
 
         let meta_file_size = rec
@@ -1554,7 +2481,8 @@ impl SyncRepo<'_> {
                 )
                 .await?;
             }
-        } else if incoming_won_entry_hlc
+        } else if !db_created_new
+            && incoming_won_entry_hlc
             && rec.content.is_some()
             && prep.clean_audio_url.is_none()
             && (merged_ct != ContentType::Audio || prep.clean_duration.is_none())
@@ -1591,7 +2519,8 @@ impl SyncRepo<'_> {
                 )
                 .await?;
             }
-        } else if incoming_won_entry_hlc
+        } else if !db_created_new
+            && incoming_won_entry_hlc
             && rec.content.is_some()
             && !matches!(merged_ct, ContentType::Video | ContentType::Audio)
         {
@@ -1623,6 +2552,7 @@ impl SyncRepo<'_> {
         st: &SyncEntryState,
         st_hlc: &str,
         now: DateTime<Utc>,
+        cache: &mut Pass1bCache,
     ) -> Result<bool> {
         let inc_snap = EntryStateSnapshot {
             inbox_state: st.inbox_state,
@@ -1631,13 +2561,7 @@ impl SyncRepo<'_> {
             interaction_updated_at: st.interaction_updated_at,
             hlc: st_hlc.to_owned(),
         };
-        let existing_state: Option<EntryStateRow> = sqlx::query_as(
-            "SELECT inbox_state, read_at, progress, interaction_updated_at, hlc
-             FROM entry_state WHERE entry_id = ?",
-        )
-        .bind(target_id)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let existing_state = cache.get_existing_state_in_tx(tx, target_id).await?;
 
         if let Some(existing) = existing_state {
             let ex_snap = EntryStateSnapshot {
@@ -1673,6 +2597,17 @@ impl SyncRepo<'_> {
                 .bind(target_id)
                 .execute(&mut *tx)
                 .await?;
+                cache.prefetched_state_ids.insert(target_id.to_owned());
+                cache.existing_states.insert(
+                    target_id.to_owned(),
+                    EntryStateRow {
+                        inbox_state: next.inbox_state,
+                        read_at: next.read_at,
+                        progress: next.progress,
+                        interaction_updated_at: next.interaction_updated_at,
+                        hlc: next.hlc,
+                    },
+                );
             }
             return Ok(false);
         }
@@ -1694,6 +2629,17 @@ impl SyncRepo<'_> {
         .bind(&normalized.hlc)
         .execute(&mut *tx)
         .await?;
+        cache.prefetched_state_ids.insert(target_id.to_owned());
+        cache.existing_states.insert(
+            target_id.to_owned(),
+            EntryStateRow {
+                inbox_state: normalized.inbox_state,
+                read_at: normalized.read_at,
+                progress: normalized.progress,
+                interaction_updated_at: normalized.interaction_updated_at,
+                hlc: normalized.hlc,
+            },
+        );
         Ok(was_new_inbox_item)
     }
 
@@ -1701,6 +2647,8 @@ impl SyncRepo<'_> {
         tx: &mut SqliteConnection,
         kind: EntryKind,
         idents: &[EntryIdentifier],
+        cache: &mut Pass1bCache,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<Option<String>> {
         for ident in idents {
             let scheme = crate::db::normalize_identifier_scheme(&ident.scheme);
@@ -1711,9 +2659,9 @@ impl SyncRepo<'_> {
             if val.is_empty() {
                 continue;
             }
-            let found = entries_core::find_entry_id_by_identifier_in_tx(tx, &scheme, &val).await?;
+            let found = cache.find_identifier_owner_in_tx(tx, &scheme, &val).await?;
             if let Some(raw_eid) = found
-                && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(tx, &raw_eid).await?
+                && let Some(canon) = ctx.id_resolver.follow_db_id_in_tx(tx, &raw_eid).await?
             {
                 return Ok(Some(canon));
             }
@@ -1724,24 +2672,16 @@ impl SyncRepo<'_> {
     async fn merge_into_existing_entry_row_in_tx(
         tx: &mut SqliteConnection,
         existing_id: &str,
-        prep: &PreparedSyncEntry,
+        item: &Pass1bItem<'_>,
         target: &WorkMergeTarget<'_>,
-        idents: &[EntryIdentifier],
+        cache: &mut Pass1bCache,
     ) -> Result<bool> {
-        let Some(existing) = sqlx::query_as::<_, ExistingEntryRow>(
-            "SELECT kind, title, creators_json, url, published_at, release_year,
-                    summary, thumbnail_url, metadata_json, hlc
-             FROM entries WHERE id = ?",
-        )
-        .bind(existing_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        else {
+        let Some(existing) = cache.get_existing_entry_in_tx(tx, existing_id).await? else {
             return Ok(false);
         };
 
         let (merged, changed, authority, content_incoming_wins) =
-            compute_merged_entry_row(&existing, prep, target);
+            compute_merged_entry_row(&existing, item.prep, target);
         if changed {
             let merged_url_match_key =
                 merged.url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
@@ -1776,9 +2716,36 @@ impl SyncRepo<'_> {
             .bind(existing_id)
             .execute(&mut *tx)
             .await?;
+            if let Some(ref mk) = merged_url_match_key {
+                cache.present_url_match_keys.insert(mk.clone());
+            }
+            cache.prefetched_entry_ids.insert(existing_id.to_owned());
+            cache.existing_entries.insert(existing_id.to_owned(), merged.clone());
         }
 
         // Reconcile editable document identifiers when an explicit user edit wins LWW
+        Self::reconcile_existing_entry_identifiers_in_tx(
+            tx,
+            existing_id,
+            &existing,
+            &merged,
+            authority,
+            &item.work_idents,
+            cache,
+        )
+        .await?;
+        Ok(content_incoming_wins)
+    }
+
+    async fn reconcile_existing_entry_identifiers_in_tx(
+        tx: &mut SqliteConnection,
+        existing_id: &str,
+        existing: &ExistingEntryRow,
+        merged: &ExistingEntryRow,
+        authority: EditMergeAuthority,
+        work_idents: &[EntryIdentifier],
+        cache: &mut Pass1bCache,
+    ) -> Result<()> {
         if authority == EditMergeAuthority::IncomingEdit {
             sqlx::query(
                 "DELETE FROM entry_identifiers
@@ -1787,6 +2754,7 @@ impl SyncRepo<'_> {
             .bind(existing_id)
             .execute(&mut *tx)
             .await?;
+            cache.record_deleted_editable_idents(existing_id);
             if merged.url != existing.url
                 && let Some(ref old_url) = existing.url
             {
@@ -1800,11 +2768,12 @@ impl SyncRepo<'_> {
                     .bind(&old_norm)
                     .execute(&mut *tx)
                     .await?;
+                    cache.record_deleted_identifier(existing_id, "url", &old_norm);
                 }
             }
         }
 
-        for ident in idents {
+        for ident in work_idents {
             let scheme = crate::db::normalize_identifier_scheme(&ident.scheme);
             if is_reserved_sync_ident_scheme(&scheme) {
                 continue;
@@ -1816,10 +2785,118 @@ impl SyncRepo<'_> {
             if scheme.is_empty() || val.is_empty() {
                 continue;
             }
-            entries_core::upsert_entry_identifier_in_tx(tx, existing_id, &scheme, &val).await?;
+            if cache.is_identifier_known_present(existing_id, &scheme, &val) {
+                continue;
+            }
+            let inserted =
+                entries_core::upsert_entry_identifier_changed_in_tx(tx, existing_id, &scheme, &val)
+                    .await?;
+            if inserted {
+                cache.record_inserted_identifier(existing_id, scheme, val);
+            } else {
+                cache.invalidate_identifier_lookup(&scheme, &val);
+            }
         }
-        Ok(content_incoming_wins)
+        Ok(())
     }
+}
+
+fn can_direct_insert_new_work(
+    kind: EntryKind,
+    preferred_id: Option<&str>,
+    det_id: &str,
+    normalized_idents: &[EntryIdentifier],
+    cache: &Pass1bCache,
+    ctx: &MergeContext<'_>,
+) -> bool {
+    !matches!(kind, EntryKind::Collection | EntryKind::Album | EntryKind::Song | EntryKind::Artist)
+        && !is_protected_system_collection_id(det_id)
+        && preferred_id.is_none_or(|pid| {
+            !is_protected_system_collection_id(pid)
+                && ctx.id_resolver.follow_db_id_cached(pid) == super::CachedIdLookup::Hit(None)
+        })
+        && ctx.id_resolver.follow_db_id_cached(det_id) == super::CachedIdLookup::Hit(None)
+        && !cache.existing_entries.contains_key(det_id)
+        && normalized_idents
+            .iter()
+            .all(|ident| cache.is_identifier_known_absent(&ident.scheme, &ident.value))
+}
+
+struct DirectInsertWorkParams<'a> {
+    det_id: &'a str,
+    prep: &'a PreparedSyncEntry,
+    target: &'a WorkMergeTarget<'a>,
+    clean_creators: &'a [String],
+    clean_url: Option<&'a str>,
+    normalized_idents: &'a [EntryIdentifier],
+    url_match_key: Option<&'a str>,
+    clamped_updated: DateTime<Utc>,
+    clamped_created: Option<DateTime<Utc>>,
+    clamped_published: Option<DateTime<Utc>>,
+}
+
+fn resolve_parent_feed_url(
+    trimmed_entry_id: &str,
+    incoming_parent_feed: &HashMap<&str, &str>,
+    feed_url_by_id: &HashMap<String, String>,
+    ctx: &MergeContext<'_>,
+) -> Option<String> {
+    let raw_fid = incoming_parent_feed.get(trimmed_entry_id)?;
+    let mapped_fid = ctx.id_resolver.mapped(raw_fid);
+    feed_url_by_id.get(mapped_fid).or_else(|| feed_url_by_id.get(*raw_fid)).cloned()
+}
+
+fn normalize_new_entry_identifiers(
+    kind: EntryKind,
+    clean_url: Option<&str>,
+    prep: &PreparedSyncEntry,
+    idents: &[EntryIdentifier],
+) -> Vec<EntryIdentifier> {
+    let mut normalized_idents: Vec<EntryIdentifier> = Vec::with_capacity(idents.len() + 2);
+    let mut seen_idents: HashSet<(String, String)> = HashSet::with_capacity(idents.len() + 2);
+    if let Some(u) = clean_url {
+        let val = prep
+            .canon_url
+            .clone()
+            .unwrap_or_else(|| crate::db::normalize_identifier_value(kind, "url", u));
+        if !val.is_empty() && seen_idents.insert(("url".to_owned(), val.clone())) {
+            normalized_idents.push(EntryIdentifier { scheme: "url".to_owned(), value: val });
+        }
+        let derived_arxiv = prep.arxiv_id.clone().or_else(|| {
+            if prep
+                .parsed_url
+                .as_ref()
+                .is_some_and(|pu| !roche_core::media_urls::is_arxiv_host(pu.host_str()))
+            {
+                None
+            } else {
+                crate::util::media_urls::extract_arxiv_id(u)
+            }
+        });
+        if let Some(arxiv_id) = derived_arxiv {
+            let norm_arxiv = crate::db::normalize_identifier_value(kind, "arxiv", &arxiv_id);
+            if !norm_arxiv.is_empty()
+                && seen_idents.insert(("arxiv".to_owned(), norm_arxiv.clone()))
+            {
+                normalized_idents
+                    .push(EntryIdentifier { scheme: "arxiv".to_owned(), value: norm_arxiv });
+            }
+        }
+    }
+    for ident in idents {
+        let scheme = crate::db::normalize_identifier_scheme(&ident.scheme);
+        if is_reserved_sync_ident_scheme(&scheme) {
+            continue;
+        }
+        let val = crate::db::normalize_identifier_value(kind, &scheme, &ident.value);
+        if !scheme.is_empty()
+            && !val.is_empty()
+            && seen_idents.insert((scheme.clone(), val.clone()))
+        {
+            normalized_idents.push(EntryIdentifier { scheme, value: val });
+        }
+    }
+    normalized_idents
 }
 
 fn build_inserted_item_candidate(
@@ -1965,7 +3042,7 @@ fn resolve_work_hlcs(rec: &SyncEntryRecord, ctx: &MergeContext<'_>) -> (String, 
 async fn build_work_identifiers_in_tx(
     tx: &mut SqliteConnection,
     prep: &PreparedSyncEntry,
-    id_resolver: &super::IdResolver,
+    id_resolver: &mut super::IdResolver,
 ) -> Result<Vec<EntryIdentifier>> {
     let mut idents: Vec<EntryIdentifier> = prep
         .record
@@ -1979,11 +3056,9 @@ async fn build_work_identifiers_in_tx(
             == roche_core::identity::SCHEME_FEED_GUID
             && let Some((raw_feed_id, raw_guid)) = ident.value.split_once(':')
         {
-            let mapped = id_resolver.mapped(raw_feed_id);
-            let live_feed_id = id_resolver
-                .resolve_live_in_tx(&mut *tx, mapped)
-                .await?
-                .unwrap_or_else(|| mapped.to_owned());
+            let mapped = id_resolver.mapped(raw_feed_id).to_owned();
+            let live_feed_id =
+                id_resolver.follow_db_id_in_tx(&mut *tx, &mapped).await?.unwrap_or(mapped);
             if live_feed_id != raw_feed_id {
                 ident.value = format!("{live_feed_id}:{raw_guid}");
             }
@@ -2012,6 +3087,7 @@ async fn existing_entry_has_conflicting_feed_guid_in_tx(
     existing_entry_id: &str,
     target_kind: EntryKind,
     incoming_idents: &[EntryIdentifier],
+    cache: &Pass1bCache,
 ) -> Result<bool> {
     let incoming_guids: HashSet<String> = incoming_idents
         .iter()
@@ -2031,6 +3107,17 @@ async fn existing_entry_has_conflicting_feed_guid_in_tx(
     if incoming_guids.is_empty() {
         return Ok(false);
     }
+    if cache.prefetched_owned_ident_ids.contains(existing_entry_id) {
+        let Some(existing_guids) = cache
+            .owned_idents
+            .get(existing_entry_id)
+            .and_then(|by_scheme| by_scheme.get(roche_core::identity::SCHEME_FEED_GUID))
+        else {
+            return Ok(false);
+        };
+        return Ok(!existing_guids.is_empty()
+            && existing_guids.iter().all(|g| !incoming_guids.contains(g.as_str())));
+    }
     let existing_guids: Vec<String> =
         sqlx::query_scalar("SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = ?")
             .bind(existing_entry_id)
@@ -2039,4 +3126,678 @@ async fn existing_entry_has_conflicting_feed_guid_in_tx(
             .await?;
     Ok(!existing_guids.is_empty()
         && existing_guids.iter().all(|g| !incoming_guids.contains(g.as_str())))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+mod tests {
+    use chrono::{DateTime, Utc};
+    use roche_core::{
+        hlc::HlcTimestamp,
+        identity::{deterministic_comparison_id, deterministic_feed_id, item_natural_key},
+    };
+    use serde_json::json;
+
+    use super::{
+        MergeContext, PreparedSyncEntry, SyncCollectionEntryRecord, SyncEntryRecord,
+        SyncEntryState, SyncRepo,
+    };
+    use crate::db::{
+        ActivityEntityType, ConsumptionStatus, ContentType, Db, EntryIdentifier, EntryKind,
+        InboxState,
+        sync::{
+            SyncCollectionGeneratorRecord, SyncComparisonRecord, SyncConsumptionLogRecord,
+            SyncEntryContent,
+        },
+    };
+
+    fn hlc(wall_ms: i64, counter: u16, node: &str) -> String {
+        HlcTimestamp::new(wall_ms, counter, node).encode()
+    }
+
+    fn base_entry(id: &str, kind: EntryKind, title: &str, entry_hlc: &str) -> SyncEntryRecord {
+        SyncEntryRecord {
+            id: id.to_owned(),
+            kind,
+            title: title.to_owned(),
+            creators: Vec::new(),
+            url: None,
+            published_at: None,
+            release_year: None,
+            summary: None,
+            thumbnail_url: None,
+            metadata: None,
+            identifiers: Vec::new(),
+            merged_into_id: None,
+            created_at: None,
+            updated_at: None,
+            hlc: entry_hlc.to_owned(),
+            content: None,
+            state: None,
+            collection_spec: None,
+            feed_source: None,
+        }
+    }
+
+    async fn seed_feed(
+        conn: &mut sqlx::SqliteConnection,
+        feed_id: &str,
+        feed_url: &str,
+        now: DateTime<Utc>,
+        feed_hlc: &str,
+    ) {
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+             VALUES (?, 'publication', 'Test Feed', ?, ?, ?)",
+        )
+        .bind(feed_id)
+        .bind(now)
+        .bind(now)
+        .bind(feed_hlc)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_specs (collection_id, slug, collection_role)
+             VALUES (?, ?, 'feed')",
+        )
+        .bind(feed_id)
+        .bind(format!("feed:{feed_id}"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO feed_sources (collection_id, feed_url, source_type, feed_title, hlc)
+             VALUES (?, ?, 'rss', 'Test Feed', ?)",
+        )
+        .bind(feed_id)
+        .bind(feed_url)
+        .bind(feed_hlc)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
+
+    fn unread_article(
+        id: &str,
+        title: &str,
+        url: &str,
+        html: Option<&str>,
+        inbox_state: InboxState,
+        now: DateTime<Utc>,
+        entry_hlc: &str,
+    ) -> SyncEntryRecord {
+        let mut rec = base_entry(id, EntryKind::Article, title, entry_hlc);
+        rec.url = Some(url.to_owned());
+        rec.published_at = Some(now);
+        rec.content = html.map(|body| SyncEntryContent {
+            content_type: ContentType::Article,
+            content_html: Some(body.to_owned()),
+            audio_url: None,
+            video_url: None,
+            duration: None,
+        });
+        rec.state = Some(SyncEntryState {
+            inbox_state,
+            read_at: (inbox_state == InboxState::Dismissed).then_some(now),
+            progress: if inbox_state == InboxState::Dismissed { 1.0 } else { 0.1 },
+            interaction_updated_at: Some(now),
+            hlc: entry_hlc.to_owned(),
+        });
+        rec
+    }
+
+    fn feed_membership(
+        feed_id: &str,
+        entry_id: &str,
+        now: DateTime<Utc>,
+        edge_hlc: &str,
+    ) -> SyncCollectionEntryRecord {
+        SyncCollectionEntryRecord {
+            collection_id: feed_id.to_owned(),
+            entry_id: entry_id.to_owned(),
+            position: None,
+            added_at: now,
+            hlc: edge_hlc.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn pass_1b_batch_prefetch_handles_direct_insert_in_batch_dups_and_edits() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let old_hlc = hlc(1_700_000_000_000, 1, "server");
+        let new_hlc = hlc(1_700_000_050_000, 1, "peer-a");
+        let newer_hlc = hlc(1_700_000_090_000, 1, "peer-a");
+        let feed_url = "https://blog.example.com/rss.xml";
+        let feed_id = deterministic_feed_id(feed_url);
+
+        {
+            let mut tx = db.begin_write().await.unwrap();
+            seed_feed(tx.conn(), &feed_id, feed_url, now, &old_hlc).await;
+            sqlx::query(
+                "INSERT INTO entries (id, kind, title, url, created_at, updated_at, hlc)
+                 VALUES ('e-existing', 'paper', 'Old Title', 'https://papers.example.com/old', ?, ?, ?)",
+            )
+            .bind(now)
+            .bind(now)
+            .bind(&old_hlc)
+            .execute(tx.conn())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO entry_identifiers (scheme, value, entry_id)
+                 VALUES ('doi', '10.1000/old', 'e-existing')",
+            )
+            .execute(tx.conn())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let new_article = unread_article(
+            "e-new-1",
+            "First Post",
+            "https://blog.example.com/posts/hello",
+            Some("<p>Short</p>"),
+            InboxState::Unread,
+            now,
+            &new_hlc,
+        );
+        let dup_article = unread_article(
+            "e-new-1-dup",
+            "First Post",
+            "https://blog.example.com/posts/hello?utm_source=rss",
+            Some("<p>Much richer full article body content</p>"),
+            InboxState::Dismissed,
+            now,
+            &newer_hlc,
+        );
+        let mut edited_existing =
+            base_entry("e-existing", EntryKind::Paper, "Edited Paper", &newer_hlc);
+        edited_existing.url = Some("https://papers.example.com/old".to_owned());
+        edited_existing.metadata = Some(json!({ "edited_hlc": newer_hlc }));
+        edited_existing.identifiers =
+            vec![EntryIdentifier { scheme: "doi".to_owned(), value: "10.1000/new".to_owned() }];
+
+        let prepared = vec![
+            PreparedSyncEntry::from_pre_cleaned_record(new_article),
+            PreparedSyncEntry::from_pre_cleaned_record(dup_article),
+            PreparedSyncEntry::from_pre_cleaned_record(edited_existing),
+        ];
+        let memberships = vec![feed_membership(&feed_id, "e-new-1", now, &new_hlc)];
+
+        let mut tx = db.begin_write().await.unwrap();
+        let mut ctx = MergeContext::new("peer-a", now);
+        SyncRepo::merge_incoming_entries_in_tx(&mut tx, &prepared, &memberships, &mut ctx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let article_rows: Vec<(String, Option<String>, InboxState)> = sqlx::query_as(
+            "SELECT e.id, ec.content_html, es.inbox_state
+             FROM entries e
+             LEFT JOIN entry_content ec ON ec.entry_id = e.id
+             LEFT JOIN entry_state es ON es.entry_id = e.id
+             WHERE e.title = 'First Post'",
+        )
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(article_rows.len(), 1);
+        assert_eq!(
+            article_rows[0].1.as_deref(),
+            Some("<p>Much richer full article body content</p>")
+        );
+        assert_eq!(article_rows[0].2, InboxState::Dismissed);
+
+        let dois: Vec<String> = sqlx::query_scalar(
+            "SELECT value FROM entry_identifiers WHERE entry_id = 'e-existing' AND scheme = 'doi'",
+        )
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(dois, vec!["10.1000/new".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn pass_1b_and_graph_merge_resolve_redirects_and_album_fallback() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let old_hlc = hlc(1_700_000_000_000, 1, "server");
+        let new_hlc = hlc(1_700_000_050_000, 1, "peer-a");
+        let feed_url = "https://music.example.com/rss.xml";
+        let feed_id = deterministic_feed_id(feed_url);
+
+        {
+            let mut tx = db.begin_write().await.unwrap();
+            seed_feed(tx.conn(), &feed_id, feed_url, now, &old_hlc).await;
+            for (id, title, merged_into) in
+                [("e-live", "Canonical Live", None), ("e-old", "Old Alias", Some("e-live"))]
+            {
+                sqlx::query(
+                    "INSERT INTO entries (id, kind, title, merged_into_id, created_at, updated_at, hlc)
+                     VALUES (?, 'article', ?, ?, ?, ?, ?)",
+                )
+                .bind(id)
+                .bind(title)
+                .bind(merged_into)
+                .bind(now)
+                .bind(now)
+                .bind(&old_hlc)
+                .execute(tx.conn())
+                .await
+                .unwrap();
+            }
+            tx.commit().await.unwrap();
+        }
+
+        let mut album = base_entry("e-album-1", EntryKind::Album, "Kind of Blue", &new_hlc);
+        album.creators = vec!["Miles Davis".to_owned()];
+        let prepared = vec![PreparedSyncEntry::from_pre_cleaned_record(album)];
+        let memberships = vec![feed_membership(&feed_id, "e-old", now, &new_hlc)];
+        let logs = vec![SyncConsumptionLogRecord {
+            id: "log-redirected".to_owned(),
+            entry_id: "e-old".to_owned(),
+            ts: now,
+            status: ConsumptionStatus::Consumed,
+            notes: None,
+            created_at: Some(now),
+            hlc: new_hlc.clone(),
+        }];
+        let comparisons = vec![SyncComparisonRecord {
+            id: "cmp-redirected".to_owned(),
+            ts: now,
+            scope_collection_id: None,
+            ordering: vec![vec!["e-old".to_owned()], vec!["e-album-1".to_owned()]],
+            created_at: Some(now),
+            hlc: new_hlc,
+        }];
+
+        let mut tx = db.begin_write().await.unwrap();
+        let mut ctx = MergeContext::new("peer-a", now);
+        SyncRepo::merge_incoming_entries_in_tx(&mut tx, &prepared, &memberships, &mut ctx)
+            .await
+            .unwrap();
+        SyncRepo::merge_incoming_collection_entries_in_tx(&mut tx, &memberships, &mut ctx)
+            .await
+            .unwrap();
+        SyncRepo::merge_incoming_consumption_log_in_tx(&mut tx, &logs, &mut ctx).await.unwrap();
+        SyncRepo::merge_incoming_comparisons_in_tx(tx.conn(), &comparisons, &mut ctx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let artist_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM entries WHERE kind = 'artist' AND title = 'Miles Davis'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(artist_count, 1);
+
+        let member_live: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = 'e-live'",
+        )
+        .bind(&feed_id)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(member_live.is_some());
+
+        let log_entry_id: String =
+            sqlx::query_scalar("SELECT entry_id FROM consumption_log WHERE id = 'log-redirected'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(log_entry_id, "e-live");
+
+        let expected_ordering = vec![vec!["e-live".to_owned()], vec!["e-album-1".to_owned()]];
+        let rewritten_comp_id =
+            deterministic_comparison_id(None, now.timestamp_millis(), &expected_ordering);
+        let ordering_json: String =
+            sqlx::query_scalar("SELECT ordering_json FROM comparisons WHERE id = ?")
+                .bind(&rewritten_comp_id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        let ordering: Vec<Vec<String>> = serde_json::from_str(&ordering_json).unwrap();
+        assert_eq!(ordering, expected_ordering);
+    }
+
+    #[tokio::test]
+    async fn pass_1b_scoped_item_tombstone_index_suppresses_without_full_table_load() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let feed_url = "https://scoped.example.com/feed.xml";
+        let feed_id = deterministic_feed_id(feed_url);
+        let tomb_hlc = hlc(1_700_000_050_000, 1, "server");
+        let older_hlc = hlc(1_700_000_010_000, 1, "peer-a");
+
+        {
+            let mut tx = db.begin_write().await.unwrap();
+            seed_feed(tx.conn(), &feed_id, feed_url, now, &older_hlc).await;
+            let keys: Vec<String> = (0..5)
+                .map(|idx| {
+                    item_natural_key(
+                        Some("https://other.example.com/rss"),
+                        &format!("https://other.example.com/p/{idx}"),
+                    )
+                })
+                .chain(std::iter::once(item_natural_key(
+                    Some(feed_url),
+                    "https://scoped.example.com/deleted-post",
+                )))
+                .collect();
+            for key in keys {
+                SyncRepo::record_tombstone_with_hlc(
+                    tx.conn(),
+                    ActivityEntityType::Item,
+                    &key,
+                    now,
+                    &tomb_hlc,
+                )
+                .await
+                .unwrap();
+            }
+            tx.commit().await.unwrap();
+        }
+
+        let deleted_item = unread_article(
+            "e-del",
+            "Deleted Post",
+            "https://scoped.example.com/deleted-post",
+            None,
+            InboxState::Unread,
+            now,
+            &older_hlc,
+        );
+        let allowed_item = unread_article(
+            "e-allow",
+            "Allowed Post",
+            "https://scoped.example.com/allowed-post",
+            None,
+            InboxState::Unread,
+            now,
+            &older_hlc,
+        );
+        let prepared = vec![
+            PreparedSyncEntry::from_pre_cleaned_record(deleted_item),
+            PreparedSyncEntry::from_pre_cleaned_record(allowed_item),
+        ];
+        let memberships = vec![
+            feed_membership(&feed_id, "e-del", now, &older_hlc),
+            feed_membership(&feed_id, "e-allow", now, &older_hlc),
+        ];
+
+        let mut tx = db.begin_write().await.unwrap();
+        let mut ctx = MergeContext::new("peer-a", now);
+        SyncRepo::merge_incoming_entries_in_tx(&mut tx, &prepared, &memberships, &mut ctx)
+            .await
+            .unwrap();
+        assert!(
+            !ctx.item_tombstones.is_fully_loaded(),
+            "known-feed Pass 1b batch should use scoped PK tombstone lookup instead of full table load"
+        );
+        tx.commit().await.unwrap();
+
+        let deleted_exists: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM entries WHERE url = 'https://scoped.example.com/deleted-post'",
+        )
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(deleted_exists.is_none());
+
+        let allowed_exists: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM entries WHERE url = 'https://scoped.example.com/allowed-post'",
+        )
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(allowed_exists.is_some());
+    }
+
+    #[tokio::test]
+    async fn incoming_edit_clears_doi_and_url_allowing_same_batch_entry_to_claim_them() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let old_hlc = hlc(1_700_000_000_000, 1, "server");
+        let newer_hlc = hlc(1_700_000_090_000, 1, "peer-a");
+
+        {
+            let mut tx = db.begin_write().await.unwrap();
+            sqlx::query(
+                "INSERT INTO entries (id, kind, title, url, url_match_key, created_at, updated_at, hlc)
+                 VALUES ('e-donor', 'paper', 'Donor Paper', 'https://papers.example.com/shared',
+                         'https://papers.example.com/shared', ?, ?, ?)",
+            )
+            .bind(now)
+            .bind(now)
+            .bind(&old_hlc)
+            .execute(tx.conn())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO entry_identifiers (scheme, value, entry_id)
+                 VALUES ('doi', '10.1000/claimable', 'e-donor'),
+                        ('url', 'https://papers.example.com/shared', 'e-donor')",
+            )
+            .execute(tx.conn())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        // Entry 1: explicit user edit on `e-donor` clears DOI and moves URL.
+        let mut donor_edit = base_entry("e-donor", EntryKind::Paper, "Donor Moved", &newer_hlc);
+        donor_edit.url = Some("https://papers.example.com/moved".to_owned());
+        donor_edit.metadata = Some(json!({ "edited_hlc": newer_hlc }));
+
+        // Entry 2: brand-new paper in the SAME batch claims the freed DOI and URL.
+        let mut claimer = base_entry("e-claimer", EntryKind::Paper, "Claiming Paper", &newer_hlc);
+        claimer.url = Some("https://papers.example.com/shared".to_owned());
+        claimer.identifiers = vec![EntryIdentifier {
+            scheme: "doi".to_owned(),
+            value: "10.1000/claimable".to_owned(),
+        }];
+
+        let prepared = vec![
+            PreparedSyncEntry::from_pre_cleaned_record(donor_edit),
+            PreparedSyncEntry::from_pre_cleaned_record(claimer),
+        ];
+
+        let mut tx = db.begin_write().await.unwrap();
+        let mut ctx = MergeContext::new("peer-a", now);
+        SyncRepo::merge_incoming_entries_in_tx(&mut tx, &prepared, &[], &mut ctx).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let doi_owner: String = sqlx::query_scalar(
+            "SELECT entry_id FROM entry_identifiers WHERE scheme = 'doi' AND value = '10.1000/claimable'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(doi_owner, "e-claimer");
+
+        let url_owner: String = sqlx::query_scalar(
+            "SELECT entry_id FROM entry_identifiers WHERE scheme = 'url' AND value = 'https://papers.example.com/shared'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(url_owner, "e-claimer");
+
+        let donor_url: Option<String> =
+            sqlx::query_scalar("SELECT url FROM entries WHERE id = 'e-donor'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(donor_url.as_deref(), Some("https://papers.example.com/moved"));
+    }
+
+    #[tokio::test]
+    async fn same_batch_podcast_episodes_with_shared_homepage_url_and_conflicting_guids_stay_distinct()
+     {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let feed_url = "https://show.example.com/rss.xml";
+        let feed_id = deterministic_feed_id(feed_url);
+        let hlc_val = hlc(1_700_000_050_000, 1, "peer-a");
+
+        {
+            let mut tx = db.begin_write().await.unwrap();
+            seed_feed(tx.conn(), &feed_id, feed_url, now, &hlc_val).await;
+            tx.commit().await.unwrap();
+        }
+
+        let make_episode = |id: &str, title: &str, guid_suffix: &str| {
+            let mut ep = base_entry(id, EntryKind::PodcastEpisode, title, &hlc_val);
+            ep.url = Some("https://show.example.com/".to_owned());
+            ep.identifiers = vec![EntryIdentifier {
+                scheme: roche_core::identity::SCHEME_FEED_GUID.to_owned(),
+                value: format!("{feed_id}:{guid_suffix}"),
+            }];
+            ep.state = Some(SyncEntryState {
+                inbox_state: InboxState::Unread,
+                read_at: None,
+                progress: 0.0,
+                interaction_updated_at: Some(now),
+                hlc: hlc_val.clone(),
+            });
+            PreparedSyncEntry::from_pre_cleaned_record(ep)
+        };
+
+        let prepared = vec![
+            make_episode("ep-1", "Episode One", "g1"),
+            make_episode("ep-2", "Episode Two", "g2"),
+        ];
+        let memberships = vec![
+            feed_membership(&feed_id, "ep-1", now, &hlc_val),
+            feed_membership(&feed_id, "ep-2", now, &hlc_val),
+        ];
+
+        let mut tx = db.begin_write().await.unwrap();
+        let mut ctx = MergeContext::new("peer-a", now);
+        SyncRepo::merge_incoming_entries_in_tx(&mut tx, &prepared, &memberships, &mut ctx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let ep_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM entries WHERE kind = 'podcast_episode' ORDER BY id ASC",
+        )
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(ep_ids, vec!["ep-1".to_owned(), "ep-2".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn pass_2_merge_redirect_fold_invalidates_id_resolver_cache_for_subsequent_graph_merges()
+    {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let old_hlc = hlc(1_700_000_000_000, 1, "server");
+        let new_hlc = hlc(1_700_000_080_000, 1, "peer-a");
+
+        {
+            let mut tx = db.begin_write().await.unwrap();
+            for (id, kind, title) in [
+                ("e-dup", "article", "Duplicate Entry"),
+                ("e-canon", "article", "Canonical Entry"),
+                ("e-other", "article", "Other Entry"),
+                ("list-1", "collection", "My List"),
+            ] {
+                sqlx::query(
+                    "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+                     VALUES (?, ?, ?, ?, ?, ?)",
+                )
+                .bind(id)
+                .bind(kind)
+                .bind(title)
+                .bind(now)
+                .bind(now)
+                .bind(&old_hlc)
+                .execute(tx.conn())
+                .await
+                .unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO collection_specs (collection_id, slug, collection_role)
+                 VALUES ('list-1', 'my-list', 'list')",
+            )
+            .execute(tx.conn())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let mut merge_rec = base_entry("e-dup", EntryKind::Article, "Duplicate Entry", &new_hlc);
+        merge_rec.merged_into_id = Some("e-canon".to_owned());
+        let prepared = vec![PreparedSyncEntry::from_pre_cleaned_record(merge_rec)];
+
+        let memberships = vec![feed_membership("list-1", "e-dup", now, &new_hlc)];
+        let comparisons = vec![SyncComparisonRecord {
+            id: "cmp-pre-merge".to_owned(),
+            ts: now,
+            scope_collection_id: None,
+            ordering: vec![vec!["e-dup".to_owned()], vec!["e-other".to_owned()]],
+            created_at: Some(now),
+            hlc: new_hlc.clone(),
+        }];
+        let generators = vec![SyncCollectionGeneratorRecord {
+            collection_id: "list-1".to_owned(),
+            enabled: true,
+            current_entry_id: Some("e-dup".to_owned()),
+            drawn_at: Some(now),
+            updated_at: now,
+            hlc: new_hlc,
+        }];
+
+        let mut tx = db.begin_write().await.unwrap();
+        let mut ctx = MergeContext::new("peer-a", now);
+        // Prime `live_cache` with `e-dup -> Some("e-dup")` BEFORE Pass 2 folds it into `e-canon`.
+        assert_eq!(
+            ctx.id_resolver.resolve_live_in_tx(tx.conn(), "e-dup").await.unwrap().as_deref(),
+            Some("e-dup")
+        );
+        SyncRepo::merge_incoming_entries_in_tx(&mut tx, &prepared, &memberships, &mut ctx)
+            .await
+            .unwrap();
+        SyncRepo::merge_incoming_collection_entries_in_tx(&mut tx, &memberships, &mut ctx)
+            .await
+            .unwrap();
+        SyncRepo::merge_incoming_comparisons_in_tx(tx.conn(), &comparisons, &mut ctx)
+            .await
+            .unwrap();
+        SyncRepo::merge_incoming_generators_in_tx(&mut tx, &generators, &mut ctx).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let member_canon: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM collection_entries WHERE collection_id = 'list-1' AND entry_id = 'e-canon'",
+        )
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(member_canon.is_some());
+
+        let expected_ord = vec![vec!["e-canon".to_owned()], vec!["e-other".to_owned()]];
+        let rewritten_id = deterministic_comparison_id(None, now.timestamp_millis(), &expected_ord);
+        let stored_ord: String =
+            sqlx::query_scalar("SELECT ordering_json FROM comparisons WHERE id = ?")
+                .bind(&rewritten_id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(serde_json::from_str::<Vec<Vec<String>>>(&stored_ord).unwrap(), expected_ord);
+
+        let gen_entry: Option<String> = sqlx::query_scalar(
+            "SELECT current_entry_id FROM collection_generators WHERE collection_id = 'list-1'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(gen_entry.as_deref(), Some("e-canon"));
+    }
 }

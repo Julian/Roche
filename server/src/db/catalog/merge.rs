@@ -476,13 +476,16 @@ impl CatalogRepo<'_> {
 
         // Rewrite comparisons involving `dup_resolved` (in ordering OR scope_collection_id)
         // using new deterministic comparison IDs + causal HLC so additive peer sync converges!
-        let like_dup = crate::db::json_string_like_pattern(dup_resolved);
         let comp_rows: Vec<(String, DateTime<Utc>, Option<String>, String)> = sqlx::query_as(
             "SELECT id, ts, scope_collection_id, ordering_json
              FROM comparisons
-             WHERE ordering_json LIKE ? ESCAPE '\\' OR scope_collection_id = ?",
+             WHERE id IN (
+                 SELECT comparison_id FROM comparison_entries WHERE entry_id = ?
+                 UNION
+                 SELECT id FROM comparisons WHERE scope_collection_id = ?
+             )",
         )
-        .bind(&like_dup)
+        .bind(dup_resolved)
         .bind(dup_resolved)
         .fetch_all(tx.conn())
         .await?;

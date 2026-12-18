@@ -16,7 +16,7 @@ use url::Url;
 use super::{AppError, RocheService};
 use crate::{
     db::{
-        EntryIdentifier, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard,
+        ContentType, EntryIdentifier, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard,
         PreparedSyncBoardItem, PreparedSyncEntry, SyncBoardItemRecord, SyncBoardRecord,
         SyncCollectionMembershipsSnapshot, SyncEntryRecord,
     },
@@ -25,6 +25,7 @@ use crate::{
     ingest::FeedIngester,
     util::{
         clock::now_utc,
+        media_urls::{extract_arxiv_id, is_direct_audio_url, is_direct_video_url},
         url_guard::{parse_public_url, validate_public_url},
     },
 };
@@ -37,6 +38,14 @@ const MAX_SYNC_COLLECTION_ENTRIES: usize = 25_000;
 const MAX_SYNC_CONSUMPTION_LOG: usize = 25_000;
 const MAX_SYNC_COMPARISONS: usize = 25_000;
 const MAX_SYNC_BOARD_ITEM_STATES: usize = 25_000;
+const OFFLOAD_TOMBSTONE_SANITIZE_THRESHOLD: usize = 64;
+
+struct SanitizedEntryUrls {
+    parsed_url: Option<Url>,
+    raw_url_is_public: bool,
+    clean_audio_url: Option<String>,
+    clean_video_url: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -73,32 +82,22 @@ impl SyncService<'_> {
         })
     }
 
-    pub async fn peer_sync(&self, mut req: PeerSyncRequest) -> Result<PeerSyncResponse, AppError> {
+    pub async fn peer_sync(&self, req: PeerSyncRequest) -> Result<PeerSyncResponse, AppError> {
         validate_peer_sync_limits(&req)?;
-        sanitize_peer_sync_request(&mut req);
-        let has_ranking_changes = !req.comparisons.is_empty()
-            || req.entries.iter().any(|e| e.merged_into_id.is_some())
-            || req
-                .tombstones
-                .iter()
-                .any(|t| t.entity_type == crate::db::ActivityEntityType::Comparison);
+        let offload_prepare = !req.entries.is_empty()
+            || !req.boards.is_empty()
+            || req.tombstones.len() > OFFLOAD_TOMBSTONE_SANITIZE_THRESHOLD;
 
-        // Run HTML sanitization and URL parsing off the SQLite write lock
-        let prepared_entries = if req.entries.is_empty() {
-            Vec::new()
-        } else {
-            let raw = std::mem::take(&mut req.entries);
-            tokio::task::spawn_blocking(move || prepare_sync_entries(raw)).await.map_err(|e| {
-                AppError::Internal(anyhow::anyhow!("Sync entry preparation failed: {e}"))
+        // Run request URL sanitization, HTML cleaning, and board preparation off the async
+        // runtime (and off the SQLite write lock) whenever the request has non-trivial work.
+        let (req, prepared_entries, prepared_boards, has_ranking_changes) = if offload_prepare {
+            tokio::task::spawn_blocking(move || sanitize_and_prepare_peer_sync_request(req))
+                .await
+                .map_err(|e| {
+                AppError::Internal(anyhow::anyhow!("Sync request preparation failed: {e}"))
             })?
-        };
-        let prepared_boards = if req.boards.is_empty() {
-            Vec::new()
         } else {
-            let raw_boards = std::mem::take(&mut req.boards);
-            tokio::task::spawn_blocking(move || prepare_sync_boards(raw_boards)).await.map_err(
-                |e| AppError::Internal(anyhow::anyhow!("Sync board preparation failed: {e}")),
-            )?
+            sanitize_and_prepare_peer_sync_request(req)
         };
 
         let (response, mut inserted_candidates) = self
@@ -165,9 +164,67 @@ fn validate_peer_sync_limits(req: &PeerSyncRequest) -> Result<(), AppError> {
     Ok(())
 }
 
-fn sanitize_peer_sync_request(req: &mut PeerSyncRequest) {
+fn extract_strict_http_raw_host_opt(trimmed: &str) -> Option<&str> {
+    if trimmed.bytes().any(|b| b <= 0x1F || b == 0x7F) {
+        return None;
+    }
+    let after_scheme = if trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        &trimmed[8..]
+    } else if trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        &trimmed[7..]
+    } else {
+        return None;
+    };
+    if after_scheme.is_empty() || after_scheme.starts_with(['/', '\\']) {
+        return None;
+    }
+    let authority_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return None;
+    }
+    let raw_host = if authority.starts_with('[') {
+        let close_idx = authority.find(']')?;
+        &authority[..=close_idx]
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    (!raw_host.is_empty()).then_some(raw_host)
+}
+
+fn parse_syncable_item_url_once(raw_url: &str) -> Option<(Url, bool)> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_SYNC_URL_LEN {
+        return None;
+    }
+    let raw_host = extract_strict_http_raw_host_opt(trimmed)?;
+    let parsed = Url::parse(trimmed).ok()?;
+    if parsed.as_str().len() > MAX_SYNC_URL_LEN
+        || !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none_or(str::is_empty)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    let is_strict_ipv4 = !matches!(parsed.host(), Some(url::Host::Ipv4(_)))
+        || raw_host.strip_suffix('.').unwrap_or(raw_host).parse::<std::net::Ipv4Addr>().is_ok();
+    let is_public = is_strict_ipv4 && validate_public_url(&parsed).is_ok();
+    Some((parsed, is_public))
+}
+
+fn sanitize_peer_sync_request_entries(
+    req: &mut PeerSyncRequest,
+) -> Vec<(SyncEntryRecord, SanitizedEntryUrls)> {
     let mut skipped_feed_ids = HashSet::new();
-    req.entries.retain_mut(|entry| sanitize_sync_entry_urls(entry, &mut skipped_feed_ids));
+    let raw_entries = std::mem::take(&mut req.entries);
+    let mut kept_entries: Vec<(SyncEntryRecord, SanitizedEntryUrls)> =
+        Vec::with_capacity(raw_entries.len());
+    for mut entry in raw_entries {
+        if let Some(urls) = sanitize_sync_entry_urls_parsed(&mut entry, &mut skipped_feed_ids) {
+            kept_entries.push((entry, urls));
+        }
+    }
 
     req.tombstones.retain(|t| {
         let valid = is_syncable_tombstone(t.entity_type.as_str(), &t.natural_key);
@@ -191,12 +248,44 @@ fn sanitize_peer_sync_request(req: &mut PeerSyncRequest) {
         if !orphaned_feed_items.is_empty() {
             let still_linked: HashSet<&str> =
                 req.collection_entries.iter().map(|ce| ce.entry_id.trim()).collect();
-            req.entries.retain(|e| {
+            kept_entries.retain(|(e, _)| {
                 let id = e.id.trim();
                 !orphaned_feed_items.contains(id) || still_linked.contains(id)
             });
         }
     }
+
+    kept_entries
+}
+
+fn sanitize_and_prepare_peer_sync_request(
+    mut req: PeerSyncRequest,
+) -> (PeerSyncRequest, Vec<PreparedSyncEntry>, Vec<PreparedSyncBoard>, bool) {
+    let kept_entries = sanitize_peer_sync_request_entries(&mut req);
+    let has_ranking_changes = !req.comparisons.is_empty()
+        || kept_entries.iter().any(|(e, _)| e.merged_into_id.is_some())
+        || req
+            .tombstones
+            .iter()
+            .any(|t| t.entity_type == crate::db::ActivityEntityType::Comparison);
+
+    let prepared_entries: Vec<PreparedSyncEntry> = kept_entries
+        .into_iter()
+        .map(|(entry, urls)| prepare_sync_entry_with_urls(entry, urls))
+        .collect();
+    let prepared_boards = if req.boards.is_empty() {
+        Vec::new()
+    } else {
+        prepare_sync_boards(std::mem::take(&mut req.boards))
+    };
+
+    (req, prepared_entries, prepared_boards, has_ranking_changes)
+}
+
+#[cfg(test)]
+fn sanitize_peer_sync_request(req: &mut PeerSyncRequest) {
+    let kept = sanitize_peer_sync_request_entries(req);
+    req.entries = kept.into_iter().map(|(e, _)| e).collect();
 }
 
 fn sanitize_sync_media_url(raw: Option<&str>) -> Option<String> {
@@ -285,13 +374,21 @@ fn sanitize_sync_feed_source(
     }
 }
 
+#[cfg(test)]
 fn sanitize_sync_entry_urls(
     entry: &mut SyncEntryRecord,
     skipped_feed_ids: &mut HashSet<String>,
 ) -> bool {
+    sanitize_sync_entry_urls_parsed(entry, skipped_feed_ids).is_some()
+}
+
+fn sanitize_sync_entry_urls_parsed(
+    entry: &mut SyncEntryRecord,
+    skipped_feed_ids: &mut HashSet<String>,
+) -> Option<SanitizedEntryUrls> {
     if let Some(ref mut fs) = entry.feed_source {
         if !sanitize_sync_feed_source(&entry.id, fs, skipped_feed_ids) {
-            return false;
+            return None;
         }
         sanitize_sync_entry_identifiers(&mut entry.identifiers);
         if entry.thumbnail_url.as_deref().is_some_and(|u| u.trim().len() > MAX_SYNC_URL_LEN) {
@@ -301,24 +398,42 @@ fn sanitize_sync_entry_urls(
             );
             entry.thumbnail_url = None;
         }
-        return true;
+        let (parsed_url, raw_url_is_public) = parse_optional_entry_url_once(entry.url.as_deref());
+        let clean_audio_url =
+            entry.content.as_ref().and_then(|ct| sanitize_sync_media_url(ct.audio_url.as_deref()));
+        let clean_video_url =
+            entry.content.as_ref().and_then(|ct| sanitize_sync_media_url(ct.video_url.as_deref()));
+        return Some(SanitizedEntryUrls {
+            parsed_url,
+            raw_url_is_public,
+            clean_audio_url,
+            clean_video_url,
+        });
     }
 
-    if let Some(raw_url) = entry.url.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && !is_syncable_item_url(raw_url)
-    {
-        tracing::warn!(
-            id = %entry.id,
-            "Skipping or clearing invalid entry URL in peer_sync"
-        );
-        if entry.state.is_some() || entry.content.is_some() {
-            return false;
-        }
-        entry.url = None;
-    }
+    let (parsed_url, raw_url_is_public) =
+        if let Some(raw_url) = entry.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some((parsed, is_pub)) = parse_syncable_item_url_once(raw_url) {
+                (Some(parsed), is_pub)
+            } else {
+                tracing::warn!(
+                    id = %entry.id,
+                    "Skipping or clearing invalid entry URL in peer_sync"
+                );
+                if entry.state.is_some() || entry.content.is_some() {
+                    return None;
+                }
+                entry.url = None;
+                (None, false)
+            }
+        } else {
+            (None, false)
+        };
 
     sanitize_sync_entry_identifiers(&mut entry.identifiers);
 
+    let mut clean_audio_url = None;
+    let mut clean_video_url = None;
     if let Some(ref mut ct) = entry.content {
         let had_audio = ct.audio_url.as_deref().is_some_and(|s| !s.trim().is_empty());
         ct.audio_url = sanitize_sync_media_url(ct.audio_url.as_deref());
@@ -328,6 +443,7 @@ fn sanitize_sync_entry_urls(
                 "Clearing invalid or disallowed audio_url on synced entry in peer_sync"
             );
         }
+        clean_audio_url.clone_from(&ct.audio_url);
 
         let had_video = ct.video_url.as_deref().is_some_and(|s| !s.trim().is_empty());
         ct.video_url = sanitize_sync_media_url(ct.video_url.as_deref());
@@ -337,6 +453,7 @@ fn sanitize_sync_entry_urls(
                 "Clearing invalid or disallowed video_url on synced entry in peer_sync"
             );
         }
+        clean_video_url.clone_from(&ct.video_url);
     }
 
     if entry.thumbnail_url.as_deref().is_some_and(|u| u.trim().len() > MAX_SYNC_URL_LEN) {
@@ -347,53 +464,63 @@ fn sanitize_sync_entry_urls(
         entry.thumbnail_url = None;
     }
 
-    if let Some(ref mut meta) = entry.metadata {
-        roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
+    Some(SanitizedEntryUrls { parsed_url, raw_url_is_public, clean_audio_url, clean_video_url })
+}
+
+fn parse_optional_entry_url_once(raw_url: Option<&str>) -> (Option<Url>, bool) {
+    let Some(trimmed) = raw_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (None, false);
+    };
+    if let Some((parsed, is_pub)) = parse_syncable_item_url_once(trimmed) {
+        return (Some(parsed), is_pub);
     }
-    true
+    (Url::parse(trimmed).ok(), false)
 }
 
+#[cfg(test)]
 #[must_use]
-pub fn prepare_sync_entries(entries: Vec<SyncEntryRecord>) -> Vec<PreparedSyncEntry> {
-    entries.into_iter().map(prepare_sync_entry).collect()
+pub fn prepare_sync_entry(rec: SyncEntryRecord) -> PreparedSyncEntry {
+    let (parsed_url, raw_url_is_public) = parse_optional_entry_url_once(rec.url.as_deref());
+    let clean_audio_url =
+        rec.content.as_ref().and_then(|c| sanitize_sync_media_url(c.audio_url.as_deref()));
+    let clean_video_url =
+        rec.content.as_ref().and_then(|c| sanitize_sync_media_url(c.video_url.as_deref()));
+    prepare_sync_entry_with_urls(
+        rec,
+        SanitizedEntryUrls { parsed_url, raw_url_is_public, clean_audio_url, clean_video_url },
+    )
 }
 
-#[must_use]
-pub fn prepare_sync_entry(mut rec: SyncEntryRecord) -> PreparedSyncEntry {
+fn normalize_sync_entry_titles(rec: &mut SyncEntryRecord) {
     let is_user_edited =
         roche_core::crdt::extract_entry_edited_hlc_from_value(rec.metadata.as_ref()).is_some();
-    if !is_user_edited {
-        if let Some(ref mut fs) = rec.feed_source {
-            let clean_title = roche_core::math::normalize_plain_text(&rec.title);
-            if !clean_title.is_empty() {
-                rec.title = clean_title;
-            }
-            if let Some(ref mut feed_title) = fs.feed_title {
-                let clean_feed_title = roche_core::math::normalize_plain_text(feed_title);
-                if !clean_feed_title.is_empty() {
-                    *feed_title = clean_feed_title;
-                }
-            }
-        } else {
-            let clean_title = roche_core::math::normalize_title_text(&rec.title);
-            if !clean_title.is_empty() {
-                rec.title = clean_title;
+    if is_user_edited {
+        return;
+    }
+    if let Some(ref mut fs) = rec.feed_source {
+        let clean_title = roche_core::math::normalize_plain_text(&rec.title);
+        if !clean_title.is_empty() {
+            rec.title = clean_title;
+        }
+        if let Some(ref mut feed_title) = fs.feed_title {
+            let clean_feed_title = roche_core::math::normalize_plain_text(feed_title);
+            if !clean_feed_title.is_empty() {
+                *feed_title = clean_feed_title;
             }
         }
+    } else {
+        let clean_title = roche_core::math::normalize_title_text(&rec.title);
+        if !clean_title.is_empty() {
+            rec.title = clean_title;
+        }
     }
+}
 
-    let parsed_url = rec
-        .url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|u| Url::parse(u).ok());
-
-    let raw_html = rec.content.as_ref().and_then(|c| c.content_html.as_deref());
-    let clean_html = raw_html
-        .map(|h| HtmlSanitizer::clean_with_base(h, parsed_url.as_ref()))
-        .filter(|h| !h.trim().is_empty());
-
+fn resolve_sync_entry_summary_and_thumb(
+    rec: &SyncEntryRecord,
+    parsed_url: Option<&Url>,
+    clean_html: Option<&str>,
+) -> (Option<String>, Option<String>) {
     let clean_summary = if rec.content.is_some() || rec.state.is_some() {
         rec.summary
             .as_deref()
@@ -401,7 +528,6 @@ pub fn prepare_sync_entry(mut rec: SyncEntryRecord) -> PreparedSyncEntry {
             .filter(|s| !s.is_empty())
             .or_else(|| {
                 clean_html
-                    .as_deref()
                     .map(|h| HtmlSanitizer::plain_text_excerpt_from_clean(h, MAX_SUMMARY_CHARS))
                     .filter(|s| !s.is_empty())
             })
@@ -422,23 +548,97 @@ pub fn prepare_sync_entry(mut rec: SyncEntryRecord) -> PreparedSyncEntry {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .and_then(|u| {
-                HtmlSanitizer::resolve_and_validate_thumbnail_url(u, parsed_url.as_ref())
+                HtmlSanitizer::resolve_and_validate_thumbnail_url(u, parsed_url)
                     .or_else(|| parse_public_url(u).ok().map(String::from))
             })
             .or_else(|| {
-                clean_html.as_deref().and_then(|h| {
-                    HtmlSanitizer::extract_first_image_url_with_base(h, parsed_url.as_ref())
-                })
+                clean_html
+                    .and_then(|h| HtmlSanitizer::extract_first_image_url_with_base(h, parsed_url))
             })
     };
 
-    PreparedSyncEntry::from_sanitized_fields(
-        rec,
+    (clean_summary, clean_thumb)
+}
+
+fn prepare_sync_entry_with_urls(
+    mut rec: SyncEntryRecord,
+    urls: SanitizedEntryUrls,
+) -> PreparedSyncEntry {
+    if let Some(ref mut meta) = rec.metadata {
+        roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
+    }
+    normalize_sync_entry_titles(&mut rec);
+
+    let parsed_url = urls.parsed_url;
+    let canon_url = parsed_url.as_ref().map_or_else(
+        || rec.url.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase),
+        |u| {
+            let s = u.as_str();
+            (!s.is_empty()).then(|| s.to_owned())
+        },
+    );
+    let arxiv_id = parsed_url.as_ref().map_or_else(
+        || rec.url.as_deref().and_then(extract_arxiv_id),
+        |u| {
+            if matches!(u.scheme(), "http" | "https") {
+                roche_core::media_urls::is_arxiv_host(u.host_str())
+                    .then(|| extract_arxiv_id(u.as_str()))
+                    .flatten()
+            } else {
+                rec.url.as_deref().and_then(extract_arxiv_id)
+            }
+        },
+    );
+
+    let raw_html = rec.content.as_ref().and_then(|c| c.content_html.as_deref());
+    let clean_html = raw_html
+        .map(|h| HtmlSanitizer::clean_with_base(h, parsed_url.as_ref()))
+        .filter(|h| !h.trim().is_empty());
+    let (clean_summary, clean_thumb) =
+        resolve_sync_entry_summary_and_thumb(&rec, parsed_url.as_ref(), clean_html.as_deref());
+
+    let resolved_content_type = rec
+        .content
+        .as_ref()
+        .map_or_else(|| rec.kind.default_reader_content_type(), |c| c.content_type);
+
+    let clean_audio_url = urls.clean_audio_url.or_else(|| {
+        parsed_url
+            .as_ref()
+            .filter(|u| {
+                urls.raw_url_is_public
+                    && resolved_content_type == ContentType::Audio
+                    && is_direct_audio_url(u)
+            })
+            .map(|u| u.as_str().to_owned())
+    });
+
+    let clean_video_url = urls.clean_video_url.or_else(|| {
+        parsed_url
+            .as_ref()
+            .filter(|u| {
+                urls.raw_url_is_public
+                    && resolved_content_type == ContentType::Video
+                    && is_direct_video_url(u)
+            })
+            .map(|u| u.as_str().to_owned())
+    });
+
+    let clean_duration = rec.content.as_ref().and_then(|c| c.duration).filter(|&d| d > 0);
+
+    PreparedSyncEntry {
+        record: rec,
         parsed_url,
-        clean_html,
+        canon_url,
+        arxiv_id,
         clean_summary,
+        clean_html,
         clean_thumb,
-    )
+        clean_audio_url,
+        clean_video_url,
+        clean_duration,
+        resolved_content_type,
+    }
 }
 
 #[must_use]
@@ -1068,5 +1268,69 @@ mod tests {
                 "In Nature, we prove $x < y$ and α-synuclein.\n\nSecond paragraph with Vec<T> — details."
             )
         );
+    }
+
+    #[test]
+    fn test_single_pass_url_and_metadata_preparation_matches_from_sanitized_fields_parity() {
+        // 1. Podcast episode with direct public mp3 URL + podcast metadata sanitization.
+        let mut ep = sample_sync_entry("ep-direct-audio");
+        ep.kind = EntryKind::PodcastEpisode;
+        ep.url = Some("  HTTPS://CDN.Example.ORG:443/shows/ep1.mp3  ".to_owned());
+        ep.metadata = Some(serde_json::json!({
+            "enclosure_file_size": 12345,
+            "podcastindex_chapter_url": "http://127.0.0.1/ssrf-chapters.json",
+            "podcastindex_transcript_url": "https://cdn.example.org/transcript.vtt"
+        }));
+
+        // 2. arXiv paper URL extracts arxiv_id and canonicalizes URL in one pass.
+        let mut paper = sample_sync_entry("arxiv-paper");
+        paper.kind = EntryKind::Paper;
+        paper.url = Some("https://arxiv.org/abs/2301.07041v2".to_owned());
+
+        // 3. Private/LAN syncable item URL is preserved as canon_url, NOT treated as public audio.
+        let mut lan_audio = sample_sync_entry("lan-audio");
+        lan_audio.kind = EntryKind::PodcastEpisode;
+        lan_audio.url = Some("http://192.168.1.10/local.mp3".to_owned());
+
+        let req = PeerSyncRequest {
+            peer_id: "peer-parity".to_owned(),
+            entries: vec![ep, paper, lan_audio],
+            ..PeerSyncRequest::default()
+        };
+        let (_sanitized_req, prepared, _boards, _ranking) =
+            super::sanitize_and_prepare_peer_sync_request(req);
+        assert_eq!(prepared.len(), 3);
+
+        // Podcast episode checks
+        assert_eq!(prepared[0].canon_url.as_deref(), Some("https://cdn.example.org/shows/ep1.mp3"));
+        assert_eq!(
+            prepared[0].clean_audio_url.as_deref(),
+            Some("https://cdn.example.org/shows/ep1.mp3")
+        );
+        assert_eq!(prepared[0].resolved_content_type, ContentType::Audio);
+        let ep_meta = prepared[0].record.metadata.as_ref().unwrap();
+        assert!(
+            ep_meta.get("podcastindex_chapter_url").is_none(),
+            "SSRF podcastindex_chapter_url must be stripped"
+        );
+        assert_eq!(
+            ep_meta.get("podcastindex_transcript_url").and_then(serde_json::Value::as_str),
+            Some("https://cdn.example.org/transcript.vtt")
+        );
+
+        // arXiv checks
+        assert_eq!(prepared[1].arxiv_id.as_deref(), Some("2301.07041v2"));
+        assert_eq!(prepared[1].canon_url.as_deref(), Some("https://arxiv.org/abs/2301.07041v2"));
+
+        // LAN item checks: canon_url kept, public direct audio fallback NOT populated.
+        assert_eq!(prepared[2].canon_url.as_deref(), Some("http://192.168.1.10/local.mp3"));
+        assert!(prepared[2].clean_audio_url.is_none());
+
+        // Non-HTTP `arxiv:` scheme still extracts arXiv ID when prepared directly.
+        let mut bare_arxiv = sample_sync_entry("bare-arxiv");
+        bare_arxiv.kind = EntryKind::Paper;
+        bare_arxiv.url = Some("arxiv:2301.07041".to_owned());
+        let prep_bare = prepare_sync_entry(bare_arxiv);
+        assert_eq!(prep_bare.arxiv_id.as_deref(), Some("2301.07041"));
     }
 }

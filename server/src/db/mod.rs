@@ -102,12 +102,6 @@ pub fn escape_like_literal(value: &str) -> String {
     out
 }
 
-/// Builds a SQLite `LIKE` pattern (for use with `ESCAPE '\'`) matching a JSON-encoded string literal.
-pub fn json_string_like_pattern(value: &str) -> String {
-    let json_quoted = serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""));
-    format!("%{}%", escape_like_literal(&json_quoted))
-}
-
 /// Trims, removes empty names, and JSON-encodes a slice of creator names for `entries.creators_json`.
 /// Returns `None` if no non-empty creator names remain.
 pub fn serialize_creators_json(creators: &[String]) -> Option<String> {
@@ -139,6 +133,7 @@ pub async fn begin_read(pool: &SqlitePool) -> std::result::Result<ReadTx<'_>, sq
 pub struct Db {
     pool: SqlitePool,
     write_lock: WriteLock,
+    memberships_digest_cache: sync::MembershipDigestCache,
 }
 
 impl Db {
@@ -176,7 +171,8 @@ impl Db {
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
-            .busy_timeout(Duration::from_secs(30));
+            .busy_timeout(Duration::from_secs(30))
+            .statement_cache_capacity(512);
 
         if !is_in_memory {
             // Note: `cache_size = -16000` is per SQLite connection (up to 16 connections = 256 MiB
@@ -200,7 +196,11 @@ impl Db {
             tighten_sqlite_sidecar_permissions(file_path).await;
         }
 
-        let db = Self { pool, write_lock: WriteLock::new() };
+        let db = Self {
+            pool,
+            write_lock: WriteLock::new(),
+            memberships_digest_cache: sync::MembershipDigestCache::default(),
+        };
         maintenance::verify_and_heal_fts_index_with_lock(&db.pool, &db.write_lock).await?;
 
         Ok(db)
@@ -261,7 +261,7 @@ impl Db {
 
     #[must_use]
     pub const fn sync(&self) -> SyncRepo<'_> {
-        SyncRepo::new(&self.pool, &self.write_lock)
+        SyncRepo::new(&self.pool, &self.write_lock, &self.memberships_digest_cache)
     }
 
     #[must_use]

@@ -144,35 +144,40 @@ impl SyncRepo<'_> {
 
     pub async fn prune_tombstones_older_than_days(&self, days: i64) -> Result<u64> {
         let cutoff = crate::util::clock::now_utc() - chrono::Duration::days(days.max(0));
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let pruned_max_seq: Option<i64> = sqlx::query_scalar(
-            "SELECT MAX(sync_seq) FROM sync_tombstones
+        let has_expired: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM sync_tombstones
              WHERE strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(recorded_at, deleted_at))
-                 < strftime('%Y-%m-%dT%H:%M:%fZ', ?)",
+                 < strftime('%Y-%m-%dT%H:%M:%fZ', ?)
+             LIMIT 1",
         )
         .bind(cutoff)
-        .fetch_optional(tx.conn())
-        .await?
-        .flatten();
+        .fetch_optional(self.pool)
+        .await?;
+        if has_expired.is_none() {
+            return Ok(0);
+        }
 
-        if let Some(seq) = pruned_max_seq {
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let pruned_seqs: Vec<i64> = sqlx::query_scalar(
+            "DELETE FROM sync_tombstones
+             WHERE strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(recorded_at, deleted_at))
+                 < strftime('%Y-%m-%dT%H:%M:%fZ', ?)
+             RETURNING sync_seq",
+        )
+        .bind(cutoff)
+        .fetch_all(tx.conn())
+        .await?;
+
+        if let Some(max_seq) = pruned_seqs.iter().copied().max() {
             sqlx::query(
                 "UPDATE sync_clock SET min_retained_seq = MAX(min_retained_seq, ?) WHERE id = 1",
             )
-            .bind(seq)
+            .bind(max_seq)
             .execute(tx.conn())
             .await?;
         }
 
-        let result = sqlx::query(
-            "DELETE FROM sync_tombstones
-             WHERE strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(recorded_at, deleted_at))
-                 < strftime('%Y-%m-%dT%H:%M:%fZ', ?)",
-        )
-        .bind(cutoff)
-        .execute(tx.conn())
-        .await?;
         tx.commit().await?;
-        Ok(result.rows_affected())
+        Ok(u64::try_from(pruned_seqs.len()).unwrap_or(0))
     }
 }

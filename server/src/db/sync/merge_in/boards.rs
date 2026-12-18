@@ -13,7 +13,7 @@ use roche_core::{
     },
     identity::{board_natural_key, deterministic_board_id},
 };
-use sqlx::SqliteConnection;
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
     super::{
@@ -22,7 +22,9 @@ use super::{
     },
     MergeContext,
 };
-use crate::db::{ActivityEntityType, BoardRepo, DbResult as Result};
+use crate::db::{
+    ActivityEntityType, BoardRepo, DbResult as Result, query_util::fetch_chunked_scalar_by_ids,
+};
 
 #[derive(sqlx::FromRow)]
 struct ExistingBoardRow {
@@ -43,12 +45,23 @@ struct ExistingBoardRow {
 }
 
 #[derive(sqlx::FromRow)]
-struct ExistingBoardItemStateRow {
+struct PrefetchedBoardItemStateRow {
+    board_id: String,
+    external_id: String,
     seen_at: Option<DateTime<Utc>>,
     dismissed_at: Option<DateTime<Utc>>,
     last_seen_in_snapshot_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     hlc: String,
+}
+
+struct PreparedBoardItemState<'a> {
+    target_board_id: &'a str,
+    external_id: &'a str,
+    state: &'a SyncBoardItemStateRecord,
+    inc_last_seen: DateTime<Utc>,
+    inc_updated: DateTime<Utc>,
+    is_expired: bool,
 }
 
 impl SyncRepo<'_> {
@@ -394,101 +407,192 @@ impl SyncRepo<'_> {
         board_id_remap: &HashMap<String, String>,
         ctx: &MergeContext<'_>,
     ) -> Result<()> {
+        if states.is_empty() {
+            return Ok(());
+        }
         let grace_cutoff = ctx.now - chrono::Duration::hours(BOARD_STATE_GRACE_HOURS);
-        let mut known_boards: HashMap<String, bool> = HashMap::new();
 
+        let mut candidate_items: Vec<PreparedBoardItemState<'_>> = Vec::with_capacity(states.len());
+        let mut unique_board_ids: Vec<&str> = Vec::new();
+        let mut seen_boards: HashSet<&str> = HashSet::new();
         for st in states {
-            Self::merge_single_board_item_state_in_tx(
-                conn,
-                st,
-                board_id_remap,
-                &mut known_boards,
-                grace_cutoff,
-                ctx,
-            )
-            .await?;
+            let raw_board_id = st.board_id.trim();
+            let external_id = st.external_id.trim();
+            if raw_board_id.is_empty() || external_id.is_empty() {
+                continue;
+            }
+            let target_board_id =
+                board_id_remap.get(raw_board_id).map_or(raw_board_id, String::as_str);
+            if seen_boards.insert(target_board_id) {
+                unique_board_ids.push(target_board_id);
+            }
+            let inc_last_seen = clamp_incoming_timestamp(st.last_seen_in_snapshot_at, ctx.now);
+            let inc_updated = clamp_incoming_timestamp(st.updated_at, ctx.now);
+            candidate_items.push(PreparedBoardItemState {
+                target_board_id,
+                external_id,
+                state: st,
+                inc_last_seen,
+                inc_updated,
+                is_expired: inc_last_seen.max(inc_updated) < grace_cutoff,
+            });
+        }
+        if candidate_items.is_empty() {
+            return Ok(());
+        }
+
+        let existing_boards: HashSet<String> = fetch_chunked_scalar_by_ids(
+            conn,
+            &unique_board_ids,
+            "SELECT id FROM boards WHERE id IN (",
+            ")",
+        )
+        .await?
+        .into_iter()
+        .collect();
+        if existing_boards.is_empty() {
+            return Ok(());
+        }
+
+        // Ignore incoming expired states if older than the 48h grace window AND not in the current
+        // snapshot. Checking the grace cutoff first avoids querying `board_items` for all fresh
+        // within-grace states.
+        let mut expired_pairs: Vec<(&str, &str)> = Vec::new();
+        let mut seen_expired: HashSet<(&str, &str)> = HashSet::new();
+        for item in &candidate_items {
+            if item.is_expired && existing_boards.contains(item.target_board_id) {
+                let pair = (item.target_board_id, item.external_id);
+                if seen_expired.insert(pair) {
+                    expired_pairs.push(pair);
+                }
+            }
+        }
+        let in_snapshot = if expired_pairs.is_empty() {
+            HashMap::new()
+        } else {
+            Self::prefetch_in_snapshot_board_items_in_tx(conn, &expired_pairs).await?
+        };
+
+        let mut eligible_items: Vec<PreparedBoardItemState<'_>> =
+            Vec::with_capacity(candidate_items.len());
+        let mut eligible_pairs: Vec<(&str, &str)> = Vec::new();
+        let mut seen_eligible: HashSet<(&str, &str)> = HashSet::new();
+        for item in candidate_items {
+            if !existing_boards.contains(item.target_board_id) {
+                continue;
+            }
+            if item.is_expired
+                && !in_snapshot
+                    .get(item.target_board_id)
+                    .is_some_and(|exts| exts.contains(item.external_id))
+            {
+                continue;
+            }
+            let pair = (item.target_board_id, item.external_id);
+            if seen_eligible.insert(pair) {
+                eligible_pairs.push(pair);
+            }
+            eligible_items.push(item);
+        }
+        if eligible_items.is_empty() {
+            return Ok(());
+        }
+
+        let mut existing_states =
+            Self::prefetch_existing_board_item_states_in_tx(conn, &eligible_pairs).await?;
+        for item in &eligible_items {
+            Self::apply_single_board_item_state_in_tx(conn, item, &mut existing_states, ctx)
+                .await?;
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
-    async fn merge_single_board_item_state_in_tx(
+    async fn prefetch_in_snapshot_board_items_in_tx(
         conn: &mut SqliteConnection,
-        st: &SyncBoardItemStateRecord,
-        board_id_remap: &HashMap<String, String>,
-        known_boards: &mut HashMap<String, bool>,
-        grace_cutoff: DateTime<Utc>,
+        pairs: &[(&str, &str)],
+    ) -> Result<HashMap<String, HashSet<String>>> {
+        let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+        for chunk in pairs.chunks(200) {
+            let mut qb = QueryBuilder::<Sqlite>::new("WITH k(bid, eid) AS (");
+            qb.push_values(chunk, |mut b, (bid, eid)| {
+                b.push_bind((*bid).to_owned()).push_bind((*eid).to_owned());
+            });
+            qb.push(
+                ") SELECT bi.board_id, bi.external_id
+                   FROM k
+                   JOIN board_items bi
+                     ON bi.board_id = k.bid AND bi.external_id = k.eid",
+            );
+            let rows: Vec<(String, String)> =
+                qb.build_query_as().persistent(chunk.len() == 200).fetch_all(&mut *conn).await?;
+            for (board_id, external_id) in rows {
+                out.entry(board_id).or_default().insert(external_id);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn prefetch_existing_board_item_states_in_tx(
+        conn: &mut SqliteConnection,
+        pairs: &[(&str, &str)],
+    ) -> Result<HashMap<(String, String), BoardItemStateSnapshot>> {
+        let mut out = HashMap::new();
+        for chunk in pairs.chunks(200) {
+            let mut qb = QueryBuilder::<Sqlite>::new("WITH k(bid, eid) AS (");
+            qb.push_values(chunk, |mut b, (bid, eid)| {
+                b.push_bind((*bid).to_owned()).push_bind((*eid).to_owned());
+            });
+            qb.push(
+                ") SELECT bis.board_id, bis.external_id, bis.seen_at, bis.dismissed_at,
+                          bis.last_seen_in_snapshot_at, bis.updated_at, bis.hlc
+                   FROM k
+                   JOIN board_item_states bis
+                     ON bis.board_id = k.bid AND bis.external_id = k.eid",
+            );
+            let rows: Vec<PrefetchedBoardItemStateRow> =
+                qb.build_query_as().persistent(chunk.len() == 200).fetch_all(&mut *conn).await?;
+            for row in rows {
+                out.insert(
+                    (row.board_id, row.external_id),
+                    BoardItemStateSnapshot {
+                        seen_at: row.seen_at,
+                        dismissed_at: row.dismissed_at,
+                        last_seen_in_snapshot_at: row.last_seen_in_snapshot_at,
+                        updated_at: row.updated_at,
+                        hlc: row.hlc,
+                    },
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    async fn apply_single_board_item_state_in_tx(
+        conn: &mut SqliteConnection,
+        item: &PreparedBoardItemState<'_>,
+        existing_states: &mut HashMap<(String, String), BoardItemStateSnapshot>,
         ctx: &MergeContext<'_>,
     ) -> Result<()> {
-        let raw_board_id = st.board_id.trim();
-        let ext_id = st.external_id.trim();
-        if raw_board_id.is_empty() || ext_id.is_empty() {
-            return Ok(());
-        }
-        let target_board_id = board_id_remap.get(raw_board_id).map_or(raw_board_id, String::as_str);
-
-        let board_exists = if let Some(&exists) = known_boards.get(target_board_id) {
-            exists
-        } else {
-            let exists = sqlx::query_scalar::<_, i64>("SELECT 1 FROM boards WHERE id = ? LIMIT 1")
-                .bind(target_board_id)
-                .fetch_optional(&mut *conn)
-                .await?
-                .is_some();
-            known_boards.insert(target_board_id.to_owned(), exists);
-            exists
+        let inc_seen = clamp_incoming_timestamp_opt(item.state.seen_at, ctx.now);
+        let inc_dismissed = clamp_incoming_timestamp_opt(item.state.dismissed_at, ctx.now);
+        let inc_hlc = resolve_or_synthesize_hlc(
+            &item.state.hlc,
+            Some(item.inc_updated),
+            ctx.now,
+            ctx.peer_id,
+        );
+        let inc_snap = BoardItemStateSnapshot {
+            seen_at: inc_seen,
+            dismissed_at: inc_dismissed,
+            last_seen_in_snapshot_at: item.inc_last_seen,
+            updated_at: item.inc_updated,
+            hlc: inc_hlc,
         };
-        if !board_exists {
-            return Ok(());
-        }
+        let key = (item.target_board_id.to_owned(), item.external_id.to_owned());
 
-        let inc_seen = clamp_incoming_timestamp_opt(st.seen_at, ctx.now);
-        let inc_dismissed = clamp_incoming_timestamp_opt(st.dismissed_at, ctx.now);
-        let inc_last_seen = clamp_incoming_timestamp(st.last_seen_in_snapshot_at, ctx.now);
-        let inc_updated = clamp_incoming_timestamp(st.updated_at, ctx.now);
-        let inc_hlc = resolve_or_synthesize_hlc(&st.hlc, Some(inc_updated), ctx.now, ctx.peer_id);
-
-        let in_snapshot = sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM board_items WHERE board_id = ? AND external_id = ? LIMIT 1",
-        )
-        .bind(target_board_id)
-        .bind(ext_id)
-        .fetch_optional(&mut *conn)
-        .await?
-        .is_some();
-
-        // Ignore incoming expired states if NOT in current snapshot AND older than 48h grace window.
-        if !in_snapshot && inc_last_seen.max(inc_updated) < grace_cutoff {
-            return Ok(());
-        }
-
-        let existing: Option<ExistingBoardItemStateRow> = sqlx::query_as(
-            "SELECT seen_at, dismissed_at, last_seen_in_snapshot_at, updated_at, hlc
-             FROM board_item_states
-             WHERE board_id = ? AND external_id = ?",
-        )
-        .bind(target_board_id)
-        .bind(ext_id)
-        .fetch_optional(&mut *conn)
-        .await?;
-
-        if let Some(ex) = existing {
-            let ex_snap = BoardItemStateSnapshot {
-                seen_at: ex.seen_at,
-                dismissed_at: ex.dismissed_at,
-                last_seen_in_snapshot_at: ex.last_seen_in_snapshot_at,
-                updated_at: ex.updated_at,
-                hlc: ex.hlc,
-            };
-            let inc_snap = BoardItemStateSnapshot {
-                seen_at: inc_seen,
-                dismissed_at: inc_dismissed,
-                last_seen_in_snapshot_at: inc_last_seen,
-                updated_at: inc_updated,
-                hlc: inc_hlc,
-            };
-            let merged = resolve_merged_board_item_state(&ex_snap, &inc_snap, ctx.now);
-            if merged != ex_snap {
+        if let Some(ex_snap) = existing_states.get(&key) {
+            let merged = resolve_merged_board_item_state(ex_snap, &inc_snap, ctx.now);
+            if &merged != ex_snap {
                 sqlx::query(
                     "UPDATE board_item_states
                      SET seen_at = ?,
@@ -503,10 +607,11 @@ impl SyncRepo<'_> {
                 .bind(merged.last_seen_in_snapshot_at)
                 .bind(merged.updated_at)
                 .bind(&merged.hlc)
-                .bind(target_board_id)
-                .bind(ext_id)
+                .bind(item.target_board_id)
+                .bind(item.external_id)
                 .execute(&mut *conn)
                 .await?;
+                existing_states.insert(key, merged);
             }
         } else {
             sqlx::query(
@@ -515,15 +620,16 @@ impl SyncRepo<'_> {
                   last_seen_in_snapshot_at, updated_at, hlc)
                  VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
-            .bind(target_board_id)
-            .bind(ext_id)
-            .bind(inc_seen)
-            .bind(inc_dismissed)
-            .bind(inc_last_seen)
-            .bind(inc_updated)
-            .bind(&inc_hlc)
+            .bind(item.target_board_id)
+            .bind(item.external_id)
+            .bind(inc_snap.seen_at)
+            .bind(inc_snap.dismissed_at)
+            .bind(inc_snap.last_seen_in_snapshot_at)
+            .bind(inc_snap.updated_at)
+            .bind(&inc_snap.hlc)
             .execute(&mut *conn)
             .await?;
+            existing_states.insert(key, inc_snap);
         }
         Ok(())
     }
@@ -996,5 +1102,275 @@ mod tests {
         assert!(unarchived.last_error.is_none());
         assert!(unarchived.last_error_by.is_none());
         assert_eq!(unarchived.consecutive_failures, 0);
+    }
+
+    #[tokio::test]
+    async fn test_board_item_state_grace_cutoff_keeps_fresh_and_in_snapshot_expired_drops_absent_expired()
+     {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let fresh_ts = now - chrono::Duration::hours(2);
+        let expired_ts = now - chrono::Duration::hours(BOARD_STATE_GRACE_HOURS + 12);
+        let board_id = deterministic_board_id("hacker_news", "best");
+
+        let req = PeerSyncRequest {
+            peer_id: "peer-grace".to_owned(),
+            boards: vec![SyncBoardRecord {
+                id: board_id.clone(),
+                adapter_type: BoardType::HackerNews,
+                source_key: "best".to_owned(),
+                source_url: "https://news.ycombinator.com/best".to_owned(),
+                source_config_json: r#"{"section":"best"}"#.to_owned(),
+                title: "HN Best".to_owned(),
+                order_mode: BoardOrderMode::Ranked,
+                poll_interval: 30,
+                is_active: true,
+                last_polled_at: Some(fresh_ts),
+                last_polled_by: Some("peer-grace".to_owned()),
+                last_error: None,
+                last_error_by: None,
+                consecutive_failures: 0,
+                snapshot_fetched_at: Some(fresh_ts),
+                snapshot_hlc: "001795460400000-0001-peer-grace".to_owned(),
+                created_at: expired_ts,
+                updated_at: fresh_ts,
+                hlc: "001795460400000-0000-peer-grace".to_owned(),
+                snapshot_items: Some(vec![SyncBoardItemRecord {
+                    external_id: "still-pinned".to_owned(),
+                    rank: 1,
+                    title: "Long-lived Story".to_owned(),
+                    url: "https://example.com/pinned".to_owned(),
+                    discussion_url: None,
+                    author: None,
+                    domain: Some("example.com".to_owned()),
+                    published_at: Some(expired_ts),
+                    score: Some(500),
+                    comment_count: Some(100),
+                    summary: None,
+                    self_text_html: None,
+                    metadata_json: "{}".to_owned(),
+                    fetched_at: fresh_ts,
+                }]),
+            }],
+            board_item_states: vec![
+                // 1. Within 48h grace window and NOT in snapshot -> kept.
+                SyncBoardItemStateRecord {
+                    board_id: board_id.clone(),
+                    external_id: "fresh-absent".to_owned(),
+                    seen_at: Some(fresh_ts),
+                    dismissed_at: Some(fresh_ts),
+                    last_seen_in_snapshot_at: fresh_ts,
+                    updated_at: fresh_ts,
+                    hlc: "001795460400000-0002-peer-grace".to_owned(),
+                },
+                // 2. Older than 48h grace window BUT still in snapshot -> kept.
+                SyncBoardItemStateRecord {
+                    board_id: board_id.clone(),
+                    external_id: "still-pinned".to_owned(),
+                    seen_at: Some(expired_ts),
+                    dismissed_at: Some(expired_ts),
+                    last_seen_in_snapshot_at: expired_ts,
+                    updated_at: expired_ts,
+                    hlc: "001795400000000-0001-peer-grace".to_owned(),
+                },
+                // 3. Older than 48h grace window AND absent from snapshot -> ignored.
+                SyncBoardItemStateRecord {
+                    board_id: board_id.clone(),
+                    external_id: "expired-absent".to_owned(),
+                    seen_at: Some(expired_ts),
+                    dismissed_at: Some(expired_ts),
+                    last_seen_in_snapshot_at: expired_ts,
+                    updated_at: expired_ts,
+                    hlc: "001795400000000-0002-peer-grace".to_owned(),
+                },
+            ],
+            ..PeerSyncRequest::default()
+        };
+
+        let (resp, _) = db.sync().merge_peer_state(&req).await.unwrap();
+        let kept_ids: HashSet<&str> =
+            resp.board_item_states.iter().map(|s| s.external_id.as_str()).collect();
+        assert!(kept_ids.contains("fresh-absent"));
+        assert!(kept_ids.contains("still-pinned"));
+        assert!(!kept_ids.contains("expired-absent"));
+    }
+
+    #[tokio::test]
+    async fn test_board_item_states_batch_prefetch_handles_same_batch_duplicates() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let t_old = now - chrono::Duration::minutes(30);
+        let t_mid = now - chrono::Duration::minutes(20);
+        let t_new = now - chrono::Duration::minutes(5);
+        let expired_ts = now - chrono::Duration::hours(BOARD_STATE_GRACE_HOURS + 12);
+        let board_id = deterministic_board_id("hacker_news", "new");
+
+        let hlc_old = "001795460400000-0001-peer-dup";
+        let hlc_mid = "001795460500000-0001-peer-dup";
+        let hlc_mid2 = "001795460600000-0001-peer-dup";
+        let hlc_new = "001795460900000-0001-peer-dup";
+
+        // Seed the board and one pre-existing state row.
+        let seed_req = PeerSyncRequest {
+            peer_id: "peer-seed".to_owned(),
+            since_seq: 0,
+            boards: vec![SyncBoardRecord {
+                id: board_id.clone(),
+                adapter_type: BoardType::HackerNews,
+                source_key: "new".to_owned(),
+                source_url: "https://news.ycombinator.com/newest".to_owned(),
+                source_config_json: r#"{"section":"new"}"#.to_owned(),
+                title: "HN New".to_owned(),
+                order_mode: BoardOrderMode::Chronological,
+                poll_interval: 30,
+                is_active: true,
+                last_polled_at: Some(t_mid),
+                last_polled_by: Some("peer-seed".to_owned()),
+                last_error: None,
+                last_error_by: None,
+                consecutive_failures: 0,
+                snapshot_fetched_at: Some(t_mid),
+                snapshot_hlc: "001795460500000-0000-peer-seed".to_owned(),
+                created_at: t_old,
+                updated_at: t_mid,
+                hlc: "001795460500000-0000-peer-seed".to_owned(),
+                snapshot_items: Some(Vec::new()),
+            }],
+            board_item_states: vec![SyncBoardItemStateRecord {
+                board_id: board_id.clone(),
+                external_id: "pre-existing".to_owned(),
+                seen_at: Some(t_mid),
+                dismissed_at: None,
+                last_seen_in_snapshot_at: t_mid,
+                updated_at: t_mid,
+                hlc: hlc_mid.to_owned(),
+            }],
+            ..PeerSyncRequest::default()
+        };
+        db.sync().merge_peer_state(&seed_req).await.unwrap();
+
+        // Single batch with duplicate (board_id, external_id) entries across brand-new,
+        // pre-existing, and expired-then-fresh cases.
+        let dup_req = PeerSyncRequest {
+            peer_id: "peer-dup".to_owned(),
+            since_seq: 0,
+            board_item_states: vec![
+                // 1. Brand-new duplicate: older first, newer second -> insert then LWW update.
+                SyncBoardItemStateRecord {
+                    board_id: board_id.clone(),
+                    external_id: "dup-new".to_owned(),
+                    seen_at: Some(t_old),
+                    dismissed_at: None,
+                    last_seen_in_snapshot_at: t_old,
+                    updated_at: t_old,
+                    hlc: hlc_old.to_owned(),
+                },
+                SyncBoardItemStateRecord {
+                    board_id: board_id.clone(),
+                    external_id: "dup-new".to_owned(),
+                    seen_at: Some(t_old),
+                    dismissed_at: Some(t_new),
+                    last_seen_in_snapshot_at: t_new,
+                    updated_at: t_new,
+                    hlc: hlc_new.to_owned(),
+                },
+                // 2. Brand-new duplicate: newer first, older second -> newer HLC preserved,
+                //    `last_seen_in_snapshot_at` advances monotonically.
+                SyncBoardItemStateRecord {
+                    board_id: board_id.clone(),
+                    external_id: "dup-new-older-second".to_owned(),
+                    seen_at: Some(t_new),
+                    dismissed_at: Some(t_new),
+                    last_seen_in_snapshot_at: t_mid,
+                    updated_at: t_new,
+                    hlc: hlc_new.to_owned(),
+                },
+                SyncBoardItemStateRecord {
+                    board_id: board_id.clone(),
+                    external_id: "dup-new-older-second".to_owned(),
+                    seen_at: None,
+                    dismissed_at: None,
+                    last_seen_in_snapshot_at: t_new,
+                    updated_at: t_old,
+                    hlc: hlc_old.to_owned(),
+                },
+                // 3. Pre-existing duplicate: older (loses) -> newer (wins) -> middle (must NOT
+                //    downgrade the cached in-batch winner).
+                SyncBoardItemStateRecord {
+                    board_id: board_id.clone(),
+                    external_id: "pre-existing".to_owned(),
+                    seen_at: None,
+                    dismissed_at: None,
+                    last_seen_in_snapshot_at: t_old,
+                    updated_at: t_old,
+                    hlc: hlc_old.to_owned(),
+                },
+                SyncBoardItemStateRecord {
+                    board_id: board_id.clone(),
+                    external_id: "pre-existing".to_owned(),
+                    seen_at: Some(t_mid),
+                    dismissed_at: Some(t_new),
+                    last_seen_in_snapshot_at: t_new,
+                    updated_at: t_new,
+                    hlc: hlc_new.to_owned(),
+                },
+                SyncBoardItemStateRecord {
+                    board_id: board_id.clone(),
+                    external_id: "pre-existing".to_owned(),
+                    seen_at: None,
+                    dismissed_at: None,
+                    last_seen_in_snapshot_at: t_mid,
+                    updated_at: t_mid,
+                    hlc: hlc_mid2.to_owned(),
+                },
+                // 4. Expired absent first (dropped) followed by fresh state (inserted).
+                SyncBoardItemStateRecord {
+                    board_id: board_id.clone(),
+                    external_id: "expired-then-fresh".to_owned(),
+                    seen_at: Some(expired_ts),
+                    dismissed_at: Some(expired_ts),
+                    last_seen_in_snapshot_at: expired_ts,
+                    updated_at: expired_ts,
+                    hlc: hlc_new.to_owned(),
+                },
+                SyncBoardItemStateRecord {
+                    board_id: board_id.clone(),
+                    external_id: "expired-then-fresh".to_owned(),
+                    seen_at: Some(t_mid),
+                    dismissed_at: None,
+                    last_seen_in_snapshot_at: t_mid,
+                    updated_at: t_mid,
+                    hlc: hlc_mid.to_owned(),
+                },
+            ],
+            ..PeerSyncRequest::default()
+        };
+
+        let (resp, _) = db.sync().merge_peer_state(&dup_req).await.unwrap();
+        let by_ext: HashMap<&str, &SyncBoardItemStateRecord> =
+            resp.board_item_states.iter().map(|s| (s.external_id.as_str(), s)).collect();
+
+        let dup_new = by_ext["dup-new"];
+        assert_eq!(dup_new.hlc, hlc_new);
+        assert_eq!(dup_new.seen_at, Some(t_old));
+        assert_eq!(dup_new.dismissed_at, Some(t_new));
+        assert_eq!(dup_new.last_seen_in_snapshot_at, t_new);
+
+        let dup_older = by_ext["dup-new-older-second"];
+        assert_eq!(dup_older.hlc, hlc_new);
+        assert_eq!(dup_older.seen_at, Some(t_new));
+        assert_eq!(dup_older.dismissed_at, Some(t_new));
+        assert_eq!(dup_older.last_seen_in_snapshot_at, t_new);
+
+        let pre = by_ext["pre-existing"];
+        assert_eq!(pre.hlc, hlc_new);
+        assert_eq!(pre.seen_at, Some(t_mid));
+        assert_eq!(pre.dismissed_at, Some(t_new));
+        assert_eq!(pre.last_seen_in_snapshot_at, t_new);
+
+        let exp_fresh = by_ext["expired-then-fresh"];
+        assert_eq!(exp_fresh.hlc, hlc_mid);
+        assert_eq!(exp_fresh.seen_at, Some(t_mid));
+        assert_eq!(exp_fresh.dismissed_at, None);
     }
 }
