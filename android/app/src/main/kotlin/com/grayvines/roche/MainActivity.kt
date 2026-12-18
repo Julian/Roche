@@ -39,6 +39,7 @@ import com.grayvines.roche.platform.resolveInitialAlbumLaunchPlan
 import com.grayvines.roche.playback.PodcastPlaybackService
 import com.grayvines.roche.ui.catalog.MusicLaunchEffect
 import com.grayvines.roche.ui.components.LocalThumbnailLoader
+import com.grayvines.roche.ui.player.VideoLaunchEffect
 import com.grayvines.roche.ui.reader.LocalArticleBlockCache
 import com.grayvines.roche.ui.reader.LocalOfflineCacheDir
 import com.grayvines.roche.ui.reader.LocalPdfDocumentStore
@@ -47,7 +48,6 @@ import com.grayvines.roche.ui.shell.MainScreen
 import com.grayvines.roche.ui.shell.MainScreenSlices
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.ShellUiState
-import com.grayvines.roche.ui.shell.VideoLaunchEffect
 import com.grayvines.roche.ui.theme.RocheTheme
 import java.io.File
 import java.io.InputStream
@@ -475,6 +475,7 @@ internal fun MainScreenContentHost(
     val slices = remember(viewModel) { MainScreenSlices.fromViewModel(viewModel) }
     MainScreen(
         slices = slices,
+        onRankAction = viewModel::dispatchRank,
         playerStateFlow = viewModel.playerState,
         castStateFlow = viewModel.castState,
         smartTubeStateFlow = viewModel.smartTubeState,

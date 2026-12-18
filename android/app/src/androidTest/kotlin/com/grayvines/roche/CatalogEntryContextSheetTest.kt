@@ -27,6 +27,7 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
+import com.grayvines.roche.ui.search.SearchUiState
 import com.grayvines.roche.ui.shell.ActiveModalSheet
 import com.grayvines.roche.ui.shell.ListsUiState
 import com.grayvines.roche.ui.shell.MainAction
@@ -34,7 +35,6 @@ import com.grayvines.roche.ui.shell.MainScreen
 import com.grayvines.roche.ui.shell.MainScreenSlices
 import com.grayvines.roche.ui.shell.ModalUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
-import com.grayvines.roche.ui.shell.SearchUiState
 import com.grayvines.roche.ui.shell.StarredUiState
 import com.grayvines.roche.ui.shell.tabBaseBackStack
 import com.grayvines.roche.ui.theme.RocheTheme

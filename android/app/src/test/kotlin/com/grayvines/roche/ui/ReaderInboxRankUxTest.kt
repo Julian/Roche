@@ -18,6 +18,7 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.catalog.creatorFieldLabelForKind
 import com.grayvines.roche.ui.inbox.resolveInboxFormatFilters
 import com.grayvines.roche.ui.reader.shouldRestoreReaderScroll
+import com.grayvines.roche.ui.settings.updateBottomNavSlot
 import com.grayvines.roche.ui.shell.InboxUiState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.QueueUiState
@@ -25,7 +26,6 @@ import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.resolveAddFabAction
 import com.grayvines.roche.ui.shell.resolveNextScopeOrigin
 import com.grayvines.roche.ui.shell.tabBaseBackStack
-import com.grayvines.roche.ui.shell.updateBottomNavSlot
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals

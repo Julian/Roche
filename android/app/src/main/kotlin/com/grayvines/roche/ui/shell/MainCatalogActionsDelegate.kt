@@ -19,8 +19,8 @@ private const val DEFAULT_QUEUE_LABEL = "Queue"
 internal class MainCatalogActionsDelegate(
     private val host: MainViewModel,
     private val rankSessionFeature: RankSessionFeatureModel,
+    private val catalogActionMutex: Mutex = Mutex(),
 ) {
-    private val catalogActionMutex = Mutex()
 
     internal suspend fun execute(action: MainAction.CatalogMutation) {
         if (action is MainAction.RefreshCatalogEntryMetadata) {
@@ -43,19 +43,6 @@ internal class MainCatalogActionsDelegate(
                 performAbandonDraw(action.collectionId, action.notes)
             is MainAction.StartRankingSession ->
                 rankSessionFeature.startSession(action.collectionIdOrSlug, action.focusEntryId)
-            is MainAction.SubmitRankCluster ->
-                rankSessionFeature.submitCluster(action.ordering, action.excludedEntryIds)
-            is MainAction.SetRankClusterSize ->
-                rankSessionFeature.setClusterSize(
-                    action.clusterSize,
-                    action.reloadCluster,
-                    action.manualExcludedIds,
-                )
-            is MainAction.SkipRankCluster ->
-                rankSessionFeature.skipCluster(action.activeEntryIds, action.manualExcludedIds)
-            MainAction.UndoLastRankRound -> rankSessionFeature.undoLastRound()
-            MainAction.FinishRankEarly -> rankSessionFeature.finishEarly()
-            MainAction.KeepRefiningRank -> rankSessionFeature.keepRefining()
             else -> return false
         }
         return true

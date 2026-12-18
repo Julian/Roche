@@ -24,31 +24,36 @@ import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.createManagedPlayerController
 import com.grayvines.roche.playback.smarttube.SmartTubeController
 import com.grayvines.roche.playback.smarttube.SmartTubeUiState
-import com.grayvines.roche.ui.boards.BoardsFeatureModel
-import com.grayvines.roche.ui.boards.BoardsFeatureState
+import com.grayvines.roche.ui.boards.BoardsUiState
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
 import com.grayvines.roche.ui.catalog.CatalogDetailFeatureModel
 import com.grayvines.roche.ui.catalog.CollectionDrawLauncherFeatureModel
 import com.grayvines.roche.ui.catalog.MusicLaunchEffect
 import com.grayvines.roche.ui.diary.DiaryFeatureModel
 import com.grayvines.roche.ui.inbox.InboxFeedsFeatureModel
-import com.grayvines.roche.ui.queue.QueueFeatureModel
+import com.grayvines.roche.ui.player.VideoLaunchEffect
+import com.grayvines.roche.ui.ranking.ActiveRankSessionUiState
+import com.grayvines.roche.ui.ranking.RankSessionAction
 import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureState
+import com.grayvines.roche.ui.reader.ReaderUiState
+import com.grayvines.roche.ui.reader.pickLongerReaderText
 import com.grayvines.roche.ui.search.SearchFeatureModel
 import com.grayvines.roche.ui.search.SearchFeatureState
+import com.grayvines.roche.ui.search.SearchUiState
+import com.grayvines.roche.ui.settings.SettingsUiState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class MainViewModel
 internal constructor(
@@ -58,9 +63,9 @@ internal constructor(
     sharedPlayerController: PodcastPlayerController? = null,
     private val savedStateHandle: SavedStateHandle? = null,
     sharedPlaybackOrchestrator: PodcastPlaybackOrchestrator? = null,
-    private val sliceStopTimeoutMillis: Long = SLICE_STOP_TIMEOUT_MS,
     sharedCastSessionManager: CastSessionManager? = null,
     sharedSmartTubeController: SmartTubeController? = null,
+    sliceStopTimeoutMillis: Long = SLICE_STOP_TIMEOUT_MS,
     initialSavedNavigationState: SavedNavigationUiState? = null,
 ) : ViewModel() {
 
@@ -114,6 +119,8 @@ internal constructor(
             replay = 1,
         )
 
+    private val catalogActionMutex = Mutex()
+
     private val inboxFeedsFeature =
         InboxFeedsFeatureModel(
             scope = viewModelScope,
@@ -149,61 +156,36 @@ internal constructor(
         )
     private val rankSessionFeature =
         RankSessionFeatureModel(
+            scope = viewModelScope,
             catalog = repository.catalog,
             settingsRepository = settingsRepository,
             onShowStatusMessage = ::showStatusMessage,
             onSessionOpened = {
-                updateActiveModal { it.closeCatalogDetail().clearCatalogEntryContext() }
+                updateActiveModal { modal ->
+                    modal.closeCatalogDetail().clearCatalogEntryContext().clearBoardContext()
+                }
             },
+            runSerialized = { block -> catalogActionMutex.withLock { block() } },
         )
+    val rankSessionState: StateFlow<ActiveRankSessionUiState?> = rankSessionFeature.session
     internal val boardsFeature =
-        BoardsFeatureModel(
+        createBoardsFeatureForHost(
+            host = this,
             scope = viewModelScope,
-            boardRepository = repository.boards,
-            catalog = repository.catalog,
-            latestSnapshot = { repository.latestSnapshot },
-            onCloseBoardContext = { bId, extId ->
-                updateActiveModal { it.clearBoardContextIfMatching(bId, extId) }
-            },
-            onCloseDeletedBoardModals = { bId ->
-                updateActiveModal { it.clearForDeletedBoard(bId) }
-            },
-            onCloseAddBoardSheet = { updateActiveModal { it.clearAddBoard() } },
-            onCloseEditBoardSheetIfMatching = { bId ->
-                updateActiveModal { it.clearEditBoardIfMatching(bId) }
-            },
-            onCloseBoardReader = navController::closeBoardReader,
-            onCloseBoardReaderIfBoardMatches = navController::closeBoardReaderIfMatches,
-            onShowStatusMessage = ::showStatusMessage,
-            onShowUndoAction = ::showUndoAction,
+            restoredNavState = restoredNavState,
+            restoredBackStack = restoredBackStack,
             onOpenRankSession = rankSessionFeature::openSession,
-            initialState =
-                restoredNavState?.toInitialBoardsState(restoredBackStack) ?: BoardsFeatureState(),
         )
-    private val queueFeature =
-        QueueFeatureModel(
-            inbox = repository.inbox,
-            audioQueue = repository.audioQueue,
-            playerController = playerController,
-            playbackOrchestrator = playbackOrchestrator,
-            latestEntries = ::latestEntries,
-            onCloseContextSheet = { updateActiveModal { it.clearEntryContext() } },
-            onShowStatusMessage = ::showStatusMessage,
-            onShowUndoAction = ::showUndoAction,
-            onRefreshOfflineSizes = ::refreshOfflineSizes,
-        )
-
-    private val castDelegate =
-        MainCastDelegate(
-            castSessionManager = sharedCastSessionManager,
-            smartTubeController = sharedSmartTubeController,
-            showStatusMessage = ::showStatusMessage,
-            onCloseContextSheet = { updateActiveModal { it.clearEntryContext() } },
-        )
+    private val queueFeature = createQueueFeatureForHost(this)
+    private val settingsFeature = createSettingsFeatureForHost(this)
+    private val antennaPodImport = createAntennaPodCoordinatorForHost(this)
+    private val playbackController = createPlaybackControllerForHost(this)
+    private val castController =
+        createCastControllerForHost(this, sharedCastSessionManager, sharedSmartTubeController)
 
     val musicLaunchEffects: Flow<MusicLaunchEffect> = drawLauncherFeature.musicLaunchEffects
 
-    val videoLaunchEffects: Flow<VideoLaunchEffect> = castDelegate.videoLaunchEffects
+    val videoLaunchEffects: Flow<VideoLaunchEffect> = castController.videoLaunchEffects
 
     private val sliceStore =
         MainUiSliceStore(
@@ -250,8 +232,18 @@ internal constructor(
             searchFeature = searchFeature,
             boardsFeature = boardsFeature,
         )
-    private val syncFeedDelegate = MainSyncFeedDelegate(this)
-    private val catalogActionsDelegate = MainCatalogActionsDelegate(this, rankSessionFeature)
+    private val syncFeedDelegate =
+        MainSyncFeedDelegate(
+            host = this,
+            settingsFeature = settingsFeature,
+            antennaPodImport = antennaPodImport,
+        )
+    private val catalogActionsDelegate =
+        MainCatalogActionsDelegate(
+            host = this,
+            rankSessionFeature = rankSessionFeature,
+            catalogActionMutex = catalogActionMutex,
+        )
 
     init {
         savedStateHandle?.setSavedStateProvider(SAVED_NAV_STATE_KEY) {
@@ -295,7 +287,7 @@ internal constructor(
         restoredNavState?.let(::restoreNavigationSideEffects)
     }
 
-    private fun updateActiveModal(transform: (ActiveModalSheet?) -> ActiveModalSheet?) {
+    internal fun updateActiveModal(transform: (ActiveModalSheet?) -> ActiveModalSheet?) {
         transientState.update { current ->
             val nextModal = transform(current.activeModal)
             if (nextModal !== current.activeModal) {
@@ -337,13 +329,7 @@ internal constructor(
 
     private fun observeRemovedActiveReader() {
         viewModelScope.launch {
-            sharedSnapshotFlow.collect { snapshot ->
-                val openReaderId = navController.current().selectedReaderEntryId
-                if (openReaderId != null && snapshot.entries.none { it.id == openReaderId }) {
-                    readerFeature.pruneMissingReader(openReaderId)
-                    navController.closeReaderIfMatches(openReaderId)
-                }
-            }
+            observeRemovedActiveReaderForHost(sharedSnapshotFlow, this@MainViewModel)
         }
     }
 
@@ -360,7 +346,7 @@ internal constructor(
     }
 
     override fun onCleared() {
-        syncFeedDelegate.cleanupStagedAntennaPodFile()
+        antennaPodImport.cleanupStagedFile()
         searchFeature.cancelSearch()
         drawLauncherFeature.cancelPendingResolve()
         boardsFeature.cancelBoardReaderLoad()
@@ -371,17 +357,7 @@ internal constructor(
     }
 
     private fun observeActiveEpisodeNotes() {
-        viewModelScope.launch {
-            playerController.state
-                .map { it.currentEntryId }
-                .distinctUntilChanged()
-                .collectLatest { entryId ->
-                    if (entryId != null) {
-                        navController.syncFullscreenPlayerEntry(entryId)
-                    }
-                    readerFeature.refreshActiveEpisodeNotes(entryId)
-                }
-        }
+        viewModelScope.launch { observeActiveEpisodeNotesForHost(this@MainViewModel) }
     }
 
     private fun refreshActivePlayerChapters(entryId: String, content: ReaderItemContent) {
@@ -397,8 +373,13 @@ internal constructor(
     fun dispatch(action: MainAction) {
         when (action) {
             is MainAction.Ui -> handleUiAction(action)
+            MainAction.CancelSync -> syncFeedDelegate.cancelForegroundSync()
             is MainAction.Mutation -> handleMutationAction(action)
         }
+    }
+
+    fun dispatchRank(action: RankSessionAction) {
+        rankSessionFeature.dispatch(action)
     }
 
     private fun handleUiAction(action: MainAction.Ui) {
@@ -412,7 +393,7 @@ internal constructor(
             val existing = peekLatestEntries().firstOrNull { it.id == action.entryId }
             if (existing?.contentType == ContentType.AUDIO) {
                 viewModelScope.launch {
-                    inboxReaderDelegate.performPlayAudioEntry(
+                    playbackController.playAudioEntry(
                         entryId = action.entryId,
                         openFullscreen = true,
                     )
@@ -422,18 +403,18 @@ internal constructor(
         }
         val previousTab = navController.current().activeTab
         applyFeatureUiTransitions(action)
+        val prevModal = transientState.value.activeModal
+        transientState.update { reduceUiAction(it, action, currentTab = previousTab) }
         dispatchNavigationTransition(
             action = action,
             navController = navController,
             activeAudioEntryId = playerController.state.value.currentEntryId,
         )
-        val prevModal = transientState.value.activeModal
-        transientState.update { reduceUiAction(it, action, currentTab = previousTab) }
         if (
             prevModal is ActiveModalSheet.AntennaPodImport &&
                 transientState.value.activeModal !is ActiveModalSheet.AntennaPodImport
         ) {
-            syncFeedDelegate.cleanupStagedAntennaPodFile()
+            antennaPodImport.cleanupStagedFile()
         }
         handleUiSideEffects(action)
     }
@@ -444,7 +425,6 @@ internal constructor(
             boardsFeature = boardsFeature,
             readerFeature = readerFeature,
             searchFeature = searchFeature,
-            rankSessionFeature = rankSessionFeature,
             catalogCollectionFeature = catalogCollectionFeature,
         )
     }
@@ -501,18 +481,6 @@ internal constructor(
         }
     }
 
-    private fun hasRestoredSelection(
-        restored: SavedNavigationUiState,
-        stack: List<RocheNavKey>,
-    ): Boolean =
-        listOfNotNull(
-                stack.selectedReaderEntryId,
-                stack.selectedFeedId,
-                restored.selectedBoardId,
-                stack.selectedBoardReader?.boardId,
-            )
-            .isNotEmpty()
-
     private suspend fun reconcileRestoredSelection(restored: SavedNavigationUiState) {
         val missing = findMissingRestoredSelection(restored, sharedSnapshotFlow.first())
         navController.pruneMissing(missing.readerId, missing.feedId, missing.boardReaderId)
@@ -555,11 +523,15 @@ internal constructor(
 
     private suspend fun executeMutation(action: MainAction.Mutation) {
         when (action) {
-            is MainAction.InboxReaderMutation -> inboxReaderDelegate.execute(action)
-            is MainAction.SyncFeedMutation -> syncFeedDelegate.execute(action)
+            is MainAction.PlaybackMutation -> playbackController.execute(action)
+            is MainAction.EntryMutation -> inboxReaderDelegate.executeEntryMutation(action)
+            is MainAction.QueueFeedAudioMutation ->
+                inboxReaderDelegate.executeQueueFeedAudioMutation(action)
+            is MainAction.SettingsServerAction -> settingsFeature.execute(action)
+            is MainAction.FeedSyncAction -> syncFeedDelegate.execute(action)
             is MainAction.CatalogMutation -> catalogActionsDelegate.execute(action)
             is MainAction.BoardMutation -> boardsFeature.execute(action)
-            is MainAction.CastMutation -> castDelegate.execute(action)
+            is MainAction.CastMutation -> castController.execute(action)
         }
     }
 
@@ -575,28 +547,7 @@ internal constructor(
             ?: sharedSnapshotFlow.replayCache.lastOrNull()?.entries.orEmpty()
 
     internal suspend fun cleanupRemovedEntries(removedIds: Set<String>) {
-        if (removedIds.isEmpty()) return
-        val currentQueue = repository.audioQueue.getQueueEntryIds()
-        if (currentQueue.any { it in removedIds }) {
-            for (removedId in removedIds) {
-                if (removedId in currentQueue) {
-                    repository.audioQueue.remove(removedId)
-                }
-            }
-            playbackOrchestrator.syncActivePlayerQueueState(playerController)
-        }
-        val clearingActivePlayer = playerController.state.value.currentEntryId in removedIds
-        if (clearingActivePlayer) {
-            playerController.stopAndClear()
-        }
-        readerFeature.clearRemovedEntries(removedIds)
-        navController.clearRemovedEntries(removedIds, clearingActivePlayer)
-        transientState.update { current ->
-            current.copy(
-                activeModal =
-                    current.activeModal.clearForRemovedEntries(removedIds, clearingActivePlayer)
-            )
-        }
+        cleanupRemovedEntriesForHost(this, removedIds)
     }
 
     internal suspend fun exportOpmlXml(): Result<String> = repository.feeds.exportOpml()
@@ -606,21 +557,21 @@ internal constructor(
     }
 
     internal fun showStatusMessage(message: String) {
-        transientState.update {
-            it.copy(
+        transientState.update { current ->
+            current.copy(
                 undoEvent = null,
                 statusBanner = message,
-                messageSequence = it.messageSequence + 1,
+                messageSequence = current.messageSequence + 1,
             )
         }
     }
 
     internal fun showUndoAction(event: UndoActionEvent) {
-        transientState.update {
-            it.copy(
+        transientState.update { current ->
+            current.copy(
                 undoEvent = event,
                 statusBanner = null,
-                messageSequence = it.messageSequence + 1,
+                messageSequence = current.messageSequence + 1,
             )
         }
     }

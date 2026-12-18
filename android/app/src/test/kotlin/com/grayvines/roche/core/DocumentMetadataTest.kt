@@ -156,8 +156,7 @@ class DocumentMetadataTest {
             assembleValidPdf(
                 objects =
                     listOf(
-                        1 to
-                            "<< /Type /Catalog /Pages 2 0 R >>".toByteArray(Charsets.ISO_8859_1),
+                        1 to "<< /Type /Catalog /Pages 2 0 R >>".toByteArray(Charsets.ISO_8859_1),
                         2 to
                             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
                                 .toByteArray(Charsets.ISO_8859_1),
@@ -181,8 +180,7 @@ class DocumentMetadataTest {
             assembleValidPdf(
                 objects =
                     listOf(
-                        1 to
-                            "<< /Type /Catalog /Pages 2 0 R >>".toByteArray(Charsets.ISO_8859_1),
+                        1 to "<< /Type /Catalog /Pages 2 0 R >>".toByteArray(Charsets.ISO_8859_1),
                         2 to
                             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
                                 .toByteArray(Charsets.ISO_8859_1),
@@ -324,7 +322,12 @@ class DocumentMetadataTest {
         }
         val size = (objects.maxOfOrNull { it.first } ?: 0) + 1
         val xrefPos = out.size()
-        val xref = StringBuilder("xref\n0 $size\n0000000000 65535 f \n")
+        val xref =
+            StringBuilder().apply {
+                appendLine("xref")
+                appendLine("0 $size")
+                appendLine("0000000000 65535 f ")
+            }
         for (objNum in 1 until size) {
             val off = offsets[objNum]
             if (off != null) {
@@ -334,8 +337,11 @@ class DocumentMetadataTest {
             }
         }
         val infoRef = if (infoObj != null) " /Info $infoObj 0 R" else ""
-        xref.append("trailer\n<< /Size $size /Root $rootObj 0 R$infoRef >>\n")
-        xref.append("startxref\n$xrefPos\n%%EOF\n")
+        xref.appendLine("trailer")
+        xref.appendLine("<< /Size $size /Root $rootObj 0 R$infoRef >>")
+        xref.appendLine("startxref")
+        xref.appendLine(xrefPos)
+        xref.appendLine("%%EOF")
         out.write(xref.toString().toByteArray(Charsets.ISO_8859_1))
         return out.toByteArray()
     }

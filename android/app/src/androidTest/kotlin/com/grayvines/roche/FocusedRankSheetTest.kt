@@ -20,9 +20,9 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.grayvines.roche.ranking.RankClusterCandidate
 import com.grayvines.roche.ui.ranking.ActiveClusterRankBody
+import com.grayvines.roche.ui.ranking.ActiveRankSessionUiState
 import com.grayvines.roche.ui.ranking.FocusedRankBottomSheet
-import com.grayvines.roche.ui.shell.ActiveRankSessionUiState
-import com.grayvines.roche.ui.shell.MainAction
+import com.grayvines.roche.ui.ranking.RankSessionAction
 import com.grayvines.roche.ui.theme.RocheTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -97,7 +97,7 @@ class FocusedRankSheetTest {
                 FocusedRankBottomSheet(
                     session = session,
                     onAction = { action ->
-                        if (action is MainAction.SubmitRankCluster) {
+                        if (action is RankSessionAction.SubmitCluster) {
                             submittedOrderings.add(action.ordering)
                         }
                     },
@@ -148,7 +148,7 @@ class FocusedRankSheetTest {
                     ActiveClusterRankBody(
                         session = session,
                         onAction = { action ->
-                            if (action is MainAction.SubmitRankCluster) {
+                            if (action is RankSessionAction.SubmitCluster) {
                                 submittedOrderings.add(action.ordering)
                             }
                         },
@@ -286,19 +286,19 @@ class FocusedRankSheetTest {
 
     private fun handleTestRankAction(
         current: ActiveRankSessionUiState,
-        action: MainAction,
+        action: RankSessionAction,
         skippedCluster: List<RankClusterCandidate>,
         submittedOrderings: MutableList<List<List<String>>>,
     ): ActiveRankSessionUiState =
         when (action) {
-            is MainAction.SubmitRankCluster -> {
+            is RankSessionAction.SubmitCluster -> {
                 submittedOrderings.add(action.ordering)
                 current
             }
-            MainAction.DismissRankInlineNotice -> {
+            RankSessionAction.DismissInlineNotice -> {
                 current.copy(inlineNotice = null)
             }
-            is MainAction.SkipRankCluster -> {
+            is RankSessionAction.SkipCluster -> {
                 if (current.skipCount == 0) {
                     current.copy(cluster = skippedCluster, skipCount = 1, inlineNotice = null)
                 } else {

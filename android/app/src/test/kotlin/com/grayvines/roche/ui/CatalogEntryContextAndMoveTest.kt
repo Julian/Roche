@@ -454,11 +454,9 @@ class CatalogEntryContextAndMoveTest {
         viewModel.modalState.first { it.activeModal.catalogEntryContextTarget?.entry?.id == id1 }
 
         viewModel.dispatch(MainAction.StartRankingSession(listId, id1))
-        val rankedState =
-            viewModel.modalState.first {
-                it.rankSession != null && it.activeModal.catalogEntryContextTarget == null
-            }
-        assertEquals(id1, rankedState.rankSession?.focusEntryId)
+        val rankedSession = viewModel.rankSessionState.first { it != null }
+        viewModel.modalState.first { it.activeModal.catalogEntryContextTarget == null }
+        assertEquals(id1, rankedSession?.focusEntryId)
     }
 
     private suspend fun upsertBook(id: String, title: String): String =

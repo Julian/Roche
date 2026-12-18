@@ -36,7 +36,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -54,6 +56,8 @@ import com.grayvines.roche.core.isLoopbackHost
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.settings.normalizeServerUrl
+import com.grayvines.roche.data.sync.SyncPhase
+import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.model.isCrossPeerRescueError
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
@@ -62,9 +66,12 @@ import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSecureOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.SettingsSyncProgressCard
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
+import com.grayvines.roche.ui.components.formatSyncHeadline
+import com.grayvines.roche.ui.components.formatSyncHealthHubSubtitle
+import com.grayvines.roche.ui.components.syncProgressAccentColor
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.SettingsUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
 import com.grayvines.roche.ui.theme.findActivity
@@ -361,7 +368,7 @@ internal fun ServerPageScrollBody(
                 serverUrl = serverUrl,
                 pairingCode = pairingCode,
                 revealPairingCode = revealPairingCode,
-                isSyncing = state.isSyncing,
+                isSyncing = state.isSyncing || state.syncProgress.isActive,
                 onPairingCodeChange = onPairingCodeChange,
                 onToggleRevealPairingCode = onToggleRevealPairingCode,
                 onAction = onAction,
@@ -443,6 +450,7 @@ internal fun PeerMeshStatusCard(
                 PeerMeshLocalHeaderRow(
                     deviceName = state.settings.deviceName,
                     tierLabel = tierLabel,
+                    pollEnabled = !state.isSyncing && !state.syncProgress.isActive,
                     onPollOnDevice = { onAction(MainAction.PollFeedsOnDeviceNow) },
                 )
                 Text(
@@ -477,6 +485,7 @@ internal fun PeerMeshLocalHeaderRow(
     deviceName: String,
     tierLabel: String,
     onPollOnDevice: () -> Unit,
+    pollEnabled: Boolean = true,
 ) {
     val colors = LocalRocheColors.current
     Row(
@@ -500,6 +509,7 @@ internal fun PeerMeshLocalHeaderRow(
         }
         HeaderActionButton(
             label = "Poll On-Device",
+            enabled = pollEnabled,
             onClick = onPollOnDevice,
             modifier = Modifier.testTag("poll_feeds_on_device_btn"),
         )
@@ -588,21 +598,21 @@ internal fun ServerConnectionStatusCard(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ServerStatusHeaderRow(dotColor = health.dotColor, statusText = health.statusTitle)
+                ServerStatusHeaderRow(
+                    dotColor = health.dotColor,
+                    statusText = health.statusTitle,
+                    announceChanges = state.syncProgress.isActive,
+                )
                 Text(
                     text = serverUrl.ifBlank { "No server URL configured" },
                     color = colors.textMuted,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.5.sp,
                 )
-                val syncError = state.syncStatus.lastError?.takeIf { it.isNotBlank() }
-                if (isConfigured && syncError != null) {
-                    ServerSyncErrorDetailText(
-                        error = syncError,
-                        isAuthError = state.syncStatus.isAuthError,
-                    )
-                }
+                ServerConnectionStatusDetails(state = state, isConfigured = isConfigured)
                 ServerConnectionActionRow(
+                    isSyncing = state.isSyncing,
+                    syncProgress = state.syncProgress,
                     onSyncNow = onSyncNow,
                     onAction = onAction,
                     onHideKeyboard = onHideKeyboard,
@@ -621,6 +631,18 @@ internal fun ServerConnectionStatusCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ServerConnectionStatusDetails(state: SettingsUiState, isConfigured: Boolean) {
+    if (state.syncProgress.isActive) {
+        SettingsSyncProgressCard(progress = state.syncProgress)
+        return
+    }
+    val syncError = state.syncStatus.lastError?.takeIf { it.isNotBlank() }
+    if (isConfigured && syncError != null) {
+        ServerSyncErrorDetailText(error = syncError, isAuthError = state.syncStatus.isAuthError)
     }
 }
 
@@ -648,6 +670,9 @@ internal fun resolveSyncHealthPresentation(
     colors: RocheColors,
     now: Instant = Instant.now(),
 ): SyncHealthPresentation {
+    if (state.syncProgress.isActive) {
+        return resolveActiveSyncHealthPresentation(state.syncProgress, colors)
+    }
     val syncStatus = state.syncStatus
     val isOffline = state.localNetworkTier == NetworkTier.OFFLINE
     val lastSyncedLabel = syncStatus.lastSyncedAtIso?.let { formatRelativeSyncTime(it, now) }
@@ -706,6 +731,16 @@ internal fun resolveSyncHealthPresentation(
 internal fun formatRelativeSyncTime(isoTimestamp: String, now: Instant = Instant.now()): String =
     formatRelativeTimeAgo(isoTimestamp = isoTimestamp, fallback = "recently", now = now)
 
+private fun resolveActiveSyncHealthPresentation(
+    progress: SyncProgressState,
+    colors: RocheColors,
+): SyncHealthPresentation =
+    SyncHealthPresentation(
+        dotColor = syncProgressAccentColor(progress.phase, colors),
+        statusTitle = formatSyncHeadline(progress),
+        hubSubtitle = formatSyncHealthHubSubtitle(progress),
+    )
+
 private fun buildSyncedHubSubtitle(relativeLabel: String, peerCount: Int): String =
     if (peerCount > 0) {
         val peerNoun = if (peerCount == 1) "peer" else "peers"
@@ -723,8 +758,15 @@ private fun formatActivePeersSummary(peerCount: Int): String {
 private fun ServerStatusHeaderRow(
     dotColor: Color,
     statusText: String,
+    announceChanges: Boolean = false,
 ) {
     val colors = LocalRocheColors.current
+    val textModifier =
+        if (announceChanges) {
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+        } else {
+            Modifier
+        }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -735,31 +777,72 @@ private fun ServerStatusHeaderRow(
             color = colors.textPrimary,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
+            modifier = textModifier,
         )
     }
 }
 
+internal data class SettingsSyncButtonState(
+    val label: String,
+    val enabled: Boolean,
+    val isCancelAction: Boolean,
+)
+
+internal fun resolveSettingsSyncButtonState(
+    isSyncing: Boolean,
+    syncProgress: SyncProgressState,
+    idleLabel: String,
+    cancelLabel: String,
+): SettingsSyncButtonState =
+    when {
+        syncProgress.isActive && syncProgress.phase == SyncPhase.CANCELLING ->
+            SettingsSyncButtonState(label = "Stopping…", enabled = false, isCancelAction = true)
+        syncProgress.isActive && syncProgress.canCancel ->
+            SettingsSyncButtonState(label = cancelLabel, enabled = true, isCancelAction = true)
+        syncProgress.isActive || isSyncing ->
+            SettingsSyncButtonState(label = "Syncing…", enabled = false, isCancelAction = false)
+        else -> SettingsSyncButtonState(label = idleLabel, enabled = true, isCancelAction = false)
+    }
+
 @Composable
 private fun ServerConnectionActionRow(
+    isSyncing: Boolean,
+    syncProgress: SyncProgressState,
     onSyncNow: () -> Unit,
     onAction: (MainAction) -> Unit,
     onHideKeyboard: () -> Unit,
 ) {
+    val isBusy = isSyncing || syncProgress.isActive
+    val syncButton =
+        resolveSettingsSyncButtonState(
+            isSyncing = isSyncing,
+            syncProgress = syncProgress,
+            idleLabel = "Sync Now",
+            cancelLabel = "Cancel Sync",
+        )
+    val syncButtonTag =
+        if (syncButton.isCancelAction) "settings_cancel_sync_btn" else "settings_sync_now_btn"
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         HeaderActionButton(
-            label = "Sync Now",
-            style = RocheButtonStyle.PRIMARY,
+            label = syncButton.label,
+            style = if (isBusy) RocheButtonStyle.SECONDARY else RocheButtonStyle.PRIMARY,
+            enabled = syncButton.enabled,
             onClick = {
                 onHideKeyboard()
-                onSyncNow()
+                if (syncButton.isCancelAction) {
+                    onAction(MainAction.CancelSync)
+                } else {
+                    onSyncNow()
+                }
             },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).testTag(syncButtonTag),
         )
         HeaderActionButton(
             label = "Discover on Tailnet",
+            enabled = !isBusy,
             onClick = {
                 onHideKeyboard()
                 onAction(MainAction.DiscoverServer)

@@ -21,7 +21,6 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.inferContentType
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
-import com.grayvines.roche.ui.shell.BoardsUiState
 import com.grayvines.roche.ui.shell.ModalUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
 import java.time.Instant

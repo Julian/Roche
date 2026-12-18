@@ -1,18 +1,14 @@
 package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.data.ArchiveStateSnapshot
-import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.DEFAULT_BOARD_POLL_INTERVAL_MINUTES
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.DiaryKindFilter
 import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
-import com.grayvines.roche.data.catalog.ProvisionalFocusRank
-import com.grayvines.roche.data.catalog.RankSettlementSummary
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
-import com.grayvines.roche.data.matchesSearchQuery
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.BoardAdapterType
@@ -32,16 +28,10 @@ import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.SleepTimerMode
-import com.grayvines.roche.ranking.EpRankingEngine
-import com.grayvines.roche.ranking.RankClusterCandidate
-import com.grayvines.roche.ui.boards.BoardReaderUiState
 import com.grayvines.roche.ui.boards.BoardStreamFilter
-import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
-import com.grayvines.roche.ui.reader.ReaderFeatureState
-import com.grayvines.roche.ui.search.SearchFeatureState
+import com.grayvines.roche.ui.settings.ConfigSaveFeedback
 import java.io.File
-import kotlinx.serialization.Serializable
 
 sealed interface InProgressItem {
     val entryId: String
@@ -76,42 +66,6 @@ data class DrawNoteDialogState(
     val collectionId: String,
     val mode: DrawNoteDialogMode,
 )
-
-data class RankRoundUndoStep(
-    val comparisonId: String,
-    val previousRoundIndex: Int,
-    val previousCluster: List<RankClusterCandidate>,
-    val previousJudgedClusters: List<Set<String>>,
-    val previousExcludedOpponents: Set<String> = emptySet(),
-    val previousTargetClusterSize: Int = EpRankingEngine.MAX_K_DEFAULT,
-    val previousLoadedMaxK: Int = EpRankingEngine.MAX_K_DEFAULT,
-)
-
-data class ActiveRankSessionUiState(
-    val collectionIdOrSlug: String,
-    val collectionTitle: String,
-    val scopeCollectionId: String? = null,
-    val focusEntryId: String? = null,
-    val roundIndex: Int = 0,
-    val roundCap: Int = MAX_FOCUSED_RANK_ROUNDS,
-    val skipCount: Int = 0,
-    val targetClusterSize: Int = EpRankingEngine.MAX_K_DEFAULT,
-    val loadedMaxK: Int = targetClusterSize,
-    val collectionMemberCount: Int = EpRankingEngine.MAX_K_DEFAULT,
-    val cluster: List<RankClusterCandidate> = emptyList(),
-    val judgedClusters: List<Set<String>> = emptyList(),
-    val skippedOpponents: Set<String> = emptySet(),
-    val skippedClusters: List<Set<String>> = emptyList(),
-    val excludedOpponents: Set<String> = emptySet(),
-    val history: List<RankRoundUndoStep> = emptyList(),
-    val settlement: RankSettlementSummary? = null,
-    val provisionalRank: ProvisionalFocusRank? = null,
-    val inlineNotice: String? = null,
-    val inlineNoticeSequence: Long = 0L,
-)
-
-internal fun ActiveRankSessionUiState.maxSelectableClusterSize(): Int =
-    collectionMemberCount.coerceAtLeast(cluster.size).coerceAtMost(EpRankingEngine.MAX_K_DEFAULT)
 
 sealed interface UndoActionKind {
     data class RestoreEntryArchive(
@@ -182,11 +136,6 @@ data class UndoActionEvent(
             }
 }
 
-enum class ConfigSaveFeedback {
-    SHOW_BANNER,
-    SILENT,
-}
-
 internal enum class SyncErrorPolicy {
     SHOW_BANNER,
     SILENT,
@@ -207,17 +156,13 @@ sealed interface MainAction {
 
     sealed interface Mutation : MainAction
 
-    sealed interface InboxReaderMutation : Mutation
+    sealed interface EntryMutation : Mutation
 
-    sealed interface EntryMutation : InboxReaderMutation
+    sealed interface PlaybackMutation : Mutation
 
-    sealed interface PlaybackMutation : InboxReaderMutation
+    sealed interface QueueFeedAudioMutation : Mutation
 
-    sealed interface QueueFeedAudioMutation : InboxReaderMutation
-
-    sealed interface SyncFeedMutation : Mutation
-
-    sealed interface FeedSyncAction : SyncFeedMutation
+    sealed interface FeedSyncAction : Mutation
 
     sealed interface FeedManagementAction : FeedSyncAction
 
@@ -225,7 +170,7 @@ sealed interface MainAction {
 
     sealed interface SyncTriggerAction : FeedSyncAction
 
-    sealed interface SettingsServerAction : SyncFeedMutation
+    sealed interface SettingsServerAction : Mutation
 
     sealed interface CatalogMutation : Mutation
 
@@ -460,6 +405,8 @@ sealed interface MainAction {
 
     data object StartupSyncIfConfigured : SyncTriggerAction
 
+    data object CancelSync : SyncTriggerAction
+
     data class SetThemeMode(val mode: ThemeMode) : SettingsServerAction
 
     data class SetHeadlineFont(val font: HeadlineFont) : SettingsServerAction
@@ -561,10 +508,6 @@ sealed interface MainAction {
 
     data object CloseDrawNoteDialog : CatalogUi
 
-    data object CloseRankSession : CatalogUi
-
-    data object DismissRankInlineNotice : CatalogUi
-
     data class SetCollectionGeneratorEnabled(
         val collectionIdOrSlug: String,
         val enabled: Boolean,
@@ -584,28 +527,6 @@ sealed interface MainAction {
         val collectionIdOrSlug: String,
         val focusEntryId: String? = null,
     ) : CatalogMutation
-
-    data class SubmitRankCluster(
-        val ordering: List<List<String>>,
-        val excludedEntryIds: Set<String> = emptySet(),
-    ) : CatalogMutation
-
-    data class SetRankClusterSize(
-        val clusterSize: Int,
-        val reloadCluster: Boolean = false,
-        val manualExcludedIds: Set<String> = emptySet(),
-    ) : CatalogMutation
-
-    data class SkipRankCluster(
-        val activeEntryIds: List<String> = emptyList(),
-        val manualExcludedIds: Set<String> = emptySet(),
-    ) : CatalogMutation
-
-    data object UndoLastRankRound : CatalogMutation
-
-    data object FinishRankEarly : CatalogMutation
-
-    data object KeepRefiningRank : CatalogMutation
 
     data class UpdateConsumptionLog(
         val logId: String,
@@ -895,140 +816,6 @@ internal data class TransientUiState(
         get() = activeModal.catalogEntryContextEntryId
 }
 
-internal data class MissingRestoredSelection(
-    val readerId: String?,
-    val feedId: String?,
-    val boardId: String?,
-    val boardReaderId: String?,
-)
-
-@Serializable
-internal data class SavedNavigationUiState(
-    val backStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
-    val activeFilter: InboxFilter = InboxFilter.UNREAD,
-    val activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
-    val searchQuery: String = "",
-    val selectedCatalogCollectionId: String? = null,
-    val selectedWantCollectionId: String? = null,
-    val selectedBoardId: String? = null,
-    val boardStreamFilter: BoardStreamFilter = BoardStreamFilter.ACTIVE,
-)
-
-internal fun SavedNavigationUiState.resolveInitialBackStack(): List<RocheNavKey> =
-    normalizeRocheBackStack(backStack.filterNot { it is RocheNavKey.FullscreenPlayer })
-
-internal fun toSavedNavigationUiState(
-    navBackStack: List<RocheNavKey>,
-    local: TransientUiState,
-    search: SearchFeatureState = SearchFeatureState(),
-    boards: BoardsFeatureState = BoardsFeatureState(),
-): SavedNavigationUiState =
-    SavedNavigationUiState(
-        backStack =
-            normalizeRocheBackStack(navBackStack.filterNot { it is RocheNavKey.FullscreenPlayer }),
-        activeFilter = local.activeFilter,
-        activeFormatFilter = local.activeFormatFilter,
-        searchQuery = search.searchQuery,
-        selectedCatalogCollectionId = local.selectedCatalogCollectionId,
-        selectedWantCollectionId = local.selectedWantCollectionId,
-        selectedBoardId = boards.selectedBoardId,
-        boardStreamFilter = boards.streamFilter,
-    )
-
-internal fun SavedNavigationUiState.toInitialTransientUiState(
-    localNetworkTier: NetworkTier
-): TransientUiState =
-    TransientUiState(
-        activeFilter = activeFilter,
-        activeFormatFilter = activeFormatFilter,
-        selectedCatalogCollectionId = selectedCatalogCollectionId,
-        selectedWantCollectionId = selectedWantCollectionId,
-        localNetworkTier = localNetworkTier,
-    )
-
-internal fun SavedNavigationUiState.toInitialSearchState(
-    stack: List<RocheNavKey> = resolveInitialBackStack()
-): SearchFeatureState =
-    SearchFeatureState(isSearchOpen = stack.isSearchOpen, searchQuery = searchQuery)
-
-internal fun SavedNavigationUiState.toInitialReaderState(
-    stack: List<RocheNavKey> = resolveInitialBackStack()
-): ReaderFeatureState {
-    val readerId = stack.selectedReaderEntryId
-    return ReaderFeatureState(
-        selectedReaderEntryId = readerId,
-        hydratingEntryIds = setOfNotNull(readerId),
-    )
-}
-
-internal fun SavedNavigationUiState.toInitialBoardsState(
-    stack: List<RocheNavKey> = resolveInitialBackStack()
-): BoardsFeatureState {
-    val boardReader = stack.selectedBoardReader
-    return BoardsFeatureState(
-        selectedBoardId = selectedBoardId,
-        streamFilter = boardStreamFilter,
-        selectedReaderBoardId = boardReader?.boardId,
-        selectedReaderExternalId = boardReader?.externalId,
-        readerState =
-            boardReader?.let { key ->
-                BoardReaderUiState(
-                    boardId = key.boardId,
-                    externalId = key.externalId,
-                    isLoading = true,
-                )
-            },
-    )
-}
-
-internal fun InboxEntry.mergeReaderContent(full: ReaderItemContent?): InboxEntry {
-    if (full == null) return this
-    val mergedHtml = pickLongerReaderText(full.contentHtml, contentHtml)
-    val mergedText = pickLongerReaderText(full.contentText, contentText)
-    return if (mergedHtml != contentHtml || mergedText != contentText) {
-        copy(
-            contentHtml = mergedHtml,
-            contentText = mergedText,
-        )
-    } else {
-        this
-    }
-}
-
-internal fun pickLongerReaderText(first: String?, second: String?): String? {
-    val a = first?.takeIf { it.isNotBlank() }
-    val b = second?.takeIf { it.isNotBlank() }
-    return when {
-        a == null -> b
-        b == null -> a
-        a.length >= b.length -> a
-        else -> b
-    }
-}
-
-internal fun updateBottomNavSlot(
-    current: List<AppTab>,
-    slotIndex: Int,
-    newTab: AppTab,
-): List<AppTab> {
-    val baseline = AppTab.normalizeBottomTabs(current)
-    if (newTab !in AppTab.bottomTabCandidates || slotIndex !in baseline.indices) {
-        return baseline
-    }
-    val normalized = baseline.toMutableList()
-    val existingIndex = normalized.indexOf(newTab)
-    val oldTab = normalized[slotIndex]
-    normalized[slotIndex] = newTab
-    if (existingIndex != -1 && existingIndex != slotIndex) {
-        normalized[existingIndex] = oldTab
-    }
-    return if (AppTab.hasSettingsAccessTab(normalized)) {
-        AppTab.normalizeBottomTabs(normalized)
-    } else {
-        baseline
-    }
-}
-
 internal fun applyOptimisticFavorites(
     entries: List<InboxEntry>,
     optimisticFavorites: Map<String, Boolean>,
@@ -1045,36 +832,6 @@ internal fun applyOptimisticFavorites(
         }
     }
     return if (anyChanged) mapped else entries
-}
-
-internal fun resolveMergedSearchResults(
-    entries: List<InboxEntry>,
-    normalizedQuery: String,
-    deepSearchQuery: String,
-    deepSearchResults: List<InboxEntry>,
-): List<InboxEntry> {
-    if (normalizedQuery.isBlank()) return entries
-    val deepById =
-        if (deepSearchQuery == normalizedQuery && deepSearchResults.isNotEmpty()) {
-            deepSearchResults.associateBy { it.id }
-        } else {
-            emptyMap()
-        }
-    if (deepById.isEmpty()) {
-        return entries.filter { entry -> matchesSearchQuery(entry, normalizedQuery) }
-    }
-    return entries.mapNotNull { entry ->
-        val deepMatch = deepById[entry.id]
-        when {
-            deepMatch != null ->
-                entry.copy(
-                    contentText = deepMatch.contentText ?: entry.contentText,
-                    contentHtml = deepMatch.contentHtml ?: entry.contentHtml,
-                )
-            matchesSearchQuery(entry, normalizedQuery) -> entry
-            else -> null
-        }
-    }
 }
 
 internal fun computeQueueEntries(
@@ -1110,4 +867,3 @@ internal fun computeOfflineEntries(allEntries: List<InboxEntry>): List<InboxEntr
 internal fun entryCountNoun(count: Int): String = if (count == 1) "entry" else "entries"
 
 internal const val SNACKBAR_TITLE_LIMIT = 36
-internal const val MAX_FOCUSED_RANK_ROUNDS = 5

@@ -7,12 +7,22 @@ import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.playback.cast.CastSessionManager
+import com.grayvines.roche.playback.smarttube.SmartTubeController
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
+import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
-import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
+import com.grayvines.roche.ui.player.CastFeatureController
+import com.grayvines.roche.ui.player.PlaybackFeatureController
+import com.grayvines.roche.ui.player.PlaybackHostCallbacks
+import com.grayvines.roche.ui.queue.QueueFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.search.SearchFeatureModel
+import com.grayvines.roche.ui.settings.AntennaPodImportCoordinator
+import com.grayvines.roche.ui.settings.SettingsFeatureModel
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -70,7 +80,6 @@ internal fun dispatchFeatureUiTransition(
     boardsFeature: BoardsFeatureModel,
     readerFeature: ReaderFeatureModel,
     searchFeature: SearchFeatureModel,
-    rankSessionFeature: RankSessionFeatureModel,
     catalogCollectionFeature: CatalogCollectionFeatureModel,
 ) {
     when (action) {
@@ -82,8 +91,6 @@ internal fun dispatchFeatureUiTransition(
             applySearchQueryTransition(action.query, searchFeature, catalogCollectionFeature)
         is MainAction.OpenReader -> openInboxReader(action.entryId, readerFeature, boardsFeature)
         MainAction.CloseReader -> readerFeature.closeReader()
-        MainAction.CloseRankSession -> rankSessionFeature.closeSession()
-        MainAction.DismissRankInlineNotice -> rankSessionFeature.dismissInlineNotice()
         is MainAction.SelectTab,
         is MainAction.OpenSettingsSubpage,
         is MainAction.FilterByTag,
@@ -208,4 +215,160 @@ internal fun findMissingRestoredSelection(
                 snapshot.boards.none { it.id == targetBoardId }
             },
     )
+}
+
+internal fun createBoardsFeatureForHost(
+    host: MainViewModel,
+    scope: CoroutineScope,
+    restoredNavState: SavedNavigationUiState?,
+    restoredBackStack: List<RocheNavKey>,
+    onOpenRankSession: suspend (String, String) -> Boolean,
+): BoardsFeatureModel =
+    BoardsFeatureModel(
+        scope = scope,
+        boardRepository = host.repository.boards,
+        catalog = host.repository.catalog,
+        latestSnapshot = { host.repository.latestSnapshot },
+        onCloseBoardContext = { bId, extId ->
+            host.updateActiveModal { it.clearBoardContextIfMatching(bId, extId) }
+        },
+        onCloseDeletedBoardModals = { bId ->
+            host.updateActiveModal { it.clearForDeletedBoard(bId) }
+        },
+        onCloseAddBoardSheet = { host.updateActiveModal { it.clearAddBoard() } },
+        onCloseEditBoardSheetIfMatching = { bId ->
+            host.updateActiveModal { it.clearEditBoardIfMatching(bId) }
+        },
+        onCloseBoardReader = host.navController::closeBoardReader,
+        onCloseBoardReaderIfBoardMatches = host.navController::closeBoardReaderIfMatches,
+        onShowStatusMessage = host::showStatusMessage,
+        onShowUndoAction = host::showUndoAction,
+        onOpenRankSession = onOpenRankSession,
+        initialState =
+            restoredNavState?.toInitialBoardsState(restoredBackStack) ?: BoardsFeatureState(),
+    )
+
+internal fun createSettingsFeatureForHost(host: MainViewModel): SettingsFeatureModel =
+    SettingsFeatureModel(
+        settingsRepository = host.settingsRepository,
+        syncManager = host.repository.sync,
+        onRefreshLocalNetworkTier = host::refreshLocalNetworkTier,
+        onShowStatusMessage = host::showStatusMessage,
+        onShowUndoAction = host::showUndoAction,
+    )
+
+internal fun createAntennaPodCoordinatorForHost(host: MainViewModel): AntennaPodImportCoordinator =
+    AntennaPodImportCoordinator(
+        feedsRepository = host.repository.feeds,
+        currentActiveModal = { host.currentTransientState().activeModal },
+        updateActiveModal = host::updateActiveModal,
+        tryAcquireSyncLock = host::tryAcquireSyncLock,
+        releaseSyncLock = { host.updateTransient { it.copy(isSyncing = false) } },
+        onShowStatusMessage = host::showStatusMessage,
+    )
+
+internal fun createPlaybackControllerForHost(host: MainViewModel): PlaybackFeatureController =
+    PlaybackFeatureController(
+        playerController = host.playerController,
+        playbackOrchestrator = host.playbackOrchestrator,
+        settingsRepository = host.settingsRepository,
+        feedsRepository = host.repository.feeds,
+        callbacks =
+            PlaybackHostCallbacks(
+                onOpenFullscreenPlayer = host.navController::openFullscreenPlayer,
+                onCloseFullscreenPlayer = host.navController::closeFullscreenPlayer,
+                onClearAllModals = { host.updateActiveModal { null } },
+                onClearEntryContextModal = { host.updateActiveModal { it.clearEntryContext() } },
+                onClearPlayerModals = { host.updateActiveModal { it.clearIfPlayerSheet() } },
+                onCloseReaderForPlayback = { entryId ->
+                    host.readerFeature.closeReaderKeepingNotesFor(entryId)
+                    host.boardsFeature.cancelBoardReaderLoad()
+                    host.boardsFeature.clearBoardReaderState()
+                },
+                onShowStatusMessage = host::showStatusMessage,
+            ),
+    )
+
+internal fun createQueueFeatureForHost(host: MainViewModel): QueueFeatureModel =
+    QueueFeatureModel(
+        inbox = host.repository.inbox,
+        audioQueue = host.repository.audioQueue,
+        playerController = host.playerController,
+        playbackOrchestrator = host.playbackOrchestrator,
+        latestEntries = host::latestEntries,
+        onCloseContextSheet = { host.updateActiveModal { it.clearEntryContext() } },
+        onShowStatusMessage = host::showStatusMessage,
+        onShowUndoAction = host::showUndoAction,
+        onRefreshOfflineSizes = host::refreshOfflineSizes,
+    )
+
+internal fun createCastControllerForHost(
+    host: MainViewModel,
+    castSessionManager: CastSessionManager?,
+    smartTubeController: SmartTubeController?,
+): CastFeatureController =
+    CastFeatureController(
+        castSessionManager = castSessionManager,
+        smartTubeController = smartTubeController,
+        showStatusMessage = host::showStatusMessage,
+        onCloseContextSheet = { host.updateActiveModal { it.clearEntryContext() } },
+    )
+
+internal fun hasRestoredSelection(
+    restored: SavedNavigationUiState,
+    stack: List<RocheNavKey>,
+): Boolean =
+    listOfNotNull(
+            stack.selectedReaderEntryId,
+            stack.selectedFeedId,
+            restored.selectedBoardId,
+            stack.selectedBoardReader?.boardId,
+        )
+        .isNotEmpty()
+
+internal suspend fun observeRemovedActiveReaderForHost(
+    snapshotFlow: Flow<RepositorySnapshot>,
+    host: MainViewModel,
+) {
+    snapshotFlow.collect { snapshot ->
+        val openReaderId = host.navController.current().selectedReaderEntryId
+        if (openReaderId != null && snapshot.entries.none { it.id == openReaderId }) {
+            host.readerFeature.pruneMissingReader(openReaderId)
+            host.navController.closeReaderIfMatches(openReaderId)
+        }
+    }
+}
+
+internal suspend fun observeActiveEpisodeNotesForHost(host: MainViewModel) {
+    host.playerController.state
+        .map { it.currentEntryId }
+        .distinctUntilChanged()
+        .collectLatest { entryId ->
+            if (entryId != null) {
+                host.navController.syncFullscreenPlayerEntry(entryId)
+            }
+            host.readerFeature.refreshActiveEpisodeNotes(entryId)
+        }
+}
+
+internal suspend fun cleanupRemovedEntriesForHost(host: MainViewModel, removedIds: Set<String>) {
+    if (removedIds.isEmpty()) return
+    val currentQueue = host.repository.audioQueue.getQueueEntryIds()
+    if (currentQueue.any { it in removedIds }) {
+        for (removedId in removedIds) {
+            if (removedId in currentQueue) {
+                host.repository.audioQueue.remove(removedId)
+            }
+        }
+        host.playbackOrchestrator.syncActivePlayerQueueState(host.playerController)
+    }
+    val clearingActivePlayer = host.playerController.state.value.currentEntryId in removedIds
+    if (clearingActivePlayer) {
+        host.playerController.stopAndClear()
+    }
+    host.readerFeature.clearRemovedEntries(removedIds)
+    host.navController.clearRemovedEntries(removedIds, clearingActivePlayer)
+    host.updateActiveModal { modal ->
+        modal.clearForRemovedEntries(removedIds, clearingActivePlayer)
+    }
 }

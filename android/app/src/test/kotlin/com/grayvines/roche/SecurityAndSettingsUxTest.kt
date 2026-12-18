@@ -38,7 +38,7 @@ import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.playback.isSafeAudioPlaybackSource
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ui.reader.isTrackingPixelSize
-import com.grayvines.roche.ui.shell.resolveNextBearerToken
+import com.grayvines.roche.ui.settings.resolveNextBearerToken
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException

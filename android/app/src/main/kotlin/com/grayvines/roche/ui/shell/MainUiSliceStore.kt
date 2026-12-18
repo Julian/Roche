@@ -8,6 +8,7 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
+import com.grayvines.roche.ui.boards.BoardsUiState
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
 import com.grayvines.roche.ui.catalog.CatalogDetailFeatureModel
 import com.grayvines.roche.ui.catalog.CatalogProjections
@@ -24,8 +25,10 @@ import com.grayvines.roche.ui.inbox.buildFeedProjections
 import com.grayvines.roche.ui.inbox.buildInboxScopeBuckets
 import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
+import com.grayvines.roche.ui.reader.ReaderUiState
 import com.grayvines.roche.ui.search.SearchFeatureModel
-import java.util.concurrent.atomic.AtomicInteger
+import com.grayvines.roche.ui.search.SearchUiState
+import com.grayvines.roche.ui.settings.SettingsUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -37,12 +40,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingCommand
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.shareIn
@@ -69,11 +69,23 @@ internal data class MainUiSliceDeps(
     val stopTimeoutMillis: Long = SLICE_STOP_TIMEOUT_MS,
 ) {
     val settingsForUi: Flow<Settings> =
-        settingsRepository.settings
-            .onStart { emit(settingsRepository.latestSettings ?: Settings()) }
+        settingsRepository.settings.onStart { emit(currentRawSettings()) }.distinctUntilChanged()
+
+    val redactedSettingsForUi: Flow<Settings> =
+        settingsForUi.map { it.redactedForUi() }.distinctUntilChanged()
+
+    val liveSnapshotForUi: Flow<RepositorySnapshot?> =
+        sharedSnapshotFlow
+            .map<RepositorySnapshot, RepositorySnapshot?> { it }
+            .onStart { emit(currentLiveSnapshot()) }
             .distinctUntilChanged()
 
-    fun latestSettings(): Settings? = settingsRepository.latestSettings
+    fun currentRawSettings(): Settings = settingsRepository.latestSettings ?: Settings()
+
+    fun currentRedactedSettings(): Settings = currentRawSettings().redactedForUi()
+
+    fun currentLiveSnapshot(): RepositorySnapshot? =
+        latestSnapshot() ?: sharedSnapshotFlow.replayCache.lastOrNull()
 }
 
 internal data class CoreEntriesDerived(
@@ -90,6 +102,12 @@ internal data class CoreEntriesDerived(
     val inProgressItems: List<InProgressItem>,
 )
 
+internal data class CoreEntriesEnvelope(
+    val core: CoreEntriesDerived?,
+    val activeFilter: InboxFilter,
+    val activeFormatFilter: InboxFormatFilter,
+)
+
 internal data class CoreEntriesInput(
     val snapshot: RepositorySnapshot,
     val optimisticFavorites: Map<String, Boolean>,
@@ -99,8 +117,8 @@ internal data class CoreEntriesInput(
 )
 
 internal class CoreEntriesSource(
-    val flow: SharedFlow<CoreEntriesDerived>,
-    val current: () -> CoreEntriesDerived?,
+    val flow: SharedFlow<CoreEntriesEnvelope>,
+    val current: () -> CoreEntriesEnvelope,
 )
 
 internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
@@ -108,26 +126,31 @@ internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
 
     @Volatile private var latestCore: CoreEntriesDerived? = computeInitialCore()
 
-    private val redactedSettingsFlow: Flow<Settings> =
-        deps.settingsForUi.map { it.redactedForUi() }.distinctUntilChanged()
-
-    private val liveSnapshotFlow: Flow<RepositorySnapshot> =
-        deps.sharedSnapshotFlow.onStart {
-            if (deps.sharedSnapshotFlow.replayCache.isEmpty()) {
-                deps.latestSnapshot()?.let { emit(it) }
-            }
-        }
-
-    private val coreEntriesFlow: SharedFlow<CoreEntriesDerived> =
+    private val coreEntriesFlow: SharedFlow<CoreEntriesEnvelope> =
         combine(
-                liveSnapshotFlow,
+                deps.liveSnapshotForUi,
                 deps.transientState
                     .map { Triple(it.optimisticFavorites, it.activeFilter, it.activeFormatFilter) }
                     .distinctUntilChanged(),
-            ) { snapshot, _ ->
-                buildCoreEntriesInput(snapshot)
+            ) { snapshot, (optimisticFavorites, activeFilter, activeFormatFilter) ->
+                val core = snapshot?.let { snap ->
+                    updateCoreEntries(
+                        CoreEntriesInput(
+                            snapshot = snap,
+                            optimisticFavorites = optimisticFavorites,
+                            activeFilter = activeFilter,
+                            activeFormatFilter = activeFormatFilter,
+                            queueItemIds = snap.audioQueueEntryIds,
+                        )
+                    )
+                }
+                CoreEntriesEnvelope(
+                    core = core,
+                    activeFilter = activeFilter,
+                    activeFormatFilter = activeFormatFilter,
+                )
             }
-            .map(::updateCoreEntries)
+            .distinctUntilChanged()
             .shareIn(
                 scope = deps.scope,
                 started =
@@ -139,35 +162,25 @@ internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
             )
 
     private val coreEntries =
-        CoreEntriesSource(flow = coreEntriesFlow, current = ::currentCoreEntries)
+        CoreEntriesSource(flow = coreEntriesFlow, current = ::currentCoreEnvelope)
 
-    val shellState: StateFlow<ShellUiState> = buildShellStateFlow(deps, redactedSettingsFlow)
-    val homeState: StateFlow<HomeUiState> =
-        buildHomeStateFlow(deps, coreEntries, redactedSettingsFlow)
-    val inboxState: StateFlow<InboxUiState> =
-        buildInboxStateFlow(deps, coreEntries, redactedSettingsFlow)
-    val boardsState: StateFlow<BoardsUiState> = buildBoardsStateFlow(deps, redactedSettingsFlow)
-    val listsState: StateFlow<ListsUiState> =
-        buildListsStateFlow(deps, coreEntries, redactedSettingsFlow)
-    val diaryState: StateFlow<DiaryScreenUiState> =
-        buildDiaryStateFlow(deps, coreEntries, redactedSettingsFlow)
-    val queueState: StateFlow<QueueUiState> =
-        buildQueueStateFlow(deps, coreEntries, redactedSettingsFlow)
-    val starredState: StateFlow<StarredUiState> =
-        buildStarredStateFlow(deps, coreEntries, redactedSettingsFlow)
-    val feedsState: StateFlow<FeedsUiState> =
-        buildFeedsStateFlow(deps, coreEntries, redactedSettingsFlow)
-    val offlineState: StateFlow<OfflineUiState> =
-        buildOfflineStateFlow(deps, coreEntries, redactedSettingsFlow)
-    val readerState: StateFlow<ReaderUiState> =
-        buildReaderStateFlow(deps, coreEntries, redactedSettingsFlow)
-    val searchState: StateFlow<SearchUiState> =
-        buildSearchStateFlow(deps, coreEntries, redactedSettingsFlow)
+    val shellState: StateFlow<ShellUiState> = buildShellStateFlow(deps)
+    val homeState: StateFlow<HomeUiState> = buildHomeStateFlow(deps, coreEntries)
+    val inboxState: StateFlow<InboxUiState> = buildInboxStateFlow(deps, coreEntries)
+    val boardsState: StateFlow<BoardsUiState> = buildBoardsStateFlow(deps)
+    val listsState: StateFlow<ListsUiState> = buildListsStateFlow(deps, coreEntries)
+    val diaryState: StateFlow<DiaryScreenUiState> = buildDiaryStateFlow(deps, coreEntries)
+    val queueState: StateFlow<QueueUiState> = buildQueueStateFlow(deps, coreEntries)
+    val starredState: StateFlow<StarredUiState> = buildStarredStateFlow(deps, coreEntries)
+    val feedsState: StateFlow<FeedsUiState> = buildFeedsStateFlow(deps, coreEntries)
+    val offlineState: StateFlow<OfflineUiState> = buildOfflineStateFlow(deps, coreEntries)
+    val readerState: StateFlow<ReaderUiState> = buildReaderStateFlow(deps, coreEntries)
+    val searchState: StateFlow<SearchUiState> = buildSearchStateFlow(deps, coreEntries)
     val settingsState: StateFlow<SettingsUiState> = buildSettingsStateFlow(deps)
     val modalState: StateFlow<ModalUiState> = buildModalStateFlow(deps, coreEntries)
 
     private fun computeInitialCore(): CoreEntriesDerived? {
-        val snapshot = deps.latestSnapshot() ?: return null
+        val snapshot = deps.currentLiveSnapshot() ?: return null
         return reduceCoreEntries(prev = null, input = buildCoreEntriesInput(snapshot))
     }
 
@@ -195,20 +208,34 @@ internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
             next
         }
 
-    internal fun currentCoreEntries(): CoreEntriesDerived? =
-        synchronized(coreLock) {
-            val cached = coreEntriesFlow.replayCache.lastOrNull() ?: latestCore
-            val snapshot =
-                deps.latestSnapshot()
-                    ?: deps.sharedSnapshotFlow.replayCache.lastOrNull()
-                    ?: cached?.snapshot
-                    ?: return null
-            val input = buildCoreEntriesInput(snapshot)
-            if (cached != null && cached.matchesInput(input)) {
-                return cached
+    internal fun currentCoreEnvelope(): CoreEntriesEnvelope {
+        val local = deps.transientState.value
+        val core =
+            synchronized(coreLock) {
+                val cached = coreEntriesFlow.replayCache.lastOrNull()?.core ?: latestCore
+                val snapshot = deps.currentLiveSnapshot() ?: cached?.snapshot
+                snapshot?.let { liveSnapshot ->
+                    val input =
+                        CoreEntriesInput(
+                            snapshot = liveSnapshot,
+                            optimisticFavorites = local.optimisticFavorites,
+                            activeFilter = local.activeFilter,
+                            activeFormatFilter = local.activeFormatFilter,
+                            queueItemIds = liveSnapshot.audioQueueEntryIds,
+                        )
+                    if (cached != null && cached.matchesInput(input)) {
+                        cached
+                    } else {
+                        reduceCoreEntries(prev = cached, input = input).also { latestCore = it }
+                    }
+                }
             }
-            reduceCoreEntries(prev = cached, input = input).also { latestCore = it }
-        }
+        return CoreEntriesEnvelope(
+            core = core,
+            activeFilter = local.activeFilter,
+            activeFormatFilter = local.activeFormatFilter,
+        )
+    }
 }
 
 internal fun CoreEntriesDerived.matchesInput(input: CoreEntriesInput): Boolean =
@@ -285,32 +312,6 @@ private class RefreshingSliceStateFlow<T>(
             state.value
         }
     }
-}
-
-internal fun mergeStateTriggers(vararg flows: Flow<*>): Flow<Unit> =
-    mergeStateTriggers(flows.asList())
-
-internal fun mergeStateTriggers(flows: List<Flow<*>>): Flow<Unit> {
-    if (flows.isEmpty()) return flowOf(Unit)
-    return channelFlow {
-        val pendingInitial = AtomicInteger(flows.size)
-        for (flow in flows) {
-            launch {
-                var sawInitial = false
-                flow.collect {
-                    if (!sawInitial) {
-                        sawInitial = true
-                        if (pendingInitial.decrementAndGet() == 0) {
-                            send(Unit)
-                        }
-                    } else if (pendingInitial.get() == 0) {
-                        send(Unit)
-                    }
-                }
-            }
-        }
-    }
-        .conflate()
 }
 
 internal fun reduceCoreEntries(

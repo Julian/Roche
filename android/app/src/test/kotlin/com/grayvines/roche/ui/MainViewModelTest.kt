@@ -57,6 +57,10 @@ import com.grayvines.roche.ui.feeds.FeedSortOrder
 import com.grayvines.roche.ui.feeds.FeedStatusFilter
 import com.grayvines.roche.ui.feeds.FeedTypeFilter
 import com.grayvines.roche.ui.feeds.filterAndSortFeeds
+import com.grayvines.roche.ui.ranking.RankSessionAction
+import com.grayvines.roche.ui.reader.resolveActivePlayerEntry
+import com.grayvines.roche.ui.reader.resolveActivePlayerFeed
+import com.grayvines.roche.ui.reader.resolveNextQueuedAudioEntry
 import com.grayvines.roche.ui.settings.buildPeerMeshHealthSummary
 import com.grayvines.roche.ui.shell.AddSheetMode
 import com.grayvines.roche.ui.shell.MainAction
@@ -64,8 +68,6 @@ import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.addUrlOrFeed
 import com.grayvines.roche.ui.shell.entryContextId
 import com.grayvines.roche.ui.shell.feedContextId
-import com.grayvines.roche.ui.shell.resolveActivePlayerEntry
-import com.grayvines.roche.ui.shell.resolveActivePlayerFeed
 import com.grayvines.roche.ui.shell.resolveNextQueuedAudioEntry
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -2030,20 +2032,18 @@ class MainViewModelTest {
 
                 // Finishing #2 item opens FocusedRankSession comparing #1 and #2, then settles!
                 viewModel.dispatch(MainAction.ConfirmFinishDraw(listId, "Even better"))
-                viewModel.modalState.first {
-                    it.rankSession != null && it.rankSession.cluster.size == 2
-                }
-                viewModel.dispatch(
-                    MainAction.SubmitRankCluster(
+                viewModel.rankSessionState.first { it != null && it.cluster.size == 2 }
+                viewModel.dispatchRank(
+                    RankSessionAction.SubmitCluster(
                         listOf(listOf(secondAlbumId), listOf(firstAlbumId))
                     )
                 )
-                val settled = viewModel.modalState.first { it.rankSession?.settlement != null }
-                assertEquals(1, settled.rankSession?.settlement?.rank)
-                assertEquals(2, settled.rankSession?.settlement?.totalCount)
+                val settled = viewModel.rankSessionState.first { it?.settlement != null }
+                assertEquals(1, settled?.settlement?.rank)
+                assertEquals(2, settled?.settlement?.totalCount)
 
                 // Abandoning #3 completes the pool cleanly
-                viewModel.dispatch(MainAction.CloseRankSession)
+                viewModel.dispatchRank(RankSessionAction.Close)
                 viewModel.dispatch(MainAction.ConfirmAbandonDraw(listId, "Not for me"))
                 val finishedPool =
                     viewModel.homeState.first {
@@ -2106,14 +2106,12 @@ class MainViewModelTest {
                 }
                 viewModel.dispatch(MainAction.StartRankingSession("want:movie"))
                 val wantRankState =
-                    viewModel.modalState.first {
-                        it.rankSession != null && it.rankSession.cluster.size == 2
-                    }
+                    viewModel.rankSessionState.first { it != null && it.cluster.size == 2 }
                 // Priority ranking MUST be scoped to the Want collection (not global null)
-                assertNotNull(wantRankState.rankSession?.scopeCollectionId)
+                assertNotNull(wantRankState?.scopeCollectionId)
 
                 // Verify tie-grouping & display rank helpers
-                val cands = wantRankState.rankSession!!.cluster
+                val cands = wantRankState!!.cluster
                 val tiedBoard = RankBoardState.fromCandidates(cands, setOf(cands[1].entryId))
                 val tiedGroups = tiedBoard.toOrderingGroups()
                 assertEquals(1, tiedGroups.size)
@@ -2123,7 +2121,7 @@ class MainViewModelTest {
                     tiedBoard.displayRanks(),
                 )
 
-                viewModel.dispatch(MainAction.CloseRankSession)
+                viewModel.dispatchRank(RankSessionAction.Close)
 
                 // CompleteWantEntry(rankImmediately = true) must open global quality rank
                 // (scopeCollectionId == null)
@@ -2132,12 +2130,12 @@ class MainViewModelTest {
                     MainAction.CompleteWantEntry(entryId = stalkerId, rankImmediately = true)
                 )
                 val qualityRankState =
-                    viewModel.modalState.first {
-                        it.rankSession != null && it.rankSession.focusEntryId == stalkerId
+                    viewModel.rankSessionState.first {
+                        it != null && it.focusEntryId == stalkerId
                     }
-                assertNull(qualityRankState.rankSession?.scopeCollectionId)
-                assertEquals("movies", qualityRankState.rankSession?.collectionIdOrSlug)
-                viewModel.dispatch(MainAction.CloseRankSession)
+                assertNull(qualityRankState?.scopeCollectionId)
+                assertEquals("movies", qualityRankState?.collectionIdOrSlug)
+                viewModel.dispatchRank(RankSessionAction.Close)
 
                 // Create custom manual list and log+add directly into it
                 viewModel.dispatch(MainAction.CreateCustomCatalogList("Tarkovsky Essentials"))

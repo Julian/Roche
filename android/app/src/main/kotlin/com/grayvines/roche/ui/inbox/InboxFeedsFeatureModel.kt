@@ -6,6 +6,7 @@ import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.SyncManager
 import com.grayvines.roche.data.SyncStatusState
 import com.grayvines.roche.data.matchesInboxFilter
+import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
@@ -70,6 +71,8 @@ internal class InboxFeedsFeatureModel(
     val syncStatus: StateFlow<SyncStatusState> = sync.syncStatus
 
     val isSyncActive: StateFlow<Boolean> = sync.isSyncActive
+
+    val syncProgress: StateFlow<SyncProgressState> = sync.syncProgress
 
     val inFlightOfflineEntryIds: StateFlow<Set<String>> = inbox.inFlightOfflineEntryIds
 

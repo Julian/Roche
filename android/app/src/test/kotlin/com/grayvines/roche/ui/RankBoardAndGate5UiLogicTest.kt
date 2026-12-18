@@ -32,6 +32,7 @@ import com.grayvines.roche.ranking.RankClusterCandidate
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.extractPlainTextHeadings
 import com.grayvines.roche.ui.reader.orderedHeadingBlockIndices
+import com.grayvines.roche.ui.search.resolveMergedSearchResults
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScrollStateHolder
 import com.grayvines.roche.ui.shell.MainViewModel
@@ -42,7 +43,6 @@ import com.grayvines.roche.ui.shell.SavedScrollStateSnapshot
 import com.grayvines.roche.ui.shell.entriesForScope
 import com.grayvines.roche.ui.shell.listsDetailScrollKey
 import com.grayvines.roche.ui.shell.popActionForTopKey
-import com.grayvines.roche.ui.shell.resolveMergedSearchResults
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -372,7 +372,7 @@ class RankBoardAndGate5UiLogicTest {
                 viewModel.shellState.first {
                     it.statusBanner?.contains("rank #1") == true
                 }
-            assertNull(viewModel.modalState.value.rankSession)
+            assertNull(viewModel.rankSessionState.value)
             assertTrue(state.statusBanner!!.contains("log at least 2 items to compare"))
             shellJob.cancel()
             modalJob.cancel()
