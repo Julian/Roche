@@ -100,19 +100,30 @@ class ReaderHtmlMathAndSnippetTest {
     }
 
     @Test
-    fun `normalizeTitleForComparison and duplicate heading removal strip inline tags and math`() {
-        assertEquals(
-            normalizeTitleForComparison("Review of <i>Nature</i>"),
-            normalizeTitleForComparison("Review of Nature"),
-        )
-        assertEquals(
-            normalizeTitleForComparison("H<sub>2</sub>O"),
-            normalizeTitleForComparison("H2O"),
-        )
-        assertEquals(
-            normalizeTitleForComparison("""On ${'$'}o(n \log n)${'$'}"""),
-            normalizeTitleForComparison("On o(n log n)"),
-        )
+    fun `duplicate heading removal strips inline tags and math`() {
+        val blocksPlainMatchItalic =
+            parseHtmlArticleBlocks(
+                rawHtml = "<h1>Review of Nature</h1><p>Body paragraph.</p>",
+                articleTitle = "Review of <i>Nature</i>",
+            )
+        assertEquals(1, blocksPlainMatchItalic.size)
+        assertTrue(blocksPlainMatchItalic.single() is ArticleBlock.Paragraph)
+
+        val blocksPlainMatchSub =
+            parseHtmlArticleBlocks(
+                rawHtml = "<h1>H2O</h1><p>Water details.</p>",
+                articleTitle = "H<sub>2</sub>O",
+            )
+        assertEquals(1, blocksPlainMatchSub.size)
+        assertTrue(blocksPlainMatchSub.single() is ArticleBlock.Paragraph)
+
+        val blocksPlainMatchMath =
+            parseHtmlArticleBlocks(
+                rawHtml = "<h1>On o(n log n)</h1><p>Proof.</p>",
+                articleTitle = """On ${'$'}o(n \log n)${'$'}""",
+            )
+        assertEquals(1, blocksPlainMatchMath.size)
+        assertTrue(blocksPlainMatchMath.single() is ArticleBlock.Paragraph)
 
         val blocksItalic =
             parseHtmlArticleBlocks(

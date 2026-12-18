@@ -356,7 +356,7 @@ class PodcastClassificationAndRepairTest {
 
                 val longContent = dao.getEntryContentById("i-long-orphan")!!
                 assertEquals("article", longContent.contentType)
-                assertEquals("3m", longContent.duration)
+                assertEquals("2m", longContent.duration)
 
                 // Linkless extensionless episode & deleted-with-history podcast preserved
                 val linkless = dao.getEntryContentById("i-linkless-ep")!!

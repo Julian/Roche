@@ -172,6 +172,69 @@ class CatalogRankingMathTest {
         assertBandParity(allZeroEntryBands, allZeroStubBands)
     }
 
+    @Test
+    fun `tie breaking strips inline math and HTML tags identically for sorting and band splits`() {
+        val pairs =
+            listOf(
+                "z" to "<i>Zebra</i>",
+                "b" to "Banana",
+                "a" to "<i>Aardvark</i>",
+                "w" to "H<sub>2</sub>O",
+            )
+        val entries = pairs.map { (id, title) -> entry(id, title) }
+        val stubs = pairs.map { (id, title) -> ComparedMemberStub(id, EntryKind.BOOK, title) }
+        val scores = pairs.associate { (id, _) ->
+            id to EpRankingEngine.Score(mean = 0.0, variance = 0.5)
+        }
+
+        assertEquals(
+            listOf("a", "b", "w", "z"),
+            sortEntriesByScoreAndTitle(entries, scores).map { it.id },
+        )
+        val entryBands = splitComparedBands(entries, scores, hasUncomparedEntries = true)
+        val stubBands = splitComparedStubBands(stubs, scores, hasUncomparedEntries = true)
+        assertEquals(listOf("a", "b", "w", "z"), entryBands.bandZeroCompared.map { it.id })
+        assertBandParity(entryBands, stubBands)
+    }
+
+    @Test
+    fun `duplicate IDs, non-finite scores, and missing scores preserve every distinct element`() {
+        val dupEntries = listOf(entry("dup", "<i>Zeta</i>"), entry("dup", "Alpha"))
+        val sortedDups = sortEntriesByScoreAndTitle(dupEntries, emptyMap())
+        assertEquals(listOf("Alpha", "<i>Zeta</i>"), sortedDups.map { it.title })
+
+        val dupBands = splitComparedBands(dupEntries, emptyMap(), hasUncomparedEntries = true)
+        assertEquals(listOf("Alpha", "<i>Zeta</i>"), dupBands.bandZeroCompared.map { it.title })
+        assertTrue(dupBands.bandAbove.isEmpty())
+        assertTrue(dupBands.bandBelow.isEmpty())
+
+        val edgeEntries =
+            listOf(
+                entry("neg-inf", "NegInf"),
+                entry("neg-zero", "NegZero"),
+                entry("missing", "Missing"),
+                entry("pos-inf", "PosInf"),
+                entry("nan-item", "NaN"),
+            )
+        val edgeScores =
+            mapOf(
+                "neg-inf" to EpRankingEngine.Score(mean = Double.NEGATIVE_INFINITY, variance = 0.5),
+                "neg-zero" to EpRankingEngine.Score(mean = -0.0, variance = 0.5),
+                "pos-inf" to EpRankingEngine.Score(mean = Double.POSITIVE_INFINITY, variance = 0.5),
+                "nan-item" to EpRankingEngine.Score(mean = Double.NaN, variance = 0.5),
+            )
+        val edgeBands = splitComparedBands(edgeEntries, edgeScores, hasUncomparedEntries = true)
+        assertEquals(listOf("neg-inf"), edgeBands.bandBelow.map { it.id })
+        assertEquals(listOf("missing", "neg-zero"), edgeBands.bandZeroCompared.map { it.id })
+        assertEquals(2, edgeBands.bandAbove.size)
+        assertEquals(
+            edgeEntries.map { it.id }.toSet(),
+            (edgeBands.bandAbove + edgeBands.bandZeroCompared + edgeBands.bandBelow)
+                .map { it.id }
+                .toSet(),
+        )
+    }
+
     private fun assertBandParity(entryBands: ComparedBands, stubBands: ComparedStubBands) {
         assertEquals(entryBands.bandAbove.map { it.id }, stubBands.bandAbove.map { it.id })
         assertEquals(

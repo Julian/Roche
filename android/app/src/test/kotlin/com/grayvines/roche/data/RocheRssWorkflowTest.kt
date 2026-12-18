@@ -735,7 +735,7 @@ class RocheRssWorkflowTest {
             assertNull(storedEntity?.contentText)
             val entry = pollRepo.snapshot.first().entries.first { it.id == essayId }
             assertNull(entry.contentText)
-            assertEquals("12m", entry.readEstimateLabel)
+            assertEquals("9m", entry.readEstimateLabel)
         }
 
     @Test

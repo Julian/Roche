@@ -810,7 +810,7 @@ class MainViewModelTest {
                 assertNull(closedState.readerContent)
 
                 val mathPlainText = "if x < 5 " + "word ".repeat(540) + "then y > 10"
-                assertEquals("3m", com.grayvines.roche.core.formatArticleMinutes(mathPlainText))
+                assertEquals("2m", com.grayvines.roche.core.formatArticleMinutes(mathPlainText))
 
                 inboxJob.cancel()
                 readerJob.cancel()

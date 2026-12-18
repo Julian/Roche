@@ -133,6 +133,81 @@ class SmartTubeLoungeParserTest {
     }
 
     @Test
+    fun `lounge parsers enforce shared control-char, utf8 framing, and playback bounds guards`() {
+        assertNull(
+            SmartTubeLoungeParser.parseGetScreenResponse(
+                """{"screen":{"screenId":"scr\r\n1","loungeToken":"tok-1"}}"""
+            )
+        )
+        val oversized = "a".repeat(2049)
+        assertNull(
+            SmartTubeLoungeParser.parseGetScreenResponse(
+                """{"screen":{"screenId":"scr-1","loungeToken":"$oversized"}}"""
+            )
+        )
+
+        val emojiChunk =
+            """[[0,["nowPlaying",{"videoId":"dQw4w9WgXcQ","title":"🎵 [日本語] \"🎬\"","currentTime":"18","duration":"120","state":"1"}]]]"""
+        val charFramed = "${emojiChunk.codePointCount(0, emojiChunk.length)}\n$emojiChunk\n"
+        val parsedEmoji = SmartTubeLoungeParser.parseLoungeBindChunks(charFramed)
+        assertEquals("dQw4w9WgXcQ", parsedEmoji.videoId)
+        assertEquals(18.0, parsedEmoji.currentTimeSec)
+        assertEquals(SmartTubePlayerStatus.PLAYING, parsedEmoji.playerStatus)
+
+        val badChunk =
+            """[[0,["c","SID\r\nBAD","",8]],[1,["S","GS\u0000BAD"]],[2,["nowPlaying",{"videoId":"bad id!","currentTime":"-5","duration":"2000000","state":"1"}]]]"""
+        val parsedBad = SmartTubeLoungeParser.parseLoungeBindChunks(badChunk)
+        assertNull(parsedBad.sid)
+        assertNull(parsedBad.gSessionId)
+        assertNull(parsedBad.videoId)
+        assertEquals(0.0, parsedBad.currentTimeSec)
+        assertEquals(1_000_000.0, parsedBad.durationSec)
+
+        // Trailing empty / idle onStateChange after nowPlaying: {} preserves playbackCleared.
+        val clearedWire =
+            listOf(
+                    """[[0,["nowPlaying",{}]]]""",
+                    """[[1,["onStateChange",{}]]]""",
+                    """[[2,["onStateChange",{"state":"0"}]]]""",
+                )
+                .joinToString("\n") { "${it.length}\n$it" }
+        val clearedState = SmartTubeLoungeParser.parseLoungeBindChunks(clearedWire)
+        assertTrue(clearedState.playbackCleared)
+        assertEquals(SmartTubePlayerStatus.IDLE, clearedState.playerStatus)
+    }
+
+    @Test
+    fun `parsed lounge models redact secrets in toString`() {
+        val screen =
+            requireNotNull(
+                SmartTubeLoungeParser.parseGetScreenResponse(
+                    """{"screen":{"screenId":"scr-1","loungeToken":"tok-secret-screen","name":"TV"}}""",
+                    nowMs = 1_000L,
+                )
+            )
+        val refresh =
+            requireNotNull(
+                SmartTubeLoungeParser.parseLoungeTokenBatchResponse(
+                    """{"screens":[{"screenId":"scr-1","loungeToken":"tok-secret-refresh"}]}""",
+                    expectedScreenId = "scr-1",
+                    nowMs = 1_000L,
+                )
+            )
+        val bindState =
+            SmartTubeLoungeParser.parseLoungeBindChunks(
+                """[[0,["c","SID-SECRET-1","",8]],[1,["S","GSID-SECRET-2"]]]"""
+            )
+
+        assertFalse(screen.toString().contains("tok-secret-screen"))
+        assertTrue(screen.toString().contains("<redacted>"))
+        assertFalse(refresh.toString().contains("tok-secret-refresh"))
+        assertTrue(refresh.toString().contains("<redacted>"))
+        assertFalse(bindState.toString().contains("SID-SECRET-1"))
+        assertFalse(bindState.toString().contains("GSID-SECRET-2"))
+        assertTrue(bindState.toString().contains("<redacted>"))
+    }
+
+    @Test
     fun `PairedSmartTubeDevice toString redacts loungeToken`() {
         val device =
             PairedSmartTubeDevice(

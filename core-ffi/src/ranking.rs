@@ -5,10 +5,11 @@
 use std::collections::HashMap;
 
 use roche_core::ranking::{
-    ClusterSelectOptions, EpComponent, RankBoard, RankBoardRow, RankDropZone, Score,
-    SelectedCluster, extract_ep_components, infer_scores, rescale_to_quantiles,
-    rescale_to_quantiles_with_uncompared, select_cluster_with_seed, solve_ep_component, tier_label,
-    validate_ordering,
+    ClusterSelectOptions, EpComponent, RankBoard, RankBoardRow, RankDropZone, RankableItemRef,
+    Score, SelectedCluster, SplitBandIndices, extract_ep_components, infer_scores,
+    rescale_to_quantiles, rescale_to_quantiles_with_uncompared, select_cluster_with_seed,
+    solve_ep_component, sort_item_indices_by_score_and_title, split_compared_band_indices,
+    tier_label, validate_ordering,
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -189,6 +190,21 @@ pub fn ranking_select_cluster_prioritized(
 
 #[uniffi::export]
 #[must_use]
+pub fn ranking_sort_item_indices_by_score_and_title(items: Vec<RankableItemRef>) -> Vec<u32> {
+    sort_item_indices_by_score_and_title(&items)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn ranking_split_compared_band_indices(
+    items: Vec<RankableItemRef>,
+    has_uncompared: bool,
+) -> SplitBandIndices {
+    split_compared_band_indices(&items, has_uncompared)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn rank_board_rows(buckets: Vec<Vec<String>>) -> Vec<FfiRankBoardRow> {
     RankBoard::from_buckets(buckets).flat_rows().into_iter().map(FfiRankBoardRow::from).collect()
 }
@@ -323,5 +339,17 @@ mod tests {
         assert_eq!(rows[2].display_rank, 2);
         assert!(rows[2].is_tied_with_above);
         assert!(rows[2].can_move_down);
+
+        let refs = vec![
+            RankableItemRef { id: s("c00"), title: s("<i>Alpha</i>"), mean: 0.0 },
+            RankableItemRef { id: s("c01"), title: s("Beta"), mean: 5.77e-6 },
+            RankableItemRef { id: s("c02"), title: s("<i>Gamma</i>"), mean: -9.30e-6 },
+        ];
+        let sorted_indices = ranking_sort_item_indices_by_score_and_title(refs.clone());
+        assert_eq!(sorted_indices, vec![0, 1, 2]);
+        let split = ranking_split_compared_band_indices(refs, true);
+        assert_eq!(split.above, vec![1]);
+        assert_eq!(split.zero_compared, vec![0, 2]);
+        assert_eq!(split.below, Vec::<u32>::new());
     }
 }

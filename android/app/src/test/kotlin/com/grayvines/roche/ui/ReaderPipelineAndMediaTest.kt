@@ -35,7 +35,6 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.ArticleBlockCache
 import com.grayvines.roche.reader.applyMarkBackgroundHex
-import com.grayvines.roche.reader.hasVisibleHtmlText
 import com.grayvines.roche.reader.parseHtmlArticleBlocks
 import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.reader.prepareInlineHtmlForCompose
@@ -116,14 +115,20 @@ internal class ReaderPipelineAndMediaTest {
         assertEquals(24, table.rows.first().size)
         assertEquals(24, table.columnMaxChars.size)
 
-        assertFalse(hasVisibleHtmlText(""))
-        assertFalse(hasVisibleHtmlText("<br/><br/>"))
-        assertFalse(hasVisibleHtmlText("<em>&nbsp;&#160;&#xA0;&#0160;&#32;&#x20;&ensp;</em>"))
-        assertFalse(hasVisibleHtmlText("""<a title="1 > 0" href="https://example.com"></a>"""))
-        assertFalse(hasVisibleHtmlText("<em"))
-        assertTrue(hasVisibleHtmlText("< 5 <em></em>"))
-        assertTrue(hasVisibleHtmlText("<strong>&amp;</strong>"))
-        assertTrue(hasVisibleHtmlText("<tt>a</tt>"))
+        assertTrue(parseHtmlArticleBlocks("").isEmpty())
+        assertTrue(parseHtmlArticleBlocks("<p><br/><br/></p>").isEmpty())
+        assertTrue(
+            parseHtmlArticleBlocks("<p><em>&nbsp;&#160;&#xA0;&#0160;&#32;&#x20;&ensp;</em></p>")
+                .isEmpty()
+        )
+        assertTrue(
+            parseHtmlArticleBlocks("""<p><a title="1 > 0" href="https://example.com"></a></p>""")
+                .isEmpty()
+        )
+        assertTrue(parseHtmlArticleBlocks("<em").isEmpty())
+        assertEquals(1, parseHtmlArticleBlocks("< 5 <em></em>").size)
+        assertEquals(1, parseHtmlArticleBlocks("<p><strong>&amp;</strong></p>").size)
+        assertEquals(1, parseHtmlArticleBlocks("<p><tt>a</tt></p>").size)
 
         // Multi-paragraph & figure-containing cells measure normalized line lengths
         val normalizedTable =

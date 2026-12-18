@@ -1,10 +1,10 @@
 package com.grayvines.roche.data.catalog
 
-import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
-import java.util.Locale
-import kotlin.math.abs
+import uniffi.roche_core.RankableItemRef
+import uniffi.roche_core_ffi.rankingSortItemIndicesByScoreAndTitle
+import uniffi.roche_core_ffi.rankingSplitComparedBandIndices
 
 internal data class VirtualQuantileResult(
     val bucketByComparedId: Map<String, Int> = emptyMap(),
@@ -168,51 +168,14 @@ private fun <T : Any> splitIntoComparedBands(
     titleOf: (T) -> String,
 ): PartitionedBands<T> {
     if (items.isEmpty()) return PartitionedBands()
-    if (!hasUncomparedEntries) {
-        return PartitionedBands(bandAbove = sortItemsByScoreAndTitle(items, scores, idOf, titleOf))
-    }
-    // Walk ascending using the exact same comparator and tie-grouping direction as
-    // computeQuantilesWithUncompared so every entry in bandZeroCompared is guaranteed to share
-    // defaultBucket with uncompared items. A null sentinel stands in for the uncompared mean = 0.0
-    // prior and sorts before any real id on exact ties (matching key "").
-    val sortedAsc =
-        ArrayList<T?>(items.size + 1).apply {
-            addAll(items)
-            add(null)
-            sortWith { a, b ->
-                val cmp = bandMean(a, scores, idOf).compareTo(bandMean(b, scores, idOf))
-                if (cmp != 0) cmp else bandSortKey(a, idOf).compareTo(bandSortKey(b, idOf))
-            }
-        }
-    val above = ArrayList<T>()
-    val zero = ArrayList<T>()
-    val below = ArrayList<T>()
-    partitionSortedAscIntoBands(sortedAsc, scores, idOf, above, zero, below)
-    val tieComparator = titleAndIdComparator(idOf, titleOf)
+    val refs = buildRankableRefs(items, scores, idOf, titleOf)
+    val split = rankingSplitComparedBandIndices(items = refs, hasUncompared = hasUncomparedEntries)
     return PartitionedBands(
-        bandAbove = sortItemsByScoreAndTitle(above, scores, idOf, titleOf),
-        bandZeroCompared = zero.sortedWith(tieComparator),
-        bandBelow = sortItemsByScoreAndTitle(below, scores, idOf, titleOf),
+        bandAbove = split.above.mapNotNull { items.getOrNull(it.toInt()) },
+        bandZeroCompared = split.zeroCompared.mapNotNull { items.getOrNull(it.toInt()) },
+        bandBelow = split.below.mapNotNull { items.getOrNull(it.toInt()) },
     )
 }
-
-private fun <T : Any> bandSortKey(item: T?, idOf: (T) -> String): String =
-    if (item == null) "" else idOf(item)
-
-private fun <T : Any> bandMean(
-    item: T?,
-    scores: Map<String, EpRankingEngine.Score>,
-    idOf: (T) -> String,
-): Double = if (item == null) 0.0 else scoreMean(idOf(item), scores)
-
-private fun scoreMean(id: String, scores: Map<String, EpRankingEngine.Score>): Double =
-    (scores[id] ?: EpRankingEngine.Score()).mean
-
-private fun <T : Any> titleAndIdComparator(
-    idOf: (T) -> String,
-    titleOf: (T) -> String,
-): Comparator<T> =
-    compareBy<T> { stripInlineMathDelimiters(titleOf(it)).lowercase(Locale.ROOT) }.thenBy(idOf)
 
 internal fun <T : Any> sortItemsByScoreAndTitle(
     items: List<T>,
@@ -220,75 +183,17 @@ internal fun <T : Any> sortItemsByScoreAndTitle(
     idOf: (T) -> String,
     titleOf: (T) -> String,
 ): List<T> {
-    val sorted =
-        items
-            .sortedWith { a, b ->
-                val meanCmp = scoreMean(idOf(b), scores).compareTo(scoreMean(idOf(a), scores))
-                if (meanCmp != 0) {
-                    meanCmp
-                } else {
-                    val titleA = stripInlineMathDelimiters(titleOf(a)).lowercase(Locale.ROOT)
-                    val titleB = stripInlineMathDelimiters(titleOf(b)).lowercase(Locale.ROOT)
-                    val titleCmp = titleA.compareTo(titleB)
-                    if (titleCmp != 0) titleCmp else idOf(a).compareTo(idOf(b))
-                }
-            }
-            .toMutableList()
-    val tieComparator = titleAndIdComparator(idOf, titleOf)
-    var tieStart = 0
-    while (tieStart < sorted.size) {
-        val baseMean = scoreMean(idOf(sorted[tieStart]), scores)
-        var tieEnd = tieStart + 1
-        while (
-            tieEnd < sorted.size &&
-                abs(scoreMean(idOf(sorted[tieEnd]), scores) - baseMean) <=
-                    EpRankingEngine.MEAN_TIE_EPSILON
-        ) {
-            tieEnd += 1
-        }
-        if (tieEnd - tieStart > 1) {
-            sorted.subList(tieStart, tieEnd).sortWith(tieComparator)
-        }
-        tieStart = tieEnd
-    }
-    return sorted
+    if (items.isEmpty()) return emptyList()
+    val refs = buildRankableRefs(items, scores, idOf, titleOf)
+    return rankingSortItemIndicesByScoreAndTitle(refs).mapNotNull { items.getOrNull(it.toInt()) }
 }
 
-private fun <T : Any> partitionSortedAscIntoBands(
-    sortedAsc: List<T?>,
+private fun <T : Any> buildRankableRefs(
+    items: List<T>,
     scores: Map<String, EpRankingEngine.Score>,
     idOf: (T) -> String,
-    above: MutableList<T>,
-    zero: MutableList<T>,
-    below: MutableList<T>,
-) {
-    var seenZeroGroup = false
-    var tieStart = 0
-    while (tieStart < sortedAsc.size) {
-        val baseMean = bandMean(sortedAsc[tieStart], scores, idOf)
-        var tieEnd = tieStart + 1
-        while (
-            tieEnd < sortedAsc.size &&
-                abs(bandMean(sortedAsc[tieEnd], scores, idOf) - baseMean) <=
-                    EpRankingEngine.MEAN_TIE_EPSILON
-        ) {
-            tieEnd += 1
-        }
-        val slice = sortedAsc.subList(tieStart, tieEnd)
-        val isZeroGroup = slice.any { it == null }
-        val realItems = slice.filterNotNull()
-        when {
-            isZeroGroup -> {
-                seenZeroGroup = true
-                zero.addAll(realItems)
-            }
-            !seenZeroGroup -> {
-                below.addAll(realItems)
-            }
-            else -> {
-                above.addAll(realItems)
-            }
-        }
-        tieStart = tieEnd
-    }
+    titleOf: (T) -> String,
+): List<RankableItemRef> = items.map { item ->
+    val id = idOf(item)
+    RankableItemRef(id = id, title = titleOf(item), mean = scores[id]?.mean ?: 0.0)
 }

@@ -1,8 +1,14 @@
 // UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
 #![allow(clippy::needless_pass_by_value)]
 
-use roche_core::html::{ExtractSnapshotOptions, ExtractedSnapshot, HtmlSanitizer};
-use url::Url;
+use roche_core::html::{
+    ExtractSnapshotOptions, ExtractedSnapshot, HtmlSanitizer,
+    reader::{
+        ParsedArticleDocument, apply_mark_background_hex, estimate_html_reading_minutes,
+        parse_html_article_document, parse_optional_base_url, prepare_inline_html_for_compose,
+        resolve_safe_anchor_href, strip_inline_html_to_plain_text,
+    },
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiWebPageSnapshot {
@@ -39,14 +45,6 @@ impl From<ExtractedSnapshot> for FfiWebPageSnapshot {
             duration_secs: snap.duration_secs,
         }
     }
-}
-
-fn parse_optional_base_url(base_url: Option<&str>) -> Option<Url> {
-    let trimmed = base_url?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Url::parse(trimmed).ok()
 }
 
 #[uniffi::export]
@@ -90,6 +88,54 @@ pub fn html_plain_text(raw_html: String) -> String {
 #[must_use]
 pub fn html_contains_reader_markup(raw: String) -> bool {
     roche_core::math::contains_reader_html_markup(&raw)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn html_parse_article_document(
+    raw_html: String,
+    base_url: Option<String>,
+    article_title: Option<String>,
+) -> ParsedArticleDocument {
+    parse_html_article_document(&raw_html, base_url.as_deref(), article_title.as_deref())
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn html_prepare_inline_for_compose(
+    html_fragment: String,
+    base_url: Option<String>,
+    mark_background_hex: Option<String>,
+) -> String {
+    prepare_inline_html_for_compose(
+        &html_fragment,
+        base_url.as_deref(),
+        mark_background_hex.as_deref(),
+    )
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn html_apply_mark_background_hex(html: String, mark_background_hex: String) -> String {
+    apply_mark_background_hex(&html, &mark_background_hex)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn html_resolve_safe_anchor_href(raw_href: String, base_url: Option<String>) -> Option<String> {
+    resolve_safe_anchor_href(&raw_href, base_url.as_deref())
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn html_strip_inline_to_plain_text(html_fragment: String) -> String {
+    strip_inline_html_to_plain_text(&html_fragment)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn html_estimate_reading_minutes(src: String) -> Option<u32> {
+    estimate_html_reading_minutes(&src).map(|mins| u32::try_from(mins).unwrap_or(u32::MAX))
 }
 
 #[cfg(test)]
@@ -200,5 +246,55 @@ mod tests {
         assert!(html_contains_reader_markup("<p>In <i>Nature</i></p>".to_owned()));
         assert!(!html_contains_reader_markup("Vec<P> and Box<TR> and Arc<UL>".to_owned()));
         assert!(!html_contains_reader_markup("In <i>Nature</i> and H<sub>2</sub>O".to_owned()));
+    }
+
+    #[test]
+    fn test_html_reader_ast_compose_helpers_and_reading_minutes_ffi() {
+        use roche_core::html::reader::ArticleBlock;
+
+        let doc = html_parse_article_document(
+            "<h1>Same Title</h1><h2>Intro</h2><p>Use <code>cargo</code> &amp; <mark>key</mark></p>"
+                .to_owned(),
+            Some("https://example.org/post".to_owned()),
+            Some("Same Title".to_owned()),
+        );
+        assert_eq!(doc.outline_headings, vec!["Intro"]);
+        assert_eq!(doc.ordered_heading_block_indices, vec![0]);
+        assert_eq!(
+            doc.blocks[1],
+            ArticleBlock::Paragraph {
+                html: "Use <tt>cargo</tt> &amp; <mark>key</mark>".to_owned(),
+            }
+        );
+
+        assert_eq!(
+            html_prepare_inline_for_compose(
+                "<ins>a</ins> <q>b</q> <mark>c</mark>".to_owned(),
+                None,
+                Some("#3D3424".to_owned()),
+            ),
+            r#"<u>a</u> “b” <span style="background-color:#3D3424">c</span>"#
+        );
+        assert_eq!(
+            html_apply_mark_background_hex("<mark>hi</mark>".to_owned(), "#E8D8B8".to_owned()),
+            r#"<span style="background-color:#E8D8B8">hi</span>"#
+        );
+        assert_eq!(
+            html_resolve_safe_anchor_href(
+                "/posts/2".to_owned(),
+                Some("https://example.org/posts/1".to_owned()),
+            ),
+            Some("https://example.org/posts/2".to_owned())
+        );
+        assert_eq!(html_resolve_safe_anchor_href("javascript:alert(1)".to_owned(), None), None);
+        assert_eq!(
+            html_strip_inline_to_plain_text("Figure <b>1</b> &amp; notes".to_owned()),
+            "Figure 1 & notes"
+        );
+        assert_eq!(
+            html_estimate_reading_minutes(format!("<p>{}</p>", "word ".repeat(460))),
+            Some(2)
+        );
+        assert_eq!(html_estimate_reading_minutes("   ".to_owned()), None);
     }
 }
