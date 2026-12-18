@@ -1,15 +1,18 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use roche_core::{
     hrw::normalize_consecutive_failures,
     identity::{deterministic_feed_id, feed_natural_key},
+    url_guard::is_syncable_public_url,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use url::Url;
 
 use super::{
     ActivityEntityType, ContentType, DbError, DbResult as Result, EntryKind, FeedType, ItemRepo,
-    SyncRepo, WriteLock, WriteTx, entries_core,
+    SyncRepo, WriteLock, WriteTx, entries_core, query_util::push_bound_id_list,
 };
 use crate::{
     domain::{NewEpisodesAction, OpmlOutline, PodcastFeedSettings, PodcastFeedSettingsPatch},
@@ -1261,6 +1264,9 @@ impl<'a> FeedRepo<'a> {
             now,
         )
         .await?;
+        if !is_syncable_public_url(&existing.feed_url) && is_syncable_public_url(new_url_str) {
+            Self::bump_feed_member_sync_and_content_seq_in_tx(tx.conn(), id).await?;
+        }
         Ok(())
     }
 
@@ -1899,12 +1905,163 @@ impl<'a> FeedRepo<'a> {
         Self::delete_feed_preserving_history_at_hlc_in_tx(tx, feed_id, now, None).await
     }
 
+    /// Reserves distinct `sync_seq` values on `sync_clock` and assigns each surviving entry in
+    /// `entry_ids` its own `entries.sync_seq` (plus `entries.content_sync_seq` where
+    /// `entry_content` or remote/duration `entry_media` exists). Distinct per-entry sequence
+    /// numbers preserve `compute_sync_page_cutoff` page-shrinking when a large non-public feed
+    /// becomes sync-visible (feed deletion, private->public feed URL transition, or promotion into
+    /// a syncable collection).
+    pub(crate) async fn bump_entries_sync_and_content_seq_in_tx(
+        conn: &mut SqliteConnection,
+        entry_ids: &[String],
+    ) -> std::result::Result<(), sqlx::Error> {
+        const BUMP_CHUNK_SIZE: usize = 200;
+        if entry_ids.is_empty() {
+            return Ok(());
+        }
+        let mut unique: Vec<&str> = Vec::with_capacity(entry_ids.len());
+        let mut seen: HashSet<&str> = HashSet::with_capacity(entry_ids.len());
+        for id in entry_ids {
+            if seen.insert(id.as_str()) {
+                unique.push(id.as_str());
+            }
+        }
+        for chunk in unique.chunks(BUMP_CHUNK_SIZE) {
+            let mut select_qb = QueryBuilder::<Sqlite>::new("SELECT id FROM entries WHERE id IN (");
+            push_bound_id_list(&mut select_qb, chunk);
+            select_qb.push(")");
+            let live_ids: Vec<String> = select_qb
+                .build_query_scalar()
+                .persistent(chunk.len() == BUMP_CHUNK_SIZE)
+                .fetch_all(&mut *conn)
+                .await?;
+            if live_ids.is_empty() {
+                continue;
+            }
+            let count = i64::try_from(live_ids.len()).unwrap_or(i64::MAX);
+            sqlx::query("UPDATE sync_clock SET current_seq = current_seq + ? WHERE id = 1")
+                .bind(count)
+                .execute(&mut *conn)
+                .await?;
+            let end_seq: i64 =
+                sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+                    .fetch_one(&mut *conn)
+                    .await?;
+            let base_seq = end_seq - count;
+
+            let mut update_qb = QueryBuilder::<Sqlite>::new("WITH b(id, seq) AS (");
+            update_qb.push_values(live_ids.iter().enumerate(), |mut b, (idx, id)| {
+                let seq = base_seq + i64::try_from(idx).unwrap_or(0) + 1;
+                b.push_bind(id).push_bind(seq);
+            });
+            update_qb.push(
+                ") UPDATE entries
+                   SET sync_seq = b.seq,
+                       content_sync_seq = CASE
+                           WHEN EXISTS (SELECT 1 FROM entry_content ec WHERE ec.entry_id = entries.id)
+                             OR EXISTS (
+                                 SELECT 1 FROM entry_media em
+                                 WHERE em.entry_id = entries.id
+                                   AND (em.remote_url IS NOT NULL OR em.duration IS NOT NULL)
+                             )
+                           THEN b.seq
+                           ELSE content_sync_seq
+                       END
+                   FROM b
+                   WHERE entries.id = b.id",
+            );
+            update_qb
+                .build()
+                .persistent(live_ids.len() == BUMP_CHUNK_SIZE)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn bump_feed_member_sync_and_content_seq_in_tx(
+        conn: &mut SqliteConnection,
+        feed_id: &str,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let member_ids: Vec<String> =
+            sqlx::query_scalar("SELECT entry_id FROM collection_entries WHERE collection_id = ?")
+                .bind(feed_id)
+                .fetch_all(&mut *conn)
+                .await?;
+        Self::bump_entries_sync_and_content_seq_in_tx(conn, &member_ids).await
+    }
+
+    pub(crate) async fn bump_private_feed_member_on_promotion_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let feed_urls: Vec<String> = sqlx::query_scalar(
+            "SELECT fs.feed_url
+             FROM collection_entries ce
+             JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+             WHERE ce.entry_id = ?",
+        )
+        .bind(entry_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        if feed_urls.iter().any(|u| !is_syncable_public_url(u)) {
+            Self::bump_entries_sync_and_content_seq_in_tx(conn, &[entry_id.to_owned()]).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn bump_private_feed_members_on_promotion_in_tx(
+        conn: &mut SqliteConnection,
+        entry_ids: &[String],
+    ) -> std::result::Result<(), sqlx::Error> {
+        const CHUNK_SIZE: usize = 200;
+        if entry_ids.is_empty() {
+            return Ok(());
+        }
+        if entry_ids.len() == 1 {
+            return Self::bump_private_feed_member_on_promotion_in_tx(conn, &entry_ids[0]).await;
+        }
+        let mut to_bump: Vec<String> = Vec::new();
+        let mut seen_bump: HashSet<String> = HashSet::new();
+        for chunk in entry_ids.chunks(CHUNK_SIZE) {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT ce.entry_id, fs.feed_url
+                 FROM collection_entries ce
+                 JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+                 WHERE ce.entry_id IN (",
+            );
+            push_bound_id_list(&mut qb, chunk);
+            qb.push(")");
+            let rows: Vec<(String, String)> = qb
+                .build_query_as()
+                .persistent(chunk.len() == CHUNK_SIZE)
+                .fetch_all(&mut *conn)
+                .await?;
+            for (entry_id, feed_url) in rows {
+                if !is_syncable_public_url(&feed_url) && seen_bump.insert(entry_id.clone()) {
+                    to_bump.push(entry_id);
+                }
+            }
+        }
+        if !to_bump.is_empty() {
+            Self::bump_entries_sync_and_content_seq_in_tx(conn, &to_bump).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn delete_feed_preserving_history_at_hlc_in_tx(
         tx: &mut WriteTx<'_>,
         feed_id: &str,
         now: DateTime<Utc>,
         sync_tombstone: Option<(&str, DateTime<Utc>)>,
     ) -> std::result::Result<(), sqlx::Error> {
+        let feed_url: Option<String> =
+            sqlx::query_scalar("SELECT feed_url FROM feed_sources WHERE collection_id = ?")
+                .bind(feed_id)
+                .fetch_optional(tx.conn())
+                .await?;
+        let is_non_public_feed = feed_url.as_deref().is_some_and(|u| !is_syncable_public_url(u));
+
         let member_rows: Vec<(String, bool)> = sqlx::query_as(
             "SELECT ce.entry_id,
                     EXISTS (
@@ -1920,6 +2077,12 @@ impl<'a> FeedRepo<'a> {
         .bind(feed_id)
         .fetch_all(tx.conn())
         .await?;
+
+        let member_ids: Vec<String> = if is_non_public_feed {
+            member_rows.iter().map(|(id, _)| id.clone()).collect()
+        } else {
+            Vec::new()
+        };
 
         for (entry_id, keep_in_inbox) in member_rows {
             if keep_in_inbox {
@@ -1945,6 +2108,10 @@ impl<'a> FeedRepo<'a> {
         sqlx::query!("DELETE FROM feed_sources WHERE collection_id = ?", feed_id)
             .execute(tx.conn())
             .await?;
+
+        if is_non_public_feed && !member_ids.is_empty() {
+            Self::bump_entries_sync_and_content_seq_in_tx(tx.conn(), &member_ids).await?;
+        }
 
         let has_preserved_children: Option<i64> = sqlx::query_scalar!(
             "SELECT 1 AS \"found!: i64\" FROM collection_entries WHERE collection_id = ? LIMIT 1",

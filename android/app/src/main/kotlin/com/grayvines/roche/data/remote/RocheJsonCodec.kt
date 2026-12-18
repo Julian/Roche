@@ -20,6 +20,7 @@ internal const val DEFAULT_ITEM_STATUS = "unread"
 internal const val ARCHIVED_ITEM_STATUS = "archived"
 internal const val DEFAULT_MEDIA_TYPE = "thumbnail"
 internal const val EPOCH_ISO_TIMESTAMP = "1970-01-01T00:00:00Z"
+private const val MEMBERSHIP_REPAIR_PATH = "/api/v1/sync/collection-memberships/repair"
 
 @Serializable
 internal data class PairDeviceWireRequest(
@@ -252,6 +253,36 @@ internal fun parseMemberSnapshotJson(raw: String): SyncCollectionMembershipsSnap
                         entryIds = group.entryIds.map { it.trim() }.filter { it.isNotEmpty() },
                     )
                 }
+            },
+    )
+}
+
+internal fun buildMembershipRepairRequestPayload(request: SyncMembershipRepairRequestDto): String =
+    rocheJson.encodeToString(SyncMembershipRepairRequestDto.serializer(), request)
+
+internal fun parseMembershipRepairResponseJson(raw: String): SyncMembershipRepairResponseDto {
+    val decoded = runCatching {
+        rocheJson.decodeFromString(SyncMembershipRepairResponseDto.serializer(), raw)
+    }
+        .getOrElse { err ->
+            throw ApiProtocolException(
+                message = err.message ?: "Malformed JSON in $MEMBERSHIP_REPAIR_PATH response",
+                cause = err,
+            )
+        }
+    val serverPeerId = decoded.serverPeerId.nullIfBlank()
+    if (serverPeerId == null || decoded.syncSeq < 0L) {
+        throw ApiProtocolException(
+            "Missing server_peer_id or invalid sync_seq in $MEMBERSHIP_REPAIR_PATH response"
+        )
+    }
+    return decoded.copy(
+        serverPeerId = serverPeerId,
+        serverHlc = decoded.serverHlc.nullIfBlank().orEmpty(),
+        syncTimestamp = decoded.syncTimestamp.nullIfBlank().orEmpty(),
+        tombstones =
+            decoded.tombstones.filter {
+                it.entityType.isNotBlank() && it.naturalKey.isNotBlank()
             },
     )
 }

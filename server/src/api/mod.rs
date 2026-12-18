@@ -46,6 +46,7 @@ use crate::service::RocheService;
 
 const API_PAIR_BODY_LIMIT: usize = 16 * 1024;
 const API_STANDARD_BODY_LIMIT: usize = 64 * 1024;
+const API_REPAIR_BODY_LIMIT: usize = 256 * 1024;
 const API_OPML_BODY_LIMIT: usize = 16 * 1024 * 1024;
 const API_LARGE_BODY_LIMIT: usize = 64 * 1024 * 1024;
 const API_ANTENNAPOD_BODY_LIMIT: usize = 512 * 1024 * 1024;
@@ -205,6 +206,14 @@ impl ApiRoutes {
             API_ANTENNAPOD_BODY_LIMIT,
         );
 
+        let repair_routes = Self::with_body_limit(
+            Router::new().route(
+                "/api/v1/sync/collection-memberships/repair",
+                post(sync::sync_collection_memberships_repair),
+            ),
+            API_REPAIR_BODY_LIMIT,
+        );
+
         Self::with_body_limit(
             Router::new()
                 // Global & source refreshes
@@ -235,6 +244,7 @@ impl ApiRoutes {
                 ),
             API_STANDARD_BODY_LIMIT,
         )
+        .merge(repair_routes)
         .merge(opml_routes)
         .merge(large_body_routes)
         .merge(antennapod_routes)

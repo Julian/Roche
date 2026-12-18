@@ -13,6 +13,10 @@ internal object RocheLog {
         runCatchingIgnoring { Log.d(TAG_PREFIX + tag, message) }
     }
 
+    fun info(tag: String, message: String) {
+        runCatchingIgnoring { Log.i(TAG_PREFIX + tag, message) }
+    }
+
     fun warn(tag: String, message: String, error: Throwable? = null) {
         runCatchingIgnoring {
             if (error != null) {

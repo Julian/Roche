@@ -416,6 +416,7 @@ internal class SyncProgressTracker(
                 overallFraction = fraction,
                 entities = entities,
                 canCancel = canCancel,
+                pullStartSeq = pullStartSeq,
             )
         )
     }

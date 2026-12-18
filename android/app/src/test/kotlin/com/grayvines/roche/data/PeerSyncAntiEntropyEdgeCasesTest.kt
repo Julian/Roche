@@ -159,30 +159,36 @@ class PeerSyncAntiEntropyEdgeCasesTest {
             val nextHlc = HlcTimestamp.create(1_796_810_600_000L, 0, "server").encode()
             var snapshotCalls = 0
             val coordinator = buildCoordinator { req ->
-                if (req.url.endsWith("/api/v1/sync/collection-memberships")) {
-                    snapshotCalls++
-                    HttpResponse(
-                        statusCode = 200,
-                        body =
-                            """{"sync_seq":50,"digest":"$serverDigest","collections":[{"collection_id":"$EDGE_COL_ID","entry_ids":["alb-server-uuid"]}]}""",
-                    )
-                } else {
-                    val parsed =
-                        rocheJson.decodeFromString(
-                            PeerSyncRequestDto.serializer(),
-                            req.body.orEmpty(),
-                        )
-                    if (parsed.sinceSeq == 0L) {
+                when {
+                    req.url.endsWith("/api/v1/sync/collection-memberships") -> {
+                        snapshotCalls++
                         HttpResponse(
                             statusCode = 200,
                             body =
-                                """{"server_peer_id":"server","sync_seq":50,"server_hlc":"$nextHlc","sync_timestamp":"$EDGE_TS","has_more":false,"reset_required":false,"active_peers":[],"entries":[{"id":"alb-server-uuid","kind":"album","title":"Album alb-local-uuid","identifiers":[{"scheme":"musicbrainz","value":"mbid-123"}],"created_at":"$EDGE_TS","hlc":"$nextHlc"}],"collection_entries":[{"collection_id":"$EDGE_COL_ID","entry_id":"alb-server-uuid","added_at":"$EDGE_TS","hlc":"$nextHlc"}],"collection_generators":[],"consumption_log":[],"comparisons":[],"tombstones":[],"collection_memberships_digest":"$serverDigest"}""",
+                                """{"sync_seq":50,"digest":"$serverDigest","collections":[{"collection_id":"$EDGE_COL_ID","entry_ids":["alb-server-uuid"]}]}""",
                         )
-                    } else {
-                        HttpResponse(
-                            statusCode = 200,
-                            body = emptyPeerSyncJson(syncSeq = 50, digest = serverDigest),
-                        )
+                    }
+                    req.url.endsWith("/api/v1/sync/collection-memberships/repair") -> {
+                        HttpResponse(statusCode = 404, body = "")
+                    }
+                    else -> {
+                        val parsed =
+                            rocheJson.decodeFromString(
+                                PeerSyncRequestDto.serializer(),
+                                req.body.orEmpty(),
+                            )
+                        if (parsed.sinceSeq == 0L) {
+                            HttpResponse(
+                                statusCode = 200,
+                                body =
+                                    """{"server_peer_id":"server","sync_seq":50,"server_hlc":"$nextHlc","sync_timestamp":"$EDGE_TS","has_more":false,"reset_required":false,"active_peers":[],"entries":[{"id":"alb-server-uuid","kind":"album","title":"Album alb-local-uuid","identifiers":[{"scheme":"musicbrainz","value":"mbid-123"}],"created_at":"$EDGE_TS","hlc":"$nextHlc"}],"collection_entries":[{"collection_id":"$EDGE_COL_ID","entry_id":"alb-server-uuid","added_at":"$EDGE_TS","hlc":"$nextHlc"}],"collection_generators":[],"consumption_log":[],"comparisons":[],"tombstones":[],"collection_memberships_digest":"$serverDigest"}""",
+                            )
+                        } else {
+                            HttpResponse(
+                                statusCode = 200,
+                                body = emptyPeerSyncJson(syncSeq = 50, digest = serverDigest),
+                            )
+                        }
                     }
                 }
             }
@@ -226,30 +232,36 @@ class PeerSyncAntiEntropyEdgeCasesTest {
             val nextHlc = HlcTimestamp.create(1_796_810_700_000L, 0, "server").encode()
             val seenSinceSeqs = ArrayList<Long>()
             val coordinator = buildCoordinator { req ->
-                if (req.url.endsWith("/api/v1/sync/collection-memberships")) {
-                    HttpResponse(
-                        statusCode = 200,
-                        body =
-                            """{"sync_seq":50,"digest":"$serverDigest","collections":[{"collection_id":"$EDGE_COL_ID","entry_ids":["alb-1"]}]}""",
-                    )
-                } else {
-                    val parsed =
-                        rocheJson.decodeFromString(
-                            PeerSyncRequestDto.serializer(),
-                            req.body.orEmpty(),
-                        )
-                    seenSinceSeqs.add(parsed.sinceSeq)
-                    if (parsed.sinceSeq == 0L) {
+                when {
+                    req.url.endsWith("/api/v1/sync/collection-memberships") -> {
                         HttpResponse(
                             statusCode = 200,
                             body =
-                                """{"server_peer_id":"server","sync_seq":50,"server_hlc":"$nextHlc","sync_timestamp":"$EDGE_TS","has_more":false,"reset_required":false,"active_peers":[],"entries":[],"collection_entries":[],"collection_generators":[{"collection_id":"$EDGE_COL_ID","enabled":true,"current_entry_id":"alb-1","drawn_at":"$EDGE_TS","updated_at":"$EDGE_TS","hlc":"$nextHlc"}],"consumption_log":[],"comparisons":[],"tombstones":[],"collection_memberships_digest":"$serverDigest"}""",
+                                """{"sync_seq":50,"digest":"$serverDigest","collections":[{"collection_id":"$EDGE_COL_ID","entry_ids":["alb-1"]}]}""",
                         )
-                    } else {
-                        HttpResponse(
-                            statusCode = 200,
-                            body = emptyPeerSyncJson(syncSeq = 50, digest = serverDigest),
-                        )
+                    }
+                    req.url.endsWith("/api/v1/sync/collection-memberships/repair") -> {
+                        HttpResponse(statusCode = 404, body = "")
+                    }
+                    else -> {
+                        val parsed =
+                            rocheJson.decodeFromString(
+                                PeerSyncRequestDto.serializer(),
+                                req.body.orEmpty(),
+                            )
+                        seenSinceSeqs.add(parsed.sinceSeq)
+                        if (parsed.sinceSeq == 0L) {
+                            HttpResponse(
+                                statusCode = 200,
+                                body =
+                                    """{"server_peer_id":"server","sync_seq":50,"server_hlc":"$nextHlc","sync_timestamp":"$EDGE_TS","has_more":false,"reset_required":false,"active_peers":[],"entries":[],"collection_entries":[],"collection_generators":[{"collection_id":"$EDGE_COL_ID","enabled":true,"current_entry_id":"alb-1","drawn_at":"$EDGE_TS","updated_at":"$EDGE_TS","hlc":"$nextHlc"}],"consumption_log":[],"comparisons":[],"tombstones":[],"collection_memberships_digest":"$serverDigest"}""",
+                            )
+                        } else {
+                            HttpResponse(
+                                statusCode = 200,
+                                body = emptyPeerSyncJson(syncSeq = 50, digest = serverDigest),
+                            )
+                        }
                     }
                 }
             }
@@ -373,29 +385,35 @@ class PeerSyncAntiEntropyEdgeCasesTest {
                 )
             val nextHlc = HlcTimestamp.create(1_796_810_950_000L, 0, "server").encode()
             val coordinator = buildCoordinator { req ->
-                if (req.url.endsWith("/api/v1/sync/collection-memberships")) {
-                    HttpResponse(
-                        statusCode = 200,
-                        body =
-                            """{"sync_seq":50,"digest":"$digestAt50","collections":[{"collection_id":"$EDGE_COL_ID","entry_ids":["alb-1","alb-2"]}]}""",
-                    )
-                } else {
-                    val parsed =
-                        rocheJson.decodeFromString(
-                            PeerSyncRequestDto.serializer(),
-                            req.body.orEmpty(),
-                        )
-                    if (parsed.sinceSeq == 0L) {
+                when {
+                    req.url.endsWith("/api/v1/sync/collection-memberships") -> {
                         HttpResponse(
                             statusCode = 200,
                             body =
-                                """{"server_peer_id":"server","sync_seq":51,"server_hlc":"$nextHlc","sync_timestamp":"$EDGE_TS","has_more":false,"reset_required":false,"active_peers":[],"entries":[{"id":"alb-2","kind":"album","title":"Album 2","created_at":"$EDGE_TS","hlc":"$nextHlc"},{"id":"alb-3","kind":"album","title":"Album 3","created_at":"$EDGE_TS","hlc":"$nextHlc"}],"collection_entries":[{"collection_id":"$EDGE_COL_ID","entry_id":"alb-2","added_at":"$EDGE_TS","hlc":"$nextHlc"},{"collection_id":"$EDGE_COL_ID","entry_id":"alb-3","added_at":"$EDGE_TS","hlc":"$nextHlc"}],"collection_generators":[],"consumption_log":[],"comparisons":[],"tombstones":[],"collection_memberships_digest":"$digestAt51"}""",
+                                """{"sync_seq":50,"digest":"$digestAt50","collections":[{"collection_id":"$EDGE_COL_ID","entry_ids":["alb-1","alb-2"]}]}""",
                         )
-                    } else {
-                        HttpResponse(
-                            statusCode = 200,
-                            body = emptyPeerSyncJson(syncSeq = 50, digest = digestAt50),
-                        )
+                    }
+                    req.url.endsWith("/api/v1/sync/collection-memberships/repair") -> {
+                        HttpResponse(statusCode = 404, body = "")
+                    }
+                    else -> {
+                        val parsed =
+                            rocheJson.decodeFromString(
+                                PeerSyncRequestDto.serializer(),
+                                req.body.orEmpty(),
+                            )
+                        if (parsed.sinceSeq == 0L) {
+                            HttpResponse(
+                                statusCode = 200,
+                                body =
+                                    """{"server_peer_id":"server","sync_seq":51,"server_hlc":"$nextHlc","sync_timestamp":"$EDGE_TS","has_more":false,"reset_required":false,"active_peers":[],"entries":[{"id":"alb-2","kind":"album","title":"Album 2","created_at":"$EDGE_TS","hlc":"$nextHlc"},{"id":"alb-3","kind":"album","title":"Album 3","created_at":"$EDGE_TS","hlc":"$nextHlc"}],"collection_entries":[{"collection_id":"$EDGE_COL_ID","entry_id":"alb-2","added_at":"$EDGE_TS","hlc":"$nextHlc"},{"collection_id":"$EDGE_COL_ID","entry_id":"alb-3","added_at":"$EDGE_TS","hlc":"$nextHlc"}],"collection_generators":[],"consumption_log":[],"comparisons":[],"tombstones":[],"collection_memberships_digest":"$digestAt51"}""",
+                            )
+                        } else {
+                            HttpResponse(
+                                statusCode = 200,
+                                body = emptyPeerSyncJson(syncSeq = 50, digest = digestAt50),
+                            )
+                        }
                     }
                 }
             }

@@ -511,6 +511,7 @@ internal constructor(
                     currentSettings = currentSettings,
                     initialWeightOverride = measuredWeight,
                     includeCooperativePoll = false,
+                    allowReconcile = false,
                 )
         }
             .onFailure { err ->
@@ -547,6 +548,7 @@ internal constructor(
             onMultiPagePullActiveChanged = indicator::onMultiPagePullChanged,
             onProgressUpdated =
                 if (runToken != null) indicator.progressUpdater(runToken) else NOOP_SYNC_PROGRESS,
+            clockMs = clockMs,
         )
 }
 

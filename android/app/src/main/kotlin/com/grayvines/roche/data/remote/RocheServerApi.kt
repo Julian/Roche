@@ -230,6 +230,35 @@ class RocheServerApi(
         return parseMemberSnapshotJson(response.body)
     }
 
+    internal suspend fun repairMembershipSnapshot(
+        serverUrl: String,
+        token: String,
+        request: SyncMembershipRepairRequestDto,
+    ): SyncMembershipRepairResponseDto? {
+        val response =
+            executeServerRequest(
+                serverUrl = serverUrl,
+                request =
+                    HttpRequest(
+                        method = METHOD_POST,
+                        url = "${serverUrl.trimEnd('/')}/api/v1/sync/collection-memberships/repair",
+                        headers = authHeaders(token),
+                        body = buildMembershipRepairRequestPayload(request),
+                        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
+                        writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
+                        callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
+                    ),
+            )
+        if (
+            response.statusCode == HTTP_NOT_FOUND_CODE ||
+                response.statusCode == HTTP_METHOD_NOT_ALLOWED_CODE
+        ) {
+            return null
+        }
+        ensureSuccess(response)
+        return parseMembershipRepairResponseJson(response.body)
+    }
+
     internal suspend fun enrichCatalogEntry(
         serverUrl: String,
         token: String,

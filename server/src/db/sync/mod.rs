@@ -13,14 +13,17 @@ mod perf_tests;
 #[cfg(test)]
 mod tests;
 mod tombstones;
+#[cfg(test)]
+mod wire_opt_tests;
 
 pub use models::{
-    PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,
-    SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
-    SyncCollectionGeneratorRecord, SyncCollectionMembershipGroup,
-    SyncCollectionMembershipsSnapshot, SyncCollectionSpec, SyncComparisonRecord,
-    SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord, SyncEntryState, SyncFeedSource,
-    SyncResetReason,
+    MAX_REPAIR_GENERATORS, MAX_REPAIR_PAIRS, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard,
+    PreparedSyncBoardItem, PreparedSyncEntry, SyncBoardItemRecord, SyncBoardItemStateRecord,
+    SyncBoardRecord, SyncCollectionEntryRecord, SyncCollectionGeneratorRecord,
+    SyncCollectionMembershipGroup, SyncCollectionMembershipsSnapshot, SyncCollectionSpec,
+    SyncComparisonRecord, SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord,
+    SyncEntryState, SyncFeedSource, SyncMembershipRepairPair, SyncMembershipRepairRequest,
+    SyncMembershipRepairResponse, SyncResetReason,
 };
 use sqlx::SqlitePool;
 pub use tombstones::SyncTombstone;

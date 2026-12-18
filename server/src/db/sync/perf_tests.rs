@@ -18,6 +18,7 @@ use super::{
     merge_out::{
         LIVE_COLLECTION_MEMBERS_AFTER_SQL, LIVE_COLLECTION_MEMBERS_FIRST_SQL,
         LIVE_MANUAL_COLLECTION_IDS_SQL, PROBE_OUTGOING_CANDIDATES_SQL,
+        bind_probe_outgoing_candidates,
     },
 };
 use crate::db::{
@@ -327,11 +328,13 @@ async fn test_probe_outgoing_candidates_uses_octet_length_utf8_bytes() {
     .await
     .expect("insert content");
 
-    let mut query = sqlx::query_as::<_, (i64, i64)>(PROBE_OUTGOING_CANDIDATES_SQL);
-    for _ in 0..8 {
-        query = query.bind(0_i64).bind(100_i64);
-    }
-    let rows = query.bind(100_i64).fetch_all(pool).await.expect("probe candidates");
+    let query = bind_probe_outgoing_candidates(
+        sqlx::query_as::<_, (i64, i64)>(PROBE_OUTGOING_CANDIDATES_SQL),
+        0,
+        0,
+        100,
+    );
+    let rows = query.fetch_all(pool).await.expect("probe candidates");
     assert_eq!(rows.len(), 1);
     assert_eq!(
         rows[0].1, expected_bytes,

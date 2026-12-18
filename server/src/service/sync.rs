@@ -18,7 +18,8 @@ use crate::{
     db::{
         ContentType, EntryIdentifier, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard,
         PreparedSyncBoardItem, PreparedSyncEntry, SyncBoardItemRecord, SyncBoardRecord,
-        SyncCollectionMembershipsSnapshot, SyncEntryRecord,
+        SyncCollectionMembershipsSnapshot, SyncEntryRecord, SyncMembershipRepairRequest,
+        SyncMembershipRepairResponse,
     },
     domain::ItemStatus,
     feeds::FeedSource,
@@ -45,6 +46,7 @@ struct SanitizedEntryUrls {
     raw_url_is_public: bool,
     clean_audio_url: Option<String>,
     clean_video_url: Option<String>,
+    server_modified: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,6 +128,13 @@ impl SyncService<'_> {
         &self,
     ) -> Result<SyncCollectionMembershipsSnapshot, AppError> {
         Ok(self.service.db.sync().list_collection_memberships_snapshot().await?)
+    }
+
+    pub async fn repair_collection_memberships(
+        &self,
+        req: SyncMembershipRepairRequest,
+    ) -> Result<SyncMembershipRepairResponse, AppError> {
+        Ok(self.service.db.sync().repair_collection_memberships(&req).await?)
     }
 }
 
@@ -308,19 +317,21 @@ fn record_skipped_feed(skipped_feed_ids: &mut HashSet<String>, entry_id: &str, r
     }
 }
 
-fn sanitize_sync_entry_identifiers(identifiers: &mut Vec<EntryIdentifier>) {
+fn sanitize_sync_entry_identifiers(identifiers: &mut Vec<EntryIdentifier>) -> bool {
+    let orig_len = identifiers.len();
     identifiers.retain(|ident| match ident.scheme.trim().to_ascii_lowercase().as_str() {
         "url" => is_syncable_item_url(&ident.value),
         "feed_url" => is_syncable_public_url(&ident.value),
         _ => true,
     });
+    identifiers.len() != orig_len
 }
 
 fn sanitize_sync_feed_source(
     entry_id: &str,
     fs: &mut crate::db::SyncFeedSource,
     skipped_feed_ids: &mut HashSet<String>,
-) -> bool {
+) -> Option<bool> {
     let raw_feed_url = fs.feed_url.trim();
     let parsed_feed_url = match parse_public_url(raw_feed_url) {
         Ok(parsed)
@@ -336,7 +347,7 @@ fn sanitize_sync_feed_source(
                 "Skipping oversized feed URL in peer_sync"
             );
             record_skipped_feed(skipped_feed_ids, entry_id, oversized.as_str());
-            return false;
+            return None;
         }
         Err(err) => {
             tracing::warn!(
@@ -345,22 +356,28 @@ fn sanitize_sync_feed_source(
                 "Skipping non-public or disallowed feed URL in peer_sync"
             );
             record_skipped_feed(skipped_feed_ids, entry_id, raw_feed_url);
-            return false;
+            return None;
         }
     };
     match FeedSource::Url(parsed_feed_url).into_feed_url(fs.source_type) {
         Ok((resolved_type, validated_url)) => {
+            let validated_str = validated_url.to_string();
+            let orig_site_url = fs.site_url.clone();
+            let mut modified = resolved_type != fs.source_type || validated_str != fs.feed_url;
             fs.source_type = resolved_type;
-            fs.feed_url = validated_url.to_string();
+            fs.feed_url = validated_str;
             let had_site_url = fs.site_url.as_deref().is_some_and(|s| !s.trim().is_empty());
             fs.site_url = sanitize_sync_media_url(fs.site_url.as_deref());
+            if fs.site_url != orig_site_url {
+                modified = true;
+            }
             if had_site_url && fs.site_url.is_none() {
                 tracing::warn!(
                     id = %entry_id,
                     "Clearing invalid or disallowed site_url on synced feed in peer_sync"
                 );
             }
-            true
+            Some(modified)
         }
         Err(err) => {
             tracing::warn!(
@@ -369,7 +386,7 @@ fn sanitize_sync_feed_source(
                 "Skipping incompatible feed URL in peer_sync"
             );
             record_skipped_feed(skipped_feed_ids, entry_id, raw_feed_url);
-            false
+            None
         }
     }
 }
@@ -382,35 +399,53 @@ fn sanitize_sync_entry_urls(
     sanitize_sync_entry_urls_parsed(entry, skipped_feed_ids).is_some()
 }
 
+fn sanitize_feed_entry_urls_parsed(
+    entry: &mut SyncEntryRecord,
+    skipped_feed_ids: &mut HashSet<String>,
+) -> Option<SanitizedEntryUrls> {
+    let mut server_modified = {
+        let fs = entry.feed_source.as_mut()?;
+        sanitize_sync_feed_source(&entry.id, fs, skipped_feed_ids)?
+    };
+    server_modified |= sanitize_sync_entry_identifiers(&mut entry.identifiers);
+    if entry.thumbnail_url.as_deref().is_some_and(|u| u.trim().len() > MAX_SYNC_URL_LEN) {
+        tracing::warn!(
+            id = %entry.id,
+            "Clearing oversized thumbnail_url on synced feed in peer_sync"
+        );
+        entry.thumbnail_url = None;
+        server_modified = true;
+    }
+    let (parsed_url, raw_url_is_public) = parse_optional_entry_url_once(entry.url.as_deref());
+    let clean_audio_url =
+        entry.content.as_ref().and_then(|ct| sanitize_sync_media_url(ct.audio_url.as_deref()));
+    let clean_video_url =
+        entry.content.as_ref().and_then(|ct| sanitize_sync_media_url(ct.video_url.as_deref()));
+    if entry
+        .content
+        .as_ref()
+        .is_some_and(|ct| ct.audio_url != clean_audio_url || ct.video_url != clean_video_url)
+    {
+        server_modified = true;
+    }
+    Some(SanitizedEntryUrls {
+        parsed_url,
+        raw_url_is_public,
+        clean_audio_url,
+        clean_video_url,
+        server_modified,
+    })
+}
+
 fn sanitize_sync_entry_urls_parsed(
     entry: &mut SyncEntryRecord,
     skipped_feed_ids: &mut HashSet<String>,
 ) -> Option<SanitizedEntryUrls> {
-    if let Some(ref mut fs) = entry.feed_source {
-        if !sanitize_sync_feed_source(&entry.id, fs, skipped_feed_ids) {
-            return None;
-        }
-        sanitize_sync_entry_identifiers(&mut entry.identifiers);
-        if entry.thumbnail_url.as_deref().is_some_and(|u| u.trim().len() > MAX_SYNC_URL_LEN) {
-            tracing::warn!(
-                id = %entry.id,
-                "Clearing oversized thumbnail_url on synced feed in peer_sync"
-            );
-            entry.thumbnail_url = None;
-        }
-        let (parsed_url, raw_url_is_public) = parse_optional_entry_url_once(entry.url.as_deref());
-        let clean_audio_url =
-            entry.content.as_ref().and_then(|ct| sanitize_sync_media_url(ct.audio_url.as_deref()));
-        let clean_video_url =
-            entry.content.as_ref().and_then(|ct| sanitize_sync_media_url(ct.video_url.as_deref()));
-        return Some(SanitizedEntryUrls {
-            parsed_url,
-            raw_url_is_public,
-            clean_audio_url,
-            clean_video_url,
-        });
+    if entry.feed_source.is_some() {
+        return sanitize_feed_entry_urls_parsed(entry, skipped_feed_ids);
     }
 
+    let mut server_modified = false;
     let (parsed_url, raw_url_is_public) =
         if let Some(raw_url) = entry.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if let Some((parsed, is_pub)) = parse_syncable_item_url_once(raw_url) {
@@ -424,19 +459,24 @@ fn sanitize_sync_entry_urls_parsed(
                     return None;
                 }
                 entry.url = None;
+                server_modified = true;
                 (None, false)
             }
         } else {
             (None, false)
         };
 
-    sanitize_sync_entry_identifiers(&mut entry.identifiers);
+    server_modified |= sanitize_sync_entry_identifiers(&mut entry.identifiers);
 
     let mut clean_audio_url = None;
     let mut clean_video_url = None;
     if let Some(ref mut ct) = entry.content {
+        let orig_audio = ct.audio_url.clone();
         let had_audio = ct.audio_url.as_deref().is_some_and(|s| !s.trim().is_empty());
         ct.audio_url = sanitize_sync_media_url(ct.audio_url.as_deref());
+        if ct.audio_url != orig_audio {
+            server_modified = true;
+        }
         if had_audio && ct.audio_url.is_none() {
             tracing::warn!(
                 id = %entry.id,
@@ -445,8 +485,12 @@ fn sanitize_sync_entry_urls_parsed(
         }
         clean_audio_url.clone_from(&ct.audio_url);
 
+        let orig_video = ct.video_url.clone();
         let had_video = ct.video_url.as_deref().is_some_and(|s| !s.trim().is_empty());
         ct.video_url = sanitize_sync_media_url(ct.video_url.as_deref());
+        if ct.video_url != orig_video {
+            server_modified = true;
+        }
         if had_video && ct.video_url.is_none() {
             tracing::warn!(
                 id = %entry.id,
@@ -462,9 +506,16 @@ fn sanitize_sync_entry_urls_parsed(
             "Clearing oversized thumbnail_url on synced entry in peer_sync"
         );
         entry.thumbnail_url = None;
+        server_modified = true;
     }
 
-    Some(SanitizedEntryUrls { parsed_url, raw_url_is_public, clean_audio_url, clean_video_url })
+    Some(SanitizedEntryUrls {
+        parsed_url,
+        raw_url_is_public,
+        clean_audio_url,
+        clean_video_url,
+        server_modified,
+    })
 }
 
 fn parse_optional_entry_url_once(raw_url: Option<&str>) -> (Option<Url>, bool) {
@@ -485,35 +536,50 @@ pub fn prepare_sync_entry(rec: SyncEntryRecord) -> PreparedSyncEntry {
         rec.content.as_ref().and_then(|c| sanitize_sync_media_url(c.audio_url.as_deref()));
     let clean_video_url =
         rec.content.as_ref().and_then(|c| sanitize_sync_media_url(c.video_url.as_deref()));
+    let server_modified = rec
+        .content
+        .as_ref()
+        .is_some_and(|c| c.audio_url != clean_audio_url || c.video_url != clean_video_url);
     prepare_sync_entry_with_urls(
         rec,
-        SanitizedEntryUrls { parsed_url, raw_url_is_public, clean_audio_url, clean_video_url },
+        SanitizedEntryUrls {
+            parsed_url,
+            raw_url_is_public,
+            clean_audio_url,
+            clean_video_url,
+            server_modified,
+        },
     )
 }
 
-fn normalize_sync_entry_titles(rec: &mut SyncEntryRecord) {
+fn normalize_sync_entry_titles(rec: &mut SyncEntryRecord) -> bool {
     let is_user_edited =
         roche_core::crdt::extract_entry_edited_hlc_from_value(rec.metadata.as_ref()).is_some();
     if is_user_edited {
-        return;
+        return false;
     }
+    let mut modified = false;
     if let Some(ref mut fs) = rec.feed_source {
         let clean_title = roche_core::math::normalize_plain_text(&rec.title);
-        if !clean_title.is_empty() {
+        if !clean_title.is_empty() && clean_title != rec.title {
             rec.title = clean_title;
+            modified = true;
         }
         if let Some(ref mut feed_title) = fs.feed_title {
             let clean_feed_title = roche_core::math::normalize_plain_text(feed_title);
-            if !clean_feed_title.is_empty() {
+            if !clean_feed_title.is_empty() && clean_feed_title != *feed_title {
                 *feed_title = clean_feed_title;
+                modified = true;
             }
         }
     } else {
         let clean_title = roche_core::math::normalize_title_text(&rec.title);
-        if !clean_title.is_empty() {
+        if !clean_title.is_empty() && clean_title != rec.title {
             rec.title = clean_title;
+            modified = true;
         }
     }
+    modified
 }
 
 fn resolve_sync_entry_summary_and_thumb(
@@ -564,10 +630,15 @@ fn prepare_sync_entry_with_urls(
     mut rec: SyncEntryRecord,
     urls: SanitizedEntryUrls,
 ) -> PreparedSyncEntry {
+    let mut server_modified = urls.server_modified;
     if let Some(ref mut meta) = rec.metadata {
+        let orig_meta = meta.clone();
         roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
+        if *meta != orig_meta {
+            server_modified = true;
+        }
     }
-    normalize_sync_entry_titles(&mut rec);
+    server_modified |= normalize_sync_entry_titles(&mut rec);
 
     let parsed_url = urls.parsed_url;
     let canon_url = parsed_url.as_ref().map_or_else(
@@ -625,6 +696,18 @@ fn prepare_sync_entry_with_urls(
     });
 
     let clean_duration = rec.content.as_ref().and_then(|c| c.duration).filter(|&d| d > 0);
+    let raw_audio = rec.content.as_ref().and_then(|c| c.audio_url.as_deref());
+    let raw_video = rec.content.as_ref().and_then(|c| c.video_url.as_deref());
+    let raw_duration = rec.content.as_ref().and_then(|c| c.duration);
+    if clean_html.as_deref() != raw_html
+        || clean_summary != rec.summary
+        || clean_thumb != rec.thumbnail_url
+        || clean_audio_url.as_deref() != raw_audio
+        || clean_video_url.as_deref() != raw_video
+        || clean_duration != raw_duration
+    {
+        server_modified = true;
+    }
 
     PreparedSyncEntry {
         record: rec,
@@ -638,6 +721,7 @@ fn prepare_sync_entry_with_urls(
         clean_video_url,
         clean_duration,
         resolved_content_type,
+        server_modified,
     }
 }
 
@@ -660,28 +744,39 @@ pub fn prepare_sync_boards(boards: Vec<SyncBoardRecord>) -> Vec<PreparedSyncBoar
                 return None;
             };
             let clean_board_title = roche_core::math::normalize_plain_text(&board.title);
-            if !clean_board_title.is_empty() {
+            let title_modified = !clean_board_title.is_empty() && clean_board_title != board.title;
+            if title_modified {
                 board.title = clean_board_title;
             }
-            let snapshot_items = board
+            let orig_item_count = board.snapshot_items.as_ref().map(Vec::len);
+            let snapshot_items: Option<Vec<PreparedSyncBoardItem>> = board
                 .snapshot_items
                 .take()
                 .map(|items| items.into_iter().filter_map(prepare_sync_board_item).collect());
-            Some(PreparedSyncBoard::from_sanitized_fields(board, spec, snapshot_items))
+            let dropped_items = orig_item_count != snapshot_items.as_ref().map(Vec::len);
+            let mut prepared =
+                PreparedSyncBoard::from_sanitized_fields(board, spec, snapshot_items);
+            if title_modified || dropped_items {
+                prepared.server_modified = true;
+            }
+            Some(prepared)
         })
         .collect()
 }
 
 fn prepare_sync_board_item(mut item: SyncBoardItemRecord) -> Option<PreparedSyncBoardItem> {
     let clean_title = roche_core::math::normalize_title_text(&item.title);
-    if !clean_title.is_empty() {
+    let title_modified = !clean_title.is_empty() && clean_title != item.title;
+    if title_modified {
         item.title = clean_title;
     }
+    let orig_author = item.author.clone();
     item.author = item
         .author
         .as_deref()
         .map(roche_core::math::normalize_plain_text)
         .filter(|a| !a.is_empty());
+    let author_modified = item.author != orig_author;
     let raw_url = item.url.trim();
     if raw_url.len() > MAX_SYNC_URL_LEN {
         return None;
@@ -714,13 +809,17 @@ fn prepare_sync_board_item(mut item: SyncBoardItemRecord) -> Option<PreparedSync
                 .map(|h| HtmlSanitizer::plain_text_excerpt_from_clean(h, MAX_SUMMARY_CHARS))
                 .filter(|s| !s.is_empty())
         });
-    PreparedSyncBoardItem::from_sanitized_fields(
+    let mut prepared = PreparedSyncBoardItem::from_sanitized_fields(
         item,
         parsed_url.to_string(),
         clean_disc,
         clean_summary,
         clean_self_text,
-    )
+    )?;
+    if title_modified || author_modified {
+        prepared.server_modified = true;
+    }
+    Some(prepared)
 }
 
 #[cfg(test)]
