@@ -1,4 +1,4 @@
-package com.grayvines.roche.ui.shell
+package com.grayvines.roche.ui.player
 
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.playback.cast.CastSessionManager
@@ -7,6 +7,8 @@ import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.playback.smarttube.VideoTapDestination
 import com.grayvines.roche.playback.smarttube.resolveVideoTapDestination
 import com.grayvines.roche.playback.smarttube.sanitizeSmartTubeError
+import com.grayvines.roche.ui.shell.MainAction
+import com.grayvines.roche.ui.shell.SNACKBAR_TITLE_LIMIT
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -15,7 +17,7 @@ sealed interface VideoLaunchEffect {
     data class OpenExternalUrl(val url: String) : VideoLaunchEffect
 }
 
-internal class MainCastDelegate(
+internal class CastFeatureController(
     private val castSessionManager: CastSessionManager?,
     private val smartTubeController: SmartTubeController?,
     private val showStatusMessage: (String) -> Unit,
@@ -149,9 +151,9 @@ internal class MainCastDelegate(
             .queueVideo(url = url, title = title)
             .onSuccess {
                 val label =
-                    stripInlineMathDelimiters(title).take(SNACKBAR_TITLE_LIMIT).takeIf {
-                        it.isNotBlank()
-                    }
+                    stripInlineMathDelimiters(title)
+                        .take(SNACKBAR_TITLE_LIMIT)
+                        .takeIf(String::isNotBlank)
                 val suffix = label?.let { " · $it" }.orEmpty()
                 showStatusMessage("Queued on $tvName$suffix")
             }
@@ -161,7 +163,6 @@ internal class MainCastDelegate(
     }
 
     private companion object {
-        const val SNACKBAR_TITLE_LIMIT = 36
         const val DEFAULT_TV_LABEL = "Linked TV"
     }
 }

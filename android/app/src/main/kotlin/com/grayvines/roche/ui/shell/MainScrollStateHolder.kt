@@ -1,0 +1,142 @@
+package com.grayvines.roche.ui.shell
+
+import android.os.Bundle
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.savedstate.serialization.decodeFromSavedState
+import androidx.savedstate.serialization.encodeToSavedState
+import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.ui.boards.BoardsUiState
+import com.grayvines.roche.ui.boards.boardScrollKey
+import kotlinx.serialization.Serializable
+
+internal const val SEARCH_SCROLL_STATE_KEY = "search"
+
+@Composable
+internal fun rememberMainScrollStates(): MainScrollStateHolder =
+    rememberSaveable(saver = MainScrollStateHolder.Saver) { MainScrollStateHolder() }
+
+internal fun scopedInboxScrollKey(key: RocheNavKey.ScopedInbox): String =
+    when {
+        key.feedId != null -> "inbox:feed:${key.feedId}"
+        key.tag != null -> "inbox:tag:${key.tag}"
+        else -> "inbox:scoped"
+    }
+
+internal fun listsDetailScrollKey(selectedCatalogCollectionId: String?): String =
+    "lists:${selectedCatalogCollectionId ?: "default"}"
+
+internal fun listsDetailScrollKey(state: ListsUiState): String =
+    listsDetailScrollKey(state.selectedCatalogCollectionId)
+
+@Serializable
+internal data class SavedLazyListPosition(
+    val firstVisibleItemIndex: Int = 0,
+    val firstVisibleItemScrollOffset: Int = 0,
+)
+
+@Serializable
+internal data class SavedScrollStateSnapshot(
+    val lazyPositions: Map<String, SavedLazyListPosition> = emptyMap(),
+    val scrollOffsets: Map<String, Int> = emptyMap(),
+)
+
+@Stable
+internal class MainScrollStateHolder(
+    initialLazyPositions: Map<String, Pair<Int, Int>> = emptyMap(),
+    initialScrollOffsets: Map<String, Int> = emptyMap(),
+) {
+    internal val lazyStates =
+        mutableMapOf<String, LazyListState>().apply {
+            initialLazyPositions.forEach { (key, pos) ->
+                put(key, LazyListState(pos.first, pos.second))
+            }
+        }
+    internal val scrollStates =
+        mutableMapOf<String, ScrollState>().apply {
+            initialScrollOffsets.forEach { (key, offset) -> put(key, ScrollState(offset)) }
+        }
+
+    fun lazyListState(key: String): LazyListState = lazyStates.getOrPut(key) { LazyListState() }
+
+    fun scrollState(key: String): ScrollState = scrollStates.getOrPut(key) { ScrollState(0) }
+
+    suspend fun scrollToTop(
+        tab: AppTab,
+        shellState: ShellUiState,
+        boardsStateProvider: () -> BoardsUiState = { BoardsUiState() },
+    ) {
+        when (tab) {
+            AppTab.HOME -> scrollState("home").animateScrollTo(0)
+            AppTab.INBOX ->
+                lazyListState(
+                        "inbox:filter:${shellState.activeFilter.name}:${shellState.activeFormatFilter.name}"
+                    )
+                    .animateScrollToItem(0)
+            AppTab.QUEUE -> lazyListState("queue").animateScrollToItem(0)
+            AppTab.STARRED -> lazyListState("starred").animateScrollToItem(0)
+            AppTab.FEEDS -> scrollState("feeds").animateScrollTo(0)
+            AppTab.BOARDS ->
+                lazyListState(boardScrollKey(boardsStateProvider())).animateScrollToItem(0)
+            AppTab.OFFLINE -> lazyListState("offline").animateScrollToItem(0)
+            AppTab.LISTS -> scrollListsToTop(shellState.selectedCatalogCollectionId)
+            AppTab.DIARY -> lazyListState("diary").animateScrollToItem(0)
+            AppTab.SETTINGS -> Unit
+        }
+    }
+
+    private suspend fun scrollListsToTop(selectedCatalogCollectionId: String?) {
+        if (selectedCatalogCollectionId == null) {
+            scrollState("lists:overview").animateScrollTo(0)
+        } else {
+            lazyListState(listsDetailScrollKey(selectedCatalogCollectionId)).animateScrollToItem(0)
+        }
+    }
+
+    internal fun toSavedSnapshot(): SavedScrollStateSnapshot =
+        SavedScrollStateSnapshot(
+            lazyPositions =
+                lazyStates
+                    .filterKeys { key ->
+                        key != SEARCH_SCROLL_STATE_KEY &&
+                            !key.startsWith("$SEARCH_SCROLL_STATE_KEY:")
+                    }
+                    .mapValues { (_, state) ->
+                        SavedLazyListPosition(
+                            firstVisibleItemIndex = state.firstVisibleItemIndex,
+                            firstVisibleItemScrollOffset = state.firstVisibleItemScrollOffset,
+                        )
+                    },
+            scrollOffsets = scrollStates.mapValues { (_, state) -> state.value },
+        )
+
+    companion object {
+        val Saver: Saver<MainScrollStateHolder, Bundle> =
+            Saver(
+                save = { holder ->
+                    encodeToSavedState(
+                        SavedScrollStateSnapshot.serializer(),
+                        holder.toSavedSnapshot(),
+                    )
+                },
+                restore = { savedState ->
+                    fromSavedSnapshot(
+                        decodeFromSavedState(SavedScrollStateSnapshot.serializer(), savedState)
+                    )
+                },
+            )
+
+        internal fun fromSavedSnapshot(snapshot: SavedScrollStateSnapshot): MainScrollStateHolder =
+            MainScrollStateHolder(
+                initialLazyPositions =
+                    snapshot.lazyPositions.mapValues { (_, pos) ->
+                        pos.firstVisibleItemIndex to pos.firstVisibleItemScrollOffset
+                    },
+                initialScrollOffsets = snapshot.scrollOffsets,
+            )
+    }
+}

@@ -12,14 +12,11 @@ import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
-import com.grayvines.roche.playback.SleepTimerMode
-import com.grayvines.roche.playback.formatSleepTimerToast
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
 import com.grayvines.roche.ui.queue.QueueFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.isPdfLikeEntry
 import com.grayvines.roche.ui.search.SearchFeatureModel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -94,15 +91,7 @@ internal class MainInboxReaderDelegate(
         }
     }
 
-    internal suspend fun execute(action: MainAction.InboxReaderMutation) {
-        when (action) {
-            is MainAction.EntryMutation -> executeEntryMutation(action)
-            is MainAction.PlaybackMutation -> executePlaybackMutation(action)
-            is MainAction.QueueFeedAudioMutation -> executeQueueFeedAudioMutation(action)
-        }
-    }
-
-    private suspend fun executeEntryMutation(action: MainAction.EntryMutation) {
+    internal suspend fun executeEntryMutation(action: MainAction.EntryMutation) {
         when (action) {
             is MainAction.ToggleArchive -> performToggleArchive(action.entry)
             MainAction.UndoLastArchive -> performUndoArchive()
@@ -111,15 +100,14 @@ internal class MainInboxReaderDelegate(
             is MainAction.ToggleOfflineCache -> performToggleOffline(action.entryId)
             is MainAction.CacheEntryOffline -> performCacheOffline(action.entryId)
             is MainAction.FetchFullArticle ->
-                fetchFullArticleForEntry(host, readerFeature, action.entryId)
+                readerFeature.fetchFullArticle(action.entryId, host::showStatusMessage)
             MainAction.EvictPlayedOfflineEntries -> queueFeature.evictPlayedOffline()
             is MainAction.ToggleTagOnEntry ->
                 host.repository.inbox.toggleTagOnItem(
                     itemId = action.entryId,
                     tagName = action.tagName,
                 )
-            is MainAction.UpdateReadProgress ->
-                performUpdateReadProgress(action.entryId, action.progress)
+            is MainAction.UpdateReadProgress -> updateReadProgress(action.entryId, action.progress)
             is MainAction.SaveUrlOrFeed ->
                 performSaveUrl(
                     url = action.url,
@@ -133,104 +121,19 @@ internal class MainInboxReaderDelegate(
         }
     }
 
-    private suspend fun executePlaybackMutation(action: MainAction.PlaybackMutation) {
-        when (action) {
-            is MainAction.PlayAudioEntry ->
-                performPlayAudioEntry(action.entryId, action.openFullscreen)
-            MainAction.TogglePlayPause -> performTogglePlayPause()
-            is MainAction.SeekPlayerToFraction ->
-                host.playerController.seekToFraction(action.fraction)
-            is MainAction.SeekPlayerToMs -> host.playerController.seekToMs(action.positionMs)
-            is MainAction.SkipPlayerBySeconds ->
-                host.playerController.skipBySeconds(action.deltaSeconds)
-            MainAction.SkipToNextQueuedAudio -> performSkipToNextQueuedAudio()
-            MainAction.DismissMiniPlayer -> performDismissMiniPlayer()
-            is MainAction.SetPlaybackSpeed ->
-                host.playbackOrchestrator.performSetPlaybackSpeed(
-                    playerController = host.playerController,
-                    speed = action.speed,
-                    applyToCurrentPodcast = action.applyToCurrentPodcast,
-                )
-            is MainAction.SetRememberPodcastSpeed ->
-                performSetRememberPodcastSpeed(action.feedId, action.enabled)
-            is MainAction.SetSkipSilence -> performSetSkipSilence(action.enabled)
-            is MainAction.SetSmartRewind -> performSetSmartRewind(action.enabled)
-            is MainAction.SetSleepTimerMinutes -> performSetSleepTimerMinutes(action.minutes)
-            is MainAction.SetSleepTimerMode -> performSetSleepTimerMode(action.mode)
-        }
+    private suspend fun updateReadProgress(entryId: String, progress: Double) {
+        val activePlayer = host.playerController.state.value
+        val isAudioActive = activePlayer.currentEntryId == entryId && activePlayer.hasActiveEpisode
+        readerFeature.updateReadProgress(entryId, progress, isAudioActive)
     }
 
-    private suspend fun performTogglePlayPause() {
-        val smartRewind = host.settingsRepository.settings.first().smartRewindEnabled
-        host.playerController.togglePlayPause(smartRewindEnabled = smartRewind)
-    }
-
-    private fun performDismissMiniPlayer() {
-        host.playerController.flushCurrentProgressIfNeeded()
-        host.playerController.stopAndClear()
-        host.navController.closeFullscreenPlayer()
-        host.updateTransient { it.copy(activeModal = it.activeModal.clearIfPlayerSheet()) }
-    }
-
-    private suspend fun performSetSkipSilence(enabled: Boolean) {
-        host.settingsRepository.update { it.copy(skipSilenceEnabled = enabled) }
-        host.playbackOrchestrator.syncPlayerFromLatestSettings(
-            playerController = host.playerController,
-            fallbackSkipSilence = enabled,
-        )
-    }
-
-    private suspend fun performSetSmartRewind(enabled: Boolean) {
-        host.settingsRepository.update { it.copy(smartRewindEnabled = enabled) }
-        host.playbackOrchestrator.syncPlayerFromLatestSettings(
-            playerController = host.playerController,
-            fallbackSmartRewind = enabled,
-        )
-    }
-
-    private suspend fun executeQueueFeedAudioMutation(action: MainAction.QueueFeedAudioMutation) =
+    internal suspend fun executeQueueFeedAudioMutation(action: MainAction.QueueFeedAudioMutation) =
         dispatchQueueFeedAudioMutation(
             action = action,
             queueFeature = queueFeature,
             onSetFeedAutoDownload = ::performSetFeedAutoDownload,
             onSetFeedPlaybackSpeed = ::performSetFeedPlaybackSpeed,
         )
-
-    internal suspend fun performPlayAudioEntry(
-        entryId: String,
-        openFullscreen: Boolean = true,
-    ) {
-        val played =
-            host.playbackOrchestrator.playAudioEntry(
-                playerController = host.playerController,
-                entryId = entryId,
-                toggleIfCurrent = !openFullscreen,
-            )
-        if (played) {
-            if (openFullscreen) {
-                readerFeature.closeReaderKeepingNotesFor(entryId)
-                boardsFeature.cancelBoardReaderLoad()
-                boardsFeature.clearBoardReaderState()
-                host.navController.openFullscreenPlayer(entryId, closeReader = true)
-                host.updateTransient { current -> current.copy(activeModal = null) }
-            } else {
-                host.updateTransient { current ->
-                    current.copy(activeModal = current.activeModal.clearEntryContext())
-                }
-            }
-        }
-    }
-
-    private suspend fun performSkipToNextQueuedAudio() {
-        val wasIdle = !host.playerController.state.value.hasActiveEpisode
-        val started = host.playbackOrchestrator.performSkipToNextQueuedAudio(host.playerController)
-        if (started && wasIdle) {
-            host.playerController.state.value.currentEntryId?.let { activeId ->
-                host.navController.openFullscreenPlayer(activeId)
-            }
-            host.updateTransient { it.copy(activeModal = it.activeModal.clearIfPlayerSheet()) }
-        }
-    }
 
     internal suspend fun performToggleStar(
         entryId: String,
@@ -488,24 +391,6 @@ internal class MainInboxReaderDelegate(
         )
     }
 
-    private suspend fun performUpdateReadProgress(entryId: String, progress: Double) {
-        if (entryId in readerFeature.state.value.fetchingFullEntryIds) return
-        val activePlayer = host.playerController.state.value
-        val isAudioActiveForEntry =
-            activePlayer.currentEntryId == entryId && activePlayer.hasActiveEpisode
-        if (!isAudioActiveForEntry) {
-            val autoFinished =
-                host.repository.inbox.updateReadProgress(
-                    itemId = entryId,
-                    progress = progress,
-                    fromAudioPlayback = false,
-                )
-            if (autoFinished) {
-                readerFeature.markSessionAutoFinished(entryId)
-            }
-        }
-    }
-
     private suspend fun performSaveUrl(
         url: String,
         titleOverride: String?,
@@ -610,25 +495,6 @@ internal class MainInboxReaderDelegate(
             .onFailure { error ->
                 host.showStatusMessage("Delete failed (${error.message ?: "error"})")
             }
-    }
-
-    private fun performSetSleepTimerMinutes(minutes: Int?) {
-        host.playerController.setSleepTimerMinutes(minutes)
-        val msg = if (minutes == null) "Sleep timer off" else "Sleep timer set for ${minutes}m"
-        host.showStatusMessage(msg)
-    }
-
-    private fun performSetSleepTimerMode(mode: SleepTimerMode) {
-        host.playerController.setSleepTimerMode(mode)
-        host.showStatusMessage(formatSleepTimerToast(mode))
-    }
-
-    private suspend fun performSetRememberPodcastSpeed(feedId: String, enabled: Boolean) {
-        val currentSpeed = host.playerController.state.value.playbackSpeed
-        host.repository.feeds.setFeedPlaybackSpeed(
-            feedId = feedId,
-            speed = if (enabled) currentSpeed else null,
-        )
     }
 
     private suspend fun performSetFeedAutoDownload(feedId: String, enabled: Boolean) {
@@ -858,46 +724,4 @@ internal suspend fun executeUndoMoveCollectionEntry(
             "Could not restore to ${kind.fromCollectionTitle}"
         }
     host.showStatusMessage(msg)
-}
-
-internal suspend fun fetchFullArticleForEntry(
-    host: MainViewModel,
-    readerFeature: ReaderFeatureModel,
-    entryId: String,
-) {
-    if (!readerFeature.tryStartFetchingFull(entryId)) return
-    host.showStatusMessage("Fetching full article…")
-    try {
-        host.repository.inbox
-            .fetchFullArticleContent(
-                itemId = entryId,
-                shouldUndoAutoFinish = {
-                    val state = readerFeature.state.value
-                    state.selectedReaderEntryId == entryId &&
-                        state.sessionAutoFinishedEntryId == entryId
-                },
-            )
-            .onSuccess { (content, didUndoAutoFinish) ->
-                readerFeature.clearSessionAutoFinished(entryId)
-                if (readerFeature.state.value.selectedReaderEntryId == entryId) {
-                    readerFeature.applyReaderContentIfActive(entryId, content)
-                    readerFeature.bumpContentResetSeq()
-                }
-                val msg =
-                    if (didUndoAutoFinish) {
-                        "Full article fetched · marked unread"
-                    } else {
-                        "Full article fetched"
-                    }
-                host.showStatusMessage(msg)
-            }
-            .onFailure { error ->
-                host.showStatusMessage(
-                    error.message?.takeIf { it.isNotBlank() }
-                        ?: "Could not extract full article from the original page"
-                )
-            }
-    } finally {
-        readerFeature.finishFetchingFull(entryId)
-    }
 }

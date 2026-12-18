@@ -8,13 +8,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshState
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.TransformOrigin
@@ -24,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 
 internal val SINGLE_FAB_LIST_BOTTOM_PADDING = 88.dp
 internal val STACKED_FAB_LIST_BOTTOM_PADDING = 148.dp
@@ -35,6 +43,7 @@ internal data class CastHeaderController(
 )
 
 internal val LocalCastHeaderController = staticCompositionLocalOf<CastHeaderController?> { null }
+internal val LocalHasLiveSyncProgressBanner = compositionLocalOf { false }
 
 @Composable
 internal fun RocheTabTopHeader(
@@ -100,9 +109,17 @@ internal fun RocheRefreshableTabScaffold(
     modifier: Modifier = Modifier,
     subHeader: (@Composable () -> Unit)? = null,
     drawer: (@Composable () -> Unit)? = null,
+    hideRefreshingIndicatorWhenBannerActive: Boolean = LocalHasLiveSyncProgressBanner.current,
     content: @Composable () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val pullState = rememberPullToRefreshState()
+    val suppressRefreshingSpinner =
+        rememberSuppressRefreshingSpinner(
+            isRefreshing = isRefreshing,
+            hideWhenBannerActive = hideRefreshingIndicatorWhenBannerActive,
+            pullState = pullState,
+        )
     Column(modifier = modifier.fillMaxSize()) {
         // Keep header chrome above scrolled body content in z-order so partially scrolled-off
         // interactive rows cannot expand their 48dp touch bounds over top-bar buttons in
@@ -116,12 +133,41 @@ internal fun RocheRefreshableTabScaffold(
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = onRefresh,
+            state = pullState,
+            indicator = {
+                if (!suppressRefreshingSpinner) {
+                    PullToRefreshDefaults.Indicator(
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        isRefreshing = isRefreshing,
+                        state = pullState,
+                    )
+                }
+            },
             modifier =
                 Modifier.fillMaxWidth().weight(1f).clipToBounds().testTag(pullToRefreshTestTag),
         ) {
             content()
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun rememberSuppressRefreshingSpinner(
+    isRefreshing: Boolean,
+    hideWhenBannerActive: Boolean,
+    pullState: PullToRefreshState,
+): Boolean {
+    var hadLiveBannerForRefresh by remember { mutableStateOf(false) }
+    LaunchedEffect(isRefreshing, hideWhenBannerActive, pullState) {
+        if (isRefreshing && hideWhenBannerActive) {
+            hadLiveBannerForRefresh = true
+        } else if (!isRefreshing && hadLiveBannerForRefresh) {
+            snapshotFlow { pullState.distanceFraction <= PULL_HIDDEN_EPSILON }.first { it }
+            hadLiveBannerForRefresh = false
+        }
+    }
+    return hadLiveBannerForRefresh || isRefreshing && hideWhenBannerActive
 }
 
 @Composable
@@ -163,6 +209,7 @@ internal fun Modifier.predictiveBackDrawerGraphics(progress: Float): Modifier {
 }
 
 private const val HEADER_Z_INDEX = 1f
+private const val PULL_HIDDEN_EPSILON = 0.01f
 private const val MIN_PROGRESS = 0f
 private const val FULL_SCALE = 1f
 private const val DRAWER_ORIGIN_CENTER_X = 0.5f

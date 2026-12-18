@@ -1,23 +1,18 @@
 package com.grayvines.roche.ui.shell
 
 import androidx.compose.runtime.Stable
-import com.grayvines.roche.data.ReaderItemContent
-import com.grayvines.roche.data.SyncStatusState
-import com.grayvines.roche.data.WorkspaceSearchResult
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.catalog.CatalogEntryDetailResult
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
-import com.grayvines.roche.data.catalog.CatalogSearchPageResult
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.EntryDiaryLogsResult
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
-import com.grayvines.roche.data.remote.NetworkTier
-import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.HeadlineFont
@@ -28,15 +23,17 @@ import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.playback.findNextQueuedAudioEntry
 import com.grayvines.roche.ui.boards.BoardPaginationState
-import com.grayvines.roche.ui.boards.BoardReaderUiState
-import com.grayvines.roche.ui.boards.BoardStreamFilter
-import com.grayvines.roche.ui.boards.RetainedBoardReaderEntry
+import com.grayvines.roche.ui.boards.BoardsUiState
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogDetailParsedMetadata
 import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
 import com.grayvines.roche.ui.diary.DiaryUiState
 import com.grayvines.roche.ui.home.computeInProgressItems
 import com.grayvines.roche.ui.inbox.buildInboxScopeBuckets
+import com.grayvines.roche.ui.ranking.ActiveRankSessionUiState
+import com.grayvines.roche.ui.reader.ReaderUiState
+import com.grayvines.roche.ui.search.SearchUiState
+import com.grayvines.roche.ui.settings.SettingsUiState
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +50,7 @@ data class ShellUiState(
     val activeSettingsSubpage: SettingsNavKey? = null,
     val isInitialLoading: Boolean = true,
     val isSyncing: Boolean = false,
+    val syncProgress: SyncProgressState = SyncProgressState.Idle,
     val isPlayerFullscreenOpen: Boolean = false,
     val activeModal: ActiveModalSheet? = null,
     val hasActiveRankSession: Boolean = false,
@@ -117,30 +115,6 @@ data class InboxUiState(
     val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),
     val settings: Settings = Settings(),
 )
-
-data class BoardsUiState(
-    val isInitialLoading: Boolean = true,
-    val boards: List<BoardSummary> = emptyList(),
-    val boardItemsByBoardId: Map<String, List<BoardItemView>> = emptyMap(),
-    val selectedBoardId: String? = null,
-    val streamFilter: BoardStreamFilter = BoardStreamFilter.ACTIVE,
-    val filterQuery: String = "",
-    val creatingBoardKeys: Set<String> = emptySet(),
-    val refreshingBoardIds: Set<String> = emptySet(),
-    val paginationByBoardId: Map<String, BoardPaginationState> = emptyMap(),
-    val selectedReaderBoardId: String? = null,
-    val selectedReaderExternalId: String? = null,
-    val readerState: BoardReaderUiState? = null,
-    val retainedBoardReader: RetainedBoardReaderEntry? = null,
-    val isManualRefreshing: Boolean = false,
-    val settings: Settings = Settings(),
-) {
-    val activeBoard: BoardSummary?
-        get() = boards.firstOrNull { it.id == selectedBoardId } ?: boards.firstOrNull()
-
-    val activeBoardId: String?
-        get() = activeBoard?.id
-}
 
 data class ListsUiState(
     val catalog: CatalogSnapshot = CatalogSnapshot(),
@@ -208,72 +182,8 @@ data class OfflineUiState(
     val settings: Settings = Settings(),
 )
 
-data class ReaderUiState(
-    val selectedReaderEntryId: String? = null,
-    val entryById: Map<String, InboxEntry> = emptyMap(),
-    val readerContent: ReaderItemContent? = null,
-    val activePlayerNotesContent: ReaderItemContent? = null,
-    val activeReaderEntry: InboxEntry? = selectedReaderEntryId?.let { id ->
-        entryById[id]?.let { base ->
-            val full =
-                readerContent?.takeIf { it.itemId == base.id }
-                    ?: activePlayerNotesContent?.takeIf { it.itemId == base.id }
-            base.mergeReaderContent(full)
-        }
-    },
-    val feeds: List<FeedItem> = emptyList(),
-    val audioQueueEntryIds: List<String> = emptyList(),
-    val queueEntries: List<InboxEntry> =
-        computeQueueEntries(entryById.values.toList(), audioQueueEntryIds),
-    val isReaderHydrating: Boolean = false,
-    val readerContentResetSeq: Long = 0L,
-    val inFlightOfflineEntryIds: Set<String> = emptySet(),
-    val activeTab: AppTab = AppTab.HOME,
-    val isSearchOpen: Boolean = false,
-    val selectedFeedId: String? = null,
-    val selectedFeedTitle: String? = feeds.firstOrNull { it.id == selectedFeedId }?.title,
-    val selectedTag: String? = null,
-    val settings: Settings = Settings(),
-)
-
-data class SearchUiState(
-    val isSearchOpen: Boolean = false,
-    val searchQuery: String = "",
-    val searchResults: List<InboxEntry> = emptyList(),
-    val workspaceSearch: WorkspaceSearchResult = WorkspaceSearchResult(),
-    val catalogBrowseSearch: CatalogSearchPageResult = CatalogSearchPageResult(),
-    val catalog: CatalogSnapshot = CatalogSnapshot(),
-    val allEntries: List<InboxEntry> = emptyList(),
-    val entryById: Map<String, InboxEntry> = allEntries.associateBy { it.id },
-    val readableEntryIds: Set<String> = entryById.keys,
-    val tags: List<TagItem> = emptyList(),
-    val audioQueueEntryIds: List<String> = emptyList(),
-    val inFlightOfflineEntryIds: Set<String> = emptySet(),
-    val settings: Settings = Settings(),
-)
-
-data class SettingsUiState(
-    val settings: Settings = Settings(),
-    val hasBearerToken: Boolean = settings.bearerToken.isNotBlank(),
-    val syncStatus: SyncStatusState = SyncStatusState(),
-    val isSyncing: Boolean = false,
-    val localNetworkTier: NetworkTier = NetworkTier.WIFI,
-    val activePeers: List<PeerNodeDto> = emptyList(),
-    val feeds: List<FeedItem> = emptyList(),
-    val activeFeeds: List<FeedItem> = computeActiveFeeds(feeds),
-    val boards: List<BoardSummary> = emptyList(),
-    val enabledGenerators: List<CollectionGeneratorState> = emptyList(),
-    val consumedCount: Int = 0,
-    val wantItemCount: Int = 0,
-    val totalStarredCount: Int = 0,
-    val inProgressCount: Int = 0,
-    val offlineEntryCount: Int = 0,
-    val activeSubpage: SettingsNavKey? = null,
-)
-
 data class ModalUiState(
     val activeModal: ActiveModalSheet? = null,
-    val rankSession: ActiveRankSessionUiState? = null,
     val catalogDetail: CatalogEntryDetailResult? = null,
     val catalogDetailParsedMetadata: CatalogDetailParsedMetadata? = null,
     val catalogEntryContextMembership: CatalogEntryContextMembership? = null,
@@ -341,6 +251,7 @@ data class MainScreenSlices(
     val searchState: StateFlow<SearchUiState>,
     val settingsState: StateFlow<SettingsUiState>,
     val modalState: StateFlow<ModalUiState>,
+    val rankSessionState: StateFlow<ActiveRankSessionUiState?> = MutableStateFlow(null),
 ) {
     companion object {
         fun fromViewModel(viewModel: MainViewModel): MainScreenSlices =
@@ -360,6 +271,7 @@ data class MainScreenSlices(
                 searchState = viewModel.searchState,
                 settingsState = viewModel.settingsState,
                 modalState = viewModel.modalState,
+                rankSessionState = viewModel.rankSessionState,
             )
 
         fun fromStatic(
@@ -378,27 +290,18 @@ data class MainScreenSlices(
             searchState: SearchUiState = SearchUiState(),
             settingsState: SettingsUiState = SettingsUiState(),
             modalState: ModalUiState = ModalUiState(),
+            rankSessionState: ActiveRankSessionUiState? = null,
         ): MainScreenSlices {
             val resolvedShell =
                 shellState
-                    ?: ShellUiState(
-                        activeTab = navBackStack.activeTab,
-                        selectedTag = navBackStack.selectedTag,
-                        selectedFeedId = navBackStack.selectedFeedId,
-                        scopeOriginTab = navBackStack.scopeOriginTab,
-                        selectedCatalogCollectionId = listsState.selectedCatalogCollectionId,
-                        selectedWantCollectionId = queueState.selectedWantCollectionId,
-                        activeSettingsSubpage = navBackStack.activeSettingsSubpage,
-                        isInitialLoading = false,
-                        isPlayerFullscreenOpen = navBackStack.isPlayerFullscreenOpen,
-                        activeModal = modalState.activeModal,
-                        hasActiveRankSession = modalState.rankSession != null,
-                        themeMode = settingsState.settings.themeMode,
-                        headlineFont = settingsState.settings.headlineFont,
-                        readerFontScale = settingsState.settings.readerFontScale,
-                        bottomNavTabs = settingsState.settings.bottomNavTabs,
-                        inboxUnreadCount =
-                            inboxState.allEntries.count { it.visibleInFeedInbox && it.isNew },
+                    ?: buildFallbackShellUiState(
+                        navBackStack = navBackStack,
+                        inboxState = inboxState,
+                        listsState = listsState,
+                        queueState = queueState,
+                        settingsState = settingsState,
+                        modalState = modalState,
+                        hasActiveRankSession = rankSessionState != null,
                     )
             return MainScreenSlices(
                 navBackStack = MutableStateFlow(navBackStack),
@@ -416,10 +319,42 @@ data class MainScreenSlices(
                 searchState = MutableStateFlow(searchState),
                 settingsState = MutableStateFlow(settingsState),
                 modalState = MutableStateFlow(modalState),
+                rankSessionState = MutableStateFlow(rankSessionState),
             )
         }
     }
 }
+
+private fun buildFallbackShellUiState(
+    navBackStack: List<RocheNavKey>,
+    inboxState: InboxUiState,
+    listsState: ListsUiState,
+    queueState: QueueUiState,
+    settingsState: SettingsUiState,
+    modalState: ModalUiState,
+    hasActiveRankSession: Boolean,
+): ShellUiState =
+    ShellUiState(
+        activeTab = navBackStack.activeTab,
+        selectedTag = navBackStack.selectedTag,
+        selectedFeedId = navBackStack.selectedFeedId,
+        scopeOriginTab = navBackStack.scopeOriginTab,
+        selectedCatalogCollectionId = listsState.selectedCatalogCollectionId,
+        selectedWantCollectionId = queueState.selectedWantCollectionId,
+        activeSettingsSubpage = navBackStack.activeSettingsSubpage,
+        isInitialLoading = false,
+        isSyncing =
+            settingsState.isSyncing || inboxState.isSyncing || settingsState.syncProgress.isActive,
+        syncProgress = settingsState.syncProgress,
+        isPlayerFullscreenOpen = navBackStack.isPlayerFullscreenOpen,
+        activeModal = modalState.activeModal,
+        hasActiveRankSession = hasActiveRankSession,
+        themeMode = settingsState.settings.themeMode,
+        headlineFont = settingsState.settings.headlineFont,
+        readerFontScale = settingsState.settings.readerFontScale,
+        bottomNavTabs = settingsState.settings.bottomNavTabs,
+        inboxUnreadCount = inboxState.allEntries.count { it.visibleInFeedInbox && it.isNew },
+    )
 
 internal fun Settings.isUnpinnedDestination(tab: AppTab): Boolean =
     tab != AppTab.HOME && tab !in AppTab.normalizeBottomTabs(bottomNavTabs)
@@ -492,38 +427,7 @@ internal fun StarredUiState.resolveNextQueuedAudioEntry(activeAudioEntryId: Stri
         excludeEntryId = activeAudioEntryId,
     )
 
-internal fun SearchUiState.resolveNextQueuedAudioEntry(activeAudioEntryId: String?): InboxEntry? =
-    findNextQueuedAudioEntry(
-        entriesById = entryById,
-        queueItemIds = audioQueueEntryIds,
-        excludeEntryId = activeAudioEntryId,
-    )
-
 internal fun ModalUiState.isEntryInQueue(entryId: String): Boolean = entryId in catalog.wantEntryIds
 
 internal fun ModalUiState.isEntryInAudioUpNext(entryId: String): Boolean =
     entryId in audioQueueEntryIds
-
-internal fun ReaderUiState.resolveActivePlayerEntry(activeAudioEntryId: String?): InboxEntry? {
-    val activeId = activeAudioEntryId ?: return null
-    val base = entryById[activeId] ?: return null
-    val full =
-        activePlayerNotesContent?.takeIf { it.itemId == base.id }
-            ?: readerContent?.takeIf { it.itemId == base.id }
-    return base.mergeReaderContent(full)
-}
-
-internal fun ReaderUiState.resolveActivePlayerFeed(activeAudioEntryId: String?): FeedItem? =
-    resolveActivePlayerEntry(activeAudioEntryId)?.feedId?.let { fid ->
-        feeds.firstOrNull { it.id == fid }
-    }
-
-internal fun ReaderUiState.isEntryInAudioUpNext(entryId: String): Boolean =
-    entryId in audioQueueEntryIds
-
-internal fun ReaderUiState.resolveNextQueuedAudioEntry(activeAudioEntryId: String?): InboxEntry? =
-    findNextQueuedAudioEntry(
-        entriesById = entryById,
-        queueItemIds = audioQueueEntryIds,
-        excludeEntryId = activeAudioEntryId,
-    ) ?: queueEntries.firstOrNull { it.id != activeAudioEntryId }

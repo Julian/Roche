@@ -28,6 +28,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -59,31 +60,48 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.ProvisionalFocusRank
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.ranking.RankClusterCandidate
-import com.grayvines.roche.ui.catalog.resolveMusicLaunchAction
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.dashedRoundBorder
-import com.grayvines.roche.ui.shell.ActiveRankSessionUiState
-import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.maxSelectableClusterSize
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
+import kotlinx.coroutines.flow.StateFlow
+
+@Composable
+internal fun RankSessionOverlayHost(
+    sessionFlow: StateFlow<ActiveRankSessionUiState?>,
+    onAction: (RankSessionAction) -> Unit,
+    onPlayMusicDraw: (CollectionDrawSnapshot) -> Unit = {},
+) {
+    val activeSession by sessionFlow.collectAsStateWithLifecycle()
+    val currentSession = activeSession
+    if (currentSession != null) {
+        FocusedRankBottomSheet(
+            session = currentSession,
+            onAction = onAction,
+            onPlayMusicDraw = onPlayMusicDraw,
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FocusedRankBottomSheet(
     session: ActiveRankSessionUiState,
-    onAction: (MainAction) -> Unit,
+    onAction: (RankSessionAction) -> Unit,
+    onPlayMusicDraw: (CollectionDrawSnapshot) -> Unit = {},
 ) {
     val sheetState =
         rememberBottomSheetState(
@@ -93,7 +111,7 @@ internal fun FocusedRankBottomSheet(
     val settlement = session.settlement
 
     RocheModalBottomSheet(
-        onDismissRequest = { onAction(MainAction.CloseRankSession) },
+        onDismissRequest = { onAction(RankSessionAction.Close) },
         sheetState = sheetState,
         sheetGesturesEnabled = settlement != null,
         dragHandle = settlement?.let { { BottomSheetDefaults.DragHandle() } },
@@ -108,6 +126,7 @@ internal fun FocusedRankBottomSheet(
             ActiveClusterRankBody(
                 session = session,
                 onAction = onAction,
+                onPlayMusicDraw = onPlayMusicDraw,
             )
         }
     }
@@ -160,27 +179,15 @@ private fun rankBoardStateSaver(
 @Composable
 internal fun ActiveClusterRankBody(
     session: ActiveRankSessionUiState,
-    onAction: (MainAction) -> Unit,
+    onAction: (RankSessionAction) -> Unit,
+    onPlayMusicDraw: (CollectionDrawSnapshot) -> Unit = {},
 ) {
-    val clusterKey =
-        remember(session.roundIndex, session.skipCount, session.cluster) {
-            session.cluster.map { it.entryId }
-        }
-    val boardSaver = remember(session.cluster) { rankBoardStateSaver(session.cluster) }
-    var board by
-        rememberSaveable(
-            session.roundIndex,
-            session.skipCount,
-            clusterKey,
-            stateSaver = boardSaver,
-        ) {
-            val init = RankBoardState.fromCandidates(session.cluster)
-            mutableStateOf(init.resizeTo(session.targetClusterSize, session.focusEntryId))
-        }
+    val (clusterKey, boardState) = rememberRankBoardState(session)
+    var board by boardState
     val scrollState = rememberScrollState()
     val commitBoard: (RankBoardState) -> Unit = { next ->
         if (session.inlineNotice != null) {
-            onAction(MainAction.DismissRankInlineNotice)
+            onAction(RankSessionAction.DismissInlineNotice)
         }
         applyBoardChangeWithSizeSync(session, board, next, { b -> board = b }, onAction)
     }
@@ -197,7 +204,7 @@ internal fun ActiveClusterRankBody(
         scrollState = scrollState,
         dragController = dragController,
         visibleNotice = session.inlineNotice,
-        onDismissNotice = { onAction(MainAction.DismissRankInlineNotice) },
+        onDismissNotice = { onAction(RankSessionAction.DismissInlineNotice) },
         onBoardChange = { next ->
             dragController.clearActiveDrag()
             commitBoard(next)
@@ -215,12 +222,35 @@ internal fun ActiveClusterRankBody(
         onToggleTieAll = {
             dragController.clearActiveDrag()
             if (session.inlineNotice != null) {
-                onAction(MainAction.DismissRankInlineNotice)
+                onAction(RankSessionAction.DismissInlineNotice)
             }
             board = board.toggleTieAll()
         },
+        onPlayMusicDraw = onPlayMusicDraw,
         onAction = onAction,
     )
+}
+
+@Composable
+private fun rememberRankBoardState(
+    session: ActiveRankSessionUiState
+): Pair<List<String>, MutableState<RankBoardState>> {
+    val clusterKey =
+        remember(session.roundIndex, session.skipCount, session.cluster) {
+            session.cluster.map { it.entryId }
+        }
+    val boardSaver = remember(session.cluster) { rankBoardStateSaver(session.cluster) }
+    val boardState =
+        rememberSaveable(
+            session.roundIndex,
+            session.skipCount,
+            clusterKey,
+            stateSaver = boardSaver,
+        ) {
+            val init = RankBoardState.fromCandidates(session.cluster)
+            mutableStateOf(init.resizeTo(session.targetClusterSize, session.focusEntryId))
+        }
+    return clusterKey to boardState
 }
 
 @Composable
@@ -234,7 +264,8 @@ private fun ActiveClusterRankScaffold(
     onBoardChange: (RankBoardState) -> Unit,
     onSelectClusterSize: (Int) -> Unit,
     onToggleTieAll: () -> Unit,
-    onAction: (MainAction) -> Unit,
+    onPlayMusicDraw: (CollectionDrawSnapshot) -> Unit,
+    onAction: (RankSessionAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     BoxWithConstraints(modifier = Modifier.fillMaxWidth().testTag("focused_rank_sheet")) {
@@ -255,7 +286,7 @@ private fun ActiveClusterRankScaffold(
                 onBoardChange = onBoardChange,
                 onSelectClusterSize = onSelectClusterSize,
                 onPlayCandidate = { candidate ->
-                    candidate.musicLaunchSnapshot?.let(::resolveMusicLaunchAction)?.let(onAction)
+                    candidate.musicLaunchSnapshot?.let(onPlayMusicDraw)
                 },
                 modifier = Modifier.weight(1f, fill = false),
             )
@@ -452,13 +483,13 @@ private fun applyBoardChangeWithSizeSync(
     previous: RankBoardState,
     next: RankBoardState,
     onSetBoard: (RankBoardState) -> Unit,
-    onAction: (MainAction) -> Unit,
+    onAction: (RankSessionAction) -> Unit,
 ) {
     val grewAboveTarget = next.size > previous.size && next.size > session.targetClusterSize
     onSetBoard(next)
     if (grewAboveTarget) {
         onAction(
-            MainAction.SetRankClusterSize(
+            RankSessionAction.SetClusterSize(
                 clusterSize = next.size.coerceAtMost(session.maxSelectableClusterSize()),
                 reloadCluster = false,
             )
@@ -468,12 +499,12 @@ private fun applyBoardChangeWithSizeSync(
 
 private fun dispatchDonePlacingAction(
     session: ActiveRankSessionUiState,
-    onAction: (MainAction) -> Unit,
+    onAction: (RankSessionAction) -> Unit,
 ) {
     if (session.focusEntryId != null && session.roundIndex > 0) {
-        onAction(MainAction.FinishRankEarly)
+        onAction(RankSessionAction.FinishEarly)
     } else {
-        onAction(MainAction.CloseRankSession)
+        onAction(RankSessionAction.Close)
     }
 }
 
@@ -482,7 +513,7 @@ private fun applyClusterSizeSelection(
     board: RankBoardState,
     targetK: Int,
     onResizeInPlace: (Int) -> Unit,
-    onAction: (MainAction) -> Unit,
+    onAction: (RankSessionAction) -> Unit,
 ) {
     val maxSelectableK = session.maxSelectableClusterSize()
     val needsReload =
@@ -491,7 +522,7 @@ private fun applyClusterSizeSelection(
             targetK <= maxSelectableK
     if (needsReload) {
         onAction(
-            MainAction.SetRankClusterSize(
+            RankSessionAction.SetClusterSize(
                 clusterSize = targetK,
                 reloadCluster = true,
                 manualExcludedIds = board.manuallyExcludedIds,
@@ -499,7 +530,7 @@ private fun applyClusterSizeSelection(
         )
     } else {
         onResizeInPlace(targetK)
-        onAction(MainAction.SetRankClusterSize(targetK, reloadCluster = false))
+        onAction(RankSessionAction.SetClusterSize(targetK, reloadCluster = false))
     }
 }
 
@@ -909,7 +940,7 @@ private fun ClusterRankFooter(
     canUndo: Boolean,
     horizontalPad: Dp,
     onToggleTieAll: () -> Unit,
-    onAction: (MainAction) -> Unit,
+    onAction: (RankSessionAction) -> Unit,
 ) {
     Row(
         modifier =
@@ -927,7 +958,7 @@ private fun ClusterRankFooter(
                 HeaderActionButton(
                     label = "Undo",
                     horizontalPadding = 10.dp,
-                    onClick = { onAction(MainAction.UndoLastRankRound) },
+                    onClick = { onAction(RankSessionAction.UndoLastRound) },
                     modifier = Modifier.testTag("rank_undo_btn"),
                 )
             }
@@ -936,7 +967,7 @@ private fun ClusterRankFooter(
                 horizontalPadding = 10.dp,
                 onClick = {
                     onAction(
-                        MainAction.SkipRankCluster(
+                        RankSessionAction.SkipCluster(
                             activeEntryIds = board.rows().map { it.candidate.entryId },
                             manualExcludedIds = board.manuallyExcludedIds,
                         )
@@ -951,7 +982,7 @@ private fun ClusterRankFooter(
             horizontalPadding = 14.dp,
             onClick = {
                 onAction(
-                    MainAction.SubmitRankCluster(
+                    RankSessionAction.SubmitCluster(
                         ordering = board.toOrderingGroups(),
                         excludedEntryIds = board.manuallyExcludedIds,
                     )

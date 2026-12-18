@@ -148,6 +148,7 @@ class UiFeatureModelsAndModalSheetTest {
             var openedNotifications = 0
             val feature =
                 RankSessionFeatureModel(
+                    scope = backgroundScope,
                     catalog = catalog,
                     settingsRepository = env.settings,
                     onShowStatusMessage = {},

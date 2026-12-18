@@ -450,7 +450,7 @@ class EntryEditAndSyncTest {
         val objects = buildList {
             repeat(15) { idx ->
                 add(
-                    (idx + 1) to
+                    idx + 1 to
                         streamObject(
                             "/Subtype /Image /Filter /DCTDecode",
                             "ABCD".toByteArray(Charsets.ISO_8859_1),
@@ -458,15 +458,9 @@ class EntryEditAndSyncTest {
                 )
             }
             add(20 to streamObject("/Filter /FlateDecode", compressed))
-            add(
-                21 to
-                    "<< /CreationDate (D:20261101120000Z) >>".toByteArray(Charsets.ISO_8859_1)
-            )
+            add(21 to "<< /CreationDate (D:20261101120000Z) >>".toByteArray(Charsets.ISO_8859_1))
             add(22 to "<< /Type /Catalog /Pages 23 0 R >>".toByteArray(Charsets.ISO_8859_1))
-            add(
-                23 to
-                    "<< /Type /Pages /Kids [24 0 R] /Count 1 >>".toByteArray(Charsets.ISO_8859_1)
-            )
+            add(23 to "<< /Type /Pages /Kids [24 0 R] /Count 1 >>".toByteArray(Charsets.ISO_8859_1))
             add(
                 24 to
                     "<< /Type /Page /Parent 23 0 R /Contents 20 0 R >>"
@@ -620,7 +614,12 @@ class EntryEditAndSyncTest {
         }
         val size = (objects.maxOfOrNull { it.first } ?: 0) + 1
         val xrefPos = out.size()
-        val xref = StringBuilder("xref\n0 $size\n0000000000 65535 f \n")
+        val xref =
+            StringBuilder().apply {
+                appendLine("xref")
+                appendLine("0 $size")
+                appendLine("0000000000 65535 f ")
+            }
         for (objNum in 1 until size) {
             val off = offsets[objNum]
             if (off != null) {
@@ -629,15 +628,20 @@ class EntryEditAndSyncTest {
                 xref.append("0000000000 65535 f \n")
             }
         }
-        xref.append("trailer\n<< /Size $size /Root $rootObj 0 R /Info $infoObj 0 R >>\n")
-        xref.append("startxref\n$xrefPos\n%%EOF\n")
+        xref.appendLine("trailer")
+        xref.appendLine("<< /Size $size /Root $rootObj 0 R /Info $infoObj 0 R >>")
+        xref.appendLine("startxref")
+        xref.appendLine(xrefPos)
+        xref.appendLine("%%EOF")
         out.write(xref.toString().toByteArray(Charsets.ISO_8859_1))
         return out.toByteArray()
     }
 
     private fun streamObject(extraDict: String, data: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
-        out.write("<< /Length ${data.size} $extraDict >>\nstream\n".toByteArray(Charsets.ISO_8859_1))
+        out.write(
+            "<< /Length ${data.size} $extraDict >>\nstream\n".toByteArray(Charsets.ISO_8859_1)
+        )
         out.write(data)
         out.write("\nendstream".toByteArray(Charsets.ISO_8859_1))
         return out.toByteArray()

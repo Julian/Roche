@@ -36,6 +36,9 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
+import com.grayvines.roche.ui.reader.ReaderUiState
+import com.grayvines.roche.ui.search.SearchUiState
+import com.grayvines.roche.ui.settings.SettingsUiState
 import com.grayvines.roche.ui.shell.DrawNoteDialogMode
 import com.grayvines.roche.ui.shell.FeedsUiState
 import com.grayvines.roche.ui.shell.HomeUiState
@@ -44,10 +47,7 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScreen
 import com.grayvines.roche.ui.shell.MainScreenSlices
 import com.grayvines.roche.ui.shell.QueueUiState
-import com.grayvines.roche.ui.shell.ReaderUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
-import com.grayvines.roche.ui.shell.SearchUiState
-import com.grayvines.roche.ui.shell.SettingsUiState
 import com.grayvines.roche.ui.shell.ShellUiState
 import com.grayvines.roche.ui.shell.tabBaseBackStack
 import com.grayvines.roche.ui.theme.RocheTheme

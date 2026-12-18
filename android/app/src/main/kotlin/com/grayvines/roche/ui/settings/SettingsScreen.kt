@@ -44,6 +44,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.canDecreaseReaderFontScale
 import com.grayvines.roche.data.settings.canIncreaseReaderFontScale
 import com.grayvines.roche.data.settings.stepReaderFontScale
+import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
@@ -67,7 +68,6 @@ import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.player.CastDevicesPanel
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.SettingsNavKey
-import com.grayvines.roche.ui.shell.SettingsUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -192,6 +192,7 @@ private fun SettingsPreferencesIndexCard(
             SettingsServerHubRow(
                 state = state,
                 onSync = { onAction(MainAction.SyncNow) },
+                onCancelSync = { onAction(MainAction.CancelSync) },
                 onClick = { onOpenSubpage(SettingsNavKey.Server) },
             )
             HorizontalDivider(color = colors.border, thickness = 1.dp)
@@ -263,6 +264,7 @@ private fun SettingsCastHubRow(onClick: () -> Unit) {
 private fun SettingsServerHubRow(
     state: SettingsUiState,
     onSync: () -> Unit,
+    onCancelSync: () -> Unit,
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -272,6 +274,7 @@ private fun SettingsServerHubRow(
     val health = resolveSyncHealthPresentation(state, isConfigured, colors)
     val dotColor = health.dotColor
     val subtitle = health.hubSubtitle
+    val syncProgress = state.syncProgress
 
     Row(
         modifier =
@@ -303,15 +306,48 @@ private fun SettingsServerHubRow(
             }
             Text(
                 text = subtitle,
-                color = colors.textMuted,
+                color = if (syncProgress.isActive) colors.textSecondary else colors.textMuted,
                 fontSize = 12.sp,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        HeaderActionButton(label = "Sync", onClick = onSync)
+        SettingsServerHubActionButton(
+            isSyncing = state.isSyncing,
+            syncProgress = syncProgress,
+            onSync = onSync,
+            onCancelSync = onCancelSync,
+        )
         Text(text = "›", color = colors.textMuted, fontSize = 18.sp)
     }
+}
+
+@Composable
+private fun SettingsServerHubActionButton(
+    isSyncing: Boolean,
+    syncProgress: SyncProgressState,
+    onSync: () -> Unit,
+    onCancelSync: () -> Unit,
+) {
+    val buttonState =
+        resolveSettingsSyncButtonState(
+            isSyncing = isSyncing,
+            syncProgress = syncProgress,
+            idleLabel = "Sync",
+            cancelLabel = "Stop",
+        )
+    val tag =
+        if (buttonState.isCancelAction) {
+            "settings_hub_cancel_sync_btn"
+        } else {
+            "settings_hub_sync_btn"
+        }
+    HeaderActionButton(
+        label = buttonState.label,
+        enabled = buttonState.enabled,
+        onClick = if (buttonState.isCancelAction) onCancelSync else onSync,
+        modifier = Modifier.testTag(tag),
+    )
 }
 
 @Composable

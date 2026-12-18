@@ -1,0 +1,137 @@
+package com.grayvines.roche.ui.reader
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.grayvines.roche.data.ReaderItemContent
+import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.playback.PodcastPlayerState
+import com.grayvines.roche.playback.findNextQueuedAudioEntry
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.ui.shell.MainAction
+import kotlinx.coroutines.flow.StateFlow
+
+data class ReaderUiState(
+    val selectedReaderEntryId: String? = null,
+    val entryById: Map<String, InboxEntry> = emptyMap(),
+    val readerContent: ReaderItemContent? = null,
+    val activePlayerNotesContent: ReaderItemContent? = null,
+    val activeReaderEntry: InboxEntry? = selectedReaderEntryId?.let { id ->
+        entryById[id]?.let { base ->
+            val full =
+                readerContent?.takeIf { it.itemId == base.id }
+                    ?: activePlayerNotesContent?.takeIf { it.itemId == base.id }
+            base.mergeReaderContent(full)
+        }
+    },
+    val feeds: List<FeedItem> = emptyList(),
+    val audioQueueEntryIds: List<String> = emptyList(),
+    val queueEntries: List<InboxEntry> = audioQueueEntryIds.mapNotNull { id ->
+        entryById[id]?.takeIf { !it.isArchived && !it.isFinished && it.isPlayableAudio }
+    },
+    val isReaderHydrating: Boolean = false,
+    val readerContentResetSeq: Long = 0L,
+    val inFlightOfflineEntryIds: Set<String> = emptySet(),
+    val activeTab: AppTab = AppTab.HOME,
+    val isSearchOpen: Boolean = false,
+    val selectedFeedId: String? = null,
+    val selectedFeedTitle: String? = feeds.firstOrNull { it.id == selectedFeedId }?.title,
+    val selectedTag: String? = null,
+    val settings: Settings = Settings(),
+)
+
+@Composable
+internal fun ReaderDestination(
+    entryId: String,
+    readerStateFlow: StateFlow<ReaderUiState>,
+    playerStateFlow: StateFlow<PodcastPlayerState>,
+    isSmartTubeConnected: Boolean,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
+    onAction: (MainAction) -> Unit,
+    onShareEntry: (InboxEntry) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val state by readerStateFlow.collectAsStateWithLifecycle()
+    val targetEntry =
+        state.activeReaderEntry?.takeIf { it.id == entryId } ?: state.entryById[entryId] ?: return
+    ReaderView(
+        entry = targetEntry,
+        settings = state.settings,
+        isHydrating = state.isReaderHydrating,
+        contentResetSeq = state.readerContentResetSeq,
+        isDownloadingOffline = targetEntry.id in state.inFlightOfflineEntryIds,
+        isInAudioUpNext = state.isEntryInAudioUpNext(targetEntry.id),
+        catalogReleaseYear = targetEntry.releaseYear,
+        playerStateFlow = playerStateFlow,
+        isSmartTubeConnected = isSmartTubeConnected,
+        onOpenVideo = onOpenVideo,
+        onAction = onAction,
+        onShareEntry = onShareEntry,
+        onOpenExternalUrl = onOpenExternalUrl,
+        backLabel = readerBackLabel(state),
+    )
+}
+
+internal fun readerBackLabel(state: ReaderUiState): String =
+    when {
+        state.isSearchOpen -> "← Search"
+        state.activeTab == AppTab.HOME -> "← Home"
+        state.activeTab == AppTab.BOARDS -> "← Boards"
+        state.activeTab == AppTab.QUEUE -> "← Queue"
+        state.activeTab == AppTab.STARRED -> "← Starred"
+        state.activeTab == AppTab.OFFLINE -> "← Offline"
+        state.activeTab == AppTab.LISTS -> "← Lists"
+        state.activeTab == AppTab.DIARY -> "← Diary"
+        state.selectedFeedId != null -> "← ${state.selectedFeedTitle ?: "Feed"}"
+        state.selectedTag != null -> "← #${state.selectedTag}"
+        else -> "← Inbox"
+    }
+
+internal fun ReaderUiState.resolveActivePlayerEntry(activeAudioEntryId: String?): InboxEntry? {
+    val activeId = activeAudioEntryId ?: return null
+    val base = entryById[activeId] ?: return null
+    val full =
+        activePlayerNotesContent?.takeIf { it.itemId == base.id }
+            ?: readerContent?.takeIf { it.itemId == base.id }
+    return base.mergeReaderContent(full)
+}
+
+internal fun ReaderUiState.resolveActivePlayerFeed(activeAudioEntryId: String?): FeedItem? =
+    resolveActivePlayerEntry(activeAudioEntryId)?.feedId?.let { fid ->
+        feeds.firstOrNull { it.id == fid }
+    }
+
+internal fun ReaderUiState.isEntryInAudioUpNext(entryId: String): Boolean =
+    entryId in audioQueueEntryIds
+
+internal fun ReaderUiState.resolveNextQueuedAudioEntry(activeAudioEntryId: String?): InboxEntry? =
+    findNextQueuedAudioEntry(
+        entriesById = entryById,
+        queueItemIds = audioQueueEntryIds,
+        excludeEntryId = activeAudioEntryId,
+    ) ?: queueEntries.firstOrNull { it.id != activeAudioEntryId }
+
+internal fun InboxEntry.mergeReaderContent(full: ReaderItemContent?): InboxEntry {
+    if (full == null) return this
+    val mergedHtml = pickLongerReaderText(full.contentHtml, contentHtml)
+    val mergedText = pickLongerReaderText(full.contentText, contentText)
+    return if (mergedHtml != contentHtml || mergedText != contentText) {
+        copy(contentHtml = mergedHtml, contentText = mergedText)
+    } else {
+        this
+    }
+}
+
+internal fun pickLongerReaderText(first: String?, second: String?): String? {
+    val a = first?.takeIf { it.isNotBlank() }
+    val b = second?.takeIf { it.isNotBlank() }
+    return when {
+        a == null -> b
+        b == null -> a
+        a.length >= b.length -> a
+        else -> b
+    }
+}

@@ -6,22 +6,31 @@ import com.grayvines.roche.data.catalog.CollectionRankMeta
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
-import com.grayvines.roche.ui.shell.ActiveRankSessionUiState
-import com.grayvines.roche.ui.shell.MAX_FOCUSED_RANK_ROUNDS
-import com.grayvines.roche.ui.shell.RankRoundUndoStep
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 internal class RankSessionFeatureModel(
+    private val scope: CoroutineScope,
     private val catalog: CatalogStore,
     private val settingsRepository: SettingsRepository,
     private val onShowStatusMessage: (String) -> Unit,
     private val onSessionOpened: () -> Unit = {},
+    private val runSerialized: suspend (suspend () -> Unit) -> Unit = { block -> block() },
 ) {
     private val _session = MutableStateFlow<ActiveRankSessionUiState?>(null)
     val session: StateFlow<ActiveRankSessionUiState?> = _session.asStateFlow()
+
+    fun dispatch(action: RankSessionAction) {
+        when (action) {
+            RankSessionAction.Close -> closeSession()
+            RankSessionAction.DismissInlineNotice -> dismissInlineNotice()
+            else -> scope.launch { runSerialized { executeRankAction(action) } }
+        }
+    }
 
     fun closeSession() {
         _session.value = null

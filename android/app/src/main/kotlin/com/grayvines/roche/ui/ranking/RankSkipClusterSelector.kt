@@ -3,7 +3,6 @@ package com.grayvines.roche.ui.ranking
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
-import com.grayvines.roche.ui.shell.ActiveRankSessionUiState
 
 internal data class RankSkipClusterSelection(
     val cluster: List<RankClusterCandidate>,

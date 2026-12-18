@@ -1,7 +1,13 @@
 package com.grayvines.roche.ui.shell
 
 import androidx.navigation3.runtime.NavKey
+import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
+import com.grayvines.roche.ui.boards.BoardStreamFilter
+import com.grayvines.roche.ui.boards.BoardsFeatureState
+import com.grayvines.roche.ui.search.SearchFeatureState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -329,3 +335,54 @@ internal fun RocheNavKey.isOverlayKey(): Boolean =
         this is RocheNavKey.Reader ||
         this is RocheNavKey.BoardReader ||
         this is RocheNavKey.FullscreenPlayer
+
+internal data class MissingRestoredSelection(
+    val readerId: String?,
+    val feedId: String?,
+    val boardId: String?,
+    val boardReaderId: String?,
+)
+
+@Serializable
+internal data class SavedNavigationUiState(
+    val backStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
+    val activeFilter: InboxFilter = InboxFilter.UNREAD,
+    val activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
+    val searchQuery: String = "",
+    val selectedCatalogCollectionId: String? = null,
+    val selectedWantCollectionId: String? = null,
+    val selectedBoardId: String? = null,
+    val boardStreamFilter: BoardStreamFilter = BoardStreamFilter.ACTIVE,
+)
+
+internal fun SavedNavigationUiState.resolveInitialBackStack(): List<RocheNavKey> =
+    normalizeRocheBackStack(backStack.filterNot { it is RocheNavKey.FullscreenPlayer })
+
+internal fun toSavedNavigationUiState(
+    navBackStack: List<RocheNavKey>,
+    local: TransientUiState,
+    search: SearchFeatureState = SearchFeatureState(),
+    boards: BoardsFeatureState = BoardsFeatureState(),
+): SavedNavigationUiState =
+    SavedNavigationUiState(
+        backStack =
+            normalizeRocheBackStack(navBackStack.filterNot { it is RocheNavKey.FullscreenPlayer }),
+        activeFilter = local.activeFilter,
+        activeFormatFilter = local.activeFormatFilter,
+        searchQuery = search.searchQuery,
+        selectedCatalogCollectionId = local.selectedCatalogCollectionId,
+        selectedWantCollectionId = local.selectedWantCollectionId,
+        selectedBoardId = boards.selectedBoardId,
+        boardStreamFilter = boards.streamFilter,
+    )
+
+internal fun SavedNavigationUiState.toInitialTransientUiState(
+    localNetworkTier: NetworkTier
+): TransientUiState =
+    TransientUiState(
+        activeFilter = activeFilter,
+        activeFormatFilter = activeFormatFilter,
+        selectedCatalogCollectionId = selectedCatalogCollectionId,
+        selectedWantCollectionId = selectedWantCollectionId,
+        localNetworkTier = localNetworkTier,
+    )

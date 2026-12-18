@@ -10,9 +10,9 @@ import com.grayvines.roche.data.catalog.CatalogSearchPageResult
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.DiaryEntryItem
+import com.grayvines.roche.data.matchesSearchQuery
 import com.grayvines.roche.data.matchesSearchScopeFilter
 import com.grayvines.roche.model.InboxEntry
-import com.grayvines.roche.ui.shell.resolveMergedSearchResults
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -180,6 +180,36 @@ internal fun buildSearchProjection(
             WorkspaceSearchResult()
         }
     return SearchProjection(results = merged, workspaceResult = activeWorkspace)
+}
+
+internal fun resolveMergedSearchResults(
+    entries: List<InboxEntry>,
+    normalizedQuery: String,
+    deepSearchQuery: String,
+    deepSearchResults: List<InboxEntry>,
+): List<InboxEntry> {
+    if (normalizedQuery.isBlank()) return entries
+    val deepById =
+        if (deepSearchQuery == normalizedQuery && deepSearchResults.isNotEmpty()) {
+            deepSearchResults.associateBy { it.id }
+        } else {
+            emptyMap()
+        }
+    if (deepById.isEmpty()) {
+        return entries.filter { entry -> matchesSearchQuery(entry, normalizedQuery) }
+    }
+    return entries.mapNotNull { entry ->
+        val deepMatch = deepById[entry.id]
+        when {
+            deepMatch != null ->
+                entry.copy(
+                    contentText = deepMatch.contentText ?: entry.contentText,
+                    contentHtml = deepMatch.contentHtml ?: entry.contentHtml,
+                )
+            matchesSearchQuery(entry, normalizedQuery) -> entry
+            else -> null
+        }
+    }
 }
 
 internal fun buildSearchOverlayComputed(

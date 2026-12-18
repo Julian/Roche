@@ -1,7 +1,6 @@
 package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.core.normalizeTagName
-import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.SyncFallbackOutcome
@@ -12,25 +11,46 @@ import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.RocheProblemTypes
 import com.grayvines.roche.data.remote.formatProblemDetailsMessage
-import com.grayvines.roche.data.settings.Settings
-import com.grayvines.roche.data.settings.extractNormalizedServerHost
 import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.data.sync.IncompleteSyncException
-import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.PodcastFeedSettings
-import com.grayvines.roche.ui.settings.formatAntennaPodImportResultMessage
-import java.io.File
+import com.grayvines.roche.ui.settings.AntennaPodImportCoordinator
+import com.grayvines.roche.ui.settings.ConfigSaveFeedback
+import com.grayvines.roche.ui.settings.SettingsFeatureModel
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 
-internal class MainSyncFeedDelegate(private val host: MainViewModel) {
-    private val backfillGenerations = ConcurrentHashMap<String, Long>()
-    private val antennaPodImport = AntennaPodImportCoordinator(host)
+private class TrackedForegroundSync(val job: Job) {
+    @Volatile var cancelledByUser: Boolean = false
+}
 
-    internal fun cleanupStagedAntennaPodFile() {
-        antennaPodImport.cleanupStagedFile()
+internal class MainSyncFeedDelegate(
+    private val host: MainViewModel,
+    private val settingsFeature: SettingsFeatureModel,
+    private val antennaPodImport: AntennaPodImportCoordinator,
+) {
+    private val backfillGenerations = ConcurrentHashMap<String, Long>()
+    private val foregroundSyncLock = Any()
+    private var activeForegroundSync: TrackedForegroundSync? = null
+
+    internal fun cancelForegroundSync() {
+        val foregroundRun =
+            synchronized(foregroundSyncLock) {
+                activeForegroundSync?.also { run ->
+                    if (run.job.isActive) {
+                        run.cancelledByUser = true
+                    }
+                }
+            }
+        val cancelledActive = host.repository.sync.cancelActiveSync()
+        foregroundRun?.job?.takeIf { it.isActive }?.cancel()
+        if (foregroundRun == null && cancelledActive) {
+            host.showStatusMessage(SYNC_STOPPED_MESSAGE)
+        }
     }
 
     private fun currentBackfillGen(feedId: String): Long = backfillGenerations[feedId] ?: 0L
@@ -39,14 +59,7 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
         backfillGenerations.compute(feedId) { _, prev -> (prev ?: 0L) + 1L }
     }
 
-    internal suspend fun execute(action: MainAction.SyncFeedMutation) {
-        when (action) {
-            is MainAction.FeedSyncAction -> executeFeedSyncAction(action)
-            is MainAction.SettingsServerAction -> executeSettingsServerAction(action)
-        }
-    }
-
-    private suspend fun executeFeedSyncAction(action: MainAction.FeedSyncAction) {
+    internal suspend fun execute(action: MainAction.FeedSyncAction) {
         when (action) {
             is MainAction.FeedManagementAction -> executeFeedManagementAction(action)
             is MainAction.SyncTriggerAction -> executeSyncTriggerAction(action)
@@ -108,62 +121,7 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
             MainAction.PollFeedsOnDeviceNow -> performPollFeedsOnDevice()
             is MainAction.SyncWithServerConfig -> performSyncWithServerConfig(action)
             MainAction.StartupSyncIfConfigured -> performStartupSync()
-        }
-    }
-
-    private suspend fun executeSettingsServerAction(action: MainAction.SettingsServerAction) {
-        when (action) {
-            is MainAction.SetThemeMode ->
-                host.settingsRepository.update { it.copy(themeMode = action.mode) }
-            is MainAction.SetHeadlineFont ->
-                host.settingsRepository.update { it.copy(headlineFont = action.font) }
-            is MainAction.SetUltraDenseRows ->
-                host.settingsRepository.update { it.copy(ultraDenseRows = action.enabled) }
-            is MainAction.SetReaderFontScale ->
-                host.settingsRepository.update { it.copy(readerFontScale = action.scale) }
-            is MainAction.SetSwipeToArchive ->
-                host.settingsRepository.update { it.copy(swipeToArchive = action.enabled) }
-            is MainAction.SetShowCollectionDrawsOnHome ->
-                host.settingsRepository.update {
-                    it.copy(showCollectionDrawsOnHome = action.enabled)
-                }
-            is MainAction.SetBottomNavSlot -> performSetBottomNavSlot(action.slotIndex, action.tab)
-            MainAction.ResetBottomNavTabs -> performResetBottomNavTabs()
-            is MainAction.UpdateServerConfig -> performUpdateServerConfig(action)
-            MainAction.DisconnectServer -> performDisconnectServer()
-            is MainAction.PairWithServer -> performPairWithServer(action)
-            MainAction.DiscoverServer -> performDiscoverServer()
-        }
-    }
-
-    private suspend fun performSetBottomNavSlot(slotIndex: Int, tab: AppTab) {
-        var blockedForSettingsAccess = false
-        host.settingsRepository.update { current ->
-            val before = AppTab.normalizeBottomTabs(current.bottomNavTabs)
-            val updatedTabs = updateBottomNavSlot(before, slotIndex, tab)
-            val isValidSwap = slotIndex in before.indices && tab in AppTab.bottomTabCandidates
-            blockedForSettingsAccess =
-                isValidSwap && before[slotIndex] != tab && updatedTabs == before
-            current.copy(bottomNavTabs = updatedTabs)
-        }
-        if (blockedForSettingsAccess) {
-            host.showStatusMessage("Keep Home or Settings in the bar to access Settings")
-        }
-    }
-
-    private suspend fun performResetBottomNavTabs() {
-        var previousTabs: List<AppTab> = AppTab.defaultSideTabs
-        host.settingsRepository.update { current ->
-            previousTabs = AppTab.normalizeBottomTabs(current.bottomNavTabs)
-            current.copy(bottomNavTabs = AppTab.defaultSideTabs)
-        }
-        if (previousTabs != AppTab.defaultSideTabs) {
-            host.showUndoAction(
-                UndoActionEvent(
-                    message = "Navigation bar reset to defaults",
-                    kind = UndoActionKind.RestoreBottomNavTabs(previousTabs),
-                )
-            )
+            MainAction.CancelSync -> cancelForegroundSync()
         }
     }
 
@@ -374,7 +332,7 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
 
     private suspend fun performSyncWithServerConfig(action: MainAction.SyncWithServerConfig) {
         host.refreshLocalNetworkTier()
-        performUpdateServerConfig(
+        settingsFeature.updateServerConfig(
             MainAction.UpdateServerConfig(
                 serverUrl = action.serverUrl,
                 bearerToken = action.bearerToken,
@@ -390,80 +348,6 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
             requirePairedWhenServerConfigured = true,
         )
         host.refreshLocalNetworkTier()
-    }
-
-    private suspend fun performUpdateServerConfig(action: MainAction.UpdateServerConfig) {
-        val normalizedTargetUrl = normalizeServerUrl(action.serverUrl)
-        val nextHost = extractNormalizedServerHost(normalizedTargetUrl)
-        var clearedTokenOnHostChange = false
-        host.settingsRepository.update { current ->
-            val currentHost = extractNormalizedServerHost(current.serverUrl)
-            val hostChanged = currentHost.isNotEmpty() && nextHost != currentHost
-            val nextToken =
-                resolveNextBearerToken(
-                    current = current,
-                    requestedToken = action.bearerToken,
-                    normalizedTargetUrl = normalizedTargetUrl,
-                    hostChanged = hostChanged,
-                )
-            if (hostChanged && current.bearerToken.isNotBlank() && nextToken.isBlank()) {
-                clearedTokenOnHostChange = true
-            }
-            current.copy(serverUrl = action.serverUrl, bearerToken = nextToken)
-        }
-        host.repository.sync.clearServerConfigState(clearLastSyncedAt = false)
-        if (action.feedback == ConfigSaveFeedback.SHOW_BANNER) {
-            val msg =
-                if (clearedTokenOnHostChange) {
-                    "Saved new server URL · Previous token cleared"
-                } else {
-                    "Saved server settings"
-                }
-            host.showStatusMessage(msg)
-        }
-    }
-
-    private suspend fun performDisconnectServer() {
-        host.settingsRepository.update { current -> current.copy(serverUrl = "", bearerToken = "") }
-        host.repository.sync.clearServerConfigState(clearLastSyncedAt = true)
-        host.showStatusMessage("Disconnected from server")
-    }
-
-    private suspend fun performDiscoverServer() {
-        val message =
-            host.repository.sync
-                .discoverServer()
-                .fold(
-                    onSuccess = { url -> "Discovered Roche server at $url" },
-                    onFailure = { err ->
-                        "Discovery failed (${formatErrorDetail(err, "not found")})"
-                    },
-                )
-        host.showStatusMessage(message)
-    }
-
-    private suspend fun performPairWithServer(action: MainAction.PairWithServer) {
-        if (action.pairingCode.isBlank()) {
-            host.showStatusMessage("Enter a pairing code")
-            return
-        }
-        host.refreshLocalNetworkTier()
-        host.repository.sync
-            .pairWithCode(
-                serverUrl = action.serverUrl,
-                pairingCode = action.pairingCode,
-                deviceName = action.deviceName,
-            )
-            .onSuccess {
-                val syncCount = host.repository.sync.syncWithServer().getOrNull()
-                host.refreshLocalNetworkTier()
-                val suffix = syncCount?.let { " · Synced $it entries" }.orEmpty()
-                host.showStatusMessage("Paired with server$suffix")
-            }
-            .onFailure { error ->
-                host.refreshLocalNetworkTier()
-                host.showStatusMessage("Pairing failed (${formatErrorDetail(error, "error")})")
-            }
     }
 
     private suspend fun performStartupSync() {
@@ -485,24 +369,26 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
         host.refreshLocalNetworkTier()
         if (!host.tryAcquireSyncLock()) return
         try {
-            val pollResult = host.repository.sync.pollDueFeedsOnDeviceNow()
-            host.refreshLocalNetworkTier()
-            pollResult
-                .onSuccess { count ->
-                    val msg =
-                        if (count == 0) {
-                            "All cooperative feeds are up to date"
-                        } else {
-                            val noun = if (count == 1) LABEL_FEED else LABEL_FEEDS
-                            "Polled $count due $noun on-device"
-                        }
-                    host.showStatusMessage(msg)
-                }
-                .onFailure { error ->
-                    host.showStatusMessage(
-                        "On-device poll skipped (${formatErrorDetail(error, "offline")})"
-                    )
-                }
+            runTrackedForegroundSync {
+                val pollResult = host.repository.sync.pollDueFeedsOnDeviceNow()
+                host.refreshLocalNetworkTier()
+                pollResult
+                    .onSuccess { count ->
+                        val msg =
+                            if (count == 0) {
+                                "All cooperative feeds are up to date"
+                            } else {
+                                val noun = if (count == 1) LABEL_FEED else LABEL_FEEDS
+                                "Polled $count due $noun on-device"
+                            }
+                        host.showStatusMessage(msg)
+                    }
+                    .onFailure { error ->
+                        host.showStatusMessage(
+                            "On-device poll skipped (${formatErrorDetail(error, "offline")})"
+                        )
+                    }
+            }
         } finally {
             host.refreshLocalNetworkTier()
             host.updateTransient { it.copy(isSyncing = false) }
@@ -512,12 +398,16 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
     private suspend fun performManualRefresh() {
         if (host.isManualRefreshing()) return
         if (!host.tryAcquireSyncLock()) {
+            val attachedRun = synchronized(foregroundSyncLock) { activeForegroundSync }
             host.setManualRefreshing(true)
             try {
                 host.awaitSyncFinished()
-                host.repository.sync.syncStatus.value.lastError
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { err -> host.showStatusMessage(err) }
+                val cancelledByUser = attachedRun?.cancelledByUser == true
+                if (!cancelledByUser) {
+                    host.repository.sync.syncStatus.value.lastError
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { err -> host.showStatusMessage(err) }
+                }
             } finally {
                 host.setManualRefreshing(false)
             }
@@ -525,10 +415,12 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
         }
         host.setManualRefreshing(true)
         try {
-            executeLockedSync(
-                errorPolicy = SyncErrorPolicy.SHOW_BANNER,
-                requirePairedWhenServerConfigured = false,
-            )
+            runTrackedForegroundSync {
+                executeLockedSync(
+                    errorPolicy = SyncErrorPolicy.SHOW_BANNER,
+                    requirePairedWhenServerConfigured = false,
+                )
+            }
         } finally {
             host.setManualRefreshing(false)
             host.refreshLocalNetworkTier()
@@ -543,13 +435,39 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
         host.refreshLocalNetworkTier()
         if (!host.tryAcquireSyncLock()) return
         try {
-            executeLockedSync(
-                errorPolicy = errorPolicy,
-                requirePairedWhenServerConfigured = requirePairedWhenServerConfigured,
-            )
+            runTrackedForegroundSync {
+                executeLockedSync(
+                    errorPolicy = errorPolicy,
+                    requirePairedWhenServerConfigured = requirePairedWhenServerConfigured,
+                )
+            }
         } finally {
             host.refreshLocalNetworkTier()
             host.updateTransient { it.copy(isSyncing = false) }
+        }
+    }
+
+    private suspend fun runTrackedForegroundSync(block: suspend () -> Unit) {
+        val currentJob = coroutineContext[Job]
+        val run = currentJob?.let(::TrackedForegroundSync)
+        if (run != null) {
+            synchronized(foregroundSyncLock) { activeForegroundSync = run }
+        }
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            if (run?.cancelledByUser == true) {
+                host.showStatusMessage(SYNC_STOPPED_MESSAGE)
+            }
+            throw cancelled
+        } finally {
+            if (run != null) {
+                synchronized(foregroundSyncLock) {
+                    if (activeForegroundSync === run) {
+                        activeForegroundSync = null
+                    }
+                }
+            }
         }
     }
 
@@ -594,150 +512,6 @@ internal class MainSyncFeedDelegate(private val host: MainViewModel) {
                     host.showStatusMessage(banner)
                 }
             }
-    }
-}
-
-internal class AntennaPodImportCoordinator(private val host: MainViewModel) {
-    private val generation = AtomicLong(0L)
-    @Volatile private var stagedFile: File? = null
-
-    internal suspend fun preview(backupFile: File, displayName: String) {
-        val active = host.currentTransientState().activeModal as? ActiveModalSheet.AntennaPodImport
-        if (active?.isImporting == true) {
-            deleteFileIfDifferentFromStaged(backupFile)
-            return
-        }
-        val gen = generation.incrementAndGet()
-        replaceStagedFile(backupFile)
-        val path = backupFile.absolutePath
-        host.updateTransient {
-            it.copy(
-                activeModal =
-                    ActiveModalSheet.AntennaPodImport(
-                        stagedFilePath = path,
-                        displayName = displayName,
-                        isLoadingPreview = true,
-                    )
-            )
-        }
-        host.repository.feeds
-            .previewAntennaPodImport(backupFile)
-            .onSuccess { report ->
-                if (generation.get() != gen) {
-                    deleteFileIfDifferentFromStaged(backupFile)
-                } else {
-                    updateMatchingModal(path) {
-                        it.copy(
-                            isLoadingPreview = false,
-                            previewReport = report,
-                            errorMessage = null,
-                        )
-                    }
-                }
-            }
-            .onFailure { error ->
-                val detail = formatErrorDetail(error, "Invalid AntennaPod backup")
-                if (generation.get() == gen) {
-                    cleanupStagedFile()
-                    updateMatchingModal(path) {
-                        it.copy(
-                            isLoadingPreview = false,
-                            previewReport = null,
-                            errorMessage = detail,
-                        )
-                    }
-                } else {
-                    deleteFileIfDifferentFromStaged(backupFile)
-                }
-            }
-    }
-
-    internal suspend fun confirm() {
-        val modal = host.currentTransientState().activeModal as? ActiveModalSheet.AntennaPodImport
-        val canConfirm =
-            modal != null &&
-                !modal.isImporting &&
-                !modal.isLoadingPreview &&
-                modal.previewReport != null
-        if (!canConfirm) return
-        if (!host.tryAcquireSyncLock()) {
-            host.showStatusMessage("Another sync or import is already running")
-            return
-        }
-        val targetFile = stagedFile ?: File(modal.stagedFilePath)
-        updateMatchingModal(modal.stagedFilePath) {
-            it.copy(isImporting = true, errorMessage = null)
-        }
-        try {
-            host.repository.feeds
-                .importAntennaPodBackup(targetFile)
-                .onSuccess { report ->
-                    cleanupStagedFile()
-                    clearAntennaPodModal()
-                    host.showStatusMessage(formatAntennaPodImportResultMessage(report))
-                }
-                .onFailure { error ->
-                    cleanupStagedFile()
-                    val detail = formatErrorDetail(error, "Import failed")
-                    updateMatchingModal(modal.stagedFilePath) {
-                        it.copy(isImporting = false, errorMessage = detail)
-                    }
-                }
-        } finally {
-            host.updateTransient { it.copy(isSyncing = false) }
-        }
-    }
-
-    internal fun dismiss() {
-        val modal = host.currentTransientState().activeModal as? ActiveModalSheet.AntennaPodImport
-        if (modal?.isImporting == true) return
-        generation.incrementAndGet()
-        cleanupStagedFile()
-        if (modal != null) clearAntennaPodModal()
-    }
-
-    internal fun cleanupStagedFile() {
-        val old = stagedFile
-        stagedFile = null
-        if (old != null) runCatchingIgnoring { old.delete() }
-    }
-
-    private fun updateMatchingModal(
-        stagedPath: String,
-        transform: (ActiveModalSheet.AntennaPodImport) -> ActiveModalSheet.AntennaPodImport,
-    ) {
-        host.updateTransient { state ->
-            val cur = state.activeModal as? ActiveModalSheet.AntennaPodImport
-            if (cur != null && cur.stagedFilePath == stagedPath) {
-                state.copy(activeModal = transform(cur))
-            } else {
-                state
-            }
-        }
-    }
-
-    private fun clearAntennaPodModal() {
-        host.updateTransient { state ->
-            if (state.activeModal is ActiveModalSheet.AntennaPodImport) {
-                state.copy(activeModal = null)
-            } else {
-                state
-            }
-        }
-    }
-
-    private fun replaceStagedFile(next: File) {
-        val prev = stagedFile
-        stagedFile = next
-        if (prev != null && prev.absolutePath != next.absolutePath) {
-            runCatchingIgnoring { prev.delete() }
-        }
-    }
-
-    private fun deleteFileIfDifferentFromStaged(file: File) {
-        if (stagedFile?.absolutePath != file.absolutePath) {
-            runCatchingIgnoring { file.delete() }
-        }
     }
 }
 
@@ -837,6 +611,7 @@ internal fun formatErrorDetail(error: Throwable, fallback: String): String =
         error.message?.takeIf { it.isNotBlank() } ?: fallback
     }
 
+internal const val SYNC_STOPPED_MESSAGE = "Sync stopped — synced items kept"
 private const val LABEL_FEED = "feed"
 private const val LABEL_FEEDS = "feeds"
 
@@ -1000,31 +775,4 @@ internal fun formatLocalSyncSuccessMessage(
         count == 0 -> "Feeds are up to date"
         else -> "Refreshed $count $noun"
     }
-}
-
-internal fun resolveNextBearerToken(
-    current: Settings,
-    requestedToken: String?,
-    normalizedTargetUrl: String,
-    hostChanged: Boolean,
-): String {
-    val trimmedRequested = requestedToken?.trim()
-    return when {
-        requestedToken == null ->
-            if (hostChanged || normalizedTargetUrl.isEmpty()) "" else current.bearerToken
-        trimmedRequested.isNullOrEmpty() ->
-            resolveBlankTokenFallback(current, normalizedTargetUrl, hostChanged)
-        hostChanged && trimmedRequested == current.bearerToken.trim() -> ""
-        else -> trimmedRequested
-    }
-}
-
-private fun resolveBlankTokenFallback(
-    current: Settings,
-    normalizedTargetUrl: String,
-    hostChanged: Boolean,
-): String {
-    val preserveUndecryptable =
-        !hostChanged && current.hasUndecryptableToken && normalizedTargetUrl.isNotEmpty()
-    return if (preserveUndecryptable) current.bearerToken else ""
 }

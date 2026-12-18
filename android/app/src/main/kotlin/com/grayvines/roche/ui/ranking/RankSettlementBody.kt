@@ -37,8 +37,6 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.TierBadgePill
-import com.grayvines.roche.ui.shell.ActiveRankSessionUiState
-import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
@@ -46,7 +44,7 @@ import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 internal fun RankSettlementSheetBody(
     session: ActiveRankSessionUiState,
     settlement: RankSettlementSummary,
-    onAction: (MainAction) -> Unit,
+    onAction: (RankSessionAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val neighbors = settlement.neighbors
@@ -89,15 +87,15 @@ internal fun RankSettlementSheetBody(
         SettlementFooterRow(
             canUndoLast = session.history.isNotEmpty(),
             canKeepRefining = settlement.totalCount >= 2,
-            onUndoLast = { onAction(MainAction.UndoLastRankRound) },
+            onUndoLast = { onAction(RankSessionAction.UndoLastRound) },
             onKeepRefining = {
                 if (session.focusEntryId != null) {
-                    onAction(MainAction.KeepRefiningRank)
+                    onAction(RankSessionAction.KeepRefining)
                 } else {
-                    onAction(MainAction.StartRankingSession(session.collectionIdOrSlug, null))
+                    onAction(RankSessionAction.StartSession(session.collectionIdOrSlug, null))
                 }
             },
-            onDone = { onAction(MainAction.CloseRankSession) },
+            onDone = { onAction(RankSessionAction.Close) },
         )
         Spacer(modifier = Modifier.height(14.dp))
     }

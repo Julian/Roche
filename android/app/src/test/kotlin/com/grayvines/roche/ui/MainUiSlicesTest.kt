@@ -31,6 +31,7 @@ import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.CollectionDrawLauncherFeatureModel
 import com.grayvines.roche.ui.diary.DiaryFeatureModel
 import com.grayvines.roche.ui.inbox.InboxFeedsFeatureModel
+import com.grayvines.roche.ui.ranking.RankSessionAction
 import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureState
@@ -44,7 +45,6 @@ import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.SLICE_STOP_TIMEOUT_MS
 import com.grayvines.roche.ui.shell.SavedNavigationUiState
 import com.grayvines.roche.ui.shell.TransientUiState
-import com.grayvines.roche.ui.shell.mergeStateTriggers
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -434,23 +434,33 @@ class MainUiSlicesTest {
     }
 
     @Test
-    fun `mergeStateTriggers collapses initial StateFlow burst into single emission`() = runTest {
-        val f1 = MutableStateFlow(1)
-        val f2 = MutableStateFlow("a")
-        val f3 = MutableStateFlow(false)
-        val emissions = AtomicInteger(0)
-        val job =
-            backgroundScope.launch(UnconfinedTestDispatcher()) {
-                mergeStateTriggers(f1, f2, f3).collect { emissions.incrementAndGet() }
-            }
+    fun `rankSessionState mutations stay isolated from modalState while updating shellState`() =
+        runTest {
+            env.repository.catalog.logEntry(
+                input = UpsertCatalogEntryInput(kind = EntryKind.ALBUM, title = "Kid A"),
+                status = ConsumptionStatus.CONSUMED,
+            )
+            env.repository.catalog.logEntry(
+                input = UpsertCatalogEntryInput(kind = EntryKind.ALBUM, title = "In Rainbows"),
+                status = ConsumptionStatus.CONSUMED,
+            )
+            val vm = createViewModel()
+            val modal = countEmissions(vm.modalState)
+            vm.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 2 } }
+            advanceUntilIdle()
 
-        assertEquals(1, emissions.get())
-        f2.value = "b"
-        assertEquals(2, emissions.get())
-        f3.value = true
-        assertEquals(3, emissions.get())
-        job.cancel()
-    }
+            val modalBefore = modal.count.get()
+            vm.dispatch(MainAction.StartRankingSession("albums"))
+            assertNotNull(vm.rankSessionState.first { it != null })
+            assertTrue(vm.shellState.first { it.hasActiveRankSession }.hasActiveRankSession)
+            assertEquals(modalBefore, modal.count.get())
+
+            vm.dispatchRank(RankSessionAction.Close)
+            assertNull(vm.rankSessionState.first { it == null })
+            assertFalse(vm.shellState.first { !it.hasActiveRankSession }.hasActiveRankSession)
+            assertEquals(modalBefore, modal.count.get())
+            modal.job.cancel()
+        }
 
     @Test
     fun `markBoardReaderLoading isolates switched story and preserves same-story retry`() {
@@ -578,6 +588,7 @@ class MainUiSlicesTest {
                     ),
                 rankSessionFeature =
                     RankSessionFeatureModel(
+                        scope = backgroundScope,
                         catalog = env.repository.catalog,
                         settingsRepository = env.settings,
                         onShowStatusMessage = {},
@@ -899,6 +910,78 @@ class MainUiSlicesLifecycleTest {
             advanceUntilIdle()
             assertEquals(countAfterClose, emissions.get())
 
+            modalJob.cancel()
+        }
+
+    @Test
+    fun `SelectTab clears modal without torn tab state and does not emit on modalState when closed`() =
+        runTest {
+            seedLifecycleFeedAndEntries("feed-tab", listOf("tab-1" to "unread"))
+            val vm = createViewModel()
+            val observed = CopyOnWriteArrayList<Pair<ActiveModalSheet?, AppTab>>()
+            val modalJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.modalState.collect { st -> observed.add(st.activeModal to st.activeTab) }
+                }
+            vm.modalState.first { it.feeds.any { f -> f.id == "feed-tab" } }
+            advanceUntilIdle()
+
+            // Switching tabs while no modal is open must not emit on modalState.
+            val countClosedBefore = observed.size
+            vm.dispatch(MainAction.SelectTab(AppTab.FEEDS))
+            advanceUntilIdle()
+            assertEquals(countClosedBefore, observed.size)
+
+            // Opening AddSheet on FEEDS reflects activeTab = FEEDS; switching tab closes modal
+            // cleanly.
+            vm.dispatch(MainAction.OpenAddSheet())
+            val opened = vm.modalState.first { it.activeModal is ActiveModalSheet.AddUrlOrFeed }
+            assertEquals(AppTab.FEEDS, opened.activeTab)
+
+            observed.clear()
+            vm.dispatch(MainAction.SelectTab(AppTab.LISTS))
+            vm.modalState.first { it.activeModal == null }
+            assertTrue(
+                observed.none { (modal, tab) ->
+                    modal is ActiveModalSheet.AddUrlOrFeed && tab == AppTab.LISTS
+                }
+            )
+            modalJob.cancel()
+        }
+
+    @Test
+    fun `modalState gates CatalogDetail payload by entryId across stacked detail switches`() =
+        runTest {
+            val (_, bookAId) = seedCatalogOverlayFixture()
+            val bookBId =
+                env.repository.catalog.logEntry(
+                    UpsertCatalogEntryInput(
+                        kind = EntryKind.BOOK,
+                        title = "Dune Messiah",
+                        creators = listOf("Frank Herbert"),
+                        releaseYear = 1969,
+                    ),
+                    ConsumptionStatus.CONSUMED,
+                )
+            val vm = createViewModel()
+            val observed = CopyOnWriteArrayList<Pair<String?, String?>>()
+            val modalJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.modalState.collect { st ->
+                        observed.add(st.catalogDetailEntryId to st.catalogDetail?.entry?.id)
+                    }
+                }
+            vm.dispatch(MainAction.OpenCatalogDetailSheet(bookAId))
+            vm.modalState.first { it.catalogDetail?.entry?.id == bookAId }
+
+            observed.clear()
+            vm.dispatch(MainAction.OpenCatalogDetailSheet(bookBId))
+            vm.modalState.first { it.catalogDetail?.entry?.id == bookBId }
+            assertTrue(
+                observed.none { (targetId, payloadId) ->
+                    targetId == bookBId && payloadId == bookAId
+                }
+            )
             modalJob.cancel()
         }
 

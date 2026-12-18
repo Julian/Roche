@@ -214,6 +214,64 @@ internal class ReaderFeatureModel(
         }
     }
 
+    suspend fun updateReadProgress(
+        entryId: String,
+        progress: Double,
+        isAudioActiveForEntry: Boolean,
+    ) {
+        if (entryId in _state.value.fetchingFullEntryIds || isAudioActiveForEntry) return
+        val autoFinished =
+            inbox.updateReadProgress(
+                itemId = entryId,
+                progress = progress,
+                fromAudioPlayback = false,
+            )
+        if (autoFinished) {
+            markSessionAutoFinished(entryId)
+        }
+    }
+
+    suspend fun fetchFullArticle(
+        entryId: String,
+        onShowStatusMessage: (String) -> Unit,
+    ) {
+        if (!tryStartFetchingFull(entryId)) return
+        onShowStatusMessage("Fetching full article…")
+        try {
+            inbox
+                .fetchFullArticleContent(
+                    itemId = entryId,
+                    shouldUndoAutoFinish = {
+                        val current = _state.value
+                        current.selectedReaderEntryId == entryId &&
+                            current.sessionAutoFinishedEntryId == entryId
+                    },
+                )
+                .onSuccess { (content, didUndoAutoFinish) ->
+                    clearSessionAutoFinished(entryId)
+                    if (_state.value.selectedReaderEntryId == entryId) {
+                        applyReaderContentIfActive(entryId, content)
+                        bumpContentResetSeq()
+                    }
+                    val msg =
+                        if (didUndoAutoFinish) {
+                            "Full article fetched · marked unread"
+                        } else {
+                            "Full article fetched"
+                        }
+                    onShowStatusMessage(msg)
+                }
+                .onFailure { error ->
+                    onShowStatusMessage(
+                        error.message?.takeIf { it.isNotBlank() }
+                            ?: "Could not extract full article from the original page"
+                    )
+                }
+        } finally {
+            finishFetchingFull(entryId)
+        }
+    }
+
     suspend fun refreshActiveEpisodeNotes(entryId: String?) {
         if (entryId == null) {
             _state.update { current ->

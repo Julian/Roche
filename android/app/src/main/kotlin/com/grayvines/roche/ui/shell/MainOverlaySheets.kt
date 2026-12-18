@@ -1,0 +1,321 @@
+package com.grayvines.roche.ui.shell
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
+import com.grayvines.roche.data.catalog.generatorFor
+import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.playback.cast.ChromecastUiState
+import com.grayvines.roche.playback.smarttube.SmartTubeUiState
+import com.grayvines.roche.ui.boards.AddBoardBottomSheet
+import com.grayvines.roche.ui.boards.BoardStoryContextBottomSheet
+import com.grayvines.roche.ui.boards.BoardStoryContextTarget
+import com.grayvines.roche.ui.boards.EditBoardBottomSheet
+import com.grayvines.roche.ui.boards.resolveLiveBoardReaderItem
+import com.grayvines.roche.ui.catalog.CatalogDetailBottomSheet
+import com.grayvines.roche.ui.catalog.CatalogEntryContextBottomSheet
+import com.grayvines.roche.ui.catalog.CollectionDrawNoteModalSheet
+import com.grayvines.roche.ui.catalog.EditEntryBottomSheet
+import com.grayvines.roche.ui.catalog.QuickLogBottomSheet
+import com.grayvines.roche.ui.catalog.isEditableManualUserList
+import com.grayvines.roche.ui.inbox.AddUrlOrFeedBottomSheet
+import com.grayvines.roche.ui.inbox.EntryContextBottomSheet
+import com.grayvines.roche.ui.inbox.FeedContextBottomSheet
+import com.grayvines.roche.ui.player.CastPickerBottomSheet
+import com.grayvines.roche.ui.player.SmartTubeRemoteBottomSheet
+import com.grayvines.roche.ui.settings.AntennaPodImportSheet
+import kotlinx.coroutines.flow.StateFlow
+
+@Composable
+internal fun MainOverlaySheetsHost(
+    modalStateFlow: StateFlow<ModalUiState>,
+    castStateProvider: () -> ChromecastUiState,
+    smartTubeStateProvider: () -> SmartTubeUiState,
+    callbacks: MainScreenCallbacksEnv,
+) {
+    val modalState by modalStateFlow.collectAsStateWithLifecycle()
+    if (modalState.activeModal == null) return
+    MainOverlaySheets(
+        state = modalState,
+        castState = castStateProvider(),
+        smartTubeState = smartTubeStateProvider(),
+        onAction = callbacks.onAction,
+        onShareEntry = callbacks.onShareEntry,
+        onShareLink = callbacks.onShareLink,
+        onOpenExternalUrl = callbacks.onOpenExternalUrl,
+        onOpenCollectionDraw = callbacks.onOpenCollectionDraw,
+        onImportAntennaPod = callbacks.onImportAntennaPod,
+    )
+}
+
+@Composable
+internal fun MainOverlaySheets(
+    state: ModalUiState,
+    onAction: (MainAction) -> Unit,
+    onShareEntry: (InboxEntry) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onImportAntennaPod: () -> Unit = {},
+    castState: ChromecastUiState = ChromecastUiState(),
+    smartTubeState: SmartTubeUiState = SmartTubeUiState(),
+    onShareLink: (title: String, url: String) -> Unit = { _, _ -> },
+    onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit = {},
+) {
+    EntryContextSheetSlot(
+        state,
+        smartTubeState.isConnected,
+        onAction,
+        onShareEntry,
+        onOpenExternalUrl,
+    )
+    FeedContextSheetSlot(state, onAction, onOpenExternalUrl)
+    AddUrlOrFeedSheetSlot(state, onAction)
+    PlayerOverlaySheetSlots(state, castState, smartTubeState, onAction)
+    AntennaPodImportSheetSlot(state, onImportAntennaPod, onAction)
+    CatalogOverlaySheetSlots(state, onAction, onShareLink, onOpenCollectionDraw, onOpenExternalUrl)
+    BoardOverlaySheetSlots(state, onAction, onShareLink, onOpenExternalUrl)
+}
+
+@Composable
+private fun EntryContextSheetSlot(
+    state: ModalUiState,
+    isSmartTubeConnected: Boolean,
+    onAction: (MainAction) -> Unit,
+    onShareEntry: (InboxEntry) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val contextEntry = state.contextSheetEntry ?: return
+    val hasFeedSettings =
+        contextEntry.feedId != null && state.feeds.any { it.id == contextEntry.feedId }
+    EntryContextBottomSheet(
+        entry = contextEntry,
+        availableTags = state.tags.map { it.name },
+        isInQueue = state.isEntryInQueue(contextEntry.id),
+        isInAudioUpNext = state.isEntryInAudioUpNext(contextEntry.id),
+        isDownloadingOffline = contextEntry.id in state.inFlightOfflineEntryIds,
+        isSmartTubeConnected = isSmartTubeConnected,
+        hasFeedSettings = hasFeedSettings,
+        onAction = onAction,
+        onShareEntry = onShareEntry,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
+
+@Composable
+private fun FeedContextSheetSlot(
+    state: ModalUiState,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val contextFeed = state.contextSheetFeed ?: return
+    val hasMoreBackfill = state.feedBackfillCursors[contextFeed.id]?.hasMore != false
+    FeedContextBottomSheet(
+        feed = contextFeed,
+        availableTags = state.tags.map { it.name },
+        isBackfilling = state.backfillingFeedId == contextFeed.id,
+        hasMoreBackfill = hasMoreBackfill,
+        isBackfillEnabled = state.backfillingFeedId == null && hasMoreBackfill,
+        onAction = onAction,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
+
+@Composable
+private fun AddUrlOrFeedSheetSlot(
+    state: ModalUiState,
+    onAction: (MainAction) -> Unit,
+) {
+    val addModal = state.activeModal.addUrlOrFeed ?: return
+    val defaultMode =
+        if (addModal.preferSubscribeFeed || state.activeTab == AppTab.FEEDS) {
+            AddSheetMode.SUBSCRIBE_FEED
+        } else {
+            AddSheetMode.WANT_TO_READ
+        }
+    AddUrlOrFeedBottomSheet(
+        initialUrl = addModal.prefilledUrl,
+        initialTitle = addModal.prefilledTitle,
+        defaultMode = defaultMode,
+        onDismiss = { onAction(MainAction.CloseAddSheet) },
+        onSave = { url, title, tags, mode, feedType, showInInbox ->
+            onAction(
+                MainAction.SaveUrlOrFeed(
+                    url = url,
+                    titleOverride = title,
+                    tagCsv = tags,
+                    mode = mode,
+                    feedType = feedType,
+                    showInInbox = showInInbox,
+                )
+            )
+        },
+    )
+}
+
+@Composable
+private fun PlayerOverlaySheetSlots(
+    state: ModalUiState,
+    castState: ChromecastUiState,
+    smartTubeState: SmartTubeUiState,
+    onAction: (MainAction) -> Unit,
+) {
+    if (state.activeModal.isCastPickerOpen) {
+        CastPickerBottomSheet(
+            castState = castState,
+            smartTubeState = smartTubeState,
+            onAction = onAction,
+            onDismiss = { onAction(MainAction.CloseCastPicker) },
+        )
+    }
+    if (state.activeModal.isSmartTubeRemoteOpen) {
+        SmartTubeRemoteBottomSheet(
+            smartTubeState = smartTubeState,
+            onAction = onAction,
+            onDismiss = { onAction(MainAction.CloseSmartTubeRemote) },
+        )
+    }
+}
+
+@Composable
+private fun AntennaPodImportSheetSlot(
+    state: ModalUiState,
+    onImportAntennaPod: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    val antennaPodModal = state.activeModal.antennaPodImport ?: return
+    AntennaPodImportSheet(
+        state = antennaPodModal,
+        onConfirmImport = { onAction(MainAction.ConfirmAntennaPodImport) },
+        onChooseAnotherFile = {
+            onAction(MainAction.DismissAntennaPodImport)
+            onImportAntennaPod()
+        },
+        onDismiss = { onAction(MainAction.DismissAntennaPodImport) },
+    )
+}
+
+@Composable
+private fun CatalogOverlaySheetSlots(
+    state: ModalUiState,
+    onAction: (MainAction) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit,
+    onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val drawDialog = state.activeModal.drawNoteDialog
+    if (drawDialog != null) {
+        CollectionDrawNoteModalSheet(
+            dialog = drawDialog,
+            generator = state.catalog.generatorFor(drawDialog.collectionId),
+            onAction = onAction,
+        )
+    }
+    val catalogEntryContext = state.activeModal.catalogEntryContextTarget
+    if (catalogEntryContext != null) {
+        CatalogEntryContextBottomSheet(
+            target = catalogEntryContext,
+            state = state,
+            onAction = onAction,
+            onShareLink = onShareLink,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
+    }
+    val catalogDetailId = state.catalogDetailEntryId
+    if (catalogDetailId != null) {
+        CatalogDetailBottomSheet(
+            entryId = catalogDetailId,
+            state = state,
+            onAction = onAction,
+            onOpenCollectionDraw = onOpenCollectionDraw,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
+    }
+    val editingEntryId = state.editingCatalogEntryId
+    if (editingEntryId != null) {
+        EditEntryBottomSheet(entryId = editingEntryId, state = state, onAction = onAction)
+    }
+    QuickLogSheetSlot(state = state, onAction = onAction)
+}
+
+@Composable
+private fun QuickLogSheetSlot(state: ModalUiState, onAction: (MainAction) -> Unit) {
+    val quickLog = state.activeModal.quickLog ?: return
+    QuickLogBottomSheet(
+        defaultToWant = quickLog.defaultWant,
+        targetCollectionId = quickLog.targetCollectionId,
+        targetCollectionTitle = quickLog.targetCollectionTitle,
+        prefillKind = quickLog.prefillKind,
+        prefillTitle = quickLog.prefillTitle,
+        prefillCreators = quickLog.prefillCreators,
+        prefillReleaseYear = quickLog.prefillReleaseYear,
+        existingEntryId = quickLog.existingEntryId,
+        onAction = onAction,
+    )
+}
+
+@Composable
+private fun BoardOverlaySheetSlots(
+    state: ModalUiState,
+    onAction: (MainAction) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    if (state.activeModal.isAddBoardOpen) {
+        AddBoardBottomSheet(
+            existingBoards = state.boards,
+            onDismiss = { onAction(MainAction.CloseAddBoardSheet) },
+            onCreateBoard = { adapterType, sectionOrUrl, title, pollInterval ->
+                onAction(
+                    MainAction.CreateBoard(
+                        adapterType = adapterType,
+                        sectionOrUrl = sectionOrUrl,
+                        title = title,
+                        pollInterval = pollInterval,
+                    )
+                )
+            },
+        )
+    }
+    val editBoard = state.editBoardSheetBoard
+    if (editBoard != null) {
+        EditBoardBottomSheet(
+            board = editBoard,
+            isRefreshing = editBoard.id in state.refreshingBoardIds,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
+    }
+    val boardContextTarget = state.activeModal.boardContextTarget
+    if (boardContextTarget != null) {
+        BoardStoryContextSheetSlot(
+            state,
+            boardContextTarget,
+            onAction,
+            onShareLink,
+            onOpenExternalUrl,
+        )
+    }
+}
+
+@Composable
+private fun BoardStoryContextSheetSlot(
+    state: ModalUiState,
+    target: BoardStoryContextTarget,
+    onAction: (MainAction) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val liveContextItem =
+        resolveLiveBoardReaderItem(state, target.boardId, target.externalId) ?: target.item
+    val editableLists =
+        remember(state.catalog.lists) { state.catalog.lists.filter(::isEditableManualUserList) }
+    BoardStoryContextBottomSheet(
+        item = liveContextItem,
+        userLists = editableLists,
+        onAction = onAction,
+        onShareLink = onShareLink,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
