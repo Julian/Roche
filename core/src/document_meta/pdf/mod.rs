@@ -1,14 +1,25 @@
 mod cmap;
+mod decode;
+mod encoding;
 mod layout;
-mod stream;
+mod preflight;
+#[cfg(test)]
+mod tests;
 mod xmp;
 
 use chrono::{DateTime, Datelike, Utc};
+use hayro_syntax::{
+    Pdf,
+    metadata::Metadata,
+    object::{Dict, Name, Stream, String as PdfString, dict::keys},
+};
 
 pub use self::layout::{LayoutLine, extract_pdf_pages_lines};
 use self::{
-    stream::{MAX_PDF_SCAN_BYTES, find_pdf_dict_string},
-    xmp::{extract_xmp_packet, parse_xmp_metadata},
+    decode::decode_stream_bounded,
+    encoding::{MAX_PDF_SCAN_BYTES, MAX_XMP_BYTES, convert_hayro_datetime, decode_pdf_info_text},
+    preflight::{PreflightResult, inspect_pdf_preflight},
+    xmp::{extract_xmp_from_stream_bytes, extract_xmp_packet, parse_xmp_metadata},
 };
 use super::{
     ExtractedDocumentMetadata, collapse_whitespace,
@@ -22,6 +33,7 @@ use super::{
 };
 
 const PDF_HEADER_SCAN_BYTES: usize = 1_024;
+const MAX_TRAILERLESS_INFO_SCAN_OBJECTS: usize = 128;
 
 pub(super) fn find_pdf_header_offset(pdf_bytes: &[u8]) -> Option<usize> {
     crate::classify::find_pdf_header_offset(pdf_bytes, PDF_HEADER_SCAN_BYTES - 5)
@@ -72,11 +84,7 @@ pub struct PdfMetadataExtraction {
     pub year_is_creation_date_only: bool,
 }
 
-/// Extracts bibliographic metadata directly from raw PDF bytes using:
-/// 1. PDF `/Info` dictionary & embedded XMP metadata (`<x:xmpmeta>`), filtering software junk.
-/// 2. Pure-Rust first-page content stream decompression (`FlateDecode`) and layout-aware text
-///    extraction (`Tf` font sizes, `Td`/`Tm` coordinates, `TJ`/`Tj` runs, `ToUnicode` `CMap`, and
-///    OT1 Computer Modern ligatures) fed into academic header heuristics.
+/// Extracts bibliographic metadata directly from raw PDF bytes.
 #[cfg(test)]
 #[must_use]
 fn extract_pdf_metadata(pdf_bytes: &[u8]) -> ExtractedDocumentMetadata {
@@ -106,8 +114,22 @@ pub fn extract_pdf_metadata_with_options(
     };
     let aligned = &pdf_bytes[header_offset..];
     let bounded = &aligned[..aligned.len().min(MAX_PDF_SCAN_BYTES)];
-    let info_meta = extract_info_and_xmp(bounded, source_url);
-    let pages = extract_pdf_pages_lines(bounded, 2);
+
+    let (info_meta, pages) = if let Some(preflight) = inspect_pdf_preflight(bounded)
+        && let Ok(pdf) = Pdf::new(bounded.to_vec())
+    {
+        (
+            extract_info_and_xmp_from_pdf(&pdf, bounded, preflight, source_url),
+            layout::extract_pages_lines_from_pdf(&pdf, 2),
+        )
+    } else {
+        let mut info = PdfInfoAndXmp::default();
+        if let Some(xmp_xml) = extract_xmp_packet(bounded) {
+            parse_xmp_metadata(&xmp_xml, source_url, &mut info);
+        }
+        (info, Vec::new())
+    };
+
     let page1_lines = pages.first().map_or(&[][..], Vec::as_slice);
     let mut layout_meta = extract_metadata_from_layout_lines(page1_lines);
     if layout_meta.title.as_deref().is_some_and(|t| is_placeholder_entry_title(t, source_url)) {
@@ -120,24 +142,41 @@ pub fn extract_pdf_metadata_with_options(
         .collect::<Vec<_>>()
         .join("\n");
 
-    if let Some(raw_plain) = page1_plain_text.filter(|s| !s.trim().is_empty()) {
-        let front_plain = strip_references_section(raw_plain);
-        let mut plain_meta = extract_metadata_from_plain_text(front_plain);
-        if plain_meta.title.as_deref().is_some_and(|t| is_placeholder_entry_title(t, source_url)) {
-            plain_meta.title = None;
-        }
-        if let (Some(layout_year), Some(plain_dt)) =
-            (layout_meta.release_year, plain_meta.published_at)
-            && plain_dt.year() != layout_year
-        {
-            plain_meta.published_at = None;
-        }
-        layout_meta.fill_missing_from(plain_meta);
-        if front_text.is_empty() {
-            front_plain.clone_into(&mut front_text);
-        }
-    }
+    apply_page1_plain_fallback(page1_plain_text, source_url, &mut layout_meta, &mut front_text);
 
+    combine_pdf_metadata(info_meta, layout_meta, front_text)
+}
+
+fn apply_page1_plain_fallback(
+    page1_plain_text: Option<&str>,
+    source_url: Option<&str>,
+    layout_meta: &mut ExtractedDocumentMetadata,
+    front_text: &mut String,
+) {
+    let Some(raw_plain) = page1_plain_text.filter(|s| !s.trim().is_empty()) else {
+        return;
+    };
+    let front_plain = strip_references_section(raw_plain);
+    let mut plain_meta = extract_metadata_from_plain_text(front_plain);
+    if plain_meta.title.as_deref().is_some_and(|t| is_placeholder_entry_title(t, source_url)) {
+        plain_meta.title = None;
+    }
+    if let (Some(layout_year), Some(plain_dt)) = (layout_meta.release_year, plain_meta.published_at)
+        && plain_dt.year() != layout_year
+    {
+        plain_meta.published_at = None;
+    }
+    layout_meta.fill_missing_from(plain_meta);
+    if front_text.is_empty() {
+        front_plain.clone_into(front_text);
+    }
+}
+
+fn combine_pdf_metadata(
+    info_meta: PdfInfoAndXmp,
+    mut layout_meta: ExtractedDocumentMetadata,
+    front_text: String,
+) -> PdfMetadataExtraction {
     // Combine: prefer clean Info/XMP title/author when present, but fall back to page-1 layout
     // (critical for LaTeX/pdfTeX papers where `/Title()` and `/Author()` are empty).
     // For publication date, prefer explicit page-1 date over PDF `/CreationDate`, and avoid
@@ -183,378 +222,181 @@ pub fn extract_pdf_metadata_with_options(
     }
 }
 
-fn extract_info_and_xmp(bytes: &[u8], source_url: Option<&str>) -> PdfInfoAndXmp {
+fn extract_info_and_xmp_from_pdf(
+    pdf: &Pdf,
+    raw_bytes: &[u8],
+    preflight: PreflightResult,
+    source_url: Option<&str>,
+) -> PdfInfoAndXmp {
     let mut out = PdfInfoAndXmp::default();
 
-    // 1. Parse XMP packet (`<x:xmpmeta ...>...</x:xmpmeta>`) if present
-    if let Some(xmp_xml) = extract_xmp_packet(bytes) {
+    // 1. Parse XMP metadata from `/Root -> /Metadata` (with bounded raw fallback if absent)
+    if let Some(xmp_xml) = extract_xmp_from_pdf(pdf, raw_bytes) {
         parse_xmp_metadata(&xmp_xml, source_url, &mut out);
     }
 
-    // 2. Parse classic PDF `/Info` dictionary keys (`/Title`, `/Author`, `/Subject`, `/CreationDate`)
-    if out.title.is_none()
-        && let Some(raw_title) = find_pdf_dict_string(bytes, b"/Title")
+    // 2. Prefer resolving the trailer `/Info` dictionary directly (following `/Prev` chains and
+    //    `/ObjStm` compression) so Roche's `parse_pdf_date` noon convention and `/doi`/`/DOI` keys
+    //    are preserved; fall back to `pdf.metadata()` when trailer `/Info` is absent.
+    if let Some(info_id) = preflight.info_ref
+        && let Some(dict) = pdf.xref().get::<Dict<'_>>(info_id)
     {
-        let clean = collapse_whitespace(&raw_title);
-        if !clean.is_empty()
-            && !is_junk_pdf_title(&clean)
-            && !is_placeholder_entry_title(&clean, source_url)
-        {
-            out.title = Some(clean);
-        }
-    }
-    if out.authors.is_empty()
-        && let Some(raw_author) = find_pdf_dict_string(bytes, b"/Author")
-    {
-        let clean = collapse_whitespace(&raw_author);
-        if !clean.is_empty() && !is_junk_pdf_author(&clean) {
-            let split = split_author_names(&clean);
-            if split.is_empty() {
-                out.authors = vec![clean];
-            } else {
-                out.authors = split;
+        apply_info_dict_fields(&dict, source_url, &mut out);
+    } else {
+        let meta = pdf.metadata();
+        apply_hayro_metadata(meta, source_url, &mut out);
+        if is_metadata_empty(meta) && !preflight.has_startxref {
+            // Trailer-less PDF where `hayro-syntax` succeeded via brute-force xref recovery.
+            for obj in pdf.objects().into_iter().take(MAX_TRAILERLESS_INFO_SCAN_OBJECTS) {
+                if let Some(dict) = obj.into_dict()
+                    && is_info_dict_candidate(&dict)
+                {
+                    apply_info_dict_fields(&dict, source_url, &mut out);
+                }
             }
-        }
-    }
-    if let Some(raw_subj) = find_pdf_dict_string(bytes, b"/Subject") {
-        let clean = collapse_whitespace(&raw_subj);
-        for d in extract_all_dois_from_text(&clean) {
-            out.record_doi(d);
-        }
-        for aid in extract_all_arxiv_ids_from_text(&clean) {
-            out.record_arxiv_id(aid);
-        }
-        if out.summary.is_none() && clean.len() >= 25 {
-            out.summary = Some(clean);
-        }
-    }
-    if let Some(raw_kw) = find_pdf_dict_string(bytes, b"/Keywords") {
-        let clean = collapse_whitespace(&raw_kw);
-        for d in extract_all_dois_from_text(&clean) {
-            out.record_doi(d);
-        }
-        for aid in extract_all_arxiv_ids_from_text(&clean) {
-            out.record_arxiv_id(aid);
-        }
-    }
-    if out.creation_date.is_none()
-        && let Some(raw_date) = find_pdf_dict_string(bytes, b"/CreationDate")
-    {
-        out.creation_date = parse_pdf_date(&raw_date);
-    }
-    if let Some(raw_doi) =
-        find_pdf_dict_string(bytes, b"/doi").or_else(|| find_pdf_dict_string(bytes, b"/DOI"))
-    {
-        for d in extract_all_dois_from_text(&raw_doi) {
-            out.record_doi(d);
         }
     }
 
     out
 }
 
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use std::io::Write;
-
-    use flate2::{Compression, write::ZlibEncoder};
-
-    use super::*;
-
-    fn build_minimal_pdf(info_dict: &str, page1_stream: &str) -> Vec<u8> {
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(page1_stream.as_bytes()).unwrap();
-        let compressed = encoder.finish().unwrap();
-
-        let mut pdf = Vec::new();
-        pdf.extend_from_slice(b"%PDF-1.5\n");
-        pdf.extend_from_slice(format!("1 0 obj\n<< {info_dict} >>\nendobj\n").as_bytes());
-        pdf.extend_from_slice(
-            format!("2 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed.len())
-                .as_bytes(),
-        );
-        pdf.extend_from_slice(&compressed);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
-        pdf
+fn extract_xmp_from_pdf(pdf: &Pdf, raw_bytes: &[u8]) -> Option<String> {
+    if let Some(catalog) = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id())
+        && let Some(meta_stream) = catalog.get::<Stream<'_>>(keys::METADATA)
+        && let Some(decoded) = decode_stream_bounded(&meta_stream, MAX_XMP_BYTES)
+        && let Some(xmp) = extract_xmp_from_stream_bytes(&decoded)
+    {
+        return Some(xmp);
     }
+    extract_xmp_packet(raw_bytes)
+}
 
-    #[test]
-    fn test_extract_pdf_metadata_from_latex_page1_when_info_blank() {
-        let stream = r"BT
-/F38 17.2154 Tf 182.797 665.305 Td [(On)-302(the)-302(recen)26(tly)-302(p)1(r)-1(op)-26(osed)]TJ/F40 17.2154 Tf 179.934 0 Td [(o)]TJ/F38 17.2154 Tf 8.104 0 Td [(\050)]TJ/F40 17.2154 Tf 6.096 0 Td [(n)]TJ/F38 17.2154 Tf 12.931 0 Td [(log)]TJ/F40 17.2154 Tf 23.183 0 Td [(n)]TJ/F38 17.2154 Tf 10.062 0 Td [(\051)]TJ -226.793 -21.918 Td [(in)26(teger)-302(m)26(ultiplication)-302(algorithm)]TJ
-/F39 11.9552 Tf 32.712 -37.086 Td [(Da)27(vid)-326(Harv)27(ey)82(,)-327(UNSW)-326(Sydney)]TJ
-29.337 -31.233 Td [(20th)-326(Octob)-27(er)-327(2026)]TJ
-/F64 9.9626 Tf 25.719 -28.319 Td [(Abstract)]TJ
-/F28 9.9626 Tf -169.865 -18.978 Td [(I)-413(o\013er)-414(some)-413(thoughts)-414(about)-413(the)-413(algorithm.)]TJ
-ET";
-        let pdf =
-            build_minimal_pdf("/Title() /Author() /CreationDate (D:20261020135200+11'00')", stream);
-        let meta = extract_pdf_metadata(&pdf);
-        assert_eq!(
-            meta.title.as_deref(),
-            Some("On the recently proposed o(n log n) integer multiplication algorithm")
-        );
-        assert_eq!(meta.authors, vec!["David Harvey"]);
-        assert_eq!(meta.release_year, Some(2026));
-        assert_eq!(meta.published_at.unwrap().format("%Y-%m-%d").to_string(), "2026-10-20");
-        assert_eq!(meta.summary.as_deref(), Some("I offer some thoughts about the algorithm."));
+fn apply_hayro_metadata(meta: &Metadata, source_url: Option<&str>, out: &mut PdfInfoAndXmp) {
+    if let Some(raw_title) = meta.title.as_deref() {
+        apply_title_bytes(raw_title, source_url, out);
     }
-
-    #[test]
-    fn test_extract_pdf_metadata_prefers_clean_info_and_ignores_junk() {
-        let stream = "BT /F1 16 Tf 72 720 Td (Real Paper Title) Tj /F2 11 Tf 0 -24 Td (Alice Smith and Bob Jones) Tj ET";
-        let pdf = build_minimal_pdf("/Title (Microsoft Word - draft.docx) /Author (Admin)", stream);
-        let meta = extract_pdf_metadata(&pdf);
-        assert_eq!(meta.title.as_deref(), Some("Real Paper Title"));
-        assert_eq!(meta.authors, vec!["Alice Smith", "Bob Jones"]);
-
-        let good_info = build_minimal_pdf(
-            "/Title (Attention Is All You Need) /Author (Ashish Vaswani; Noam Shazeer) /CreationDate (D:20170612000000Z)",
-            "",
-        );
-        let meta2 = extract_pdf_metadata(&good_info);
-        assert_eq!(meta2.title.as_deref(), Some("Attention Is All You Need"));
-        assert_eq!(meta2.authors, vec!["Ashish Vaswani", "Noam Shazeer"]);
-        assert_eq!(meta2.release_year, Some(2017));
+    if let Some(raw_author) = meta.author.as_deref() {
+        apply_author_bytes(raw_author, out);
     }
-
-    #[test]
-    fn test_extract_pdf_metadata_detects_math_font_runs_as_latex() {
-        let stream = r"BT
-/F38 17.2154 Tf 182.797 665.305 Td [(On)-302(the)-302(recen)26(tly)-302(p)1(r)-1(op)-26(osed)]TJ/F40 17.2154 Tf 179.934 0 Td [(o)]TJ/F38 17.2154 Tf 8.104 0 Td [(\050)]TJ/F40 17.2154 Tf 6.096 0 Td [(n)]TJ/F38 17.2154 Tf 12.931 0 Td [(log)]TJ/F40 17.2154 Tf 23.183 0 Td [(n)]TJ/F38 17.2154 Tf 10.062 0 Td [(\051)]TJ -226.793 -21.918 Td [(in)26(teger)-302(m)26(ultiplication)-302(algorithm)]TJ
-/F39 11.9552 Tf 32.712 -37.086 Td [(Da)27(vid)-326(Harv)27(ey)82(,)-327(UNSW)-326(Sydney)]TJ
-29.337 -31.233 Td [(20th)-326(Octob)-27(er)-327(2026)]TJ
-/F64 9.9626 Tf 25.719 -28.319 Td [(Abstract)]TJ
-/F28 9.9626 Tf -169.865 -18.978 Td [(We)-300(study)]TJ /F40 9.9626 Tf 50 0 Td [(n)]TJ /F31 9.9626 Tf 12 0 Td [(important)]TJ /F28 9.9626 Tf 55 0 Td [(bounds.)]TJ
-ET";
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(stream.as_bytes()).unwrap();
-        let compressed = encoder.finish().unwrap();
-
-        let mut pdf = Vec::new();
-        pdf.extend_from_slice(b"%PDF-1.5\n");
-        pdf.extend_from_slice(b"1 0 obj\n<< /Title() /Author() >>\nendobj\n");
-        pdf.extend_from_slice(
-            b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /FRQZFX+CMR17 >>\nendobj\n",
-        );
-        pdf.extend_from_slice(
-            b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /ENDZGJ+CMMI12 >>\nendobj\n",
-        );
-        pdf.extend_from_slice(
-            b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /GJXXPT+CMTI10 >>\nendobj\n",
-        );
-        pdf.extend_from_slice(
-            b"6 0 obj\n<< /Resources << /Font << /F38 3 0 R /F40 4 0 R /F31 5 0 R >> >> >>\nendobj\n",
-        );
-        pdf.extend_from_slice(
-            format!("2 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed.len())
-                .as_bytes(),
-        );
-        pdf.extend_from_slice(&compressed);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
-
-        let meta = extract_pdf_metadata(&pdf);
-        assert_eq!(
-            meta.title.as_deref(),
-            Some("On the recently proposed $o(n \\log n)$ integer multiplication algorithm")
-        );
-        // CMTI text italics (`important`) must NOT be wrapped in `$...$`
-        assert_eq!(meta.summary.as_deref(), Some("We study $n$ important bounds."));
+    if let Some(raw_subj) = meta.subject.as_deref() {
+        apply_subject_bytes(raw_subj, out);
     }
-
-    #[test]
-    fn test_extract_pdf_metadata_reads_doi_and_arxiv_from_subject_keywords_and_xmp() {
-        let mut pdf = build_minimal_pdf(
-            "/Title (Empirical Study of Types) /Author (Alice Smith) /Subject (ACM OOPSLA doi:10.1145/3133873) /Keywords (software engineering, arXiv:1707.01234)",
-            "",
-        );
-        // Append XMP with dc:description (>= 25 chars) so out.summary is already populated before /Subject runs
-        pdf.extend_from_slice(
-            b"<x:xmpmeta><dc:description><rdf:Alt><rdf:li>XMP abstract text describing empirical type studies.</rdf:li></rdf:Alt></dc:description></x:xmpmeta>\n",
-        );
-        let meta = extract_pdf_metadata(&pdf);
-        assert_eq!(
-            meta.summary.as_deref(),
-            Some("XMP abstract text describing empirical type studies.")
-        );
-        assert_eq!(meta.doi.as_deref(), Some("10.1145/3133873"));
-        assert_eq!(meta.arxiv_id.as_deref(), Some("1707.01234"));
-
-        let mut xmp_id_pdf = build_minimal_pdf("/Title (Preprint Study) /Author (Bob Jones)", "");
-        xmp_id_pdf.extend_from_slice(
-            b"<x:xmpmeta><dc:identifier rdf:resource=\"urn:skip\"/><dc:identifier>doi:10.1109/ICSE.2019.00042</dc:identifier></x:xmpmeta>\n",
-        );
-        let meta2 = extract_pdf_metadata(&xmp_id_pdf);
-        assert_eq!(meta2.doi.as_deref(), Some("10.1109/icse.2019.00042"));
-
-        // Attribute shorthand prism:doi + multiple DOIs across /Subject and /Keywords
-        let mut multi_doi_pdf = build_minimal_pdf(
-            "/Title (Multi DOI Paper) /Author (Carol Lin) /Subject (Proc 10.1145/2635868) /Keywords (doi:10.1145/2635868.2635922) /CreationDate (D:20250101000000Z)",
-            "",
-        );
-        multi_doi_pdf.extend_from_slice(
-            b"<x:xmpmeta><rdf:Description prism:doi=\"10.1145/2635868.9999999\"/></x:xmpmeta>\n",
-        );
-        let full = extract_pdf_metadata_with_front_text(&multi_doi_pdf);
-        assert!(full.year_is_creation_date_only);
-        assert!(full.info_dois.contains(&"10.1145/2635868.9999999".to_owned()));
-        assert!(full.info_dois.contains(&"10.1145/2635868".to_owned()));
-        assert!(full.info_dois.contains(&"10.1145/2635868.2635922".to_owned()));
+    if let Some(raw_kw) = meta.keywords.as_deref() {
+        apply_keywords_bytes(raw_kw, out);
     }
-
-    #[test]
-    fn test_winansi_windows_1252_decoding_preserves_extended_punctuation() {
-        // Windows-1252 bytes in 0x80..=0x9F: ™ (0x99), Œ (0x8C), † (0x86), Š (0x8A), — (0x97)
-        let raw = [b'R', b'o', b'c', b'h', b'e', 0x99, b' ', 0x8C, b' ', 0x86, b' ', 0x8A, 0x97];
-        let decoded = stream::decode_pdf_text_bytes(&raw);
-        assert_eq!(decoded, "Roche™ Œ † Š—");
-        assert_eq!(stream::decode_winansi_byte(0x99), '™');
-        assert_eq!(stream::decode_winansi_byte(0x8C), 'Œ');
-        assert_eq!(stream::decode_winansi_byte(0x86), '†');
-        assert_eq!(stream::decode_winansi_byte(0x8A), 'Š');
-        assert_eq!(stream::decode_winansi_byte(0x97), '—');
+    if out.creation_date.is_none()
+        && let Some(dt) = meta.creation_date.as_ref()
+    {
+        out.creation_date = convert_hayro_datetime(dt);
     }
+}
 
-    #[test]
-    fn test_tounicode_cmaps_are_scoped_per_font_without_glyph_id_collision() {
-        // Two subsetted fonts F1 and F2 both assign glyph code 0x0001..=0x0005 to different
-        // Unicode strings. A global merged CMap would clobber F2's glyphs with F1's.
-        let cmap_f1 = b"beginbfchar\n\
-            <0001> <0041>\n\
-            <0002> <006C>\n\
-            <0003> <0070>\n\
-            <0004> <0068>\n\
-            <0005> <0061>\n\
-            endbfchar\n";
-        let cmap_f2 = b"beginbfchar\n\
-            <0001> <004F>\n\
-            <0002> <006D>\n\
-            <0003> <0065>\n\
-            <0004> <0067>\n\
-            <0005> <0061>\n\
-            endbfchar\n";
-        let content_stream = b"BT\n\
-            /F1 16 Tf 72 720 Td <00010002000300040005> Tj\n\
-            /F2 16 Tf 60 0 Td <00010002000300040005> Tj\n\
-            ET\n";
-
-        let mut pdf = Vec::new();
-        pdf.extend_from_slice(b"%PDF-1.5\n");
-        pdf.extend_from_slice(
-            b"3 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /AAA+FontOne /ToUnicode 10 0 R >>\nendobj\n",
-        );
-        pdf.extend_from_slice(
-            b"4 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /BBB+FontTwo /ToUnicode 11 0 R >>\nendobj\n",
-        );
-        pdf.extend_from_slice(
-            b"5 0 obj\n<< /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>\nendobj\n",
-        );
-        pdf.extend_from_slice(
-            format!("10 0 obj\n<< /Length {} >>\nstream\n", cmap_f1.len()).as_bytes(),
-        );
-        pdf.extend_from_slice(cmap_f1);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n");
-        pdf.extend_from_slice(
-            format!("11 0 obj\n<< /Length {} >>\nstream\n", cmap_f2.len()).as_bytes(),
-        );
-        pdf.extend_from_slice(cmap_f2);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n");
-        pdf.extend_from_slice(
-            format!("12 0 obj\n<< /Length {} >>\nstream\n", content_stream.len()).as_bytes(),
-        );
-        pdf.extend_from_slice(content_stream);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
-
-        let pages = extract_pdf_pages_lines(&pdf, 1);
-        assert_eq!(pages.len(), 1);
-        assert_eq!(pages[0].len(), 1);
-        assert_eq!(pages[0][0].text, "Alpha Omega");
+fn apply_info_dict_fields(dict: &Dict<'_>, source_url: Option<&str>, out: &mut PdfInfoAndXmp) {
+    if let Some(raw_title) = dict.get::<PdfString<'_>>(keys::TITLE) {
+        apply_title_bytes(raw_title.as_bytes(), source_url, out);
     }
-
-    #[test]
-    fn test_extract_pdf_metadata_with_options_handles_offset_header_placeholder_url_and_fallback() {
-        let mut pdf = b"LEADING-BOM-JUNK".to_vec();
-        pdf.extend_from_slice(&build_minimal_pdf(
-            "/Title (My Paper File.pdf) /CreationDate (D:20260501120000Z)",
-            "",
-        ));
-        let fallback_page1 = "\
-Deep Algebraic Algorithms
-Ada Lovelace and Alan Turing
-1979
-Abstract
-We develop a fast algebraic algorithm with near-linear complexity for symbolic computation.
-References
-[1] Cited Work 10.1145/9999999.0000001
-";
-        let res = extract_pdf_metadata_with_options(
-            &pdf,
-            Some("https://example.org/papers/My%20Paper%20File.pdf"),
-            Some(fallback_page1),
-        );
-        assert_eq!(res.metadata.title.as_deref(), Some("Deep Algebraic Algorithms"));
-        assert_eq!(res.metadata.authors, vec!["Ada Lovelace", "Alan Turing"]);
-        // Page-1 bare year (1979) conflicts with /CreationDate (2026), so published_at is cleared.
-        assert_eq!(res.metadata.release_year, Some(1979));
-        assert!(res.metadata.published_at.is_none());
-        // References section DOI must NOT leak into extracted metadata.
-        assert!(res.metadata.doi.is_none());
+    if let Some(raw_author) = dict.get::<PdfString<'_>>(keys::AUTHOR) {
+        apply_author_bytes(raw_author.as_bytes(), out);
     }
-
-    #[test]
-    fn test_preceding_image_stream_does_not_poison_following_content_stream_dict() {
-        let stream = "BT\n/F1 17 Tf\n100 720 Td (Fast Modular Multiplication) Tj\n/F1 12 Tf\n0 -24 Td (Grace Hopper) Tj\n0 -20 Td (March 10, 2024) Tj\nET\n";
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(stream.as_bytes()).unwrap();
-        let compressed = encoder.finish().unwrap();
-
-        let mut pdf = b"%PDF-1.5\n".to_vec();
-        pdf.extend_from_slice(
-            b"1 0 obj << /Subtype /Image /Filter /DCTDecode /Length 4 >>\nstream\nABCD\nendstream\nendobj\n",
-        );
-        pdf.extend_from_slice(
-            format!("2 0 obj << /Length {} /Filter /FlateDecode >>\nstream\n", compressed.len())
-                .as_bytes(),
-        );
-        pdf.extend_from_slice(&compressed);
-        pdf.extend_from_slice(
-            b"\nendstream\nendobj\n3 0 obj << /CreationDate (D:20261101120000Z) >> endobj\n%%EOF\n",
-        );
-
-        let meta = extract_pdf_metadata(&pdf);
-        assert_eq!(meta.title.as_deref(), Some("Fast Modular Multiplication"));
-        assert_eq!(meta.authors, vec!["Grace Hopper"]);
-        assert_eq!(meta.release_year, Some(2024));
-        assert_eq!(meta.published_at_iso().as_deref(), Some("2024-03-10T12:00:00Z"));
+    if let Some(raw_subj) = dict.get::<PdfString<'_>>(keys::SUBJECT) {
+        apply_subject_bytes(raw_subj.as_bytes(), out);
     }
-
-    #[test]
-    fn test_dict_boundary_ignores_name_substrings_and_guards_conflicting_plain_date() {
-        // Polish 5: `/Myendobj` and `/endobj` inside the current dictionary must NOT truncate
-        // `/Filter /FlateDecode` before `stream`.
-        let stream = "BT\n/F1 17 Tf\n100 720 Td (Classic Paper From 1979) Tj\n/F1 12 Tf\n0 -24 Td (Donald Knuth) Tj\n0 -20 Td (1979) Tj\nET\n";
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(stream.as_bytes()).unwrap();
-        let compressed = encoder.finish().unwrap();
-
-        let mut pdf = b"%PDF-1.5\n".to_vec();
-        pdf.extend_from_slice(
-            format!(
-                "2 0 obj << /Filter /FlateDecode /Myendobj 1 /endobj 2 /Length {} >>\nstream\n",
-                compressed.len()
-            )
-            .as_bytes(),
-        );
-        pdf.extend_from_slice(&compressed);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
-
-        // Polish 6: Layout found bare year 1979; a conflicting plain-text date from 2024 must not
-        // overwrite or pair `published_at` with `release_year = 1979`.
-        let conflicting_plain = "Classic Paper From 1979\nDonald Knuth\nMarch 10, 2024\n";
-        let res = extract_pdf_metadata_with_options(&pdf, None, Some(conflicting_plain));
-        assert_eq!(res.metadata.title.as_deref(), Some("Classic Paper From 1979"));
-        assert_eq!(res.metadata.release_year, Some(1979));
-        assert!(res.metadata.published_at.is_none());
+    if let Some(raw_kw) = dict.get::<PdfString<'_>>(keys::KEYWORDS) {
+        apply_keywords_bytes(raw_kw.as_bytes(), out);
     }
+    if out.creation_date.is_none()
+        && let Some(raw_date) = dict.get::<PdfString<'_>>(keys::CREATION_DATE)
+    {
+        let decoded = decode_pdf_info_text(raw_date.as_bytes());
+        out.creation_date = parse_pdf_date(&decoded);
+    }
+    if let Some(raw_doi) =
+        dict.get::<PdfString<'_>>(b"doi").or_else(|| dict.get::<PdfString<'_>>(b"DOI"))
+    {
+        let decoded = decode_pdf_info_text(raw_doi.as_bytes());
+        for d in extract_all_dois_from_text(&decoded) {
+            out.record_doi(d);
+        }
+    }
+}
+
+fn is_info_dict_candidate(dict: &Dict<'_>) -> bool {
+    if let Some(ty) = dict.get::<Name<'_>>(keys::TYPE)
+        && matches!(
+            ty.as_ref(),
+            keys::CATALOG
+                | keys::PAGES
+                | keys::PAGE
+                | keys::FONT
+                | keys::XOBJECT
+                | keys::XREF
+                | keys::OBJ_STM
+                | keys::ANNOT
+                | keys::EXT_G_STATE
+        )
+    {
+        return false;
+    }
+    dict.get::<PdfString<'_>>(keys::TITLE).is_some()
+        || dict.get::<PdfString<'_>>(keys::AUTHOR).is_some()
+        || dict.get::<PdfString<'_>>(keys::SUBJECT).is_some()
+        || dict.get::<PdfString<'_>>(keys::KEYWORDS).is_some()
+        || dict.get::<PdfString<'_>>(keys::CREATION_DATE).is_some()
+        || dict.get::<PdfString<'_>>(b"doi").is_some()
+        || dict.get::<PdfString<'_>>(b"DOI").is_some()
+}
+
+fn apply_title_bytes(raw: &[u8], source_url: Option<&str>, out: &mut PdfInfoAndXmp) {
+    if out.title.is_some() {
+        return;
+    }
+    let clean = collapse_whitespace(&decode_pdf_info_text(raw));
+    if !clean.is_empty()
+        && !is_junk_pdf_title(&clean)
+        && !is_placeholder_entry_title(&clean, source_url)
+    {
+        out.title = Some(clean);
+    }
+}
+
+fn apply_author_bytes(raw: &[u8], out: &mut PdfInfoAndXmp) {
+    if !out.authors.is_empty() {
+        return;
+    }
+    let clean = collapse_whitespace(&decode_pdf_info_text(raw));
+    if !clean.is_empty() && !is_junk_pdf_author(&clean) {
+        let split = split_author_names(&clean);
+        out.authors = if split.is_empty() { vec![clean] } else { split };
+    }
+}
+
+fn apply_subject_bytes(raw: &[u8], out: &mut PdfInfoAndXmp) {
+    let clean = collapse_whitespace(&decode_pdf_info_text(raw));
+    for d in extract_all_dois_from_text(&clean) {
+        out.record_doi(d);
+    }
+    for aid in extract_all_arxiv_ids_from_text(&clean) {
+        out.record_arxiv_id(aid);
+    }
+    if out.summary.is_none() && clean.len() >= 25 {
+        out.summary = Some(clean);
+    }
+}
+
+fn apply_keywords_bytes(raw: &[u8], out: &mut PdfInfoAndXmp) {
+    let clean = collapse_whitespace(&decode_pdf_info_text(raw));
+    for d in extract_all_dois_from_text(&clean) {
+        out.record_doi(d);
+    }
+    for aid in extract_all_arxiv_ids_from_text(&clean) {
+        out.record_arxiv_id(aid);
+    }
+}
+
+const fn is_metadata_empty(meta: &Metadata) -> bool {
+    meta.title.is_none()
+        && meta.author.is_none()
+        && meta.subject.is_none()
+        && meta.keywords.is_none()
+        && meta.creation_date.is_none()
 }

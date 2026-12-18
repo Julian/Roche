@@ -194,9 +194,39 @@ mod tests {
         let non_pdf = doc_extract_pdf_metadata(b"<html>/Title (Fake)</html>".to_vec(), None, None);
         assert!(non_pdf.title.is_none());
 
-        // Minimal PDF with XMP and page-1 fallback text.
-        let pdf = b"%PDF-1.5\n1 0 obj << /Title (Untitled) /Author (Ada Lovelace) /CreationDate (D:20240501120000Z) >> endobj\n<x:xmpmeta><dc:title><rdf:Alt><rdf:li>Notes on the Analytical Engine</rdf:li></rdf:Alt></dc:title><prism:doi>10.1000/analytical.1843</prism:doi></x:xmpmeta>\n%%EOF\n";
-        let extracted = doc_extract_pdf_metadata(pdf.to_vec(), None, None);
+        // Minimal valid PDF with Catalog/Pages/Page, trailer /Info, and /Root -> /Metadata XMP.
+        let xmp = b"<x:xmpmeta><dc:title><rdf:Alt><rdf:li>Notes on the Analytical Engine</rdf:li></rdf:Alt></dc:title><prism:doi>10.1000/analytical.1843</prism:doi></x:xmpmeta>";
+        let xmp_obj = format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{}\nendstream",
+            xmp.len(),
+            std::str::from_utf8(xmp).unwrap()
+        );
+        let objs: [(&str, u32); 6] = [
+            ("<< /Type /Catalog /Pages 2 0 R /Metadata 6 0 R >>", 1),
+            ("<< /Type /Pages /Kids [3 0 R] /Count 1 >>", 2),
+            ("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>", 3),
+            ("<< /Length 0 >>\nstream\n\nendstream", 4),
+            ("<< /Title (Untitled) /Author (Ada Lovelace) /CreationDate (D:20240501120000Z) >>", 5),
+            (&xmp_obj, 6),
+        ];
+        let mut pdf = b"%PDF-1.5\n".to_vec();
+        let mut offsets = Vec::with_capacity(objs.len());
+        for (body, num) in objs {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
+        }
+        let xref_pos = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 7\n0000000000 65535 f \n");
+        for off in offsets {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size 7 /Root 1 0 R /Info 5 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let extracted = doc_extract_pdf_metadata(pdf, None, None);
         assert_eq!(extracted.title.as_deref(), Some("Notes on the Analytical Engine"));
         assert_eq!(extracted.authors, vec!["Ada Lovelace"]);
         assert_eq!(extracted.release_year, Some(2024));

@@ -447,34 +447,33 @@ class EntryEditAndSyncTest {
         deflater.end()
         val compressed = out.toByteArray()
 
-        val pdf = ByteArrayOutputStream()
-        val headLines = buildList {
-            add("%PDF-1.5")
-            // 15 image streams exceed MAX_STREAMS_TO_INSPECT (12) if not skipped
+        val objects = buildList {
             repeat(15) { idx ->
-                add("${idx + 1} 0 obj << /Subtype /Image /Filter /DCTDecode /Length 4 >>")
-                add("stream")
-                add("ABCD")
-                add("endstream")
-                add("endobj")
+                add(
+                    (idx + 1) to
+                        streamObject(
+                            "/Subtype /Image /Filter /DCTDecode",
+                            "ABCD".toByteArray(Charsets.ISO_8859_1),
+                        )
+                )
             }
-            add("20 0 obj << /Length ${compressed.size} /Filter /FlateDecode >>")
-            add("stream")
-            add("")
-        }
-        val tailLines =
-            listOf(
-                "",
-                "endstream",
-                "endobj",
-                "21 0 obj << /CreationDate (D:20261101120000Z) >> endobj",
-                "%%EOF",
-                "",
+            add(20 to streamObject("/Filter /FlateDecode", compressed))
+            add(
+                21 to
+                    "<< /CreationDate (D:20261101120000Z) >>".toByteArray(Charsets.ISO_8859_1)
             )
-        pdf.write(headLines.joinToString("\n").toByteArray(Charsets.ISO_8859_1))
-        pdf.write(compressed)
-        pdf.write(tailLines.joinToString("\n").toByteArray(Charsets.ISO_8859_1))
-        return pdf.toByteArray()
+            add(22 to "<< /Type /Catalog /Pages 23 0 R >>".toByteArray(Charsets.ISO_8859_1))
+            add(
+                23 to
+                    "<< /Type /Pages /Kids [24 0 R] /Count 1 >>".toByteArray(Charsets.ISO_8859_1)
+            )
+            add(
+                24 to
+                    "<< /Type /Page /Parent 23 0 R /Contents 20 0 R >>"
+                        .toByteArray(Charsets.ISO_8859_1)
+            )
+        }
+        return assembleValidPdf(objects = objects, rootObj = 22, infoObj = 21)
     }
 
     @Test
@@ -585,28 +584,62 @@ class EntryEditAndSyncTest {
         deflater.end()
         val compressed = out.toByteArray()
 
-        val pdf = ByteArrayOutputStream()
-        val head =
-            listOf(
-                    "%PDF-1.5",
-                    "1 0 obj << /Length ${compressed.size} /Filter /FlateDecode >>",
-                    "stream",
-                    "",
-                )
-                .joinToString("\n")
-        val tail =
-            listOf(
-                    "",
-                    "endstream",
-                    "endobj",
-                    "2 0 obj << /Title () /Author () /Producer (pdfTeX) >> endobj",
-                    "%%EOF",
-                    "",
-                )
-                .joinToString("\n")
-        pdf.write(head.toByteArray(Charsets.ISO_8859_1))
-        pdf.write(compressed)
-        pdf.write(tail.toByteArray(Charsets.ISO_8859_1))
-        return pdf.toByteArray()
+        return assembleValidPdf(
+            objects =
+                listOf(
+                    1 to "<< /Type /Catalog /Pages 2 0 R >>".toByteArray(Charsets.ISO_8859_1),
+                    2 to
+                        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+                            .toByteArray(Charsets.ISO_8859_1),
+                    3 to
+                        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"
+                            .toByteArray(Charsets.ISO_8859_1),
+                    4 to streamObject("/Filter /FlateDecode", compressed),
+                    5 to
+                        "<< /Title () /Author () /Producer (pdfTeX) >>"
+                            .toByteArray(Charsets.ISO_8859_1),
+                ),
+            rootObj = 1,
+            infoObj = 5,
+        )
+    }
+
+    private fun assembleValidPdf(
+        objects: List<Pair<Int, ByteArray>>,
+        rootObj: Int,
+        infoObj: Int,
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write("%PDF-1.5\n".toByteArray(Charsets.ISO_8859_1))
+        val offsets = mutableMapOf<Int, Int>()
+        for ((num, body) in objects) {
+            offsets[num] = out.size()
+            out.write("$num 0 obj\n".toByteArray(Charsets.ISO_8859_1))
+            out.write(body)
+            out.write("\nendobj\n".toByteArray(Charsets.ISO_8859_1))
+        }
+        val size = (objects.maxOfOrNull { it.first } ?: 0) + 1
+        val xrefPos = out.size()
+        val xref = StringBuilder("xref\n0 $size\n0000000000 65535 f \n")
+        for (objNum in 1 until size) {
+            val off = offsets[objNum]
+            if (off != null) {
+                xref.append(off.toString().padStart(10, '0')).append(" 00000 n \n")
+            } else {
+                xref.append("0000000000 65535 f \n")
+            }
+        }
+        xref.append("trailer\n<< /Size $size /Root $rootObj 0 R /Info $infoObj 0 R >>\n")
+        xref.append("startxref\n$xrefPos\n%%EOF\n")
+        out.write(xref.toString().toByteArray(Charsets.ISO_8859_1))
+        return out.toByteArray()
+    }
+
+    private fun streamObject(extraDict: String, data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write("<< /Length ${data.size} $extraDict >>\nstream\n".toByteArray(Charsets.ISO_8859_1))
+        out.write(data)
+        out.write("\nendstream".toByteArray(Charsets.ISO_8859_1))
+        return out.toByteArray()
     }
 }

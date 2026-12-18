@@ -1,6 +1,6 @@
 use quick_xml::{Reader, events::Event};
 
-use super::{PdfInfoAndXmp, stream::find_subslice};
+use super::{PdfInfoAndXmp, encoding::MAX_XMP_BYTES};
 use crate::{
     document_meta::{
         collapse_whitespace, extract_all_arxiv_ids_from_text, extract_all_dois_from_text,
@@ -82,13 +82,27 @@ impl XmpCollected {
 }
 
 pub(super) fn extract_xmp_packet(bytes: &[u8]) -> Option<String> {
-    let start = find_subslice(bytes, b"<x:xmpmeta")?;
-    let end_rel = find_subslice(&bytes[start..], b"</x:xmpmeta>")?;
+    let start = memchr::memmem::find(bytes, b"<x:xmpmeta")?;
+    let window_end = start.saturating_add(MAX_XMP_BYTES).min(bytes.len());
+    let end_rel = memchr::memmem::find(&bytes[start..window_end], b"</x:xmpmeta>")?;
     let end = start + end_rel + b"</x:xmpmeta>".len();
-    if end - start > 512 * 1024 {
-        return None;
-    }
     Some(String::from_utf8_lossy(&bytes[start..end]).into_owned())
+}
+
+/// Extracts XMP XML text from a decoded `/Root -> /Metadata` stream, accepting either a wrapped
+/// `<x:xmpmeta>...</x:xmpmeta>` packet or a bare `<rdf:RDF>` / `<rdf:Description>` document.
+pub(super) fn extract_xmp_from_stream_bytes(bytes: &[u8]) -> Option<String> {
+    let bounded = &bytes[..bytes.len().min(MAX_XMP_BYTES)];
+    if let Some(packet) = extract_xmp_packet(bounded) {
+        return Some(packet);
+    }
+    let stripped = bounded.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bounded);
+    if memchr::memmem::find(stripped, b"<rdf:RDF").is_some()
+        || memchr::memmem::find(stripped, b"<rdf:Description").is_some()
+    {
+        return Some(String::from_utf8_lossy(stripped).into_owned());
+    }
+    None
 }
 
 pub(super) fn parse_xmp_metadata(xmp: &str, source_url: Option<&str>, out: &mut PdfInfoAndXmp) {
