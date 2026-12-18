@@ -209,6 +209,7 @@ impl BoardSourceSpec {
 /// External discussion thread link persisted inside `entries.metadata_json.discussions`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DiscussionLink {
     pub source: String,
     pub url: String,

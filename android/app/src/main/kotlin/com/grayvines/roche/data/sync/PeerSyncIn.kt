@@ -64,7 +64,7 @@ import com.grayvines.roche.model.EntryKind
 import java.util.Locale
 import java.util.UUID
 import kotlinx.serialization.json.JsonObject
-import uniffi.roche_core_ffi.FfiEditMergeAuthority
+import uniffi.roche_core.EditMergeAuthority
 import uniffi.roche_core_ffi.crdtIsPureInboxRecord
 import uniffi.roche_core_ffi.crdtIsReservedSyncIdentScheme
 import uniffi.roche_core_ffi.crdtTombstoneBeatsRecord
@@ -1730,14 +1730,14 @@ private suspend fun mergeWorkIdentifiersInBatch(
     mergedEntry: EntryEntity,
     rec: SyncEntryRecordDto,
     existingEntry: EntryEntity?,
-    editAuthority: FfiEditMergeAuthority,
+    editAuthority: EditMergeAuthority,
     idRemap: Map<String, String>,
     batch: WorkEntriesBatchState,
 ) {
     val identOwner = resolveWorkIdentOwner(dao, mergedEntry, batch)
     val resolvedKind = EntryKind.fromWireValue(mergedEntry.kind)
     val cleanUrl = rec.url?.trim()?.takeIf { it.isNotEmpty() }
-    if (editAuthority == FfiEditMergeAuthority.INCOMING_EDIT) {
+    if (editAuthority == EditMergeAuthority.INCOMING_EDIT) {
         val existingKind = existingEntry?.let { EntryKind.fromWireValue(it.kind) } ?: resolvedKind
         clearEditedIdentsInBatch(
             owner = identOwner,
@@ -1991,7 +1991,7 @@ private suspend fun applyMergeToExistingEntry(
             mergedEntry = updated,
             rec = rec,
             existingEntry = existingDup,
-            editAuthority = FfiEditMergeAuthority.UNEDITED,
+            editAuthority = EditMergeAuthority.UNEDITED,
             idRemap = ctx.idRemap,
         )
         existingDup.id to targetEntry.id
@@ -2053,7 +2053,7 @@ private suspend fun insertNewRedirectStub(
         mergedEntry = stub,
         rec = rec,
         existingEntry = null,
-        editAuthority = FfiEditMergeAuthority.UNEDITED,
+        editAuthority = EditMergeAuthority.UNEDITED,
         idRemap = ctx.idRemap,
     )
     return liveTargetId?.let { rawDupId to it }

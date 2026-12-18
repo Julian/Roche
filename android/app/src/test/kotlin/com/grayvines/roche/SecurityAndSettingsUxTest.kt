@@ -10,9 +10,10 @@ import com.grayvines.roche.core.isPublicHost
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isValidArxivId
 import com.grayvines.roche.core.normalizeIdentifierValueRaw
-import com.grayvines.roche.core.resolveFallbackFaviconUrl
+import com.grayvines.roche.core.resolveFaviconCandidates
 import com.grayvines.roche.data.enrichment.parseOdesliLinksPayload
 import com.grayvines.roche.data.feeds.writeSharedPdfToItemDir
+import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.remote.serverEndpointViolation
@@ -23,8 +24,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.settings.TokenCipher
 import com.grayvines.roche.data.settings.redactedForUi
-import com.grayvines.roche.data.sync.effectivePeerWeight
-import com.grayvines.roche.data.sync.selectFeedPoller
+import com.grayvines.roche.data.sync.shouldPeerPollFeed
 import com.grayvines.roche.media.ITEMS_SUBDIR
 import com.grayvines.roche.media.SHARED_PDF_FILENAME
 import com.grayvines.roche.media.findCachedPdfFileForEntry
@@ -42,6 +42,7 @@ import com.grayvines.roche.ui.settings.resolveNextBearerToken
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -228,32 +229,41 @@ class SecurityAndSettingsUxTest {
 
         val nanPeer = PeerNodeDto(peerId = "bad", weight = Double.NaN, networkTier = "wifi")
         val okPeer = PeerNodeDto(peerId = "good", weight = 1.0, networkTier = "wifi")
-        assertEquals(0.0, effectivePeerWeight(nanPeer, null, null, null))
-        assertEquals(
-            "good",
-            selectFeedPoller(
-                activePeers = listOf(nanPeer, okPeer),
-                feedUrl = "https://example.com/rss.xml",
-                pollIntervalMinutes = 30,
-                nowEpochSeconds = 1_700_000_000L,
-                lastPolledBy = null,
-                lastError = null,
-                lastErrorBy = null,
-            ),
-        )
+        val dueFeed =
+            FeedRow(
+                id = "feed-nan",
+                title = "Example",
+                url = "https://example.com/rss.xml",
+                pollInterval = 30,
+                lastPolled = null,
+            )
+        val now = Instant.ofEpochSecond(1_700_000_000L)
+        assertTrue(shouldPeerPollFeed("good", listOf(nanPeer, okPeer), dueFeed, now))
+        assertFalse(shouldPeerPollFeed("bad", listOf(nanPeer, okPeer), dueFeed, now))
     }
 
     @Test
     fun `H10 gates DuckDuckGo favicons to public domains and suppresses tiny tracking pixels`() {
-        assertNull(resolveFallbackFaviconUrl("https://roche.tail1234.ts.net/feed.xml"))
-        assertNull(resolveFallbackFaviconUrl("https://192.168.1.10/feed.xml"))
-        assertNull(resolveFallbackFaviconUrl("https://100.64.0.1/feed.xml"))
-        assertNull(resolveFallbackFaviconUrl("https://93.184.216.34/feed.xml"))
-        assertNull(resolveFallbackFaviconUrl("https://printer.local/feed.xml"))
-        assertNull(resolveFallbackFaviconUrl("https://wiki.internal/feed.xml"))
-        assertEquals(
-            "https://icons.duckduckgo.com/ip3/example.com.ico",
-            resolveFallbackFaviconUrl("https://www.example.com/rss.xml"),
+        val noDdgUrls =
+            listOf(
+                "https://roche.tail1234.ts.net/feed.xml",
+                "https://192.168.1.10/feed.xml",
+                "https://100.64.0.1/feed.xml",
+                "https://93.184.216.34/feed.xml",
+                "https://printer.local/feed.xml",
+                "https://wiki.internal/feed.xml",
+            )
+        for (url in noDdgUrls) {
+            assertTrue(
+                resolveFaviconCandidates(siteUrl = url).none {
+                    it.startsWith("https://icons.duckduckgo.com/")
+                },
+                "expected no DuckDuckGo fallback for $url",
+            )
+        }
+        assertTrue(
+            "https://icons.duckduckgo.com/ip3/example.com.ico" in
+                resolveFaviconCandidates(siteUrl = "https://www.example.com/rss.xml")
         )
 
         assertTrue(isTrackingPixelSize(1, 1))

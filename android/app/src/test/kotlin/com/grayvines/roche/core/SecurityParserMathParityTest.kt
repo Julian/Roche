@@ -2,7 +2,6 @@ package com.grayvines.roche.core
 
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.MAX_PARSED_FEED_ENTRIES
-import com.grayvines.roche.data.feeds.extractFeedCandidatesFromHtml
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
 import com.grayvines.roche.data.feeds.resolveRelativeUrl
 import com.grayvines.roche.reader.preprocessSemanticHtmlFragment
@@ -12,6 +11,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import uniffi.roche_core_ffi.feedDiscoverMetadata
 
 class SecurityParserMathParityTest {
     @Test
@@ -28,13 +28,13 @@ class SecurityParserMathParityTest {
             )
         for (url in blocked) {
             val merged = mergeDiscussionIntoMetadata(null, DiscussionLink("hacker_news", url))
-            assertTrue(parseDiscussionLinks(merged).isEmpty(), "expected blocked: $url")
+            assertTrue(extractDiscussionsForEntry(merged).isEmpty(), "expected blocked: $url")
             val rawSyncedJson =
                 """{"discussions":[{"source":"hacker_news","url":"$url"},""" +
                     """{"source":"hacker_news","url":"https://news.ycombinator.com/item?id=99"}]}"""
             assertEquals(
                 listOf("https://news.ycombinator.com/item?id=99"),
-                parseDiscussionLinks(rawSyncedJson).map { it.url },
+                extractDiscussionsForEntry(rawSyncedJson).map { it.url },
             )
             val mergedSynced =
                 mergeEntryMetadataJson(
@@ -44,7 +44,7 @@ class SecurityParserMathParityTest {
                 )
             assertEquals(
                 listOf("https://news.ycombinator.com/item?id=99"),
-                parseDiscussionLinks(mergedSynced).map { it.url },
+                extractDiscussionsForEntry(mergedSynced).map { it.url },
             )
         }
     }
@@ -154,7 +154,7 @@ class SecurityParserMathParityTest {
                     "</head><body><article><p>Hello public web.</p></article></body></html>",
                 )
                 .joinToString("\n")
-        val candidates = extractFeedCandidatesFromHtml(html, "https://example.org/post")
+        val candidates = feedDiscoverMetadata(html, "https://example.org/post").candidates
         assertTrue("https://example.org/rss.xml" in candidates)
         assertTrue(candidates.none { "127.0.0.1" in it || "nas.local" in it })
 

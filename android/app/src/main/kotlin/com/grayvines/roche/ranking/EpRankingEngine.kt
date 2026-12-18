@@ -3,12 +3,11 @@
 package com.grayvines.roche.ranking
 
 import kotlin.random.Random
-import uniffi.roche_core_ffi.FfiClusterSelectOptions
+import uniffi.roche_core.ClusterSelectOptions
+import uniffi.roche_core.Score as CoreScore
 import uniffi.roche_core_ffi.FfiEpComponent
 import uniffi.roche_core_ffi.FfiEpPair
-import uniffi.roche_core_ffi.FfiScore
 import uniffi.roche_core_ffi.RankingException
-import uniffi.roche_core_ffi.rankingConfusability
 import uniffi.roche_core_ffi.rankingExtractEpComponents
 import uniffi.roche_core_ffi.rankingInferScores
 import uniffi.roche_core_ffi.rankingRescaleToQuantiles
@@ -107,8 +106,6 @@ object EpRankingEngine {
         return out
     }
 
-    fun confusability(a: Score, b: Score): Double = rankingConfusability(a.toFfi(), b.toFfi())
-
     fun selectCluster(
         scores: Map<String, Score>,
         itemIds: List<String>,
@@ -141,17 +138,17 @@ object EpRankingEngine {
         val seed = if (random === Random.Default) null else random.nextLong().toULong()
         val selected =
             rankingSelectClusterPrioritized(
-                scores = scores.mapValues { (_, score) -> score.toFfi() },
+                scores = scores.mapValues { (_, score) -> score.toCore() },
                 itemIds = itemIds,
                 maxK = maxK.coerceAtLeast(MIN_K).toUInt(),
                 forceRandomSeed = forceRandomSeed,
                 seedPool = seedPool?.toList(),
                 options =
-                    FfiClusterSelectOptions(
+                    ClusterSelectOptions(
                         minConfusability = minConfusability,
                         unrestrictedRandomSeed = unrestrictedRandomSeed,
-                        seed = seed,
                     ),
+                seed = seed,
             )
         return SelectedCluster(
             orderedIds = selected.orderedIds,
@@ -165,7 +162,7 @@ object EpRankingEngine {
     ): Map<String, Int> {
         if (scores.isEmpty() || nQuantiles <= 0) return emptyMap()
         return rankingRescaleToQuantiles(
-                scores = scores.mapValues { (_, score) -> score.toFfi() },
+                scores = scores.mapValues { (_, score) -> score.toCore() },
                 nQuantiles = nQuantiles.toUInt(),
             )
             .mapValues { (_, bucket) -> bucket.toInt() }
@@ -182,7 +179,7 @@ object EpRankingEngine {
         }
         val result =
             rankingRescaleToQuantilesWithUncompared(
-                comparedScores = comparedScores.mapValues { (_, score) -> score.toFfi() },
+                comparedScores = comparedScores.mapValues { (_, score) -> score.toCore() },
                 uncomparedCount = safeUncompared.toUInt(),
                 nQuantiles = nQuantiles.toUInt(),
             )
@@ -201,7 +198,7 @@ object EpRankingEngine {
         }
     }
 
-    private fun Score.toFfi(): FfiScore = FfiScore(mean = mean, variance = variance)
+    private fun Score.toCore(): CoreScore = CoreScore(mean = mean, variance = variance)
 
-    private fun FfiScore.toScore(): Score = Score(mean = mean, variance = variance)
+    private fun CoreScore.toScore(): Score = Score(mean = mean, variance = variance)
 }

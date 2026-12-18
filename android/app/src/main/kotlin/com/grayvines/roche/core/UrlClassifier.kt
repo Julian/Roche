@@ -16,7 +16,6 @@ import uniffi.roche_core_ffi.urlIsDirectAudio
 import uniffi.roche_core_ffi.urlIsDirectFeed
 import uniffi.roche_core_ffi.urlIsDirectVideo
 import uniffi.roche_core_ffi.urlIsLikelyFeed
-import uniffi.roche_core_ffi.urlIsValidYoutubePlaylistId
 import uniffi.roche_core_ffi.urlIsYoutube
 import uniffi.roche_core_ffi.urlIsYoutubeChannelId
 import uniffi.roche_core_ffi.urlIsYoutubeChannelOrFeed
@@ -52,9 +51,6 @@ internal fun extractYoutubeChannelId(rawInput: String, matchPathOnly: Boolean = 
 
 internal fun buildYoutubeChannelFeedUrl(channelId: String): String =
     "$YOUTUBE_FEED_URL_PREFIX${channelId.trim()}"
-
-internal fun isValidYoutubePlaylistId(candidate: String): Boolean =
-    urlIsValidYoutubePlaylistId(candidate)
 
 internal fun extractYoutubePlaylistId(rawUrl: String): String? = urlExtractYoutubePlaylistId(rawUrl)
 

@@ -19,6 +19,7 @@ const MAX_MATH_DEPTH: usize = 16;
 
 /// Vertical baseline shift for a styled inline-math text run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum MathScript {
     Normal,
     Subscript,
@@ -28,6 +29,7 @@ pub enum MathScript {
 /// Coalesced styled text run emitted by [`render_inline_math_styled_runs`] for rich-text UI
 /// toolkits (e.g. Jetpack Compose `AnnotatedString`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct StyledMathRun {
     pub text: String,
     pub italic: bool,

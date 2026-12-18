@@ -53,7 +53,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.roche_core_ffi.FfiDiscoveredFeedMetadata
 import uniffi.roche_core_ffi.feedDiscoverMetadata
-import uniffi.roche_core_ffi.feedExtractCandidatesFromHtml
 import uniffi.roche_core_ffi.htmlExtractSnapshot
 
 internal data class DiscoveredFeedResult(
@@ -314,9 +313,6 @@ private fun resolveDiscoveryFeedType(url: String, requestedFeedType: String?): S
         else -> inferred
     }
 }
-
-internal fun extractFeedCandidatesFromHtml(html: String, baseUrl: String): List<String> =
-    feedExtractCandidatesFromHtml(rawHtml = html, baseUrl = baseUrl)
 
 internal suspend fun enrichWantToReadItemOnDevice(
     dao: RocheDao,

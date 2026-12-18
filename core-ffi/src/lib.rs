@@ -10,3 +10,4 @@ pub mod sync;
 pub mod urls;
 
 uniffi::setup_scaffolding!();
+roche_core::uniffi_reexport_scaffolding!();

@@ -7,14 +7,11 @@ import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.inferFeedTypeWireValue
 import com.grayvines.roche.core.isLikelyFeedUrl
-import com.grayvines.roche.core.isValidYoutubePlaylistId
 import com.grayvines.roche.core.isYoutubeChannelOrFeed
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.feeds.buildYoutubeBrowseContUrl
 import com.grayvines.roche.data.feeds.discoverFeedFromUrl
-import com.grayvines.roche.data.feeds.extractYtInitialDataJson
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
-import com.grayvines.roche.data.feeds.parseRelativeYoutubeTime
 import com.grayvines.roche.data.feeds.parseYoutubeBrowseHtml
 import com.grayvines.roche.data.feeds.parseYoutubeContinuationJson
 import com.grayvines.roche.data.feeds.validateEditedFeedUrl
@@ -51,7 +48,6 @@ import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
-import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -69,9 +65,6 @@ class YoutubeBrowseBackfillTest {
             val feedUrl = "https://www.youtube.com/feeds/videos.xml?playlist_id=$PLAYLIST_ID"
             val watchInList = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=$PLAYLIST_ID"
 
-            assertTrue(isValidYoutubePlaylistId(PLAYLIST_ID))
-            assertFalse(isValidYoutubePlaylistId("a"))
-            assertFalse(isValidYoutubePlaylistId("PL invalid"))
             assertEquals(PLAYLIST_ID, extractYoutubePlaylistId(playlistUrl))
             assertEquals(PLAYLIST_ID, extractYoutubePlaylistId(feedUrl))
             assertEquals(
@@ -106,10 +99,6 @@ class YoutubeBrowseBackfillTest {
     @Test
     fun `lockupViewModel channel and playlist HTML parsing handles brace balance, durations, dates, and shorts`() {
         val now = Instant.parse("2026-06-01T12:00:00Z")
-        val extracted = extractYtInitialDataJson(SAMPLE_CHANNEL_HTML)
-        assertNotNull(extracted)
-        assertTrue(extracted!!.contains("Brace }; inside title"))
-
         val channelPage = parseYoutubeBrowseHtml(SAMPLE_CHANNEL_HTML, now = now, isPlaylist = false)
         assertEquals("TEST_API_KEY", channelPage.apiKey)
         assertEquals("2.20260515.01.00", channelPage.clientVersion)
@@ -136,10 +125,6 @@ class YoutubeBrowseBackfillTest {
         assertEquals("1:02:05", plVid.duration)
         assertEquals("2026-05-28T12:00:00.000Z", plVid.publishedAt)
         assertEquals("https://i.ytimg.com/vi/plVid000001/hqdefault.jpg", plVid.thumbnailUrl)
-
-        assertEquals("2026-05-18T12:00:00.000Z", parseRelativeYoutubeTime("2w ago", now))
-        assertEquals("2026-03-03T12:00:00.000Z", parseRelativeYoutubeTime("3 months ago", now))
-        assertEquals("2025-06-01T12:00:00.000Z", parseRelativeYoutubeTime("1 year ago", now))
     }
 
     @Test

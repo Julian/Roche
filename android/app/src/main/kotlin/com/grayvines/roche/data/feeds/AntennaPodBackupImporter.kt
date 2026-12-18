@@ -26,12 +26,15 @@ import com.grayvines.roche.data.local.ensureUpNextSpecExists
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.model.FeedType
+import com.grayvines.roche.model.NewEpisodesAction
+import com.grayvines.roche.model.toCore
+import com.grayvines.roche.model.toDomain
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import uniffi.roche_core_ffi.FfiAntennaPodMappedFeed
-import uniffi.roche_core_ffi.FfiPodcastFeedSettings
+import uniffi.roche_core.MappedAntennaPodFeed
+import uniffi.roche_core.PodcastFeedSettings as CorePodcastFeedSettings
 import uniffi.roche_core_ffi.antennapodCountQueueChanges
 import uniffi.roche_core_ffi.antennapodMergeFeedSettings
 import uniffi.roche_core_ffi.antennapodMergeQueueOrder
@@ -189,7 +192,7 @@ internal suspend fun commitAntennaPodBackupWithOutcome(
 
 private suspend fun previewFeeds(
     dao: RocheDao,
-    feeds: List<Pair<Long, FfiAntennaPodMappedFeed>>,
+    feeds: List<Pair<Long, MappedAntennaPodFeed>>,
     acc: AntennaPodReportAccumulator,
 ): Map<Long, Pair<String, String>> {
     val feedSourcesByUrl = dao.getAllFeedSources().associateBy { it.feedUrl }
@@ -229,7 +232,7 @@ private suspend fun previewFeeds(
 
 private suspend fun commitFeedsInTx(
     dao: RocheDao,
-    feeds: List<Pair<Long, FfiAntennaPodMappedFeed>>,
+    feeds: List<Pair<Long, MappedAntennaPodFeed>>,
     nowIso: String,
     nodeId: String,
     acc: AntennaPodReportAccumulator,
@@ -439,7 +442,7 @@ private suspend fun findExistingFeedPair(
 
 private fun feedBackfillWouldChange(
     existing: ExistingFeedPair,
-    mapped: FfiAntennaPodMappedFeed,
+    mapped: MappedAntennaPodFeed,
     settingsChanged: Boolean,
 ): Boolean {
     val healTitle = shouldHealFeedTitle(existing.source.feedTitle, mapped)
@@ -451,13 +454,13 @@ private fun feedBackfillWouldChange(
         needsTextBackfill(existing.entry.thumbnailUrl, mapped.thumbnailUrl)
 }
 
-private fun shouldHealFeedTitle(existingTitle: String?, mapped: FfiAntennaPodMappedFeed): Boolean =
+private fun shouldHealFeedTitle(existingTitle: String?, mapped: MappedAntennaPodFeed): Boolean =
     isPlaceholderFeedTitle(existingTitle, mapped.feedUrl) &&
         !isPlaceholderFeedTitle(mapped.title, mapped.feedUrl)
 
 private suspend fun insertNewFeedInTx(
     dao: RocheDao,
-    mapped: FfiAntennaPodMappedFeed,
+    mapped: MappedAntennaPodFeed,
     nodeId: String,
 ): String {
     val rawDetId = deterministicFeedId(mapped.feedUrl)
@@ -491,7 +494,7 @@ private suspend fun insertNewFeedInTx(
                 skipIntroSecs = s.skipIntroSecs.toInt(),
                 skipEndingSecs = s.skipEndingSecs.toInt(),
                 skipSilence = s.skipSilence,
-                newEpisodesAction = s.newEpisodesAction,
+                newEpisodesAction = s.newEpisodesAction.toDomain().wireValue,
                 includeFilter = s.includeFilter,
                 excludeFilter = s.excludeFilter,
                 minDurationSecs = s.minDurationSecs?.toInt(),
@@ -505,8 +508,8 @@ private suspend fun insertNewFeedInTx(
 private suspend fun updateExistingFeedInTx(
     dao: RocheDao,
     existing: ExistingFeedPair,
-    mapped: FfiAntennaPodMappedFeed,
-    mergedSettings: FfiPodcastFeedSettings,
+    mapped: MappedAntennaPodFeed,
+    mergedSettings: CorePodcastFeedSettings,
     nowIso: String,
     nodeId: String,
 ) {
@@ -523,7 +526,7 @@ private suspend fun updateExistingFeedInTx(
             skipIntroSecs = mergedSettings.skipIntroSecs.toInt(),
             skipEndingSecs = mergedSettings.skipEndingSecs.toInt(),
             skipSilence = mergedSettings.skipSilence,
-            newEpisodesAction = mergedSettings.newEpisodesAction,
+            newEpisodesAction = mergedSettings.newEpisodesAction.toDomain().wireValue,
             includeFilter = mergedSettings.includeFilter,
             excludeFilter = mergedSettings.excludeFilter,
             minDurationSecs = mergedSettings.minDurationSecs?.toInt(),
@@ -537,7 +540,7 @@ private suspend fun updateExistingFeedInTx(
 private suspend fun updateExistingFeedEntryInTx(
     dao: RocheDao,
     entry: EntryEntity,
-    mapped: FfiAntennaPodMappedFeed,
+    mapped: MappedAntennaPodFeed,
     healTitle: Boolean,
     nowIso: String,
     nodeId: String,
@@ -559,14 +562,14 @@ private suspend fun updateExistingFeedEntryInTx(
     )
 }
 
-private fun FeedSourceEntity.toFfiPodcastSettings(): FfiPodcastFeedSettings =
-    FfiPodcastFeedSettings(
+private fun FeedSourceEntity.toFfiPodcastSettings(): CorePodcastFeedSettings =
+    CorePodcastFeedSettings(
         autoDownloadEpisodes = autoDownloadEpisodes,
         customPlaybackSpeed = customPlaybackSpeed?.toDouble(),
         skipIntroSecs = skipIntroSecs.toLong(),
         skipEndingSecs = skipEndingSecs.toLong(),
         skipSilence = skipSilence,
-        newEpisodesAction = newEpisodesAction,
+        newEpisodesAction = NewEpisodesAction.fromWireValue(newEpisodesAction).toCore(),
         includeFilter = includeFilter,
         excludeFilter = excludeFilter,
         minDurationSecs = minDurationSecs?.toLong(),

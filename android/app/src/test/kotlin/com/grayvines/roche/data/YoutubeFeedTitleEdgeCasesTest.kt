@@ -3,11 +3,9 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.isPlaceholderFeedTitle
-import com.grayvines.roche.core.isSyncPlaceholderFeedTitle
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.discoverFeedFromUrl
-import com.grayvines.roche.data.feeds.extractYoutubeChannelTitle
 import com.grayvines.roche.data.feeds.parseYoutubeBrowseHtml
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.updateFeedTitleIfPlaceholderInTx
@@ -31,6 +29,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import uniffi.roche_core_ffi.feedDiscoverMetadata
 
 class YoutubeFeedTitleEdgeCasesTest {
     @TempDir lateinit var tempDir: File
@@ -46,20 +45,23 @@ class YoutubeFeedTitleEdgeCasesTest {
                 """"shortDescription":"$longDesc",""" +
                 """"thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/x/0.jpg"}]},""" +
                 """"author":"Rick \u0026 Friends"}};</script></head></html>"""
-        assertEquals("Rick & Friends", extractYoutubeChannelTitle(watchHtml, watchUrl))
+        assertEquals(
+            "Rick & Friends",
+            feedDiscoverMetadata(watchHtml, watchUrl).youtubeChannelTitle,
+        )
 
         val chanUrl = "https://www.youtube.com/@SomeChannel"
         val consentHtml =
             """<html><head><title>Before you continue to YouTube</title>""" +
                 """<meta property="og:title" content="Before you continue to YouTube">""" +
                 """</head><body></body></html>"""
-        assertNull(extractYoutubeChannelTitle(consentHtml, chanUrl))
+        assertNull(feedDiscoverMetadata(consentHtml, chanUrl).youtubeChannelTitle)
 
         val entityHtml =
             """<html><head><link rel="canonical" href="https://www.youtube.com/channel/$CHAN_OLD">""" +
                 """<meta itemprop="name" content="YouTube">""" +
                 """<meta itemprop="name" content="Q&amp;A - YouTube"></head></html>"""
-        assertEquals("Q&A", extractYoutubeChannelTitle(entityHtml, chanUrl))
+        assertEquals("Q&A", feedDiscoverMetadata(entityHtml, chanUrl).youtubeChannelTitle)
     }
 
     @Test
@@ -343,7 +345,6 @@ class YoutubeFeedTitleEdgeCasesTest {
             val rssUrl = "https://lobste.rs/rss"
             val rssFeedId = deterministicFeedId(rssUrl)
             try {
-                assertFalse(isSyncPlaceholderFeedTitle("lobste.rs", rssUrl))
                 assertTrue(isPlaceholderFeedTitle("lobste.rs", rssUrl))
                 assertTrue(isUrlPlaceholderFeedTitle("http://lobste.rs/rss", rssUrl))
                 assertFalse(isPlaceholderFeedTitle("Saved Link", "not-a-valid-url"))

@@ -2,16 +2,13 @@ package com.grayvines.roche.core
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import uniffi.roche_core_ffi.FfiDiscussionLink
+import uniffi.roche_core.DiscussionLink as CoreDiscussionLink
 import uniffi.roche_core_ffi.discussionsExtractForEntry
 import uniffi.roche_core_ffi.discussionsMergeIntoMetadata
-import uniffi.roche_core_ffi.discussionsMergeJsonArrays
 import uniffi.roche_core_ffi.discussionsMergeLists
-import uniffi.roche_core_ffi.discussionsParseFromMetadata
 import uniffi.roche_core_ffi.metadataExtractEditedHlc
 import uniffi.roche_core_ffi.metadataIsUserEdited
 import uniffi.roche_core_ffi.metadataMergeEntryJson
@@ -43,14 +40,6 @@ private fun mayContainDiscussionsKey(metadataJson: String?): Boolean {
     return metadataJson.contains(METADATA_KEY_DISCUSSIONS) || metadataJson.contains("\\u")
 }
 
-internal fun parseDiscussionLinks(metadataJson: String?): List<DiscussionLink> {
-    if (!mayContainDiscussionsKey(metadataJson)) return emptyList()
-    return metadataJson
-        ?.let(::discussionsParseFromMetadata)
-        ?.map(FfiDiscussionLink::toDomain)
-        .orEmpty()
-}
-
 internal fun extractDiscussionsForEntry(
     metadataJson: String?,
     hackerNewsId: String? = null,
@@ -59,7 +48,7 @@ internal fun extractDiscussionsForEntry(
         return emptyList()
     }
     return discussionsExtractForEntry(metadataJson.orEmpty(), hackerNewsId)
-        .map(FfiDiscussionLink::toDomain)
+        .map(CoreDiscussionLink::toDomain)
 }
 
 internal fun mergeDiscussionLinkLists(
@@ -67,15 +56,15 @@ internal fun mergeDiscussionLinkLists(
     incoming: List<DiscussionLink>,
 ): List<DiscussionLink> =
     discussionsMergeLists(
-            existing.map(DiscussionLink::toFfi),
-            incoming.map(DiscussionLink::toFfi),
+            existing.map(DiscussionLink::toCore),
+            incoming.map(DiscussionLink::toCore),
         )
-        .map(FfiDiscussionLink::toDomain)
+        .map(CoreDiscussionLink::toDomain)
 
 internal fun mergeDiscussionIntoMetadata(
     existingMetadataJson: String?,
     link: DiscussionLink,
-): String = discussionsMergeIntoMetadata(existingMetadataJson, link.toFfi())
+): String = discussionsMergeIntoMetadata(existingMetadataJson, link.toCore())
 
 internal fun extractEntryEditedHlc(metaObj: JsonObject?): String? =
     (metaObj?.get(METADATA_KEY_EDITED_HLC) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf {
@@ -97,13 +86,8 @@ internal fun mergeEntryMetadataJson(
     incomingWins: Boolean,
 ): String = metadataMergeEntryJson(existingJson, incomingMeta?.toString(), incomingWins)
 
-internal fun mergeDiscussionsJsonArrays(existing: JsonArray, incoming: JsonArray): JsonArray =
-    coreJson.parseToJsonElement(
-        discussionsMergeJsonArrays(existing.toString(), incoming.toString())
-    ) as JsonArray
+private fun DiscussionLink.toCore(): CoreDiscussionLink =
+    CoreDiscussionLink(source = source, url = url, externalId = externalId, label = label)
 
-private fun DiscussionLink.toFfi(): FfiDiscussionLink =
-    FfiDiscussionLink(source = source, url = url, externalId = externalId, label = label)
-
-private fun FfiDiscussionLink.toDomain(): DiscussionLink =
+private fun CoreDiscussionLink.toDomain(): DiscussionLink =
     DiscussionLink(source = source, url = url, externalId = externalId, label = label)

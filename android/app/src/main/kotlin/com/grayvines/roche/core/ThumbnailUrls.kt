@@ -11,16 +11,10 @@ import uniffi.roche_core_ffi.urlIsSvgFavicon
 import uniffi.roche_core_ffi.urlIsValidRasterFaviconResponse
 import uniffi.roche_core_ffi.urlResolveAndValidateFavicon
 import uniffi.roche_core_ffi.urlResolveArticleImage
-import uniffi.roche_core_ffi.urlResolveFallbackFavicon
 import uniffi.roche_core_ffi.urlResolveFaviconCandidates
-import uniffi.roche_core_ffi.urlResolveOriginFavicon
 import uniffi.roche_core_ffi.urlUpgradeHttpDefaultPortToHttps
 
 internal fun extractCleanDomain(rawUrl: String): String = urlExtractCleanDomain(rawUrl)
-
-internal fun resolveOriginFaviconUrl(rawUrl: String): String? = urlResolveOriginFavicon(rawUrl)
-
-internal fun resolveFallbackFaviconUrl(rawUrl: String): String? = urlResolveFallbackFavicon(rawUrl)
 
 internal fun resolveAndValidateFaviconUrl(rawUrl: String, baseUrl: String? = null): String? =
     urlResolveAndValidateFavicon(rawUrl, baseUrl)

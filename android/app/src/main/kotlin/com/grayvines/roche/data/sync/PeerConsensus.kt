@@ -10,12 +10,7 @@ import java.time.Instant
 import uniffi.roche_core_ffi.FfiPeerNode
 import uniffi.roche_core_ffi.FfiPollableSource
 import uniffi.roche_core_ffi.hrwComputeThroughputWeight
-import uniffi.roche_core_ffi.hrwEffectivePeerWeight
-import uniffi.roche_core_ffi.hrwFeedPhaseOffsetSecs
-import uniffi.roche_core_ffi.hrwNextScheduledPollEpochSecs
-import uniffi.roche_core_ffi.hrwSelectFeedPoller
 import uniffi.roche_core_ffi.hrwShouldPeerPoll
-import uniffi.roche_core_ffi.hrwTargetPollIntervalSecs
 import uniffi.roche_core_ffi.hrwUpdateThroughputEwma
 
 internal const val SERVER_PEER_ID = "server"
@@ -31,25 +26,6 @@ fun interface NetworkTierProvider {
     fun activeTailnetDomains(): List<String> = emptyList()
 }
 
-internal fun feedPhaseOffsetSecs(feedUrl: String, pollIntervalMinutes: Int): Long =
-    hrwFeedPhaseOffsetSecs(feedUrl, pollIntervalMinutes)
-
-internal fun targetPollIntervalSecs(pollIntervalMinutes: Int, consecutiveFailures: Int): Long =
-    hrwTargetPollIntervalSecs(pollIntervalMinutes, consecutiveFailures)
-
-internal fun nextScheduledPollEpochSecs(
-    feedUrl: String,
-    pollIntervalMinutes: Int,
-    lastPolledEpochSeconds: Long,
-    consecutiveFailures: Int,
-): Long =
-    hrwNextScheduledPollEpochSecs(
-        feedUrl = feedUrl,
-        pollIntervalMins = pollIntervalMinutes,
-        lastPolledEpochSecs = lastPolledEpochSeconds,
-        consecutiveFailures = consecutiveFailures,
-    )
-
 internal fun computeThroughputWeight(
     feedsCompleted: Int,
     itemsProcessed: Int,
@@ -58,36 +34,6 @@ internal fun computeThroughputWeight(
 
 internal fun updateThroughputEwma(currentWeight: Double, sampleWeight: Double): Double =
     hrwUpdateThroughputEwma(currentWeight, sampleWeight)
-
-internal fun effectivePeerWeight(
-    peer: PeerNodeDto,
-    lastPolledBy: String?,
-    lastError: String?,
-    lastErrorBy: String?,
-): Double = hrwEffectivePeerWeight(peer.toFfiPeerNode(), lastPolledBy, lastError, lastErrorBy)
-
-internal fun selectFeedPoller(
-    activePeers: List<PeerNodeDto>,
-    feedUrl: String,
-    pollIntervalMinutes: Int,
-    nowEpochSeconds: Long,
-    lastPolledBy: String?,
-    lastError: String?,
-    lastErrorBy: String?,
-    localBoostPeerId: String? = null,
-    localBoostFactor: Double = 1.0,
-): String? =
-    hrwSelectFeedPoller(
-        activePeers = activePeers.map(PeerNodeDto::toFfiPeerNode),
-        feedUrl = feedUrl,
-        pollIntervalMins = pollIntervalMinutes,
-        nowEpochSecs = nowEpochSeconds,
-        lastPolledBy = lastPolledBy,
-        lastError = lastError,
-        lastErrorBy = lastErrorBy,
-        localBoostPeerId = localBoostPeerId,
-        localBoostFactor = localBoostFactor,
-    )
 
 internal fun shouldPeerPollFeed(
     localPeerId: String,

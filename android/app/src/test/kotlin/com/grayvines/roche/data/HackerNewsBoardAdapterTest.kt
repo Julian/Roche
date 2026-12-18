@@ -1,12 +1,10 @@
 package com.grayvines.roche.data
 
-import com.grayvines.roche.core.PREFERRED_IDENTIFIER_SCHEMES
 import com.grayvines.roche.core.SCHEME_HACKER_NEWS
 import com.grayvines.roche.core.boardNaturalKey
 import com.grayvines.roche.core.canonicalArxivAbstractUrl
 import com.grayvines.roche.core.chooseDeterministicEntryIdRaw
 import com.grayvines.roche.core.deterministicBoardId
-import com.grayvines.roche.core.deterministicEntityUuid
 import com.grayvines.roche.core.externalIdentifierLabel
 import com.grayvines.roche.core.externalIdentifierUrl
 import com.grayvines.roche.core.extractHackerNewsItemId
@@ -27,10 +25,6 @@ class HackerNewsBoardAdapterTest {
     @Test
     fun `deterministic board id matches cross-stack natural key contract`() {
         assertEquals("hacker_news\u0000top", boardNaturalKey(" Hacker_News ", " TOP "))
-        assertEquals(
-            deterministicEntityUuid("board", "hacker_news\u0000top"),
-            deterministicBoardId("hacker_news", "top"),
-        )
         assertEquals(
             deterministicBoardId("HACKER_NEWS", "TOP"),
             deterministicBoardId("hacker_news", "top"),
@@ -84,7 +78,6 @@ class HackerNewsBoardAdapterTest {
 
     @Test
     fun `hacker_news identifier never supersedes url or arxiv in deterministic entry ids`() {
-        assertFalse(SCHEME_HACKER_NEWS in PREFERRED_IDENTIFIER_SCHEMES)
         val urlOnlyId =
             chooseDeterministicEntryIdRaw(
                 explicitId = null,

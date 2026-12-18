@@ -27,6 +27,7 @@ pub fn confusability(a: Score, b: Score) -> f64 {
 /// `[seed, most_confusable, ...]` so UIs can safely shrink cluster width without dropping
 /// the seed/focus item or biasing against lower-ranked items.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SelectedCluster {
     pub ordered_ids: Vec<String>,
     pub priority_ids: Vec<String>,
@@ -57,6 +58,7 @@ fn insert_top_k_desc<'a>(
 
 /// Options governing cluster seed selection and neighbor confusability filtering.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ClusterSelectOptions {
     /// Minimum pairwise confusability required to include a neighbor in the cluster.
     pub min_confusability: f64,

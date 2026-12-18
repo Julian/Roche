@@ -3086,6 +3086,7 @@ dependencies = [
  "tracing",
  "ts-rs",
  "unicode-normalization",
+ "uniffi",
  "url",
 ]
 

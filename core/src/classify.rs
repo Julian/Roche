@@ -4,8 +4,9 @@ use crate::{
     domain::{ContentType, FeedType},
     media_urls::{
         arxiv_pdf_url, extract_youtube_playlist_id_lenient, extract_youtube_video_id,
-        is_arxiv_host, is_direct_audio_url, is_direct_pdf_url, is_direct_video_url,
-        is_youtube_any_host, is_youtube_channel_or_feed, is_youtube_feed_url,
+        is_arxiv_host, is_direct_audio_path, is_direct_audio_url, is_direct_pdf_path,
+        is_direct_pdf_url, is_direct_video_path, is_direct_video_url, is_youtube_any_host,
+        is_youtube_channel_or_feed, is_youtube_feed_url,
     },
 };
 
@@ -103,6 +104,79 @@ pub fn infer_feed_type(url: &Url) -> FeedType {
     }
 }
 
+/// Returns `true` when `raw_url` parses as an HTTP(S) URL hosted on an arXiv domain.
+#[must_use]
+pub fn is_arxiv_url_str(raw_url: &str) -> bool {
+    parse_http_url(raw_url).is_some_and(|u| is_arxiv_host(u.host_str()))
+}
+
+/// Returns `true` when `raw_url` parses as an HTTP(S) arXiv paper URL (`/abs/` or `/pdf/`).
+#[must_use]
+pub fn is_arxiv_paper_url_str(raw_url: &str) -> bool {
+    parse_http_url(raw_url)
+        .is_some_and(|u| is_arxiv_host(u.host_str()) && classify_url(&u) == ContentType::Paper)
+}
+
+/// Returns `true` when `raw_url` parses as an HTTP(S) URL hosted on a `YouTube` domain.
+#[must_use]
+pub fn is_youtube_url_str(raw_url: &str) -> bool {
+    parse_http_url(raw_url).is_some_and(|u| is_youtube_any_host(u.host_str()))
+}
+
+/// Returns `true` when `raw_url` parses as an HTTP(S) `YouTube` Atom feed URL.
+#[must_use]
+pub fn is_youtube_feed_url_str(raw_url: &str) -> bool {
+    parse_http_url(raw_url).is_some_and(|u| is_youtube_feed_url(&u))
+}
+
+/// Infers the [`FeedType`] for a raw URL or `YouTube` handle/channel input string.
+#[must_use]
+pub fn infer_feed_type_str(raw_url: &str) -> FeedType {
+    parse_http_url(raw_url).map_or_else(
+        || if is_youtube_channel_or_feed(raw_url) { FeedType::Youtube } else { FeedType::Rss },
+        |parsed| infer_feed_type(&parsed),
+    )
+}
+
+/// Returns `true` when `raw_url` (or relative path fallback) points directly to an audio file.
+#[must_use]
+pub fn is_direct_audio_url_str(raw_url: &str) -> bool {
+    parse_http_url(raw_url).map_or_else(
+        || is_direct_audio_path(&fallback_clean_path(raw_url)),
+        |u| is_direct_audio_url(&u),
+    )
+}
+
+/// Returns `true` when `raw_url` (or relative path fallback) points directly to a video file.
+#[must_use]
+pub fn is_direct_video_url_str(raw_url: &str) -> bool {
+    parse_http_url(raw_url).map_or_else(
+        || is_direct_video_path(&fallback_clean_path(raw_url)),
+        |u| is_direct_video_url(&u),
+    )
+}
+
+/// Infers the [`ContentType`] for a raw URL string, falling back to extension/path classification
+/// for non-HTTP(S) schemes (such as `localpdf://` or relative media paths).
+#[must_use]
+pub fn infer_content_type_str(raw_url: &str) -> ContentType {
+    parse_http_url(raw_url).map_or_else(
+        || {
+            let clean = fallback_clean_path(raw_url);
+            if is_direct_pdf_path(&clean) {
+                ContentType::Pdf
+            } else if is_direct_audio_path(&clean) {
+                ContentType::Audio
+            } else if is_direct_video_path(&clean) {
+                ContentType::Video
+            } else {
+                ContentType::Article
+            }
+        },
+        |u| classify_url(&u),
+    )
+}
+
 /// Returns `true` when `raw_url` points directly to a `YouTube` Atom feed, an arXiv feed, or a
 /// path ending in `.xml`, `.rss`, `.atom`, `/rss`, `/feed`, or `/atom`.
 #[must_use]
@@ -192,5 +266,23 @@ mod tests {
         let nocookie_url = Url::parse(nocookie_str).unwrap();
         assert!(crate::media_urls::is_youtube_url(&nocookie_url));
         assert_eq!(infer_feed_type(&nocookie_url), FeedType::Youtube);
+
+        assert!(is_arxiv_url_str("https://arxiv.org/abs/2301.07041"));
+        assert!(is_arxiv_paper_url_str("https://arxiv.org/abs/2301.07041"));
+        assert!(!is_arxiv_paper_url_str("https://rss.arxiv.org/rss/cs.AI"));
+        assert!(is_youtube_url_str(nocookie_str));
+        assert!(is_youtube_feed_url_str(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw"
+        ));
+        assert_eq!(infer_feed_type_str("https://rss.arxiv.org/rss/cs.AI"), FeedType::Arxiv);
+        assert_eq!(infer_feed_type_str(nocookie_str), FeedType::Youtube);
+        assert_eq!(infer_feed_type_str("@3Blue1Brown"), FeedType::Youtube);
+        assert_eq!(infer_content_type_str("https://arxiv.org/abs/2301.07041"), ContentType::Paper);
+        assert_eq!(infer_content_type_str("localpdf://doc.pdf"), ContentType::Pdf);
+        assert_eq!(infer_content_type_str("localpdf://doc-1"), ContentType::Article);
+        assert_eq!(infer_content_type_str("/episodes/ep1.mp3?token=1"), ContentType::Audio);
+        assert_eq!(infer_content_type_str("/clips/demo.webm#t=10"), ContentType::Video);
+        assert!(is_direct_audio_url_str("/episodes/ep1.mp3?token=1"));
+        assert!(is_direct_video_url_str("https://cdn.example.com/clip.webm"));
     }
 }

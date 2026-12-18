@@ -6,10 +6,11 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use roche_core::{
     boards::extract_hn_item_id,
     classify::{
-        classify_url, extract_host_title, has_pdf_magic_header, infer_feed_type,
-        is_direct_feed_url, is_likely_feed_url,
+        extract_host_title, has_pdf_magic_header, infer_content_type_str, infer_feed_type_str,
+        is_arxiv_paper_url_str, is_arxiv_url_str, is_direct_audio_url_str, is_direct_feed_url,
+        is_direct_video_url_str, is_likely_feed_url, is_youtube_feed_url_str, is_youtube_url_str,
     },
-    domain::{ContentType, EntryKind, FeedType},
+    domain::EntryKind,
     external_links::{
         external_identifier_display_label as core_external_identifier_display_label,
         external_identifier_url_for_kind, sanitize_youtube_music_token,
@@ -17,33 +18,26 @@ use roche_core::{
     },
     feeds::{
         is_feed_proxy_host, is_svg_favicon_url, is_valid_favicon_response,
-        resolve_and_validate_favicon_url, resolve_fallback_favicon_url, resolve_favicon_candidates,
-        resolve_origin_favicon_url, upgrade_http_default_port_to_https,
+        resolve_and_validate_favicon_url, resolve_favicon_candidates,
+        upgrade_http_default_port_to_https,
     },
     identity::{canonicalize_sync_url, canonicalize_url_match_key},
     media_urls::{
         canonical_arxiv_abstract_url, canonicalize_youtube_web_url,
         extract_all_image_urls_from_html, extract_arxiv_id, extract_first_image_url_from_html,
         extract_youtube_channel_path_id, extract_youtube_feed_channel_id,
-        extract_youtube_playlist_id_lenient, extract_youtube_video_id, is_arxiv_host,
-        is_direct_audio_url, is_direct_video_url, is_emoji_image_url, is_non_thumbnail_url,
-        is_valid_arxiv_id, is_valid_youtube_channel_id, is_valid_youtube_handle,
-        is_valid_youtube_playlist_id, is_youtube_any_host, is_youtube_channel_or_feed,
-        is_youtube_feed_url, resolve_article_image_url,
+        extract_youtube_playlist_id_lenient, extract_youtube_video_id, is_emoji_image_url,
+        is_non_thumbnail_url, is_valid_arxiv_id, is_valid_youtube_channel_id,
+        is_valid_youtube_handle, is_youtube_channel_or_feed, resolve_article_image_url,
     },
     url_guard::{
         extract_clean_domain, extract_query_param, is_allowed_public_port, is_global_ip,
-        is_local_pdf_url, is_loopback_host, is_public_host, is_syncable_item_url,
-        is_syncable_public_url, is_syncable_tombstone, is_tailnet_only_host,
-        is_tailscale_cgnat_ipv4, is_tailscale_host_or_ip, is_tailscale_ip_bytes,
-        is_tailscale_ula_bytes, parse_public_url,
+        is_loopback_host, is_public_host, is_syncable_item_url, is_syncable_public_url,
+        is_syncable_tombstone, is_tailnet_only_host, is_tailscale_cgnat_ipv4,
+        is_tailscale_host_or_ip, is_tailscale_ip_bytes, is_tailscale_ula_bytes, parse_public_url,
     },
 };
 use url::Url;
-
-const AUDIO_EXTENSIONS: [&str; 8] =
-    [".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac"];
-const VIDEO_EXTENSIONS: [&str; 4] = [".mp4", ".m4v", ".webm", ".mov"];
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiParsedUrl {
@@ -54,29 +48,6 @@ pub struct FfiParsedUrl {
     pub path: String,
     pub query: Option<String>,
     pub fragment: Option<String>,
-}
-
-fn parse_http_url(raw: &str) -> Option<Url> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let parsed = Url::parse(trimmed).ok()?;
-    (matches!(parsed.scheme(), "http" | "https")
-        && parsed.host_str().is_some_and(|h| !h.is_empty()))
-    .then_some(parsed)
-}
-
-fn fallback_clean_path(raw: &str) -> String {
-    raw.trim()
-        .split('#')
-        .next()
-        .unwrap_or("")
-        .split('?')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
 }
 
 // --- URL canonicalization, parsing, query helpers, and match keys ---
@@ -130,12 +101,6 @@ pub const fn url_is_allowed_public_port(port: u16) -> bool {
 
 #[uniffi::export]
 #[must_use]
-pub fn url_is_local_pdf(raw: String) -> bool {
-    is_local_pdf_url(&raw)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn url_is_syncable_public(raw_url: String) -> bool {
     is_syncable_public_url(&raw_url)
 }
@@ -162,18 +127,6 @@ pub fn url_is_syncable_tombstone(entity_type: String, natural_key: String) -> bo
 #[must_use]
 pub fn url_is_public_host(raw_host: String) -> bool {
     is_public_host(&raw_host)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn url_is_public_ip_str(raw_ip: String) -> bool {
-    let trimmed = raw_ip.trim();
-    let unbracketed =
-        trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(trimmed);
-    if unbracketed.is_empty() || unbracketed.contains('%') {
-        return false;
-    }
-    unbracketed.parse::<IpAddr>().is_ok_and(is_global_ip)
 }
 
 #[uniffi::export]
@@ -264,12 +217,6 @@ pub fn url_extract_youtube_channel_id(raw_input: String, match_path_only: bool) 
 
 #[uniffi::export]
 #[must_use]
-pub fn url_is_valid_youtube_playlist_id(candidate: String) -> bool {
-    is_valid_youtube_playlist_id(&candidate)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn url_extract_youtube_playlist_id(raw_url: String) -> Option<String> {
     extract_youtube_playlist_id_lenient(&raw_url)
 }
@@ -283,26 +230,25 @@ pub fn url_is_youtube_channel_or_feed(raw_input: String) -> bool {
 #[uniffi::export]
 #[must_use]
 pub fn url_is_arxiv(raw_url: String) -> bool {
-    parse_http_url(&raw_url).is_some_and(|u| is_arxiv_host(u.host_str()))
+    is_arxiv_url_str(&raw_url)
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn url_is_arxiv_paper(raw_url: String) -> bool {
-    parse_http_url(&raw_url)
-        .is_some_and(|u| is_arxiv_host(u.host_str()) && classify_url(&u) == ContentType::Paper)
+    is_arxiv_paper_url_str(&raw_url)
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn url_is_youtube(raw_url: String) -> bool {
-    parse_http_url(&raw_url).is_some_and(|u| is_youtube_any_host(u.host_str()))
+    is_youtube_url_str(&raw_url)
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn url_is_youtube_feed(raw_url: String) -> bool {
-    parse_http_url(&raw_url).is_some_and(|u| is_youtube_feed_url(&u))
+    is_youtube_feed_url_str(&raw_url)
 }
 
 #[uniffi::export]
@@ -327,59 +273,25 @@ pub fn url_is_likely_feed(raw_url: String) -> bool {
 #[uniffi::export]
 #[must_use]
 pub fn url_infer_feed_type(raw_url: String) -> String {
-    let feed_type = parse_http_url(&raw_url).map_or_else(
-        || if is_youtube_channel_or_feed(&raw_url) { FeedType::Youtube } else { FeedType::Rss },
-        |parsed| infer_feed_type(&parsed),
-    );
-    feed_type.as_str().to_owned()
+    infer_feed_type_str(&raw_url).as_str().to_owned()
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn url_is_direct_audio(raw_url: String) -> bool {
-    parse_http_url(&raw_url).map_or_else(
-        || {
-            let clean = fallback_clean_path(&raw_url);
-            AUDIO_EXTENSIONS.iter().any(|ext| clean.ends_with(ext))
-        },
-        |u| is_direct_audio_url(&u),
-    )
+    is_direct_audio_url_str(&raw_url)
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn url_is_direct_video(raw_url: String) -> bool {
-    parse_http_url(&raw_url).map_or_else(
-        || {
-            let clean = fallback_clean_path(&raw_url);
-            VIDEO_EXTENSIONS.iter().any(|ext| clean.ends_with(ext))
-        },
-        |u| is_direct_video_url(&u),
-    )
+    is_direct_video_url_str(&raw_url)
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn url_infer_content_type(raw_url: String) -> String {
-    let content_type = parse_http_url(&raw_url).map_or_else(
-        || {
-            let clean = fallback_clean_path(&raw_url);
-            let is_pdf_ext = std::path::Path::new(&clean)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
-            if is_pdf_ext || clean.ends_with("/pdf") {
-                ContentType::Pdf
-            } else if AUDIO_EXTENSIONS.iter().any(|ext| clean.ends_with(ext)) {
-                ContentType::Audio
-            } else if VIDEO_EXTENSIONS.iter().any(|ext| clean.ends_with(ext)) {
-                ContentType::Video
-            } else {
-                ContentType::Article
-            }
-        },
-        |u| classify_url(&u),
-    );
-    content_type.as_str().to_owned()
+    infer_content_type_str(&raw_url).as_str().to_owned()
 }
 
 #[uniffi::export]
@@ -394,18 +306,6 @@ pub fn url_extract_host_title(raw_url: String) -> String {
 #[must_use]
 pub fn url_extract_clean_domain(raw_url: String) -> String {
     extract_clean_domain(&raw_url)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn url_resolve_origin_favicon(raw_url: String) -> Option<String> {
-    resolve_origin_favicon_url(&raw_url)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn url_resolve_fallback_favicon(raw_url: String) -> Option<String> {
-    resolve_fallback_favicon_url(&raw_url)
 }
 
 #[uniffi::export]
@@ -587,10 +487,10 @@ mod tests {
         assert!(!url_is_syncable_public(s("http://127.0.0.1/rss.xml")));
         assert!(url_is_syncable_item(s("http://127.0.0.1:8080/article")));
         assert!(!url_is_syncable_item(s("localpdf://doc-1")));
-        assert!(url_is_public_ip_str(s("93.184.216.34")));
-        assert!(url_is_public_ip_str(s("[2606:4700:4700::1111]")));
-        assert!(!url_is_public_ip_str(s("0177.0.0.1")));
-        assert!(!url_is_public_ip_str(s("2606:4700:4700::1111%eth0")));
+        assert!(url_is_public_host(s("93.184.216.34")));
+        assert!(url_is_public_host(s("[2606:4700:4700::1111]")));
+        assert!(!url_is_public_host(s("0177.0.0.1")));
+        assert!(!url_is_public_host(s("2606:4700:4700::1111%eth0")));
         assert!(url_is_public_ip_bytes(vec![93, 184, 216, 34]));
         assert!(!url_is_public_ip_bytes(vec![127, 0, 0, 1]));
         assert!(!url_is_public_ip_bytes(vec![100, 64, 0, 1]));
@@ -619,10 +519,6 @@ mod tests {
         assert_eq!(url_infer_feed_type(s("@3Blue1Brown")), "youtube");
         assert!(url_has_pdf_magic_header(b"xx%PDF-1.7".to_vec(), 8));
 
-        assert_eq!(
-            url_resolve_fallback_favicon(s("https://www.example.com/feed.xml")).as_deref(),
-            Some("https://icons.duckduckgo.com/ip3/example.com.ico")
-        );
         assert_eq!(
             url_extract_first_image_from_html(
                 s(r#"<img src="/hero.jpg">"#),
@@ -665,11 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn ffi_urls_local_pdf_length_limits_and_tombstone_filtering() {
-        assert!(url_is_local_pdf(s("localpdf://doc-1")));
-        assert!(url_is_local_pdf(s("  LOCALPDF://doc-2  ")));
-        assert!(!url_is_local_pdf(s("https://example.com/doc.pdf")));
-
+    fn ffi_urls_length_limits_tombstone_and_favicon_filtering() {
         let prefix = "https://example.com/";
         let exact_2048 = format!(
             "{prefix}{}",

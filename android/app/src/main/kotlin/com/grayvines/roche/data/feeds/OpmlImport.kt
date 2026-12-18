@@ -19,8 +19,9 @@ import com.grayvines.roche.data.local.updateFeedTypeGraph
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.model.FeedType
 import java.util.UUID
+import uniffi.roche_core.FeedType as CoreFeedType
+import uniffi.roche_core.OpmlExportEntry
 import uniffi.roche_core_ffi.FfiFeedException
-import uniffi.roche_core_ffi.FfiOpmlExportEntry
 import uniffi.roche_core_ffi.opmlExportXml
 import uniffi.roche_core_ffi.opmlParseDocument
 
@@ -249,12 +250,21 @@ private suspend fun insertNewOpmlFeed(
     return row
 }
 
+private fun FeedType.toCore(): CoreFeedType =
+    when (this) {
+        FeedType.PODCAST -> CoreFeedType.PODCAST
+        FeedType.YOUTUBE -> CoreFeedType.YOUTUBE
+        FeedType.ARXIV -> CoreFeedType.ARXIV
+        FeedType.RSS,
+        FeedType.SAVED -> CoreFeedType.RSS
+    }
+
 internal fun buildLocalOpmlXml(feeds: List<FeedRow>): String =
     opmlExportXml(
         entries =
             feeds.map { feed ->
-                FfiOpmlExportEntry(
-                    feedType = feed.feedType,
+                OpmlExportEntry(
+                    feedType = FeedType.fromWireValue(feed.feedType).toCore(),
                     xmlUrl = feed.url,
                     title = feed.title,
                     htmlUrl = feed.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl),

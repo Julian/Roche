@@ -38,6 +38,7 @@ pub const MEAN_TIE_EPSILON: f64 = 1e-5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "RankingScore"))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Score {
     pub mean: f64,
     pub variance: f64,

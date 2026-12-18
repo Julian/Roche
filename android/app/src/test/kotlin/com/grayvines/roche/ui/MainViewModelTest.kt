@@ -4,8 +4,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import com.grayvines.roche.core.extractCleanDomain
-import com.grayvines.roche.core.resolveFallbackFaviconUrl
-import com.grayvines.roche.core.resolveOriginFaviconUrl
+import com.grayvines.roche.core.resolveFaviconCandidates
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.catalog.generatorFor
 import com.grayvines.roche.data.collectInBackground
@@ -493,16 +492,16 @@ class MainViewModelTest {
         val urlWithSpaces = "https://www.ArsTechnica.com:8443/2026/04/my article [draft]|v2?q=a b#s"
         assertEquals("arstechnica.com", extractCleanDomain(urlWithSpaces))
         assertEquals(
-            "https://www.arstechnica.com:8443/apple-touch-icon.png",
-            resolveOriginFaviconUrl(urlWithSpaces),
-        )
-        assertEquals(
-            "https://icons.duckduckgo.com/ip3/arstechnica.com.ico",
-            resolveFallbackFaviconUrl(urlWithSpaces),
+            listOf(
+                "https://www.arstechnica.com:8443/favicon.ico",
+                "https://www.arstechnica.com:8443/apple-touch-icon.png",
+                "https://icons.duckduckgo.com/ip3/arstechnica.com.ico",
+            ),
+            resolveFaviconCandidates(siteUrl = urlWithSpaces),
         )
         assertEquals("", extractCleanDomain("   "))
-        assertNull(resolveOriginFaviconUrl("not a url"))
-        assertNull(resolveFallbackFaviconUrl("http://localhost:8080/feed.xml"))
+        assertTrue(resolveFaviconCandidates(siteUrl = "not a url").isEmpty())
+        assertTrue(resolveFaviconCandidates(siteUrl = "http://localhost:8080/feed.xml").isEmpty())
     }
 
     @Test

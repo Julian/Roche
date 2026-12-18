@@ -11,7 +11,6 @@ import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.discoverFeedFromUrl
 import com.grayvines.roche.data.feeds.enrichWantToReadItemOnDevice
-import com.grayvines.roche.data.feeds.extractFeedCandidatesFromHtml
 import com.grayvines.roche.data.feeds.extractVideoDurationLabel
 import com.grayvines.roche.data.feeds.formatPlainDescToHtml
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
@@ -38,6 +37,7 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import uniffi.roche_core_ffi.feedDiscoverMetadata
 
 class YoutubeChannelSubscriptionTest {
     @TempDir lateinit var tempDir: File
@@ -143,10 +143,11 @@ class YoutubeChannelSubscriptionTest {
             val watchHtml =
                 """<html><body><script>{"channelId":"$CHAN_MAIN"}</script></body></html>"""
             val watchCandidates =
-                extractFeedCandidatesFromHtml(
-                    watchHtml,
-                    "https://www.youtube.com/watch?v=abc123XYZ89",
-                )
+                feedDiscoverMetadata(
+                        watchHtml,
+                        "https://www.youtube.com/watch?v=abc123XYZ89",
+                    )
+                    .candidates
             assertEquals(
                 listOf("https://www.youtube.com/feeds/videos.xml?channel_id=$CHAN_MAIN"),
                 watchCandidates,

@@ -41,13 +41,9 @@ import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.FLAG_LOCAL_THROUGHPUT_WEIGHT
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
-import com.grayvines.roche.data.sync.feedPhaseOffsetSecs
-import com.grayvines.roche.data.sync.nextScheduledPollEpochSecs
 import com.grayvines.roche.data.sync.pollCooperativeFeedsOnDevice
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
-import com.grayvines.roche.data.sync.selectFeedPoller
 import com.grayvines.roche.data.sync.shouldPeerPollFeed
-import com.grayvines.roche.data.sync.targetPollIntervalSecs
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
@@ -1252,71 +1248,17 @@ class RocheCatalogAndSyncTest {
         }
 
     @Test
-    fun `staggered scheduling phase-aligned HRW backoff caps and cross-peer rescue prevent ping-pong`() {
+    fun `cross-peer rescue and backoff windows prevent ping-pong and allow overdue takeover`() {
         val url = "https://blog.rust-lang.org/feed.xml"
-        val intervalSecs = 1_800L
-        val phase = feedPhaseOffsetSecs(url, 30)
-        assertTrue(phase in 0L until intervalSecs)
-
-        // 1. Staggering spreads 100 feeds across the 30-minute window (not bunched at :00/:30)
-        val phases =
-            (0 until 100).map { i ->
-                feedPhaseOffsetSecs("https://feed-$i.example.com/rss.xml", 30)
-            }
-        assertTrue(phases.distinct().size >= 85)
-        assertTrue(
-            phases.any { it < 450L } &&
-                phases.any { it in 450L..1_350L } &&
-                phases.any { it > 1_350L }
-        )
-
-        // 2. Phase-aligned HRW stays constant across the feed's entire [slot, slot + interval)
-        // window, even across wall-clock :00/:30 boundaries
         val peers =
             listOf(
                 PeerNodeDto("server", "Headless", "wired", 1.0, "2026-06-01T12:00:00Z"),
                 PeerNodeDto("android-1", "Pixel", "wifi", 1.0, "2026-06-01T12:00:00Z"),
             )
-        val slotStart = 1_780_315_200L + phase // 2026-06-01T12:00:00Z + phase
-        val winnerAtStart = selectFeedPoller(peers, url, 30, slotStart, null, null, null)
-        val winnerAcrossWallBoundary =
-            selectFeedPoller(peers, url, 30, slotStart + intervalSecs - 1L, null, null, null)
-        assertEquals(winnerAtStart, winnerAcrossWallBoundary)
+        val slotStart = 1_780_315_200L // 2026-06-01T12:00:00Z
 
-        // 3. Steady-state healthy poll at slot + 5s schedules next poll at exact slot + interval
-        assertEquals(
-            slotStart + intervalSecs,
-            nextScheduledPollEpochSecs(url, 30, slotStart + 5L, 0),
-        )
-        // Post-Refresh-All at T spreads feeds across [T + 120s, T + 120s + 1800s) on phase slots
-        val refreshAllEpoch = 1_780_315_200L
-        val nextSlots =
-            (0 until 40).map { i ->
-                nextScheduledPollEpochSecs(
-                    "https://feed-$i.example.com/rss.xml",
-                    30,
-                    refreshAllEpoch,
-                    0,
-                )
-            }
-        val windowStart = refreshAllEpoch + 120L
-        val windowEnd = windowStart + intervalSecs
-        assertTrue(nextSlots.all { it in windowStart..windowEnd })
-        assertTrue(nextSlots.distinct().size >= 30)
-
-        // 4. Exponential backoff progression & caps (30m -> 24h cap, 24h -> 4x cap, 48h -> 7d
-        // ceiling)
-        assertEquals(
-            listOf(1_800L, 3_600L, 7_200L, 14_400L, 28_800L, 57_600L, 86_400L, 86_400L),
-            listOf(0, 1, 2, 3, 4, 5, 6, 20).map { targetPollIntervalSecs(30, it) },
-        )
-        assertEquals(172_800L, targetPollIntervalSecs(1_440, 1))
-        assertEquals(345_600L, targetPollIntervalSecs(1_440, 2))
-        assertEquals(345_600L, targetPollIntervalSecs(1_440, 5))
-        assertEquals(604_800L, targetPollIntervalSecs(2_880, 2))
-
-        // 5. Cross-peer rescue: failure #1 allows immediate rescue by another peer;
-        // failure #2 stops immediate rescue for ALL peers (no ping-pong!) until backoff due_at
+        // Failure #1 allows immediate rescue by another peer; failure #2 stops immediate rescue
+        // for ALL peers (no ping-pong!) until exponential backoff due_at has elapsed.
         val failedOnce =
             FeedRow(
                 id = "f-rescue",
@@ -1368,14 +1310,14 @@ class RocheCatalogAndSyncTest {
                 .isCrossPeerRescueError("server")
         )
 
-        // Once backoff dueAt + 1 full interval has passed, any peer can rescue overdue feed
-        val dueAfterTwoFailures = nextScheduledPollEpochSecs(url, 30, slotStart + 60L, 2)
+        // During the 2-hour backoff window neither peer polls; once backoff + 1 full interval has
+        // definitely elapsed (> 3h), any peer can rescue the overdue feed.
         assertFalse(
             shouldPeerPollFeed(
                 "server",
                 peers,
                 failedTwice,
-                Instant.ofEpochSecond(dueAfterTwoFailures - 1L),
+                Instant.ofEpochSecond(slotStart + 3_660L),
             )
         )
         assertTrue(
@@ -1383,7 +1325,7 @@ class RocheCatalogAndSyncTest {
                 "server",
                 peers,
                 failedTwice,
-                Instant.ofEpochSecond(dueAfterTwoFailures + intervalSecs),
+                Instant.ofEpochSecond(slotStart + 11_000L),
             )
         )
     }

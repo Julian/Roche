@@ -38,6 +38,7 @@ impl RankBoardRow {
 
 /// Target zone relative to a destination tie bucket during drag-and-drop reordering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RankDropZone {
     Before,
     Tie,

@@ -58,13 +58,6 @@ pub fn html_sanitize(raw_html: String, base_url: Option<String>) -> String {
 
 #[uniffi::export]
 #[must_use]
-pub fn html_extract_article(raw_html: String, base_url: Option<String>) -> String {
-    let parsed = parse_optional_base_url(base_url.as_deref());
-    HtmlSanitizer::extract_article_html_with_base(&raw_html, parsed.as_ref())
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn html_preprocess_semantic_fragment(raw_html: String, base_url: Option<String>) -> String {
     let parsed = parse_optional_base_url(base_url.as_deref());
     HtmlSanitizer::preprocess_reader_fragment(&raw_html, parsed.as_ref())
@@ -136,28 +129,6 @@ mod tests {
         ] {
             assert!(!cleaned.contains(forbidden), "unexpected '{forbidden}' in: {cleaned}");
         }
-    }
-
-    #[test]
-    fn test_html_extract_article_ffi_lifts_stylesheet_and_strips_boilerplate() {
-        let page = r#"<!DOCTYPE html><html><head>
-            <style>.custom-dek { font-style: italic; }</style>
-        </head><body>
-            <aside><article><p>Sidebar comment noise.</p></article></aside>
-            <main><div class="entry-content">
-                <p class="custom-dek">Lead dek.</p>
-                <p>Body copy.</p>
-                <div class="sharedaddy">Share on X</div>
-            </div></main>
-        </body></html>"#;
-        let out = html_extract_article(
-            page.to_owned(),
-            Some("https://blog.example.org/posts/essay".to_owned()),
-        );
-        assert!(out.contains("<p><em>Lead dek.</em></p>"));
-        assert!(out.contains("<p>Body copy.</p>"));
-        assert!(!out.contains("Sidebar comment noise"));
-        assert!(!out.contains("Share on X"));
     }
 
     #[test]

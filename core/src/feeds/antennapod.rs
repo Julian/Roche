@@ -125,6 +125,7 @@ pub fn validate_antennapod_db_header(header: &[u8], total_bytes: u64) -> Result<
 
 /// Raw row extracted from `AntennaPod`'s `Feeds` table.
 #[derive(Debug, Default, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RawAntennaPodFeed {
     pub title: Option<String>,
     pub custom_title: Option<String>,
@@ -153,6 +154,7 @@ pub struct RawAntennaPodFeed {
 
 /// Sanitized, Roche-ready podcast feed derived from an `AntennaPod` `Feeds` row.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MappedAntennaPodFeed {
     pub feed_url: String,
     pub site_url: Option<String>,
@@ -341,6 +343,7 @@ pub fn map_antennapod_feed(raw: &RawAntennaPodFeed) -> MappedAntennaPodFeedOutco
 
 /// Raw episode joined from `AntennaPod`'s `FeedItems`, `FeedMedia`, `SimpleChapters`, and `Queue` tables.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RawAntennaPodEpisode {
     pub title: Option<String>,
     pub pub_date_ms: Option<i64>,

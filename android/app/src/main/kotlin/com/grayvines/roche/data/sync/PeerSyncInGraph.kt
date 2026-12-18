@@ -51,9 +51,9 @@ import com.grayvines.roche.data.remote.SyncConsumptionLogDto
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.ranking.EpRankingEngine
+import uniffi.roche_core.ResolvedConsumptionLogId
 import uniffi.roche_core_ffi.FfiCollectionEntryMergeSnapshot
 import uniffi.roche_core_ffi.FfiGeneratorMergeSnapshot
-import uniffi.roche_core_ffi.FfiResolvedConsumptionLogId
 import uniffi.roche_core_ffi.crdtCanonicalizeComparisonOrdering
 import uniffi.roche_core_ffi.crdtMergeEntryStateForDuplicateFold
 import uniffi.roche_core_ffi.crdtResolveIncomingConsumptionLogId
@@ -691,7 +691,7 @@ internal fun resolveIncomingLogIdDetails(
     log: SyncConsumptionLogDto,
     entryId: String,
     status: ConsumptionStatus,
-): FfiResolvedConsumptionLogId {
+): ResolvedConsumptionLogId {
     val tsMillis = parseIsoInstant(log.ts)?.toSafeEpochMilli() ?: 0L
     return crdtResolveIncomingConsumptionLogId(
         rawLogId = log.id,
@@ -758,7 +758,7 @@ private class IncomingLogsAcc(
     private fun shouldApplyIncomingLog(
         entryId: String,
         existing: ConsumptionLogEntity?,
-        resolved: FfiResolvedConsumptionLogId,
+        resolved: ResolvedConsumptionLogId,
         staleDupAutoId: String?,
         logHlc: String,
     ): Boolean =

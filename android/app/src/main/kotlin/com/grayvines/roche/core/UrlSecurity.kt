@@ -7,7 +7,6 @@ import uniffi.roche_core_ffi.urlIsAllowedPublicPort
 import uniffi.roche_core_ffi.urlIsLoopbackHost
 import uniffi.roche_core_ffi.urlIsPublicHost
 import uniffi.roche_core_ffi.urlIsPublicIpBytes
-import uniffi.roche_core_ffi.urlIsPublicIpStr
 import uniffi.roche_core_ffi.urlIsSyncableItem
 import uniffi.roche_core_ffi.urlIsSyncablePublic
 import uniffi.roche_core_ffi.urlIsSyncableTombstone
@@ -31,8 +30,6 @@ internal fun isSyncableTombstone(entityType: String, naturalKey: String): Boolea
     urlIsSyncableTombstone(entityType, naturalKey)
 
 internal fun isPublicHost(rawHost: String): Boolean = urlIsPublicHost(rawHost)
-
-internal fun isPublicIpAddress(rawIp: String): Boolean = urlIsPublicIpStr(rawIp)
 
 internal fun isScopedIpv6Address(addr: InetAddress): Boolean =
     addr is Inet6Address && (addr.scopeId != 0 || addr.scopedInterface != null)

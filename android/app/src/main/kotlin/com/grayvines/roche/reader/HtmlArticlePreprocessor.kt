@@ -8,8 +8,8 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
-import uniffi.roche_core_ffi.FfiMathScript
-import uniffi.roche_core_ffi.FfiStyledMathRun
+import uniffi.roche_core.MathScript
+import uniffi.roche_core.StyledMathRun
 import uniffi.roche_core_ffi.mathRenderLatexExprStyledRuns
 import uniffi.roche_core_ffi.mathRenderMathmlStyledRuns
 
@@ -539,7 +539,7 @@ internal fun formatLatexAltToHtml(rawLatex: String): String =
 internal fun formatMathMlToHtml(rawMathMl: String): String =
     formatStyledMathRunsToHtml(mathRenderMathmlStyledRuns(rawMathMl))
 
-internal fun formatStyledMathRunsToHtml(runs: List<FfiStyledMathRun>): String {
+internal fun formatStyledMathRunsToHtml(runs: List<StyledMathRun>): String {
     if (runs.isEmpty()) return ""
     return buildString {
         for (run in runs) {
@@ -581,12 +581,12 @@ private fun replaceMathMlElement(math: Element, renderedHtml: String) {
     }
 }
 
-private fun appendStyledMathRunHtml(out: StringBuilder, run: FfiStyledMathRun) {
+private fun appendStyledMathRunHtml(out: StringBuilder, run: StyledMathRun) {
     val scriptTag =
         when (run.script) {
-            FfiMathScript.NORMAL -> null
-            FfiMathScript.SUBSCRIPT -> "sub"
-            FfiMathScript.SUPERSCRIPT -> "sup"
+            MathScript.NORMAL -> null
+            MathScript.SUBSCRIPT -> "sub"
+            MathScript.SUPERSCRIPT -> "sup"
         }
     if (scriptTag != null) out.append('<').append(scriptTag).append('>')
     if (run.bold) out.append("<b>")

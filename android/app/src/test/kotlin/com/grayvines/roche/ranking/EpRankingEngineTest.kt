@@ -23,7 +23,6 @@ internal data class EpVectorCase(
     val orderings: List<List<List<String>>>,
     @SerialName("expected_scores") val expectedScores: Map<String, EpExpectedScore>,
     @SerialName("expected_quantiles") val expectedQuantiles: Map<String, Int>,
-    @SerialName("expected_first_pair_confusability") val expectedFirstPairConfusability: Double,
 )
 
 @Serializable
@@ -31,7 +30,7 @@ internal data class EpGoldenVectorsFile(@SerialName("ep_cases") val epCases: Lis
 
 class EpRankingEngineTest {
     @Test
-    fun `EP inference quantiles and confusability match Great and Rust golden vectors`() {
+    fun `EP inference and quantiles match Great and Rust golden vectors`() {
         val vectorFile =
             listOf(
                     File("../../testdata/ep_ranking_vectors.json"),
@@ -67,14 +66,6 @@ class EpRankingEngineTest {
 
             val quantiles = EpRankingEngine.rescaleToQuantiles(scores)
             assertEquals(case.expectedQuantiles, quantiles, "case '${case.name}' quantiles")
-
-            val first = scores.getValue(case.items[0])
-            val second = scores.getValue(case.items[1])
-            val conf = EpRankingEngine.confusability(first, second)
-            assertTrue(
-                abs(conf - case.expectedFirstPairConfusability) <= TOLERANCE,
-                "case '${case.name}' confusability mismatch: actual=$conf expected=${case.expectedFirstPairConfusability}",
-            )
         }
     }
 
@@ -108,15 +99,6 @@ class EpRankingEngineTest {
             EpRankingEngine.validateOrdering(listOf(emptyList(), listOf("a", "b"))).isFailure
         )
         assertTrue(EpRankingEngine.validateOrdering(listOf(listOf("a"), listOf("a"))).isFailure)
-    }
-
-    @Test
-    fun `confusability treats zero-variance means within machine epsilon as tied`() {
-        val base = EpRankingEngine.Score(mean = 1.0, variance = 0.0)
-        val withinEps = EpRankingEngine.Score(mean = 1.0 + Math.ulp(1.0) * 0.5, variance = 0.0)
-        val outsideEps = EpRankingEngine.Score(mean = 1.0 + 1e-12, variance = 0.0)
-        assertEquals(0.5, EpRankingEngine.confusability(base, withinEps), 0.0)
-        assertEquals(0.0, EpRankingEngine.confusability(base, outsideEps), 0.0)
     }
 
     @Test

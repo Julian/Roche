@@ -1,10 +1,7 @@
 // UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
 #![allow(clippy::needless_pass_by_value)]
 
-use roche_core::http_body::{
-    HttpBodyError, decode_http_text_body_owned, decode_xml_or_text_owned,
-    decompress_http_body_owned,
-};
+use roche_core::http_body::{HttpBodyError, decode_http_text_body_owned, decode_xml_or_text_owned};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FfiHttpBodyError {
@@ -35,17 +32,6 @@ impl From<HttpBodyError> for FfiHttpBodyError {
 
 fn clamp_max_bytes(max_bytes: u64) -> usize {
     usize::try_from(max_bytes).unwrap_or(usize::MAX)
-}
-
-/// Decompresses an HTTP response body according to `content_encoding` while enforcing `max_bytes`.
-#[uniffi::export]
-pub fn http_decompress_body(
-    wire_bytes: Vec<u8>,
-    content_encoding: Option<String>,
-    max_bytes: u64,
-) -> Result<Vec<u8>, FfiHttpBodyError> {
-    decompress_http_body_owned(wire_bytes, content_encoding.as_deref(), clamp_max_bytes(max_bytes))
-        .map_err(FfiHttpBodyError::from)
 }
 
 /// Decodes raw XML, HTML, JSON, or plain-text HTTP body bytes into UTF-8 text.
@@ -92,12 +78,7 @@ mod tests {
         &[0x5F, 0xFF, 0xFF, 0x81, 0x5F, 0x22, 0x28, 0x1E, 0x0B, 0x04, 0x72, 0xEF, 0x03, 0x00];
 
     #[test]
-    fn ffi_http_decompress_and_decode_text_body() {
-        let decompressed =
-            http_decompress_body(BROTLI_XML_WITH_BOM.to_vec(), Some("br".to_owned()), 1024)
-                .unwrap();
-        assert!(decompressed.starts_with(&[0xEF, 0xBB, 0xBF]));
-
+    fn ffi_http_decode_text_body_and_bytes() {
         let text = http_decode_text_body(
             BROTLI_XML_WITH_BOM.to_vec(),
             Some("br".to_owned()),
@@ -137,29 +118,35 @@ mod tests {
 
         // Huge max_bytes (u64::MAX) is clamped safely without panicking.
         assert_eq!(
-            http_decompress_body(b"ok".to_vec(), Some("identity".to_owned()), u64::MAX).unwrap(),
-            b"ok"
+            http_decode_text_body(b"ok".to_vec(), Some("identity".to_owned()), None, u64::MAX)
+                .unwrap(),
+            "ok"
         );
     }
 
     #[test]
     fn ffi_http_error_mapping_covers_size_encoding_layers_and_corrupt_streams() {
         let too_large =
-            http_decompress_body(BROTLI_BOMB_128K.to_vec(), Some("br".to_owned()), 1024)
+            http_decode_text_body(BROTLI_BOMB_128K.to_vec(), Some("br".to_owned()), None, 1024)
                 .unwrap_err();
         assert!(matches!(too_large, FfiHttpBodyError::ResponseTooLarge { max_bytes: 1024 }));
 
-        let unsupported =
-            http_decompress_body(b"abc".to_vec(), Some("bad\u{001b}[31m\nenc".to_owned()), 1024)
-                .unwrap_err();
+        let unsupported = http_decode_text_body(
+            b"abc".to_vec(),
+            Some("bad\u{001b}[31m\nenc".to_owned()),
+            None,
+            1024,
+        )
+        .unwrap_err();
         assert!(matches!(
             unsupported,
             FfiHttpBodyError::UnsupportedEncoding { ref encoding } if encoding == "bad[31menc"
         ));
 
-        let too_many = http_decompress_body(
+        let too_many = http_decode_text_body(
             b"abc".to_vec(),
             Some("gzip, gzip, gzip, gzip, gzip".to_owned()),
+            None,
             1024,
         )
         .unwrap_err();
@@ -176,7 +163,7 @@ mod tests {
         // 0-byte compressed streams map cleanly to InvalidCompressedStream.
         for coding in ["gzip", "deflate", "br"] {
             let empty =
-                http_decompress_body(Vec::new(), Some(coding.to_owned()), 1024).unwrap_err();
+                http_decode_text_body(Vec::new(), Some(coding.to_owned()), None, 1024).unwrap_err();
             assert!(matches!(empty, FfiHttpBodyError::InvalidCompressedStream { .. }));
         }
     }

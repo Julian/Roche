@@ -14,12 +14,12 @@ import com.grayvines.roche.core.sanitizePublicHttpUrl
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import uniffi.roche_core.MappedAntennaPodFeed
+import uniffi.roche_core.PodcastChapter as CorePodcastChapter
+import uniffi.roche_core.RawAntennaPodEpisode
+import uniffi.roche_core.RawAntennaPodFeed
 import uniffi.roche_core_ffi.FfiAntennaPodMappedEpisode
-import uniffi.roche_core_ffi.FfiAntennaPodMappedFeed
-import uniffi.roche_core_ffi.FfiAntennaPodRawEpisode
-import uniffi.roche_core_ffi.FfiAntennaPodRawFeed
 import uniffi.roche_core_ffi.FfiFeedException
-import uniffi.roche_core_ffi.FfiPodcastChapter
 import uniffi.roche_core_ffi.antennapodMapEpisode
 import uniffi.roche_core_ffi.antennapodMapFeed
 import uniffi.roche_core_ffi.antennapodValidateDbHeader
@@ -60,7 +60,7 @@ internal data class PreparedAntennaPodEpisode(
 )
 
 internal data class PreparedAntennaPodImport(
-    val feeds: List<Pair<Long, FfiAntennaPodMappedFeed>>,
+    val feeds: List<Pair<Long, MappedAntennaPodFeed>>,
     val episodes: List<PreparedAntennaPodEpisode>,
     val favoriteItemIds: List<Long>,
     val queueItemIds: List<Long>,
@@ -84,13 +84,13 @@ private data class RawFeedMediaRow(
 
 private data class ParsedAntennaPodFeedRow(
     val id: Long,
-    val raw: FfiAntennaPodRawFeed,
+    val raw: RawAntennaPodFeed,
 )
 
 private data class ParsedAntennaPodItemRow(
     val id: Long,
     val feedId: Long,
-    val raw: FfiAntennaPodRawEpisode,
+    val raw: RawAntennaPodEpisode,
 )
 
 private data class ParsedAntennaPodBackup(
@@ -314,8 +314,8 @@ private fun readFeedMedia(
 private fun readSimpleChapters(
     ctx: ReadTableContext,
     chapterCols: Set<String>,
-): MutableMap<Long, MutableList<FfiPodcastChapter>> {
-    val chaptersByItem = HashMap<Long, MutableList<FfiPodcastChapter>>()
+): MutableMap<Long, MutableList<CorePodcastChapter>> {
+    val chaptersByItem = HashMap<Long, MutableList<CorePodcastChapter>>()
     if (COL_FEEDITEM !in chapterCols || COL_START !in chapterCols) return chaptersByItem
     val orderClause =
         if (COL_ID in chapterCols) {
@@ -346,7 +346,7 @@ private fun readSimpleChapters(
 
 private fun appendChapterRow(
     stmt: SQLiteStatement,
-    chaptersByItem: MutableMap<Long, MutableList<FfiPodcastChapter>>,
+    chaptersByItem: MutableMap<Long, MutableList<CorePodcastChapter>>,
 ) {
     val feedItemId = getOptLong(stmt, 0)
     val startMs = getOptLong(stmt, 2)
@@ -354,7 +354,7 @@ private fun appendChapterRow(
         val list = chaptersByItem.getOrPut(feedItemId) { ArrayList() }
         if (list.size < MAX_ANTENNAPOD_CHAPTERS_PER_ITEM) {
             list.add(
-                FfiPodcastChapter(
+                CorePodcastChapter(
                     title = getOptText(stmt, 1).orEmpty(),
                     startMs = startMs,
                     link = getOptText(stmt, 3),
@@ -372,7 +372,7 @@ private fun readFeedItems(
     queueSet: Set<Long>,
     mediaByItem: Map<Long, RawFeedMediaRow>,
     mediaById: Map<Long, RawFeedMediaRow>,
-    chaptersByItem: MutableMap<Long, MutableList<FfiPodcastChapter>>,
+    chaptersByItem: MutableMap<Long, MutableList<CorePodcastChapter>>,
 ): List<ParsedAntennaPodItemRow> {
     val orderClause = if (COL_ID in itemCols) SQL_ORDER_BY_ID_ASC else ""
     val sql =
@@ -425,7 +425,7 @@ private fun extractItemRow(
     queueSet: Set<Long>,
     mediaByItem: Map<Long, RawFeedMediaRow>,
     mediaById: Map<Long, RawFeedMediaRow>,
-    chaptersByItem: MutableMap<Long, MutableList<FfiPodcastChapter>>,
+    chaptersByItem: MutableMap<Long, MutableList<CorePodcastChapter>>,
 ): ParsedAntennaPodItemRow {
     val itemId = getOptLong(stmt, 0) ?: 0L
     val feedId = getOptLong(stmt, 1) ?: 0L
@@ -440,7 +440,7 @@ private fun extractItemRow(
         id = itemId,
         feedId = feedId,
         raw =
-            FfiAntennaPodRawEpisode(
+            RawAntennaPodEpisode(
                 title = getOptText(stmt, 2),
                 pubDateMs = getOptLong(stmt, 3),
                 read = read,
@@ -538,7 +538,7 @@ private fun extractFeedRow(
     return ParsedAntennaPodFeedRow(
         id = feedId,
         raw =
-            FfiAntennaPodRawFeed(
+            RawAntennaPodFeed(
                 title = getOptText(stmt, 1),
                 customTitle = getOptText(stmt, 2),
                 downloadUrl = getOptText(stmt, 3),
@@ -568,8 +568,8 @@ private fun extractFeedRow(
 
 private fun mapBackupRowsViaFfi(backup: ParsedAntennaPodBackup): PreparedAntennaPodImport {
     val warnings = backup.warnings.toMutableList()
-    val mappedFeeds = ArrayList<Pair<Long, FfiAntennaPodMappedFeed>>()
-    val feedsById = HashMap<Long, FfiAntennaPodMappedFeed>()
+    val mappedFeeds = ArrayList<Pair<Long, MappedAntennaPodFeed>>()
+    val feedsById = HashMap<Long, MappedAntennaPodFeed>()
     val feedHomeUrls = HashMap<Long, Set<String>>()
     var feedsSkipped = 0
     for (row in backup.feeds) {
@@ -601,14 +601,14 @@ private fun mapBackupRowsViaFfi(backup: ParsedAntennaPodBackup): PreparedAntenna
     )
 }
 
-private fun buildFeedHomeUrls(mapped: FfiAntennaPodMappedFeed): Set<String> = buildSet {
+private fun buildFeedHomeUrls(mapped: MappedAntennaPodFeed): Set<String> = buildSet {
     add(canonicalizeSyncUrl(mapped.feedUrl))
     mapped.siteUrl?.let { add(canonicalizeSyncUrl(it)) }
 }
 
 private fun countCanonicalItemLinks(
     items: List<ParsedAntennaPodItemRow>,
-    feedsById: Map<Long, FfiAntennaPodMappedFeed>,
+    feedsById: Map<Long, MappedAntennaPodFeed>,
 ): Map<String, Int> {
     val counts = HashMap<String, Int>()
     for (item in items) {
@@ -635,7 +635,7 @@ private fun isSharedCandidateLink(
 
 private fun mapEpisodesViaFfi(
     items: List<ParsedAntennaPodItemRow>,
-    feedsById: Map<Long, FfiAntennaPodMappedFeed>,
+    feedsById: Map<Long, MappedAntennaPodFeed>,
     feedHomeUrls: Map<Long, Set<String>>,
     linkCounts: Map<String, Int>,
     warnings: MutableList<String>,

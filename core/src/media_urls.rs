@@ -480,15 +480,16 @@ pub fn youtube_thumbnail_url(url: &Url) -> Option<String> {
 }
 
 #[must_use]
-pub(crate) fn is_direct_pdf_url(url: &Url) -> bool {
-    let raw_path = url.path();
+pub(crate) fn is_direct_pdf_path(raw_path: &str) -> bool {
     Path::new(raw_path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
         || raw_path.to_ascii_lowercase().ends_with("/pdf")
 }
 
-#[must_use]
-pub fn is_direct_audio_url(url: &Url) -> bool {
-    let raw_path = url.path();
+pub(crate) fn is_direct_pdf_url(url: &Url) -> bool {
+    is_direct_pdf_path(url.path())
+}
+
+pub(crate) fn is_direct_audio_path(raw_path: &str) -> bool {
     Path::new(raw_path).extension().is_some_and(|ext| {
         matches!(
             ext.to_str().unwrap_or("").to_ascii_lowercase().as_str(),
@@ -498,14 +499,22 @@ pub fn is_direct_audio_url(url: &Url) -> bool {
 }
 
 #[must_use]
-pub fn is_direct_video_url(url: &Url) -> bool {
-    let raw_path = url.path();
+pub fn is_direct_audio_url(url: &Url) -> bool {
+    is_direct_audio_path(url.path())
+}
+
+pub(crate) fn is_direct_video_path(raw_path: &str) -> bool {
     Path::new(raw_path).extension().is_some_and(|ext| {
         matches!(
             ext.to_str().unwrap_or("").to_ascii_lowercase().as_str(),
             "mp4" | "m4v" | "webm" | "mov"
         )
     })
+}
+
+#[must_use]
+pub fn is_direct_video_url(url: &Url) -> bool {
+    is_direct_video_path(url.path())
 }
 
 const MAX_IMG_SRC_URL_BYTES: usize = 4_096;

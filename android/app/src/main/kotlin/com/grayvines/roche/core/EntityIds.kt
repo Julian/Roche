@@ -6,14 +6,12 @@ import uniffi.roche_core_ffi.entityCanonicalOrderingJson
 import uniffi.roche_core_ffi.entityCollectionEntryNaturalKey
 import uniffi.roche_core_ffi.entityDeterministicAutoLogId
 import uniffi.roche_core_ffi.entityDeterministicBoardId
-import uniffi.roche_core_ffi.entityDeterministicCatalogEntryId
 import uniffi.roche_core_ffi.entityDeterministicComparisonId
 import uniffi.roche_core_ffi.entityDeterministicConsumptionLogId
 import uniffi.roche_core_ffi.entityDeterministicFeedId
 import uniffi.roche_core_ffi.entityDeterministicItemId
 import uniffi.roche_core_ffi.entityDeterministicTagId
 import uniffi.roche_core_ffi.entityDeterministicTitleEntryId
-import uniffi.roche_core_ffi.entityDeterministicUuid
 import uniffi.roche_core_ffi.entityFeedNaturalKey
 import uniffi.roche_core_ffi.entityItemNaturalKey
 import uniffi.roche_core_ffi.entitySystemCollectionUuid
@@ -63,9 +61,6 @@ internal const val MAX_CONSECUTIVE_FAILURES = 20
 internal fun normalizeConsecutiveFailures(lastError: String?, consecutiveFailures: Int): Int =
     hrwNormalizeConsecutiveFailures(lastError, consecutiveFailures)
 
-internal fun deterministicEntityUuid(kind: String, naturalKey: String): String =
-    entityDeterministicUuid(kind, naturalKey)
-
 internal fun feedNaturalKey(url: String): String = entityFeedNaturalKey(url)
 
 internal fun itemNaturalKey(feedUrl: String?, itemUrl: String): String =
@@ -93,9 +88,6 @@ internal fun deterministicFeedGuidItemId(feedUrl: String, guid: String): String 
 internal fun deterministicTagId(name: String): String = entityDeterministicTagId(name)
 
 internal fun systemCollectionUuid(slug: String): String = entitySystemCollectionUuid(slug)
-
-internal fun deterministicCatalogEntryId(kind: String, scheme: String, value: String): String =
-    entityDeterministicCatalogEntryId(kind, scheme, value)
 
 internal fun deterministicTitleEntryId(kind: String, title: String): String =
     entityDeterministicTitleEntryId(kind, title)

@@ -70,6 +70,7 @@ pub fn clamp_incoming_upper_timestamp(ts: DateTime<Utc>, now: DateTime<Utc>) -> 
 /// The canonical string representation is strictly order-preserving under standard ASCII / UTF-8
 /// byte comparison (`strcmp` and SQLite `BINARY` `TEXT` collation).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HlcTimestamp {
     pub wall_ms: i64,
     pub counter: u16,

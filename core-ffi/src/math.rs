@@ -2,47 +2,10 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use roche_core::math::{
-    MathScript, StyledMathRun, normalize_feed_plain_text, normalize_plain_paragraphs,
-    normalize_plain_text, normalize_title_text, render_inline_math_styled_runs,
-    render_latex_expr_styled_runs, render_mathml_styled_runs, should_heal_unnormalized_title,
-    strip_inline_math_delimiters,
+    StyledMathRun, normalize_feed_plain_text, normalize_plain_paragraphs, normalize_plain_text,
+    normalize_title_text, render_inline_math_styled_runs, render_latex_expr_styled_runs,
+    render_mathml_styled_runs, should_heal_unnormalized_title, strip_inline_math_delimiters,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiMathScript {
-    Normal,
-    Subscript,
-    Superscript,
-}
-
-impl From<MathScript> for FfiMathScript {
-    fn from(script: MathScript) -> Self {
-        match script {
-            MathScript::Normal => Self::Normal,
-            MathScript::Subscript => Self::Subscript,
-            MathScript::Superscript => Self::Superscript,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiStyledMathRun {
-    pub text: String,
-    pub italic: bool,
-    pub bold: bool,
-    pub script: FfiMathScript,
-}
-
-impl From<StyledMathRun> for FfiStyledMathRun {
-    fn from(run: StyledMathRun) -> Self {
-        Self {
-            text: run.text,
-            italic: run.italic,
-            bold: run.bold,
-            script: FfiMathScript::from(run.script),
-        }
-    }
-}
 
 #[uniffi::export]
 #[must_use]
@@ -52,14 +15,14 @@ pub fn math_strip_inline_delimiters(text: String) -> String {
 
 #[uniffi::export]
 #[must_use]
-pub fn math_render_inline_styled_runs(text: String) -> Vec<FfiStyledMathRun> {
-    render_inline_math_styled_runs(&text).into_iter().map(FfiStyledMathRun::from).collect()
+pub fn math_render_inline_styled_runs(text: String) -> Vec<StyledMathRun> {
+    render_inline_math_styled_runs(&text)
 }
 
 #[uniffi::export]
 #[must_use]
-pub fn math_render_latex_expr_styled_runs(raw_latex: String) -> Vec<FfiStyledMathRun> {
-    render_latex_expr_styled_runs(&raw_latex).into_iter().map(FfiStyledMathRun::from).collect()
+pub fn math_render_latex_expr_styled_runs(raw_latex: String) -> Vec<StyledMathRun> {
+    render_latex_expr_styled_runs(&raw_latex)
 }
 
 #[uniffi::export]
@@ -97,12 +60,14 @@ pub fn math_should_heal_unnormalized_title(
 
 #[uniffi::export]
 #[must_use]
-pub fn math_render_mathml_styled_runs(mathml: String) -> Vec<FfiStyledMathRun> {
-    render_mathml_styled_runs(&mathml).into_iter().map(FfiStyledMathRun::from).collect()
+pub fn math_render_mathml_styled_runs(mathml: String) -> Vec<StyledMathRun> {
+    render_mathml_styled_runs(&mathml)
 }
 
 #[cfg(test)]
 mod tests {
+    use roche_core::math::MathScript;
+
     use super::*;
 
     #[test]
@@ -124,8 +89,8 @@ mod tests {
         );
         let text: String = runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(text, "Price $5, CO2, and o(n log2 n)");
-        assert!(runs.iter().any(|r| r.text == "2" && r.script == FfiMathScript::Subscript));
-        assert!(runs.iter().any(|r| r.text == "2" && r.script == FfiMathScript::Superscript));
+        assert!(runs.iter().any(|r| r.text == "2" && r.script == MathScript::Subscript));
+        assert!(runs.iter().any(|r| r.text == "2" && r.script == MathScript::Superscript));
         assert!(runs.iter().any(|r| r.text == "o" && r.italic));
         assert!(runs.iter().all(|r| !(r.italic && r.text.contains("log"))));
 
@@ -133,7 +98,7 @@ mod tests {
         let latex_text: String = latex_runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(latex_text, "p ≥ 17+x⊤");
         assert!(latex_runs.iter().any(|r| r.text == "p" && r.italic));
-        assert!(latex_runs.iter().any(|r| r.text == "⊤" && r.script == FfiMathScript::Superscript));
+        assert!(latex_runs.iter().any(|r| r.text == "⊤" && r.script == MathScript::Superscript));
 
         assert_eq!(
             math_normalize_title_text(
@@ -169,8 +134,6 @@ mod tests {
         let mathml_text: String = mathml_runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(mathml_text, "x2+1");
         assert!(mathml_runs.iter().any(|r| r.text == "x" && r.italic));
-        assert!(
-            mathml_runs.iter().any(|r| r.text == "2" && r.script == FfiMathScript::Superscript)
-        );
+        assert!(mathml_runs.iter().any(|r| r.text == "2" && r.script == MathScript::Superscript));
     }
 }

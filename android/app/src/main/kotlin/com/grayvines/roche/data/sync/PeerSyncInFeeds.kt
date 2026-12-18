@@ -30,9 +30,9 @@ import com.grayvines.roche.model.sanitizePodcastMinDuration
 import com.grayvines.roche.model.sanitizePodcastPlaybackSpeed
 import com.grayvines.roche.model.sanitizePodcastSkipSeconds
 import kotlinx.serialization.json.JsonObject
-import uniffi.roche_core_ffi.FfiEditMergeAuthority
-import uniffi.roche_core_ffi.FfiFeedTitleMergeInput
-import uniffi.roche_core_ffi.FfiFeedTitleMergeOutcome
+import uniffi.roche_core.EditMergeAuthority
+import uniffi.roche_core.FeedTitleMergeInput
+import uniffi.roche_core.FeedTitleMergeOutcome
 import uniffi.roche_core_ffi.FfiPollTelemetrySnapshot
 import uniffi.roche_core_ffi.crdtResolveMergedFeedSourceTitle
 import uniffi.roche_core_ffi.crdtResolveMergedPollTelemetry
@@ -173,7 +173,7 @@ private data class FeedSourceMergeResult(
     val entity: FeedSourceEntity,
     val deferredUrlCollision: Boolean,
     val configWins: Boolean,
-    val titleOutcome: FfiFeedTitleMergeOutcome?,
+    val titleOutcome: FeedTitleMergeOutcome?,
     val healedHlc: String?,
 )
 
@@ -269,10 +269,10 @@ private fun resolveFeedTitleOutcome(
     configWins: Boolean,
     urlChanged: Boolean,
     deferredUrlCollision: Boolean,
-): FfiFeedTitleMergeOutcome {
+): FeedTitleMergeOutcome {
     val isUserEdited = extractEntryEditedHlc(input.rec.metadata as? JsonObject) != null
     return crdtResolveMergedFeedSourceTitle(
-        FfiFeedTitleMergeInput(
+        FeedTitleMergeInput(
             existingFeedTitle = existing.feedTitle,
             existingEntryTitle = input.existingEntry?.title,
             existingFeedUrl = existing.feedUrl,
@@ -298,7 +298,7 @@ private suspend fun mintHealHlcIfNeeded(
     txCtx: SyncTransactionContext,
     input: FeedMergeParams,
     existing: FeedSourceEntity,
-    titleOutcome: FfiFeedTitleMergeOutcome,
+    titleOutcome: FeedTitleMergeOutcome,
 ): String? {
     if (!titleOutcome.needsHealHlcBump) return null
     PersistedHlcClock.witnessInTx(
@@ -602,7 +602,7 @@ private fun resolveMergedFeedThumbnailUrl(
     return when {
         urlChanged -> incomingThumb
         !incomingMatchesUrl -> existingThumb
-        outcome.authority == FfiEditMergeAuthority.EXISTING_EDIT -> existingThumb ?: incomingThumb
+        outcome.authority == EditMergeAuthority.EXISTING_EDIT -> existingThumb ?: incomingThumb
         configWins || outcome.metadataIncomingWins -> incomingThumb ?: existingThumb
         else -> existingThumb ?: incomingThumb
     }
