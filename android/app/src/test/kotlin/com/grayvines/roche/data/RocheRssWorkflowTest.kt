@@ -27,7 +27,6 @@ import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.computeThroughputWeight
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
-import com.grayvines.roche.data.sync.selectFeedPoller
 import com.grayvines.roche.data.sync.shouldPeerPollFeed
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ContentType
@@ -364,17 +363,18 @@ class RocheRssWorkflowTest {
                 PeerNodeDto("server", "Headless", "wifi", computeThroughputWeight(0, 0, 0.0)),
                 PeerNodeDto("android-1", "Pixel", "wifi", computeThroughputWeight(0, 0, 0.0)),
             )
+        val splitNow = java.time.Instant.ofEpochSecond(1_780_000_000L)
         val countWins = { active: List<PeerNodeDto>, targetId: String ->
             (0 until 100).count { i ->
-                selectFeedPoller(
-                    active,
-                    "https://example.com/feed-$i.xml",
-                    30,
-                    1_780_000_000L,
-                    null,
-                    null,
-                    null,
-                ) == targetId
+                val feed =
+                    FeedRow(
+                        id = "f-$i",
+                        title = "Feed $i",
+                        url = "https://example.com/feed-$i.xml",
+                        pollInterval = 30,
+                        lastPolled = null,
+                    )
+                shouldPeerPollFeed(targetId, active, feed, splitNow)
             }
         }
         val serverWins = countWins(peers, "server")

@@ -1,7 +1,7 @@
 package com.grayvines.roche.core
 
 import java.time.Instant
-import uniffi.roche_core_ffi.FfiHlcTimestamp
+import uniffi.roche_core.HlcTimestamp as CoreHlcTimestamp
 import uniffi.roche_core_ffi.hlcCompare
 import uniffi.roche_core_ffi.hlcCompareTimestamps
 import uniffi.roche_core_ffi.hlcCreate
@@ -12,7 +12,6 @@ import uniffi.roche_core_ffi.hlcResolveOrSynthesize
 import uniffi.roche_core_ffi.hlcSanitizeNodeId
 import uniffi.roche_core_ffi.hlcTick
 import uniffi.roche_core_ffi.hlcWitness
-import uniffi.roche_core_ffi.hlcWitnessStr
 
 internal const val MAX_HLC_WALL_MS = 999_999_999_999_999L
 internal const val MAX_HLC_COUNTER = 0xFFFF
@@ -29,7 +28,7 @@ internal class HlcClock(
 
     @Synchronized
     fun tick(nowMs: Long = System.currentTimeMillis()): HlcTimestamp {
-        val next = hlcTick(last?.toFfi(), nodeId, nowMs).toDomain()
+        val next = hlcTick(last?.toCore(), nodeId, nowMs).toDomain()
         last = next
         return next
     }
@@ -39,17 +38,7 @@ internal class HlcClock(
         remote: HlcTimestamp,
         nowMs: Long = System.currentTimeMillis(),
     ): HlcTimestamp {
-        val next = hlcWitness(last?.toFfi(), nodeId, remote.toFfi(), nowMs).toDomain()
-        last = next
-        return next
-    }
-
-    @Synchronized
-    fun witnessStr(
-        remoteRaw: String?,
-        nowMs: Long = System.currentTimeMillis(),
-    ): HlcTimestamp {
-        val next = hlcWitnessStr(last?.toFfi(), nodeId, remoteRaw, nowMs).toDomain()
+        val next = hlcWitness(last?.toCore(), nodeId, remote.toCore(), nowMs).toDomain()
         last = next
         return next
     }
@@ -61,11 +50,12 @@ data class HlcTimestamp(
     val nodeId: String,
 ) : Comparable<HlcTimestamp> {
 
-    fun encode(): String = hlcEncode(toFfi())
+    fun encode(): String = hlcEncode(toCore())
 
     override fun toString(): String = encode()
 
-    override fun compareTo(other: HlcTimestamp): Int = hlcCompareTimestamps(toFfi(), other.toFfi())
+    override fun compareTo(other: HlcTimestamp): Int =
+        hlcCompareTimestamps(toCore(), other.toCore())
 
     companion object {
         fun create(wallMs: Long, counter: Int, rawNodeId: String): HlcTimestamp =
@@ -106,12 +96,12 @@ internal fun resolveOrSynthesizeHlc(
     return hlcResolveOrSynthesize(rawHlc, fallbackMs, nowMs, peerId)
 }
 
-internal fun HlcTimestamp.toFfi(): FfiHlcTimestamp =
-    FfiHlcTimestamp(
+internal fun HlcTimestamp.toCore(): CoreHlcTimestamp =
+    CoreHlcTimestamp(
         wallMs = wallMs,
         counter = counter.coerceIn(0, MAX_HLC_COUNTER).toUShort(),
         nodeId = nodeId,
     )
 
-internal fun FfiHlcTimestamp.toDomain(): HlcTimestamp =
+internal fun CoreHlcTimestamp.toDomain(): HlcTimestamp =
     HlcTimestamp(wallMs = wallMs, counter = counter.toInt(), nodeId = nodeId)

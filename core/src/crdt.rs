@@ -252,6 +252,7 @@ pub fn compute_merged_entry_title(
 
 /// Authority governing bibliographic field merges when explicit user edits (`edited_hlc`) exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum EditMergeAuthority {
     /// Incoming carries a strictly newer `edited_hlc` (or an `edited_hlc` where existing has none)
     /// and exercises full LWW authority over editable bibliographic fields.
@@ -616,6 +617,7 @@ pub fn resolve_merged_poll_telemetry(
 
 /// Inputs for resolving a synced feed's title across the 3-tier placeholder rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FeedTitleMergeInput {
     pub existing_feed_title: Option<String>,
     pub existing_entry_title: Option<String>,
@@ -631,6 +633,7 @@ pub struct FeedTitleMergeInput {
 
 /// Outcome of [`resolve_merged_feed_source_title`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FeedTitleMergeOutcome {
     /// Merged `feed_sources.feed_title` (`None` when both sides only carry URL/sync placeholders).
     pub feed_title: Option<String>,
@@ -732,6 +735,7 @@ pub fn resolve_merged_feed_source_title(input: &FeedTitleMergeInput) -> FeedTitl
 
 /// Canonicalized consumption-log ID resolution for peer sync after `merged_into_id` redirection.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ResolvedConsumptionLogId {
     pub log_id: String,
     pub auto_log_id: String,
@@ -1113,6 +1117,22 @@ pub struct BoardItemStateSnapshot {
     pub hlc: String,
 }
 
+/// Normalizes and drift-clamps a brand-new incoming `board_item_states` snapshot when no local
+/// row exists.
+#[must_use]
+pub fn normalize_incoming_board_item_state(
+    incoming: &BoardItemStateSnapshot,
+    now: DateTime<Utc>,
+) -> BoardItemStateSnapshot {
+    BoardItemStateSnapshot {
+        seen_at: clamp_incoming_timestamp_opt(incoming.seen_at, now),
+        dismissed_at: clamp_incoming_timestamp_opt(incoming.dismissed_at, now),
+        last_seen_in_snapshot_at: clamp_incoming_timestamp(incoming.last_seen_in_snapshot_at, now),
+        updated_at: clamp_incoming_timestamp(incoming.updated_at, now),
+        hlc: incoming.hlc.clone(),
+    }
+}
+
 /// Pure CRDT LWW + equal-HLC commutative join for `board_item_states`.
 ///
 /// - `last_seen_in_snapshot_at` is always monotonic `max(existing, clamped_incoming)`.
@@ -1473,6 +1493,23 @@ mod tests {
         assert_eq!(res2.dismissed_at, None);
         assert_eq!(res2.last_seen_in_snapshot_at, t3);
         assert_eq!(res2.hlc, res.hlc);
+
+        // Fresh incoming board item state clamps future/pre-epoch timestamps via normalize_incoming_board_item_state
+        let future = Utc.with_ymd_and_hms(2099, 1, 1, 0, 0, 0).unwrap();
+        let max_clamped = Utc.with_ymd_and_hms(2026, 6, 1, 13, 0, 0).unwrap();
+        let fresh = BoardItemStateSnapshot {
+            seen_at: Some(future),
+            dismissed_at: None,
+            last_seen_in_snapshot_at: future,
+            updated_at: future,
+            hlc: "001780317000000-0000-peer-d".to_owned(),
+        };
+        let norm = normalize_incoming_board_item_state(&fresh, now);
+        assert_eq!(norm.seen_at, Some(max_clamped));
+        assert_eq!(norm.dismissed_at, None);
+        assert_eq!(norm.last_seen_in_snapshot_at, max_clamped);
+        assert_eq!(norm.updated_at, max_clamped);
+        assert_eq!(norm.hlc, fresh.hlc);
     }
 
     #[test]

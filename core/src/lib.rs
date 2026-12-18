@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "uniffi"), forbid(unsafe_code))]
 
 pub mod boards;
 pub mod classify;
@@ -23,3 +23,6 @@ pub mod pdf_fonts;
 pub mod ranking;
 pub mod url_guard;
 pub mod xml_util;
+
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();

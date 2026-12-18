@@ -6,25 +6,16 @@ use roche_core::{
     domain::{CollectionRole, EntryIdentifier, EntryKind, derive_manual_collection_slug_and_id},
     identity::{
         board_natural_key, canonical_ordering_json, collection_entry_natural_key,
-        compute_collection_memberships_digest, deterministic_auto_consumption_log_id,
-        deterministic_board_id, deterministic_catalog_entry_id, deterministic_comparison_id,
-        deterministic_consumption_log_id, deterministic_entity_uuid, deterministic_feed_id,
-        deterministic_item_id, deterministic_system_collection_id, deterministic_tag_id,
-        deterministic_title_entry_id, feed_guid_identifier_value, feed_natural_key,
-        item_natural_key, tag_natural_key,
+        deterministic_auto_consumption_log_id, deterministic_board_id, deterministic_comparison_id,
+        deterministic_consumption_log_id, deterministic_feed_id, deterministic_item_id,
+        deterministic_system_collection_id, deterministic_tag_id, deterministic_title_entry_id,
+        feed_guid_identifier_value, feed_natural_key, item_natural_key, tag_natural_key,
     },
     identity_norm::{
-        PREFERRED_IDENTIFIER_SCHEMES, choose_deterministic_entry_id_raw,
-        fold_latin_diacritics_lowercase, normalize_identifier_scheme, normalize_identifier_value,
-        strip_album_edition_suffix,
+        choose_deterministic_entry_id_raw, fold_latin_diacritics_lowercase,
+        normalize_identifier_scheme, normalize_identifier_value, strip_album_edition_suffix,
     },
 };
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiEntryIdentifier {
-    pub scheme: String,
-    pub value: String,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiDerivedCollectionId {
@@ -32,19 +23,7 @@ pub struct FfiDerivedCollectionId {
     pub collection_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiMembershipPair {
-    pub collection_id: String,
-    pub entry_id: String,
-}
-
 // --- Deterministic Entity IDs and Natural Keys ---
-
-#[uniffi::export]
-#[must_use]
-pub fn entity_deterministic_uuid(kind: String, natural_key: String) -> String {
-    deterministic_entity_uuid(&kind, &natural_key)
-}
 
 #[uniffi::export]
 #[must_use]
@@ -114,16 +93,6 @@ pub fn entity_system_collection_uuid(slug: String) -> String {
 
 #[uniffi::export]
 #[must_use]
-pub fn entity_deterministic_catalog_entry_id(
-    kind: String,
-    scheme: String,
-    value: String,
-) -> String {
-    deterministic_catalog_entry_id(&kind, &scheme, &value)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn entity_deterministic_title_entry_id(kind: String, title: String) -> String {
     deterministic_title_entry_id(&kind, &title)
 }
@@ -160,21 +129,7 @@ pub fn entity_deterministic_comparison_id(
     deterministic_comparison_id(scope_collection_id.as_deref(), ts_millis, &ordering)
 }
 
-#[uniffi::export]
-#[must_use]
-pub fn entity_compute_memberships_digest(pairs: Vec<FfiMembershipPair>) -> String {
-    let raw_pairs: Vec<(String, String)> =
-        pairs.into_iter().map(|p| (p.collection_id, p.entry_id)).collect();
-    compute_collection_memberships_digest(&raw_pairs)
-}
-
 // --- Catalog Identity & Normalization ---
-
-#[uniffi::export]
-#[must_use]
-pub fn catalog_preferred_identifier_schemes() -> Vec<String> {
-    PREFERRED_IDENTIFIER_SCHEMES.iter().map(|&s| s.to_owned()).collect()
-}
 
 #[uniffi::export]
 #[must_use]
@@ -249,18 +204,14 @@ pub fn catalog_choose_deterministic_entry_id(
     kind: String,
     title: String,
     creators: Vec<String>,
-    identifiers: Vec<FfiEntryIdentifier>,
+    identifiers: Vec<EntryIdentifier>,
 ) -> String {
-    let core_idents: Vec<EntryIdentifier> = identifiers
-        .into_iter()
-        .map(|id| EntryIdentifier { scheme: id.scheme, value: id.value })
-        .collect();
     choose_deterministic_entry_id_raw(
         explicit_id.as_deref(),
         &kind,
         &title,
         &creators,
-        &core_idents,
+        &identifiers,
     )
 }
 
@@ -283,7 +234,7 @@ mod tests {
         assert_eq!(entity_board_natural_key(s(" Hacker_News "), s(" TOP ")), "hacker_news\0top");
         assert_eq!(
             entity_deterministic_board_id(s("HACKER_NEWS"), s("TOP")),
-            entity_deterministic_uuid(s("board"), s("hacker_news\0top"))
+            roche_core::identity::deterministic_entity_uuid("board", "hacker_news\0top")
         );
 
         assert_eq!(
@@ -302,15 +253,6 @@ mod tests {
         );
         assert_eq!(comp_a, comp_b);
 
-        assert_eq!(
-            entity_compute_memberships_digest(vec![]),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-
-        assert_eq!(
-            catalog_preferred_identifier_schemes().first().map(String::as_str),
-            Some("spotify")
-        );
         assert_eq!(
             catalog_feed_guid_identifier_value(s(" feed-1 "), Some(s(" Ep-1 "))).as_deref(),
             Some("feed-1:Ep-1")
@@ -372,15 +314,15 @@ mod tests {
             s("board_game"),
             s("Go"),
             vec![],
-            vec![FfiEntryIdentifier { scheme: s("bgg"), value: s("188") }],
+            vec![EntryIdentifier { scheme: s("bgg"), value: s("188") }],
         );
         assert_eq!(
             custom_kind_id,
-            entity_deterministic_catalog_entry_id(s("board_game"), s("bgg"), s("188"))
+            roche_core::identity::deterministic_catalog_entry_id("board_game", "bgg", "188")
         );
         assert_ne!(
             custom_kind_id,
-            entity_deterministic_catalog_entry_id(s("article"), s("bgg"), s("188"))
+            roche_core::identity::deterministic_catalog_entry_id("article", "bgg", "188")
         );
     }
 }

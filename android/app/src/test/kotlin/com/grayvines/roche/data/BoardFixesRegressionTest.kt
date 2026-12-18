@@ -3,8 +3,8 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
 import com.grayvines.roche.core.deterministicBoardId
 import com.grayvines.roche.core.deterministicItemId
+import com.grayvines.roche.core.extractDiscussionsForEntry
 import com.grayvines.roche.core.mergeEntryMetadataJson
-import com.grayvines.roche.core.parseDiscussionLinks
 import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.data.boards.BoardAdapterRegistry
 import com.grayvines.roche.data.boards.BoardItemView
@@ -211,7 +211,7 @@ class BoardFixesRegressionTest {
                 incomingMeta = parseMetadataJsonObject(incomingJson),
                 incomingWins = false,
             )
-        val links = parseDiscussionLinks(merged)
+        val links = extractDiscussionsForEntry(merged)
         assertEquals(1, links.size)
         assertEquals("https://news.ycombinator.com/item?id=555", links.single().url)
         assertEquals("Hacker News", links.single().label)

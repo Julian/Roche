@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 
 use roche_core::ranking::{
-    ClusterSelectOptions, EpComponent, RankBoard, RankBoardRow, RankDropZone, Score, confusability,
-    extract_ep_components, infer_scores, rescale_to_quantiles,
+    ClusterSelectOptions, EpComponent, RankBoard, RankBoardRow, RankDropZone, Score,
+    SelectedCluster, extract_ep_components, infer_scores, rescale_to_quantiles,
     rescale_to_quantiles_with_uncompared, select_cluster_with_seed, solve_ep_component, tier_label,
     validate_ordering,
 };
@@ -15,24 +15,6 @@ use roche_core::ranking::{
 pub enum RankingError {
     #[error("{reason}")]
     InvalidOrdering { reason: String },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct FfiScore {
-    pub mean: f64,
-    pub variance: f64,
-}
-
-impl From<Score> for FfiScore {
-    fn from(value: Score) -> Self {
-        Self { mean: value.mean, variance: value.variance }
-    }
-}
-
-impl From<FfiScore> for Score {
-    fn from(value: FfiScore) -> Self {
-        Self { mean: value.mean, variance: value.variance }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -48,39 +30,9 @@ pub struct FfiEpComponent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiSelectedCluster {
-    pub ordered_ids: Vec<String>,
-    pub priority_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct FfiClusterSelectOptions {
-    pub min_confusability: f64,
-    pub unrestricted_random_seed: bool,
-    pub seed: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiQuantilesWithUncompared {
     pub compared: HashMap<String, u32>,
     pub uncompared: Option<u32>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiRankDropZone {
-    Before,
-    Tie,
-    After,
-}
-
-impl From<FfiRankDropZone> for RankDropZone {
-    fn from(value: FfiRankDropZone) -> Self {
-        match value {
-            FfiRankDropZone::Before => Self::Before,
-            FfiRankDropZone::Tie => Self::Tie,
-            FfiRankDropZone::After => Self::After,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -122,10 +74,6 @@ fn to_usize(value: u32) -> Option<usize> {
     usize::try_from(value).ok()
 }
 
-fn to_core_scores(scores: HashMap<String, FfiScore>) -> HashMap<String, Score> {
-    scores.into_iter().map(|(id, score)| (id, score.into())).collect()
-}
-
 #[uniffi::export]
 #[must_use]
 pub fn ranking_tier_label(quantile: u32) -> String {
@@ -162,14 +110,13 @@ pub fn ranking_extract_ep_components(
 
 #[uniffi::export]
 #[must_use]
-pub fn ranking_solve_ep_component(component: FfiEpComponent) -> Option<Vec<FfiScore>> {
+pub fn ranking_solve_ep_component(component: FfiEpComponent) -> Option<Vec<Score>> {
     let mut pairs = Vec::with_capacity(component.pairs.len());
     for pair in component.pairs {
         pairs.push((to_usize(pair.winner_idx)?, to_usize(pair.loser_idx)?));
     }
     let core_component = EpComponent { items: component.items, pairs };
     solve_ep_component(&core_component)
-        .map(|scores| scores.into_iter().map(FfiScore::from).collect())
 }
 
 #[uniffi::export]
@@ -177,30 +124,20 @@ pub fn ranking_solve_ep_component(component: FfiEpComponent) -> Option<Vec<FfiSc
 pub fn ranking_infer_scores(
     item_ids: Vec<String>,
     orderings: Vec<Vec<Vec<String>>>,
-) -> HashMap<String, FfiScore> {
+) -> HashMap<String, Score> {
     infer_scores(&item_ids, &orderings)
-        .into_iter()
-        .map(|(id, score)| (id, FfiScore::from(score)))
-        .collect()
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn ranking_confusability(a: FfiScore, b: FfiScore) -> f64 {
-    confusability(a.into(), b.into())
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn ranking_rescale_to_quantiles(
-    scores: HashMap<String, FfiScore>,
+    scores: HashMap<String, Score>,
     n_quantiles: u32,
 ) -> HashMap<String, u32> {
     let Some(n_q) = to_usize(n_quantiles) else {
         return HashMap::new();
     };
-    let core_scores = to_core_scores(scores);
-    rescale_to_quantiles(&core_scores, n_q)
+    rescale_to_quantiles(&scores, n_q)
         .into_iter()
         .map(|(id, bucket)| (id, to_u32_saturating(bucket)))
         .collect()
@@ -209,15 +146,14 @@ pub fn ranking_rescale_to_quantiles(
 #[uniffi::export]
 #[must_use]
 pub fn ranking_rescale_to_quantiles_with_uncompared(
-    compared_scores: HashMap<String, FfiScore>,
+    compared_scores: HashMap<String, Score>,
     uncompared_count: u32,
     n_quantiles: u32,
 ) -> FfiQuantilesWithUncompared {
     let (Some(uncompared), Some(n_q)) = (to_usize(uncompared_count), to_usize(n_quantiles)) else {
         return FfiQuantilesWithUncompared { compared: HashMap::new(), uncompared: None };
     };
-    let core_scores = to_core_scores(compared_scores);
-    let result = rescale_to_quantiles_with_uncompared(&core_scores, uncompared, n_q);
+    let result = rescale_to_quantiles_with_uncompared(&compared_scores, uncompared, n_q);
     FfiQuantilesWithUncompared {
         compared: result
             .compared
@@ -231,29 +167,24 @@ pub fn ranking_rescale_to_quantiles_with_uncompared(
 #[uniffi::export]
 #[must_use]
 pub fn ranking_select_cluster_prioritized(
-    scores: HashMap<String, FfiScore>,
+    scores: HashMap<String, Score>,
     item_ids: Vec<String>,
     max_k: u32,
     force_random_seed: bool,
     seed_pool: Option<Vec<String>>,
-    options: FfiClusterSelectOptions,
-) -> FfiSelectedCluster {
-    let core_scores = to_core_scores(scores);
+    options: ClusterSelectOptions,
+    seed: Option<u64>,
+) -> SelectedCluster {
     let cap = to_usize(max_k).unwrap_or(usize::MAX);
-    let core_opts = ClusterSelectOptions {
-        min_confusability: options.min_confusability,
-        unrestricted_random_seed: options.unrestricted_random_seed,
-    };
-    let selected = select_cluster_with_seed(
-        &core_scores,
+    select_cluster_with_seed(
+        &scores,
         &item_ids,
         cap,
         force_random_seed,
         seed_pool.as_deref(),
-        core_opts,
-        options.seed,
-    );
-    FfiSelectedCluster { ordered_ids: selected.ordered_ids, priority_ids: selected.priority_ids }
+        options,
+        seed,
+    )
 }
 
 #[uniffi::export]
@@ -284,22 +215,6 @@ pub fn rank_board_move_down(buckets: Vec<Vec<String>>, entry_id: String) -> Vec<
 
 #[uniffi::export]
 #[must_use]
-pub fn rank_board_move_to_rank_slot(
-    buckets: Vec<Vec<String>>,
-    entry_id: String,
-    target_zero_based: u32,
-) -> Vec<Vec<String>> {
-    let mut board = RankBoard::from_buckets(buckets);
-    if let Some(target) = to_usize(target_zero_based)
-        && board.select_entry_id(&entry_id)
-    {
-        board.move_to_rank_slot(target);
-    }
-    board.to_ordering()
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn rank_board_toggle_tie_with_above(
     buckets: Vec<Vec<String>>,
     entry_id: String,
@@ -308,14 +223,6 @@ pub fn rank_board_toggle_tie_with_above(
     if board.select_entry_id(&entry_id) {
         board.toggle_tie_with_above();
     }
-    board.to_ordering()
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn rank_board_tie_all(buckets: Vec<Vec<String>>) -> Vec<Vec<String>> {
-    let mut board = RankBoard::from_buckets(buckets);
-    board.tie_all();
     board.to_ordering()
 }
 
@@ -333,11 +240,11 @@ pub fn rank_board_drop_onto(
     buckets: Vec<Vec<String>>,
     entry_id: String,
     target_bucket_index: u32,
-    zone: FfiRankDropZone,
+    zone: RankDropZone,
 ) -> Vec<Vec<String>> {
     let mut board = RankBoard::from_buckets(buckets);
     if let Some(idx) = to_usize(target_bucket_index) {
-        board.drop_onto(&entry_id, idx, zone.into());
+        board.drop_onto(&entry_id, idx, zone);
     }
     board.to_ordering()
 }
@@ -385,16 +292,19 @@ mod tests {
         assert!(q_uncomp.uncompared.is_some());
         assert_eq!(q_uncomp.compared.len(), 3);
 
-        assert!(ranking_confusability(scores["a"], scores["b"]) > 0.0);
-
-        let opts = FfiClusterSelectOptions {
-            min_confusability: 0.15,
-            unrestricted_random_seed: false,
-            seed: Some(42),
-        };
-        let cluster_a =
-            ranking_select_cluster_prioritized(scores.clone(), items.clone(), 3, false, None, opts);
-        let cluster_b = ranking_select_cluster_prioritized(scores, items, 3, false, None, opts);
+        let opts =
+            ClusterSelectOptions { min_confusability: 0.15, unrestricted_random_seed: false };
+        let cluster_a = ranking_select_cluster_prioritized(
+            scores.clone(),
+            items.clone(),
+            3,
+            false,
+            None,
+            opts,
+            Some(42),
+        );
+        let cluster_b =
+            ranking_select_cluster_prioritized(scores, items, 3, false, None, opts, Some(42));
         assert_eq!(cluster_a, cluster_b);
 
         let buckets = vec![vec![s("a")], vec![s("b")], vec![s("c")]];
@@ -402,7 +312,7 @@ mod tests {
         assert_eq!(tied, vec![vec![s("a"), s("b")], vec![s("c")]]);
         let unchanged = rank_board_move_up(tied.clone(), s("missing"));
         assert_eq!(unchanged, tied);
-        let dropped = rank_board_drop_onto(tied, s("c"), 0, FfiRankDropZone::Before);
+        let dropped = rank_board_drop_onto(tied, s("c"), 0, RankDropZone::Before);
         assert_eq!(dropped, vec![vec![s("c")], vec![s("a"), s("b")]]);
         let rows = rank_board_rows(dropped);
         assert_eq!(rows.len(), 3);

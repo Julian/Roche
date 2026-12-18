@@ -1,13 +1,12 @@
 package com.grayvines.roche.core
 
-import uniffi.roche_core_ffi.FfiEntryIdentifier
+import uniffi.roche_core.EntryIdentifier
 import uniffi.roche_core_ffi.catalogChooseDeterministicEntryId
 import uniffi.roche_core_ffi.catalogDeriveCollectionIdentity
 import uniffi.roche_core_ffi.catalogFeedGuidIdentifierValue
 import uniffi.roche_core_ffi.catalogFoldLatinDiacriticsLowercase
 import uniffi.roche_core_ffi.catalogNormalizeIdentifierScheme
 import uniffi.roche_core_ffi.catalogNormalizeIdentifierValue
-import uniffi.roche_core_ffi.catalogPreferredIdentifierSchemes
 import uniffi.roche_core_ffi.catalogStripAlbumEditionSuffix
 import uniffi.roche_core_ffi.externalCanonicalArxivAbstractUrl
 import uniffi.roche_core_ffi.externalExtractArxivId
@@ -53,10 +52,6 @@ internal data class DerivedCollectionId(
     val slug: String,
     val collectionId: String,
 )
-
-internal val PREFERRED_IDENTIFIER_SCHEMES: List<String> by lazy {
-    catalogPreferredIdentifierSchemes()
-}
 
 internal fun feedGuidIdentifierValue(feedId: String, rawGuid: String?): String? =
     catalogFeedGuidIdentifierValue(feedId, rawGuid)
@@ -127,5 +122,5 @@ internal fun chooseDeterministicEntryIdRaw(
         kind = kindWireValue,
         title = title,
         creators = creators,
-        identifiers = identifiers.map { (scheme, value) -> FfiEntryIdentifier(scheme, value) },
+        identifiers = identifiers.map { (scheme, value) -> EntryIdentifier(scheme, value) },
     )

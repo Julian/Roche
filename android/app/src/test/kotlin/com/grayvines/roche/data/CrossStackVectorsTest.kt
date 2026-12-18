@@ -2,7 +2,6 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.core.HlcClock
 import com.grayvines.roche.core.HlcTimestamp
-import com.grayvines.roche.core.PREFERRED_IDENTIFIER_SCHEMES
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.boardNaturalKey
@@ -22,22 +21,22 @@ import com.grayvines.roche.data.catalog.matchesDynamicCollectionRule
 import com.grayvines.roche.data.catalog.normalizeIdentifierValue
 import com.grayvines.roche.data.catalog.parseDynamicCollectionRule
 import com.grayvines.roche.data.catalog.rankEntriesByOrderings
+import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.remote.rocheJson
-import com.grayvines.roche.data.sync.feedPhaseOffsetSecs
-import com.grayvines.roche.data.sync.nextScheduledPollEpochSecs
-import com.grayvines.roche.data.sync.selectFeedPoller
-import com.grayvines.roche.data.sync.targetPollIntervalSecs
+import com.grayvines.roche.data.sync.shouldPeerPollFeed
 import com.grayvines.roche.data.sync.updateThroughputEwma
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import java.io.File
+import java.time.Instant
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -156,20 +155,6 @@ internal data class HlcVectorsFixture(
 )
 
 @Serializable
-internal data class FeedPhaseOffsetVector(
-    @SerialName("feed_url") val feedUrl: String,
-    @SerialName("poll_interval_mins") val pollIntervalMins: Int,
-    @SerialName("expected_phase_secs") val expectedPhaseSecs: Long,
-)
-
-@Serializable
-internal data class BackoffScheduleVector(
-    @SerialName("poll_interval_mins") val pollIntervalMins: Int,
-    @SerialName("consecutive_failures") val consecutiveFailures: Int,
-    @SerialName("expected_target_delay_secs") val expectedTargetDelaySecs: Long,
-)
-
-@Serializable
 internal data class StaggeredPollScheduleVector(
     @SerialName("feed_url") val feedUrl: String,
     @SerialName("poll_interval_mins") val pollIntervalMins: Int,
@@ -205,7 +190,6 @@ internal data class CrossStackGoldenVectors(
     @SerialName("canonical_urls") val canonicalUrls: List<CanonicalUrlVector>,
     @SerialName("entity_ids") val entityIds: List<EntityIdVector>,
     @SerialName("hrw_elections") val hrwElections: List<HrwElectionVector>,
-    @SerialName("preferred_identifier_schemes") val preferredIdentifierSchemes: List<String>,
     @SerialName("identifier_normalizations")
     val identifierNormalizations: List<IdentifierNormalizationVector>,
     @SerialName("album_edition_stripping") val albumEditionStripping: List<AlbumEditionVector>,
@@ -216,8 +200,6 @@ internal data class CrossStackGoldenVectors(
     @SerialName("ranked_collection_parity")
     val rankedCollectionParity: List<RankedCollectionParityVector>,
     @SerialName("hlc_vectors") val hlcVectors: HlcVectorsFixture,
-    @SerialName("feed_phase_offsets") val feedPhaseOffsets: List<FeedPhaseOffsetVector>,
-    @SerialName("backoff_schedules") val backoffSchedules: List<BackoffScheduleVector>,
     @SerialName("staggered_poll_schedules")
     val staggeredPollSchedules: List<StaggeredPollScheduleVector>,
     @SerialName("throughput_ewma_steps") val throughputEwmaSteps: List<ThroughputEwmaStepVector>,
@@ -285,17 +267,26 @@ class CrossStackVectorsTest {
                         lastSeenAt = "1970-01-01T00:00:00Z",
                     )
                 }
-            val winner =
-                selectFeedPoller(
-                    activePeers = peers,
-                    feedUrl = vector.feedUrl,
-                    pollIntervalMinutes = DEFAULT_VECTOR_POLL_MINUTES,
-                    nowEpochSeconds = 0L,
-                    lastPolledBy = null,
-                    lastError = null,
-                    lastErrorBy = null,
+            val feed =
+                FeedRow(
+                    id = "hrw-feed",
+                    title = "HRW Feed",
+                    url = vector.feedUrl,
+                    pollInterval = DEFAULT_VECTOR_POLL_MINUTES,
+                    lastPolled = null,
                 )
-            assertEquals(vector.expectedWinner, winner)
+            val winners =
+                peers
+                    .filter { peer ->
+                        shouldPeerPollFeed(
+                            localPeerId = peer.peerId,
+                            activePeers = peers,
+                            feed = feed,
+                            nowInstant = Instant.EPOCH,
+                        )
+                    }
+                    .map { it.peerId }
+            assertEquals(listOf(vector.expectedWinner), winners)
         }
     }
 
@@ -306,9 +297,8 @@ class CrossStackVectorsTest {
     }
 
     @Test
-    fun `preferred identifier schemes and normalizations match Rust golden vectors`() {
+    fun `identifier normalizations match Rust golden vectors`() {
         val vectors = loadGoldenVectors()
-        assertEquals(vectors.preferredIdentifierSchemes, PREFERRED_IDENTIFIER_SCHEMES)
         assertTrue(vectors.identifierNormalizations.isNotEmpty())
         vectors.identifierNormalizations.forEach { vector ->
             val kind = EntryKind.fromWireValue(vector.kind)
@@ -431,7 +421,10 @@ class CrossStackVectorsTest {
             val actual =
                 when (step.op) {
                     "tick" -> clock.tick(step.nowMs).encode()
-                    "witness" -> clock.witnessStr(step.remoteHlc, step.nowMs).encode()
+                    "witness" ->
+                        (HlcTimestamp.parse(step.remoteHlc)?.let { clock.witness(it, step.nowMs) }
+                                ?: clock.tick(step.nowMs))
+                            .encode()
                     else -> error("Unknown HLC vector op: ${step.op}")
                 }
             assertEquals(step.expected, actual, "hlc_vectors step mismatch for $step")
@@ -453,40 +446,47 @@ class CrossStackVectorsTest {
     }
 
     @Test
-    fun `feed phase offsets and staggered poll schedules match Rust golden vectors`() {
+    fun `staggered poll schedules and throughput ewma steps match Rust golden vectors`() {
         val vectors = loadGoldenVectors()
-        assertTrue(vectors.feedPhaseOffsets.size >= MIN_FEED_PHASE_OFFSET_VECTORS)
-        vectors.feedPhaseOffsets.forEach { vector ->
-            assertEquals(
-                vector.expectedPhaseSecs,
-                feedPhaseOffsetSecs(vector.feedUrl, vector.pollIntervalMins),
-                "feed_phase_offsets mismatch for (${vector.feedUrl}, ${vector.pollIntervalMins}m)",
+        val soloPeer =
+            listOf(
+                PeerNodeDto(
+                    peerId = "solo-peer",
+                    deviceName = "solo-peer",
+                    networkTier = NetworkTier.WIFI.wireValue,
+                    weight = 1.0,
+                    lastSeenAt = "1970-01-01T00:00:00Z",
+                )
             )
-        }
         assertTrue(vectors.staggeredPollSchedules.size >= MIN_STAGGERED_SCHEDULE_VECTORS)
         vectors.staggeredPollSchedules.forEach { vector ->
-            assertEquals(
-                vector.expectedNextDueEpochSecs,
-                nextScheduledPollEpochSecs(
-                    feedUrl = vector.feedUrl,
-                    pollIntervalMinutes = vector.pollIntervalMins,
-                    lastPolledEpochSeconds = vector.lastPolledEpochSecs,
+            val feed =
+                FeedRow(
+                    id = "sched-feed",
+                    title = "Scheduled Feed",
+                    url = vector.feedUrl,
+                    pollInterval = vector.pollIntervalMins,
+                    lastPolled = Instant.ofEpochSecond(vector.lastPolledEpochSecs).toString(),
+                    lastError = if (vector.consecutiveFailures > 0) "500" else null,
                     consecutiveFailures = vector.consecutiveFailures,
+                )
+            assertFalse(
+                shouldPeerPollFeed(
+                    localPeerId = "solo-peer",
+                    activePeers = soloPeer,
+                    feed = feed,
+                    nowInstant = Instant.ofEpochSecond(vector.expectedNextDueEpochSecs - 1L),
                 ),
-                "staggered_poll_schedules mismatch for $vector",
+                "expected not due 1s early for $vector",
             )
-        }
-    }
-
-    @Test
-    fun `backoff schedules and throughput ewma steps match Rust golden vectors`() {
-        val vectors = loadGoldenVectors()
-        assertTrue(vectors.backoffSchedules.size >= MIN_BACKOFF_SCHEDULE_VECTORS)
-        vectors.backoffSchedules.forEach { vector ->
-            assertEquals(
-                vector.expectedTargetDelaySecs,
-                targetPollIntervalSecs(vector.pollIntervalMins, vector.consecutiveFailures),
-                "backoff_schedules mismatch for (${vector.pollIntervalMins}m, k=${vector.consecutiveFailures})",
+            assertTrue(
+                shouldPeerPollFeed(
+                    localPeerId = "solo-peer",
+                    activePeers = soloPeer,
+                    feed = feed,
+                    nowInstant = Instant.ofEpochSecond(vector.expectedNextDueEpochSecs),
+                ),
+                "expected due at target epoch for $vector",
             )
         }
         assertTrue(vectors.throughputEwmaSteps.size >= MIN_THROUGHPUT_EWMA_VECTORS)
@@ -518,8 +518,6 @@ internal const val MIN_CANONICAL_URL_VECTORS = 15
 internal const val MIN_HLC_INVALID_PARSE_VECTORS = 5
 internal const val MIN_ENTITY_ID_VECTORS = 3
 internal const val MIN_HRW_ELECTION_VECTORS = 3
-internal const val MIN_FEED_PHASE_OFFSET_VECTORS = 5
-internal const val MIN_BACKOFF_SCHEDULE_VECTORS = 10
 internal const val MIN_STAGGERED_SCHEDULE_VECTORS = 7
 internal const val MIN_THROUGHPUT_EWMA_VECTORS = 5
 internal const val DEFAULT_VECTOR_POLL_MINUTES = 30

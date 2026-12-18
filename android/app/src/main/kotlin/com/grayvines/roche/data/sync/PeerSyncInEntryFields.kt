@@ -58,7 +58,7 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.playback.sanitizePodcastMetadataObject
 import java.util.Locale
 import kotlinx.serialization.json.JsonObject
-import uniffi.roche_core_ffi.FfiEditMergeAuthority
+import uniffi.roche_core.EditMergeAuthority
 import uniffi.roche_core_ffi.FfiEntryBibliographicSnapshot
 import uniffi.roche_core_ffi.FfiEntryStateSnapshot
 import uniffi.roche_core_ffi.FfiMergedEntryFields
@@ -91,7 +91,7 @@ private val PROTECTED_SPEC_ROLES = setOf("system", "feed", "tag")
 
 internal data class MergedEntryOutcome(
     val entity: EntryEntity,
-    val authority: FfiEditMergeAuthority,
+    val authority: EditMergeAuthority,
     val metadataIncomingWins: Boolean,
     val contentIncomingWins: Boolean,
 )
@@ -280,7 +280,7 @@ private fun buildNewEntryOutcome(
     val clampedPublishedAt = hlcClampIncomingUpperTimestampIso(rec.publishedAt, txCtx.nowMs)
     val effectiveYear =
         rec.releaseYear
-            ?: if (authority == FfiEditMergeAuthority.INCOMING_EDIT) {
+            ?: if (authority == EditMergeAuthority.INCOMING_EDIT) {
                 extractYearPrefix(clampedPublishedAt)
             } else {
                 null
@@ -375,9 +375,9 @@ private fun assembleMergedEntryEntity(
         }
     val nextDirty =
         when (merged.authority) {
-            FfiEditMergeAuthority.INCOMING_EDIT -> false
-            FfiEditMergeAuthority.EXISTING_EDIT -> existing.isLocalDirty
-            FfiEditMergeAuthority.UNEDITED -> existing.isLocalDirty && !merged.metadataIncomingWins
+            EditMergeAuthority.INCOMING_EDIT -> false
+            EditMergeAuthority.EXISTING_EDIT -> existing.isLocalDirty
+            EditMergeAuthority.UNEDITED -> existing.isLocalDirty && !merged.metadataIncomingWins
         }
     return EntryEntity(
         id = existing.id,
@@ -798,7 +798,7 @@ internal suspend fun mergeIncomingIdentifiersInDao(
     mergedEntry: EntryEntity,
     rec: SyncEntryRecordDto,
     existingEntry: EntryEntity?,
-    editAuthority: FfiEditMergeAuthority,
+    editAuthority: EditMergeAuthority,
     idRemap: Map<String, String> = emptyMap(),
 ) {
     val targetId = mergedEntry.id
@@ -807,7 +807,7 @@ internal suspend fun mergeIncomingIdentifiersInDao(
     val resolvedKind = EntryKind.fromWireValue(mergedEntry.kind)
     val cleanUrl = rec.url?.trim()?.takeIf { it.isNotEmpty() }
     val isPlainEntry = rec.feedSource == null && rec.collectionSpec == null
-    if (editAuthority == FfiEditMergeAuthority.INCOMING_EDIT && isPlainEntry) {
+    if (editAuthority == EditMergeAuthority.INCOMING_EDIT && isPlainEntry) {
         val existingKind = existingEntry?.let { EntryKind.fromWireValue(it.kind) } ?: resolvedKind
         clearEditedIdentifiersInDao(
             dao = dao,
@@ -870,11 +870,11 @@ internal fun collectIncomingIdentRows(
     resolvedKind: EntryKind,
     rec: SyncEntryRecordDto,
     cleanUrl: String?,
-    editAuthority: FfiEditMergeAuthority,
+    editAuthority: EditMergeAuthority,
     isPlainEntry: Boolean,
     idRemap: Map<String, String>,
 ): List<EntryIdentifierEntity> = buildList {
-    val protectEdited = editAuthority == FfiEditMergeAuthority.EXISTING_EDIT
+    val protectEdited = editAuthority == EditMergeAuthority.EXISTING_EDIT
     for (ident in rec.identifiers) {
         toValidIncomingIdentRow(identOwner, resolvedKind, ident, protectEdited, idRemap)?.let(::add)
     }
@@ -882,7 +882,7 @@ internal fun collectIncomingIdentRows(
         appendUrlDerivedIdents(
             identOwner = identOwner,
             cleanUrl = cleanUrl,
-            includeArxiv = editAuthority != FfiEditMergeAuthority.INCOMING_EDIT,
+            includeArxiv = editAuthority != EditMergeAuthority.INCOMING_EDIT,
             out = this,
         )
     }

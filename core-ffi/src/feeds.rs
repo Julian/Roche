@@ -1,33 +1,26 @@
 #![allow(clippy::needless_pass_by_value)]
 
-use std::str::FromStr as _;
-
 use chrono::DateTime;
 use roche_core::{
-    domain::{FeedType, NewEpisodesAction, PodcastFeedSettings},
+    domain::{FeedType, PodcastFeedSettings},
     feeds::{
-        DiscoveredFeedMetadata, MappedAntennaPodEpisodeOutcome, MappedAntennaPodFeedOutcome,
-        OpmlDocument, OpmlExportEntry, ParsedFeedBatch, ParsedFeedItem, PodcastChapter,
-        PodcastEpisodeMeta, RawAntennaPodEpisode, RawAntennaPodFeed, YouTubeBrowseItem,
-        YouTubeBrowsePage, backfill_podcast_metadata_json_with_progress,
-        build_youtube_browse_continuation_url, build_youtube_browse_post_body,
-        clean_non_placeholder_title, count_antennapod_queue_changes, decode_html_entities,
-        discover_feed_metadata, export_opml_xml, extract_feed_candidates_from_html,
-        extract_html_favicon_urls, extract_innertube_api_key, extract_innertube_client_version,
-        extract_podcast_metadata_from_value, extract_youtube_html_channel_avatar,
-        extract_youtube_html_channel_title, extract_youtube_video_duration_secs,
-        extract_yt_initial_data_json, format_plain_text_description_html,
-        is_placeholder_feed_title, is_sync_placeholder_feed_title, is_url_placeholder_feed_title,
-        is_valid_youtube_api_key, is_valid_youtube_client_version,
+        DiscoveredFeedMetadata, MappedAntennaPodEpisodeOutcome, MappedAntennaPodFeed,
+        MappedAntennaPodFeedOutcome, OpmlDocument, OpmlExportEntry, ParsedFeedBatch,
+        ParsedFeedItem, PodcastChapter, PodcastEpisodeMeta, RawAntennaPodEpisode,
+        RawAntennaPodFeed, YouTubeBrowseItem, YouTubeBrowsePage,
+        backfill_podcast_metadata_json_with_progress, build_youtube_browse_continuation_url,
+        build_youtube_browse_post_body, clean_non_placeholder_title,
+        count_antennapod_queue_changes, decode_html_entities, discover_feed_metadata,
+        export_opml_xml, extract_html_favicon_urls, extract_podcast_metadata_from_value,
+        extract_youtube_html_channel_avatar, extract_youtube_video_duration_secs,
+        format_plain_text_description_html, is_placeholder_feed_title,
+        is_url_placeholder_feed_title, is_valid_youtube_api_key, is_valid_youtube_client_version,
         is_valid_youtube_continuation_token, map_antennapod_episode, map_antennapod_feed,
         matches_podcast_episode_filter, merge_antennapod_feed_settings,
-        merge_antennapod_queue_order, merge_podcast_metadata_json_with_progress,
-        normalize_podcast_chapters, parse_chapters_from_episode_notes, parse_duration_secs,
-        parse_feed_xml, parse_podcast_filter_terms, parse_podcast_json_chapters,
-        parse_podlove_timestamp_ms, parse_relative_published_at,
-        parse_youtube_browse_continuation_with_options, parse_youtube_browse_html_with_options,
-        resolve_subscribed_feed_title, sanitize_entry_metadata_podcast_fields,
-        validate_antennapod_db_header,
+        merge_antennapod_queue_order, parse_chapters_from_episode_notes, parse_duration_secs,
+        parse_feed_xml, parse_youtube_browse_continuation_with_options,
+        parse_youtube_browse_html_with_options, resolve_subscribed_feed_title,
+        sanitize_entry_metadata_podcast_fields, validate_antennapod_db_header,
     },
 };
 use serde_json::Value;
@@ -46,28 +39,8 @@ fn invalid_input(err: impl ToString) -> FfiFeedError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiPodcastChapter {
-    pub title: String,
-    pub start_ms: i64,
-    pub link: Option<String>,
-    pub image_url: Option<String>,
-}
-
-impl From<PodcastChapter> for FfiPodcastChapter {
-    fn from(ch: PodcastChapter) -> Self {
-        Self { title: ch.title, start_ms: ch.start_ms, link: ch.link, image_url: ch.image_url }
-    }
-}
-
-impl From<FfiPodcastChapter> for PodcastChapter {
-    fn from(ch: FfiPodcastChapter) -> Self {
-        Self { title: ch.title, start_ms: ch.start_ms, link: ch.link, image_url: ch.image_url }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPodcastEpisodeMetaPatch {
-    pub chapters: Vec<FfiPodcastChapter>,
+    pub chapters: Vec<PodcastChapter>,
     pub podcastindex_chapter_url: Option<String>,
     pub podcastindex_transcript_url: Option<String>,
     pub podcastindex_transcript_type: Option<String>,
@@ -80,7 +53,7 @@ pub struct FfiPodcastEpisodeMetaPatch {
 impl FfiPodcastEpisodeMetaPatch {
     fn into_core_and_progress(self) -> (PodcastEpisodeMeta, Option<i64>) {
         let meta = PodcastEpisodeMeta {
-            chapters: self.chapters.into_iter().map(PodcastChapter::from).collect(),
+            chapters: self.chapters,
             podcastindex_chapter_url: self.podcastindex_chapter_url,
             podcastindex_transcript_url: self.podcastindex_transcript_url,
             podcastindex_transcript_type: self.podcastindex_transcript_type,
@@ -89,52 +62,6 @@ impl FfiPodcastEpisodeMetaPatch {
             video_url: self.video_url,
         };
         (meta, self.played_duration_ms)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct FfiPodcastFeedSettings {
-    pub auto_download_episodes: bool,
-    pub custom_playback_speed: Option<f64>,
-    pub skip_intro_secs: i64,
-    pub skip_ending_secs: i64,
-    pub skip_silence: Option<bool>,
-    pub new_episodes_action: String,
-    pub include_filter: String,
-    pub exclude_filter: String,
-    pub min_duration_secs: Option<i64>,
-}
-
-impl From<FfiPodcastFeedSettings> for PodcastFeedSettings {
-    fn from(s: FfiPodcastFeedSettings) -> Self {
-        Self {
-            auto_download_episodes: s.auto_download_episodes,
-            custom_playback_speed: s.custom_playback_speed,
-            skip_intro_secs: s.skip_intro_secs,
-            skip_ending_secs: s.skip_ending_secs,
-            skip_silence: s.skip_silence,
-            new_episodes_action: NewEpisodesAction::from_str(&s.new_episodes_action)
-                .unwrap_or_default(),
-            include_filter: s.include_filter,
-            exclude_filter: s.exclude_filter,
-            min_duration_secs: s.min_duration_secs,
-        }
-    }
-}
-
-impl From<PodcastFeedSettings> for FfiPodcastFeedSettings {
-    fn from(s: PodcastFeedSettings) -> Self {
-        Self {
-            auto_download_episodes: s.auto_download_episodes,
-            custom_playback_speed: s.custom_playback_speed,
-            skip_intro_secs: s.skip_intro_secs,
-            skip_ending_secs: s.skip_ending_secs,
-            skip_silence: s.skip_silence,
-            new_episodes_action: s.new_episodes_action.as_str().to_owned(),
-            include_filter: s.include_filter,
-            exclude_filter: s.exclude_filter,
-            min_duration_secs: s.min_duration_secs,
-        }
     }
 }
 
@@ -153,7 +80,7 @@ pub struct FfiParsedFeedItem {
     pub enclosure_mime_type: Option<String>,
     pub enclosure_file_size: Option<i64>,
     pub duration_secs: Option<i64>,
-    pub chapters: Vec<FfiPodcastChapter>,
+    pub chapters: Vec<PodcastChapter>,
     pub podcastindex_chapter_url: Option<String>,
     pub podcastindex_transcript_url: Option<String>,
     pub podcastindex_transcript_type: Option<String>,
@@ -187,7 +114,7 @@ impl From<ParsedFeedItem> for FfiParsedFeedItem {
             enclosure_mime_type: item.enclosure_mime_type,
             enclosure_file_size: item.enclosure_file_size,
             duration_secs: item.duration_secs,
-            chapters: item.chapters.into_iter().map(FfiPodcastChapter::from).collect(),
+            chapters: item.chapters,
             podcastindex_chapter_url: item.podcastindex_chapter_url,
             podcastindex_transcript_url: item.podcastindex_transcript_url,
             podcastindex_transcript_type: item.podcastindex_transcript_type,
@@ -215,15 +142,6 @@ pub struct FfiOpmlOutline {
     pub feed_type: String,
     pub xml_url: String,
     pub title: Option<String>,
-    pub html_url: Option<String>,
-    pub show_in_inbox: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiOpmlExportEntry {
-    pub feed_type: String,
-    pub xml_url: String,
-    pub title: String,
     pub html_url: Option<String>,
     pub show_in_inbox: bool,
 }
@@ -341,44 +259,17 @@ pub fn feed_parse_xml(
 
 #[uniffi::export]
 #[must_use]
-pub fn podcast_parse_podlove_timestamp_ms(raw: String) -> Option<i64> {
-    parse_podlove_timestamp_ms(&raw)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn podcast_normalize_chapters(chapters: Vec<FfiPodcastChapter>) -> Vec<FfiPodcastChapter> {
-    let core_chapters: Vec<PodcastChapter> =
-        chapters.into_iter().map(PodcastChapter::from).collect();
-    normalize_podcast_chapters(core_chapters).into_iter().map(FfiPodcastChapter::from).collect()
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn podcast_parse_json_chapters(raw_json: String) -> Vec<FfiPodcastChapter> {
-    parse_podcast_json_chapters(&raw_json).into_iter().map(FfiPodcastChapter::from).collect()
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn podcast_parse_show_notes_chapters(raw_html_or_text: String) -> Vec<FfiPodcastChapter> {
+pub fn podcast_parse_show_notes_chapters(raw_html_or_text: String) -> Vec<PodcastChapter> {
     parse_chapters_from_episode_notes(&raw_html_or_text)
-        .into_iter()
-        .map(FfiPodcastChapter::from)
-        .collect()
 }
 
 #[uniffi::export]
 #[must_use]
-pub fn podcast_extract_metadata_chapters(metadata_json: String) -> Vec<FfiPodcastChapter> {
+pub fn podcast_extract_metadata_chapters(metadata_json: String) -> Vec<PodcastChapter> {
     let Ok(val) = serde_json::from_str::<Value>(&metadata_json) else {
         return Vec::new();
     };
-    extract_podcast_metadata_from_value(Some(&val))
-        .chapters
-        .into_iter()
-        .map(FfiPodcastChapter::from)
-        .collect()
+    extract_podcast_metadata_from_value(Some(&val)).chapters
 }
 
 #[uniffi::export]
@@ -398,19 +289,6 @@ pub fn podcast_sanitize_metadata_json(raw_json: String) -> Option<String> {
 
 #[uniffi::export]
 #[must_use]
-pub fn podcast_merge_metadata_json(
-    existing_json: Option<String>,
-    patch: FfiPodcastEpisodeMetaPatch,
-) -> String {
-    let (meta, played_duration_ms) = patch.into_core_and_progress();
-    let existing = existing_json.as_deref().and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-    merge_podcast_metadata_json_with_progress(existing.as_ref(), &meta, played_duration_ms)
-        .as_ref()
-        .map_or_else(|| "{}".to_owned(), ToString::to_string)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn podcast_backfill_metadata_json(
     existing_json: String,
     patch: FfiPodcastEpisodeMetaPatch,
@@ -423,25 +301,18 @@ pub fn podcast_backfill_metadata_json(
 
 #[uniffi::export]
 #[must_use]
-pub fn podcast_parse_filter_terms(raw: String) -> Vec<String> {
-    parse_podcast_filter_terms(&raw)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn podcast_matches_episode_filter(
-    settings: FfiPodcastFeedSettings,
+    settings: PodcastFeedSettings,
     title: String,
     duration_secs: Option<i64>,
 ) -> bool {
-    let core_settings = PodcastFeedSettings::from(settings);
-    matches_podcast_episode_filter(&core_settings, &title, duration_secs)
+    matches_podcast_episode_filter(&settings, &title, duration_secs)
 }
 
 #[uniffi::export]
 #[must_use]
-pub fn podcast_sanitize_feed_settings(settings: FfiPodcastFeedSettings) -> FfiPodcastFeedSettings {
-    PodcastFeedSettings::from(settings).sanitize_for_sync().into()
+pub fn podcast_sanitize_feed_settings(settings: PodcastFeedSettings) -> PodcastFeedSettings {
+    settings.sanitize_for_sync()
 }
 
 // ---------------------------------------------------------------------------
@@ -480,18 +351,8 @@ fn parse_feed_type_opt(raw: &str) -> FeedType {
 
 #[uniffi::export]
 #[must_use]
-pub fn opml_export_xml(entries: Vec<FfiOpmlExportEntry>, head_title: String) -> String {
-    let core_entries: Vec<OpmlExportEntry> = entries
-        .into_iter()
-        .map(|entry| OpmlExportEntry {
-            feed_type: parse_feed_type_opt(&entry.feed_type),
-            xml_url: entry.xml_url,
-            title: entry.title,
-            html_url: entry.html_url,
-            show_in_inbox: entry.show_in_inbox,
-        })
-        .collect();
-    export_opml_xml(&core_entries, &head_title)
+pub fn opml_export_xml(entries: Vec<OpmlExportEntry>, head_title: String) -> String {
+    export_opml_xml(&entries, &head_title)
 }
 
 // ---------------------------------------------------------------------------
@@ -512,20 +373,8 @@ pub fn youtube_format_plain_description_html(raw_text: String) -> String {
 
 #[uniffi::export]
 #[must_use]
-pub fn youtube_extract_html_channel_title(raw_html: String, page_url: String) -> Option<String> {
-    extract_youtube_html_channel_title(&raw_html, &page_url)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn youtube_extract_html_channel_avatar(raw_html: String, page_url: String) -> Option<String> {
     extract_youtube_html_channel_avatar(&raw_html, &page_url)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn feed_extract_candidates_from_html(raw_html: String, base_url: String) -> Vec<String> {
-    extract_feed_candidates_from_html(&raw_html, &base_url)
 }
 
 #[uniffi::export]
@@ -581,34 +430,6 @@ pub fn youtube_build_browse_post_body(
 }
 
 #[uniffi::export]
-#[must_use]
-pub fn youtube_extract_innertube_api_key(html: String) -> Option<String> {
-    extract_innertube_api_key(&html)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn youtube_extract_innertube_client_version(html: String) -> Option<String> {
-    extract_innertube_client_version(&html)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn youtube_extract_yt_initial_data_json(html: String) -> Option<String> {
-    extract_yt_initial_data_json(&html)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn youtube_parse_relative_published_at_epoch_secs(
-    raw: String,
-    now_epoch_secs: i64,
-) -> Option<i64> {
-    let now = DateTime::from_timestamp(now_epoch_secs, 0)?;
-    parse_relative_published_at(&raw, now).map(|dt| dt.timestamp())
-}
-
-#[uniffi::export]
 pub fn youtube_parse_browse_html(
     html: String,
     now_epoch_secs: i64,
@@ -653,12 +474,6 @@ pub fn feed_is_url_placeholder_title(title: Option<String>, feed_url: String) ->
 
 #[uniffi::export]
 #[must_use]
-pub fn feed_is_sync_placeholder_title(title: Option<String>, feed_url: String) -> bool {
-    is_sync_placeholder_feed_title(title.as_deref(), &feed_url)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn feed_is_placeholder_title(title: Option<String>, feed_url: String) -> bool {
     is_placeholder_feed_title(title.as_deref(), &feed_url)
 }
@@ -689,80 +504,10 @@ pub fn feed_resolve_subscribed_title(
     )
 }
 
-#[derive(Debug, Default, Clone, PartialEq, uniffi::Record)]
-pub struct FfiAntennaPodRawFeed {
-    pub title: Option<String>,
-    pub custom_title: Option<String>,
-    pub download_url: Option<String>,
-    pub link: Option<String>,
-    pub description: Option<String>,
-    pub language: Option<String>,
-    pub author: Option<String>,
-    pub image_url: Option<String>,
-    pub username: Option<String>,
-    pub password: Option<String>,
-    pub auto_download: i64,
-    pub include_filter: Option<String>,
-    pub exclude_filter: Option<String>,
-    pub minimal_duration_filter: Option<i64>,
-    pub keep_updated: i64,
-    pub feed_playback_speed: Option<f64>,
-    pub feed_skip_intro: i64,
-    pub feed_skip_ending: i64,
-    pub new_episodes_action: i64,
-    pub feed_skip_silence: Option<i64>,
-    pub tags: Option<String>,
-    pub state: i64,
-    pub has_user_touched_episodes: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct FfiAntennaPodMappedFeed {
-    pub feed_url: String,
-    pub site_url: Option<String>,
-    pub title: String,
-    pub description: Option<String>,
-    pub language: Option<String>,
-    pub author: Option<String>,
-    pub thumbnail_url: Option<String>,
-    pub is_active: bool,
-    pub show_in_inbox: bool,
-    pub podcast_settings: FfiPodcastFeedSettings,
-    pub tags: Vec<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiAntennaPodMappedFeedResult {
-    pub feed: Option<FfiAntennaPodMappedFeed>,
+    pub feed: Option<MappedAntennaPodFeed>,
     pub skip_reason: Option<String>,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiAntennaPodRawEpisode {
-    pub title: Option<String>,
-    pub pub_date_ms: Option<i64>,
-    pub read: i64,
-    pub in_queue: bool,
-    pub is_shared_link: bool,
-    pub link: Option<String>,
-    pub description: Option<String>,
-    pub item_identifier: Option<String>,
-    pub image_url: Option<String>,
-    pub podcastindex_chapter_url: Option<String>,
-    pub podcastindex_transcript_url: Option<String>,
-    pub podcastindex_transcript_type: Option<String>,
-    pub media_download_url: Option<String>,
-    pub media_duration_ms: Option<i64>,
-    pub media_position_ms: Option<i64>,
-    pub media_filesize: Option<i64>,
-    pub media_mime_type: Option<String>,
-    pub media_playback_completion_ms: Option<i64>,
-    pub media_last_played_ms: Option<i64>,
-    pub media_played_duration_ms: Option<i64>,
-    pub chapters: Vec<FfiPodcastChapter>,
-    pub fallback_author: Option<String>,
-    pub fallback_thumbnail_url: Option<String>,
-    pub import_now_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -799,7 +544,7 @@ pub struct FfiAntennaPodMappedEpisodeResult {
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiAntennaPodMergedFeedSettings {
-    pub settings: FfiPodcastFeedSettings,
+    pub settings: PodcastFeedSettings,
     pub changed: bool,
 }
 
@@ -813,51 +558,10 @@ pub fn antennapod_validate_db_header(
 
 #[uniffi::export]
 #[must_use]
-pub fn antennapod_map_feed(raw: FfiAntennaPodRawFeed) -> FfiAntennaPodMappedFeedResult {
-    let core_raw = RawAntennaPodFeed {
-        title: raw.title,
-        custom_title: raw.custom_title,
-        download_url: raw.download_url,
-        link: raw.link,
-        description: raw.description,
-        language: raw.language,
-        author: raw.author,
-        image_url: raw.image_url,
-        username: raw.username,
-        password: raw.password,
-        auto_download: raw.auto_download,
-        include_filter: raw.include_filter,
-        exclude_filter: raw.exclude_filter,
-        minimal_duration_filter: raw.minimal_duration_filter,
-        keep_updated: raw.keep_updated,
-        feed_playback_speed: raw.feed_playback_speed,
-        feed_skip_intro: raw.feed_skip_intro,
-        feed_skip_ending: raw.feed_skip_ending,
-        new_episodes_action: raw.new_episodes_action,
-        feed_skip_silence: raw.feed_skip_silence,
-        tags: raw.tags,
-        state: raw.state,
-        has_user_touched_episodes: raw.has_user_touched_episodes,
-    };
-    match map_antennapod_feed(&core_raw) {
+pub fn antennapod_map_feed(raw: RawAntennaPodFeed) -> FfiAntennaPodMappedFeedResult {
+    match map_antennapod_feed(&raw) {
         MappedAntennaPodFeedOutcome::Import(boxed) => {
-            let f = *boxed;
-            FfiAntennaPodMappedFeedResult {
-                feed: Some(FfiAntennaPodMappedFeed {
-                    feed_url: f.feed_url,
-                    site_url: f.site_url,
-                    title: f.title,
-                    description: f.description,
-                    language: f.language,
-                    author: f.author,
-                    thumbnail_url: f.thumbnail_url,
-                    is_active: f.is_active,
-                    show_in_inbox: f.show_in_inbox,
-                    podcast_settings: FfiPodcastFeedSettings::from(f.podcast_settings),
-                    tags: f.tags,
-                }),
-                skip_reason: None,
-            }
+            FfiAntennaPodMappedFeedResult { feed: Some(*boxed), skip_reason: None }
         }
         MappedAntennaPodFeedOutcome::Skip { reason } => {
             FfiAntennaPodMappedFeedResult { feed: None, skip_reason: Some(reason) }
@@ -867,34 +571,8 @@ pub fn antennapod_map_feed(raw: FfiAntennaPodRawFeed) -> FfiAntennaPodMappedFeed
 
 #[uniffi::export]
 #[must_use]
-pub fn antennapod_map_episode(raw: FfiAntennaPodRawEpisode) -> FfiAntennaPodMappedEpisodeResult {
-    let core_raw = RawAntennaPodEpisode {
-        title: raw.title,
-        pub_date_ms: raw.pub_date_ms,
-        read: raw.read,
-        in_queue: raw.in_queue,
-        is_shared_link: raw.is_shared_link,
-        link: raw.link,
-        description: raw.description,
-        item_identifier: raw.item_identifier,
-        image_url: raw.image_url,
-        podcastindex_chapter_url: raw.podcastindex_chapter_url,
-        podcastindex_transcript_url: raw.podcastindex_transcript_url,
-        podcastindex_transcript_type: raw.podcastindex_transcript_type,
-        media_download_url: raw.media_download_url,
-        media_duration_ms: raw.media_duration_ms,
-        media_position_ms: raw.media_position_ms,
-        media_filesize: raw.media_filesize,
-        media_mime_type: raw.media_mime_type,
-        media_playback_completion_ms: raw.media_playback_completion_ms,
-        media_last_played_ms: raw.media_last_played_ms,
-        media_played_duration_ms: raw.media_played_duration_ms,
-        chapters: raw.chapters.into_iter().map(PodcastChapter::from).collect(),
-        fallback_author: raw.fallback_author,
-        fallback_thumbnail_url: raw.fallback_thumbnail_url,
-        import_now_ms: raw.import_now_ms,
-    };
-    match map_antennapod_episode(&core_raw) {
+pub fn antennapod_map_episode(raw: RawAntennaPodEpisode) -> FfiAntennaPodMappedEpisodeResult {
+    match map_antennapod_episode(&raw) {
         MappedAntennaPodEpisodeOutcome::Import(boxed) => {
             let ep = *boxed;
             let chapters_count = u64::try_from(ep.podcast_meta.chapters.len()).unwrap_or(0);
@@ -935,14 +613,11 @@ pub fn antennapod_map_episode(raw: FfiAntennaPodRawEpisode) -> FfiAntennaPodMapp
 #[uniffi::export]
 #[must_use]
 pub fn antennapod_merge_feed_settings(
-    existing: FfiPodcastFeedSettings,
-    imported: FfiPodcastFeedSettings,
+    existing: PodcastFeedSettings,
+    imported: PodcastFeedSettings,
 ) -> FfiAntennaPodMergedFeedSettings {
-    let (merged, changed) = merge_antennapod_feed_settings(
-        &PodcastFeedSettings::from(existing),
-        &PodcastFeedSettings::from(imported),
-    );
-    FfiAntennaPodMergedFeedSettings { settings: FfiPodcastFeedSettings::from(merged), changed }
+    let (settings, changed) = merge_antennapod_feed_settings(&existing, &imported);
+    FfiAntennaPodMergedFeedSettings { settings, changed }
 }
 
 #[uniffi::export]
@@ -963,6 +638,8 @@ pub fn antennapod_count_queue_changes(imported_ids: Vec<String>, existing_ids: V
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use roche_core::domain::NewEpisodesAction;
+
     use super::*;
 
     #[test]
@@ -1008,10 +685,6 @@ mod tests {
 
     #[test]
     fn test_podcast_and_opml_ffi_wrappers_handle_edge_cases() {
-        assert_eq!(podcast_parse_podlove_timestamp_ms("31536000".to_owned()), Some(31_536_000_000));
-        assert_eq!(podcast_parse_podlove_timestamp_ms("31536001".to_owned()), None);
-        assert_eq!(podcast_parse_podlove_timestamp_ms("-5".to_owned()), None);
-
         let sanitized = podcast_sanitize_metadata_json(
             r#"{"podcastindex_transcript_url":"javascript:alert(1)","podcastindex_transcript_type":"text/vtt","keep":1}"#.to_owned(),
         )
@@ -1022,15 +695,15 @@ mod tests {
 
         let exported = opml_export_xml(
             vec![
-                FfiOpmlExportEntry {
-                    feed_type: "podcast".to_owned(),
+                OpmlExportEntry {
+                    feed_type: FeedType::Podcast,
                     xml_url: "https://shows.example.com/feed.xml".to_owned(),
                     title: "My\u{0007} Pod".to_owned(),
                     html_url: Some("https://shows.example.com/".to_owned()),
                     show_in_inbox: true,
                 },
-                FfiOpmlExportEntry {
-                    feed_type: "rss".to_owned(),
+                OpmlExportEntry {
+                    feed_type: FeedType::Rss,
                     xml_url: "https://muted.example.com/feed.xml".to_owned(),
                     title: "Muted Blog".to_owned(),
                     html_url: None,
@@ -1055,14 +728,6 @@ mod tests {
 
     #[test]
     fn test_youtube_browse_overflow_and_invalid_inputs_never_panic() {
-        assert_eq!(
-            youtube_parse_relative_published_at_epoch_secs("2w ago".to_owned(), i64::MAX),
-            None
-        );
-        assert_eq!(
-            youtube_parse_relative_published_at_epoch_secs("2w ago".to_owned(), i64::MIN),
-            None
-        );
         assert!(
             youtube_parse_browse_html("<html></html>".to_owned(), i64::MAX, false, None).is_err()
         );
@@ -1145,7 +810,7 @@ mod tests {
         assert!(antennapod_validate_db_header(b"SQLite format 3\0".to_vec(), 4096).is_ok());
         assert!(antennapod_validate_db_header(b"not sqlite".to_vec(), 4096).is_err());
 
-        let mapped_feed = antennapod_map_feed(FfiAntennaPodRawFeed {
+        let mapped_feed = antennapod_map_feed(RawAntennaPodFeed {
             title: Some("Show".to_owned()),
             download_url: Some("https://pod.example.com/rss.xml".to_owned()),
             keep_updated: 1,
@@ -1154,10 +819,10 @@ mod tests {
             ..Default::default()
         });
         let feed = mapped_feed.feed.unwrap();
-        assert_eq!(feed.podcast_settings.new_episodes_action, "queue_bottom");
+        assert_eq!(feed.podcast_settings.new_episodes_action, NewEpisodesAction::QueueBottom);
         assert_eq!(feed.podcast_settings.skip_silence, Some(true));
 
-        let mapped_ep = antennapod_map_episode(FfiAntennaPodRawEpisode {
+        let mapped_ep = antennapod_map_episode(RawAntennaPodEpisode {
             title: Some("Ep 1".to_owned()),
             read: 0,
             in_queue: false,
@@ -1172,7 +837,7 @@ mod tests {
         assert_eq!(ep.content_type, "audio");
         assert!((ep.progress - 0.5).abs() < 1e-9);
 
-        let cleared_ep = antennapod_map_episode(FfiAntennaPodRawEpisode {
+        let cleared_ep = antennapod_map_episode(RawAntennaPodEpisode {
             title: Some("Ep 2".to_owned()),
             read: 0,
             in_queue: false,
@@ -1185,13 +850,13 @@ mod tests {
         assert_eq!(cleared_ep.episode.unwrap().inbox_state, "dismissed");
 
         let merged = antennapod_merge_feed_settings(
-            FfiPodcastFeedSettings {
+            PodcastFeedSettings {
                 auto_download_episodes: false,
                 custom_playback_speed: Some(1.5),
                 skip_intro_secs: 0,
                 skip_ending_secs: 0,
                 skip_silence: None,
-                new_episodes_action: "inbox".to_owned(),
+                new_episodes_action: NewEpisodesAction::Inbox,
                 include_filter: String::new(),
                 exclude_filter: String::new(),
                 min_duration_secs: None,
@@ -1200,7 +865,7 @@ mod tests {
         );
         assert!(merged.changed);
         assert_eq!(merged.settings.custom_playback_speed, Some(1.5));
-        assert_eq!(merged.settings.new_episodes_action, "queue_bottom");
+        assert_eq!(merged.settings.new_episodes_action, NewEpisodesAction::QueueBottom);
 
         assert_eq!(
             antennapod_merge_queue_order(

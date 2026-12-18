@@ -18,6 +18,10 @@
 }
 
 # Keep UniFFI generated JNA direct-mapped classes, native methods, Structures, and error types.
+-keep class uniffi.roche_core.** { *; }
+-keepclasseswithmembernames,includedescriptorclasses class uniffi.roche_core.** {
+    native <methods>;
+}
 -keep class uniffi.roche_core_ffi.** { *; }
 -keepclasseswithmembernames,includedescriptorclasses class uniffi.roche_core_ffi.** {
     native <methods>;

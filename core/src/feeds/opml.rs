@@ -16,6 +16,7 @@ const MAX_OPML_OUTLINES: usize = 2_000;
 
 /// Single feed entry for OPML 2.0 XML export.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct OpmlExportEntry {
     pub feed_type: FeedType,
     pub xml_url: String,

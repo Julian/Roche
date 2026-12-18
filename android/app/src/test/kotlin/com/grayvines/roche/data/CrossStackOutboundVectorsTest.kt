@@ -17,7 +17,6 @@ import uniffi.roche_core_ffi.FfiPollTelemetrySnapshot
 import uniffi.roche_core_ffi.canonicalizeAndDigestMemberships
 import uniffi.roche_core_ffi.crdtNormalizePollTelemetry
 import uniffi.roche_core_ffi.syncProtocolLimits
-import uniffi.roche_core_ffi.urlIsLocalPdf
 import uniffi.roche_core_ffi.urlIsSyncableItem
 import uniffi.roche_core_ffi.urlIsSyncablePublic
 import uniffi.roche_core_ffi.urlIsSyncableTombstone
@@ -134,7 +133,7 @@ class CrossStackOutboundVectorsTest {
     }
 
     @Test
-    fun `syncProtocolLimits urlIsLocalPdf and crdtNormalizePollTelemetry match Rust core`() {
+    fun `syncProtocolLimits isLocalPdfUrl and crdtNormalizePollTelemetry match Rust core`() {
         val limits = syncProtocolLimits()
         assertEquals(64u, limits.maxGenerators)
         assertEquals(256u, limits.maxBoards)
@@ -145,13 +144,11 @@ class CrossStackOutboundVectorsTest {
         val localPdfUrls =
             listOf("localpdf://doc-1", "  LOCALPDF://Doc-2.pdf  ", "LocalPdf://nested/file")
         for (raw in localPdfUrls) {
-            assertTrue(urlIsLocalPdf(raw), "expected urlIsLocalPdf=true for '$raw'")
             assertTrue(isLocalPdfUrl(raw), "expected isLocalPdfUrl=true for '$raw'")
         }
         val nonLocalPdfUrls =
             listOf("localpdf:/doc-1", "https://example.com/localpdf://doc-1", "", "   ")
         for (raw in nonLocalPdfUrls) {
-            assertFalse(urlIsLocalPdf(raw), "expected urlIsLocalPdf=false for '$raw'")
             assertFalse(isLocalPdfUrl(raw), "expected isLocalPdfUrl=false for '$raw'")
         }
 

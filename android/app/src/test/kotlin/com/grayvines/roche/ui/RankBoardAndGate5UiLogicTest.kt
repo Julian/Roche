@@ -163,8 +163,8 @@ class RankBoardAndGate5UiLogicTest {
             splitTie.toOrderingGroups(),
         )
 
-        // tieAll collapses all items into one bucket
-        val allTied = splitTie.tieAll()
+        // toggleTieAll collapses all items into one bucket
+        val allTied = splitTie.toggleTieAll()
         assertTrue(allTied.isAllTied)
         assertEquals(listOf(listOf("a", "b", "c", "d", "e")), allTied.toOrderingGroups())
         assertEquals(listOf(1, 1, 1, 1, 1), allTied.displayRanks())

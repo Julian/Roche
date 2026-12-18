@@ -5,13 +5,9 @@ import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.data.feeds.buildYoutubeBrowseContUrl
 import com.grayvines.roche.data.feeds.buildYoutubeBrowsePostBody
-import com.grayvines.roche.data.feeds.extractInnertubeApiKey
-import com.grayvines.roche.data.feeds.extractInnertubeClientVersion
-import com.grayvines.roche.data.feeds.extractYtInitialDataJson
 import com.grayvines.roche.data.feeds.isValidYoutubeApiKey
 import com.grayvines.roche.data.feeds.isValidYoutubeClientVersion
 import com.grayvines.roche.data.feeds.isValidYoutubeContToken
-import com.grayvines.roche.data.feeds.parseRelativeYoutubeTime
 import com.grayvines.roche.data.feeds.parseYoutubeBrowseHtml
 import com.grayvines.roche.data.feeds.parseYoutubeContinuationJson
 import com.grayvines.roche.data.local.FeedRow
@@ -39,7 +35,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -79,20 +74,14 @@ class YoutubeBackfillReviewFixesTest {
                 )
                 .joinToString("\n")
 
-        assertNotNull(extractYtInitialDataJson(html))
-        assertEquals("GOOD_KEY_123", extractInnertubeApiKey(html))
-        assertEquals("2.20260601.00.00", extractInnertubeClientVersion(html))
-
         val page = parseYoutubeBrowseHtml(html, now = now, isPlaylist = true)
+        assertEquals("GOOD_KEY_123", page.apiKey)
+        assertEquals("2.20260601.00.00", page.clientVersion)
         assertEquals(2, page.videos.size)
         assertTrue(page.videos[0].isShort)
         assertNull(page.videos[0].author)
         assertTrue(page.videos[1].isShort)
         assertNull(page.videos[1].author)
-
-        assertNull(parseRelativeYoutubeTime("100001 years ago", now))
-        assertNull(parseRelativeYoutubeTime("999999999999999999999 seconds ago", now))
-        assertNotNull(parseRelativeYoutubeTime("100000 seconds ago", now))
     }
 
     @Test

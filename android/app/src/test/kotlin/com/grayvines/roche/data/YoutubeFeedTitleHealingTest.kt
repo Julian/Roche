@@ -6,7 +6,6 @@ import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.ParsedOpmlOutline
-import com.grayvines.roche.data.feeds.extractYoutubeChannelTitle
 import com.grayvines.roche.data.feeds.importOpmlOutlinesInDao
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.upsertFeed
@@ -26,6 +25,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import uniffi.roche_core_ffi.feedDiscoverMetadata
 
 class YoutubeFeedTitleHealingTest {
     @TempDir lateinit var tempDir: File
@@ -232,20 +232,23 @@ class YoutubeFeedTitleHealingTest {
         }
 
     @Test
-    fun `extractYoutubeChannelTitle differentiates channel and video pages and OPML strips URL title`() =
+    fun `feedDiscoverMetadata differentiates channel and video pages and OPML strips URL title`() =
         runTest {
             val chanUrl = "https://www.youtube.com/@3Blue1Brown"
             val chanHtml =
                 """<html><head><link rel="canonical" href="https://www.youtube.com/channel/$CHAN_ID">""" +
                     """<meta property="og:title" content="3Blue1Brown - YouTube"></head></html>"""
-            assertEquals("3Blue1Brown", extractYoutubeChannelTitle(chanHtml, chanUrl))
+            assertEquals("3Blue1Brown", feedDiscoverMetadata(chanHtml, chanUrl).youtubeChannelTitle)
 
             val watchUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
             val watchHtml =
                 """<html><head><meta property="og:title" content="Video Title Not Channel">""" +
                     """<script>var p = {"videoDetails":{"author":"Rick Astley","channelId":"$CHAN_ID"}};</script>""" +
                     """</head></html>"""
-            assertEquals("Rick Astley", extractYoutubeChannelTitle(watchHtml, watchUrl))
+            assertEquals(
+                "Rick Astley",
+                feedDiscoverMetadata(watchHtml, watchUrl).youtubeChannelTitle,
+            )
 
             val env = TestRocheEnv(tempDir, "yt_opml_url_title.preferences_pb")
             try {

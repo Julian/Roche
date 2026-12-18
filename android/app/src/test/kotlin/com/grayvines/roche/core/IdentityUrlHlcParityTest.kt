@@ -50,7 +50,6 @@ class IdentityUrlHlcParityTest {
             ),
             deterministicTagId("INDIE"),
             systemCollectionUuid("LIST_INDEX"),
-            deterministicCatalogEntryId("MOVIE", "IMDB", "tt0079944"),
             deterministicTitleEntryId("MOVIE", "IN THE MOOD"),
             deterministicConsumptionLogId("entry-1", SAMPLE_LOG_TS_MS, "IN_PROGRESS"),
             chooseDeterministicEntryIdRaw(
@@ -176,8 +175,8 @@ class IdentityUrlHlcParityTest {
             assertFalse(isSyncableItemUrl(bad), "isSyncableItemUrl must reject $bad")
             assertNull(sanitizePublicHttpUrl(bad), "sanitizePublicHttpUrl must reject $bad")
         }
-        assertNull(resolveFallbackFaviconUrl("localpdf://tax-return-2025.pdf"))
-        assertNull(resolveFallbackFaviconUrl("ftp://example.com/file"))
+        assertTrue(resolveFaviconCandidates(siteUrl = "localpdf://tax-return-2025.pdf").isEmpty())
+        assertTrue(resolveFaviconCandidates(siteUrl = "ftp://example.com/file").isEmpty())
     }
 
     @Test
@@ -241,7 +240,7 @@ class IdentityUrlHlcParityTest {
         val sampleIso = "2026-06-15T11:05:00Z"
         assertEquals(sampleIso, clampIncomingTimestampIso(sampleIso, Instant.MAX))
         assertEquals(
-            "1970-01-01T00:00:00.000Z",
+            "1970-01-01T00:00:00Z",
             clampIncomingTimestampIso(sampleIso, Instant.MIN),
         )
 
@@ -256,7 +255,7 @@ class IdentityUrlHlcParityTest {
         val mergedAtMax = resolveMergedBoardItemState(null, snap, Instant.MAX)
         assertEquals(sampleIso, mergedAtMax.lastSeenInSnapshotAt)
         val mergedAtMin = resolveMergedBoardItemState(null, snap, Instant.MIN)
-        assertEquals("1970-01-01T00:00:00.000Z", mergedAtMin.lastSeenInSnapshotAt)
+        assertEquals("1970-01-01T00:00:00Z", mergedAtMin.lastSeenInSnapshotAt)
 
         assertEquals(MAX_HLC_WALL_MS, HlcTimestamp.fromInstant(Instant.MAX, "android").wallMs)
         assertEquals(0L, HlcTimestamp.fromInstant(Instant.MIN, "android").wallMs)

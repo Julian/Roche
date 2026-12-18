@@ -1081,6 +1081,9 @@ mod tests {
         );
         assert_eq!(parse_relative_published_at("1.2M views", now), None);
         assert_eq!(parse_relative_published_at("Scheduled for May 1, 2026", now), None);
+        assert_eq!(parse_relative_published_at("100001 years ago", now), None);
+        assert_eq!(parse_relative_published_at("999999999999999999999 seconds ago", now), None);
+        assert!(parse_relative_published_at("100000 seconds ago", now).is_some());
     }
 
     #[test]

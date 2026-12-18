@@ -11,9 +11,9 @@ import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.core.deterministicBoardId
 import com.grayvines.roche.core.deterministicItemId
+import com.grayvines.roche.core.extractDiscussionsForEntry
 import com.grayvines.roche.core.mergeDiscussionIntoMetadata
 import com.grayvines.roche.core.mergeEntryMetadataJson
-import com.grayvines.roche.core.parseDiscussionLinks
 import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.data.boards.BoardPromoteAction
@@ -279,7 +279,7 @@ class BoardSyncAndStorageTest {
                 """"external_id":"abc123","label":"Lobsters"}],"extra":"from-remote"}"""
         val incoming = parseMetadataJsonObject(incomingJson)
         val mergedPassive = mergeEntryMetadataJson(existing, incoming, incomingWins = false)
-        val links = parseDiscussionLinks(mergedPassive)
+        val links = extractDiscussionsForEntry(mergedPassive)
         assertEquals(2, links.size)
         assertEquals("https://news.ycombinator.com/item?id=111", links[0].url)
         assertEquals("Hacker News", links[0].label)

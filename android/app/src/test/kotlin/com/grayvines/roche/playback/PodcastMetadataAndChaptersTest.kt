@@ -2,7 +2,6 @@ package com.grayvines.roche.playback
 
 import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.core.isDirectVideoUrl
-import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
@@ -27,93 +26,6 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class PodcastMetadataAndChaptersTest {
-    @Test
-    fun `parsePodloveTimestampMs parses valid NPT timestamps and rejects invalid ones`() {
-        assertEquals(0L, parsePodloveTimestampMs("0"))
-        assertEquals(0L, parsePodloveTimestampMs("00:00"))
-        assertEquals(0L, parsePodloveTimestampMs("00:00:00.000"))
-        assertEquals(83_456L, parsePodloveTimestampMs("00:01:23.456"))
-        assertEquals(754_500L, parsePodloveTimestampMs("12:34.5"))
-        assertEquals(3_723_000L, parsePodloveTimestampMs("1:02:03"))
-        assertEquals(5_730_000L, parsePodloveTimestampMs("95:30"))
-        assertEquals(125_250L, parsePodloveTimestampMs("125.25"))
-
-        assertNull(parsePodloveTimestampMs(""))
-        assertNull(parsePodloveTimestampMs("not-a-time"))
-        assertNull(parsePodloveTimestampMs("-10"))
-        assertNull(parsePodloveTimestampMs("01:60"))
-        assertNull(parsePodloveTimestampMs("01:02:03:04"))
-        assertNull(parsePodloveTimestampMs("00:01."))
-    }
-
-    @Test
-    fun `parsePodcastJsonChapters sorts validates public URLs and skips toc=false`() {
-        val raw =
-            listOf(
-                    """{"version":"1.2.0","chapters":[""",
-                    """{"startTime":120.5,"title":"Deep Dive","url":"javascript:alert(1)","img":"http://192.168.1.1/private.jpg"},""",
-                    """{"startTime":30,"title":"Hidden Ad","toc":false},""",
-                    """{"startTime":0,"title":"Intro","url":"https://example.com/intro","img":"https://example.com/intro.png"}""",
-                    """]}""",
-                )
-                .joinToString("")
-        val chapters = parsePodcastJsonChapters(raw)
-        assertEquals(2, chapters.size)
-        assertEquals(1, chapters[0].index)
-        assertEquals("Intro", chapters[0].title)
-        assertEquals(0L, chapters[0].startMs)
-        assertEquals("https://example.com/intro", chapters[0].link)
-        assertEquals("https://example.com/intro.png", chapters[0].imageUrl)
-
-        assertEquals(2, chapters[1].index)
-        assertEquals("Deep Dive", chapters[1].title)
-        assertEquals(120_500L, chapters[1].startMs)
-        assertNull(chapters[1].link)
-        assertNull(chapters[1].imageUrl)
-    }
-
-    @Test
-    fun `mergePodcastMetadataJson preserves unrelated keys and validates public URLs`() {
-        val merged =
-            mergePodcastMetadataJson(
-                existingJson = """{"edited_hlc":"001-0-node","custom_key":"keep-me"}""",
-                patch = buildSampleMetadataPatch(),
-            )
-        val obj = parseMetadataJsonObject(merged)!!
-        assertEquals("001-0-node", obj["edited_hlc"]?.jsonPrimitive?.contentOrNull)
-        assertEquals("keep-me", obj["custom_key"]?.jsonPrimitive?.contentOrNull)
-        assertEquals(
-            "https://example.com/ch.json",
-            obj[PODCAST_META_KEY_CHAPTER_URL]?.jsonPrimitive?.contentOrNull,
-        )
-        assertEquals(
-            "https://example.com/tr.vtt",
-            obj[PODCAST_META_KEY_TRANSCRIPT_URL]?.jsonPrimitive?.contentOrNull,
-        )
-        assertEquals(
-            "text/vtt",
-            obj[PODCAST_META_KEY_TRANSCRIPT_TYPE]?.jsonPrimitive?.contentOrNull,
-        )
-        assertEquals(45_000L, obj[PODCAST_META_KEY_PLAYED_DURATION_MS]?.jsonPrimitive?.longOrNull)
-        assertEquals(
-            "audio/mpeg",
-            obj[PODCAST_META_KEY_ENCLOSURE_MIME_TYPE]?.jsonPrimitive?.contentOrNull,
-        )
-        assertEquals(
-            10_000_000L,
-            obj[PODCAST_META_KEY_ENCLOSURE_FILE_SIZE]?.jsonPrimitive?.longOrNull,
-        )
-        assertEquals(
-            "https://cdn.example.com/ep.mp4",
-            obj[PODCAST_META_KEY_VIDEO_URL]?.jsonPrimitive?.contentOrNull,
-        )
-
-        val storedChapters = parseMetadataJsonChapters(merged)
-        assertEquals(listOf("First", "Second"), storedChapters.map { it.title })
-        assertEquals("https://example.com/first", storedChapters[0].link)
-        assertNull(storedChapters[0].imageUrl)
-    }
-
     @Test
     fun `extractBestChaptersFromEntry prefers structured metadataJson chapters over show notes`() {
         val structuredJson =
@@ -186,54 +98,6 @@ class PodcastMetadataAndChaptersTest {
                 )
             ),
         )
-    }
-
-    internal fun buildSampleMetadataPatch(): PodcastEpisodeMetadataPatch =
-        PodcastEpisodeMetadataPatch(
-            chapters =
-                listOf(
-                    PodcastChapter(index = 1, title = "Second", startMs = 60_000L),
-                    PodcastChapter(
-                        index = 2,
-                        title = "First",
-                        startMs = 0L,
-                        link = "https://example.com/first",
-                        imageUrl = "http://127.0.0.1/blocked.png",
-                    ),
-                ),
-            podcastIndexChapterUrl = "https://example.com/ch.json",
-            podcastIndexTranscriptUrl = "https://example.com/tr.vtt",
-            podcastIndexTranscriptType = "text/vtt",
-            playedDurationMs = 45_000L,
-            enclosureMimeType = "audio/mpeg",
-            enclosureFileSize = 10_000_000L,
-            videoUrl = "https://cdn.example.com/ep.mp4",
-        )
-
-    @Test
-    internal fun `parsePodloveTimestampMs enforces overflow safety and 1-year cap`() {
-        assertEquals(MAX_CHAPTER_START_MS, parsePodloveTimestampMs("31536000"))
-        assertNull(parsePodloveTimestampMs("31536001"))
-        assertNull(parsePodloveTimestampMs("9999999999999999999"))
-        assertNull(parsePodloveTimestampMs("999999999999:00:00"))
-    }
-
-    @Test
-    internal fun `normalizePodcastChapters caps at 500 chapters 512-char titles and deduplicates startMs`() {
-        val longTitle = "A".repeat(600)
-        val raw =
-            (0 until 520).map { idx ->
-                PodcastChapter(
-                    index = 0,
-                    title = if (idx == 0) longTitle else "Ch $idx",
-                    startMs = idx * 1_000L,
-                )
-            } + PodcastChapter(index = 0, title = "Duplicate 0", startMs = 0L)
-        val normalized = normalizePodcastChapters(raw)
-        assertEquals(MAX_CHAPTER_COUNT, normalized.size)
-        assertEquals(MAX_CHAPTER_TITLE_CHARS, normalized[0].title.length)
-        assertEquals(1, normalized[0].index)
-        assertEquals(MAX_CHAPTER_COUNT, normalized.last().index)
     }
 
     @Test

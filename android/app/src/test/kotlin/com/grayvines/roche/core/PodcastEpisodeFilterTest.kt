@@ -1,33 +1,11 @@
 package com.grayvines.roche.core
 
 import com.grayvines.roche.model.PodcastFeedSettings
-import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class PodcastEpisodeFilterTest {
-    @Test
-    fun `parsePodcastFilterTerms handles whitespace quotes commas newlines and dedup`() {
-        assertEquals(emptyList<String>(), parsePodcastFilterTerms(""))
-        assertEquals(emptyList<String>(), parsePodcastFilterTerms("   \t\n  "))
-        assertEquals(
-            listOf("deep dive", "interview", "bonus"),
-            parsePodcastFilterTerms(""" "Deep Dive"  Interview  bonus  "deep dive" """),
-        )
-        assertEquals(
-            listOf("alpha", "unclosed trailing phrase"),
-            parsePodcastFilterTerms("""alpha "unclosed trailing phrase"""),
-        )
-        val delimitedInput =
-            listOf("""Trailer, "Bonus Episode",""", "Mailbag\r", "  , " + '"' + '"')
-                .joinToString("\n")
-        assertEquals(
-            listOf("trailer", "bonus episode", "mailbag"),
-            parsePodcastFilterTerms(delimitedInput),
-        )
-    }
-
     @Test
     fun `matchesPodcastEpisodeFilter enforces include OR exclude priority and min duration`() {
         val defaultSettings = PodcastFeedSettings()

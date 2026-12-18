@@ -3,23 +3,23 @@
 
 use std::{cmp::Ordering, collections::HashMap};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use roche_core::{
     crdt::{
         BoardItemStateSnapshot, CollectionEntryMergeSnapshot, EditMergeAuthority,
-        EntryBibliographicSnapshot, EntryStateSnapshot, FeedTitleMergeInput,
+        EntryBibliographicSnapshot, EntryStateSnapshot, FeedTitleMergeInput, FeedTitleMergeOutcome,
         GeneratorMergeSnapshot, MAX_SYNC_BOARD_SNAPSHOT_ITEMS, MAX_SYNC_BOARDS,
         MAX_SYNC_GENERATORS, MAX_SYNC_INLINE_HTML_BYTES, PollTelemetrySnapshot,
-        canonicalize_comparison_ordering, compute_merged_entry_title, extract_entry_edited_hlc,
+        ResolvedConsumptionLogId, canonicalize_comparison_ordering, extract_entry_edited_hlc,
         is_editable_ident_scheme, is_entry_user_edited, is_pure_inbox_record,
         is_reserved_sync_ident_scheme, merge_entry_metadata_json,
-        merge_entry_state_for_duplicate_fold, normalize_incoming_entry_state, pick_richer_text,
-        resolve_edit_merge_authority, resolve_incoming_consumption_log_id,
-        resolve_merged_board_item_state, resolve_merged_collection_entry,
-        resolve_merged_entry_fields, resolve_merged_entry_state, resolve_merged_feed_source_title,
-        resolve_merged_poll_telemetry, resolve_winning_generator_state,
-        rewrite_ordering_after_merge, should_incoming_win_hlc, stamp_entry_edited_hlc,
-        tombstone_beats_record,
+        merge_entry_state_for_duplicate_fold, normalize_incoming_board_item_state,
+        normalize_incoming_entry_state, pick_richer_text, resolve_edit_merge_authority,
+        resolve_incoming_consumption_log_id, resolve_merged_board_item_state,
+        resolve_merged_collection_entry, resolve_merged_entry_fields, resolve_merged_entry_state,
+        resolve_merged_feed_source_title, resolve_merged_poll_telemetry,
+        resolve_winning_generator_state, rewrite_ordering_after_merge, should_incoming_win_hlc,
+        stamp_entry_edited_hlc, tombstone_beats_record,
     },
     domain::{EntryKind, InboxState},
     hlc::{
@@ -28,34 +28,17 @@ use roche_core::{
     },
     hrw::{
         DEFAULT_ONLINE_PEER_WEIGHT, FeedPollState, NetworkTier, PeerNode,
-        compute_throughput_weight, effective_peer_weight, feed_phase_offset_secs,
-        is_feed_due_or_rescue_for_peer, next_scheduled_poll_epoch_secs,
-        normalize_consecutive_failures, select_feed_poller, should_peer_poll_feed,
-        target_poll_interval_secs, update_throughput_ewma,
+        compute_throughput_weight, is_feed_due_or_rescue_for_peer, normalize_consecutive_failures,
+        should_peer_poll_feed, update_throughput_ewma,
     },
     identity::canonicalize_and_digest_memberships as core_canonicalize_and_digest_memberships,
     url_guard::{MAX_SYNC_URL_LEN, parse_public_url},
 };
 
-use crate::identity::FfiMembershipPair;
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiHlcTimestamp {
-    pub wall_ms: i64,
-    pub counter: u16,
-    pub node_id: String,
-}
-
-impl From<HlcTimestamp> for FfiHlcTimestamp {
-    fn from(ts: HlcTimestamp) -> Self {
-        Self { wall_ms: ts.wall_ms, counter: ts.counter, node_id: ts.node_id }
-    }
-}
-
-impl From<FfiHlcTimestamp> for HlcTimestamp {
-    fn from(ts: FfiHlcTimestamp) -> Self {
-        Self::new(ts.wall_ms, ts.counter, ts.node_id)
-    }
+pub struct FfiMembershipPair {
+    pub collection_id: String,
+    pub entry_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -124,23 +107,6 @@ pub struct FfiEntryStateSnapshot {
     pub hlc: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiEditMergeAuthority {
-    IncomingEdit,
-    ExistingEdit,
-    Unedited,
-}
-
-impl From<EditMergeAuthority> for FfiEditMergeAuthority {
-    fn from(authority: EditMergeAuthority) -> Self {
-        match authority {
-            EditMergeAuthority::IncomingEdit => Self::IncomingEdit,
-            EditMergeAuthority::ExistingEdit => Self::ExistingEdit,
-            EditMergeAuthority::Unedited => Self::Unedited,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiEntryBibliographicSnapshot {
     pub kind: String,
@@ -157,7 +123,7 @@ pub struct FfiEntryBibliographicSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiMergedEntryFields {
-    pub authority: FfiEditMergeAuthority,
+    pub authority: EditMergeAuthority,
     pub kind: String,
     pub title: String,
     pub creators: Vec<String>,
@@ -179,35 +145,6 @@ pub struct FfiPollTelemetrySnapshot {
     pub last_error: Option<String>,
     pub last_error_by: Option<String>,
     pub consecutive_failures: i32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiFeedTitleMergeInput {
-    pub existing_feed_title: Option<String>,
-    pub existing_entry_title: Option<String>,
-    pub existing_feed_url: String,
-    pub incoming_feed_title: Option<String>,
-    pub incoming_entry_title: Option<String>,
-    pub incoming_feed_url: String,
-    pub target_feed_url: String,
-    pub config_wins: bool,
-    pub url_changed: bool,
-    pub deferred_url_collision: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiFeedTitleMergeOutcome {
-    pub feed_title: Option<String>,
-    pub title: String,
-    pub needs_heal_hlc_bump: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiResolvedConsumptionLogId {
-    pub log_id: String,
-    pub auto_log_id: String,
-    pub is_auto_log: bool,
-    pub tombstone_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -270,60 +207,21 @@ fn parse_rfc3339_utc_opt(raw: Option<&str>) -> Option<DateTime<Utc>> {
     raw.and_then(parse_rfc3339_utc)
 }
 
-fn clamp_timestamp_iso(raw_iso: &str, now_ms: i64) -> Option<String> {
-    let clean = raw_iso.trim();
-    if clean.is_empty() {
-        return None;
+fn parse_published_at_utc(raw: Option<&str>) -> Option<DateTime<Utc>> {
+    let clean = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    if let Some(dt) = parse_rfc3339_utc(clean) {
+        return Some(dt);
     }
-    let Ok(parsed) = DateTime::parse_from_rfc3339(clean) else {
-        return Some(clean.to_owned());
-    };
-    let parsed_utc = parsed.with_timezone(&Utc);
-    let now = epoch_millis_to_utc(now_ms);
-    let clamped = clamp_incoming_timestamp(parsed_utc, now);
-    if clamped == parsed_utc {
-        Some(clean.to_owned())
-    } else {
-        Some(clamped.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    if clean.len() == 10
+        && let Ok(date) = NaiveDate::parse_from_str(clean, "%Y-%m-%d")
+    {
+        return date.and_hms_opt(0, 0, 0).map(|naive| naive.and_utc());
     }
+    None
 }
 
-fn format_preserving_iso(
-    chosen: DateTime<Utc>,
-    candidates: &[(Option<DateTime<Utc>>, Option<&str>)],
-) -> String {
-    for &(parsed, raw) in candidates {
-        if parsed == Some(chosen)
-            && let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty())
-        {
-            return trimmed.to_owned();
-        }
-    }
-    chosen.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
-fn merge_max_iso_opt(
-    ex_parsed: Option<DateTime<Utc>>,
-    ex_raw: Option<&str>,
-    inc_parsed: Option<DateTime<Utc>>,
-    inc_raw: Option<&str>,
-    merged_core: Option<DateTime<Utc>>,
-    now_ms: i64,
-) -> Option<String> {
-    let ex_clean = ex_raw.map(str::trim).filter(|s| !s.is_empty());
-    let inc_clamped = inc_raw.and_then(|s| clamp_timestamp_iso(s, now_ms));
-    match (ex_parsed, inc_parsed) {
-        (Some(_), Some(_)) => merged_core
-            .map(|dt| format_preserving_iso(dt, &[(ex_parsed, ex_raw), (inc_parsed, inc_raw)])),
-        (Some(_), None) => ex_clean.map(str::to_owned),
-        (None, Some(_)) => inc_clamped,
-        (None, None) => match (ex_clean, inc_clamped) {
-            (Some(a), Some(b)) => Some(if a >= b.as_str() { a.to_owned() } else { b }),
-            (Some(a), None) => Some(a.to_owned()),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        },
-    }
+fn format_rfc3339_utc(dt: DateTime<Utc>) -> String {
+    dt.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
 
 const fn ordering_to_i32(ord: Ordering) -> i32 {
@@ -331,6 +229,109 @@ const fn ordering_to_i32(ord: Ordering) -> i32 {
         Ordering::Less => -1,
         Ordering::Equal => 0,
         Ordering::Greater => 1,
+    }
+}
+
+fn to_core_board_item_snapshot(snap: FfiBoardItemStateSnapshot) -> BoardItemStateSnapshot {
+    BoardItemStateSnapshot {
+        seen_at: parse_rfc3339_utc_opt(snap.seen_at.as_deref()),
+        dismissed_at: parse_rfc3339_utc_opt(snap.dismissed_at.as_deref()),
+        last_seen_in_snapshot_at: parse_rfc3339_utc(&snap.last_seen_in_snapshot_at)
+            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+        updated_at: parse_rfc3339_utc(&snap.updated_at).unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+        hlc: snap.hlc,
+    }
+}
+
+fn from_core_board_item_snapshot(snap: BoardItemStateSnapshot) -> FfiBoardItemStateSnapshot {
+    FfiBoardItemStateSnapshot {
+        seen_at: snap.seen_at.map(format_rfc3339_utc),
+        dismissed_at: snap.dismissed_at.map(format_rfc3339_utc),
+        last_seen_in_snapshot_at: format_rfc3339_utc(snap.last_seen_in_snapshot_at),
+        updated_at: format_rfc3339_utc(snap.updated_at),
+        hlc: snap.hlc,
+    }
+}
+
+fn to_core_entry_state(snap: FfiEntryStateSnapshot, fallback: InboxState) -> EntryStateSnapshot {
+    EntryStateSnapshot {
+        inbox_state: InboxState::parse_or(Some(&snap.inbox_state), fallback),
+        read_at: parse_rfc3339_utc_opt(snap.read_at.as_deref()),
+        progress: snap.progress,
+        interaction_updated_at: parse_rfc3339_utc_opt(snap.interaction_updated_at.as_deref()),
+        hlc: snap.hlc,
+    }
+}
+
+fn from_core_entry_state(snap: EntryStateSnapshot) -> FfiEntryStateSnapshot {
+    FfiEntryStateSnapshot {
+        inbox_state: snap.inbox_state.as_str().to_owned(),
+        read_at: snap.read_at.map(format_rfc3339_utc),
+        progress: snap.progress,
+        interaction_updated_at: snap.interaction_updated_at.map(format_rfc3339_utc),
+        hlc: snap.hlc,
+    }
+}
+
+fn to_core_entry_bibliographic(snap: FfiEntryBibliographicSnapshot) -> EntryBibliographicSnapshot {
+    EntryBibliographicSnapshot {
+        kind: EntryKind::parse_flexible(&snap.kind).unwrap_or(EntryKind::Article),
+        title: snap.title,
+        creators: snap.creators,
+        url: snap.url,
+        published_at: parse_published_at_utc(snap.published_at.as_deref()),
+        release_year: snap.release_year,
+        summary: snap.summary,
+        thumbnail_url: snap.thumbnail_url,
+        edited_hlc: snap.edited_hlc,
+        hlc: snap.hlc,
+    }
+}
+
+fn to_core_poll_telemetry(snap: FfiPollTelemetrySnapshot) -> PollTelemetrySnapshot {
+    PollTelemetrySnapshot {
+        last_polled_at: parse_rfc3339_utc_opt(snap.last_polled_at.as_deref()),
+        last_polled_by: snap.last_polled_by,
+        last_error: snap.last_error,
+        last_error_by: snap.last_error_by,
+        consecutive_failures: i64::from(snap.consecutive_failures),
+    }
+}
+
+fn from_core_poll_telemetry(snap: PollTelemetrySnapshot) -> FfiPollTelemetrySnapshot {
+    FfiPollTelemetrySnapshot {
+        last_polled_at: snap.last_polled_at.map(format_rfc3339_utc),
+        last_polled_by: snap.last_polled_by,
+        last_error: snap.last_error,
+        last_error_by: snap.last_error_by,
+        consecutive_failures: i32::try_from(
+            snap.consecutive_failures.clamp(0, i64::from(i32::MAX)),
+        )
+        .unwrap_or(0),
+    }
+}
+
+fn to_core_generator(
+    snap: FfiGeneratorMergeSnapshot,
+    fallback_now: DateTime<Utc>,
+) -> GeneratorMergeSnapshot {
+    GeneratorMergeSnapshot {
+        enabled: snap.enabled,
+        current_entry_id: snap.current_entry_id,
+        drawn_at: parse_rfc3339_utc_opt(snap.drawn_at.as_deref()),
+        updated_at: parse_rfc3339_utc(&snap.updated_at).unwrap_or(fallback_now),
+        hlc: snap.hlc,
+    }
+}
+
+fn to_core_collection_entry(
+    snap: FfiCollectionEntryMergeSnapshot,
+    fallback_now: DateTime<Utc>,
+) -> CollectionEntryMergeSnapshot {
+    CollectionEntryMergeSnapshot {
+        position: snap.position,
+        added_at: parse_rfc3339_utc(&snap.added_at).unwrap_or(fallback_now),
+        hlc: snap.hlc,
     }
 }
 
@@ -344,29 +345,27 @@ pub fn hlc_sanitize_node_id(raw: String) -> String {
 
 #[uniffi::export]
 #[must_use]
-pub fn hlc_create(wall_ms: i64, counter: i32, raw_node_id: String) -> FfiHlcTimestamp {
+pub fn hlc_create(wall_ms: i64, counter: i32, raw_node_id: String) -> HlcTimestamp {
     let clamped_counter = u16::try_from(counter.clamp(0, i32::from(u16::MAX))).unwrap_or(0);
-    HlcTimestamp::new(wall_ms, clamped_counter, raw_node_id).into()
+    HlcTimestamp::new(wall_ms, clamped_counter, raw_node_id)
 }
 
 #[uniffi::export]
 #[must_use]
-pub fn hlc_parse(raw: Option<String>) -> Option<FfiHlcTimestamp> {
-    raw.as_deref().and_then(HlcTimestamp::parse).map(FfiHlcTimestamp::from)
+pub fn hlc_parse(raw: Option<String>) -> Option<HlcTimestamp> {
+    raw.as_deref().and_then(HlcTimestamp::parse)
 }
 
 #[uniffi::export]
 #[must_use]
-pub fn hlc_encode(ts: FfiHlcTimestamp) -> String {
-    HlcTimestamp { wall_ms: ts.wall_ms, counter: ts.counter, node_id: ts.node_id }.encode()
+pub fn hlc_encode(ts: HlcTimestamp) -> String {
+    ts.encode()
 }
 
 #[uniffi::export]
 #[must_use]
-pub fn hlc_compare_timestamps(a: FfiHlcTimestamp, b: FfiHlcTimestamp) -> i32 {
-    let ca = HlcTimestamp { wall_ms: a.wall_ms, counter: a.counter, node_id: a.node_id };
-    let cb = HlcTimestamp { wall_ms: b.wall_ms, counter: b.counter, node_id: b.node_id };
-    ordering_to_i32(ca.cmp(&cb))
+pub fn hlc_compare_timestamps(a: HlcTimestamp, b: HlcTimestamp) -> i32 {
+    ordering_to_i32(a.cmp(&b))
 }
 
 #[uniffi::export]
@@ -385,34 +384,21 @@ pub fn hlc_max(a: Option<String>, b: Option<String>) -> String {
 
 #[uniffi::export]
 #[must_use]
-pub fn hlc_tick(last: Option<FfiHlcTimestamp>, node_id: String, now_ms: i64) -> FfiHlcTimestamp {
-    let mut clock = HlcClock::from_parts(node_id, last.map(HlcTimestamp::from));
-    clock.tick(now_ms).into()
+pub fn hlc_tick(last: Option<HlcTimestamp>, node_id: String, now_ms: i64) -> HlcTimestamp {
+    let mut clock = HlcClock::from_parts(node_id, last);
+    clock.tick(now_ms)
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn hlc_witness(
-    last: Option<FfiHlcTimestamp>,
+    last: Option<HlcTimestamp>,
     node_id: String,
-    remote: FfiHlcTimestamp,
+    remote: HlcTimestamp,
     now_ms: i64,
-) -> FfiHlcTimestamp {
-    let mut clock = HlcClock::from_parts(node_id, last.map(HlcTimestamp::from));
-    let remote_ts = HlcTimestamp::from(remote);
-    clock.witness(&remote_ts, now_ms).into()
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn hlc_witness_str(
-    last: Option<FfiHlcTimestamp>,
-    node_id: String,
-    remote_raw: Option<String>,
-    now_ms: i64,
-) -> FfiHlcTimestamp {
-    let mut clock = HlcClock::from_parts(node_id, last.map(HlcTimestamp::from));
-    clock.witness_str(remote_raw.as_deref().unwrap_or(""), now_ms).into()
+) -> HlcTimestamp {
+    let mut clock = HlcClock::from_parts(node_id, last);
+    clock.witness(&remote, now_ms)
 }
 
 #[uniffi::export]
@@ -429,25 +415,11 @@ pub fn hlc_resolve_or_synthesize(
 #[uniffi::export]
 #[must_use]
 pub fn hlc_clamp_incoming_timestamp_iso(raw_iso: Option<String>, now_ms: i64) -> Option<String> {
-    raw_iso.and_then(|iso| clamp_timestamp_iso(&iso, now_ms))
-}
-
-fn clamp_upper_timestamp_iso(raw_iso: &str, now_ms: i64) -> Option<String> {
-    let clean = raw_iso.trim();
-    if clean.is_empty() {
-        return None;
-    }
-    let Ok(parsed) = DateTime::parse_from_rfc3339(clean) else {
+    let clean = raw_iso.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let Some(parsed_utc) = parse_rfc3339_utc(clean) else {
         return Some(clean.to_owned());
     };
-    let parsed_utc = parsed.with_timezone(&Utc);
-    let now = epoch_millis_to_utc(now_ms);
-    let clamped = clamp_incoming_upper_timestamp(parsed_utc, now);
-    if clamped == parsed_utc {
-        Some(clean.to_owned())
-    } else {
-        Some(clamped.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-    }
+    Some(format_rfc3339_utc(clamp_incoming_timestamp(parsed_utc, epoch_millis_to_utc(now_ms))))
 }
 
 #[uniffi::export]
@@ -456,7 +428,14 @@ pub fn hlc_clamp_incoming_upper_timestamp_iso(
     raw_iso: Option<String>,
     now_ms: i64,
 ) -> Option<String> {
-    raw_iso.and_then(|iso| clamp_upper_timestamp_iso(&iso, now_ms))
+    let clean = raw_iso.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let Some(parsed_utc) = parse_rfc3339_utc(clean) else {
+        return Some(clean.to_owned());
+    };
+    Some(format_rfc3339_utc(clamp_incoming_upper_timestamp(
+        parsed_utc,
+        epoch_millis_to_utc(now_ms),
+    )))
 }
 
 // --- HRW Peer Consensus & Cooperative Polling ---
@@ -470,34 +449,6 @@ pub fn hrw_normalize_consecutive_failures(
     let norm =
         normalize_consecutive_failures(last_error.as_deref(), i64::from(consecutive_failures));
     i32::try_from(norm).unwrap_or(0)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn hrw_feed_phase_offset_secs(feed_url: String, poll_interval_mins: i32) -> i64 {
-    feed_phase_offset_secs(&feed_url, i64::from(poll_interval_mins))
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn hrw_target_poll_interval_secs(poll_interval_mins: i32, consecutive_failures: i32) -> i64 {
-    target_poll_interval_secs(i64::from(poll_interval_mins), i64::from(consecutive_failures))
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn hrw_next_scheduled_poll_epoch_secs(
-    feed_url: String,
-    poll_interval_mins: i32,
-    last_polled_epoch_secs: i64,
-    consecutive_failures: i32,
-) -> i64 {
-    next_scheduled_poll_epoch_secs(
-        &feed_url,
-        i64::from(poll_interval_mins),
-        last_polled_epoch_secs,
-        i64::from(consecutive_failures),
-    )
 }
 
 #[uniffi::export]
@@ -519,53 +470,6 @@ pub fn hrw_compute_throughput_weight(
 #[must_use]
 pub fn hrw_update_throughput_ewma(current_weight: f64, sample_weight: f64) -> f64 {
     update_throughput_ewma(current_weight, sample_weight)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn hrw_effective_peer_weight(
-    peer: FfiPeerNode,
-    last_polled_by: Option<String>,
-    last_error: Option<String>,
-    last_error_by: Option<String>,
-) -> f64 {
-    let node = peer.into_peer_node(DateTime::<Utc>::UNIX_EPOCH);
-    effective_peer_weight(
-        &node,
-        last_polled_by.as_deref(),
-        last_error.as_deref(),
-        last_error_by.as_deref(),
-    )
-}
-
-#[uniffi::export]
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn hrw_select_feed_poller(
-    active_peers: Vec<FfiPeerNode>,
-    feed_url: String,
-    poll_interval_mins: i32,
-    now_epoch_secs: i64,
-    last_polled_by: Option<String>,
-    last_error: Option<String>,
-    last_error_by: Option<String>,
-    local_boost_peer_id: Option<String>,
-    local_boost_factor: f64,
-) -> Option<String> {
-    let now = epoch_secs_to_utc(now_epoch_secs);
-    let nodes: Vec<PeerNode> = active_peers.into_iter().map(|p| p.into_peer_node(now)).collect();
-    let boost = local_boost_peer_id.as_deref().map(|id| (id, local_boost_factor));
-    select_feed_poller(
-        &nodes,
-        &feed_url,
-        i64::from(poll_interval_mins),
-        now,
-        last_polled_by.as_deref(),
-        last_error.as_deref(),
-        last_error_by.as_deref(),
-        boost,
-    )
-    .map(str::to_owned)
 }
 
 #[uniffi::export]
@@ -608,19 +512,7 @@ pub fn crdt_should_incoming_win_hlc(
 #[must_use]
 pub fn crdt_normalize_inbox_state(raw: Option<String>, fallback: String) -> String {
     let fb = InboxState::parse_or(Some(&fallback), InboxState::None);
-    let clean = raw.as_deref().map(str::trim).map(str::to_ascii_lowercase);
-    match clean.as_deref() {
-        Some("dismissed") => InboxState::Dismissed.as_str().to_owned(),
-        Some("unread") => InboxState::Unread.as_str().to_owned(),
-        Some("none") => InboxState::None.as_str().to_owned(),
-        _ => {
-            if matches!(fallback.as_str(), "dismissed" | "unread" | "none") {
-                fb.as_str().to_owned()
-            } else {
-                fallback
-            }
-        }
-    }
+    InboxState::parse_or(raw.as_deref(), fb).as_str().to_owned()
 }
 
 #[uniffi::export]
@@ -639,36 +531,6 @@ pub fn crdt_rewrite_ordering_after_merge(
     rewrite_ordering_after_merge(&ordering, &duplicate_id, &canonical_id)
 }
 
-struct ParsedBoardItemTimestamps {
-    seen: Option<DateTime<Utc>>,
-    dismissed: Option<DateTime<Utc>>,
-    last_seen_in_snapshot: Option<DateTime<Utc>>,
-    updated: Option<DateTime<Utc>>,
-}
-
-impl ParsedBoardItemTimestamps {
-    fn parse(snap: &FfiBoardItemStateSnapshot) -> Self {
-        Self {
-            seen: parse_rfc3339_utc_opt(snap.seen_at.as_deref()),
-            dismissed: parse_rfc3339_utc_opt(snap.dismissed_at.as_deref()),
-            last_seen_in_snapshot: parse_rfc3339_utc(&snap.last_seen_in_snapshot_at),
-            updated: parse_rfc3339_utc(&snap.updated_at),
-        }
-    }
-
-    fn to_core_snapshot(&self, hlc: &str) -> BoardItemStateSnapshot {
-        BoardItemStateSnapshot {
-            seen_at: self.seen,
-            dismissed_at: self.dismissed,
-            last_seen_in_snapshot_at: self
-                .last_seen_in_snapshot
-                .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
-            updated_at: self.updated.unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
-            hlc: hlc.to_owned(),
-        }
-    }
-}
-
 #[uniffi::export]
 #[must_use]
 pub fn crdt_resolve_merged_board_item_state(
@@ -676,88 +538,13 @@ pub fn crdt_resolve_merged_board_item_state(
     incoming: FfiBoardItemStateSnapshot,
     now_ms: i64,
 ) -> FfiBoardItemStateSnapshot {
-    let inc_seen_clamped = incoming.seen_at.as_deref().and_then(|s| clamp_timestamp_iso(s, now_ms));
-    let inc_dismissed_clamped =
-        incoming.dismissed_at.as_deref().and_then(|s| clamp_timestamp_iso(s, now_ms));
-    let inc_last_seen_clamped = clamp_timestamp_iso(&incoming.last_seen_in_snapshot_at, now_ms)
-        .unwrap_or_else(|| incoming.last_seen_in_snapshot_at.clone());
-    let inc_updated_clamped = clamp_timestamp_iso(&incoming.updated_at, now_ms)
-        .unwrap_or_else(|| incoming.updated_at.clone());
-
-    let Some(ex) = existing else {
-        return FfiBoardItemStateSnapshot {
-            seen_at: inc_seen_clamped,
-            dismissed_at: inc_dismissed_clamped,
-            last_seen_in_snapshot_at: inc_last_seen_clamped,
-            updated_at: inc_updated_clamped,
-            hlc: incoming.hlc,
-        };
-    };
-
     let now = epoch_millis_to_utc(now_ms);
-    let ex_ts = ParsedBoardItemTimestamps::parse(&ex);
-    let inc_ts = ParsedBoardItemTimestamps::parse(&incoming);
-    let merged = resolve_merged_board_item_state(
-        &ex_ts.to_core_snapshot(&ex.hlc),
-        &inc_ts.to_core_snapshot(&incoming.hlc),
-        now,
+    let inc_core = to_core_board_item_snapshot(incoming);
+    let merged = existing.map_or_else(
+        || normalize_incoming_board_item_state(&inc_core, now),
+        |ex| resolve_merged_board_item_state(&to_core_board_item_snapshot(ex), &inc_core, now),
     );
-
-    let last_seen_in_snapshot_at = merge_max_iso_opt(
-        ex_ts.last_seen_in_snapshot,
-        Some(ex.last_seen_in_snapshot_at.as_str()),
-        inc_ts.last_seen_in_snapshot,
-        Some(incoming.last_seen_in_snapshot_at.as_str()),
-        Some(merged.last_seen_in_snapshot_at),
-        now_ms,
-    )
-    .unwrap_or(inc_last_seen_clamped);
-
-    match compare_hlc(incoming.hlc.as_str(), ex.hlc.as_str()) {
-        Ordering::Greater => FfiBoardItemStateSnapshot {
-            seen_at: inc_seen_clamped,
-            dismissed_at: inc_dismissed_clamped,
-            last_seen_in_snapshot_at,
-            updated_at: inc_updated_clamped,
-            hlc: merged.hlc,
-        },
-        Ordering::Equal => FfiBoardItemStateSnapshot {
-            seen_at: merge_max_iso_opt(
-                ex_ts.seen,
-                ex.seen_at.as_deref(),
-                inc_ts.seen,
-                incoming.seen_at.as_deref(),
-                merged.seen_at,
-                now_ms,
-            ),
-            dismissed_at: merge_max_iso_opt(
-                ex_ts.dismissed,
-                ex.dismissed_at.as_deref(),
-                inc_ts.dismissed,
-                incoming.dismissed_at.as_deref(),
-                merged.dismissed_at,
-                now_ms,
-            ),
-            last_seen_in_snapshot_at,
-            updated_at: merge_max_iso_opt(
-                ex_ts.updated,
-                Some(ex.updated_at.as_str()),
-                inc_ts.updated,
-                Some(incoming.updated_at.as_str()),
-                Some(merged.updated_at),
-                now_ms,
-            )
-            .unwrap_or(inc_updated_clamped),
-            hlc: merged.hlc,
-        },
-        Ordering::Less => FfiBoardItemStateSnapshot {
-            seen_at: ex.seen_at,
-            dismissed_at: ex.dismissed_at,
-            last_seen_in_snapshot_at,
-            updated_at: ex.updated_at,
-            hlc: merged.hlc,
-        },
-    }
+    from_core_board_item_snapshot(merged)
 }
 
 #[uniffi::export]
@@ -768,76 +555,12 @@ pub fn crdt_resolve_merged_entry_state(
     now_ms: i64,
 ) -> FfiEntryStateSnapshot {
     let now = epoch_millis_to_utc(now_ms);
-    let inc_read = parse_rfc3339_utc_opt(incoming.read_at.as_deref());
-    let inc_inter = parse_rfc3339_utc_opt(incoming.interaction_updated_at.as_deref());
-    let inc_snap = EntryStateSnapshot {
-        inbox_state: InboxState::parse_or(Some(&incoming.inbox_state), InboxState::Unread),
-        read_at: inc_read,
-        progress: incoming.progress,
-        interaction_updated_at: inc_inter,
-        hlc: incoming.hlc,
-    };
-
-    let Some(ex) = existing else {
-        let normalized = normalize_incoming_entry_state(&inc_snap, now);
-        return FfiEntryStateSnapshot {
-            inbox_state: normalized.inbox_state.as_str().to_owned(),
-            read_at: normalized.read_at.map(|dt| {
-                format_preserving_iso(
-                    dt,
-                    &[
-                        (inc_read, incoming.read_at.as_deref()),
-                        (inc_inter, incoming.interaction_updated_at.as_deref()),
-                    ],
-                )
-            }),
-            progress: normalized.progress,
-            interaction_updated_at: normalized.interaction_updated_at.map(|dt| {
-                format_preserving_iso(
-                    dt,
-                    &[(inc_inter, incoming.interaction_updated_at.as_deref())],
-                )
-            }),
-            hlc: normalized.hlc,
-        };
-    };
-
-    let ex_read = parse_rfc3339_utc_opt(ex.read_at.as_deref());
-    let ex_inter = parse_rfc3339_utc_opt(ex.interaction_updated_at.as_deref());
-    let ex_snap = EntryStateSnapshot {
-        inbox_state: InboxState::parse_or(Some(&ex.inbox_state), InboxState::None),
-        read_at: ex_read,
-        progress: ex.progress,
-        interaction_updated_at: ex_inter,
-        hlc: ex.hlc,
-    };
-    let merged = resolve_merged_entry_state(&ex_snap, &inc_snap, now);
-
-    FfiEntryStateSnapshot {
-        inbox_state: merged.inbox_state.as_str().to_owned(),
-        read_at: merged.read_at.map(|dt| {
-            format_preserving_iso(
-                dt,
-                &[
-                    (ex_read, ex.read_at.as_deref()),
-                    (inc_read, incoming.read_at.as_deref()),
-                    (ex_inter, ex.interaction_updated_at.as_deref()),
-                    (inc_inter, incoming.interaction_updated_at.as_deref()),
-                ],
-            )
-        }),
-        progress: merged.progress,
-        interaction_updated_at: merged.interaction_updated_at.map(|dt| {
-            format_preserving_iso(
-                dt,
-                &[
-                    (ex_inter, ex.interaction_updated_at.as_deref()),
-                    (inc_inter, incoming.interaction_updated_at.as_deref()),
-                ],
-            )
-        }),
-        hlc: merged.hlc,
-    }
+    let inc_snap = to_core_entry_state(incoming, InboxState::Unread);
+    let merged = existing.map_or_else(
+        || normalize_incoming_entry_state(&inc_snap, now),
+        |ex| resolve_merged_entry_state(&to_core_entry_state(ex, InboxState::None), &inc_snap, now),
+    );
+    from_core_entry_state(merged)
 }
 
 #[uniffi::export]
@@ -846,66 +569,20 @@ pub fn crdt_merge_entry_state_for_duplicate_fold(
     canonical: Option<FfiEntryStateSnapshot>,
     duplicate: FfiEntryStateSnapshot,
 ) -> FfiEntryStateSnapshot {
-    let dup_read = parse_rfc3339_utc_opt(duplicate.read_at.as_deref());
-    let dup_inter = parse_rfc3339_utc_opt(duplicate.interaction_updated_at.as_deref());
-    let dup_snap = EntryStateSnapshot {
-        inbox_state: InboxState::parse_or(Some(&duplicate.inbox_state), InboxState::None),
-        read_at: dup_read,
-        progress: duplicate.progress,
-        interaction_updated_at: dup_inter,
-        hlc: duplicate.hlc.clone(),
-    };
-    let canon_parsed = canonical.as_ref().map(|c| {
-        (
-            c,
-            parse_rfc3339_utc_opt(c.read_at.as_deref()),
-            parse_rfc3339_utc_opt(c.interaction_updated_at.as_deref()),
-        )
-    });
-    let canon_snap = canon_parsed.as_ref().map(|(c, r, i)| EntryStateSnapshot {
-        inbox_state: InboxState::parse_or(Some(&c.inbox_state), InboxState::None),
-        read_at: *r,
-        progress: c.progress,
-        interaction_updated_at: *i,
-        hlc: c.hlc.clone(),
-    });
-    let (inbox_state, read_at, progress, inter) =
+    let merged_hlc = canonical
+        .as_ref()
+        .map_or_else(|| duplicate.hlc.clone(), |c| max_hlc(&c.hlc, &duplicate.hlc).to_owned());
+    let canon_snap = canonical.map(|c| to_core_entry_state(c, InboxState::None));
+    let dup_snap = to_core_entry_state(duplicate, InboxState::None);
+    let (inbox_state, read_at, progress, interaction_updated_at) =
         merge_entry_state_for_duplicate_fold(canon_snap.as_ref(), &dup_snap);
-
-    let (canon_read_opt, canon_read_raw, canon_inter_opt, canon_inter_raw, merged_hlc) =
-        canon_parsed.map_or_else(
-            || (None, None, None, None, duplicate.hlc.clone()),
-            |(c, r, i)| {
-                (
-                    r,
-                    c.read_at.as_deref(),
-                    i,
-                    c.interaction_updated_at.as_deref(),
-                    max_hlc(&c.hlc, &duplicate.hlc).to_owned(),
-                )
-            },
-        );
-
-    FfiEntryStateSnapshot {
-        inbox_state: inbox_state.as_str().to_owned(),
-        read_at: read_at.map(|dt| {
-            format_preserving_iso(
-                dt,
-                &[(canon_read_opt, canon_read_raw), (dup_read, duplicate.read_at.as_deref())],
-            )
-        }),
+    from_core_entry_state(EntryStateSnapshot {
+        inbox_state,
+        read_at,
         progress,
-        interaction_updated_at: inter.map(|dt| {
-            format_preserving_iso(
-                dt,
-                &[
-                    (canon_inter_opt, canon_inter_raw),
-                    (dup_inter, duplicate.interaction_updated_at.as_deref()),
-                ],
-            )
-        }),
+        interaction_updated_at,
         hlc: merged_hlc,
-    }
+    })
 }
 
 // --- Entry Metadata CRDT Helpers ---
@@ -950,59 +627,11 @@ pub fn metadata_merge_entry_json(
 
 #[uniffi::export]
 #[must_use]
-pub fn crdt_compute_merged_entry_title(
-    existing_title: String,
-    existing_url: Option<String>,
-    incoming_url: Option<String>,
-    target_kind: String,
-    incoming_title: String,
-    incoming_newer: bool,
-) -> String {
-    let kind = EntryKind::parse_flexible(&target_kind).unwrap_or(EntryKind::Article);
-    compute_merged_entry_title(
-        &existing_title,
-        existing_url.as_deref(),
-        incoming_url.as_deref(),
-        kind,
-        &incoming_title,
-        incoming_newer,
-    )
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn crdt_resolve_edit_merge_authority(
     existing_edited_hlc: Option<String>,
     incoming_edited_hlc: Option<String>,
-) -> FfiEditMergeAuthority {
+) -> EditMergeAuthority {
     resolve_edit_merge_authority(existing_edited_hlc.as_deref(), incoming_edited_hlc.as_deref())
-        .into()
-}
-
-fn extract_year_prefix(raw: Option<&str>) -> Option<i32> {
-    raw.and_then(|s| {
-        let bytes = s.as_bytes();
-        if bytes.len() < 4 || !bytes[..4].iter().all(u8::is_ascii_digit) {
-            return None;
-        }
-        if bytes.get(4).is_some_and(|&b| b != b'-') {
-            return None;
-        }
-        s[..4].parse::<i32>().ok().filter(|&y| (1..=9999).contains(&y))
-    })
-}
-
-fn parse_published_at_utc(raw: Option<&str>) -> Option<DateTime<Utc>> {
-    let clean = raw.map(str::trim).filter(|s| !s.is_empty())?;
-    if let Some(dt) = parse_rfc3339_utc(clean) {
-        return Some(dt);
-    }
-    if clean.len() == 10
-        && let Ok(date) = chrono::NaiveDate::parse_from_str(clean, "%Y-%m-%d")
-    {
-        return date.and_hms_opt(0, 0, 0).map(|naive| naive.and_utc());
-    }
-    None
 }
 
 #[uniffi::export]
@@ -1013,75 +642,20 @@ pub fn crdt_resolve_merged_entry_fields(
     now_ms: i64,
     local_dirty: bool,
 ) -> FfiMergedEntryFields {
-    let now = epoch_millis_to_utc(now_ms);
-    let ex_pub_raw = existing.published_at.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let inc_pub_raw = incoming.published_at.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let ex_pub_parsed = parse_published_at_utc(ex_pub_raw);
-    let inc_pub_parsed = parse_published_at_utc(inc_pub_raw);
-
-    let ex_core = EntryBibliographicSnapshot {
-        kind: EntryKind::parse_flexible(&existing.kind).unwrap_or(EntryKind::Article),
-        title: existing.title,
-        creators: existing.creators,
-        url: existing.url,
-        published_at: ex_pub_parsed,
-        release_year: existing.release_year,
-        summary: existing.summary,
-        thumbnail_url: existing.thumbnail_url,
-        edited_hlc: existing.edited_hlc,
-        hlc: existing.hlc,
-    };
-    let inc_core = EntryBibliographicSnapshot {
-        kind: EntryKind::parse_flexible(&incoming.kind).unwrap_or(EntryKind::Article),
-        title: incoming.title,
-        creators: incoming.creators,
-        url: incoming.url,
-        published_at: inc_pub_parsed,
-        release_year: incoming.release_year,
-        summary: incoming.summary,
-        thumbnail_url: incoming.thumbnail_url,
-        edited_hlc: incoming.edited_hlc,
-        hlc: incoming.hlc,
-    };
-    let merged = resolve_merged_entry_fields(&ex_core, &inc_core, now, local_dirty);
-
-    let published_at = match merged.authority {
-        EditMergeAuthority::IncomingEdit => merged.published_at.map_or_else(
-            || inc_pub_raw.map(str::to_owned),
-            |dt| Some(format_preserving_iso(dt, &[(inc_pub_parsed, inc_pub_raw)])),
-        ),
-        EditMergeAuthority::ExistingEdit => merged.published_at.map_or_else(
-            || ex_pub_raw.map(str::to_owned),
-            |dt| Some(format_preserving_iso(dt, &[(ex_pub_parsed, ex_pub_raw)])),
-        ),
-        EditMergeAuthority::Unedited => {
-            if ex_pub_raw.is_some() {
-                ex_pub_parsed.map_or_else(
-                    || ex_pub_raw.map(str::to_owned),
-                    |dt| Some(format_preserving_iso(dt, &[(ex_pub_parsed, ex_pub_raw)])),
-                )
-            } else {
-                merged.published_at.map_or_else(
-                    || inc_pub_raw.map(str::to_owned),
-                    |dt| Some(format_preserving_iso(dt, &[(inc_pub_parsed, inc_pub_raw)])),
-                )
-            }
-        }
-    };
-    let release_year = if merged.authority == EditMergeAuthority::IncomingEdit {
-        merged.release_year.or_else(|| extract_year_prefix(inc_pub_raw))
-    } else {
-        merged.release_year
-    };
-
+    let merged = resolve_merged_entry_fields(
+        &to_core_entry_bibliographic(existing),
+        &to_core_entry_bibliographic(incoming),
+        epoch_millis_to_utc(now_ms),
+        local_dirty,
+    );
     FfiMergedEntryFields {
-        authority: merged.authority.into(),
+        authority: merged.authority,
         kind: merged.kind.as_str().to_owned(),
         title: merged.title,
         creators: merged.creators,
         url: merged.url,
-        published_at,
-        release_year,
+        published_at: merged.published_at.map(format_rfc3339_utc),
+        release_year: merged.release_year,
         summary: merged.summary,
         thumbnail_url: merged.thumbnail_url,
         edited_hlc: merged.edited_hlc,
@@ -1096,27 +670,7 @@ pub fn crdt_resolve_merged_entry_fields(
 pub fn crdt_normalize_poll_telemetry(
     snapshot: FfiPollTelemetrySnapshot,
 ) -> FfiPollTelemetrySnapshot {
-    let lp_parsed = parse_rfc3339_utc_opt(snapshot.last_polled_at.as_deref());
-    let normalized = PollTelemetrySnapshot {
-        last_polled_at: lp_parsed,
-        last_polled_by: snapshot.last_polled_by,
-        last_error: snapshot.last_error,
-        last_error_by: snapshot.last_error_by,
-        consecutive_failures: i64::from(snapshot.consecutive_failures),
-    }
-    .normalized();
-    let last_polled_at = normalized
-        .last_polled_at
-        .map(|dt| format_preserving_iso(dt, &[(lp_parsed, snapshot.last_polled_at.as_deref())]));
-    let consecutive_failures =
-        i32::try_from(normalized.consecutive_failures.clamp(0, i64::from(i32::MAX))).unwrap_or(0);
-    FfiPollTelemetrySnapshot {
-        last_polled_at,
-        last_polled_by: normalized.last_polled_by,
-        last_error: normalized.last_error,
-        last_error_by: normalized.last_error_by,
-        consecutive_failures,
-    }
+    from_core_poll_telemetry(to_core_poll_telemetry(snapshot).normalized())
 }
 
 #[uniffi::export]
@@ -1129,73 +683,20 @@ pub fn crdt_resolve_merged_poll_telemetry(
     url_changed: bool,
     unarchived: bool,
 ) -> FfiPollTelemetrySnapshot {
-    let now = epoch_millis_to_utc(now_ms);
-    let ex_lp = parse_rfc3339_utc_opt(existing.last_polled_at.as_deref());
-    let inc_lp = parse_rfc3339_utc_opt(incoming.last_polled_at.as_deref());
-    let ex_core = PollTelemetrySnapshot {
-        last_polled_at: ex_lp,
-        last_polled_by: existing.last_polled_by,
-        last_error: existing.last_error,
-        last_error_by: existing.last_error_by,
-        consecutive_failures: i64::from(existing.consecutive_failures),
-    };
-    let inc_core = PollTelemetrySnapshot {
-        last_polled_at: inc_lp,
-        last_polled_by: incoming.last_polled_by,
-        last_error: incoming.last_error,
-        last_error_by: incoming.last_error_by,
-        consecutive_failures: i64::from(incoming.consecutive_failures),
-    };
-    let merged = resolve_merged_poll_telemetry(
-        &ex_core,
-        &inc_core,
-        now,
+    from_core_poll_telemetry(resolve_merged_poll_telemetry(
+        &to_core_poll_telemetry(existing),
+        &to_core_poll_telemetry(incoming),
+        epoch_millis_to_utc(now_ms),
         config_wins,
         url_changed,
         unarchived,
-    );
-    let last_polled_at = merged.last_polled_at.map(|dt| {
-        format_preserving_iso(
-            dt,
-            &[
-                (ex_lp, existing.last_polled_at.as_deref()),
-                (inc_lp, incoming.last_polled_at.as_deref()),
-            ],
-        )
-    });
-    let consecutive_failures =
-        i32::try_from(merged.consecutive_failures.clamp(0, i64::from(i32::MAX))).unwrap_or(0);
-    FfiPollTelemetrySnapshot {
-        last_polled_at,
-        last_polled_by: merged.last_polled_by,
-        last_error: merged.last_error,
-        last_error_by: merged.last_error_by,
-        consecutive_failures,
-    }
+    ))
 }
 
 #[uniffi::export]
 #[must_use]
-pub fn crdt_resolve_merged_feed_source_title(
-    input: FfiFeedTitleMergeInput,
-) -> FfiFeedTitleMergeOutcome {
-    let out = resolve_merged_feed_source_title(&FeedTitleMergeInput {
-        existing_feed_title: input.existing_feed_title,
-        existing_entry_title: input.existing_entry_title,
-        existing_feed_url: input.existing_feed_url,
-        incoming_feed_title: input.incoming_feed_title,
-        incoming_entry_title: input.incoming_entry_title,
-        incoming_feed_url: input.incoming_feed_url,
-        target_feed_url: input.target_feed_url,
-        config_wins: input.config_wins,
-        url_changed: input.url_changed,
-        deferred_url_collision: input.deferred_url_collision,
-    });
-    FfiFeedTitleMergeOutcome {
-        feed_title: out.feed_title,
-        title: out.title,
-        needs_heal_hlc_bump: out.needs_heal_hlc_bump,
-    }
+pub fn crdt_resolve_merged_feed_source_title(input: FeedTitleMergeInput) -> FeedTitleMergeOutcome {
+    resolve_merged_feed_source_title(&input)
 }
 
 #[uniffi::export]
@@ -1206,20 +707,14 @@ pub fn crdt_resolve_incoming_consumption_log_id(
     resolved_entry_id: String,
     ts_ms: i64,
     status: String,
-) -> FfiResolvedConsumptionLogId {
-    let resolved = resolve_incoming_consumption_log_id(
+) -> ResolvedConsumptionLogId {
+    resolve_incoming_consumption_log_id(
         &raw_log_id,
         &raw_entry_id,
         &resolved_entry_id,
         ts_ms,
         &status,
-    );
-    FfiResolvedConsumptionLogId {
-        log_id: resolved.log_id,
-        auto_log_id: resolved.auto_log_id,
-        is_auto_log: resolved.is_auto_log,
-        tombstone_keys: resolved.tombstone_keys,
-    }
+    )
 }
 
 #[uniffi::export]
@@ -1230,48 +725,15 @@ pub fn crdt_resolve_winning_generator_state(
     now_ms: i64,
 ) -> FfiGeneratorMergeOutcome {
     let now = epoch_millis_to_utc(now_ms);
-    let inc_drawn = parse_rfc3339_utc_opt(incoming.drawn_at.as_deref());
-    let inc_updated = parse_rfc3339_utc(&incoming.updated_at);
-    let inc_core = GeneratorMergeSnapshot {
-        enabled: incoming.enabled,
-        current_entry_id: incoming.current_entry_id,
-        drawn_at: inc_drawn,
-        updated_at: inc_updated.unwrap_or(now),
-        hlc: incoming.hlc,
-    };
-
-    let ex_parsed = existing.as_ref().map(|ex| {
-        (ex, parse_rfc3339_utc_opt(ex.drawn_at.as_deref()), parse_rfc3339_utc(&ex.updated_at))
-    });
-    let ex_core = ex_parsed.as_ref().map(|(ex, drawn, updated)| GeneratorMergeSnapshot {
-        enabled: ex.enabled,
-        current_entry_id: ex.current_entry_id.clone(),
-        drawn_at: *drawn,
-        updated_at: updated.unwrap_or(now),
-        hlc: ex.hlc.clone(),
-    });
+    let ex_core = existing.map(|ex| to_core_generator(ex, now));
+    let inc_core = to_core_generator(incoming, now);
     let outcome = resolve_winning_generator_state(ex_core.as_ref(), &inc_core, now);
-
-    let (ex_drawn_opt, ex_drawn_raw, ex_upd_opt, ex_upd_raw) = ex_parsed
-        .map_or((None, None, None, None), |(ex, d, u)| {
-            (d, ex.drawn_at.as_deref(), u, Some(ex.updated_at.as_str()))
-        });
-    let drawn_at = outcome.state.drawn_at.map(|dt| {
-        format_preserving_iso(
-            dt,
-            &[(ex_drawn_opt, ex_drawn_raw), (inc_drawn, incoming.drawn_at.as_deref())],
-        )
-    });
-    let updated_at = format_preserving_iso(
-        outcome.state.updated_at,
-        &[(ex_upd_opt, ex_upd_raw), (inc_updated, Some(incoming.updated_at.as_str()))],
-    );
     FfiGeneratorMergeOutcome {
         state: FfiGeneratorMergeSnapshot {
             enabled: outcome.state.enabled,
             current_entry_id: outcome.state.current_entry_id,
-            drawn_at,
-            updated_at,
+            drawn_at: outcome.state.drawn_at.map(format_rfc3339_utc),
+            updated_at: format_rfc3339_utc(outcome.state.updated_at),
             hlc: outcome.state.hlc,
         },
         incoming_won: outcome.incoming_won,
@@ -1287,29 +749,13 @@ pub fn crdt_resolve_merged_collection_entry(
     now_ms: i64,
 ) -> FfiCollectionEntryMergeOutcome {
     let now = epoch_millis_to_utc(now_ms);
-    let inc_added = parse_rfc3339_utc(&incoming.added_at);
-    let inc_core = CollectionEntryMergeSnapshot {
-        position: incoming.position,
-        added_at: inc_added.unwrap_or(now),
-        hlc: incoming.hlc,
-    };
-    let ex_parsed = existing.as_ref().map(|ex| (ex, parse_rfc3339_utc(&ex.added_at)));
-    let ex_core = ex_parsed.as_ref().map(|(ex, added)| CollectionEntryMergeSnapshot {
-        position: ex.position,
-        added_at: added.unwrap_or(now),
-        hlc: ex.hlc.clone(),
-    });
+    let ex_core = existing.map(|ex| to_core_collection_entry(ex, now));
+    let inc_core = to_core_collection_entry(incoming, now);
     let outcome = resolve_merged_collection_entry(ex_core.as_ref(), &inc_core, now);
-    let (ex_added_opt, ex_added_raw) =
-        ex_parsed.map_or((None, None), |(ex, a)| (a, Some(ex.added_at.as_str())));
-    let added_at = format_preserving_iso(
-        outcome.state.added_at,
-        &[(ex_added_opt, ex_added_raw), (inc_added, Some(incoming.added_at.as_str()))],
-    );
     FfiCollectionEntryMergeOutcome {
         state: FfiCollectionEntryMergeSnapshot {
             position: outcome.state.position,
-            added_at,
+            added_at: format_rfc3339_utc(outcome.state.added_at),
             hlc: outcome.state.hlc,
         },
         changed: outcome.changed,
@@ -1422,22 +868,6 @@ mod tests {
                 last_seen_epoch_secs: None,
             },
         ];
-        assert!(
-            (hrw_effective_peer_weight(peers[0].clone(), None, None, None) - 10.0).abs() <= 1e-12
-        );
-        let winner = hrw_select_feed_poller(
-            peers.clone(),
-            s("https://example.com/rss.xml"),
-            30,
-            1_700_000_000,
-            None,
-            None,
-            None,
-            None,
-            1.0,
-        );
-        assert!(winner.is_some());
-
         let lan_source = FfiPollableSource {
             url: s("http://192.168.1.50/rss.xml"),
             poll_interval_mins: 30,
@@ -1500,7 +930,7 @@ mod tests {
         assert_eq!(
             hlc_clamp_incoming_timestamp_iso(Some(s("1960-01-01T00:00:00Z")), 1_780_315_200_000)
                 .as_deref(),
-            Some("1970-01-01T00:00:00.000Z")
+            Some("1970-01-01T00:00:00Z")
         );
         assert_eq!(hlc_clamp_incoming_timestamp_iso(Some(s("   ")), 1_780_315_200_000), None);
         assert_eq!(
@@ -1520,12 +950,12 @@ mod tests {
         );
         assert_eq!(
             hlc_clamp_incoming_timestamp_iso(Some(s(valid_iso)), i64::MIN).as_deref(),
-            Some("1970-01-01T00:00:00.000Z")
+            Some("1970-01-01T00:00:00Z")
         );
     }
 
     #[test]
-    fn ffi_iso_crdt_wrappers_preserve_original_formatting_and_fold() {
+    fn ffi_iso_crdt_wrappers_emit_canonical_utc_and_fold() {
         let now_ms = 1_781_524_800_000_i64; // 2026-06-15T12:00:00Z
         let shared = s("001780000001000-0000-server");
         let ex_board = FfiBoardItemStateSnapshot {
@@ -1564,12 +994,12 @@ mod tests {
             crdt_resolve_merged_entry_state(Some(ex_entry.clone()), inc_entry.clone(), now_ms);
         assert_eq!(merged_entry.inbox_state, "dismissed");
         assert!((merged_entry.progress - 0.8).abs() <= f64::EPSILON);
-        assert_eq!(merged_entry.read_at.as_deref(), Some("2026-06-15T11:55:00.000Z"));
+        assert_eq!(merged_entry.read_at.as_deref(), Some("2026-06-15T11:55:00Z"));
 
         let folded = crdt_merge_entry_state_for_duplicate_fold(Some(ex_entry), inc_entry);
         assert_eq!(folded.inbox_state, "dismissed");
-        assert_eq!(folded.read_at.as_deref(), Some("2026-06-15T11:50:00.000Z"));
-        assert_eq!(folded.interaction_updated_at.as_deref(), Some("2026-06-15T11:55:00.000Z"));
+        assert_eq!(folded.read_at.as_deref(), Some("2026-06-15T11:50:00Z"));
+        assert_eq!(folded.interaction_updated_at.as_deref(), Some("2026-06-15T11:55:00Z"));
 
         let iso_a = FfiEntryStateSnapshot {
             inbox_state: s("unread"),
@@ -1648,8 +1078,8 @@ mod tests {
             hlc: newer_hlc,
         };
         let fresh_bad = crdt_resolve_merged_board_item_state(None, bad_optional.clone(), now_ms);
-        assert_eq!(fresh_bad.seen_at.as_deref(), Some("not-a-date"));
-        assert_eq!(fresh_bad.dismissed_at.as_deref(), Some("also-bad"));
+        assert_eq!(fresh_bad.seen_at, None);
+        assert_eq!(fresh_bad.dismissed_at, None);
         let echo_bad =
             crdt_resolve_merged_board_item_state(Some(fresh_bad.clone()), bad_optional, now_ms);
         assert_eq!(echo_bad, fresh_bad);
@@ -1665,7 +1095,7 @@ mod tests {
     }
 
     #[test]
-    fn ffi_new_crdt_and_upper_timestamp_exports_roundtrip() {
+    fn ffi_crdt_and_upper_timestamp_exports_roundtrip() {
         let now_ms = 1_780_315_200_000_i64; // 2026-06-01T12:00:00Z
         assert_eq!(
             hlc_clamp_incoming_upper_timestamp_iso(Some(s("1920-05-01T00:00:00Z")), now_ms)
@@ -1675,28 +1105,17 @@ mod tests {
         assert_eq!(
             hlc_clamp_incoming_upper_timestamp_iso(Some(s("2099-01-01T00:00:00Z")), now_ms)
                 .as_deref(),
-            Some("2026-06-01T13:00:00.000Z")
+            Some("2026-06-01T13:00:00Z")
         );
         assert_eq!(hlc_clamp_incoming_upper_timestamp_iso(Some(s("  ")), now_ms), None);
         assert_eq!(hlc_clamp_incoming_upper_timestamp_iso(None, now_ms), None);
 
         assert_eq!(
-            crdt_compute_merged_entry_title(
-                s("subnlogn.pdf"),
-                Some(s("https://example.org/subnlogn.pdf")),
-                None,
-                s("paper"),
-                s("Fast Multiplication"),
-                false,
-            ),
-            "Fast Multiplication"
-        );
-        assert_eq!(
             crdt_resolve_edit_merge_authority(
                 Some(s("001780315200000-0001-a")),
                 Some(s("001780316000000-0000-b")),
             ),
-            FfiEditMergeAuthority::IncomingEdit
+            EditMergeAuthority::IncomingEdit
         );
 
         let merged_entry = crdt_resolve_merged_entry_fields(
@@ -1729,7 +1148,7 @@ mod tests {
         );
         assert_eq!(merged_entry.title, "Real Paper Title");
         assert_eq!(merged_entry.creators, vec![s("Alice")]);
-        assert_eq!(merged_entry.published_at.as_deref(), Some("2025-05-01"));
+        assert_eq!(merged_entry.published_at.as_deref(), Some("2025-05-01T00:00:00Z"));
         assert_eq!(
             merged_entry.thumbnail_url.as_deref(),
             Some("https://cdn.example.org/thumb.jpg")
@@ -1767,7 +1186,7 @@ mod tests {
     #[test]
     fn ffi_feed_title_log_id_generator_membership_and_scheme_exports_roundtrip() {
         let now_ms = 1_780_315_200_000_i64; // 2026-06-01T12:00:00Z
-        let title_out = crdt_resolve_merged_feed_source_title(FfiFeedTitleMergeInput {
+        let title_out = crdt_resolve_merged_feed_source_title(FeedTitleMergeInput {
             existing_feed_title: Some(s("youtube.com")),
             existing_entry_title: Some(s("youtube.com")),
             existing_feed_url: s(
@@ -1857,13 +1276,8 @@ mod tests {
     }
 
     #[test]
-    fn ffi_date_only_published_at_clamping_and_year_prefix() {
+    fn ffi_date_only_published_at_clamping_and_release_year_derivation() {
         let now_ms = 1_780_315_200_000_i64; // 2026-06-01T12:00:00Z
-        assert_eq!(extract_year_prefix(Some("2025")), Some(2025));
-        assert_eq!(extract_year_prefix(Some("2025-05-01")), Some(2025));
-        assert_eq!(extract_year_prefix(Some("20250501")), None);
-        assert_eq!(extract_year_prefix(Some("2025x")), None);
-
         let base = FfiEntryBibliographicSnapshot {
             kind: s("book"),
             title: s("Book"),
@@ -1884,7 +1298,7 @@ mod tests {
         };
         let res_valid =
             crdt_resolve_merged_entry_fields(base.clone(), valid_date_edit, now_ms, true);
-        assert_eq!(res_valid.published_at.as_deref(), Some("2025-05-01"));
+        assert_eq!(res_valid.published_at.as_deref(), Some("2025-05-01T00:00:00Z"));
         assert_eq!(res_valid.release_year, Some(2025));
 
         let future_date_edit = FfiEntryBibliographicSnapshot {
@@ -1895,18 +1309,18 @@ mod tests {
         };
         let res_clamped =
             crdt_resolve_merged_entry_fields(base.clone(), future_date_edit, now_ms, true);
-        assert_eq!(res_clamped.published_at.as_deref(), Some("2026-06-01T13:00:00.000Z"));
+        assert_eq!(res_clamped.published_at.as_deref(), Some("2026-06-01T13:00:00Z"));
         assert_eq!(res_clamped.release_year, Some(2026));
 
-        let non_hyphen_edit = FfiEntryBibliographicSnapshot {
+        let invalid_date_edit = FfiEntryBibliographicSnapshot {
             published_at: Some(s("20250501")),
             edited_hlc: Some(s("001780316000000-0000-b")),
             hlc: s("001780316000000-0000-b"),
             ..base.clone()
         };
-        let res_bad_prefix = crdt_resolve_merged_entry_fields(base, non_hyphen_edit, now_ms, true);
-        assert_eq!(res_bad_prefix.published_at.as_deref(), Some("20250501"));
-        assert_eq!(res_bad_prefix.release_year, None);
+        let res_invalid = crdt_resolve_merged_entry_fields(base, invalid_date_edit, now_ms, true);
+        assert_eq!(res_invalid.published_at, None);
+        assert_eq!(res_invalid.release_year, None);
     }
 
     #[test]

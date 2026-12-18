@@ -1,13 +1,11 @@
 package com.grayvines.roche.ranking
 
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
-import uniffi.roche_core_ffi.FfiRankDropZone
+import uniffi.roche_core.RankDropZone as CoreRankDropZone
 import uniffi.roche_core_ffi.rankBoardDropOnto
 import uniffi.roche_core_ffi.rankBoardMoveDown
-import uniffi.roche_core_ffi.rankBoardMoveToRankSlot
 import uniffi.roche_core_ffi.rankBoardMoveUp
 import uniffi.roche_core_ffi.rankBoardRows
-import uniffi.roche_core_ffi.rankBoardTieAll
 import uniffi.roche_core_ffi.rankBoardToggleTieAll
 import uniffi.roche_core_ffi.rankBoardToggleTieWithAbove
 
@@ -164,16 +162,9 @@ internal data class RankBoardState(
         rankBoardMoveDown(idBuckets, entryId)
     }
 
-    fun moveToRankSlot(entryId: String, targetZeroBased: Int): RankBoardState =
-        transformBuckets { idBuckets ->
-            rankBoardMoveToRankSlot(idBuckets, entryId, targetZeroBased.coerceAtLeast(0).toUInt())
-        }
-
     fun toggleTieWithAbove(entryId: String): RankBoardState = transformBuckets { idBuckets ->
         rankBoardToggleTieWithAbove(idBuckets, entryId)
     }
-
-    fun tieAll(): RankBoardState = transformBuckets(::rankBoardTieAll)
 
     fun toggleTieAll(): RankBoardState = transformBuckets(::rankBoardToggleTieAll)
 
@@ -184,7 +175,7 @@ internal data class RankBoardState(
                 buckets = idBuckets,
                 entryId = entryId,
                 targetBucketIndex = target.bucketIndex.toUInt(),
-                zone = target.zone.toFfi(),
+                zone = target.zone.toCore(),
             )
         }
     }
@@ -237,11 +228,11 @@ internal enum class RankDropZone {
     TIE,
     AFTER;
 
-    fun toFfi(): FfiRankDropZone =
+    fun toCore(): CoreRankDropZone =
         when (this) {
-            BEFORE -> FfiRankDropZone.BEFORE
-            TIE -> FfiRankDropZone.TIE
-            AFTER -> FfiRankDropZone.AFTER
+            BEFORE -> CoreRankDropZone.BEFORE
+            TIE -> CoreRankDropZone.TIE
+            AFTER -> CoreRankDropZone.AFTER
         }
 }
 

@@ -24,6 +24,7 @@ const MAX_CHAPTER_START_MS: i64 = 31_536_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PodcastChapter {
     pub title: String,
     pub start_ms: i64,
@@ -849,6 +850,36 @@ mod tests {
     fn test_podlove_one_year_cap_resilient_json_chapters_and_transcript_type_cleanup() {
         assert_eq!(parse_podlove_timestamp_ms("31536000"), Some(MAX_CHAPTER_START_MS));
         assert_eq!(parse_podlove_timestamp_ms("31536001"), None);
+        assert_eq!(parse_podlove_timestamp_ms("9999999999999999999"), None);
+        assert_eq!(parse_podlove_timestamp_ms("999999999999:00:00"), None);
+
+        let long_title = "a".repeat(MAX_CHAPTER_TITLE_CHARS + 50);
+        let mut raw_chapters = Vec::with_capacity(MAX_PODCAST_CHAPTERS + 10);
+        raw_chapters.push(PodcastChapter {
+            title: long_title,
+            start_ms: 0,
+            link: None,
+            image_url: None,
+        });
+        raw_chapters.push(PodcastChapter {
+            title: "Duplicate start".into(),
+            start_ms: 0,
+            link: None,
+            image_url: None,
+        });
+        for idx in 1..=(MAX_PODCAST_CHAPTERS + 5) {
+            let start_ms = i64::try_from(idx).unwrap() * 1_000;
+            raw_chapters.push(PodcastChapter {
+                title: format!("Chapter {idx}"),
+                start_ms,
+                link: None,
+                image_url: None,
+            });
+        }
+        let normalized = normalize_podcast_chapters(raw_chapters);
+        assert_eq!(normalized.len(), MAX_PODCAST_CHAPTERS);
+        assert_eq!(normalized[0].title.chars().count(), MAX_CHAPTER_TITLE_CHARS);
+        assert_eq!(normalized[1].start_ms, 1_000);
 
         let mixed = r#"{"chapters":[
             {"startTime": "not-a-number", "title": "Malformed"},

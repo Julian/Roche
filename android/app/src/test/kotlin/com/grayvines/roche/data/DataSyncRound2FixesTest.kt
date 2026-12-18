@@ -1287,7 +1287,7 @@ class DataSyncRound2FixesTest {
         val joined = checkNotNull(dao.getEntryStateById(entryId))
         assertEquals("dismissed", joined.inboxState)
         assertEquals(0.8, joined.progress, 1e-6)
-        assertEquals("2026-06-15T11:55:00.000Z", joined.readAt)
+        assertEquals("2026-06-15T11:55:00Z", joined.readAt)
         assertTrue(joined.isLocalDirty)
 
         // Incoming at newer HLC with out-of-range progress (>1.0 / NaN) must clamp to [0.0, 1.0]
@@ -1445,7 +1445,7 @@ class DataSyncRound2FixesTest {
             assertNull(dao.getEntryStateById(dupId))
             val canonState = checkNotNull(dao.getEntryStateById(canonId))
             assertEquals("dismissed", canonState.inboxState)
-            assertEquals("2026-06-15T11:00:00.000Z", canonState.readAt)
+            assertEquals("2026-06-15T11:00:00Z", canonState.readAt)
             assertEquals(0.9, canonState.progress, 1e-6)
             assertTrue(canonState.isCachedOffline)
         }

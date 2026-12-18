@@ -3,7 +3,6 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.extractDiscussionsForEntry
-import com.grayvines.roche.core.parseDiscussionLinks
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.ConfiguredBundledSQLiteDriver
@@ -107,7 +106,7 @@ class SnapshotLoadPerformanceAndParityTest {
         assertTrue(extractDiscussionsForEntry(null, null).isEmpty())
         assertTrue(extractDiscussionsForEntry("{}", null).isEmpty())
         assertTrue(extractDiscussionsForEntry("""{"chapters":[]}""", null).isEmpty())
-        assertTrue(parseDiscussionLinks("""{"edited_hlc":"1"}""").isEmpty())
+        assertTrue(extractDiscussionsForEntry("""{"edited_hlc":"1"}""", null).isEmpty())
 
         val fromHn = extractDiscussionsForEntry("{}", "424242")
         assertEquals(1, fromHn.size)
@@ -123,7 +122,6 @@ class SnapshotLoadPerformanceAndParityTest {
 
         val unicodeEscaped =
             """{"\u0064iscussions":[{"source":"lobsters","url":"https://lobste.rs/s/esc"}]}"""
-        assertEquals(1, parseDiscussionLinks(unicodeEscaped).size)
         assertEquals(1, extractDiscussionsForEntry(unicodeEscaped, null).size)
     }
 

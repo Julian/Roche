@@ -4,9 +4,10 @@ import com.grayvines.roche.core.canonicalArxivAbstractUrl
 import com.grayvines.roche.core.extractArxivIdFromText
 import com.grayvines.roche.core.extractDoiFromText
 import com.grayvines.roche.core.extractMetadataFromPlainText
-import com.grayvines.roche.core.mergeDiscussionsJsonArrays
+import com.grayvines.roche.core.mergeEntryMetadataJson
 import com.grayvines.roche.core.normalizeIsbn
 import com.grayvines.roche.core.parseIsoInstant
+import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.boards.HackerNewsBoardAdapter
 import com.grayvines.roche.data.sync.BoardItemStateSnapshot
@@ -227,7 +228,12 @@ class CrossStackParityVectorsTest {
 }
 
 private fun assertDiscussionMergeVector(case: DiscussionMergeVector) {
-    val merged = mergeDiscussionsJsonArrays(JsonArray(case.existing), JsonArray(case.incoming))
+    val existingJson = JsonObject(mapOf("discussions" to JsonArray(case.existing))).toString()
+    val incomingObj = JsonObject(mapOf("discussions" to JsonArray(case.incoming)))
+    val mergedJson = mergeEntryMetadataJson(existingJson, incomingObj, incomingWins = false)
+    val merged =
+        parseMetadataJsonObject(mergedJson)?.get("discussions") as? JsonArray
+            ?: JsonArray(emptyList())
     assertEquals(case.expectedItems.size, merged.size, "discussion_merges count '${case.name}'")
     for ((actualEl, exp) in merged.zip(case.expectedItems)) {
         val obj = checkNotNull(actualEl as? JsonObject) { "${case.name}: expected JsonObject" }

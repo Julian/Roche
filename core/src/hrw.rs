@@ -536,4 +536,90 @@ mod tests {
         assert!(canon.is_some());
         assert_eq!(messy, canon);
     }
+
+    #[test]
+    fn test_effective_weight_nan_phase_spread_slot_stability_and_backoff_caps() {
+        let now = DateTime::from_timestamp(1_780_315_200, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        let nan_peer = PeerNode {
+            peer_id: "bad".to_owned(),
+            device_name: "Bad".to_owned(),
+            network_tier: NetworkTier::Wifi,
+            weight: f64::NAN,
+            last_seen_at: now,
+        };
+        let ok_peer = PeerNode {
+            peer_id: "good".to_owned(),
+            device_name: "Good".to_owned(),
+            network_tier: NetworkTier::Wifi,
+            weight: 1.0,
+            last_seen_at: now,
+        };
+        assert!(effective_peer_weight(&nan_peer, None, None, None).abs() <= f64::EPSILON);
+        assert_eq!(
+            select_feed_poller(
+                &[nan_peer, ok_peer],
+                "https://example.com/rss.xml",
+                30,
+                now,
+                None,
+                None,
+                None,
+                None,
+            ),
+            Some("good")
+        );
+
+        let url = "https://blog.rust-lang.org/feed.xml";
+        let interval_secs = 1_800_i64;
+        let phase = feed_phase_offset_secs(url, 30);
+        assert!((0..interval_secs).contains(&phase));
+        let phases: Vec<i64> = (0..100)
+            .map(|i| feed_phase_offset_secs(&format!("https://feed-{i}.example.com/rss.xml"), 30))
+            .collect();
+        let distinct_phases: std::collections::HashSet<i64> = phases.iter().copied().collect();
+        assert!(distinct_phases.len() >= 85);
+        assert!(phases.iter().any(|&p| p < 450));
+        assert!(phases.iter().any(|&p| (450..=1_350).contains(&p)));
+        assert!(phases.iter().any(|&p| p > 1_350));
+
+        let peers = vec![
+            PeerNode {
+                peer_id: "server".to_owned(),
+                device_name: "Headless".to_owned(),
+                network_tier: NetworkTier::Wired,
+                weight: 1.0,
+                last_seen_at: now,
+            },
+            PeerNode {
+                peer_id: "android-1".to_owned(),
+                device_name: "Pixel".to_owned(),
+                network_tier: NetworkTier::Wifi,
+                weight: 1.0,
+                last_seen_at: now,
+            },
+        ];
+        let slot_start = 1_780_315_200 + phase;
+        let slot_start_dt =
+            DateTime::from_timestamp(slot_start, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        let slot_end_dt = DateTime::from_timestamp(slot_start + interval_secs - 1, 0)
+            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        assert_eq!(
+            select_feed_poller(&peers, url, 30, slot_start_dt, None, None, None, None),
+            select_feed_poller(&peers, url, 30, slot_end_dt, None, None, None, None),
+        );
+        assert_eq!(
+            next_scheduled_poll_epoch_secs(url, 30, slot_start + 5, 0),
+            slot_start + interval_secs
+        );
+
+        let backoff_30m: Vec<i64> = [0, 1, 2, 3, 4, 5, 6, 20]
+            .into_iter()
+            .map(|k| target_poll_interval_secs(30, k))
+            .collect();
+        assert_eq!(backoff_30m, vec![1_800, 3_600, 7_200, 14_400, 28_800, 57_600, 86_400, 86_400]);
+        assert_eq!(target_poll_interval_secs(1_440, 1), 172_800);
+        assert_eq!(target_poll_interval_secs(1_440, 2), 345_600);
+        assert_eq!(target_poll_interval_secs(1_440, 5), 345_600);
+        assert_eq!(target_poll_interval_secs(2_880, 2), 604_800);
+    }
 }

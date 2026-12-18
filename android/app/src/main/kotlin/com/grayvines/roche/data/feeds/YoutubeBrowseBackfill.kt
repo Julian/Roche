@@ -8,18 +8,13 @@ import uniffi.roche_core_ffi.FfiYoutubeBrowseItem
 import uniffi.roche_core_ffi.youtubeBuildBrowseContinuationUrl
 import uniffi.roche_core_ffi.youtubeBuildBrowsePostBody
 import uniffi.roche_core_ffi.youtubeExtractHtmlChannelAvatar
-import uniffi.roche_core_ffi.youtubeExtractHtmlChannelTitle
-import uniffi.roche_core_ffi.youtubeExtractInnertubeApiKey
-import uniffi.roche_core_ffi.youtubeExtractInnertubeClientVersion
 import uniffi.roche_core_ffi.youtubeExtractVideoDurationSecs
-import uniffi.roche_core_ffi.youtubeExtractYtInitialDataJson
 import uniffi.roche_core_ffi.youtubeFormatPlainDescriptionHtml
 import uniffi.roche_core_ffi.youtubeIsValidApiKey
 import uniffi.roche_core_ffi.youtubeIsValidClientVersion
 import uniffi.roche_core_ffi.youtubeIsValidContinuationToken
 import uniffi.roche_core_ffi.youtubeParseBrowseContinuation
 import uniffi.roche_core_ffi.youtubeParseBrowseHtml
-import uniffi.roche_core_ffi.youtubeParseRelativePublishedAtEpochSecs
 
 internal const val DEFAULT_YT_CLIENT_VERSION = "2.20260101.00.00"
 private const val CONTENT_TYPE_VIDEO = "video"
@@ -57,21 +52,6 @@ internal fun buildYoutubeBrowsePostBody(
     } catch (err: FfiFeedException) {
         throw IllegalArgumentException(err.message ?: "Invalid YouTube continuation token", err)
     }
-
-internal fun extractInnertubeApiKey(html: String): String? = youtubeExtractInnertubeApiKey(html)
-
-internal fun extractInnertubeClientVersion(html: String): String? =
-    youtubeExtractInnertubeClientVersion(html)
-
-internal fun extractYtInitialDataJson(html: String): String? = youtubeExtractYtInitialDataJson(html)
-
-internal fun parseRelativeYoutubeTime(raw: String?, now: Instant): String? {
-    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val epochSecs =
-        youtubeParseRelativePublishedAtEpochSecs(raw = trimmed, nowEpochSecs = now.epochSecond)
-            ?: return null
-    return formatUtcMillisIso(Instant.ofEpochSecond(epochSecs))
-}
 
 internal fun parseYoutubeBrowseHtml(
     html: String,
@@ -153,9 +133,6 @@ private fun FfiYoutubeBrowseItem.toCandidateItem(defaultAuthor: String?): Parsed
 
 internal fun extractYoutubeChannelAvatar(rawHtml: String, pageUrl: String): String? =
     youtubeExtractHtmlChannelAvatar(rawHtml = rawHtml, pageUrl = pageUrl)
-
-internal fun extractYoutubeChannelTitle(rawHtml: String, pageUrl: String): String? =
-    youtubeExtractHtmlChannelTitle(rawHtml = rawHtml, pageUrl = pageUrl)
 
 internal fun extractVideoDurationFromHtml(rawHtml: String, pageUrl: String = ""): String? {
     if (rawHtml.isBlank() && pageUrl.isBlank()) return null

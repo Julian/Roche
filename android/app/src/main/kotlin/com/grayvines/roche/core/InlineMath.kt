@@ -8,8 +8,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.em
-import uniffi.roche_core_ffi.FfiMathScript
-import uniffi.roche_core_ffi.FfiStyledMathRun
+import uniffi.roche_core.MathScript
+import uniffi.roche_core.StyledMathRun
 import uniffi.roche_core_ffi.htmlContainsReaderMarkup
 import uniffi.roche_core_ffi.mathNormalizeFeedPlainText
 import uniffi.roche_core_ffi.mathNormalizePlainParagraphs
@@ -91,14 +91,14 @@ internal fun formatInlineMathAnnotated(text: String): AnnotatedString {
     }
 }
 
-private fun FfiStyledMathRun.toSpanStyle(): SpanStyle? {
+private fun StyledMathRun.toSpanStyle(): SpanStyle? {
     val fontStyle = if (italic) FontStyle.Italic else null
     val fontWeight = if (bold) FontWeight.Bold else null
     val baselineShift =
         when (script) {
-            FfiMathScript.NORMAL -> null
-            FfiMathScript.SUBSCRIPT -> BaselineShift.Subscript
-            FfiMathScript.SUPERSCRIPT -> BaselineShift.Superscript
+            MathScript.NORMAL -> null
+            MathScript.SUBSCRIPT -> BaselineShift.Subscript
+            MathScript.SUPERSCRIPT -> BaselineShift.Superscript
         }
     if (fontStyle == null && fontWeight == null && baselineShift == null) return null
     return SpanStyle(

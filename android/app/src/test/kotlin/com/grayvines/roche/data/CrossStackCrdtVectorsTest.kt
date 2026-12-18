@@ -9,10 +9,10 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import uniffi.roche_core.EditMergeAuthority
+import uniffi.roche_core.FeedTitleMergeInput
 import uniffi.roche_core_ffi.FfiCollectionEntryMergeSnapshot
-import uniffi.roche_core_ffi.FfiEditMergeAuthority
 import uniffi.roche_core_ffi.FfiEntryBibliographicSnapshot
-import uniffi.roche_core_ffi.FfiFeedTitleMergeInput
 import uniffi.roche_core_ffi.FfiGeneratorMergeSnapshot
 import uniffi.roche_core_ffi.FfiMergedEntryFields
 import uniffi.roche_core_ffi.FfiPollTelemetrySnapshot
@@ -241,7 +241,7 @@ class CrossStackCrdtVectorsTest {
         for (case in cases) {
             val actual =
                 crdtResolveMergedFeedSourceTitle(
-                    FfiFeedTitleMergeInput(
+                    FeedTitleMergeInput(
                         existingFeedTitle = case.existingFeedTitle,
                         existingEntryTitle = case.existingEntryTitle,
                         existingFeedUrl = case.existingFeedUrl,
@@ -313,12 +313,12 @@ private const val MIN_COLLECTION_ENTRY_VECTORS = 5
 private fun loadCrdtVectors(): CrdtCrossStackVectors =
     loadCrossStackVectors(CrdtCrossStackVectors.serializer())
 
-private fun parseFfiEditAuthority(raw: String): FfiEditMergeAuthority =
+private fun parseFfiEditAuthority(raw: String): EditMergeAuthority =
     when (raw) {
-        "incoming_edit" -> FfiEditMergeAuthority.INCOMING_EDIT
-        "existing_edit" -> FfiEditMergeAuthority.EXISTING_EDIT
-        "unedited" -> FfiEditMergeAuthority.UNEDITED
-        else -> error("Unknown FfiEditMergeAuthority: $raw")
+        "incoming_edit" -> EditMergeAuthority.INCOMING_EDIT
+        "existing_edit" -> EditMergeAuthority.EXISTING_EDIT
+        "unedited" -> EditMergeAuthority.UNEDITED
+        else -> error("Unknown EditMergeAuthority: $raw")
     }
 
 private fun EntryBibliographicVectorFixture.toFfi(): FfiEntryBibliographicSnapshot =
@@ -370,7 +370,7 @@ private fun CollectionEntryStateVectorFixture.toFfi(): FfiCollectionEntryMergeSn
 
 private fun assertMergedEntryFieldsEquals(
     expected: ExpectedMergedEntryFieldsVector,
-    expectedAuthority: FfiEditMergeAuthority,
+    expectedAuthority: EditMergeAuthority,
     actual: FfiMergedEntryFields,
     label: String,
 ) {

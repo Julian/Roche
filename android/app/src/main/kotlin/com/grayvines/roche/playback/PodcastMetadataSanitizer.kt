@@ -3,7 +3,6 @@ package com.grayvines.roche.playback
 import com.grayvines.roche.core.parseMetadataJsonObject
 import kotlinx.serialization.json.JsonObject
 import uniffi.roche_core_ffi.podcastBackfillMetadataJson
-import uniffi.roche_core_ffi.podcastMergeMetadataJson
 import uniffi.roche_core_ffi.podcastSanitizeMetadataJson
 
 /**
@@ -19,15 +18,6 @@ internal fun sanitizePodcastMetadataObject(raw: JsonObject?): JsonObject? {
 
 internal fun sanitizePodcastMetadataJson(rawJson: String?): String? =
     rawJson?.takeIf { it.isNotBlank() }?.let(::podcastSanitizeMetadataJson)
-
-/**
- * Merges podcast-specific metadata fields into `entries.metadataJson` (overwriting present patch
- * keys) while preserving all unrelated keys (such as `discussions` and `edited_hlc`).
- */
-internal fun mergePodcastMetadataJson(
-    existingJson: String?,
-    patch: PodcastEpisodeMetadataPatch,
-): String = podcastMergeMetadataJson(existingJson = existingJson, patch = patch.toFfiPatch())
 
 /**
  * Fill-if-missing podcast metadata merge matching Rust `core/src/feeds/podcast.rs`: only populates

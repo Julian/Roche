@@ -1,6 +1,7 @@
 package com.grayvines.roche.model
 
-import uniffi.roche_core_ffi.FfiPodcastFeedSettings
+import uniffi.roche_core.NewEpisodesAction as CoreNewEpisodesAction
+import uniffi.roche_core.PodcastFeedSettings as CorePodcastFeedSettings
 import uniffi.roche_core_ffi.podcastSanitizeFeedSettings
 
 internal const val MAX_PODCAST_SKIP_SECONDS = 3_600
@@ -42,33 +43,48 @@ data class PodcastFeedSettings(
                 minDurationSecs != null
 }
 
-fun PodcastFeedSettings.normalized(): PodcastFeedSettings {
-    val sanitized =
-        podcastSanitizeFeedSettings(
-            FfiPodcastFeedSettings(
-                autoDownloadEpisodes = autoDownloadEpisodes,
-                customPlaybackSpeed = customPlaybackSpeed?.toDouble(),
-                skipIntroSecs = skipIntroSecs.toLong(),
-                skipEndingSecs = skipEndingSecs.toLong(),
-                skipSilence = skipSilence,
-                newEpisodesAction = newEpisodesAction.wireValue,
-                includeFilter = includeFilter,
-                excludeFilter = excludeFilter,
-                minDurationSecs = minDurationSecs?.toLong(),
-            )
-        )
-    return PodcastFeedSettings(
-        autoDownloadEpisodes = sanitized.autoDownloadEpisodes,
-        customPlaybackSpeed = sanitized.customPlaybackSpeed?.toFloat(),
-        skipIntroSecs = sanitized.skipIntroSecs.toInt(),
-        skipEndingSecs = sanitized.skipEndingSecs.toInt(),
-        skipSilence = sanitized.skipSilence,
-        newEpisodesAction = NewEpisodesAction.fromWireValue(sanitized.newEpisodesAction),
-        includeFilter = sanitized.includeFilter,
-        excludeFilter = sanitized.excludeFilter,
-        minDurationSecs = sanitized.minDurationSecs?.toInt(),
+internal fun NewEpisodesAction.toCore(): CoreNewEpisodesAction =
+    when (this) {
+        NewEpisodesAction.INBOX -> CoreNewEpisodesAction.INBOX
+        NewEpisodesAction.QUEUE_TOP -> CoreNewEpisodesAction.QUEUE_TOP
+        NewEpisodesAction.QUEUE_BOTTOM -> CoreNewEpisodesAction.QUEUE_BOTTOM
+    }
+
+internal fun CoreNewEpisodesAction.toDomain(): NewEpisodesAction =
+    when (this) {
+        CoreNewEpisodesAction.INBOX -> NewEpisodesAction.INBOX
+        CoreNewEpisodesAction.QUEUE_TOP -> NewEpisodesAction.QUEUE_TOP
+        CoreNewEpisodesAction.QUEUE_BOTTOM -> NewEpisodesAction.QUEUE_BOTTOM
+    }
+
+internal fun PodcastFeedSettings.toCore(): CorePodcastFeedSettings =
+    CorePodcastFeedSettings(
+        autoDownloadEpisodes = autoDownloadEpisodes,
+        customPlaybackSpeed = customPlaybackSpeed?.toDouble(),
+        skipIntroSecs = skipIntroSecs.toLong(),
+        skipEndingSecs = skipEndingSecs.toLong(),
+        skipSilence = skipSilence,
+        newEpisodesAction = newEpisodesAction.toCore(),
+        includeFilter = includeFilter,
+        excludeFilter = excludeFilter,
+        minDurationSecs = minDurationSecs?.toLong(),
     )
-}
+
+internal fun CorePodcastFeedSettings.toDomain(): PodcastFeedSettings =
+    PodcastFeedSettings(
+        autoDownloadEpisodes = autoDownloadEpisodes,
+        customPlaybackSpeed = customPlaybackSpeed?.toFloat(),
+        skipIntroSecs = skipIntroSecs.toInt(),
+        skipEndingSecs = skipEndingSecs.toInt(),
+        skipSilence = skipSilence,
+        newEpisodesAction = newEpisodesAction.toDomain(),
+        includeFilter = includeFilter,
+        excludeFilter = excludeFilter,
+        minDurationSecs = minDurationSecs?.toInt(),
+    )
+
+fun PodcastFeedSettings.normalized(): PodcastFeedSettings =
+    podcastSanitizeFeedSettings(toCore()).toDomain()
 
 internal fun sanitizePodcastPlaybackSpeed(raw: Float?): Float? =
     PodcastFeedSettings(customPlaybackSpeed = raw).normalized().customPlaybackSpeed
