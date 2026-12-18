@@ -385,7 +385,6 @@ async fn choose_new_episode_id_in_conn(
     conn: &mut SqliteConnection,
     feed_url: &str,
     mapped: &MappedAntennaPodEpisode,
-    reserved_ids: Option<&HashSet<String>>,
 ) -> Result<String, sqlx::Error> {
     let mut candidates = Vec::with_capacity(2);
     if !mapped.has_shared_url {
@@ -395,9 +394,6 @@ async fn choose_new_episode_id_in_conn(
         candidates.push(deterministic_feed_guid_item_id(feed_url, guid));
     }
     for cand in candidates {
-        if reserved_ids.is_some_and(|set| set.contains(&cand)) {
-            continue;
-        }
         let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM entries WHERE id = ? LIMIT 1")
             .bind(&cand)
             .fetch_optional(&mut *conn)
@@ -509,8 +505,9 @@ fn feed_backfill_would_change(
 
 /// Imports an `AntennaPod` SQLite `.db` backup into Roche.
 ///
-/// When `dry_run` is `true`, performs ZERO writes to Roche's database and returns an exact preview
-/// report against the current database state.
+/// When `dry_run` is `true`, executes the exact import SQL path inside a write transaction and
+/// rolls it back cleanly without committing or advancing `sync_clock`, guaranteeing exact
+/// preview/commit parity with zero persisted writes.
 pub async fn import_antennapod_db(
     db: &Db,
     path: &Path,
@@ -522,435 +519,18 @@ pub async fn import_antennapod_db(
         .await
         .map_err(|e| ImportAntennaPodError::Join(e.to_string()))?;
 
-    if dry_run {
-        preview_antennapod_import(db, &prepared, now).await
-    } else {
-        commit_antennapod_import(db, &prepared, now).await
-    }
-}
-
-struct PreviewVirtualEntry {
-    snap: ExistingEpisodeSnapshot,
-    guids: HashSet<String>,
-    media_url: Option<String>,
-    media_size: Option<i64>,
-    media_dur: Option<i64>,
-}
-
-impl PreviewVirtualEntry {
-    fn conflicts_with(&self, feed_id: &str, incoming_guid: Option<&str>) -> bool {
-        if self.guids.is_empty() {
-            return false;
-        }
-        incoming_guid.map_or_else(
-            || {
-                let prefix = format!("{feed_id}:");
-                self.guids.iter().any(|g| !g.starts_with(&prefix))
-            },
-            |fg| self.guids.iter().any(|g| g != fg),
-        )
-    }
-
-    fn media_would_backfill(&self, mapped: &MappedAntennaPodEpisode) -> bool {
-        let raw_url = mapped.audio_url.as_deref().or(mapped.video_url.as_deref());
-        let Some(url) = raw_url else {
-            return false;
-        };
-        let clean_url = (!url.trim().is_empty()).then_some(url.trim());
-        let clean_size = mapped.file_size.filter(|&n| n > 0);
-        let clean_dur = mapped.duration_secs.filter(|&d| d > 0);
-        if clean_url.is_none() && clean_size.is_none() && clean_dur.is_none() {
-            return false;
-        }
-        (self.media_url.is_none() && clean_url.is_some())
-            || (self.media_size.is_none() && clean_size.is_some())
-            || (self.media_dur.is_none() && clean_dur.is_some())
-    }
-}
-
-#[derive(Default)]
-struct PreviewBatchOverlay {
-    by_guid: HashMap<String, String>,
-    by_canon_url: HashMap<String, String>,
-    by_feed_media: HashMap<(String, String), String>,
-    virtual_entries: HashMap<String, PreviewVirtualEntry>,
-    reserved_new_ids: HashSet<String>,
-}
-
-impl PreviewBatchOverlay {
-    fn find_in_batch(
-        &self,
-        roche_feed_id: &str,
-        mapped: &MappedAntennaPodEpisode,
-        feed_guid_val: Option<&str>,
-    ) -> Option<String> {
-        if let Some(fg) = feed_guid_val
-            && let Some(id) = self.by_guid.get(fg)
-        {
-            return Some(id.clone());
-        }
-        if !mapped.has_shared_url {
-            let canon_url = canonicalize_sync_url(&mapped.url);
-            if let Some(id) = self.by_canon_url.get(&canon_url)
-                && self
-                    .virtual_entries
-                    .get(id)
-                    .is_none_or(|v| !v.conflicts_with(roche_feed_id, feed_guid_val))
-            {
-                return Some(id.clone());
-            }
-        }
-        if let Some(media_url) = mapped.audio_url.as_deref().or(mapped.video_url.as_deref()) {
-            if let Some(id) =
-                self.by_feed_media.get(&(roche_feed_id.to_owned(), media_url.to_owned()))
-                && self
-                    .virtual_entries
-                    .get(id)
-                    .is_none_or(|v| !v.conflicts_with(roche_feed_id, feed_guid_val))
-            {
-                return Some(id.clone());
-            }
-            if !mapped.has_shared_url && media_url != mapped.url {
-                let media_canon = canonicalize_sync_url(media_url);
-                if let Some(id) = self.by_canon_url.get(&media_canon)
-                    && self
-                        .virtual_entries
-                        .get(id)
-                        .is_none_or(|v| !v.conflicts_with(roche_feed_id, feed_guid_val))
-                {
-                    return Some(id.clone());
-                }
-            }
-        }
-        None
-    }
-
-    fn register_new(
-        &mut self,
-        entry_id: &str,
-        roche_feed_id: &str,
-        mapped: &MappedAntennaPodEpisode,
-        feed_guid_val: Option<&str>,
-        now: DateTime<Utc>,
-    ) {
-        self.reserved_new_ids.insert(entry_id.to_owned());
-        let mut guids = HashSet::new();
-        if let Some(fg) = feed_guid_val {
-            self.by_guid.insert(fg.to_owned(), entry_id.to_owned());
-            guids.insert(fg.to_owned());
-        }
-        if !mapped.has_shared_url {
-            self.by_canon_url
-                .entry(canonicalize_sync_url(&mapped.url))
-                .or_insert_with(|| entry_id.to_owned());
-        }
-        let media_url = mapped
-            .audio_url
-            .clone()
-            .or_else(|| mapped.video_url.clone())
-            .filter(|u| !u.trim().is_empty());
-        if let Some(ref mu) = media_url {
-            self.by_feed_media
-                .entry((roche_feed_id.to_owned(), mu.clone()))
-                .or_insert_with(|| entry_id.to_owned());
-        }
-        let read_at = mapped
-            .read_at_ms
-            .and_then(epoch_ms_to_utc)
-            .or_else(|| mapped.is_finished.then_some(now));
-        let inter_ts = mapped.interaction_updated_at_ms.and_then(epoch_ms_to_utc);
-        self.virtual_entries.insert(
-            entry_id.to_owned(),
-            PreviewVirtualEntry {
-                snap: ExistingEpisodeSnapshot {
-                    summary: mapped.summary.clone(),
-                    thumbnail_url: mapped.thumbnail_url.clone(),
-                    published_at: mapped.published_at_ms.and_then(epoch_ms_to_utc),
-                    metadata_json: mapped.metadata_json.clone(),
-                    content_html: mapped.content_html.clone(),
-                    inbox_state: Some(mapped.inbox_state),
-                    read_at,
-                    progress: Some(mapped.progress),
-                    interaction_updated_at: inter_ts,
-                    is_consumed: mapped.is_finished,
-                    linked_to_feed: true,
-                    has_chapters: !mapped.podcast_meta.chapters.is_empty(),
-                },
-                guids,
-                media_url,
-                media_size: mapped.file_size.filter(|&n| n > 0),
-                media_dur: mapped.duration_secs.filter(|&d| d > 0),
-            },
-        );
-    }
+    execute_antennapod_import(db, &prepared, now, dry_run).await
 }
 
 #[allow(clippy::too_many_lines)]
-async fn preview_antennapod_import(
+async fn execute_antennapod_import(
     db: &Db,
     prepared: &PreparedAntennaPodImport,
     now: DateTime<Utc>,
+    dry_run: bool,
 ) -> Result<AntennaPodImportReport, ImportAntennaPodError> {
     let mut report = AntennaPodImportReport {
-        dry_run: true,
-        feeds_skipped: prepared.feeds_skipped,
-        episodes_skipped: prepared.episodes_skipped,
-        ..AntennaPodImportReport::default()
-    };
-    for w in &prepared.warnings {
-        report.push_warning(w.clone());
-    }
-
-    let mut tx = db.begin_read().await?;
-
-    let mut feed_map: HashMap<i64, (String, String)> = HashMap::new(); // ap_feed_id -> (roche_feed_id, feed_url)
-    let mut seen_new_feed_urls: HashMap<String, String> = HashMap::new(); // feed_natural_key -> det_id
-    for (ap_feed_id, mapped) in &prepared.feeds {
-        if let Some(existing) = find_existing_feed_in_conn(tx.conn(), &mapped.feed_url).await? {
-            report.feeds_matched += 1;
-            let (_, settings_changed) = merge_antennapod_feed_settings(
-                &existing.podcast_settings(),
-                &mapped.podcast_settings,
-            );
-            if feed_backfill_would_change(&existing, mapped, settings_changed) {
-                report.feeds_updated += 1;
-            }
-            feed_map.insert(*ap_feed_id, (existing.collection_id, mapped.feed_url.clone()));
-        } else {
-            let nat_key = feed_natural_key(&mapped.feed_url);
-            if let Some(existing_det_id) = seen_new_feed_urls.get(&nat_key) {
-                report.feeds_matched += 1;
-                feed_map.insert(*ap_feed_id, (existing_det_id.clone(), mapped.feed_url.clone()));
-            } else {
-                report.feeds_created += 1;
-                let det_id = deterministic_feed_id(&mapped.feed_url);
-                seen_new_feed_urls.insert(nat_key, det_id.clone());
-                feed_map.insert(*ap_feed_id, (det_id, mapped.feed_url.clone()));
-            }
-        }
-    }
-
-    let mut ep_id_map: HashMap<i64, MappedEpisodeImportState> = HashMap::new();
-    let mut overlay = PreviewBatchOverlay::default();
-    let mut newly_finished_ids: HashSet<String> = HashSet::new();
-
-    for (ap_item_id, ap_feed_id, mapped) in &prepared.episodes {
-        let Some((roche_feed_id, feed_url)) = feed_map.get(ap_feed_id) else {
-            continue;
-        };
-        let playable = is_playable_mapped_episode(mapped);
-        let feed_guid_val =
-            mapped.guid.as_deref().and_then(|g| feed_guid_identifier_value(roche_feed_id, g));
-
-        let existing_id =
-            find_existing_episode_id_in_conn(tx.conn(), roche_feed_id, feed_url, mapped)
-                .await?
-                .or_else(|| overlay.find_in_batch(roche_feed_id, mapped, feed_guid_val.as_deref()));
-
-        if let Some(existing_id) = existing_id {
-            if !overlay.virtual_entries.contains_key(&existing_id)
-                && let Some(snap) =
-                    load_existing_episode_snapshot_in_conn(tx.conn(), &existing_id, roche_feed_id)
-                        .await?
-            {
-                let guids: HashSet<String> = sqlx::query_scalar(
-                    "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = ?",
-                )
-                .bind(&existing_id)
-                .bind(SCHEME_FEED_GUID)
-                .fetch_all(tx.conn())
-                .await?
-                .into_iter()
-                .collect();
-                let enc_id = if mapped.audio_url.is_some() {
-                    Some(deterministic_enclosure_media_id(&existing_id))
-                } else if mapped.video_url.is_some() {
-                    Some(deterministic_video_enclosure_media_id(&existing_id))
-                } else {
-                    None
-                };
-                let (media_url, media_size, media_dur) = if let Some(ref eid) = enc_id {
-                    sqlx::query_as::<_, (Option<String>, Option<i64>, Option<i64>)>(
-                        "SELECT remote_url, file_size, duration FROM entry_media WHERE id = ?",
-                    )
-                    .bind(eid)
-                    .fetch_optional(tx.conn())
-                    .await?
-                    .unwrap_or((None, None, None))
-                } else {
-                    (None, None, None)
-                };
-                overlay.virtual_entries.insert(
-                    existing_id.clone(),
-                    PreviewVirtualEntry { snap, guids, media_url, media_size, media_dur },
-                );
-            }
-
-            if let Some(virt) = overlay.virtual_entries.get_mut(&existing_id) {
-                let (next_inbox, next_read_at, next_progress, next_inter_ts, state_changed) =
-                    compute_monotonic_episode_state(&virt.snap, mapped, now);
-                let next_meta = backfill_podcast_metadata_json_with_progress(
-                    &virt.snap.metadata_json,
-                    &mapped.podcast_meta,
-                    mapped.played_duration_ms,
-                    None,
-                );
-                let meta_changed = next_meta.is_some();
-                let media_changed = virt.media_would_backfill(mapped);
-                let guid_changed = if let Some(ref fg) = feed_guid_val {
-                    if virt.guids.contains(fg) || overlay.by_guid.contains_key(fg) {
-                        false
-                    } else {
-                        let existing_fg: Option<String> = sqlx::query_scalar(
-                            "SELECT entry_id FROM entry_identifiers WHERE scheme = ? AND value = ? LIMIT 1",
-                        )
-                        .bind(SCHEME_FEED_GUID)
-                        .bind(fg)
-                        .fetch_optional(tx.conn())
-                        .await?;
-                        existing_fg.is_none()
-                    }
-                } else {
-                    false
-                };
-                let finished_newly = mapped.is_finished && !virt.snap.is_consumed;
-                let entry_changed = !virt.snap.linked_to_feed
-                    || guid_changed
-                    || media_changed
-                    || finished_newly
-                    || (virt.snap.summary.is_none() && mapped.summary.is_some())
-                    || (virt.snap.thumbnail_url.is_none() && mapped.thumbnail_url.is_some())
-                    || (virt.snap.published_at.is_none() && mapped.published_at_ms.is_some())
-                    || (virt.snap.content_html.is_none() && mapped.content_html.is_some());
-                if state_changed || meta_changed || entry_changed {
-                    report.episodes_updated += 1;
-                }
-                if !virt.snap.has_chapters && !mapped.podcast_meta.chapters.is_empty() {
-                    report.chapters_imported += mapped.podcast_meta.chapters.len();
-                    virt.snap.has_chapters = true;
-                }
-                if finished_newly {
-                    report.finished_logged += 1;
-                    newly_finished_ids.insert(existing_id.clone());
-                }
-
-                // Advance virtual snapshot so any duplicate row later in the same backup sees post-update state
-                virt.snap.linked_to_feed = true;
-                if let Some(m) = next_meta {
-                    virt.snap.metadata_json = m;
-                }
-                if virt.snap.summary.is_none() {
-                    virt.snap.summary.clone_from(&mapped.summary);
-                }
-                if virt.snap.thumbnail_url.is_none() {
-                    virt.snap.thumbnail_url.clone_from(&mapped.thumbnail_url);
-                }
-                if virt.snap.published_at.is_none() {
-                    virt.snap.published_at = mapped.published_at_ms.and_then(epoch_ms_to_utc);
-                }
-                if virt.snap.content_html.is_none() {
-                    virt.snap.content_html.clone_from(&mapped.content_html);
-                }
-                virt.snap.inbox_state = Some(next_inbox);
-                virt.snap.read_at = next_read_at;
-                virt.snap.progress = Some(next_progress);
-                virt.snap.interaction_updated_at = next_inter_ts;
-                let finished_after = virt.snap.is_consumed || mapped.is_finished;
-                virt.snap.is_consumed = finished_after;
-                if media_changed {
-                    if virt.media_url.is_none() {
-                        virt.media_url =
-                            mapped.audio_url.clone().or_else(|| mapped.video_url.clone());
-                    }
-                    if virt.media_size.is_none() {
-                        virt.media_size = mapped.file_size.filter(|&n| n > 0);
-                    }
-                    if virt.media_dur.is_none() {
-                        virt.media_dur = mapped.duration_secs.filter(|&d| d > 0);
-                    }
-                }
-                if guid_changed && let Some(ref fg) = feed_guid_val {
-                    virt.guids.insert(fg.clone());
-                    overlay.by_guid.insert(fg.clone(), existing_id.clone());
-                }
-
-                ep_id_map.insert(
-                    *ap_item_id,
-                    MappedEpisodeImportState {
-                        entry_id: existing_id,
-                        finished_after,
-                        inbox_after: next_inbox,
-                        playable,
-                    },
-                );
-            }
-        } else {
-            let det_id = choose_new_episode_id_in_conn(
-                tx.conn(),
-                feed_url,
-                mapped,
-                Some(&overlay.reserved_new_ids),
-            )
-            .await?;
-            report.episodes_created += 1;
-            report.chapters_imported += mapped.podcast_meta.chapters.len();
-            if mapped.is_finished {
-                report.finished_logged += 1;
-            }
-            overlay.register_new(&det_id, roche_feed_id, mapped, feed_guid_val.as_deref(), now);
-            ep_id_map.insert(
-                *ap_item_id,
-                MappedEpisodeImportState {
-                    entry_id: det_id,
-                    finished_after: mapped.is_finished,
-                    inbox_after: mapped.inbox_state,
-                    playable,
-                },
-            );
-        }
-    }
-
-    let mut fav_seen: HashSet<String> = HashSet::new();
-    for ap_item_id in &prepared.favorite_item_ids {
-        let Some(st) = ep_id_map.get(ap_item_id) else {
-            continue;
-        };
-        if !fav_seen.insert(st.entry_id.clone()) {
-            continue;
-        }
-        let already_starred: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ? LIMIT 1",
-        )
-        .bind(STARRED_COLLECTION_ID)
-        .bind(&st.entry_id)
-        .fetch_optional(tx.conn())
-        .await?;
-        if already_starred.is_none() {
-            report.favorites_added += 1;
-        }
-    }
-
-    let imported_queue_ids = collect_eligible_queue_ids(&prepared.queue_item_ids, &ep_id_map);
-    let existing_queue_ids: Vec<String> = load_audio_queue_entry_ids_in_conn(tx.conn())
-        .await?
-        .into_iter()
-        .filter(|id| !newly_finished_ids.contains(id))
-        .collect();
-    report.queue_items_restored =
-        count_antennapod_queue_changes(&imported_queue_ids, &existing_queue_ids);
-
-    tx.commit().await?;
-    Ok(report)
-}
-
-#[allow(clippy::too_many_lines)]
-async fn commit_antennapod_import(
-    db: &Db,
-    prepared: &PreparedAntennaPodImport,
-    now: DateTime<Utc>,
-) -> Result<AntennaPodImportReport, ImportAntennaPodError> {
-    let mut report = AntennaPodImportReport {
-        dry_run: false,
+        dry_run,
         feeds_skipped: prepared.feeds_skipped,
         episodes_skipped: prepared.episodes_skipped,
         ..AntennaPodImportReport::default()
@@ -1070,7 +650,11 @@ async fn commit_antennapod_import(
         replace_audio_queue_order_in_tx(&mut tx, &merged_order, now).await?;
     }
 
-    tx.commit().await?;
+    if dry_run {
+        tx.rollback().await?;
+    } else {
+        tx.commit().await?;
+    }
     Ok(report)
 }
 
@@ -1311,7 +895,7 @@ async fn upsert_episode_in_tx(
     }
 
     // Brand-new episode
-    let det_id = choose_new_episode_id_in_conn(tx.conn(), feed_url, mapped, None).await?;
+    let det_id = choose_new_episode_id_in_conn(tx.conn(), feed_url, mapped).await?;
     if !mapped.has_shared_url {
         let scoped_key = item_natural_key(Some(feed_url), &mapped.url);
         let unscoped_key = item_natural_key(None, &mapped.url);

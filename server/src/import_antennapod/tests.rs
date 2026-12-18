@@ -3,7 +3,7 @@ use roche_core::{
         AudioQueuePlacement, ConsumptionStatus, ContentType, EntryKind, FeedType, InboxState,
         NewEpisodesAction, PodcastFeedSettingsPatch, ProgressSource,
     },
-    feeds::ANTENNAPOD_SQLITE_MAGIC,
+    feeds::{ANTENNAPOD_SQLITE_MAGIC, AntennaPodImportReport},
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use tempfile::NamedTempFile;
@@ -1038,4 +1038,146 @@ async fn test_antennapod_shared_homepage_and_cross_feed_links_preserve_all_episo
     assert_eq!(polled.len(), 1);
     assert_eq!(polled[0].1.title, "A Ep 5 Brand New");
     assert_eq!(db.items().list(None, Some(&feed_a.id), None).await.unwrap().len(), 5);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ServerDbStateSnapshot {
+    sync_clock: (i64, i64, String, i64),
+    table_counts: Vec<(&'static str, i64)>,
+    existing_rows_seq_hlc: Vec<(String, String, i64)>,
+    queue_ids: Vec<String>,
+    fts_matches: i64,
+}
+
+async fn snapshot_server_db_state(db: &Db, tracked_ids: &[&str]) -> ServerDbStateSnapshot {
+    let sync_clock: (i64, i64, String, i64) = sqlx::query_as(
+        "SELECT current_seq, min_retained_seq, last_hlc, restore_epoch FROM sync_clock WHERE id = 1",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+
+    let tables: [(&'static str, &'static str); 11] = [
+        ("feed_sources", "SELECT COUNT(*) FROM feed_sources"),
+        ("entries", "SELECT COUNT(*) FROM entries"),
+        ("entry_content", "SELECT COUNT(*) FROM entry_content"),
+        ("entry_state", "SELECT COUNT(*) FROM entry_state"),
+        ("entry_identifiers", "SELECT COUNT(*) FROM entry_identifiers"),
+        ("entry_media", "SELECT COUNT(*) FROM entry_media"),
+        ("collection_specs", "SELECT COUNT(*) FROM collection_specs"),
+        ("collection_entries", "SELECT COUNT(*) FROM collection_entries"),
+        ("collection_generators", "SELECT COUNT(*) FROM collection_generators"),
+        ("consumption_log", "SELECT COUNT(*) FROM consumption_log"),
+        ("sync_tombstones", "SELECT COUNT(*) FROM sync_tombstones"),
+    ];
+    let mut table_counts = Vec::with_capacity(tables.len());
+    for (table, sql) in tables {
+        let count: i64 = sqlx::query_scalar(sql).fetch_one(db.pool()).await.unwrap();
+        table_counts.push((table, count));
+    }
+
+    let mut existing_rows_seq_hlc = Vec::with_capacity(tracked_ids.len());
+    for id in tracked_ids {
+        let (hlc, sync_seq): (String, i64) =
+            sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+                .bind(id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        existing_rows_seq_hlc.push(((*id).to_owned(), hlc, sync_seq));
+    }
+
+    let queue_ids: Vec<String> =
+        db.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    let fts_matches: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'Archived'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+
+    ServerDbStateSnapshot {
+        sync_clock,
+        table_counts,
+        existing_rows_seq_hlc,
+        queue_ids,
+        fts_matches,
+    }
+}
+
+#[tokio::test]
+async fn test_antennapod_dry_run_rolls_back_all_tables_hlc_and_sync_seq_with_exact_commit_parity() {
+    let fixture = create_full_antennapod_fixture().await;
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    // 1. Seed existing feed matching Feed 1 (with placeholder URL title so dry-run updates it)
+    //    and pre-existing Ep 103 in Up Next (backup marks it finished -> dry-run prunes it in-tx).
+    let f1_url = Url::parse("https://pod.example.com/systems.xml").unwrap();
+    let f1 = db
+        .feeds()
+        .create(FeedType::Podcast, &f1_url, Some("https://pod.example.com/systems.xml"), None)
+        .await
+        .unwrap();
+    let seed_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+    <channel><title>https://pod.example.com/systems.xml</title>
+    <item>
+        <title>Finished Ep 103</title>
+        <guid>guid-103</guid>
+        <link>https://pod.example.com/ep103</link>
+        <enclosure url="https://cdn.example.com/ep103.mp3" length="18000000" type="audio/mpeg"/>
+        <itunes:duration>20:00</itunes:duration>
+    </item></channel></rss>"#;
+    let seed_batch =
+        crate::ingest::FeedIngester::parse_feed_content(FeedType::Podcast, seed_xml).unwrap();
+    let ep103_id = db.feeds().record_poll_batch(&f1.id, &seed_batch).await.unwrap()[0].0.clone();
+    db.audio_queue().add_to_audio_queue(&ep103_id, AudioQueuePlacement::End, None).await.unwrap();
+
+    // 2. Also delete a feed whose URL appears in the backup (Feed 2) so dry-run exercises
+    //    tombstone deletion inside the rolled-back write transaction.
+    let f2_url = Url::parse("https://pod.example.com/muted.xml").unwrap();
+    let f2 = db.feeds().create(FeedType::Podcast, &f2_url, Some("Old Muted"), None).await.unwrap();
+    assert!(db.feeds().delete(&f2.id).await.unwrap());
+
+    let tracked = [f1.id.as_str(), ep103_id.as_str()];
+    let before = snapshot_server_db_state(&db, &tracked).await;
+    assert_eq!(before.fts_matches, 0);
+    assert_eq!(before.queue_ids, vec![ep103_id.clone()]);
+    assert!(before.sync_clock.0 > 0, "pre-seeded writes should have initialized sync_seq");
+    assert!(!before.sync_clock.2.is_empty(), "pre-seeded writes should have initialized last_hlc");
+
+    // 3. Dry-run executes the full write SQL path and rolls back cleanly.
+    let dry1 = import_antennapod_db(&db, fixture.path(), true).await.unwrap();
+    assert!(dry1.dry_run);
+    assert_eq!(dry1.feeds_created, 3);
+    assert_eq!(dry1.feeds_matched, 1);
+    assert_eq!(dry1.feeds_updated, 1);
+    assert_eq!(dry1.episodes_created, 5);
+    assert_eq!(dry1.episodes_updated, 1);
+    assert_eq!(dry1.finished_logged, 2);
+    assert_eq!(dry1.favorites_added, 2);
+    assert_eq!(dry1.queue_items_restored, 2);
+
+    let after_dry1 = snapshot_server_db_state(&db, &tracked).await;
+    assert_eq!(
+        after_dry1, before,
+        "dry-run must leave every table, sync_clock (sync_seq + last_hlc), FTS index, and queue 100% unchanged"
+    );
+
+    // 4. A second dry-run returns the exact same report and still mutates nothing.
+    let dry2 = import_antennapod_db(&db, fixture.path(), true).await.unwrap();
+    assert_eq!(dry2, dry1);
+    assert_eq!(snapshot_server_db_state(&db, &tracked).await, before);
+
+    // 5. Subsequent commit matches the dry-run report field-for-field and advances sync_clock.
+    let commit = import_antennapod_db(&db, fixture.path(), false).await.unwrap();
+    assert_eq!(commit, AntennaPodImportReport { dry_run: false, ..dry1 });
+
+    let after_commit = snapshot_server_db_state(&db, &tracked).await;
+    assert!(after_commit.sync_clock.0 > before.sync_clock.0, "commit must advance sync_seq");
+    assert!(after_commit.sync_clock.2 > before.sync_clock.2, "commit must advance last_hlc");
+    assert!(after_commit.fts_matches > 0, "commit must populate entries_fts");
+    assert!(
+        !after_commit.queue_ids.contains(&ep103_id),
+        "commit must prune newly-finished episode from Up Next"
+    );
 }

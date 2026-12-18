@@ -146,10 +146,6 @@ impl Db {
         begin_write(&self.pool, &self.write_lock).await
     }
 
-    pub(crate) async fn begin_read(&self) -> std::result::Result<ReadTx<'_>, sqlx::Error> {
-        begin_read(&self.pool).await
-    }
-
     /// Connects to the SQLite database at `database_path` and runs all embedded migrations.
     pub async fn connect(database_path: impl AsRef<Path>) -> Result<Self> {
         let path = database_path.as_ref();
