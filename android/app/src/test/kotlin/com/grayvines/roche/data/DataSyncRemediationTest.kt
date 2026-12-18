@@ -384,7 +384,7 @@ class DataSyncRemediationTest {
         }
 
     @Test
-    fun `sanitizeFeedHtml strips XSS vectors via Jsoup safelist`() {
+    fun `sanitizeFeedHtml strips XSS vectors via roche-core sanitizer`() {
         val malicious =
             listOf(
                     "<p>Hello</p>",

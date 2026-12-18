@@ -745,7 +745,7 @@ class RocheRepositoryTest {
             assertNull(database.dao().getItemById("item-long-essay")?.contentText)
             val entry = syncedRepo.snapshot.first().entries.first { it.id == "item-long-essay" }
             assertNull(entry.contentText)
-            assertEquals("12m", entry.readEstimateLabel)
+            assertEquals("9m", entry.readEstimateLabel)
         }
 
     @Test
@@ -1133,7 +1133,7 @@ class RocheRepositoryTest {
             val storedLongLength = storedLong.contentText?.length ?: 0
             assertTrue(storedLongLength > LIST_PREVIEW_TEXT_CHARS)
             val longEntry = repository.prewarm().entries.single { it.id == "item-shrink" }
-            assertEquals("8m", longEntry.readEstimateLabel)
+            assertEquals("6m", longEntry.readEstimateLabel)
 
             // Shrink to short inline content: stale item_contents row and synthetic duration clear
             dao.upsertItem(

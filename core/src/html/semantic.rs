@@ -16,8 +16,11 @@ use super::{
         PROSE_CLEAN_CONTENT_TAGS, is_block_tag, is_void_tag, resolve_thumbnail_from_img_attrs,
     },
 };
-use crate::media_urls::{
-    is_valid_youtube_video_id, is_youtube_any_host, resolve_and_validate_thumbnail_url,
+use crate::{
+    media_urls::{
+        is_valid_youtube_video_id, is_youtube_any_host, resolve_and_validate_thumbnail_url,
+    },
+    url_guard::validate_public_url,
 };
 
 /// Typographic styling flags lifted from stylesheet rules, semantic classes, or inline `style`.
@@ -492,7 +495,7 @@ fn builtin_class_flags(class_attr: &str) -> TypographicFlags {
     flags
 }
 
-fn contains_ascii_case_insensitive(haystack: &str, needle: &[u8]) -> bool {
+pub(super) fn contains_ascii_case_insensitive(haystack: &str, needle: &[u8]) -> bool {
     haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
 }
 
@@ -562,6 +565,38 @@ pub(super) fn preprocess_semantic_fragment(raw_html: &str, base_url: Option<&Url
     preprocess_parsed_dom(root, &HashMap::new(), base_url, PreprocessDomOptions::default()).html
 }
 
+/// Parses `raw_html` once via `html5ever` and applies reader semantic preprocessing directly to
+/// the DOM tree without an intermediate HTML serialization/re-parse round-trip.
+#[must_use]
+pub(super) fn preprocess_reader_fragment_nodes(
+    raw_html: &str,
+    base_url: Option<&Url>,
+) -> Vec<DomNode> {
+    if raw_html.is_empty() {
+        return Vec::new();
+    }
+    if !raw_html.contains(['<', '&']) {
+        return vec![DomNode::Text(raw_html.to_owned())];
+    }
+    let valid_base = base_url.filter(|base| validate_public_url(base).is_ok());
+    let mut root = parse_html_fragment(raw_html);
+    strip_clean_content_tags(&mut root);
+    rewrite_video_embeds(&mut root, valid_base);
+    let config = TransformConfig { css_rules: &HashMap::new(), preserve_img_class: true };
+    let mut transformed = Vec::with_capacity(root.len());
+    for node in root {
+        transform_node(
+            node,
+            config,
+            TypographicFlags::default(),
+            AncestorContext::default(),
+            None,
+            &mut transformed,
+        );
+    }
+    transformed
+}
+
 /// Full fragment preprocessor for reader DOM pipelines that are not followed by `ammonia`: always
 /// strips clean-content container tags (`<script>`, `<style>`, `<noscript>`, `<template>`, `<svg>`,
 /// `<object>`, `<embed>`, `<annotation-xml>`, etc.), rewrites recognized video embeds, removes
@@ -572,14 +607,10 @@ pub(super) fn preprocess_reader_fragment(raw_html: &str, base_url: Option<&Url>)
     if !raw_html.contains('<') {
         return raw_html.to_owned();
     }
-    let root = parse_html_fragment(raw_html);
-    preprocess_parsed_dom(
-        root,
-        &HashMap::new(),
-        base_url,
-        PreprocessDomOptions { preserve_img_class: true, ..PreprocessDomOptions::default() },
-    )
-    .html
+    let transformed = preprocess_reader_fragment_nodes(raw_html, base_url);
+    let mut out = String::with_capacity(raw_html.len().clamp(256, 4096));
+    serialize_nodes(&transformed, &mut out);
+    out
 }
 
 /// Runs semantic HTML rewriting, optional readability extraction, thumbnail discovery, and

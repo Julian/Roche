@@ -7,16 +7,15 @@ use std::{
 use super::ranking::RankedCollectionView;
 use super::{
     CatalogService,
-    ranking::{
-        RankedEntryRow, count_relevant_comparisons_with_set, split_compared_bands_around_zero_by,
-    },
+    ranking::{RankedEntryRow, count_relevant_comparisons_with_set},
 };
 use crate::{
     db::{CatalogEntry, CatalogRepo, CollectionSummary},
     domain::{ListStatusFilter, default_list_status_filter},
     ranking::{
         MAX_K_DEFAULT, MIN_K, N_QUANTILES, RANDOM_SEED_EVERY, Score, SelectedCluster,
-        rescale_to_quantiles_with_uncompared, select_cluster_prioritized, tier_label,
+        rescale_to_quantiles_with_uncompared, select_cluster_prioritized,
+        split_compared_bands_around_zero_by, tier_label,
     },
     service::AppError,
 };

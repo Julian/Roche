@@ -28,8 +28,8 @@ import com.grayvines.roche.playback.ROCHE_AUDIO_USER_AGENT
 import com.grayvines.roche.playback.buildMedia3Metadata
 import com.grayvines.roche.playback.createAudioOkHttpClient
 import com.grayvines.roche.playback.parseChaptersFromEpisodeNotes
-import com.grayvines.roche.reader.formatLatexAltToHtml
-import com.grayvines.roche.reader.parsePreprocessedHtmlBody
+import com.grayvines.roche.reader.ArticleBlock
+import com.grayvines.roche.reader.parseHtmlArticleBlocks
 import com.grayvines.roche.ui.player.computeSliderThumbCenterX
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureState
@@ -346,11 +346,15 @@ class UiReviewFixesTest {
     }
 
     @Test
-    fun `formatLatexAltToHtml renders styled math via roche-core and strips noscript template object embed`() {
-        val latex =
-            formatLatexAltToHtml(
-                """\left( \int_0^1 x^\top \alpha \le \textbf{M} \in \mathbb{R} \right)"""
+    fun `parseHtmlArticleBlocks renders latex alt via roche-core and strips noscript template object embed`() {
+        val latexBlocks =
+            parseHtmlArticleBlocks(
+                """<p><img class="latex" src="https://example.com/eq1.png" """ +
+                    """alt="\left( \int_0^1 x^\top \alpha \le \textbf{M} \in \mathbb{R} \right)"></p>""" +
+                    """<p><img class="latex" src="https://example.com/eq2.png" alt="a &lt; b &amp; c &gt; d"></p>""",
+                "https://example.com",
             )
+        val latex = (latexBlocks[0] as ArticleBlock.Paragraph).html
         assertEquals(
             "(∫<sub>0</sub><sup>1</sup><i>x</i><sup>⊤</sup><i>α</i> ≤ <b>M</b> ∈ ℝ)",
             latex,
@@ -361,11 +365,11 @@ class UiReviewFixesTest {
         assertFalse(latex.contains("bf"))
         assertEquals(
             "<i>a</i>&lt;<i>b</i>&amp;<i>c</i>&gt;<i>d</i>",
-            formatLatexAltToHtml("a < b & c > d"),
+            (latexBlocks[1] as ArticleBlock.Paragraph).html,
         )
 
-        val body =
-            parsePreprocessedHtmlBody(
+        val cleanedBlocks =
+            parseHtmlArticleBlocks(
                 "<p>Visible</p>" +
                     "<noscript><p>Hidden noscript</p></noscript>" +
                     "<template><p>Hidden template</p></template>" +
@@ -373,7 +377,8 @@ class UiReviewFixesTest {
                     "<embed src='y'/>",
                 "https://example.com",
             )
-        val text = body.text()
+        val text =
+            cleanedBlocks.filterIsInstance<ArticleBlock.Paragraph>().joinToString(" ") { it.html }
         assertTrue("Visible" in text)
         assertFalse("Hidden noscript" in text)
         assertFalse("Hidden template" in text)

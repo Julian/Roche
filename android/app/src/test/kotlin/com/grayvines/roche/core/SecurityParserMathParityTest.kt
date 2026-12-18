@@ -214,7 +214,7 @@ class SecurityParserMathParityTest {
     }
 
     @Test
-    fun `SemanticHtmlNormalizer preserves safe MathML and strips annotations bare tags and bad lengths`() {
+    fun `sanitizeRocheHtml preserves safe MathML and strips annotations bare tags and bad lengths`() {
         val raw =
             listOf(
                     "<p>Formula:",

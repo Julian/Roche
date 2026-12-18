@@ -9,8 +9,9 @@ use crate::{
     db::{CatalogEntry, CollectionSummary, ComparedMemberStub, EntryDetailView},
     domain::{CollectionRole, EntryKind, ListStatusFilter},
     ranking::{
-        MEAN_TIE_EPSILON, N_QUANTILES, Score, rescale_to_quantiles,
-        rescale_to_quantiles_with_uncompared, sort_by_score_with_ties, tier_label,
+        N_QUANTILES, Score, ZeroSplitBands, cmp_title_id_ascii, rescale_to_quantiles,
+        rescale_to_quantiles_with_uncompared, sort_by_score_with_ties,
+        split_compared_bands_around_zero_by, tier_label,
     },
     service::AppError,
 };
@@ -74,17 +75,6 @@ pub struct EntryListAppearance {
     pub total: usize,
     #[cfg_attr(test, ts(type = "TierLetter | null"))]
     pub tier: Option<char>,
-}
-
-pub(super) struct ZeroSplitBands<T = CatalogEntry> {
-    pub(super) above: Vec<T>,
-    pub(super) zero_compared: Vec<T>,
-    pub(super) below: Vec<T>,
-}
-
-enum BandItem<T> {
-    Compared(T),
-    UncomparedMarker,
 }
 
 impl CatalogService<'_> {
@@ -1158,103 +1148,8 @@ pub(super) fn split_compared_bands_around_zero(
     )
 }
 
-pub(super) fn split_compared_bands_around_zero_by<T, IdFn, TitleFn>(
-    mut compared_members: Vec<T>,
-    scores: &HashMap<String, Score>,
-    has_uncompared: bool,
-    id_of: IdFn,
-    title_of: TitleFn,
-) -> ZeroSplitBands<T>
-where
-    IdFn: Fn(&T) -> &str,
-    TitleFn: Fn(&T) -> &str,
-{
-    let cmp_title_id = |a: &T, b: &T| {
-        title_of(a)
-            .to_ascii_lowercase()
-            .cmp(&title_of(b).to_ascii_lowercase())
-            .then_with(|| id_of(a).cmp(id_of(b)))
-    };
-
-    if !has_uncompared {
-        sort_by_score_with_ties(&mut compared_members, scores, &id_of, cmp_title_id);
-        return ZeroSplitBands {
-            above: compared_members,
-            zero_compared: Vec::new(),
-            below: Vec::new(),
-        };
-    }
-
-    let mean_of = |item: &BandItem<T>| match item {
-        BandItem::Compared(e) => scores.get(id_of(e)).copied().unwrap_or_default().mean,
-        BandItem::UncomparedMarker => 0.0,
-    };
-
-    compared_members.sort_by(|a, b| {
-        let ma = scores.get(id_of(a)).copied().unwrap_or_default().mean;
-        let mb = scores.get(id_of(b)).copied().unwrap_or_default().mean;
-        mb.total_cmp(&ma).then_with(|| cmp_title_id(a, b))
-    });
-
-    let mut seq: Vec<BandItem<T>> = Vec::with_capacity(compared_members.len() + 1);
-    let mut inserted_marker = false;
-    for entry in compared_members {
-        let m = scores.get(id_of(&entry)).copied().unwrap_or_default().mean;
-        if !inserted_marker && m.total_cmp(&0.0) != std::cmp::Ordering::Greater {
-            seq.push(BandItem::UncomparedMarker);
-            inserted_marker = true;
-        }
-        seq.push(BandItem::Compared(entry));
-    }
-    if !inserted_marker {
-        seq.push(BandItem::UncomparedMarker);
-    }
-
-    let mut group_sizes: Vec<(usize, bool)> = Vec::new();
-    let mut tie_start = 0usize;
-    while tie_start < seq.len() {
-        let base_mean = mean_of(&seq[tie_start]);
-        let mut tie_end = tie_start + 1;
-        let mut has_marker = matches!(seq[tie_start], BandItem::UncomparedMarker);
-        while tie_end < seq.len() && (mean_of(&seq[tie_end]) - base_mean).abs() <= MEAN_TIE_EPSILON
-        {
-            if matches!(seq[tie_end], BandItem::UncomparedMarker) {
-                has_marker = true;
-            }
-            tie_end += 1;
-        }
-        group_sizes.push((tie_end - tie_start, has_marker));
-        tie_start = tie_end;
-    }
-
-    let mut above = Vec::new();
-    let mut zero_compared = Vec::new();
-    let mut below = Vec::new();
-    let mut seen_marker_group = false;
-    let mut seq_iter = seq.into_iter();
-    for (count, has_marker) in group_sizes {
-        let mut group_entries: Vec<T> = Vec::with_capacity(count);
-        for item in seq_iter.by_ref().take(count) {
-            if let BandItem::Compared(entry) = item {
-                group_entries.push(entry);
-            }
-        }
-        group_entries.sort_by(cmp_title_id);
-        if has_marker {
-            zero_compared.extend(group_entries);
-            seen_marker_group = true;
-        } else if seen_marker_group {
-            below.extend(group_entries);
-        } else {
-            above.extend(group_entries);
-        }
-    }
-
-    ZeroSplitBands { above, zero_compared, below }
-}
-
 pub(super) fn cmp_entry_title_id_ascii(a: &CatalogEntry, b: &CatalogEntry) -> std::cmp::Ordering {
-    a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()).then_with(|| a.id.cmp(&b.id))
+    cmp_title_id_ascii(&a.title, &a.id, &b.title, &b.id)
 }
 
 fn cmp_added_desc(
@@ -1303,7 +1198,7 @@ fn sort_ranked_rows(rows: &mut [RankedEntryRow], sort: WantQueueSort) {
 }
 
 fn cmp_stub_title_id_ascii(a: &ComparedMemberStub, b: &ComparedMemberStub) -> std::cmp::Ordering {
-    a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()).then_with(|| a.id.cmp(&b.id))
+    cmp_title_id_ascii(&a.title, &a.id, &b.title, &b.id)
 }
 
 fn stub_matches_kind_and_query(

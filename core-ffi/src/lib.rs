@@ -4,6 +4,7 @@ pub mod feeds;
 pub mod html;
 pub mod http;
 pub mod identity;
+pub mod lounge;
 pub mod math;
 pub mod ranking;
 pub mod sync;

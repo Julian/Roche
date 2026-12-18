@@ -2,7 +2,17 @@ use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
 #[cfg(test)]
 use std::{future::Future, pin::Pin};
 
-use roche_core::media_urls::{extract_youtube_video_id, is_valid_youtube_video_id};
+use roche_core::{
+    lounge::{
+        LOUNGE_BASE_URL, LOUNGE_ORIGIN, LoungeParseError, LoungePlayerStatus, MAX_PLAYBACK_SECONDS,
+        ParsedLoungeBindState, ParsedLoungeScreen, ParsedLoungeTokenRefresh,
+        compute_resume_start_seconds, format_lounge_seconds, is_valid_playback_seconds,
+        parse_availability_response_result, parse_get_screen_response_result,
+        parse_lounge_bind_chunks, parse_lounge_token_batch_list, parse_pairing_code,
+        sanitize_tv_name,
+    },
+    media_urls::{extract_youtube_video_id, is_valid_youtube_video_id},
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -13,12 +23,6 @@ use crate::{
     util::clock::now_utc,
 };
 
-const LOUNGE_BASE_URL: &str = "https://www.youtube.com/api/lounge";
-const LOUNGE_ORIGIN: &str = "https://www.youtube.com";
-const DEFAULT_TV_NAME: &str = "Linked TV";
-const MAX_TV_NAME_CHARS: usize = 120;
-const MAX_LOUNGE_FIELD_LEN: usize = 2048;
-const MAX_PLAYBACK_SECONDS: f64 = 1_000_000.0;
 const PROACTIVE_TOKEN_REFRESH_MARGIN_MS: i64 = 60_000;
 
 #[cfg(test)]
@@ -228,49 +232,6 @@ pub enum TvControlAction {
     Volume,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub struct ParsedScreen {
-    pub screen_id: String,
-    pub lounge_token: String,
-    pub name: Option<String>,
-    pub expiration: i64,
-}
-
-impl fmt::Debug for ParsedScreen {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ParsedScreen")
-            .field("screen_id", &self.screen_id)
-            .field("lounge_token", &"[REDACTED]")
-            .field("name", &self.name)
-            .field("expiration", &self.expiration)
-            .finish()
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct RefreshedScreenToken {
-    pub screen_id: String,
-    pub lounge_token: String,
-    pub expiration: i64,
-}
-
-impl fmt::Debug for RefreshedScreenToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RefreshedScreenToken")
-            .field("screen_id", &self.screen_id)
-            .field("lounge_token", &"[REDACTED]")
-            .field("expiration", &self.expiration)
-            .finish()
-    }
-}
-
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct ParsedLoungeChunks {
-    pub sid: Option<String>,
-    pub gsessionid: Option<String>,
-    pub playback: Option<TvPlaybackState>,
-}
-
 enum AvailabilityProbe {
     Online,
     Offline,
@@ -312,11 +273,6 @@ impl SmartTubeService<'_> {
 
         let screen = parse_screen_response(&body)?;
         let clean_custom_name = custom_name.and_then(sanitize_tv_name);
-        let fallback_name = screen
-            .name
-            .as_deref()
-            .and_then(sanitize_tv_name)
-            .unwrap_or_else(|| DEFAULT_TV_NAME.to_owned());
         let new_id = Uuid::new_v4().to_string();
         let now = now_utc().to_rfc3339();
         let row = self
@@ -326,10 +282,10 @@ impl SmartTubeService<'_> {
             .upsert_paired(
                 &new_id,
                 clean_custom_name.as_deref(),
-                &fallback_name,
+                &screen.name,
                 &screen.screen_id,
                 &screen.lounge_token,
-                screen.expiration,
+                screen.expiration_ms,
                 &now,
             )
             .await?;
@@ -472,7 +428,7 @@ impl SmartTubeService<'_> {
         self.service
             .db
             .tv_devices()
-            .update_token(&device.id, &refreshed.lounge_token, refreshed.expiration, &now)
+            .update_token(&device.id, &refreshed.lounge_token, refreshed.expiration_ms, &now)
             .await?;
 
         Ok(TvDeviceRow {
@@ -480,7 +436,7 @@ impl SmartTubeService<'_> {
             name: device.name.clone(),
             screen_id: device.screen_id.clone(),
             lounge_token: refreshed.lounge_token,
-            token_expires_at: refreshed.expiration,
+            token_expires_at: refreshed.expiration_ms,
             created_at: device.created_at.clone(),
             updated_at: now,
         })
@@ -569,14 +525,15 @@ impl SmartTubeService<'_> {
             )));
         }
 
-        let parsed = parse_lounge_chunks(&body);
+        let parsed = parse_lounge_bind_chunks(&body);
+        let playback = bind_state_to_tv_playback(&parsed);
         let (Some(sid), Some(gsessionid)) = (parsed.sid, parsed.gsessionid) else {
             return Err(AppError::bad_gateway(
                 "TV session bind response did not contain session IDs",
             ));
         };
         let session = LoungeSession { sid, gsessionid, rid: 2, ofs: 0, client_id };
-        Ok(Ok((session, parsed.playback)))
+        Ok(Ok((session, playback)))
     }
 
     async fn rebind_for_playback_locked(
@@ -610,7 +567,7 @@ impl SmartTubeService<'_> {
         session: &LoungeSession,
         sc: &str,
         params: &[(&str, String)],
-    ) -> Result<Result<ParsedLoungeChunks, u16>, AppError> {
+    ) -> Result<Result<ParsedLoungeBindState, u16>, AppError> {
         let cmd_url = build_bind_url(&session.client_id, &device.lounge_token, Some(session));
         let ofs_str = session.ofs.to_string();
         let mut owned_form: Vec<(String, String)> = Vec::with_capacity(3 + params.len());
@@ -636,7 +593,7 @@ impl SmartTubeService<'_> {
             )));
         }
 
-        Ok(Ok(parse_lounge_chunks(&body)))
+        Ok(Ok(parse_lounge_bind_chunks(&body)))
     }
 
     async fn bind_and_send_locked(
@@ -669,6 +626,7 @@ impl SmartTubeService<'_> {
 
             match self.send_command_on_session(&device, &session, sc, params).await? {
                 Ok(parsed) => {
+                    let cmd_playback = bind_state_to_tv_playback(&parsed);
                     session.rid = session.rid.saturating_add(1);
                     session.ofs = session.ofs.saturating_add(1);
                     if let Some(new_sid) = parsed.sid {
@@ -678,7 +636,7 @@ impl SmartTubeService<'_> {
                         session.gsessionid = new_gsid;
                     }
                     *session_guard = Some(session);
-                    return Ok((device, parsed.playback.or(bind_playback)));
+                    return Ok((device, cmd_playback.or(bind_playback)));
                 }
                 Err(_) if attempt == 0 => {
                     device = self.refresh_token_locked(&device, session_guard).await?;
@@ -739,19 +697,12 @@ impl SmartTubeService<'_> {
 }
 
 fn compute_item_resume_seconds(item: &crate::db::Item) -> Option<f64> {
-    let progress = item.read_progress;
-    let duration = item.duration?;
-    if progress > 0.02 && progress < 0.98 && duration > 0 {
-        #[allow(clippy::cast_precision_loss)]
-        let seconds = progress * (duration as f64);
-        (seconds.is_finite() && seconds > 0.0 && seconds <= MAX_PLAYBACK_SECONDS).then_some(seconds)
-    } else {
-        None
-    }
+    let seconds = compute_resume_start_seconds(item.read_progress, item.duration);
+    (seconds > 0.0).then_some(seconds)
 }
 
 fn validate_playback_seconds(field_name: &str, seconds: f64) -> Result<(), AppError> {
-    if !(0.0..=MAX_PLAYBACK_SECONDS).contains(&seconds) {
+    if !is_valid_playback_seconds(seconds) {
         return Err(AppError::bad_request(format!(
             "{field_name} must be a finite number between 0 and {MAX_PLAYBACK_SECONDS:.0}"
         )));
@@ -759,37 +710,10 @@ fn validate_playback_seconds(field_name: &str, seconds: f64) -> Result<(), AppEr
     Ok(())
 }
 
-fn validate_lounge_field(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > MAX_LOUNGE_FIELD_LEN
-        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
-    {
-        return None;
-    }
-    Some(trimmed.to_owned())
-}
-
-fn sanitize_tv_name(raw: &str) -> Option<String> {
-    let cleaned: String = raw
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .collect::<String>()
-        .trim()
-        .chars()
-        .take(MAX_TV_NAME_CHARS)
-        .collect();
-    (!cleaned.is_empty()).then_some(cleaned)
-}
-
 /// Strips whitespace and hyphens and validates a 9..=16 ASCII digit `SmartTube` pairing code.
 pub fn normalize_pairing_code(raw: &str) -> Result<String, AppError> {
-    let cleaned: String =
-        raw.chars().filter(|ch| !ch.is_ascii_whitespace() && *ch != '-').collect();
-    if !(9..=16).contains(&cleaned.len()) || !cleaned.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(AppError::bad_request("TV code must contain 9 to 16 digits"));
-    }
-    Ok(cleaned)
+    parse_pairing_code(raw)
+        .ok_or_else(|| AppError::bad_request("TV code must contain 9 to 16 digits"))
 }
 
 fn build_control_command(
@@ -842,281 +766,57 @@ fn build_bind_url(client_id: &str, lounge_token: &str, session: Option<&LoungeSe
     format!("{LOUNGE_BASE_URL}/bc/bind?{}", query.finish())
 }
 
-fn format_lounge_seconds(seconds: f64) -> String {
-    let clamped = if seconds.is_finite() && seconds > 0.0 { seconds } else { 0.0 };
-    let rounded = clamped.round();
-    if (clamped - rounded).abs() < 1e-6 {
-        format!("{rounded:.0}")
-    } else {
-        let formatted = format!("{clamped:.2}");
-        formatted.trim_end_matches('0').trim_end_matches('.').to_owned()
-    }
-}
-
-fn parse_json_i64(val: &serde_json::Value) -> Option<i64> {
-    match val {
-        serde_json::Value::Number(n) => n.as_i64(),
-        serde_json::Value::String(s) => s.trim().parse::<i64>().ok(),
-        _ => None,
-    }
-}
-
-fn parse_json_f64(val: &serde_json::Value) -> Option<f64> {
-    let parsed = match val {
-        serde_json::Value::Number(n) => n.as_f64(),
-        serde_json::Value::String(s) => s.trim().parse::<f64>().ok(),
-        _ => None,
-    };
-    parsed.filter(|n| n.is_finite())
-}
-
 /// Parses `POST /api/lounge/pairing/get_screen` JSON response.
-pub fn parse_screen_response(body: &str) -> Result<ParsedScreen, AppError> {
-    let root: serde_json::Value = serde_json::from_str(body)
-        .map_err(|_| AppError::bad_gateway("Invalid JSON in TV linking response"))?;
-    let Some(screen) = root.get("screen").and_then(serde_json::Value::as_object) else {
-        return Err(AppError::bad_request("Invalid or expired TV code"));
-    };
-    let screen_id = screen
-        .get("screenId")
-        .and_then(serde_json::Value::as_str)
-        .and_then(validate_lounge_field)
-        .ok_or_else(|| {
+pub fn parse_screen_response(body: &str) -> Result<ParsedLoungeScreen, AppError> {
+    parse_get_screen_response_result(body, now_utc().timestamp_millis()).map_err(|err| match err {
+        LoungeParseError::MissingScreen => AppError::bad_request("Invalid or expired TV code"),
+        LoungeParseError::InvalidJson => {
+            AppError::bad_gateway("Invalid JSON in TV linking response")
+        }
+        LoungeParseError::InvalidScreenId => {
             AppError::bad_gateway("TV linking response missing valid screen.screenId")
-        })?;
-    let lounge_token = screen
-        .get("loungeToken")
-        .and_then(serde_json::Value::as_str)
-        .and_then(validate_lounge_field)
-        .ok_or_else(|| {
+        }
+        LoungeParseError::InvalidLoungeToken => {
             AppError::bad_gateway("TV linking response missing valid screen.loungeToken")
-        })?;
-    let name = screen.get("name").and_then(serde_json::Value::as_str).and_then(sanitize_tv_name);
-    let expiration = screen.get("expiration").and_then(parse_json_i64).unwrap_or(0).max(0);
-
-    Ok(ParsedScreen { screen_id, lounge_token, name, expiration })
+        }
+        LoungeParseError::MissingScreensArray => {
+            AppError::bad_gateway("Invalid TV linking response")
+        }
+    })
 }
 
 /// Parses `POST /api/lounge/pairing/get_lounge_token_batch` JSON response.
-pub fn parse_token_batch_response(body: &str) -> Result<Vec<RefreshedScreenToken>, AppError> {
-    let root: serde_json::Value = serde_json::from_str(body)
-        .map_err(|_| AppError::bad_gateway("Invalid JSON in TV token refresh response"))?;
-    let screens = root
-        .get("screens")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| AppError::bad_gateway("TV token refresh response missing screens array"))?;
-
-    let mut out = Vec::with_capacity(screens.len());
-    for entry in screens {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let Some(screen_id) =
-            obj.get("screenId").and_then(serde_json::Value::as_str).and_then(validate_lounge_field)
-        else {
-            continue;
-        };
-        let Some(lounge_token) = obj
-            .get("loungeToken")
-            .and_then(serde_json::Value::as_str)
-            .and_then(validate_lounge_field)
-        else {
-            continue;
-        };
-        let expiration = obj.get("expiration").and_then(parse_json_i64).unwrap_or(0).max(0);
-        out.push(RefreshedScreenToken { screen_id, lounge_token, expiration });
-    }
-    Ok(out)
+pub fn parse_token_batch_response(body: &str) -> Result<Vec<ParsedLoungeTokenRefresh>, AppError> {
+    parse_lounge_token_batch_list(body, now_utc().timestamp_millis()).map_err(|err| match err {
+        LoungeParseError::InvalidJson => {
+            AppError::bad_gateway("Invalid JSON in TV token refresh response")
+        }
+        _ => AppError::bad_gateway("TV token refresh response missing screens array"),
+    })
 }
 
 /// Parses `POST /api/lounge/pairing/get_screen_availability` JSON response.
 pub fn parse_availability_response(body: &str) -> Result<bool, AppError> {
-    let root: serde_json::Value = serde_json::from_str(body)
-        .map_err(|_| AppError::bad_gateway("Invalid JSON in TV availability response"))?;
-    if let Some(screens) = root.get("screens").and_then(serde_json::Value::as_array) {
-        return Ok(screens.iter().any(|screen| {
-            screen
-                .get("status")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|s| s.trim().eq_ignore_ascii_case("online"))
-        }));
-    }
-    Ok(root
-        .get("status")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|s| s.trim().eq_ignore_ascii_case("online")))
+    parse_availability_response_result(body, None)
+        .map_err(|_| AppError::bad_gateway("Invalid JSON in TV availability response"))
 }
 
-/// Parses `YouTube` Lounge's length-prefixed `BrowserChannel` chunk stream (`<len>\n<json>\n...`),
-/// extracting `sid`, `gsessionid`, and the latest [`TvPlaybackState`] from `nowPlaying` /
-/// `onStateChange` events.
-#[must_use]
-pub fn parse_lounge_chunks(body: &str) -> ParsedLoungeChunks {
-    let mut out = ParsedLoungeChunks::default();
-    let mut rest = body;
-
-    while !rest.is_empty() {
-        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
-        if rest.is_empty() {
-            break;
-        }
-
-        if let Some(nl) = rest.find('\n') {
-            let line = rest[..nl].trim_end_matches('\r').trim();
-            if !line.is_empty()
-                && line.bytes().all(|b| b.is_ascii_digit())
-                && let Ok(expected_len) = line.parse::<usize>()
-            {
-                let after_len = &rest[nl + 1..];
-                if let Some((val, consumed)) = parse_prefixed_chunk(after_len, expected_len) {
-                    apply_lounge_chunk_value(&val, &mut out);
-                    rest = &after_len[consumed..];
-                    continue;
-                }
-                if let Some(next_nl) = after_len.find('\n') {
-                    rest = &after_len[next_nl + 1..];
-                    continue;
-                }
-                break;
-            }
-        }
-
-        if let Some((val, consumed)) = parse_next_json_value(rest) {
-            apply_lounge_chunk_value(&val, &mut out);
-            rest = &rest[consumed..];
-        } else if let Some(nl) = rest.find('\n') {
-            rest = &rest[nl + 1..];
-        } else {
-            break;
-        }
-    }
-
-    out
-}
-
-fn parse_prefixed_chunk(input: &str, expected_len: usize) -> Option<(serde_json::Value, usize)> {
-    if expected_len > 0
-        && expected_len <= input.len()
-        && input.is_char_boundary(expected_len)
-        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&input[..expected_len])
-    {
-        return Some((val, expected_len));
-    }
-
-    if expected_len > 0 {
-        let char_end = input.char_indices().nth(expected_len).map_or(input.len(), |(idx, _)| idx);
-        if char_end > 0
-            && char_end != expected_len
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&input[..char_end])
-        {
-            return Some((val, char_end));
-        }
-    }
-
-    parse_next_json_value(input)
-}
-
-fn parse_next_json_value(input: &str) -> Option<(serde_json::Value, usize)> {
-    let mut stream = serde_json::Deserializer::from_str(input).into_iter::<serde_json::Value>();
-    if let Some(Ok(val)) = stream.next() {
-        let consumed = stream.byte_offset();
-        if consumed > 0 {
-            return Some((val, consumed));
-        }
-    }
-    None
-}
-
-fn apply_lounge_chunk_value(value: &serde_json::Value, out: &mut ParsedLoungeChunks) {
-    let Some(outer) = value.as_array() else {
-        return;
-    };
-    for envelope in outer {
-        let Some(envelope_arr) = envelope.as_array() else {
-            continue;
-        };
-        let payload = if envelope_arr.first().is_some_and(serde_json::Value::is_string) {
-            envelope_arr
-        } else if let Some(inner) = envelope_arr.get(1).and_then(serde_json::Value::as_array) {
-            inner
-        } else {
-            continue;
-        };
-        let Some(event_name) = payload.first().and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        match event_name {
-            "c" => {
-                if let Some(sid) = payload
-                    .get(1)
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(validate_lounge_field)
-                {
-                    out.sid = Some(sid);
-                }
-            }
-            "S" => {
-                if let Some(gsid) = payload
-                    .get(1)
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(validate_lounge_field)
-                {
-                    out.gsessionid = Some(gsid);
-                }
-            }
-            "nowPlaying" | "onStateChange" => {
-                if let Some(obj) = payload.get(1).and_then(serde_json::Value::as_object) {
-                    let prev = out.playback.as_ref();
-                    out.playback = Some(parse_playback_object(event_name, obj, prev));
-                }
-            }
-            _ => {}
-        }
+const fn map_player_status(status: LoungePlayerStatus) -> TvPlaybackStatus {
+    match status {
+        LoungePlayerStatus::Playing => TvPlaybackStatus::Playing,
+        LoungePlayerStatus::Paused => TvPlaybackStatus::Paused,
+        LoungePlayerStatus::Buffering => TvPlaybackStatus::Buffering,
+        LoungePlayerStatus::Idle => TvPlaybackStatus::Idle,
     }
 }
 
-fn map_lounge_state(raw: Option<&serde_json::Value>) -> TvPlaybackStatus {
-    match raw {
-        Some(serde_json::Value::String(s)) => match s.trim() {
-            "1" => TvPlaybackStatus::Playing,
-            "2" => TvPlaybackStatus::Paused,
-            "3" => TvPlaybackStatus::Buffering,
-            _ => TvPlaybackStatus::Idle,
-        },
-        Some(serde_json::Value::Number(n)) => match n.as_i64() {
-            Some(1) => TvPlaybackStatus::Playing,
-            Some(2) => TvPlaybackStatus::Paused,
-            Some(3) => TvPlaybackStatus::Buffering,
-            _ => TvPlaybackStatus::Idle,
-        },
-        _ => TvPlaybackStatus::Idle,
-    }
-}
-
-fn parse_playback_object(
-    event_name: &str,
-    obj: &serde_json::Map<String, serde_json::Value>,
-    prev: Option<&TvPlaybackState>,
-) -> TvPlaybackState {
-    let state = map_lounge_state(obj.get("state"));
-    let explicit_video_id = obj
-        .get("videoId")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    let explicit_current_time = obj.get("currentTime").and_then(parse_json_f64).map(|v| v.max(0.0));
-    let explicit_duration = obj.get("duration").and_then(parse_json_f64).map(|v| v.max(0.0));
-
-    let preserve_prev = event_name == "onStateChange" && state != TvPlaybackStatus::Idle;
-    let video_id = explicit_video_id
-        .or_else(|| if preserve_prev { prev.and_then(|p| p.video_id.clone()) } else { None });
-    let current_time = explicit_current_time
-        .unwrap_or_else(|| if preserve_prev { prev.map_or(0.0, |p| p.current_time) } else { 0.0 });
-    let duration = explicit_duration
-        .unwrap_or_else(|| if preserve_prev { prev.map_or(0.0, |p| p.duration) } else { 0.0 });
-
-    TvPlaybackState { state, video_id, current_time, duration }
+fn bind_state_to_tv_playback(parsed: &ParsedLoungeBindState) -> Option<TvPlaybackState> {
+    parsed.has_playback_update().then(|| TvPlaybackState {
+        state: parsed.player_status.map_or(TvPlaybackStatus::Idle, map_player_status),
+        video_id: parsed.video_id.clone(),
+        current_time: parsed.current_time_sec.unwrap_or(0.0),
+        duration: parsed.duration_sec.unwrap_or(0.0),
+    })
 }
 
 #[cfg(test)]
@@ -1231,8 +931,8 @@ mod tests {
         .unwrap();
         assert_eq!(screen.screen_id, "scr-1");
         assert_eq!(screen.lounge_token, "tok-secret");
-        assert_eq!(screen.name.as_deref(), Some("Living Room"));
-        assert_eq!(screen.expiration, 1_750_000_000_000);
+        assert_eq!(screen.name, "Living Room");
+        assert_eq!(screen.expiration_ms, 1_750_000_000_000);
         assert!(!format!("{screen:?}").contains("tok-secret"));
 
         assert!(matches!(parse_screen_response("{}"), Err(AppError::BadRequest(_))));
@@ -1242,7 +942,7 @@ mod tests {
             parse_screen_response(r#"{"screen":{"screenId":"scr\r\n1","loungeToken":"tok-1"}}"#),
             Err(AppError::BadGateway(_))
         ));
-        let oversized = "a".repeat(MAX_LOUNGE_FIELD_LEN + 1);
+        let oversized = "a".repeat(roche_core::lounge::MAX_LOUNGE_FIELD_LEN + 1);
         assert!(matches!(
             parse_screen_response(&format!(
                 r#"{{"screen":{{"screenId":"scr-1","loungeToken":"{oversized}"}}}}"#
@@ -1272,17 +972,17 @@ mod tests {
             frame_chunk(r#"[[3,["onStateChange",{"currentTime":"55","state":"2"}]]]"#),
             frame_chunk(r#"[[4,["onStateChange",{"state":"3"}]]]"#),
         );
-        let parsed = parse_lounge_chunks(&stream);
+        let parsed = parse_lounge_bind_chunks(&stream);
         assert_eq!(parsed.sid.as_deref(), Some("SID-ABC"));
         assert_eq!(parsed.gsessionid.as_deref(), Some("GSID-XYZ"));
-        let pb = parsed.playback.unwrap();
+        let pb = bind_state_to_tv_playback(&parsed).unwrap();
         assert_eq!(pb.state, TvPlaybackStatus::Buffering);
         assert_eq!(pb.video_id.as_deref(), Some("dQw4w9WgXcQ"));
         assert!((pb.current_time - 55.0).abs() < 1e-6);
         assert!((pb.duration - 213.0).abs() < 1e-6);
 
-        let idle = parse_lounge_chunks(&frame_chunk(r#"[[0,["nowPlaying",{}]]]"#));
-        let idle_pb = idle.playback.unwrap();
+        let idle = parse_lounge_bind_chunks(&frame_chunk(r#"[[0,["nowPlaying",{}]]]"#));
+        let idle_pb = bind_state_to_tv_playback(&idle).unwrap();
         assert_eq!(idle_pb.state, TvPlaybackStatus::Idle);
         assert!(idle_pb.video_id.is_none());
         assert!(idle_pb.current_time.abs() < 1e-6);
@@ -1295,15 +995,15 @@ mod tests {
         let pretty =
             "[\n  [0, [\"c\", \"SID-PRETTY\", \"\", 8]],\n  [1, [\"S\", \"GSID-PRETTY\"]]\n]";
         let crlf_stream = format!("{}\r\n{pretty}\r\n", pretty.len());
-        let parsed_pretty = parse_lounge_chunks(&crlf_stream);
+        let parsed_pretty = parse_lounge_bind_chunks(&crlf_stream);
         assert_eq!(parsed_pretty.sid.as_deref(), Some("SID-PRETTY"));
         assert_eq!(parsed_pretty.gsessionid.as_deref(), Some("GSID-PRETTY"));
 
         // 2. Multi-byte UTF-8 / emoji payload framed by Unicode char count instead of byte count
         let emoji_json = r#"[[0,["nowPlaying",{"videoId":"dQw4w9WgXcQ","title":"🎵 日本語 🎬","currentTime":"18","duration":"120","state":"1"}]]]"#;
         let char_framed = format!("{}\n{emoji_json}\n", emoji_json.chars().count());
-        let parsed_emoji = parse_lounge_chunks(&char_framed);
-        let emoji_pb = parsed_emoji.playback.unwrap();
+        let parsed_emoji = parse_lounge_bind_chunks(&char_framed);
+        let emoji_pb = bind_state_to_tv_playback(&parsed_emoji).unwrap();
         assert_eq!(emoji_pb.state, TvPlaybackStatus::Playing);
         assert_eq!(emoji_pb.video_id.as_deref(), Some("dQw4w9WgXcQ"));
         assert!((emoji_pb.current_time - 18.0).abs() < 1e-6);
@@ -1313,12 +1013,12 @@ mod tests {
             "{}500\n[[2,[\"nowPlaying\",{{\"videoId\":\"cut-off",
             frame_chunk(r#"[[0,["c","SID-OK","",8]],[1,["S","GSID-OK"]]]"#)
         );
-        let parsed_trunc = parse_lounge_chunks(&truncated);
+        let parsed_trunc = parse_lounge_bind_chunks(&truncated);
         assert_eq!(parsed_trunc.sid.as_deref(), Some("SID-OK"));
         assert_eq!(parsed_trunc.gsessionid.as_deref(), Some("GSID-OK"));
 
         // 4. Control chars in SID / GSID are rejected
-        let bad_ids = parse_lounge_chunks(&frame_chunk(
+        let bad_ids = parse_lounge_bind_chunks(&frame_chunk(
             r#"[[0,["c","SID\r\nBAD","",8]],[1,["S","GSID\u0000BAD"]]]"#,
         ));
         assert!(bad_ids.sid.is_none());

@@ -2,6 +2,7 @@
 // intentionally so EP inference matches Python (`choix`) and Kotlin (`EpRankingEngine`) to 1e-12.
 #![allow(clippy::similar_names, clippy::suboptimal_flops, clippy::suspicious_operation_groupings)]
 
+mod bands;
 mod board;
 mod cluster;
 mod ep;
@@ -11,6 +12,13 @@ mod quantiles;
 use serde::{Deserialize, Serialize};
 
 pub use self::{
+    bands::{
+        RankableItemRef, SplitBandIndices, TitleTieBreakMode, ZeroBandAnchor, ZeroSplitBands,
+        cmp_title_id_ascii, cmp_title_id_tiebreak, normalize_plain_title_sort_key,
+        sort_item_indices_by_score_and_title, sort_items_by_score_and_title,
+        sort_items_by_score_and_title_with_mode, split_compared_band_indices,
+        split_compared_bands_around_zero_by, split_compared_bands_with_options,
+    },
     board::{RankBoard, RankBoardRow, RankDropZone},
     cluster::{
         ClusterSelectOptions, SelectedCluster, confusability, select_cluster_prioritized,

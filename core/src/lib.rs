@@ -16,6 +16,7 @@ pub mod html_escape;
 pub mod http_body;
 pub mod identity;
 pub mod identity_norm;
+pub mod lounge;
 pub mod math;
 pub mod math_runs;
 pub mod media_urls;

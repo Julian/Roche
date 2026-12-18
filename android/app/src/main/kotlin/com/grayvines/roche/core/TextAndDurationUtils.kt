@@ -10,11 +10,10 @@ import uniffi.roche_core_ffi.feedIsPlaceholderTitle
 import uniffi.roche_core_ffi.feedIsUrlPlaceholderTitle
 import uniffi.roche_core_ffi.feedParseDurationSecs
 import uniffi.roche_core_ffi.feedResolveSubscribedTitle
+import uniffi.roche_core_ffi.htmlEstimateReadingMinutes
 import uniffi.roche_core_ffi.htmlPlainText
 import uniffi.roche_core_ffi.podcastMatchesEpisodeFilter
 
-private const val MAX_HTML_TAG_SCAN_CHARS = 2_048
-private const val ARTICLE_WORDS_PER_MINUTE = 180
 private const val SECONDS_PER_MINUTE = 60L
 private const val SECONDS_PER_HOUR = 3_600L
 
@@ -78,8 +77,7 @@ internal fun cleanSearchSnippetText(raw: String): String {
 }
 
 internal fun formatArticleMinutes(text: String): String {
-    val wordCount = countPlainTextWords(text)
-    val minutes = (wordCount / ARTICLE_WORDS_PER_MINUTE).coerceAtLeast(1)
+    val minutes = htmlEstimateReadingMinutes(text)?.toInt() ?: 1
     return "${minutes}m"
 }
 
@@ -126,41 +124,6 @@ internal fun formatAudioDurationEstimate(raw: String?): String? {
         minutes > 0L -> "${minutes}m"
         else -> "${totalSeconds}s"
     }
-}
-
-private fun countPlainTextWords(text: String): Int {
-    var wordCount = 0
-    var inWord = false
-    var i = 0
-    val len = text.length
-    while (i < len) {
-        val ch = text[i]
-        val tagEnd = findClosingHtmlTagIndex(text, i, len)
-        if (tagEnd != -1) {
-            inWord = false
-            i = tagEnd + 1
-        } else {
-            if (ch.isWhitespace()) {
-                inWord = false
-            } else if (!inWord) {
-                inWord = true
-                wordCount++
-            }
-            i++
-        }
-    }
-    return wordCount
-}
-
-private fun findClosingHtmlTagIndex(text: String, start: Int, len: Int): Int {
-    if (text[start] != '<' || start + 1 >= len) return -1
-    val next = text[start + 1]
-    val isTagStart = next.isLetter() || next == '/' || next == '!' || next == '?'
-    if (!isTagStart) return -1
-    val minCloseIdx = start + 2
-    val maxCloseIdx = start + MAX_HTML_TAG_SCAN_CHARS
-    val closeIdx = text.indexOf('>', minCloseIdx)
-    return if (closeIdx in minCloseIdx..maxCloseIdx) closeIdx else -1
 }
 
 internal fun isUrlPlaceholderFeedTitle(title: String?, feedUrl: String): Boolean =

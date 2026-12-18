@@ -1,6 +1,7 @@
 pub mod code_lang;
 pub mod dom;
 pub mod policy;
+pub mod reader;
 mod sanitizer;
 mod semantic;
 
