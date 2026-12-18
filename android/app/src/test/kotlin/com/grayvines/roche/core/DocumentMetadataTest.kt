@@ -113,15 +113,31 @@ class DocumentMetadataTest {
         assertTrue(discovered.summary.orEmpty().contains("O(n log n)"))
 
         // Info + XMP extraction prefers XMP when both present and skips junk Info titles
+        val xmpPacket =
+            """<x:xmpmeta xmlns:x="adobe:ns:meta/"><dc:title><rdf:Alt><rdf:li>Notes on the Analytical Engine</rdf:li></rdf:Alt></dc:title><prism:doi>10.1000/analytical.1843</prism:doi></x:xmpmeta>"""
+                .toByteArray(Charsets.UTF_8)
         val infoAndXmp =
-            listOf(
-                    "%PDF-1.5",
-                    "1 0 obj << /Title (Untitled) /Author (Ada Lovelace) /CreationDate (D:20240501120000Z) >> endobj",
-                    """<x:xmpmeta xmlns:x="adobe:ns:meta/"><dc:title><rdf:Alt><rdf:li>Notes on the Analytical Engine</rdf:li></rdf:Alt></dc:title><prism:doi>10.1000/analytical.1843</prism:doi></x:xmpmeta>""",
-                    "%%EOF",
-                )
-                .joinToString("\n")
-                .toByteArray(Charsets.ISO_8859_1)
+            assembleValidPdf(
+                objects =
+                    listOf(
+                        1 to
+                            "<< /Type /Catalog /Pages 2 0 R /Metadata 6 0 R >>"
+                                .toByteArray(Charsets.ISO_8859_1),
+                        2 to
+                            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+                                .toByteArray(Charsets.ISO_8859_1),
+                        3 to
+                            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"
+                                .toByteArray(Charsets.ISO_8859_1),
+                        4 to streamObject("", ByteArray(0)),
+                        5 to
+                            "<< /Title (Untitled) /Author (Ada Lovelace) /CreationDate (D:20240501120000Z) >>"
+                                .toByteArray(Charsets.ISO_8859_1),
+                        6 to streamObject("/Type /Metadata /Subtype /XML", xmpPacket),
+                    ),
+                rootObj = 1,
+                infoObj = 5,
+            )
         val xmpMeta = extractPdfMetadataFromBytes(infoAndXmp)
         assertEquals("Notes on the Analytical Engine", xmpMeta.title)
         assertEquals(listOf("Ada Lovelace"), xmpMeta.authors)
@@ -130,18 +146,56 @@ class DocumentMetadataTest {
     }
 
     @Test
-    fun `extractPdfMetadataFromBytes decodes WinAnsi titles and scoped per-font ToUnicode CMaps`() {
-        val winAnsiPrefix =
-            listOf("%PDF-1.5", "1 0 obj << /Title (Roche")
-                .joinToString("\n")
-                .toByteArray(Charsets.ISO_8859_1)
-        val winAnsiSuffix =
-            listOf(" Algorithms) >> endobj", "%%EOF", "")
-                .joinToString("\n")
-                .toByteArray(Charsets.ISO_8859_1)
-        val winAnsiBytes =
-            byteArrayOf(*winAnsiPrefix, 0x99.toByte(), 0x20.toByte(), 0x97.toByte(), *winAnsiSuffix)
-        assertEquals("Roche™ — Algorithms", extractPdfMetadataFromBytes(winAnsiBytes).title)
+    fun `extractPdfMetadataFromBytes decodes PDFDocEncoding titles, WinAnsi content, and scoped ToUnicode CMaps`() {
+        // PDF /Info strings use ISO 32000-1 PDFDocEncoding: 0x92 = ™ (trademark), 0x84 = — (emdash)
+        val pdfDocTitleDict =
+            "<< /Title (Roche".toByteArray(Charsets.ISO_8859_1) +
+                byteArrayOf(0x92.toByte(), 0x20.toByte(), 0x84.toByte()) +
+                " Algorithms) >>".toByteArray(Charsets.ISO_8859_1)
+        val pdfDocBytes =
+            assembleValidPdf(
+                objects =
+                    listOf(
+                        1 to
+                            "<< /Type /Catalog /Pages 2 0 R >>".toByteArray(Charsets.ISO_8859_1),
+                        2 to
+                            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+                                .toByteArray(Charsets.ISO_8859_1),
+                        3 to
+                            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"
+                                .toByteArray(Charsets.ISO_8859_1),
+                        4 to streamObject("", ByteArray(0)),
+                        5 to pdfDocTitleDict,
+                    ),
+                rootObj = 1,
+                infoObj = 5,
+            )
+        assertEquals("Roche™ — Algorithms", extractPdfMetadataFromBytes(pdfDocBytes).title)
+
+        // Page content streams use WinAnsiEncoding (Windows-1252): 0x99 = ™, 0x97 = —
+        val winAnsiContent =
+            "BT /F1 17 Tf 72 720 Td (Roche".toByteArray(Charsets.ISO_8859_1) +
+                byteArrayOf(0x99.toByte(), 0x20.toByte(), 0x97.toByte()) +
+                " Algorithms) Tj ET".toByteArray(Charsets.ISO_8859_1)
+        val winAnsiContentPdf =
+            assembleValidPdf(
+                objects =
+                    listOf(
+                        1 to
+                            "<< /Type /Catalog /Pages 2 0 R >>".toByteArray(Charsets.ISO_8859_1),
+                        2 to
+                            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+                                .toByteArray(Charsets.ISO_8859_1),
+                        3 to
+                            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"
+                                .toByteArray(Charsets.ISO_8859_1),
+                        4 to streamObject("", winAnsiContent),
+                        5 to "<< /Title () >>".toByteArray(Charsets.ISO_8859_1),
+                    ),
+                rootObj = 1,
+                infoObj = 5,
+            )
+        assertEquals("Roche™ — Algorithms", extractPdfMetadataFromBytes(winAnsiContentPdf).title)
         assertEquals("Alpha Omega", extractPdfMetadataFromBytes(buildScopedCmapPdf()).title)
         assertEquals("10.1002/%3C1661%3E3.0", encodeDoiUrlPath("10.1002/<1661>3.0"))
     }
@@ -158,6 +212,7 @@ class DocumentMetadataTest {
                     "endbfchar",
                 )
                 .joinToString("\n")
+                .toByteArray(Charsets.ISO_8859_1)
         val cmapF2 =
             listOf(
                     "beginbfchar",
@@ -169,6 +224,7 @@ class DocumentMetadataTest {
                     "endbfchar",
                 )
                 .joinToString("\n")
+                .toByteArray(Charsets.ISO_8859_1)
         val stream =
             listOf(
                     "BT",
@@ -177,33 +233,29 @@ class DocumentMetadataTest {
                     "ET",
                 )
                 .joinToString("\n")
-        return listOf(
-                "%PDF-1.5",
-                "3 0 obj",
-                "<< /Type /Font /Subtype /Type0 /BaseFont /AAA+One /ToUnicode 10 0 R >>",
-                "endobj",
-                "4 0 obj",
-                "<< /Type /Font /Subtype /Type0 /BaseFont /BBB+Two /ToUnicode 11 0 R >>",
-                "endobj",
-                "5 0 obj",
-                "<< /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>",
-                "endobj",
-                "10 0 obj << /Length ${cmapF1.length} >>",
-                "stream",
-                cmapF1,
-                "endstream endobj",
-                "11 0 obj << /Length ${cmapF2.length} >>",
-                "stream",
-                cmapF2,
-                "endstream endobj",
-                "12 0 obj << /Length ${stream.length} >>",
-                "stream",
-                stream,
-                "endstream endobj",
-                "%%EOF",
-            )
-            .joinToString("\n")
-            .toByteArray(Charsets.ISO_8859_1)
+                .toByteArray(Charsets.ISO_8859_1)
+        return assembleValidPdf(
+            objects =
+                listOf(
+                    1 to "<< /Type /Catalog /Pages 2 0 R >>".toByteArray(Charsets.ISO_8859_1),
+                    2 to
+                        "<< /Type /Pages /Kids [5 0 R] /Count 1 >>"
+                            .toByteArray(Charsets.ISO_8859_1),
+                    3 to
+                        "<< /Type /Font /Subtype /Type0 /BaseFont /AAA+One /ToUnicode 10 0 R >>"
+                            .toByteArray(Charsets.ISO_8859_1),
+                    4 to
+                        "<< /Type /Font /Subtype /Type0 /BaseFont /BBB+Two /ToUnicode 11 0 R >>"
+                            .toByteArray(Charsets.ISO_8859_1),
+                    5 to
+                        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 12 0 R >>"
+                            .toByteArray(Charsets.ISO_8859_1),
+                    10 to streamObject("", cmapF1),
+                    11 to streamObject("", cmapF2),
+                    12 to streamObject("", stream),
+                ),
+            rootObj = 1,
+        )
     }
 
     @Test
@@ -236,28 +288,64 @@ class DocumentMetadataTest {
         deflater.end()
         val compressed = out.toByteArray()
 
-        val pdf = ByteArrayOutputStream()
-        val head =
-            listOf(
-                    "%PDF-1.5",
-                    "1 0 obj << /Length ${compressed.size} /Filter /FlateDecode >>",
-                    "stream",
-                    "",
-                )
-                .joinToString("\n")
-        val tail =
-            listOf(
-                    "",
-                    "endstream",
-                    "endobj",
-                    "2 0 obj << /Title () /Author () /Producer (pdfTeX-1.40.25) /CreationDate (D:20261020103249+11'00') >> endobj",
-                    "%%EOF",
-                    "",
-                )
-                .joinToString("\n")
-        pdf.write(head.toByteArray(Charsets.ISO_8859_1))
-        pdf.write(compressed)
-        pdf.write(tail.toByteArray(Charsets.ISO_8859_1))
-        return pdf.toByteArray()
+        return assembleValidPdf(
+            objects =
+                listOf(
+                    1 to "<< /Type /Catalog /Pages 2 0 R >>".toByteArray(Charsets.ISO_8859_1),
+                    2 to
+                        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+                            .toByteArray(Charsets.ISO_8859_1),
+                    3 to
+                        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"
+                            .toByteArray(Charsets.ISO_8859_1),
+                    4 to streamObject("/Filter /FlateDecode", compressed),
+                    5 to
+                        "<< /Title () /Author () /Producer (pdfTeX-1.40.25) /CreationDate (D:20261020103249+11'00') >>"
+                            .toByteArray(Charsets.ISO_8859_1),
+                ),
+            rootObj = 1,
+            infoObj = 5,
+        )
+    }
+
+    private fun assembleValidPdf(
+        objects: List<Pair<Int, ByteArray>>,
+        rootObj: Int,
+        infoObj: Int? = null,
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write("%PDF-1.5\n".toByteArray(Charsets.ISO_8859_1))
+        val offsets = mutableMapOf<Int, Int>()
+        for ((num, body) in objects) {
+            offsets[num] = out.size()
+            out.write("$num 0 obj\n".toByteArray(Charsets.ISO_8859_1))
+            out.write(body)
+            out.write("\nendobj\n".toByteArray(Charsets.ISO_8859_1))
+        }
+        val size = (objects.maxOfOrNull { it.first } ?: 0) + 1
+        val xrefPos = out.size()
+        val xref = StringBuilder("xref\n0 $size\n0000000000 65535 f \n")
+        for (objNum in 1 until size) {
+            val off = offsets[objNum]
+            if (off != null) {
+                xref.append(off.toString().padStart(10, '0')).append(" 00000 n \n")
+            } else {
+                xref.append("0000000000 65535 f \n")
+            }
+        }
+        val infoRef = if (infoObj != null) " /Info $infoObj 0 R" else ""
+        xref.append("trailer\n<< /Size $size /Root $rootObj 0 R$infoRef >>\n")
+        xref.append("startxref\n$xrefPos\n%%EOF\n")
+        out.write(xref.toString().toByteArray(Charsets.ISO_8859_1))
+        return out.toByteArray()
+    }
+
+    private fun streamObject(extraDict: String, data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        val suffix = if (extraDict.isEmpty()) "" else " $extraDict"
+        out.write("<< /Length ${data.size}$suffix >>\nstream\n".toByteArray(Charsets.ISO_8859_1))
+        out.write(data)
+        out.write("\nendstream".toByteArray(Charsets.ISO_8859_1))
+        return out.toByteArray()
     }
 }

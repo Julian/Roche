@@ -19,6 +19,7 @@ brotli-decompressor = "6"
 chrono = { version = "0.4", features = ["serde"] }
 encoding_rs = "0.8"
 flate2 = "1"
+hayro-syntax = { version = "0.10", default-features = false, features = ["std"] }
 html5ever = "0.40"
 memchr = "2"
 percent-encoding = "2"
