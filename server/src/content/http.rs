@@ -71,6 +71,18 @@ pub enum HttpFetchError {
 }
 
 impl HttpFetchError {
+    /// Classifies this HTTP fetch failure into a [`TextFetchError`] for metadata/text consumers.
+    #[must_use]
+    pub fn to_text_fetch_error(&self) -> TextFetchError {
+        match self {
+            Self::HttpStatus { status } if *status == reqwest::StatusCode::NOT_FOUND => {
+                TextFetchError::NotFound
+            }
+            err if err.is_retryable() => TextFetchError::Retryable,
+            _ => TextFetchError::Failed,
+        }
+    }
+
     /// Returns `true` when retrying the request after backoff is likely to succeed (e.g. HTTP 429,
     /// HTTP 408, 5xx responses, or transient transport errors that are not redirect/DNS-SSRF/TLS-cert
     /// or permanent decode failures).
@@ -240,16 +252,7 @@ impl TextFetcher for SafeHttpClient {
         max_bytes: usize,
     ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
         Box::pin(async move {
-            match self.fetch_text(url, max_bytes).await {
-                Ok(text) => Ok(text),
-                Err(HttpFetchError::HttpStatus { status })
-                    if status == reqwest::StatusCode::NOT_FOUND =>
-                {
-                    Err(TextFetchError::NotFound)
-                }
-                Err(err) if err.is_retryable() => Err(TextFetchError::Retryable),
-                Err(_) => Err(TextFetchError::Failed),
-            }
+            self.fetch_text(url, max_bytes).await.map_err(|err| err.to_text_fetch_error())
         })
     }
 }

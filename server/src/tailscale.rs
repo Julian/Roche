@@ -7,11 +7,13 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use url::Url;
 
-pub use crate::config::{is_valid_dns_label, is_valid_service_name, normalize_service_name};
-use crate::{config::TailscaleConfig, util::url_guard::bracket_ipv6_host};
+use crate::{
+    config::{TailscaleConfig, is_valid_dns_label, is_valid_service_name, normalize_service_name},
+    util::url_guard::bracket_ipv6_host,
+};
 
-pub const DEFAULT_NODE_HTTPS_PORT: u16 = 443;
-pub const FALLBACK_NODE_HTTPS_PORT: u16 = 8443;
+const DEFAULT_NODE_HTTPS_PORT: u16 = 443;
+const FALLBACK_NODE_HTTPS_PORT: u16 = 8443;
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const SERVE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -84,9 +86,9 @@ pub struct TailscaleExposure {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ActiveServeState {
-    pub node_https_port: Option<u16>,
-    pub service_configured: bool,
+struct ActiveServeState {
+    node_https_port: Option<u16>,
+    service_configured: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,16 +159,14 @@ struct HealthProbeResponse {
     canonical_url: Option<String>,
 }
 
-#[must_use]
-pub fn is_valid_dns_name(name: &str) -> bool {
+fn is_valid_dns_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 253 && name.split('.').all(is_valid_dns_label)
 }
 
 /// Validates a `canonical_url` advertised by a probed `/health` endpoint so a rogue peer
 /// cannot redirect clients to an arbitrary external host, downgrade HTTPS to cleartext HTTP,
 /// or inject paths/credentials.
-#[must_use]
-pub fn validate_canonical_url(raw_canonical: &str, probed_base_url: &str) -> Option<String> {
+fn validate_canonical_url(raw_canonical: &str, probed_base_url: &str) -> Option<String> {
     let parsed = Url::parse(raw_canonical.trim()).ok()?;
     let probed = Url::parse(probed_base_url.trim()).ok()?;
     let probed_host = probed.host_str()?.to_ascii_lowercase();
@@ -226,7 +226,7 @@ fn extract_ts_net_suffix(host: &str) -> Option<&str> {
 }
 
 /// Parses `tailscale status --json` into the local node's Tailscale identity.
-pub fn parse_self_identity(
+fn parse_self_identity(
     json_str: &str,
     configured_service: Option<&str>,
 ) -> Result<Option<NodeIdentity>> {
@@ -264,7 +264,7 @@ pub fn parse_self_identity(
 
 /// Parses `tailscale status --json` and builds an ordered list of HTTPS candidate base URLs
 /// to probe when searching the tailnet for running Roche peers.
-pub fn parse_peer_probe_candidates(json_str: &str) -> Result<Vec<String>> {
+fn parse_peer_probe_candidates(json_str: &str) -> Result<Vec<String>> {
     let parsed: RawStatusResponse =
         serde_json::from_str(json_str).context("Failed to parse tailscale status JSON")?;
 
@@ -291,8 +291,7 @@ pub fn parse_peer_probe_candidates(json_str: &str) -> Result<Vec<String>> {
 
 /// Inspects `tailscale serve status --json` to determine which HTTPS port and service handlers
 /// currently forward to the local Roche HTTP listener.
-#[must_use]
-pub fn inspect_active_serve(
+fn inspect_active_serve(
     serve_status_json: &str,
     upstream_host: &str,
     port: u16,
@@ -322,12 +321,7 @@ pub fn inspect_active_serve(
 
 /// Chooses port `443` when free or already pointing at Roche, or `8443` if another local
 /// application already occupies node HTTPS port `443`.
-#[must_use]
-pub fn select_node_https_port(
-    serve_status_json: Option<&str>,
-    upstream_host: &str,
-    port: u16,
-) -> u16 {
+fn select_node_https_port(serve_status_json: Option<&str>, upstream_host: &str, port: u16) -> u16 {
     let Some(raw) = serve_status_json else {
         return DEFAULT_NODE_HTTPS_PORT;
     };
@@ -484,7 +478,7 @@ pub async fn expose_over_tailscale(
 }
 
 /// Exposes `upstream_host:port` over per-node HTTPS via `tailscale serve --bg --https=<https_port>`.
-pub async fn configure_node_https(
+async fn configure_node_https(
     tailscale_bin: &Path,
     upstream_host: &str,
     port: u16,
@@ -512,8 +506,7 @@ pub async fn configure_node_https(
 ///
 /// Maps wildcard/IPv4 loopback binds to `127.0.0.1` while preserving IPv6 loopback (`::1`) and
 /// explicit interface IPs.
-#[must_use]
-pub fn serve_upstream_host(listen_host: &str) -> &str {
+fn serve_upstream_host(listen_host: &str) -> &str {
     let trimmed = listen_host.trim();
     match trimmed {
         "" | "0.0.0.0" | "::" | "[::]" | "127.0.0.1" | "localhost" => "127.0.0.1",
@@ -523,7 +516,7 @@ pub fn serve_upstream_host(listen_host: &str) -> &str {
 }
 
 /// Advertises the local Roche server at `upstream_host:port` via `tailscale serve --service=<svc>`.
-pub async fn advertise_service_with_target(
+async fn advertise_service_with_target(
     cfg: &TailscaleConfig,
     upstream_host: &str,
     port: u16,
@@ -603,7 +596,7 @@ async fn is_roche_health_reachable(base_url: &str) -> bool {
 }
 
 /// Probes a list of candidate base URLs with bounded concurrency and returns verified Roche servers.
-pub async fn probe_candidates(candidates: &[String]) -> Vec<DiscoveredServer> {
+async fn probe_candidates(candidates: &[String]) -> Vec<DiscoveredServer> {
     let Some(client) = build_probe_client() else {
         return Vec::new();
     };

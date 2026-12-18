@@ -6,84 +6,92 @@ use sqlx::sqlite::{
 };
 
 mod audio_queue;
+// Untouched peer-sync scope (`db/auth.rs`, `db/sync/**`) contains helper methods used only in tests.
+#[cfg_attr(not(test), allow(dead_code))]
 mod auth;
 mod boards;
 mod catalog;
-pub(crate) mod entries_core;
+pub mod entries_core;
 mod error;
 mod feeds;
 mod items;
 mod maintenance;
 mod media;
-pub(crate) mod query_util;
+pub mod query_util;
+#[allow(dead_code, unused_imports)]
 mod sync;
 mod tags;
 #[cfg(test)]
 mod tests;
 mod tv_devices;
-pub(crate) mod tx;
+pub mod tx;
 
+#[cfg(test)]
+pub use crate::domain::ArchiveBatchScope;
 pub use crate::domain::{
-    ActivityEntityType, ArchiveBatchScope, CollectionRole, ConsumptionStatus, ContentType,
-    EntryKind, EntryTriageState, FeedType, HexColor, IN_PROGRESS_MIN_PROGRESS, InboxState,
-    ItemSortField, ItemStatus, ItemStatusFilter, MediaType, READER_AUTO_READ_THRESHOLD,
-    ReadAtPatch, SortOrder,
+    ActivityEntityType, CollectionRole, ConsumptionStatus, ContentType, EntryKind,
+    EntryTriageState, FeedType, HexColor, IN_PROGRESS_MIN_PROGRESS, InboxState, ItemSortField,
+    ItemStatus, ItemStatusFilter, MediaType, READER_AUTO_READ_THRESHOLD, ReadAtPatch, SortOrder,
 };
-pub use audio_queue::{AudioQueueRepo, MAX_AUDIO_QUEUE_REORDER_IDS};
-pub(crate) use audio_queue::{
+pub use audio_queue::AudioQueueRepo;
+#[cfg(test)]
+pub use audio_queue::MAX_AUDIO_QUEUE_REORDER_IDS;
+pub use audio_queue::{
     MAX_AUTO_QUEUE_PER_POLL, enqueue_audio_entries_in_tx, load_audio_queue_entry_ids_in_conn,
     prune_entry_from_audio_queue_if_older_in_tx, remove_entry_from_audio_queue_in_tx,
     replace_audio_queue_order_in_tx,
 };
 pub use auth::{AuthRepo, DeviceToken};
 pub use boards::{
-    Board, BoardItem, BoardItemState, BoardItemView, BoardItemsSlice, BoardPollBatch,
-    BoardPollCandidate, BoardPromoteAction, BoardPromoteContent, BoardPromoteOutcome, BoardRepo,
-    LiveBoardDiscussion,
+    Board, BoardItem, BoardItemState, BoardItemView, BoardPollBatch, BoardPollCandidate,
+    BoardPromoteAction, BoardPromoteContent, BoardRepo, LiveBoardDiscussion,
 };
 pub use catalog::{
-    ActiveStartedEntry, BatchCollectionInput, BatchCollectionMemberInput, BatchComparisonInput,
-    BatchEntryInput, BatchGeneratorInput, BatchLogInput, CatalogBatchInput, CatalogBatchResult,
-    CatalogBatchStreamResult, CatalogEntry, CatalogRepo, CollectionGeneratorState,
-    CollectionPageMeta, CollectionRankableIds, CollectionRankingInputs, CollectionSummary,
-    ComparedMemberStub, ComparisonRecord, ConsumptionLogRow, ConsumptionLogView, DiaryKindFilter,
-    DiaryQuery, DynamicCollectionRule, EntryDetailView, EntryIdentifier, LocalDocDbAppliedItem,
-    LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, ManualWantQueueBatch,
-    PREFERRED_IDENTIFIER_SCHEMES, SongDedupApplyCounts, SongDedupApplyPlan, SongDedupIdentifierOp,
-    SongDedupMergeOp, SongDedupMetadataOp, SongDedupSnapshot, UpdateEntryInput, UpsertEntryInput,
-    WantQueueSort, WantSearchMatch, choose_deterministic_entry_id,
-    derive_manual_collection_slug_and_id, external_identifier_label, external_identifier_url,
-    external_identifier_url_for_kind, matches_dynamic_collection_rule, normalize_identifier_scheme,
-    normalize_identifier_value, parse_dynamic_collection_rule, strip_album_edition_suffix,
+    ActiveStartedEntry, BatchCollectionInput, CatalogBatchInput, CatalogBatchResult, CatalogEntry,
+    CatalogRepo, CollectionGeneratorState, CollectionSummary, ComparedMemberStub, ComparisonRecord,
+    ConsumptionLogView, DiaryKindFilter, DiaryQuery, EntryDetailView, EntryIdentifier,
+    LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, SongDedupApplyPlan,
+    SongDedupIdentifierOp, SongDedupMergeOp, SongDedupMetadataOp, SongDedupSnapshot,
+    UpdateEntryInput, UpsertEntryInput, WantQueueSort, WantSearchMatch,
+    normalize_identifier_scheme, normalize_identifier_value, strip_album_edition_suffix,
+};
+#[cfg(test)]
+pub use catalog::{
+    BatchCollectionMemberInput, BatchComparisonInput, BatchEntryInput, BatchGeneratorInput,
+    BatchLogInput, ConsumptionLogRow, PREFERRED_IDENTIFIER_SCHEMES, choose_deterministic_entry_id,
+    derive_manual_collection_slug_and_id, matches_dynamic_collection_rule,
+    parse_dynamic_collection_rule,
 };
 pub use error::{DbError, DbResult};
-pub(crate) use feeds::NewFeedRow;
 pub use feeds::{
-    BackfillBatchCounts, BackfillVideoCandidate, CreateFeedParams, Feed, FeedRepo, PollBatch,
+    BackfillVideoCandidate, CreateFeedParams, Feed, FeedRepo, NewFeedRow, PollBatch,
     PollItemCandidate,
 };
 #[cfg(test)]
 pub use items::NewItem;
-pub(crate) use items::set_favorite_membership_in_tx;
-pub use items::{Item, ItemFilter, ItemPage, ItemRepo, ManualItemInput};
+pub use items::{
+    Item, ItemFilter, ItemPage, ItemRepo, ManualItemInput, set_favorite_membership_in_tx,
+};
 #[cfg(test)]
 pub use maintenance::verify_and_heal_fts_index;
-pub(crate) use maintenance::verify_foreign_key_integrity;
+pub use maintenance::verify_foreign_key_integrity;
 pub use media::{Media, MediaRepo, NewMediaSpec};
 pub use sync::{
     PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,
-    SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
-    SyncCollectionGeneratorRecord, SyncCollectionMembershipGroup,
-    SyncCollectionMembershipsSnapshot, SyncCollectionSpec, SyncComparisonRecord,
-    SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord, SyncEntryState, SyncFeedSource,
-    SyncRepo, SyncResetReason, SyncTombstone,
+    SyncBoardItemRecord, SyncBoardRecord, SyncCollectionMembershipsSnapshot, SyncEntryRecord,
+    SyncFeedSource, SyncRepo,
+};
+#[cfg(test)]
+pub use sync::{
+    SyncCollectionEntryRecord, SyncCollectionGeneratorRecord, SyncCollectionSpec,
+    SyncComparisonRecord, SyncConsumptionLogRecord, SyncEntryContent, SyncTombstone,
 };
 pub use tags::{Tag, TagRepo};
 pub use tv_devices::{TvDeviceRepo, TvDeviceRow, TvDeviceSummary};
-pub(crate) use tx::{ReadTx, WriteLock, WriteTx};
+pub use tx::{ReadTx, WriteLock, WriteTx};
 
 /// Escapes SQLite `LIKE` wildcard characters (`\`, `%`, `_`) for use with `ESCAPE '\'`.
-pub(crate) fn escape_like_literal(value: &str) -> String {
+pub fn escape_like_literal(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         if matches!(ch, '\\' | '%' | '_') {
@@ -95,14 +103,14 @@ pub(crate) fn escape_like_literal(value: &str) -> String {
 }
 
 /// Builds a SQLite `LIKE` pattern (for use with `ESCAPE '\'`) matching a JSON-encoded string literal.
-pub(crate) fn json_string_like_pattern(value: &str) -> String {
+pub fn json_string_like_pattern(value: &str) -> String {
     let json_quoted = serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""));
     format!("%{}%", escape_like_literal(&json_quoted))
 }
 
 /// Trims, removes empty names, and JSON-encodes a slice of creator names for `entries.creators_json`.
 /// Returns `None` if no non-empty creator names remain.
-pub(crate) fn serialize_creators_json(creators: &[String]) -> Option<String> {
+pub fn serialize_creators_json(creators: &[String]) -> Option<String> {
     let cleaned: Vec<&str> =
         creators.iter().map(String::as_str).map(str::trim).filter(|s| !s.is_empty()).collect();
     if cleaned.is_empty() {
@@ -114,7 +122,7 @@ pub(crate) fn serialize_creators_json(creators: &[String]) -> Option<String> {
 /// Begins a SQLite write transaction using `BEGIN IMMEDIATE` wrapped in [`WriteTx`] so WAL-mode
 /// writers serialize cleanly on `write_lock` before borrowing a pool connection and share a single
 /// causal [`HlcClock`].
-pub(crate) async fn begin_write<'a>(
+pub async fn begin_write<'a>(
     pool: &'a SqlitePool,
     write_lock: &WriteLock,
 ) -> std::result::Result<WriteTx<'a>, sqlx::Error> {
@@ -123,7 +131,7 @@ pub(crate) async fn begin_write<'a>(
 
 /// Begins a SQLite read-snapshot transaction (`BEGIN DEFERRED`) wrapped in [`ReadTx`] so multiple
 /// SELECT queries observe a single consistent WAL point-in-time snapshot.
-pub(crate) async fn begin_read(pool: &SqlitePool) -> std::result::Result<ReadTx<'_>, sqlx::Error> {
+pub async fn begin_read(pool: &SqlitePool) -> std::result::Result<ReadTx<'_>, sqlx::Error> {
     ReadTx::begin(pool).await
 }
 
@@ -266,7 +274,7 @@ impl Db {
     }
 }
 
-pub(crate) async fn vacuum_into_pool(pool: &SqlitePool, dest: &Path) -> Result<()> {
+pub async fn vacuum_into_pool(pool: &SqlitePool, dest: &Path) -> Result<()> {
     let dest_str = dest
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("Backup destination path is not valid UTF-8"))?;
@@ -275,7 +283,7 @@ pub(crate) async fn vacuum_into_pool(pool: &SqlitePool, dest: &Path) -> Result<(
     Ok(())
 }
 
-pub(crate) async fn tighten_sqlite_sidecar_permissions(db_path: &Path) {
+pub async fn tighten_sqlite_sidecar_permissions(db_path: &Path) {
     crate::util::fs_perms::tighten_private_file_if_exists(db_path).await;
     for suffix in ["-wal", "-shm"] {
         let sidecar = crate::util::fs_perms::append_path_suffix(db_path, suffix);

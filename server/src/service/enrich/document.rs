@@ -3,14 +3,16 @@ use std::{
     time::Duration,
 };
 
-use roche_core::document_meta::{
-    ExtractedDocumentMetadata, is_placeholder_entry_title, normalize_doi,
+use roche_core::{
+    document_meta::{ExtractedDocumentMetadata, is_placeholder_entry_title, normalize_doi},
+    feeds::{format_strict_plain_text_description_html, parse_youtube_watch_metadata},
+    html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
 };
 use url::Url;
 
 use crate::{
     content::{
-        HtmlSanitizer, MAX_SUMMARY_CHARS, TextFetcher,
+        TextFetcher,
         document::{
             discover_pdf_metadata_from_bytes, fetch_arxiv_atom_record, fetch_arxiv_html5,
             lookup_external_document_metadata, seed_identifiers_from_url, truncate_doc_summary,
@@ -97,11 +99,11 @@ async fn apply_youtube_watch_html_enrichment(
     let base_url = fetch_url.clone();
     let Ok((doc_meta, thumb, body_html, duration_secs)) = tokio::task::spawn_blocking(move || {
         let snapshot = HtmlSanitizer::extract_snapshot_with_base(&raw_html, Some(&base_url));
-        let yt_meta = HtmlSanitizer::parse_youtube_watch_metadata(&raw_html, &base_url);
+        let yt_meta = parse_youtube_watch_metadata(&raw_html, &base_url);
         let formatted_desc = yt_meta
             .description
             .as_deref()
-            .map(HtmlSanitizer::format_strict_plain_text_description_html)
+            .map(format_strict_plain_text_description_html)
             .filter(|h| !h.trim().is_empty());
         let yt_summary = formatted_desc
             .as_deref()

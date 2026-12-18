@@ -5,6 +5,7 @@ use moka::{policy::EvictionPolicy, sync::Cache};
 use roche_core::{
     boards::{BOARD_DEFAULT_PAGE_SIZE, BoardOrderMode, BoardSourceSpec, BoardType},
     classify::classify_url,
+    html::HtmlSanitizer,
     identity::canonicalize_sync_url,
     media_urls::{extract_arxiv_id, extract_youtube_video_id, is_valid_arxiv_id},
     url_guard::parse_public_url,
@@ -18,7 +19,7 @@ use super::{
     refresh::{SourceRefreshRunner, map_poll_error, map_source_url_error, validate_poll_interval},
 };
 use crate::{
-    content::{HtmlSanitizer, document::fetch_arxiv_atom_record},
+    content::document::fetch_arxiv_atom_record,
     db::{
         Board, BoardItem, BoardItemState, BoardItemView, BoardPromoteAction, BoardPromoteContent,
         Item, LiveBoardDiscussion,

@@ -15,31 +15,32 @@ mod song_dedup;
 #[allow(clippy::unwrap_used, clippy::float_cmp, clippy::too_many_lines)]
 mod tests;
 
+#[cfg(test)]
 pub use collections::derive_manual_collection_slug_and_id;
 pub use consumption::remove_from_want_queues_in_tx;
 pub use models::{
-    ActiveStartedEntry, BatchCollectionInput, BatchCollectionMemberInput, BatchComparisonInput,
-    BatchEntryInput, BatchGeneratorInput, BatchLogInput, CatalogBatchInput, CatalogBatchResult,
-    CatalogBatchStreamResult, CatalogEntry, CollectionGeneratorState, CollectionPageMeta,
-    CollectionRankableIds, CollectionRankingInputs, CollectionSummary, ComparedMemberStub,
-    ComparisonRecord, ConsumptionLogRow, ConsumptionLogView, DiaryKindFilter, DiaryQuery,
-    DynamicCollectionRule, EntryDetailView, EntryIdentifier, LocalDocDbAppliedItem,
-    LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, ManualWantQueueBatch,
-    UpdateEntryInput, UpsertEntryInput, WantQueueSort, WantSearchMatch,
+    ActiveStartedEntry, BatchCollectionInput, CatalogBatchInput, CatalogBatchResult, CatalogEntry,
+    CollectionGeneratorState, CollectionSummary, ComparedMemberStub, ComparisonRecord,
+    ConsumptionLogView, DiaryKindFilter, DiaryQuery, EntryDetailView, EntryIdentifier,
+    LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, UpdateEntryInput, UpsertEntryInput,
+    WantQueueSort, WantSearchMatch,
 };
+#[cfg(test)]
+pub use models::{
+    BatchCollectionMemberInput, BatchComparisonInput, BatchEntryInput, BatchGeneratorInput,
+    BatchLogInput, ConsumptionLogRow,
+};
+pub use roche_core::identity_norm::{
+    normalize_identifier_scheme, normalize_identifier_value, strip_album_edition_suffix,
+};
+#[cfg(test)]
 pub use roche_core::{
     domain::{matches_dynamic_collection_rule, parse_dynamic_collection_rule},
-    external_links::{
-        external_identifier_label, external_identifier_url, external_identifier_url_for_kind,
-    },
-    identity_norm::{
-        PREFERRED_IDENTIFIER_SCHEMES, choose_deterministic_entry_id, normalize_identifier_scheme,
-        normalize_identifier_value, strip_album_edition_suffix,
-    },
+    identity_norm::{PREFERRED_IDENTIFIER_SCHEMES, choose_deterministic_entry_id},
 };
 pub use song_dedup::{
-    SongDedupApplyCounts, SongDedupApplyPlan, SongDedupIdentifierOp, SongDedupMergeOp,
-    SongDedupMetadataOp, SongDedupSnapshot,
+    SongDedupApplyPlan, SongDedupIdentifierOp, SongDedupMergeOp, SongDedupMetadataOp,
+    SongDedupSnapshot,
 };
 
 #[derive(Clone, Copy)]

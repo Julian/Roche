@@ -501,12 +501,13 @@ mod tests {
 
         // Mark item read and archive (removes from Want-to-Read) -> unread_count drops to 0
         db.items()
-            .update(
+            .update_with_source(
                 &item.id,
                 Some(ItemStatus::Archived),
                 None,
                 Some(1.0),
                 ReadAtPatch::MarkRead(Utc::now()),
+                None,
             )
             .await
             .unwrap();

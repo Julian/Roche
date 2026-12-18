@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use roche_core::{
     boards::BoardSourceSpec,
     crdt::{MAX_SYNC_BOARD_SNAPSHOT_ITEMS, MAX_SYNC_BOARDS, MAX_SYNC_GENERATORS},
+    html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
     identity::deterministic_feed_id,
     url_guard::{
         MAX_SYNC_URL_LEN, is_syncable_item_url, is_syncable_public_url, is_syncable_tombstone,
@@ -14,7 +15,6 @@ use url::Url;
 
 use super::{AppError, RocheService};
 use crate::{
-    content::{HtmlSanitizer, MAX_SUMMARY_CHARS},
     db::{
         EntryIdentifier, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard,
         PreparedSyncBoardItem, PreparedSyncEntry, SyncBoardItemRecord, SyncBoardRecord,

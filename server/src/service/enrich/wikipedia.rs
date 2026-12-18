@@ -1,12 +1,12 @@
 use std::fmt::Write as _;
 
+use roche_core::html::HtmlSanitizer;
 use serde_json::Value;
 use url::Url;
 
 use super::{normalize_artist_tokens, strip_leading_the, truncate_summary};
-use crate::content::TextFetcher;
 use crate::{
-    content::HtmlSanitizer,
+    content::TextFetcher,
     db::{CatalogEntry, EntryDetailView, strip_album_edition_suffix},
     util::url_guard::{decode_percent_utf8, sanitize_public_http_href},
 };
@@ -225,7 +225,7 @@ async fn fetch_wikipedia_artist_summary<M: TextFetcher>(
 ) -> Option<WikipediaArtistSummary> {
     let canonical = decode_percent_utf8(slug.split('#').next().unwrap_or(slug)).replace(' ', "_");
     let encoded_slug = encode_wiki_path_segment(&canonical);
-    if encoded_slug.is_empty() {
+    if encoded_slug.is_empty() || matches!(encoded_slug.as_str(), "." | "..") {
         return None;
     }
     let url =
@@ -235,6 +235,12 @@ async fn fetch_wikipedia_artist_summary<M: TextFetcher>(
     parse_wikipedia_artist_summary_json(&raw_json, require_music_context)
 }
 
+/// Strictly percent-encodes a Wikipedia REST v1 `/page/summary/{title}` path segment.
+///
+/// Kept explicit rather than using `url::Url::path_segments_mut()` because WHATWG path-segment
+/// encoding leaves sub-delimiters (`&`, `'`, `+`) raw and resolves `.`/`..` dot segments,
+/// whereas Wikipedia title segments preserve `(`, `)`, `:`, `~` while percent-encoding `/`, `?`,
+/// `#`, `%`, spaces, sub-delims, and non-ASCII UTF-8 bytes.
 #[must_use]
 pub fn encode_wiki_path_segment(slug: &str) -> String {
     let mut out = String::with_capacity(slug.len());

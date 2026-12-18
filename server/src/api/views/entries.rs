@@ -109,12 +109,12 @@ pub(in crate::api) async fn entry_detail_rich_get(
 
     let catalog = service.catalog();
     let repo = catalog.repo();
-    let items = service.items();
+    let items_repo = service.db().items();
     let (artist_links, mut appearances, collections_res, reader_ids_res, child_tiers) = tokio::join!(
         load_artist_id_by_lower_name(&service, &relevant_creators),
         catalog.load_entry_ranked_appearances(&detail),
         repo.list_collections(true, false),
-        items.reader_openable_ids(std::slice::from_ref(&detail.entry.id)),
+        items_repo.reader_openable_ids(std::slice::from_ref(&detail.entry.id)),
         catalog.load_tiers_for_entries(&detail.children),
     );
     let all_lists = collections_res.unwrap_or_default();

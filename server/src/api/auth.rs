@@ -110,7 +110,7 @@ pub(super) async fn auth_session_get(
         if let Some(ref tok) = raw_token {
             let csrf = service.auth().csrf_token_for_session(tok);
             let active = service.active_refresh_count();
-            let unread = service.items().count_unread().await.unwrap_or(0);
+            let unread = service.db().items().count_unread().await.unwrap_or(0);
             (true, Some(csrf), service.is_refreshing(), active, unread)
         } else {
             (false, None, false, 0, 0)

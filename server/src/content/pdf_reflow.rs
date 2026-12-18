@@ -3,6 +3,7 @@ use std::{collections::HashMap, ffi::OsStr, path::Path, time::Duration};
 use quick_xml::{Reader, events::Event};
 use roche_core::{
     document_meta::{LayoutLine, extract_pdf_pages_lines},
+    html::HtmlSanitizer,
     html_escape::{escape_html, push_escaped_html},
     math::{render_inline_math_html, render_latex_expr_to_mathml},
     math_runs::{
@@ -12,7 +13,7 @@ use roche_core::{
     pdf_fonts::{PdfFontKind, classify_pdf_font_name},
 };
 
-use super::{HtmlSanitizer, process::run_bounded_command_stdout, xml_util};
+use super::{process::run_bounded_command_stdout, xml_util};
 
 const PDFTOHTML_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_PDFTOHTML_XML_BYTES: usize = 8 * 1024 * 1024;

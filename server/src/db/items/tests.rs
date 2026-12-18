@@ -58,8 +58,8 @@ async fn test_manual_save_idempotency_and_media_orphan_retention_on_history_dele
     assert_eq!(saved2.title, "Refined Title");
     assert_eq!(saved2.tag_names.0, vec!["rust".to_owned(), "systems".to_owned()]);
 
-    // Archiving then re-saving unarchives back to `Unread` cleanly
-    items.archive(&saved1.id).await.unwrap();
+    // Dismissing then re-saving unarchives back to `Unread` cleanly
+    items.dismiss(&saved1.id).await.unwrap();
     let (saved3, _) = items.save_manual_with_tags(&url, "Refined Title", &[]).await.unwrap();
     assert_eq!(saved3.id, saved1.id);
     assert_eq!(saved3.status, ItemStatus::Unread);
@@ -1331,7 +1331,10 @@ async fn test_feed_show_in_inbox_filtering_counts_batch_dismiss_and_multi_feed()
     assert!(!tagged[0].feed_show_in_inbox);
 
     assert!(
-        db.items().update(&b1.id, None, None, Some(0.42), ReadAtPatch::Unchanged).await.unwrap()
+        db.items()
+            .update_with_source(&b1.id, None, None, Some(0.42), ReadAtPatch::Unchanged, None)
+            .await
+            .unwrap()
     );
     let in_progress = service.list_in_progress(Some(10)).await.unwrap();
     assert!(in_progress.iter().any(|row| row.entry_id() == b1.id));

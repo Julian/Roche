@@ -19,13 +19,7 @@ use crate::{
 fn fake_entry(year: i32, month: u32, day: u32, hour: u32) -> BackupEntry {
     let ts = Utc.with_ymd_and_hms(year, month, day, hour, 0, 0).unwrap();
     let file_name = format_backup_filename(ts, true);
-    BackupEntry {
-        path: PathBuf::from(&file_name),
-        file_name,
-        timestamp: ts,
-        size_bytes: 1024,
-        compressed: true,
-    }
+    BackupEntry { path: PathBuf::from(&file_name), file_name, timestamp: ts, size_bytes: 1024 }
 }
 
 fn simulate_daily_backups(
@@ -43,7 +37,6 @@ fn simulate_daily_backups(
             file_name: file_name.clone(),
             timestamp: ts,
             size_bytes: 1024,
-            compressed: true,
         };
         on_disk.push(entry);
         let plan = plan_retention(&on_disk, policy);

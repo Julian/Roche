@@ -865,16 +865,15 @@ async fn test_feed_thumbnail_url_returned_and_cleared_on_url_change_and_playlist
 
     let created = db
         .feeds()
-        .create_with_options(
+        .create_with_params(
             FeedType::Youtube,
             &first_channel_url,
-            Some("Channel A"),
-            None,
-            30,
-            false,
-            false,
-            Some(avatar_a),
-            None,
+            CreateFeedParams {
+                title: Some("Channel A"),
+                poll_interval: 30,
+                thumbnail_url: Some(avatar_a),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
@@ -1474,16 +1473,15 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
     };
     let feed = db
         .feeds()
-        .create_with_options(
+        .create_with_params(
             FeedType::Podcast,
             &feed_url,
-            Some("Filter Pod"),
-            None,
-            30,
-            false,
-            false,
-            None,
-            Some(&initial_patch),
+            CreateFeedParams {
+                title: Some("Filter Pod"),
+                poll_interval: 30,
+                podcast_settings: Some(&initial_patch),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();

@@ -61,7 +61,7 @@ pub struct Feed {
 }
 
 macro_rules! feed_select_sql {
-    ($suffix:literal) => {
+    ($unread_expr:literal, $tail:literal) => {
         concat!(
             "SELECT fs.collection_id AS id,
        fs.source_type AS feed_type,
@@ -91,7 +91,19 @@ macro_rules! feed_select_sql {
        fs.exclude_filter,
        fs.min_duration_secs,
        e.created_at,
-       (SELECT COUNT(*)
+       ",
+            $unread_expr,
+            " AS unread_count
+FROM feed_sources fs
+JOIN entries e ON e.id = fs.collection_id
+",
+            $tail
+        )
+    };
+}
+
+const FEED_SELECT_BY_ID_SQL: &str = feed_select_sql!(
+    "(SELECT COUNT(*)
         FROM collection_entries ce
         JOIN entry_state es ON es.entry_id = ce.entry_id
         JOIN entries ie ON ie.id = ce.entry_id
@@ -101,47 +113,13 @@ macro_rules! feed_select_sql {
           AND NOT EXISTS (
               SELECT 1 FROM consumption_log cl_f
               WHERE cl_f.entry_id = ie.id AND cl_f.status = 'consumed'
-          )) AS unread_count
-FROM feed_sources fs
-JOIN entries e ON e.id = fs.collection_id ",
-            $suffix
-        )
-    };
-}
+          ))",
+    "WHERE fs.collection_id = ?"
+);
 
-const FEED_SELECT_BY_ID_SQL: &str = feed_select_sql!("WHERE fs.collection_id = ?");
-const FEED_SELECT_ALL_SQL: &str = "SELECT fs.collection_id AS id,
-       fs.source_type AS feed_type,
-       fs.feed_url AS url,
-       fs.site_url,
-       fs.feed_title AS title,
-       e.summary AS description,
-       e.thumbnail_url,
-       fs.language,
-       fs.poll_interval,
-       fs.last_polled_at AS last_polled,
-       fs.last_polled_by,
-       fs.last_error,
-       fs.last_error_by,
-       fs.consecutive_failures,
-       fs.is_active,
-       fs.include_shorts,
-       fs.fetch_full_content,
-       fs.show_in_inbox,
-       fs.auto_download_episodes,
-       fs.custom_playback_speed,
-       fs.skip_intro_secs,
-       fs.skip_ending_secs,
-       fs.skip_silence,
-       fs.new_episodes_action,
-       fs.include_filter,
-       fs.exclude_filter,
-       fs.min_duration_secs,
-       e.created_at,
-       COALESCE(uc.unread_count, 0) AS unread_count
-FROM feed_sources fs
-JOIN entries e ON e.id = fs.collection_id
-LEFT JOIN (
+const FEED_SELECT_ALL_SQL: &str = feed_select_sql!(
+    "COALESCE(uc.unread_count, 0)",
+    "LEFT JOIN (
     SELECT ce.collection_id, COUNT(*) AS unread_count
     FROM entry_state es
     JOIN entries ie ON ie.id = es.entry_id
@@ -155,7 +133,11 @@ LEFT JOIN (
       )
     GROUP BY ce.collection_id
 ) uc ON uc.collection_id = fs.collection_id
-ORDER BY e.created_at DESC";
+ORDER BY e.created_at DESC"
+);
+
+pub(super) const FEED_SELECT_ACTIVE_POLL_SQL: &str =
+    feed_select_sql!("0", "WHERE fs.is_active = 1");
 
 #[derive(sqlx::FromRow)]
 #[allow(clippy::struct_excessive_bools)]
@@ -410,7 +392,12 @@ impl<'a> FeedRepo<'a> {
         title: Option<&str>,
         description: Option<&str>,
     ) -> Result<Feed> {
-        self.create_with_interval(feed_type, url, title, description, 30).await
+        self.create_with_params(
+            feed_type,
+            url,
+            CreateFeedParams { title, description, poll_interval: 30, ..Default::default() },
+        )
+        .await
     }
 
     async fn apply_podcast_settings_patch_in_tx(
@@ -611,28 +598,7 @@ impl<'a> FeedRepo<'a> {
         Ok(Some(existing_id))
     }
 
-    pub async fn create_with_interval(
-        &self,
-        feed_type: FeedType,
-        url: &Url,
-        title: Option<&str>,
-        description: Option<&str>,
-        poll_interval: i64,
-    ) -> Result<Feed> {
-        self.create_with_options(
-            feed_type,
-            url,
-            title,
-            description,
-            poll_interval,
-            false,
-            false,
-            None,
-            None,
-        )
-        .await
-    }
-
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub async fn create_with_options(
         &self,
@@ -1090,6 +1056,7 @@ impl<'a> FeedRepo<'a> {
         Ok(rows.into_iter().map(Feed::try_from).collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    #[cfg(test)]
     pub async fn update(
         &self,
         id: &str,
@@ -1891,11 +1858,37 @@ impl<'a> FeedRepo<'a> {
     }
 
     pub async fn archive(&self, id: &str) -> Result<bool> {
-        self.update(id, None, None, Some(false), None, None).await
+        self.update_with_options(
+            id,
+            None,
+            None,
+            Some(false),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     pub async fn unarchive(&self, id: &str) -> Result<bool> {
-        self.update(id, None, None, Some(true), None, None).await
+        self.update_with_options(
+            id,
+            None,
+            None,
+            Some(true),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     pub(crate) async fn delete_feed_preserving_history_in_tx(

@@ -259,7 +259,7 @@ impl ApiRoutes {
             .route("/api/v1/items/{id}", get(items::items_get).patch(items::items_update))
             .route("/api/v1/items/{id}/finish", post(views::item_finish_post))
             .route("/api/v1/items/{id}/unfinish", post(views::item_unfinish_post))
-            .route("/api/v1/items/{id}/dismiss", post(items::items_archive))
+            .route("/api/v1/items/{id}/dismiss", post(items::items_dismiss))
             .route("/api/v1/items/{id}/mark-new", post(items::items_unarchive))
             .route("/api/v1/items/{id}/tags", post(items::items_add_tag))
             .route("/api/v1/items/{id}/tags/{tag_id}", delete(items::items_remove_tag))

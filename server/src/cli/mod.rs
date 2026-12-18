@@ -50,7 +50,7 @@ impl Cli {
         matches!(self.command, None | Some(Command::Serve))
     }
 
-    pub fn load_config(&self) -> anyhow::Result<Config> {
+    pub(crate) fn load_config(&self) -> anyhow::Result<Config> {
         Config::load_with_provider(self.config.as_deref(), &self.overrides)
     }
 

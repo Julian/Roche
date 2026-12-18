@@ -207,11 +207,7 @@ impl CatalogRepo<'_> {
             tx.commit().await?;
         }
 
-        Ok(LocalDocDbBatchResult {
-            collections_processed: batch.collections.len(),
-            items,
-            dry_run: batch.dry_run,
-        })
+        Ok(LocalDocDbBatchResult { collections_processed: batch.collections.len(), items })
     }
 
     async fn apply_single_local_doc_in_tx(
@@ -309,13 +305,7 @@ impl CatalogRepo<'_> {
         )
         .await?;
 
-        Ok(LocalDocDbAppliedItem {
-            entry_id,
-            persisted_url,
-            created,
-            content_updated,
-            added_to_want_to_read,
-        })
+        Ok(LocalDocDbAppliedItem { entry_id, persisted_url, created, added_to_want_to_read })
     }
 
     async fn attach_local_doc_collections_and_tags_in_tx(

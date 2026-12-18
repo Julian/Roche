@@ -526,16 +526,6 @@ impl CatalogRepo<'_> {
             .collect())
     }
 
-    /// Loads comparison orderings for a priority collection scope (`Some(id)`) or global scope (`None`).
-    #[cfg(test)]
-    pub async fn load_orderings_for_scope(
-        &self,
-        scope_collection_id: Option<&str>,
-    ) -> DbResult<Vec<Vec<Vec<String>>>> {
-        let mut conn = self.pool.acquire().await?;
-        Self::load_orderings_for_scope_in_tx(&mut conn, scope_collection_id).await
-    }
-
     /// Loads collection metadata, exact total & per-kind counts for the collection's ranking pool,
     /// lightweight `ComparedMemberStub`s ONLY for `compared_ids` belonging to the collection, and
     /// membership status for `check_member_ids` in both the ranking pool and full collection

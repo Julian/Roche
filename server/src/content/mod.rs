@@ -1,13 +1,11 @@
 pub mod code_highlight;
 pub mod document;
-pub mod html;
 pub mod http;
 pub mod pdf_reflow;
 mod process;
 pub mod reader_html;
 pub mod retry;
 
-pub use html::{HtmlSanitizer, MAX_SUMMARY_CHARS};
 pub use http::{
     ConditionalTextResponse, HttpFetchError, SafeHttpClient, TextFetchError, TextFetcher,
 };
