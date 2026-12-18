@@ -25,6 +25,8 @@ pub use roche_core::crdt::MAX_SYNC_INLINE_HTML_BYTES;
 
 pub const MAX_PEER_SYNC_PAGE_CHANGES: usize = 2_000;
 pub const MAX_PEER_SYNC_PAGE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_REPAIR_PAIRS: usize = 500;
+pub const MAX_REPAIR_GENERATORS: usize = 200;
 
 pub type InsertedItemCandidate = (String, PollItemCandidate);
 
@@ -387,6 +389,8 @@ pub struct PeerSyncRequest {
     #[serde(default)]
     pub client_hlc: Option<String>,
     #[serde(default)]
+    pub omit_unchanged_echo: bool,
+    #[serde(default)]
     pub entries: Vec<SyncEntryRecord>,
     #[serde(default)]
     pub collection_entries: Vec<SyncCollectionEntryRecord>,
@@ -493,6 +497,40 @@ pub struct SyncCollectionMembershipsSnapshot {
     pub collections: Vec<SyncCollectionMembershipGroup>,
 }
 
+/// Requested `(collection_id, entry_id)` membership pair for targeted anti-entropy repair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncMembershipRepairPair {
+    pub collection_id: String,
+    pub entry_id: String,
+}
+
+/// Request body for `POST /api/v1/sync/collection-memberships/repair`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncMembershipRepairRequest {
+    #[serde(default)]
+    pub pairs: Vec<SyncMembershipRepairPair>,
+    #[serde(default)]
+    pub generator_collection_ids: Vec<String>,
+}
+
+/// Authoritative repair payload for specific drifted memberships, generators, entries, and
+/// tombstones returned by `POST /api/v1/sync/collection-memberships/repair`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncMembershipRepairResponse {
+    pub server_peer_id: String,
+    pub sync_seq: i64,
+    pub server_hlc: String,
+    pub sync_timestamp: DateTime<Utc>,
+    #[serde(default)]
+    pub entries: Vec<SyncEntryRecord>,
+    #[serde(default)]
+    pub collection_entries: Vec<SyncCollectionEntryRecord>,
+    #[serde(default)]
+    pub collection_generators: Vec<SyncCollectionGeneratorRecord>,
+    #[serde(default)]
+    pub tombstones: Vec<SyncTombstone>,
+}
+
 /// Incoming peer sync entry whose HTML, summary excerpt, and thumbnail URL have already been
 /// sanitized outside the database layer before entering the SQLite write transaction.
 #[derive(Debug)]
@@ -508,6 +546,7 @@ pub struct PreparedSyncEntry {
     pub clean_video_url: Option<String>,
     pub clean_duration: Option<i64>,
     pub resolved_content_type: ContentType,
+    pub server_modified: bool,
 }
 
 impl PreparedSyncEntry {
@@ -519,9 +558,11 @@ impl PreparedSyncEntry {
         clean_summary: Option<String>,
         clean_thumb: Option<String>,
     ) -> Self {
+        let orig_metadata = rec.metadata.clone();
         if let Some(ref mut meta) = rec.metadata {
             roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
         }
+        let metadata_modified = rec.metadata != orig_metadata;
         let canon_url = rec
             .url
             .as_deref()
@@ -582,6 +623,18 @@ impl PreparedSyncEntry {
         let clean_duration = rec.content.as_ref().and_then(|c| c.duration).filter(|&d| d > 0);
         let resolved_content_type = base_content_type;
 
+        let raw_html = rec.content.as_ref().and_then(|c| c.content_html.as_deref());
+        let raw_audio = rec.content.as_ref().and_then(|c| c.audio_url.as_deref());
+        let raw_video = rec.content.as_ref().and_then(|c| c.video_url.as_deref());
+        let raw_duration = rec.content.as_ref().and_then(|c| c.duration);
+        let server_modified = metadata_modified
+            || clean_summary.as_deref() != rec.summary.as_deref()
+            || clean_html.as_deref() != raw_html
+            || clean_thumb.as_deref() != rec.thumbnail_url.as_deref()
+            || clean_audio_url.as_deref() != raw_audio
+            || clean_video_url.as_deref() != raw_video
+            || clean_duration != raw_duration;
+
         Self {
             record: rec,
             parsed_url,
@@ -594,6 +647,7 @@ impl PreparedSyncEntry {
             clean_video_url,
             clean_duration,
             resolved_content_type,
+            server_modified,
         }
     }
 
@@ -642,6 +696,7 @@ pub struct PreparedSyncBoardItem {
     pub self_text_html: Option<String>,
     pub metadata_json: String,
     pub fetched_at: DateTime<Utc>,
+    pub server_modified: bool,
 }
 
 impl PreparedSyncBoardItem {
@@ -660,8 +715,17 @@ impl PreparedSyncBoardItem {
         if external_id.is_empty() || title.is_empty() {
             return None;
         }
+        let metadata_json_was_blank = item.metadata_json.trim().is_empty();
         let metadata_json =
-            if item.metadata_json.trim().is_empty() { "{}".to_owned() } else { item.metadata_json };
+            if metadata_json_was_blank { "{}".to_owned() } else { item.metadata_json };
+        let server_modified = external_id != item.external_id
+            || title != item.title
+            || item.rank < 1
+            || url != item.url
+            || discussion_url != item.discussion_url
+            || summary != item.summary
+            || self_text_html != item.self_text_html
+            || metadata_json_was_blank;
         Some(Self {
             external_id,
             rank: item.rank,
@@ -677,6 +741,7 @@ impl PreparedSyncBoardItem {
             self_text_html,
             metadata_json,
             fetched_at: item.fetched_at,
+            server_modified,
         })
     }
 
@@ -712,6 +777,7 @@ pub struct PreparedSyncBoard {
     pub spec: BoardSourceSpec,
     pub canon_source_url: String,
     pub snapshot_items: Option<Vec<PreparedSyncBoardItem>>,
+    pub server_modified: bool,
 }
 
 impl PreparedSyncBoard {
@@ -722,12 +788,20 @@ impl PreparedSyncBoard {
         snapshot_items: Option<Vec<PreparedSyncBoardItem>>,
     ) -> Self {
         let canon_source_url = canonicalize_sync_url(&spec.source_url);
+        let server_modified = record.adapter_type != spec.adapter_type
+            || record.source_key != spec.source_key
+            || record.source_url != spec.source_url
+            || record.source_url != canon_source_url
+            || record.source_config_json != spec.source_config_json
+            || snapshot_items
+                .as_ref()
+                .is_some_and(|items| items.iter().any(|item| item.server_modified));
         record.adapter_type = spec.adapter_type;
         record.source_key.clone_from(&spec.source_key);
         record.source_url.clone_from(&spec.source_url);
         record.source_config_json.clone_from(&spec.source_config_json);
         record.snapshot_items = None;
-        Self { record, spec, canon_source_url, snapshot_items }
+        Self { record, spec, canon_source_url, snapshot_items, server_modified }
     }
 
     #[cfg(test)]
@@ -740,10 +814,17 @@ impl PreparedSyncBoard {
             &record.source_config_json,
         )
         .ok()?;
+        let orig_item_count = record.snapshot_items.as_ref().map(Vec::len);
         let snapshot_items = record.snapshot_items.take().map(|items| {
             items.into_iter().filter_map(PreparedSyncBoardItem::from_pre_cleaned_record).collect()
         });
-        Some(Self::from_sanitized_fields(record, spec, snapshot_items))
+        let dropped_items =
+            orig_item_count != snapshot_items.as_ref().map(Vec::<PreparedSyncBoardItem>::len);
+        let mut prepared = Self::from_sanitized_fields(record, spec, snapshot_items);
+        if dropped_items {
+            prepared.server_modified = true;
+        }
+        Some(prepared)
     }
 }
 

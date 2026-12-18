@@ -547,9 +547,9 @@ internal fun buildMergedEntryContentEntity(
     summary: String?,
     entryIncomingWins: Boolean,
 ): EntryContentEntity? {
-    if (contentDto == null && existingContent == null) return null
+    if (contentDto == null) return null
     val richerHtml =
-        pickRicherString(existingContent?.contentHtml, contentDto?.contentHtml)
+        pickRicherString(existingContent?.contentHtml, contentDto.contentHtml)
             ?.take(MAX_SQLITE_HTML_CHARS)
     val rawType = resolveMergedContentType(existingContent, contentDto, entryIncomingWins)
     val mergedAudio = resolveMergedAudioUrl(existingContent, contentDto, entryIncomingWins)
@@ -580,7 +580,7 @@ internal fun buildMergedEntryContentEntity(
 
 private fun resolveMergedMediaDuration(
     existingContent: EntryContentEntity?,
-    contentDto: SyncEntryContentDto?,
+    contentDto: SyncEntryContentDto,
     rawType: String,
     mergedAudio: String?,
     mergedVideo: String?,
@@ -596,15 +596,13 @@ private fun resolveMergedMediaDuration(
     val hadExistingAudio =
         isAudioContentWire(existingContent?.contentType) ||
             !existingContent?.audioUrl.isNullOrBlank()
-    val incomingReplaced = entryIncomingWins && contentDto != null
-    val lostAudio = incomingReplaced && hadExistingAudio && !hasMedia
+    val lostAudio = entryIncomingWins && hadExistingAudio && !hasMedia
     val canUseIncoming =
         existingContent == null ||
             entryIncomingWins ||
             parseDurationToSecondsLong(existingContent.duration) == null
     val effectiveWireDuration =
-        contentDto
-            ?.duration
+        contentDto.duration
             ?.takeIf { canUseIncoming && hasMedia }
             ?.let(::formatDurationSecondsLabel)
     return resolveSyncedContentDuration(
@@ -619,11 +617,10 @@ private fun resolveMergedMediaDuration(
 
 private fun resolveMergedVideoUrl(
     existingContent: EntryContentEntity?,
-    contentDto: SyncEntryContentDto?,
+    contentDto: SyncEntryContentDto,
     mergedContentType: String,
     entryIncomingWins: Boolean,
 ): String? {
-    if (contentDto == null) return existingContent?.videoUrl
     val incomingVideo = sanitizePublicHttpUrl(contentDto.videoUrl)
     val existingVideo = existingContent?.videoUrl?.trim()?.takeIf { it.isNotEmpty() }
     val preserveLegacyVideo =
@@ -644,10 +641,9 @@ private fun isAudioContentWire(raw: String?): Boolean =
 
 private fun resolveMergedAudioUrl(
     existingContent: EntryContentEntity?,
-    contentDto: SyncEntryContentDto?,
+    contentDto: SyncEntryContentDto,
     entryIncomingWins: Boolean,
 ): String? {
-    if (contentDto == null) return existingContent?.audioUrl
     val incomingAudio = sanitizePublicHttpUrl(contentDto.audioUrl)
     val existingAudio = existingContent?.audioUrl
     val isExistingAudioType = isAudioContentWire(existingContent?.contentType)
@@ -661,10 +657,10 @@ private fun resolveMergedAudioUrl(
 
 private fun resolveMergedContentType(
     existingContent: EntryContentEntity?,
-    contentDto: SyncEntryContentDto?,
+    contentDto: SyncEntryContentDto,
     entryIncomingWins: Boolean,
 ): String {
-    val incomingType = contentDto?.contentType?.takeIf { it.isNotBlank() }
+    val incomingType = contentDto.contentType.takeIf { it.isNotBlank() }
     val existingType = existingContent?.contentType?.takeIf { it.isNotBlank() }
     return if (existingContent == null || entryIncomingWins) {
         incomingType ?: existingType ?: DEFAULT_CONTENT_TYPE

@@ -119,6 +119,7 @@ internal class PeerSyncCoordinator(
     private val onSyncCursorUpdated: suspend (String) -> Unit = {},
     private val onMultiPagePullActiveChanged: (Boolean) -> Unit = {},
     private val onProgressUpdated: (SyncProgressState) -> Unit = {},
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     private val env =
         PeerSyncEnv(
@@ -131,6 +132,7 @@ internal class PeerSyncCoordinator(
             onPeersUpdated = onPeersUpdated,
             onSyncCursorUpdated = onSyncCursorUpdated,
             onMultiPagePullActiveChanged = onMultiPagePullActiveChanged,
+            clockMs = clockMs,
         )
 
     init {
@@ -144,6 +146,7 @@ internal class PeerSyncCoordinator(
         initialWeightOverride: Double? = null,
         sinceSeqOverride: Long? = null,
         includeCooperativePoll: Boolean = true,
+        allowReconcile: Boolean = true,
     ): Int? =
         withContext(Dispatchers.Default) {
             syncAndPollInternal(
@@ -151,6 +154,7 @@ internal class PeerSyncCoordinator(
                 initialWeightOverride = initialWeightOverride,
                 sinceSeqOverride = sinceSeqOverride,
                 includeCooperativePoll = includeCooperativePoll,
+                allowReconcile = allowReconcile,
             )
         }
 
@@ -159,6 +163,7 @@ internal class PeerSyncCoordinator(
         initialWeightOverride: Double?,
         sinceSeqOverride: Long?,
         includeCooperativePoll: Boolean,
+        allowReconcile: Boolean,
     ): Int? {
         val tracker = SyncProgressTracker(onUpdate = onProgressUpdated)
         return try {
@@ -171,6 +176,7 @@ internal class PeerSyncCoordinator(
                     currentSettings = currentSettings,
                     weightOverride = initialWeightOverride,
                     sinceSeqOverride = sinceSeqOverride,
+                    allowReconcile = allowReconcile,
                     tracker = tracker,
                 ) ?: return null
             if (initialCycle.pullIncomplete) {
@@ -198,6 +204,7 @@ internal data class PeerSyncEnv(
     val onPeersUpdated: (List<PeerNodeDto>) -> Unit,
     val onSyncCursorUpdated: suspend (String) -> Unit,
     val onMultiPagePullActiveChanged: (Boolean) -> Unit,
+    val clockMs: () -> Long = System::currentTimeMillis,
 )
 
 internal suspend fun runCooperativePollAndPostSync(
@@ -438,11 +445,13 @@ private suspend fun drainAndReconcileSyncCycle(
         if (allowReconcile && drain.caughtUp && !serverDigest.isNullOrBlank()) {
             tracker.startMembershipReconcile()
             runPostDrainReconcile(
-                env.dao,
-                env.writeLock,
-                env.serverApi,
-                drain.settings,
-                serverDigest,
+                dao = env.dao,
+                writeLock = env.writeLock,
+                serverApi = env.serverApi,
+                settings = drain.settings,
+                serverDigest = serverDigest,
+                catalogStore = env.catalogStore,
+                clockMs = env.clockMs,
             ) { curSettings, sinceSeq, remap ->
                 runFullSyncCycle(
                     env = env,
@@ -1373,6 +1382,8 @@ internal suspend fun runPostDrainReconcile(
     serverApi: RocheServerApi,
     settings: Settings,
     serverDigest: String,
+    catalogStore: CatalogSyncPort? = null,
+    clockMs: () -> Long = System::currentTimeMillis,
     runPull: suspend (Settings, Long, MutableMap<String, String>) -> SyncCycleOutcome?,
 ): PostDrainReconcileOutcome {
     var latestSettings = settings
@@ -1405,6 +1416,8 @@ internal suspend fun runPostDrainReconcile(
                 settings = latestSettings,
                 hooks =
                     ReconcileHooks(onDeltaCatchup = pullHook, onFullPullResync = { pullHook(0L) }),
+                catalogStore = catalogStore,
+                clockMs = clockMs,
             ),
         serverDigest = serverDigest,
     )

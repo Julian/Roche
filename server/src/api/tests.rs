@@ -2255,6 +2255,7 @@ async fn test_route_attached_timeout_policies() {
         ("POST", "/api/v1/import/opml", true, long_t),
         ("POST", "/api/v1/sync/peer", true, long_t),
         ("GET", "/api/v1/sync/collection-memberships", true, long_t),
+        ("POST", "/api/v1/sync/collection-memberships/repair", true, long_t),
         ("POST", "/api/v1/refresh-all", true, long_t),
         ("POST", "/api/v1/feeds/missing-id/refresh", true, long_t),
         ("POST", "/api/v1/boards/missing-id/refresh", true, long_t),
@@ -2284,6 +2285,7 @@ async fn test_route_attached_timeout_policies() {
         ("GET", "/api/v1/feeds", std_t),
         ("POST", "/api/v1/sync/peer", long_t),
         ("GET", "/api/v1/sync/collection-memberships", long_t),
+        ("POST", "/api/v1/sync/collection-memberships/repair", long_t),
         ("GET", "/api/v1/media/missing-id", None),
         ("GET", "/api/v1/items/missing-id/audio", None),
     ] {

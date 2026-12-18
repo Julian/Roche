@@ -139,13 +139,31 @@ internal fun formatSyncPageBadge(progress: SyncProgressState): String? {
     if (progress.currentPage <= 0) return null
     val pageLabel = "Page ${formatIntegerCount(progress.currentPage)}"
     val target = progress.targetSeq
-    return if (target != null && target > 0L && progress.currentSeq > 0L) {
-        val displayTarget = maxOf(progress.currentSeq, target)
-        val current = formatLongCount(progress.currentSeq)
-        val total = formatLongCount(displayTarget)
-        "$pageLabel$SEPARATOR_DOT$current/$total"
-    } else {
-        pageLabel
+    val displayTarget =
+        if (target != null && target > 0L && progress.currentSeq > 0L) {
+            maxOf(progress.currentSeq, target)
+        } else {
+            null
+        }
+    return when {
+        displayTarget == null -> {
+            pageLabel
+        }
+        progress.pullStartSeq > 0L && displayTarget > progress.pullStartSeq -> {
+            val currentDelta = (progress.currentSeq - progress.pullStartSeq).coerceAtLeast(0L)
+            val totalDelta = displayTarget - progress.pullStartSeq
+            val current = formatLongCount(currentDelta)
+            val total = formatLongCount(totalDelta)
+            "$pageLabel$SEPARATOR_DOT$current/$total"
+        }
+        progress.pullStartSeq > 0L -> {
+            pageLabel
+        }
+        else -> {
+            val current = formatLongCount(progress.currentSeq)
+            val total = formatLongCount(displayTarget)
+            "$pageLabel$SEPARATOR_DOT$current/$total"
+        }
     }
 }
 

@@ -14,6 +14,12 @@ pub struct SyncTombstone {
     pub hlc: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TombstoneWriteOutcome {
+    pub applied_incoming: bool,
+    pub prev_sync_seq: Option<i64>,
+}
+
 impl SyncRepo<'_> {
     pub(crate) async fn record_tombstone(
         tx: &mut WriteTx<'_>,
@@ -32,9 +38,27 @@ impl SyncRepo<'_> {
         deleted_at: DateTime<Utc>,
         hlc: &str,
     ) -> std::result::Result<(), sqlx::Error> {
+        let _ = Self::record_tombstone_with_hlc_tracked(
+            conn,
+            entity_type,
+            natural_key,
+            deleted_at,
+            hlc,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(super) async fn record_tombstone_with_hlc_tracked(
+        conn: &mut SqliteConnection,
+        entity_type: ActivityEntityType,
+        natural_key: &str,
+        deleted_at: DateTime<Utc>,
+        hlc: &str,
+    ) -> std::result::Result<TombstoneWriteOutcome, sqlx::Error> {
         let recorded_at = crate::util::clock::now_utc();
-        let existing: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
-            "SELECT hlc, recorded_at
+        let existing: Option<(String, Option<DateTime<Utc>>, i64)> = sqlx::query_as(
+            "SELECT hlc, recorded_at, sync_seq
              FROM sync_tombstones
              WHERE entity_type = ? AND natural_key = ?",
         )
@@ -56,8 +80,9 @@ impl SyncRepo<'_> {
                 .bind(recorded_at)
                 .execute(conn)
                 .await?;
+                Ok(TombstoneWriteOutcome { applied_incoming: true, prev_sync_seq: None })
             }
-            Some((existing_hlc, existing_recorded_at)) => {
+            Some((existing_hlc, existing_recorded_at, existing_sync_seq)) => {
                 if roche_core::hlc::compare_hlc(hlc, &existing_hlc).is_gt() {
                     sqlx::query(
                         "UPDATE sync_tombstones
@@ -71,21 +96,30 @@ impl SyncRepo<'_> {
                     .bind(natural_key)
                     .execute(conn)
                     .await?;
-                } else if existing_recorded_at.is_none() {
-                    sqlx::query(
-                        "UPDATE sync_tombstones
-                         SET recorded_at = ?
-                         WHERE entity_type = ? AND natural_key = ?",
-                    )
-                    .bind(recorded_at)
-                    .bind(entity_type)
-                    .bind(natural_key)
-                    .execute(conn)
-                    .await?;
+                    Ok(TombstoneWriteOutcome {
+                        applied_incoming: true,
+                        prev_sync_seq: Some(existing_sync_seq),
+                    })
+                } else {
+                    if existing_recorded_at.is_none() {
+                        sqlx::query(
+                            "UPDATE sync_tombstones
+                             SET recorded_at = ?
+                             WHERE entity_type = ? AND natural_key = ?",
+                        )
+                        .bind(recorded_at)
+                        .bind(entity_type)
+                        .bind(natural_key)
+                        .execute(conn)
+                        .await?;
+                    }
+                    Ok(TombstoneWriteOutcome {
+                        applied_incoming: false,
+                        prev_sync_seq: Some(existing_sync_seq),
+                    })
                 }
             }
         }
-        Ok(())
     }
 
     pub async fn clear_tombstone(

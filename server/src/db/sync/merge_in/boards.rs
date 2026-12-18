@@ -40,8 +40,10 @@ struct ExistingBoardRow {
     last_error: Option<String>,
     last_error_by: Option<String>,
     consecutive_failures: i64,
+    snapshot_fetched_at: Option<DateTime<Utc>>,
     snapshot_hlc: String,
     hlc: String,
+    sync_seq: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -53,6 +55,7 @@ struct PrefetchedBoardItemStateRow {
     last_seen_in_snapshot_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     hlc: String,
+    sync_seq: i64,
 }
 
 struct PreparedBoardItemState<'a> {
@@ -68,7 +71,7 @@ impl SyncRepo<'_> {
     pub(super) async fn merge_incoming_boards_in_tx(
         conn: &mut SqliteConnection,
         boards: &[PreparedSyncBoard],
-        ctx: &MergeContext<'_>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<HashMap<String, String>> {
         let mut board_id_remap = HashMap::new();
         for board in boards {
@@ -81,7 +84,7 @@ impl SyncRepo<'_> {
     async fn merge_single_board_in_tx(
         conn: &mut SqliteConnection,
         prepared: &PreparedSyncBoard,
-        ctx: &MergeContext<'_>,
+        ctx: &mut MergeContext<'_>,
         board_id_remap: &mut HashMap<String, String>,
     ) -> Result<()> {
         let board = &prepared.record;
@@ -104,6 +107,10 @@ impl SyncRepo<'_> {
         )
         .await?
         {
+            if !raw_id.is_empty() {
+                ctx.taint_board_echo(raw_id);
+            }
+            ctx.taint_board_echo(&det_id);
             return Ok(());
         }
 
@@ -121,10 +128,25 @@ impl SyncRepo<'_> {
         }
         .normalized();
 
+        let input_exact = !prepared.server_modified
+            && !raw_id.is_empty()
+            && raw_id == board.id
+            && !board.hlc.trim().is_empty()
+            && config_hlc == board.hlc.trim()
+            && safe_created == board.created_at
+            && safe_updated == board.updated_at
+            && safe_title == board.title
+            && safe_interval == board.poll_interval
+            && inc_telemetry.last_polled_at == board.last_polled_at
+            && inc_telemetry.last_polled_by == board.last_polled_by
+            && inc_telemetry.last_error == board.last_error
+            && inc_telemetry.last_error_by == board.last_error_by
+            && inc_telemetry.consecutive_failures == board.consecutive_failures;
+
         let existing: Option<ExistingBoardRow> = sqlx::query_as(
             "SELECT id, title, source_url, source_config_json, order_mode, poll_interval,
                     is_active, last_polled_at, last_polled_by, last_error, last_error_by,
-                    consecutive_failures, snapshot_hlc, hlc
+                    consecutive_failures, snapshot_fetched_at, snapshot_hlc, hlc, sync_seq
              FROM boards
              WHERE (adapter_type = ? AND source_key = ?) OR id = ? OR id = ?
              ORDER BY CASE WHEN adapter_type = ? AND source_key = ? THEN 0 ELSE 1 END
@@ -139,7 +161,12 @@ impl SyncRepo<'_> {
         .fetch_optional(&mut *conn)
         .await?;
 
-        let (target_board_id, current_snap_hlc) = if let Some(ex) = existing {
+        let existing_was_present = existing.is_some();
+        let (target_board_id, current_snap_hlc, existing_snap_fetched_at, row_clean) = if let Some(
+            ex,
+        ) =
+            existing
+        {
             if !raw_id.is_empty() {
                 board_id_remap.insert(raw_id.to_owned(), ex.id.clone());
             }
@@ -220,7 +247,12 @@ impl SyncRepo<'_> {
                 .await?;
             }
 
-            (ex.id, ex.snapshot_hlc)
+            let clean = input_exact
+                && ex.id == raw_id
+                && ex.sync_seq <= ctx.since_seq
+                && config_wins
+                && merged_telemetry == inc_telemetry;
+            (ex.id, ex.snapshot_hlc, ex.snapshot_fetched_at, clean)
         } else {
             let target_id = det_id.clone();
             if !raw_id.is_empty() {
@@ -255,37 +287,50 @@ impl SyncRepo<'_> {
             .execute(&mut *conn)
             .await?;
 
-            (target_id, String::new())
+            let clean = input_exact && target_id == raw_id;
+            (target_id, String::new(), None, clean)
         };
 
         // 3. Board Snapshot replacement
-        if let Some(ref items) = prepared.snapshot_items
-            && !board.snapshot_hlc.trim().is_empty()
-        {
-            Self::merge_board_snapshot_in_tx(
-                conn,
-                &target_board_id,
-                &current_snap_hlc,
-                board.snapshot_fetched_at,
-                &board.snapshot_hlc,
-                items,
-                ctx,
-            )
-            .await?;
-        }
+        let snap_clean = match prepared.snapshot_items {
+            Some(ref items) if !board.snapshot_hlc.trim().is_empty() => {
+                Self::merge_board_snapshot_in_tx(
+                    conn,
+                    &target_board_id,
+                    (&current_snap_hlc, existing_snap_fetched_at),
+                    board.snapshot_fetched_at,
+                    &board.snapshot_hlc,
+                    items,
+                    ctx,
+                )
+                .await?
+            }
+            Some(_) => false,
+            None => {
+                if existing_was_present {
+                    board.snapshot_hlc == current_snap_hlc
+                        && board.snapshot_fetched_at == existing_snap_fetched_at
+                } else {
+                    board.snapshot_hlc.is_empty() && board.snapshot_fetched_at.is_none()
+                }
+            }
+        };
 
+        ctx.record_board_echo(&target_board_id, row_clean && snap_clean);
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn merge_board_snapshot_in_tx(
         conn: &mut SqliteConnection,
         board_id: &str,
-        existing_snap_hlc: &str,
+        existing_snap: (&str, Option<DateTime<Utc>>),
         raw_snapshot_fetched_at: Option<DateTime<Utc>>,
         raw_snapshot_hlc: &str,
         items: &[PreparedSyncBoardItem],
         ctx: &MergeContext<'_>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let (existing_snap_hlc, existing_snap_fetched_at) = existing_snap;
         let safe_snap_fetched =
             clamp_incoming_timestamp_opt(raw_snapshot_fetched_at, ctx.now).unwrap_or(ctx.now);
         let inc_snap_hlc = resolve_or_synthesize_hlc(
@@ -304,7 +349,7 @@ impl SyncRepo<'_> {
         let snap_ord = compare_hlc(&inc_snap_hlc, existing_snap_hlc);
         let should_replace = snap_ord.is_gt() || (snap_ord.is_eq() && local_item_count == 0);
         if !should_replace {
-            return Ok(());
+            return Ok(false);
         }
 
         sqlx::query("DELETE FROM board_items WHERE board_id = ?")
@@ -315,9 +360,10 @@ impl SyncRepo<'_> {
         let mut inserted_ids = Vec::with_capacity(items.len());
         let mut seen = HashSet::with_capacity(items.len());
         let mut fallback_rank: i64 = 0;
+        let mut all_items_exact = true;
 
         for item in items {
-            if let Some(ext_id) = Self::insert_synced_board_item_in_tx(
+            if let Some((ext_id, item_exact)) = Self::insert_synced_board_item_in_tx(
                 conn,
                 board_id,
                 item,
@@ -327,7 +373,10 @@ impl SyncRepo<'_> {
             )
             .await?
             {
+                all_items_exact &= item_exact;
                 inserted_ids.push(ext_id);
+            } else {
+                all_items_exact = false;
             }
         }
 
@@ -351,7 +400,33 @@ impl SyncRepo<'_> {
         .execute(&mut *conn)
         .await?;
 
-        Ok(())
+        if snap_ord.is_eq()
+            && local_item_count == 0
+            && !inserted_ids.is_empty()
+            && inc_snap_hlc == existing_snap_hlc
+            && existing_snap_fetched_at == Some(safe_snap_fetched)
+        {
+            // Equal-HLC hydration of a previously empty snapshot leaves `snapshot_hlc` and
+            // `snapshot_fetched_at` unchanged, so `boards_sync_seq_au` does not fire; advance
+            // `sync_seq` and `snapshot_sync_seq` explicitly so peers receive the hydrated items.
+            sqlx::query("UPDATE sync_clock SET current_seq = current_seq + 1 WHERE id = 1")
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query(
+                "UPDATE boards
+                 SET sync_seq = (SELECT current_seq FROM sync_clock WHERE id = 1),
+                     snapshot_sync_seq = (SELECT current_seq FROM sync_clock WHERE id = 1)
+                 WHERE id = ?",
+            )
+            .bind(board_id)
+            .execute(&mut *conn)
+            .await?;
+        }
+
+        Ok(all_items_exact
+            && raw_snapshot_fetched_at == Some(safe_snap_fetched)
+            && inc_snap_hlc == raw_snapshot_hlc.trim()
+            && snap_ord.is_gt())
     }
 
     async fn insert_synced_board_item_in_tx<'a>(
@@ -361,7 +436,7 @@ impl SyncRepo<'_> {
         seen: &mut HashSet<&'a str>,
         fallback_rank: &mut i64,
         now: DateTime<Utc>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, bool)>> {
         let ext_id = item.external_id.as_str();
         if !seen.insert(ext_id) {
             return Ok(None);
@@ -370,6 +445,10 @@ impl SyncRepo<'_> {
         let rank = if item.rank >= 1 { item.rank } else { *fallback_rank };
         let fetched_at = clamp_incoming_timestamp(item.fetched_at, now);
         let published_at = clamp_incoming_timestamp_opt(item.published_at, now);
+        let item_exact = !item.server_modified
+            && rank == item.rank
+            && fetched_at == item.fetched_at
+            && published_at == item.published_at;
 
         let url_match_key = roche_core::identity::canonicalize_url_match_key(&item.url);
         sqlx::query(
@@ -398,14 +477,14 @@ impl SyncRepo<'_> {
         .execute(&mut *conn)
         .await?;
 
-        Ok(Some(ext_id.to_owned()))
+        Ok(Some((ext_id.to_owned(), item_exact)))
     }
 
     pub(super) async fn merge_incoming_board_item_states_in_tx(
         conn: &mut SqliteConnection,
         states: &[SyncBoardItemStateRecord],
         board_id_remap: &HashMap<String, String>,
-        ctx: &MergeContext<'_>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         if states.is_empty() {
             return Ok(());
@@ -535,7 +614,7 @@ impl SyncRepo<'_> {
     async fn prefetch_existing_board_item_states_in_tx(
         conn: &mut SqliteConnection,
         pairs: &[(&str, &str)],
-    ) -> Result<HashMap<(String, String), BoardItemStateSnapshot>> {
+    ) -> Result<HashMap<(String, String), (BoardItemStateSnapshot, i64)>> {
         let mut out = HashMap::new();
         for chunk in pairs.chunks(200) {
             let mut qb = QueryBuilder::<Sqlite>::new("WITH k(bid, eid) AS (");
@@ -544,7 +623,7 @@ impl SyncRepo<'_> {
             });
             qb.push(
                 ") SELECT bis.board_id, bis.external_id, bis.seen_at, bis.dismissed_at,
-                          bis.last_seen_in_snapshot_at, bis.updated_at, bis.hlc
+                          bis.last_seen_in_snapshot_at, bis.updated_at, bis.hlc, bis.sync_seq
                    FROM k
                    JOIN board_item_states bis
                      ON bis.board_id = k.bid AND bis.external_id = k.eid",
@@ -554,13 +633,16 @@ impl SyncRepo<'_> {
             for row in rows {
                 out.insert(
                     (row.board_id, row.external_id),
-                    BoardItemStateSnapshot {
-                        seen_at: row.seen_at,
-                        dismissed_at: row.dismissed_at,
-                        last_seen_in_snapshot_at: row.last_seen_in_snapshot_at,
-                        updated_at: row.updated_at,
-                        hlc: row.hlc,
-                    },
+                    (
+                        BoardItemStateSnapshot {
+                            seen_at: row.seen_at,
+                            dismissed_at: row.dismissed_at,
+                            last_seen_in_snapshot_at: row.last_seen_in_snapshot_at,
+                            updated_at: row.updated_at,
+                            hlc: row.hlc,
+                        },
+                        row.sync_seq,
+                    ),
                 );
             }
         }
@@ -570,8 +652,8 @@ impl SyncRepo<'_> {
     async fn apply_single_board_item_state_in_tx(
         conn: &mut SqliteConnection,
         item: &PreparedBoardItemState<'_>,
-        existing_states: &mut HashMap<(String, String), BoardItemStateSnapshot>,
-        ctx: &MergeContext<'_>,
+        existing_states: &mut HashMap<(String, String), (BoardItemStateSnapshot, i64)>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         let inc_seen = clamp_incoming_timestamp_opt(item.state.seen_at, ctx.now);
         let inc_dismissed = clamp_incoming_timestamp_opt(item.state.dismissed_at, ctx.now);
@@ -588,10 +670,23 @@ impl SyncRepo<'_> {
             updated_at: item.inc_updated,
             hlc: inc_hlc,
         };
+        let input_exact = item.state.board_id == item.target_board_id
+            && item.state.external_id == item.external_id
+            && !item.state.hlc.trim().is_empty()
+            && inc_snap.hlc == item.state.hlc.trim()
+            && inc_snap.seen_at == item.state.seen_at
+            && inc_snap.dismissed_at == item.state.dismissed_at
+            && inc_snap.last_seen_in_snapshot_at == item.state.last_seen_in_snapshot_at
+            && inc_snap.updated_at == item.state.updated_at;
         let key = (item.target_board_id.to_owned(), item.external_id.to_owned());
 
-        if let Some(ex_snap) = existing_states.get(&key) {
+        if let Some((ex_snap, ex_sync_seq)) = existing_states.get(&key) {
+            let ex_sync_seq = *ex_sync_seq;
             let merged = resolve_merged_board_item_state(ex_snap, &inc_snap, ctx.now);
+            let is_clean = input_exact
+                && ex_sync_seq <= ctx.since_seq
+                && compare_hlc(&inc_snap.hlc, &ex_snap.hlc).is_gt()
+                && merged == inc_snap;
             if &merged != ex_snap {
                 sqlx::query(
                     "UPDATE board_item_states
@@ -611,8 +706,9 @@ impl SyncRepo<'_> {
                 .bind(item.external_id)
                 .execute(&mut *conn)
                 .await?;
-                existing_states.insert(key, merged);
+                existing_states.insert(key, (merged, ctx.since_seq.saturating_add(1)));
             }
+            ctx.record_board_item_state_echo(item.target_board_id, item.external_id, is_clean);
         } else {
             sqlx::query(
                 "INSERT INTO board_item_states
@@ -629,7 +725,8 @@ impl SyncRepo<'_> {
             .bind(&inc_snap.hlc)
             .execute(&mut *conn)
             .await?;
-            existing_states.insert(key, inc_snap);
+            existing_states.insert(key, (inc_snap, ctx.since_seq.saturating_add(1)));
+            ctx.record_board_item_state_echo(item.target_board_id, item.external_id, input_exact);
         }
         Ok(())
     }

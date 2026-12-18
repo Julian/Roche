@@ -212,6 +212,7 @@ data class PeerSyncRequestDto(
     val tombstones: List<SyncTombstoneDto> = emptyList(),
     val boards: List<SyncBoardDto> = emptyList(),
     @SerialName("board_item_states") val boardItemStates: List<SyncBoardItemStateDto> = emptyList(),
+    @SerialName("omit_unchanged_echo") val omitUnchangedEcho: Boolean = false,
 )
 
 @Serializable
@@ -266,6 +267,48 @@ data class SyncCollectionMembershipsSnapshotDto(
     val digest: String = "",
     val collections: List<SyncCollectionMembershipGroupDto> = emptyList(),
 )
+
+@Serializable
+data class SyncMembershipRepairPairDto(
+    @SerialName("collection_id") val collectionId: String,
+    @SerialName("entry_id") val entryId: String,
+)
+
+@Serializable
+data class SyncMembershipRepairRequestDto(
+    val pairs: List<SyncMembershipRepairPairDto> = emptyList(),
+    @SerialName("generator_collection_ids") val generatorCollectionIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class SyncMembershipRepairResponseDto(
+    @SerialName("server_peer_id") val serverPeerId: String = "",
+    @SerialName("sync_seq") val syncSeq: Long = -1L,
+    @SerialName("server_hlc") val serverHlc: String = "",
+    @SerialName("sync_timestamp") val syncTimestamp: String = "",
+    val entries: List<SyncEntryRecordDto> = emptyList(),
+    @SerialName("collection_entries")
+    val collectionEntries: List<SyncCollectionEntryDto> = emptyList(),
+    @SerialName("collection_generators")
+    val collectionGenerators: List<SyncCollectionGeneratorDto> = emptyList(),
+    val tombstones: List<SyncTombstoneDto> = emptyList(),
+)
+
+internal fun SyncMembershipRepairResponseDto.toPeerSyncResponseDto(
+    hasMore: Boolean = false
+): PeerSyncResponseDto =
+    PeerSyncResponseDto(
+        serverPeerId = serverPeerId,
+        syncSeq = syncSeq,
+        serverHlc = serverHlc,
+        syncTimestamp = syncTimestamp,
+        hasMore = hasMore,
+        resetRequired = false,
+        entries = entries,
+        collectionEntries = collectionEntries,
+        collectionGenerators = collectionGenerators,
+        tombstones = tombstones,
+    )
 
 @Serializable
 data class RemoteMediaDto(

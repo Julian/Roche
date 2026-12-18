@@ -76,15 +76,16 @@ pub use items::{
 pub use maintenance::verify_and_heal_fts_index;
 pub use maintenance::verify_foreign_key_integrity;
 pub use media::{Media, MediaRepo, NewMediaSpec};
+#[cfg(test)]
+pub use sync::{
+    MAX_REPAIR_GENERATORS, MAX_REPAIR_PAIRS, SyncCollectionEntryRecord,
+    SyncCollectionGeneratorRecord, SyncCollectionSpec, SyncComparisonRecord,
+    SyncConsumptionLogRecord, SyncEntryContent, SyncMembershipRepairPair, SyncTombstone,
+};
 pub use sync::{
     PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,
     SyncBoardItemRecord, SyncBoardRecord, SyncCollectionMembershipsSnapshot, SyncEntryRecord,
-    SyncFeedSource, SyncRepo,
-};
-#[cfg(test)]
-pub use sync::{
-    SyncCollectionEntryRecord, SyncCollectionGeneratorRecord, SyncCollectionSpec,
-    SyncComparisonRecord, SyncConsumptionLogRecord, SyncEntryContent, SyncTombstone,
+    SyncFeedSource, SyncMembershipRepairRequest, SyncMembershipRepairResponse, SyncRepo,
 };
 pub use tags::{Tag, TagRepo};
 pub use tv_devices::{TvDeviceRepo, TvDeviceRow, TvDeviceSummary};

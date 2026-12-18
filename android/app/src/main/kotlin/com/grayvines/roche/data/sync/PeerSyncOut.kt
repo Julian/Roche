@@ -2012,12 +2012,13 @@ private fun buildPeerSyncRequestDto(
 ): PeerSyncRequestDto {
     val effectiveWeight =
         if (config.networkTier == NetworkTier.OFFLINE) 0.0 else config.weightOverride
+    val sinceSeq = config.sinceSeq.coerceAtLeast(0L)
     return PeerSyncRequestDto(
         peerId = config.peerId,
         deviceName = config.deviceName,
         networkTier = config.networkTier.wireValue,
         weight = effectiveWeight,
-        sinceSeq = config.sinceSeq.coerceAtLeast(0L),
+        sinceSeq = sinceSeq,
         clientHlc = snap.clientHlc,
         entries = part.wireEntries,
         collectionEntries = toWireCollectionEntryDtos(filtered.memberships),
@@ -2027,6 +2028,7 @@ private fun buildPeerSyncRequestDto(
         tombstones = toWireTombstoneDtos(slices.sentTombstones),
         boards = boardSlice.wireBoards,
         boardItemStates = boardSlice.wireBoardItemStates,
+        omitUnchangedEcho = sinceSeq > 0L && !config.isResetRetry,
     )
 }
 

@@ -52,6 +52,7 @@ data class SyncProgressState(
     val overallFraction: Float? = null,
     val entities: List<SyncEntityProgress> = emptyList(),
     val canCancel: Boolean = false,
+    val pullStartSeq: Long = 0L,
 ) {
     val activeEntity: SyncEntityProgress?
         get() = entities.firstOrNull { it.status == SyncEntityStatus.ACTIVE }

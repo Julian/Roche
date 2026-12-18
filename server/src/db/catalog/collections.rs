@@ -504,6 +504,8 @@ impl CatalogRepo<'_> {
             .bind(&ce_hlc)
             .execute(tx.conn())
             .await?;
+            crate::db::FeedRepo::bump_private_feed_member_on_promotion_in_tx(tx.conn(), member_id)
+                .await?;
         }
 
         if touch_parent_entry {

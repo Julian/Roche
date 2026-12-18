@@ -111,21 +111,55 @@ impl SimpleTombstoneTable {
     }
 }
 
+struct NormalizedTombstone<'a> {
+    key: &'a str,
+    safe_deleted_at: DateTime<Utc>,
+    tomb_hlc: String,
+    input_exact: bool,
+}
+
 fn normalize_tombstone<'a>(
     tomb: &'a SyncTombstone,
     now: DateTime<Utc>,
     peer_id: &str,
-) -> Option<(&'a str, DateTime<Utc>, String)> {
+) -> Option<NormalizedTombstone<'a>> {
     let key = tomb.natural_key.trim();
     if key.is_empty() {
         return None;
     }
     let safe_deleted_at = clamp_incoming_timestamp(tomb.deleted_at, now);
     let tomb_hlc = resolve_or_synthesize_hlc(&tomb.hlc, Some(safe_deleted_at), now, peer_id);
-    Some((key, safe_deleted_at, tomb_hlc))
+    let input_exact = key == tomb.natural_key
+        && safe_deleted_at == tomb.deleted_at
+        && !tomb.hlc.trim().is_empty()
+        && tomb_hlc == tomb.hlc.trim();
+    Some(NormalizedTombstone { key, safe_deleted_at, tomb_hlc, input_exact })
 }
 
 impl SyncRepo<'_> {
+    async fn record_incoming_tombstone_in_tx(
+        conn: &mut SqliteConnection,
+        entity_type: ActivityEntityType,
+        persisted_key: &str,
+        norm: &NormalizedTombstone<'_>,
+        ctx: &mut MergeContext<'_>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let outcome = Self::record_tombstone_with_hlc_tracked(
+            conn,
+            entity_type,
+            persisted_key,
+            norm.safe_deleted_at,
+            &norm.tomb_hlc,
+        )
+        .await?;
+        let is_clean = norm.input_exact
+            && persisted_key == norm.key
+            && outcome.applied_incoming
+            && outcome.prev_sync_seq.is_none_or(|seq| seq <= ctx.since_seq);
+        ctx.record_tombstone_echo(entity_type, persisted_key, is_clean);
+        Ok(())
+    }
+
     /// Applies entry-level tombstones (`feed`, `board`, `item`, `tag`, `entry`) prior to
     /// `merge_incoming_entries_in_tx` so tombstones suppress resurrected entries in the same batch.
     pub(super) async fn apply_incoming_entry_tombstones(
@@ -134,44 +168,25 @@ impl SyncRepo<'_> {
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         for tomb in tombstones {
-            let Some((key, safe_deleted_at, tomb_hlc)) =
-                normalize_tombstone(tomb, ctx.now, ctx.peer_id)
-            else {
+            let Some(norm) = normalize_tombstone(tomb, ctx.now, ctx.peer_id) else {
                 continue;
             };
 
             match tomb.entity_type {
                 ActivityEntityType::Feed => {
-                    Self::apply_feed_tombstone_in_tx(tx, key, safe_deleted_at, &tomb_hlc, ctx.now)
-                        .await?;
+                    Self::apply_feed_tombstone_in_tx(tx, &norm, ctx).await?;
                 }
                 ActivityEntityType::Board => {
-                    Self::apply_board_tombstone_in_tx(tx.conn(), key, safe_deleted_at, &tomb_hlc)
-                        .await?;
+                    Self::apply_board_tombstone_in_tx(tx.conn(), &norm, ctx).await?;
                 }
                 ActivityEntityType::Item => {
-                    Self::apply_item_tombstone_in_tx(tx, key, safe_deleted_at, &tomb_hlc, ctx.now)
-                        .await?;
+                    Self::apply_item_tombstone_in_tx(tx, &norm, ctx).await?;
                 }
                 ActivityEntityType::Tag => {
-                    Self::apply_tag_tombstone_in_tx(
-                        tx.conn(),
-                        key,
-                        safe_deleted_at,
-                        &tomb_hlc,
-                        ctx,
-                    )
-                    .await?;
+                    Self::apply_tag_tombstone_in_tx(tx.conn(), &norm, ctx).await?;
                 }
                 ActivityEntityType::Entry => {
-                    Self::apply_entry_tombstone_in_tx(
-                        tx.conn(),
-                        key,
-                        safe_deleted_at,
-                        &tomb_hlc,
-                        ctx,
-                    )
-                    .await?;
+                    Self::apply_entry_tombstone_in_tx(tx.conn(), &norm, ctx).await?;
                 }
                 ActivityEntityType::CollectionEntry
                 | ActivityEntityType::CollectionGenerator
@@ -195,31 +210,23 @@ impl SyncRepo<'_> {
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         for tomb in tombstones {
-            let Some((key, safe_deleted_at, tomb_hlc)) =
-                normalize_tombstone(tomb, ctx.now, ctx.peer_id)
-            else {
+            let Some(norm) = normalize_tombstone(tomb, ctx.now, ctx.peer_id) else {
                 continue;
             };
 
             match tomb.entity_type {
                 ActivityEntityType::CollectionEntry => {
-                    Self::apply_collection_entry_tombstone_in_tx(
-                        conn,
-                        key,
-                        safe_deleted_at,
-                        &tomb_hlc,
-                        ctx,
-                    )
-                    .await?;
+                    Self::apply_collection_entry_tombstone_in_tx(conn, &norm, ctx).await?;
                 }
                 ActivityEntityType::CollectionGenerator => {
-                    let col_id = ctx.id_resolver.resolve_or_fallback_in_tx(&mut *conn, key).await?;
+                    let col_id =
+                        ctx.id_resolver.resolve_or_fallback_in_tx(&mut *conn, norm.key).await?;
                     Self::apply_simple_pk_tombstone_in_tx(
                         conn,
                         SimpleTombstoneTable::CollectionGenerator,
                         &col_id,
-                        safe_deleted_at,
-                        &tomb_hlc,
+                        &norm,
+                        ctx,
                     )
                     .await?;
                 }
@@ -227,9 +234,9 @@ impl SyncRepo<'_> {
                     Self::apply_simple_pk_tombstone_in_tx(
                         conn,
                         SimpleTombstoneTable::ConsumptionLog,
-                        key,
-                        safe_deleted_at,
-                        &tomb_hlc,
+                        norm.key,
+                        &norm,
+                        ctx,
                     )
                     .await?;
                 }
@@ -237,9 +244,9 @@ impl SyncRepo<'_> {
                     Self::apply_simple_pk_tombstone_in_tx(
                         conn,
                         SimpleTombstoneTable::Comparison,
-                        key,
-                        safe_deleted_at,
-                        &tomb_hlc,
+                        norm.key,
+                        &norm,
+                        ctx,
                     )
                     .await?;
                 }
@@ -285,6 +292,7 @@ impl SyncRepo<'_> {
                     .bind(key)
                     .execute(&mut *conn)
                     .await?;
+                ctx.taint_entry_echo(key);
                 ctx.id_resolver.invalidate_deleted(key);
                 if ctx.tag_index.is_loaded() {
                     ctx.tag_index.remove(key);
@@ -298,18 +306,17 @@ impl SyncRepo<'_> {
                 &tomb_hlc,
             )
             .await?;
+            ctx.taint_tombstone_echo(ActivityEntityType::Entry, key);
         }
         Ok(())
     }
 
     async fn apply_feed_tombstone_in_tx(
         tx: &mut WriteTx<'_>,
-        key: &str,
-        deleted_at: DateTime<Utc>,
-        tomb_hlc: &str,
-        now: DateTime<Utc>,
+        norm: &NormalizedTombstone<'_>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
-        let trimmed_key = key.trim();
+        let trimmed_key = norm.key.trim();
         let canon_key = feed_natural_key(trimmed_key);
         let existing: Option<FeedTombstoneTarget> = sqlx::query_as(
             "SELECT fs.collection_id, fs.hlc AS fs_hlc, e.hlc AS entry_hlc
@@ -326,24 +333,26 @@ impl SyncRepo<'_> {
         .await?;
 
         if let Some(target) = existing {
+            ctx.taint_entry_echo(&target.collection_id);
             let live_hlc = max_hlc(&target.fs_hlc, &target.entry_hlc);
-            if !tombstone_beats_record(tomb_hlc, live_hlc) {
+            if !tombstone_beats_record(&norm.tomb_hlc, live_hlc) {
+                ctx.taint_tombstone_echo(ActivityEntityType::Feed, &canon_key);
                 return Ok(());
             }
             FeedRepo::delete_feed_preserving_history_at_hlc_in_tx(
                 tx,
                 &target.collection_id,
-                now,
-                Some((tomb_hlc, deleted_at)),
+                ctx.now,
+                Some((&norm.tomb_hlc, norm.safe_deleted_at)),
             )
             .await?;
         }
-        Self::record_tombstone_with_hlc(
+        Self::record_incoming_tombstone_in_tx(
             tx.conn(),
             ActivityEntityType::Feed,
             &canon_key,
-            deleted_at,
-            tomb_hlc,
+            norm,
+            ctx,
         )
         .await?;
         Ok(())
@@ -351,11 +360,10 @@ impl SyncRepo<'_> {
 
     async fn apply_board_tombstone_in_tx(
         conn: &mut SqliteConnection,
-        key: &str,
-        deleted_at: DateTime<Utc>,
-        tomb_hlc: &str,
+        norm: &NormalizedTombstone<'_>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
-        let trimmed = key.trim();
+        let trimmed = norm.key.trim();
         let lower_key = trimmed.to_ascii_lowercase();
         let existing: Option<(String, BoardType, String, String)> = sqlx::query_as(
             "SELECT id, adapter_type, source_key, hlc
@@ -371,26 +379,29 @@ impl SyncRepo<'_> {
         .await?;
 
         let record_key = if let Some((board_id, adapter_type, source_key, live_hlc)) = existing {
-            if !tombstone_beats_record(tomb_hlc, &live_hlc) {
+            ctx.taint_board_echo(&board_id);
+            let natural = board_natural_key(adapter_type.as_str(), &source_key);
+            if !tombstone_beats_record(&norm.tomb_hlc, &live_hlc) {
+                ctx.taint_tombstone_echo(ActivityEntityType::Board, &natural);
                 return Ok(());
             }
             sqlx::query("DELETE FROM boards WHERE id = ?")
                 .bind(&board_id)
                 .execute(&mut *conn)
                 .await?;
-            board_natural_key(adapter_type.as_str(), &source_key)
+            natural
         } else if let Some((adapter_part, source_part)) = trimmed.split_once('\0') {
             board_natural_key(adapter_part, source_part)
         } else {
             trimmed.to_owned()
         };
 
-        Self::record_tombstone_with_hlc(
+        Self::record_incoming_tombstone_in_tx(
             &mut *conn,
             ActivityEntityType::Board,
             &record_key,
-            deleted_at,
-            tomb_hlc,
+            norm,
+            ctx,
         )
         .await?;
         Ok(())
@@ -426,11 +437,10 @@ impl SyncRepo<'_> {
 
     async fn apply_item_tombstone_in_tx(
         tx: &mut WriteTx<'_>,
-        key: &str,
-        deleted_at: DateTime<Utc>,
-        tomb_hlc: &str,
-        now: DateTime<Utc>,
+        norm: &NormalizedTombstone<'_>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
+        let key = norm.key;
         let (canon_key, det_id, canon_feed_opt, canon_item) =
             if let Some(item_url) = key.strip_prefix("manual\0") {
                 let ci = canonicalize_sync_url(item_url);
@@ -444,12 +454,12 @@ impl SyncRepo<'_> {
                 let did = deterministic_item_id(Some(&cf), &ci);
                 (ck, did, Some(cf), ci)
             } else {
-                Self::record_tombstone_with_hlc(
+                Self::record_incoming_tombstone_in_tx(
                     tx.conn(),
                     ActivityEntityType::Item,
                     key,
-                    deleted_at,
-                    tomb_hlc,
+                    norm,
+                    ctx,
                 )
                 .await?;
                 return Ok(());
@@ -464,26 +474,28 @@ impl SyncRepo<'_> {
         .await?;
 
         if candidates.iter().any(|cand| {
-            !tombstone_beats_record(tomb_hlc, max_hlc(&cand.state_hlc, &cand.entry_hlc))
+            !tombstone_beats_record(&norm.tomb_hlc, max_hlc(&cand.state_hlc, &cand.entry_hlc))
         }) {
+            ctx.taint_tombstone_echo(ActivityEntityType::Item, &canon_key);
             return Ok(());
         }
         for cand in candidates {
+            ctx.taint_entry_echo(&cand.id);
             let _ = ItemRepo::delete_inbox_item_preserving_history_at_hlc_in_tx(
                 tx,
                 &cand.id,
                 true,
-                now,
-                Some((tomb_hlc, deleted_at)),
+                ctx.now,
+                Some((&norm.tomb_hlc, norm.safe_deleted_at)),
             )
             .await?;
         }
-        Self::record_tombstone_with_hlc(
+        Self::record_incoming_tombstone_in_tx(
             tx.conn(),
             ActivityEntityType::Item,
             &canon_key,
-            deleted_at,
-            tomb_hlc,
+            norm,
+            ctx,
         )
         .await?;
         if let Some(ref cf) = canon_feed_opt {
@@ -491,8 +503,9 @@ impl SyncRepo<'_> {
                 tx.conn(),
                 cf,
                 &canon_item,
-                deleted_at,
-                tomb_hlc,
+                norm.safe_deleted_at,
+                &norm.tomb_hlc,
+                ctx,
             )
             .await?;
         }
@@ -508,6 +521,7 @@ impl SyncRepo<'_> {
         canon_item: &str,
         deleted_at: DateTime<Utc>,
         tomb_hlc: &str,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         let parent_feed_id = deterministic_feed_id(old_canon_feed);
         let moved_url: Option<String> =
@@ -527,6 +541,7 @@ impl SyncRepo<'_> {
                 tomb_hlc,
             )
             .await?;
+            ctx.taint_tombstone_echo(ActivityEntityType::Item, &migrated_key);
         }
         Ok(())
     }
@@ -535,7 +550,7 @@ impl SyncRepo<'_> {
         tx: &mut WriteTx<'_>,
         feed_id: &str,
         feed_url: &str,
-        now: DateTime<Utc>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         let canon_feed = canonicalize_sync_url(feed_url);
         if canon_feed.is_empty() {
@@ -594,11 +609,12 @@ impl SyncRepo<'_> {
                 continue;
             };
             if tombstone_beats_record(tomb_hlc, max_hlc(&state_hlc, &entry_hlc)) {
+                ctx.taint_entry_echo(&entry_id);
                 let _ = ItemRepo::delete_inbox_item_preserving_history_at_hlc_in_tx(
                     tx,
                     &entry_id,
                     true,
-                    now,
+                    ctx.now,
                     Some((tomb_hlc, *tomb_deleted_at)),
                 )
                 .await?;
@@ -611,19 +627,19 @@ impl SyncRepo<'_> {
 
     async fn apply_tag_tombstone_in_tx(
         conn: &mut SqliteConnection,
-        key: &str,
-        deleted_at: DateTime<Utc>,
-        tomb_hlc: &str,
+        norm: &NormalizedTombstone<'_>,
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
-        let canon_key = tag_natural_key(key);
+        let canon_key = tag_natural_key(norm.key);
         ctx.tag_index.ensure_loaded(&mut *conn).await?;
         let matched = ctx.tag_index.find_all_for_tombstone(&canon_key);
 
-        if matched.iter().any(|tag| !tombstone_beats_record(tomb_hlc, &tag.hlc)) {
+        if matched.iter().any(|tag| !tombstone_beats_record(&norm.tomb_hlc, &tag.hlc)) {
+            ctx.taint_tombstone_echo(ActivityEntityType::Tag, &canon_key);
             return Ok(());
         }
         for tag in matched {
+            ctx.taint_entry_echo(&tag.id);
             sqlx::query("DELETE FROM entries WHERE id = ?")
                 .bind(&tag.id)
                 .execute(&mut *conn)
@@ -631,12 +647,12 @@ impl SyncRepo<'_> {
             ctx.id_resolver.invalidate_deleted(&tag.id);
             ctx.tag_index.remove(&tag.id);
         }
-        Self::record_tombstone_with_hlc(
+        Self::record_incoming_tombstone_in_tx(
             &mut *conn,
             ActivityEntityType::Tag,
             &canon_key,
-            deleted_at,
-            tomb_hlc,
+            norm,
+            ctx,
         )
         .await?;
         Ok(())
@@ -644,17 +660,16 @@ impl SyncRepo<'_> {
 
     async fn apply_collection_entry_tombstone_in_tx(
         conn: &mut SqliteConnection,
-        key: &str,
-        deleted_at: DateTime<Utc>,
-        tomb_hlc: &str,
+        norm: &NormalizedTombstone<'_>,
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
-        let Some((raw_col, raw_entry)) = key.split_once('\0') else {
+        let Some((raw_col, raw_entry)) = norm.key.split_once('\0') else {
             return Ok(());
         };
         let col_id = ctx.id_resolver.resolve_or_fallback_in_tx(&mut *conn, raw_col).await?;
         let entry_id = ctx.id_resolver.resolve_or_fallback_in_tx(&mut *conn, raw_entry).await?;
         let canon_key = collection_entry_natural_key(&col_id, &entry_id);
+        ctx.taint_collection_entry_echo(&col_id, &entry_id);
 
         let existing_hlc: Option<String> = sqlx::query_scalar(
             "SELECT hlc FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
@@ -664,7 +679,8 @@ impl SyncRepo<'_> {
         .fetch_optional(&mut *conn)
         .await?;
 
-        if existing_hlc.as_deref().is_some_and(|h| !tombstone_beats_record(tomb_hlc, h)) {
+        if existing_hlc.as_deref().is_some_and(|h| !tombstone_beats_record(&norm.tomb_hlc, h)) {
+            ctx.taint_tombstone_echo(ActivityEntityType::CollectionEntry, &canon_key);
             return Ok(());
         }
         // Generator advancement for any collection whose `current_entry_id` was removed
@@ -676,12 +692,12 @@ impl SyncRepo<'_> {
             .bind(&entry_id)
             .execute(&mut *conn)
             .await?;
-        Self::record_tombstone_with_hlc(
+        Self::record_incoming_tombstone_in_tx(
             &mut *conn,
             ActivityEntityType::CollectionEntry,
             &canon_key,
-            deleted_at,
-            tomb_hlc,
+            norm,
+            ctx,
         )
         .await?;
         Ok(())
@@ -704,12 +720,12 @@ impl SyncRepo<'_> {
 
     async fn apply_entry_tombstone_in_tx(
         conn: &mut SqliteConnection,
-        key: &str,
-        deleted_at: DateTime<Utc>,
-        tomb_hlc: &str,
+        norm: &NormalizedTombstone<'_>,
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
+        let key = norm.key;
         if is_protected_system_collection_id(key) {
+            ctx.taint_tombstone_echo(ActivityEntityType::Entry, key);
             return Ok(());
         }
         let existing: Option<(String, Option<String>)> =
@@ -718,14 +734,21 @@ impl SyncRepo<'_> {
                 .fetch_optional(&mut *conn)
                 .await?;
         if let Some((ref h, ref merged_into_id)) = existing {
+            ctx.taint_entry_echo(key);
             if Self::is_protected_collection_spec_in_tx(&mut *conn, key).await?
                 || merged_into_id.as_deref().is_some_and(|m| !m.trim().is_empty())
-                || !tombstone_beats_record(tomb_hlc, h)
+                || !tombstone_beats_record(&norm.tomb_hlc, h)
             {
+                ctx.taint_tombstone_echo(ActivityEntityType::Entry, key);
                 return Ok(());
             }
             if ItemRepo::entry_has_catalog_history_in_tx(&mut *conn, key).await? {
-                ctx.deferred_entry_deletes.push((key.to_owned(), deleted_at, tomb_hlc.to_owned()));
+                ctx.taint_tombstone_echo(ActivityEntityType::Entry, key);
+                ctx.deferred_entry_deletes.push((
+                    key.to_owned(),
+                    norm.safe_deleted_at,
+                    norm.tomb_hlc.clone(),
+                ));
                 return Ok(());
             }
             sqlx::query("DELETE FROM entries WHERE id = ?").bind(key).execute(&mut *conn).await?;
@@ -734,12 +757,12 @@ impl SyncRepo<'_> {
                 ctx.tag_index.remove(key);
             }
         }
-        Self::record_tombstone_with_hlc(
+        Self::record_incoming_tombstone_in_tx(
             &mut *conn,
             ActivityEntityType::Entry,
             key,
-            deleted_at,
-            tomb_hlc,
+            norm,
+            ctx,
         )
         .await?;
         Ok(())
@@ -749,17 +772,23 @@ impl SyncRepo<'_> {
         conn: &mut SqliteConnection,
         table: SimpleTombstoneTable,
         key: &str,
-        deleted_at: DateTime<Utc>,
-        tomb_hlc: &str,
+        norm: &NormalizedTombstone<'_>,
+        ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
+        let entity_type = table.entity_type();
+        match table {
+            SimpleTombstoneTable::CollectionGenerator => ctx.taint_generator_echo(key),
+            SimpleTombstoneTable::ConsumptionLog => ctx.taint_consumption_log_echo(key),
+            SimpleTombstoneTable::Comparison => ctx.taint_comparison_echo(key),
+        }
         let existing_hlc: Option<String> =
             sqlx::query_scalar(table.select_hlc_sql()).bind(key).fetch_optional(&mut *conn).await?;
-        if existing_hlc.as_deref().is_some_and(|h| !tombstone_beats_record(tomb_hlc, h)) {
+        if existing_hlc.as_deref().is_some_and(|h| !tombstone_beats_record(&norm.tomb_hlc, h)) {
+            ctx.taint_tombstone_echo(entity_type, key);
             return Ok(());
         }
         sqlx::query(table.delete_sql()).bind(key).execute(&mut *conn).await?;
-        let entity_type = table.entity_type();
-        Self::record_tombstone_with_hlc(&mut *conn, entity_type, key, deleted_at, tomb_hlc).await?;
+        Self::record_incoming_tombstone_in_tx(&mut *conn, entity_type, key, norm, ctx).await?;
         Ok(())
     }
 }
@@ -1067,9 +1096,13 @@ mod tests {
         .unwrap();
 
         let mut ctx = MergeContext::new("peer-short", now);
-        SyncRepo::apply_entry_tombstone_in_tx(&mut conn, missing_id, now, &hlc, &mut ctx)
-            .await
-            .unwrap();
+        let norm = super::NormalizedTombstone {
+            key: missing_id,
+            safe_deleted_at: now,
+            tomb_hlc: hlc.clone(),
+            input_exact: true,
+        };
+        SyncRepo::apply_entry_tombstone_in_tx(&mut conn, &norm, &mut ctx).await.unwrap();
         assert_eq!(ctx.deferred_entry_deletes.len(), 0);
 
         let recorded: Option<String> = sqlx::query_scalar(

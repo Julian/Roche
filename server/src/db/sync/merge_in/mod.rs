@@ -17,6 +17,7 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
     SyncRepo,
+    merge_out::{OutgoingSyncOptions, resolve_content_since},
     models::{
         InsertedItemCandidate, MAX_PEER_SYNC_PAGE_BYTES, MAX_PEER_SYNC_PAGE_CHANGES,
         PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncEntry, SyncResetReason,
@@ -32,24 +33,373 @@ use crate::db::{
 const PURE_PULL_PEER_FRESHNESS_SECS: i64 = 30;
 const SERVER_PEER_DEVICE_NAME: &str = "Roche Headless Peer";
 
+/// Conservative allowlist of primary keys cleanly written by the requesting peer during the
+/// current `WriteTx` with zero ID remapping, sanitization alterations, server LWW overrides,
+/// conflict merges, or side-effect mutations.
+///
+/// Any entity touched twice in the same batch or mutated by a side effect / conflict is moved to
+/// its corresponding `tainted_*` set so it can never be suppressed.
+#[derive(Debug, Default)]
+pub(in crate::db::sync) struct CleanEchoSkipSet {
+    entries: HashSet<String>,
+    tainted_entries: HashSet<String>,
+    collection_entries: HashSet<(String, String)>,
+    tainted_collection_entries: HashSet<(String, String)>,
+    collection_generators: HashSet<String>,
+    tainted_collection_generators: HashSet<String>,
+    consumption_log: HashSet<String>,
+    tainted_consumption_log: HashSet<String>,
+    comparisons: HashSet<String>,
+    tainted_comparisons: HashSet<String>,
+    tombstones: HashSet<(ActivityEntityType, String)>,
+    tainted_tombstones: HashSet<(ActivityEntityType, String)>,
+    boards: HashSet<String>,
+    tainted_boards: HashSet<String>,
+    board_item_states: HashSet<(String, String)>,
+    tainted_board_item_states: HashSet<(String, String)>,
+}
+
+impl CleanEchoSkipSet {
+    fn record_key<K: Eq + std::hash::Hash>(
+        clean: &mut HashSet<K>,
+        tainted: &mut HashSet<K>,
+        key: K,
+        is_clean: bool,
+    ) {
+        if !is_clean || tainted.contains(&key) {
+            clean.remove(&key);
+            tainted.insert(key);
+            return;
+        }
+        if clean.contains(&key) {
+            clean.remove(&key);
+            tainted.insert(key);
+        } else {
+            clean.insert(key);
+        }
+    }
+
+    fn taint_key<K: Eq + std::hash::Hash>(
+        clean: &mut HashSet<K>,
+        tainted: &mut HashSet<K>,
+        key: K,
+    ) {
+        clean.remove(&key);
+        tainted.insert(key);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+            && self.collection_entries.is_empty()
+            && self.collection_generators.is_empty()
+            && self.consumption_log.is_empty()
+            && self.comparisons.is_empty()
+            && self.tombstones.is_empty()
+            && self.boards.is_empty()
+            && self.board_item_states.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn insert_clean_entry(&mut self, id: String) {
+        self.entries.insert(id);
+    }
+}
+
+/// Outgoing filter restricting opt-in echo suppression strictly to rows whose `sync_seq` falls
+/// inside the requesting peer's own `(pre_merge_seq, post_merge_seq]` write window AND whose PK is
+/// present in `clean`.
+#[derive(Debug)]
+pub(in crate::db::sync) struct EchoSkipFilter {
+    pub pre_merge_seq: i64,
+    pub post_merge_seq: i64,
+    pub clean: CleanEchoSkipSet,
+}
+
+impl EchoSkipFilter {
+    const fn in_merge_window(&self, row_sync_seq: i64) -> bool {
+        row_sync_seq > self.pre_merge_seq && row_sync_seq <= self.post_merge_seq
+    }
+
+    pub fn skip_entry(&self, id: &str, sync_seq: i64) -> bool {
+        self.in_merge_window(sync_seq) && self.clean.entries.contains(id)
+    }
+
+    pub fn skip_collection_entry(&self, col_id: &str, entry_id: &str, sync_seq: i64) -> bool {
+        self.in_merge_window(sync_seq)
+            && !self.clean.collection_entries.is_empty()
+            && self.clean.collection_entries.contains(&(col_id.to_owned(), entry_id.to_owned()))
+    }
+
+    pub fn skip_generator(&self, col_id: &str, sync_seq: i64) -> bool {
+        self.in_merge_window(sync_seq) && self.clean.collection_generators.contains(col_id)
+    }
+
+    pub fn skip_consumption_log(&self, log_id: &str, sync_seq: i64) -> bool {
+        self.in_merge_window(sync_seq) && self.clean.consumption_log.contains(log_id)
+    }
+
+    pub fn skip_comparison(&self, comp_id: &str, sync_seq: i64) -> bool {
+        self.in_merge_window(sync_seq) && self.clean.comparisons.contains(comp_id)
+    }
+
+    pub fn skip_tombstone(
+        &self,
+        entity_type: ActivityEntityType,
+        natural_key: &str,
+        sync_seq: i64,
+    ) -> bool {
+        self.in_merge_window(sync_seq)
+            && !self.clean.tombstones.is_empty()
+            && self.clean.tombstones.contains(&(entity_type, natural_key.to_owned()))
+    }
+
+    pub fn skip_board(&self, board_id: &str, sync_seq: i64) -> bool {
+        self.in_merge_window(sync_seq) && self.clean.boards.contains(board_id)
+    }
+
+    pub fn skip_board_item_state(&self, board_id: &str, external_id: &str, sync_seq: i64) -> bool {
+        self.in_merge_window(sync_seq)
+            && !self.clean.board_item_states.is_empty()
+            && self.clean.board_item_states.contains(&(board_id.to_owned(), external_id.to_owned()))
+    }
+}
+
 pub(super) struct MergeContext<'a> {
     pub peer_id: &'a str,
     pub now: DateTime<Utc>,
+    pub since_seq: i64,
     pub id_resolver: IdResolver,
     pub tag_index: TagIndex,
     pub item_tombstones: ItemTombstoneIndex,
     pub deferred_entry_deletes: Vec<(String, DateTime<Utc>, String)>,
+    pub echo_skip: Option<CleanEchoSkipSet>,
 }
 
 impl<'a> MergeContext<'a> {
     pub fn new(peer_id: &'a str, now: DateTime<Utc>) -> Self {
+        Self::new_with_echo(peer_id, now, 0, false)
+    }
+
+    pub fn new_with_echo(
+        peer_id: &'a str,
+        now: DateTime<Utc>,
+        since_seq: i64,
+        track_clean_echo: bool,
+    ) -> Self {
         Self {
             peer_id,
             now,
+            since_seq,
             id_resolver: IdResolver::default(),
             tag_index: TagIndex::default(),
             item_tombstones: ItemTombstoneIndex::default(),
             deferred_entry_deletes: Vec::new(),
+            echo_skip: track_clean_echo.then(CleanEchoSkipSet::default),
+        }
+    }
+
+    pub fn into_echo_skip_filter(
+        self,
+        pre_merge_seq: i64,
+        post_merge_seq: i64,
+    ) -> Option<EchoSkipFilter> {
+        let clean = self.echo_skip?;
+        if post_merge_seq <= pre_merge_seq || clean.is_empty() {
+            return None;
+        }
+        Some(EchoSkipFilter { pre_merge_seq, post_merge_seq, clean })
+    }
+
+    pub fn record_entry_echo(&mut self, id: &str, is_clean: bool) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::record_key(
+                &mut skip.entries,
+                &mut skip.tainted_entries,
+                id.to_owned(),
+                is_clean,
+            );
+        }
+    }
+
+    pub fn taint_entry_echo(&mut self, id: &str) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::taint_key(
+                &mut skip.entries,
+                &mut skip.tainted_entries,
+                id.to_owned(),
+            );
+        }
+    }
+
+    pub fn record_collection_entry_echo(&mut self, col_id: &str, entry_id: &str, is_clean: bool) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::record_key(
+                &mut skip.collection_entries,
+                &mut skip.tainted_collection_entries,
+                (col_id.to_owned(), entry_id.to_owned()),
+                is_clean,
+            );
+        }
+    }
+
+    pub fn taint_collection_entry_echo(&mut self, col_id: &str, entry_id: &str) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::taint_key(
+                &mut skip.collection_entries,
+                &mut skip.tainted_collection_entries,
+                (col_id.to_owned(), entry_id.to_owned()),
+            );
+        }
+    }
+
+    pub fn taint_all_collection_entries_for_entry_echo(&mut self, entry_id: &str) {
+        if let Some(ref mut skip) = self.echo_skip {
+            let matching: Vec<(String, String)> = skip
+                .collection_entries
+                .iter()
+                .filter(|(_, eid)| eid == entry_id)
+                .cloned()
+                .collect();
+            for key in matching {
+                skip.collection_entries.remove(&key);
+                skip.tainted_collection_entries.insert(key);
+            }
+            for sys_col_id in [
+                roche_core::identity::WANT_TO_READ_COLLECTION_ID,
+                roche_core::identity::UP_NEXT_COLLECTION_ID,
+            ] {
+                CleanEchoSkipSet::taint_key(
+                    &mut skip.collection_entries,
+                    &mut skip.tainted_collection_entries,
+                    (sys_col_id.to_owned(), entry_id.to_owned()),
+                );
+            }
+        }
+    }
+
+    pub fn record_generator_echo(&mut self, col_id: &str, is_clean: bool) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::record_key(
+                &mut skip.collection_generators,
+                &mut skip.tainted_collection_generators,
+                col_id.to_owned(),
+                is_clean,
+            );
+        }
+    }
+
+    pub fn taint_generator_echo(&mut self, col_id: &str) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::taint_key(
+                &mut skip.collection_generators,
+                &mut skip.tainted_collection_generators,
+                col_id.to_owned(),
+            );
+        }
+    }
+
+    pub fn record_consumption_log_echo(&mut self, log_id: &str, is_clean: bool) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::record_key(
+                &mut skip.consumption_log,
+                &mut skip.tainted_consumption_log,
+                log_id.to_owned(),
+                is_clean,
+            );
+        }
+    }
+
+    pub fn taint_consumption_log_echo(&mut self, log_id: &str) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::taint_key(
+                &mut skip.consumption_log,
+                &mut skip.tainted_consumption_log,
+                log_id.to_owned(),
+            );
+        }
+    }
+
+    pub fn record_comparison_echo(&mut self, comp_id: &str, is_clean: bool) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::record_key(
+                &mut skip.comparisons,
+                &mut skip.tainted_comparisons,
+                comp_id.to_owned(),
+                is_clean,
+            );
+        }
+    }
+
+    pub fn taint_comparison_echo(&mut self, comp_id: &str) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::taint_key(
+                &mut skip.comparisons,
+                &mut skip.tainted_comparisons,
+                comp_id.to_owned(),
+            );
+        }
+    }
+
+    pub fn record_tombstone_echo(
+        &mut self,
+        entity_type: ActivityEntityType,
+        natural_key: &str,
+        is_clean: bool,
+    ) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::record_key(
+                &mut skip.tombstones,
+                &mut skip.tainted_tombstones,
+                (entity_type, natural_key.to_owned()),
+                is_clean,
+            );
+        }
+    }
+
+    pub fn taint_tombstone_echo(&mut self, entity_type: ActivityEntityType, natural_key: &str) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::taint_key(
+                &mut skip.tombstones,
+                &mut skip.tainted_tombstones,
+                (entity_type, natural_key.to_owned()),
+            );
+        }
+    }
+
+    pub fn record_board_echo(&mut self, board_id: &str, is_clean: bool) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::record_key(
+                &mut skip.boards,
+                &mut skip.tainted_boards,
+                board_id.to_owned(),
+                is_clean,
+            );
+        }
+    }
+
+    pub fn taint_board_echo(&mut self, board_id: &str) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::taint_key(
+                &mut skip.boards,
+                &mut skip.tainted_boards,
+                board_id.to_owned(),
+            );
+        }
+    }
+
+    pub fn record_board_item_state_echo(
+        &mut self,
+        board_id: &str,
+        external_id: &str,
+        is_clean: bool,
+    ) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::record_key(
+                &mut skip.board_item_states,
+                &mut skip.tainted_board_item_states,
+                (board_id.to_owned(), external_id.to_owned()),
+                is_clean,
+            );
         }
     }
 }
@@ -510,6 +860,7 @@ pub(super) struct IndexedTag {
     pub color: Option<String>,
     pub hlc: String,
     pub merged_into_id: Option<String>,
+    pub sync_seq: i64,
 }
 
 #[derive(Debug, Default)]
@@ -533,7 +884,7 @@ impl TagIndex {
             return Ok(());
         }
         let rows: Vec<IndexedTag> = sqlx::query_as(
-            "SELECT e.id, e.title, cs.slug, cs.color, e.hlc, e.merged_into_id
+            "SELECT e.id, e.title, cs.slug, cs.color, e.hlc, e.merged_into_id, e.sync_seq
              FROM entries e
              JOIN collection_specs cs ON cs.collection_id = e.id
              WHERE cs.collection_role = 'tag'",
@@ -643,10 +994,13 @@ impl TagIndex {
 }
 
 struct PeerSyncResetState {
+    pre_merge_seq: i64,
     forced_reset_reason: Option<SyncResetReason>,
     mark_synced_epoch: Option<i64>,
     mark_resync_min_retained_seq: Option<i64>,
     existing_resync_min_retained_seq: i64,
+    existing_paging_floor_seq: i64,
+    existing_paging_target_seq: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -665,14 +1019,19 @@ struct PurePullPeerRow {
     last_seen_at: DateTime<Utc>,
     synced_epoch: i64,
     resync_min_retained_seq: i64,
+    paging_floor_seq: i64,
+    paging_target_seq: i64,
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn compute_peer_sync_reset_state(
     pre_merge_seq: i64,
     restore_epoch: i64,
     pre_merge_min_retained_seq: i64,
     existing_peer_epoch: i64,
     existing_resync_min_retained_seq: i64,
+    existing_paging_floor_seq: i64,
+    existing_paging_target_seq: i64,
     since_seq: i64,
 ) -> PeerSyncResetState {
     let cursor_ahead_of_server = since_seq > 0 && since_seq > pre_merge_seq;
@@ -691,10 +1050,13 @@ const fn compute_peer_sync_reset_state(
         None
     };
     PeerSyncResetState {
+        pre_merge_seq,
         forced_reset_reason,
         mark_synced_epoch,
         mark_resync_min_retained_seq,
         existing_resync_min_retained_seq,
+        existing_paging_floor_seq,
+        existing_paging_target_seq,
     }
 }
 
@@ -765,6 +1127,32 @@ fn peer_row_matches_pure_pull(
         && peer_reset.mark_resync_min_retained_seq.is_none_or(|v| peer.resync_min_retained_seq == v)
 }
 
+fn next_peer_paging_bounds_update(
+    peer_id: &str,
+    req_since_seq: i64,
+    tracked_floor: i64,
+    tracked_target: i64,
+    response: &PeerSyncResponse,
+) -> Option<(i64, i64)> {
+    if peer_id.is_empty() || peer_id == SERVER_PEER_ID {
+        return None;
+    }
+    let head_seq = response.server_head_seq.unwrap_or(response.sync_seq);
+    if response.reset_required {
+        return (tracked_floor != 0 || tracked_target != head_seq).then_some((0, head_seq));
+    }
+    if !response.has_more {
+        return None;
+    }
+    let desired_floor = if req_since_seq <= 0 {
+        0
+    } else {
+        resolve_content_since(req_since_seq.max(0), tracked_floor, tracked_target)
+    };
+    let needs_update = head_seq > tracked_target || desired_floor < tracked_floor;
+    needs_update.then_some((desired_floor, head_seq))
+}
+
 impl SyncRepo<'_> {
     pub async fn merge_peer_state_prepared(
         &self,
@@ -781,6 +1169,7 @@ impl SyncRepo<'_> {
         .await
     }
 
+    #[allow(clippy::too_many_lines)]
     pub async fn merge_peer_state_prepared_with_limit(
         &self,
         req: &PeerSyncRequest,
@@ -849,7 +1238,11 @@ impl SyncRepo<'_> {
             tx.witness_hlc(max_hlc, now_ms).await?;
         }
 
-        let mut ctx = MergeContext::new(safe_peer, now);
+        let track_clean_echo = req.omit_unchanged_echo
+            && peer_reset.forced_reset_reason.is_none()
+            && req.since_seq > 0;
+        let mut ctx =
+            MergeContext::new_with_echo(safe_peer, now, req.since_seq.max(0), track_clean_echo);
         let inserted_candidates = Self::apply_incoming_sync_payload_in_tx(
             &mut tx,
             req,
@@ -859,19 +1252,49 @@ impl SyncRepo<'_> {
         )
         .await?;
 
+        let post_merge_seq: i64 =
+            sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+                .fetch_one(tx.conn())
+                .await?;
+
+        let (tracked_paging_floor, tracked_paging_target) = if !peer_id.is_empty()
+            && peer_id != SERVER_PEER_ID
+            && (req.since_seq <= 0 || peer_reset.forced_reset_reason.is_some())
+        {
+            Self::update_peer_paging_bounds_in_tx(tx.conn(), peer_id, 0, post_merge_seq).await?;
+            (0, post_merge_seq)
+        } else {
+            (peer_reset.existing_paging_floor_seq, peer_reset.existing_paging_target_seq)
+        };
+
         let server_hlc = tx.next_hlc_at(now_ms).await?;
         tx.commit().await?;
 
+        let echo_filter = ctx.into_echo_skip_filter(peer_reset.pre_merge_seq, post_merge_seq);
         let response = self
-            .collect_peer_sync_response_with_reset(
-                req.since_seq,
-                max_page_changes.max(1),
+            .collect_peer_sync_response_with_options(OutgoingSyncOptions {
+                requested_since_seq: req.since_seq,
+                max_page_changes: max_page_changes.max(1),
+                page_budget: MAX_PEER_SYNC_PAGE_BYTES,
                 server_hlc,
                 now,
-                peer_reset.forced_reset_reason,
-                peer_reset.existing_resync_min_retained_seq,
-            )
+                forced_reset_reason: peer_reset.forced_reset_reason,
+                peer_resync_min_retained_seq: peer_reset.existing_resync_min_retained_seq,
+                peer_paging_floor_seq: tracked_paging_floor,
+                peer_paging_target_seq: tracked_paging_target,
+                echo_filter: echo_filter.as_ref(),
+            })
             .await?;
+
+        if let Some((desired_floor, head_seq)) = next_peer_paging_bounds_update(
+            peer_id,
+            req.since_seq,
+            tracked_paging_floor,
+            tracked_paging_target,
+            &response,
+        ) {
+            self.update_peer_paging_bounds(peer_id, desired_floor, head_seq).await?;
+        }
 
         Ok((response, inserted_candidates))
     }
@@ -942,7 +1365,7 @@ impl SyncRepo<'_> {
     /// empty). Falls back to `Ok(None)` — releasing the `ReadTx` before any write lock acquisition
     /// — whenever peer metadata, freshness, reset markers, HLC causality, or stale local
     /// generators require a write transaction.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn try_read_only_pure_pull(
         &self,
         req: &PeerSyncRequest,
@@ -972,24 +1395,36 @@ impl SyncRepo<'_> {
             return Ok(None);
         }
 
-        let (existing_peer_epoch, existing_resync_min_retained_seq, peer_row) =
-            if !peer_id.is_empty() && peer_id != SERVER_PEER_ID {
-                let Some(peer) = sqlx::query_as::<_, PurePullPeerRow>(
-                    "SELECT device_name, network_tier, weight, last_seen_at,
-                            synced_epoch, resync_min_retained_seq
-                     FROM peer_nodes
-                     WHERE peer_id = ?",
-                )
-                .bind(peer_id)
-                .fetch_optional(tx.conn())
-                .await?
-                else {
-                    return Ok(None);
-                };
-                (peer.synced_epoch, peer.resync_min_retained_seq, Some(peer))
-            } else {
-                (0, 0, None)
+        let (
+            existing_peer_epoch,
+            existing_resync_min_retained_seq,
+            existing_paging_floor_seq,
+            existing_paging_target_seq,
+            peer_row,
+        ) = if !peer_id.is_empty() && peer_id != SERVER_PEER_ID {
+            let Some(peer) = sqlx::query_as::<_, PurePullPeerRow>(
+                "SELECT device_name, network_tier, weight, last_seen_at,
+                        synced_epoch, resync_min_retained_seq,
+                        paging_floor_seq, paging_target_seq
+                 FROM peer_nodes
+                 WHERE peer_id = ?",
+            )
+            .bind(peer_id)
+            .fetch_optional(tx.conn())
+            .await?
+            else {
+                return Ok(None);
             };
+            (
+                peer.synced_epoch,
+                peer.resync_min_retained_seq,
+                peer.paging_floor_seq,
+                peer.paging_target_seq,
+                Some(peer),
+            )
+        } else {
+            (0, 0, 0, 0, None)
+        };
 
         let peer_reset = compute_peer_sync_reset_state(
             clock.current_seq,
@@ -997,6 +1432,8 @@ impl SyncRepo<'_> {
             clock.min_retained_seq,
             existing_peer_epoch,
             existing_resync_min_retained_seq,
+            existing_paging_floor_seq,
+            existing_paging_target_seq,
             req.since_seq,
         );
 
@@ -1027,17 +1464,31 @@ impl SyncRepo<'_> {
             clock.last_hlc
         };
         let response = self
-            .collect_peer_sync_response_in_tx_cached(
+            .collect_peer_sync_response_in_tx_with_options(
                 tx,
-                req.since_seq,
-                max_page_changes.max(1),
-                MAX_PEER_SYNC_PAGE_BYTES,
-                server_hlc,
-                now,
-                peer_reset.forced_reset_reason,
-                peer_reset.existing_resync_min_retained_seq,
+                OutgoingSyncOptions {
+                    requested_since_seq: req.since_seq,
+                    max_page_changes: max_page_changes.max(1),
+                    page_budget: MAX_PEER_SYNC_PAGE_BYTES,
+                    server_hlc,
+                    now,
+                    forced_reset_reason: peer_reset.forced_reset_reason,
+                    peer_resync_min_retained_seq: peer_reset.existing_resync_min_retained_seq,
+                    peer_paging_floor_seq: existing_paging_floor_seq,
+                    peer_paging_target_seq: existing_paging_target_seq,
+                    echo_filter: None,
+                },
             )
             .await?;
+        if let Some((desired_floor, head_seq)) = next_peer_paging_bounds_update(
+            peer_id,
+            req.since_seq,
+            existing_paging_floor_seq,
+            existing_paging_target_seq,
+            &response,
+        ) {
+            self.update_peer_paging_bounds(peer_id, desired_floor, head_seq).await?;
+        }
         Ok(Some(response))
     }
 
@@ -1052,24 +1503,32 @@ impl SyncRepo<'_> {
             )
             .fetch_one(&mut *conn)
             .await?;
-        let (existing_peer_epoch, existing_resync_min_retained_seq): (i64, i64) =
-            if !peer_id.is_empty() && peer_id != SERVER_PEER_ID {
-                sqlx::query_as(
-                "SELECT synced_epoch, resync_min_retained_seq FROM peer_nodes WHERE peer_id = ?",
+        let (
+            existing_peer_epoch,
+            existing_resync_min_retained_seq,
+            existing_paging_floor_seq,
+            existing_paging_target_seq,
+        ): (i64, i64, i64, i64) = if !peer_id.is_empty() && peer_id != SERVER_PEER_ID {
+            sqlx::query_as(
+                "SELECT synced_epoch, resync_min_retained_seq, paging_floor_seq, paging_target_seq
+                 FROM peer_nodes
+                 WHERE peer_id = ?",
             )
             .bind(peer_id)
             .fetch_optional(&mut *conn)
             .await?
-            .unwrap_or((0, 0))
-            } else {
-                (0, 0)
-            };
+            .unwrap_or((0, 0, 0, 0))
+        } else {
+            (0, 0, 0, 0)
+        };
         Ok(compute_peer_sync_reset_state(
             pre_merge_seq,
             restore_epoch,
             pre_merge_min_retained_seq,
             existing_peer_epoch,
             existing_resync_min_retained_seq,
+            existing_paging_floor_seq,
+            existing_paging_target_seq,
             since_seq,
         ))
     }

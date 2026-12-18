@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.sync
 
+import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
 import com.grayvines.roche.core.collectionEntryNaturalKey
@@ -7,6 +8,7 @@ import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isSyncableTombstone
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.catalog.CatalogSyncPort
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
 import com.grayvines.roche.data.local.MergeRedirectIndex
@@ -14,11 +16,21 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.SyncCollectionMembershipDigestRow
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.remote.SyncCollectionMembershipsSnapshotDto
+import com.grayvines.roche.data.remote.SyncMembershipRepairPairDto
+import com.grayvines.roche.data.remote.SyncMembershipRepairRequestDto
+import com.grayvines.roche.data.remote.toPeerSyncResponseDto
 import com.grayvines.roche.data.settings.Settings
+import java.util.Locale
 import uniffi.roche_core_ffi.FfiMembershipPair
 import uniffi.roche_core_ffi.canonicalizeAndDigestMemberships
 
 internal const val FLAG_RECONCILED_MEMBER_PAIR = "reconciled_member_digest_pair"
+internal const val FLAG_RECONCILED_MEMBER_COOLDOWN_UNTIL = "reconciled_member_cooldown_until_ms"
+internal const val MAX_TARGETED_REPAIR_PAIRS = 2_000
+internal const val REPAIR_PAIR_CHUNK_SIZE = 500
+internal const val REPAIR_GENERATOR_CHUNK_SIZE = 200
+internal const val ANTI_ENTROPY_COOLDOWN_MS = 15L * 60L * 1_000L
+private const val ANTI_ENTROPY_LOG_TAG = "AntiEntropy"
 
 internal data class PullResyncResult(
     val caughtUp: Boolean,
@@ -37,11 +49,14 @@ internal data class ReconcileContext(
     val serverApi: RocheServerApi,
     val settings: Settings,
     val hooks: ReconcileHooks,
+    val catalogStore: CatalogSyncPort? = null,
+    val clockMs: () -> Long = System::currentTimeMillis,
 )
 
 internal data class MemberReconcileOutcome(
     val prunedCount: Int = 0,
     val ranPullResync: Boolean = false,
+    val usedTargetedRepair: Boolean = false,
 )
 
 private data class ValidatedSnapshot(
@@ -52,8 +67,30 @@ private data class ValidatedSnapshot(
 
 private data class PruneApplyResult(
     val prunedCount: Int,
-    val clearedDanglingGenerator: Boolean,
-    val finalDigest: String,
+    val clearedDanglingGeneratorIds: List<String>,
+)
+
+private sealed interface TargetedRepairResult {
+    data class Repaired(val idRemap: Map<String, String>, val maxSyncSeq: Long) :
+        TargetedRepairResult
+
+    data object EndpointUnsupported : TargetedRepairResult
+
+    data object Failed : TargetedRepairResult
+}
+
+private data class MissingRecoveryOutcome(
+    val idRemap: Map<String, String>,
+    val observedMaxSyncSeq: Long,
+    val initialMissingCount: Int,
+    val usedTargetedRepair: Boolean,
+    val didFullPull: Boolean,
+    val aborted: Boolean,
+)
+
+private data class GeneratorRepairOutcome(
+    val usedTargetedRepair: Boolean = false,
+    val didFullPull: Boolean = false,
 )
 
 /**
@@ -70,32 +107,47 @@ internal suspend fun reconcileMembershipsIfNeeded(
     ctx: ReconcileContext,
     serverDigest: String,
 ): MemberReconcileOutcome {
-    val trimmedDigest = serverDigest.trim()
-    if (trimmedDigest.isEmpty()) return MemberReconcileOutcome()
-    if (!shouldFetchSnapshot(ctx, trimmedDigest)) return MemberReconcileOutcome()
-    val snapshot = fetchValidatedSnapshot(ctx) ?: return MemberReconcileOutcome()
-    return runPullThenPrune(ctx, snapshot)
+    val normalizedDigest = serverDigest.trim().lowercase(Locale.ROOT)
+    if (normalizedDigest.isEmpty()) return MemberReconcileOutcome()
+    if (!shouldFetchSnapshot(ctx, normalizedDigest)) return MemberReconcileOutcome()
+    val minCursor = parseSyncSeqCursor(ctx.settings.lastPeerSyncCursor)
+    val snapshot = fetchValidatedSnapshot(ctx, minCursor) ?: return MemberReconcileOutcome()
+    return runRecoveryThenPrune(ctx, snapshot)
 }
 
-private suspend fun shouldFetchSnapshot(
-    ctx: ReconcileContext,
-    trimmedDigest: String,
-): Boolean {
+private suspend fun shouldFetchSnapshot(ctx: ReconcileContext, normalizedDigest: String): Boolean {
     val syncableRows = loadSyncableDigestRows(ctx.dao)
     val hasPendingLocalEdits =
         syncableRows.any { it.isMembershipDirty || it.isCollectionDirty } ||
             hasDirtyTombstones(ctx.dao)
     if (hasPendingLocalEdits) return false
-    val localDigest = computeMembershipsDigest(syncableRows.toIdPairs())
-    if (localDigest.equals(trimmedDigest, ignoreCase = true)) {
-        clearReconciledFlagIfSet(ctx)
-        return false
+    val localDigest = computeMembershipsDigest(syncableRows.toIdPairs()).lowercase(Locale.ROOT)
+    return if (localDigest == normalizedDigest) {
+        clearReconciledFlagsIfSet(ctx)
+        false
+    } else {
+        isMismatchEligibleForSnapshot(ctx, normalizedDigest, localDigest)
     }
-    val attemptKey = "$trimmedDigest:$localDigest"
-    return ctx.dao.getLocalSyncFlag(FLAG_RECONCILED_MEMBER_PAIR) != attemptKey
 }
 
-private suspend fun fetchValidatedSnapshot(ctx: ReconcileContext): ValidatedSnapshot? {
+private suspend fun isMismatchEligibleForSnapshot(
+    ctx: ReconcileContext,
+    serverDigest: String,
+    localDigest: String,
+): Boolean {
+    val attemptKey = "$serverDigest:$localDigest"
+    val storedPair = ctx.dao.getLocalSyncFlag(FLAG_RECONCILED_MEMBER_PAIR)
+    if (storedPair?.equals(attemptKey, ignoreCase = true) == true) return false
+    val cooldownUntil =
+        ctx.dao.getLocalSyncFlag(FLAG_RECONCILED_MEMBER_COOLDOWN_UNTIL)?.toLongOrNull() ?: 0L
+    val nowMs = ctx.clockMs()
+    return nowMs >= cooldownUntil || cooldownUntil - nowMs > ANTI_ENTROPY_COOLDOWN_MS
+}
+
+private suspend fun fetchValidatedSnapshot(
+    ctx: ReconcileContext,
+    minSyncSeq: Long,
+): ValidatedSnapshot? {
     val snapshot = runSuspendCatching {
         ctx.serverApi.fetchMembershipSnapshot(
             serverUrl = ctx.settings.serverUrl,
@@ -103,116 +155,454 @@ private suspend fun fetchValidatedSnapshot(ctx: ReconcileContext): ValidatedSnap
         )
     }
         .getOrNull()
-    val cursor = parseSyncSeqCursor(ctx.settings.lastPeerSyncCursor)
-    if (snapshot == null || snapshot.syncSeq < cursor) return null
+    if (snapshot == null || snapshot.syncSeq < minSyncSeq) return null
+    val normalizedDigest = snapshot.digest.trim().lowercase(Locale.ROOT)
     val uniquePairs = extractUniquePairs(snapshot)
-    val computedDigest = computeMembershipsDigest(uniquePairs.toList())
-    return if (computedDigest.equals(snapshot.digest, ignoreCase = true)) {
-        ValidatedSnapshot(syncSeq = snapshot.syncSeq, digest = snapshot.digest, pairs = uniquePairs)
+    val computedDigest = computeMembershipsDigest(uniquePairs.toList()).lowercase(Locale.ROOT)
+    return if (computedDigest == normalizedDigest) {
+        ValidatedSnapshot(
+            syncSeq = snapshot.syncSeq,
+            digest = normalizedDigest,
+            pairs = uniquePairs,
+        )
     } else {
         null
     }
 }
 
-private data class PrePrunePullOutcome(
-    val effectiveServerPairs: Set<Pair<String, String>>,
-    val didFullPull: Boolean,
-    val shouldAbortPrune: Boolean,
-)
-
-private suspend fun runPullThenPrune(
+private suspend fun runRecoveryThenPrune(
     ctx: ReconcileContext,
     snapshot: ValidatedSnapshot,
 ): MemberReconcileOutcome {
-    val pullOutcome = pullMissingBeforePrune(ctx, snapshot)
-    if (pullOutcome.shouldAbortPrune) {
-        return MemberReconcileOutcome(ranPullResync = pullOutcome.didFullPull)
+    val recovery = recoverMissingPairs(ctx, snapshot)
+    return if (recovery.aborted) {
+        setAntiEntropyCooldown(ctx)
+        RocheLog.warn(
+            ANTI_ENTROPY_LOG_TAG,
+            formatReconcileDiag(
+                status = "aborted",
+                missing = recovery.initialMissingCount,
+                usedTargetedRepair = recovery.usedTargetedRepair,
+                didFullPull = recovery.didFullPull,
+            ),
+        )
+        MemberReconcileOutcome(
+            ranPullResync = recovery.didFullPull,
+            usedTargetedRepair = recovery.usedTargetedRepair,
+        )
+    } else {
+        resolveSnapshotAndFinalizePrune(ctx, snapshot, recovery)
     }
-    var didFullPull = pullOutcome.didFullPull
-    val pruneResult = applyPruneInTx(ctx, pullOutcome.effectiveServerPairs, snapshot.digest)
-    if (pruneResult.clearedDanglingGenerator && !didFullPull) {
-        didFullPull = ctx.hooks.onFullPullResync().let { true }
+}
+
+private suspend fun recoverMissingPairs(
+    ctx: ReconcileContext,
+    snapshot: ValidatedSnapshot,
+): MissingRecoveryOutcome {
+    val cursor = parseSyncSeqCursor(ctx.settings.lastPeerSyncCursor)
+    val initialMissing = findMissingServerPairs(ctx.dao, snapshot.pairs, emptyMap())
+    return if (initialMissing.isEmpty()) {
+        MissingRecoveryOutcome(
+            idRemap = emptyMap(),
+            observedMaxSyncSeq = cursor,
+            initialMissingCount = 0,
+            usedTargetedRepair = false,
+            didFullPull = false,
+            aborted = false,
+        )
+    } else {
+        recoverNonEmptyMissingPairs(ctx, snapshot, cursor, initialMissing)
     }
+}
+
+private suspend fun recoverNonEmptyMissingPairs(
+    ctx: ReconcileContext,
+    snapshot: ValidatedSnapshot,
+    cursor: Long,
+    initialMissing: List<Pair<String, String>>,
+): MissingRecoveryOutcome {
+    val accumulatedRemap = HashMap<String, String>()
+    var observedMaxSeq = cursor
+    var remainingMissing = initialMissing
+    if (snapshot.syncSeq > cursor) {
+        val delta = ctx.hooks.onDeltaCatchup(cursor)
+        if (!delta.caughtUp) {
+            return MissingRecoveryOutcome(
+                idRemap = accumulatedRemap,
+                observedMaxSyncSeq = maxOf(observedMaxSeq, delta.syncSeq),
+                initialMissingCount = initialMissing.size,
+                usedTargetedRepair = false,
+                didFullPull = false,
+                aborted = true,
+            )
+        }
+        mergeIdRemaps(accumulatedRemap, delta.idRemap)
+        observedMaxSeq = maxOf(observedMaxSeq, delta.syncSeq)
+        remainingMissing = findMissingServerPairs(ctx.dao, snapshot.pairs, accumulatedRemap)
+    }
+    return if (remainingMissing.isEmpty()) {
+        MissingRecoveryOutcome(
+            idRemap = accumulatedRemap,
+            observedMaxSyncSeq = observedMaxSeq,
+            initialMissingCount = initialMissing.size,
+            usedTargetedRepair = false,
+            didFullPull = false,
+            aborted = false,
+        )
+    } else {
+        repairOrFullPullMissingPairs(
+            ctx = ctx,
+            missingPairs = remainingMissing,
+            initialMissingCount = initialMissing.size,
+            minSyncSeq = snapshot.syncSeq,
+            accumulatedRemap = accumulatedRemap,
+            observedMaxSeq = observedMaxSeq,
+        )
+    }
+}
+
+private suspend fun repairOrFullPullMissingPairs(
+    ctx: ReconcileContext,
+    missingPairs: List<Pair<String, String>>,
+    initialMissingCount: Int,
+    minSyncSeq: Long,
+    accumulatedRemap: MutableMap<String, String>,
+    observedMaxSeq: Long,
+): MissingRecoveryOutcome {
+    val targetedResult =
+        if (missingPairs.size <= MAX_TARGETED_REPAIR_PAIRS) {
+            attemptTargetedPairRepair(ctx, missingPairs, minSyncSeq)
+        } else {
+            TargetedRepairResult.EndpointUnsupported
+        }
+    return when (targetedResult) {
+        is TargetedRepairResult.Repaired -> {
+            mergeIdRemaps(accumulatedRemap, targetedResult.idRemap)
+            MissingRecoveryOutcome(
+                idRemap = accumulatedRemap,
+                observedMaxSyncSeq = maxOf(observedMaxSeq, targetedResult.maxSyncSeq),
+                initialMissingCount = initialMissingCount,
+                usedTargetedRepair = true,
+                didFullPull = false,
+                aborted = false,
+            )
+        }
+        TargetedRepairResult.Failed -> {
+            MissingRecoveryOutcome(
+                idRemap = accumulatedRemap,
+                observedMaxSyncSeq = observedMaxSeq,
+                initialMissingCount = initialMissingCount,
+                usedTargetedRepair = false,
+                didFullPull = false,
+                aborted = true,
+            )
+        }
+        TargetedRepairResult.EndpointUnsupported -> {
+            val pull = ctx.hooks.onFullPullResync()
+            mergeIdRemaps(accumulatedRemap, pull.idRemap)
+            MissingRecoveryOutcome(
+                idRemap = accumulatedRemap,
+                observedMaxSyncSeq = maxOf(observedMaxSeq, pull.syncSeq),
+                initialMissingCount = initialMissingCount,
+                usedTargetedRepair = false,
+                didFullPull = true,
+                aborted = !pull.caughtUp,
+            )
+        }
+    }
+}
+
+private suspend fun resolveSnapshotAndFinalizePrune(
+    ctx: ReconcileContext,
+    initialSnapshot: ValidatedSnapshot,
+    recovery: MissingRecoveryOutcome,
+): MemberReconcileOutcome {
+    val serverAdvanced = recovery.observedMaxSyncSeq > initialSnapshot.syncSeq
+    val preRefetchExtraCount =
+        if (serverAdvanced) {
+            countExtraLocalPairs(ctx.dao, initialSnapshot.pairs, recovery.idRemap)
+        } else {
+            null
+        }
+    val needsFreshSnapshot = preRefetchExtraCount != null && preRefetchExtraCount > 0
+    val activeSnapshot =
+        if (needsFreshSnapshot) {
+            fetchValidatedSnapshot(ctx, minSyncSeq = recovery.observedMaxSyncSeq)
+        } else {
+            initialSnapshot
+        }
+    return if (activeSnapshot == null) {
+        setAntiEntropyCooldown(ctx)
+        RocheLog.warn(
+            ANTI_ENTROPY_LOG_TAG,
+            formatReconcileDiag(
+                status = "deferred",
+                missing = recovery.initialMissingCount,
+                usedTargetedRepair = recovery.usedTargetedRepair,
+                didFullPull = recovery.didFullPull,
+                extra = preRefetchExtraCount,
+            ),
+        )
+        MemberReconcileOutcome(
+            ranPullResync = recovery.didFullPull,
+            usedTargetedRepair = recovery.usedTargetedRepair,
+        )
+    } else {
+        finalizePruneAndGenerators(ctx, activeSnapshot, recovery)
+    }
+}
+
+private suspend fun finalizePruneAndGenerators(
+    ctx: ReconcileContext,
+    activeSnapshot: ValidatedSnapshot,
+    recovery: MissingRecoveryOutcome,
+): MemberReconcileOutcome {
+    val allowDelete = recovery.observedMaxSyncSeq <= activeSnapshot.syncSeq
+    val pruneResult =
+        applyPruneInTx(
+            ctx = ctx,
+            rawServerPairs = activeSnapshot.pairs,
+            idRemap = recovery.idRemap,
+            snapshotDigest = activeSnapshot.digest,
+            allowDelete = allowDelete,
+        )
+    val generatorOutcome =
+        repairDanglingGeneratorsIfNeeded(
+            ctx = ctx,
+            clearedGeneratorIds = pruneResult.clearedDanglingGeneratorIds,
+            minSyncSeq = activeSnapshot.syncSeq,
+            didFullPull = recovery.didFullPull,
+        )
+    val finalUsedTargetedRepair = recovery.usedTargetedRepair || generatorOutcome.usedTargetedRepair
+    val finalDidFullPull = recovery.didFullPull || generatorOutcome.didFullPull
+    RocheLog.info(
+        ANTI_ENTROPY_LOG_TAG,
+        formatReconcileDiag(
+            status = "complete",
+            missing = recovery.initialMissingCount,
+            usedTargetedRepair = finalUsedTargetedRepair,
+            didFullPull = finalDidFullPull,
+            extra = pruneResult.prunedCount,
+            pruned = pruneResult.prunedCount,
+        ),
+    )
     return MemberReconcileOutcome(
         prunedCount = pruneResult.prunedCount,
-        ranPullResync = didFullPull,
+        ranPullResync = finalDidFullPull,
+        usedTargetedRepair = finalUsedTargetedRepair,
     )
 }
 
-private suspend fun pullMissingBeforePrune(
+private fun formatReconcileDiag(
+    status: String,
+    missing: Int,
+    usedTargetedRepair: Boolean,
+    didFullPull: Boolean,
+    extra: Int? = null,
+    pruned: Int? = null,
+): String =
+    listOfNotNull(
+            "Membership reconcile $status: missing=$missing",
+            extra?.let { "extra=$it" },
+            pruned?.let { "pruned=$it" },
+            "usedTargetedRepair=$usedTargetedRepair",
+            "didFullPull=$didFullPull",
+        )
+        .joinToString(", ")
+
+private suspend fun repairDanglingGeneratorsIfNeeded(
     ctx: ReconcileContext,
-    snapshot: ValidatedSnapshot,
-): PrePrunePullOutcome {
-    val cursor = parseSyncSeqCursor(ctx.settings.lastPeerSyncCursor)
-    var effectivePairs: Set<Pair<String, String>> = snapshot.pairs.toHashSet()
-    if (!hasMissingServerPairs(ctx.dao, effectivePairs)) {
-        return PrePrunePullOutcome(effectivePairs, didFullPull = false, shouldAbortPrune = false)
-    }
-    if (snapshot.syncSeq > cursor) {
-        val delta = ctx.hooks.onDeltaCatchup(cursor)
-        if (!delta.caughtUp || delta.syncSeq > snapshot.syncSeq) {
-            return PrePrunePullOutcome(effectivePairs, didFullPull = false, shouldAbortPrune = true)
+    clearedGeneratorIds: List<String>,
+    minSyncSeq: Long,
+    didFullPull: Boolean,
+): GeneratorRepairOutcome {
+    if (clearedGeneratorIds.isEmpty() || didFullPull) return GeneratorRepairOutcome()
+    return when (attemptTargetedGeneratorRepair(ctx, clearedGeneratorIds, minSyncSeq)) {
+        is TargetedRepairResult.Repaired -> {
+            GeneratorRepairOutcome(usedTargetedRepair = true)
         }
-        effectivePairs = remapPairs(effectivePairs, delta.idRemap)
-    }
-    val needsFullPull = hasMissingServerPairs(ctx.dao, effectivePairs)
-    var shouldAbort = false
-    if (needsFullPull) {
-        val pull = ctx.hooks.onFullPullResync()
-        shouldAbort = !pull.caughtUp || pull.syncSeq > snapshot.syncSeq
-        if (!shouldAbort) {
-            effectivePairs = remapPairs(effectivePairs, pull.idRemap)
+        TargetedRepairResult.EndpointUnsupported -> {
+            val pull = ctx.hooks.onFullPullResync()
+            if (!pull.caughtUp) {
+                setAntiEntropyCooldown(ctx)
+            }
+            GeneratorRepairOutcome(didFullPull = true)
+        }
+        TargetedRepairResult.Failed -> {
+            setAntiEntropyCooldown(ctx)
+            GeneratorRepairOutcome()
         }
     }
-    return PrePrunePullOutcome(
-        effectiveServerPairs = effectivePairs,
-        didFullPull = needsFullPull,
-        shouldAbortPrune = shouldAbort,
+}
+
+private suspend fun attemptTargetedPairRepair(
+    ctx: ReconcileContext,
+    missingPairs: List<Pair<String, String>>,
+    minSyncSeq: Long,
+): TargetedRepairResult =
+    executeRepairChunks(
+        ctx = ctx,
+        requests =
+            missingPairs.chunked(REPAIR_PAIR_CHUNK_SIZE).map { chunk ->
+                SyncMembershipRepairRequestDto(
+                    pairs =
+                        chunk.map { (colId, entryId) ->
+                            SyncMembershipRepairPairDto(collectionId = colId, entryId = entryId)
+                        }
+                )
+            },
+        minSyncSeq = minSyncSeq,
+        allowLocalAutoAdvanceOnLastChunk = false,
     )
+
+private suspend fun attemptTargetedGeneratorRepair(
+    ctx: ReconcileContext,
+    generatorCollectionIds: List<String>,
+    minSyncSeq: Long,
+): TargetedRepairResult =
+    executeRepairChunks(
+        ctx = ctx,
+        requests =
+            generatorCollectionIds.chunked(REPAIR_GENERATOR_CHUNK_SIZE).map { chunk ->
+                SyncMembershipRepairRequestDto(generatorCollectionIds = chunk)
+            },
+        minSyncSeq = minSyncSeq,
+        allowLocalAutoAdvanceOnLastChunk = true,
+    )
+
+private suspend fun executeRepairChunks(
+    ctx: ReconcileContext,
+    requests: List<SyncMembershipRepairRequestDto>,
+    minSyncSeq: Long,
+    allowLocalAutoAdvanceOnLastChunk: Boolean,
+): TargetedRepairResult {
+    val accumulatedRemap = HashMap<String, String>()
+    var maxRepairSeq = 0L
+    val lastIndex = requests.lastIndex
+    for ((index, request) in requests.withIndex()) {
+        val hasMore = !allowLocalAutoAdvanceOnLastChunk || index < lastIndex
+        val step = executeRepairChunk(ctx, request, minSyncSeq, hasMore)
+        if (step !is TargetedRepairResult.Repaired) return step
+        mergeIdRemaps(accumulatedRemap, step.idRemap)
+        maxRepairSeq = maxOf(maxRepairSeq, step.maxSyncSeq)
+    }
+    return TargetedRepairResult.Repaired(idRemap = accumulatedRemap, maxSyncSeq = maxRepairSeq)
+}
+
+private suspend fun executeRepairChunk(
+    ctx: ReconcileContext,
+    request: SyncMembershipRepairRequestDto,
+    minSyncSeq: Long,
+    hasMore: Boolean,
+): TargetedRepairResult {
+    val callResult = runSuspendCatching {
+        ctx.serverApi.repairMembershipSnapshot(
+            serverUrl = ctx.settings.serverUrl,
+            token = ctx.settings.bearerToken,
+            request = request,
+        )
+    }
+    val err = callResult.exceptionOrNull()
+    val response = callResult.getOrNull()
+    return when {
+        err != null -> {
+            RocheLog.warn(ANTI_ENTROPY_LOG_TAG, "Targeted membership repair request failed", err)
+            TargetedRepairResult.Failed
+        }
+        response == null -> {
+            TargetedRepairResult.EndpointUnsupported
+        }
+        response.syncSeq < minSyncSeq -> {
+            RocheLog.warn(
+                ANTI_ENTROPY_LOG_TAG,
+                "Targeted membership repair returned stale sync_seq=${response.syncSeq} < $minSyncSeq",
+            )
+            TargetedRepairResult.Failed
+        }
+        else -> {
+            val remap =
+                reconcilePeerSyncResponse(
+                    dao = ctx.dao,
+                    response = response.toPeerSyncResponseDto(hasMore = hasMore),
+                    writeLock = ctx.writeLock,
+                    localPeerId = ctx.settings.peerId,
+                    catalogStore = ctx.catalogStore,
+                )
+            TargetedRepairResult.Repaired(idRemap = remap, maxSyncSeq = response.syncSeq)
+        }
+    }
 }
 
 private suspend fun applyPruneInTx(
     ctx: ReconcileContext,
-    effectiveServerPairs: Set<Pair<String, String>>,
+    rawServerPairs: Set<Pair<String, String>>,
+    idRemap: Map<String, String>,
     snapshotDigest: String,
+    allowDelete: Boolean,
 ): PruneApplyResult =
     ctx.writeLock.withWriteTx(ctx.dao) {
-        val resolvedServerPairs = resolveWithLocalRedirects(ctx.dao, effectiveServerPairs)
         val freshRows = loadSyncableDigestRows(ctx.dao)
         val prunedPairs = HashSet<Pair<String, String>>()
-        val survivingRows = ArrayList<SyncCollectionMembershipDigestRow>(freshRows.size)
-        for (row in freshRows) {
-            val key = row.collectionId to row.entryId
-            val isProtected = row.isMembershipDirty || row.isCollectionDirty
-            if (!isProtected && key !in resolvedServerPairs) {
-                ctx.dao.deleteCollectionEntry(row.collectionId, row.entryId)
-                prunedPairs.add(key)
+        val survivingRows =
+            if (allowDelete) {
+                pruneExtraRowsInTx(ctx.dao, freshRows, rawServerPairs, idRemap, prunedPairs)
             } else {
-                survivingRows.add(row)
+                freshRows
             }
-        }
-        val clearedDanglingGenerator = clearDanglingGeneratorsInTx(ctx.dao, prunedPairs)
+        val clearedGeneratorIds = clearDanglingGeneratorsInTx(ctx.dao, prunedPairs)
         val finalDigest = computeMembershipsDigest(survivingRows.toIdPairs())
-        if (finalDigest.equals(snapshotDigest, ignoreCase = true)) {
-            ctx.dao.deleteLocalSyncFlag(FLAG_RECONCILED_MEMBER_PAIR)
-        } else {
-            ctx.dao.upsertLocalSyncFlag(
-                LocalSyncFlagEntity(FLAG_RECONCILED_MEMBER_PAIR, "$snapshotDigest:$finalDigest")
-            )
-        }
+        persistReconcileFlagsInTx(ctx.dao, snapshotDigest, finalDigest)
         PruneApplyResult(
             prunedCount = prunedPairs.size,
-            clearedDanglingGenerator = clearedDanglingGenerator,
-            finalDigest = finalDigest,
+            clearedDanglingGeneratorIds = clearedGeneratorIds,
         )
     }
+
+private suspend fun pruneExtraRowsInTx(
+    dao: RocheDao,
+    freshRows: List<SyncCollectionMembershipDigestRow>,
+    rawServerPairs: Set<Pair<String, String>>,
+    idRemap: Map<String, String>,
+    prunedPairs: MutableSet<Pair<String, String>>,
+): List<SyncCollectionMembershipDigestRow> {
+    val resolvedServerPairs = resolveEffectivePairs(dao, rawServerPairs, idRemap)
+    val survivingRows = ArrayList<SyncCollectionMembershipDigestRow>(freshRows.size)
+    for (row in freshRows) {
+        val key = row.collectionId to row.entryId
+        val isProtected = row.isMembershipDirty || row.isCollectionDirty
+        if (!isProtected && key !in resolvedServerPairs) {
+            dao.deleteCollectionEntry(row.collectionId, row.entryId)
+            prunedPairs.add(key)
+        } else {
+            survivingRows.add(row)
+        }
+    }
+    return survivingRows
+}
+
+private suspend fun persistReconcileFlagsInTx(
+    dao: RocheDao,
+    snapshotDigest: String,
+    finalDigest: String,
+) {
+    val normSnapshot = snapshotDigest.trim().lowercase(Locale.ROOT)
+    val normFinal = finalDigest.trim().lowercase(Locale.ROOT)
+    dao.deleteLocalSyncFlag(FLAG_RECONCILED_MEMBER_COOLDOWN_UNTIL)
+    if (normFinal == normSnapshot) {
+        dao.deleteLocalSyncFlag(FLAG_RECONCILED_MEMBER_PAIR)
+    } else {
+        dao.upsertLocalSyncFlag(
+            LocalSyncFlagEntity(FLAG_RECONCILED_MEMBER_PAIR, "$normSnapshot:$normFinal")
+        )
+    }
+}
 
 private suspend fun clearDanglingGeneratorsInTx(
     dao: RocheDao,
     prunedPairs: Set<Pair<String, String>>,
-): Boolean {
-    if (prunedPairs.isEmpty()) return false
-    var cleared = false
+): List<String> {
+    if (prunedPairs.isEmpty()) return emptyList()
+    val clearedIds = ArrayList<String>()
     for (gen in dao.getAllCollectionGenerators()) {
         val currentId = gen.currentEntryId?.trim().orEmpty()
         val genPair = gen.collectionId to currentId
@@ -220,38 +610,99 @@ private suspend fun clearDanglingGeneratorsInTx(
             dao.upsertCollectionGenerator(
                 gen.copy(currentEntryId = null, drawnAt = null, isLocalDirty = false)
             )
-            cleared = true
+            clearedIds.add(gen.collectionId)
         }
     }
-    return cleared
+    return clearedIds
 }
 
-private suspend fun hasMissingServerPairs(
+private suspend fun findMissingServerPairs(
     dao: RocheDao,
-    serverPairs: Set<Pair<String, String>>,
-): Boolean {
-    val resolvedServerPairs = resolveWithLocalRedirects(dao, serverPairs)
+    rawServerPairs: Set<Pair<String, String>>,
+    idRemap: Map<String, String>,
+): List<Pair<String, String>> {
+    if (rawServerPairs.isEmpty()) return emptyList()
+    val redirects = loadCombinedRedirects(dao, idRemap)
     val localPairs = loadSyncableDigestRows(dao).mapTo(HashSet()) { it.collectionId to it.entryId }
     val dirtyMemberKeys =
         dao.getDirtyTombstoneKeysByType(TOMBSTONE_ENTITY_COLLECTION_ENTRY).toHashSet()
     val dirtyEntryKeys = dao.getDirtyTombstoneKeysByType(TOMBSTONE_ENTITY_ENTRY).toHashSet()
-    return resolvedServerPairs.any { pair ->
-        pair !in localPairs &&
-            collectionEntryNaturalKey(pair.first, pair.second) !in dirtyMemberKeys &&
-            pair.first !in dirtyEntryKeys &&
-            pair.second !in dirtyEntryKeys
+    val missing = ArrayList<Pair<String, String>>()
+    for (rawPair in rawServerPairs) {
+        val resolvedPair = redirects.resolve(rawPair.first) to redirects.resolve(rawPair.second)
+        val blocked =
+            isPairBlockedByDirtyTombstone(rawPair, resolvedPair, dirtyMemberKeys, dirtyEntryKeys)
+        if (resolvedPair !in localPairs && !blocked) {
+            missing.add(rawPair)
+        }
+    }
+    return missing
+}
+
+private fun isPairBlockedByDirtyTombstone(
+    rawPair: Pair<String, String>,
+    resolvedPair: Pair<String, String>,
+    dirtyMemberKeys: Set<String>,
+    dirtyEntryKeys: Set<String>,
+): Boolean {
+    if (dirtyMemberKeys.isEmpty() && dirtyEntryKeys.isEmpty()) return false
+    val resolvedKey = collectionEntryNaturalKey(resolvedPair.first, resolvedPair.second)
+    val rawKey = collectionEntryNaturalKey(rawPair.first, rawPair.second)
+    val memberBlocked = resolvedKey in dirtyMemberKeys || rawKey in dirtyMemberKeys
+    val rawEntryBlocked = rawPair.first in dirtyEntryKeys || rawPair.second in dirtyEntryKeys
+    val resolvedEntryBlocked =
+        resolvedPair.first in dirtyEntryKeys || resolvedPair.second in dirtyEntryKeys
+    return memberBlocked || rawEntryBlocked || resolvedEntryBlocked
+}
+
+private suspend fun countExtraLocalPairs(
+    dao: RocheDao,
+    rawServerPairs: Set<Pair<String, String>>,
+    idRemap: Map<String, String>,
+): Int {
+    val resolvedServerPairs = resolveEffectivePairs(dao, rawServerPairs, idRemap)
+    val localRows = loadSyncableDigestRows(dao)
+    return localRows.count { row ->
+        val isProtected = row.isMembershipDirty || row.isCollectionDirty
+        val key = row.collectionId to row.entryId
+        !isProtected && key !in resolvedServerPairs
     }
 }
 
-private suspend fun resolveWithLocalRedirects(
+private suspend fun loadCombinedRedirects(
     dao: RocheDao,
-    pairs: Set<Pair<String, String>>,
-): Set<Pair<String, String>> {
-    if (pairs.isEmpty()) return pairs
-    val redirects = MergeRedirectIndex.load(dao)
-    return pairs.mapTo(HashSet(pairs.size)) { (colId, entryId) ->
-        redirects.resolve(colId) to redirects.resolve(entryId)
+    idRemap: Map<String, String>,
+): MergeRedirectIndex {
+    val dbRedirects = MergeRedirectIndex.load(dao)
+    return if (idRemap.isEmpty()) {
+        dbRedirects
+    } else {
+        dbRedirects.mergedWith(MergeRedirectIndex(idRemap))
     }
+}
+
+private suspend fun resolveEffectivePairs(
+    dao: RocheDao,
+    rawPairs: Set<Pair<String, String>>,
+    idRemap: Map<String, String>,
+): Set<Pair<String, String>> {
+    if (rawPairs.isEmpty()) return rawPairs
+    val redirects = loadCombinedRedirects(dao, idRemap)
+    return if (redirects.isEmpty) {
+        rawPairs
+    } else {
+        rawPairs.mapTo(HashSet(rawPairs.size)) { (colId, entryId) ->
+            redirects.resolve(colId) to redirects.resolve(entryId)
+        }
+    }
+}
+
+private fun mergeIdRemaps(target: MutableMap<String, String>, incoming: Map<String, String>) {
+    if (incoming.isEmpty()) return
+    for (entry in target.entries) {
+        incoming[entry.value]?.let { next -> entry.setValue(next) }
+    }
+    target.putAll(incoming)
 }
 
 private suspend fun hasDirtyTombstones(dao: RocheDao): Boolean =
@@ -262,10 +713,22 @@ private suspend fun hasDirtyTombstones(dao: RocheDao): Boolean =
             isSyncableTombstone(TOMBSTONE_ENTITY_ENTRY, it)
         }
 
-private suspend fun clearReconciledFlagIfSet(ctx: ReconcileContext) {
-    if (ctx.dao.getLocalSyncFlag(FLAG_RECONCILED_MEMBER_PAIR) != null) {
+private suspend fun setAntiEntropyCooldown(ctx: ReconcileContext) {
+    val untilMs = ctx.clockMs() + ANTI_ENTROPY_COOLDOWN_MS
+    ctx.writeLock.withWriteTx(ctx.dao) {
+        ctx.dao.upsertLocalSyncFlag(
+            LocalSyncFlagEntity(FLAG_RECONCILED_MEMBER_COOLDOWN_UNTIL, untilMs.toString())
+        )
+    }
+}
+
+private suspend fun clearReconciledFlagsIfSet(ctx: ReconcileContext) {
+    val hasPair = ctx.dao.getLocalSyncFlag(FLAG_RECONCILED_MEMBER_PAIR) != null
+    val hasCooldown = ctx.dao.getLocalSyncFlag(FLAG_RECONCILED_MEMBER_COOLDOWN_UNTIL) != null
+    if (hasPair || hasCooldown) {
         ctx.writeLock.withWriteTx(ctx.dao) {
-            ctx.dao.deleteLocalSyncFlag(FLAG_RECONCILED_MEMBER_PAIR)
+            if (hasPair) ctx.dao.deleteLocalSyncFlag(FLAG_RECONCILED_MEMBER_PAIR)
+            if (hasCooldown) ctx.dao.deleteLocalSyncFlag(FLAG_RECONCILED_MEMBER_COOLDOWN_UNTIL)
         }
     }
 }
@@ -286,16 +749,6 @@ private fun extractUniquePairs(
         }
     }
     return unique
-}
-
-private fun remapPairs(
-    pairs: Set<Pair<String, String>>,
-    idRemap: Map<String, String>,
-): Set<Pair<String, String>> {
-    if (idRemap.isEmpty()) return pairs
-    return pairs.mapTo(HashSet(pairs.size)) { (colId, entryId) ->
-        (idRemap[colId] ?: colId) to (idRemap[entryId] ?: entryId)
-    }
 }
 
 private suspend fun loadSyncableDigestRows(dao: RocheDao): List<SyncCollectionMembershipDigestRow> {

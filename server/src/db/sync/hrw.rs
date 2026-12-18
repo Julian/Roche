@@ -233,4 +233,41 @@ impl SyncRepo<'_> {
         .await?;
         Ok(())
     }
+
+    pub(super) async fn update_peer_paging_bounds_in_tx(
+        conn: &mut SqliteConnection,
+        peer_id: &str,
+        paging_floor_seq: i64,
+        paging_target_seq: i64,
+    ) -> std::result::Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE peer_nodes
+             SET paging_floor_seq = ?, paging_target_seq = ?
+             WHERE peer_id = ?",
+        )
+        .bind(paging_floor_seq.max(0))
+        .bind(paging_target_seq.max(0))
+        .bind(peer_id)
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
+    pub(super) async fn update_peer_paging_bounds(
+        &self,
+        peer_id: &str,
+        paging_floor_seq: i64,
+        paging_target_seq: i64,
+    ) -> Result<()> {
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        Self::update_peer_paging_bounds_in_tx(
+            tx.conn(),
+            peer_id,
+            paging_floor_seq,
+            paging_target_seq,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
 }

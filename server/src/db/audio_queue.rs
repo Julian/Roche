@@ -276,6 +276,7 @@ impl<'a> AudioQueueRepo<'a> {
         inserted_ids: &HashSet<&str>,
         now: DateTime<Utc>,
     ) -> std::result::Result<(), sqlx::Error> {
+        let mut promoted_ids: Vec<String> = Vec::new();
         for (idx, eid) in ordered_ids.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
             let new_pos = (idx + 1) as f64;
@@ -298,6 +299,7 @@ impl<'a> AudioQueueRepo<'a> {
                 .bind(&ce_hlc)
                 .execute(tx.conn())
                 .await?;
+                promoted_ids.push(eid.clone());
             } else {
                 let needs_update = existing_pos
                     .get(eid)
@@ -319,6 +321,13 @@ impl<'a> AudioQueueRepo<'a> {
                     .await?;
                 }
             }
+        }
+        if !promoted_ids.is_empty() {
+            crate::db::FeedRepo::bump_private_feed_members_on_promotion_in_tx(
+                tx.conn(),
+                &promoted_ids,
+            )
+            .await?;
         }
         Ok(())
     }
