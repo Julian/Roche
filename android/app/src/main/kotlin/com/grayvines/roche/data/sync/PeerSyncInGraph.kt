@@ -170,7 +170,10 @@ private suspend fun enforceLinkedItemTombstones(
             }
     val candidateEntries =
         if (requiresTargetedUrlLookup) {
-            loadTargetedInboxEntriesByUrls(dao, tombstonedItemUrls).entriesById.values.toList()
+            loadTargetedInboxEntriesByUrls(dao, tombstonedItemUrls, txCtx = txCtx)
+                .entriesById
+                .values
+                .toList()
         } else {
             loadPageScopedItemTombstoneCandidates(dao, response, redirects)
         }

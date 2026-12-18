@@ -12,6 +12,7 @@ import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
 import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedRow
+import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertFeeds
@@ -64,20 +65,43 @@ class SnapshotLoadPerformanceAndParityTest {
             val bulkById = bulk.associateBy { it.id }
             for ((id, expected) in expectedById) {
                 val actual = requireNotNull(bulkById[id])
-                if (expected.entryKind == "podcast_episode") {
-                    assertNull(actual.contentText)
-                    assertNull(actual.contentHtml)
-                    assertEquals(expected.copy(contentText = null, contentHtml = null), actual)
-                } else {
-                    assertEquals(expected, actual, "Mismatch for entry $id")
-                }
+                assertEquals(projectExpectedSlimPreviewRow(expected), actual, "Mismatch for $id")
             }
 
-            // Full podcast show notes remain intact via getItemById.
+            // Full podcast show notes and article bodies remain intact via getItemById.
             val fullPod = requireNotNull(dao.getItemById("ep-pod"))
             assertEquals("<p>Full show notes</p>", fullPod.contentHtml)
             assertEquals("Plain show notes", fullPod.contentText)
+            val fullArt = requireNotNull(dao.getItemById("art-multi"))
+            assertEquals("<p>Body html</p>", fullArt.contentHtml)
+            assertEquals("Body text", fullArt.contentText)
         }
+
+    private fun projectExpectedSlimPreviewRow(expected: InboxItemRow): InboxItemRow {
+        val isActive = isActivePreviewRow(expected)
+        val isActiveArticle = isActive && expected.entryKind == "article"
+        val needsDuration = expected.duration.isNullOrEmpty()
+        val needsHtml = needsPreviewHtml(expected, needsDuration)
+        val summaryCap = if (isActive) 320 else 160
+        return expected.copy(
+            summary = expected.summary?.take(summaryCap),
+            contentText = if (isActiveArticle && needsDuration) expected.contentText else null,
+            contentHtml = if (isActiveArticle && needsHtml) expected.contentHtml else null,
+            metadataJson = projectExpectedMetadataJson(expected.metadataJson),
+        )
+    }
+
+    private fun isActivePreviewRow(row: InboxItemRow): Boolean =
+        row.inboxState == "unread" || row.inboxState == "none" && row.readAt == null
+
+    private fun needsPreviewHtml(row: InboxItemRow, needsDuration: Boolean): Boolean {
+        val htmlHasImg = row.contentHtml?.contains("<img", ignoreCase = true) == true
+        return row.thumbnailUrl.isNullOrEmpty() && htmlHasImg ||
+            needsDuration && row.contentText.isNullOrEmpty()
+    }
+
+    private fun projectExpectedMetadataJson(raw: String): String =
+        if (raw.contains("\"discussions\":[") || raw.contains("\\u0064iscussions")) raw else "{}"
 
     @Test
     fun `formatCreatorsAuthorFast handles single multi escaped invalid and empty arrays`() {

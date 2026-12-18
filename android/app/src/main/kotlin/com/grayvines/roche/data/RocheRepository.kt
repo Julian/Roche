@@ -61,6 +61,7 @@ data class ReaderItemContent(
     val itemId: String,
     val contentHtml: String?,
     val contentText: String?,
+    val summary: String? = null,
 )
 
 data class SyncStatusState(

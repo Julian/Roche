@@ -10550,7 +10550,10 @@ async fn test_pure_pull_read_only_fast_path_and_all_write_fallbacks() {
         .unwrap();
 
     // 2. Hold an active WriteTx (`write_lock`) and issue Page 2 as a pure pull with matching
-    // peer metadata and `client_hlc <= sync_clock.last_hlc`. Must succeed lock-free!
+    // peer metadata and `client_hlc <= sync_clock.last_hlc`. Advance wall-clock time slightly so
+    // `now_ms > stored_hlc` to verify pure pulls echo persisted `clock.last_hlc` rather than an
+    // unpersisted `now_hlc`. Must succeed lock-free!
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let active_write = db.begin_write().await.unwrap();
     let (page2, page2_cands) = tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -10574,11 +10577,12 @@ async fn test_pure_pull_read_only_fast_path_and_all_write_fallbacks() {
     assert!(page2.sync_seq > page1.sync_seq);
     assert_eq!(page2.server_head_seq, Some(head_seq));
     assert_eq!(page2.accepts_gzip_requests, Some(true));
-    assert_ne!(page2.server_hlc, "");
+    assert_eq!(page2.server_hlc, stored_hlc);
     assert!(HlcTimestamp::parse(&page2.server_hlc).is_some());
 
-    // Passing `weight: None` on the same Wifi tier also matches existing stored weight (3.5)
-    // and stays lock-free.
+    // Passing `weight: None` on the same Wifi tier and echoing `page2.server_hlc` as `client_hlc`
+    // after wall-clock time advances must stay on the lock-free read-only fast path.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let (page3, _) = tokio::time::timeout(
         std::time::Duration::from_secs(2),
         db.sync().merge_peer_state_with_limit(
@@ -10588,15 +10592,17 @@ async fn test_pure_pull_read_only_fast_path_and_all_write_fallbacks() {
                 network_tier: NetworkTier::Wifi,
                 weight: None,
                 since_seq: page2.sync_seq,
+                client_hlc: Some(page2.server_hlc.clone()),
                 ..PeerSyncRequest::default()
             },
             2,
         ),
     )
     .await
-    .expect("pure pull with unchanged implicit weight must remain lock-free")
+    .expect("pure pull echoing page2.server_hlc with unchanged weight must remain lock-free")
     .unwrap();
     assert!(page3.sync_seq > page2.sync_seq);
+    assert_eq!(page3.server_hlc, stored_hlc);
 
     active_write.commit().await.unwrap();
 

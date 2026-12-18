@@ -280,7 +280,14 @@ internal constructor(
         onLocalLoaded: (ReaderItemContent) -> Unit = {},
     ): ReaderItemContent? {
         dao.getItemById(itemId)?.let { local ->
-            onLocalLoaded(ReaderItemContent(local.id, local.contentHtml, local.contentText))
+            onLocalLoaded(
+                ReaderItemContent(
+                    itemId = local.id,
+                    contentHtml = local.contentHtml,
+                    contentText = local.contentText,
+                    summary = local.summary,
+                )
+            )
         }
         offlineCacheManager.hydrateItemForReader(itemId)
         val entity = dao.getItemById(itemId) ?: return null
@@ -288,6 +295,7 @@ internal constructor(
             itemId = entity.id,
             contentHtml = entity.contentHtml,
             contentText = entity.contentText,
+            summary = entity.summary,
         )
     }
 
@@ -316,6 +324,7 @@ internal constructor(
             itemId = updated.id,
             contentHtml = updated.contentHtml,
             contentText = updated.contentText,
+            summary = updated.summary,
         ) to didUndoAutoFinish
     }
 

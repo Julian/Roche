@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Duration, Utc};
 use roche_core::{
     crdt::tombstone_beats_record,
-    hlc::{HlcTimestamp, compare_hlc, max_hlc},
+    hlc::{HlcTimestamp, compare_hlc},
     hrw::{
         MAX_CELLULAR_PEER_WEIGHT, MAX_PEER_WEIGHT, NetworkTier, SERVER_PEER_ID, bound_peer_weight,
     },
@@ -700,9 +700,14 @@ impl SyncRepo<'_> {
             return Ok(None);
         }
 
-        let now_hlc = HlcTimestamp::new(now_ms, 0, SERVER_PEER_ID).encode();
-        // Pure pulls write no rows, so max(last_hlc, now) preserves causality without a clock bump.
-        let server_hlc = max_hlc(&clock.last_hlc, &now_hlc).to_owned();
+        // Pure pulls write no rows, so every returned record has `hlc <= clock.last_hlc`.
+        // Echoing `clock.last_hlc` (instead of an unpersisted `now_hlc`) keeps subsequent
+        // continuation pages on the lock-free read-only path when the client echoes `server_hlc`.
+        let server_hlc = if clock.last_hlc.is_empty() {
+            HlcTimestamp::new(now_ms, 0, SERVER_PEER_ID).encode()
+        } else {
+            clock.last_hlc
+        };
         let response = Self::collect_peer_sync_response_in_tx(
             tx,
             req.since_seq,

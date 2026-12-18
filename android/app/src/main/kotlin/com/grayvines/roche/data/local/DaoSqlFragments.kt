@@ -280,17 +280,25 @@ internal const val INBOX_SELECT_FULL_PREFIX = "$INBOX_FULL_COLUMNS$INBOX_FROM_WH
 
 internal const val INBOX_SELECT_SEARCH_PREFIX = "$INBOX_SEARCH_COLUMNS$INBOX_FROM_WHERE"
 
+private const val ACTIVE_PREVIEW_PREDICATE =
+    "(es.inboxState = 'unread' OR (COALESCE(es.inboxState, 'none') = 'none' AND es.readAt IS NULL))"
+
 internal const val LIVE_INBOX_RAW_PREVIEW_SQL =
     "$LIVE_INBOX_IDS_CTE" +
         "SELECT e.id AS id, " +
         "e.title AS title, " +
         "COALESCE(e.url, '') AS url, " +
         "e.creatorsJson AS creatorsJson, " +
-        "SUBSTR(e.summary, 1, 1024) AS summary, " +
-        "CASE WHEN e.kind = 'podcast_episode' THEN NULL " +
-        "ELSE SUBSTR(ec.contentText, 1, 2048) END AS contentText, " +
-        "CASE WHEN e.kind = 'podcast_episode' THEN NULL " +
-        "ELSE SUBSTR(ec.contentHtml, 1, 2048) END AS contentHtml, " +
+        "CASE WHEN $ACTIVE_PREVIEW_PREDICATE THEN SUBSTR(e.summary, 1, 320) " +
+        "ELSE SUBSTR(e.summary, 1, 160) END AS summary, " +
+        "CASE WHEN $ACTIVE_PREVIEW_PREDICATE AND e.kind = 'article' " +
+        "AND COALESCE(ec.duration, '') = '' " +
+        "THEN SUBSTR(ec.contentText, 1, 2048) ELSE NULL END AS contentText, " +
+        "CASE WHEN $ACTIVE_PREVIEW_PREDICATE AND e.kind = 'article' " +
+        "AND ((COALESCE(e.thumbnailUrl, '') = '' " +
+        "AND SUBSTR(ec.contentHtml, 1, 2048) LIKE '%<img%') " +
+        "OR (COALESCE(ec.duration, '') = '' AND COALESCE(ec.contentText, '') = '')) " +
+        "THEN SUBSTR(ec.contentHtml, 1, 2048) ELSE NULL END AS contentHtml, " +
         "$CONTENT_TYPE_EXPR AS contentType, " +
         "COALESCE(es.isCachedOffline, 0) AS isCachedOffline, " +
         "e.publishedAt AS publishedAt, " +
@@ -305,7 +313,13 @@ internal const val LIVE_INBOX_RAW_PREVIEW_SQL =
         "ec.videoUrl AS videoUrl, " +
         "COALESCE(es.inboxState, 'none') AS inboxState, " +
         "e.kind AS entryKind, " +
-        "e.metadataJson AS metadataJson, " +
+        "CASE WHEN (INSTR(e.metadataJson, 'discussions') > 0 " +
+        "OR INSTR(e.metadataJson, '\\u') > 0) " +
+        "AND json_valid(e.metadataJson) " +
+        "AND json_type(e.metadataJson, '$.discussions') = 'array' " +
+        "AND json_array_length(e.metadataJson, '$.discussions') > 0 " +
+        "THEN json_object('discussions', json(json_extract(e.metadataJson, '$.discussions'))) " +
+        "ELSE '{}' END AS metadataJson, " +
         "e.releaseYear AS releaseYear, " +
         "ec.fallbackFeedTitle AS fallbackFeedTitle " +
         INBOX_CTE_FROM_WHERE

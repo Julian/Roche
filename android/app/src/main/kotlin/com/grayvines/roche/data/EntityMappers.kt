@@ -38,13 +38,7 @@ internal fun groupSortedTagNamesByItemId(
 }
 
 internal class InboxEntryCache {
-    private data class CachedEntry(
-        val entity: InboxItemRow,
-        val tags: List<String>,
-        val entry: InboxEntry,
-    )
-
-    private var byId: Map<String, CachedEntry> = emptyMap()
+    private var byId: HashMap<String, InboxEntry> = HashMap()
 
     @Synchronized
     fun mapEntries(
@@ -52,22 +46,25 @@ internal class InboxEntryCache {
         tagNamesByItemId: Map<String, List<String>>,
     ): List<InboxEntry> {
         val previous = byId
-        val next = HashMap<String, CachedEntry>(items.size)
-        val result = ArrayList<InboxEntry>(items.size)
-        for (entity in items) {
-            val tags = tagNamesByItemId[entity.id].orEmpty()
-            val cached = previous[entity.id]
-            val resolved =
-                if (cached != null && cached.entity == entity && cached.tags == tags) {
-                    cached
-                } else {
-                    CachedEntry(entity = entity, tags = tags, entry = toInboxEntry(entity, tags))
-                }
-            next[entity.id] = resolved
-            result.add(resolved.entry)
+        byId = HashMap()
+        return if (items.isEmpty()) {
+            previous.clear()
+            emptyList()
+        } else {
+            val next = HashMap<String, InboxEntry>(hashCollectionCapacity(items.size))
+            val result = ArrayList<InboxEntry>(items.size)
+            for (entity in items) {
+                val tags = tagNamesByItemId[entity.id].orEmpty()
+                val mapped = toInboxEntry(entity, tags)
+                val cached = previous.remove(entity.id)
+                val resolved = if (cached != null && cached == mapped) cached else mapped
+                next[entity.id] = resolved
+                result.add(resolved)
+            }
+            previous.clear()
+            byId = next
+            result
         }
-        byId = next
-        return result
     }
 }
 

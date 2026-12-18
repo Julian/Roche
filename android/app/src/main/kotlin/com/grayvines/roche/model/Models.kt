@@ -325,14 +325,13 @@ data class InboxEntry(
     val isUnread: Boolean
         get() = status == ItemStatus.UNREAD && !isRead && !isFinished
 
-    val effectiveThumbnailUrl: String? by
-        lazy(LazyThreadSafetyMode.PUBLICATION) {
+    val effectiveThumbnailUrl: String?
+        get() =
             thumbnailUrl?.trim()?.takeIf { it.isNotBlank() && !isNonThumbnailUrl(it) }
                 ?: extractFirstImageUrlFromHtml(contentHtml, baseUrl = url)
-        }
 
-    val showsThumbnailPreview: Boolean by
-        lazy(LazyThreadSafetyMode.PUBLICATION) {
+    val showsThumbnailPreview: Boolean
+        get() =
             when (contentType) {
                 ContentType.ARTICLE ->
                     !thumbnailMediaId.isNullOrBlank() || !effectiveThumbnailUrl.isNullOrBlank()
@@ -340,15 +339,12 @@ data class InboxEntry(
                 ContentType.VIDEO,
                 ContentType.AUDIO -> true
             }
-        }
 
-    val formattedPublishedLabel: String by
-        lazy(LazyThreadSafetyMode.PUBLICATION) { formatRelativeTimestamp(publishedAt ?: createdAt) }
+    val formattedPublishedLabel: String
+        get() = formatRelativeTimestamp(publishedAt ?: createdAt)
 
-    val formattedReadAtLabel: String? by
-        lazy(LazyThreadSafetyMode.PUBLICATION) {
-            readAt?.trim()?.takeIf { it.isNotBlank() }?.let { formatRelativeTimestamp(it) }
-        }
+    val formattedReadAtLabel: String?
+        get() = readAt?.trim()?.takeIf { it.isNotBlank() }?.let { formatRelativeTimestamp(it) }
 
     val formattedListeningHistoryLabel: String?
         get() {
@@ -367,10 +363,11 @@ data class InboxEntry(
             }
         }
 
-    val displayDomain: String by lazy(LazyThreadSafetyMode.PUBLICATION) { extractCleanDomain(url) }
+    val displayDomain: String
+        get() = extractCleanDomain(url)
 
-    val faviconCandidates: List<String> by
-        lazy(LazyThreadSafetyMode.PUBLICATION) {
+    val faviconCandidates: List<String>
+        get() =
             resolveFaviconCandidates(
                 storedIconUrl = feedThumbnailUrl,
                 siteUrl = feedSiteUrl,
@@ -379,7 +376,6 @@ data class InboxEntry(
                 httpsOnly = true,
                 allowSvg = false,
             )
-        }
 
     val faviconUrl: String?
         get() = faviconCandidates.getOrNull(0)
@@ -387,15 +383,14 @@ data class InboxEntry(
     val fallbackFaviconUrl: String?
         get() = faviconCandidates.getOrNull(1)
 
-    val readEstimateLabel: String by
-        lazy(LazyThreadSafetyMode.PUBLICATION) {
+    val readEstimateLabel: String
+        get() =
             when (contentType) {
                 ContentType.VIDEO -> duration ?: "Video"
                 ContentType.PDF -> duration ?: "PDF"
                 ContentType.AUDIO -> formatAudioDurationEstimate(duration) ?: LABEL_AUDIO
                 ContentType.ARTICLE -> formatArticleReadEstimate(this)
             }
-        }
 }
 
 internal fun formatArticleReadEstimate(entry: InboxEntry): String {

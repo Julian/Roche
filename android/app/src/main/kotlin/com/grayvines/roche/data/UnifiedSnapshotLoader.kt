@@ -176,6 +176,9 @@ internal class UnifiedSnapshotLoader(
         if (existing != null && existing.stamp == inboxStamp) {
             return InboxTxRead.Cached(existing)
         }
+        // Release the previous cached inbox snapshot before querying and allocating fresh rows so
+        // old and new full entry lists are not pinned together during rebuilds.
+        cachedInboxState = null
         val feeds = dao.getAllFeeds()
         val tables =
             ProjectedInboxTables(

@@ -1173,7 +1173,7 @@ private fun InboxEntryRowSurface(
     onDownloadOffline: (() -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
-    val hasThumb = entry.hasThumbnailSource()
+    val hasThumb = rememberHasThumbnailSource(entry)
     val textVerticalPadding = if (ultraDense) 6.dp else 8.dp
     val startPadding =
         when {
@@ -1210,6 +1210,7 @@ private fun InboxEntryRowSurface(
     ) {
         InboxEntryLeadingVisuals(
             entry = entry,
+            hasThumbnail = hasThumb,
             ultraDense = ultraDense,
             showLeadingStarButton = layout.showLeadingStarButton,
             onToggleStar = onToggleStar,
@@ -1233,12 +1234,18 @@ private fun InboxEntryRowSurface(
 }
 
 internal fun InboxEntry.hasThumbnailSource(): Boolean =
-    showsThumbnailPreview &&
-        (!thumbnailMediaId.isNullOrBlank() || !effectiveThumbnailUrl.isNullOrBlank())
+    !thumbnailMediaId.isNullOrBlank() || !effectiveThumbnailUrl.isNullOrBlank()
+
+@Composable
+private fun rememberHasThumbnailSource(entry: InboxEntry): Boolean =
+    remember(entry.thumbnailMediaId, entry.thumbnailUrl, entry.contentHtml, entry.url) {
+        entry.hasThumbnailSource()
+    }
 
 @Composable
 private fun InboxEntryLeadingVisuals(
     entry: InboxEntry,
+    hasThumbnail: Boolean,
     ultraDense: Boolean,
     showLeadingStarButton: Boolean,
     onToggleStar: () -> Unit,
@@ -1246,7 +1253,7 @@ private fun InboxEntryLeadingVisuals(
     if (showLeadingStarButton) {
         EntryLeadingStarButton(entry = entry, onToggleStar = onToggleStar)
     }
-    if (entry.hasThumbnailSource()) {
+    if (hasThumbnail) {
         EntryLandscapeThumbnail(
             entry = entry,
             width = if (ultraDense) 68.dp else 96.dp,
