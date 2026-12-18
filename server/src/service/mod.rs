@@ -23,6 +23,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use moka::sync::Cache;
+use roche_core::html::{ExtractedSnapshot, HtmlSanitizer};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
@@ -72,7 +73,7 @@ use self::{
 };
 use crate::{
     config::Config,
-    content::{HtmlSanitizer, HttpFetchError, html::ExtractedSnapshot},
+    content::HttpFetchError,
     db::{
         ActiveStartedEntry, CatalogEntry, CollectionSummary, ConsumptionLogView, Db, Item,
         ItemFilter, ItemStatusFilter, WantSearchMatch,
@@ -258,16 +259,14 @@ impl RocheService {
     #[must_use]
     pub fn new(db: Db, fetcher: impl crate::ingest::FeedFetcher, config: Config) -> Self {
         let media_store = MediaStore::new(&config.storage.media_dir);
-        let video_downloader = DynVideoDownloader::new(crate::media::ytdlp::YtDlpWorker::new(
-            config.media.clone(),
-            media_store.clone(),
-        ));
+        let video_downloader =
+            DynVideoDownloader::online(config.media.clone(), media_store.clone());
         let parts = ServiceRuntimeParts {
             media_store,
             fetcher: DynFeedFetcher::new(fetcher),
             video_downloader,
             artist_enricher: ArtistEnricher::default_for_runtime(),
-            lounge_transport: DynLoungeTransport::new(smarttube::OfflineLoungeTransport),
+            lounge_transport: DynLoungeTransport::offline(),
         };
         Self::with_parts(db, config, parts)
     }
@@ -461,7 +460,7 @@ impl RocheService {
         rank_after: bool,
     ) -> Result<(ConsumptionLogView, Option<String>), AppError> {
         let logged = if status == crate::domain::ConsumptionStatus::Consumed
-            && self.items().existing_ids(&[entry_id.to_owned()]).await?.contains(entry_id)
+            && self.db.items().existing_ids(&[entry_id.to_owned()]).await?.contains(entry_id)
         {
             self.items().finish_reader_item(entry_id, notes).await?.logged
         } else {

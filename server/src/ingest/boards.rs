@@ -1,14 +1,16 @@
 use anyhow::Result;
 use futures_util::stream::{self, StreamExt as _};
-use roche_core::boards::{
-    BOARD_SNAPSHOT_BUFFER_LIMIT, BoardSourceSpec, BoardType, HackerNewsSection, ParsedHnItem,
-    extract_hn_item_id, hn_item_api_url, parse_hn_item_json, parse_hn_story_ids,
+use roche_core::{
+    boards::{
+        BOARD_SNAPSHOT_BUFFER_LIMIT, BoardSourceSpec, BoardType, HackerNewsSection, ParsedHnItem,
+        extract_hn_item_id, hn_item_api_url, parse_hn_item_json, parse_hn_story_ids,
+    },
+    html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
 };
 use url::Url;
 
 use super::{FeedFetcher, PollError};
 use crate::{
-    content::{HtmlSanitizer, MAX_SUMMARY_CHARS},
     db::{Board, BoardItem, BoardPollBatch, BoardPollCandidate, Db},
     util::clock::now_utc,
 };

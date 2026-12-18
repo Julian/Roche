@@ -25,6 +25,7 @@ use crate::db::DbResult as Result;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemDeleteOutcome {
     pub deleted: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub readable_content_removed: bool,
 }
 
@@ -391,6 +392,7 @@ impl ItemRepo<'_> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn update(
         &self,
         id: &str,
@@ -843,6 +845,7 @@ impl ItemRepo<'_> {
         Ok(true)
     }
 
+    #[cfg(test)]
     pub async fn archive(&self, id: &str) -> Result<bool> {
         self.dismiss(id).await
     }
@@ -1669,50 +1672,17 @@ impl ItemRepo<'_> {
         self.unfinish_reader_item_with_options(id, true).await
     }
 
-    /// Atomically toggles `is_favorite` (Starred membership) for a live item in one transaction,
+    /// Toggles `is_favorite` (Starred membership) for a live item via [`Self::update_with_source`],
     /// returning `Ok(Some(new_is_favorite))` or `Ok(None)` if not found.
     pub async fn toggle_star(&self, id: &str) -> Result<Option<bool>> {
-        let now = now_utc();
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let mut qb = QueryBuilder::<Sqlite>::new(
-            "SELECT EXISTS (
-                 SELECT 1 FROM collection_entries ce_fav
-                 WHERE ce_fav.collection_id = ",
-        );
-        qb.push_bind(STARRED_COLLECTION_ID)
-            .push(
-                " AND ce_fav.entry_id = i.id
-             )
-             FROM entries i
-             LEFT JOIN entry_state es ON es.entry_id = i.id
-             LEFT JOIN entry_content ec ON ec.entry_id = i.id
-             WHERE i.id = ",
-            )
-            .push_bind(id)
-            .push(" AND i.merged_into_id IS NULL AND ")
-            .push(IS_LIVE_ITEM_SQL);
-        let current_fav: Option<bool> = qb.build_query_scalar().fetch_optional(tx.conn()).await?;
-        let Some(cur) = current_fav else {
+        let Some(item) = self.get(id).await? else {
             return Ok(None);
         };
-        let next = !cur;
-        let found = Self::update_in_tx(
-            &mut tx,
-            id,
-            None,
-            Some(next),
-            None,
-            ReadAtPatch::Unchanged,
-            None,
-            now,
-            true,
-        )
-        .await?;
-        if !found {
-            return Ok(None);
-        }
-        tx.commit().await?;
-        Ok(Some(next))
+        let next = !item.is_favorite;
+        let updated = self
+            .update_with_source(id, None, Some(next), None, ReadAtPatch::Unchanged, None)
+            .await?;
+        Ok(updated.then_some(next))
     }
 
     pub async fn delete(&self, id: &str) -> Result<bool> {

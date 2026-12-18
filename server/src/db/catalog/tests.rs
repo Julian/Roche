@@ -1233,7 +1233,8 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
         Err(DbError::InvalidInput(_))
     ));
 
-    // 8. `ItemRepo::toggle_star` works on unhydrated Want-to-Read reader items (3rd branch of IS_LIVE_ITEM_SQL)
+    // 8. Star updates via `ItemRepo::update_with_source` work on unhydrated Want-to-Read reader
+    //    items (3rd branch of IS_LIVE_ITEM_SQL)
     let want_article = catalog
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Article),
@@ -1251,8 +1252,34 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
         )
         .await
         .unwrap();
-    assert_eq!(db.items().toggle_star(&want_article.id).await.unwrap(), Some(true));
-    assert_eq!(db.items().toggle_star(&want_article.id).await.unwrap(), Some(false));
+    assert!(
+        db.items()
+            .update_with_source(
+                &want_article.id,
+                None,
+                Some(true),
+                None,
+                crate::domain::ReadAtPatch::Unchanged,
+                None,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(db.items().get(&want_article.id).await.unwrap().unwrap().is_favorite);
+    assert!(
+        db.items()
+            .update_with_source(
+                &want_article.id,
+                None,
+                Some(false),
+                None,
+                crate::domain::ReadAtPatch::Unchanged,
+                None,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(!db.items().get(&want_article.id).await.unwrap().unwrap().is_favorite);
 }
 
 #[tokio::test]
@@ -2266,4 +2293,94 @@ async fn test_merge_entries_preserves_video_media_and_duration_without_audio_cor
         .await
         .unwrap();
     assert_eq!(dup_count, 0);
+}
+
+#[tokio::test]
+async fn test_get_entry_reader_meta_fields_tie_breaking_parents_and_merges() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let catalog = db.catalog();
+
+    // Missing entry -> None
+    assert!(catalog.get_entry_reader_meta("nonexistent-entry-id").await.unwrap().is_none());
+
+    // Entry with release_year, multiple arXiv identifiers (unordered + mixed case scheme),
+    // and non-arxiv identifiers -> lowest ascending arXiv value wins, has_parent_collection = false
+    let paper = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Paper),
+            title: "Attention Is All You Need".to_owned(),
+            release_year: Some(2017),
+            identifiers: vec![
+                EntryIdentifier {
+                    scheme: "doi".to_owned(),
+                    value: "10.48550/arXiv.1706.03762".to_owned(),
+                },
+                EntryIdentifier { scheme: "arxiv".to_owned(), value: "2402.00002".to_owned() },
+            ],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('ArXiv', '1706.03762', ?)",
+    )
+    .bind(&paper.id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    // System collection (`up_next`), tags (`collection_role = 'tag'`), and non-collection parents
+    // (`artist`) must NOT count as rankable parent collections.
+    catalog
+        .add_collection_entry(roche_core::identity::UP_NEXT_COLLECTION_ID, &paper.id, None)
+        .await
+        .unwrap();
+    db.tags().add_named_to_item(&paper.id, "ml-papers").await.unwrap();
+    let artist = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Artist),
+            title: "Research Group".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO collection_entries (collection_id, entry_id) VALUES (?, ?)")
+        .bind(&artist.id)
+        .bind(&paper.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let meta_before = catalog.get_entry_reader_meta(&paper.id).await.unwrap().unwrap();
+    assert_eq!(meta_before.release_year, Some(2017));
+    assert_eq!(meta_before.arxiv_id.as_deref(), Some("1706.03762"));
+    assert!(!meta_before.has_parent_collection);
+
+    // Adding a user-created manual list flips `has_parent_collection` to true.
+    let list = catalog
+        .create_manual_collection("Foundational Papers", None, CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    catalog.add_collection_entry(&list.id, &paper.id, None).await.unwrap();
+
+    let meta_with_list = catalog.get_entry_reader_meta(&paper.id).await.unwrap().unwrap();
+    assert!(meta_with_list.has_parent_collection);
+
+    // Merged duplicate returns None, while canonical survivor remains queryable.
+    let dup = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Paper),
+            title: "Duplicate Attention Paper".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let dup_before = catalog.get_entry_reader_meta(&dup.id).await.unwrap().unwrap();
+    assert_eq!(dup_before.release_year, None);
+    assert_eq!(dup_before.arxiv_id, None);
+    assert!(!dup_before.has_parent_collection);
+
+    catalog.merge_entries(&dup.id, &paper.id).await.unwrap();
+    assert!(catalog.get_entry_reader_meta(&dup.id).await.unwrap().is_none());
+    assert!(catalog.get_entry_reader_meta(&paper.id).await.unwrap().is_some());
 }

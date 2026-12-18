@@ -1,89 +1,52 @@
 mod api;
-pub mod backup;
+pub(crate) mod backup;
 pub mod cli;
-pub mod config;
+pub(crate) mod config;
 mod content;
-pub mod db;
-pub use roche_core::{boards, domain, feeds, ranking};
-pub mod import_antennapod;
-pub mod import_docs;
+pub(crate) mod db;
+pub(crate) use roche_core::{domain, feeds, ranking};
+pub(crate) mod import_antennapod;
+pub(crate) mod import_docs;
 mod ingest;
 mod media;
 mod scheduler;
 mod service;
-pub mod tailscale;
+pub(crate) mod tailscale;
 mod tui_rank;
 mod util;
 mod web;
 mod workers;
 
-pub struct RocheServer;
-
-type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+pub(crate) struct RocheServer;
 
 /// Composes all outbound network-capable subsystems for a [`RocheServer`] process.
 ///
-/// Selected once from [`config::NetworkMode`] so online production runs wire live adapters while
-/// offline runs wire fail-closed null objects with zero outbound network or subprocess activity.
-trait NetworkRuntime: Send + Sync {
+/// Wraps [`config::NetworkMode`] so online production runs wire live adapters while offline runs
+/// wire fail-closed null objects with zero outbound network or subprocess activity.
+#[derive(Debug, Clone, Copy)]
+struct NetworkRuntime(config::NetworkMode);
+
+impl NetworkRuntime {
+    const fn is_online(self) -> bool {
+        matches!(self.0, config::NetworkMode::Online)
+    }
+
     fn build_http_parts(
-        &self,
-    ) -> anyhow::Result<(
-        ingest::DynFeedFetcher,
-        service::enrich::ArtistEnricher,
-        service::DynLoungeTransport,
-    )>;
-
-    fn build_video_downloader(
-        &self,
-        cfg: &config::Config,
-        media_store: media::MediaStore,
-    ) -> media::ytdlp::DynVideoDownloader;
-
-    fn spawn_poll_scheduler(
-        &self,
-        db: &db::Db,
-        service: &service::RocheService,
-        shutdown: tokio_util::sync::CancellationToken,
-    ) -> Option<tokio::task::JoinHandle<()>>;
-
-    fn inspect_tailscale_node<'a>(
-        &'a self,
-        cfg: &'a config::Config,
-    ) -> BoxFuture<'a, Option<tailscale::NodeIdentity>>;
-
-    fn expose_tailscale_node<'a>(
-        &'a self,
-        cfg: &'a config::Config,
-        listen_cfg: &'a config::ServerConfig,
-        ts_identity: &'a mut Option<tailscale::NodeIdentity>,
-    ) -> BoxFuture<'a, ()>;
-
-    fn discover_servers<'a>(
-        &'a self,
-        cfg: &'a config::Config,
-    ) -> BoxFuture<'a, Vec<tailscale::DiscoveredServer>>;
-
-    fn inspect_tailscale_canonical_url<'a>(
-        &'a self,
-        cfg: &'a config::Config,
-    ) -> BoxFuture<'a, Option<String>>;
-
-    fn ensure_online_cli_action(&self, flag: &str) -> anyhow::Result<()>;
-}
-
-struct OnlineNetworkRuntime;
-
-impl NetworkRuntime for OnlineNetworkRuntime {
-    fn build_http_parts(
-        &self,
+        self,
     ) -> anyhow::Result<(
         ingest::DynFeedFetcher,
         service::enrich::ArtistEnricher,
         service::DynLoungeTransport,
     )> {
+        if !self.is_online() {
+            return Ok((
+                ingest::DynFeedFetcher::offline(),
+                service::enrich::ArtistEnricher::disabled(),
+                service::DynLoungeTransport::offline(),
+            ));
+        }
         let shared_client = content::SafeHttpClient::new(std::time::Duration::from_secs(30))?;
-        let fetcher = ingest::DynFeedFetcher::new(ingest::HttpFeedFetcher::with_client(
+        let fetcher = ingest::DynFeedFetcher::http(ingest::HttpFeedFetcher::with_client(
             shared_client.clone(),
         ));
         let artist_enricher = if cfg!(test) {
@@ -91,28 +54,32 @@ impl NetworkRuntime for OnlineNetworkRuntime {
         } else {
             service::enrich::ArtistEnricher::online_with_client(&shared_client)
         };
-        let lounge_transport =
-            service::DynLoungeTransport::new(service::smarttube::OnlineLoungeTransport::new()?);
+        let lounge_transport = service::DynLoungeTransport::online()?;
         Ok((fetcher, artist_enricher, lounge_transport))
     }
 
     fn build_video_downloader(
-        &self,
+        self,
         cfg: &config::Config,
         media_store: media::MediaStore,
     ) -> media::ytdlp::DynVideoDownloader {
-        media::ytdlp::DynVideoDownloader::new(media::ytdlp::YtDlpWorker::new(
-            cfg.media.clone(),
-            media_store,
-        ))
+        if self.is_online() {
+            media::ytdlp::DynVideoDownloader::online(cfg.media.clone(), media_store)
+        } else {
+            media::ytdlp::DynVideoDownloader::offline()
+        }
     }
 
     fn spawn_poll_scheduler(
-        &self,
+        self,
         db: &db::Db,
         roche_service: &service::RocheService,
         shutdown: tokio_util::sync::CancellationToken,
     ) -> Option<tokio::task::JoinHandle<()>> {
+        if !self.is_online() {
+            tracing::info!("Offline mode enabled; background feed and board polling disabled");
+            return None;
+        }
         let poll_scheduler = scheduler::PollScheduler::with_arc_fetcher(
             db.clone(),
             std::sync::Arc::new(roche_service.fetcher()),
@@ -132,128 +99,59 @@ impl NetworkRuntime for OnlineNetworkRuntime {
         }))
     }
 
-    fn inspect_tailscale_node<'a>(
-        &'a self,
-        cfg: &'a config::Config,
-    ) -> BoxFuture<'a, Option<tailscale::NodeIdentity>> {
-        Box::pin(tailscale::inspect_local_node(&cfg.tailscale))
+    async fn inspect_tailscale_node(self, cfg: &config::Config) -> Option<tailscale::NodeIdentity> {
+        if !self.is_online() {
+            return None;
+        }
+        tailscale::inspect_local_node(&cfg.tailscale).await
     }
 
-    fn expose_tailscale_node<'a>(
-        &'a self,
-        cfg: &'a config::Config,
-        listen_cfg: &'a config::ServerConfig,
-        ts_identity: &'a mut Option<tailscale::NodeIdentity>,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            if let Some(identity) = ts_identity.as_mut() {
-                let exposure = tailscale::expose_over_tailscale(
-                    &cfg.tailscale,
-                    &listen_cfg.host,
-                    cfg.server.port,
-                )
-                .await;
-                identity.service_name = exposure.service_name;
-                identity.node_https_port = exposure.node_https_port;
-                let urls = identity.candidate_urls();
-                if !urls.is_empty() {
-                    tracing::info!(tailscale_https_urls = ?urls, "Exposed Roche peer over Tailscale HTTPS");
-                }
+    async fn expose_tailscale_node(
+        self,
+        cfg: &config::Config,
+        listen_cfg: &config::ServerConfig,
+        ts_identity: &mut Option<tailscale::NodeIdentity>,
+    ) {
+        if !self.is_online() {
+            return;
+        }
+        if let Some(identity) = ts_identity.as_mut() {
+            let exposure =
+                tailscale::expose_over_tailscale(&cfg.tailscale, &listen_cfg.host, cfg.server.port)
+                    .await;
+            identity.service_name = exposure.service_name;
+            identity.node_https_port = exposure.node_https_port;
+            let urls = identity.candidate_urls();
+            if !urls.is_empty() {
+                tracing::info!(
+                    tailscale_https_urls = ?urls,
+                    "Exposed Roche peer over Tailscale HTTPS"
+                );
             }
-        })
+        }
     }
 
-    fn discover_servers<'a>(
-        &'a self,
-        cfg: &'a config::Config,
-    ) -> BoxFuture<'a, Vec<tailscale::DiscoveredServer>> {
-        Box::pin(tailscale::discover_on_tailnet(&cfg.tailscale, cfg.server.port))
+    async fn discover_servers(self, cfg: &config::Config) -> Vec<tailscale::DiscoveredServer> {
+        if !self.is_online() {
+            return Vec::new();
+        }
+        tailscale::discover_on_tailnet(&cfg.tailscale, cfg.server.port).await
     }
 
-    fn inspect_tailscale_canonical_url<'a>(
-        &'a self,
-        cfg: &'a config::Config,
-    ) -> BoxFuture<'a, Option<String>> {
-        Box::pin(tailscale::resolve_live_canonical_url(
-            &cfg.tailscale,
-            &cfg.server.host,
-            cfg.server.port,
-        ))
+    async fn inspect_tailscale_canonical_url(self, cfg: &config::Config) -> Option<String> {
+        if !self.is_online() {
+            return None;
+        }
+        tailscale::resolve_live_canonical_url(&cfg.tailscale, &cfg.server.host, cfg.server.port)
+            .await
     }
 
-    fn ensure_online_cli_action(&self, _flag: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-}
-
-/// Fail-closed null-object [`NetworkRuntime`] used when `server.network_mode = "offline"`.
-struct OfflineNetworkRuntime;
-
-impl NetworkRuntime for OfflineNetworkRuntime {
-    fn build_http_parts(
-        &self,
-    ) -> anyhow::Result<(
-        ingest::DynFeedFetcher,
-        service::enrich::ArtistEnricher,
-        service::DynLoungeTransport,
-    )> {
-        Ok((
-            ingest::DynFeedFetcher::new(ingest::OfflineFeedFetcher),
-            service::enrich::ArtistEnricher::disabled(),
-            service::DynLoungeTransport::new(service::smarttube::OfflineLoungeTransport),
-        ))
-    }
-
-    fn build_video_downloader(
-        &self,
-        _cfg: &config::Config,
-        _media_store: media::MediaStore,
-    ) -> media::ytdlp::DynVideoDownloader {
-        media::ytdlp::DynVideoDownloader::new(media::ytdlp::OfflineVideoDownloader)
-    }
-
-    fn spawn_poll_scheduler(
-        &self,
-        _db: &db::Db,
-        _roche_service: &service::RocheService,
-        _shutdown: tokio_util::sync::CancellationToken,
-    ) -> Option<tokio::task::JoinHandle<()>> {
-        tracing::info!("Offline mode enabled; background feed and board polling disabled");
-        None
-    }
-
-    fn inspect_tailscale_node<'a>(
-        &'a self,
-        _cfg: &'a config::Config,
-    ) -> BoxFuture<'a, Option<tailscale::NodeIdentity>> {
-        Box::pin(std::future::ready(None))
-    }
-
-    fn expose_tailscale_node<'a>(
-        &'a self,
-        _cfg: &'a config::Config,
-        _listen_cfg: &'a config::ServerConfig,
-        _ts_identity: &'a mut Option<tailscale::NodeIdentity>,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(std::future::ready(()))
-    }
-
-    fn discover_servers<'a>(
-        &'a self,
-        _cfg: &'a config::Config,
-    ) -> BoxFuture<'a, Vec<tailscale::DiscoveredServer>> {
-        Box::pin(std::future::ready(Vec::new()))
-    }
-
-    fn inspect_tailscale_canonical_url<'a>(
-        &'a self,
-        _cfg: &'a config::Config,
-    ) -> BoxFuture<'a, Option<String>> {
-        Box::pin(std::future::ready(None))
-    }
-
-    fn ensure_online_cli_action(&self, flag: &str) -> anyhow::Result<()> {
-        anyhow::bail!("Cannot use {flag} while server.network_mode is offline")
+    fn ensure_online_cli_action(self, flag: &str) -> anyhow::Result<()> {
+        if self.is_online() {
+            Ok(())
+        } else {
+            anyhow::bail!("Cannot use {flag} while server.network_mode is offline")
+        }
     }
 }
 
@@ -261,19 +159,12 @@ pub(crate) fn ensure_online_cli_action(
     mode: config::NetworkMode,
     action: &str,
 ) -> anyhow::Result<()> {
-    network_runtime_for(mode).ensure_online_cli_action(action)
-}
-
-fn network_runtime_for(mode: config::NetworkMode) -> &'static dyn NetworkRuntime {
-    match mode {
-        config::NetworkMode::Online => &OnlineNetworkRuntime,
-        config::NetworkMode::Offline => &OfflineNetworkRuntime,
-    }
+    NetworkRuntime(mode).ensure_online_cli_action(action)
 }
 
 impl RocheServer {
     pub async fn run(cfg: config::Config) -> anyhow::Result<()> {
-        let runtime = network_runtime_for(cfg.server.network_mode);
+        let runtime = NetworkRuntime(cfg.server.network_mode);
         let db = db::Db::connect(&cfg.storage.database_path).await?;
         let (listen_cfg, mut ts_identity) = Self::resolve_listen_config(&cfg, runtime).await?;
 
@@ -360,7 +251,7 @@ impl RocheServer {
     fn build_service(
         db: db::Db,
         cfg: &config::Config,
-        runtime: &dyn NetworkRuntime,
+        runtime: NetworkRuntime,
         ts_identity: Option<tailscale::NodeIdentity>,
     ) -> anyhow::Result<service::RocheService> {
         let (fetcher, artist_enricher, lounge_transport) = runtime.build_http_parts()?;
@@ -381,7 +272,7 @@ impl RocheServer {
     /// binding `TcpListener` (never mutates `tailscale serve` prior to successful bind).
     async fn resolve_listen_config(
         cfg: &config::Config,
-        runtime: &dyn NetworkRuntime,
+        runtime: NetworkRuntime,
     ) -> anyhow::Result<(config::ServerConfig, Option<tailscale::NodeIdentity>)> {
         let ts_identity = runtime.inspect_tailscale_node(cfg).await;
         let listen_host = if cfg.server.host.trim().eq_ignore_ascii_case("tailscale") {
@@ -512,7 +403,7 @@ impl RocheServer {
     pub(crate) async fn connect_service(
         cfg: &config::Config,
     ) -> anyhow::Result<service::RocheService> {
-        let runtime = network_runtime_for(cfg.server.network_mode);
+        let runtime = NetworkRuntime(cfg.server.network_mode);
         let db = Self::connect_db(cfg).await?;
         Self::build_service(db, cfg, runtime, None)
     }
@@ -541,7 +432,7 @@ impl RocheServer {
         path: &std::path::Path,
         poll: bool,
     ) -> anyhow::Result<usize> {
-        let runtime = network_runtime_for(cfg.server.network_mode);
+        let runtime = NetworkRuntime(cfg.server.network_mode);
         if poll {
             runtime.ensure_online_cli_action("--poll")?;
         }
@@ -562,7 +453,7 @@ impl RocheServer {
         dry_run: bool,
         poll: bool,
     ) -> anyhow::Result<feeds::AntennaPodImportReport> {
-        let runtime = network_runtime_for(cfg.server.network_mode);
+        let runtime = NetworkRuntime(cfg.server.network_mode);
         if poll && !dry_run {
             runtime.ensure_online_cli_action("--poll")?;
         }
@@ -594,7 +485,7 @@ impl RocheServer {
         manifest: &import_docs::LocalDocsImportManifest,
         opts: &import_docs::LocalDocsImportOptions,
     ) -> anyhow::Result<import_docs::LocalDocsImportReport> {
-        let runtime = network_runtime_for(cfg.server.network_mode);
+        let runtime = NetworkRuntime(cfg.server.network_mode);
         if opts.enrich {
             runtime.ensure_online_cli_action("--enrich")?;
         }
@@ -606,12 +497,12 @@ impl RocheServer {
     pub async fn discover_servers(
         cfg: &config::Config,
     ) -> anyhow::Result<Vec<tailscale::DiscoveredServer>> {
-        let runtime = network_runtime_for(cfg.server.network_mode);
+        let runtime = NetworkRuntime(cfg.server.network_mode);
         Ok(runtime.discover_servers(cfg).await)
     }
 
     pub async fn inspect_tailscale_canonical_url(cfg: &config::Config) -> Option<String> {
-        let runtime = network_runtime_for(cfg.server.network_mode);
+        let runtime = NetworkRuntime(cfg.server.network_mode);
         runtime.inspect_tailscale_canonical_url(cfg).await
     }
 }
@@ -782,7 +673,7 @@ mod tests {
         cfg.tailscale.tailscale_bin = script_path;
         cfg.tailscale.advertise_service = Some("svc:roche".to_string());
 
-        let runtime = network_runtime_for(cfg.server.network_mode);
+        let runtime = NetworkRuntime(cfg.server.network_mode);
         let (listen_cfg, mut ts_identity) =
             RocheServer::resolve_listen_config(&cfg, runtime).await.unwrap();
         runtime.expose_tailscale_node(&cfg, &listen_cfg, &mut ts_identity).await;
@@ -854,7 +745,7 @@ mod tests {
         cfg.server.network_mode = config::NetworkMode::Offline;
         cfg.tailscale.enabled = true;
 
-        let runtime = network_runtime_for(cfg.server.network_mode);
+        let runtime = NetworkRuntime(cfg.server.network_mode);
         let (listen_cfg, ts_identity) =
             RocheServer::resolve_listen_config(&cfg, runtime).await.unwrap();
         assert_eq!(listen_cfg.network_mode, config::NetworkMode::Offline);

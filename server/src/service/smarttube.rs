@@ -1,4 +1,6 @@
-use std::{collections::HashMap, fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
+#[cfg(test)]
+use std::{future::Future, pin::Pin};
 
 use roche_core::media_urls::{extract_youtube_video_id, is_valid_youtube_video_id};
 use serde::{Deserialize, Serialize};
@@ -19,11 +21,14 @@ const MAX_LOUNGE_FIELD_LEN: usize = 2048;
 const MAX_PLAYBACK_SECONDS: f64 = 1_000_000.0;
 const PROACTIVE_TOKEN_REFRESH_MARGIN_MS: i64 = 60_000;
 
+#[cfg(test)]
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type DeviceSessionLock = Arc<tokio::sync::Mutex<Option<LoungeSession>>>;
 type LoungeCommandSpec = (&'static str, Vec<(&'static str, String)>);
 
-/// Transport abstraction for `YouTube` Lounge / `SmartTube` HTTP form-POST calls.
+/// Test-only transport abstraction for injecting scripted `YouTube` Lounge / `SmartTube`
+/// responses into [`RocheService`].
+#[cfg(test)]
 pub trait LoungeTransport: Send + Sync + 'static {
     fn post_form<'a>(
         &'a self,
@@ -33,20 +38,44 @@ pub trait LoungeTransport: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<(u16, String), AppError>>;
 }
 
-/// Type-erased, cheaply cloneable [`LoungeTransport`] handle stored on [`RocheService`].
+/// Cheaply cloneable `YouTube` Lounge / `SmartTube` HTTP transport handle stored on
+/// [`RocheService`], dispatching directly between live HTTP and fail-closed offline mode without
+/// boxing futures in production.
 #[derive(Clone)]
-pub struct DynLoungeTransport(Arc<dyn LoungeTransport>);
+pub enum DynLoungeTransport {
+    Online(SafeHttpClient),
+    Offline,
+    #[cfg(test)]
+    Custom(Arc<dyn LoungeTransport>),
+}
 
 impl fmt::Debug for DynLoungeTransport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("DynLoungeTransport").field(&"<dyn LoungeTransport>").finish()
+        match self {
+            Self::Online(client) => {
+                f.debug_tuple("DynLoungeTransport::Online").field(client).finish()
+            }
+            Self::Offline => f.write_str("DynLoungeTransport::Offline"),
+            #[cfg(test)]
+            Self::Custom(_) => f.write_str("DynLoungeTransport::Custom(<dyn LoungeTransport>)"),
+        }
     }
 }
 
 impl DynLoungeTransport {
+    pub fn online() -> Result<Self, HttpFetchError> {
+        Ok(Self::Online(SafeHttpClient::new_no_redirect(Duration::from_secs(15))?))
+    }
+
+    #[must_use]
+    pub const fn offline() -> Self {
+        Self::Offline
+    }
+
+    #[cfg(test)]
     #[must_use]
     pub fn new(transport: impl LoungeTransport) -> Self {
-        Self(Arc::new(transport))
+        Self::Custom(Arc::new(transport))
     }
 
     pub async fn post_form(
@@ -55,54 +84,21 @@ impl DynLoungeTransport {
         form: &[(&str, &str)],
         extra_headers: &[(&str, &str)],
     ) -> Result<(u16, String), AppError> {
-        self.0.post_form(url, form, extra_headers).await
-    }
-}
-
-/// Live [`LoungeTransport`] backed by [`SafeHttpClient`].
-#[derive(Debug, Clone)]
-pub struct OnlineLoungeTransport {
-    client: SafeHttpClient,
-}
-
-impl OnlineLoungeTransport {
-    pub fn new() -> Result<Self, HttpFetchError> {
-        Ok(Self { client: SafeHttpClient::new_no_redirect(Duration::from_secs(15))? })
-    }
-}
-
-impl LoungeTransport for OnlineLoungeTransport {
-    fn post_form<'a>(
-        &'a self,
-        url: &'a str,
-        form: &'a [(&'a str, &'a str)],
-        extra_headers: &'a [(&'a str, &'a str)],
-    ) -> BoxFuture<'a, Result<(u16, String), AppError>> {
-        Box::pin(async move {
-            self.client.post_form_text_with_status(url, form, extra_headers).await.map_err(|err| {
-                let safe =
-                    crate::util::url_guard::sanitize_upstream_error(&anyhow::Error::from(err));
-                tracing::warn!(error = %safe, "TV Lounge HTTP request failed");
-                AppError::bad_gateway(format!("TV request failed: {safe}"))
-            })
-        })
-    }
-}
-
-/// Fail-closed null-object [`LoungeTransport`] used when `server.network_mode = "offline"`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct OfflineLoungeTransport;
-
-impl LoungeTransport for OfflineLoungeTransport {
-    fn post_form<'a>(
-        &'a self,
-        _url: &'a str,
-        _form: &'a [(&'a str, &'a str)],
-        _extra_headers: &'a [(&'a str, &'a str)],
-    ) -> BoxFuture<'a, Result<(u16, String), AppError>> {
-        Box::pin(std::future::ready(Err(AppError::bad_gateway(
-            "TV casting is unavailable in offline mode",
-        ))))
+        match self {
+            Self::Online(client) => {
+                client.post_form_text_with_status(url, form, extra_headers).await.map_err(|err| {
+                    let safe =
+                        crate::util::url_guard::sanitize_upstream_error(&anyhow::Error::from(err));
+                    tracing::warn!(error = %safe, "TV Lounge HTTP request failed");
+                    AppError::bad_gateway(format!("TV request failed: {safe}"))
+                })
+            }
+            Self::Offline => {
+                Err(AppError::bad_gateway("TV casting is unavailable in offline mode"))
+            }
+            #[cfg(test)]
+            Self::Custom(transport) => transport.post_form(url, form, extra_headers).await,
+        }
     }
 }
 
@@ -1332,8 +1328,7 @@ mod tests {
     #[tokio::test]
     async fn test_offline_lounge_transport_returns_bad_gateway() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let service = RocheService::new(db, NoopFetcher, Config::default())
-            .with_lounge_transport(OfflineLoungeTransport);
+        let service = RocheService::new(db, NoopFetcher, Config::default());
         let err = service.smarttube().pair("123-456-789-012", Some("TV")).await.unwrap_err();
         assert!(matches!(err, AppError::BadGateway(msg) if msg.contains("offline mode")));
     }

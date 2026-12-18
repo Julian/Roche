@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State};
-use roche_core::math::{render_inline_math_html, strip_inline_math_delimiters};
+use roche_core::math::strip_inline_math_delimiters;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::{
-    render_reader_content_html, resolve_board_item_favicon_candidates,
-    resolve_entry_reader_rank_info, sanitize_board_item_plain_fields,
+    hydrate_board_item_for_web, render_reader_content_html, resolve_board_item_favicon_candidates,
+    resolve_entry_reader_rank_info,
 };
 use crate::{
     api::{
@@ -27,7 +27,7 @@ fn hydrate_board_item_plain_and_favicons(
     item.as_mut().map_or((None, None), |bi| {
         let plain = strip_inline_math_delimiters(&bi.title);
         let favs = resolve_board_item_favicon_candidates(bi, https_only);
-        sanitize_board_item_plain_fields(bi, true);
+        hydrate_board_item_for_web(bi, true);
         (Some(plain), Some(favs))
     })
 }
@@ -57,13 +57,12 @@ pub(in crate::api) async fn board_reader_view_get(
 
     let default_can_rank = EntryKind::Article.default_list_slug().is_some();
     let (tags, rank_slug, can_rank) = if let Some(ref linked) = view.linked_entry {
-        let items = service.items();
-        let (detail_tags_res, rank_info) = tokio::join!(
-            items.get(&linked.id),
-            resolve_entry_reader_rank_info(&service, &linked.id, default_can_rank),
+        let tags_repo = service.db().tags();
+        let (tags_res, rank_info) = tokio::join!(
+            tags_repo.list_for_item(&linked.id),
+            resolve_entry_reader_rank_info(&service, linked, default_can_rank),
         );
-        let detail_tags = detail_tags_res.ok().map_or_default(|d| d.tags);
-        (detail_tags, rank_info.rank_slug, rank_info.can_rank)
+        (tags_res.unwrap_or_default(), rank_info.rank_slug, rank_info.can_rank)
     } else {
         (Vec::new(), None, default_can_rank)
     };
@@ -79,7 +78,6 @@ pub(in crate::api) async fn board_reader_view_get(
 
     let reading_minutes = content_html.as_deref().and_then(estimate_html_reading_minutes);
     let board_title_plain = strip_inline_math_delimiters(&view.board.title);
-    let title_html = render_inline_math_html(&view.item.title);
     let title_plain = strip_inline_math_delimiters(&view.item.title);
     let favicon_candidates = resolve_board_item_favicon_candidates(&view.item, sec.forwarded_https);
     let fallback_summary_html = view
@@ -87,7 +85,8 @@ pub(in crate::api) async fn board_reader_view_get(
         .as_deref()
         .or(view.item.summary.as_deref())
         .and_then(render_summary_paragraphs_html);
-    sanitize_board_item_plain_fields(&mut view.item, false);
+    hydrate_board_item_for_web(&mut view.item, false);
+    let title_html = view.item.title_html.clone();
 
     Ok(Json(BoardReaderRichPayload {
         view,
@@ -196,10 +195,13 @@ pub(in crate::api) async fn board_promote_view_post(
     let mut result = service.boards().promote(&board_id, &external_id, action).await?;
     let (board_item_title_plain, board_item_favicon_candidates) =
         hydrate_board_item_plain_and_favicons(&mut result.board_item, sec.forwarded_https);
-    let rank_slug = if is_finish
-        && let Ok(Some(ed)) = service.db().catalog().get_entry_detail(&result.entry_id).await
-    {
-        service.catalog().rank_target_after_consumption(&ed.entry).await.ok().flatten()
+    let rank_slug = if is_finish {
+        service
+            .catalog()
+            .rank_target_for_kind_after_consumption(result.item.entry_kind)
+            .await
+            .ok()
+            .flatten()
     } else {
         None
     };

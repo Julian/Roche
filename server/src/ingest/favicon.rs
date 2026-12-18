@@ -1,13 +1,10 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
+use std::{collections::HashSet, time::Duration};
 
+use moka::sync::Cache;
 use roche_core::{
     feeds::{
-        extract_html_favicon_urls, is_feed_proxy_host, resolve_and_validate_favicon_url,
-        upgrade_http_default_port_to_https,
+        discover_feed_metadata, extract_html_favicon_urls, is_feed_proxy_host,
+        resolve_and_validate_favicon_url, upgrade_http_default_port_to_https,
     },
     url_guard::{bracket_ipv6_host, parse_public_url},
 };
@@ -15,7 +12,7 @@ use url::Url;
 
 use super::FeedFetcher;
 use crate::{
-    content::{HtmlSanitizer, HttpFetchError},
+    content::HttpFetchError,
     domain::FeedType,
     util::{
         media_urls::extract_youtube_channel_id,
@@ -24,7 +21,7 @@ use crate::{
 };
 
 const DEFAULT_FAVICON_COOLDOWN_TTL: Duration = Duration::from_hours(24);
-const MAX_FAVICON_COOLDOWN_ENTRIES: usize = 4_096;
+const MAX_FAVICON_COOLDOWN_ENTRIES: u64 = 4_096;
 const FAVICON_HOMEPAGE_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 const FAVICON_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const FAVICON_DISCOVERY_TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -34,8 +31,7 @@ const MAX_FAVICON_PROBE_CANDIDATES: usize = 6;
 /// cycle for feeds whose websites genuinely lack a working favicon or are edit-protected.
 #[derive(Debug, Clone)]
 pub struct FaviconDiscoveryCooldown {
-    entries: Arc<Mutex<HashMap<String, Instant>>>,
-    ttl: Duration,
+    entries: Cache<String, ()>,
 }
 
 impl Default for FaviconDiscoveryCooldown {
@@ -50,9 +46,12 @@ impl FaviconDiscoveryCooldown {
         Self::with_ttl(DEFAULT_FAVICON_COOLDOWN_TTL)
     }
 
-    #[must_use]
-    pub fn with_ttl(ttl: Duration) -> Self {
-        Self { entries: Arc::new(Mutex::new(HashMap::new())), ttl }
+    fn with_ttl(ttl: Duration) -> Self {
+        Self::with_capacity_and_ttl(MAX_FAVICON_COOLDOWN_ENTRIES, ttl)
+    }
+
+    fn with_capacity_and_ttl(max_capacity: u64, ttl: Duration) -> Self {
+        Self { entries: Cache::builder().max_capacity(max_capacity).time_to_live(ttl).build() }
     }
 
     fn key(feed_id: &str, feed_url: &str, site_url: Option<&str>) -> String {
@@ -62,40 +61,15 @@ impl FaviconDiscoveryCooldown {
 
     #[must_use]
     pub fn is_on_cooldown(&self, feed_id: &str, feed_url: &str, site_url: Option<&str>) -> bool {
-        let key = Self::key(feed_id, feed_url, site_url);
-        let mut guard = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(&recorded_at) = guard.get(&key) else {
-            return false;
-        };
-        if recorded_at.elapsed() < self.ttl {
-            true
-        } else {
-            guard.remove(&key);
-            false
-        }
+        self.entries.get(&Self::key(feed_id, feed_url, site_url)).is_some()
     }
 
     pub fn record_miss(&self, feed_id: &str, feed_url: &str, site_url: Option<&str>) {
-        let key = Self::key(feed_id, feed_url, site_url);
-        let now = Instant::now();
-        let mut guard = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.len() >= MAX_FAVICON_COOLDOWN_ENTRIES && !guard.contains_key(&key) {
-            let ttl = self.ttl;
-            guard.retain(|_, recorded_at| recorded_at.elapsed() < ttl);
-            if guard.len() >= MAX_FAVICON_COOLDOWN_ENTRIES
-                && let Some(oldest_key) =
-                    guard.iter().min_by_key(|(_, ts)| **ts).map(|(k, _)| k.clone())
-            {
-                guard.remove(&oldest_key);
-            }
-        }
-        guard.insert(key, now);
+        self.entries.insert(Self::key(feed_id, feed_url, site_url), ());
     }
 
     pub fn clear(&self, feed_id: &str, feed_url: &str, site_url: Option<&str>) {
-        let key = Self::key(feed_id, feed_url, site_url);
-        let mut guard = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.remove(&key);
+        self.entries.invalidate(&Self::key(feed_id, feed_url, site_url));
     }
 }
 
@@ -374,10 +348,8 @@ async fn discover_youtube_channel_avatar_unbounded<F: FeedFetcher>(
     };
 
     let base_url = channel_url.clone();
-    let Ok(discovered) = tokio::task::spawn_blocking(move || {
-        HtmlSanitizer::discover_feed_metadata(&raw_html, &base_url)
-    })
-    .await
+    let Ok(discovered) =
+        tokio::task::spawn_blocking(move || discover_feed_metadata(&raw_html, &base_url)).await
     else {
         return FaviconDiscoveryOutcome {
             icon_url: None,
@@ -542,4 +514,48 @@ async fn discover_feed_icon_inner<F: FeedFetcher>(
             error: Some("Timed out discovering feed icon".to_owned()),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cooldown_tracks_clears_expires_and_bounds_capacity() {
+        let cooldown = FaviconDiscoveryCooldown::with_ttl(Duration::from_secs(60));
+        assert!(!cooldown.is_on_cooldown("f1", "https://a.example.com/rss", None));
+
+        cooldown.record_miss("f1", "https://a.example.com/rss", Some(" https://a.example.com "));
+        assert!(cooldown.is_on_cooldown(
+            "f1",
+            "https://a.example.com/rss",
+            Some("https://a.example.com")
+        ));
+        assert!(!cooldown.is_on_cooldown("f1", "https://a.example.com/rss", None));
+
+        cooldown.clear("f1", "https://a.example.com/rss", Some("https://a.example.com"));
+        assert!(!cooldown.is_on_cooldown(
+            "f1",
+            "https://a.example.com/rss",
+            Some("https://a.example.com")
+        ));
+
+        let zero_ttl = FaviconDiscoveryCooldown::with_ttl(Duration::ZERO);
+        zero_ttl.record_miss("f0", "https://zero.example.com/rss", None);
+        zero_ttl.entries.run_pending_tasks();
+        assert!(!zero_ttl.is_on_cooldown("f0", "https://zero.example.com/rss", None));
+
+        let short_ttl = FaviconDiscoveryCooldown::with_ttl(Duration::from_millis(25));
+        short_ttl.record_miss("f2", "https://b.example.com/rss", None);
+        std::thread::sleep(Duration::from_millis(60));
+        short_ttl.entries.run_pending_tasks();
+        assert!(!short_ttl.is_on_cooldown("f2", "https://b.example.com/rss", None));
+
+        let bounded = FaviconDiscoveryCooldown::with_capacity_and_ttl(4, Duration::from_secs(60));
+        for idx in 0..16 {
+            bounded.record_miss(&format!("f-{idx}"), "https://c.example.com/rss", None);
+        }
+        bounded.entries.run_pending_tasks();
+        assert!(bounded.entries.entry_count() <= 4);
+    }
 }

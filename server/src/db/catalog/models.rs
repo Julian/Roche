@@ -763,7 +763,6 @@ pub struct LocalDocDbAppliedItem {
     pub entry_id: String,
     pub persisted_url: Option<String>,
     pub created: bool,
-    pub content_updated: bool,
     pub added_to_want_to_read: bool,
 }
 
@@ -772,5 +771,13 @@ pub struct LocalDocDbAppliedItem {
 pub struct LocalDocDbBatchResult {
     pub collections_processed: usize,
     pub items: Vec<LocalDocDbAppliedItem>,
-    pub dry_run: bool,
+}
+
+/// Lightweight reader metadata for an already-loaded live entry, fetched via a single query
+/// instead of hydrating full children, parents, and consumption log history.
+#[derive(Debug, Clone, Default, sqlx::FromRow)]
+pub struct EntryReaderMeta {
+    pub release_year: Option<i32>,
+    pub arxiv_id: Option<String>,
+    pub has_parent_collection: bool,
 }

@@ -9,12 +9,13 @@ use super::{
     refresh::{SourceRefreshRunner, map_poll_error, map_source_url_error, validate_poll_interval},
 };
 use crate::{
-    content::{HtmlSanitizer, HttpFetchError, retry_with_delays},
+    content::{HttpFetchError, retry_with_delays},
     db::{BackfillVideoCandidate, CreateFeedParams, Feed},
     domain::{FeedType, OpmlOutline, PodcastFeedSettingsPatch},
     feeds::{
-        FeedSource, OpmlDocument, is_placeholder_feed_title, is_url_placeholder_feed_title,
-        parse_youtube_browse_continuation, parse_youtube_browse_html,
+        FeedSource, OpmlDocument, discover_feed_metadata, is_placeholder_feed_title,
+        is_url_placeholder_feed_title, parse_youtube_browse_continuation,
+        parse_youtube_browse_html,
     },
     ingest::{
         FeedFetcher, FeedIngester, PollOutcome, discover_feed_icon_detailed,
@@ -332,11 +333,10 @@ impl FeedService<'_> {
                 "Could not fetch YouTube page {validated_url} to resolve its channel feed. Try pasting the channel's UC... channel ID or https://www.youtube.com/channel/UC... URL instead."
             )));
         };
-        let discovered = tokio::task::spawn_blocking(move || {
-            HtmlSanitizer::discover_feed_metadata(&raw_html, &fetched_url)
-        })
-        .await
-        .unwrap_or_default();
+        let discovered =
+            tokio::task::spawn_blocking(move || discover_feed_metadata(&raw_html, &fetched_url))
+                .await
+                .unwrap_or_default();
 
         if let Some(yt_feed_url) = discovered.candidates.into_iter().find(is_youtube_feed_url) {
             let site_url = extract_youtube_channel_id(yt_feed_url.as_str())
@@ -568,7 +568,7 @@ impl FeedService<'_> {
             let looks_like_html =
                 lower_prefix.contains("<!doctype html") || lower_prefix.contains("<html");
             let discovered = if raw_html.len() <= MAX_DISCOVERY_HTML_BYTES {
-                HtmlSanitizer::discover_feed_metadata(&raw_html, &base_clone)
+                discover_feed_metadata(&raw_html, &base_clone)
             } else {
                 roche_core::feeds::DiscoveredFeedMetadata::default()
             };
@@ -1053,7 +1053,7 @@ impl FeedService<'_> {
                 let (parsed_page, discovered_avatar) = tokio::task::spawn_blocking(move || {
                     let avatar = should_extract_avatar
                         .then(|| {
-                            HtmlSanitizer::discover_feed_metadata(&html, &avatar_base_url)
+                            discover_feed_metadata(&html, &avatar_base_url)
                                 .youtube_channel_avatar_url
                         })
                         .flatten();
@@ -1576,20 +1576,19 @@ impl FeedService<'_> {
         };
 
         let base_url = channel_url.clone();
-        let discovered = match tokio::task::spawn_blocking(move || {
-            HtmlSanitizer::discover_feed_metadata(&raw_html, &base_url)
-        })
-        .await
-        {
-            Ok(meta) => meta,
-            Err(err) => {
-                return FeedAvatarRefreshOutcome::failed(
-                    feed_id,
-                    title,
-                    format!("Avatar HTML parse task failed: {err}"),
-                );
-            }
-        };
+        let discovered =
+            match tokio::task::spawn_blocking(move || discover_feed_metadata(&raw_html, &base_url))
+                .await
+            {
+                Ok(meta) => meta,
+                Err(err) => {
+                    return FeedAvatarRefreshOutcome::failed(
+                        feed_id,
+                        title,
+                        format!("Avatar HTML parse task failed: {err}"),
+                    );
+                }
+            };
 
         let verified_title = (discovered.youtube_channel_id.as_deref() == Some(channel_id))
             .then_some(discovered.youtube_channel_title.as_deref())
@@ -2797,19 +2796,18 @@ mod tests {
             .unwrap();
         let feed_existing = db
             .feeds()
-            .create_with_options(
+            .create_with_params(
                 FeedType::Youtube,
                 &Url::parse(&format!(
                     "https://www.youtube.com/feeds/videos.xml?channel_id={cid_existing}"
                 ))
                 .unwrap(),
-                Some("Existing Avatar"),
-                None,
-                30,
-                false,
-                false,
-                Some(avatar_old),
-                None,
+                CreateFeedParams {
+                    title: Some("Existing Avatar"),
+                    poll_interval: 30,
+                    thumbnail_url: Some(avatar_old),
+                    ..Default::default()
+                },
             )
             .await
             .unwrap();

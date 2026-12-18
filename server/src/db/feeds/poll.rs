@@ -9,8 +9,8 @@ use roche_core::{
 use sqlx::SqliteConnection;
 
 use super::{
-    BackfillBatchCounts, BackfillVideoCandidate, Feed, FeedRepo, PollBatch, PollItemCandidate,
-    RawFeedRow,
+    BackfillBatchCounts, BackfillVideoCandidate, FEED_SELECT_ACTIVE_POLL_SQL, Feed, FeedRepo,
+    PollBatch, PollItemCandidate, RawFeedRow,
 };
 use crate::{
     db::{
@@ -25,39 +25,6 @@ use crate::{
     },
     util::{clock::now_utc, media_urls::extract_arxiv_id},
 };
-
-const FEED_SELECT_ACTIVE_POLL_SQL: &str = "SELECT fs.collection_id AS id,
-       fs.source_type AS feed_type,
-       fs.feed_url AS url,
-       fs.site_url,
-       fs.feed_title AS title,
-       e.summary AS description,
-       e.thumbnail_url,
-       fs.language,
-       fs.poll_interval,
-       fs.last_polled_at AS last_polled,
-       fs.last_polled_by,
-       fs.last_error,
-       fs.last_error_by,
-       fs.consecutive_failures,
-       fs.is_active,
-       fs.include_shorts,
-       fs.fetch_full_content,
-       fs.show_in_inbox,
-       fs.auto_download_episodes,
-       fs.custom_playback_speed,
-       fs.skip_intro_secs,
-       fs.skip_ending_secs,
-       fs.skip_silence,
-       fs.new_episodes_action,
-       fs.include_filter,
-       fs.exclude_filter,
-       fs.min_duration_secs,
-       e.created_at,
-       0 AS unread_count
-FROM feed_sources fs
-JOIN entries e ON e.id = fs.collection_id
-WHERE fs.is_active = 1";
 
 #[derive(sqlx::FromRow)]
 struct ExistingFeedPollMeta {

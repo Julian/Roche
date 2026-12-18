@@ -20,6 +20,13 @@ pub use favicon::{
 
 use anyhow::Result;
 use futures_util::stream::{self, StreamExt as _};
+use roche_core::{
+    feeds::{
+        format_plain_text_description_html, format_strict_plain_text_description_html,
+        parse_youtube_watch_metadata,
+    },
+    html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
+};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::sync::Semaphore;
@@ -27,8 +34,8 @@ use url::Url;
 
 use crate::{
     content::{
-        ConditionalTextResponse, HtmlSanitizer, HttpFetchError, MAX_SUMMARY_CHARS, SafeHttpClient,
-        TextFetchError, TextFetcher, classify_url,
+        ConditionalTextResponse, HttpFetchError, SafeHttpClient, TextFetchError, TextFetcher,
+        classify_url,
         document::{discover_pdf_metadata_from_bytes, resolve_paper_reader_html},
         is_valid_pdf_bytes, resolve_pdf_url, retry_with_delays,
     },
@@ -56,6 +63,25 @@ pub const MAX_CONCURRENT_POLLS: usize = 8;
 const MEDIA_INGEST_CONCURRENCY: usize = 4;
 const MAX_ITEMS_PER_POLL: usize = 500;
 
+fn classify_fetcher_error(err: &anyhow::Error) -> TextFetchError {
+    err.chain()
+        .find_map(|cause| cause.downcast_ref::<HttpFetchError>())
+        .map_or(TextFetchError::Failed, HttpFetchError::to_text_fetch_error)
+}
+
+async fn fetch_text_classified_via_fetcher<F: FeedFetcher>(
+    fetcher: &F,
+    timeout: Duration,
+    url: &Url,
+    max_bytes: usize,
+) -> std::result::Result<String, TextFetchError> {
+    let text = tokio::time::timeout(timeout, fetcher.fetch_text_bounded(url, max_bytes))
+        .await
+        .map_err(|_| TextFetchError::Retryable)?
+        .map_err(|err| classify_fetcher_error(&err))?;
+    if text.len() <= max_bytes { Ok(text) } else { Err(TextFetchError::Failed) }
+}
+
 /// Internal bridge allowing generic `F: FeedFetcher` inside [`FeedIngester`] to satisfy
 /// [`TextFetcher`] with bounded timeout and response size.
 struct FetcherAsText<'a, F: FeedFetcher> {
@@ -70,14 +96,7 @@ impl<F: FeedFetcher> TextFetcher for FetcherAsText<'_, F> {
         max_bytes: usize,
     ) -> Pin<Box<dyn Future<Output = std::result::Result<String, TextFetchError>> + Send + 'a>>
     {
-        Box::pin(async move {
-            let text =
-                tokio::time::timeout(self.timeout, self.fetcher.fetch_text_bounded(url, max_bytes))
-                    .await
-                    .map_err(|_| TextFetchError::Retryable)?
-                    .map_err(|_| TextFetchError::Failed)?;
-            if text.len() <= max_bytes { Ok(text) } else { Err(TextFetchError::Failed) }
-        })
+        Box::pin(fetch_text_classified_via_fetcher(self.fetcher, self.timeout, url, max_bytes))
     }
 }
 
@@ -156,96 +175,115 @@ pub trait FeedFetcher: Send + Sync + 'static {
     }
 }
 
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+#[cfg(test)]
+mod boxed_fetcher {
+    use std::{future::Future, pin::Pin};
 
-trait BoxedFeedFetcher: Send + Sync + 'static {
-    fn fetch_feed<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<String>>;
-    fn fetch_text_bounded<'a>(
-        &'a self,
-        url: &'a Url,
-        max_bytes: usize,
-    ) -> BoxFuture<'a, Result<String>>;
-    fn fetch_feed_conditional<'a>(
-        &'a self,
-        url: &'a Url,
-        validators: FeedFetchValidators<'a>,
-    ) -> BoxFuture<'a, Result<ConditionalFeedFetch>>;
-    fn fetch_html<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Option<String>>>;
-    fn fetch_pdf<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Option<Vec<u8>>>>;
-    fn post_json<'a>(
-        &'a self,
-        url: &'a Url,
-        json_body: &'a str,
-    ) -> BoxFuture<'a, Result<Option<String>>>;
-    fn probe_favicon<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<bool>>;
-}
+    use anyhow::Result;
+    use url::Url;
 
-impl<T: FeedFetcher> BoxedFeedFetcher for T {
-    fn fetch_feed<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<String>> {
-        Box::pin(FeedFetcher::fetch_feed(self, url))
+    use super::{ConditionalFeedFetch, FeedFetchValidators, FeedFetcher};
+
+    type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+    macro_rules! define_boxed_feed_fetcher {
+        ($(fn $name:ident<$lt:lifetime>(&self $(, $arg:ident : $ty:ty)*) -> $ret:ty;)*) => {
+            pub(super) trait BoxedFeedFetcher: Send + Sync + 'static {
+                $(fn $name<$lt>(&$lt self $(, $arg: $ty)*) -> BoxFuture<$lt, $ret>;)*
+            }
+
+            impl<T: FeedFetcher> BoxedFeedFetcher for T {
+                $(fn $name<$lt>(&$lt self $(, $arg: $ty)*) -> BoxFuture<$lt, $ret> {
+                    Box::pin(FeedFetcher::$name(self $(, $arg)*))
+                })*
+            }
+        };
     }
 
-    fn fetch_text_bounded<'a>(
-        &'a self,
-        url: &'a Url,
-        max_bytes: usize,
-    ) -> BoxFuture<'a, Result<String>> {
-        Box::pin(FeedFetcher::fetch_text_bounded(self, url, max_bytes))
-    }
-
-    fn fetch_feed_conditional<'a>(
-        &'a self,
-        url: &'a Url,
-        validators: FeedFetchValidators<'a>,
-    ) -> BoxFuture<'a, Result<ConditionalFeedFetch>> {
-        Box::pin(FeedFetcher::fetch_feed_conditional(self, url, validators))
-    }
-
-    fn fetch_html<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Option<String>>> {
-        Box::pin(FeedFetcher::fetch_html(self, url))
-    }
-
-    fn fetch_pdf<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Option<Vec<u8>>>> {
-        Box::pin(FeedFetcher::fetch_pdf(self, url))
-    }
-
-    fn post_json<'a>(
-        &'a self,
-        url: &'a Url,
-        json_body: &'a str,
-    ) -> BoxFuture<'a, Result<Option<String>>> {
-        Box::pin(FeedFetcher::post_json(self, url, json_body))
-    }
-
-    fn probe_favicon<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<bool>> {
-        Box::pin(FeedFetcher::probe_favicon(self, url))
+    define_boxed_feed_fetcher! {
+        fn fetch_feed<'a>(&self, url: &'a Url) -> Result<String>;
+        fn fetch_text_bounded<'a>(&self, url: &'a Url, max_bytes: usize) -> Result<String>;
+        fn fetch_feed_conditional<'a>(
+            &self,
+            url: &'a Url,
+            validators: FeedFetchValidators<'a>
+        ) -> Result<ConditionalFeedFetch>;
+        fn fetch_html<'a>(&self, url: &'a Url) -> Result<Option<String>>;
+        fn fetch_pdf<'a>(&self, url: &'a Url) -> Result<Option<Vec<u8>>>;
+        fn post_json<'a>(&self, url: &'a Url, json_body: &'a str) -> Result<Option<String>>;
+        fn probe_favicon<'a>(&self, url: &'a Url) -> Result<bool>;
     }
 }
 
-/// Type-erased, cheaply cloneable [`FeedFetcher`] handle used by `RocheService` and `PollScheduler`.
 #[derive(Clone)]
-pub struct DynFeedFetcher(Arc<dyn BoxedFeedFetcher>);
+enum DynFeedFetcherInner {
+    Http(HttpFeedFetcher),
+    Offline,
+    #[cfg(test)]
+    Custom(Arc<dyn boxed_fetcher::BoxedFeedFetcher>),
+}
+
+macro_rules! dispatch_dyn_fetcher {
+    ($self:expr, $method:ident ($($arg:expr),*)) => {
+        match &$self.0 {
+            DynFeedFetcherInner::Http(inner) => FeedFetcher::$method(inner $(, $arg)*).await,
+            DynFeedFetcherInner::Offline => {
+                FeedFetcher::$method(&OfflineFeedFetcher $(, $arg)*).await
+            }
+            #[cfg(test)]
+            DynFeedFetcherInner::Custom(inner) => {
+                boxed_fetcher::BoxedFeedFetcher::$method(inner.as_ref() $(, $arg)*).await
+            }
+        }
+    };
+}
+
+/// Cheaply cloneable [`FeedFetcher`] handle used by `RocheService` and `PollScheduler`,
+/// dispatching directly between live HTTP and fail-closed offline mode without boxing futures
+/// in production.
+#[derive(Clone)]
+pub struct DynFeedFetcher(DynFeedFetcherInner);
 
 impl std::fmt::Debug for DynFeedFetcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("DynFeedFetcher").field(&"<dyn FeedFetcher>").finish()
+        match &self.0 {
+            DynFeedFetcherInner::Http(inner) => {
+                f.debug_tuple("DynFeedFetcher::Http").field(inner).finish()
+            }
+            DynFeedFetcherInner::Offline => f.write_str("DynFeedFetcher::Offline"),
+            #[cfg(test)]
+            DynFeedFetcherInner::Custom(_) => {
+                f.write_str("DynFeedFetcher::Custom(<dyn FeedFetcher>)")
+            }
+        }
     }
 }
 
 impl DynFeedFetcher {
     #[must_use]
+    pub const fn http(fetcher: HttpFeedFetcher) -> Self {
+        Self(DynFeedFetcherInner::Http(fetcher))
+    }
+
+    #[must_use]
+    pub const fn offline() -> Self {
+        Self(DynFeedFetcherInner::Offline)
+    }
+
+    #[cfg(test)]
+    #[must_use]
     pub fn new(fetcher: impl FeedFetcher) -> Self {
-        Self(Arc::new(fetcher))
+        Self(DynFeedFetcherInner::Custom(Arc::new(fetcher)))
     }
 }
 
 impl FeedFetcher for DynFeedFetcher {
     async fn fetch_feed(&self, url: &Url) -> Result<String> {
-        self.0.fetch_feed(url).await
+        dispatch_dyn_fetcher!(self, fetch_feed(url))
     }
 
     async fn fetch_text_bounded(&self, url: &Url, max_bytes: usize) -> Result<String> {
-        self.0.fetch_text_bounded(url, max_bytes).await
+        dispatch_dyn_fetcher!(self, fetch_text_bounded(url, max_bytes))
     }
 
     async fn fetch_feed_conditional(
@@ -253,23 +291,23 @@ impl FeedFetcher for DynFeedFetcher {
         url: &Url,
         validators: FeedFetchValidators<'_>,
     ) -> Result<ConditionalFeedFetch> {
-        self.0.fetch_feed_conditional(url, validators).await
+        dispatch_dyn_fetcher!(self, fetch_feed_conditional(url, validators))
     }
 
     async fn fetch_html(&self, url: &Url) -> Result<Option<String>> {
-        self.0.fetch_html(url).await
+        dispatch_dyn_fetcher!(self, fetch_html(url))
     }
 
     async fn fetch_pdf(&self, url: &Url) -> Result<Option<Vec<u8>>> {
-        self.0.fetch_pdf(url).await
+        dispatch_dyn_fetcher!(self, fetch_pdf(url))
     }
 
     async fn post_json(&self, url: &Url, json_body: &str) -> Result<Option<String>> {
-        self.0.post_json(url, json_body).await
+        dispatch_dyn_fetcher!(self, post_json(url, json_body))
     }
 
     async fn probe_favicon(&self, url: &Url) -> Result<bool> {
-        self.0.probe_favicon(url).await
+        dispatch_dyn_fetcher!(self, probe_favicon(url))
     }
 }
 
@@ -280,16 +318,12 @@ impl TextFetcher for DynFeedFetcher {
         max_bytes: usize,
     ) -> Pin<Box<dyn Future<Output = std::result::Result<String, TextFetchError>> + Send + 'a>>
     {
-        Box::pin(async move {
-            let text = tokio::time::timeout(
-                DEFAULT_TEXT_FETCH_TIMEOUT,
-                self.0.fetch_text_bounded(url, max_bytes),
-            )
-            .await
-            .map_err(|_| TextFetchError::Retryable)?
-            .map_err(|_| TextFetchError::Failed)?;
-            if text.len() <= max_bytes { Ok(text) } else { Err(TextFetchError::Failed) }
-        })
+        Box::pin(fetch_text_classified_via_fetcher(
+            self,
+            DEFAULT_TEXT_FETCH_TIMEOUT,
+            url,
+            max_bytes,
+        ))
     }
 }
 
@@ -1130,7 +1164,7 @@ impl FeedIngester {
         };
         let base_clone = watch_url.clone();
         let Ok(meta) = tokio::task::spawn_blocking(move || {
-            HtmlSanitizer::parse_youtube_watch_metadata(&raw_html, &base_clone)
+            parse_youtube_watch_metadata(&raw_html, &base_clone)
         })
         .await
         else {
@@ -1505,11 +1539,11 @@ impl FeedIngester {
             .filter_map(|video| {
                 let watch_url = video.url?;
                 let clean_desc = if video.is_youtube_plain_description {
-                    HtmlSanitizer::format_strict_plain_text_description_html(&video.description)
+                    format_strict_plain_text_description_html(&video.description)
                 } else if let Some(ref raw_content) = video.content_html {
-                    HtmlSanitizer::format_plain_text_description_html(raw_content)
+                    format_plain_text_description_html(raw_content)
                 } else {
-                    HtmlSanitizer::format_plain_text_description_html(&video.description)
+                    format_plain_text_description_html(&video.description)
                 };
                 let summary =
                     HtmlSanitizer::plain_text_excerpt_from_clean(&clean_desc, MAX_SUMMARY_CHARS);
@@ -2639,7 +2673,15 @@ Second paragraph.</media:description>
         let db_on = Db::connect("sqlite::memory:").await.unwrap();
         let feed_on = db_on
             .feeds()
-            .create_with_options(FeedType::Rss, &feed_url, None, None, 30, false, true, None, None)
+            .create_with_params(
+                FeedType::Rss,
+                &feed_url,
+                crate::db::CreateFeedParams {
+                    poll_interval: 30,
+                    fetch_full_content: true,
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
         assert!(feed_on.fetch_full_content);
@@ -3277,6 +3319,70 @@ See https://example.com/docs</media:description>
             Some(
                 "<p>Write &lt;p&gt;hello&lt;/p&gt; in Option&lt;P&gt;<br>See <a href=\"https://example.com/docs\" rel=\"noopener noreferrer\">https://example.com/docs</a></p>"
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn test_fetcher_text_classification_preserves_http_status_and_retryability() {
+        struct StatusErrorFetcher;
+
+        impl FeedFetcher for StatusErrorFetcher {
+            async fn fetch_feed(&self, url: &Url) -> Result<String> {
+                match url.path() {
+                    "/404" => Err(anyhow::Error::from(HttpFetchError::HttpStatus {
+                        status: reqwest::StatusCode::NOT_FOUND,
+                    })
+                    .context("wrapped 404")),
+                    "/503" => Err(HttpFetchError::HttpStatus {
+                        status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                    }
+                    .into()),
+                    "/429" => Err(HttpFetchError::HttpStatus {
+                        status: reqwest::StatusCode::TOO_MANY_REQUESTS,
+                    }
+                    .into()),
+                    "/403" => {
+                        Err(HttpFetchError::HttpStatus { status: reqwest::StatusCode::FORBIDDEN }
+                            .into())
+                    }
+                    "/slow" => {
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        Ok("late".to_owned())
+                    }
+                    _ => Ok("ok".to_owned()),
+                }
+            }
+        }
+
+        let bridge =
+            FetcherAsText { fetcher: &StatusErrorFetcher, timeout: Duration::from_millis(20) };
+        let dyn_fetcher = DynFeedFetcher::new(StatusErrorFetcher);
+
+        let url_404 = Url::parse("https://example.com/404").unwrap();
+        let url_503 = Url::parse("https://example.com/503").unwrap();
+        let url_429 = Url::parse("https://example.com/429").unwrap();
+        let url_403 = Url::parse("https://example.com/403").unwrap();
+        let url_slow = Url::parse("https://example.com/slow").unwrap();
+        let url_ok = Url::parse("https://example.com/ok").unwrap();
+
+        for (url, expected) in [
+            (&url_404, Err(TextFetchError::NotFound)),
+            (&url_503, Err(TextFetchError::Retryable)),
+            (&url_429, Err(TextFetchError::Retryable)),
+            (&url_403, Err(TextFetchError::Failed)),
+            (&url_ok, Ok("ok".to_owned())),
+        ] {
+            assert_eq!(bridge.fetch_text_classified(url, 1024).await, expected);
+            assert_eq!(dyn_fetcher.fetch_text_classified(url, 1024).await, expected);
+        }
+
+        assert_eq!(
+            bridge.fetch_text_classified(&url_slow, 1024).await,
+            Err(TextFetchError::Retryable)
+        );
+        assert_eq!(
+            DynFeedFetcher::offline().fetch_text_classified(&url_ok, 1024).await,
+            Err(TextFetchError::Failed)
         );
     }
 }

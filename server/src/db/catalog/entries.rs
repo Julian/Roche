@@ -15,9 +15,9 @@ use super::{
     CatalogRepo,
     batch::BatchTxCache,
     models::{
-        CatalogEntry, ConsumptionLogRow, EntryDetailView, EntryIdentifier, RawEntryRow,
-        UpdateEntryInput, UpsertEntryInput, collection_immutable_reason, is_dynamic_rule,
-        raw_entry_columns,
+        CatalogEntry, ConsumptionLogRow, EntryDetailView, EntryIdentifier, EntryReaderMeta,
+        RawEntryRow, UpdateEntryInput, UpsertEntryInput, collection_immutable_reason,
+        is_dynamic_rule, raw_entry_columns,
     },
 };
 use crate::{
@@ -61,6 +61,36 @@ impl CatalogRepo<'_> {
         ))
         .bind(&target_id)
         .fetch_optional(&mut *conn)
+        .await?;
+        Ok(row)
+    }
+
+    /// Lightweight single-query reader metadata lookup for an already-loaded live entry,
+    /// avoiding `get_entry_detail`'s full child/parent/log hydration in reader views.
+    pub async fn get_entry_reader_meta(&self, id: &str) -> DbResult<Option<EntryReaderMeta>> {
+        let row: Option<EntryReaderMeta> = sqlx::query_as(
+            "SELECT e.release_year,
+                    (SELECT ei.value
+                     FROM entry_identifiers ei
+                     WHERE ei.entry_id = e.id AND LOWER(ei.scheme) = 'arxiv'
+                     ORDER BY ei.value ASC
+                     LIMIT 1) AS arxiv_id,
+                    EXISTS (
+                        SELECT 1
+                        FROM collection_entries ce
+                        JOIN entries p ON p.id = ce.collection_id
+                        LEFT JOIN collection_specs cs ON cs.collection_id = p.id
+                        WHERE ce.entry_id = e.id
+                          AND p.merged_into_id IS NULL
+                          AND p.kind = 'collection'
+                          AND (cs.collection_role IS NULL
+                               OR cs.collection_role NOT IN ('system', 'tag'))
+                    ) AS has_parent_collection
+             FROM entries e
+             WHERE e.id = ? AND e.merged_into_id IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(self.pool)
         .await?;
         Ok(row)
     }

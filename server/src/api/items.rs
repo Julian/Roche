@@ -137,11 +137,11 @@ pub(super) async fn items_update(
     Ok(Json(detail))
 }
 
-pub(super) async fn items_archive(
+pub(super) async fn items_dismiss(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
 ) -> Result<Json<ItemDetail>, ApiError> {
-    let mut detail = service.items().archive(&id).await?;
+    let mut detail = service.items().dismiss(&id).await?;
     sanitize_item_detail_for_web(&mut detail);
     Ok(Json(detail))
 }

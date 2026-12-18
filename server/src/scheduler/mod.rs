@@ -356,7 +356,7 @@ mod tests {
     use url::Url;
 
     use super::*;
-    use crate::{db::Db, domain::FeedType, media::ytdlp::YtDlpWorker};
+    use crate::{db::Db, domain::FeedType};
 
     #[tokio::test]
     async fn test_throughput_ewma_convergence_failure_exclusion_and_seeding_persistence() {
@@ -495,10 +495,8 @@ mod tests {
         let temp_dir =
             std::env::temp_dir().join(format!("roche-lock-release-{}", uuid::Uuid::new_v4()));
         let store = MediaStore::new(&temp_dir);
-        let ytdlp = DynVideoDownloader::new(YtDlpWorker::new(
-            crate::config::MediaConfig::default(),
-            store.clone(),
-        ));
+        let ytdlp =
+            DynVideoDownloader::online(crate::config::MediaConfig::default(), store.clone());
         let fetcher = Arc::new(SlowPdfFetcher {
             pdf_started: Arc::clone(&pdf_started),
             pdf_release: Arc::clone(&pdf_release),
@@ -827,10 +825,8 @@ mod tests {
         let temp_dir =
             std::env::temp_dir().join(format!("roche-board-sched-{}", uuid::Uuid::new_v4()));
         let store = MediaStore::new(&temp_dir);
-        let ytdlp = DynVideoDownloader::new(YtDlpWorker::new(
-            crate::config::MediaConfig::default(),
-            store.clone(),
-        ));
+        let ytdlp =
+            DynVideoDownloader::online(crate::config::MediaConfig::default(), store.clone());
 
         let scheduler = PollScheduler::with_arc_fetcher(
             db.clone(),

@@ -15,16 +15,12 @@ use std::{
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 
+#[cfg(test)]
+pub use self::retention::{format_backup_filename, parse_backup_filename};
 pub use self::{
     restore::restore_backup_file,
-    retention::{
-        format_backup_filename, is_backup_due, list_backups, parse_backup_filename, plan_retention,
-        prune_backups,
-    },
-    snapshot::{
-        create_backup_from_db_with_cancel, create_backup_from_path,
-        run_periodic_backup_if_due_with_cancel,
-    },
+    retention::{list_backups, plan_retention, prune_backups},
+    snapshot::{create_backup_from_path, run_periodic_backup_if_due_with_cancel},
     verify::verify_backup_file,
 };
 use crate::{config::BackupConfig, util::fs_perms::normalize_lexical};
@@ -36,6 +32,7 @@ const STALE_TMP_MAX_AGE: Duration = Duration::from_secs(3600);
 
 /// Grandfather-Father-Son retention counts for managed backups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_field_names)]
 pub struct RetentionPolicy {
     pub keep_daily: usize,
     pub keep_weekly: usize,
@@ -81,7 +78,6 @@ pub struct BackupEntry {
     pub file_name: String,
     pub timestamp: DateTime<Utc>,
     pub size_bytes: u64,
-    pub compressed: bool,
 }
 
 /// A managed backup paired with the retention tier(s) preserving it.
@@ -112,7 +108,6 @@ pub struct MediaMirrorStats {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupOutcome {
     pub path: PathBuf,
-    pub timestamp: DateTime<Utc>,
     pub uncompressed_bytes: u64,
     pub final_bytes: u64,
     pub compressed: bool,

@@ -5,21 +5,22 @@ use std::{
 };
 
 use chrono::Datelike;
-use roche_core::document_meta::{
-    CrossrefWorkCandidate, ExtractedDocumentMetadata, crossref_work_matches_paper,
-    document_metadata_matches_paper, encode_doi_for_url_path, extract_all_arxiv_ids_from_text,
-    extract_all_dois_from_text, extract_arxiv_id_from_doi, extract_arxiv_id_from_text,
-    extract_doi_from_text, extract_metadata_from_plain_text, extract_pdf_metadata_with_front_text,
-    is_auxiliary_document_title, normalize_doi, parse_crossref_search_works_json,
-    parse_crossref_work_candidate_json, parse_crossref_work_json, parse_datacite_doi_json,
-    select_verified_crossref_match, strip_references_section,
+use roche_core::{
+    document_meta::{
+        CrossrefWorkCandidate, ExtractedDocumentMetadata, crossref_work_matches_paper,
+        document_metadata_matches_paper, encode_doi_for_url_path, extract_all_arxiv_ids_from_text,
+        extract_all_dois_from_text, extract_arxiv_id_from_doi, extract_arxiv_id_from_text,
+        extract_doi_from_text, extract_metadata_from_plain_text,
+        extract_pdf_metadata_with_front_text, is_auxiliary_document_title, normalize_doi,
+        parse_crossref_search_works_json, parse_crossref_work_candidate_json,
+        parse_crossref_work_json, parse_datacite_doi_json, select_verified_crossref_match,
+        strip_references_section,
+    },
+    html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
 };
 use url::Url;
 
-use super::{
-    HtmlSanitizer, MAX_SUMMARY_CHARS, TextFetcher, extract_reflowed_pdf_html,
-    process::run_bounded_command_stdout,
-};
+use super::{TextFetcher, extract_reflowed_pdf_html, process::run_bounded_command_stdout};
 use crate::{
     domain::FeedType,
     feeds::parse_feed_xml,

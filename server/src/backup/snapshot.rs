@@ -214,7 +214,6 @@ where
 
     Ok(BackupOutcome {
         path: target_path,
-        timestamp,
         uncompressed_bytes,
         final_bytes,
         compressed: opts.compress,

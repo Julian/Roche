@@ -269,13 +269,6 @@ pub struct Item {
 }
 
 impl Item {
-    /// Whether this item has playable audio (either audio-only content or an attached audio enclosure).
-    #[must_use]
-    pub fn has_audio(&self) -> bool {
-        self.content_type == ContentType::Audio
-            || self.audio_url.as_deref().is_some_and(|u| !u.trim().is_empty())
-    }
-
     /// Whether this item is an explicit podcast episode (`entries.kind == 'podcast_episode'`).
     #[must_use]
     pub const fn is_podcast_episode(&self) -> bool {

@@ -9,8 +9,7 @@ use super::{
     error::{ApiError, ProblemJson, ProblemPath, ProblemQuery},
     http_auth::RequestSecurityContext,
     views::{
-        render_title_plain_map, resolve_board_item_favicon_candidates,
-        sanitize_board_item_plain_fields,
+        hydrate_board_item_for_web, render_title_plain_map, resolve_board_item_favicon_candidates,
     },
 };
 use crate::{
@@ -164,7 +163,7 @@ pub(super) async fn boards_items(
         })
         .collect();
     for item in &mut page.items {
-        sanitize_board_item_plain_fields(item, true);
+        hydrate_board_item_for_web(item, true);
     }
     Ok(Json(BoardItemsPagePayload { page, board_title_plain, title_plain, favicon_candidates }))
 }
@@ -674,5 +673,119 @@ mod tests {
         assert_eq!(items_status, StatusCode::OK);
         assert_eq!(items_json["board"]["title"], raw_title);
         assert_eq!(items_json["board_title_plain"], "HN O(n) & Rust");
+    }
+
+    fn sample_board_candidate(
+        external_id: &str,
+        rank: i64,
+        title: &str,
+        url: &str,
+        author: &str,
+    ) -> crate::db::BoardPollCandidate {
+        crate::db::BoardPollCandidate {
+            external_id: external_id.to_owned(),
+            rank,
+            title: title.to_owned(),
+            url: url.to_owned(),
+            discussion_url: Some(format!("https://news.ycombinator.com/item?id={external_id}")),
+            author: Some(author.to_owned()),
+            domain: Some("example.com".to_owned()),
+            published_at: None,
+            score: Some(120),
+            comment_count: Some(45),
+            summary: None,
+            self_text_html: None,
+            metadata_json: "{}".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn boards_items_populates_sanitized_title_html_at_api_boundary() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "boards-title-html-test", 32).await.expect("token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, MockBoardApiFetcher);
+
+        let spec = roche_core::boards::BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db.boards().create(&spec, Some("HN Top"), None, 30).await.expect("create");
+        let raw_title = r#"Review in <i class="j">Nature</i> of $x^2$ and Vec<T>"#;
+        let expected_title_html = "Review in <i>Nature</i> of <math><msup><mi>x</mi><mn>2</mn></msup></math> and Vec&lt;T&gt;";
+        db.boards()
+            .record_poll_batch(
+                &board.id,
+                &crate::db::BoardPollBatch {
+                    items: vec![
+                        sample_board_candidate(
+                            "99001",
+                            1,
+                            raw_title,
+                            "https://example.com/alpha",
+                            "<i>alice</i>",
+                        ),
+                        sample_board_candidate(
+                            "99002",
+                            2,
+                            raw_title,
+                            "https://nature.example.com/99002",
+                            "<i>bob</i>",
+                        ),
+                    ],
+                },
+            )
+            .await
+            .expect("record batch");
+
+        let (status, items_json) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/boards/{}/items", board.id),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let item = &items_json["items"][0];
+        assert_eq!(item["title"], raw_title);
+        assert_eq!(item["title_html"], expected_title_html);
+        assert_eq!(item["author"], "alice");
+
+        let (reader_status, reader_json) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/boards/{}/items/99001/reader-view", board.id),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(reader_status, StatusCode::OK);
+        assert_eq!(reader_json["title_html"], expected_title_html);
+        assert_eq!(reader_json["view"]["item"]["title_html"], expected_title_html);
+        assert_eq!(reader_json["view"]["item"]["author"], "alice");
+
+        let (promote_status, promote_json) = send_json(
+            &app,
+            "POST",
+            &format!("/api/v1/boards/{}/items/99001/promote-view", board.id),
+            Some(&auth),
+            Some(json!({ "action": "queue" })),
+        )
+        .await;
+        assert_eq!(promote_status, StatusCode::OK);
+        assert_eq!(promote_json["result"]["board_item"]["title_html"], expected_title_html);
+        assert_eq!(promote_json["result"]["board_item"]["author"], "alice");
+
+        let (dismiss_status, dismiss_json) = send_json(
+            &app,
+            "POST",
+            &format!("/api/v1/boards/{}/items/99001/dismiss-view", board.id),
+            Some(&auth),
+            Some(json!({ "backfill_offset": 0 })),
+        )
+        .await;
+        assert_eq!(dismiss_status, StatusCode::OK);
+        assert_eq!(dismiss_json["outcome"]["replacement_item"]["external_id"], "99002");
+        assert_eq!(dismiss_json["outcome"]["replacement_item"]["title_html"], expected_title_html);
+        assert_eq!(dismiss_json["outcome"]["replacement_item"]["author"], "bob");
     }
 }

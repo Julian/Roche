@@ -3,13 +3,13 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use roche_core::math::{
-    render_inline_math_html, render_latex_expr_to_mathml, strip_inline_math_delimiters,
+use roche_core::{
+    html::HtmlSanitizer,
+    math::{render_inline_math_html, render_latex_expr_to_mathml, strip_inline_math_delimiters},
 };
 use url::Url;
 
 use super::{
-    HtmlSanitizer,
     code_highlight::{
         CodeHighlighter, can_highlight_code_children, detect_shebang_language,
         extract_language_hint_from_class,

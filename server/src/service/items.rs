@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use serde::Serialize;
 use url::Url;
 
@@ -212,18 +210,6 @@ impl ItemService<'_> {
         Ok(())
     }
 
-    pub async fn existing_ids(&self, ids: &[String]) -> Result<HashSet<String>, AppError> {
-        Ok(self.service.db.items().existing_ids(ids).await?)
-    }
-
-    pub async fn reader_openable_ids(&self, ids: &[String]) -> Result<HashSet<String>, AppError> {
-        Ok(self.service.db.items().reader_openable_ids(ids).await?)
-    }
-
-    pub async fn count_unread(&self) -> Result<i64, AppError> {
-        Ok(self.service.db.items().count_unread().await?)
-    }
-
     pub async fn save(
         &self,
         url: &Url,
@@ -384,10 +370,6 @@ impl ItemService<'_> {
         self.get(id).await
     }
 
-    pub async fn archive(&self, id: &str) -> Result<ItemDetail, AppError> {
-        self.dismiss(id).await
-    }
-
     pub async fn archive_batch(
         &self,
         item_ids: &[String],
@@ -495,36 +477,6 @@ mod tests {
                 .ok_or_else(|| anyhow::anyhow!("unexpected URL: {url}"));
             std::future::ready(res)
         }
-    }
-
-    #[tokio::test]
-    async fn test_item_service_existing_ids() {
-        let db = Db::connect("sqlite::memory:").await.unwrap();
-        let service = RocheService::new(db.clone(), DummyItemFetcher, Config::default());
-        let url = Url::parse("https://example.com/service-existing-id").unwrap();
-        let (saved, _) = db
-            .items()
-            .save_manual_input_with_tags(&ManualItemInput {
-                url: &url,
-                title: "Service Existing Item",
-                summary: None,
-                content_html: Some("<p>body</p>"),
-                thumbnail_url: None,
-                audio_url: None,
-                duration: None,
-                content_type: ContentType::Article,
-                tags: &[],
-            })
-            .await
-            .unwrap();
-
-        let existing = service
-            .items()
-            .existing_ids(&[saved.id.clone(), "missing-item-id".to_owned()])
-            .await
-            .unwrap();
-        assert_eq!(existing.len(), 1);
-        assert!(existing.contains(&saved.id));
     }
 
     #[tokio::test]
@@ -1042,16 +994,15 @@ mod tests {
         let long_url = Url::parse("https://example.com/essays/full-article").unwrap();
         let long_feed = db
             .feeds()
-            .create_with_options(
+            .create_with_params(
                 crate::domain::FeedType::Rss,
                 &Url::parse("https://example.com/long.xml").unwrap(),
-                Some("Long Essay Feed"),
-                None,
-                30,
-                false,
-                true,
-                None,
-                None,
+                crate::db::CreateFeedParams {
+                    title: Some("Long Essay Feed"),
+                    poll_interval: 30,
+                    fetch_full_content: true,
+                    ..Default::default()
+                },
             )
             .await
             .unwrap();

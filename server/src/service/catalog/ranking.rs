@@ -97,13 +97,13 @@ impl CatalogService<'_> {
         Ok(self.repo.count_rankable_members(slug_or_id, want).await? >= 2)
     }
 
-    /// Determines whether an entry just logged as `consumed` can immediately enter a
+    /// Determines whether an entry of `kind` just logged as `consumed` can immediately enter a
     /// focused k-way ranking session (`Some(default_list_slug)` iff `>= 2` items exist).
-    pub async fn rank_target_after_consumption(
+    pub async fn rank_target_for_kind_after_consumption(
         &self,
-        entry: &CatalogEntry,
+        kind: EntryKind,
     ) -> Result<Option<String>, AppError> {
-        let Some(slug) = entry.kind.default_list_slug() else {
+        let Some(slug) = kind.default_list_slug() else {
             return Ok(None);
         };
         if self.can_rank_collection(slug, false).await? {
@@ -111,6 +111,15 @@ impl CatalogService<'_> {
         } else {
             Ok(None)
         }
+    }
+
+    /// Determines whether an entry just logged as `consumed` can immediately enter a
+    /// focused k-way ranking session (`Some(default_list_slug)` iff `>= 2` items exist).
+    pub async fn rank_target_after_consumption(
+        &self,
+        entry: &CatalogEntry,
+    ) -> Result<Option<String>, AppError> {
+        self.rank_target_for_kind_after_consumption(entry.kind).await
     }
 
     /// Determines the best ranking list target immediately after finishing a generator draw:

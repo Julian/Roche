@@ -14,12 +14,17 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use governor::DefaultDirectRateLimiter;
-use roche_core::document_meta::{encode_doi_for_url_path, extract_arxiv_id_from_doi};
+use roche_core::{
+    document_meta::{encode_doi_for_url_path, extract_arxiv_id_from_doi},
+    html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
+};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::Semaphore, task::JoinSet};
 use url::Url;
 
-pub use self::manifest::{LocalDocCollectionSpec, LocalDocSpec, LocalDocsImportManifest};
+pub use self::manifest::LocalDocsImportManifest;
+#[cfg(test)]
+pub use self::manifest::{LocalDocCollectionSpec, LocalDocSpec};
 use self::{
     manifest::{
         DocFormat, MAX_LOCAL_HTML_BYTES, MAX_LOCAL_PDF_BYTES, ValidatedDocJob,
@@ -29,8 +34,7 @@ use self::{
 };
 use crate::{
     content::{
-        HtmlSanitizer, HttpFetchError, MAX_SUMMARY_CHARS, SafeHttpClient, TextFetchError,
-        TextFetcher,
+        HttpFetchError, SafeHttpClient, TextFetchError, TextFetcher,
         document::{
             DocumentIdentifierHint, discover_verified_pdf_metadata, resolve_paper_reader_html,
         },
@@ -160,15 +164,7 @@ impl TextFetcher for PoliteEnrichmentFetcher {
                 },
             )
             .await
-            .map_err(|err| match err {
-                HttpFetchError::HttpStatus { status }
-                    if status == reqwest::StatusCode::NOT_FOUND =>
-                {
-                    TextFetchError::NotFound
-                }
-                other if other.is_retryable() => TextFetchError::Retryable,
-                _ => TextFetchError::Failed,
-            })
+            .map_err(|err| err.to_text_fetch_error())
         })
     }
 }
@@ -267,7 +263,7 @@ pub async fn import_local_documents(
 }
 
 /// Generic variant of [`import_local_documents`] allowing deterministic test fetchers.
-pub(crate) async fn import_local_documents_with_fetcher<M: TextFetcher + 'static>(
+pub async fn import_local_documents_with_fetcher<M: TextFetcher + 'static>(
     db: &Db,
     media_store: &MediaStore,
     manifest: &LocalDocsImportManifest,
@@ -675,7 +671,7 @@ pub fn extract_canonical_html_url_with_base(
 /// explicit manifest URL, published (non-arXiv-DataCite) DOI, arXiv abstract URL, or preprint DOI.
 /// Percent-encodes special DOI characters (`<`, `>`, `#`, `?`, `[`, `]`) safely.
 #[must_use]
-pub(crate) fn derive_pdf_canonical_url(
+pub fn derive_pdf_canonical_url(
     explicit_url: Option<&str>,
     doi: Option<&str>,
     arxiv_id: Option<&str>,

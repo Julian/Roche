@@ -139,19 +139,26 @@ async fn build_item_reader_payload(
     https_only: bool,
 ) -> Result<ItemReaderPayload, ApiError> {
     let mut detail = service.items().get(id).await?;
-    let feed = if let Some(ref fid) = detail.item.feed_id {
-        service.feeds().get(fid).await.ok()
-    } else {
-        None
+    let feed_fut = async {
+        match detail.item.feed_id.as_deref() {
+            Some(fid) => service.feeds().get(fid).await.ok(),
+            None => None,
+        }
     };
-
-    let rank_info = resolve_entry_reader_rank_info(service, id, false).await;
-
-    let triage_state = if rank_info.is_consumed || detail.item.is_finished {
-        EntryTriageState::Finished
-    } else {
-        detail.item.triage_state()
+    let live_discussions_fut = async {
+        service
+            .boards()
+            .find_live_discussions_for_entry(id, Some(detail.item.url.as_str()))
+            .await
+            .unwrap_or_default()
     };
+    let (feed, rank_info, live_discussions) = tokio::join!(
+        feed_fut,
+        resolve_entry_reader_rank_info(service, &detail.item, false),
+        live_discussions_fut,
+    );
+
+    let triage_state = detail.item.triage_state();
 
     let pdf_media_id =
         detail.media.iter().find(|m| m.media_type == MediaType::Pdf).map(|m| m.id.clone());
@@ -223,11 +230,6 @@ async fn build_item_reader_payload(
         },
     );
     let summary_html = detail.item.summary.as_deref().and_then(render_summary_paragraphs_html);
-    let live_discussions = service
-        .boards()
-        .find_live_discussions_for_entry(id, Some(detail.item.url.as_str()))
-        .await
-        .unwrap_or_default();
     let discussions = merge_item_discussions(&detail.item, &live_discussions);
 
     sanitize_item_detail_for_web(&mut detail);

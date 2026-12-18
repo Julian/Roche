@@ -199,17 +199,11 @@ pub async fn list_backups(backup_dir: &Path) -> Result<Vec<BackupEntry>> {
             continue;
         }
         let file_name = dir_entry.file_name().to_string_lossy().into_owned();
-        let Some((timestamp, compressed)) = parse_backup_filename(&file_name) else {
+        let Some((timestamp, _)) = parse_backup_filename(&file_name) else {
             continue;
         };
         let size_bytes = dir_entry.metadata().await.map_or(0, |m| m.len());
-        entries.push(BackupEntry {
-            path: dir_entry.path(),
-            file_name,
-            timestamp,
-            size_bytes,
-            compressed,
-        });
+        entries.push(BackupEntry { path: dir_entry.path(), file_name, timestamp, size_bytes });
     }
     entries
         .sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.file_name.cmp(&a.file_name)));

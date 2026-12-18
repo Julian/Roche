@@ -117,6 +117,7 @@ pub(in crate::api) async fn home_get(
     let catalog = service.catalog();
     let repo = catalog.repo();
     let items = service.items();
+    let items_repo = service.db().items();
     let unread_fut = async {
         if query.include_unread {
             let unread_filter = ItemFilter {
@@ -144,7 +145,7 @@ pub(in crate::api) async fn home_get(
         unread_fut,
         service.list_in_progress(Some(6)),
         items.list_page(&wtr_filter),
-        items.count_unread(),
+        items_repo.count_unread(),
         repo.list_diary(crate::db::DiaryQuery {
             status: Some(ConsumptionStatus::Consumed),
             limit: 8,

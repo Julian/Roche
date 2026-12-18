@@ -63,7 +63,7 @@ use super::error::ApiError;
 use crate::{
     content::sanitize_and_harden_reader_html,
     db::{BoardItemView, CatalogEntry, CollectionGeneratorState, CollectionSummary, Feed, Item},
-    domain::{ConsumptionStatus, EntryKind},
+    domain::EntryKind,
     service::{AudioQueueResponse, InProgressRow, ItemDetail, RocheService},
 };
 
@@ -272,10 +272,10 @@ pub(in crate::api) fn sanitize_item_detail_for_web(detail: &mut ItemDetail) {
     sanitize_item_plain_fields(&mut detail.item, false);
 }
 
-pub(in crate::api) fn sanitize_board_item_plain_fields(
-    item: &mut BoardItemView,
-    sanitize_summary: bool,
-) {
+/// Populates sanitized `title_html` and strips inline HTML/LaTeX from plain-rendered board item
+/// metadata fields (`author`, `linked_feed_title`, and optionally `summary`) at the API boundary.
+pub(in crate::api) fn hydrate_board_item_for_web(item: &mut BoardItemView, sanitize_summary: bool) {
+    item.title_html = render_inline_math_html(&item.title);
     sanitize_opt_plain(&mut item.author);
     sanitize_opt_plain(&mut item.linked_feed_title);
     if sanitize_summary {
@@ -295,7 +295,7 @@ where
     if candidate_ids.is_empty() {
         return HashSet::new();
     }
-    service.items().reader_openable_ids(&candidate_ids).await.unwrap_or_default()
+    service.db().items().reader_openable_ids(&candidate_ids).await.unwrap_or_default()
 }
 
 /// Shared reader-view lookup resolving an entry's consumption status, ranking eligibility,
@@ -310,34 +310,38 @@ pub(super) struct EntryReaderRankInfo {
 
 pub(super) async fn resolve_entry_reader_rank_info(
     service: &RocheService,
-    entry_id: &str,
+    item: &Item,
     default_can_rank: bool,
 ) -> EntryReaderRankInfo {
-    match service.db().catalog().get_entry_detail(entry_id).await {
-        Ok(Some(ed)) => {
-            let is_consumed = ed.has_consumed_log
-                || ed.log_history.iter().any(|l| l.status == ConsumptionStatus::Consumed);
-            let rank_slug = if is_consumed {
-                service.catalog().rank_target_after_consumption(&ed.entry).await.ok().flatten()
-            } else {
-                None
-            };
-            let can_rank = rank_slug.is_some()
-                || ed.entry.kind.default_list_slug().is_some()
-                || ed.parents.iter().any(|p| p.kind == EntryKind::Collection);
-            let arxiv_id = ed.entry.identifier("arxiv").map(str::to_owned);
-            EntryReaderRankInfo {
-                is_consumed,
-                rank_slug,
-                can_rank,
-                release_year: ed.entry.release_year,
-                arxiv_id,
-            }
+    let is_consumed = item.is_finished;
+    let rank_fut = async {
+        if is_consumed {
+            service
+                .catalog()
+                .rank_target_for_kind_after_consumption(item.entry_kind)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
         }
+    };
+    let catalog_repo = service.db().catalog();
+    let (rank_slug, meta_res) =
+        tokio::join!(rank_fut, catalog_repo.get_entry_reader_meta(&item.id));
+    let has_default_list = item.entry_kind.default_list_slug().is_some();
+    match meta_res {
+        Ok(Some(meta)) => EntryReaderRankInfo {
+            is_consumed,
+            can_rank: rank_slug.is_some() || has_default_list || meta.has_parent_collection,
+            rank_slug,
+            release_year: meta.release_year,
+            arxiv_id: meta.arxiv_id,
+        },
         _ => EntryReaderRankInfo {
-            is_consumed: false,
-            rank_slug: None,
-            can_rank: default_can_rank,
+            is_consumed,
+            can_rank: rank_slug.is_some() || has_default_list || default_can_rank,
+            rank_slug,
             release_year: None,
             arxiv_id: None,
         },
