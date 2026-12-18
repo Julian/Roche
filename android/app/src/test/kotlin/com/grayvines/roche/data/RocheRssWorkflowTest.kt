@@ -105,9 +105,12 @@ class RocheRssWorkflowTest {
             database
                 .dao()
                 .upsertItem(database.dao().getItemById("item-5")!!.copy(contentHtml = null))
-            batchRepo.inbox.hydrateItemContentIfNeeded("item-5")
-            val hydrated = batchRepo.snapshot.first().entries.first { it.id == "item-5" }
+            val hydrated = requireNotNull(batchRepo.inbox.hydrateItemContentIfNeeded("item-5"))
             assertTrue(hydrated.contentHtml?.contains("<h2>Section 1</h2>") == true)
+            assertEquals(
+                hydrated.contentHtml,
+                batchRepo.inbox.loadInboxEntry("item-5")?.contentHtml,
+            )
 
             // 2. Structured HTML parser extracts Heading, CodeBlock, Blockquote, ListBlock, and
             // Paragraph (and strips nested <p> inside blockquote and li)

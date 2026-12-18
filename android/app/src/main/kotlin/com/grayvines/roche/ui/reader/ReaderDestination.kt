@@ -118,8 +118,10 @@ internal fun InboxEntry.mergeReaderContent(full: ReaderItemContent?): InboxEntry
     if (full == null) return this
     val mergedHtml = pickLongerReaderText(full.contentHtml, contentHtml)
     val mergedText = pickLongerReaderText(full.contentText, contentText)
-    return if (mergedHtml != contentHtml || mergedText != contentText) {
-        copy(contentHtml = mergedHtml, contentText = mergedText)
+    val mergedSummary = pickLongerReaderText(full.summary, summary)
+    val changed = mergedHtml != contentHtml || mergedText != contentText || mergedSummary != summary
+    return if (changed) {
+        copy(contentHtml = mergedHtml, contentText = mergedText, summary = mergedSummary)
     } else {
         this
     }

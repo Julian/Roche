@@ -46,6 +46,8 @@ internal class SyncTransactionContext(
     private var specsById: MutableMap<String, CollectionSpecEntity>? = null
     private val verifiedKnownIds = HashSet<String>()
     private val verifiedMissingIds = HashSet<String>()
+    private var nullUrlMatchKeyLoaded = false
+    private var nullUrlMatchKeyIdsByKey: Map<String, List<String>> = emptyMap()
 
     fun resolveHlc(rawHlc: String?, fallbackIso: String?): String =
         resolveOrSynthesizeHlc(rawHlc, fallbackIso, nowIso, serverNode, nowMs)
@@ -278,6 +280,65 @@ internal class SyncTransactionContext(
             }
         }
         return verifiedKnownIds
+    }
+
+    suspend fun addNullUrlMatchKeyEntries(
+        matchKeys: Set<String>,
+        out: MutableMap<String, EntryEntity>,
+    ) {
+        if (matchKeys.isEmpty()) return
+        if (!nullUrlMatchKeyLoaded) {
+            loadNullUrlMatchKeyIndex(matchKeys, out)
+        } else {
+            val candidateIds = collectCachedNullUrlMatchKeyIds(matchKeys, out)
+            if (candidateIds.isNotEmpty()) {
+                addCachedNullUrlMatchKeyEntries(candidateIds, matchKeys, out)
+            }
+        }
+    }
+
+    private suspend fun addCachedNullUrlMatchKeyEntries(
+        candidateIds: Set<String>,
+        matchKeys: Set<String>,
+        out: MutableMap<String, EntryEntity>,
+    ) {
+        for (chunk in candidateIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
+            for (entry in dao.getInboxStateEntriesByIds(chunk)) {
+                val key = entry.url?.let(::canonicalizeUrlMatchKey)
+                if (key != null && key in matchKeys) {
+                    out.putIfAbsent(entry.id, entry)
+                }
+            }
+        }
+    }
+
+    private suspend fun loadNullUrlMatchKeyIndex(
+        matchKeys: Set<String>,
+        out: MutableMap<String, EntryEntity>,
+    ) {
+        val rows = dao.getInboxStateEntriesWithNullUrlMatchKey()
+        val byKey = HashMap<String, ArrayList<String>>()
+        for (entry in rows) {
+            val key = entry.url?.let(::canonicalizeUrlMatchKey) ?: continue
+            byKey.getOrPut(key) { ArrayList() }.add(entry.id)
+            if (key in matchKeys) {
+                out.putIfAbsent(entry.id, entry)
+            }
+        }
+        nullUrlMatchKeyIdsByKey = if (byKey.isEmpty()) emptyMap() else byKey
+        nullUrlMatchKeyLoaded = true
+    }
+
+    private fun collectCachedNullUrlMatchKeyIds(
+        matchKeys: Set<String>,
+        out: Map<String, EntryEntity>,
+    ): Set<String> {
+        if (nullUrlMatchKeyIdsByKey.isEmpty()) return emptySet()
+        val candidateIds = LinkedHashSet<String>()
+        for (key in matchKeys) {
+            nullUrlMatchKeyIdsByKey[key]?.filterTo(candidateIds) { it !in out }
+        }
+        return candidateIds
     }
 
     private suspend fun ensureTombstonesLoaded():
@@ -568,6 +629,7 @@ internal suspend fun loadTargetedInboxEntriesByUrls(
     dao: RocheDao,
     canonUrls: Set<String>,
     extraEntryIds: Set<String> = emptySet(),
+    txCtx: SyncTransactionContext? = null,
 ): TargetedInboxUrlLookup {
     val nonEmptyUrls = canonUrls.filter { it.isNotEmpty() }
     val matchKeys = LinkedHashSet<String>(nonEmptyUrls.size)
@@ -584,7 +646,7 @@ internal suspend fun loadTargetedInboxEntriesByUrls(
             lookupIds.add(ident.entryId)
         }
     }
-    val entriesById = fetchTargetedInboxEntries(dao, lookupIds, matchKeys, unindexedUrls)
+    val entriesById = fetchTargetedInboxEntries(dao, lookupIds, matchKeys, unindexedUrls, txCtx)
     return TargetedInboxUrlLookup(entriesById, urlIdentOwnerByCanonUrl)
 }
 
@@ -593,10 +655,11 @@ private suspend fun fetchTargetedInboxEntries(
     lookupIds: Set<String>,
     matchKeys: Set<String>,
     unindexedUrls: Set<String>,
+    txCtx: SyncTransactionContext?,
 ): Map<String, EntryEntity> {
     val entriesById = LinkedHashMap<String, EntryEntity>()
     addInboxEntriesByIds(dao, lookupIds, entriesById)
-    addInboxEntriesByMatchKeys(dao, matchKeys, entriesById)
+    addInboxEntriesByMatchKeys(dao, matchKeys, entriesById, txCtx)
     addUnindexedInboxEntries(dao, unindexedUrls, entriesById)
     return entriesById
 }
@@ -617,6 +680,7 @@ private suspend fun addInboxEntriesByMatchKeys(
     dao: RocheDao,
     matchKeys: Set<String>,
     out: MutableMap<String, EntryEntity>,
+    txCtx: SyncTransactionContext?,
 ) {
     if (matchKeys.isEmpty()) return
     for (chunk in matchKeys.chunked(SYNC_BIND_CHUNK_SIZE)) {
@@ -624,10 +688,14 @@ private suspend fun addInboxEntriesByMatchKeys(
             out[entry.id] = entry
         }
     }
-    for (entry in dao.getInboxStateEntriesWithNullUrlMatchKey()) {
-        val key = entry.url?.let(::canonicalizeUrlMatchKey)
-        if (key != null && key in matchKeys) {
-            out.putIfAbsent(entry.id, entry)
+    if (txCtx != null) {
+        txCtx.addNullUrlMatchKeyEntries(matchKeys, out)
+    } else {
+        for (entry in dao.getInboxStateEntriesWithNullUrlMatchKey()) {
+            val key = entry.url?.let(::canonicalizeUrlMatchKey)
+            if (key != null && key in matchKeys) {
+                out.putIfAbsent(entry.id, entry)
+            }
         }
     }
 }

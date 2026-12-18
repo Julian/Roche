@@ -124,9 +124,14 @@ private fun EntrySourceLeadingCluster(
             unreadDotTestTag = unreadDotTestTag,
             showStarDot = showStarDot,
         )
+        val faviconCandidates =
+            remember(entry.feedThumbnailUrl, entry.feedSiteUrl, entry.feedUrl, entry.url) {
+                entry.faviconCandidates
+            }
+        val displayDomain = remember(entry.url) { entry.displayDomain }
         SiteFaviconBadge(
-            faviconCandidates = entry.faviconCandidates,
-            domain = entry.displayDomain,
+            faviconCandidates = faviconCandidates,
+            domain = displayDomain,
             title = cleanFeedTitle,
             size = faviconSize,
         )
@@ -268,10 +273,20 @@ internal fun PodcastArtworkBox(
     val overrideBitmap = safeOverrideUrl?.let {
         rememberEntryThumbnailBitmap(primaryKey = null, fallbackKey = it)
     }
+    val episodeFallbackUrl =
+        remember(
+            entry.thumbnailUrl,
+            entry.contentHtml,
+            entry.url,
+            entry.feedThumbnailUrl,
+            entry.entryKind,
+        ) {
+            resolvePodcastArtworkFallbackUrl(entry)
+        }
     val episodeBitmap =
         rememberEntryThumbnailBitmap(
             primaryKey = entry.thumbnailMediaId,
-            fallbackKey = resolvePodcastArtworkFallbackUrl(entry),
+            fallbackKey = episodeFallbackUrl,
         )
     val bitmap = overrideBitmap ?: episodeBitmap
     Box(
@@ -309,10 +324,12 @@ internal fun EntryLandscapeThumbnail(
 ) {
     val colors = LocalRocheColors.current
     val shape = if (cornerRadius > 0.dp) RoundedCornerShape(cornerRadius) else RectangleShape
+    val fallbackThumbnailUrl =
+        remember(entry.thumbnailUrl, entry.contentHtml, entry.url) { entry.effectiveThumbnailUrl }
     val bitmap =
         rememberEntryThumbnailBitmap(
             primaryKey = entry.thumbnailMediaId,
-            fallbackKey = entry.effectiveThumbnailUrl,
+            fallbackKey = fallbackThumbnailUrl,
         )
     val sizeModifier =
         if (height != null) {

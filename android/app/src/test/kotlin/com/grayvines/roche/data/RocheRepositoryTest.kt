@@ -231,7 +231,10 @@ class RocheRepositoryTest {
             assertEquals(1, byAuthor.size)
             assertEquals("item-3", byAuthor.first().id)
 
-            val byBody = entries.filter { matchesSearchQuery(it, "lpddr5x") }
+            val byBody =
+                repository.inbox.searchWorkspace("lpddr5x").entries.filter {
+                    matchesSearchQuery(it, "lpddr5x")
+                }
             assertEquals(1, byBody.size)
             assertEquals("item-1", byBody.first().id)
         }
@@ -616,8 +619,12 @@ class RocheRepositoryTest {
 
             val hydrated = cachedRepo.snapshot.first().entries.first { it.id == "item-5" }
             assertTrue(hydrated.isCachedOffline)
-            assertEquals("<p>Hydrated full paper HTML</p>", hydrated.contentHtml)
+            assertNull(hydrated.contentHtml)
             assertEquals("thumb-item-5", hydrated.thumbnailMediaId)
+            assertEquals(
+                "<p>Hydrated full paper HTML</p>",
+                database.dao().getItemById("item-5")?.contentHtml,
+            )
 
             val cachedPdf = File(File(File(cacheDir, "items"), "item-5"), "pdf-item-5")
             val cachedThumb = File(File(File(cacheDir, "items"), "item-5"), "thumb-item-5")
@@ -632,9 +639,13 @@ class RocheRepositoryTest {
             // response omits them
             cachedRepo.sync.syncWithServer().throwIfFailure()
             val afterSync = cachedRepo.snapshot.first().entries.first { it.id == "item-5" }
-            assertEquals("<p>Hydrated full paper HTML</p>", afterSync.contentHtml)
+            assertNull(afterSync.contentHtml)
             assertEquals("thumb-item-5", afterSync.thumbnailMediaId)
             assertTrue(afterSync.isCachedOffline)
+            assertEquals(
+                "<p>Hydrated full paper HTML</p>",
+                database.dao().getItemById("item-5")?.contentHtml,
+            )
 
             val disabled = cachedRepo.inbox.toggleOfflineCache("item-5")
             assertFalse(disabled)
@@ -1084,8 +1095,12 @@ class RocheRepositoryTest {
 
             val listSnapshot = repository.prewarm()
             val listEntry = listSnapshot.entries.single { it.id == "item-deep" }
-            assertEquals(LIST_PREVIEW_TEXT_CHARS, listEntry.contentText?.length)
-            assertEquals(LIST_PREVIEW_HTML_CHARS, listEntry.contentHtml?.length)
+            assertNull(listEntry.contentText)
+            assertNull(listEntry.contentHtml)
+
+            val previewRow = database.dao().getPreviewItemsByIds(listOf("item-deep")).single()
+            assertEquals(LIST_PREVIEW_TEXT_CHARS, previewRow.contentText?.length)
+            assertEquals(LIST_PREVIEW_HTML_CHARS, previewRow.contentHtml?.length)
 
             val fullEntity = database.dao().getItemById("item-deep")
             assertEquals(deepBody.length, fullEntity?.contentText?.length)

@@ -366,7 +366,7 @@ internal constructor(
             entryId = entryId,
             pickLongerReaderText(content.contentHtml, base?.contentHtml),
             pickLongerReaderText(content.contentText, base?.contentText),
-            base?.summary,
+            pickLongerReaderText(content.summary, base?.summary),
         )
     }
 

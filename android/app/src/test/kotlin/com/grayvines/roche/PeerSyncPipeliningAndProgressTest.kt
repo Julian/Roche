@@ -1,7 +1,6 @@
 package com.grayvines.roche
 
 import com.grayvines.roche.core.HlcTimestamp
-import com.grayvines.roche.data.MULTI_PAGE_PULL_EMIT_INTERVAL_MS
 import com.grayvines.roche.data.SyncFallbackOutcome
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.local.FeedRow
@@ -1075,17 +1074,12 @@ class PeerSyncPipeliningAndProgressTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `throttleDuringMultiPagePull emits cold start throttles mid-pull and flushes immediately on end`() =
+    fun `throttleDuringMultiPagePull emits cold start suppresses mid-pull rebuilds and flushes on end`() =
         runTest {
             val upstream = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 16)
             val emitted = ArrayList<String>()
             val collectJob = launch {
-                upstream
-                    .throttleDuringMultiPagePull(
-                        intervalMs = MULTI_PAGE_PULL_EMIT_INTERVAL_MS,
-                        clockMs = { testScheduler.currentTime },
-                    )
-                    .collect { value -> emitted.add(value) }
+                upstream.throttleDuringMultiPagePull().collect { value -> emitted.add(value) }
             }
             runCurrent()
 
@@ -1094,29 +1088,32 @@ class PeerSyncPipeliningAndProgressTest {
             runCurrent()
             assertEquals(listOf("snap-0"), emitted)
 
-            // Burst updates within interval are coalesced
+            // Burst updates during an active multi-page pull are suppressed without periodic
+            // full snapshot rebuilds, even after multiple seconds elapse.
             advanceTimeBy(300L)
             upstream.emit("snap-1" to true)
-            advanceTimeBy(400L)
+            advanceTimeBy(2_000L)
             upstream.emit("snap-2" to true)
+            advanceTimeBy(10_000L)
+            upstream.emit("snap-3" to true)
             runCurrent()
             assertEquals(listOf("snap-0"), emitted)
 
-            // Once interval elapses, latest coalesced value flushes automatically
-            advanceTimeBy(800L)
-            runCurrent()
-            assertEquals(listOf("snap-0", "snap-2"), emitted)
-
-            // Another mid-pull update is queued, then flushed immediately when multi-page ends
-            advanceTimeBy(200L)
-            upstream.emit("snap-3" to true)
-            runCurrent()
-            assertEquals(listOf("snap-0", "snap-2"), emitted)
-
-            advanceTimeBy(100L)
+            // Transitioning out of multi-page pull immediately flushes the latest snapshot.
             upstream.emit("snap-4" to false)
             runCurrent()
-            assertEquals(listOf("snap-0", "snap-2", "snap-4"), emitted)
+            assertEquals(listOf("snap-0", "snap-4"), emitted)
+
+            // Subsequent non-pull emissions pass through immediately; a new pull suppresses again.
+            upstream.emit("snap-5" to false)
+            upstream.emit("snap-6" to true)
+            advanceTimeBy(5_000L)
+            runCurrent()
+            assertEquals(listOf("snap-0", "snap-4", "snap-5"), emitted)
+
+            upstream.emit("snap-7" to false)
+            runCurrent()
+            assertEquals(listOf("snap-0", "snap-4", "snap-5", "snap-7"), emitted)
 
             collectJob.cancel()
         }

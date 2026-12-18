@@ -203,6 +203,7 @@ internal fun resolveMergedSearchResults(
         when {
             deepMatch != null ->
                 entry.copy(
+                    summary = deepMatch.summary ?: entry.summary,
                     contentText = deepMatch.contentText ?: entry.contentText,
                     contentHtml = deepMatch.contentHtml ?: entry.contentHtml,
                 )

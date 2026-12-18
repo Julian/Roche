@@ -8,6 +8,8 @@ import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.RawInboxPreviewRow
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -15,26 +17,45 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
 private const val DEFAULT_SAVED_LINK_TITLE = "Saved Link"
+private const val EMPTY_METADATA_JSON = "{}"
 private const val STATUS_ARCHIVED = "archived"
 private const val STATUS_UNREAD = "unread"
 private const val INBOX_STATE_DISMISSED = "dismissed"
 private const val INBOX_STATE_NONE = "none"
+private const val INBOX_STATE_DELETED = "deleted"
 private const val SINGLE_QUOTED_ARRAY_MIN_LEN = 4
 private const val SINGLE_ITEM_START_INDEX = 2
 private const val SINGLE_ITEM_END_OFFSET = 2
+private const val HASH_LOAD_FACTOR_NUMERATOR = 4
+private const val HASH_LOAD_FACTOR_DENOMINATOR = 3
+private const val MAX_AUTHOR_INTERN_POOL_SIZE = 4_096
 
 private val SYSTEM_EXCLUDED_FEED_IDS: Set<String> =
     setOf(STARRED_COLLECTION_ID, UP_NEXT_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID)
 
+private val CANONICAL_CONTENT_TYPES: Map<String, String> =
+    (ContentType.entries.map { it.wireValue } + listOf("paper", "podcast")).associateWith { it }
+
+private val CANONICAL_INBOX_STATES: Map<String, String> =
+    listOf(STATUS_UNREAD, INBOX_STATE_DISMISSED, INBOX_STATE_NONE, INBOX_STATE_DELETED)
+        .associateWith { it }
+
+private val CANONICAL_ENTRY_KINDS: Map<String, String> =
+    EntryKind.entries.associate { it.wireValue to it.wireValue }
+
+private class FeedSourceIndex(
+    val bestSource: Map<String, FeedEntryLinkRow>,
+    val bestFeedIdSource: Map<String, FeedEntryLinkRow>,
+    val feedShowsInInboxIds: Set<String>,
+)
+
 private class FeedMembershipIndex(
-    val bestFeedSourceByEntryId: Map<String, FeedEntryLinkRow>,
-    val bestFeedIdSourceByEntryId: Map<String, FeedEntryLinkRow>,
-    val bestLegacyFeedByEntryId: Map<String, FeedEntryLinkRow>,
+    val primaryFeedByEntryId: Map<String, FeedRow>,
+    val feedIdOverridesByEntryId: Map<String, String?>,
     val feedShowsInInboxIds: Set<String>,
 )
 
 private class BulkPreviewLookups(
-    val feedsById: Map<String, FeedRow>,
     val feedIndex: FeedMembershipIndex,
     val starredIds: Set<String>,
     val wantIds: Set<String>,
@@ -50,60 +71,130 @@ internal suspend fun loadBulkPreviewItems(
     dao: RocheDao,
     feeds: List<FeedRow>,
 ): List<InboxItemRow> {
+    // Load compact membership/flag indexes FIRST so intermediate link lists become GC-eligible
+    // before the bulk raw preview rows are materialized from SQLite.
+    val lookups = loadBulkPreviewLookups(dao, feeds)
     val rawRows = dao.getAllLiveRawPreviewRows()
     if (rawRows.isEmpty()) return emptyList()
+    return convertRawRowsToPreviewItems(rawRows, lookups)
+}
 
-    val feedsById = HashMap<String, FeedRow>(feeds.size)
+private suspend fun loadBulkPreviewLookups(
+    dao: RocheDao,
+    feeds: List<FeedRow>,
+): BulkPreviewLookups {
+    val feedsById = HashMap<String, FeedRow>(hashCollectionCapacity(feeds.size))
     for (feed in feeds) {
         feedsById[feed.id] = feed
     }
-    val feedIndex =
-        buildFeedMembershipIndex(
-            feedSourceLinks = dao.getAllFeedSourceMemberships(),
-            legacyLinks = dao.getAllNonFeedSourceFeedLinks(),
-            feedsById = feedsById,
-        )
-    val lookups =
-        BulkPreviewLookups(
-            feedsById = feedsById,
-            feedIndex = feedIndex,
-            starredIds = dao.getAllStarredEntryIds().toHashSet(),
-            wantIds = dao.getAllWantEntryIds().toHashSet(),
-            consumedIds = dao.getAllConsumedEntryIds().toHashSet(),
-            hackerNewsByEntryId = loadHackerNewsMap(dao),
-        )
+    return BulkPreviewLookups(
+        feedIndex = buildFeedMembershipIndex(dao, feedsById),
+        starredIds = dao.getAllStarredEntryIds().toHashSet(),
+        wantIds = dao.getAllWantEntryIds().toHashSet(),
+        consumedIds = dao.getAllConsumedEntryIds().toHashSet(),
+        hackerNewsByEntryId = loadHackerNewsMap(dao),
+    )
+}
 
+private fun convertRawRowsToPreviewItems(
+    rawRows: List<RawInboxPreviewRow>,
+    lookups: BulkPreviewLookups,
+): ArrayList<InboxItemRow> {
+    val authorPool = HashMap<String, String>()
     val result = ArrayList<InboxItemRow>(rawRows.size)
-    for (raw in rawRows) {
-        result.add(assemblePreviewRow(raw, lookups))
+    val typedRows = rawRows
+    if (rawRows is ArrayList<*>) {
+        // Drain from the tail in O(1) so processed RawInboxPreviewRow wrappers become GC-eligible
+        // while InboxItemRow instances are allocated.
+        for (i in typedRows.lastIndex downTo 0) {
+            val raw = typedRows[i]
+            rawRows.removeAt(i)
+            result.add(assemblePreviewRow(raw, lookups, authorPool))
+        }
+    } else {
+        for (raw in rawRows) {
+            result.add(assemblePreviewRow(raw, lookups, authorPool))
+        }
     }
-    result.sortWith(compareByDescending<InboxItemRow> { it.publishedAt ?: it.createdAt })
+    result.sortWith(
+        compareByDescending<InboxItemRow> { it.publishedAt ?: it.createdAt }
+            .thenByDescending { it.id }
+    )
     return result
 }
 
 private suspend fun loadHackerNewsMap(dao: RocheDao): Map<String, String> {
     val rows = dao.getAllHackerNewsIds()
     if (rows.isEmpty()) return emptyMap()
-    val map = HashMap<String, String>(rows.size)
+    val map = HashMap<String, String>(hashCollectionCapacity(rows.size))
     for (row in rows) {
         map[row.entryId] = row.hackerNewsId
     }
     return map
 }
 
-private fun buildFeedMembershipIndex(
-    feedSourceLinks: List<FeedEntryLinkRow>,
-    legacyLinks: List<FeedEntryLinkRow>,
+private suspend fun buildFeedMembershipIndex(
+    dao: RocheDao,
     feedsById: Map<String, FeedRow>,
 ): FeedMembershipIndex {
+    val sourceIndex = loadFeedSourceIndex(dao, feedsById)
+    val bestLegacy = indexEarliestFeedLinks(dao.getAllNonFeedSourceFeedLinks())
+    val primaryFeedByEntryId =
+        HashMap<String, FeedRow>(hashCollectionCapacity(sourceIndex.bestSource.size))
+    var feedIdOverrides: HashMap<String, String?>? = null
+    for ((entryId, sourceLink) in sourceIndex.bestSource) {
+        val feed = feedsById[sourceLink.collectionId]
+        if (feed != null) {
+            primaryFeedByEntryId[entryId] = feed
+        }
+        val resolvedFeedId =
+            resolveCanonicalFeedId(
+                sourceLink = sourceIndex.bestFeedIdSource[entryId],
+                legacyLink = bestLegacy[entryId],
+                feedsById = feedsById,
+            )
+        if (resolvedFeedId != feed?.id) {
+            val overrides =
+                feedIdOverrides ?: HashMap<String, String?>().also { feedIdOverrides = it }
+            overrides[entryId] = resolvedFeedId
+        }
+    }
+    for ((entryId, legacyLink) in bestLegacy) {
+        if (entryId !in sourceIndex.bestSource) {
+            val overrides =
+                feedIdOverrides ?: HashMap<String, String?>().also { feedIdOverrides = it }
+            overrides[entryId] = feedsById[legacyLink.collectionId]?.id ?: legacyLink.collectionId
+        }
+    }
+    return FeedMembershipIndex(
+        primaryFeedByEntryId = primaryFeedByEntryId,
+        feedIdOverridesByEntryId = feedIdOverrides ?: emptyMap(),
+        feedShowsInInboxIds = sourceIndex.feedShowsInInboxIds,
+    )
+}
+
+private suspend fun loadFeedSourceIndex(
+    dao: RocheDao,
+    feedsById: Map<String, FeedRow>,
+): FeedSourceIndex {
+    val feedSourceLinks = dao.getAllFeedSourceMemberships()
+    if (feedSourceLinks.isEmpty()) {
+        return FeedSourceIndex(emptyMap(), emptyMap(), emptySet())
+    }
     val bestSource = indexEarliestFeedLinks(feedSourceLinks)
+    val hasShownFeeds = feedsById.values.any { it.showInInbox }
+    val showsInInbox =
+        if (hasShownFeeds) {
+            HashSet<String>(hashCollectionCapacity(bestSource.size))
+        } else {
+            null
+        }
     var sawExcludedSystemFeed = false
-    val showsInInbox = HashSet<String>()
     for (link in feedSourceLinks) {
         if (link.collectionId in SYSTEM_EXCLUDED_FEED_IDS) {
             sawExcludedSystemFeed = true
         }
-        if (feedsById[link.collectionId]?.showInInbox == true) {
+        if (showsInInbox != null && feedsById[link.collectionId]?.showInInbox == true) {
             showsInInbox.add(link.entryId)
         }
     }
@@ -116,11 +207,10 @@ private fun buildFeedMembershipIndex(
         } else {
             bestSource
         }
-    return FeedMembershipIndex(
-        bestFeedSourceByEntryId = bestSource,
-        bestFeedIdSourceByEntryId = bestFeedIdSource,
-        bestLegacyFeedByEntryId = indexEarliestFeedLinks(legacyLinks),
-        feedShowsInInboxIds = showsInInbox,
+    return FeedSourceIndex(
+        bestSource = bestSource,
+        bestFeedIdSource = bestFeedIdSource,
+        feedShowsInInboxIds = showsInInbox ?: emptySet(),
     )
 }
 
@@ -129,7 +219,7 @@ private fun indexEarliestFeedLinks(
     excludedCollectionIds: Set<String> = emptySet(),
 ): Map<String, FeedEntryLinkRow> {
     if (links.isEmpty()) return emptyMap()
-    val earliest = HashMap<String, FeedEntryLinkRow>(links.size)
+    val earliest = HashMap<String, FeedEntryLinkRow>(hashCollectionCapacity(links.size))
     for (link in links) {
         if (link.collectionId !in excludedCollectionIds) {
             val prev = earliest[link.entryId]
@@ -146,24 +236,35 @@ private fun isEarlierFeedLink(candidate: FeedEntryLinkRow, current: FeedEntryLin
     return if (cmp != 0) cmp < 0 else candidate.collectionId < current.collectionId
 }
 
-private fun resolveFeedId(entryId: String, index: FeedMembershipIndex): String? {
-    val sourceLink = index.bestFeedIdSourceByEntryId[entryId]
-    val legacyLink = index.bestLegacyFeedByEntryId[entryId]
-    return when {
-        sourceLink == null -> legacyLink?.collectionId
-        legacyLink == null -> sourceLink.collectionId
-        isEarlierFeedLink(legacyLink, sourceLink) -> legacyLink.collectionId
-        else -> sourceLink.collectionId
-    }
+private fun resolveCanonicalFeedId(
+    sourceLink: FeedEntryLinkRow?,
+    legacyLink: FeedEntryLinkRow?,
+    feedsById: Map<String, FeedRow>,
+): String? {
+    val rawId =
+        when {
+            sourceLink == null -> legacyLink?.collectionId
+            legacyLink == null -> sourceLink.collectionId
+            isEarlierFeedLink(legacyLink, sourceLink) -> legacyLink.collectionId
+            else -> sourceLink.collectionId
+        } ?: return null
+    return feedsById[rawId]?.id ?: rawId
 }
 
 private fun assemblePreviewRow(
     raw: RawInboxPreviewRow,
     lookups: BulkPreviewLookups,
+    authorPool: HashMap<String, String>,
 ): InboxItemRow {
-    val sourceLink = lookups.feedIndex.bestFeedSourceByEntryId[raw.id]
-    val feed = sourceLink?.let { lookups.feedsById[it.collectionId] }
-    val feedId = resolveFeedId(raw.id, lookups.feedIndex)
+    val feedIndex = lookups.feedIndex
+    val feed = feedIndex.primaryFeedByEntryId[raw.id]
+    val overrides = feedIndex.feedIdOverridesByEntryId
+    val feedId =
+        if (overrides.isNotEmpty() && raw.id in overrides) {
+            overrides[raw.id]
+        } else {
+            feed?.id
+        }
     val feedTitle =
         feed?.title ?: raw.fallbackFeedTitle?.takeIf { it.isNotEmpty() } ?: DEFAULT_SAVED_LINK_TITLE
     val status = resolvePreviewStatus(raw, lookups.wantIds)
@@ -173,11 +274,11 @@ private fun assemblePreviewRow(
         feedTitle = feedTitle,
         title = raw.title,
         url = raw.url,
-        author = formatCreatorsAuthorFast(raw.creatorsJson),
+        author = internAuthor(formatCreatorsAuthorFast(raw.creatorsJson), authorPool),
         summary = raw.summary,
         contentText = raw.contentText,
         contentHtml = raw.contentHtml,
-        contentType = raw.contentType,
+        contentType = CANONICAL_CONTENT_TYPES[raw.contentType] ?: raw.contentType,
         status = status,
         isFavorite = raw.id in lookups.starredIds,
         isCachedOffline = raw.isCachedOffline,
@@ -192,17 +293,37 @@ private fun assemblePreviewRow(
         interactionUpdatedAt = raw.interactionUpdatedAt,
         audioUrl = raw.audioUrl,
         videoUrl = raw.videoUrl,
-        inboxState = raw.inboxState,
-        entryKind = raw.entryKind,
+        inboxState = CANONICAL_INBOX_STATES[raw.inboxState] ?: raw.inboxState,
+        entryKind = CANONICAL_ENTRY_KINDS[raw.entryKind] ?: raw.entryKind,
         isFinished = raw.id in lookups.consumedIds,
-        metadataJson = raw.metadataJson,
+        metadataJson =
+            if (raw.metadataJson == EMPTY_METADATA_JSON) EMPTY_METADATA_JSON else raw.metadataJson,
         hackerNewsId = lookups.hackerNewsByEntryId[raw.id],
         releaseYear = raw.releaseYear,
         feedThumbnailUrl = feed?.thumbnailUrl?.takeIf { it.isNotEmpty() },
         feedSiteUrl = feed?.siteUrl?.takeIf { it.isNotEmpty() },
-        feedShowsInInbox = raw.id in lookups.feedIndex.feedShowsInInboxIds,
+        feedShowsInInbox = raw.id in feedIndex.feedShowsInInboxIds,
     )
 }
+
+private fun internAuthor(raw: String?, pool: HashMap<String, String>): String? {
+    if (raw == null) return null
+    return pool[raw]
+        ?: raw.also {
+            if (pool.size < MAX_AUTHOR_INTERN_POOL_SIZE) {
+                pool[it] = it
+            }
+        }
+}
+
+internal fun hashCollectionCapacity(expectedSize: Int): Int =
+    if (expectedSize <= 0) {
+        0
+    } else {
+        (expectedSize.toLong() * HASH_LOAD_FACTOR_NUMERATOR / HASH_LOAD_FACTOR_DENOMINATOR + 1L)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+    }
 
 private fun resolvePreviewStatus(raw: RawInboxPreviewRow, wantIds: Set<String>): String {
     val isReadOutsideWant =

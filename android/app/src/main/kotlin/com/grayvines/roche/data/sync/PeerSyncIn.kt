@@ -310,7 +310,13 @@ private class TombstoneBatchCache(
             feedUrlsByColId[src.collectionId] = canonicalizeSyncUrl(src.feedUrl)
         }
         val (detIds, canonItems) = collectIncomingItemTombstoneTargets(incomingTombstones)
-        val lookup = loadTargetedInboxEntriesByUrls(dao, canonItems, extraEntryIds = detIds)
+        val lookup =
+            loadTargetedInboxEntriesByUrls(
+                dao = dao,
+                canonUrls = canonItems,
+                extraEntryIds = detIds,
+                txCtx = txCtx,
+            )
         urlIdentOwnerByCanonUrl.putAll(lookup.urlIdentOwnerByCanonUrl)
         for (entry in lookup.entriesById.values) {
             if (entry.mergedIntoId.isNullOrBlank()) {

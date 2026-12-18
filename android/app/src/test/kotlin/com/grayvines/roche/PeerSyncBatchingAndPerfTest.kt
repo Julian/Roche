@@ -43,6 +43,7 @@ import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.SyncEntityKind
 import com.grayvines.roche.data.sync.SyncRoundCallResult
+import com.grayvines.roche.data.sync.SyncTransactionContext
 import com.grayvines.roche.data.sync.buildRetriedTrackedRequest
 import com.grayvines.roche.data.sync.buildSinglePeerSyncResult
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
@@ -599,6 +600,47 @@ class PeerSyncBatchingAndPerfTest {
                     variantLookup.urlIdentOwnerByCanonUrl[
                             canonicalizeSyncUrl("https://example.com/aliased-link")],
                 )
+
+                // Reusing a SyncTransactionContext scans NULL-urlMatchKey entries at most once
+                // across repeated targeted URL lookups in the same sync page transaction.
+                var nullMatchKeyScans = 0
+                val countingDao =
+                    object : RocheDao by dao {
+                        override suspend fun getInboxStateEntriesWithNullUrlMatchKey():
+                            List<EntryEntity> {
+                            nullMatchKeyScans += 1
+                            return dao.getInboxStateEntriesWithNullUrlMatchKey()
+                        }
+                    }
+                val txCtx =
+                    SyncTransactionContext(
+                        dao = countingDao,
+                        serverNode = TEST_SERVER_ID,
+                        localPeerId = TEST_PEER_ID,
+                        nowIso = TEST_NOW_ISO,
+                        nowMs = 1_795_000_000_000L,
+                    )
+                val firstTxLookup =
+                    loadTargetedInboxEntriesByUrls(
+                        dao = countingDao,
+                        canonUrls =
+                            setOf(canonicalizeSyncUrl("https://example.com/null-match-key")),
+                        txCtx = txCtx,
+                    )
+                val secondTxLookup =
+                    loadTargetedInboxEntriesByUrls(
+                        dao = countingDao,
+                        canonUrls =
+                            setOf(
+                                canonicalizeSyncUrl(
+                                    "http://www.example.com/null-match-key/?utm_source=feed"
+                                )
+                            ),
+                        txCtx = txCtx,
+                    )
+                assertTrue("null-key-entry" in firstTxLookup.entriesById)
+                assertTrue("null-key-entry" in secondTxLookup.entriesById)
+                assertEquals(1, nullMatchKeyScans)
 
                 reconcilePeerSyncResponse(
                     dao = dao,

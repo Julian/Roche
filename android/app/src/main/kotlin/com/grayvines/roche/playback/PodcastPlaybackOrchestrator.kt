@@ -220,10 +220,13 @@ class PodcastPlaybackOrchestrator(
                         fallbackSmartRewind = settingsPair.first,
                         fallbackSkipSilence = settingsPair.second,
                     )
-                    val latestEntries = repository.latestSnapshot?.entries ?: entries
-                    currentEntryId
-                        ?.let { id -> latestEntries.firstOrNull { it.id == id } }
-                        ?.let(playerController::refreshChaptersFromEntry)
+                    if (currentEntryId != null) {
+                        val latestEntries = repository.latestSnapshot?.entries ?: entries
+                        val activeEntry =
+                            repository.inbox.loadInboxEntry(currentEntryId)
+                                ?: latestEntries.firstOrNull { it.id == currentEntryId }
+                        activeEntry?.let(playerController::refreshChaptersFromEntry)
+                    }
                 }
         }
     }

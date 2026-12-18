@@ -784,14 +784,9 @@ class MainViewModelTest {
                 assertEquals(1, loadedState.visibleEntries.size)
                 val listEntry = loadedState.visibleEntries.single()
                 assertEquals("Persisted Oversized Entry", listEntry.title)
-                assertEquals(
-                    com.grayvines.roche.data.local.LIST_PREVIEW_HTML_CHARS,
-                    listEntry.contentHtml?.length,
-                )
-                assertEquals(
-                    com.grayvines.roche.data.local.LIST_PREVIEW_TEXT_CHARS,
-                    listEntry.contentText?.length,
-                )
+                assertNull(listEntry.contentHtml)
+                assertNull(listEntry.contentText)
+                assertEquals("1m", listEntry.readEstimateLabel)
 
                 coldViewModel.dispatch(MainAction.OpenReader("item-large"))
                 val readerState =
@@ -803,6 +798,7 @@ class MainViewModelTest {
                     oversizedHtml.length,
                     readerState.activeReaderEntry?.contentHtml?.length,
                 )
+                assertEquals(90_000, readerState.activeReaderEntry?.contentText?.length)
 
                 coldViewModel.dispatch(MainAction.CloseReader)
                 val closedState =
