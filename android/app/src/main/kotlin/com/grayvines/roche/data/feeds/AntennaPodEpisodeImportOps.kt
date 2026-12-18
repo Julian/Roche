@@ -8,7 +8,6 @@ import com.grayvines.roche.core.SCHEME_FEED_GUID
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_CONSUMPTION_LOG
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
-import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.collectionEntryNaturalKey
@@ -60,17 +59,16 @@ private const val INBOX_STATE_UNREAD = "unread"
 private const val INBOX_STATE_NONE = "none"
 private const val PROGRESS_EPSILON = 1e-6
 
-internal data class ExistingEpisodeSnapshot(
+private data class ExistingEpisodeSnapshot(
     val entry: EntryEntity,
     val content: EntryContentEntity?,
     val state: EntryStateEntity?,
     val isConsumed: Boolean,
     val linkedToFeed: Boolean,
     val hasChapters: Boolean,
-    val inAudioQueue: Boolean,
 )
 
-internal data class MonotonicEpisodeState(
+private data class MonotonicEpisodeState(
     val inboxState: String,
     val readAt: String?,
     val progress: Double,
@@ -133,7 +131,7 @@ internal class FeedMediaUrlIndex(private val dao: RocheDao) {
 
 internal fun epochMsToUtcIso(ms: Long): String = formatUtcMillisIso(Instant.ofEpochMilli(ms))
 
-internal fun isPlayableMappedEpisode(ep: FfiAntennaPodMappedEpisode): Boolean =
+private fun isPlayableMappedEpisode(ep: FfiAntennaPodMappedEpisode): Boolean =
     !ep.audioUrl.isNullOrBlank() || !ep.videoUrl.isNullOrBlank()
 
 internal fun hasConflictingFeedGuid(
@@ -150,7 +148,7 @@ internal fun hasConflictingFeedGuid(
     }
 }
 
-internal suspend fun entryHasConflictingFeedGuidInDao(
+private suspend fun entryHasConflictingFeedGuidInDao(
     dao: RocheDao,
     entryId: String,
     rocheFeedId: String,
@@ -163,7 +161,7 @@ internal suspend fun entryHasConflictingFeedGuidInDao(
     return hasConflictingFeedGuid(existingGuids, rocheFeedId, incomingFeedGuid)
 }
 
-internal suspend fun findExistingEpisodeIdInDao(
+private suspend fun findExistingEpisodeIdInDao(
     dao: RocheDao,
     rocheFeedId: String,
     feedUrl: String,
@@ -228,11 +226,10 @@ private suspend fun findNonConflictingByMediaInDao(
     }
 }
 
-internal suspend fun chooseNewEpisodeIdInDao(
+private suspend fun chooseNewEpisodeIdInDao(
     dao: RocheDao,
     feedUrl: String,
     mapped: FfiAntennaPodMappedEpisode,
-    reservedIds: Set<String>? = null,
 ): String {
     val candidates = buildList {
         if (!mapped.hasSharedUrl) {
@@ -241,15 +238,14 @@ internal suspend fun chooseNewEpisodeIdInDao(
         mapped.guid?.let { add(deterministicFeedGuidItemId(feedUrl, it)) }
     }
     for (cand in candidates) {
-        val reserved = reservedIds != null && cand in reservedIds
-        if (!reserved && dao.getEntryById(cand) == null) {
+        if (dao.getEntryById(cand) == null) {
             return cand
         }
     }
     return UUID.randomUUID().toString()
 }
 
-internal suspend fun loadExistingEpisodeSnapshot(
+private suspend fun loadExistingEpisodeSnapshot(
     dao: RocheDao,
     entryId: String,
     rocheFeedId: String,
@@ -260,7 +256,6 @@ internal suspend fun loadExistingEpisodeSnapshot(
     val isConsumed = dao.hasConsumedLogForEntry(entryId)
     val linkedToFeed = dao.hasCollectionMembership(rocheFeedId, entryId) > 0
     val hasChapters = parseMetadataJsonChapters(entry.metadataJson).isNotEmpty()
-    val inAudioQueue = dao.hasCollectionMembership(UP_NEXT_COLLECTION_ID, entryId) > 0
     return ExistingEpisodeSnapshot(
         entry = entry,
         content = content,
@@ -268,14 +263,13 @@ internal suspend fun loadExistingEpisodeSnapshot(
         isConsumed = isConsumed,
         linkedToFeed = linkedToFeed,
         hasChapters = hasChapters,
-        inAudioQueue = inAudioQueue,
     )
 }
 
 internal fun needsTextBackfill(existing: String?, incoming: String?): Boolean =
     existing.isNullOrBlank() && !incoming.isNullOrBlank()
 
-internal fun computeMonotonicEpisodeState(
+private fun computeMonotonicEpisodeState(
     snap: ExistingEpisodeSnapshot,
     mapped: FfiAntennaPodMappedEpisode,
     nowIso: String,
@@ -337,7 +331,7 @@ private fun hasEpisodeStateChanged(
     return inboxOrReadChanged || progressOrInterChanged
 }
 
-internal fun backfillEpisodeMetadataJson(
+private fun backfillEpisodeMetadataJson(
     existingMetadataJson: String,
     mapped: FfiAntennaPodMappedEpisode,
 ): String? {
@@ -360,7 +354,7 @@ internal fun backfillEpisodeMetadataJson(
     return podcastBackfillMetadataJson(existingMetadataJson, patch, replaceVideoUrl = false)
 }
 
-internal fun contentBackfillChanges(
+private fun contentBackfillChanges(
     existing: EntryContentEntity?,
     mapped: FfiAntennaPodMappedEpisode,
 ): Boolean {
@@ -371,7 +365,7 @@ internal fun contentBackfillChanges(
         needsTextBackfill(existing?.duration, mappedDur)
 }
 
-internal fun entryFieldsNeedBackfill(
+private fun entryFieldsNeedBackfill(
     entry: EntryEntity,
     mapped: FfiAntennaPodMappedEpisode,
 ): Boolean =
@@ -615,7 +609,7 @@ private suspend fun insertNewEpisodeInTx(
     nodeId: String,
     acc: AntennaPodReportAccumulator,
 ): String {
-    val entryId = chooseNewEpisodeIdInDao(dao, feedUrl, mapped, reservedIds = null)
+    val entryId = chooseNewEpisodeIdInDao(dao, feedUrl, mapped)
     val markDirty = isSyncableItemUrl(mapped.url)
     if (markDirty) {
         clearNewEpisodeTombstonesInTx(

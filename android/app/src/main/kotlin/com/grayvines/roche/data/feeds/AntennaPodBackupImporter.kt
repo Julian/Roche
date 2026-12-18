@@ -109,36 +109,24 @@ private data class ExistingFeedPair(
     val entry: EntryEntity,
 )
 
+private class DryRunRollbackException(val report: AntennaPodImportReport) :
+    RuntimeException("Dry-run rollback") {
+    override fun fillInStackTrace(): Throwable = this
+}
+
 internal suspend fun previewAntennaPodBackup(
     database: RocheDatabase,
     backupFile: File,
     nowMs: Long = System.currentTimeMillis(),
-): AntennaPodImportReport {
-    val prepared =
-        withContext(Dispatchers.IO) {
-            readAndPrepareAntennaPodBackup(backupFile, importNowMs = nowMs)
-        }
-    val dao = database.dao()
-    val nowIso = epochMsToUtcIso(nowMs)
-    val acc =
-        AntennaPodReportAccumulator(
+): AntennaPodImportReport =
+    executeAntennaPodImport(
+            database = database,
+            backupFile = backupFile,
+            nodeId = DEFAULT_LOCAL_HLC_NODE,
+            nowMs = nowMs,
             dryRun = true,
-            feedsSkipped = prepared.feedsSkipped,
-            episodesSkipped = prepared.episodesSkipped,
-            initialWarnings = prepared.warnings,
         )
-    val overlay = PreviewBatchOverlay()
-    val feedMap = previewFeeds(dao, prepared.feeds, acc)
-    val epMap = previewEpisodes(dao, prepared.episodes, feedMap, nowIso, overlay, acc)
-    previewFavorites(dao, prepared.favoriteItemIds, epMap, acc)
-    val existingQueueIds =
-        dao.getCollectionMemberships(UP_NEXT_COLLECTION_ID)
-            .map { it.entryId }
-            .filterNot { it in overlay.newlyFinishedIds }
-    val importedQueueIds = collectRestorableQueueIds(prepared.queueItemIds, epMap)
-    acc.queueItemsRestored = antennapodCountQueueChanges(importedQueueIds, existingQueueIds).toInt()
-    return acc.build()
-}
+        .report
 
 internal data class AntennaPodCommitOutcome(
     val report: AntennaPodImportReport,
@@ -158,6 +146,21 @@ internal suspend fun commitAntennaPodBackupWithOutcome(
     backupFile: File,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
     nowMs: Long = System.currentTimeMillis(),
+): AntennaPodCommitOutcome =
+    executeAntennaPodImport(
+        database = database,
+        backupFile = backupFile,
+        nodeId = nodeId,
+        nowMs = nowMs,
+        dryRun = false,
+    )
+
+private suspend fun executeAntennaPodImport(
+    database: RocheDatabase,
+    backupFile: File,
+    nodeId: String,
+    nowMs: Long,
+    dryRun: Boolean,
 ): AntennaPodCommitOutcome {
     val prepared =
         withContext(Dispatchers.IO) {
@@ -165,69 +168,47 @@ internal suspend fun commitAntennaPodBackupWithOutcome(
         }
     val dao = database.dao()
     val nowIso = epochMsToUtcIso(nowMs)
-    return database.inWriteTx {
-        val acc =
-            AntennaPodReportAccumulator(
-                dryRun = false,
-                feedsSkipped = prepared.feedsSkipped,
-                episodesSkipped = prepared.episodesSkipped,
-                initialWarnings = prepared.warnings,
-            )
-        val feedMap = commitFeedsInTx(dao, prepared.feeds, nowIso, nodeId, acc)
-        val epMap = commitEpisodesInTx(dao, prepared.episodes, feedMap, nowIso, nodeId, acc)
-        commitFavoritesInTx(dao, prepared.favoriteItemIds, epMap, nowIso, nodeId, acc)
-        val queueChanged = commitQueueInTx(dao, prepared.queueItemIds, epMap, nodeId, acc)
-        val report = acc.build()
-        val mutated =
-            queueChanged ||
-                report.feedsCreated > 0 ||
-                report.feedsUpdated > 0 ||
-                report.episodesCreated > 0 ||
-                report.episodesUpdated > 0 ||
-                report.finishedLogged > 0 ||
-                report.favoritesAdded > 0
-        AntennaPodCommitOutcome(report = report, mutated = mutated)
+    return try {
+        database.inWriteTx {
+            val outcome = runImportInTx(dao, prepared, nowIso, nodeId, dryRun)
+            if (dryRun) {
+                throw DryRunRollbackException(outcome.report)
+            }
+            outcome
+        }
+    } catch (rollback: DryRunRollbackException) {
+        AntennaPodCommitOutcome(report = rollback.report, mutated = false)
     }
 }
 
-private suspend fun previewFeeds(
+private suspend fun runImportInTx(
     dao: RocheDao,
-    feeds: List<Pair<Long, MappedAntennaPodFeed>>,
-    acc: AntennaPodReportAccumulator,
-): Map<Long, Pair<String, String>> {
-    val feedSourcesByUrl = dao.getAllFeedSources().associateBy { it.feedUrl }
-    val feedMap = HashMap<Long, Pair<String, String>>(feeds.size)
-    val seenNewFeedUrls = HashMap<String, String>()
-    for ((apFeedId, mapped) in feeds) {
-        val existing = findExistingFeedPair(dao, mapped.feedUrl, feedSourcesByUrl)
-        if (existing != null) {
-            acc.feedsMatched++
-            val merged =
-                antennapodMergeFeedSettings(
-                    existing.source.toFfiPodcastSettings(),
-                    mapped.podcastSettings,
-                )
-            if (feedBackfillWouldChange(existing, mapped, merged.changed)) {
-                acc.feedsUpdated++
-            }
-            feedMap[apFeedId] = existing.source.collectionId to mapped.feedUrl
-        } else {
-            val natKey = feedNaturalKey(mapped.feedUrl)
-            val existingDetId = seenNewFeedUrls[natKey]
-            val detId =
-                if (existingDetId != null) {
-                    acc.feedsMatched++
-                    existingDetId
-                } else {
-                    deterministicFeedId(mapped.feedUrl).also {
-                        seenNewFeedUrls[natKey] = it
-                        acc.feedsCreated++
-                    }
-                }
-            feedMap[apFeedId] = detId to mapped.feedUrl
-        }
-    }
-    return feedMap
+    prepared: PreparedAntennaPodImport,
+    nowIso: String,
+    nodeId: String,
+    dryRun: Boolean,
+): AntennaPodCommitOutcome {
+    val acc =
+        AntennaPodReportAccumulator(
+            dryRun = dryRun,
+            feedsSkipped = prepared.feedsSkipped,
+            episodesSkipped = prepared.episodesSkipped,
+            initialWarnings = prepared.warnings,
+        )
+    val feedMap = commitFeedsInTx(dao, prepared.feeds, nowIso, nodeId, acc)
+    val epMap = commitEpisodesInTx(dao, prepared.episodes, feedMap, nowIso, nodeId, acc)
+    commitFavoritesInTx(dao, prepared.favoriteItemIds, epMap, nowIso, nodeId, acc)
+    val queueChanged = commitQueueInTx(dao, prepared.queueItemIds, epMap, nodeId, acc)
+    val report = acc.build()
+    val mutated =
+        queueChanged ||
+            report.feedsCreated > 0 ||
+            report.feedsUpdated > 0 ||
+            report.episodesCreated > 0 ||
+            report.episodesUpdated > 0 ||
+            report.finishedLogged > 0 ||
+            report.favoritesAdded > 0
+    return AntennaPodCommitOutcome(report = report, mutated = mutated)
 }
 
 private suspend fun commitFeedsInTx(
@@ -263,33 +244,6 @@ private suspend fun commitFeedsInTx(
     return feedMap
 }
 
-private suspend fun previewEpisodes(
-    dao: RocheDao,
-    episodes: List<PreparedAntennaPodEpisode>,
-    feedMap: Map<Long, Pair<String, String>>,
-    nowIso: String,
-    overlay: PreviewBatchOverlay,
-    acc: AntennaPodReportAccumulator,
-): Map<Long, MappedEpisodeLink> {
-    val epMap = HashMap<Long, MappedEpisodeLink>(episodes.size)
-    val mediaIndex = FeedMediaUrlIndex(dao)
-    for (ep in episodes) {
-        val (rocheFeedId, feedUrl) = feedMap[ep.apFeedId] ?: continue
-        epMap[ep.apItemId] =
-            previewSingleEpisodeWithOverlay(
-                dao = dao,
-                rocheFeedId = rocheFeedId,
-                feedUrl = feedUrl,
-                mapped = ep.mapped,
-                nowIso = nowIso,
-                mediaIndex = mediaIndex,
-                overlay = overlay,
-                acc = acc,
-            )
-    }
-    return epMap
-}
-
 private suspend fun commitEpisodesInTx(
     dao: RocheDao,
     episodes: List<PreparedAntennaPodEpisode>,
@@ -315,25 +269,6 @@ private suspend fun commitEpisodesInTx(
             )
     }
     return epMap
-}
-
-private suspend fun previewFavorites(
-    dao: RocheDao,
-    favoriteItemIds: List<Long>,
-    epMap: Map<Long, MappedEpisodeLink>,
-    acc: AntennaPodReportAccumulator,
-) {
-    val seen = HashSet<String>()
-    for (apItemId in favoriteItemIds) {
-        val rocheId = epMap[apItemId]?.rocheEntryId
-        if (
-            rocheId != null &&
-                seen.add(rocheId) &&
-                dao.hasCollectionMembership(STARRED_COLLECTION_ID, rocheId) == 0
-        ) {
-            acc.favoritesAdded++
-        }
-    }
 }
 
 private suspend fun commitFavoritesInTx(
