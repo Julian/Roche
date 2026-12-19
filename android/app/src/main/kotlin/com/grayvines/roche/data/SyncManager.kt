@@ -5,7 +5,6 @@ import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.boards.BoardAdapterRegistry
-import com.grayvines.roche.data.boards.pruneExpiredBoardStatesInDao
 import com.grayvines.roche.data.catalog.CatalogSyncPort
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
 import com.grayvines.roche.data.local.RocheDatabase
@@ -25,19 +24,19 @@ import com.grayvines.roche.data.settings.keepTokenOnDiscovery
 import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.data.settings.parsePairingInput
 import com.grayvines.roche.data.settings.tailscaleHttpsUpgrades
+import com.grayvines.roche.data.sync.BoardPruneThrottle
 import com.grayvines.roche.data.sync.IncompleteSyncException
+import com.grayvines.roche.data.sync.MembershipDigestCache
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.sync.PeerSyncCoordinator
 import com.grayvines.roche.data.sync.SYNC_DETAIL_CANCELLING
 import com.grayvines.roche.data.sync.SYNC_HEADLINE_CANCELLING
 import com.grayvines.roche.data.sync.ServerConnectivityState
-import com.grayvines.roche.data.sync.SyncEntityKind
 import com.grayvines.roche.data.sync.SyncPhase
 import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.data.sync.SyncProgressTracker
 import com.grayvines.roche.data.sync.filterFreshActivePeers
-import com.grayvines.roche.data.sync.pollCooperativeBoardsOnDevice
-import com.grayvines.roche.data.sync.pollCooperativeFeedsOnDevice
+import com.grayvines.roche.data.sync.pollCooperativeFeedsAndBoardsConcurrently
 import com.grayvines.roche.media.OfflineCacheManager
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -46,16 +45,19 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class AuthorizedServerEndpoint(
     val serverUrl: String,
@@ -92,11 +94,15 @@ internal constructor(
             isVpnActive = networkTierProvider::isVpnTransportActive,
             clockMs = clockMs,
         ),
+    private val mutationDebounceMs: Long = DEFAULT_MUTATION_DEBOUNCE_MS,
 ) : LocalMutationNotifier {
     private val dao = database.dao()
     private val syncMutex = Mutex()
     private val indicator = SyncIndicatorController()
     private val statusStore = SyncStatusStore(database, serverConnectivity)
+    private val boardPruneThrottle = BoardPruneThrottle(clockMs = clockMs)
+    private val membershipDigestCache = MembershipDigestCache()
+    private val hasPendingAutoDownloads = AtomicBoolean(false)
     private val fallbackRunner =
         SyncFallbackRunner(
             settings = settings,
@@ -107,17 +113,27 @@ internal constructor(
             includeCooperativePoll = backgroundScope == null,
             pollOfflineSources = { peerId, token -> pollOfflineLocalSources(peerId, token) },
             createCoordinator = { tier, token -> peerSyncCoordinator(tier, runToken = token) },
-            onPostSyncSuccess = { onFallbackServerSyncSucceeded() },
+            onPostSyncSuccess = { hasAutoDownloadChanges ->
+                onFallbackServerSyncSucceeded(hasAutoDownloadChanges)
+            },
         )
 
-    private val backgroundSyncJob = CoalescedBackgroundJob {
-        if (canRunBackgroundSync()) {
-            syncWithServerInternal(includeCooperativePoll = false)
-            true
-        } else {
-            false
+    private val backgroundSyncJob =
+        CoalescedBackgroundJob(
+            debounceMs = mutationDebounceMs,
+            shouldRunBeforeDebounce = ::canRunBackgroundSync,
+        ) {
+            if (canRunBackgroundSync()) {
+                syncWithServerInternal(
+                    includeCooperativePoll = false,
+                    includeItemCount = false,
+                    allowActiveFeedSweepOnWifi = false,
+                )
+                true
+            } else {
+                false
+            }
         }
-    }
     private val autoDownloadJob =
         CoalescedBackgroundJob(Dispatchers.Default) {
             autoDownloadEpisodesBestEffort()
@@ -135,8 +151,12 @@ internal constructor(
     val syncStatus: StateFlow<SyncStatusState> = statusStore.syncStatus
     internal val activePeers: StateFlow<List<PeerNodeDto>> = serverConnectivity.activePeers
 
-    fun cancelActiveSync(): Boolean =
-        indicator.cancelActiveSync(onBeforeJobCancel = backgroundSyncJob::clearPending)
+    fun cancelActiveSync(): Boolean {
+        val cancelledDebounced = backgroundSyncJob.cancelPendingDebounce()
+        val cancelledActive =
+            indicator.cancelActiveSync(onBeforeJobCancel = backgroundSyncJob::clearPending)
+        return cancelledActive || cancelledDebounced
+    }
 
     internal fun markSyncCancelling() = indicator.markCancelling()
 
@@ -220,19 +240,34 @@ internal constructor(
         }
 
     suspend fun syncWithServer(): Result<Int> =
-        syncWithServerInternal(includeCooperativePoll = true)
+        syncWithServerInternal(
+            includeCooperativePoll = true,
+            includeItemCount = true,
+            allowActiveFeedSweepOnWifi = true,
+        )
 
-    private suspend fun syncWithServerInternal(includeCooperativePoll: Boolean): Result<Int> =
-        runCancellableLocked { runToken ->
-            executeSyncWithServerLocked(includeCooperativePoll, runToken)
-        }
+    private suspend fun syncWithServerInternal(
+        includeCooperativePoll: Boolean,
+        includeItemCount: Boolean,
+        allowActiveFeedSweepOnWifi: Boolean,
+    ): Result<Int> = runCancellableLocked { runToken ->
+        executeSyncWithServerLocked(
+            includeCooperativePoll = includeCooperativePoll,
+            includeItemCount = includeItemCount,
+            allowActiveFeedSweepOnWifi = allowActiveFeedSweepOnWifi,
+            runToken = runToken,
+        )
+    }
 
     private suspend fun executeSyncWithServerLocked(
         includeCooperativePoll: Boolean,
+        includeItemCount: Boolean,
+        allowActiveFeedSweepOnWifi: Boolean,
         runToken: Long,
     ): Result<Int> {
         ensureSyncStatusLoaded()
         var ranServerSync = false
+        var hasAutoDownloadChanges = false
         val result = runSuspendCatching {
             catalogSync.ensureSystemSeeded()
             val currentSettings = settings.settings.first()
@@ -243,22 +278,35 @@ internal constructor(
             } else {
                 check(currentSettings.bearerToken.isNotBlank()) { PAIR_BEFORE_SYNC_ERROR }
                 ranServerSync = true
-                val syncedCount =
+                val syncResult =
                     peerSyncCoordinator(currentTier, runToken = runToken)
-                        .syncAndCooperativePoll(
+                        .syncAndCooperativePollDetailed(
                             currentSettings = currentSettings,
                             includeCooperativePoll = includeCooperativePoll,
+                            includeItemCount = includeItemCount,
                         )
-                syncedCount ?: error(PEER_SYNC_UNAVAILABLE_ERROR)
+                checkNotNull(syncResult) { PEER_SYNC_UNAVAILABLE_ERROR }
+                hasAutoDownloadChanges = syncResult.hasAutoDownloadChanges
+                syncResult.itemCount
             }
         }
         result
-            .onSuccess { onSyncWithServerSucceeded(ranServerSync) }
+            .onSuccess {
+                onSyncWithServerSucceeded(
+                    ranServerSync = ranServerSync,
+                    hasAutoDownloadChanges = hasAutoDownloadChanges,
+                    allowActiveFeedSweepOnWifi = allowActiveFeedSweepOnWifi,
+                )
+            }
             .onFailure { err -> onSyncWithServerFailed(err) }
         return result
     }
 
-    private suspend fun onSyncWithServerSucceeded(ranServerSync: Boolean) {
+    private suspend fun onSyncWithServerSucceeded(
+        ranServerSync: Boolean,
+        hasAutoDownloadChanges: Boolean,
+        allowActiveFeedSweepOnWifi: Boolean,
+    ) {
         serverConnectivity.resetBackoff()
         recordSyncStatus(
             lastSyncedAtIso = nowUtcIso(),
@@ -266,7 +314,10 @@ internal constructor(
             isAuthError = false,
         )
         if (ranServerSync) {
-            triggerAutoDownloadEpisodes()
+            maybeTriggerAutoDownloadEpisodes(
+                hasAutoDownloadChanges = hasAutoDownloadChanges,
+                allowActiveFeedSweepOnWifi = allowActiveFeedSweepOnWifi,
+            )
         }
     }
 
@@ -313,17 +364,24 @@ internal constructor(
                     boardAdapterRegistry = boardAdapterRegistry,
                     peerId = currentSettings.peerId,
                     activePeers = activePeersForLocalPoll(currentSettings),
+                    boardPruneThrottle = boardPruneThrottle,
                     onProgressUpdated = indicator.progressUpdater(runToken),
                 )
-            if (outcome.polledCount > 0 && canAttemptServerAutoRequest(currentSettings)) {
-                syncAfterLocalPoll(
-                    currentSettings = currentSettings,
-                    currentTier = currentTier,
-                    measuredWeight = outcome.measuredWeight,
-                    runToken = runToken,
-                )
-            }
-            triggerAutoDownloadEpisodes()
+            val postPollAutoDownload =
+                if (outcome.polledCount > 0 && canAttemptServerAutoRequest(currentSettings)) {
+                    syncAfterLocalPoll(
+                        currentSettings = currentSettings,
+                        currentTier = currentTier,
+                        measuredWeight = outcome.measuredWeight,
+                        runToken = runToken,
+                    )
+                } else {
+                    false
+                }
+            maybeTriggerAutoDownloadEpisodes(
+                hasAutoDownloadChanges = outcome.hasAutoDownloadCandidates || postPollAutoDownload,
+                allowActiveFeedSweepOnWifi = true,
+            )
             outcome.polledCount
         }
     }
@@ -379,10 +437,34 @@ internal constructor(
                 boardAdapterRegistry = boardAdapterRegistry,
                 peerId = peerId,
                 activePeers = emptyList(),
+                boardPruneThrottle = boardPruneThrottle,
                 onProgressUpdated = indicator.progressUpdater(runToken),
             )
-        triggerAutoDownloadEpisodes()
+        maybeTriggerAutoDownloadEpisodes(
+            hasAutoDownloadChanges = outcome.hasAutoDownloadCandidates,
+            allowActiveFeedSweepOnWifi = true,
+        )
         return outcome.polledCount
+    }
+
+    private suspend fun maybeTriggerAutoDownloadEpisodes(
+        hasAutoDownloadChanges: Boolean,
+        allowActiveFeedSweepOnWifi: Boolean,
+    ) {
+        val currentTier = networkTierProvider.currentNetworkTier()
+        if (currentTier != NetworkTier.WIFI) {
+            if (hasAutoDownloadChanges) {
+                hasPendingAutoDownloads.set(true)
+            }
+            return
+        }
+        val shouldRun =
+            hasAutoDownloadChanges ||
+                hasPendingAutoDownloads.get() ||
+                allowActiveFeedSweepOnWifi && dao.hasActiveAutoDownloadFeed()
+        if (shouldRun) {
+            triggerAutoDownloadEpisodes()
+        }
     }
 
     private suspend fun triggerAutoDownloadEpisodes() {
@@ -395,7 +477,13 @@ internal constructor(
     }
 
     private suspend fun autoDownloadEpisodesBestEffort() {
+        val startedOnWifi = networkTierProvider.currentNetworkTier() == NetworkTier.WIFI
         runSuspendCatching { offlineCacheManager.autoDownloadNewEpisodes() }
+            .onSuccess {
+                if (startedOnWifi && networkTierProvider.currentNetworkTier() == NetworkTier.WIFI) {
+                    hasPendingAutoDownloads.set(false)
+                }
+            }
             .onFailure { err ->
                 RocheLog.warn(SYNC_LOG_TAG, "Auto-download episodes failed", err)
             }
@@ -421,9 +509,13 @@ internal constructor(
                         boardAdapterRegistry = boardAdapterRegistry,
                         peerId = currentSettings.peerId,
                         activePeers = activePeersForLocalPoll(currentSettings),
+                        boardPruneThrottle = boardPruneThrottle,
                     )
                 if (outcome.attemptedCount > 0) {
-                    pushBackgroundCooperativePollIfEligible(outcome.measuredWeight)
+                    pushBackgroundCooperativePollIfEligible(
+                        measuredWeight = outcome.measuredWeight,
+                        pollHasAutoDownload = outcome.hasAutoDownloadCandidates,
+                    )
                 }
             }
         }
@@ -432,8 +524,11 @@ internal constructor(
             }
     }
 
-    private suspend fun pushBackgroundCooperativePollIfEligible(measuredWeight: Double?) {
-        val pushed = syncMutex.withLock {
+    private suspend fun pushBackgroundCooperativePollIfEligible(
+        measuredWeight: Double?,
+        pollHasAutoDownload: Boolean,
+    ) {
+        val postPollAutoDownload = syncMutex.withLock {
             val freshTier = networkTierProvider.currentNetworkTier()
             val freshSettings = settings.settings.first()
             if (freshTier != NetworkTier.OFFLINE && canAttemptServerAutoRequest(freshSettings)) {
@@ -443,18 +538,21 @@ internal constructor(
                     measuredWeight = measuredWeight,
                     runToken = null,
                 )
-                true
             } else {
                 false
             }
         }
-        if (pushed) {
-            triggerAutoDownloadEpisodes()
-        }
+        maybeTriggerAutoDownloadEpisodes(
+            hasAutoDownloadChanges = pollHasAutoDownload || postPollAutoDownload,
+            allowActiveFeedSweepOnWifi = true,
+        )
     }
 
-    private suspend fun onFallbackServerSyncSucceeded() {
-        triggerAutoDownloadEpisodes()
+    private suspend fun onFallbackServerSyncSucceeded(hasAutoDownloadChanges: Boolean) {
+        maybeTriggerAutoDownloadEpisodes(
+            hasAutoDownloadChanges = hasAutoDownloadChanges,
+            allowActiveFeedSweepOnWifi = true,
+        )
         if (backgroundScope != null) {
             scheduleBackgroundCooperativePoll()
         }
@@ -486,9 +584,10 @@ internal constructor(
         currentTier: NetworkTier,
         measuredWeight: Double?,
         runToken: Long,
-    ) {
+    ): Boolean =
         if (backgroundScope != null) {
             notifyLocalMutation()
+            false
         } else {
             runPostPollServerPush(
                 currentSettings = currentSettings,
@@ -497,32 +596,32 @@ internal constructor(
                 runToken = runToken,
             )
         }
-    }
 
     private suspend fun runPostPollServerPush(
         currentSettings: Settings,
         currentTier: NetworkTier,
         measuredWeight: Double?,
         runToken: Long?,
-    ) {
-        runSuspendCatching {
-            peerSyncCoordinator(currentTier, runToken = runToken)
-                .syncAndCooperativePoll(
-                    currentSettings = currentSettings,
-                    initialWeightOverride = measuredWeight,
-                    includeCooperativePoll = false,
-                    allowReconcile = false,
-                )
-        }
-            .onFailure { err ->
-                RocheLog.warn(SYNC_LOG_TAG, "Post-poll sync failed", err)
-                if (isAuthFailure(err)) {
-                    recordServerAuthFailure(err)
-                } else if (isServerUnreachableFailure(err)) {
-                    recordServerTransportFailure()
-                }
-            }
+    ): Boolean = runSuspendCatching {
+        peerSyncCoordinator(currentTier, runToken = runToken)
+            .syncAndCooperativePollDetailed(
+                currentSettings = currentSettings,
+                initialWeightOverride = measuredWeight,
+                includeCooperativePoll = false,
+                allowReconcile = false,
+                includeItemCount = false,
+            )
+            ?.hasAutoDownloadChanges == true
     }
+        .onFailure { err ->
+            RocheLog.warn(SYNC_LOG_TAG, "Post-poll sync failed", err)
+            if (isAuthFailure(err)) {
+                recordServerAuthFailure(err)
+            } else if (isServerUnreachableFailure(err)) {
+                recordServerTransportFailure()
+            }
+        }
+        .getOrDefault(false)
 
     private suspend fun canRunBackgroundSync(): Boolean {
         ensureSyncStatusLoaded()
@@ -549,6 +648,8 @@ internal constructor(
             onProgressUpdated =
                 if (runToken != null) indicator.progressUpdater(runToken) else NOOP_SYNC_PROGRESS,
             clockMs = clockMs,
+            boardPruneThrottle = boardPruneThrottle,
+            membershipDigestCache = membershipDigestCache,
         )
 }
 
@@ -561,7 +662,7 @@ private class SyncFallbackRunner(
     private val includeCooperativePoll: Boolean,
     private val pollOfflineSources: suspend (peerId: String, runToken: Long) -> Int,
     private val createCoordinator: (NetworkTier, Long) -> PeerSyncCoordinator,
-    private val onPostSyncSuccess: suspend () -> Unit,
+    private val onPostSyncSuccess: suspend (hasAutoDownloadChanges: Boolean) -> Unit,
 ) {
     suspend fun run(
         requirePairedWhenServerConfigured: Boolean,
@@ -685,24 +786,25 @@ private class SyncFallbackRunner(
         runToken: Long,
     ): SyncFallbackOutcome {
         val serverResult = runSuspendCatching {
-            val syncedCount =
+            val outcome =
                 createCoordinator(currentTier, runToken)
-                    .syncAndCooperativePoll(
+                    .syncAndCooperativePollDetailed(
                         currentSettings = currentSettings,
                         includeCooperativePoll = includeCooperativePoll,
+                        includeItemCount = true,
                     )
-            syncedCount ?: error(PEER_SYNC_UNAVAILABLE_ERROR)
+            checkNotNull(outcome) { PEER_SYNC_UNAVAILABLE_ERROR }
         }
         return serverResult.fold(
-            onSuccess = { syncedCount ->
+            onSuccess = { syncOutcome ->
                 serverConnectivity.resetBackoff()
                 statusStore.record(
                     lastSyncedAtIso = nowUtcIso(),
                     lastError = null,
                     isAuthError = false,
                 )
-                onPostSyncSuccess()
-                SyncFallbackOutcome.SyncedWithServer(syncedCount)
+                onPostSyncSuccess(syncOutcome.hasAutoDownloadChanges)
+                SyncFallbackOutcome.SyncedWithServer(syncOutcome.itemCount)
             },
             onFailure = { err ->
                 handlePairedServerSyncFailure(currentSettings.peerId, err, runToken)
@@ -953,32 +1055,94 @@ private class SyncStatusStore(
 
 private class CoalescedBackgroundJob(
     private val dispatcher: CoroutineDispatcher? = null,
+    private val debounceMs: Long = 0L,
+    private val shouldRunBeforeDebounce: (suspend () -> Boolean)? = null,
     private val work: suspend () -> Boolean,
 ) {
     private val running = AtomicBoolean(false)
     private val pending = AtomicBoolean(false)
+    private val waitingInDebounce = AtomicBoolean(false)
+    private val cancelledDuringDebounce = AtomicBoolean(false)
+    private val debounceSignal = Channel<Unit>(Channel.CONFLATED)
 
     fun clearPending() {
         pending.set(false)
+        cancelledDuringDebounce.set(true)
+        if (debounceMs > 0L) {
+            debounceSignal.trySend(Unit)
+        }
+    }
+
+    fun cancelPendingDebounce(): Boolean {
+        val hadWork = pending.getAndSet(false) || waitingInDebounce.get()
+        if (hadWork) {
+            cancelledDuringDebounce.set(true)
+            if (debounceMs > 0L) {
+                debounceSignal.trySend(Unit)
+            }
+        }
+        return hadWork
     }
 
     fun schedule(scope: CoroutineScope) {
+        if (!scope.isActive) return
+        cancelledDuringDebounce.set(false)
         pending.set(true)
-        if (!running.compareAndSet(false, true)) return
+        if (!running.compareAndSet(false, true)) {
+            if (debounceMs > 0L) {
+                debounceSignal.trySend(Unit)
+            }
+            return
+        }
         scope.launch(dispatcher ?: EmptyCoroutineContext) {
             try {
-                while (pending.compareAndSet(true, false)) {
-                    if (!work()) {
-                        pending.set(false)
-                    }
-                }
+                runPendingLoop()
             } finally {
                 running.set(false)
-                if (pending.get()) {
+                if (pending.get() && scope.isActive) {
                     schedule(scope)
                 }
             }
         }
+    }
+
+    private suspend fun runPendingLoop() {
+        while (pending.compareAndSet(true, false)) {
+            if (debounceMs > 0L && !awaitDebounceOrAbort()) {
+                break
+            }
+            if (!work()) {
+                pending.set(false)
+            }
+        }
+    }
+
+    private suspend fun awaitDebounceOrAbort(): Boolean {
+        waitingInDebounce.set(true)
+        return try {
+            if (cancelledDuringDebounce.get() || shouldRunBeforeDebounce?.invoke() == false) {
+                pending.set(false)
+                false
+            } else {
+                debounceSignal.tryReceive()
+                awaitDebounceWindow()
+                !cancelledDuringDebounce.get()
+            }
+        } finally {
+            waitingInDebounce.set(false)
+        }
+    }
+
+    private suspend fun awaitDebounceWindow() {
+        val maxWaitMs = (debounceMs * MAX_DEBOUNCE_WAIT_MULTIPLIER).coerceAtLeast(debounceMs)
+        withTimeoutOrNull(maxWaitMs) {
+            while (!cancelledDuringDebounce.get()) {
+                val gotSignal = withTimeoutOrNull(debounceMs) { debounceSignal.receive() } != null
+                if (!gotSignal) break
+            }
+        }
+        pending.set(false)
+        debounceSignal.tryReceive()
     }
 }
 
@@ -1045,7 +1209,9 @@ internal suspend fun pairAndSaveDeviceToken(
 }
 
 internal val NOOP_SYNC_PROGRESS: (SyncProgressState) -> Unit = {}
+internal const val DEFAULT_MUTATION_DEBOUNCE_MS = 1_500L
 
+private const val MAX_DEBOUNCE_WAIT_MULTIPLIER = 4L
 private const val NO_RUN_TOKEN = 0L
 
 private const val SYNC_LOG_TAG = "SyncManager"
@@ -1152,6 +1318,7 @@ internal data class LocalSourcesPollResult(
     val polledCount: Int,
     val attemptedCount: Int,
     val measuredWeight: Double?,
+    val hasAutoDownloadCandidates: Boolean = false,
 )
 
 internal suspend fun pollTrackedSourcesOnDevice(
@@ -1160,41 +1327,28 @@ internal suspend fun pollTrackedSourcesOnDevice(
     boardAdapterRegistry: BoardAdapterRegistry,
     peerId: String,
     activePeers: List<PeerNodeDto>,
+    boardPruneThrottle: BoardPruneThrottle = BoardPruneThrottle(),
     onProgressUpdated: ((SyncProgressState) -> Unit)? = null,
 ): LocalSourcesPollResult {
     val dao = database.dao()
-    database.inWriteTx { pruneExpiredBoardStatesInDao(dao) }
+    boardPruneThrottle.pruneIfDue(dao, database.writeLock)
     val tracker = onProgressUpdated?.let { SyncProgressTracker(onUpdate = it) }
     return try {
-        val feedOutcome =
-            pollCooperativeFeedsOnDevice(
+        val combined =
+            pollCooperativeFeedsAndBoardsConcurrently(
                 dao = dao,
                 publicWebFetcher = publicWebFetcher,
                 localPeerId = peerId,
                 activePeers = activePeers,
                 writeLock = database.writeLock,
-                onProgressInit = { total ->
-                    tracker?.setLocalPollTotal(SyncEntityKind.FEEDS, total)
-                },
-                onEntityPolled = { tracker?.onLocalSourcePolled(SyncEntityKind.FEEDS) },
-            )
-        val boardOutcome =
-            pollCooperativeBoardsOnDevice(
-                dao = dao,
-                publicWebFetcher = publicWebFetcher,
-                localPeerId = peerId,
-                activePeers = activePeers,
                 adapterRegistry = boardAdapterRegistry,
-                writeLock = database.writeLock,
-                onProgressInit = { total ->
-                    tracker?.setLocalPollTotal(SyncEntityKind.BOARDS, total)
-                },
-                onEntityPolled = { tracker?.onLocalSourcePolled(SyncEntityKind.BOARDS) },
+                tracker = tracker,
             )
         LocalSourcesPollResult(
-            polledCount = feedOutcome.polledFeedsCount + boardOutcome.polledFeedsCount,
-            attemptedCount = feedOutcome.attemptedFeedsCount + boardOutcome.attemptedFeedsCount,
-            measuredWeight = boardOutcome.measuredWeight ?: feedOutcome.measuredWeight,
+            polledCount = combined.polledCount,
+            attemptedCount = combined.attemptedCount,
+            measuredWeight = combined.measuredWeight,
+            hasAutoDownloadCandidates = combined.hasAutoDownloadCandidates,
         )
     } finally {
         tracker?.finish()

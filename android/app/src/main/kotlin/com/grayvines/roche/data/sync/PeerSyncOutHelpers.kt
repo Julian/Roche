@@ -1,17 +1,16 @@
 package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
+import com.grayvines.roche.core.isSyncableItemUrl
+import com.grayvines.roche.data.catalog.decodeComparisonOrdering
 import com.grayvines.roche.data.local.BoardEntity
-import com.grayvines.roche.data.local.BoardItemStateEntity
-import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.CollectionEntryKeyRow
 import com.grayvines.roche.data.local.CollectionSpecEntity
+import com.grayvines.roche.data.local.ComparisonEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.FeedSourceEntity
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.SQLITE_DELETE_CHUNK_SIZE
-import com.grayvines.roche.data.local.TombstoneEntity
-import com.grayvines.roche.data.local.entryHasCatalogHistory
 import com.grayvines.roche.data.local.isDynamic
 import uniffi.roche_core_ffi.FfiPollTelemetrySnapshot
 import uniffi.roche_core_ffi.crdtNormalizePollTelemetry
@@ -336,11 +335,71 @@ private fun deferOneMergePass(
     return movedAny
 }
 
+internal class OutgoingBatchCaches {
+    private val decodedOrderingsById = HashMap<String, List<List<String>>?>()
+    private val syncableItemUrlByEntryId = HashMap<String, Boolean>()
+    private var comparisonCatalogRefIds: Set<String>? = null
+
+    fun decodeOrdering(comp: ComparisonEntity): List<List<String>>? =
+        decodeOrderingById(comp.id, comp.orderingJson)
+
+    fun isEntryUrlSyncable(entry: EntryEntity): Boolean =
+        syncableItemUrlByEntryId.getOrPut(entry.id) { isSyncableItemUrl(entry.url.orEmpty()) }
+
+    suspend fun comparisonCatalogRefIds(dao: RocheDao): Set<String> {
+        comparisonCatalogRefIds?.let {
+            return it
+        }
+        val refs = HashSet<String>()
+        for (row in dao.getAllComparisonCatalogRefs()) {
+            row.scopeCollectionId?.trim()?.takeIf { it.isNotEmpty() }?.let(refs::add)
+            decodeOrderingById(row.id, row.orderingJson)?.flatten()?.forEach { rawId ->
+                rawId.trim().takeIf { it.isNotEmpty() }?.let(refs::add)
+            }
+        }
+        comparisonCatalogRefIds = refs
+        return refs
+    }
+
+    private fun decodeOrderingById(id: String, orderingJson: String): List<List<String>>? =
+        if (decodedOrderingsById.containsKey(id)) {
+            decodedOrderingsById[id]
+        } else {
+            decodeComparisonOrdering(orderingJson).also { decodedOrderingsById[id] = it }
+        }
+}
+
+internal suspend fun findCatalogHistoryEntryIds(
+    dao: RocheDao,
+    candidateIds: Collection<String>,
+    caches: OutgoingBatchCaches,
+): Set<String> {
+    if (candidateIds.isEmpty()) return emptySet()
+    val distinctIds = candidateIds.distinct()
+    val matched = HashSet<String>()
+    for (chunk in distinctIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
+        matched.addAll(dao.getLogEntryIdsIn(chunk))
+        matched.addAll(dao.getManualOrWantMemberEntryIdsIn(chunk))
+        matched.addAll(dao.getGeneratorCurrentEntryIdsIn(chunk))
+    }
+    val remaining = distinctIds.filter { it !in matched }
+    if (remaining.isNotEmpty()) {
+        val compRefs = caches.comparisonCatalogRefIds(dao)
+        for (id in remaining) {
+            if (id in compRefs) {
+                matched.add(id)
+            }
+        }
+    }
+    return matched
+}
+
 internal suspend fun loadUnloadedInitialEntryIds(
     dao: RocheDao,
     loadedIds: Set<String>,
     unsyncedFeedIds: Set<String>,
     entryIdsInUnsyncedFeeds: Set<String>,
+    caches: OutgoingBatchCaches = OutgoingBatchCaches(),
 ): Set<String> {
     if (dao.countAllEntries() <= loadedIds.size) return emptySet()
     val unloaded = LinkedHashSet<String>()
@@ -357,6 +416,7 @@ internal suspend fun loadUnloadedInitialEntryIds(
                 loadedIds = loadedIds,
                 unsyncedFeedIds = unsyncedFeedIds,
                 entryIdsInUnsyncedFeeds = entryIdsInUnsyncedFeeds,
+                caches = caches,
                 out = unloaded,
             )
             afterId = page.last()
@@ -372,21 +432,24 @@ private suspend fun collectUnloadedPageIds(
     loadedIds: Set<String>,
     unsyncedFeedIds: Set<String>,
     entryIdsInUnsyncedFeeds: Set<String>,
+    caches: OutgoingBatchCaches,
     out: MutableSet<String>,
 ) {
+    val unsyncedFeedCandidates = ArrayList<String>()
     for (id in page) {
         if (id in loadedIds || id in PROTECTED_SYSTEM_COLLECTION_IDS || id in unsyncedFeedIds) {
             continue
         }
-        val isInUnsyncedFeed = id in entryIdsInUnsyncedFeeds
-        if (!isInUnsyncedFeed || hasCatalogHistoryForOverflow(dao, id)) {
+        if (id in entryIdsInUnsyncedFeeds) {
+            unsyncedFeedCandidates.add(id)
+        } else {
             out.add(id)
         }
     }
+    if (unsyncedFeedCandidates.isNotEmpty()) {
+        out.addAll(findCatalogHistoryEntryIds(dao, unsyncedFeedCandidates, caches))
+    }
 }
-
-private suspend fun hasCatalogHistoryForOverflow(dao: RocheDao, entryId: String): Boolean =
-    dao.entryHasCatalogHistory(entryId) || dao.hasComparisonScopeRaw(entryId) != 0
 
 internal suspend fun loadUnloadedInitialMemberships(
     dao: RocheDao,
@@ -596,24 +659,63 @@ private suspend fun batchClearFeedSourcesDirty(
         matches = { row, version -> row.isLocalDirty && version.matches(row) },
     )
 
+internal suspend fun batchMembershipPairOp(
+    pairs: Collection<Pair<String, String>>,
+    byCollection: suspend (String, List<String>) -> Unit,
+    byEntry: suspend (String, List<String>) -> Unit,
+) {
+    if (pairs.isEmpty()) return
+    val distinctCols = pairs.mapTo(HashSet()) { it.first }.size
+    val distinctEntries = pairs.mapTo(HashSet()) { it.second }.size
+    if (distinctCols <= distinctEntries) {
+        batchGroupedKeyOp(pairs, byCollection)
+    } else {
+        batchGroupedKeyOp(pairs.map { (colId, entryId) -> entryId to colId }, byEntry)
+    }
+}
+
+private suspend fun batchGroupedKeyOp(
+    pairs: Collection<Pair<String, String>>,
+    applyChunk: suspend (String, List<String>) -> Unit,
+) {
+    if (pairs.isEmpty()) return
+    val grouped = LinkedHashMap<String, MutableList<String>>()
+    for ((groupKey, itemKey) in pairs) {
+        grouped.getOrPut(groupKey) { ArrayList() }.add(itemKey)
+    }
+    for ((groupKey, items) in grouped) {
+        for (chunk in items.chunked(SYNC_BIND_CHUNK_SIZE)) {
+            applyChunk(groupKey, chunk)
+        }
+    }
+}
+
 private suspend fun batchClearMembershipsDirty(
     dao: RocheDao,
     expectedHlcByKey: Map<Pair<String, String>, String>,
 ) {
     if (expectedHlcByKey.isEmpty()) return
-    val entryIds = expectedHlcByKey.keys.map { it.second }.distinct()
-    val toUpdate = ArrayList<CollectionEntryEntity>()
-    for (chunk in entryIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
-        for (row in dao.getMembershipsByEntryIds(chunk)) {
-            val expectedHlc = expectedHlcByKey[row.collectionId to row.entryId]
-            if (row.isLocalDirty && expectedHlc != null && row.hlc == expectedHlc) {
-                toUpdate.add(row.copy(isLocalDirty = false))
+    batchMembershipPairOp(
+        pairs = expectedHlcByKey.keys,
+        byCollection = { colId, entryIds ->
+            val matching =
+                dao.getDirtyMembershipsForCollection(colId, entryIds).mapNotNull { row ->
+                    row.entryId.takeIf { expectedHlcByKey[colId to it] == row.hlc }
+                }
+            if (matching.isNotEmpty()) {
+                dao.clearMembershipsDirtyForCollection(colId, matching)
             }
-        }
-    }
-    for (chunk in toUpdate.chunked(SYNC_BIND_CHUNK_SIZE)) {
-        dao.updateCollectionEntries(chunk)
-    }
+        },
+        byEntry = { entryId, colIds ->
+            val matching =
+                dao.getDirtyMembershipsForEntry(entryId, colIds).mapNotNull { row ->
+                    row.collectionId.takeIf { expectedHlcByKey[it to entryId] == row.hlc }
+                }
+            if (matching.isNotEmpty()) {
+                dao.clearMembershipsDirtyForEntry(entryId, matching)
+            }
+        },
+    )
 }
 
 private suspend fun batchClearGeneratorsDirty(
@@ -657,16 +759,15 @@ private suspend fun batchClearTombstonesDirty(
     expectedHlcByKey: Map<Pair<String, String>, String>,
 ) {
     if (expectedHlcByKey.isEmpty()) return
-    val toUpdate = ArrayList<TombstoneEntity>()
+    val matchingPairs = ArrayList<Pair<String, String>>()
     for (row in dao.getDirtyTombstones()) {
-        val expectedHlc = expectedHlcByKey[row.entityType to row.naturalKey]
+        val key = row.entityType to row.naturalKey
+        val expectedHlc = expectedHlcByKey[key]
         if (row.isLocalDirty && expectedHlc != null && row.hlc == expectedHlc) {
-            toUpdate.add(row.copy(isLocalDirty = false))
+            matchingPairs.add(key)
         }
     }
-    for (chunk in toUpdate.chunked(SYNC_BIND_CHUNK_SIZE)) {
-        dao.upsertTombstones(chunk)
-    }
+    batchGroupedKeyOp(matchingPairs, dao::clearTombstonesDirtyByTypeAndKeys)
 }
 
 private suspend fun batchClearBoardsDirty(
@@ -709,18 +810,14 @@ private suspend fun batchClearBoardItemStatesDirty(
     expectedHlcByKey: Map<Pair<String, String>, String>,
 ) {
     if (expectedHlcByKey.isEmpty()) return
-    val boardIds = expectedHlcByKey.keys.map { it.first }.distinct()
-    val toUpdate = ArrayList<BoardItemStateEntity>()
-    for (chunk in boardIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
-        for (row in dao.getBoardItemStatesByBoardIds(chunk)) {
-            val expectedHlc = expectedHlcByKey[row.boardId to row.externalId]
-            if (row.isLocalDirty && expectedHlc != null && row.hlc == expectedHlc) {
-                toUpdate.add(row.copy(isLocalDirty = false))
+    batchGroupedKeyOp(expectedHlcByKey.keys) { boardId, externalIds ->
+        val matchingIds =
+            dao.getDirtyBoardItemStatesForBoard(boardId, externalIds).mapNotNull { row ->
+                row.externalId.takeIf { expectedHlcByKey[boardId to it] == row.hlc }
             }
+        if (matchingIds.isNotEmpty()) {
+            dao.clearBoardItemStatesDirtyForBoard(boardId, matchingIds)
         }
-    }
-    for (chunk in toUpdate.chunked(SYNC_BIND_CHUNK_SIZE)) {
-        dao.updateBoardItemStates(chunk)
     }
 }
 
@@ -762,9 +859,11 @@ private suspend fun markDeferredSliceRowsDirty(
     dao: RocheDao,
     deferred: DeferredOverflowRows,
 ) {
-    for ((colId, entryId) in deferred.membershipKeys) {
-        dao.markCollectionEntryDirty(colId, entryId)
-    }
+    batchMembershipPairOp(
+        pairs = deferred.membershipKeys,
+        byCollection = dao::markMembershipsDirtyForCollection,
+        byEntry = dao::markMembershipsDirtyForEntry,
+    )
     for (chunk in deferred.generatorIds.chunked(SQLITE_DELETE_CHUNK_SIZE)) {
         dao.markGeneratorsDirty(chunk)
     }
@@ -774,16 +873,12 @@ private suspend fun markDeferredSliceRowsDirty(
     for (chunk in deferred.comparisonIds.chunked(SQLITE_DELETE_CHUNK_SIZE)) {
         dao.markComparisonsDirty(chunk)
     }
-    for ((entityType, naturalKey) in deferred.tombstoneKeys) {
-        dao.markTombstoneDirty(entityType, naturalKey)
-    }
+    batchGroupedKeyOp(deferred.tombstoneKeys, dao::markTombstonesDirtyByTypeAndKeys)
     for (chunk in deferred.boardIds.chunked(SQLITE_DELETE_CHUNK_SIZE)) {
         dao.markBoardsDirty(chunk)
     }
     for (chunk in deferred.boardSnapshotIds.chunked(SQLITE_DELETE_CHUNK_SIZE)) {
         dao.markBoardSnapshotsDirty(chunk)
     }
-    for ((boardId, externalId) in deferred.boardItemStateKeys) {
-        dao.markBoardItemStateDirty(boardId, externalId)
-    }
+    batchGroupedKeyOp(deferred.boardItemStateKeys, dao::markBoardItemStatesDirtyForBoard)
 }

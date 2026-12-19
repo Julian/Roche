@@ -23,6 +23,23 @@ interface InboxDao {
     @Query("SELECT * FROM entry_content WHERE entryId IN (:ids)")
     suspend fun getEntryContentsByIds(ids: List<String>): List<EntryContentEntity>
 
+    @Query(
+        "SELECT entryId, contentType, " +
+            "COALESCE(OCTET_LENGTH(contentHtml), 0) AS contentHtmlBytes, " +
+            "audioUrl, videoUrl, duration " +
+            "FROM entry_content WHERE entryId IN (:ids)"
+    )
+    suspend fun getEntryContentSyncMetaByIds(ids: List<String>): List<EntryContentSyncMetaRow>
+
+    @Query(
+        "SELECT entryId, SUBSTR(contentHtml, 1, :maxChars) AS contentHtml " +
+            "FROM entry_content WHERE entryId IN (:ids) AND contentHtml IS NOT NULL"
+    )
+    suspend fun getEntryContentHtmlPrefixByIds(
+        ids: List<String>,
+        maxChars: Int,
+    ): List<EntryContentHtmlRow>
+
     @Query("SELECT * FROM entry_content WHERE entryId = :entryId LIMIT 1")
     suspend fun getEntryContentById(entryId: String): EntryContentEntity?
 
@@ -124,7 +141,13 @@ interface InboxDao {
 
     // --- Inbox Projections & Search ---
 
-    @Query("$LIVE_INBOX_IDS_CTE SELECT COUNT(*) $INBOX_CTE_FROM_WHERE")
+    @Query(
+        "$LIVE_INBOX_IDS_CTE SELECT COUNT(*) " +
+            "FROM live_inbox_ids l " +
+            "CROSS JOIN entries e ON e.id = l.id " +
+            "LEFT JOIN entry_state es ON es.entryId = e.id " +
+            "WHERE e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted'"
+    )
     suspend fun countItems(): Int
 
     @Query("$INBOX_SELECT_FULL_PREFIX AND e.id = :id LIMIT 1")
@@ -378,3 +401,17 @@ interface InboxDao {
             else -> executeMultiTokenSearch(tokenQueries, likePattern, limit)
         }
 }
+
+data class EntryContentSyncMetaRow(
+    val entryId: String,
+    val contentType: String,
+    val contentHtmlBytes: Int,
+    val audioUrl: String?,
+    val videoUrl: String?,
+    val duration: String?,
+)
+
+data class EntryContentHtmlRow(
+    val entryId: String,
+    val contentHtml: String?,
+)

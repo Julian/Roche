@@ -204,33 +204,59 @@ class DataSyncRemediationTest {
                     )
             )
 
-            // Verify the immediate 413 fallback stripped child edges referencing dropped entries
-            val firstRetry = receivedRequests[1]
-            assertTrue(firstRetry["entries"]?.jsonArray.orEmpty().isEmpty())
+            // Verify the initial 413 batch included child edges for both head and tail entries,
+            // then in-memory 413 halving kept a non-empty prefix and stripped all child edges
+            // referencing dropped entries on every retry across the drain.
+            assertTrue(receivedRequests.size >= 3)
+            val initialRequest = receivedRequests[0]
+            val initialEntryIds = entryIdsInSyncRequest(initialRequest)
             assertTrue(
-                firstRetry["collection_entries"]?.jsonArray.orEmpty().none {
-                    it.jsonObject["entry_id"]?.jsonPrimitive?.content == entryIds[0]
+                initialRequest["collection_entries"]?.jsonArray.orEmpty().any {
+                    it.jsonObject["entry_id"]?.jsonPrimitive?.content == entryIds.last()
                 }
             )
             assertTrue(
-                firstRetry["consumption_log"]?.jsonArray.orEmpty().none {
-                    it.jsonObject["entry_id"]?.jsonPrimitive?.content == entryIds[0]
+                initialRequest["consumption_log"]?.jsonArray.orEmpty().any {
+                    it.jsonObject["id"]?.jsonPrimitive?.content == "log-413-last"
                 }
             )
             assertTrue(
-                firstRetry["comparisons"]?.jsonArray.orEmpty().none {
+                initialRequest["comparisons"]?.jsonArray.orEmpty().any {
                     it.jsonObject["id"]?.jsonPrimitive?.content == "comp-413-0"
                 }
             )
 
-            // Verify halving eventually drained all 4 entries instead of stalling
+            val firstRetry = receivedRequests[1]
+            val firstRetryEntryIds = entryIdsInSyncRequest(firstRetry)
+            assertTrue(
+                firstRetryEntryIds.isNotEmpty(),
+                "Expected first 413 retry to halve entries in memory instead of stripping to 0",
+            )
+            assertTrue(
+                firstRetryEntryIds.size < initialEntryIds.size,
+                "Expected first 413 retry to drop entries from the oversized batch",
+            )
+            val droppedOnFirstRetry = initialEntryIds - firstRetryEntryIds
+            assertTrue(
+                entryIds.last() in droppedOnFirstRetry,
+                "Expected tail entry to be dropped on first 413 split",
+            )
+            assertNoChildEdgesForEntries(firstRetry, droppedOnFirstRetry)
+            assertNoDanglingChildEdgesAcross413Drain(receivedRequests, initialEntryIds)
+
+            // Verify halving eventually drained all 4 entries and all child edges cleanly
             assertTrue(uploadedEntryIds.containsAll(entryIds))
             for (id in entryIds) {
                 assertFalse(
-                    dao.getEntryById(id)!!.isLocalDirty,
+                    checkNotNull(dao.getEntryById(id)).isLocalDirty,
                     "Entry $id should be clean after drain",
                 )
             }
+            assertFalse(checkNotNull(dao.getCollectionEntry(listId, entryIds[0])).isLocalDirty)
+            assertFalse(checkNotNull(dao.getCollectionEntry(listId, entryIds.last())).isLocalDirty)
+            assertFalse(checkNotNull(dao.getConsumptionLogById("log-413-0")).isLocalDirty)
+            assertFalse(checkNotNull(dao.getConsumptionLogById("log-413-last")).isLocalDirty)
+            assertFalse(checkNotNull(dao.getComparisonById("comp-413-0")).isLocalDirty)
         }
 
     @Test
@@ -756,6 +782,7 @@ private suspend fun seedPayloadTooLargeFixture(
     val body = "x".repeat(400_000)
     for ((idx, id) in entryIds.withIndex()) {
         val hlc = PersistedHlcClock.tickInTx(dao, "android-test")
+        val entryUpdatedAt = "2026-11-18T12:00:0${4 - idx}Z"
         dao.upsertEntry(
             EntryEntity(
                 id = id,
@@ -764,7 +791,7 @@ private suspend fun seedPayloadTooLargeFixture(
                 url = "https://example.com/413/$idx",
                 summary = body,
                 createdAt = nowIso,
-                updatedAt = nowIso,
+                updatedAt = entryUpdatedAt,
                 hlc = hlc,
                 isLocalDirty = true,
             )
@@ -777,10 +804,24 @@ private suspend fun seedPayloadTooLargeFixture(
     dao.upsertCollectionEntry(
         CollectionEntryEntity(listId, entryIds[0], null, nowIso, edgeHlc, isLocalDirty = true)
     )
+    dao.upsertCollectionEntry(
+        CollectionEntryEntity(listId, entryIds.last(), null, nowIso, edgeHlc, isLocalDirty = true)
+    )
     dao.insertConsumptionLogIgnore(
         ConsumptionLogEntity(
             id = "log-413-0",
             entryId = entryIds[0],
+            ts = nowIso,
+            status = ConsumptionStatus.CONSUMED.wireValue,
+            createdAt = nowIso,
+            hlc = edgeHlc,
+            isLocalDirty = true,
+        )
+    )
+    dao.insertConsumptionLogIgnore(
+        ConsumptionLogEntity(
+            id = "log-413-last",
+            entryId = entryIds.last(),
             ts = nowIso,
             status = ConsumptionStatus.CONSUMED.wireValue,
             createdAt = nowIso,
@@ -793,13 +834,65 @@ private suspend fun seedPayloadTooLargeFixture(
             id = "comp-413-0",
             ts = nowIso,
             scopeCollectionId = listId,
-            orderingJson = """[["${entryIds[0]}"],["${entryIds[1]}"]]""",
+            orderingJson = """[["${entryIds[0]}"],["${entryIds.last()}"]]""",
             createdAt = nowIso,
             hlc = edgeHlc,
             isLocalDirty = true,
         )
     )
     entryIds
+}
+
+private fun entryIdsInSyncRequest(request: JsonObject): Set<String> =
+    request["entries"]?.jsonArray.orEmpty().mapNotNullTo(LinkedHashSet()) {
+        it.jsonObject["id"]?.jsonPrimitive?.content
+    }
+
+private fun assertNoChildEdgesForEntries(request: JsonObject, forbiddenEntryIds: Set<String>) {
+    assertTrue(
+        request["collection_entries"]?.jsonArray.orEmpty().none { el ->
+            val obj = el.jsonObject
+            obj["collection_id"]?.jsonPrimitive?.content in forbiddenEntryIds ||
+                obj["entry_id"]?.jsonPrimitive?.content in forbiddenEntryIds
+        },
+        "collection_entries leaked reference to dropped entry",
+    )
+    assertTrue(
+        request["consumption_log"]?.jsonArray.orEmpty().none { el ->
+            el.jsonObject["entry_id"]?.jsonPrimitive?.content in forbiddenEntryIds
+        },
+        "consumption_log leaked reference to dropped entry",
+    )
+    assertTrue(
+        request["comparisons"]?.jsonArray.orEmpty().none { el ->
+            val obj = el.jsonObject
+            val scopeInForbidden =
+                obj["scope_collection_id"]?.jsonPrimitive?.content in forbiddenEntryIds
+            val orderingInForbidden =
+                obj["ordering"]?.jsonArray.orEmpty().any { tier ->
+                    tier.jsonArray.any { idEl -> idEl.jsonPrimitive.content in forbiddenEntryIds }
+                }
+            scopeInForbidden || orderingInForbidden
+        },
+        "comparisons leaked reference to dropped entry",
+    )
+}
+
+private fun assertNoDanglingChildEdgesAcross413Drain(
+    receivedRequests: List<JsonObject>,
+    allInitialEntryIds: Set<String>,
+) {
+    val acceptedEntryIds = LinkedHashSet<String>()
+    for (req in receivedRequests) {
+        val inReqIds = entryIdsInSyncRequest(req)
+        val notYetUploaded = allInitialEntryIds - acceptedEntryIds - inReqIds
+        if (notYetUploaded.isNotEmpty()) {
+            assertNoChildEdgesForEntries(req, notYetUploaded)
+        }
+        if (inReqIds.size <= 1) {
+            acceptedEntryIds.addAll(inReqIds)
+        }
+    }
 }
 
 private fun buildHalving413ApiClient(

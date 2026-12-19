@@ -3,9 +3,16 @@ package com.grayvines.roche.data.remote
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.settings.tailscaleDiscoveryUrls
 import java.io.File
+import java.io.OutputStream
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Authenticated RPC client for the user's self-hosted Roche server over Tailnet/loopback.
@@ -14,17 +21,44 @@ import java.util.concurrent.ConcurrentHashMap
  * state before Tailnet CGNAT / MagicDNS endpoints are permitted. Public-internet traffic never
  * passes through this client; use [PublicWebFetcher] instead.
  */
-class RocheServerApi(
-    private val vpnCheck: VpnTransportCheck = VpnTransportCheck { false },
+class RocheServerApi
+internal constructor(
+    private val vpnCheck: VpnTransportCheck,
+    private val optimisticGzip: Boolean,
+    private val gzipCapabilityStore: OriginGzipCapabilityStore?,
+    private val discoveryStaggerMs: Long = DEFAULT_DISCOVERY_STAGGER_MS,
     private val transport: HttpTransport,
 ) {
     private val gzipSupportedOrigins = ConcurrentHashMap<String, Boolean>()
+    private val streamingTransport: StreamingServerTransport? =
+        (transport as? ServerOkHttpTransport)?.streamingTransport
+            ?: transport as? StreamingServerTransport
+    private val transportEnforcesEndpointPolicy: Boolean =
+        streamingTransport?.enforcesEndpointPolicy(vpnCheck) == true
+
+    constructor(
+        vpnCheck: VpnTransportCheck = VpnTransportCheck { false },
+        transport: HttpTransport,
+    ) : this(
+        vpnCheck = vpnCheck,
+        optimisticGzip =
+            transport is ServerOkHttpTransport || transport is StreamingServerTransport,
+        gzipCapabilityStore = null,
+        discoveryStaggerMs = DEFAULT_DISCOVERY_STAGGER_MS,
+        transport = transport,
+    )
+
+    private fun ensureServerEndpointIfNeeded(serverUrl: String) {
+        if (!transportEnforcesEndpointPolicy) {
+            PublicUrlValidator.ensureSafeServerEndpoint(serverUrl, vpnCheck::isActive)
+        }
+    }
 
     private suspend fun executeServerRequest(
         serverUrl: String,
         request: HttpRequest,
     ): HttpResponse {
-        PublicUrlValidator.ensureSafeServerEndpoint(serverUrl, vpnCheck::isActive)
+        ensureServerEndpointIfNeeded(serverUrl)
         return transport.execute(request)
     }
 
@@ -74,11 +108,40 @@ class RocheServerApi(
                 .map { it.trim().trimEnd('/') }
                 .filter { it.isNotBlank() }
                 .distinct()
-        for (candidate in candidates) {
-            val discovered = probeServerHealth(candidate)
-            if (discovered != null) return discovered
+        return when (candidates.size) {
+            0 -> null
+            1 -> probeServerHealth(candidates.first())
+            else -> discoverFirstHealthyCandidate(candidates)
         }
-        return null
+    }
+
+    private suspend fun discoverFirstHealthyCandidate(
+        candidates: List<String>
+    ): DiscoveredServerDto? = coroutineScope {
+        val winner = CompletableDeferred<DiscoveredServerDto?>()
+        val remaining = AtomicInteger(candidates.size)
+        val probeJobs = candidates.mapIndexed { index, candidate ->
+            launch {
+                try {
+                    if (index > 0 && discoveryStaggerMs > 0L) {
+                        delay(index.toLong() * discoveryStaggerMs)
+                    }
+                    val discovered = probeServerHealth(candidate)
+                    if (discovered != null) {
+                        winner.complete(discovered)
+                    }
+                } finally {
+                    if (remaining.decrementAndGet() == 0) {
+                        winner.complete(null)
+                    }
+                }
+            }
+        }
+        try {
+            winner.await()
+        } finally {
+            probeJobs.forEach(Job::cancel)
+        }
     }
 
     suspend fun pairDevice(serverUrl: String, code: String, deviceName: String): String {
@@ -143,7 +206,7 @@ class RocheServerApi(
         targetFile: File,
         maxBytes: Long = MAX_MEDIA_BYTES.toLong(),
     ): Boolean = runSuspendCatching {
-        PublicUrlValidator.ensureSafeServerEndpoint(serverUrl, vpnCheck::isActive)
+        ensureServerEndpointIfNeeded(serverUrl)
         val mediaUrl = "${serverUrl.trimEnd('/')}/api/v1/media/${encodePathSegment(mediaId)}"
         val validScheme =
             mediaUrl.startsWith(HTTP_SCHEME_HTTPS, ignoreCase = true) ||
@@ -172,10 +235,73 @@ class RocheServerApi(
         token: String,
         request: PeerSyncRequestDto,
     ): PeerSyncResponseDto? {
+        val streaming = streamingTransport
+        return if (streaming != null) {
+            syncPeerStreaming(streaming, serverUrl, token, request)
+        } else {
+            syncPeerBuffered(serverUrl, token, request)
+        }
+    }
+
+    private suspend fun syncPeerStreaming(
+        streamingTransport: StreamingServerTransport,
+        serverUrl: String,
+        token: String,
+        request: PeerSyncRequestDto,
+    ): PeerSyncResponseDto? {
+        val syncUrl = "${serverUrl.trimEnd('/')}$SYNC_PEER_PATH"
+        val preValidated =
+            if (transportEnforcesEndpointPolicy) {
+                streamingTransport.validateServerEndpoint(syncUrl)
+            } else {
+                PublicUrlValidator.ensureSafeServerEndpoint(serverUrl, vpnCheck::isActive)
+                null
+            }
+        val normalized = normalizePeerSyncRequest(request)
+        val originKey = normalizeOriginKey(serverUrl)
+        val encodeBody: (OutputStream) -> Unit = { out ->
+            encodePeerSyncRequestToStream(normalized, out)
+        }
+        val prepared =
+            if (shouldAttemptGzip(originKey)) {
+                encodeJsonWithGzipThreshold(GZIP_MIN_PAYLOAD_BYTES, encodeBody)
+            } else {
+                null
+            }
+        val useGzip = prepared?.isGzipped == true
+        var outcome =
+            streamingTransport.executeStreamingJson(
+                request = buildSyncPeerHttpRequest(serverUrl, token, null, useGzip),
+                preparedBody = prepared,
+                streamUncompressedBody = encodeBody,
+                preValidatedFirstHop = preValidated,
+                decodeStream = ::parsePeerSyncResponseStream,
+                decodeString = ::parsePeerSyncResponseJson,
+            )
+        var retriedWithoutGzip = false
+        if (useGzip && outcome.statusCode == HTTP_UNSUPPORTED_MEDIA_TYPE_CODE) {
+            recordGzipUnsupported(originKey)
+            retriedWithoutGzip = true
+            outcome =
+                streamingTransport.executeStreamingJson(
+                    request = buildSyncPeerHttpRequest(serverUrl, token, null, false),
+                    preparedBody = null,
+                    streamUncompressedBody = encodeBody,
+                    decodeStream = ::parsePeerSyncResponseStream,
+                    decodeString = ::parsePeerSyncResponseJson,
+                )
+        }
+        return finalizePeerSyncOutcome(originKey, outcome, retriedWithoutGzip, useGzip)
+    }
+
+    private suspend fun syncPeerBuffered(
+        serverUrl: String,
+        token: String,
+        request: PeerSyncRequestDto,
+    ): PeerSyncResponseDto? {
         val payload = buildPeerSyncRequestPayload(request)
         val originKey = normalizeOriginKey(serverUrl)
-        val useGzip =
-            gzipSupportedOrigins[originKey] == true && payload.length >= GZIP_MIN_PAYLOAD_BYTES
+        val useGzip = shouldAttemptGzip(originKey) && payload.length >= GZIP_MIN_PAYLOAD_BYTES
         var response =
             executeServerRequest(
                 serverUrl = serverUrl,
@@ -183,7 +309,7 @@ class RocheServerApi(
             )
         var retriedWithoutGzip = false
         if (useGzip && response.statusCode == HTTP_UNSUPPORTED_MEDIA_TYPE_CODE) {
-            gzipSupportedOrigins[originKey] = false
+            recordGzipUnsupported(originKey)
             retriedWithoutGzip = true
             response =
                 executeServerRequest(
@@ -191,15 +317,25 @@ class RocheServerApi(
                     request = buildSyncPeerHttpRequest(serverUrl, token, payload, false),
                 )
         }
-        if (
-            response.statusCode == HTTP_NOT_FOUND_CODE ||
-                response.statusCode == HTTP_METHOD_NOT_ALLOWED_CODE
-        ) {
-            return null
-        }
+        if (isSyncEndpointUnsupported(response.statusCode)) return null
         ensureSuccess(response)
         val parsed = parsePeerSyncResponseJson(response.body)
-        recordGzipCapability(originKey, parsed.acceptsGzipRequests, retriedWithoutGzip)
+        recordGzipCapability(originKey, parsed.acceptsGzipRequests, retriedWithoutGzip, useGzip)
+        return parsed
+    }
+
+    private fun finalizePeerSyncOutcome(
+        originKey: String,
+        outcome: StreamingJsonOutcome<PeerSyncResponseDto>,
+        retriedWithoutGzip: Boolean,
+        usedGzip: Boolean,
+    ): PeerSyncResponseDto? {
+        if (isSyncEndpointUnsupported(outcome.statusCode)) return null
+        ensureStreamingSuccess(outcome)
+        val parsed =
+            outcome.parsedBody
+                ?: throw ApiProtocolException("Missing body in $SYNC_PEER_PATH response")
+        recordGzipCapability(originKey, parsed.acceptsGzipRequests, retriedWithoutGzip, usedGzip)
         return parsed
     }
 
@@ -207,27 +343,34 @@ class RocheServerApi(
         serverUrl: String,
         token: String,
     ): SyncCollectionMembershipsSnapshotDto? {
-        val response =
-            executeServerRequest(
-                serverUrl = serverUrl,
-                request =
-                    HttpRequest(
-                        method = METHOD_GET,
-                        url = "${serverUrl.trimEnd('/')}/api/v1/sync/collection-memberships",
-                        headers = authHeaders(token),
-                        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
-                        writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
-                        callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
-                    ),
+        val request =
+            HttpRequest(
+                method = METHOD_GET,
+                url = "${serverUrl.trimEnd('/')}$MEMBERSHIPS_PATH",
+                headers = authHeaders(token),
+                readTimeoutMs = SYNC_READ_TIMEOUT_MS,
+                writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
+                callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
             )
-        if (
-            response.statusCode == HTTP_NOT_FOUND_CODE ||
-                response.statusCode == HTTP_METHOD_NOT_ALLOWED_CODE
-        ) {
-            return null
+        val streaming = streamingTransport
+        return if (streaming != null) {
+            ensureServerEndpointIfNeeded(serverUrl)
+            val outcome =
+                streaming.executeStreamingJson(
+                    request = request,
+                    decodeStream = ::parseMemberSnapshotStream,
+                    decodeString = ::parseMemberSnapshotJson,
+                )
+            finalizeStreamingSyncOutcome(outcome, MEMBERSHIPS_PATH)
+        } else {
+            val response = executeServerRequest(serverUrl = serverUrl, request = request)
+            if (isSyncEndpointUnsupported(response.statusCode)) {
+                null
+            } else {
+                ensureSuccess(response)
+                parseMemberSnapshotJson(response.body)
+            }
         }
-        ensureSuccess(response)
-        return parseMemberSnapshotJson(response.body)
     }
 
     internal suspend fun repairMembershipSnapshot(
@@ -235,29 +378,75 @@ class RocheServerApi(
         token: String,
         request: SyncMembershipRepairRequestDto,
     ): SyncMembershipRepairResponseDto? {
-        val response =
-            executeServerRequest(
-                serverUrl = serverUrl,
-                request =
-                    HttpRequest(
-                        method = METHOD_POST,
-                        url = "${serverUrl.trimEnd('/')}/api/v1/sync/collection-memberships/repair",
-                        headers = authHeaders(token),
-                        body = buildMembershipRepairRequestPayload(request),
-                        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
-                        writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
-                        callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
-                    ),
-            )
-        if (
-            response.statusCode == HTTP_NOT_FOUND_CODE ||
-                response.statusCode == HTTP_METHOD_NOT_ALLOWED_CODE
-        ) {
-            return null
+        val url = "${serverUrl.trimEnd('/')}$MEMBERSHIP_REPAIR_PATH"
+        val streaming = streamingTransport
+        return if (streaming != null) {
+            ensureServerEndpointIfNeeded(serverUrl)
+            val outcome =
+                streaming.executeStreamingJson(
+                    request =
+                        HttpRequest(
+                            method = METHOD_POST,
+                            url = url,
+                            headers = authHeaders(token),
+                            readTimeoutMs = SYNC_READ_TIMEOUT_MS,
+                            writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
+                            callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
+                        ),
+                    streamUncompressedBody = { out ->
+                        encodeMembershipRepairRequestToStream(request, out)
+                    },
+                    decodeStream = ::parseMembershipRepairResponseStream,
+                    decodeString = ::parseMembershipRepairResponseJson,
+                )
+            finalizeStreamingSyncOutcome(outcome, MEMBERSHIP_REPAIR_PATH)
+        } else {
+            val response =
+                executeServerRequest(
+                    serverUrl = serverUrl,
+                    request =
+                        HttpRequest(
+                            method = METHOD_POST,
+                            url = url,
+                            headers = authHeaders(token),
+                            body = buildMembershipRepairRequestPayload(request),
+                            readTimeoutMs = SYNC_READ_TIMEOUT_MS,
+                            writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
+                            callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
+                        ),
+                )
+            if (isSyncEndpointUnsupported(response.statusCode)) {
+                null
+            } else {
+                ensureSuccess(response)
+                parseMembershipRepairResponseJson(response.body)
+            }
         }
-        ensureSuccess(response)
-        return parseMembershipRepairResponseJson(response.body)
     }
+
+    private fun <T> finalizeStreamingSyncOutcome(
+        outcome: StreamingJsonOutcome<T>,
+        path: String,
+    ): T? {
+        if (isSyncEndpointUnsupported(outcome.statusCode)) return null
+        ensureStreamingSuccess(outcome)
+        return outcome.parsedBody ?: throw ApiProtocolException("Missing body in $path response")
+    }
+
+    private fun ensureStreamingSuccess(outcome: StreamingJsonOutcome<*>) {
+        if (outcome.statusCode !in HTTP_OK_START..HTTP_OK_END) {
+            ensureSuccess(
+                HttpResponse(
+                    statusCode = outcome.statusCode,
+                    body = outcome.errorBody,
+                    headers = outcome.headers,
+                )
+            )
+        }
+    }
+
+    private fun isSyncEndpointUnsupported(statusCode: Int): Boolean =
+        statusCode == HTTP_NOT_FOUND_CODE || statusCode == HTTP_METHOD_NOT_ALLOWED_CODE
 
     internal suspend fun enrichCatalogEntry(
         serverUrl: String,
@@ -293,12 +482,12 @@ class RocheServerApi(
     private fun buildSyncPeerHttpRequest(
         serverUrl: String,
         token: String,
-        payload: String,
+        payload: String?,
         compressBodyGzip: Boolean,
     ): HttpRequest =
         HttpRequest(
             method = METHOD_POST,
-            url = "${serverUrl.trimEnd('/')}/api/v1/sync/peer",
+            url = "${serverUrl.trimEnd('/')}$SYNC_PEER_PATH",
             headers = authHeaders(token),
             body = payload,
             readTimeoutMs = SYNC_READ_TIMEOUT_MS,
@@ -307,15 +496,34 @@ class RocheServerApi(
             compressBodyGzip = compressBodyGzip,
         )
 
+    private fun shouldAttemptGzip(originKey: String): Boolean {
+        val known =
+            gzipSupportedOrigins[originKey]
+                ?: gzipCapabilityStore?.get(originKey)?.also { persisted ->
+                    gzipSupportedOrigins.putIfAbsent(originKey, persisted)
+                }
+        return known ?: optimisticGzip
+    }
+
+    private fun recordGzipUnsupported(originKey: String) {
+        gzipSupportedOrigins[originKey] = false
+        gzipCapabilityStore?.put(originKey, false)
+    }
+
     private fun recordGzipCapability(
         originKey: String,
         acceptsGzip: Boolean?,
         retriedWithoutGzip: Boolean,
+        usedGzip: Boolean,
     ) {
         if (acceptsGzip == false) {
             gzipSupportedOrigins[originKey] = false
-        } else if (acceptsGzip == true && !retriedWithoutGzip) {
-            gzipSupportedOrigins.putIfAbsent(originKey, true)
+            gzipCapabilityStore?.put(originKey, false)
+        } else if (!retriedWithoutGzip && (acceptsGzip == true || usedGzip)) {
+            val inserted = gzipSupportedOrigins.putIfAbsent(originKey, true) == null
+            if (inserted) {
+                gzipCapabilityStore?.put(originKey, true)
+            }
         }
     }
 
@@ -339,6 +547,9 @@ class RocheServerApi(
 
     private companion object {
         private const val ITEMS_PATH = "/api/v1/items"
+        private const val SYNC_PEER_PATH = "/api/v1/sync/peer"
+        private const val MEMBERSHIPS_PATH = "/api/v1/sync/collection-memberships"
+        private const val MEMBERSHIP_REPAIR_PATH = "/api/v1/sync/collection-memberships/repair"
         private const val METHOD_GET = "GET"
         private const val METHOD_POST = "POST"
         private const val HTTP_NOT_FOUND_CODE = 404
@@ -348,3 +559,5 @@ class RocheServerApi(
         private const val GZIP_MIN_PAYLOAD_BYTES = 4_096
     }
 }
+
+internal const val DEFAULT_DISCOVERY_STAGGER_MS = 150L
