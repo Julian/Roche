@@ -3,14 +3,21 @@ package com.grayvines.roche.data.remote
 import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.core.formatDurationSecondsLabel
 import com.grayvines.roche.data.settings.validateCanonicalDiscoveryUrl
+import java.io.InputStream
+import java.io.OutputStream
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 
 internal val rocheJson: Json = coreJson
 
@@ -20,6 +27,8 @@ internal const val DEFAULT_ITEM_STATUS = "unread"
 internal const val ARCHIVED_ITEM_STATUS = "archived"
 internal const val DEFAULT_MEDIA_TYPE = "thumbnail"
 internal const val EPOCH_ISO_TIMESTAMP = "1970-01-01T00:00:00Z"
+private const val PEER_SYNC_PATH = "/api/v1/sync/peer"
+private const val MEMBERSHIPS_SNAPSHOT_PATH = "/api/v1/sync/collection-memberships"
 private const val MEMBERSHIP_REPAIR_PATH = "/api/v1/sync/collection-memberships/repair"
 
 @Serializable
@@ -186,28 +195,51 @@ internal fun parseImportedCountJson(raw: String): Int {
 internal fun parseItemJson(raw: String): RemoteItemDto =
     rocheJson.decodeFromString(WireItemDto.serializer(), raw).toRemoteItemDto()
 
+internal fun normalizePeerSyncRequest(request: PeerSyncRequestDto): PeerSyncRequestDto =
+    request.copy(
+        deviceName = request.deviceName.nullIfBlank(),
+        clientHlc = request.clientHlc.nullIfBlank(),
+    )
+
 internal fun buildPeerSyncRequestPayload(request: PeerSyncRequestDto): String =
     rocheJson.encodeToString(
         PeerSyncRequestDto.serializer(),
-        request.copy(
-            deviceName = request.deviceName.nullIfBlank(),
-            clientHlc = request.clientHlc.nullIfBlank(),
-        ),
+        normalizePeerSyncRequest(request),
     )
 
+@OptIn(ExperimentalSerializationApi::class)
+internal fun encodePeerSyncRequestToStream(request: PeerSyncRequestDto, output: OutputStream) {
+    rocheJson.encodeToStream(
+        PeerSyncRequestDto.serializer(),
+        normalizePeerSyncRequest(request),
+        output,
+    )
+}
+
 internal fun parsePeerSyncResponseJson(raw: String): PeerSyncResponseDto {
-    val decoded = runCatching {
-        rocheJson.decodeFromString(PeerSyncResponseDto.serializer(), raw)
-    }
-        .getOrElse { err ->
-            throw ApiProtocolException(
-                message = err.message ?: "Malformed JSON in /api/v1/sync/peer response",
-                cause = err,
-            )
-        }
+    val decoded =
+        decodeSyncJsonString(
+            serializer = PeerSyncResponseDto.serializer(),
+            raw = raw,
+            path = PEER_SYNC_PATH,
+        )
+    return normalizePeerSyncResponse(decoded)
+}
+
+internal fun parsePeerSyncResponseStream(stream: InputStream): PeerSyncResponseDto {
+    val decoded =
+        decodeSyncJsonStream(
+            serializer = PeerSyncResponseDto.serializer(),
+            stream = stream,
+            path = PEER_SYNC_PATH,
+        )
+    return normalizePeerSyncResponse(decoded)
+}
+
+private fun normalizePeerSyncResponse(decoded: PeerSyncResponseDto): PeerSyncResponseDto {
     val serverPeerId =
         decoded.serverPeerId.nullIfBlank()
-            ?: throw ApiProtocolException("Missing server_peer_id in /api/v1/sync/peer response")
+            ?: throw ApiProtocolException("Missing server_peer_id in $PEER_SYNC_PATH response")
     return decoded.copy(
         serverPeerId = serverPeerId,
         serverHlc = decoded.serverHlc.nullIfBlank().orEmpty(),
@@ -224,20 +256,32 @@ internal fun parsePeerSyncResponseJson(raw: String): PeerSyncResponseDto {
 private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
 internal fun parseMemberSnapshotJson(raw: String): SyncCollectionMembershipsSnapshotDto {
-    val decoded = runCatching {
-        rocheJson.decodeFromString(SyncCollectionMembershipsSnapshotDto.serializer(), raw)
-    }
-        .getOrElse { err ->
-            throw ApiProtocolException(
-                message =
-                    err.message ?: "Malformed JSON in /api/v1/sync/collection-memberships response",
-                cause = err,
-            )
-        }
+    val decoded =
+        decodeSyncJsonString(
+            serializer = SyncCollectionMembershipsSnapshotDto.serializer(),
+            raw = raw,
+            path = MEMBERSHIPS_SNAPSHOT_PATH,
+        )
+    return normalizeMemberSnapshot(decoded)
+}
+
+internal fun parseMemberSnapshotStream(stream: InputStream): SyncCollectionMembershipsSnapshotDto {
+    val decoded =
+        decodeSyncJsonStream(
+            serializer = SyncCollectionMembershipsSnapshotDto.serializer(),
+            stream = stream,
+            path = MEMBERSHIPS_SNAPSHOT_PATH,
+        )
+    return normalizeMemberSnapshot(decoded)
+}
+
+private fun normalizeMemberSnapshot(
+    decoded: SyncCollectionMembershipsSnapshotDto
+): SyncCollectionMembershipsSnapshotDto {
     val cleanDigest = decoded.digest.trim()
     if (decoded.syncSeq < 0L || !SHA256_HEX_REGEX.matches(cleanDigest)) {
         throw ApiProtocolException(
-            "Invalid or missing digest/sync_seq in /api/v1/sync/collection-memberships response"
+            "Invalid or missing digest/sync_seq in $MEMBERSHIPS_SNAPSHOT_PATH response"
         )
     }
     return decoded.copy(
@@ -260,16 +304,39 @@ internal fun parseMemberSnapshotJson(raw: String): SyncCollectionMembershipsSnap
 internal fun buildMembershipRepairRequestPayload(request: SyncMembershipRepairRequestDto): String =
     rocheJson.encodeToString(SyncMembershipRepairRequestDto.serializer(), request)
 
+@OptIn(ExperimentalSerializationApi::class)
+internal fun encodeMembershipRepairRequestToStream(
+    request: SyncMembershipRepairRequestDto,
+    output: OutputStream,
+) {
+    rocheJson.encodeToStream(SyncMembershipRepairRequestDto.serializer(), request, output)
+}
+
 internal fun parseMembershipRepairResponseJson(raw: String): SyncMembershipRepairResponseDto {
-    val decoded = runCatching {
-        rocheJson.decodeFromString(SyncMembershipRepairResponseDto.serializer(), raw)
-    }
-        .getOrElse { err ->
-            throw ApiProtocolException(
-                message = err.message ?: "Malformed JSON in $MEMBERSHIP_REPAIR_PATH response",
-                cause = err,
-            )
-        }
+    val decoded =
+        decodeSyncJsonString(
+            serializer = SyncMembershipRepairResponseDto.serializer(),
+            raw = raw,
+            path = MEMBERSHIP_REPAIR_PATH,
+        )
+    return normalizeMembershipRepairResponse(decoded)
+}
+
+internal fun parseMembershipRepairResponseStream(
+    stream: InputStream
+): SyncMembershipRepairResponseDto {
+    val decoded =
+        decodeSyncJsonStream(
+            serializer = SyncMembershipRepairResponseDto.serializer(),
+            stream = stream,
+            path = MEMBERSHIP_REPAIR_PATH,
+        )
+    return normalizeMembershipRepairResponse(decoded)
+}
+
+private fun normalizeMembershipRepairResponse(
+    decoded: SyncMembershipRepairResponseDto
+): SyncMembershipRepairResponseDto {
     val serverPeerId = decoded.serverPeerId.nullIfBlank()
     if (serverPeerId == null || decoded.syncSeq < 0L) {
         throw ApiProtocolException(
@@ -286,6 +353,35 @@ internal fun parseMembershipRepairResponseJson(raw: String): SyncMembershipRepai
             },
     )
 }
+
+private fun <T> decodeSyncJsonString(
+    serializer: DeserializationStrategy<T>,
+    raw: String,
+    path: String,
+): T =
+    try {
+        rocheJson.decodeFromString(serializer, raw)
+    } catch (err: SerializationException) {
+        throw ApiProtocolException(
+            message = err.message ?: "Malformed JSON in $path response",
+            cause = err,
+        )
+    }
+
+@OptIn(ExperimentalSerializationApi::class)
+private fun <T> decodeSyncJsonStream(
+    serializer: DeserializationStrategy<T>,
+    stream: InputStream,
+    path: String,
+): T =
+    try {
+        rocheJson.decodeFromStream(serializer, stream)
+    } catch (err: SerializationException) {
+        throw ApiProtocolException(
+            message = err.message ?: "Malformed JSON in $path response",
+            cause = err,
+        )
+    }
 
 internal fun parseMediaJsonArray(raw: String): List<RemoteMediaDto> {
     val trimmed = raw.trimStart()

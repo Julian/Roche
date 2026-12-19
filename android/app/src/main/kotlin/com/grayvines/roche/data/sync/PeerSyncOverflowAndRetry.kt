@@ -9,6 +9,7 @@ import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.ResponseTooLargeException
 import com.grayvines.roche.data.remote.RocheProblemTypes
 import com.grayvines.roche.data.remote.SYNC_RESET_REASON_RESTORE_ROLLBACK
+import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.data.settings.Settings
 import uniffi.roche_core_ffi.syncProtocolLimits
 
@@ -16,7 +17,47 @@ internal const val FLAG_PENDING_RESET_MODE = "pending_reset_mode"
 internal const val RESET_MODE_PULL_ONLY = "pull_only"
 internal const val RESET_MODE_BIDIRECTIONAL = "bidirectional"
 internal const val MIN_SERVER_PAYLOAD_BYTES = 1_024
+internal const val BUDGET_RECOVERY_SUCCESS_THRESHOLD = 2
+private const val BUDGET_RECOVERY_MULTIPLIER = 2L
 private const val HTTP_PAYLOAD_TOO_LARGE = 413
+private const val ENTRY_KIND_PODCAST_EPISODE = "podcast_episode"
+private const val CONTENT_TYPE_AUDIO = "audio"
+
+internal fun isIncomingAutoDownloadTrigger(rec: SyncEntryRecordDto): Boolean =
+    rec.feedSource?.autoDownloadEpisodes == true ||
+        rec.kind.equals(ENTRY_KIND_PODCAST_EPISODE, ignoreCase = true) ||
+        rec.content?.let { content ->
+            content.contentType.equals(CONTENT_TYPE_AUDIO, ignoreCase = true) ||
+                !content.audioUrl.isNullOrBlank()
+        } == true
+
+internal fun hasIncomingAutoDownloadTrigger(response: PeerSyncResponseDto): Boolean =
+    response.entries.any(::isIncomingAutoDownloadTrigger)
+
+internal suspend fun hasIncomingAutoDownloadTrigger(
+    dao: RocheDao,
+    response: PeerSyncResponseDto,
+    idRemap: Map<String, String> = emptyMap(),
+): Boolean {
+    if (hasIncomingAutoDownloadTrigger(response)) return true
+    val unreadEntryIds =
+        response.entries
+            .filter { it.state?.inboxState.equals(INBOX_STATE_UNREAD, ignoreCase = true) }
+            .flatMap { rec -> listOfNotNull(rec.id, idRemap[rec.id]) }
+            .distinct()
+    if (
+        unreadEntryIds.isNotEmpty() &&
+            unreadEntryIds.chunked(SYNC_BIND_CHUNK_SIZE).any { dao.hasAnyAudioEntryIn(it) }
+    ) {
+        return true
+    }
+    val memColIds =
+        response.collectionEntries
+            .flatMap { mem -> listOfNotNull(mem.collectionId, idRemap[mem.collectionId]) }
+            .distinct()
+    return memColIds.isNotEmpty() &&
+        memColIds.chunked(SYNC_BIND_CHUNK_SIZE).any { dao.hasAnyActiveAutoDownloadFeedIn(it) }
+}
 
 internal fun resolveResetModeForReason(resetReason: String?): String =
     if (resetReason?.trim() == SYNC_RESET_REASON_RESTORE_ROLLBACK) {
@@ -60,36 +101,28 @@ internal data class SyncRoundCallResult(
     val response: PeerSyncResponseDto,
     val retriedRequestAfter413: PeerSyncRequestDto? = null,
     val serverMaxPayloadBytes: Long? = null,
+    val failedEntryIdsOn413: Set<String>? = null,
+    val failedBoardSnapshotIdsOn413: Set<String>? = null,
+    val failedBoardSnapshotMaxItemCount: Int? = null,
+    val acceptedSplitBudgetBytes: Int? = null,
+    val acceptedSplitMaxEntries: Int? = null,
 )
 
 internal fun buildSinglePeerSyncResult(
     originalTracked: TrackedOutgoingSyncBatch,
     effectiveTracked: TrackedOutgoingSyncBatch,
     roundCall: SyncRoundCallResult,
+    hasAutoDownloadChanges: Boolean = hasIncomingAutoDownloadTrigger(roundCall.response),
 ): SinglePeerSyncResult {
     val did413Retry = roundCall.retriedRequestAfter413 != null
-    val droppedEntryIds = if (did413Retry) originalTracked.sentEntryIds else emptySet()
+    val droppedEntryIds = resolveDroppedEntryIds(originalTracked, effectiveTracked, roundCall)
     val droppedBoardSnapshotIds =
-        if (did413Retry) originalTracked.sentBoardSnapshotIds else emptySet()
+        resolveDroppedSnapshotIds(originalTracked, effectiveTracked, roundCall)
     val droppedSnapshotMaxItems =
-        if (did413Retry) {
-            originalTracked.request.boards.maxOfOrNull { it.snapshotItems?.size ?: 0 } ?: 0
-        } else {
-            0
-        }
-    val req = effectiveTracked.request
+        resolveDroppedSnapshotMaxItems(originalTracked, droppedBoardSnapshotIds, roundCall)
     val sentAnyPayload =
-        listOf(
-                req.entries,
-                req.collectionEntries,
-                req.collectionGenerators,
-                req.consumptionLog,
-                req.comparisons,
-                req.tombstones,
-                req.boards,
-                req.boardItemStates,
-            )
-            .any { it.isNotEmpty() } || effectiveTracked.sentBoardSnapshotIds.isNotEmpty()
+        has413SplittablePayload(effectiveTracked.request) ||
+            effectiveTracked.sentBoardSnapshotIds.isNotEmpty()
     return SinglePeerSyncResult(
         response = roundCall.response,
         sentEntryIds = effectiveTracked.sentEntryIds,
@@ -105,8 +138,53 @@ internal fun buildSinglePeerSyncResult(
         hasMoreDeferredOverflow = effectiveTracked.deferredOverflow.hasNonBoardSnapshotOverflow,
         sentAnyPayload = sentAnyPayload,
         serverMaxPayloadBytes = roundCall.serverMaxPayloadBytes,
+        had413Retry = did413Retry,
+        acceptedSplitBudgetBytes = roundCall.acceptedSplitBudgetBytes,
+        acceptedSplitMaxEntries = roundCall.acceptedSplitMaxEntries,
+        hasAutoDownloadChanges = hasAutoDownloadChanges,
     )
 }
+
+private fun resolveDroppedEntryIds(
+    originalTracked: TrackedOutgoingSyncBatch,
+    effectiveTracked: TrackedOutgoingSyncBatch,
+    roundCall: SyncRoundCallResult,
+): Set<String> =
+    if (roundCall.retriedRequestAfter413 != null) {
+        roundCall.failedEntryIdsOn413
+            ?: originalTracked.sentEntryIds - effectiveTracked.sentEntryIds
+    } else {
+        emptySet()
+    }
+
+private fun resolveDroppedSnapshotIds(
+    originalTracked: TrackedOutgoingSyncBatch,
+    effectiveTracked: TrackedOutgoingSyncBatch,
+    roundCall: SyncRoundCallResult,
+): Set<String> =
+    if (roundCall.retriedRequestAfter413 != null) {
+        roundCall.failedBoardSnapshotIdsOn413
+            ?: originalTracked.request.boards
+                .filter { !it.snapshotItems.isNullOrEmpty() }
+                .mapTo(LinkedHashSet()) { it.id } - effectiveTracked.sentBoardSnapshotIds
+    } else {
+        emptySet()
+    }
+
+private fun resolveDroppedSnapshotMaxItems(
+    originalTracked: TrackedOutgoingSyncBatch,
+    droppedBoardSnapshotIds: Set<String>,
+    roundCall: SyncRoundCallResult,
+): Int =
+    if (roundCall.retriedRequestAfter413 != null) {
+        roundCall.failedBoardSnapshotMaxItemCount
+            ?: originalTracked.request.boards
+                .filter { it.id in droppedBoardSnapshotIds }
+                .maxOfOrNull { it.snapshotItems?.size ?: 0 }
+            ?: 0
+    } else {
+        0
+    }
 
 internal fun isCaughtUpTerminalContinuationPage(
     pageResp: PeerSyncResponseDto,
@@ -140,6 +218,10 @@ internal class DrainBudgets(
     var maxBoardSnapshotItems: Int,
     val defaultMaxBoardSnapshotItems: Int,
     var serverMaxPayloadBytes: Int?,
+    var consecutiveCleanSuccesses: Int = 0,
+    var pendingRecoveryProbe: Boolean = false,
+    var recoveryCeilingBytes: Int = MAX_PEER_SYNC_PAYLOAD_BYTES,
+    var recoveryCeilingEntries: Int = MAX_PEER_SYNC_ENTRIES,
 )
 
 internal class DrainWorkQueues(
@@ -186,7 +268,17 @@ internal class OverflowDrainState(
         prev: DrainStepProgress,
     ): Boolean {
         updateServerPayloadCap(nextRound.serverMaxPayloadBytes)
-        val quarantineGrew = apply413Adjustments(nextRound)
+        val hit413 =
+            nextRound.had413Retry ||
+                nextRound.droppedEntryIdsOn413.isNotEmpty() ||
+                nextRound.droppedBoardSnapshotIdsOn413.isNotEmpty()
+        val quarantineGrew =
+            if (hit413) {
+                applyHit413WithAntiOscillation(nextRound)
+            } else {
+                maybeRecoverBudgetsAfterCleanRound()
+                false
+            }
         val unattemptedIds = queues.remainingIds - attemptedForcedIds
         val nextEntryPool =
             unattemptedIds + nextRound.byteOverflowEntryIds + nextRound.countOverflowEntryIds
@@ -207,6 +299,46 @@ internal class OverflowDrainState(
             budgets.maxBoardSnapshotItems = budgets.defaultMaxBoardSnapshotItems
         }
         return hasRemainingWork() && hasDrainProgress(nextRound, prev, quarantineGrew)
+    }
+
+    private fun applyHit413WithAntiOscillation(nextRound: SinglePeerSyncResult): Boolean {
+        val wasRecoveryProbe = budgets.pendingRecoveryProbe
+        budgets.pendingRecoveryProbe = false
+        budgets.consecutiveCleanSuccesses = 0
+        val quarantineGrew = apply413Adjustments(nextRound)
+        if (wasRecoveryProbe && !quarantineGrew) {
+            budgets.recoveryCeilingBytes =
+                minOf(budgets.recoveryCeilingBytes, budgets.maxPayloadBytes)
+            budgets.recoveryCeilingEntries =
+                minOf(budgets.recoveryCeilingEntries, budgets.maxEntries)
+        }
+        return quarantineGrew
+    }
+
+    private fun maybeRecoverBudgetsAfterCleanRound() {
+        budgets.pendingRecoveryProbe = false
+        budgets.consecutiveCleanSuccesses += 1
+        if (budgets.consecutiveCleanSuccesses < BUDGET_RECOVERY_SUCCESS_THRESHOLD) return
+        budgets.consecutiveCleanSuccesses = 0
+        val maxAllowedBytes =
+            minOf(
+                budgets.recoveryCeilingBytes,
+                budgets.serverMaxPayloadBytes ?: MAX_PEER_SYNC_PAYLOAD_BYTES,
+            )
+        var bumped = false
+        if (budgets.maxPayloadBytes < maxAllowedBytes) {
+            val doubled = budgets.maxPayloadBytes.toLong() * BUDGET_RECOVERY_MULTIPLIER
+            budgets.maxPayloadBytes = minOf(maxAllowedBytes.toLong(), doubled).toInt()
+            bumped = true
+        }
+        if (budgets.maxEntries < budgets.recoveryCeilingEntries) {
+            val doubled = budgets.maxEntries.toLong() * BUDGET_RECOVERY_MULTIPLIER
+            budgets.maxEntries = minOf(budgets.recoveryCeilingEntries.toLong(), doubled).toInt()
+            bumped = true
+        }
+        if (bumped) {
+            budgets.pendingRecoveryProbe = true
+        }
     }
 
     private fun apply413Adjustments(nextRound: SinglePeerSyncResult): Boolean {
@@ -234,9 +366,22 @@ internal class OverflowDrainState(
             dropped.isEmpty() && droppedSnapshots.size == 1 -> {
                 adjustForSingleBoardSnapshot413(nextRound, droppedSnapshots)
             }
+            nextRound.acceptedSplitBudgetBytes != null -> {
+                applyAcceptedInMemorySplitBudget(nextRound)
+                false
+            }
             else -> {
                 false
             }
+        }
+    }
+
+    private fun applyAcceptedInMemorySplitBudget(nextRound: SinglePeerSyncResult) {
+        val splitBytes = nextRound.acceptedSplitBudgetBytes ?: return
+        val cappedBytes = budgets.serverMaxPayloadBytes?.let { minOf(it, splitBytes) } ?: splitBytes
+        budgets.maxPayloadBytes = minOf(budgets.maxPayloadBytes, cappedBytes).coerceAtLeast(1)
+        nextRound.acceptedSplitMaxEntries?.let { cap ->
+            budgets.maxEntries = minOf(budgets.maxEntries, cap).coerceAtLeast(1)
         }
     }
 
@@ -376,6 +521,13 @@ internal class OverflowDrainState(
                         maxBoardSnapshotItems = (effectiveCount / 2).coerceAtLeast(1)
                     }
                 }
+                initialRound.acceptedSplitBudgetBytes != null -> {
+                    val splitBytes = initialRound.acceptedSplitBudgetBytes
+                    maxPayloadBytes = minOf(maxPayloadBytes, splitBytes).coerceAtLeast(1)
+                    initialRound.acceptedSplitMaxEntries?.let { cap ->
+                        maxEntries = minOf(maxEntries, cap).coerceAtLeast(1)
+                    }
+                }
             }
             return DrainBudgets(
                 maxPayloadBytes = maxPayloadBytes,
@@ -398,52 +550,97 @@ internal class OverflowDrainState(
     }
 }
 
+private data class RetriedKeptKeys(
+    val entryIds: Set<String>,
+    val stateIds: Set<String>,
+    val feedIds: Set<String>,
+    val boardIds: Set<String>,
+    val boardSnapshotIds: Set<String>,
+    val memKeys: Set<Pair<String, String>>,
+    val genIds: Set<String>,
+    val logIds: Set<String>,
+    val compIds: Set<String>,
+    val tombKeys: Set<Pair<String, String>>,
+    val boardStateKeys: Set<Pair<String, String>>,
+)
+
+private fun extractRetriedKeptKeys(req: PeerSyncRequestDto): RetriedKeptKeys =
+    RetriedKeptKeys(
+        entryIds = req.entries.mapTo(HashSet()) { it.id },
+        stateIds = req.entries.filter { it.state != null }.mapTo(HashSet()) { it.id },
+        feedIds = req.entries.filter { it.feedSource != null }.mapTo(HashSet()) { it.id },
+        boardIds = req.boards.mapTo(HashSet()) { it.id },
+        boardSnapshotIds =
+            req.boards.filter { it.snapshotItems != null }.mapTo(HashSet()) { it.id },
+        memKeys = req.collectionEntries.mapTo(HashSet()) { it.collectionId to it.entryId },
+        genIds = req.collectionGenerators.mapTo(HashSet()) { it.collectionId },
+        logIds = req.consumptionLog.mapTo(HashSet()) { it.id },
+        compIds = req.comparisons.mapTo(HashSet()) { it.id },
+        tombKeys = req.tombstones.mapTo(HashSet()) { it.entityType to it.naturalKey },
+        boardStateKeys = req.boardItemStates.mapTo(HashSet()) { it.boardId to it.externalId },
+    )
+
 internal fun buildRetriedTrackedRequest(
     tracked: TrackedOutgoingSyncBatch,
     retriedRequestAfter413: PeerSyncRequestDto,
 ): TrackedOutgoingSyncBatch {
-    val droppedEntryIds = tracked.sentEntryIds
-    val droppedBoardSnapshotIds = tracked.sentBoardSnapshotIds
-    val keptMemKeys =
-        retriedRequestAfter413.collectionEntries.mapTo(HashSet()) {
-            it.collectionId to it.entryId
-        }
-    val keptGenIds =
-        retriedRequestAfter413.collectionGenerators.mapTo(HashSet()) { it.collectionId }
-    val keptLogIds = retriedRequestAfter413.consumptionLog.mapTo(HashSet()) { it.id }
-    val keptCompIds = retriedRequestAfter413.comparisons.mapTo(HashSet()) { it.id }
-    val droppedMemKeys =
-        tracked.request.collectionEntries.mapTo(LinkedHashSet()) { it.collectionId to it.entryId } -
-            keptMemKeys
-    val droppedGenIds =
-        tracked.request.collectionGenerators.mapTo(LinkedHashSet()) { it.collectionId } - keptGenIds
-    val droppedLogIds = tracked.request.consumptionLog.mapTo(LinkedHashSet()) { it.id } - keptLogIds
-    val droppedCompIds = tracked.request.comparisons.mapTo(LinkedHashSet()) { it.id } - keptCompIds
+    val kept = extractRetriedKeptKeys(retriedRequestAfter413)
+    val droppedEntryIds = tracked.sentEntryIds - kept.entryIds
+    val deferred = mergeRetriedDeferredOverflow(tracked, kept)
     return tracked.copy(
         request = retriedRequestAfter413,
-        sentEntryHlcById = emptyMap(),
-        sentStateHlcById = emptyMap(),
-        sentFeedSourceVersionById = emptyMap(),
-        sentMembershipHlcByKey = tracked.sentMembershipHlcByKey.filterKeys { it in keptMemKeys },
-        sentGeneratorHlcById = tracked.sentGeneratorHlcById.filterKeys { it in keptGenIds },
-        sentLogHlcById = tracked.sentLogHlcById.filterKeys { it in keptLogIds },
-        sentComparisonHlcById = tracked.sentComparisonHlcById.filterKeys { it in keptCompIds },
-        sentBoardSnapshotHlcById = emptyMap(),
+        sentEntryHlcById = tracked.sentEntryHlcById.filterKeys { it in kept.entryIds },
+        sentStateHlcById = tracked.sentStateHlcById.filterKeys { it in kept.stateIds },
+        sentFeedSourceVersionById =
+            tracked.sentFeedSourceVersionById.filterKeys { it in kept.feedIds },
+        sentMembershipHlcByKey = tracked.sentMembershipHlcByKey.filterKeys { it in kept.memKeys },
+        sentGeneratorHlcById = tracked.sentGeneratorHlcById.filterKeys { it in kept.genIds },
+        sentLogHlcById = tracked.sentLogHlcById.filterKeys { it in kept.logIds },
+        sentComparisonHlcById = tracked.sentComparisonHlcById.filterKeys { it in kept.compIds },
+        sentTombstoneHlcByKey = tracked.sentTombstoneHlcByKey.filterKeys { it in kept.tombKeys },
+        sentBoardVersionById = tracked.sentBoardVersionById.filterKeys { it in kept.boardIds },
+        sentBoardSnapshotHlcById =
+            tracked.sentBoardSnapshotHlcById.filterKeys { it in kept.boardSnapshotIds },
+        sentBoardItemStateHlcByKey =
+            tracked.sentBoardItemStateHlcByKey.filterKeys { it in kept.boardStateKeys },
         byteOverflowEntryIds = droppedEntryIds + tracked.byteOverflowEntryIds,
         skippedLocalOnly =
             tracked.skippedLocalOnly.copy(
                 stateHlcById =
                     tracked.skippedLocalOnly.stateHlcById.filterKeys { it !in droppedEntryIds }
             ),
-        deferredOverflow =
-            tracked.deferredOverflow.copy(
-                membershipKeys = tracked.deferredOverflow.membershipKeys + droppedMemKeys,
-                generatorIds = tracked.deferredOverflow.generatorIds + droppedGenIds,
-                logIds = tracked.deferredOverflow.logIds + droppedLogIds,
-                comparisonIds = tracked.deferredOverflow.comparisonIds + droppedCompIds,
-                boardSnapshotIds =
-                    tracked.deferredOverflow.boardSnapshotIds + droppedBoardSnapshotIds,
-            ),
+        deferredOverflow = deferred,
+    )
+}
+
+private fun mergeRetriedDeferredOverflow(
+    tracked: TrackedOutgoingSyncBatch,
+    kept: RetriedKeptKeys,
+): DeferredOverflowRows {
+    val req = tracked.request
+    val droppedBoardIds = req.boards.mapTo(LinkedHashSet()) { it.id } - kept.boardIds
+    val droppedBoardSnapshotIds = tracked.sentBoardSnapshotIds - kept.boardSnapshotIds
+    val droppedMemKeys =
+        req.collectionEntries.mapTo(LinkedHashSet()) { it.collectionId to it.entryId } -
+            kept.memKeys
+    val droppedGenIds =
+        req.collectionGenerators.mapTo(LinkedHashSet()) { it.collectionId } - kept.genIds
+    val droppedLogIds = req.consumptionLog.mapTo(LinkedHashSet()) { it.id } - kept.logIds
+    val droppedCompIds = req.comparisons.mapTo(LinkedHashSet()) { it.id } - kept.compIds
+    val droppedTombKeys =
+        req.tombstones.mapTo(LinkedHashSet()) { it.entityType to it.naturalKey } - kept.tombKeys
+    val droppedBoardStateKeys =
+        req.boardItemStates.mapTo(LinkedHashSet()) { it.boardId to it.externalId } -
+            kept.boardStateKeys
+    return tracked.deferredOverflow.copy(
+        membershipKeys = tracked.deferredOverflow.membershipKeys + droppedMemKeys,
+        generatorIds = tracked.deferredOverflow.generatorIds + droppedGenIds,
+        logIds = tracked.deferredOverflow.logIds + droppedLogIds,
+        comparisonIds = tracked.deferredOverflow.comparisonIds + droppedCompIds,
+        tombstoneKeys = tracked.deferredOverflow.tombstoneKeys + droppedTombKeys,
+        boardIds = tracked.deferredOverflow.boardIds + droppedBoardIds,
+        boardSnapshotIds = tracked.deferredOverflow.boardSnapshotIds + droppedBoardSnapshotIds,
+        boardItemStateKeys = tracked.deferredOverflow.boardItemStateKeys + droppedBoardStateKeys,
     )
 }
 

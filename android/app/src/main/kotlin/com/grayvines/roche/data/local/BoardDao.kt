@@ -7,6 +7,8 @@ import androidx.room3.Query
 import androidx.room3.Transaction
 import androidx.room3.Update
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
+import java.time.OffsetDateTime
+import java.time.temporal.ChronoUnit
 
 @Dao
 interface BoardDao {
@@ -169,6 +171,9 @@ interface BoardDao {
         replaceBoardItemsDirect(boardId, items, snapshotFetchedAt)
     }
 
+    @Query("SELECT EXISTS(SELECT 1 FROM board_item_states)")
+    suspend fun hasAnyBoardItemStates(): Boolean
+
     @Query("SELECT * FROM board_item_states")
     suspend fun getAllBoardItemStates(): List<BoardItemStateEntity>
 
@@ -196,14 +201,25 @@ interface BoardDao {
     @Update suspend fun updateBoardItemStates(states: List<BoardItemStateEntity>)
 
     @Query(
-        "UPDATE board_item_states SET isLocalDirty = 0 " +
-            "WHERE boardId = :boardId AND externalId = :externalId AND hlc = :expectedHlc"
+        "SELECT * FROM board_item_states " +
+            "WHERE isLocalDirty = 1 AND boardId = :boardId AND externalId IN (:externalIds)"
     )
-    suspend fun clearBoardItemStateDirtyIfSameHlc(
+    suspend fun getDirtyBoardItemStatesForBoard(
         boardId: String,
-        externalId: String,
-        expectedHlc: String,
+        externalIds: List<String>,
+    ): List<BoardItemStateEntity>
+
+    @Query(
+        "UPDATE board_item_states SET isLocalDirty = 0 " +
+            "WHERE isLocalDirty = 1 AND boardId = :boardId AND externalId IN (:externalIds)"
     )
+    suspend fun clearBoardItemStatesDirtyForBoard(boardId: String, externalIds: List<String>)
+
+    @Query(
+        "UPDATE board_item_states SET isLocalDirty = 1 " +
+            "WHERE isLocalDirty = 0 AND boardId = :boardId AND externalId IN (:externalIds)"
+    )
+    suspend fun markBoardItemStatesDirtyForBoard(boardId: String, externalIds: List<String>)
 
     @Query(
         "UPDATE board_item_states " +
@@ -221,12 +237,30 @@ interface BoardDao {
 
     @Query(
         "DELETE FROM board_item_states " +
-            "WHERE julianday(lastSeenInSnapshotAt) < julianday(:cutoffIso) " +
+            "WHERE lastSeenInSnapshotAt >= '0001' AND lastSeenInSnapshotAt < :upperBoundIso " +
+            "AND julianday(lastSeenInSnapshotAt) < julianday(:cutoffIso) " +
             "AND julianday(updatedAt) < julianday(:cutoffIso) " +
             "AND NOT EXISTS (" +
             "SELECT 1 FROM board_items bi " +
             "WHERE bi.boardId = board_item_states.boardId " +
             "AND bi.externalId = board_item_states.externalId)"
     )
-    suspend fun pruneExpiredBoardItemStates(cutoffIso: String): Int
+    suspend fun pruneExpiredBoardItemStatesInRange(cutoffIso: String, upperBoundIso: String): Int
+
+    suspend fun pruneExpiredBoardItemStates(cutoffIso: String): Int =
+        pruneExpiredBoardItemStatesInRange(
+            cutoffIso = cutoffIso,
+            upperBoundIso = computeBoardPruneUpperBoundIso(cutoffIso),
+        )
 }
+
+private const val BOARD_PRUNE_OFFSET_BUFFER_HOURS = 15L
+private const val BOARD_PRUNE_FALLBACK_UPPER_BOUND = "9999-12-31T23:59:59Z"
+
+internal fun computeBoardPruneUpperBoundIso(cutoffIso: String): String = runCatching {
+    OffsetDateTime.parse(cutoffIso)
+        .toInstant()
+        .plus(BOARD_PRUNE_OFFSET_BUFFER_HOURS, ChronoUnit.HOURS)
+        .toString()
+}
+    .getOrDefault(BOARD_PRUNE_FALLBACK_UPPER_BOUND)

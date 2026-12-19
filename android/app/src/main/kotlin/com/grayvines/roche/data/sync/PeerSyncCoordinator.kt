@@ -40,8 +40,9 @@ import kotlinx.coroutines.withContext
 
 internal const val MAX_DELTA_CONTINUATION_PAGES = 10_000
 internal const val FLAG_LOCAL_THROUGHPUT_WEIGHT = "local_throughput_weight"
+internal const val BOARD_PRUNE_INTERVAL_MS = 60L * 60L * 1_000L
+internal const val COOPERATIVE_POLL_MAX_CONCURRENCY = 4
 private const val MAX_OVERFLOW_PUSH_ROUNDS = 50
-private const val COOPERATIVE_POLL_MAX_CONCURRENCY = 6
 private const val NANOS_PER_SECOND = 1_000_000_000.0
 private const val INITIAL_PULL_PAGE_NUMBER = 1
 private const val CONTINUATION_PAGE_OFFSET = 2
@@ -63,10 +64,50 @@ internal data class FeedPollSample(
     val elapsedSeconds: Double,
 )
 
+internal class BoardPruneThrottle(
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val minIntervalMs: Long = BOARD_PRUNE_INTERVAL_MS,
+) {
+    private val lock = Any()
+    private var lastPrunedAtMs: Long = Long.MIN_VALUE
+    private var executions: Int = 0
+
+    internal val pruneExecutions: Int
+        get() = synchronized(lock) { executions }
+
+    fun reset() {
+        synchronized(lock) { lastPrunedAtMs = Long.MIN_VALUE }
+    }
+
+    suspend fun pruneIfDue(dao: RocheDao, writeLock: DbWriteLock): Int {
+        val nowMs = clockMs()
+        val due =
+            synchronized(lock) {
+                lastPrunedAtMs == Long.MIN_VALUE ||
+                    nowMs - lastPrunedAtMs >= minIntervalMs ||
+                    nowMs < lastPrunedAtMs
+            }
+        if (!due) return 0
+        val pruned =
+            if (dao.hasAnyBoardItemStates()) {
+                synchronized(lock) { executions += 1 }
+                writeLock.withWriteTx(dao) {
+                    pruneExpiredBoardStatesInDao(dao, Instant.ofEpochMilli(nowMs))
+                }
+            } else {
+                0
+            }
+        synchronized(lock) { lastPrunedAtMs = nowMs }
+        return pruned
+    }
+}
+
 internal data class CooperativePollOutcome(
     val polledFeedsCount: Int,
     val attemptedFeedsCount: Int,
     val measuredWeight: Double?,
+    val hasAutoDownloadCandidates: Boolean = false,
+    val samples: List<FeedPollSample> = emptyList(),
 )
 
 internal data class SinglePeerSyncResult(
@@ -84,10 +125,19 @@ internal data class SinglePeerSyncResult(
     val hasMoreDeferredOverflow: Boolean = false,
     val sentAnyPayload: Boolean = false,
     val serverMaxPayloadBytes: Long? = null,
+    val had413Retry: Boolean = false,
+    val acceptedSplitBudgetBytes: Int? = null,
+    val acceptedSplitMaxEntries: Int? = null,
+    val hasAutoDownloadChanges: Boolean = false,
 ) {
     val droppedEntriesOn413: Boolean
         get() = droppedEntryIdsOn413.isNotEmpty()
 }
+
+internal data class SyncAndPollResult(
+    val itemCount: Int = 0,
+    val hasAutoDownloadChanges: Boolean = false,
+)
 
 internal fun parseSyncSeqCursor(rawCursor: String?): Long =
     rawCursor?.trim()?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
@@ -103,6 +153,7 @@ internal data class SyncCycleOutcome(
     val latestPeers: List<PeerNodeDto>,
     val caughtUp: Boolean = true,
     val incompleteReason: String? = null,
+    val hasAutoDownloadChanges: Boolean = false,
 ) {
     val pullIncomplete: Boolean
         get() = incompleteReason != null
@@ -120,6 +171,8 @@ internal class PeerSyncCoordinator(
     private val onMultiPagePullActiveChanged: (Boolean) -> Unit = {},
     private val onProgressUpdated: (SyncProgressState) -> Unit = {},
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val boardPruneThrottle: BoardPruneThrottle = BoardPruneThrottle(clockMs),
+    private val membershipDigestCache: MembershipDigestCache = MembershipDigestCache(),
 ) {
     private val env =
         PeerSyncEnv(
@@ -133,6 +186,7 @@ internal class PeerSyncCoordinator(
             onSyncCursorUpdated = onSyncCursorUpdated,
             onMultiPagePullActiveChanged = onMultiPagePullActiveChanged,
             clockMs = clockMs,
+            membershipDigestCache = membershipDigestCache,
         )
 
     init {
@@ -147,7 +201,26 @@ internal class PeerSyncCoordinator(
         sinceSeqOverride: Long? = null,
         includeCooperativePoll: Boolean = true,
         allowReconcile: Boolean = true,
+        includeItemCount: Boolean = false,
     ): Int? =
+        syncAndCooperativePollDetailed(
+                currentSettings = currentSettings,
+                initialWeightOverride = initialWeightOverride,
+                sinceSeqOverride = sinceSeqOverride,
+                includeCooperativePoll = includeCooperativePoll,
+                allowReconcile = allowReconcile,
+                includeItemCount = includeItemCount,
+            )
+            ?.itemCount
+
+    internal suspend fun syncAndCooperativePollDetailed(
+        currentSettings: Settings,
+        initialWeightOverride: Double? = null,
+        sinceSeqOverride: Long? = null,
+        includeCooperativePoll: Boolean = true,
+        allowReconcile: Boolean = true,
+        includeItemCount: Boolean = false,
+    ): SyncAndPollResult? =
         withContext(Dispatchers.Default) {
             syncAndPollInternal(
                 currentSettings = currentSettings,
@@ -155,6 +228,7 @@ internal class PeerSyncCoordinator(
                 sinceSeqOverride = sinceSeqOverride,
                 includeCooperativePoll = includeCooperativePoll,
                 allowReconcile = allowReconcile,
+                includeItemCount = includeItemCount,
             )
         }
 
@@ -164,12 +238,13 @@ internal class PeerSyncCoordinator(
         sinceSeqOverride: Long?,
         includeCooperativePoll: Boolean,
         allowReconcile: Boolean,
-    ): Int? {
+        includeItemCount: Boolean,
+    ): SyncAndPollResult? {
         val tracker = SyncProgressTracker(onUpdate = onProgressUpdated)
         return try {
             tracker.startConnecting()
             catalogStore?.ensureSystemSeeded()
-            writeLock.withWriteTx(dao) { pruneExpiredBoardStatesInDao(dao) }
+            boardPruneThrottle.pruneIfDue(dao, writeLock)
             val initialCycle =
                 runFullSyncCycle(
                     env = env,
@@ -184,10 +259,17 @@ internal class PeerSyncCoordinator(
                     initialCycle.incompleteReason ?: INCOMPLETE_SYNC_ERROR
                 )
             }
-            if (includeCooperativePoll && networkTier != NetworkTier.OFFLINE) {
-                runCooperativePollAndPostSync(env, initialCycle, tracker)
-            }
-            dao.countItems()
+            val pollAutoDownloadChanges =
+                if (includeCooperativePoll && networkTier != NetworkTier.OFFLINE) {
+                    runCooperativePollAndPostSync(env, initialCycle, tracker)
+                } else {
+                    false
+                }
+            SyncAndPollResult(
+                itemCount = if (includeItemCount) dao.countItems() else 0,
+                hasAutoDownloadChanges =
+                    initialCycle.hasAutoDownloadChanges || pollAutoDownloadChanges,
+            )
         } finally {
             tracker.finish()
         }
@@ -205,50 +287,126 @@ internal data class PeerSyncEnv(
     val onSyncCursorUpdated: suspend (String) -> Unit,
     val onMultiPagePullActiveChanged: (Boolean) -> Unit,
     val clockMs: () -> Long = System::currentTimeMillis,
+    val membershipDigestCache: MembershipDigestCache? = null,
 )
+
+internal data class CombinedCooperativePollOutcome(
+    val feedOutcome: CooperativePollOutcome,
+    val boardOutcome: CooperativePollOutcome,
+    val measuredWeight: Double?,
+) {
+    val polledCount: Int
+        get() = feedOutcome.polledFeedsCount + boardOutcome.polledFeedsCount
+
+    val attemptedCount: Int
+        get() = feedOutcome.attemptedFeedsCount + boardOutcome.attemptedFeedsCount
+
+    val hasAutoDownloadCandidates: Boolean
+        get() = feedOutcome.hasAutoDownloadCandidates || boardOutcome.hasAutoDownloadCandidates
+}
+
+internal suspend fun pollCooperativeFeedsAndBoardsConcurrently(
+    dao: RocheDao,
+    publicWebFetcher: PublicWebFetcher,
+    localPeerId: String,
+    activePeers: List<PeerNodeDto>,
+    writeLock: DbWriteLock,
+    adapterRegistry: BoardAdapterRegistry = BoardAdapterRegistry.default(publicWebFetcher),
+    tracker: SyncProgressTracker? = null,
+    maxConcurrency: Int = COOPERATIVE_POLL_MAX_CONCURRENCY,
+): CombinedCooperativePollOutcome {
+    val (feedOutcome, boardOutcome) =
+        coroutineScope {
+            val sharedPermits = Semaphore(maxConcurrency.coerceAtLeast(1))
+            val feedDeferred = async {
+                pollCooperativeFeedsOnDevice(
+                    dao = dao,
+                    publicWebFetcher = publicWebFetcher,
+                    localPeerId = localPeerId,
+                    activePeers = activePeers,
+                    writeLock = writeLock,
+                    permits = sharedPermits,
+                    persistMeasuredWeight = false,
+                    onProgressInit = { total ->
+                        tracker?.setLocalPollTotal(SyncEntityKind.FEEDS, total)
+                    },
+                    onEntityPolled = { tracker?.onLocalSourcePolled(SyncEntityKind.FEEDS) },
+                )
+            }
+            val boardDeferred = async {
+                pollCooperativeBoardsOnDevice(
+                    dao = dao,
+                    publicWebFetcher = publicWebFetcher,
+                    localPeerId = localPeerId,
+                    activePeers = activePeers,
+                    writeLock = writeLock,
+                    adapterRegistry = adapterRegistry,
+                    permits = sharedPermits,
+                    persistMeasuredWeight = false,
+                    onProgressInit = { total ->
+                        tracker?.setLocalPollTotal(SyncEntityKind.BOARDS, total)
+                    },
+                    onEntityPolled = { tracker?.onLocalSourcePolled(SyncEntityKind.BOARDS) },
+                )
+            }
+            feedDeferred.await() to boardDeferred.await()
+        }
+    val allSamples = feedOutcome.samples + boardOutcome.samples
+    val combinedWeight =
+        persistCombinedCooperativeWeight(dao, writeLock, localPeerId, activePeers, allSamples)
+    return CombinedCooperativePollOutcome(
+        feedOutcome = feedOutcome,
+        boardOutcome = boardOutcome,
+        measuredWeight = combinedWeight,
+    )
+}
+
+private suspend fun persistCombinedCooperativeWeight(
+    dao: RocheDao,
+    writeLock: DbWriteLock,
+    localPeerId: String,
+    activePeers: List<PeerNodeDto>,
+    samples: List<FeedPollSample>,
+): Double? {
+    if (samples.isEmpty()) return null
+    val initialWeight = loadInitialThroughputWeight(dao, localPeerId, activePeers)
+    val computed = foldThroughputSamplesIntoEwma(initialWeight, samples)
+    persistMeasuredThroughputWeight(dao, writeLock, computed)
+    return computed
+}
 
 internal suspend fun runCooperativePollAndPostSync(
     env: PeerSyncEnv,
     initialCycle: SyncCycleOutcome,
     tracker: SyncProgressTracker,
-) {
-    val localPeerId = initialCycle.settings.peerId
-    val activePeers = initialCycle.latestPeers
-    val feedPollOutcome =
-        pollCooperativeFeedsOnDevice(
+): Boolean {
+    val combined =
+        pollCooperativeFeedsAndBoardsConcurrently(
             dao = env.dao,
             publicWebFetcher = env.publicWebFetcher,
-            localPeerId = localPeerId,
-            activePeers = activePeers,
+            localPeerId = initialCycle.settings.peerId,
+            activePeers = initialCycle.latestPeers,
             writeLock = env.writeLock,
-            onProgressInit = { total -> tracker.setLocalPollTotal(SyncEntityKind.FEEDS, total) },
-            onEntityPolled = { tracker.onLocalSourcePolled(SyncEntityKind.FEEDS) },
+            tracker = tracker,
         )
-    val boardPollOutcome =
-        pollCooperativeBoardsOnDevice(
-            dao = env.dao,
-            publicWebFetcher = env.publicWebFetcher,
-            localPeerId = localPeerId,
-            activePeers = activePeers,
-            writeLock = env.writeLock,
-            onProgressInit = { total -> tracker.setLocalPollTotal(SyncEntityKind.BOARDS, total) },
-            onEntityPolled = { tracker.onLocalSourcePolled(SyncEntityKind.BOARDS) },
-        )
-    if (feedPollOutcome.attemptedFeedsCount > 0 || boardPollOutcome.attemptedFeedsCount > 0) {
-        val measuredWeight = boardPollOutcome.measuredWeight ?: feedPollOutcome.measuredWeight
+    var hasAutoDownloadChanges = combined.hasAutoDownloadCandidates
+    if (combined.attemptedCount > 0) {
         tracker.resetUploadForNewCycle()
         val postPollCycle =
             runFullSyncCycle(
                 env = env,
                 currentSettings = initialCycle.settings,
-                weightOverride = measuredWeight,
+                weightOverride = combined.measuredWeight,
                 allowReconcile = false,
                 tracker = tracker,
             )
         if (postPollCycle?.pullIncomplete == true) {
             throw IncompleteSyncException(postPollCycle.incompleteReason ?: INCOMPLETE_SYNC_ERROR)
         }
+        hasAutoDownloadChanges =
+            hasAutoDownloadChanges || postPollCycle?.hasAutoDownloadChanges == true
     }
+    return hasAutoDownloadChanges
 }
 
 internal suspend fun runFullSyncCycle(
@@ -452,6 +610,7 @@ private suspend fun drainAndReconcileSyncCycle(
                 serverDigest = serverDigest,
                 catalogStore = env.catalogStore,
                 clockMs = env.clockMs,
+                digestCache = env.membershipDigestCache,
             ) { curSettings, sinceSeq, remap ->
                 runFullSyncCycle(
                     env = env,
@@ -475,6 +634,10 @@ private suspend fun drainAndReconcileSyncCycle(
         latestPeers = reconcileOutcome.latestPeers ?: latestPeers,
         caughtUp = drain.caughtUp && !reconcileOutcome.pullIncomplete,
         incompleteReason = incompleteReason,
+        hasAutoDownloadChanges =
+            cont.hasAutoDownloadChanges ||
+                drain.hasAutoDownloadChanges ||
+                reconcileOutcome.hasAutoDownloadChanges,
     )
 }
 
@@ -497,6 +660,7 @@ private suspend fun applyCursorAndContinuePages(
             aborted = firstResp.hasMore && firstResp.syncSeq <= 0L,
             lastDigest = firstResp.collectionMembershipsDigest,
             anyForwardProgress = firstResp.syncSeq > startingSinceSeq && firstResp.syncSeq > 0L,
+            hasAutoDownloadChanges = round.hasAutoDownloadChanges,
         )
     val enteredMultiPage = state.hasMore
     if (enteredMultiPage) {
@@ -700,6 +864,8 @@ private suspend fun applyContinuationPageResponse(
             state.hasMore = pageResp.hasMore
             state.lastDigest = pageResp.collectionMembershipsDigest
             state.anyForwardProgress = true
+            state.hasAutoDownloadChanges =
+                state.hasAutoDownloadChanges || hasIncomingAutoDownloadTrigger(env.dao, pageResp)
         }
         pageResp != null && isCaughtUpTerminalContinuationPage(pageResp, state.pageSeq) -> {
             onPagePeers(pageResp.activePeers)
@@ -792,8 +958,11 @@ private suspend fun drainOverflowEntryPushes(
         )
     var roundIdx = 0
     var keepDraining = state.hasRemainingWork()
+    var hasAutoDownloadChanges = initialOutcome.hasAutoDownloadChanges
     while (keepDraining && roundIdx < MAX_OVERFLOW_PUSH_ROUNDS) {
-        keepDraining = executeOverflowDrainStep(env, state, weightOverride, onPagePeers, tracker)
+        val stepResult = executeOverflowDrainStep(env, state, weightOverride, onPagePeers, tracker)
+        keepDraining = stepResult.keepDraining
+        hasAutoDownloadChanges = hasAutoDownloadChanges || stepResult.hasAutoDownloadChanges
         roundIdx++
     }
     val fullyDrained = state.caughtUp && !state.hasRemainingWork()
@@ -802,8 +971,14 @@ private suspend fun drainOverflowEntryPushes(
         caughtUp = fullyDrained,
         incompleteReason = state.incompleteReason,
         collectionMembershipsDigest = if (fullyDrained) state.collectionMembershipsDigest else null,
+        hasAutoDownloadChanges = hasAutoDownloadChanges,
     )
 }
+
+private data class OverflowDrainStepOutcome(
+    val keepDraining: Boolean,
+    val hasAutoDownloadChanges: Boolean = false,
+)
 
 private suspend fun executeOverflowDrainStep(
     env: PeerSyncEnv,
@@ -811,7 +986,7 @@ private suspend fun executeOverflowDrainStep(
     weightOverride: Double?,
     onPagePeers: (List<PeerNodeDto>) -> Unit,
     tracker: SyncProgressTracker,
-): Boolean {
+): OverflowDrainStepOutcome {
     val prevProgress = state.snapshotProgress()
     val attemptedForcedIds = state.nextForcedEntryBatch()
     val nextRound =
@@ -823,7 +998,7 @@ private suspend fun executeOverflowDrainStep(
         )
     if (nextRound == null || nextRound.response.resetRequired) {
         recordOverflowStepFailure(env, state, nextRound, onPagePeers)
-        return false
+        return OverflowDrainStepOutcome(keepDraining = false)
     }
     state.queues.alreadySentIds.addAll(nextRound.sentEntryIds)
     onPagePeers(nextRound.response.activePeers)
@@ -845,8 +1020,13 @@ private suspend fun executeOverflowDrainStep(
         state.incompleteReason = formatMidSyncResetError(contOutcome.resetReason)
     }
     state.collectionMembershipsDigest = contOutcome.collectionMembershipsDigest
-    return !contOutcome.resetTriggered &&
-        state.updateAfterRound(nextRound, attemptedForcedIds, prevProgress)
+    val keepDraining =
+        !contOutcome.resetTriggered &&
+            state.updateAfterRound(nextRound, attemptedForcedIds, prevProgress)
+    return OverflowDrainStepOutcome(
+        keepDraining = keepDraining,
+        hasAutoDownloadChanges = contOutcome.hasAutoDownloadChanges,
+    )
 }
 
 private fun buildOverflowRoundOptions(
@@ -906,7 +1086,9 @@ private suspend fun executeSinglePeerSyncRound(
     if (hasOutgoingSyncPayload(tracked.request) || overflowCount > 0) {
         tracker.startUpload(tracked.request, extraOverflowEntries = overflowCount)
     }
-    val roundCall = callSyncPeerRound(env, currentSettings, tracked.request) ?: return null
+    val roundCall =
+        callSyncPeerRound(env, currentSettings, tracked.request, options.maxPayloadBytes)
+            ?: return null
     return if (roundCall.response.resetRequired) {
         SinglePeerSyncResult(response = roundCall.response)
     } else {
@@ -947,7 +1129,13 @@ private suspend fun reconcileSyncRoundCall(
         tracker.onPullPageApplied(response)
     }
     options.idRemapSink?.putAll(roundRemap)
-    return buildSinglePeerSyncResult(tracked, effectiveTracked, roundCall)
+    val hasAutoDownload = hasIncomingAutoDownloadTrigger(env.dao, response, roundRemap)
+    return buildSinglePeerSyncResult(
+        originalTracked = tracked,
+        effectiveTracked = effectiveTracked,
+        roundCall = roundCall,
+        hasAutoDownloadChanges = hasAutoDownload,
+    )
 }
 
 private fun buildSyncRoundRequestConfig(
@@ -976,6 +1164,7 @@ private suspend fun callSyncPeerRound(
     env: PeerSyncEnv,
     currentSettings: Settings,
     request: PeerSyncRequestDto,
+    currentMaxPayloadBytes: Int,
 ): SyncRoundCallResult? {
     val primary = runSuspendCatching {
         env.serverApi.syncPeer(
@@ -986,27 +1175,22 @@ private suspend fun callSyncPeerRound(
     }
     val error = primary.exceptionOrNull()
     val payloadProblem = (error as? ProblemDetailsException)?.takeIf(::isPayloadTooLargeProblem)
-    val hasStrippablePayload =
-        request.entries.isNotEmpty() || request.boards.any { !it.snapshotItems.isNullOrEmpty() }
     return when {
         error == null -> {
             primary.getOrNull()?.let { SyncRoundCallResult(response = it) }
         }
-        payloadProblem != null && hasStrippablePayload -> {
-            val strippedRequest = stripEntriesFor413Retry(request)
-            env.serverApi
-                .syncPeer(
+        payloadProblem != null && has413SplittablePayload(request) -> {
+            retrySyncRoundAfter413(
+                originalRequest = request,
+                initialProblem = payloadProblem,
+                currentMaxPayloadBytes = currentMaxPayloadBytes,
+            ) { candidate ->
+                env.serverApi.syncPeer(
                     serverUrl = currentSettings.serverUrl,
                     token = currentSettings.bearerToken,
-                    request = strippedRequest,
+                    request = candidate,
                 )
-                ?.let {
-                    SyncRoundCallResult(
-                        response = it,
-                        retriedRequestAfter413 = strippedRequest,
-                        serverMaxPayloadBytes = payloadProblem.maxBytes,
-                    )
-                }
+            }
         }
         request.sinceSeq == 0L && isOversizedResponseError(error) -> {
             null
@@ -1041,6 +1225,7 @@ private fun buildContinuationOutcome(state: ContinuationLoopState): Continuation
         caughtUp = caughtUp,
         incompleteReason = incompleteReason,
         collectionMembershipsDigest = if (caughtUp) state.lastDigest else null,
+        hasAutoDownloadChanges = state.hasAutoDownloadChanges,
     )
 }
 
@@ -1057,6 +1242,7 @@ private data class ContinuationOutcome(
     val caughtUp: Boolean = false,
     val incompleteReason: String? = null,
     val collectionMembershipsDigest: String? = null,
+    val hasAutoDownloadChanges: Boolean = false,
 )
 
 private data class SyncRoundOptions(
@@ -1084,6 +1270,7 @@ private class ContinuationLoopState(
     var resetTriggered: Boolean = false,
     var resetReason: String? = null,
     var anyForwardProgress: Boolean = false,
+    var hasAutoDownloadChanges: Boolean = false,
 )
 
 private suspend fun loadInitialThroughputWeight(
@@ -1131,8 +1318,11 @@ internal suspend fun pollCooperativeFeedsOnDevice(
     clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
     onProgressInit: (Int) -> Unit = {},
     onEntityPolled: () -> Unit = {},
-): CooperativePollOutcome =
-    pollCooperativeEntities(
+    permits: Semaphore = Semaphore(COOPERATIVE_POLL_MAX_CONCURRENCY),
+    persistMeasuredWeight: Boolean = true,
+): CooperativePollOutcome {
+    val decisionCache = PeerPollDecisionCache(localPeerId, activePeers)
+    return pollCooperativeEntities(
         CooperativePollConfig(
             dao = dao,
             localPeerId = localPeerId,
@@ -1141,11 +1331,14 @@ internal suspend fun pollCooperativeFeedsOnDevice(
             effectiveClock = nowInstant?.let { fixed -> { fixed } } ?: clock,
             onProgressInit = onProgressInit,
             onEntityPolled = onEntityPolled,
+            permits = permits,
+            persistMeasuredWeight = persistMeasuredWeight,
             loadCandidates = { dao.getAllFeeds() },
             entityId = { it.id },
             isDueForPeer = { feed, peers, sliceNow ->
-                shouldPeerPollFeed(localPeerId, peers, feed, sliceNow)
+                decisionCache.shouldPollFeed(peers, feed, sliceNow)
             },
+            isAutoDownloadCandidate = { feed -> feed.isActive && feed.autoDownloadEpisodes },
             pollOne = { feed, effectiveClock ->
                 LocalFeedPoller.pollFeed(
                     dao = dao,
@@ -1158,6 +1351,7 @@ internal suspend fun pollCooperativeFeedsOnDevice(
             },
         )
     )
+}
 
 internal suspend fun pollCooperativeBoardsOnDevice(
     dao: RocheDao,
@@ -1170,8 +1364,11 @@ internal suspend fun pollCooperativeBoardsOnDevice(
     clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
     onProgressInit: (Int) -> Unit = {},
     onEntityPolled: () -> Unit = {},
-): CooperativePollOutcome =
-    pollCooperativeEntities(
+    permits: Semaphore = Semaphore(COOPERATIVE_POLL_MAX_CONCURRENCY),
+    persistMeasuredWeight: Boolean = true,
+): CooperativePollOutcome {
+    val decisionCache = PeerPollDecisionCache(localPeerId, activePeers)
+    return pollCooperativeEntities(
         CooperativePollConfig(
             dao = dao,
             localPeerId = localPeerId,
@@ -1180,10 +1377,12 @@ internal suspend fun pollCooperativeBoardsOnDevice(
             effectiveClock = nowInstant?.let { fixed -> { fixed } } ?: clock,
             onProgressInit = onProgressInit,
             onEntityPolled = onEntityPolled,
+            permits = permits,
+            persistMeasuredWeight = persistMeasuredWeight,
             loadCandidates = { dao.getActiveBoards() },
             entityId = { it.id },
             isDueForPeer = { board, peers, sliceNow ->
-                shouldPeerPollBoard(localPeerId, peers, board, sliceNow.epochSecond)
+                decisionCache.shouldPollBoard(peers, board, sliceNow.epochSecond)
             },
             pollOne = { board, effectiveClock ->
                 LocalBoardPoller.pollBoard(
@@ -1198,6 +1397,7 @@ internal suspend fun pollCooperativeBoardsOnDevice(
             },
         )
     )
+}
 
 private data class CooperativePollConfig<T>(
     val dao: RocheDao,
@@ -1207,9 +1407,12 @@ private data class CooperativePollConfig<T>(
     val effectiveClock: () -> Instant,
     val onProgressInit: (Int) -> Unit,
     val onEntityPolled: () -> Unit,
+    val permits: Semaphore,
+    val persistMeasuredWeight: Boolean,
     val loadCandidates: suspend () -> List<T>,
     val entityId: (T) -> String,
     val isDueForPeer: (T, List<PeerNodeDto>, Instant) -> Boolean,
+    val isAutoDownloadCandidate: (T) -> Boolean = { false },
     val pollOne: suspend (T, () -> Instant) -> Result<Int>,
 )
 
@@ -1218,9 +1421,11 @@ private class CooperativePollState(
     var ewmaWeight: Double,
     var polledCount: Int = 0,
     var measuredWeight: Double? = null,
+    var hasAutoDownloadCandidates: Boolean = false,
 ) {
     val mutex = Mutex()
     val attemptedIds = HashSet<String>()
+    val samples = ArrayList<FeedPollSample>()
 }
 
 private suspend fun <T> pollCooperativeEntities(
@@ -1233,25 +1438,28 @@ private suspend fun <T> pollCooperativeEntities(
                 loadInitialThroughputWeight(config.dao, config.localPeerId, config.activePeers),
         )
     val allCandidates = config.loadCandidates()
-    var roundCandidates =
-        selectUnattemptedDueCandidates(allCandidates, state, config.effectiveClock(), config)
+    var roundNow = config.effectiveClock()
+    var roundPeers = state.currentPeers
+    var roundCandidates = selectUnattemptedDueCandidates(allCandidates, state, roundNow, config)
     if (roundCandidates.isEmpty()) {
         return CooperativePollOutcome(0, 0, null)
     }
     var reportedTotal = roundCandidates.size
     config.onProgressInit(reportedTotal)
-    val permits = Semaphore(COOPERATIVE_POLL_MAX_CONCURRENCY)
     while (roundCandidates.isNotEmpty()) {
-        runCooperativePollPoolRound(roundCandidates, permits, state, config)
+        runCooperativePollPoolRound(
+            candidates = roundCandidates,
+            permits = config.permits,
+            state = state,
+            roundPeers = roundPeers,
+            roundNow = roundNow,
+            config = config,
+        )
         val (nextRound, updatedTotal) =
             state.mutex.withLock {
-                val next =
-                    selectUnattemptedDueCandidates(
-                        allCandidates,
-                        state,
-                        config.effectiveClock(),
-                        config,
-                    )
+                roundNow = config.effectiveClock()
+                roundPeers = state.currentPeers
+                val next = selectUnattemptedDueCandidates(allCandidates, state, roundNow, config)
                 val totalAfterRound = state.attemptedIds.size + next.size
                 next to totalAfterRound
             }
@@ -1265,13 +1473,15 @@ private suspend fun <T> pollCooperativeEntities(
         config.onProgressInit(state.attemptedIds.size)
     }
     val finalWeight = state.measuredWeight
-    if (finalWeight != null) {
+    if (config.persistMeasuredWeight && finalWeight != null) {
         persistMeasuredThroughputWeight(config.dao, config.writeLock, finalWeight)
     }
     return CooperativePollOutcome(
         polledFeedsCount = state.polledCount,
         attemptedFeedsCount = state.attemptedIds.size,
         measuredWeight = finalWeight,
+        hasAutoDownloadCandidates = state.hasAutoDownloadCandidates,
+        samples = state.samples.toList(),
     )
 }
 
@@ -1304,10 +1514,21 @@ private suspend fun <T> runCooperativePollPoolRound(
     candidates: List<T>,
     permits: Semaphore,
     state: CooperativePollState,
+    roundPeers: List<PeerNodeDto>,
+    roundNow: Instant,
     config: CooperativePollConfig<T>,
 ) = coroutineScope {
     for (candidate in candidates) {
-        launch { pollCooperativeCandidateWithPermit(candidate, permits, state, config) }
+        launch {
+            pollCooperativeCandidateWithPermit(
+                candidate = candidate,
+                permits = permits,
+                state = state,
+                roundPeers = roundPeers,
+                roundNow = roundNow,
+                config = config,
+            )
+        }
     }
 }
 
@@ -1315,9 +1536,11 @@ private suspend fun <T> pollCooperativeCandidateWithPermit(
     candidate: T,
     permits: Semaphore,
     state: CooperativePollState,
+    roundPeers: List<PeerNodeDto>,
+    roundNow: Instant,
     config: CooperativePollConfig<T>,
 ) = permits.withPermit {
-    if (claimCooperativeCandidate(candidate, state, config)) {
+    if (claimCooperativeCandidate(candidate, state, roundPeers, roundNow, config)) {
         pollSingleCooperativeEntity(candidate, state, config)
     }
 }
@@ -1325,13 +1548,17 @@ private suspend fun <T> pollCooperativeCandidateWithPermit(
 private suspend fun <T> claimCooperativeCandidate(
     candidate: T,
     state: CooperativePollState,
+    roundPeers: List<PeerNodeDto>,
+    roundNow: Instant,
     config: CooperativePollConfig<T>,
 ): Boolean =
     state.mutex.withLock {
         val id = config.entityId(candidate)
+        val effectiveNow =
+            if (state.currentPeers === roundPeers) roundNow else config.effectiveClock()
         val stillDue =
             id !in state.attemptedIds &&
-                config.isDueForPeer(candidate, state.currentPeers, config.effectiveClock())
+                config.isDueForPeer(candidate, state.currentPeers, effectiveNow)
         if (stillDue) state.attemptedIds.add(id) else false
     }
 
@@ -1348,8 +1575,13 @@ private suspend fun <T> pollSingleCooperativeEntity(
             FeedPollSample(itemsProcessed = itemsProcessed, elapsedSeconds = elapsedSeconds)
         }
     if (sample != null) {
+        val autoDownloadHit = sample.itemsProcessed > 0 && config.isAutoDownloadCandidate(candidate)
         state.mutex.withLock {
             state.polledCount += 1
+            if (autoDownloadHit) {
+                state.hasAutoDownloadCandidates = true
+            }
+            state.samples.add(sample)
             state.ewmaWeight = foldThroughputSamplesIntoEwma(state.ewmaWeight, listOf(sample))
             state.measuredWeight = state.ewmaWeight
             state.currentPeers =
@@ -1371,6 +1603,7 @@ internal data class PostDrainReconcileOutcome(
     val settings: Settings,
     val latestPeers: List<PeerNodeDto>? = null,
     val incompleteReason: String? = null,
+    val hasAutoDownloadChanges: Boolean = false,
 ) {
     val pullIncomplete: Boolean
         get() = incompleteReason != null
@@ -1384,17 +1617,20 @@ internal suspend fun runPostDrainReconcile(
     serverDigest: String,
     catalogStore: CatalogSyncPort? = null,
     clockMs: () -> Long = System::currentTimeMillis,
+    digestCache: MembershipDigestCache? = null,
     runPull: suspend (Settings, Long, MutableMap<String, String>) -> SyncCycleOutcome?,
 ): PostDrainReconcileOutcome {
     var latestSettings = settings
     var latestPeers: List<PeerNodeDto>? = null
     var incompleteReason: String? = null
+    var hasAutoDownloadChanges = false
     val pullHook: suspend (Long) -> PullResyncResult = { sinceSeq ->
         val remap = HashMap<String, String>()
         val res = runPull(latestSettings, sinceSeq, remap)
         if (res != null) {
             latestSettings = res.settings
             latestPeers = res.latestPeers
+            hasAutoDownloadChanges = hasAutoDownloadChanges || res.hasAutoDownloadChanges
             if (res.incompleteReason != null) {
                 incompleteReason = res.incompleteReason
             }
@@ -1418,6 +1654,7 @@ internal suspend fun runPostDrainReconcile(
                     ReconcileHooks(onDeltaCatchup = pullHook, onFullPullResync = { pullHook(0L) }),
                 catalogStore = catalogStore,
                 clockMs = clockMs,
+                digestCache = digestCache,
             ),
         serverDigest = serverDigest,
     )
@@ -1425,5 +1662,6 @@ internal suspend fun runPostDrainReconcile(
         settings = latestSettings,
         latestPeers = latestPeers,
         incompleteReason = incompleteReason,
+        hasAutoDownloadChanges = hasAutoDownloadChanges,
     )
 }

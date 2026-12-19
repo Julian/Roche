@@ -54,6 +54,7 @@ import com.grayvines.roche.data.feeds.parseOpmlDocument
 import com.grayvines.roche.data.feeds.previewAntennaPodBackup
 import com.grayvines.roche.data.feeds.validateEditedFeedUrl
 import com.grayvines.roche.data.local.CollectionEntryEntity
+import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.ItemTagRow
@@ -625,7 +626,9 @@ internal constructor(
         if (scope != null) {
             scope.launch {
                 if (pdfInputStream != null) {
-                    sharedPdfCacheStore.copyStreamToCache(
+                    copySharedPdfToOfflineCache(
+                        sharedPdfCacheStore = sharedPdfCacheStore,
+                        offlineCacheManager = offlineCacheManager,
                         dao = dao,
                         writeLock = database.writeLock,
                         itemId = itemId,
@@ -655,7 +658,9 @@ internal constructor(
             }
         } else {
             if (pdfInputStream != null) {
-                sharedPdfCacheStore.copyStreamToCache(
+                copySharedPdfToOfflineCache(
+                    sharedPdfCacheStore = sharedPdfCacheStore,
+                    offlineCacheManager = offlineCacheManager,
                     dao = dao,
                     writeLock = database.writeLock,
                     itemId = itemId,
@@ -1092,7 +1097,9 @@ internal suspend fun handleSharedPdfCacheAttachment(
     }
     if (!awaitPdfCacheCopy) return pdfInputStream
     val copied =
-        sharedPdfCacheStore.copyStreamToCache(
+        copySharedPdfToOfflineCache(
+            sharedPdfCacheStore = sharedPdfCacheStore,
+            offlineCacheManager = offlineCacheManager,
             dao = database.dao(),
             writeLock = database.writeLock,
             itemId = persisted.row.id,
@@ -1132,6 +1139,29 @@ private suspend fun rollbackFailedLocalPdfSave(
         )
     }
     offlineCacheManager.evictCachedItemFiles(persisted.row.id)
+}
+
+internal suspend fun copySharedPdfToOfflineCache(
+    sharedPdfCacheStore: SharedPdfCacheStore,
+    offlineCacheManager: OfflineCacheManager,
+    dao: RocheDao,
+    writeLock: DbWriteLock,
+    itemId: String,
+    stream: InputStream,
+    allowOverwriteExisting: Boolean = false,
+): Boolean {
+    val copied =
+        sharedPdfCacheStore.copyStreamToCache(
+            dao = dao,
+            writeLock = writeLock,
+            itemId = itemId,
+            stream = stream,
+            allowOverwriteExisting = allowOverwriteExisting,
+        )
+    if (copied) {
+        offlineCacheManager.notifyItemFilesChanged(itemId)
+    }
+    return copied
 }
 
 internal suspend fun persistWantToReadItemLocally(

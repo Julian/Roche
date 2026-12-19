@@ -9,6 +9,7 @@ import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isSyncableTombstone
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CatalogSyncPort
+import com.grayvines.roche.data.local.AntiEntropyDigestStampRow
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
 import com.grayvines.roche.data.local.MergeRedirectIndex
@@ -43,6 +44,81 @@ internal data class ReconcileHooks(
     val onFullPullResync: suspend () -> PullResyncResult,
 )
 
+internal data class DigestRevisionKey(
+    val entriesStamp: Long,
+    val specsStamp: Long,
+    val membersStamp: Long,
+    val feedsStamp: Long,
+)
+
+internal sealed interface CachedDigestState {
+    data object PendingLocalEdits : CachedDigestState
+
+    data class Clean(val localDigest: String) : CachedDigestState
+}
+
+internal class MembershipDigestCache {
+    private val lock = Any()
+    private var cachedKey: DigestRevisionKey? = null
+    private var cachedState: CachedDigestState? = null
+    private var hits: Int = 0
+    private var misses: Int = 0
+
+    internal val hitCount: Int
+        get() = synchronized(lock) { hits }
+
+    internal val missCount: Int
+        get() = synchronized(lock) { misses }
+
+    fun get(key: DigestRevisionKey): CachedDigestState? =
+        synchronized(lock) {
+            val state = cachedState
+            if (cachedKey == key && state != null) {
+                hits += 1
+                state
+            } else {
+                null
+            }
+        }
+
+    fun put(key: DigestRevisionKey, state: CachedDigestState, countAsMiss: Boolean = true) {
+        synchronized(lock) {
+            if (countAsMiss) {
+                misses += 1
+            }
+            cachedKey = key
+            cachedState = state
+        }
+    }
+
+    fun invalidate() {
+        synchronized(lock) {
+            cachedKey = null
+            cachedState = null
+        }
+    }
+}
+
+private fun AntiEntropyDigestStampRow.toRevisionKey(): DigestRevisionKey =
+    DigestRevisionKey(
+        entriesStamp = entriesStamp,
+        specsStamp = specsStamp,
+        membersStamp = membersStamp,
+        feedsStamp = feedsStamp,
+    )
+
+private class ReconcileLocalSnapshot(
+    var revisionKey: DigestRevisionKey,
+    var syncableRows: List<SyncCollectionMembershipDigestRow>,
+    var dbRedirects: MergeRedirectIndex? = null,
+)
+
+private sealed interface SnapshotFetchDecision {
+    data object Skip : SnapshotFetchDecision
+
+    data class Fetch(val localSnapshot: ReconcileLocalSnapshot?) : SnapshotFetchDecision
+}
+
 internal data class ReconcileContext(
     val dao: RocheDao,
     val writeLock: DbWriteLock,
@@ -51,6 +127,7 @@ internal data class ReconcileContext(
     val hooks: ReconcileHooks,
     val catalogStore: CatalogSyncPort? = null,
     val clockMs: () -> Long = System::currentTimeMillis,
+    val digestCache: MembershipDigestCache? = null,
 )
 
 internal data class MemberReconcileOutcome(
@@ -109,26 +186,81 @@ internal suspend fun reconcileMembershipsIfNeeded(
 ): MemberReconcileOutcome {
     val normalizedDigest = serverDigest.trim().lowercase(Locale.ROOT)
     if (normalizedDigest.isEmpty()) return MemberReconcileOutcome()
-    if (!shouldFetchSnapshot(ctx, normalizedDigest)) return MemberReconcileOutcome()
+    val decision = evaluateSnapshotFetch(ctx, normalizedDigest)
+    if (decision !is SnapshotFetchDecision.Fetch) return MemberReconcileOutcome()
     val minCursor = parseSyncSeqCursor(ctx.settings.lastPeerSyncCursor)
     val snapshot = fetchValidatedSnapshot(ctx, minCursor) ?: return MemberReconcileOutcome()
-    return runRecoveryThenPrune(ctx, snapshot)
+    return runRecoveryThenPrune(ctx, snapshot, decision.localSnapshot)
 }
 
-private suspend fun shouldFetchSnapshot(ctx: ReconcileContext, normalizedDigest: String): Boolean {
-    val syncableRows = loadSyncableDigestRows(ctx.dao)
-    val hasPendingLocalEdits =
-        syncableRows.any { it.isMembershipDirty || it.isCollectionDirty } ||
-            hasDirtyTombstones(ctx.dao)
-    if (hasPendingLocalEdits) return false
-    val localDigest = computeMembershipsDigest(syncableRows.toIdPairs()).lowercase(Locale.ROOT)
-    return if (localDigest == normalizedDigest) {
-        clearReconciledFlagsIfSet(ctx)
-        false
+private suspend fun evaluateSnapshotFetch(
+    ctx: ReconcileContext,
+    normalizedDigest: String,
+): SnapshotFetchDecision {
+    val stamp = ctx.dao.getAntiEntropyDigestStamp()
+    if (stamp.hasDirtyMemberOrEntryTombstone && hasDirtyTombstones(ctx.dao)) {
+        return SnapshotFetchDecision.Skip
+    }
+    val cached = ctx.digestCache?.get(stamp.toRevisionKey())
+    return if (cached != null) {
+        decideFromDigestState(ctx, cached, normalizedDigest, localSnapshot = null)
     } else {
-        isMismatchEligibleForSnapshot(ctx, normalizedDigest, localDigest)
+        evaluateUncachedSnapshotFetch(ctx, normalizedDigest)
     }
 }
+
+private suspend fun evaluateUncachedSnapshotFetch(
+    ctx: ReconcileContext,
+    normalizedDigest: String,
+): SnapshotFetchDecision {
+    val (txStamp, syncableRows) =
+        ctx.dao.executeInTransaction {
+            ctx.dao.getAntiEntropyDigestStamp() to loadSyncableDigestRows(ctx.dao)
+        }
+    val txRevKey = txStamp.toRevisionKey()
+    val hasRowEdits = syncableRows.any { it.isMembershipDirty || it.isCollectionDirty }
+    val state =
+        if (hasRowEdits) {
+            CachedDigestState.PendingLocalEdits
+        } else {
+            CachedDigestState.Clean(
+                computeMembershipsDigest(syncableRows.toIdPairs()).lowercase(Locale.ROOT)
+            )
+        }
+    ctx.digestCache?.put(txRevKey, state, countAsMiss = true)
+    return if (txStamp.hasDirtyMemberOrEntryTombstone && hasDirtyTombstones(ctx.dao)) {
+        SnapshotFetchDecision.Skip
+    } else {
+        decideFromDigestState(
+            ctx = ctx,
+            state = state,
+            normalizedDigest = normalizedDigest,
+            localSnapshot = ReconcileLocalSnapshot(txRevKey, syncableRows),
+        )
+    }
+}
+
+private suspend fun decideFromDigestState(
+    ctx: ReconcileContext,
+    state: CachedDigestState,
+    normalizedDigest: String,
+    localSnapshot: ReconcileLocalSnapshot?,
+): SnapshotFetchDecision =
+    when (state) {
+        CachedDigestState.PendingLocalEdits -> {
+            SnapshotFetchDecision.Skip
+        }
+        is CachedDigestState.Clean -> {
+            if (state.localDigest == normalizedDigest) {
+                clearReconciledFlagsIfSet(ctx)
+                SnapshotFetchDecision.Skip
+            } else if (isMismatchEligibleForSnapshot(ctx, normalizedDigest, state.localDigest)) {
+                SnapshotFetchDecision.Fetch(localSnapshot)
+            } else {
+                SnapshotFetchDecision.Skip
+            }
+        }
+    }
 
 private suspend fun isMismatchEligibleForSnapshot(
     ctx: ReconcileContext,
@@ -173,8 +305,10 @@ private suspend fun fetchValidatedSnapshot(
 private suspend fun runRecoveryThenPrune(
     ctx: ReconcileContext,
     snapshot: ValidatedSnapshot,
+    initialLocalSnapshot: ReconcileLocalSnapshot?,
 ): MemberReconcileOutcome {
-    val recovery = recoverMissingPairs(ctx, snapshot)
+    val localSnap = ensureFreshLocalSnapshot(ctx.dao, initialLocalSnapshot)
+    val recovery = recoverMissingPairs(ctx, snapshot, localSnap)
     return if (recovery.aborted) {
         setAntiEntropyCooldown(ctx)
         RocheLog.warn(
@@ -191,16 +325,17 @@ private suspend fun runRecoveryThenPrune(
             usedTargetedRepair = recovery.usedTargetedRepair,
         )
     } else {
-        resolveSnapshotAndFinalizePrune(ctx, snapshot, recovery)
+        resolveSnapshotAndFinalizePrune(ctx, snapshot, recovery, localSnap)
     }
 }
 
 private suspend fun recoverMissingPairs(
     ctx: ReconcileContext,
     snapshot: ValidatedSnapshot,
+    localSnap: ReconcileLocalSnapshot,
 ): MissingRecoveryOutcome {
     val cursor = parseSyncSeqCursor(ctx.settings.lastPeerSyncCursor)
-    val initialMissing = findMissingServerPairs(ctx.dao, snapshot.pairs, emptyMap())
+    val initialMissing = findMissingServerPairs(ctx.dao, snapshot.pairs, emptyMap(), localSnap)
     return if (initialMissing.isEmpty()) {
         MissingRecoveryOutcome(
             idRemap = emptyMap(),
@@ -211,7 +346,7 @@ private suspend fun recoverMissingPairs(
             aborted = false,
         )
     } else {
-        recoverNonEmptyMissingPairs(ctx, snapshot, cursor, initialMissing)
+        recoverNonEmptyMissingPairs(ctx, snapshot, cursor, initialMissing, localSnap)
     }
 }
 
@@ -220,6 +355,7 @@ private suspend fun recoverNonEmptyMissingPairs(
     snapshot: ValidatedSnapshot,
     cursor: Long,
     initialMissing: List<Pair<String, String>>,
+    localSnap: ReconcileLocalSnapshot,
 ): MissingRecoveryOutcome {
     val accumulatedRemap = HashMap<String, String>()
     var observedMaxSeq = cursor
@@ -238,7 +374,8 @@ private suspend fun recoverNonEmptyMissingPairs(
         }
         mergeIdRemaps(accumulatedRemap, delta.idRemap)
         observedMaxSeq = maxOf(observedMaxSeq, delta.syncSeq)
-        remainingMissing = findMissingServerPairs(ctx.dao, snapshot.pairs, accumulatedRemap)
+        remainingMissing =
+            findMissingServerPairs(ctx.dao, snapshot.pairs, accumulatedRemap, localSnap)
     }
     return if (remainingMissing.isEmpty()) {
         MissingRecoveryOutcome(
@@ -316,11 +453,12 @@ private suspend fun resolveSnapshotAndFinalizePrune(
     ctx: ReconcileContext,
     initialSnapshot: ValidatedSnapshot,
     recovery: MissingRecoveryOutcome,
+    localSnap: ReconcileLocalSnapshot,
 ): MemberReconcileOutcome {
     val serverAdvanced = recovery.observedMaxSyncSeq > initialSnapshot.syncSeq
     val preRefetchExtraCount =
         if (serverAdvanced) {
-            countExtraLocalPairs(ctx.dao, initialSnapshot.pairs, recovery.idRemap)
+            countExtraLocalPairs(ctx.dao, initialSnapshot.pairs, recovery.idRemap, localSnap)
         } else {
             null
         }
@@ -348,7 +486,7 @@ private suspend fun resolveSnapshotAndFinalizePrune(
             usedTargetedRepair = recovery.usedTargetedRepair,
         )
     } else {
-        finalizePruneAndGenerators(ctx, activeSnapshot, recovery)
+        finalizePruneAndGenerators(ctx, activeSnapshot, recovery, localSnap)
     }
 }
 
@@ -356,6 +494,7 @@ private suspend fun finalizePruneAndGenerators(
     ctx: ReconcileContext,
     activeSnapshot: ValidatedSnapshot,
     recovery: MissingRecoveryOutcome,
+    localSnap: ReconcileLocalSnapshot,
 ): MemberReconcileOutcome {
     val allowDelete = recovery.observedMaxSyncSeq <= activeSnapshot.syncSeq
     val pruneResult =
@@ -365,6 +504,7 @@ private suspend fun finalizePruneAndGenerators(
             idRemap = recovery.idRemap,
             snapshotDigest = activeSnapshot.digest,
             allowDelete = allowDelete,
+            localSnap = localSnap,
         )
     val generatorOutcome =
         repairDanglingGeneratorsIfNeeded(
@@ -533,50 +673,92 @@ private suspend fun executeRepairChunk(
     }
 }
 
+private data class PruneTxOutcome(
+    val result: PruneApplyResult,
+    val postRev: DigestRevisionKey,
+    val nextCacheState: CachedDigestState,
+)
+
 private suspend fun applyPruneInTx(
     ctx: ReconcileContext,
     rawServerPairs: Set<Pair<String, String>>,
     idRemap: Map<String, String>,
     snapshotDigest: String,
     allowDelete: Boolean,
-): PruneApplyResult =
-    ctx.writeLock.withWriteTx(ctx.dao) {
-        val freshRows = loadSyncableDigestRows(ctx.dao)
-        val prunedPairs = HashSet<Pair<String, String>>()
-        val survivingRows =
-            if (allowDelete) {
-                pruneExtraRowsInTx(ctx.dao, freshRows, rawServerPairs, idRemap, prunedPairs)
-            } else {
-                freshRows
-            }
-        val clearedGeneratorIds = clearDanglingGeneratorsInTx(ctx.dao, prunedPairs)
-        val finalDigest = computeMembershipsDigest(survivingRows.toIdPairs())
-        persistReconcileFlagsInTx(ctx.dao, snapshotDigest, finalDigest)
-        PruneApplyResult(
-            prunedCount = prunedPairs.size,
-            clearedDanglingGeneratorIds = clearedGeneratorIds,
-        )
-    }
+    localSnap: ReconcileLocalSnapshot,
+): PruneApplyResult {
+    val outcome =
+        ctx.writeLock.withWriteTx(ctx.dao) {
+            val txRev = ctx.dao.getAntiEntropyDigestStamp().toRevisionKey()
+            val canReuse = localSnap.revisionKey == txRev
+            val freshRows =
+                if (canReuse) localSnap.syncableRows else loadSyncableDigestRows(ctx.dao)
+            val cachedRedirects = if (canReuse) localSnap.dbRedirects else null
+            val prunedPairs = HashSet<Pair<String, String>>()
+            val survivingRows =
+                if (allowDelete) {
+                    pruneExtraRowsInTx(
+                        dao = ctx.dao,
+                        freshRows = freshRows,
+                        rawServerPairs = rawServerPairs,
+                        idRemap = idRemap,
+                        cachedDbRedirects = cachedRedirects,
+                        prunedPairs = prunedPairs,
+                    )
+                } else {
+                    freshRows
+                }
+            val clearedGeneratorIds = clearDanglingGeneratorsInTx(ctx.dao, prunedPairs)
+            val finalDigest =
+                computeMembershipsDigest(survivingRows.toIdPairs()).lowercase(Locale.ROOT)
+            persistReconcileFlagsInTx(ctx.dao, snapshotDigest, finalDigest)
+            val postRev = ctx.dao.getAntiEntropyDigestStamp().toRevisionKey()
+            val nextCacheState =
+                if (survivingRows.any { it.isMembershipDirty || it.isCollectionDirty }) {
+                    CachedDigestState.PendingLocalEdits
+                } else {
+                    CachedDigestState.Clean(finalDigest)
+                }
+            PruneTxOutcome(
+                result =
+                    PruneApplyResult(
+                        prunedCount = prunedPairs.size,
+                        clearedDanglingGeneratorIds = clearedGeneratorIds,
+                    ),
+                postRev = postRev,
+                nextCacheState = nextCacheState,
+            )
+        }
+    ctx.digestCache?.put(outcome.postRev, outcome.nextCacheState, countAsMiss = false)
+    return outcome.result
+}
 
 private suspend fun pruneExtraRowsInTx(
     dao: RocheDao,
     freshRows: List<SyncCollectionMembershipDigestRow>,
     rawServerPairs: Set<Pair<String, String>>,
     idRemap: Map<String, String>,
+    cachedDbRedirects: MergeRedirectIndex?,
     prunedPairs: MutableSet<Pair<String, String>>,
 ): List<SyncCollectionMembershipDigestRow> {
-    val resolvedServerPairs = resolveEffectivePairs(dao, rawServerPairs, idRemap)
+    val resolvedServerPairs = resolveEffectivePairs(dao, rawServerPairs, idRemap, cachedDbRedirects)
     val survivingRows = ArrayList<SyncCollectionMembershipDigestRow>(freshRows.size)
+    val toDelete = ArrayList<Pair<String, String>>()
     for (row in freshRows) {
         val key = row.collectionId to row.entryId
         val isProtected = row.isMembershipDirty || row.isCollectionDirty
         if (!isProtected && key !in resolvedServerPairs) {
-            dao.deleteCollectionEntry(row.collectionId, row.entryId)
-            prunedPairs.add(key)
+            toDelete.add(key)
         } else {
             survivingRows.add(row)
         }
     }
+    batchMembershipPairOp(
+        pairs = toDelete,
+        byCollection = dao::deleteCollectionEntriesForCollection,
+        byEntry = dao::deleteCollectionEntriesForEntry,
+    )
+    prunedPairs.addAll(toDelete)
     return survivingRows
 }
 
@@ -616,14 +798,47 @@ private suspend fun clearDanglingGeneratorsInTx(
     return clearedIds
 }
 
+private suspend fun ensureFreshLocalSnapshot(
+    dao: RocheDao,
+    existing: ReconcileLocalSnapshot?,
+): ReconcileLocalSnapshot {
+    val currentRev = dao.getAntiEntropyDigestStamp().toRevisionKey()
+    if (existing != null && existing.revisionKey == currentRev) {
+        return existing
+    }
+    val (txRev, rows) =
+        dao.executeInTransaction {
+            dao.getAntiEntropyDigestStamp().toRevisionKey() to loadSyncableDigestRows(dao)
+        }
+    return if (existing != null) {
+        existing.revisionKey = txRev
+        existing.syncableRows = rows
+        existing.dbRedirects = null
+        existing
+    } else {
+        ReconcileLocalSnapshot(txRev, rows)
+    }
+}
+
+private suspend fun ensureDbRedirects(
+    dao: RocheDao,
+    localSnap: ReconcileLocalSnapshot,
+): MergeRedirectIndex =
+    localSnap.dbRedirects ?: MergeRedirectIndex.load(dao).also { localSnap.dbRedirects = it }
+
 private suspend fun findMissingServerPairs(
     dao: RocheDao,
     rawServerPairs: Set<Pair<String, String>>,
     idRemap: Map<String, String>,
+    localSnap: ReconcileLocalSnapshot,
 ): List<Pair<String, String>> {
     if (rawServerPairs.isEmpty()) return emptyList()
-    val redirects = loadCombinedRedirects(dao, idRemap)
-    val localPairs = loadSyncableDigestRows(dao).mapTo(HashSet()) { it.collectionId to it.entryId }
+    val freshSnap = ensureFreshLocalSnapshot(dao, localSnap)
+    val redirects = combineRedirects(ensureDbRedirects(dao, freshSnap), idRemap)
+    val localPairs =
+        freshSnap.syncableRows.mapTo(HashSet(freshSnap.syncableRows.size)) {
+            it.collectionId to it.entryId
+        }
     val dirtyMemberKeys =
         dao.getDirtyTombstoneKeysByType(TOMBSTONE_ENTITY_COLLECTION_ENTRY).toHashSet()
     val dirtyEntryKeys = dao.getDirtyTombstoneKeysByType(TOMBSTONE_ENTITY_ENTRY).toHashSet()
@@ -659,35 +874,37 @@ private suspend fun countExtraLocalPairs(
     dao: RocheDao,
     rawServerPairs: Set<Pair<String, String>>,
     idRemap: Map<String, String>,
+    localSnap: ReconcileLocalSnapshot,
 ): Int {
-    val resolvedServerPairs = resolveEffectivePairs(dao, rawServerPairs, idRemap)
-    val localRows = loadSyncableDigestRows(dao)
-    return localRows.count { row ->
+    val freshSnap = ensureFreshLocalSnapshot(dao, localSnap)
+    val resolvedServerPairs =
+        resolveEffectivePairs(dao, rawServerPairs, idRemap, ensureDbRedirects(dao, freshSnap))
+    return freshSnap.syncableRows.count { row ->
         val isProtected = row.isMembershipDirty || row.isCollectionDirty
         val key = row.collectionId to row.entryId
         !isProtected && key !in resolvedServerPairs
     }
 }
 
-private suspend fun loadCombinedRedirects(
-    dao: RocheDao,
+private fun combineRedirects(
+    dbRedirects: MergeRedirectIndex,
     idRemap: Map<String, String>,
-): MergeRedirectIndex {
-    val dbRedirects = MergeRedirectIndex.load(dao)
-    return if (idRemap.isEmpty()) {
+): MergeRedirectIndex =
+    if (idRemap.isEmpty()) {
         dbRedirects
     } else {
         dbRedirects.mergedWith(MergeRedirectIndex(idRemap))
     }
-}
 
 private suspend fun resolveEffectivePairs(
     dao: RocheDao,
     rawPairs: Set<Pair<String, String>>,
     idRemap: Map<String, String>,
+    cachedDbRedirects: MergeRedirectIndex? = null,
 ): Set<Pair<String, String>> {
     if (rawPairs.isEmpty()) return rawPairs
-    val redirects = loadCombinedRedirects(dao, idRemap)
+    val dbRedirects = cachedDbRedirects ?: MergeRedirectIndex.load(dao)
+    val redirects = combineRedirects(dbRedirects, idRemap)
     return if (redirects.isEmpty) {
         rawPairs
     } else {

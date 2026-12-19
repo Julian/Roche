@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStreamWriter
 import java.net.IDN
 import java.net.Proxy
 import java.nio.ByteBuffer
@@ -152,7 +153,11 @@ private fun normalizeBracketedIpv6Host(trimmed: String): String {
 private fun normalizeRawIpv6Host(trimmed: String): String =
     if (trimmed.all(::isIpv6LiteralChar)) "[${trimmed.lowercase(Locale.ROOT)}]" else ""
 
-internal fun buildOkHttpRequest(request: HttpRequest, canonicalUrl: String): Request {
+internal fun buildOkHttpRequest(
+    request: HttpRequest,
+    canonicalUrl: String,
+    customBody: RequestBody? = null,
+): Request {
     val builder = Request.Builder().url(parseValidatedHttpUrl(canonicalUrl))
     val hasAcceptEncoding =
         request.headers.keys.any { it.equals(HEADER_ACCEPT_ENCODING, ignoreCase = true) }
@@ -170,46 +175,77 @@ internal fun buildOkHttpRequest(request: HttpRequest, canonicalUrl: String): Req
             builder.header(key, value)
         }
     }
-    val requestBody = buildOkHttpRequestBody(request, builder)
+    val requestBody = buildOkHttpRequestBody(request, builder, customBody)
     return builder.method(request.method, requestBody).build()
 }
 
 internal fun buildOkHttpRequestBody(
     request: HttpRequest,
     builder: Request.Builder,
+    customBody: RequestBody? = null,
 ): RequestBody? {
+    val existingContentType =
+        request.headers.entries
+            .firstOrNull { (key, _) -> key.equals(HEADER_CONTENT_TYPE, ignoreCase = true) }
+            ?.value
     val rawBody = request.body
-    if (rawBody != null) {
-        val existingContentType =
-            request.headers.entries
-                .firstOrNull { (key, _) -> key.equals(HEADER_CONTENT_TYPE, ignoreCase = true) }
-                ?.value
-        if (existingContentType == null) {
-            builder.header(HEADER_CONTENT_TYPE, CONTENT_TYPE_JSON)
-        }
-        val plainBytes = rawBody.toByteArray(Charsets.UTF_8)
-        return if (request.compressBodyGzip) {
-            builder.removeHeader(HEADER_CONTENT_LENGTH)
-            builder.header(HEADER_CONTENT_ENCODING, ENCODING_GZIP)
-            val mediaType = existingContentType?.toMediaTypeOrNull() ?: JSON_MEDIA_TYPE
-            gzipCompressBytes(plainBytes).toRequestBody(contentType = mediaType)
-        } else {
-            plainBytes.toRequestBody(contentType = null)
-        }
-    }
-    return if (request.method.uppercase(Locale.ROOT) in METHODS_REQUIRING_BODY) {
-        ByteArray(0).toRequestBody(contentType = null)
-    } else {
-        null
+    return when {
+        customBody != null ->
+            applyCustomRequestBody(request, builder, existingContentType, customBody)
+        rawBody != null -> applyStringRequestBody(request, builder, existingContentType, rawBody)
+        request.method.uppercase(Locale.ROOT) in METHODS_REQUIRING_BODY ->
+            ByteArray(0).toRequestBody(contentType = null)
+        else -> null
     }
 }
 
-internal fun gzipCompressBytes(plainBytes: ByteArray): ByteArray {
+private fun applyCustomRequestBody(
+    request: HttpRequest,
+    builder: Request.Builder,
+    existingContentType: String?,
+    customBody: RequestBody,
+): RequestBody {
+    if (existingContentType == null) {
+        builder.header(HEADER_CONTENT_TYPE, CONTENT_TYPE_JSON)
+    }
+    if (request.compressBodyGzip) {
+        builder.removeHeader(HEADER_CONTENT_LENGTH)
+        builder.header(HEADER_CONTENT_ENCODING, ENCODING_GZIP)
+    }
+    return customBody
+}
+
+private fun applyStringRequestBody(
+    request: HttpRequest,
+    builder: Request.Builder,
+    existingContentType: String?,
+    rawBody: String,
+): RequestBody {
+    if (existingContentType == null) {
+        builder.header(HEADER_CONTENT_TYPE, CONTENT_TYPE_JSON)
+    }
+    return if (request.compressBodyGzip) {
+        builder.removeHeader(HEADER_CONTENT_LENGTH)
+        builder.header(HEADER_CONTENT_ENCODING, ENCODING_GZIP)
+        val mediaType = existingContentType?.toMediaTypeOrNull() ?: JSON_MEDIA_TYPE
+        gzipCompressString(rawBody).toRequestBody(mediaType)
+    } else {
+        rawBody.toByteArray(Charsets.UTF_8).toRequestBody(contentType = null)
+    }
+}
+
+internal fun gzipCompressString(rawBody: String): PreparedStreamingBody {
     val initialCapacity =
-        (plainBytes.size / GZIP_INITIAL_BUFFER_DIVISOR).coerceAtLeast(GZIP_MIN_BUFFER_BYTES)
-    val out = ByteArrayOutputStream(initialCapacity)
-    GZIPOutputStream(out).use { gzip -> gzip.write(plainBytes) }
-    return out.toByteArray()
+        (rawBody.length / GZIP_INITIAL_BUFFER_DIVISOR).coerceAtLeast(GZIP_MIN_BUFFER_BYTES)
+    val out = ExposedByteArrayOutputStream(initialCapacity)
+    OutputStreamWriter(GZIPOutputStream(out), Charsets.UTF_8).use { writer ->
+        writer.write(rawBody)
+    }
+    return PreparedStreamingBody(
+        bytes = out.backingArray(),
+        byteCount = out.size(),
+        isGzipped = true,
+    )
 }
 
 internal suspend fun <T> executeCancellably(
@@ -340,8 +376,9 @@ private suspend fun readBoundedWireBytes(
             throw ResponseTooLargeException(maxBytes = maxBytes.toLong())
         else ->
             drainStreamWithinBudget(
-                BoundedInputStream(response.body.byteStream(), maxBytes.toLong()),
-                maxBytes,
+                stream = BoundedInputStream(response.body.byteStream(), maxBytes.toLong()),
+                maxBytes = maxBytes,
+                declaredLength = declaredLength,
             )
     }
 }
@@ -396,7 +433,7 @@ private fun hasBomOrUtf16NullPattern(bytes: ByteArray): Boolean =
     hasLeadingBom(bytes) || hasUtf16NulPattern(bytes)
 
 private fun hasLeadingBom(bytes: ByteArray): Boolean =
-    startsWithBytes(bytes, UTF8_BOM_BYTES) ||
+    startsWithBytes(bytes, TRANSPORT_UTF8_BOM_BYTES) ||
         startsWithBytes(bytes, UTF16_LE_BOM_BYTES) ||
         startsWithBytes(bytes, UTF16_BE_BOM_BYTES)
 
@@ -412,7 +449,7 @@ private fun hasUtf16NulPattern(bytes: ByteArray): Boolean {
     return isLe || isBe
 }
 
-private fun hasNonUtf8DeclaredCharset(contentType: String?): Boolean {
+internal fun hasNonUtf8DeclaredCharset(contentType: String?): Boolean {
     if (contentType == null || !contentType.contains(PARAM_CHARSET, ignoreCase = true)) {
         return false
     }
@@ -521,8 +558,12 @@ internal suspend fun drainStreamPrefix(stream: InputStream, maxBytes: Int): Byte
     return out.toByteArray()
 }
 
-internal suspend fun drainStreamWithinBudget(stream: InputStream, maxBytes: Int): ByteArray {
-    val out = ByteArrayOutputStream()
+internal suspend fun drainStreamWithinBudget(
+    stream: InputStream,
+    maxBytes: Int,
+    declaredLength: Long = -1L,
+): ByteArray {
+    val out = ByteArrayOutputStream(computeInitialStreamBufferSize(maxBytes, declaredLength))
     val buf = ByteArray(READ_BUFFER_CHARS)
     stream.use { input ->
         while (true) {
@@ -536,6 +577,16 @@ internal suspend fun drainStreamWithinBudget(stream: InputStream, maxBytes: Int)
         }
     }
     return out.toByteArray()
+}
+
+internal fun computeInitialStreamBufferSize(maxBytes: Int, declaredLength: Long): Int {
+    val cappedMax =
+        minOf(maxBytes, MAX_INITIAL_PREALLOC_BYTES).coerceAtLeast(MIN_DRAIN_BUFFER_BYTES)
+    return if (declaredLength > 0L) {
+        declaredLength.coerceIn(MIN_DRAIN_BUFFER_BYTES.toLong(), cappedMax.toLong()).toInt()
+    } else {
+        minOf(READ_BUFFER_CHARS, cappedMax)
+    }
 }
 
 internal suspend fun handleStreamResponse(
@@ -718,9 +769,9 @@ internal fun hasEmptyResponseBody(statusCode: Int, declaredLength: Long): Boolea
     statusCode == HTTP_NO_CONTENT || statusCode == HTTP_NOT_MODIFIED || declaredLength == 0L
 
 private val METHODS_REQUIRING_BODY = setOf("POST", "PUT", "PATCH", "PROPPATCH", "REPORT")
-private val UTF8_BOM_BYTES = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
-private val UTF16_LE_BOM_BYTES = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
-private val UTF16_BE_BOM_BYTES = byteArrayOf(0xFE.toByte(), 0xFF.toByte())
+internal val TRANSPORT_UTF8_BOM_BYTES = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+internal val UTF16_LE_BOM_BYTES = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+internal val UTF16_BE_BOM_BYTES = byteArrayOf(0xFE.toByte(), 0xFF.toByte())
 private val DIRECT_UTF8_MIME_TYPES = setOf(CONTENT_TYPE_JSON, "text/json", "text/plain")
 private val XML_MIME_TYPES =
     setOf("application/xml", "text/xml", "application/rss", "text/rss", "application/atom")
@@ -748,12 +799,14 @@ private const val ASCII_LIMIT = 0x80
 private const val HTTP_NO_CONTENT = 204
 private const val HTTP_NOT_MODIFIED = 304
 private const val ACCEPT_ENCODING_TEXT = "gzip, deflate, br"
-private const val ENCODING_IDENTITY = "identity"
-private const val ENCODING_GZIP = "gzip"
+internal const val ENCODING_IDENTITY = "identity"
+internal const val ENCODING_GZIP = "gzip"
 private const val HEADER_CONTENT_LENGTH = "Content-Length"
 private const val GZIP_MIN_BUFFER_BYTES = 256
 private const val GZIP_INITIAL_BUFFER_DIVISOR = 2
-private val JSON_MEDIA_TYPE = CONTENT_TYPE_JSON.toMediaType()
+internal val JSON_MEDIA_TYPE = CONTENT_TYPE_JSON.toMediaType()
+private const val MIN_DRAIN_BUFFER_BYTES = 32
+internal const val MAX_INITIAL_PREALLOC_BYTES = 256 * 1024
 private const val ASCII_CONTROL_MAX = '\u001F'
 private const val ASCII_DELETE = '\u007F'
 private const val MIN_BRACKETED_HOST_LENGTH = 2

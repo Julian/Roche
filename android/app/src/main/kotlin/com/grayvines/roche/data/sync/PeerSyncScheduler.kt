@@ -21,6 +21,8 @@ import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -38,7 +40,13 @@ class AndroidNetworkTierProvider(context: Context) : NetworkTierProvider, AutoCl
     private val activeVpnNetworks: MutableSet<Network> = ConcurrentHashMap.newKeySet()
     private val _vpnActive = MutableStateFlow(false)
     val vpnActive: StateFlow<Boolean> = _vpnActive.asStateFlow()
-    private val vpnCallback = VpnTransportNetworkCallback(activeVpnNetworks, _vpnActive)
+    private val vpnTunnelProbe = CachedVpnTunnelProbe()
+    private val vpnCallback =
+        VpnTransportNetworkCallback(
+            activeVpnNetworks = activeVpnNetworks,
+            vpnActiveState = _vpnActive,
+            onTopologyChanged = vpnTunnelProbe::invalidate,
+        )
     private val callbackRegistered = AtomicBoolean(false)
 
     init {
@@ -64,7 +72,7 @@ class AndroidNetworkTierProvider(context: Context) : NetworkTierProvider, AutoCl
     }
         .getOrDefault(NetworkTier.WIFI)
 
-    override fun isVpnTransportActive(): Boolean = _vpnActive.value || hasActiveVpnTunnelInterface()
+    override fun isVpnTransportActive(): Boolean = _vpnActive.value || vpnTunnelProbe.isActive()
 
     override fun activeTailnetDomains(): List<String> = runCatching {
         val cm = connectivityManager ?: return emptyList()
@@ -77,6 +85,7 @@ class AndroidNetworkTierProvider(context: Context) : NetworkTierProvider, AutoCl
         .getOrDefault(emptyList())
 
     override fun close() {
+        vpnTunnelProbe.invalidate()
         if (callbackRegistered.compareAndSet(true, false)) {
             runCatchingIgnoring { connectivityManager?.unregisterNetworkCallback(vpnCallback) }
         }
@@ -96,7 +105,63 @@ class AndroidNetworkTierProvider(context: Context) : NetworkTierProvider, AutoCl
     }
 }
 
+internal const val VPN_TUNNEL_CACHE_TTL_MS = 5_000L
+private const val NANOS_PER_MILLISECOND = 1_000_000L
 private val VPN_TUNNEL_NAME_PREFIXES = listOf("tun", "wg", "tailscale", "utun", "ppp", "ipsec")
+
+private fun defaultMonotonicClockMs(): Long = System.nanoTime() / NANOS_PER_MILLISECOND
+
+internal class CachedVpnTunnelProbe(
+    private val probeTunnel: () -> Boolean = ::hasActiveVpnTunnelInterface,
+    private val monotonicClockMs: () -> Long = ::defaultMonotonicClockMs,
+    private val ttlMs: Long = VPN_TUNNEL_CACHE_TTL_MS,
+) {
+    private data class Snapshot(val active: Boolean, val capturedAtMs: Long, val generation: Long)
+
+    private val invalidationGeneration = AtomicLong(0L)
+    private val cached = AtomicReference<Snapshot?>(null)
+
+    fun isActive(): Boolean {
+        val nowMs = monotonicClockMs()
+        val genBefore = invalidationGeneration.get()
+        val current = cached.get()
+        if (
+            current != null &&
+                current.generation == genBefore &&
+                isWithinTtl(nowMs, current.capturedAtMs)
+        ) {
+            return current.active
+        }
+        val probedResult = runCatching(probeTunnel)
+        val probed = probedResult.getOrDefault(false)
+        val genAfter = invalidationGeneration.get()
+        if (probedResult.isSuccess && genAfter == genBefore) {
+            val snapshot = Snapshot(active = probed, capturedAtMs = nowMs, generation = genAfter)
+            publishSnapshot(expected = current, snapshot = snapshot, expectedGen = genAfter)
+        } else if (probedResult.isFailure) {
+            cached.compareAndSet(current, null)
+        }
+        return probed
+    }
+
+    fun invalidate() {
+        invalidationGeneration.incrementAndGet()
+        cached.set(null)
+    }
+
+    private fun publishSnapshot(expected: Snapshot?, snapshot: Snapshot, expectedGen: Long) {
+        if (
+            cached.compareAndSet(expected, snapshot) && invalidationGeneration.get() != expectedGen
+        ) {
+            cached.compareAndSet(snapshot, null)
+        }
+    }
+
+    private fun isWithinTtl(nowMs: Long, capturedAtMs: Long): Boolean {
+        val elapsed = nowMs - capturedAtMs
+        return elapsed in 0L until ttlMs
+    }
+}
 
 internal fun hasActiveVpnTunnelInterface(): Boolean = runCatching {
     val interfaces = NetworkInterface.getNetworkInterfaces()
@@ -145,30 +210,66 @@ internal fun resolveActiveNetworkTier(
         else -> NetworkTier.WIFI
     }
 
-internal class VpnTransportNetworkCallback(
-    private val activeVpnNetworks: MutableSet<Network>,
+internal class VpnTopologyTracker<N>(
+    private val activeVpnNetworks: MutableSet<N>,
     private val vpnActiveState: MutableStateFlow<Boolean>,
-) : ConnectivityManager.NetworkCallback() {
-    override fun onAvailable(network: Network) {
+    private val onTopologyChanged: () -> Unit = {},
+) {
+    fun onAvailable(network: N) {
         activeVpnNetworks.add(network)
         vpnActiveState.value = true
+        onTopologyChanged()
+    }
+
+    fun onCapabilitiesChanged(network: N, hasVpnTransport: Boolean) {
+        if (hasVpnTransport) {
+            activeVpnNetworks.add(network)
+            vpnActiveState.value = true
+            onTopologyChanged()
+        } else {
+            activeVpnNetworks.remove(network)
+            onTopologyChanged()
+            vpnActiveState.value = activeVpnNetworks.isNotEmpty()
+            onTopologyChanged()
+        }
+    }
+
+    fun onLost(network: N) {
+        activeVpnNetworks.remove(network)
+        onTopologyChanged()
+        vpnActiveState.value = activeVpnNetworks.isNotEmpty()
+        onTopologyChanged()
+    }
+}
+
+internal class VpnTransportNetworkCallback(
+    activeVpnNetworks: MutableSet<Network>,
+    vpnActiveState: MutableStateFlow<Boolean>,
+    onTopologyChanged: () -> Unit = {},
+) : ConnectivityManager.NetworkCallback() {
+    private val tracker =
+        VpnTopologyTracker(
+            activeVpnNetworks = activeVpnNetworks,
+            vpnActiveState = vpnActiveState,
+            onTopologyChanged = onTopologyChanged,
+        )
+
+    override fun onAvailable(network: Network) {
+        tracker.onAvailable(network)
     }
 
     override fun onCapabilitiesChanged(
         network: Network,
         networkCapabilities: NetworkCapabilities,
     ) {
-        if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-            activeVpnNetworks.add(network)
-        } else {
-            activeVpnNetworks.remove(network)
-        }
-        vpnActiveState.value = activeVpnNetworks.isNotEmpty()
+        tracker.onCapabilitiesChanged(
+            network = network,
+            hasVpnTransport = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+        )
     }
 
     override fun onLost(network: Network) {
-        activeVpnNetworks.remove(network)
-        vpnActiveState.value = activeVpnNetworks.isNotEmpty()
+        tracker.onLost(network)
     }
 }
 

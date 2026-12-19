@@ -474,19 +474,21 @@ class PeerSyncScaleAndPaginationTest {
 
     private suspend fun seedOversizedDirtyArticles(dao: RocheDao) {
         val dirtyHlc = HlcTimestamp.create(1_795_200_000_000L, 0, "android-peer").encode()
-        val bigHtml = "<p>" + "x".repeat(1_500_000) + "</p>"
+        val bigText = "x".repeat(1_500_000)
+        val bigHtml = "<p>$bigText</p>"
         val ids = listOf("art-big-1", "art-big-2")
         dao.upsertEntries(
             ids.mapIndexed { i, id ->
                 fixtureEntry(
-                    id = id,
-                    kind = "article",
-                    title = "Big $i",
-                    hlc = dirtyHlc,
-                    url = "https://example.com/$id",
-                    updatedAt = "2026-11-25T0${i + 1}:00:00Z",
-                    isLocalDirty = true,
-                )
+                        id = id,
+                        kind = "article",
+                        title = "Big $i",
+                        hlc = dirtyHlc,
+                        url = "https://example.com/$id",
+                        updatedAt = "2026-11-25T0${i + 1}:00:00Z",
+                        isLocalDirty = true,
+                    )
+                    .copy(summary = bigText)
             }
         )
         for (id in ids) {

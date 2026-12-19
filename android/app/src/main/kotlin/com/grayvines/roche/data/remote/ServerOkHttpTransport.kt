@@ -5,6 +5,8 @@ import com.grayvines.roche.core.isLoopbackHost
 import com.grayvines.roche.core.isScopedIpv6Address
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.UnknownHostException
@@ -14,7 +16,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody
 import okhttp3.Response
 
 /**
@@ -148,6 +152,14 @@ internal constructor(
             config = ServerHttpClientConfig(allowEmulatorLoopback = allowCleartextLoopback),
         )
 
+    internal val syncServerClient: OkHttpClient =
+        executeServerClient
+            .newBuilder()
+            .readTimeout(SYNC_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(SYNC_WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(SYNC_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+
     internal val streamServerClient: OkHttpClient =
         executeServerClient
             .newBuilder()
@@ -157,6 +169,35 @@ internal constructor(
 
     internal val initializedPublicHopClient: OkHttpClient?
         get() = synchronized(lifecycleLock) { publicHopClients?.executeClient }
+
+    internal val streamingTransport: StreamingServerTransport =
+        object : StreamingServerTransport {
+            override fun enforcesEndpointPolicy(vpnCheck: VpnTransportCheck): Boolean =
+                this@ServerOkHttpTransport.enforcesEndpointPolicy(vpnCheck)
+
+            override fun validateServerEndpoint(rawUrl: String): PreValidatedServerHop =
+                this@ServerOkHttpTransport.validateServerEndpoint(rawUrl)
+
+            override suspend fun execute(request: HttpRequest): HttpResponse =
+                this@ServerOkHttpTransport.execute(request)
+
+            override suspend fun <T> executeStreamingJson(
+                request: HttpRequest,
+                preparedBody: PreparedStreamingBody?,
+                streamUncompressedBody: ((OutputStream) -> Unit)?,
+                preValidatedFirstHop: PreValidatedServerHop?,
+                decodeStream: (InputStream) -> T,
+                decodeString: (String) -> T,
+            ): StreamingJsonOutcome<T> =
+                this@ServerOkHttpTransport.executeStreamingJson(
+                    request = request,
+                    preparedBody = preparedBody,
+                    streamUncompressedBody = streamUncompressedBody,
+                    preValidatedFirstHop = preValidatedFirstHop,
+                    decodeStream = decodeStream,
+                    decodeString = decodeString,
+                )
+        }
 
     constructor(
         vpnCheck: VpnTransportCheck = VpnTransportCheck { false },
@@ -173,6 +214,26 @@ internal constructor(
         publicHopClientBuilder = { base -> createPublicHopOkHttpClient(baseClient = base) },
     )
 
+    internal fun enforcesEndpointPolicy(vpnCheck: VpnTransportCheck): Boolean =
+        this.vpnCheck === vpnCheck && (!allowCleartextLoopback || BuildConfig.DEBUG)
+
+    internal fun validateServerEndpoint(rawUrl: String): PreValidatedServerHop {
+        if (closed) {
+            throw IOException(TRANSPORT_CLOSED_MESSAGE)
+        }
+        val validated =
+            validateServerHttpTarget(
+                rawUrl = rawUrl,
+                isVpnActive = vpnCheck::isActive,
+                allowCleartextLoopback = allowCleartextLoopback,
+            )
+        return PreValidatedServerHop(
+            owner = this,
+            rawUrl = rawUrl,
+            canonicalUrl = validated.canonicalUrl,
+        )
+    }
+
     override suspend fun execute(request: HttpRequest): HttpResponse =
         withContext(Dispatchers.IO) {
             followRedirects(
@@ -180,16 +241,49 @@ internal constructor(
                 maxRedirects = MAX_REDIRECTS,
                 isStream = false,
             ) { response, effectiveRequest ->
-                val defaultTextMaxBytes =
-                    if (effectiveRequest.requirePublicIp) {
-                        DEFAULT_PUBLIC_TEXT_MAX_BYTES
-                    } else {
-                        MAX_RESPONSE_CHARS
-                    }
                 readBoundedHttpResponse(
                     response = response,
                     request = effectiveRequest,
-                    defaultTextMaxBytes = defaultTextMaxBytes,
+                    defaultTextMaxBytes = defaultServerTextMaxBytes(effectiveRequest),
+                )
+            }
+        }
+
+    internal suspend fun <T> executeStreamingJson(
+        request: HttpRequest,
+        preparedBody: PreparedStreamingBody? = null,
+        streamUncompressedBody: ((OutputStream) -> Unit)? = null,
+        preValidatedFirstHop: PreValidatedServerHop? = null,
+        decodeStream: (InputStream) -> T,
+        decodeString: (String) -> T,
+    ): StreamingJsonOutcome<T> =
+        withContext(Dispatchers.IO) {
+            val streamingRequest = withStreamingJsonAcceptEncoding(request)
+            val bodyProvider: ((HttpRequest) -> RequestBody?)? =
+                if (preparedBody != null || streamUncompressedBody != null) {
+                    { hopRequest ->
+                        resolveStreamingHopBody(
+                            hopRequest = hopRequest,
+                            preparedBody = preparedBody,
+                            streamUncompressedBody = streamUncompressedBody,
+                        )
+                    }
+                } else {
+                    null
+                }
+            followRedirects(
+                initialRequest = streamingRequest,
+                maxRedirects = MAX_REDIRECTS,
+                isStream = false,
+                customBodyForHop = bodyProvider,
+                preValidatedFirstHop = preValidatedFirstHop,
+            ) { response, effectiveRequest ->
+                readBoundedStreamingJsonResponse(
+                    response = response,
+                    request = effectiveRequest,
+                    defaultTextMaxBytes = defaultServerTextMaxBytes(effectiveRequest),
+                    decodeStream = decodeStream,
+                    decodeString = decodeString,
                 )
             }
         }
@@ -238,23 +332,28 @@ internal constructor(
         initialRequest: HttpRequest,
         maxRedirects: Int,
         isStream: Boolean,
+        customBodyForHop: ((HttpRequest) -> RequestBody?)? = null,
+        preValidatedFirstHop: PreValidatedServerHop? = null,
         onTerminalResponse: suspend (Response, HttpRequest) -> T,
     ): T {
         var currentRequest = initialRequest
         for (hop in 0..maxRedirects) {
             currentCoroutineContext().ensureActive()
-            val (canonicalUrl, baseClient) = prepareHopTarget(currentRequest, isStream = isStream)
+            val (canonicalUrl, baseClient) =
+                prepareHopTarget(
+                    request = currentRequest,
+                    isStream = isStream,
+                    preValidatedHop = if (hop == 0) preValidatedFirstHop else null,
+                )
             val effectiveRequest = currentRequest.copy(url = canonicalUrl)
             val client = resolveHopClient(baseClient, effectiveRequest, isStream)
+            val hopRequest =
+                if (isStream) effectiveRequest.copy(expectBinary = true) else effectiveRequest
             val okRequest =
                 buildOkHttpRequest(
-                    request =
-                        if (isStream) {
-                            effectiveRequest.copy(expectBinary = true)
-                        } else {
-                            effectiveRequest
-                        },
+                    request = hopRequest,
                     canonicalUrl = canonicalUrl,
+                    customBody = customBodyForHop?.invoke(hopRequest),
                 )
             val outcome =
                 executeCancellably(client.newCall(okRequest)) { response ->
@@ -292,29 +391,90 @@ internal constructor(
         val customReadTimeoutMs = request.readTimeoutMs?.takeIf { it > 0L }
         val customWriteTimeoutMs = request.writeTimeoutMs?.takeIf { it > 0L }
         val customCallTimeoutMs = request.callTimeoutMs?.takeIf { it > 0L }
-        if (
+        return when {
             customReadTimeoutMs == null &&
                 customWriteTimeoutMs == null &&
-                customCallTimeoutMs == null
-        ) {
-            return baseClient
+                customCallTimeoutMs == null -> baseClient
+            baseClient === executeServerClient &&
+                customReadTimeoutMs == SYNC_READ_TIMEOUT_MS &&
+                customWriteTimeoutMs == SYNC_WRITE_TIMEOUT_MS &&
+                customCallTimeoutMs == SYNC_CALL_TIMEOUT_MS -> syncServerClient
+            else ->
+                buildCustomTimeoutClient(
+                    baseClient = baseClient,
+                    readTimeoutMs = customReadTimeoutMs,
+                    writeTimeoutMs = customWriteTimeoutMs,
+                    callTimeoutMs = customCallTimeoutMs,
+                )
         }
+    }
+
+    private fun buildCustomTimeoutClient(
+        baseClient: OkHttpClient,
+        readTimeoutMs: Long?,
+        writeTimeoutMs: Long?,
+        callTimeoutMs: Long?,
+    ): OkHttpClient {
         val builder = baseClient.newBuilder()
-        if (customReadTimeoutMs != null) {
-            builder.readTimeout(customReadTimeoutMs, TimeUnit.MILLISECONDS)
+        if (readTimeoutMs != null) {
+            builder.readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
         }
-        if (customWriteTimeoutMs != null) {
-            builder.writeTimeout(customWriteTimeoutMs, TimeUnit.MILLISECONDS)
+        if (writeTimeoutMs != null) {
+            builder.writeTimeout(writeTimeoutMs, TimeUnit.MILLISECONDS)
         }
-        if (customCallTimeoutMs != null) {
-            builder.callTimeout(customCallTimeoutMs, TimeUnit.MILLISECONDS)
+        if (callTimeoutMs != null) {
+            builder.callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
         }
         return builder.build()
+    }
+
+    private fun defaultServerTextMaxBytes(request: HttpRequest): Int =
+        if (request.requirePublicIp) DEFAULT_PUBLIC_TEXT_MAX_BYTES else MAX_RESPONSE_CHARS
+
+    private fun withStreamingJsonAcceptEncoding(request: HttpRequest): HttpRequest {
+        val hasAcceptEncoding =
+            request.headers.keys.any { it.equals(HEADER_ACCEPT_ENCODING, ignoreCase = true) }
+        return if (hasAcceptEncoding) {
+            request
+        } else {
+            request.copy(
+                headers =
+                    request.headers + (HEADER_ACCEPT_ENCODING to ACCEPT_ENCODING_STREAMING_JSON)
+            )
+        }
+    }
+
+    private fun resolveStreamingHopBody(
+        hopRequest: HttpRequest,
+        preparedBody: PreparedStreamingBody?,
+        streamUncompressedBody: ((OutputStream) -> Unit)?,
+    ): RequestBody? {
+        val isBodylessMethod =
+            hopRequest.method.equals(METHOD_GET, ignoreCase = true) ||
+                hopRequest.method.equals(METHOD_HEAD_SERVER, ignoreCase = true)
+        val explicitContentType =
+            hopRequest.headers.entries
+                .firstOrNull { (key, _) -> key.equals(HEADER_CONTENT_TYPE, ignoreCase = true) }
+                ?.value
+        val mediaType = explicitContentType?.toMediaTypeOrNull() ?: JSON_MEDIA_TYPE
+        return when {
+            isBodylessMethod -> null
+            preparedBody != null && hopRequest.compressBodyGzip == preparedBody.isGzipped ->
+                preparedBody.toRequestBody(mediaType)
+            streamUncompressedBody != null && !hopRequest.compressBodyGzip ->
+                StreamingJsonRequestBody(mediaType, streamUncompressedBody)
+            preparedBody != null && preparedBody.isGzipped && !hopRequest.compressBodyGzip ->
+                throw IOException(
+                    "Cannot replay gzip-only body uncompressed across cross-origin redirect"
+                )
+            else -> null
+        }
     }
 
     private fun prepareHopTarget(
         request: HttpRequest,
         isStream: Boolean,
+        preValidatedHop: PreValidatedServerHop? = null,
     ): Pair<String, OkHttpClient> {
         if (closed) {
             throw IOException(TRANSPORT_CLOSED_MESSAGE)
@@ -324,13 +484,15 @@ internal constructor(
             val clients = getOrCreatePublicHopClients()
             target.canonicalUrl to if (isStream) clients.streamClient else clients.executeClient
         } else {
-            val target =
-                validateServerHttpTarget(
-                    rawUrl = request.url,
-                    isVpnActive = vpnCheck::isActive,
-                    allowCleartextLoopback = allowCleartextLoopback,
-                )
-            target.canonicalUrl to if (isStream) streamServerClient else executeServerClient
+            val canonicalUrl =
+                preValidatedHop?.consumeFor(this, request.url)
+                    ?: validateServerHttpTarget(
+                            rawUrl = request.url,
+                            isVpnActive = vpnCheck::isActive,
+                            allowCleartextLoopback = allowCleartextLoopback,
+                        )
+                        .canonicalUrl
+            canonicalUrl to if (isStream) streamServerClient else executeServerClient
         }
     }
 
@@ -403,6 +565,7 @@ private sealed interface ServerHopOutcome<out T> {
     data class Redirect(val statusCode: Int, val location: String?) : ServerHopOutcome<Nothing>
 }
 
+private const val METHOD_HEAD_SERVER = "HEAD"
 private const val EMULATOR_LOOPBACK_HOST = "10.0.2.2"
 private const val DISALLOWED_SERVER_HOST_CHARS = "\\@/?#"
 internal const val TRANSPORT_CLOSED_MESSAGE = "ServerOkHttpTransport is closed"
