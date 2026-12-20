@@ -45,7 +45,6 @@ internal class PlaybackFeatureController(
                 performSetRememberPodcastSpeed(action.feedId, action.enabled)
             is MainAction.SetSkipSilence -> performSetSkipSilence(action.enabled)
             is MainAction.SetSmartRewind -> performSetSmartRewind(action.enabled)
-            is MainAction.SetSleepTimerMinutes -> performSetSleepTimerMinutes(action.minutes)
             is MainAction.SetSleepTimerMode -> performSetSleepTimerMode(action.mode)
         }
     }
@@ -104,12 +103,6 @@ internal class PlaybackFeatureController(
             playerController = playerController,
             fallbackSmartRewind = enabled,
         )
-    }
-
-    private fun performSetSleepTimerMinutes(minutes: Int?) {
-        playerController.setSleepTimerMinutes(minutes)
-        val msg = if (minutes == null) "Sleep timer off" else "Sleep timer set for ${minutes}m"
-        callbacks.onShowStatusMessage(msg)
     }
 
     private fun performSetSleepTimerMode(mode: SleepTimerMode) {

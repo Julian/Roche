@@ -53,8 +53,6 @@ interface CollectionDao {
 
     @Update suspend fun updateCollectionSpec(spec: CollectionSpecEntity)
 
-    @Update suspend fun updateCollectionSpecs(specs: List<CollectionSpecEntity>)
-
     @Transaction
     suspend fun upsertCollectionSpec(spec: CollectionSpecEntity) {
         val cleanSlug = spec.slug?.trim()?.takeIf { it.isNotEmpty() }
@@ -281,16 +279,6 @@ interface CollectionDao {
     suspend fun deleteMergedDupMemberships(dupId: String)
 
     @Query(
-        "UPDATE collection_entries SET isLocalDirty = 0 " +
-            "WHERE collectionId = :collectionId AND entryId = :entryId AND hlc = :expectedHlc"
-    )
-    suspend fun clearMemberDirtyIfSameHlc(
-        collectionId: String,
-        entryId: String,
-        expectedHlc: String,
-    )
-
-    @Query(
         "WITH RECURSIVE descendants(id, depth) AS (" +
             "SELECT :childId, 0 " +
             "UNION " +
@@ -339,12 +327,6 @@ interface CollectionDao {
 
     @Query("DELETE FROM collection_generators WHERE collectionId = :collectionId")
     suspend fun deleteCollectionGenerator(collectionId: String)
-
-    @Query(
-        "UPDATE collection_generators SET isLocalDirty = 0 " +
-            "WHERE collectionId = :collectionId AND hlc = :expectedHlc"
-    )
-    suspend fun clearGeneratorDirtyIfSameHlc(collectionId: String, expectedHlc: String)
 
     @Query(
         "UPDATE collection_generators SET isLocalDirty = 0 " +

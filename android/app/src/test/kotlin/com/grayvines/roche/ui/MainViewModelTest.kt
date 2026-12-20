@@ -45,6 +45,7 @@ import com.grayvines.roche.playback.AudioPlaybackMetadata
 import com.grayvines.roche.playback.AudioPlayerBackend
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
+import com.grayvines.roche.playback.SleepTimerMode
 import com.grayvines.roche.playback.createManagedPlayerController
 import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.reader.ArticleBlock
@@ -1288,7 +1289,7 @@ class MainViewModelTest {
 
                 // Active sleep timer ticks still emit countdown updates even when position is
                 // stalled
-                localVm.playerController.setSleepTimerMinutes(1)
+                localVm.playerController.setSleepTimerMode(SleepTimerMode.Countdown(60))
                 assertEquals(3, playerEmissions)
                 assertTrue(localVm.playerController.advanceSingleTick(tickCount = 4))
                 assertEquals(4, playerEmissions)
@@ -1452,7 +1453,7 @@ class MainViewModelTest {
             assertEquals(5_200L, afterTick.positionMs)
             assertEquals(4, sliceEmissionCount)
 
-            viewModel.playerController.setSleepTimerMinutes(15)
+            viewModel.playerController.setSleepTimerMode(SleepTimerMode.Countdown(15 * 60))
             viewModel.playerState.first { it.sleepTimerRemainingSec == 900 }
             assertEquals(4, sliceEmissionCount)
 

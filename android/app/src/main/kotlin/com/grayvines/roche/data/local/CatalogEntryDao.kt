@@ -22,13 +22,6 @@ interface CatalogEntryDao {
     @Query(
         "SELECT e.* FROM entry_state es " +
             "CROSS JOIN entries e ON e.id = es.entryId " +
-            "WHERE es.inboxState IN ('unread', 'dismissed', 'none')"
-    )
-    suspend fun getEntriesWithInboxState(): List<EntryEntity>
-
-    @Query(
-        "SELECT e.* FROM entry_state es " +
-            "CROSS JOIN entries e ON e.id = es.entryId " +
             "WHERE es.inboxState IN ('unread', 'dismissed', 'none') " +
             "AND e.url IS NOT NULL AND e.url != ''"
     )
@@ -251,9 +244,6 @@ interface CatalogEntryDao {
             "WHERE mergedIntoId = :dupId AND id != :canonId"
     )
     suspend fun repointMergedIntoEntries(dupId: String, canonId: String, updatedAt: String)
-
-    @Query("UPDATE entries SET isLocalDirty = 0 WHERE id = :id AND hlc = :expectedHlc")
-    suspend fun clearEntryDirtyIfSameHlc(id: String, expectedHlc: String)
 
     @Query("UPDATE entries SET isLocalDirty = 1 WHERE id IN (:ids)")
     suspend fun markEntriesDirty(ids: List<String>)

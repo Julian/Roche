@@ -216,6 +216,7 @@ dependencies {
     implementation(libs.androidx.navigation3.ui)
 
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.guava)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
@@ -252,9 +253,8 @@ dependencies {
 
     constraints {
         implementation(libs.kotlinx.serialization.core)
-        implementation(libs.kotlinx.serialization.json)
+        // Transitive pin for mediarouter and play-services-cast-framework.
         implementation(libs.androidx.fragment)
-        implementation(libs.guava)
     }
     debugImplementation(libs.compose.ui.test.manifest)
 }
