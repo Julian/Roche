@@ -14,9 +14,7 @@ import androidx.room3.PrimaryKey
             Index(value = ["mergedIntoId"]),
             Index(value = ["urlMatchKey"]),
             Index(value = ["updatedAt"]),
-            Index(value = ["publishedAt", "createdAt"]),
-            Index(value = ["createdAt"]),
-            Index(value = ["isLocalDirty"]),
+            Index(value = ["isLocalDirty", "updatedAt"]),
         ],
 )
 data class EntryEntity(
@@ -49,7 +47,6 @@ data class EntryEntity(
                 onDelete = ForeignKey.CASCADE,
             )
         ],
-    indices = [Index(value = ["contentType"])],
 )
 data class EntryContentEntity(
     @PrimaryKey val entryId: String,
@@ -78,7 +75,6 @@ data class EntryContentEntity(
         [
             Index(value = ["inboxState"]),
             Index(value = ["interactionUpdatedAt"]),
-            Index(value = ["isCachedOffline"]),
             Index(value = ["isLocalDirty"]),
         ],
 )
@@ -235,8 +231,7 @@ internal fun CollectionSpecEntity.immutableReason(): String? =
         [
             Index(value = ["entryId", "addedAt", "collectionId"]),
             Index(value = ["collectionId", "addedAt", "entryId"]),
-            Index(value = ["addedAt"]),
-            Index(value = ["isLocalDirty"]),
+            Index(value = ["isLocalDirty", "hlc"]),
         ],
 )
 data class CollectionEntryEntity(
@@ -258,6 +253,11 @@ data class CollectionEntryEntity(
                 childColumns = ["collectionId"],
                 onDelete = ForeignKey.CASCADE,
             )
+        ],
+    indices =
+        [
+            Index(value = ["currentEntryId"]),
+            Index(value = ["isLocalDirty"]),
         ],
 )
 data class CollectionGeneratorEntity(
@@ -288,8 +288,7 @@ data class CollectionGeneratorEntity(
             Index(value = ["status", "entryId"]),
             Index(value = ["status", "ts"]),
             Index(value = ["ts"]),
-            Index(value = ["createdAt"]),
-            Index(value = ["isLocalDirty"]),
+            Index(value = ["isLocalDirty", "hlc"]),
         ],
 )
 data class ConsumptionLogEntity(
@@ -318,8 +317,7 @@ data class ConsumptionLogEntity(
         [
             Index(value = ["scopeCollectionId", "ts"]),
             Index(value = ["ts"]),
-            Index(value = ["createdAt"]),
-            Index(value = ["isLocalDirty"]),
+            Index(value = ["isLocalDirty", "hlc"]),
         ],
 )
 data class ComparisonEntity(
@@ -335,6 +333,7 @@ data class ComparisonEntity(
 @Entity(
     tableName = "sync_tombstones",
     primaryKeys = ["entityType", "naturalKey"],
+    indices = [Index(value = ["isLocalDirty", "entityType"])],
 )
 data class TombstoneEntity(
     val entityType: String,
@@ -433,7 +432,6 @@ data class BoardEntity(
     indices =
         [
             Index(value = ["boardId", "rank"]),
-            Index(value = ["url"]),
             Index(value = ["urlMatchKey"]),
         ],
 )

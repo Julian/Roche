@@ -579,23 +579,13 @@ class SyncProgressUiTest {
             val activeShell =
                 withContext(Dispatchers.Default) {
                     withTimeout(ASYNC_TIMEOUT_MS) {
-                        vm.shellState.first {
-                            it.isSyncing &&
-                                it.syncProgress.isActive &&
-                                it.syncProgress.phase == SyncPhase.PULLING &&
-                                it.syncProgress.currentPage == 1
-                        }
+                        vm.shellState.first { isPage1PullApplied(it.isSyncing, it.syncProgress) }
                     }
                 }
             val activeSettings =
                 withContext(Dispatchers.Default) {
                     withTimeout(ASYNC_TIMEOUT_MS) {
-                        vm.settingsState.first {
-                            it.isSyncing &&
-                                it.syncProgress.isActive &&
-                                it.syncProgress.phase == SyncPhase.PULLING &&
-                                it.syncProgress.currentPage == 1
-                        }
+                        vm.settingsState.first { isPage1PullApplied(it.isSyncing, it.syncProgress) }
                     }
                 }
             assertTrue(activeShell.syncProgress.canCancel)
@@ -967,6 +957,13 @@ class SyncProgressUiTest {
             shellJob.cancel()
             settingsJob.cancel()
         }
+
+    private fun isPage1PullApplied(isSyncing: Boolean, progress: SyncProgressState): Boolean {
+        val isActivePull = isSyncing && progress.isActive && progress.phase == SyncPhase.PULLING
+        val completedItems =
+            progress.entities.firstOrNull { it.kind == SyncEntityKind.ITEMS }?.completed
+        return isActivePull && progress.currentPage == 1 && completedItems == 1
+    }
 
     private fun buildSyncPageJson(
         entryId: String,

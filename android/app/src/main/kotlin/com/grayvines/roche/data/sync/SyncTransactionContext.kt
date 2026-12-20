@@ -1,7 +1,9 @@
 package com.grayvines.roche.data.sync
 
+import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
+import com.grayvines.roche.core.canonicalizeUrlMatchKeysBatch
 import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.parseIsoInstant
@@ -38,12 +40,25 @@ internal class SyncTransactionContext(
     val localPeerId: String,
     val nowIso: String,
     val nowMs: Long,
+    private val sessionCache: PeerSyncInSessionCache? = null,
+    precomputedUrlMatchKeys: Map<String, String?> = emptyMap(),
+    precomputedCanonSyncUrls: Map<String, String> = emptyMap(),
+    private val bufferTombstoneDeletes: Boolean = false,
 ) {
     private var tombstonesByType: MutableMap<String, MutableMap<String, TombstoneEntity>>? = null
     private val pendingTombstoneUpserts = LinkedHashMap<Pair<String, String>, TombstoneEntity>()
+    private val pendingTombstoneDeletes = LinkedHashMap<String, LinkedHashSet<String>>()
+    private var itemTombstoneGeneration: Long = 0L
+    private var cachedItemTombstoneIndexGen: Long = -1L
+    private var cachedItemTombstoneIndex: ItemTombstoneIndex? = null
     private var feedsById: MutableMap<String, FeedSourceEntity>? = null
     private var feedIdByCanonUrl: MutableMap<String, String>? = null
+    private var canonUrlByFeedId: MutableMap<String, String>? = null
     private var specsById: MutableMap<String, CollectionSpecEntity>? = null
+    private var liveTagIndex: LiveTagIndex? = null
+    private var comparisonOrderingRefs: ComparisonOrderingRefIndex? = null
+    private val urlMatchKeyCache = HashMap<String, String?>(precomputedUrlMatchKeys)
+    private val canonSyncUrlCache = HashMap<String, String>(precomputedCanonSyncUrls)
     private val verifiedKnownIds = HashSet<String>()
     private val verifiedMissingIds = HashSet<String>()
     private var nullUrlMatchKeyLoaded = false
@@ -53,6 +68,52 @@ internal class SyncTransactionContext(
         resolveOrSynthesizeHlc(rawHlc, fallbackIso, nowIso, serverNode, nowMs)
 
     suspend fun nextLocalHlc(): String = PersistedHlcClock.tickInTx(dao, localPeerId)
+
+    fun canonicalizeSyncUrlCached(raw: String): String =
+        if (raw.isEmpty()) "" else canonSyncUrlCache.getOrPut(raw) { canonicalizeSyncUrl(raw) }
+
+    fun hasCachedUrlMatchKey(raw: String): Boolean = urlMatchKeyCache.containsKey(raw)
+
+    fun cacheUrlMatchKeys(entries: Map<String, String?>) {
+        urlMatchKeyCache.putAll(entries)
+    }
+
+    fun urlMatchKey(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return if (urlMatchKeyCache.containsKey(raw)) {
+            urlMatchKeyCache[raw]
+        } else {
+            canonicalizeUrlMatchKey(raw).also { urlMatchKeyCache[raw] = it }
+        }
+    }
+
+    suspend fun itemTombstoneIndex(): ItemTombstoneIndex {
+        val cached = cachedItemTombstoneIndex
+        if (cached != null && cachedItemTombstoneIndexGen == itemTombstoneGeneration) {
+            return cached
+        }
+        val itemKeys = tombstonesFor(TOMBSTONE_ENTITY_ITEM).keys
+        val resolved =
+            sessionCache?.getOrBuildItemTombstoneIndex(itemKeys)
+                ?: buildItemTombstoneIndexViaFfi(itemKeys)
+        cachedItemTombstoneIndex = resolved
+        cachedItemTombstoneIndexGen = itemTombstoneGeneration
+        return resolved
+    }
+
+    suspend fun comparisonOrderingRefIndex(): ComparisonOrderingRefIndex =
+        comparisonOrderingRefs
+            ?: ComparisonOrderingRefIndex.load(dao).also { comparisonOrderingRefs = it }
+
+    fun invalidateComparisonOrderingRefIndex() {
+        comparisonOrderingRefs = null
+    }
+
+    private fun onItemTombstonesMutated() {
+        itemTombstoneGeneration += 1L
+        cachedItemTombstoneIndex = null
+        sessionCache?.invalidateItemTombstoneIndex()
+    }
 
     suspend fun tombstonesFor(entityType: String): MutableMap<String, TombstoneEntity> {
         val grouped = ensureTombstonesLoaded()
@@ -65,24 +126,41 @@ internal class SyncTransactionContext(
         deletedAt: String,
         hlc: String,
     ) {
-        val map = tombstonesFor(entityType)
+        val normalizedType = entityType.lowercase(Locale.ROOT)
+        val map = tombstonesFor(normalizedType)
         val current = map[naturalKey]
         if (current != null && compareHlc(current.hlc, hlc) > 0) return
         val entity =
             TombstoneEntity(
-                entityType = entityType,
+                entityType = normalizedType,
                 naturalKey = naturalKey,
                 deletedAt = deletedAt,
                 hlc = hlc,
                 isLocalDirty = false,
             )
-        if (current != entity) {
+        val cancelledPendingDelete = cancelPendingTombstoneDelete(normalizedType, naturalKey)
+        if (current != entity || cancelledPendingDelete) {
             map[naturalKey] = entity
-            pendingTombstoneUpserts[entityType.lowercase(Locale.ROOT) to naturalKey] = entity
+            pendingTombstoneUpserts[normalizedType to naturalKey] = entity
+            if (normalizedType == TOMBSTONE_ENTITY_ITEM && current == null) {
+                onItemTombstonesMutated()
+            }
+        }
+    }
+
+    suspend fun flushPendingTombstoneDeletes() {
+        if (pendingTombstoneDeletes.isEmpty()) return
+        val snapshot = pendingTombstoneDeletes.map { (type, keys) -> type to keys.toList() }
+        pendingTombstoneDeletes.clear()
+        for ((entityType, keys) in snapshot) {
+            for (chunk in keys.chunked(SYNC_BIND_CHUNK_SIZE)) {
+                dao.deleteTombstonesByTypeAndKeys(entityType, chunk)
+            }
         }
     }
 
     suspend fun flushPendingTombstones() {
+        flushPendingTombstoneDeletes()
         if (pendingTombstoneUpserts.isEmpty()) return
         val rows = pendingTombstoneUpserts.values.toList()
         pendingTombstoneUpserts.clear()
@@ -92,19 +170,45 @@ internal class SyncTransactionContext(
     }
 
     suspend fun deleteTombstone(entityType: String, naturalKey: String) {
-        pendingTombstoneUpserts.remove(entityType.lowercase(Locale.ROOT) to naturalKey)
-        dao.deleteTombstone(entityType, naturalKey)
-        tombstonesByType?.get(entityType.lowercase(Locale.ROOT))?.remove(naturalKey)
+        val normalizedType = entityType.lowercase(Locale.ROOT)
+        pendingTombstoneUpserts.remove(normalizedType to naturalKey)
+        tombstonesByType?.get(normalizedType)?.remove(naturalKey)
+        if (bufferTombstoneDeletes) {
+            pendingTombstoneDeletes.getOrPut(normalizedType) { LinkedHashSet() }.add(naturalKey)
+        } else {
+            dao.deleteTombstone(normalizedType, naturalKey)
+        }
+        if (normalizedType == TOMBSTONE_ENTITY_ITEM) {
+            onItemTombstonesMutated()
+        }
     }
 
     fun registerTombstones(rows: List<TombstoneEntity>) {
         if (rows.isEmpty()) return
-        val grouped = tombstonesByType ?: return
+        val grouped = tombstonesByType
+        var mutatedItemTombstones = false
         for (tomb in rows) {
-            grouped
-                .getOrPut(tomb.entityType.lowercase(Locale.ROOT)) { HashMap() }[tomb.naturalKey] =
-                tomb
+            val normalizedType = tomb.entityType.lowercase(Locale.ROOT)
+            cancelPendingTombstoneDelete(normalizedType, tomb.naturalKey)
+            if (grouped != null) {
+                grouped.getOrPut(normalizedType) { HashMap() }[tomb.naturalKey] = tomb
+            }
+            if (normalizedType == TOMBSTONE_ENTITY_ITEM) {
+                mutatedItemTombstones = true
+            }
         }
+        if (mutatedItemTombstones) {
+            onItemTombstonesMutated()
+        }
+    }
+
+    private fun cancelPendingTombstoneDelete(normalizedType: String, naturalKey: String): Boolean {
+        val keys = pendingTombstoneDeletes[normalizedType] ?: return false
+        val removed = keys.remove(naturalKey)
+        if (keys.isEmpty()) {
+            pendingTombstoneDeletes.remove(normalizedType)
+        }
+        return removed
     }
 
     suspend fun isSuppressedByTombstone(
@@ -145,6 +249,11 @@ internal class SyncTransactionContext(
         return checkNotNull(feedIdByCanonUrl)
     }
 
+    suspend fun feedCanonUrlById(): Map<String, String> {
+        ensureFeedsLoaded()
+        return checkNotNull(canonUrlByFeedId)
+    }
+
     suspend fun findFeedByKeyOrId(canonKey: String, rawKey: String): FeedSourceEntity? {
         val byId = ensureFeedsLoaded()
         val byCanon = checkNotNull(feedIdByCanonUrl)
@@ -154,16 +263,18 @@ internal class SyncTransactionContext(
     fun onFeedUpserted(feed: FeedSourceEntity, previousFeedUrl: String? = null) {
         val byId = feedsById ?: return
         val byCanon = checkNotNull(feedIdByCanonUrl)
+        val canonById = checkNotNull(canonUrlByFeedId)
         byId[feed.collectionId] = feed
         if (previousFeedUrl != null && previousFeedUrl != feed.feedUrl) {
             releaseCanonicalFeedUrl(
-                canonicalizeSyncUrl(previousFeedUrl),
+                canonicalizeSyncUrlCached(previousFeedUrl),
                 feed.collectionId,
                 byId,
                 byCanon,
             )
         }
-        val newCanon = canonicalizeSyncUrl(feed.feedUrl)
+        val newCanon = canonicalizeSyncUrlCached(feed.feedUrl)
+        canonById[feed.collectionId] = newCanon
         if (newCanon.isNotEmpty()) {
             byCanon[newCanon] = feed.collectionId
         }
@@ -173,11 +284,14 @@ internal class SyncTransactionContext(
         val byId = feedsById
         val byCanon = feedIdByCanonUrl
         byId?.remove(feedId)
+        canonUrlByFeedId?.remove(feedId)
         if (byId != null && byCanon != null) {
             val urlsToCheck =
                 listOfNotNull(
-                        canonicalizeSyncUrl(canonKey).takeIf { it.isNotEmpty() },
-                        matchedFeedUrl?.let(::canonicalizeSyncUrl)?.takeIf { it.isNotEmpty() },
+                        canonicalizeSyncUrlCached(canonKey).takeIf { it.isNotEmpty() },
+                        matchedFeedUrl?.let(::canonicalizeSyncUrlCached)?.takeIf {
+                            it.isNotEmpty()
+                        },
                     )
                     .distinct()
             for (url in urlsToCheck) {
@@ -196,7 +310,9 @@ internal class SyncTransactionContext(
     ) {
         if (oldCanon.isEmpty() || byCanon[oldCanon] != removedFeedId) return
         val replacement =
-            byId.values.firstOrNull { canonicalizeSyncUrl(it.feedUrl) == oldCanon }?.collectionId
+            byId.values
+                .firstOrNull { canonicalizeSyncUrlCached(it.feedUrl) == oldCanon }
+                ?.collectionId
         if (replacement != null) {
             byCanon[oldCanon] = replacement
         } else {
@@ -210,12 +326,31 @@ internal class SyncTransactionContext(
                 .associateByTo(HashMap()) { it.collectionId }
                 .also { specsById = it }
 
+    suspend fun findSpecBySlug(lowerSlug: String): CollectionSpecEntity? =
+        specsById().values.firstOrNull { it.slug?.lowercase(Locale.ROOT) == lowerSlug }
+
+    suspend fun isLiveTag(id: String): Boolean = ensureLiveTagIndex().isLive(id)
+
+    suspend fun findLiveTagIdBySlug(lowerSlug: String): String? =
+        ensureLiveTagIndex().findBySlug(lowerSlug)
+
+    suspend fun findLiveTagIdByTitle(lowerTitle: String): String? =
+        ensureLiveTagIndex().findByTitle(lowerTitle)
+
+    fun onTagUpserted(entryId: String, title: String, slug: String?) {
+        liveTagIndex?.onTagUpserted(entryId, title, slug)
+    }
+
     fun onSpecUpserted(spec: CollectionSpecEntity) {
         specsById?.set(spec.collectionId, spec)
     }
 
     fun onSpecDeleted(collectionId: String) {
         specsById?.remove(collectionId)
+        liveTagIndex?.onEntryRemoved(collectionId)
+        if (comparisonOrderingRefs?.referencesScope(collectionId) == true) {
+            invalidateComparisonOrderingRefIndex()
+        }
     }
 
     suspend fun refreshSpecIfLoaded(collectionId: String) {
@@ -225,6 +360,7 @@ internal class SyncTransactionContext(
             map[collectionId] = current
         } else {
             map.remove(collectionId)
+            liveTagIndex?.onEntryRemoved(collectionId)
         }
     }
 
@@ -236,6 +372,10 @@ internal class SyncTransactionContext(
     fun invalidateKnownEntry(entryId: String) {
         verifiedKnownIds.remove(entryId)
         verifiedMissingIds.remove(entryId)
+        liveTagIndex?.onEntryRemoved(entryId)
+        if (comparisonOrderingRefs?.referencesScope(entryId) == true) {
+            invalidateComparisonOrderingRefIndex()
+        }
     }
 
     suspend fun followMergedId(entryId: String): String? {
@@ -303,10 +443,12 @@ internal class SyncTransactionContext(
         out: MutableMap<String, EntryEntity>,
     ) {
         for (chunk in candidateIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
-            for (entry in dao.getInboxStateEntriesByIds(chunk)) {
-                val key = entry.url?.let(::canonicalizeUrlMatchKey)
+            val entries = dao.getInboxStateEntriesByIds(chunk)
+            val resolvedKeys = resolveEntryUrlMatchKeysBatch(entries)
+            for (idx in entries.indices) {
+                val key = resolvedKeys[idx]
                 if (key != null && key in matchKeys) {
-                    out.putIfAbsent(entry.id, entry)
+                    out.putIfAbsent(entries[idx].id, entries[idx])
                 }
             }
         }
@@ -317,9 +459,11 @@ internal class SyncTransactionContext(
         out: MutableMap<String, EntryEntity>,
     ) {
         val rows = dao.getInboxStateEntriesWithNullUrlMatchKey()
+        val resolvedKeys = resolveEntryUrlMatchKeysBatch(rows)
         val byKey = HashMap<String, ArrayList<String>>()
-        for (entry in rows) {
-            val key = entry.url?.let(::canonicalizeUrlMatchKey) ?: continue
+        for (idx in rows.indices) {
+            val key = resolvedKeys[idx] ?: continue
+            val entry = rows[idx]
             byKey.getOrPut(key) { ArrayList() }.add(entry.id)
             if (key in matchKeys) {
                 out.putIfAbsent(entry.id, entry)
@@ -341,6 +485,9 @@ internal class SyncTransactionContext(
         return candidateIds
     }
 
+    private suspend fun ensureLiveTagIndex(): LiveTagIndex =
+        liveTagIndex ?: LiveTagIndex.load(dao, specsById().values).also { liveTagIndex = it }
+
     private suspend fun ensureTombstonesLoaded():
         MutableMap<String, MutableMap<String, TombstoneEntity>> {
         val existing = tombstonesByType
@@ -350,6 +497,12 @@ internal class SyncTransactionContext(
             grouped
                 .getOrPut(tomb.entityType.lowercase(Locale.ROOT)) { HashMap() }[tomb.naturalKey] =
                 tomb
+        }
+        for ((type, deletedKeys) in pendingTombstoneDeletes) {
+            grouped[type]?.keys?.removeAll(deletedKeys)
+        }
+        for ((key, tomb) in pendingTombstoneUpserts) {
+            grouped.getOrPut(key.first) { HashMap() }[key.second] = tomb
         }
         tombstonesByType = grouped
         return grouped
@@ -361,15 +514,18 @@ internal class SyncTransactionContext(
         val allFeeds = dao.getAllFeedSources()
         val byId = HashMap<String, FeedSourceEntity>(allFeeds.size)
         val byCanon = HashMap<String, String>(allFeeds.size)
+        val canonById = HashMap<String, String>(allFeeds.size)
         for (src in allFeeds) {
             byId[src.collectionId] = src
-            val canonUrl = canonicalizeSyncUrl(src.feedUrl)
+            val canonUrl = canonicalizeSyncUrlCached(src.feedUrl)
+            canonById[src.collectionId] = canonUrl
             if (canonUrl.isNotEmpty()) {
                 byCanon.putIfAbsent(canonUrl, src.collectionId)
             }
         }
         feedsById = byId
         feedIdByCanonUrl = byCanon
+        canonUrlByFeedId = canonById
         return byId
     }
 }
@@ -464,8 +620,15 @@ internal suspend fun upsertEntryDirect(
     dao: RocheDao,
     entity: EntryEntity,
     existing: EntryEntity? = null,
+    txCtx: SyncTransactionContext? = null,
 ) {
-    val normalized = entity.withNormalizedUrlMatchKey()
+    val normalized =
+        if (txCtx != null) {
+            val key = entity.url?.let(txCtx::urlMatchKey)
+            if (entity.urlMatchKey == key) entity else entity.copy(urlMatchKey = key)
+        } else {
+            entity.withNormalizedUrlMatchKey()
+        }
     if (existing != null && normalized == existing) return
     if (existing == null) {
         if (dao.insertEntryIgnore(normalized) == SQLITE_IGNORE_ROW_ID) {
@@ -532,13 +695,91 @@ internal suspend fun flushEntriesBatch(
     dao: RocheDao,
     toInsert: List<EntryEntity>,
     toUpdate: List<EntryEntity>,
+    txCtx: SyncTransactionContext? = null,
 ) {
     flushInsertAndUpdateBatch(
-        toInsert = toInsert.map(EntryEntity::withNormalizedUrlMatchKey),
-        toUpdate = toUpdate.map(EntryEntity::withNormalizedUrlMatchKey),
+        toInsert = normalizeEntriesUrlMatchKeysBatch(toInsert, txCtx),
+        toUpdate = normalizeEntriesUrlMatchKeysBatch(toUpdate, txCtx),
         insertIgnore = dao::insertEntriesIgnore,
         update = dao::updateEntries,
     )
+}
+
+internal fun normalizeEntriesUrlMatchKeysBatch(
+    entries: List<EntryEntity>,
+    txCtx: SyncTransactionContext? = null,
+): List<EntryEntity> {
+    if (entries.isEmpty()) return entries
+    val missingUrls = collectUncachedEntryUrls(entries, txCtx)
+    val computedMap = computeUrlMatchKeyMap(missingUrls)
+    if (txCtx != null && computedMap.isNotEmpty()) {
+        txCtx.cacheUrlMatchKeys(computedMap)
+    }
+    return entries.map { entry -> applyEntryUrlMatchKey(entry, txCtx, computedMap) }
+}
+
+private fun collectUncachedEntryUrls(
+    entries: List<EntryEntity>,
+    txCtx: SyncTransactionContext?,
+): List<String> {
+    val missingUrls = LinkedHashSet<String>()
+    for (entry in entries) {
+        val rawUrl = entry.url?.takeIf { it.isNotBlank() } ?: continue
+        if (txCtx == null || !txCtx.hasCachedUrlMatchKey(rawUrl)) {
+            missingUrls.add(rawUrl)
+        }
+    }
+    return missingUrls.toList()
+}
+
+private fun computeUrlMatchKeyMap(urls: List<String>): Map<String, String?> {
+    if (urls.isEmpty()) return emptyMap()
+    val keys = canonicalizeUrlMatchKeysBatch(urls)
+    val map = HashMap<String, String?>(urls.size)
+    for (idx in urls.indices) {
+        map[urls[idx]] = keys[idx]
+    }
+    return map
+}
+
+private fun applyEntryUrlMatchKey(
+    entry: EntryEntity,
+    txCtx: SyncTransactionContext?,
+    computedMap: Map<String, String?>,
+): EntryEntity {
+    val rawUrl = entry.url
+    val normalizedKey =
+        when {
+            rawUrl == null -> null
+            txCtx != null -> txCtx.urlMatchKey(rawUrl)
+            else -> computedMap[rawUrl]
+        }
+    return if (entry.urlMatchKey == normalizedKey) {
+        entry
+    } else {
+        entry.copy(urlMatchKey = normalizedKey)
+    }
+}
+
+internal fun resolveEntryUrlMatchKeysBatch(entries: List<EntryEntity>): List<String?> {
+    if (entries.isEmpty()) return emptyList()
+    val nonNullIndices = ArrayList<Int>(entries.size)
+    val nonNullUrls = ArrayList<String>(entries.size)
+    for (idx in entries.indices) {
+        val url = entries[idx].url
+        if (!url.isNullOrBlank()) {
+            nonNullIndices.add(idx)
+            nonNullUrls.add(url)
+        }
+    }
+    val result = arrayOfNulls<String>(entries.size)
+    if (nonNullUrls.isNotEmpty()) {
+        val computed = canonicalizeUrlMatchKeysBatch(nonNullUrls)
+        for (i in nonNullIndices.indices) {
+            result[nonNullIndices[i]] = computed[i]
+        }
+    }
+    return result.asList()
 }
 
 internal suspend fun flushEntryContentsBatch(
@@ -634,9 +875,10 @@ internal suspend fun loadTargetedInboxEntriesByUrls(
     val nonEmptyUrls = canonUrls.filter { it.isNotEmpty() }
     val matchKeys = LinkedHashSet<String>(nonEmptyUrls.size)
     val unindexedUrls = LinkedHashSet<String>()
-    for (url in nonEmptyUrls) {
-        val matchKey = canonicalizeUrlMatchKey(url)
-        if (matchKey != null) matchKeys.add(matchKey) else unindexedUrls.add(url)
+    val batchKeys = canonicalizeUrlMatchKeysBatch(nonEmptyUrls)
+    for (idx in nonEmptyUrls.indices) {
+        val matchKey = batchKeys[idx]
+        if (matchKey != null) matchKeys.add(matchKey) else unindexedUrls.add(nonEmptyUrls[idx])
     }
     val urlIdentOwnerByCanonUrl = HashMap<String, String>()
     val lookupIds = LinkedHashSet<String>(extraEntryIds)
@@ -660,7 +902,7 @@ private suspend fun fetchTargetedInboxEntries(
     val entriesById = LinkedHashMap<String, EntryEntity>()
     addInboxEntriesByIds(dao, lookupIds, entriesById)
     addInboxEntriesByMatchKeys(dao, matchKeys, entriesById, txCtx)
-    addUnindexedInboxEntries(dao, unindexedUrls, entriesById)
+    addUnindexedInboxEntries(dao, unindexedUrls, entriesById, txCtx)
     return entriesById
 }
 
@@ -691,10 +933,12 @@ private suspend fun addInboxEntriesByMatchKeys(
     if (txCtx != null) {
         txCtx.addNullUrlMatchKeyEntries(matchKeys, out)
     } else {
-        for (entry in dao.getInboxStateEntriesWithNullUrlMatchKey()) {
-            val key = entry.url?.let(::canonicalizeUrlMatchKey)
+        val rows = dao.getInboxStateEntriesWithNullUrlMatchKey()
+        val resolvedKeys = resolveEntryUrlMatchKeysBatch(rows)
+        for (idx in rows.indices) {
+            val key = resolvedKeys[idx]
             if (key != null && key in matchKeys) {
-                out.putIfAbsent(entry.id, entry)
+                out.putIfAbsent(rows[idx].id, rows[idx])
             }
         }
     }
@@ -704,10 +948,13 @@ private suspend fun addUnindexedInboxEntries(
     dao: RocheDao,
     unindexedUrls: Set<String>,
     out: MutableMap<String, EntryEntity>,
+    txCtx: SyncTransactionContext?,
 ) {
     if (unindexedUrls.isEmpty()) return
     for (entry in dao.getInboxStateEntriesWithUrl()) {
-        if (canonicalizeSyncUrl(entry.url.orEmpty()) in unindexedUrls) {
+        val raw = entry.url.orEmpty()
+        val canon = txCtx?.canonicalizeSyncUrlCached(raw) ?: canonicalizeSyncUrl(raw)
+        if (canon in unindexedUrls) {
             out.putIfAbsent(entry.id, entry)
         }
     }

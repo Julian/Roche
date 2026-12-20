@@ -110,8 +110,18 @@ private fun AntiEntropyDigestStampRow.toRevisionKey(): DigestRevisionKey =
 private class ReconcileLocalSnapshot(
     var revisionKey: DigestRevisionKey,
     var syncableRows: List<SyncCollectionMembershipDigestRow>,
+    var canReuseByStamp: Boolean = true,
     var dbRedirects: MergeRedirectIndex? = null,
 )
+
+private fun canReuseLocalSnapshot(
+    localSnap: ReconcileLocalSnapshot?,
+    stamp: AntiEntropyDigestStampRow,
+): Boolean =
+    localSnap != null &&
+        localSnap.canReuseByStamp &&
+        !stamp.hasDirtyMembershipInputs &&
+        localSnap.revisionKey == stamp.toRevisionKey()
 
 private sealed interface SnapshotFetchDecision {
     data object Skip : SnapshotFetchDecision
@@ -201,7 +211,12 @@ private suspend fun evaluateSnapshotFetch(
     if (stamp.hasDirtyMemberOrEntryTombstone && hasDirtyTombstones(ctx.dao)) {
         return SnapshotFetchDecision.Skip
     }
-    val cached = ctx.digestCache?.get(stamp.toRevisionKey())
+    val cached =
+        if (stamp.hasDirtyMembershipInputs) {
+            null
+        } else {
+            ctx.digestCache?.get(stamp.toRevisionKey())
+        }
     return if (cached != null) {
         decideFromDigestState(ctx, cached, normalizedDigest, localSnapshot = null)
     } else {
@@ -214,7 +229,7 @@ private suspend fun evaluateUncachedSnapshotFetch(
     normalizedDigest: String,
 ): SnapshotFetchDecision {
     val (txStamp, syncableRows) =
-        ctx.dao.executeInTransaction {
+        ctx.dao.executeInReadTransaction {
             ctx.dao.getAntiEntropyDigestStamp() to loadSyncableDigestRows(ctx.dao)
         }
     val txRevKey = txStamp.toRevisionKey()
@@ -227,7 +242,10 @@ private suspend fun evaluateUncachedSnapshotFetch(
                 computeMembershipsDigest(syncableRows.toIdPairs()).lowercase(Locale.ROOT)
             )
         }
-    ctx.digestCache?.put(txRevKey, state, countAsMiss = true)
+    val isCleanStamp = !txStamp.hasDirtyMembershipInputs
+    if (isCleanStamp && state is CachedDigestState.Clean) {
+        ctx.digestCache?.put(txRevKey, state, countAsMiss = true)
+    }
     return if (txStamp.hasDirtyMemberOrEntryTombstone && hasDirtyTombstones(ctx.dao)) {
         SnapshotFetchDecision.Skip
     } else {
@@ -235,7 +253,8 @@ private suspend fun evaluateUncachedSnapshotFetch(
             ctx = ctx,
             state = state,
             normalizedDigest = normalizedDigest,
-            localSnapshot = ReconcileLocalSnapshot(txRevKey, syncableRows),
+            localSnapshot =
+                ReconcileLocalSnapshot(txRevKey, syncableRows, canReuseByStamp = isCleanStamp),
         )
     }
 }
@@ -677,7 +696,34 @@ private data class PruneTxOutcome(
     val result: PruneApplyResult,
     val postRev: DigestRevisionKey,
     val nextCacheState: CachedDigestState,
+    val canCachePostState: Boolean,
 )
+
+private fun buildPruneTxOutcome(
+    postStamp: AntiEntropyDigestStampRow,
+    survivingRows: List<SyncCollectionMembershipDigestRow>,
+    finalDigest: String,
+    prunedCount: Int,
+    clearedGeneratorIds: List<String>,
+): PruneTxOutcome {
+    val nextCacheState =
+        if (survivingRows.any { it.isMembershipDirty || it.isCollectionDirty }) {
+            CachedDigestState.PendingLocalEdits
+        } else {
+            CachedDigestState.Clean(finalDigest)
+        }
+    return PruneTxOutcome(
+        result =
+            PruneApplyResult(
+                prunedCount = prunedCount,
+                clearedDanglingGeneratorIds = clearedGeneratorIds,
+            ),
+        postRev = postStamp.toRevisionKey(),
+        nextCacheState = nextCacheState,
+        canCachePostState =
+            !postStamp.hasDirtyMembershipInputs && nextCacheState is CachedDigestState.Clean,
+    )
+}
 
 private suspend fun applyPruneInTx(
     ctx: ReconcileContext,
@@ -689,8 +735,7 @@ private suspend fun applyPruneInTx(
 ): PruneApplyResult {
     val outcome =
         ctx.writeLock.withWriteTx(ctx.dao) {
-            val txRev = ctx.dao.getAntiEntropyDigestStamp().toRevisionKey()
-            val canReuse = localSnap.revisionKey == txRev
+            val canReuse = canReuseLocalSnapshot(localSnap, ctx.dao.getAntiEntropyDigestStamp())
             val freshRows =
                 if (canReuse) localSnap.syncableRows else loadSyncableDigestRows(ctx.dao)
             val cachedRedirects = if (canReuse) localSnap.dbRedirects else null
@@ -712,24 +757,17 @@ private suspend fun applyPruneInTx(
             val finalDigest =
                 computeMembershipsDigest(survivingRows.toIdPairs()).lowercase(Locale.ROOT)
             persistReconcileFlagsInTx(ctx.dao, snapshotDigest, finalDigest)
-            val postRev = ctx.dao.getAntiEntropyDigestStamp().toRevisionKey()
-            val nextCacheState =
-                if (survivingRows.any { it.isMembershipDirty || it.isCollectionDirty }) {
-                    CachedDigestState.PendingLocalEdits
-                } else {
-                    CachedDigestState.Clean(finalDigest)
-                }
-            PruneTxOutcome(
-                result =
-                    PruneApplyResult(
-                        prunedCount = prunedPairs.size,
-                        clearedDanglingGeneratorIds = clearedGeneratorIds,
-                    ),
-                postRev = postRev,
-                nextCacheState = nextCacheState,
+            buildPruneTxOutcome(
+                postStamp = ctx.dao.getAntiEntropyDigestStamp(),
+                survivingRows = survivingRows,
+                finalDigest = finalDigest,
+                prunedCount = prunedPairs.size,
+                clearedGeneratorIds = clearedGeneratorIds,
             )
         }
-    ctx.digestCache?.put(outcome.postRev, outcome.nextCacheState, countAsMiss = false)
+    if (outcome.canCachePostState) {
+        ctx.digestCache?.put(outcome.postRev, outcome.nextCacheState, countAsMiss = false)
+    }
     return outcome.result
 }
 
@@ -802,21 +840,24 @@ private suspend fun ensureFreshLocalSnapshot(
     dao: RocheDao,
     existing: ReconcileLocalSnapshot?,
 ): ReconcileLocalSnapshot {
-    val currentRev = dao.getAntiEntropyDigestStamp().toRevisionKey()
-    if (existing != null && existing.revisionKey == currentRev) {
+    val currentStamp = dao.getAntiEntropyDigestStamp()
+    if (existing != null && canReuseLocalSnapshot(existing, currentStamp)) {
         return existing
     }
-    val (txRev, rows) =
-        dao.executeInTransaction {
-            dao.getAntiEntropyDigestStamp().toRevisionKey() to loadSyncableDigestRows(dao)
+    val (txStamp, rows) =
+        dao.executeInReadTransaction {
+            dao.getAntiEntropyDigestStamp() to loadSyncableDigestRows(dao)
         }
+    val txRev = txStamp.toRevisionKey()
+    val canReuse = !txStamp.hasDirtyMembershipInputs
     return if (existing != null) {
         existing.revisionKey = txRev
         existing.syncableRows = rows
+        existing.canReuseByStamp = canReuse
         existing.dbRedirects = null
         existing
     } else {
-        ReconcileLocalSnapshot(txRev, rows)
+        ReconcileLocalSnapshot(txRev, rows, canReuseByStamp = canReuse)
     }
 }
 

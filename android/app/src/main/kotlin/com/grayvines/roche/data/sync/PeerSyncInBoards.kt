@@ -75,9 +75,10 @@ private suspend fun resolveBoardTombstoneTarget(
 internal suspend fun mergeIncomingBoardsInTx(
     txCtx: SyncTransactionContext,
     response: PeerSyncResponseDto,
+    validatedBoards: List<ValidatedIncomingBoard>? = null,
 ) {
     if (response.boards.isEmpty() && response.boardItemStates.isEmpty()) return
-    val boardIdRemap = mergeBoardListInTx(txCtx, response.boards)
+    val boardIdRemap = mergeBoardListInTx(txCtx, response.boards, validatedBoards)
     if (response.boardItemStates.isNotEmpty()) {
         mergeBoardItemStatesInTx(
             txCtx = txCtx,
@@ -126,19 +127,35 @@ private class BoardListMergeBatch(existingBoards: List<BoardEntity>) {
 private suspend fun mergeBoardListInTx(
     txCtx: SyncTransactionContext,
     incoming: List<SyncBoardDto>,
+    validatedBoards: List<ValidatedIncomingBoard>?,
 ): Map<String, String> {
     if (incoming.isEmpty()) return emptyMap()
-    val batch = BoardListMergeBatch(txCtx.dao.getAllBoards())
-    for (dto in incoming) {
-        mergeSingleIncomingBoardInTx(txCtx, dto, batch)
+    val effectiveValidated =
+        validatedBoards
+            ?: incoming.mapNotNull { dto ->
+                boardValidateSourceConfig(
+                        adapterType = dto.adapterType,
+                        sourceKey = dto.sourceKey,
+                        sourceUrl = dto.sourceUrl,
+                        sourceConfigJson = dto.sourceConfigJson,
+                    )
+                    ?.let { validated -> ValidatedIncomingBoard(dto = dto, validated = validated) }
+            }
+    return if (effectiveValidated.isEmpty()) {
+        emptyMap()
+    } else {
+        val batch = BoardListMergeBatch(txCtx.dao.getAllBoards())
+        for (entry in effectiveValidated) {
+            mergeSingleIncomingBoardInTx(txCtx, entry.dto, entry.validated, batch)
+        }
+        val (boardsToInsert, boardsToUpdate) =
+            partitionChangedRows(batch.touchedBoardIds, batch.originalById, batch.existingById)
+        flushBoardsBatch(txCtx.dao, boardsToInsert, boardsToUpdate)
+        for ((boardId, snapshot) in batch.pendingSnapshots) {
+            txCtx.dao.replaceBoardItemsDirect(boardId, snapshot.items, snapshot.fetchedAt)
+        }
+        batch.remap
     }
-    val (boardsToInsert, boardsToUpdate) =
-        partitionChangedRows(batch.touchedBoardIds, batch.originalById, batch.existingById)
-    flushBoardsBatch(txCtx.dao, boardsToInsert, boardsToUpdate)
-    for ((boardId, snapshot) in batch.pendingSnapshots) {
-        txCtx.dao.replaceBoardItemsDirect(boardId, snapshot.items, snapshot.fetchedAt)
-    }
-    return batch.remap
 }
 
 private data class BoardMergeInput(
@@ -158,16 +175,9 @@ private data class BoardMergeInput(
 private suspend fun mergeSingleIncomingBoardInTx(
     txCtx: SyncTransactionContext,
     dto: SyncBoardDto,
+    validated: FfiValidatedBoardSource,
     batch: BoardListMergeBatch,
 ) {
-    val validated =
-        boardValidateSourceConfig(
-            adapterType = dto.adapterType,
-            sourceKey = dto.sourceKey,
-            sourceUrl = dto.sourceUrl,
-            sourceConfigJson = dto.sourceConfigJson,
-        ) ?: return
-
     val natKey = boardNaturalKey(validated.adapterType, validated.sourceKey)
     val detId = validated.deterministicBoardId
     val rawId = dto.id.trim()

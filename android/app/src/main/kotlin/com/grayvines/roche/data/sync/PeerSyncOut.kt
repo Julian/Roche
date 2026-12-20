@@ -271,7 +271,7 @@ internal suspend fun buildTrackedPeerSyncRequest(
     }
     val limits = syncProtocolLimits()
     val caches = OutgoingBatchCaches()
-    val txSnap = dao.executeInTransaction {
+    val txSnap = dao.executeInReadTransaction {
         val loadedSnap = loadOutgoingGraphSnapshot(dao, config, caches)
         val loadedSlices = prepareOutgoingSlices(loadedSnap, config, limits, caches)
         selectBudgetedOutgoingTxSnapshot(dao, loadedSnap, loadedSlices, config, limits, caches)

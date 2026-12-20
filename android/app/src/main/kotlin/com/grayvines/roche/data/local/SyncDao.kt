@@ -30,7 +30,11 @@ interface SyncDao {
             "EXISTS (" +
             "SELECT 1 FROM sync_tombstones " +
             "WHERE isLocalDirty = 1 AND entityType IN ('collection_entry', 'entry')" +
-            ") AS hasDirtyMemberOrEntryTombstone"
+            ") AS hasDirtyMemberOrEntryTombstone, " +
+            "EXISTS (SELECT 1 FROM collection_entries WHERE isLocalDirty = 1) " +
+            "AS hasDirtyCollectionEntries, " +
+            "EXISTS (SELECT 1 FROM entries WHERE isLocalDirty = 1) " +
+            "AS hasDirtyEntries"
     )
     suspend fun getAntiEntropyDigestStamp(): AntiEntropyDigestStampRow
 
@@ -80,6 +84,12 @@ interface SyncDao {
         "DELETE FROM sync_tombstones WHERE entityType = :entityType AND naturalKey = :naturalKey"
     )
     suspend fun deleteTombstone(entityType: String, naturalKey: String)
+
+    @Query(
+        "DELETE FROM sync_tombstones " +
+            "WHERE entityType = :entityType AND naturalKey IN (:naturalKeys)"
+    )
+    suspend fun deleteTombstonesByTypeAndKeys(entityType: String, naturalKeys: List<String>)
 
     @Query("SELECT flagValue FROM local_sync_flags WHERE flagKey = :key LIMIT 1")
     suspend fun getLocalSyncFlag(key: String): String?
@@ -301,6 +311,9 @@ interface SyncDao {
     suspend fun markBoardSnapshotsDirty(boardIds: List<String>)
 
     @Transaction suspend fun <T> executeInTransaction(block: suspend () -> T): T = block()
+
+    suspend fun <T> executeInReadTransaction(block: suspend () -> T): T =
+        executeInTransaction(block)
 }
 
 data class CollectionEntryKeyRow(
@@ -320,4 +333,9 @@ data class AntiEntropyDigestStampRow(
     val membersStamp: Long,
     val feedsStamp: Long,
     val hasDirtyMemberOrEntryTombstone: Boolean,
-)
+    val hasDirtyCollectionEntries: Boolean = false,
+    val hasDirtyEntries: Boolean = false,
+) {
+    val hasDirtyMembershipInputs: Boolean
+        get() = hasDirtyCollectionEntries || hasDirtyEntries
+}

@@ -2,8 +2,6 @@ package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_FEED
 import com.grayvines.roche.core.canonicalizeSyncUrl
-import com.grayvines.roche.core.canonicalizeUrlMatchKey
-import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.extractEntryEditedHlc
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
@@ -124,9 +122,10 @@ private suspend fun persistMergedFeedAndEntry(
             existing = existingEntry,
             txCtx = ctx.txCtx,
         )
-    val alignedEntry = buildAlignedFeedEntry(outcome, mergeInput, mergeResult, urlChanged)
+    val alignedEntry =
+        buildAlignedFeedEntry(outcome, mergeInput, mergeResult, urlChanged, ctx.txCtx)
     if (existingEntry == null || alignedEntry != existingEntry) {
-        upsertEntryDirect(dao, alignedEntry, existingEntry)
+        upsertEntryDirect(dao, alignedEntry, existingEntry, ctx.txCtx)
     }
     ctx.txCtx.onEntryUpserted(alignedEntry.id)
     ensureFeedCollectionSpec(ctx.txCtx, targetId)
@@ -237,7 +236,7 @@ private suspend fun mergeExistingFeedSourceResult(
             existing = existing,
             fsDto = input.fsDto,
             resolvedFeedUrl = resolvedFeedUrl,
-            nowMs = txCtx.nowMs,
+            txCtx = txCtx,
             configWins = configWins,
             urlChanged = urlChanged,
         )
@@ -253,7 +252,7 @@ private suspend fun mergeExistingFeedSourceResult(
             telemetry = telemetry,
         )
     return FeedSourceMergeResult(
-        entity = assembleMergedFeedSource(existing, input.fsDto, decision),
+        entity = assembleMergedFeedSource(existing, input.fsDto, decision, txCtx),
         deferredUrlCollision = deferredUrlCollision,
         configWins = configWins,
         titleOutcome = titleOutcome,
@@ -369,22 +368,12 @@ private fun assembleMergedFeedSource(
     existing: FeedSourceEntity,
     fsDto: SyncFeedSourceDto,
     decision: FeedMergeDecision,
+    txCtx: SyncTransactionContext,
 ): FeedSourceEntity {
     val configWins = decision.configWins
     val podcastSettings = resolveMergedPodcastSettings(existing, fsDto, configWins)
-    val cleanLang = fsDto.language?.trim()?.takeIf { it.isNotEmpty() }
-    val mergedLanguage =
-        if (configWins) {
-            cleanLang ?: existing.language
-        } else {
-            existing.language?.takeIf { it.isNotBlank() } ?: cleanLang
-        }
-    val mergedDirty =
-        when {
-            decision.healed -> true
-            decision.deferredUrlCollision -> existing.isLocalDirty
-            else -> existing.isLocalDirty && !configWins
-        }
+    val mergedLanguage = resolveMergedFeedLanguage(existing, fsDto, configWins)
+    val mergedDirty = resolveMergedFeedDirty(existing, decision)
     val pollInterval =
         if (configWins) clampPollIntervalMinutes(fsDto.pollInterval) else existing.pollInterval
     val mergedSiteUrl =
@@ -392,6 +381,7 @@ private fun assembleMergedFeedSource(
             existing = existing,
             fsDto = fsDto,
             resolvedFeedUrl = decision.resolvedFeedUrl,
+            txCtx = txCtx,
             configWins = configWins,
             urlChanged = decision.urlChanged,
         )
@@ -427,17 +417,42 @@ private fun assembleMergedFeedSource(
     )
 }
 
+private fun resolveMergedFeedLanguage(
+    existing: FeedSourceEntity,
+    fsDto: SyncFeedSourceDto,
+    configWins: Boolean,
+): String? {
+    val cleanLang = fsDto.language?.trim()?.takeIf { it.isNotEmpty() }
+    return if (configWins) {
+        cleanLang ?: existing.language
+    } else {
+        existing.language?.takeIf { it.isNotBlank() } ?: cleanLang
+    }
+}
+
+private fun resolveMergedFeedDirty(
+    existing: FeedSourceEntity,
+    decision: FeedMergeDecision,
+): Boolean =
+    when {
+        decision.healed -> true
+        decision.deferredUrlCollision -> existing.isLocalDirty
+        else -> existing.isLocalDirty && !decision.configWins
+    }
+
 private fun resolveMergedFeedSiteUrl(
     existing: FeedSourceEntity,
     fsDto: SyncFeedSourceDto,
     resolvedFeedUrl: String,
+    txCtx: SyncTransactionContext,
     configWins: Boolean,
     urlChanged: Boolean,
 ): String? {
     val incomingSiteUrl = fsDto.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
     val existingSiteUrl = existing.siteUrl?.trim()?.takeIf { it.isNotEmpty() }
     val incomingMatchesUrl =
-        canonicalizeSyncUrl(fsDto.feedUrl) == canonicalizeSyncUrl(resolvedFeedUrl)
+        txCtx.canonicalizeSyncUrlCached(fsDto.feedUrl) ==
+            txCtx.canonicalizeSyncUrlCached(resolvedFeedUrl)
     return when {
         urlChanged -> incomingSiteUrl
         !incomingMatchesUrl -> existingSiteUrl
@@ -450,7 +465,7 @@ private fun resolveMergedFeedPollTelemetry(
     existing: FeedSourceEntity,
     fsDto: SyncFeedSourceDto,
     resolvedFeedUrl: String,
-    nowMs: Long,
+    txCtx: SyncTransactionContext,
     configWins: Boolean,
     urlChanged: Boolean,
 ): FfiPollTelemetrySnapshot {
@@ -463,10 +478,12 @@ private fun resolveMergedFeedPollTelemetry(
             consecutiveFailures = existing.consecutiveFailures,
         )
     val incomingMatchesUrl =
-        canonicalizeSyncUrl(fsDto.feedUrl) == canonicalizeSyncUrl(resolvedFeedUrl)
+        txCtx.canonicalizeSyncUrlCached(fsDto.feedUrl) ==
+            txCtx.canonicalizeSyncUrlCached(resolvedFeedUrl)
     if (!incomingMatchesUrl) {
         return existingNorm.toFfiPollTelemetrySnapshot()
     }
+    val nowMs = txCtx.nowMs
     val incomingSnap =
         FfiPollTelemetrySnapshot(
             lastPolledAt = hlcClampIncomingTimestampIso(fsDto.lastPolledAt, nowMs),
@@ -546,6 +563,7 @@ private fun buildAlignedFeedEntry(
     mergeInput: FeedMergeParams,
     mergeResult: FeedSourceMergeResult,
     urlChanged: Boolean,
+    txCtx: SyncTransactionContext,
 ): EntryEntity {
     val existingEntry = mergeInput.existingEntry
     val merged = mergeResult.entity
@@ -563,6 +581,7 @@ private fun buildAlignedFeedEntry(
             outcome = outcome,
             mergeInput = mergeInput,
             merged = merged,
+            txCtx = txCtx,
             configWins = mergeResult.configWins,
             urlChanged = urlChanged,
         )
@@ -577,6 +596,12 @@ private fun buildAlignedFeedEntry(
             else -> outcome.entity.hlc
         }
     val nextDirty = mergeResult.healedHlc != null || outcome.entity.isLocalDirty
+    val nextUrlMatchKey =
+        if (nextUrl == outcome.entity.url) {
+            outcome.entity.urlMatchKey
+        } else {
+            txCtx.urlMatchKey(nextUrl)
+        }
     return outcome.entity.copy(
         kind = expectedFeedKind,
         title = nextTitle,
@@ -584,7 +609,7 @@ private fun buildAlignedFeedEntry(
         thumbnailUrl = nextThumb,
         hlc = nextHlc,
         isLocalDirty = nextDirty,
-        urlMatchKey = nextUrl?.let(::canonicalizeUrlMatchKey),
+        urlMatchKey = nextUrlMatchKey,
     )
 }
 
@@ -592,13 +617,15 @@ private fun resolveMergedFeedThumbnailUrl(
     outcome: MergedEntryOutcome,
     mergeInput: FeedMergeParams,
     merged: FeedSourceEntity,
+    txCtx: SyncTransactionContext,
     configWins: Boolean,
     urlChanged: Boolean,
 ): String? {
     val incomingThumb = sanitizeIncomingSyncThumbnailUrl(mergeInput.rec)
     val existingThumb = mergeInput.existingEntry?.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() }
     val incomingMatchesUrl =
-        canonicalizeSyncUrl(mergeInput.fsDto.feedUrl) == canonicalizeSyncUrl(merged.feedUrl)
+        txCtx.canonicalizeSyncUrlCached(mergeInput.fsDto.feedUrl) ==
+            txCtx.canonicalizeSyncUrlCached(merged.feedUrl)
     return when {
         urlChanged -> incomingThumb
         !incomingMatchesUrl -> existingThumb
@@ -629,9 +656,10 @@ private suspend fun updateFeedUrlIndexesAfterMerge(
     urlChanged: Boolean,
     ctx: IncomingEntriesMergeCtx,
 ) {
-    val canonFeedUrl = canonicalizeSyncUrl(merged.feedUrl)
+    val canonFeedUrl = ctx.txCtx.canonicalizeSyncUrlCached(merged.feedUrl)
     if (urlChanged && existing != null) {
         dao.replaceEntryIdentifier(targetId, IDENT_SCHEME_FEED_URL, canonFeedUrl)
+        ctx.txCtx.flushPendingTombstones()
         val migrated =
             dao.copyItemTombstonesForFeedUrl(existing.feedUrl, merged.feedUrl, markDirty = false)
         registerMigratedItemTombstones(migrated, ctx)
@@ -648,18 +676,8 @@ private fun registerMigratedItemTombstones(
     migrated: List<TombstoneEntity>,
     ctx: IncomingEntriesMergeCtx,
 ) {
+    if (migrated.isEmpty()) return
     ctx.txCtx.registerTombstones(migrated)
-    for (tomb in migrated) {
-        val parts = tomb.naturalKey.split('\u0000')
-        if (parts.size == 2) {
-            val canonFeed =
-                if (parts[0] == ITEM_TOMBSTONE_MANUAL_PREFIX) {
-                    null
-                } else {
-                    canonicalizeSyncUrl(parts[0])
-                }
-            val canonItem = canonicalizeSyncUrl(parts[1])
-            ctx.itemDetIdToNatKey[deterministicItemId(canonFeed, canonItem)] = tomb.naturalKey
-        }
-    }
+    val migratedKeys = migrated.map { it.naturalKey }
+    ctx.itemDetIdToNatKey.putAll(buildItemTombstoneIndexViaFfi(migratedKeys).detIdToNaturalKey)
 }

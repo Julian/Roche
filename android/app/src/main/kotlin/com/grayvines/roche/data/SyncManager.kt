@@ -25,8 +25,10 @@ import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.data.settings.parsePairingInput
 import com.grayvines.roche.data.settings.tailscaleHttpsUpgrades
 import com.grayvines.roche.data.sync.BoardPruneThrottle
+import com.grayvines.roche.data.sync.FLAG_LAST_PEER_SYNC_CURSOR
 import com.grayvines.roche.data.sync.IncompleteSyncException
 import com.grayvines.roche.data.sync.MembershipDigestCache
+import com.grayvines.roche.data.sync.MultiPageThrottleGuard
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.sync.PeerSyncCoordinator
 import com.grayvines.roche.data.sync.SYNC_DETAIL_CANCELLING
@@ -36,6 +38,7 @@ import com.grayvines.roche.data.sync.SyncPhase
 import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.data.sync.SyncProgressTracker
 import com.grayvines.roche.data.sync.filterFreshActivePeers
+import com.grayvines.roche.data.sync.normalizeSyncCursorOrigin
 import com.grayvines.roche.data.sync.pollCooperativeFeedsAndBoardsConcurrently
 import com.grayvines.roche.media.OfflineCacheManager
 import java.io.IOException
@@ -112,7 +115,9 @@ internal constructor(
             catalogSync = catalogSync,
             includeCooperativePoll = backgroundScope == null,
             pollOfflineSources = { peerId, token -> pollOfflineLocalSources(peerId, token) },
-            createCoordinator = { tier, token -> peerSyncCoordinator(tier, runToken = token) },
+            createCoordinator = { tier, token, serverUrl ->
+                peerSyncCoordinator(tier, runToken = token, expectedServerUrl = serverUrl)
+            },
             onPostSyncSuccess = { hasAutoDownloadChanges ->
                 onFallbackServerSyncSucceeded(hasAutoDownloadChanges)
             },
@@ -169,8 +174,10 @@ internal constructor(
     internal suspend fun recordServerAuthFailure(error: Throwable) =
         statusStore.recordAuthFailure(error)
 
-    internal suspend fun clearServerConfigState(clearLastSyncedAt: Boolean = false) =
-        statusStore.clearConfigState(clearLastSyncedAt)
+    internal suspend fun clearServerConfigState(
+        clearLastSyncedAt: Boolean = false,
+        clearSyncCursor: Boolean = true,
+    ) = statusStore.clearConfigState(clearLastSyncedAt, clearSyncCursor)
 
     internal fun canAttemptServerAutoRequest(currentSettings: Settings): Boolean =
         resolveAuthorizedServer(currentSettings) != null && !isServerInBackoff()
@@ -279,7 +286,7 @@ internal constructor(
                 check(currentSettings.bearerToken.isNotBlank()) { PAIR_BEFORE_SYNC_ERROR }
                 ranServerSync = true
                 val syncResult =
-                    peerSyncCoordinator(currentTier, runToken = runToken)
+                    peerSyncCoordinator(currentTier, runToken, currentSettings.serverUrl)
                         .syncAndCooperativePollDetailed(
                             currentSettings = currentSettings,
                             includeCooperativePoll = includeCooperativePoll,
@@ -366,6 +373,7 @@ internal constructor(
                     activePeers = activePeersForLocalPoll(currentSettings),
                     boardPruneThrottle = boardPruneThrottle,
                     onProgressUpdated = indicator.progressUpdater(runToken),
+                    onMultiPagePullActiveChanged = indicator::onMultiPagePullChanged,
                 )
             val postPollAutoDownload =
                 if (outcome.polledCount > 0 && canAttemptServerAutoRequest(currentSettings)) {
@@ -439,6 +447,7 @@ internal constructor(
                 activePeers = emptyList(),
                 boardPruneThrottle = boardPruneThrottle,
                 onProgressUpdated = indicator.progressUpdater(runToken),
+                onMultiPagePullActiveChanged = indicator::onMultiPagePullChanged,
             )
         maybeTriggerAutoDownloadEpisodes(
             hasAutoDownloadChanges = outcome.hasAutoDownloadCandidates,
@@ -510,6 +519,7 @@ internal constructor(
                         peerId = currentSettings.peerId,
                         activePeers = activePeersForLocalPoll(currentSettings),
                         boardPruneThrottle = boardPruneThrottle,
+                        onMultiPagePullActiveChanged = indicator::onMultiPagePullChanged,
                     )
                 if (outcome.attemptedCount > 0) {
                     pushBackgroundCooperativePollIfEligible(
@@ -603,7 +613,7 @@ internal constructor(
         measuredWeight: Double?,
         runToken: Long?,
     ): Boolean = runSuspendCatching {
-        peerSyncCoordinator(currentTier, runToken = runToken)
+        peerSyncCoordinator(currentTier, runToken, currentSettings.serverUrl)
             .syncAndCooperativePollDetailed(
                 currentSettings = currentSettings,
                 initialWeightOverride = measuredWeight,
@@ -632,6 +642,7 @@ internal constructor(
     private fun peerSyncCoordinator(
         networkTier: NetworkTier,
         runToken: Long? = null,
+        expectedServerUrl: String? = null,
     ): PeerSyncCoordinator =
         PeerSyncCoordinator(
             dao = dao,
@@ -642,7 +653,7 @@ internal constructor(
             writeLock = database.writeLock,
             onPeersUpdated = serverConnectivity::setActivePeers,
             onSyncCursorUpdated = { cursor ->
-                settings.update { it.copy(lastPeerSyncCursor = cursor) }
+                updateSyncCursorIfOriginMatches(settings, expectedServerUrl, cursor)
             },
             onMultiPagePullActiveChanged = indicator::onMultiPagePullChanged,
             onProgressUpdated =
@@ -653,6 +664,24 @@ internal constructor(
         )
 }
 
+internal suspend fun updateSyncCursorIfOriginMatches(
+    settings: SettingsRepository,
+    expectedServerUrl: String?,
+    cursor: String,
+) {
+    val expectedOrigin = expectedServerUrl?.let(::normalizeSyncCursorOrigin).orEmpty()
+    settings.update { current ->
+        val originMatches =
+            expectedOrigin.isEmpty() ||
+                normalizeSyncCursorOrigin(current.serverUrl) == expectedOrigin
+        if (originMatches && current.bearerToken.isNotBlank()) {
+            current.copy(lastPeerSyncCursor = cursor)
+        } else {
+            current
+        }
+    }
+}
+
 private class SyncFallbackRunner(
     private val settings: SettingsRepository,
     private val networkTierProvider: NetworkTierProvider,
@@ -661,7 +690,7 @@ private class SyncFallbackRunner(
     private val catalogSync: CatalogSyncPort,
     private val includeCooperativePoll: Boolean,
     private val pollOfflineSources: suspend (peerId: String, runToken: Long) -> Int,
-    private val createCoordinator: (NetworkTier, Long) -> PeerSyncCoordinator,
+    private val createCoordinator: (NetworkTier, Long, String) -> PeerSyncCoordinator,
     private val onPostSyncSuccess: suspend (hasAutoDownloadChanges: Boolean) -> Unit,
 ) {
     suspend fun run(
@@ -787,7 +816,7 @@ private class SyncFallbackRunner(
     ): SyncFallbackOutcome {
         val serverResult = runSuspendCatching {
             val outcome =
-                createCoordinator(currentTier, runToken)
+                createCoordinator(currentTier, runToken, currentSettings.serverUrl)
                     .syncAndCooperativePollDetailed(
                         currentSettings = currentSettings,
                         includeCooperativePoll = includeCooperativePoll,
@@ -1017,7 +1046,12 @@ private class SyncStatusStore(
         }
     }
 
-    suspend fun record(lastSyncedAtIso: String?, lastError: String?, isAuthError: Boolean) {
+    suspend fun record(
+        lastSyncedAtIso: String?,
+        lastError: String?,
+        isAuthError: Boolean,
+        clearSyncCursor: Boolean = false,
+    ) {
         val next =
             SyncStatusState(
                 lastSyncedAtIso = lastSyncedAtIso,
@@ -1028,7 +1062,7 @@ private class SyncStatusStore(
             persistedStatusLoaded = true
             _syncStatus.value = next
             serverConnectivity.setAuthBlocked(isAuthError)
-            persistSyncStatusFlags(database, next)
+            persistSyncStatusFlags(database, next, clearSyncCursor = clearSyncCursor)
         }
     }
 
@@ -1042,13 +1076,17 @@ private class SyncStatusStore(
         )
     }
 
-    suspend fun clearConfigState(clearLastSyncedAt: Boolean) {
+    suspend fun clearConfigState(
+        clearLastSyncedAt: Boolean,
+        clearSyncCursor: Boolean = true,
+    ) {
         val current = ensureLoaded()
         serverConnectivity.clearServerState()
         record(
             lastSyncedAtIso = if (clearLastSyncedAt) null else current.lastSyncedAtIso,
             lastError = null,
             isAuthError = false,
+            clearSyncCursor = clearSyncCursor,
         )
     }
 }
@@ -1329,10 +1367,12 @@ internal suspend fun pollTrackedSourcesOnDevice(
     activePeers: List<PeerNodeDto>,
     boardPruneThrottle: BoardPruneThrottle = BoardPruneThrottle(),
     onProgressUpdated: ((SyncProgressState) -> Unit)? = null,
+    onMultiPagePullActiveChanged: ((Boolean) -> Unit)? = null,
 ): LocalSourcesPollResult {
     val dao = database.dao()
     boardPruneThrottle.pruneIfDue(dao, database.writeLock)
     val tracker = onProgressUpdated?.let { SyncProgressTracker(onUpdate = it) }
+    val throttleGuard = onMultiPagePullActiveChanged?.let(::MultiPageThrottleGuard)
     return try {
         val combined =
             pollCooperativeFeedsAndBoardsConcurrently(
@@ -1343,6 +1383,7 @@ internal suspend fun pollTrackedSourcesOnDevice(
                 writeLock = database.writeLock,
                 adapterRegistry = boardAdapterRegistry,
                 tracker = tracker,
+                throttleGuard = throttleGuard,
             )
         LocalSourcesPollResult(
             polledCount = combined.polledCount,
@@ -1358,6 +1399,7 @@ internal suspend fun pollTrackedSourcesOnDevice(
 internal suspend fun persistSyncStatusFlags(
     database: RocheDatabase,
     status: SyncStatusState,
+    clearSyncCursor: Boolean = false,
 ) {
     val dao = database.syncDao()
     runSuspendCatching {
@@ -1378,6 +1420,9 @@ internal suspend fun persistSyncStatusFlags(
                 dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_LAST_SYNC_AUTH_ERROR, "1"))
             } else {
                 dao.deleteLocalSyncFlag(FLAG_LAST_SYNC_AUTH_ERROR)
+            }
+            if (clearSyncCursor) {
+                dao.deleteLocalSyncFlag(FLAG_LAST_PEER_SYNC_CURSOR)
             }
         }
     }

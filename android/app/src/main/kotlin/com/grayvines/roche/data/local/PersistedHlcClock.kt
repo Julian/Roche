@@ -2,8 +2,7 @@ package com.grayvines.roche.data.local
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.FLAG_LOCAL_HLC
-import com.grayvines.roche.core.HlcClock
-import com.grayvines.roche.core.HlcTimestamp
+import uniffi.roche_core_ffi.hlcWitnessBatch
 
 /**
  * Single persisted HLC coordinator backed by [FLAG_LOCAL_HLC] in `local_sync_flags`.
@@ -18,7 +17,13 @@ internal object PersistedHlcClock {
         nowMs: Long = System.currentTimeMillis(),
     ): String {
         val dbPrev = dao.getLocalSyncFlag(FLAG_LOCAL_HLC)
-        val next = HlcClock(nodeId, dbPrev).tick(nowMs).encode()
+        val next =
+            hlcWitnessBatch(
+                last = dbPrev,
+                nodeId = nodeId,
+                remoteHlcs = emptyList(),
+                nowMs = nowMs,
+            )
         dao.upsertLocalSyncFlagIfGreater(FLAG_LOCAL_HLC, next)
         return next
     }
@@ -30,15 +35,14 @@ internal object PersistedHlcClock {
         nowMs: Long = System.currentTimeMillis(),
     ): String {
         val dbPrev = dao.getLocalSyncFlag(FLAG_LOCAL_HLC)
-        val clock = HlcClock(nodeId, dbPrev)
-        var witnessedAny = false
-        for (raw in remoteHlcValues) {
-            val parsed = HlcTimestamp.parse(raw) ?: continue
-            clock.witness(parsed, nowMs)
-            witnessedAny = true
-        }
+        val nonBlankHlcs = remoteHlcValues.mapNotNull { raw -> raw?.takeIf { it.isNotBlank() } }
         val next =
-            (if (witnessedAny) clock.current() else null)?.encode() ?: clock.tick(nowMs).encode()
+            hlcWitnessBatch(
+                last = dbPrev,
+                nodeId = nodeId,
+                remoteHlcs = nonBlankHlcs,
+                nowMs = nowMs,
+            )
         dao.upsertLocalSyncFlagIfGreater(FLAG_LOCAL_HLC, next)
         return next
     }
