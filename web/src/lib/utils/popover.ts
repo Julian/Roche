@@ -73,3 +73,141 @@ export function createPopoverHandlers(options: PopoverFocusOptions): PopoverFocu
     },
   };
 }
+
+/** Returns `true` when the browser supports CSS Anchor Positioning (`anchor-name` + `anchor()`). */
+export function supportsCssAnchorPositioning(): boolean {
+  return (
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('anchor-name', '--a') &&
+    CSS.supports('top', 'anchor(bottom)')
+  );
+}
+
+export interface AnchoredPopoverPosition {
+  top: number;
+  left: number;
+}
+
+/**
+ * Pure viewport-clamped positioning math for anchoring a fixed popover to a trigger element
+ * (flips above trigger when space below is insufficient).
+ */
+export function computeAnchoredPopoverPosition(
+  triggerRect: Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right'>,
+  panelSize: { width: number; height: number },
+  viewport: { width: number; height: number },
+  opts: { gap?: number; margin?: number; align?: 'right' | 'left' } = {},
+): AnchoredPopoverPosition {
+  const gap = opts.gap ?? 6;
+  const margin = opts.margin ?? 12;
+  const align = opts.align ?? 'right';
+
+  const preferredLeft = align === 'right' ? triggerRect.right - panelSize.width : triggerRect.left;
+  const maxLeft = Math.max(margin, viewport.width - panelSize.width - margin);
+  const left = Math.max(margin, Math.min(preferredLeft, maxLeft));
+
+  const belowTop = triggerRect.bottom + gap;
+  const fitsBelow = belowTop + panelSize.height + margin <= viewport.height;
+  const aboveTop = triggerRect.top - gap - panelSize.height;
+  const top = fitsBelow
+    ? belowTop
+    : aboveTop >= margin
+      ? aboveTop
+      : Math.max(margin, Math.min(belowTop, viewport.height - panelSize.height - margin));
+
+  return { top: Math.round(top), left: Math.round(left) };
+}
+
+export interface AnchorPopoverFallbackParams {
+  trigger: HTMLElement | null;
+  open: boolean;
+  gap?: number;
+  margin?: number;
+  align?: 'right' | 'left';
+}
+
+/**
+ * Zero-dep `getBoundingClientRect` positioning fallback action for popovers on browsers
+ * lacking CSS Anchor Positioning. Complete no-op when CSS Anchor Positioning is supported.
+ */
+export function anchorPopoverFallback(
+  node: HTMLElement,
+  initial: AnchorPopoverFallbackParams,
+): { update: (next: AnchorPopoverFallbackParams) => void; destroy: () => void } {
+  if (supportsCssAnchorPositioning() || typeof window === 'undefined') {
+    return { update() {}, destroy() {} };
+  }
+
+  let params = initial;
+  let frameId: number | null = null;
+  let listening = false;
+
+  const clearInline = () => {
+    node.style.top = '';
+    node.style.left = '';
+    node.style.right = '';
+    node.style.bottom = '';
+  };
+
+  const applyPosition = () => {
+    if (!params.open || !params.trigger) return;
+    const panelRect = node.getBoundingClientRect();
+    const pos = computeAnchoredPopoverPosition(
+      params.trigger.getBoundingClientRect(),
+      { width: panelRect.width, height: panelRect.height },
+      { width: window.innerWidth, height: window.innerHeight },
+      { gap: params.gap, margin: params.margin, align: params.align },
+    );
+    node.style.top = `${pos.top}px`;
+    node.style.left = `${pos.left}px`;
+    node.style.right = 'auto';
+    node.style.bottom = 'auto';
+  };
+
+  const schedulePosition = () => {
+    if (frameId !== null) cancelAnimationFrame(frameId);
+    frameId = requestAnimationFrame(() => {
+      frameId = null;
+      applyPosition();
+    });
+  };
+
+  const stop = () => {
+    if (frameId !== null) {
+      cancelAnimationFrame(frameId);
+      frameId = null;
+    }
+    if (listening) {
+      window.removeEventListener('resize', schedulePosition);
+      window.removeEventListener('scroll', schedulePosition, true);
+      listening = false;
+    }
+    clearInline();
+  };
+
+  const sync = () => {
+    if (params.open && params.trigger) {
+      if (!listening) {
+        window.addEventListener('resize', schedulePosition, { passive: true });
+        window.addEventListener('scroll', schedulePosition, { passive: true, capture: true });
+        listening = true;
+      }
+      schedulePosition();
+    } else {
+      stop();
+    }
+  };
+
+  sync();
+
+  return {
+    update(next) {
+      params = next;
+      sync();
+    },
+    destroy() {
+      stop();
+    },
+  };
+}

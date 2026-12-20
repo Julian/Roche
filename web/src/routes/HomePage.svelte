@@ -989,14 +989,13 @@
           {#if row.source === 'item'}
             <ItemRow
               item={row.item}
+              variant="in-progress"
               titleHtml={homeData.title_html[row.item.id]}
               titlePlain={homeData.title_plain[row.item.id]}
               faviconCandidates={homeData.favicon_candidates[row.item.id] ?? []}
               feedThumbnailUrl={row.item.feed_id ? (feedThumbnailById[row.item.feed_id] ?? null) : null}
               {tagIdByLowerName}
               returnTo={router.fullPath}
-              showProgress
-              showExcerpt={false}
               onTriageRemoved={handleInProgressTriageRemoved}
               onTriageRestored={handleStreamItemRestored}
               onQueueChanged={() => void loadHomeWidgets()}

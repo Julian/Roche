@@ -86,14 +86,13 @@
         {#each data.want_to_read_items as item (item.id)}
           <ItemRow
             {item}
+            variant="compact"
             titleHtml={data.title_html[item.id]}
             titlePlain={data.title_plain[item.id]}
             faviconCandidates={data.favicon_candidates[item.id] ?? []}
             feedThumbnailUrl={item.feed_id ? (feedThumbnailById[item.feed_id] ?? null) : null}
             {tagIdByLowerName}
             {returnTo}
-            compact
-            primaryMode="done"
             onTriageRemoved={(id) => void onWtrItemCompleted?.(id)}
             onTriageRestored={() => void (onWtrItemRestored ?? onWidgetsChanged)?.()}
           />

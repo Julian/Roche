@@ -1,0 +1,148 @@
+import { test, expect } from '@playwright/test';
+import { assertAccessible, gotoAndAssertOk } from './fixtures/axe';
+import { describeRocheA11y } from './fixtures/rocheTest';
+
+describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ctx) => {
+  test('entry detail, list creation/add form, and interactive rank board pass axe + keyboard focus checks', async ({
+    page,
+  }) => {
+    await ctx.authenticatePage(page);
+    const { baseUrl } = ctx.server;
+
+    // 1. Entry detail page from populated list
+    await gotoAndAssertOk(page, baseUrl, '/lists/design-classics', '/lists/design-classics');
+    const firstEntryLink = page.locator('table.ranked a[href^="/entries/"]').first();
+    await expect(firstEntryLink).toBeVisible();
+    const entryHref = await firstEntryLink.getAttribute('href');
+    expect(entryHref).toBeTruthy();
+    await gotoAndAssertOk(page, baseUrl, entryHref!, entryHref!);
+    await expect(page.locator('main#roche-main h2')).toBeVisible();
+    await assertAccessible(page, entryHref!);
+
+    // 2. Real form flow: create a manual list and add a work via the actual template controls
+    await gotoAndAssertOk(page, baseUrl, '/lists', '/lists');
+    const createToggle = page.locator('button.js-new-list-toggle', {
+      hasText: 'New List',
+    });
+    await expect(createToggle).toBeVisible();
+    await createToggle.click();
+    const listTitleInput = page.locator('#list-title');
+    await expect(listTitleInput).toBeVisible();
+    await listTitleInput.fill('Accessibility Audit List');
+    await Promise.all([
+      page.waitForURL((url) => url.pathname.startsWith('/lists/') && url.pathname !== '/lists/'),
+      page.locator('form[data-list-form="create"] button[type="submit"]').click(),
+    ]);
+    const createdListPath = new URL(page.url()).pathname;
+    await expect(page.locator('main#roche-main h2')).toContainText('Accessibility Audit List');
+    await assertAccessible(page, `${createdListPath} (empty manual list)`);
+
+    const addTitleInput = page.locator('#add-title');
+    await expect(addTitleInput).toBeVisible();
+    await addTitleInput.fill('A Pattern Language');
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/entries/resolve')
+      ),
+      page.locator('form[data-list-form="add"] button[type="submit"]').click(),
+    ]);
+    await expect(page.locator('table.ranked')).toContainText('A Pattern Language');
+    await assertAccessible(page, `${createdListPath} (populated manual list)`);
+
+    // 3. Interactive rank board: axe audit + keyboard focus preservation + tie toggle Label-in-Name
+    await gotoAndAssertOk(page, baseUrl, '/rank/design-classics', '/rank/design-classics');
+    await expect(page.locator('.js-rank-card').first()).toBeVisible();
+    await expect(page.locator('.js-rank-card').first().locator('.js-card-up')).toBeDisabled();
+    await expect(page.locator('.js-rank-card').last().locator('.js-card-down')).toBeDisabled();
+    await assertAccessible(page, '/rank/design-classics (initial)');
+
+    // Focus card #2's Move Up button, activate it, and verify focus stays inside the card (transfers cleanly when Move Up disables at top)
+    const secondCardUpBtn = page.locator('.js-rank-card').nth(1).locator('.js-card-up');
+    await secondCardUpBtn.focus();
+    await secondCardUpBtn.click();
+    const activeIsStillMoveButton = await page.evaluate(() => {
+      const el = document.activeElement;
+      return Boolean(el && (el.classList.contains('js-card-up') || el.classList.contains('js-card-down')));
+    });
+    expect(activeIsStillMoveButton, 'Focus was lost after reordering rank card').toBe(true);
+
+    // Toggle Tie on card #2 and re-run axe to verify Untie state passes Label-in-Name & ARIA checks
+    const secondCardTieBtn = page.locator('.js-rank-card').nth(1).locator('.js-card-tie');
+    await secondCardTieBtn.click();
+    await expect(secondCardTieBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(secondCardTieBtn).toHaveText('Untie');
+    await assertAccessible(page, '/rank/design-classics (after move & tie)');
+
+    // Dynamically reduce cluster size from 4 -> 3, verify Skip button remains enabled and excluded tray appears,
+    // then manually exclude 1 more card down to floor 2, then restore all and verify size pill syncs back to 4
+    const size3Pill = page.locator('.js-rank-size-opt[data-rank-k="3"]');
+    await expect(size3Pill).toBeVisible();
+    await size3Pill.click();
+    await expect(page.locator('.js-rank-card')).toHaveCount(3);
+    await expect(page.locator('.js-rank-excluded-tray')).toBeVisible();
+    await expect(page.locator('.js-rank-excluded-label')).toContainText('Set aside at this size (1)');
+    await expect(page.locator('.js-rank-restore-chip')).toHaveCount(1);
+    await expect(page.locator('#rank-skip-form button[type="submit"]')).toBeEnabled();
+    await assertAccessible(page, '/rank/design-classics (resized to 3)');
+
+    await page.locator('.js-rank-card').last().locator('.js-card-exclude').click();
+    await expect(page.locator('.js-rank-card')).toHaveCount(2);
+    await expect(page.locator('.js-rank-card').first().locator('.js-card-exclude')).toBeDisabled();
+    await expect(page.locator('.js-rank-excluded-label')).toContainText('Left out of this comparison (2)');
+    await expect(page.locator('.js-rank-restore-chip')).toHaveCount(2);
+    await assertAccessible(page, '/rank/design-classics (excluded down to 2)');
+
+    await page.locator('.js-rank-restore-all').click();
+    await expect(page.locator('.js-rank-card')).toHaveCount(4);
+    await expect(page.locator('.js-rank-excluded-tray')).toBeHidden();
+    await expect(page.locator('.js-rank-size-opt[data-rank-k="4"]')).toHaveAttribute(
+      'aria-current',
+      'true'
+    );
+    await page.keyboard.press('+');
+    await expect(page.locator('.js-rank-card')).toHaveCount(4);
+
+    // Submit the comparison, verify Undo banner, then verify RankedTable renders numeric ScoreMark values cleanly
+    const [submitResp] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/submit')
+      ),
+      page.locator('.rank-actions button.btn-primary').click(),
+    ]);
+    expect(submitResp.status()).toBe(201);
+    await expect(page.locator('.undo-banner')).toBeVisible();
+
+    await gotoAndAssertOk(page, baseUrl, '/lists/design-classics', '/lists/design-classics');
+    await expect(page.locator('table.ranked tbody tr').first()).toBeVisible();
+    const scoreCells = page.locator('table.ranked .score-num');
+    await expect(scoreCells).toHaveCount(4);
+    const firstScoreText = (await scoreCells.first().textContent())?.trim() ?? '';
+    expect(firstScoreText).toMatch(/^\d+\.\d$/);
+    const vpWidth = page.viewportSize()?.width ?? 1280;
+    if (vpWidth > 600) {
+      await expect(scoreCells.first()).toBeVisible();
+    }
+    await assertAccessible(page, '/lists/design-classics (ranked with ScoreMark)');
+
+    // 4. Global search (/search), masthead + Log modal, unified Diary status labels
+    await gotoAndAssertOk(page, baseUrl, '/search?q=Design', '/search');
+    await expect(page.locator('#roche-global-search')).toHaveValue('Design');
+    await expect(page.locator('#search-catalog')).toBeVisible();
+    await assertAccessible(page, '/search?q=Design');
+
+    await page.locator('#roche-quick-log-btn').click();
+    const qlDialog = page.locator('#roche-quick-log-dialog');
+    await expect(qlDialog).toBeVisible();
+    await assertAccessible(page, 'Quick Log modal (Media tab)');
+    await page.locator('#roche-ql-tab-url').click();
+    await expect(page.locator('#qlm-url')).toBeVisible();
+    await assertAccessible(page, 'Quick Log modal (Save URL tab)');
+    await qlDialog.locator('.js-modal-close').first().click();
+    await expect(qlDialog).not.toBeVisible();
+
+    await gotoAndAssertOk(page, baseUrl, '/diary', '/diary');
+    await expect(page.locator('.diary-toolbar-pills')).toContainText('Finished');
+    await expect(page.locator('.diary-toolbar-pills')).toContainText('Skipped');
+    await assertAccessible(page, '/diary (unified status labels)');
+  });
+});

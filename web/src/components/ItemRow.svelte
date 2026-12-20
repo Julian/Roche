@@ -37,53 +37,54 @@
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
 
+  export type ItemRowVariant = 'stream' | 'in-progress' | 'compact' | 'queue';
+
+  export interface ItemRowQueueFinish {
+    target: FinishedRowTarget | null;
+    onFinished?: (id: string) => void;
+    onRankTarget?: (id: string, target: FinishedRowTarget | null) => void;
+    onDismiss?: (id: string) => void;
+  }
+
   interface Props {
     item: Item;
+    variant?: ItemRowVariant;
     titleHtml?: string;
     titlePlain?: string;
     faviconCandidates?: readonly string[];
     feedThumbnailUrl?: string | null;
     returnTo?: string;
     selected?: boolean;
-    compact?: boolean;
-    showProgress?: boolean;
-    showExcerpt?: boolean;
     tagIdByLowerName?: Record<string, string>;
-    primaryMode?: 'auto' | 'dismiss' | 'done';
-    queueMode?: boolean;
-    finishedRankTarget?: FinishedRowTarget | null;
+    queueFinish?: ItemRowQueueFinish;
     onStarChanged?: (id: string, isFavorite: boolean) => void;
     onQueueChanged?: (id: string, inQueue: boolean) => void;
-    onFinished?: (id: string) => void;
-    onFinishedRankTarget?: (id: string, target: FinishedRowTarget | null) => void;
-    onDismissFinished?: (id: string) => void;
     onTriageRemoved?: (id: string, action?: 'dismiss' | 'restore' | 'finish') => void;
     onTriageRestored?: () => void;
   }
 
   let {
     item,
+    variant = 'stream',
     titleHtml,
     titlePlain,
     faviconCandidates = [],
     feedThumbnailUrl = null,
     returnTo = '/',
     selected = false,
-    compact = false,
-    showProgress = false,
-    showExcerpt = true,
     tagIdByLowerName = {},
-    primaryMode = 'auto',
-    queueMode = false,
-    finishedRankTarget = null,
+    queueFinish,
     onStarChanged,
     onQueueChanged,
-    onFinished,
-    onFinishedRankTarget,
-    onDismissFinished,
     onTriageRemoved,
     onTriageRestored,
   }: Props = $props();
+
+  let compact = $derived(variant === 'compact');
+  let queueMode = $derived(variant === 'queue');
+  let showProgress = $derived(variant === 'in-progress' || variant === 'queue');
+  let showExcerpt = $derived(variant === 'stream');
+  let finishedRankTarget = $derived(queueFinish?.target ?? null);
 
   let busyStar = $state(false);
   let busyQueue = $state(false);
@@ -141,7 +142,7 @@
   let isDismissed = $derived(item.status === 'archived' && !item.is_finished);
   let isFinished = $derived(item.is_finished);
   let effectivePrimary = $derived<'dismiss' | 'done'>(
-    primaryMode === 'auto' ? (item.feed_id ? 'dismiss' : 'done') : primaryMode,
+    compact ? 'done' : item.feed_id ? 'dismiss' : 'done',
   );
   let plainTitle = $derived(titlePlain ?? item.title);
   let feedTitleText = $derived(item.feed_title?.trim() ?? '');
@@ -251,8 +252,8 @@
       await finishItem(item, {
         titlePlain: plainTitle,
         queueMode,
-        onFinished: () => onFinished?.(item.id),
-        onFinishedRankTarget: (target) => onFinishedRankTarget?.(item.id, target),
+        onFinished: () => queueFinish?.onFinished?.(item.id),
+        onFinishedRankTarget: (target) => queueFinish?.onRankTarget?.(item.id, target),
         onRemoved: () => onTriageRemoved?.(item.id, 'finish'),
         onRestored: () => onTriageRestored?.(),
       });
@@ -580,7 +581,7 @@
         disabled={busyTriage}
         onclick={() => {
           if (finishedRankTarget) {
-            onDismissFinished?.(item.id);
+            queueFinish?.onDismiss?.(item.id);
           } else {
             void handleDismiss();
           }

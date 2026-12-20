@@ -1,0 +1,456 @@
+import { test, expect } from '@playwright/test';
+import {
+  assertAccessible,
+  assertNoHorizontalOverflow,
+  flushCssTransitions,
+  gotoAndAssertOk,
+} from './fixtures/axe';
+import { describeRocheA11y } from './fixtures/rocheTest';
+import { pairSyncToken } from './fixtures/seed';
+
+describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
+  test('boards empty onboarding, populated ranked stream, backfill/undo, reader, and dark mode pass axe WCAG AA checks', async ({
+    page,
+  }) => {
+    await ctx.authenticatePage(page);
+    const { baseUrl, serverBin, dataDir } = ctx.server;
+
+    // 1. Empty Boards onboarding state passes axe WCAG 2.1/2.2 AA
+    await gotoAndAssertOk(page, baseUrl, '/boards', '/boards');
+    await expect(page.locator('.board-empty-onboarding')).toBeVisible();
+    await expect(page.locator('.board-quick-add-btn')).toHaveCount(4);
+    await assertAccessible(page, '/boards (empty onboarding)');
+
+    // 2. Seed a deterministic populated Hacker News board via authenticated peer sync API
+    //    (zero external network calls; includes Ask HN self-post, PDF fallback item, and 32 stories for backfill)
+    const token = await pairSyncToken(serverBin, dataDir, baseUrl, 'a11y-seeder');
+
+    const snapIso = new Date(Date.now() - 5 * 60_000).toISOString();
+    const hlcMs = String(Date.now()).padStart(15, '0');
+    const snapshotItems = [
+      {
+        external_id: '40001',
+        rank: 1,
+        title: 'Ask HN: Accessible editorial web typography patterns?',
+        url: 'https://news.ycombinator.com/item?id=40001',
+        discussion_url: 'https://news.ycombinator.com/item?id=40001',
+        author: 'alice',
+        domain: null,
+        published_at: snapIso,
+        score: 245,
+        comment_count: 38,
+        summary: 'Collecting favorite print-inspired type scales, contrast rules, and reading layouts.',
+        self_text_html:
+          '<h3>Background</h3><p>Collecting favorite print-inspired type scales and contrast rules.</p><h3>Questions</h3><p>What serif stacks age best across macOS, Linux, and mobile?</p>',
+        metadata_json: '{}',
+        fetched_at: snapIso,
+      },
+      {
+        external_id: '40002',
+        rank: 2,
+        title: 'A Note on Distributed Systems Typography (PDF)',
+        url: 'https://example.org/papers/distributed-typography.pdf',
+        discussion_url: 'https://news.ycombinator.com/item?id=40002',
+        author: 'bob',
+        domain: 'example.org',
+        published_at: snapIso,
+        score: 192,
+        comment_count: 64,
+        summary: null,
+        self_text_html: null,
+        metadata_json: '{}',
+        fetched_at: snapIso,
+      },
+      ...Array.from({ length: 31 }, (_, idx) => {
+        const rank = idx + 3;
+        const extId = String(40000 + rank);
+        return {
+          external_id: extId,
+          rank,
+          title: `Ranked Engineering Story #${rank}`,
+          url: `https://stories.example.org/post-${rank}`,
+          discussion_url: `https://news.ycombinator.com/item?id=${extId}`,
+          author: 'builder',
+          domain: 'stories.example.org',
+          published_at: snapIso,
+          score: 180 - idx * 3,
+          comment_count: 10 + idx,
+          summary: null,
+          self_text_html: null,
+          metadata_json: '{}',
+          fetched_at: snapIso,
+        };
+      }),
+    ];
+
+    const feedId = 'a11y-feed-systems-digest';
+    const feedUnreadEntryId = 'a11y-feed-entry-40005';
+    const feedDismissedEntryId = 'a11y-feed-entry-40033';
+
+    const syncRes = await fetch(`${baseUrl}/api/v1/sync/peer`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        peer_id: 'a11y-seeder',
+        since_seq: 0,
+        entries: [
+          {
+            id: feedId,
+            kind: 'publication',
+            title: 'Systems Digest',
+            url: 'https://stories.example.org/feed.xml',
+            created_at: snapIso,
+            updated_at: snapIso,
+            hlc: `${hlcMs}-0002-a11y-seeder`,
+            collection_spec: { role: 'feed' },
+            feed_source: {
+              feed_url: 'https://stories.example.org/feed.xml',
+              source_type: 'rss',
+              feed_title: 'Systems Digest',
+              poll_interval: 60,
+              is_active: true,
+              hlc: `${hlcMs}-0002-a11y-seeder`,
+            },
+          },
+          {
+            id: feedUnreadEntryId,
+            kind: 'article',
+            title: 'Ranked Engineering Story #5',
+            url: 'https://www.stories.example.org/post-5/?utm_source=rss',
+            summary: 'Subscribed feed version of story #5.',
+            created_at: snapIso,
+            updated_at: snapIso,
+            hlc: `${hlcMs}-0003-a11y-seeder`,
+            content: {
+              content_type: 'article',
+              content_html:
+                '<article><p>Subscribed feed essay with live Hacker News comments link.</p></article>',
+            },
+            state: {
+              inbox_state: 'unread',
+              progress: 0.42,
+              interaction_updated_at: snapIso,
+              hlc: `${hlcMs}-0003-a11y-seeder`,
+            },
+          },
+          {
+            id: feedDismissedEntryId,
+            kind: 'article',
+            title: 'Ranked Engineering Story #33',
+            url: 'https://stories.example.org/post-33',
+            summary: 'Dismissed in feed inbox before opening board.',
+            created_at: snapIso,
+            updated_at: snapIso,
+            hlc: `${hlcMs}-0004-a11y-seeder`,
+            content: {
+              content_type: 'article',
+              content_html: '<article><p>Dismissed in feed inbox.</p></article>',
+            },
+            state: {
+              inbox_state: 'dismissed',
+              progress: 0.0,
+              interaction_updated_at: snapIso,
+              hlc: `${hlcMs}-0004-a11y-seeder`,
+            },
+          },
+        ],
+        collection_entries: [
+          {
+            collection_id: feedId,
+            entry_id: feedUnreadEntryId,
+            added_at: snapIso,
+            hlc: `${hlcMs}-0005-a11y-seeder`,
+          },
+          {
+            collection_id: feedId,
+            entry_id: feedDismissedEntryId,
+            added_at: snapIso,
+            hlc: `${hlcMs}-0006-a11y-seeder`,
+          },
+        ],
+        boards: [
+          {
+            id: '',
+            adapter_type: 'hacker_news',
+            source_key: 'top',
+            source_url: 'https://news.ycombinator.com/',
+            source_config_json: '{"section":"top"}',
+            title: 'Hacker News',
+            order_mode: 'ranked',
+            poll_interval: 30,
+            is_active: true,
+            last_polled_at: snapIso,
+            last_polled_by: 'a11y-seeder',
+            snapshot_fetched_at: snapIso,
+            snapshot_hlc: `${hlcMs}-0001-a11y-seeder`,
+            created_at: snapIso,
+            updated_at: snapIso,
+            hlc: `${hlcMs}-0000-a11y-seeder`,
+            snapshot_items: snapshotItems,
+          },
+        ],
+      }),
+    });
+    expect(syncRes.status).toBe(200);
+    const syncData = (await syncRes.json()) as { boards: Array<{ id: string }> };
+    const boardId = syncData.boards[0]?.id;
+    expect(boardId).toBeTruthy();
+
+    // 3. Populated unified Home `/` (in-progress dedup) and feed-filtered stream with excerpts pass axe WCAG AA
+    await gotoAndAssertOk(page, baseUrl, '/', '/');
+    const inProgressStory = page.locator('.home-main .inbox-row', {
+      hasText: 'Ranked Engineering Story #5',
+    });
+    await expect(inProgressStory).toBeVisible();
+    await expect(page.locator('.home-stream-region')).toContainText(
+      'All unread items are currently in progress above.'
+    );
+    await assertNoHorizontalOverflow(page, '/ (populated with in-progress item)');
+    await assertAccessible(page, '/ (populated with in-progress item)');
+
+    const systemsFeedHref = await inProgressStory
+      .locator('a.feed-byline-link', { hasText: 'Systems Digest' })
+      .getAttribute('href');
+    expect(systemsFeedHref).toBeTruthy();
+    const canonicalFeedId = new URL(systemsFeedHref!, baseUrl).searchParams.get('feed');
+    expect(canonicalFeedId).toBeTruthy();
+
+    await gotoAndAssertOk(page, baseUrl, `/?status=all&feed=${canonicalFeedId}`, '/');
+    await expect(page.locator('.home-stream-list .inbox-row')).toHaveCount(2);
+    await expect(page.locator('.home-stream-list .inbox-excerpt').first()).toBeVisible();
+    await expect(
+      page.locator('.home-stream-list .inbox-title-line button[data-item-action="queue"]')
+    ).toHaveCount(2);
+    await expect(
+      page.locator('.home-stream-list .inbox-controls button[data-item-action="queue"]')
+    ).toHaveCount(0);
+    await assertNoHorizontalOverflow(page, '/?status=all&feed=... (populated stream)');
+    await assertAccessible(page, '/?status=all&feed=... (populated stream)');
+
+    // 4. Populated /boards view passes axe WCAG AA (light & dark themes) + zero overflow + Settings popover
+    await gotoAndAssertOk(page, baseUrl, `/boards/${boardId}`, `/boards/${boardId}`);
+    await expect(page.locator('#roche-board-list .board-row')).toHaveCount(30);
+    await expect(page.locator('.board-comments-link').first()).toContainText('38 comments');
+    const feedMatchedRow = page.locator('#roche-board-list .board-row[data-external-id="40005"]');
+    await expect(feedMatchedRow).toHaveClass(/board-in-feed/);
+    await expect(feedMatchedRow.locator('.board-feed-pill')).toContainText('Systems Digest');
+    await expect(feedMatchedRow.locator('.board-meta-progress')).toContainText('42% read');
+    await assertNoHorizontalOverflow(page, '/boards (populated)');
+    await assertAccessible(page, '/boards (populated light)');
+
+    await page.locator('.board-settings-trigger').click();
+    await expect(page.locator('.board-settings-panel')).toBeVisible();
+    await assertNoHorizontalOverflow(page, '/boards (settings popover open)');
+    const settingsBox = await page.locator('.board-settings-panel').boundingBox();
+    const viewportWidth = await page.evaluate(() => document.documentElement.clientWidth);
+    expect(settingsBox).toBeTruthy();
+    expect(settingsBox!.x).toBeGreaterThanOrEqual(0);
+    expect(settingsBox!.x + settingsBox!.width).toBeLessThanOrEqual(viewportWidth + 1);
+    await assertAccessible(page, '/boards (settings popover open)');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.board-settings-panel')).toBeHidden();
+
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(page.locator('nav.primary-nav a.is-active')).toHaveCSS(
+      'color',
+      'rgb(229, 112, 104)'
+    );
+    await expect(page.locator('.board-comments-link').first()).toHaveCSS(
+      'color',
+      'rgb(230, 157, 103)'
+    );
+    await expect(page.locator('.board-comments-link').first()).toHaveCSS(
+      'background-color',
+      'rgb(33, 29, 24)'
+    );
+    await flushCssTransitions(page);
+    await assertAccessible(page, '/boards (populated dark)');
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('nav.primary-nav a.is-active')).toHaveCSS(
+      'color',
+      'rgb(143, 29, 24)'
+    );
+    await expect(page.locator('.board-comments-link').first()).toHaveCSS(
+      'color',
+      'rgb(124, 53, 18)'
+    );
+    await flushCssTransitions(page);
+
+    // 5. Instant dismiss + backfill of #31 + Undo, then concurrent double-dismiss backfilling #31 & #32
+    const thirdRow = page.locator('#roche-board-list .board-row[data-external-id="40003"]');
+    const fourthRow = page.locator('#roche-board-list .board-row[data-external-id="40004"]');
+    await thirdRow.locator('button[data-board-action="board-dismiss"]').click();
+    await expect(thirdRow).toBeHidden();
+    await expect(
+      page.locator('#roche-board-list .board-row[data-external-id="40031"]')
+    ).toBeVisible();
+    const undoBtn = page.locator('#roche-toast-region .roche-toast-undo');
+    await expect(undoBtn).toBeVisible();
+    await undoBtn.click();
+    await expect(thirdRow).toBeVisible();
+    await expect(
+      page.locator('#roche-board-list .board-row[data-external-id="40031"]')
+    ).toHaveCount(0);
+
+    // Trigger two simultaneous dismisses in the same tick to exercise pendingBackfills tracking
+    await page.evaluate(() => {
+      const b3 = document.querySelector(
+        '#roche-board-list .board-row[data-external-id="40003"] button[data-board-action="board-dismiss"]'
+      ) as HTMLButtonElement | null;
+      const b4 = document.querySelector(
+        '#roche-board-list .board-row[data-external-id="40004"] button[data-board-action="board-dismiss"]'
+      ) as HTMLButtonElement | null;
+      b3?.click();
+      b4?.click();
+    });
+    await expect(thirdRow).toBeHidden();
+    await expect(fourthRow).toBeHidden();
+    await expect(
+      page.locator('#roche-board-list .board-row[data-external-id="40031"]')
+    ).toBeVisible();
+    await expect(
+      page.locator('#roche-board-list .board-row[data-external-id="40032"]')
+    ).toBeVisible();
+    await expect(page.locator('#roche-board-list .board-row:not([hidden])')).toHaveCount(30);
+    await expect(undoBtn).toHaveCount(2);
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/undismiss-view')
+      ),
+      undoBtn.last().click(),
+    ]);
+    await expect(page.locator('#roche-board-list .board-row:not([hidden])')).toHaveCount(30);
+
+    // 6. Optimistic Star & + Queue toggles persist across reload and pass axe WCAG AA
+    const firstRow = page.locator('#roche-board-list .board-row[data-external-id="40001"]');
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/promote-view')
+      ),
+      firstRow.locator('.inbox-star-btn').click(),
+    ]);
+    await expect(firstRow.locator('.inbox-star-btn')).toHaveAttribute('aria-pressed', 'true');
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/promote-view')
+      ),
+      firstRow.locator('button[data-board-action="board-queue"]').click(),
+    ]);
+    await expect(firstRow.locator('.board-title-line button[data-board-action="unqueue"]')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await assertAccessible(page, '/boards (after star & queue)');
+
+    // Reload and verify Star + Queue hydrated accurately from server `is_favorite` / `in_want_to_read`
+    await page.reload({ waitUntil: 'load' });
+    const reloadedFirstRow = page.locator('#roche-board-list .board-row[data-external-id="40001"]');
+    await expect(reloadedFirstRow.locator('.inbox-star-btn')).toHaveAttribute('aria-pressed', 'true');
+    await expect(reloadedFirstRow.locator('.board-title-line button[data-board-action="unqueue"]')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    // 7. Dismissed view shows both board-dismissed and feed-dismissed stories, passes axe WCAG AA,
+    //    and restoring all dismissed stories reveals empty state cleanly
+    await gotoAndAssertOk(
+      page,
+      baseUrl,
+      `/boards/${boardId}?view=dismissed`,
+      `/boards/${boardId}`
+    );
+    await expect(
+      page.locator('#roche-board-list .board-row[data-external-id="40033"]')
+    ).toBeVisible();
+    const restoreBtns = page.locator('#roche-board-list button[data-board-action="board-restore"]');
+    await expect(restoreBtns).toHaveCount(2);
+    await assertAccessible(page, '/boards (dismissed view)');
+    await restoreBtns.first().click();
+    await expect(restoreBtns).toHaveCount(1);
+    await restoreBtns.first().click();
+    await expect(page.locator('#roche-board-dismissed-empty')).toBeVisible();
+    await assertAccessible(page, '/boards (dismissed empty after restore)');
+
+    // 8. Feed-backed board story routes directly to regular Reader with live HN discussion link
+    await gotoAndAssertOk(page, baseUrl, `/boards/${boardId}`, `/boards/${boardId}`);
+    const linkedStoryTitle = page.locator(
+      '#roche-board-list .board-row[data-external-id="40005"] .board-title'
+    );
+    await expect(linkedStoryTitle).toHaveAttribute('href', /^\/reader\/[^/?]+\?return_to=/);
+    await linkedStoryTitle.click();
+    await expect(page).toHaveURL(/\/reader\/[^/?]+/);
+    await expect(page.locator('.reader-prose')).toContainText('live Hacker News comments link');
+    await expect(page.locator('.reader-discussion-link')).toContainText('Hacker News (12 comments)');
+    await assertNoHorizontalOverflow(page, '/reader (feed-backed entry)');
+    const readerProseBox = await page.locator('.reader-prose').boundingBox();
+    expect(readerProseBox).toBeTruthy();
+    expect(readerProseBox!.width).toBeLessThanOrEqual(960);
+    await assertAccessible(page, '/reader (feed-backed entry with live board discussion)');
+
+    // Wide-viewport (1920x1080) prose measure bound check at max font size (data-reader-size="3")
+    const originalViewport = page.viewportSize();
+    try {
+      await page.setViewportSize({ width: 1920, height: 1080 });
+      const incBtn = page.locator('.reader-rail .js-font-inc');
+      while ((await page.locator('.reader-article').getAttribute('data-reader-size')) !== '3') {
+        await incBtn.click();
+      }
+      await expect(page.locator('.reader-article')).toHaveAttribute('data-reader-size', '3');
+      const wideProseBox = await page.locator('.reader-prose').boundingBox();
+      expect(wideProseBox).toBeTruthy();
+      expect(wideProseBox!.width).toBeLessThanOrEqual(960);
+      const decBtn = page.locator('.reader-rail .js-font-dec');
+      while ((await page.locator('.reader-article').getAttribute('data-reader-size')) !== '1') {
+        await decBtn.click();
+      }
+    } finally {
+      if (originalViewport) {
+        await page.setViewportSize(originalViewport);
+      }
+    }
+
+    // 9. On-demand Board Reader: Ask HN prose view + tailored PDF fallback card pass axe WCAG AA
+    await gotoAndAssertOk(
+      page,
+      baseUrl,
+      `/boards/${boardId}/read/40001`,
+      `/boards/${boardId}/read/40001`
+    );
+    await expect(page.locator('.reader-prose')).toContainText('print-inspired type scales');
+    await expect(page.locator('.reader-discussion-link')).toContainText('Hacker News (38 comments)');
+    await expect(page.locator('.reader-star-btn')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.reader-quick-tools')).toContainText('In Queue');
+    const boardViewportWidth = page.viewportSize()?.width ?? 1280;
+    if (boardViewportWidth <= 1020) {
+      await expect(page.locator('.reader-compact-tools')).toBeVisible();
+      await page.locator('.reader-compact-toc > summary').click();
+      await expect(page.locator('.reader-compact-toc .reader-toc')).toBeVisible();
+    }
+    await assertNoHorizontalOverflow(page, '/boards/{id}/read/40001 (Ask HN prose)');
+    const boardProseBox = await page.locator('.reader-prose').boundingBox();
+    expect(boardProseBox).toBeTruthy();
+    expect(boardProseBox!.width).toBeLessThanOrEqual(960);
+    await assertAccessible(page, '/boards/{id}/read/40001 (Ask HN prose)');
+
+    await gotoAndAssertOk(
+      page,
+      baseUrl,
+      `/boards/${boardId}/read/40002`,
+      `/boards/${boardId}/read/40002`
+    );
+    await expect(page.locator('.board-reader-fallback')).toBeVisible();
+    await expect(page.locator('.board-reader-fallback')).toContainText('PDF document');
+    await expect(page.locator('.board-reader-fallback')).toContainText('Open PDF');
+    await expect(page.locator('.board-reader-fallback')).toContainText(
+      'Open Hacker News Discussion (64 comments)'
+    );
+    await expect(page.locator('.js-font-dec')).toHaveCount(0);
+    await expect(page.locator('.js-font-inc')).toHaveCount(0);
+    await assertAccessible(page, '/boards/{id}/read/40002 (PDF fallback card)');
+  });
+});
