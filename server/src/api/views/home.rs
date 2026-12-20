@@ -115,7 +115,6 @@ pub(in crate::api) async fn home_get(
     };
 
     let catalog = service.catalog();
-    let repo = catalog.repo();
     let items = service.items();
     let items_repo = service.db().items();
     let unread_fut = async {
@@ -141,17 +140,17 @@ pub(in crate::api) async fn home_get(
         recent_diary_res,
         collections_res,
     ) = tokio::join!(
-        repo.list_collection_generators(true),
+        catalog.list_collection_generators(true),
         unread_fut,
         service.list_in_progress(Some(6)),
         items.list_page(&wtr_filter),
         items_repo.count_unread(),
-        repo.list_diary(crate::db::DiaryQuery {
+        catalog.list_diary(crate::db::DiaryQuery {
             status: Some(ConsumptionStatus::Consumed),
             limit: 8,
             ..crate::db::DiaryQuery::default()
         }),
-        repo.list_collections(true, false),
+        catalog.list_collections(true, false),
     );
     let mut active_generators = active_generators_res?;
     let unread_page = unread_page_res?;

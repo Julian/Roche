@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     db::{DbError, DbResult},
     domain::{CollectionRole, ConsumptionStatus, ContentType, EntryKind, HexColor},
+    util::Patch,
 };
 
 #[must_use]
@@ -254,16 +255,11 @@ pub struct UpdateEntryInput {
     pub kind: Option<EntryKind>,
     pub title: Option<String>,
     pub creators: Option<Vec<String>>,
-    #[allow(clippy::option_option)]
-    pub url: Option<Option<String>>,
-    #[allow(clippy::option_option)]
-    pub published_at: Option<Option<DateTime<Utc>>>,
-    #[allow(clippy::option_option)]
-    pub release_year: Option<Option<i32>>,
-    #[allow(clippy::option_option)]
-    pub summary: Option<Option<String>>,
-    #[allow(clippy::option_option)]
-    pub thumbnail_url: Option<Option<String>>,
+    pub url: Patch<String>,
+    pub published_at: Patch<DateTime<Utc>>,
+    pub release_year: Patch<i32>,
+    pub summary: Patch<String>,
+    pub thumbnail_url: Patch<String>,
     /// Per-scheme identifier replacements (`(scheme, Some(value))` to set/replace,
     /// `(scheme, None)` to clear identifiers for that scheme on this entry).
     pub identifier_updates: Vec<(String, Option<String>)>,

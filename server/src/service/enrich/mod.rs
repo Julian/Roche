@@ -627,7 +627,7 @@ async fn persist_album_artwork_backfill(
     }
     if album.thumbnail_url.is_some() {
         let patch = UpdateEntryInput {
-            thumbnail_url: Some(Some(new_thumb)),
+            thumbnail_url: crate::util::Patch::Set(new_thumb),
             ..UpdateEntryInput::default()
         };
         if service.db().catalog().update_entry(&album.id, &patch).await.is_ok() {
@@ -801,7 +801,7 @@ pub async fn enrich_album_detail_with_fetcher<M>(
         && detail.entry.thumbnail_url.is_some()
     {
         let patch = UpdateEntryInput {
-            thumbnail_url: Some(Some(new_thumb)),
+            thumbnail_url: crate::util::Patch::Set(new_thumb),
             ..UpdateEntryInput::default()
         };
         if service.db().catalog().update_entry(&entry_id, &patch).await.is_ok() {

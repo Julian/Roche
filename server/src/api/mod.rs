@@ -61,17 +61,6 @@ struct BackgroundQuery {
     background: bool,
 }
 
-/// Deserializes a JSON PATCH field distinguishing omitted (`None`), explicit `null` (`Some(None)`),
-/// and explicit value (`Some(Some(val))`) when paired with `#[serde(default)]`.
-#[allow(clippy::option_option)]
-fn deserialize_optional_nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: serde::Deserialize<'de>,
-    D: serde::Deserializer<'de>,
-{
-    <Option<T> as serde::Deserialize>::deserialize(deserializer).map(Some)
-}
-
 /// Request extension populated by `ApiRoutes::require_auth` with the authenticated device token ID.
 #[derive(Debug, Clone)]
 pub struct AuthenticatedDevice {

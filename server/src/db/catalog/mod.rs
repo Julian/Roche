@@ -22,8 +22,8 @@ pub use models::{
     ActiveStartedEntry, BatchCollectionInput, CatalogBatchInput, CatalogBatchResult, CatalogEntry,
     CollectionGeneratorState, CollectionSummary, ComparedMemberStub, ComparisonRecord,
     ConsumptionLogView, DiaryKindFilter, DiaryQuery, EntryDetailView, EntryIdentifier,
-    LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, UpdateEntryInput, UpsertEntryInput,
-    WantQueueSort, WantSearchMatch,
+    EntryReaderMeta, LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, UpdateEntryInput,
+    UpsertEntryInput, WantQueueSort, WantSearchMatch,
 };
 #[cfg(test)]
 pub use models::{

@@ -4,7 +4,7 @@ mod boards;
 mod catalog;
 pub mod enrich;
 mod error;
-mod feeds;
+pub mod feeds;
 mod items;
 mod media;
 mod refresh;
@@ -29,7 +29,6 @@ use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
 
 pub use self::{
-    audio_queue::AudioQueueResponse,
     auth::{MIN_TOKEN_BYTES, WEB_SESSION_MAX_AGE_SECS},
     boards::{
         BoardDismissOutcome, BoardItemsPage, BoardPromoteResult, BoardReaderCache, BoardReaderView,
@@ -40,7 +39,7 @@ pub use self::{
         EpScoreCache, QuickLogInput, QuickLogOutcome, RankedCollectionFilter, RankedCollectionView,
         RankedEntryRow, ResolveAddListEntryOutcome, SongDedupGroupOutcome, SongDedupMemberSummary,
         SongDedupProgress, SongDeduplicationOptions, SongDeduplicationReport, SongMatchReason,
-        WantQueueSort,
+        UpdateEntryPatch, WantQueueSort,
     },
     error::AppError,
     feeds::{

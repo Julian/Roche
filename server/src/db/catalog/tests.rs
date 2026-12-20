@@ -1167,7 +1167,7 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
         .update_consumption_log(
             &log.id,
             Some(ConsumptionStatus::Consumed),
-            Some(Some("Masterpiece sci-fi")),
+            crate::util::Patch::Set("Masterpiece sci-fi"),
             None,
         )
         .await
@@ -1308,8 +1308,10 @@ async fn test_update_entry_edits_metadata_harmonizes_dates_identifiers_and_prote
             &crate::db::UpdateEntryInput {
                 title: Some("Integer multiplication in time O(n log n)".to_owned()),
                 creators: Some(vec!["David Harvey".to_owned(), "Joris van der Hoeven".to_owned()]),
-                published_at: Some(Some(pub_dt)),
-                summary: Some(Some("Fast integer multiplication algorithm.".to_owned())),
+                published_at: crate::util::Patch::Set(pub_dt),
+                summary: crate::util::Patch::Set(
+                    "Fast integer multiplication algorithm.".to_owned(),
+                ),
                 identifier_updates: vec![
                     (
                         "doi".to_owned(),
@@ -1340,7 +1342,7 @@ async fn test_update_entry_edits_metadata_harmonizes_dates_identifiers_and_prote
         .update_entry(
             &paper.id,
             &crate::db::UpdateEntryInput {
-                release_year: Some(Some(2021)),
+                release_year: crate::util::Patch::Set(2021),
                 ..crate::db::UpdateEntryInput::default()
             },
         )
@@ -1356,7 +1358,7 @@ async fn test_update_entry_edits_metadata_harmonizes_dates_identifiers_and_prote
             &crate::db::UpdateEntryInput {
                 kind: Some(EntryKind::Article),
                 creators: Some(Vec::new()),
-                summary: Some(None),
+                summary: crate::util::Patch::Clear,
                 identifier_updates: vec![("doi".to_owned(), None)],
                 ..crate::db::UpdateEntryInput::default()
             },

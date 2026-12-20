@@ -278,8 +278,7 @@ pub async fn load_artist_id_by_lower_name(
             alias_pairs.push((raw_key, clean_key));
         }
     }
-    let mut map =
-        service.db().catalog().find_artist_ids_by_names(&lookup).await.unwrap_or_default();
+    let mut map = service.catalog().find_artist_ids_by_names(&lookup).await.unwrap_or_default();
     for (raw_key, clean_key) in alias_pairs {
         if !map.contains_key(&clean_key)
             && let Some(id) = map.get(&raw_key).cloned()

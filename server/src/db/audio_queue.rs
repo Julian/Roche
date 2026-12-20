@@ -681,7 +681,7 @@ mod tests {
         // Duration totals: ep2=1200 (rem 1200), ep3=None (0), ep1=600 (rem 300), ep4=1800 (rem 1800)
         let mut q_with_rich_title = q;
         q_with_rich_title[0].title = "Ep 2 in <i>Nature</i> &amp; H<sub>2</sub>O".to_owned();
-        let resp = crate::service::AudioQueueResponse::from_items(q_with_rich_title, false);
+        let resp = crate::api::views::AudioQueueResponse::from_items(q_with_rich_title, false);
         assert_eq!(resp.total_count, 4);
         assert_eq!(resp.total_duration_secs, 3600);
         assert_eq!(resp.remaining_duration_secs, 3300);
@@ -901,7 +901,12 @@ mod tests {
             "Started log should keep episode queued"
         );
         db.catalog()
-            .update_consumption_log(&started_log.id, Some(ConsumptionStatus::Consumed), None, None)
+            .update_consumption_log(
+                &started_log.id,
+                Some(ConsumptionStatus::Consumed),
+                crate::util::Patch::Unchanged,
+                None,
+            )
             .await
             .unwrap();
         let ep1_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, ep1);
