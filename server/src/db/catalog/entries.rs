@@ -589,17 +589,20 @@ impl CatalogRepo<'_> {
         };
 
         let target_url = match &input.url {
-            Some(opt) => match opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(u) => {
-                    validate_editable_entry_url(u)?;
-                    Some(u.to_owned())
+            crate::util::Patch::Set(raw_url) => {
+                let trimmed = raw_url.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    validate_editable_entry_url(trimmed)?;
+                    Some(trimmed.to_owned())
                 }
-                None => None,
-            },
-            None => raw.url.clone(),
+            }
+            crate::util::Patch::Clear => None,
+            crate::util::Patch::Unchanged => raw.url.clone(),
         };
 
-        if let Some(Some(yr)) = input.release_year
+        if let crate::util::Patch::Set(yr) = input.release_year
             && !(1000..=2100).contains(&yr)
         {
             return Err(DbError::InvalidInput(
@@ -615,21 +618,26 @@ impl CatalogRepo<'_> {
         );
 
         let target_summary = match &input.summary {
-            Some(opt) => {
-                opt.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
+            crate::util::Patch::Set(s) => {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
             }
-            None => raw.summary.clone(),
+            crate::util::Patch::Clear => None,
+            crate::util::Patch::Unchanged => raw.summary.clone(),
         };
 
         let target_thumb = match &input.thumbnail_url {
-            Some(opt) => match opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(u) => {
-                    validate_http_url(u, "Thumbnail URL")?;
-                    Some(u.to_owned())
+            crate::util::Patch::Set(raw_thumb) => {
+                let trimmed = raw_thumb.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    validate_http_url(trimmed, "Thumbnail URL")?;
+                    Some(trimmed.to_owned())
                 }
-                None => None,
-            },
-            None => raw.thumbnail_url.clone(),
+            }
+            crate::util::Patch::Clear => None,
+            crate::util::Patch::Unchanged => raw.thumbnail_url.clone(),
         };
 
         // Validate and deduplicate identifier updates before mutating anything
@@ -711,7 +719,7 @@ impl CatalogRepo<'_> {
         }
 
         // Check URL ownership conflict only when URL is explicitly being changed
-        if input.url.is_some()
+        if !input.url.is_unchanged()
             && target_url != raw.url
             && let Some(ref new_u) = target_url
         {
@@ -776,7 +784,7 @@ impl CatalogRepo<'_> {
         .await?;
 
         // Sync URL identifier when URL was explicitly patched
-        if input.url.is_some() && target_url != raw.url {
+        if !input.url.is_unchanged() && target_url != raw.url {
             if let Some(ref old_url) = raw.url {
                 let old_norm = normalize_identifier_value(raw.kind, "url", old_url);
                 if !old_norm.is_empty() {
@@ -1756,16 +1764,16 @@ fn validate_editable_entry_url(raw: &str) -> DbResult<()> {
     validate_http_url(raw, "Entry URL")
 }
 
-#[allow(clippy::option_option)]
 fn harmonize_updated_publication_dates(
     existing_published_at: Option<DateTime<Utc>>,
     existing_release_year: Option<i32>,
-    patch_published_at: Option<Option<DateTime<Utc>>>,
-    patch_release_year: Option<Option<i32>>,
+    patch_published_at: crate::util::Patch<DateTime<Utc>>,
+    patch_release_year: crate::util::Patch<i32>,
 ) -> (Option<DateTime<Utc>>, Option<i32>) {
+    use crate::util::Patch;
     match patch_published_at {
-        Some(Some(dt)) => match patch_release_year {
-            Some(Some(yr)) if yr != dt.year() => {
+        Patch::Set(dt) => match patch_release_year {
+            Patch::Set(yr) if yr != dt.year() => {
                 let same_date_as_existing =
                     existing_published_at.is_some_and(|ex| ex.date_naive() == dt.date_naive());
                 let year_changed = existing_release_year != Some(yr);
@@ -1777,20 +1785,17 @@ fn harmonize_updated_publication_dates(
                     (Some(dt), Some(dt.year()))
                 }
             }
-            Some(Some(yr)) => (Some(dt), Some(yr)),
-            _ => (Some(dt), Some(dt.year())),
+            Patch::Set(yr) => (Some(dt), Some(yr)),
+            Patch::Clear | Patch::Unchanged => (Some(dt), Some(dt.year())),
         },
-        Some(None) => {
-            let year = patch_release_year.unwrap_or(existing_release_year);
-            (None, year)
-        }
-        None => match patch_release_year {
-            Some(Some(yr)) => {
+        Patch::Clear => (None, patch_release_year.apply_or(existing_release_year)),
+        Patch::Unchanged => match patch_release_year {
+            Patch::Set(yr) => {
                 let pub_at = existing_published_at.filter(|dt| dt.year() == yr);
                 (pub_at, Some(yr))
             }
-            Some(None) => (None, None),
-            None => (existing_published_at, existing_release_year),
+            Patch::Clear => (None, None),
+            Patch::Unchanged => (existing_published_at, existing_release_year),
         },
     }
 }

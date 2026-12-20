@@ -14,7 +14,7 @@ use crate::{
     db::Media,
     domain::{ItemStatus, ProgressSource, ReadAtPatch},
     service::{ItemDetail, RocheService},
-    util::clock::now_utc,
+    util::{Patch, clock::now_utc},
 };
 
 #[derive(Debug, Deserialize)]
@@ -59,10 +59,9 @@ pub(super) struct UpdateItemRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     progress_source: Option<ProgressSource>,
-    #[allow(clippy::option_option)]
-    #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
+    #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable, as = "Option<DateTime<Utc>>"))]
-    read_at: Option<Option<DateTime<Utc>>>,
+    read_at: Patch<DateTime<Utc>>,
     #[cfg_attr(test, ts(optional = nullable))]
     is_read: Option<bool>,
 }
@@ -114,9 +113,9 @@ pub(super) async fn items_update(
     ProblemJson(req): ProblemJson<UpdateItemRequest>,
 ) -> Result<Json<ItemDetail>, ApiError> {
     let resolved_read_at = match req.read_at {
-        Some(Some(ts)) => ReadAtPatch::MarkRead(ts),
-        Some(None) => ReadAtPatch::MarkUnread,
-        None => match req.is_read {
+        Patch::Set(ts) => ReadAtPatch::MarkRead(ts),
+        Patch::Clear => ReadAtPatch::MarkUnread,
+        Patch::Unchanged => match req.is_read {
             Some(true) => ReadAtPatch::MarkRead(now_utc()),
             Some(false) => ReadAtPatch::MarkUnread,
             None => ReadAtPatch::Unchanged,

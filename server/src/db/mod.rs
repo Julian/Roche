@@ -5,6 +5,7 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
 
+mod antennapod;
 mod audio_queue;
 mod auth;
 mod boards;
@@ -30,6 +31,7 @@ pub use crate::domain::{
     EntryTriageState, FeedType, HexColor, IN_PROGRESS_MIN_PROGRESS, InboxState, ItemSortField,
     ItemStatus, ItemStatusFilter, MediaType, READER_AUTO_READ_THRESHOLD, ReadAtPatch, SortOrder,
 };
+pub use antennapod::{PreparedAntennaPodImport, apply_antennapod_import};
 pub use audio_queue::AudioQueueRepo;
 #[cfg(test)]
 pub use audio_queue::MAX_AUDIO_QUEUE_REORDER_IDS;
@@ -47,7 +49,7 @@ pub use catalog::{
     ActiveStartedEntry, BatchCollectionInput, CatalogBatchInput, CatalogBatchResult, CatalogEntry,
     CatalogRepo, CollectionGeneratorState, CollectionSummary, ComparedMemberStub, ComparisonRecord,
     ConsumptionLogView, DiaryKindFilter, DiaryQuery, EntryDetailView, EntryIdentifier,
-    LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, SongDedupApplyPlan,
+    EntryReaderMeta, LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, SongDedupApplyPlan,
     SongDedupIdentifierOp, SongDedupMergeOp, SongDedupMetadataOp, SongDedupSnapshot,
     UpdateEntryInput, UpsertEntryInput, WantQueueSort, WantSearchMatch,
     normalize_identifier_scheme, normalize_identifier_value, strip_album_edition_suffix,

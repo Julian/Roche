@@ -26,7 +26,7 @@ use super::{
     catalog::{
         AddCollectionEntryRequest, CreateCollectionRequest, GeneratorAdvanceRequest,
         GeneratorAdvanceResponse, GeneratorUpdateRequest, LogConsumptionRequest, MergeEntryRequest,
-        UpdateDiaryLogRequest, UpdateEntryRequest, UpsertEntryResponse,
+        UpdateDiaryLogRequest, UpsertEntryResponse,
     },
     feeds::{BackfillFeedRequest, CreateFeedRequest, FeedsListResponse, OpmlImportResponse},
     items::{
@@ -39,15 +39,15 @@ use super::{
         TvPairResponse,
     },
     views::{
-        BoardDismissViewRequest, BoardDismissViewResponse, BoardPromoteViewResponse,
-        BoardReaderRichPayload, BoardUndismissViewRequest, BoardUndismissViewResponse,
-        DiaryPagePayload, EntryDetailRichPayload, EntryLogRequest, EntryLogResponse,
-        EntryParentListLink, EntryQueueToggleRequest, FetchFullContentRequest, FinishItemRequest,
-        FinishItemResponse, HomePayload, InboxPagePayload, ItemReaderPayload, ListDetailPayload,
-        ListsOverviewPayload, PdfMode, QueuesPayload, QuickLogApiResponse, RankSessionPayload,
-        RankSubmitRequest, RankSubmitResponse, ReaderDiscussionLink, RefreshAllResponse,
-        ResolveAddListEntryRequest, ResolveAddListEntryResponse, RichSearchPayload,
-        UnfinishItemRequest, WantCompleteRequest, WantCompleteResponse,
+        AudioQueueResponse, BoardDismissViewRequest, BoardDismissViewResponse,
+        BoardPromoteViewResponse, BoardReaderRichPayload, BoardUndismissViewRequest,
+        BoardUndismissViewResponse, DiaryPagePayload, EntryDetailRichPayload, EntryLogRequest,
+        EntryLogResponse, EntryParentListLink, EntryQueueToggleRequest, FetchFullContentRequest,
+        FinishItemRequest, FinishItemResponse, HomePayload, InboxPagePayload, ItemReaderPayload,
+        ListDetailPayload, ListsOverviewPayload, PdfMode, QueuesPayload, QuickLogApiResponse,
+        RankSessionPayload, RankSubmitRequest, RankSubmitResponse, ReaderDiscussionLink,
+        RefreshAllResponse, ResolveAddListEntryRequest, ResolveAddListEntryResponse,
+        RichSearchPayload, UnfinishItemRequest, WantCompleteRequest, WantCompleteResponse,
         links::{WebExternalLink, WebLinkIcon},
     },
 };
@@ -59,11 +59,11 @@ use crate::{
         UpsertEntryInput, WantSearchMatch,
     },
     service::{
-        AudioQueueResponse, BoardDismissOutcome, BoardPromoteResult, BoardReaderFallbackReason,
-        BoardReaderView, CreateBoardInput, EntryListAppearance, EntryQueueToggleOutcome,
-        FeedBackfillResult, InProgressRow, ItemDetail, QuickLogInput, RankedCollectionView,
-        RankedEntryRow, SyncStatus, TvControlAction, TvControlResult, TvDeviceStatus, TvPlayResult,
-        TvQueueResult, UpdateFeedInput, WorkspaceSearchResults,
+        BoardDismissOutcome, BoardPromoteResult, BoardReaderFallbackReason, BoardReaderView,
+        CreateBoardInput, EntryListAppearance, EntryQueueToggleOutcome, FeedBackfillResult,
+        InProgressRow, ItemDetail, QuickLogInput, RankedCollectionView, RankedEntryRow, SyncStatus,
+        TvControlAction, TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult,
+        UpdateEntryPatch, UpdateFeedInput, WorkspaceSearchResults,
         enrich::{AlbumTrack, DiscographyAlbum},
         smarttube::{TvPlaybackState, TvPlaybackStatus},
     },
@@ -177,7 +177,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<CatalogEntry>(&cfg, &mut bundle);
     push_decl::<UpsertEntryInput>(&cfg, &mut bundle);
     push_decl::<UpsertEntryResponse>(&cfg, &mut bundle);
-    push_decl::<UpdateEntryRequest>(&cfg, &mut bundle);
+    push_decl::<UpdateEntryPatch>(&cfg, &mut bundle);
     push_decl::<ConsumptionLogRow>(&cfg, &mut bundle);
     push_decl::<ConsumptionLogView>(&cfg, &mut bundle);
     push_decl::<ComparisonRecord>(&cfg, &mut bundle);

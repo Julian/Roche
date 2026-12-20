@@ -361,7 +361,7 @@ pub(in crate::api) async fn rank_session_submit(
     }
 
     let (effective_want, scope_col_id) = if req.want {
-        let col = service.db().catalog().get_or_create_want_collection(&slug).await?;
+        let col = service.catalog().get_or_create_want_collection(&slug).await?;
         (true, Some(col.id))
     } else {
         service.catalog().resolve_ranking_scope(&slug, false).await?

@@ -6,7 +6,7 @@ mod song_dedup;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use roche_core::identity::WANT_TO_READ_SLUG;
@@ -27,10 +27,12 @@ pub use self::{
 use super::{AppError, RocheService};
 use crate::{
     db::{
-        CatalogEntry, CatalogRepo, CollectionSummary, ComparisonRecord, ConsumptionLogView, Db,
+        CatalogEntry, CatalogRepo, CollectionGeneratorState, CollectionSummary, ComparisonRecord,
+        ConsumptionLogView, Db, DiaryQuery, EntryDetailView, EntryReaderMeta, UpdateEntryInput,
         UpsertEntryInput,
     },
     domain::{CollectionRole, ConsumptionStatus, EntryKind},
+    util::Patch,
 };
 
 /// Result of resolving or creating an entry and adding it to a collection.
@@ -72,6 +74,51 @@ pub struct QuickLogInput {
     #[serde(default)]
     #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub rank_after: bool,
+}
+
+/// Tri-state JSON PATCH payload for editing an existing non-collection catalog entry,
+/// supporting human-friendly `published_date` parsing and per-scheme identifier patches.
+#[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UpdateEntryRequest"))]
+pub struct UpdateEntryPatch {
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub kind: Option<EntryKind>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub title: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub creators: Option<Vec<String>>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
+    pub url: Patch<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<DateTime<Utc>>"))]
+    pub published_at: Patch<DateTime<Utc>>,
+    /// Optional human-friendly date string (e.g. `"2026-10-20"`, `"2026-10"`, `"2026"`) when callers
+    /// prefer date strings over RFC3339 `published_at`.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
+    pub published_date: Patch<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<i32>"))]
+    pub release_year: Patch<i32>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
+    pub summary: Patch<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
+    pub thumbnail_url: Patch<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
+    pub doi: Patch<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
+    pub isbn: Patch<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
+    pub arxiv_id: Patch<String>,
 }
 
 /// Outcome of the Quick Log / Quick Want workflow.
@@ -118,11 +165,261 @@ impl<'a> CatalogService<'a> {
         }
     }
 
-    /// Direct handle to the underlying [`CatalogRepo`] for straightforward DB reads and writes
-    /// that require no EP ranking or multi-step workflow orchestration.
+    /// Direct handle to the underlying [`CatalogRepo`] for unit tests.
+    #[cfg(test)]
     #[must_use]
     pub const fn repo(&self) -> CatalogRepo<'a> {
         self.repo
+    }
+
+    pub async fn create_manual_collection(
+        &self,
+        title: &str,
+        slug: Option<&str>,
+        role: CollectionRole,
+        summary: Option<&str>,
+        color: Option<&str>,
+    ) -> Result<CollectionSummary, AppError> {
+        Ok(self.repo.create_manual_collection(title, slug, role, summary, color).await?)
+    }
+
+    pub async fn add_collection_entry(
+        &self,
+        slug_or_id: &str,
+        entry_id: &str,
+        position: Option<f64>,
+    ) -> Result<(), AppError> {
+        Ok(self.repo.add_collection_entry(slug_or_id, entry_id, position).await?)
+    }
+
+    pub async fn remove_collection_entry(
+        &self,
+        slug_or_id: &str,
+        entry_id: &str,
+    ) -> Result<bool, AppError> {
+        Ok(self.repo.remove_collection_entry(slug_or_id, entry_id).await?)
+    }
+
+    pub async fn upsert_entry(&self, input: &UpsertEntryInput) -> Result<CatalogEntry, AppError> {
+        Ok(self.repo.upsert_entry(input).await?)
+    }
+
+    /// Parses human-friendly `published_date` strings and per-scheme identifier patches (`doi`,
+    /// `isbn`, `arxiv_id`) before delegating to [`CatalogRepo::update_entry`].
+    pub async fn update_entry_patch(
+        &self,
+        id: &str,
+        patch: UpdateEntryPatch,
+    ) -> Result<EntryDetailView, AppError> {
+        let mut published_at = patch.published_at;
+        let mut release_year = patch.release_year;
+        if published_at.is_unchanged() {
+            match patch.published_date {
+                Patch::Unchanged => {}
+                Patch::Clear => {
+                    published_at = Patch::Clear;
+                }
+                Patch::Set(raw_date) => {
+                    let trimmed = raw_date.trim();
+                    if trimmed.is_empty() {
+                        published_at = Patch::Clear;
+                    } else {
+                        let parsed = roche_core::document_meta::parse_publication_date_str(trimmed)
+                            .ok_or_else(|| {
+                                AppError::bad_request(format!(
+                                    "Invalid publication date '{trimmed}'"
+                                ))
+                            })?;
+                        published_at = parsed.published_at.map_or(Patch::Clear, Patch::Set);
+                        if release_year.is_unchanged()
+                            && let Some(yr) = parsed.release_year
+                        {
+                            release_year = Patch::Set(yr);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut identifier_updates = Vec::new();
+        for (scheme, field) in [("doi", patch.doi), ("isbn", patch.isbn), ("arxiv", patch.arxiv_id)]
+        {
+            match field {
+                Patch::Unchanged => {}
+                Patch::Clear => identifier_updates.push((scheme.to_owned(), None)),
+                Patch::Set(val) => identifier_updates.push((scheme.to_owned(), Some(val))),
+            }
+        }
+
+        let input = UpdateEntryInput {
+            kind: patch.kind,
+            title: patch.title,
+            creators: patch.creators,
+            url: patch.url,
+            published_at,
+            release_year,
+            summary: patch.summary,
+            thumbnail_url: patch.thumbnail_url,
+            identifier_updates,
+        };
+        Ok(self.repo.update_entry(id, &input).await?)
+    }
+
+    pub async fn get_entry_detail(&self, id: &str) -> Result<Option<EntryDetailView>, AppError> {
+        Ok(self.repo.get_entry_detail(id).await?)
+    }
+
+    pub async fn get_entry_reader_meta(
+        &self,
+        id: &str,
+    ) -> Result<Option<EntryReaderMeta>, AppError> {
+        Ok(self.repo.get_entry_reader_meta(id).await?)
+    }
+
+    pub async fn resolve_entry(
+        &self,
+        query: &str,
+        kind: Option<EntryKind>,
+        creator_hint: Option<&str>,
+    ) -> Result<CatalogEntry, AppError> {
+        Ok(self.repo.resolve_entry(query, kind, creator_hint).await?)
+    }
+
+    pub async fn list_collections(
+        &self,
+        include_want: bool,
+        include_tags: bool,
+    ) -> Result<Vec<CollectionSummary>, AppError> {
+        Ok(self.repo.list_collections(include_want, include_tags).await?)
+    }
+
+    pub async fn get_or_create_want_collection(
+        &self,
+        slug: &str,
+    ) -> Result<CollectionSummary, AppError> {
+        Ok(self.repo.get_or_create_want_collection(slug).await?)
+    }
+
+    pub async fn unwant_entry(
+        &self,
+        queue: &str,
+        entry_id_or_query: &str,
+    ) -> Result<CatalogEntry, AppError> {
+        Ok(self.repo.unwant_entry(queue, entry_id_or_query).await?)
+    }
+
+    pub async fn want_entry_ids_in(
+        &self,
+        entry_ids: &[String],
+    ) -> Result<HashSet<String>, AppError> {
+        Ok(self.repo.want_entry_ids_in(entry_ids).await?)
+    }
+
+    pub async fn search_entries(
+        &self,
+        query: Option<&str>,
+        kind: Option<EntryKind>,
+        limit: usize,
+    ) -> Result<Vec<CatalogEntry>, AppError> {
+        Ok(self.repo.search_entries(query, kind, limit).await?)
+    }
+
+    pub async fn load_collection_preview_thumbnails(
+        &self,
+        collections: &[CollectionSummary],
+        per_collection_limit: usize,
+    ) -> Result<HashMap<String, Vec<(String, String)>>, AppError> {
+        Ok(self.repo.load_collection_preview_thumbnails(collections, per_collection_limit).await?)
+    }
+
+    pub async fn find_artist_ids_by_names(
+        &self,
+        names: &[String],
+    ) -> Result<HashMap<String, String>, AppError> {
+        Ok(self.repo.find_artist_ids_by_names(names).await?)
+    }
+
+    pub async fn list_diary(&self, query: DiaryQuery) -> Result<Vec<ConsumptionLogView>, AppError> {
+        Ok(self.repo.list_diary(query).await?)
+    }
+
+    pub async fn list_diary_year_counts(
+        &self,
+        query: DiaryQuery,
+    ) -> Result<Vec<(i32, i64)>, AppError> {
+        Ok(self.repo.list_diary_year_counts(query).await?)
+    }
+
+    pub async fn list_diary_kind_summary(
+        &self,
+        query: DiaryQuery,
+    ) -> Result<(Vec<(EntryKind, usize)>, bool), AppError> {
+        Ok(self.repo.list_diary_kind_summary(query).await?)
+    }
+
+    pub async fn diary_month_counts_for_year(
+        &self,
+        year: i32,
+        query: DiaryQuery,
+    ) -> Result<Vec<(u32, usize)>, AppError> {
+        Ok(self.repo.diary_month_counts_for_year(year, query).await?)
+    }
+
+    pub async fn update_consumption_log(
+        &self,
+        log_id: &str,
+        status: Option<ConsumptionStatus>,
+        notes: Patch<&str>,
+        ts: Option<DateTime<Utc>>,
+    ) -> Result<ConsumptionLogView, AppError> {
+        Ok(self.repo.update_consumption_log(log_id, status, notes, ts).await?)
+    }
+
+    pub async fn delete_consumption_log(&self, log_id: &str) -> Result<bool, AppError> {
+        Ok(self.repo.delete_consumption_log(log_id).await?)
+    }
+
+    pub async fn list_collection_generators(
+        &self,
+        enabled_only: bool,
+    ) -> Result<Vec<CollectionGeneratorState>, AppError> {
+        Ok(self.repo.list_collection_generators(enabled_only).await?)
+    }
+
+    pub async fn get_collection_generator(
+        &self,
+        slug_or_id: &str,
+    ) -> Result<CollectionGeneratorState, AppError> {
+        Ok(self.repo.get_collection_generator(slug_or_id).await?)
+    }
+
+    pub async fn update_collection_generator(
+        &self,
+        slug_or_id: &str,
+        enabled: Option<bool>,
+        current_entry_id: Option<&str>,
+        drawn_at: Option<DateTime<Utc>>,
+    ) -> Result<CollectionGeneratorState, AppError> {
+        Ok(self
+            .repo
+            .update_collection_generator(slug_or_id, enabled, current_entry_id, drawn_at)
+            .await?)
+    }
+
+    pub async fn finish_active_generator_entry(
+        &self,
+        slug_or_id: &str,
+        notes: Option<&str>,
+    ) -> Result<(CatalogEntry, CollectionGeneratorState), AppError> {
+        Ok(self.repo.finish_active_generator_entry(slug_or_id, notes).await?)
+    }
+
+    pub async fn abandon_active_generator_entry(
+        &self,
+        slug_or_id: &str,
+        notes: Option<&str>,
+    ) -> Result<(CatalogEntry, CollectionGeneratorState), AppError> {
+        Ok(self.repo.abandon_active_generator_entry(slug_or_id, notes).await?)
     }
 
     fn warm_ep_cache_if_managed(&self) {

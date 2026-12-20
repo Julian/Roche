@@ -5146,7 +5146,10 @@ async fn test_all_local_repo_writes_stamp_valid_causal_hlcs_and_single_insert_me
         .log_consumption(&a.id, ConsumptionStatus::Consumed, Some("Great"), None)
         .await
         .unwrap();
-    db.catalog().update_consumption_log(&log.id, None, Some(Some("Updated")), None).await.unwrap();
+    db.catalog()
+        .update_consumption_log(&log.id, None, crate::util::Patch::Set("Updated"), None)
+        .await
+        .unwrap();
     let comp = db
         .catalog()
         .append_comparison(None, &[vec![a.id.clone()], vec![b.id.clone()]], None)
@@ -6613,8 +6616,8 @@ async fn test_peer_sync_equal_edited_hlc_thumbnail_preservation_and_date_harmoni
         .update_entry(
             &paper.id,
             &UpdateEntryInput {
-                published_at: Some(Some(d1)),
-                release_year: Some(Some(2024)), // stale pre-filled year while date changed
+                published_at: crate::util::Patch::Set(d1),
+                release_year: crate::util::Patch::Set(2024), // stale pre-filled year while date changed
                 ..UpdateEntryInput::default()
             },
         )
@@ -6633,8 +6636,8 @@ async fn test_peer_sync_equal_edited_hlc_thumbnail_preservation_and_date_harmoni
         .update_entry(
             &paper.id,
             &UpdateEntryInput {
-                published_at: Some(Some(d1)),
-                release_year: Some(Some(2021)),
+                published_at: crate::util::Patch::Set(d1),
+                release_year: crate::util::Patch::Set(2021),
                 ..UpdateEntryInput::default()
             },
         )

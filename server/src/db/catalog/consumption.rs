@@ -1099,12 +1099,11 @@ impl CatalogRepo<'_> {
 
     /// Updates an existing diary log's status, notes, and/or timestamp in a single transaction,
     /// recording an update activity event so `PeerSync` propagates the edit via LWW HLC.
-    #[allow(clippy::option_option)]
     pub async fn update_consumption_log(
         &self,
         log_id: &str,
         status: Option<ConsumptionStatus>,
-        notes: Option<Option<&str>>,
+        notes: crate::util::Patch<&str>,
         ts: Option<DateTime<Utc>>,
     ) -> DbResult<ConsumptionLogView> {
         let now = crate::util::clock::now_utc();
@@ -1121,12 +1120,12 @@ impl CatalogRepo<'_> {
         };
         let next_status = status.unwrap_or(row.status);
         let next_notes = match notes {
-            Some(Some(raw)) => {
+            crate::util::Patch::Set(raw) => {
                 let trimmed = raw.trim();
                 (!trimmed.is_empty()).then(|| trimmed.to_owned())
             }
-            Some(None) => None,
-            None => row.notes,
+            crate::util::Patch::Clear => None,
+            crate::util::Patch::Unchanged => row.notes,
         };
         let next_ts = ts.unwrap_or(row.ts);
         let log_hlc = tx.next_hlc().await?;

@@ -74,12 +74,11 @@ pub(in crate::api) async fn diary_page_get(
         .unwrap_or(DiaryKindFilter::DefaultNonSong);
 
     let catalog = service.catalog();
-    let repo = catalog.repo();
     let base_query =
         DiaryQuery { year: q.year, status: status_filter, kind_filter, ..DiaryQuery::default() };
     let (sql_year_counts_res, kind_summary_res) = tokio::join!(
-        repo.list_diary_year_counts(base_query),
-        repo.list_diary_kind_summary(base_query),
+        catalog.list_diary_year_counts(base_query),
+        catalog.list_diary_kind_summary(base_query),
     );
     let sql_year_counts = sql_year_counts_res?;
     let (non_song_kind_counts, has_songs) = kind_summary_res?;
@@ -99,11 +98,12 @@ pub(in crate::api) async fn diary_page_get(
     let offset = (page_num - 1) * DIARY_PAGE_SIZE;
 
     let mut entries =
-        repo.list_diary(DiaryQuery { limit: DIARY_PAGE_SIZE, offset, ..base_query }).await?;
+        catalog.list_diary(DiaryQuery { limit: DIARY_PAGE_SIZE, offset, ..base_query }).await?;
 
     let cadence_year = q.year.or_else(|| year_counts_map.keys().next_back().copied());
     let cadence_months: Vec<(String, usize)> = if let Some(target_yr) = cadence_year {
-        repo.diary_month_counts_for_year(target_yr, base_query)
+        catalog
+            .diary_month_counts_for_year(target_yr, base_query)
             .await?
             .into_iter()
             .rev()
@@ -175,9 +175,8 @@ pub(in crate::api) async fn queues_get(
 ) -> Result<Json<QueuesPayload>, ApiError> {
     let sort = WantQueueSort::parse_optional(q.sort.as_deref());
     let catalog = service.catalog();
-    let repo = catalog.repo();
     let (collections_res, in_progress_res) =
-        tokio::join!(repo.list_collections(true, false), service.list_in_progress(Some(100)));
+        tokio::join!(catalog.list_collections(true, false), service.list_in_progress(Some(100)));
     let collections = collections_res?;
     let mut in_progress = in_progress_res?;
     let mut want_cols: Vec<CollectionSummary> = collections
@@ -190,7 +189,7 @@ pub(in crate::api) async fn queues_get(
         in_progress.iter().map(|row| row.entry_id().to_owned()).collect();
     let (queues_res, in_progress_in_want_res) = tokio::join!(
         catalog.load_want_queues_overview(&want_cols, LIST_PAGE_SIZE, sort),
-        repo.want_entry_ids_in(&in_progress_ids),
+        catalog.want_entry_ids_in(&in_progress_ids),
     );
     let (mut queues, mut total_items) = queues_res?;
     let in_progress_in_want = in_progress_in_want_res?;
