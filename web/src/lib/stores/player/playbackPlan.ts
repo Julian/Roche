@@ -1,3 +1,4 @@
+import { READER_AUTO_READ_THRESHOLD } from '../../api/types';
 import {
   clampTrimSeconds,
   isInsideSkipEndingZone,
@@ -76,7 +77,8 @@ export function planTrackStart(opts: {
     };
   }
 
-  const resumableFrac = progress && progress >= 0.01 && progress < 0.98 ? progress : null;
+  const resumableFrac =
+    progress && progress >= 0.01 && progress < READER_AUTO_READ_THRESHOLD ? progress : null;
   const startSec = estDuration > 0 && resumableFrac !== null ? resumableFrac * estDuration : 0;
   return {
     startSec,

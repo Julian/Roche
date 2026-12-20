@@ -1,5 +1,5 @@
 import { endpoints } from '../api/endpoints';
-import type { Item } from '../api/types';
+import { READER_AUTO_READ_THRESHOLD, type Item } from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
 import { clampExcerpt } from '../utils/format';
 import {
@@ -923,7 +923,7 @@ class AudioPlayerStore {
     }
 
     const frac = Math.max(0, Math.min(1, ct / dur));
-    if (frac >= 0.98 && this.#autoFinishSentFor !== this.track.itemId) {
+    if (frac >= READER_AUTO_READ_THRESHOLD && this.#autoFinishSentFor !== this.track.itemId) {
       this.markFinishedFromAudio(this.track.itemId);
     } else if (this.#progress.reportPeriodic(this.track.itemId, frac, false)) {
       persistTrack(this.track);

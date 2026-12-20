@@ -1,11 +1,14 @@
 import { hasOpenAutoPopover } from './popover';
 
-const EDITABLE_SELECTOR = 'input, textarea, select, dialog[open], [contenteditable="true"]';
+const INPUT_EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable="true"]';
+const EDITABLE_SELECTOR = `${INPUT_EDITABLE_SELECTOR}, dialog[open]`;
 const INTERACTIVE_ENTER_SELECTOR = 'a, button, summary';
 
-function isEditableTarget(target: EventTarget | null): boolean {
+function isEditableTarget(target: EventTarget | null, allowInsideDialog = false): boolean {
   if (!target || typeof (target as Element).closest !== 'function') return false;
-  return Boolean((target as Element).closest(EDITABLE_SELECTOR));
+  return Boolean(
+    (target as Element).closest(allowInsideDialog ? INPUT_EDITABLE_SELECTOR : EDITABLE_SELECTOR),
+  );
 }
 
 export function isInteractiveEnterTarget(target: EventTarget | null): boolean {
@@ -16,8 +19,9 @@ export function isInteractiveEnterTarget(target: EventTarget | null): boolean {
 export function shouldIgnoreGlobalShortcut(
   e: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'target'>,
   modalOpen: boolean,
+  opts?: { allowInsideDialog?: boolean },
 ): boolean {
   if (modalOpen || hasOpenAutoPopover()) return true;
   if (e.metaKey || e.ctrlKey || e.altKey) return true;
-  return isEditableTarget(e.target);
+  return isEditableTarget(e.target, opts?.allowInsideDialog);
 }

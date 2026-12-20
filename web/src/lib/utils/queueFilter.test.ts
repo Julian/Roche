@@ -139,9 +139,16 @@ describe('sortQueueRows', () => {
     expect(tied.map((r) => r.entry.id)).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
   });
 
-  it('sorts by priority rank ascending', () => {
-    const sorted = sortQueueRows(rows, 'priority');
-    expect(sorted.map((r) => r.entry.id)).toEqual(['b', 'a', 'c']);
+  it('sorts by priority score mean descending with ASCII title + id tie-break, ignoring stale display rank', () => {
+    // Deliberately assign inverted display ranks (as happens after loading with added_desc)
+    const priorityRows = [
+      makeRow('low', { rank: 1, mean: -0.5, entry: { title: 'Aardvark' } }),
+      makeRow('tie_b', { rank: 2, mean: 0.0, entry: { title: 'Beta' } }),
+      makeRow('tie_a', { rank: 3, mean: 1e-6, entry: { title: 'alpha' } }),
+      makeRow('high', { rank: 4, mean: 1.25, entry: { title: 'Zebra' } }),
+    ];
+    const sorted = sortQueueRows(priorityRows, 'priority');
+    expect(sorted.map((r) => r.entry.id)).toEqual(['high', 'tie_a', 'tie_b', 'low']);
   });
 
   it('sorts by published_desc matching server release_year, published_at, added_at, and id parity', () => {
@@ -194,20 +201,26 @@ describe('sortQueueRows', () => {
     ]);
   });
 
-  it('sorts by title A-Z case-insensitively and prefers server titlePlain when present', () => {
+  it('sorts by title A-Z with Rust ASCII-lowercase + id tie-break parity (ignoring stale rank)', () => {
     const sorted = sortQueueRows(rows, 'title_asc');
     expect(sorted.map((r) => r.entry.id)).toEqual(['b', 'c', 'a']);
 
-    const tagged = [
-      makeRow('m', { entry: { title: 'Middle' } }),
-      makeRow('a', { entry: { title: '<i>Aardvark</i>' } }),
-      makeRow('z', { entry: { title: '<b>Zebra</b>' } }),
+    // Lexicographical ASCII-lowercase order (not locale numeric) + id asc tie-break (not stale rank)
+    const parity = [
+      makeRow('id-2', { rank: 1, entry: { title: 'Chapter 2' } }),
+      makeRow('id-10', { rank: 2, entry: { title: 'Chapter 10' } }),
+      makeRow('dup-b', { rank: 1, entry: { title: 'Same Title' } }),
+      makeRow('dup-a', { rank: 9, entry: { title: 'same title' } }),
+      makeRow('accent', { rank: 3, entry: { title: 'Éclair' } }),
+      makeRow('ascii-z', { rank: 4, entry: { title: 'zebra' } }),
     ];
-    const titlePlain = { a: 'Aardvark', m: 'Middle', z: 'Zebra' };
-    expect(sortQueueRows(tagged, 'title_asc', titlePlain).map((r) => r.entry.id)).toEqual([
-      'a',
-      'm',
-      'z',
+    expect(sortQueueRows(parity, 'title_asc').map((r) => r.entry.id)).toEqual([
+      'id-10',
+      'id-2',
+      'dup-a',
+      'dup-b',
+      'ascii-z',
+      'accent',
     ]);
   });
 });

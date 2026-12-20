@@ -3,6 +3,9 @@ import type { AntennaPodImportReport } from '../api/types';
 /** Must match the server/core upload cap (`512 * 1024 * 1024`). */
 export const MAX_ANTENNAPOD_DB_BYTES = 512 * 1024 * 1024;
 
+/** Minimum valid SQLite 3 database header size (`100` bytes), matching `core/src/feeds/antennapod.rs`. */
+export const MIN_SQLITE_DB_BYTES = 100;
+
 /** SQLite 3 database header magic: `"SQLite format 3\0"` (16 bytes). */
 export const SQLITE_HEADER_LENGTH = 16;
 
@@ -42,8 +45,19 @@ function pluralize(count: number, singular: string, plural = `${singular}s`): st
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
+function looksLikeZipArchive(bytes: Uint8Array): boolean {
+  if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+    return false;
+  }
+  return (
+    (bytes[2] === 0x03 && bytes[3] === 0x04) ||
+    (bytes[2] === 0x05 && bytes[3] === 0x06)
+  );
+}
+
 /**
  * Validates size and SQLite 3 magic header locally before uploading an AntennaPod backup.
+ * Mirrors `core/src/feeds/antennapod.rs::validate_antennapod_db_header`.
  * Returns a human-readable error message when invalid, or `null` when valid.
  */
 export function validateAntennaPodFileHeader(
@@ -56,27 +70,22 @@ export function validateAntennaPodFileHeader(
   if (totalSize > MAX_ANTENNAPOD_DB_BYTES) {
     return `Backup file exceeds the ${MAX_ANTENNAPOD_DB_BYTES / (1024 * 1024)} MiB size limit.`;
   }
+  if (looksLikeZipArchive(bytes)) {
+    return 'This looks like a ZIP archive, not an AntennaPod .db backup. Extract the .db file first, or export via AntennaPod Settings → Import/Export → Database Export.';
+  }
+  if (looksLikeXmlOrOpml(bytes)) {
+    return 'This looks like an OPML/XML file. Use OPML Import above for feed lists, or export a full backup via AntennaPod Settings → Import/Export → Database Export.';
+  }
   if (bytes.length < SQLITE_HEADER_LENGTH) {
-    if (looksLikeXmlOrOpml(bytes)) {
-      return 'This looks like an OPML/XML file. Use OPML Import above for feed lists, or export a full backup via AntennaPod Settings → Import/Export → Database Export.';
-    }
     return 'File is too small to be a valid AntennaPod SQLite database.';
   }
   for (let i = 0; i < SQLITE_HEADER_LENGTH; i += 1) {
     if (bytes[i] !== SQLITE_MAGIC_BYTES[i]) {
-      if (looksLikeXmlOrOpml(bytes)) {
-        return 'This looks like an OPML/XML file. Use OPML Import above for feed lists, or export a full backup via AntennaPod Settings → Import/Export → Database Export.';
-      }
-      if (
-        bytes[0] === 0x50 &&
-        bytes[1] === 0x4b &&
-        bytes[2] === 0x03 &&
-        bytes[3] === 0x04
-      ) {
-        return 'This looks like a ZIP archive, not an AntennaPod .db backup. Extract the .db file first, or export via AntennaPod Settings → Import/Export → Database Export.';
-      }
       return 'Not a valid SQLite 3 database. Export a .db backup via AntennaPod Settings → Import/Export → Database Export.';
     }
+  }
+  if (totalSize < MIN_SQLITE_DB_BYTES) {
+    return 'File is too small to be a valid AntennaPod SQLite database (truncated header).';
   }
   return null;
 }

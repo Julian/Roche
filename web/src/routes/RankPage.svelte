@@ -8,7 +8,7 @@
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { safeHttpHref } from '../lib/utils/format';
-  import { hasOpenAutoPopover } from '../lib/utils/popover';
+  import { isInteractiveEnterTarget, shouldIgnoreGlobalShortcut } from '../lib/utils/keyboard';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import {
     MAX_K_DEFAULT,
@@ -522,16 +522,8 @@
 
   onMount(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (modals.anyOpen || hasOpenAutoPopover() || errorMsg || !data || data.settled || busy) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey ||
-        target?.closest('input, textarea, select, dialog[open]')
-      ) {
-        return;
-      }
+      if (errorMsg || !data || data.settled || busy) return;
+      if (shouldIgnoreGlobalShortcut(e, modals.anyOpen)) return;
 
       const flat = flattenBuckets(board.buckets);
       const selId = board.selectedId && flat.includes(board.selectedId) ? board.selectedId : (flat[0] ?? null);
@@ -586,7 +578,7 @@
           e.preventDefault();
           window.open(u, '_blank', 'noopener,noreferrer');
         }
-      } else if (e.key === 'Enter' && !target?.closest('button, a')) {
+      } else if (e.key === 'Enter' && !isInteractiveEnterTarget(e.target)) {
         e.preventDefault();
         void handleSubmitComparison();
       }

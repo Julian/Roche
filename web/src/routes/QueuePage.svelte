@@ -152,12 +152,11 @@
   });
 
   let visibleQueues = $derived.by(() => {
-    const useLoadedOrder =
-      loadedSort === sort || (sort === 'priority' && loadedSort !== 'priority');
+    const useLoadedOrder = loadedSort === sort;
     return queueFilteredSource
       .map((qview) => {
         const filtered = filterQueueRows(qview.rows, filterQuery, selectedKind, data?.title_plain);
-        const sorted = useLoadedOrder ? filtered : sortQueueRows(filtered, sort, data?.title_plain);
+        const sorted = useLoadedOrder ? filtered : sortQueueRows(filtered, sort);
         return {
           ...qview,
           rows: sorted,

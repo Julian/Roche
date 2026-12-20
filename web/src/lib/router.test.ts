@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import { activeNavForRoute, canonicalizePath, matchRoute, router } from './router.svelte';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  activeNavForRoute,
+  canonicalizePath,
+  matchRoute,
+  restoreScrollPosition,
+  router,
+  type ScrollRestoreEnvironment,
+} from './router.svelte';
 
 describe('canonicalizePath', () => {
   it('canonicalizes legacy /inbox, /starred, and /rank paths including trailing slashes', () => {
@@ -122,5 +129,146 @@ describe('matchRoute & activeNavForRoute', () => {
       router.pathname = prevPath;
       router.search = prevSearch;
     }
+  });
+});
+
+describe('restoreScrollPosition', () => {
+  function createHarness(initialMaxScroll: number) {
+    let maxScroll = initialMaxScroll;
+    let nextFrame = 1;
+    const frames = new Map<number, () => void>();
+    const timers = new Map<number, () => void>();
+    let nextTimer = 1;
+    let layoutCb: (() => void) | null = null;
+    let interruptCb: (() => void) | null = null;
+    let layoutDisconnected = false;
+    let interruptDisconnected = false;
+    const scrollTo = vi.fn<(top: number) => void>();
+
+    const env: ScrollRestoreEnvironment = {
+      getMaxScroll: () => maxScroll,
+      scrollTo,
+      scheduleFrame: (cb) => {
+        const id = nextFrame++;
+        frames.set(id, cb);
+        return id;
+      },
+      cancelFrame: (id) => {
+        frames.delete(id);
+      },
+      setTimeoutFn: (cb) => {
+        const id = nextTimer++;
+        timers.set(id, cb);
+        return id as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeoutFn: (id) => {
+        timers.delete(id as unknown as number);
+      },
+      observeLayout: (cb) => {
+        layoutCb = cb;
+        return () => {
+          layoutDisconnected = true;
+          layoutCb = null;
+        };
+      },
+      observeUserInterrupt: (cb) => {
+        interruptCb = cb;
+        return () => {
+          interruptDisconnected = true;
+          interruptCb = null;
+        };
+      },
+      timeoutMs: 1000,
+    };
+
+    return {
+      env,
+      scrollTo,
+      setMaxScroll(next: number) {
+        maxScroll = next;
+      },
+      flushFrames() {
+        const entries = [...frames.entries()];
+        frames.clear();
+        for (const [, cb] of entries) cb();
+      },
+      triggerLayout() {
+        layoutCb?.();
+      },
+      triggerUserInterrupt() {
+        interruptCb?.();
+      },
+      flushTimers() {
+        const entries = [...timers.entries()];
+        timers.clear();
+        for (const [, cb] of entries) cb();
+      },
+      isCleanedUp: () => layoutDisconnected && interruptDisconnected && timers.size === 0,
+    };
+  }
+
+  it('restores immediately on the first frame when page height is already sufficient', () => {
+    const h = createHarness(2000);
+    restoreScrollPosition(850, h.env);
+    h.flushFrames();
+    expect(h.scrollTo).toHaveBeenCalledTimes(1);
+    expect(h.scrollTo).toHaveBeenCalledWith(850);
+  });
+
+  it('waits for lazy/async layout expansion before scrolling and cleans up observers', () => {
+    const h = createHarness(100);
+    restoreScrollPosition(1200, h.env);
+
+    // First frame while lazy chunk / API fetch is still loading: does not clamp to 100
+    h.flushFrames();
+    expect(h.scrollTo).not.toHaveBeenCalled();
+
+    // Intermediate layout growth still short of target
+    h.setMaxScroll(600);
+    h.triggerLayout();
+    expect(h.scrollTo).not.toHaveBeenCalled();
+
+    // Full content paints -> restores exact savedY and cleans up
+    h.setMaxScroll(1800);
+    h.triggerLayout();
+    expect(h.scrollTo).toHaveBeenCalledTimes(1);
+    expect(h.scrollTo).toHaveBeenCalledWith(1200);
+    expect(h.isCleanedUp()).toBe(true);
+  });
+
+  it('falls back to clamped best-effort scroll on timeout if returned page is now shorter', () => {
+    const h = createHarness(0);
+    restoreScrollPosition(1500, h.env);
+    h.flushFrames();
+    h.setMaxScroll(720);
+    h.triggerLayout();
+    expect(h.scrollTo).not.toHaveBeenCalled();
+
+    h.flushTimers();
+    expect(h.scrollTo).toHaveBeenCalledTimes(1);
+    expect(h.scrollTo).toHaveBeenCalledWith(720);
+    expect(h.isCleanedUp()).toBe(true);
+  });
+
+  it('cancels pending restoration on user interaction or explicit cancel (new navigation)', () => {
+    const h1 = createHarness(50);
+    restoreScrollPosition(1000, h1.env);
+    h1.flushFrames();
+    h1.triggerUserInterrupt();
+    h1.setMaxScroll(2000);
+    h1.triggerLayout();
+    h1.flushTimers();
+    expect(h1.scrollTo).not.toHaveBeenCalled();
+    expect(h1.isCleanedUp()).toBe(true);
+
+    const h2 = createHarness(50);
+    const cancel = restoreScrollPosition(1000, h2.env);
+    h2.flushFrames();
+    cancel();
+    h2.setMaxScroll(2000);
+    h2.triggerLayout();
+    h2.flushTimers();
+    expect(h2.scrollTo).not.toHaveBeenCalled();
+    expect(h2.isCleanedUp()).toBe(true);
   });
 });

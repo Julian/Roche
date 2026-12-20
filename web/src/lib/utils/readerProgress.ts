@@ -1,3 +1,4 @@
+import { READER_AUTO_READ_THRESHOLD } from '../api/types';
 import { shouldIgnoreGlobalShortcut } from './keyboard';
 
 export const READER_FONT_KEY = 'roche_reader_font_v1';
@@ -6,7 +7,7 @@ export const MAX_READER_FONT = 3;
 export const DEFAULT_READER_FONT = 1;
 export const READER_SHORT_DWELL_MS = 4_000;
 export const READER_SHORT_PAGE_MAX_SCROLL = 8;
-export const READER_AUTO_FINISH_FRAC = 0.98;
+export const READER_AUTO_FINISH_FRAC = READER_AUTO_READ_THRESHOLD;
 
 export function clampReaderFontSize(idx: number): number {
   if (!Number.isFinite(idx)) return DEFAULT_READER_FONT;

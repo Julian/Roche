@@ -11,7 +11,7 @@
   import { pageSearch } from './lib/stores/pageSearch.svelte';
   import { smartTube } from './lib/stores/smarttube.svelte';
   import { safeLocalReturnTo } from './lib/returnTo';
-  import { hasOpenAutoPopover } from './lib/utils/popover';
+  import { shouldIgnoreGlobalShortcut } from './lib/utils/keyboard';
 
   import Masthead from './components/Masthead.svelte';
   import RefreshBanner from './components/RefreshBanner.svelte';
@@ -100,19 +100,22 @@
     });
 
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (!auth.authenticated || hasOpenAutoPopover()) return;
-      const target = e.target as HTMLElement | null;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (!auth.authenticated) return;
 
       if (e.key === '?') {
-        if (!modals.quickLogOpen && !modals.castModalOpen) {
-          e.preventDefault();
-          modals.toggleShortcuts();
+        const otherModalOpen = modals.quickLogOpen || modals.castModalOpen;
+        if (
+          shouldIgnoreGlobalShortcut(e, otherModalOpen, {
+            allowInsideDialog: modals.shortcutsOpen,
+          })
+        ) {
+          return;
         }
+        e.preventDefault();
+        modals.toggleShortcuts();
         return;
       }
-      if (modals.anyOpen) return;
+      if (shouldIgnoreGlobalShortcut(e, modals.anyOpen)) return;
 
       const isRank = router.route.name === 'rank';
       if (e.key === 'c' && !isRank) {

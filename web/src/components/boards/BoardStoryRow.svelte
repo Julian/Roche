@@ -1,5 +1,9 @@
 <script lang="ts">
-  import type { BoardItemView } from '../../lib/api/types';
+  import {
+    IN_PROGRESS_MIN_PROGRESS,
+    READER_AUTO_READ_THRESHOLD,
+    type BoardItemView,
+  } from '../../lib/api/types';
   import {
     clampExcerpt,
     formatCommentsLabel,
@@ -47,7 +51,11 @@
   let discHref = $derived(safeHttpHref(story.discussion_url));
   let isInFeed = $derived(Boolean(story.linked_feed_id));
   let storyProgress = $derived(story.linked_read_progress ?? 0);
-  let showProgress = $derived(!story.is_finished && storyProgress >= 0.03 && storyProgress < 0.98);
+  let showProgress = $derived(
+    !story.is_finished &&
+      storyProgress >= IN_PROGRESS_MIN_PROGRESS &&
+      storyProgress < READER_AUTO_READ_THRESHOLD,
+  );
 </script>
 
 <li

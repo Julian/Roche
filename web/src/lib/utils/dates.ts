@@ -1,3 +1,5 @@
+import { READER_AUTO_READ_THRESHOLD } from '../api/types';
+
 export function formatDuration(totalSeconds: number | null | undefined): string | null {
   if (
     totalSeconds === null ||
@@ -35,7 +37,7 @@ export function computeRemainingSeconds(
     readProgress !== null && readProgress !== undefined && Number.isFinite(readProgress)
       ? Math.max(0, Math.min(1, readProgress))
       : 0;
-  if (frac >= 0.98) {
+  if (frac >= READER_AUTO_READ_THRESHOLD) {
     return 0;
   }
   return Math.max(0, Math.round(durationSeconds * (1 - frac)));
