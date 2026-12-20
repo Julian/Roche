@@ -1,6 +1,7 @@
 pub mod clock;
 pub mod fs_perms;
 pub mod hash;
+pub mod keyed_locks;
 pub use roche_core::{
     identity_norm::{
         extract_spotify_entity_id, extract_spotify_web_entity_id, is_spotify_host,

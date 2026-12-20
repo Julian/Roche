@@ -6,12 +6,16 @@ use std::{
 
 use anyhow::Result;
 use tokio_util::sync::CancellationToken;
+use walkdir::WalkDir;
 
 use super::{
     MIRROR_TMP_PREFIX, MediaMirrorStats, STALE_TMP_MAX_AGE,
     io::{copy_private_file_atomic_sync, path_exists_no_symlink, reject_if_symlink},
 };
-use crate::util::fs_perms::{ensure_private_dir, ensure_private_dir_sync, normalize_lexical};
+use crate::{
+    media::MEDIA_TEMP_PREFIX,
+    util::fs_perms::{ensure_private_dir, ensure_private_dir_sync, normalize_lexical},
+};
 
 /// Test convenience wrapper around [`mirror_media_dir_with_cancel`] with cancellation disabled.
 #[cfg(test)]
@@ -95,94 +99,87 @@ fn mirror_media_dir_blocking(
         total_bytes: 0,
     };
     let mut seen_rel: HashSet<PathBuf> = HashSet::new();
-    let mut stack: Vec<PathBuf> = vec![PathBuf::new()];
 
-    while let Some(rel_dir) = stack.pop() {
+    let walker = WalkDir::new(src_root).follow_links(false).into_iter().filter_entry(|entry| {
+        if entry.depth() == 0 {
+            return true;
+        }
+        !entry.path_is_symlink()
+            && !entry.file_name().to_string_lossy().starts_with(MEDIA_TEMP_PREFIX)
+    });
+
+    for entry_res in walker {
         if cancel.is_cancelled() {
             anyhow::bail!("Media mirror cancelled during shutdown");
         }
-        let cur_src = src_root.join(&rel_dir);
-        let cur_dst = dst_root.join(&rel_dir);
-        let rd = match std::fs::read_dir(&cur_src) {
-            Ok(rd) => rd,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(e) if is_walkdir_not_found(&e) => continue,
             Err(e) => return Err(e.into()),
         };
-
-        // If a previous mirror had a regular file where a directory now exists, replace it.
-        if let Ok(dm) = std::fs::symlink_metadata(&cur_dst)
-            && !dm.is_dir()
-            && !dm.file_type().is_symlink()
-        {
-            std::fs::remove_file(&cur_dst)?;
+        let rel_path = entry
+            .path()
+            .strip_prefix(src_root)
+            .map_err(|e| anyhow::anyhow!("Walked path escaped media_dir: {e}"))?
+            .to_path_buf();
+        let ft = entry.file_type();
+        if ft.is_symlink() {
+            continue;
         }
-        ensure_private_dir_sync(&cur_dst)?;
-
-        for entry_res in rd {
-            if cancel.is_cancelled() {
-                anyhow::bail!("Media mirror cancelled during shutdown");
+        if ft.is_dir() {
+            let cur_dst = dst_root.join(&rel_path);
+            // If a previous mirror had a regular file where a directory now exists, replace it.
+            if let Ok(dm) = std::fs::symlink_metadata(&cur_dst)
+                && !dm.is_dir()
+                && !dm.file_type().is_symlink()
+            {
+                std::fs::remove_file(&cur_dst)?;
             }
-            let entry = match entry_res {
-                Ok(e) => e,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            ensure_private_dir_sync(&cur_dst)?;
+        } else if ft.is_file() {
+            let src_file = entry.path();
+            let dst_file = dst_root.join(&rel_path);
+            let src_meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(e) if is_walkdir_not_found(&e) => continue,
                 Err(e) => return Err(e.into()),
             };
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with(".tmp-") {
-                continue;
-            }
-            let ft = match entry.file_type() {
-                Ok(ft) => ft,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            };
-            if ft.is_symlink() {
-                continue;
-            }
-            let rel_path = rel_dir.join(&name);
-            if ft.is_dir() {
-                stack.push(rel_path);
-            } else if ft.is_file() {
-                let src_file = entry.path();
-                let dst_file = dst_root.join(&rel_path);
-                let src_meta = match entry.metadata() {
-                    Ok(m) => m,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => return Err(e.into()),
-                };
-                let src_len = src_meta.len();
-                let src_mtime = src_meta.modified().ok();
+            let src_len = src_meta.len();
+            let src_mtime = src_meta.modified().ok();
 
-                let unchanged = std::fs::symlink_metadata(&dst_file).is_ok_and(|dm| {
-                    dm.is_file()
-                        && !dm.file_type().is_symlink()
-                        && dm.len() == src_len
-                        && timestamps_match(src_mtime, dm.modified().ok())
-                });
-                if unchanged {
+            let unchanged = std::fs::symlink_metadata(&dst_file).is_ok_and(|dm| {
+                dm.is_file()
+                    && !dm.file_type().is_symlink()
+                    && dm.len() == src_len
+                    && timestamps_match(src_mtime, dm.modified().ok())
+            });
+            if unchanged {
+                seen_rel.insert(rel_path);
+                stats.total_bytes = stats.total_bytes.saturating_add(src_len);
+                stats.skipped_files += 1;
+                continue;
+            }
+
+            match copy_private_file_atomic_sync(src_file, &dst_file, src_mtime, cancel) {
+                Ok(copied_len) => {
                     seen_rel.insert(rel_path);
-                    stats.total_bytes = stats.total_bytes.saturating_add(src_len);
-                    stats.skipped_files += 1;
-                    continue;
+                    stats.total_bytes = stats.total_bytes.saturating_add(copied_len);
+                    stats.copied_files += 1;
                 }
-
-                match copy_private_file_atomic_sync(&src_file, &dst_file, src_mtime, cancel) {
-                    Ok(copied_len) => {
-                        seen_rel.insert(rel_path);
-                        stats.total_bytes = stats.total_bytes.saturating_add(copied_len);
-                        stats.copied_files += 1;
-                    }
-                    Err(e) if is_not_found_err(&e) => {
-                        // Source file vanished concurrently (e.g., deleted by user); skip cleanly.
-                    }
-                    Err(e) => return Err(e),
+                Err(e) if is_not_found_err(&e) => {
+                    // Source file vanished concurrently (e.g., deleted by user); skip cleanly.
                 }
+                Err(e) => return Err(e),
             }
         }
     }
 
     stats.removed_files = prune_stale_mirror_files(dst_root, &seen_rel);
     Ok(stats)
+}
+
+fn is_walkdir_not_found(err: &walkdir::Error) -> bool {
+    err.io_error().is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn is_not_found_err(err: &anyhow::Error) -> bool {
@@ -203,53 +200,46 @@ fn timestamps_match(a: Option<SystemTime>, b: Option<SystemTime>) -> bool {
 
 fn prune_stale_mirror_files(dst_root: &Path, expected_rel: &HashSet<PathBuf>) -> usize {
     let mut removed = 0usize;
-    let mut dirs_to_visit: Vec<PathBuf> = vec![PathBuf::new()];
-    let mut empty_check_dirs: Vec<PathBuf> = Vec::new();
+    let walker = WalkDir::new(dst_root)
+        .follow_links(false)
+        .contents_first(true)
+        .into_iter()
+        .filter_entry(|entry| entry.depth() == 0 || !entry.path_is_symlink());
 
-    while let Some(rel_dir) = dirs_to_visit.pop() {
-        let cur_dst = dst_root.join(&rel_dir);
-        let Ok(rd) = std::fs::read_dir(&cur_dst) else {
+    for entry_res in walker {
+        let Ok(entry) = entry_res else {
             continue;
         };
-        for entry_res in rd {
-            let Ok(entry) = entry_res else {
-                continue;
-            };
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_symlink() {
-                continue;
+        if entry.depth() == 0 {
+            continue;
+        }
+        let ft = entry.file_type();
+        if ft.is_symlink() {
+            continue;
+        }
+        let Ok(rel_path) = entry.path().strip_prefix(dst_root) else {
+            continue;
+        };
+        if ft.is_dir() {
+            // `contents_first(true)` visits subdirectories deepest-first; remove if now empty.
+            let _ = std::fs::remove_dir(entry.path());
+        } else if ft.is_file() && !expected_rel.contains(rel_path) {
+            if entry.file_name().to_string_lossy().starts_with(MIRROR_TMP_PREFIX) {
+                let is_stale = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age >= STALE_TMP_MAX_AGE);
+                if !is_stale {
+                    continue;
+                }
             }
-            let file_name = entry.file_name();
-            let name_str = file_name.to_string_lossy();
-            let rel_path = rel_dir.join(&file_name);
-            if ft.is_dir() {
-                dirs_to_visit.push(rel_path.clone());
-                empty_check_dirs.push(rel_path);
-            } else if ft.is_file() && !expected_rel.contains(&rel_path) {
-                if name_str.starts_with(MIRROR_TMP_PREFIX) {
-                    let is_stale = entry
-                        .metadata()
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age >= STALE_TMP_MAX_AGE);
-                    if !is_stale {
-                        continue;
-                    }
-                }
-                if std::fs::remove_file(entry.path()).is_ok() {
-                    removed += 1;
-                }
+            if std::fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
             }
         }
     }
 
-    // Remove subdirectories deepest-first if now empty.
-    empty_check_dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
-    for rel_dir in empty_check_dirs {
-        let _ = std::fs::remove_dir(dst_root.join(rel_dir));
-    }
     removed
 }

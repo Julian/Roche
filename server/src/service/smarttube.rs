@@ -1,6 +1,6 @@
-use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
+use std::{fmt, time::Duration};
 #[cfg(test)]
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use roche_core::{
     lounge::{
@@ -20,14 +20,13 @@ use super::{AppError, RocheService};
 use crate::{
     content::{HttpFetchError, SafeHttpClient},
     db::{TvDeviceRow, TvDeviceSummary},
-    util::clock::now_utc,
+    util::{clock::now_utc, keyed_locks::KeyedAsyncLocks},
 };
 
 const PROACTIVE_TOKEN_REFRESH_MARGIN_MS: i64 = 60_000;
 
 #[cfg(test)]
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-type DeviceSessionLock = Arc<tokio::sync::Mutex<Option<LoungeSession>>>;
 type LoungeCommandSpec = (&'static str, Vec<(&'static str, String)>);
 
 /// Test-only transport abstraction for injecting scripted `YouTube` Lounge / `SmartTube`
@@ -130,42 +129,7 @@ impl fmt::Debug for LoungeSession {
 
 /// Per-device serialized `YouTube` Lounge session cache preventing races on `RID`/`ofs`,
 /// token refresh, and session teardown during `delete`.
-#[derive(Debug, Clone, Default)]
-pub struct LoungeSessionStore {
-    devices: Arc<std::sync::Mutex<HashMap<String, DeviceSessionLock>>>,
-}
-
-impl LoungeSessionStore {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn lock_for(&self, device_id: &str) -> DeviceSessionLock {
-        let mut map = self.devices.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::clone(
-            map.entry(device_id.to_owned())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(None))),
-        )
-    }
-
-    fn remove_entry(&self, device_id: &str) {
-        let mut map = self.devices.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.remove(device_id);
-    }
-
-    fn remove_entry_if_unshared(&self, device_id: &str, expected: &DeviceSessionLock) {
-        let mut map = self.devices.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Caller holds `expected` and an `OwnedMutexGuard` for it, so strong_count == 3 means
-        // only this map entry plus the caller hold references to this mutex.
-        let should_remove = map
-            .get(device_id)
-            .is_some_and(|entry| Arc::ptr_eq(entry, expected) && Arc::strong_count(entry) == 3);
-        if should_remove {
-            map.remove(device_id);
-        }
-    }
-}
+pub type LoungeSessionStore = KeyedAsyncLocks<String, Option<LoungeSession>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -300,7 +264,7 @@ impl SmartTubeService<'_> {
         let mut session_guard = device_lock.lock().await;
         *session_guard = None;
         let deleted = self.service.db.tv_devices().delete(id).await?;
-        self.service.lounge_sessions.remove_entry(id);
+        self.service.lounge_sessions.remove(id);
         drop(session_guard);
         if !deleted {
             return Err(AppError::not_found("TV device not found"));
@@ -468,15 +432,15 @@ impl SmartTubeService<'_> {
         &self,
         id: &str,
     ) -> Result<(TvDeviceRow, tokio::sync::OwnedMutexGuard<Option<LoungeSession>>), AppError> {
-        let device_lock = self.service.lounge_sessions.lock_for(id);
-        let guard = Arc::clone(&device_lock).lock_owned().await;
+        let guard = self.service.lounge_sessions.lock_for(id).lock_owned().await;
         match self.get_device(id).await {
             Ok(device) => Ok((device, guard)),
             Err(err) => {
                 if matches!(err, AppError::NotFound(_)) {
-                    self.service.lounge_sessions.remove_entry_if_unshared(id, &device_lock);
+                    self.service.lounge_sessions.release_and_remove_if_unshared(id, guard);
+                } else {
+                    drop(guard);
                 }
-                drop(guard);
                 Err(err)
             }
         }
@@ -1294,7 +1258,7 @@ mod tests {
 
         // Delete removes both DB row and session map entry
         service.smarttube().delete("tv-expiring").await.unwrap();
-        assert!(!service.lounge_sessions.devices.lock().unwrap().contains_key("tv-expiring"));
+        assert!(!service.lounge_sessions.contains_key("tv-expiring"));
     }
 
     #[tokio::test]
@@ -1332,7 +1296,7 @@ mod tests {
                 .await,
             Err(AppError::NotFound(_))
         ));
-        assert!(!service.lounge_sessions.devices.lock().unwrap().contains_key("tv-does-not-exist"));
+        assert!(!service.lounge_sessions.contains_key("tv-does-not-exist"));
 
         // Hold the device lock, delete the DB row under the lock, and ensure a waiting status()
         // reloads post-lock, returns NotFound, makes zero transport calls, and cleans up the map.
@@ -1344,12 +1308,12 @@ mod tests {
         tokio::task::yield_now().await;
 
         assert!(db.tv_devices().delete("tv-race").await.unwrap());
-        service.lounge_sessions.remove_entry("tv-race");
+        service.lounge_sessions.remove("tv-race");
         drop(guard);
 
         let err = waiter.await.unwrap();
         assert!(matches!(err, Err(AppError::NotFound(_))));
         assert!(transport.recorded_calls().await.is_empty());
-        assert!(!service.lounge_sessions.devices.lock().unwrap().contains_key("tv-race"));
+        assert!(!service.lounge_sessions.contains_key("tv-race"));
     }
 }

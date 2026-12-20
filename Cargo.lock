@@ -3123,6 +3123,7 @@ dependencies = [
  "mime_guess",
  "moka",
  "open",
+ "percent-encoding",
  "quick-xml",
  "rand",
  "ratatui",
@@ -3144,6 +3145,7 @@ dependencies = [
  "ts-rs",
  "url",
  "uuid",
+ "walkdir",
  "zstd",
 ]
 

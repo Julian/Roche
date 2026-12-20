@@ -152,6 +152,7 @@ impl<'a> AuthRepo<'a> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn validate_device_token_id(&self, token_hash: &str) -> Result<Option<String>> {
         let Some((id, should_update)) = self.lookup_valid_device_token_id(token_hash).await? else {
             return Ok(None);

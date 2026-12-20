@@ -331,26 +331,10 @@ async fn run_feeds_list(
     for feed in &feeds {
         let title = sanitize_terminal_text(feed.title.as_deref().unwrap_or("(untitled)"));
         let url = sanitize_terminal_text(feed.url.as_str());
-        let status = if feed.is_active { "active" } else { "paused" };
-        let inbox = if feed.show_in_inbox { "" } else { "\tinbox=off" };
-        let shorts = if feed.feed_type == FeedType::Youtube {
-            if feed.include_shorts { "\tshorts=on" } else { "\tshorts=off" }
-        } else {
-            ""
-        };
-        let full = if feed.feed_type == FeedType::Rss && feed.fetch_full_content {
-            "\tfull=on"
-        } else {
-            ""
-        };
-        let podcast_summary = if feed.feed_type == FeedType::Podcast {
-            let s = format_podcast_settings_summary(&feed.podcast_settings);
-            if s.is_empty() { String::new() } else { format!("\t{s}") }
-        } else {
-            String::new()
-        };
+        let status = feed_status_label(feed);
+        let flags = format_feed_flags_with_prefix(feed, "\t", false);
         println!(
-            "{}\t[{}]\t{status}\tunread={}{inbox}{shorts}{full}{podcast_summary}\t{title}\t{url}",
+            "{}\t[{}]\t{status}\tunread={}{flags}\t{title}\t{url}",
             feed.id,
             feed.feed_type.as_str(),
             feed.unread_count,
@@ -592,32 +576,51 @@ async fn run_feeds_update(
     } else {
         let display =
             sanitize_terminal_text(updated.title.as_deref().unwrap_or(updated.url.as_str()));
-        let status = if updated.is_active { "active" } else { "paused" };
-        let inbox = if updated.show_in_inbox { "" } else { ", inbox=off" };
-        let shorts = if updated.feed_type == FeedType::Youtube {
-            if updated.include_shorts { ", shorts=on" } else { ", shorts=off" }
-        } else {
-            ""
-        };
-        let full = if updated.feed_type == FeedType::Rss {
-            if updated.fetch_full_content { ", full=on" } else { ", full=off" }
-        } else {
-            ""
-        };
-        let podcast_summary = if updated.feed_type == FeedType::Podcast {
-            let s = format_podcast_settings_summary(&updated.podcast_settings);
-            if s.is_empty() { String::new() } else { format!(", {s}") }
-        } else {
-            String::new()
-        };
+        let status = feed_status_label(&updated);
+        let flags = format_feed_flags_with_prefix(&updated, ", ", true);
         println!(
-            "Updated [{}] ({status}{inbox}{shorts}{full}{podcast_summary}): {display} ({}) [id={}]",
+            "Updated [{}] ({status}{flags}): {display} ({}) [id={}]",
             updated.feed_type.as_str(),
             sanitize_terminal_text(updated.url.as_str()),
             updated.id
         );
     }
     Ok(())
+}
+
+const fn feed_status_label(feed: &Feed) -> &'static str {
+    if feed.is_active { "active" } else { "paused" }
+}
+
+fn format_feed_flags_with_prefix(feed: &Feed, sep: &str, include_full_off: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !feed.show_in_inbox {
+        parts.push("inbox=off".to_owned());
+    }
+    match feed.feed_type {
+        FeedType::Youtube => {
+            parts.push(if feed.include_shorts {
+                "shorts=on".to_owned()
+            } else {
+                "shorts=off".to_owned()
+            });
+        }
+        FeedType::Rss => {
+            if feed.fetch_full_content {
+                parts.push("full=on".to_owned());
+            } else if include_full_off {
+                parts.push("full=off".to_owned());
+            }
+        }
+        FeedType::Podcast => {
+            let summary = format_podcast_settings_summary(&feed.podcast_settings);
+            if !summary.is_empty() {
+                parts.push(summary);
+            }
+        }
+        FeedType::Arxiv => {}
+    }
+    if parts.is_empty() { String::new() } else { format!("{sep}{}", parts.join(sep)) }
 }
 
 pub(super) fn format_podcast_settings_summary(

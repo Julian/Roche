@@ -79,7 +79,6 @@ impl Default for ServerConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StorageConfig {
-    pub data_dir: PathBuf,
     pub database_path: PathBuf,
     pub media_dir: PathBuf,
 }
@@ -87,7 +86,6 @@ pub struct StorageConfig {
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
-            data_dir: PathBuf::from("./data"),
             database_path: PathBuf::from("./data/roche.db"),
             media_dir: PathBuf::from("./data/media"),
         }
@@ -389,7 +387,11 @@ impl Config {
     }
 
     pub fn from_figment(overrides: &Figment) -> Result<Self> {
-        let explicit_data_dir = overrides.contains("storage.data_dir");
+        let explicit_data_dir = if overrides.contains("storage.data_dir") {
+            Some(overrides.extract_inner::<PathBuf>("storage.data_dir")?)
+        } else {
+            None
+        };
         let explicit_db_path = overrides.contains("storage.database_path");
         let explicit_media_dir = overrides.contains("storage.media_dir");
         let explicit_backup_dir = overrides.contains("backup.dir");
@@ -398,18 +400,18 @@ impl Config {
         let mut cfg: Self =
             Figment::from(Serialized::defaults(Self::default())).merge(overrides).extract()?;
 
-        if explicit_data_dir {
+        if let Some(ref data_dir) = explicit_data_dir {
             if !explicit_db_path {
-                cfg.storage.database_path = cfg.storage.data_dir.join("roche.db");
+                cfg.storage.database_path = data_dir.join("roche.db");
             }
             if !explicit_media_dir {
-                cfg.storage.media_dir = cfg.storage.data_dir.join("media");
+                cfg.storage.media_dir = data_dir.join("media");
             }
             if !explicit_backup_dir {
-                cfg.backup.dir = cfg.storage.data_dir.join("backups");
+                cfg.backup.dir = data_dir.join("backups");
             }
         }
-        if (explicit_data_dir || explicit_media_dir) && !explicit_download_dir {
+        if (explicit_data_dir.is_some() || explicit_media_dir) && !explicit_download_dir {
             cfg.media.download_dir = cfg.storage.media_dir.join("downloads");
         }
 
@@ -604,8 +606,9 @@ default_poll_interval = 45
         assert_eq!(cfg.media.max_concurrent_downloads, 4);
         // TOML overrides default when neither CLI nor env is set
         assert_eq!(cfg.feeds.default_poll_interval, 45);
-        assert_eq!(cfg.storage.data_dir, Path::new("/toml/roche"));
         assert_eq!(cfg.storage.database_path, Path::new("/toml/roche/roche.db"));
+        assert_eq!(cfg.storage.media_dir, Path::new("/toml/roche/media"));
+        assert_eq!(cfg.backup.dir, Path::new("/toml/roche/backups"));
         // Default preserved when unset in all layers
         assert_eq!(cfg.sync.op_log_prune_after, 30);
     }
@@ -622,17 +625,17 @@ host = "127.0.0.1"
             .merge(("storage.data_dir", "/env/roche"));
 
         let cfg_from_env = Config::from_figment(&base_figment).unwrap();
-        assert_eq!(cfg_from_env.storage.data_dir, Path::new("/env/roche"));
         assert_eq!(cfg_from_env.storage.database_path, Path::new("/env/roche/roche.db"));
         assert_eq!(cfg_from_env.storage.media_dir, Path::new("/env/roche/media"));
+        assert_eq!(cfg_from_env.backup.dir, Path::new("/env/roche/backups"));
         assert_eq!(cfg_from_env.media.download_dir, Path::new("/env/roche/media/downloads"));
 
         let cli = crate::cli::Cli::try_parse_from(["roche", "--data-dir", "/cli/roche"]).unwrap();
 
         let cfg_from_cli = Config::from_figment(&base_figment.merge(&cli.overrides)).unwrap();
-        assert_eq!(cfg_from_cli.storage.data_dir, Path::new("/cli/roche"));
         assert_eq!(cfg_from_cli.storage.database_path, Path::new("/cli/roche/roche.db"));
         assert_eq!(cfg_from_cli.storage.media_dir, Path::new("/cli/roche/media"));
+        assert_eq!(cfg_from_cli.backup.dir, Path::new("/cli/roche/backups"));
         assert_eq!(cfg_from_cli.media.download_dir, Path::new("/cli/roche/media/downloads"));
     }
 

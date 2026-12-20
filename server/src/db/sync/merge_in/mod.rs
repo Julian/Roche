@@ -16,7 +16,7 @@ use roche_core::{
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
-    SyncRepo,
+    SERVER_PEER_DEVICE_NAME, SyncRepo,
     merge_out::{OutgoingSyncOptions, resolve_content_since},
     models::{
         InsertedItemCandidate, MAX_PEER_SYNC_PAGE_BYTES, MAX_PEER_SYNC_PAGE_CHANGES,
@@ -31,7 +31,6 @@ use crate::db::{
 };
 
 const PURE_PULL_PEER_FRESHNESS_SECS: i64 = 30;
-const SERVER_PEER_DEVICE_NAME: &str = "Roche Headless Peer";
 
 /// Conservative allowlist of primary keys cleanly written by the requesting peer during the
 /// current `WriteTx` with zero ID remapping, sanitization alterations, server LWW overrides,
@@ -176,6 +175,7 @@ pub(super) struct MergeContext<'a> {
 }
 
 impl<'a> MergeContext<'a> {
+    #[cfg(test)]
     pub fn new(peer_id: &'a str, now: DateTime<Utc>) -> Self {
         Self::new_with_echo(peer_id, now, 0, false)
     }
@@ -1170,7 +1170,7 @@ impl SyncRepo<'_> {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub async fn merge_peer_state_prepared_with_limit(
+    pub(super) async fn merge_peer_state_prepared_with_limit(
         &self,
         req: &PeerSyncRequest,
         prepared_entries: &[PreparedSyncEntry],

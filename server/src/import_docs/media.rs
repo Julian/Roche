@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use tokio::io::AsyncReadExt as _;
 
-use crate::{db::Db, domain::MediaType, media::MediaStore, util::hash::sha256_bytes_hex};
+use crate::{db::Db, domain::MediaType, media::MediaStore};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PdfMediaOutcome {
@@ -45,9 +45,7 @@ pub(super) async fn ensure_pdf_media_stored(
     db: &Db,
     media_store: &MediaStore,
     entry_id: &str,
-    source_path: &Path,
-    expected_sha256: &str,
-    expected_size: i64,
+    pdf_bytes: &[u8],
     max_pdf_bytes: u64,
 ) -> Result<PdfMediaOutcome> {
     let rel_path = format!("pdfs/{entry_id}.pdf");
@@ -55,6 +53,7 @@ pub(super) async fn ensure_pdf_media_stored(
     let existing_rows = db.media().list_for_item(entry_id).await?;
     let existing_row =
         existing_rows.iter().find(|m| m.media_type == MediaType::Pdf && m.path == rel_path);
+    let expected_size = i64::try_from(pdf_bytes.len()).unwrap_or(i64::MAX);
 
     let mut had_existing_file = false;
     if let Ok(existing_meta) = tokio::fs::metadata(&safe_target).await
@@ -63,7 +62,7 @@ pub(super) async fn ensure_pdf_media_stored(
         had_existing_file = true;
         if i64::try_from(existing_meta.len()).ok() == Some(expected_size)
             && let Ok(existing_bytes) = read_file_bounded(&safe_target, max_pdf_bytes).await
-            && sha256_bytes_hex(&existing_bytes) == expected_sha256
+            && existing_bytes.as_slice() == pdf_bytes
         {
             if existing_row.is_none_or(|row| row.file_size != Some(expected_size)) {
                 db.media()
@@ -74,25 +73,7 @@ pub(super) async fn ensure_pdf_media_stored(
         }
     }
 
-    let bytes = read_file_bounded(source_path, max_pdf_bytes)
-        .await
-        .with_context(|| format!("Failed re-reading source PDF '{}'", source_path.display()))?;
-    if sha256_bytes_hex(&bytes) != expected_sha256 {
-        bail!(
-            "Source PDF '{}' changed on disk during import; aborting media copy",
-            source_path.display()
-        );
-    }
-
-    let written_size = media_store.write_bytes(&rel_path, &bytes).await?;
-    if let Err(err) =
-        db.media().create(entry_id, MediaType::Pdf, &rel_path, Some(written_size), None).await
-    {
-        if !had_existing_file {
-            let _ = media_store.delete_file(&rel_path).await;
-        }
-        return Err(err.into());
-    }
-
-    Ok(PdfMediaOutcome::Stored(rel_path))
+    let (stored_rel_path, _) =
+        media_store.store_pdf_with_db(db, entry_id, pdf_bytes, had_existing_file).await?;
+    Ok(PdfMediaOutcome::Stored(stored_rel_path))
 }

@@ -8,17 +8,18 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::tombstones::SyncTombstone;
+#[cfg(test)]
+use crate::util::{
+    media_urls::{extract_arxiv_id, is_direct_audio_url, is_direct_video_url},
+    url_guard::{parse_public_url, validate_public_url},
+};
 use crate::{
     db::{
         CollectionRole, ConsumptionStatus, ContentType, EntryIdentifier, EntryKind, FeedType,
         InboxState, PollItemCandidate,
     },
     domain::{NewEpisodesAction, PodcastFeedSettings},
-    util::{
-        default_true,
-        media_urls::{extract_arxiv_id, is_direct_audio_url, is_direct_video_url},
-        url_guard::{parse_public_url, validate_public_url},
-    },
+    util::default_true,
 };
 
 pub use roche_core::crdt::MAX_SYNC_INLINE_HTML_BYTES;
@@ -550,6 +551,7 @@ pub struct PreparedSyncEntry {
 }
 
 impl PreparedSyncEntry {
+    #[cfg(test)]
     #[must_use]
     pub fn from_sanitized_fields(
         mut rec: SyncEntryRecord,

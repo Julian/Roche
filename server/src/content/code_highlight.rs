@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use arborium::{Config, GrammarStore, Highlighter, HtmlFormat};
+use arborium::{Config, GrammarStore, Highlighter};
 pub use roche_core::html::code_lang::extract_language_hint_from_class;
 use roche_core::html::code_lang::is_supported_highlight_language;
 
@@ -126,7 +126,7 @@ pub struct CodeHighlighter {
 impl CodeHighlighter {
     #[must_use]
     pub fn new() -> Self {
-        let config = Config { max_injection_depth: 1, html_format: HtmlFormat::ClassNames };
+        let config = Config { max_injection_depth: 1, ..Config::default() };
         Self {
             highlighter: Highlighter::with_store_and_config(
                 Arc::clone(shared_grammar_store()),

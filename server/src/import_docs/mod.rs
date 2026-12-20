@@ -47,7 +47,6 @@ use crate::{
     domain::EntryKind,
     media::MediaStore,
     util::{
-        hash::sha256_bytes_hex,
         media_urls::{extract_arxiv_id, strip_arxiv_version},
         rate_limit::{interval_limiter, try_acquire_or_wait_once},
     },
@@ -229,11 +228,9 @@ pub struct LocalDocsImportReport {
 #[derive(Debug)]
 struct PreparedDoc {
     index: usize,
-    source_path: PathBuf,
     display_path: String,
     format: DocFormat,
-    expected_sha256: Option<String>,
-    expected_size: i64,
+    pdf_bytes: Option<Arc<[u8]>>,
     doi: Option<String>,
     arxiv_id: Option<String>,
     db_input: LocalDocDbInput,
@@ -277,6 +274,7 @@ pub async fn import_local_documents_with_fetcher<M: TextFetcher + 'static>(
     let prepared = prepare_documents_concurrently(
         jobs,
         opts.reflow_pdfs,
+        opts.dry_run,
         opts.concurrency.clamp(1, MAX_IMPORT_CONCURRENCY),
         active_fetcher,
     )
@@ -336,14 +334,18 @@ async fn finalize_import_report_and_media(
             if dry_run {
                 pdf_stored_path = Some(planned_rel_path);
             } else {
-                let expected_hash = prep.expected_sha256.as_deref().unwrap_or("");
+                let Some(pdf_bytes) = prep.pdf_bytes.as_deref() else {
+                    media_failures.push(format!(
+                        "entry '{}' ('{}' / {}): missing prepared PDF bytes",
+                        applied.entry_id, prep.db_input.entry.title, prep.display_path
+                    ));
+                    continue;
+                };
                 match ensure_pdf_media_stored(
                     db,
                     media_store,
                     &applied.entry_id,
-                    &prep.source_path,
-                    expected_hash,
-                    prep.expected_size,
+                    pdf_bytes,
                     MAX_LOCAL_PDF_BYTES,
                 )
                 .await
@@ -419,6 +421,7 @@ async fn finalize_import_report_and_media(
 async fn prepare_documents_concurrently<M: TextFetcher + 'static>(
     jobs: Vec<ValidatedDocJob>,
     reflow_pdfs: bool,
+    dry_run: bool,
     concurrency: usize,
     fetcher: Option<Arc<M>>,
 ) -> Result<Vec<PreparedDoc>> {
@@ -433,7 +436,7 @@ async fn prepare_documents_concurrently<M: TextFetcher + 'static>(
         let task_fetcher = fetcher.as_ref().map(Arc::clone);
         join_set.spawn(async move {
             let _permit = permit;
-            prepare_single_document(job, reflow_pdfs, task_fetcher.as_deref()).await
+            prepare_single_document(job, reflow_pdfs, dry_run, task_fetcher.as_deref()).await
         });
     }
 
@@ -449,10 +452,11 @@ async fn prepare_documents_concurrently<M: TextFetcher + 'static>(
 async fn prepare_single_document<M: TextFetcher>(
     job: ValidatedDocJob,
     reflow_pdfs: bool,
+    dry_run: bool,
     fetcher: Option<&M>,
 ) -> Result<PreparedDoc> {
     match job.format {
-        DocFormat::Pdf => prepare_pdf_document(job, reflow_pdfs, fetcher).await,
+        DocFormat::Pdf => prepare_pdf_document(job, reflow_pdfs, dry_run, fetcher).await,
         DocFormat::Html => prepare_html_document(job).await,
     }
 }
@@ -460,19 +464,19 @@ async fn prepare_single_document<M: TextFetcher>(
 async fn prepare_pdf_document<M: TextFetcher>(
     job: ValidatedDocJob,
     reflow_pdfs: bool,
+    dry_run: bool,
     fetcher: Option<&M>,
 ) -> Result<PreparedDoc> {
-    let bytes = read_file_bounded(&job.source_path, MAX_LOCAL_PDF_BYTES)
+    let bytes: Arc<[u8]> = read_file_bounded(&job.source_path, MAX_LOCAL_PDF_BYTES)
         .await
-        .with_context(|| format!("Failed reading PDF '{}'", job.source_path.display()))?;
+        .with_context(|| format!("Failed reading PDF '{}'", job.source_path.display()))?
+        .into();
     if !is_valid_pdf_bytes(&bytes) {
         bail!("File '{}' is not a valid PDF (missing %PDF- header)", job.display_path);
     }
-    let expected_size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-    let expected_sha256 = sha256_bytes_hex(&bytes);
 
     let discovered = discover_verified_pdf_metadata(
-        bytes,
+        Arc::clone(&bytes),
         Some(job.source_path.clone()),
         job.explicit_url.clone(),
         DocumentIdentifierHint {
@@ -548,11 +552,9 @@ async fn prepare_pdf_document<M: TextFetcher>(
 
     Ok(PreparedDoc {
         index: job.index,
-        source_path: job.source_path,
         display_path: job.display_path,
         format: DocFormat::Pdf,
-        expected_sha256: Some(expected_sha256),
-        expected_size,
+        pdf_bytes: (!dry_run).then_some(bytes),
         doi: final_doi,
         arxiv_id: final_arxiv_id,
         db_input: LocalDocDbInput {
@@ -571,7 +573,6 @@ async fn prepare_html_document(job: ValidatedDocJob) -> Result<PreparedDoc> {
     let bytes = read_file_bounded(&job.source_path, MAX_LOCAL_HTML_BYTES)
         .await
         .with_context(|| format!("Failed reading HTML '{}'", job.source_path.display()))?;
-    let expected_size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
     let raw_html = String::from_utf8_lossy(&bytes).into_owned();
 
     let explicit_url_parsed = job.explicit_url.as_deref().and_then(|u| Url::parse(u).ok());
@@ -630,11 +631,9 @@ async fn prepare_html_document(job: ValidatedDocJob) -> Result<PreparedDoc> {
 
     Ok(PreparedDoc {
         index: job.index,
-        source_path: job.source_path,
         display_path: job.display_path,
         format: DocFormat::Html,
-        expected_sha256: None,
-        expected_size,
+        pdf_bytes: None,
         doi: final_doi,
         arxiv_id: final_arxiv_id,
         db_input: LocalDocDbInput {

@@ -1,4 +1,4 @@
-use std::fmt::Write as _;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 use roche_core::html::HtmlSanitizer;
 use serde_json::Value;
@@ -235,6 +235,15 @@ async fn fetch_wikipedia_artist_summary<M: TextFetcher>(
     parse_wikipedia_artist_summary_json(&raw_json, require_music_context)
 }
 
+const WIKI_PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~')
+    .remove(b'(')
+    .remove(b')')
+    .remove(b':');
+
 /// Strictly percent-encodes a Wikipedia REST v1 `/page/summary/{title}` path segment.
 ///
 /// Kept explicit rather than using `url::Url::path_segments_mut()` because WHATWG path-segment
@@ -243,16 +252,7 @@ async fn fetch_wikipedia_artist_summary<M: TextFetcher>(
 /// `#`, `%`, spaces, sub-delims, and non-ASCII UTF-8 bytes.
 #[must_use]
 pub fn encode_wiki_path_segment(slug: &str) -> String {
-    let mut out = String::with_capacity(slug.len());
-    for &b in slug.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'(' | b')' | b':')
-        {
-            out.push(b as char);
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
+    utf8_percent_encode(slug, WIKI_PATH_SEGMENT).to_string()
 }
 
 #[must_use]

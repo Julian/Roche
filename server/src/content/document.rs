@@ -150,15 +150,16 @@ struct LocalPdfExtraction {
 /// Shared local PDF metadata extraction pipeline used by both fast ingestion and manifest-verified
 /// imports: pure-Rust Info/XMP + pages 1–2 layout extraction, followed by optional `pdftotext`
 /// fallback (stripped before `References`/`Bibliography`) and plain-text heuristic merging.
-async fn extract_local_pdf_metadata(
-    pdf_bytes: Vec<u8>,
+async fn extract_local_pdf_metadata<B: AsRef<[u8]> + Send + 'static>(
+    pdf_bytes: B,
     pdf_path: Option<PathBuf>,
     always_run_pdftotext: bool,
 ) -> LocalPdfExtraction {
-    let extraction =
-        tokio::task::spawn_blocking(move || extract_pdf_metadata_with_front_text(&pdf_bytes))
-            .await
-            .unwrap_or_default();
+    let extraction = tokio::task::spawn_blocking(move || {
+        extract_pdf_metadata_with_front_text(pdf_bytes.as_ref())
+    })
+    .await
+    .unwrap_or_default();
     let mut local_meta = extraction.metadata;
     let mut year_is_creation_date_only = extraction.year_is_creation_date_only;
 
@@ -205,8 +206,8 @@ async fn extract_local_pdf_metadata(
 /// Extracts bibliographic metadata from raw PDF bytes (pure-Rust Info + XMP + page-1 layout
 /// parser), optionally falling back to system `pdftotext` on `pdf_path` if available, and then
 /// enriches with authoritative arXiv or Crossref API records when an arXiv ID or DOI is found.
-pub async fn discover_pdf_metadata_from_bytes<F: TextFetcher>(
-    pdf_bytes: Vec<u8>,
+pub async fn discover_pdf_metadata_from_bytes<F: TextFetcher, B: AsRef<[u8]> + Send + 'static>(
+    pdf_bytes: B,
     pdf_path: Option<PathBuf>,
     source_url: Option<String>,
     fetcher: Option<&F>,
@@ -228,8 +229,8 @@ pub async fn discover_pdf_metadata_from_bytes<F: TextFetcher>(
 /// 3. Optional online verification via arXiv Atom API (including `<arxiv:doi>`) and Crossref
 ///    `/works/<doi>` + bibliographic search fallback, rejecting proceedings-volume DOIs, errata,
 ///    and cited-work DOIs while preferring published DOIs over preprint DOIs.
-pub async fn discover_verified_pdf_metadata<F: TextFetcher>(
-    pdf_bytes: Vec<u8>,
+pub async fn discover_verified_pdf_metadata<F: TextFetcher, B: AsRef<[u8]> + Send + 'static>(
+    pdf_bytes: B,
     pdf_path: Option<PathBuf>,
     source_url: Option<String>,
     hint: DocumentIdentifierHint<'_>,

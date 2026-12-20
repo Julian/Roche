@@ -16,19 +16,24 @@ mod tombstones;
 #[cfg(test)]
 mod wire_opt_tests;
 
+#[cfg(test)]
 pub use models::{
-    MAX_REPAIR_GENERATORS, MAX_REPAIR_PAIRS, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard,
-    PreparedSyncBoardItem, PreparedSyncEntry, SyncBoardItemRecord, SyncBoardItemStateRecord,
-    SyncBoardRecord, SyncCollectionEntryRecord, SyncCollectionGeneratorRecord,
-    SyncCollectionMembershipGroup, SyncCollectionMembershipsSnapshot, SyncCollectionSpec,
-    SyncComparisonRecord, SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord,
-    SyncEntryState, SyncFeedSource, SyncMembershipRepairPair, SyncMembershipRepairRequest,
-    SyncMembershipRepairResponse, SyncResetReason,
+    MAX_REPAIR_GENERATORS, MAX_REPAIR_PAIRS, SyncBoardItemStateRecord, SyncCollectionEntryRecord,
+    SyncCollectionGeneratorRecord, SyncCollectionSpec, SyncComparisonRecord,
+    SyncConsumptionLogRecord, SyncEntryContent, SyncEntryState, SyncMembershipRepairPair,
+    SyncResetReason,
+};
+pub use models::{
+    PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,
+    SyncBoardItemRecord, SyncBoardRecord, SyncCollectionMembershipsSnapshot, SyncEntryRecord,
+    SyncFeedSource, SyncMembershipRepairRequest, SyncMembershipRepairResponse,
 };
 use sqlx::SqlitePool;
 pub use tombstones::SyncTombstone;
 
 use super::WriteLock;
+
+pub const SERVER_PEER_DEVICE_NAME: &str = "Roche Headless Peer";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MembershipDigestCacheKey {

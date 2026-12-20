@@ -5,7 +5,7 @@ use roche_core::hrw::{
 };
 use sqlx::SqliteConnection;
 
-use super::SyncRepo;
+use super::{SERVER_PEER_DEVICE_NAME, SyncRepo};
 use crate::db::{Board, DbResult as Result, Feed};
 
 impl PollableFeed for Board {
@@ -167,7 +167,7 @@ impl SyncRepo<'_> {
                  device_name = excluded.device_name,
                  last_seen_at = excluded.last_seen_at",
             SERVER_PEER_ID,
-            "Roche Headless Peer",
+            SERVER_PEER_DEVICE_NAME,
             wifi_tier as _,
             DEFAULT_ONLINE_PEER_WEIGHT,
             now as _,

@@ -2,7 +2,7 @@ use std::{io::SeekFrom, ops::Bound};
 
 use axum::{
     body::Body,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use axum_extra::TypedHeader;
@@ -29,6 +29,23 @@ const fn media_csp_for_content_type(content_type: &str) -> &'static str {
     } else {
         MEDIA_CONTENT_SECURITY_POLICY
     }
+}
+
+#[must_use]
+fn media_response_headers(
+    content_type: &str,
+    content_length: u64,
+    disposition: String,
+) -> [(HeaderName, String); 7] {
+    [
+        (header::CONTENT_TYPE, content_type.to_owned()),
+        (header::CONTENT_LENGTH, content_length.to_string()),
+        (header::CONTENT_DISPOSITION, disposition),
+        (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        (header::REFERRER_POLICY, "no-referrer".to_owned()),
+        (header::CONTENT_SECURITY_POLICY, media_csp_for_content_type(content_type).to_owned()),
+    ]
 }
 
 pub async fn serve_media_stream(
@@ -70,18 +87,7 @@ pub async fn serve_media_stream(
                     StatusCode::PARTIAL_CONTENT,
                     TypedHeader(AcceptRanges::bytes()),
                     TypedHeader(content_range),
-                    [
-                        (header::CONTENT_TYPE, stream.content_type.to_string()),
-                        (header::CONTENT_LENGTH, len.to_string()),
-                        (header::CONTENT_DISPOSITION, disposition),
-                        (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
-                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                        (header::REFERRER_POLICY, "no-referrer".to_string()),
-                        (
-                            header::CONTENT_SECURITY_POLICY,
-                            media_csp_for_content_type(stream.content_type).to_string(),
-                        ),
-                    ],
+                    media_response_headers(stream.content_type, len, disposition),
                     body,
                 )
                     .into_response());
@@ -89,20 +95,11 @@ pub async fn serve_media_stream(
         }
     }
 
-    let csp = media_csp_for_content_type(stream.content_type).to_string();
     let body = Body::from_stream(ReaderStream::new(stream.file));
     Ok((
         StatusCode::OK,
         TypedHeader(AcceptRanges::bytes()),
-        [
-            (header::CONTENT_TYPE, stream.content_type.to_string()),
-            (header::CONTENT_LENGTH, stream.total_len.to_string()),
-            (header::CONTENT_DISPOSITION, disposition),
-            (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-            (header::REFERRER_POLICY, "no-referrer".to_string()),
-            (header::CONTENT_SECURITY_POLICY, csp),
-        ],
+        media_response_headers(stream.content_type, stream.total_len, disposition),
         body,
     )
         .into_response())
