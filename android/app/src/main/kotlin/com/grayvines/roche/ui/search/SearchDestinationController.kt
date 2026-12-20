@@ -48,7 +48,7 @@ internal class SearchDestinationController(
         combine(
                 env.domainStreams.search
                     .map<SearchDomainData, SearchDomainData?> { it }
-                    .onStart { emit(null) }
+                    .onStart { emit(env.domainStreams.latestSearch) }
                     .distinctUntilChanged(),
                 env.optimisticFavoritesFlow,
                 ::Pair,
@@ -67,7 +67,9 @@ internal class SearchDestinationController(
             .distinctUntilChanged()
             .stateInDestination(env) {
                 assembleState(
-                    domainAndOpt = null to env.transientState.value.optimisticFavorites,
+                    domainAndOpt =
+                        env.domainStreams.latestSearch to
+                            env.transientState.value.optimisticFavorites,
                     settings = env.currentRedactedSettings(),
                     search =
                         searchFeature.state.value.copy(

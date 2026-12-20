@@ -683,6 +683,7 @@ class MainUiSlicesLifecycleTest {
     fun `modalState FeedContext gating delivers existing and live backfill updates only while open`() =
         runTest {
             seedLifecycleFeedAndEntries("feed-yt", listOf("yt-1" to "unread"))
+            env.settings.settings.first()
             val vm = createViewModel()
             val emissions = AtomicInteger(0)
             val modalJob =

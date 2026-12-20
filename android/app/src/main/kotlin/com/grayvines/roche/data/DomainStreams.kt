@@ -1,37 +1,42 @@
 package com.grayvines.roche.data
 
-import com.grayvines.roche.core.STARRED_COLLECTION_ID
-import com.grayvines.roche.core.mergeDiscussionLinkLists
 import com.grayvines.roche.data.boards.ProjectedBoardsSnapshot
 import com.grayvines.roche.data.boards.RawBoardTables
-import com.grayvines.roche.data.boards.findLiveBoardDiscussions
 import com.grayvines.roche.data.boards.projectBoardsSnapshot
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
-import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.RepositoryStampRow
 import com.grayvines.roche.data.local.RocheDao
-import com.grayvines.roche.data.local.getAudioQueueEntryIds
 import com.grayvines.roche.data.local.toCatalogStamp
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.TagItem
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-private const val SEARCH_BLANK_RECENT_PREVIEW_LIMIT = 100
 private const val RECENT_CACHE_SEED_LIMIT = 256
+private const val SLICE_KEY_HOME = "home"
+private const val SLICE_KEY_INBOX = "inbox"
+private const val SLICE_KEY_QUEUE = "queue"
+private const val SLICE_KEY_STARRED = "starred"
+private const val SLICE_KEY_OFFLINE = "offline"
+private const val SLICE_KEY_SEARCH = "search"
 
 internal data class StarredDomainData(
     val starredEntries: List<InboxEntry> = emptyList(),
@@ -99,6 +104,9 @@ internal constructor(
     private val boardsLoadMutex = Mutex()
     private var cachedBoardTables: CachedBoardTablesState? = null
     private var cachedBoardsProjection: CachedBoardsBase? = null
+    private val activeSliceCounts = ConcurrentHashMap<String, AtomicInteger>()
+    private val _hydrationRevision = MutableStateFlow(0L)
+    internal val hydrationRevision: StateFlow<Long> = _hydrationRevision
 
     @Volatile
     internal var latestShellUnreadCount: Int? = null
@@ -141,6 +149,10 @@ internal constructor(
         private set
 
     @Volatile
+    internal var latestSearch: SearchDomainData? = null
+        private set
+
+    @Volatile
     internal var latestSettings: SettingsDomainData? = null
         private set
 
@@ -173,7 +185,8 @@ internal constructor(
             }
             .flowOn(Dispatchers.Default)
 
-    internal val home: Flow<HomeDomainData> =
+    internal val home: Flow<HomeDomainData> = flow {
+        var prevCompStamp: Long? = null
         combine(
                 throttledStampFlow.map { it.toHomeStamp() }.distinctUntilChanged(),
                 catalog.epWarmupRevision,
@@ -182,12 +195,21 @@ internal constructor(
             }
             .distinctUntilChanged()
             .conflate()
-            .map {
+            .collect { (stamp, _) ->
                 beforeDomainLoad?.invoke()
+                if (prevCompStamp != null && prevCompStamp != stamp.comparisonsStamp) {
+                    catalog.prewarmEpInBackgroundIfNeeded()
+                }
+                prevCompStamp = stamp.comparisonsStamp
                 homeLoadCount.incrementAndGet()
-                loadHomeDomainData(dao, catalog, recentEntries).also { latestHome = it }
+                val loaded = loadHomeDomainData(dao, catalog, recentEntries)
+                latestHome = loaded
+                notifySliceHydrated()
+                emit(loaded)
             }
-            .flowOn(Dispatchers.Default)
+    }
+        .trackActiveSlice(SLICE_KEY_HOME)
+        .flowOn(Dispatchers.Default)
 
     internal val feeds: Flow<FeedsDomainData> =
         throttledStampFlow
@@ -225,7 +247,8 @@ internal constructor(
             }
             .flowOn(Dispatchers.Default)
 
-    internal val queue: Flow<QueueDomainData> =
+    internal val queue: Flow<QueueDomainData> = flow {
+        var prevCompStamp: Long? = null
         combine(
                 throttledStampFlow.map { it.toQueueStamp() }.distinctUntilChanged(),
                 catalog.epWarmupRevision,
@@ -234,11 +257,20 @@ internal constructor(
             }
             .distinctUntilChanged()
             .conflate()
-            .map {
+            .collect { (stamp, _) ->
                 beforeDomainLoad?.invoke()
-                loadQueueDomainData(dao, catalog, recentEntries).also { latestQueue = it }
+                if (prevCompStamp != null && prevCompStamp != stamp.comparisonsStamp) {
+                    catalog.prewarmEpInBackgroundIfNeeded()
+                }
+                prevCompStamp = stamp.comparisonsStamp
+                val loaded = loadQueueDomainData(dao, catalog, recentEntries)
+                latestQueue = loaded
+                notifySliceHydrated()
+                emit(loaded)
             }
-            .flowOn(Dispatchers.Default)
+    }
+        .trackActiveSlice(SLICE_KEY_QUEUE)
+        .flowOn(Dispatchers.Default)
 
     internal val starred: Flow<StarredDomainData> =
         throttledStampFlow
@@ -247,8 +279,12 @@ internal constructor(
             .conflate()
             .map {
                 beforeDomainLoad?.invoke()
-                loadStarredDomainData().also { latestStarred = it }
+                loadStarredDomainDataFromDao(dao, recentEntries).also {
+                    latestStarred = it
+                    notifySliceHydrated()
+                }
             }
+            .trackActiveSlice(SLICE_KEY_STARRED)
             .flowOn(Dispatchers.Default)
 
     internal val search: Flow<SearchDomainData> =
@@ -258,8 +294,12 @@ internal constructor(
             .conflate()
             .map {
                 beforeDomainLoad?.invoke()
-                loadSearchDomainData()
+                loadSearchDomainDataFromDao(dao, catalog, recentEntries).also {
+                    latestSearch = it
+                    notifySliceHydrated()
+                }
             }
+            .trackActiveSlice(SLICE_KEY_SEARCH)
             .flowOn(Dispatchers.Default)
 
     internal val settings: Flow<SettingsDomainData> =
@@ -279,17 +319,22 @@ internal constructor(
 
     internal val enabledAlbumDraws: Flow<List<CollectionDrawSnapshot>> =
         throttledStampFlow
-            .map { it.generatorsStamp to it.entriesStamp }
+            .map { it.toEnabledDrawsStamp() }
             .distinctUntilChanged()
             .conflate()
             .map { loadEnabledAlbumDraws(dao) }
             .flowOn(Dispatchers.Default)
 
     internal val diaryRevisionStamp: Flow<String> =
-        throttledStampFlow.map { "${it.logsStamp}|${it.entriesStamp}" }.distinctUntilChanged()
+        throttledStampFlow
+            .map { "${it.logsStamp}|${it.entriesStamp}|${it.comparisonsStamp}|${it.membersStamp}" }
+            .distinctUntilChanged()
 
     internal val catalogRevisionStamp: Flow<String> =
         throttledStampFlow.map(::formatCatalogRevisionStamp).distinctUntilChanged()
+
+    internal val modalTargetEntryStamp: Flow<ModalTargetEntryStamp> =
+        throttledStampFlow.map { it.toModalTargetEntryStamp() }.distinctUntilChanged()
 
     internal val starSettlementStamp: Flow<Pair<Long, Long>> =
         throttledStampFlow.map { it.membersStamp to it.entriesStamp }.distinctUntilChanged()
@@ -312,8 +357,12 @@ internal constructor(
                 beforeDomainLoad?.invoke()
                 inboxLoadCount.incrementAndGet()
                 val data = loadInboxWindowData(dao, query, recentEntries)
-                (query to data).also { latestInbox = it }
+                (query to data).also {
+                    latestInbox = it
+                    notifySliceHydrated()
+                }
             }
+            .trackActiveSlice(SLICE_KEY_INBOX)
             .flowOn(Dispatchers.Default)
 
     internal fun offline(inFlightIdsFlow: Flow<Set<String>>): Flow<OfflineDomainData> =
@@ -327,8 +376,12 @@ internal constructor(
             .conflate()
             .map { (_, inFlightIds) ->
                 beforeDomainLoad?.invoke()
-                loadOfflineDomainData(inFlightIds).also { latestOffline = it }
+                loadOfflineDomainDataFromDao(dao, recentEntries, inFlightIds).also {
+                    latestOffline = it
+                    notifySliceHydrated()
+                }
             }
+            .trackActiveSlice(SLICE_KEY_OFFLINE)
             .flowOn(Dispatchers.Default)
 
     internal fun reader(
@@ -346,7 +399,7 @@ internal constructor(
             .conflate()
             .map { (_, targetIds, selectedFeedId) ->
                 beforeDomainLoad?.invoke()
-                loadReaderDomainData(targetIds, selectedFeedId)
+                loadReaderDomainDataFromDao(dao, recentEntries, targetIds, selectedFeedId)
             }
             .flowOn(Dispatchers.Default)
 
@@ -362,16 +415,18 @@ internal constructor(
             .distinctUntilChanged()
             .conflate()
             .map { (_, currentEntryId) ->
-                loadPlaybackAudioData(currentEntryId).also { latestPlaybackAudio = it }
+                loadPlaybackAudioDataFromDao(dao, recentEntries, currentEntryId).also {
+                    latestPlaybackAudio = it
+                }
             }
             .flowOn(Dispatchers.Default)
 
     internal fun entryContextModal(entryId: String): Flow<EntryContextModalData> =
         throttledStampFlow
-            .map { it.toInboxStamp() }
+            .map { it.toEntryContextModalStamp() }
             .distinctUntilChanged()
             .conflate()
-            .map { loadEntryContextModalData(entryId) }
+            .map { loadEntryContextModalDataFromDao(dao, recentEntries, entryId) }
             .flowOn(Dispatchers.Default)
 
     internal fun feedContextModal(feedId: String): Flow<FeedContextModalData> =
@@ -379,43 +434,43 @@ internal constructor(
             .map { it.toFeedsStamp() }
             .distinctUntilChanged()
             .conflate()
-            .map { loadFeedContextModalData(feedId) }
+            .map { loadFeedContextModalDataFromDao(dao, feedId) }
             .flowOn(Dispatchers.Default)
 
-    private suspend fun loadEntryContextModalData(entryId: String): EntryContextModalData =
-        dao.executeInReadTransaction {
-            val entry =
-                hydratePreviewEntriesByIds(
-                        dao = dao,
-                        entryIds = listOf(entryId),
-                        preserveOrder = true,
-                        recentCache = recentEntries,
-                    )
-                    .firstOrNull()
-            val feedsAndTags = loadFeedsAndTagsDomainData(dao)
-            val audioQueueIds = dao.getAudioQueueEntryIds()
-            val isInWant = dao.getWantEntryIdsIn(listOf(entryId)).isNotEmpty()
-            EntryContextModalData(
-                entry = entry,
-                feeds = feedsAndTags.feeds,
-                tags = feedsAndTags.tags,
-                audioQueueEntryIds = audioQueueIds,
-                isInWantQueue = isInWant,
-            )
-        }
-
-    private suspend fun loadFeedContextModalData(feedId: String): FeedContextModalData =
-        dao.executeInReadTransaction {
-            val feed = dao.getFeedById(feedId)?.toDomainFeedItem(unreadCount = 0)
-            val tags =
-                dao.getAllTags()
-                    .map { TagItem(id = it.id, name = it.name, unreadCount = 0) }
-                    .sortedWith(
-                        compareBy<TagItem, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
-                            .thenBy { it.name }
-                    )
-            FeedContextModalData(feed = feed, tags = tags)
-        }
+    internal fun isStarSettledInActiveSlices(entryId: String, persistedFavorite: Boolean): Boolean {
+        val mismatches =
+            hasActiveMismatch(
+                SLICE_KEY_HOME,
+                latestHome?.entries?.firstOrNull { it.id == entryId },
+                persistedFavorite,
+            ) ||
+                hasActiveMismatch(
+                    SLICE_KEY_INBOX,
+                    latestInbox?.second?.entryById?.get(entryId),
+                    persistedFavorite,
+                ) ||
+                hasActiveMismatch(
+                    SLICE_KEY_QUEUE,
+                    latestQueue?.entryById?.get(entryId),
+                    persistedFavorite,
+                ) ||
+                hasActiveMismatch(
+                    SLICE_KEY_STARRED,
+                    latestStarred?.entryById?.get(entryId),
+                    persistedFavorite,
+                ) ||
+                hasActiveMismatch(
+                    SLICE_KEY_OFFLINE,
+                    latestOffline?.entryById?.get(entryId),
+                    persistedFavorite,
+                ) ||
+                hasActiveMismatch(
+                    SLICE_KEY_SEARCH,
+                    latestSearch?.entryById?.get(entryId),
+                    persistedFavorite,
+                )
+        return !mismatches
+    }
 
     internal suspend fun prewarmColdStart() {
         syncManager.loadPersistedSyncStatus()
@@ -505,136 +560,21 @@ internal constructor(
         return CachedBoardTablesState(currentStamp, RawBoardTables(boards, items, states))
     }
 
-    private suspend fun loadStarredDomainData(): StarredDomainData = dao.executeInReadTransaction {
-        val starredIds = dao.getStarredLiveEntryIds()
-        val allStarredIds = dao.getActiveCollectionEntryIds(STARRED_COLLECTION_ID).toHashSet()
-        val audioQueueIds = dao.getAudioQueueEntryIds()
-        val idsToHydrate = (starredIds + audioQueueIds).distinct()
-        val hydrated =
-            hydratePreviewEntriesByIds(
-                dao = dao,
-                entryIds = idsToHydrate,
-                preserveOrder = true,
-                recentCache = recentEntries,
-            )
-        val byId = hydrated.associateBy { it.id }
-        StarredDomainData(
-            starredEntries = starredIds.mapNotNull { byId[it] },
-            allStarredEntryIds = allStarredIds,
-            entryById = byId,
-            audioQueueEntryIds = audioQueueIds,
-        )
+    private fun <T> Flow<T>.trackActiveSlice(sliceKey: String): Flow<T> = onStart {
+        activeSliceCounts.computeIfAbsent(sliceKey) { AtomicInteger(0) }.incrementAndGet()
+    }
+        .onCompletion { activeSliceCounts[sliceKey]?.decrementAndGet() }
+
+    private fun hasActiveMismatch(
+        sliceKey: String,
+        entry: InboxEntry?,
+        persistedFavorite: Boolean,
+    ): Boolean {
+        val activeCount = activeSliceCounts[sliceKey]?.get() ?: 0
+        return activeCount > 0 && entry != null && entry.isFavorite != persistedFavorite
     }
 
-    private suspend fun loadOfflineDomainData(inFlightIds: Set<String>): OfflineDomainData =
-        dao.executeInReadTransaction {
-            val cachedIds = dao.getOfflineCachedEntryIds()
-            val idsToHydrate = (cachedIds + inFlightIds).distinct()
-            val hydrated =
-                hydratePreviewEntriesByIds(
-                    dao = dao,
-                    entryIds = idsToHydrate,
-                    preserveOrder = true,
-                    recentCache = recentEntries,
-                )
-            val byId = hydrated.associateBy { it.id }
-            OfflineDomainData(
-                offlineEntries = cachedIds.mapNotNull { byId[it] },
-                entryById = byId,
-            )
-        }
-
-    private suspend fun loadReaderDomainData(
-        targetEntryIds: Set<String>,
-        selectedFeedId: String?,
-    ): ReaderDomainData = dao.executeInReadTransaction {
-        val audioQueueIds = dao.getAudioQueueEntryIds()
-        val allIds = (targetEntryIds + audioQueueIds).distinct()
-        val hydrated =
-            hydratePreviewEntriesByIds(
-                dao = dao,
-                entryIds = allIds,
-                preserveOrder = true,
-                recentCache = recentEntries,
-            )
-        val byId = hydrated.associateByTo(HashMap(hydrated.size)) { it.id }
-        for (targetId in targetEntryIds) {
-            val base = byId[targetId] ?: continue
-            val liveDiscussions = findLiveBoardDiscussions(dao, base.id, base.url)
-            if (liveDiscussions.isNotEmpty()) {
-                byId[targetId] =
-                    base.copy(
-                        discussions = mergeDiscussionLinkLists(liveDiscussions, base.discussions)
-                    )
-            }
-        }
-        val referencedFeedIds =
-            (hydrated.mapNotNull { it.feedId } + listOfNotNull(selectedFeedId)).distinct()
-        val feeds =
-            if (referencedFeedIds.isEmpty()) {
-                emptyList()
-            } else {
-                dao.getFeedsByIds(referencedFeedIds).map { it.toDomainFeedItem(unreadCount = 0) }
-            }
-        val queueEntries = audioQueueIds.mapNotNull { id ->
-            byId[id]?.takeIf { !it.isArchived && !it.isFinished && it.isPlayableAudio }
-        }
-        ReaderDomainData(
-            entryById = byId,
-            feeds = feeds,
-            audioQueueEntryIds = audioQueueIds,
-            queueEntries = queueEntries,
-            selectedFeedTitle =
-                selectedFeedId?.let { id -> feeds.firstOrNull { it.id == id }?.title },
-        )
+    private fun notifySliceHydrated() {
+        _hydrationRevision.value = _hydrationRevision.value + 1L
     }
-
-    private suspend fun loadSearchDomainData(): SearchDomainData {
-        val catalogSnap = catalog.getSnapshot()
-        return dao.executeInReadTransaction {
-            val recentIds =
-                dao.getRecentLiveInboxEntryIds(limit = SEARCH_BLANK_RECENT_PREVIEW_LIMIT)
-            val audioQueueIds = dao.getAudioQueueEntryIds()
-            val idsToHydrate = (recentIds + audioQueueIds).distinct()
-            val hydrated =
-                hydratePreviewEntriesByIds(
-                    dao = dao,
-                    entryIds = idsToHydrate,
-                    preserveOrder = true,
-                    recentCache = recentEntries,
-                )
-            val byId = hydrated.associateBy { it.id }
-            val feedsAndTags = loadFeedsAndTagsDomainData(dao)
-            val totalLive = dao.countItems()
-            SearchDomainData(
-                recentEntries = recentIds.mapNotNull { byId[it] },
-                entryById = byId,
-                tags = feedsAndTags.tags,
-                audioQueueEntryIds = audioQueueIds,
-                catalog = catalogSnap,
-                totalLiveEntryCount = totalLive,
-            )
-        }
-    }
-
-    private suspend fun loadPlaybackAudioData(currentEntryId: String?): PlaybackAudioData =
-        dao.executeInReadTransaction {
-            val queueIds = dao.getAudioQueueEntryIds()
-            val idsToHydrate = (queueIds + listOfNotNull(currentEntryId)).distinct()
-            val hydrated =
-                hydratePreviewEntriesByIds(
-                    dao = dao,
-                    entryIds = idsToHydrate,
-                    preserveOrder = true,
-                    recentCache = recentEntries,
-                )
-            val feedIds = hydrated.mapNotNull { it.feedId }.distinct()
-            val feeds: List<FeedRow> =
-                if (feedIds.isEmpty()) emptyList() else dao.getFeedsByIds(feedIds)
-            PlaybackAudioData(
-                audioQueueEntryIds = queueIds,
-                entries = hydrated,
-                feeds = feeds.map { it.toDomainFeedItem(unreadCount = 0) },
-            )
-        }
 }

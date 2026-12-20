@@ -227,7 +227,7 @@ internal class ShellModalController(
         val readableTargetId = modal.catalogEntryContextEntryId ?: modal.catalogDetailEntryId
         val targetEntryFlow: Flow<Map<String, InboxEntry>> =
             if (readableTargetId != null) {
-                revFlow.conflate().map {
+                env.domainStreams.modalTargetEntryStamp.conflate().map {
                     env.repository.inbox
                         .loadInboxEntry(readableTargetId)
                         ?.let { mapOf(it.id to it) }

@@ -79,58 +79,57 @@ internal suspend fun loadHomeDomainData(
     dao: RocheDao,
     catalog: CatalogStore,
     recentCache: RecentEntryCache,
-): HomeDomainData {
-    val cachedTiers = catalog.peekCachedGlobalTiers() ?: GlobalTierIndex()
-    val cachedWtrEp = catalog.peekCachedLocalEp(WANT_TO_READ_COLLECTION_ID)
-    return dao.executeInReadTransaction {
-        val unreadCount = dao.countVisibleUnreadInboxItems()
-        val unreadPreviewIds = dao.getVisibleUnreadInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
-        val recentFallbackIds =
-            if (unreadPreviewIds.size < HOME_UNREAD_PREVIEW_LIMIT) {
-                dao.getVisibleRecentInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
-            } else {
-                emptyList()
-            }
-        val inProgressIds = dao.getInProgressReaderEntryIds(limit = HOME_IN_PROGRESS_LIMIT)
-        val offlineCount = dao.countOfflineCachedEntries()
-        val activeStarted =
-            dao.getActiveStartedEntries(limit = HOME_IN_PROGRESS_LIMIT).map {
-                toDiaryEntryItem(it, cachedTiers)
-            }
-        val wantQueues = loadWantQueueSummaries(dao)
-        val wantToReadPreview = loadWantToReadPreviewFast(dao, cachedWtrEp)
-        val enabledGenerators = loadEnabledGeneratorStates(dao)
-        val wantPreviewIds = wantToReadPreview.map { it.entry.id }
-        val idsToHydrate =
-            (inProgressIds + unreadPreviewIds + recentFallbackIds + wantPreviewIds).distinct()
-        val hydratedEntries =
-            hydratePreviewEntriesByIds(
-                dao = dao,
-                entryIds = idsToHydrate,
-                preserveOrder = false,
-                recentCache = recentCache,
-            )
-        val wantEntryIds =
-            if (wantQueues.any { it.entryCount > 0 }) {
-                dao.getAllWantEntryIds().toHashSet()
-            } else {
-                emptySet()
-            }
-        HomeDomainData(
-            entries = hydratedEntries,
-            inboxUnreadCount = unreadCount,
-            offlineEntryCount = offlineCount,
-            catalog =
-                CatalogSnapshot(
-                    wantQueues = wantQueues,
-                    activeStartedEntries = activeStarted,
-                    generators = enabledGenerators,
-                    wantToReadPreview = wantToReadPreview,
-                    wantToReadEntryIds = wantPreviewIds.toHashSet(),
-                    wantEntryIds = wantEntryIds,
-                ),
+): HomeDomainData = dao.executeInReadTransaction {
+    val catalogStamp = dao.getCatalogStamp()
+    val cachedTiers = catalog.peekCachedGlobalTiers(catalogStamp) ?: GlobalTierIndex()
+    val cachedWtrEp = catalog.peekCachedLocalEp(WANT_TO_READ_COLLECTION_ID, catalogStamp)
+    val unreadCount = dao.countVisibleUnreadInboxItems()
+    val unreadPreviewIds = dao.getVisibleUnreadInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
+    val recentFallbackIds =
+        if (unreadPreviewIds.size < HOME_UNREAD_PREVIEW_LIMIT) {
+            dao.getVisibleRecentInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
+        } else {
+            emptyList()
+        }
+    val inProgressIds = dao.getInProgressReaderEntryIds(limit = HOME_IN_PROGRESS_LIMIT)
+    val offlineCount = dao.countOfflineCachedEntries()
+    val activeStarted =
+        dao.getActiveStartedEntries(limit = HOME_IN_PROGRESS_LIMIT).map {
+            toDiaryEntryItem(it, cachedTiers)
+        }
+    val wantQueues = loadWantQueueSummaries(dao)
+    val wantToReadPreview = loadWantToReadPreviewFast(dao, cachedWtrEp)
+    val enabledGenerators = loadEnabledGeneratorStates(dao)
+    val wantPreviewIds = wantToReadPreview.map { it.entry.id }
+    val idsToHydrate =
+        (inProgressIds + unreadPreviewIds + recentFallbackIds + wantPreviewIds).distinct()
+    val hydratedEntries =
+        hydratePreviewEntriesByIds(
+            dao = dao,
+            entryIds = idsToHydrate,
+            preserveOrder = false,
+            recentCache = recentCache,
         )
-    }
+    val wantEntryIds =
+        if (wantQueues.any { it.entryCount > 0 }) {
+            dao.getAllWantEntryIds().toHashSet()
+        } else {
+            emptySet()
+        }
+    HomeDomainData(
+        entries = hydratedEntries,
+        inboxUnreadCount = unreadCount,
+        offlineEntryCount = offlineCount,
+        catalog =
+            CatalogSnapshot(
+                wantQueues = wantQueues,
+                activeStartedEntries = activeStarted,
+                generators = enabledGenerators,
+                wantToReadPreview = wantToReadPreview,
+                wantToReadEntryIds = wantPreviewIds.toHashSet(),
+                wantEntryIds = wantEntryIds,
+            ),
+    )
 }
 
 /** Narrow Queue loader reading strictly audio queue, in-progress items, and want queues. */
@@ -138,50 +137,49 @@ internal suspend fun loadQueueDomainData(
     dao: RocheDao,
     catalog: CatalogStore,
     recentCache: RecentEntryCache,
-): QueueDomainData {
-    val cachedTiers = catalog.peekCachedGlobalTiers() ?: GlobalTierIndex()
-    return dao.executeInReadTransaction {
-        val audioQueueIds = dao.getAudioQueueEntryIds()
-        val inProgressIds = dao.getInProgressReaderEntryIds(limit = QUEUE_IN_PROGRESS_LIMIT)
-        val wantQueues = loadWantQueueSummaries(dao)
-        val wantEntryIds =
-            if (wantQueues.any { it.entryCount > 0 }) {
-                dao.getAllWantEntryIds().toHashSet()
-            } else {
-                emptySet()
-            }
-        val wantToReadIds = dao.getActiveCollectionEntryIds(WANT_TO_READ_COLLECTION_ID).toHashSet()
-        val activeStarted =
-            dao.getActiveStartedEntries(limit = ACTIVE_STARTED_OVERVIEW_LIMIT).map {
-                toDiaryEntryItem(it, cachedTiers)
-            }
-        val idsToHydrate = (audioQueueIds + inProgressIds + wantToReadIds).distinct()
-        val hydrated =
-            hydratePreviewEntriesByIds(
-                dao = dao,
-                entryIds = idsToHydrate,
-                preserveOrder = false,
-                recentCache = recentCache,
-            )
-        val byId = hydrated.associateBy { it.id }
-        val queueEntries = audioQueueIds.mapNotNull { id ->
-            byId[id]?.takeIf { !it.isArchived && !it.isFinished && it.isPlayableAudio }
+): QueueDomainData = dao.executeInReadTransaction {
+    val catalogStamp = dao.getCatalogStamp()
+    val cachedTiers = catalog.peekCachedGlobalTiers(catalogStamp) ?: GlobalTierIndex()
+    val audioQueueIds = dao.getAudioQueueEntryIds()
+    val inProgressIds = dao.getInProgressReaderEntryIds(limit = QUEUE_IN_PROGRESS_LIMIT)
+    val wantQueues = loadWantQueueSummaries(dao)
+    val wantEntryIds =
+        if (wantQueues.any { it.entryCount > 0 }) {
+            dao.getAllWantEntryIds().toHashSet()
+        } else {
+            emptySet()
         }
-        val inProgressReaderEntries = inProgressIds.mapNotNull { byId[it] }
-        QueueDomainData(
-            entryById = byId,
-            audioQueueEntryIds = audioQueueIds,
-            queueEntries = queueEntries,
-            inProgressReaderEntries = inProgressReaderEntries,
-            catalog =
-                CatalogSnapshot(
-                    wantQueues = wantQueues,
-                    activeStartedEntries = activeStarted,
-                    wantToReadEntryIds = wantToReadIds,
-                    wantEntryIds = wantEntryIds,
-                ),
+    val wantToReadIds = dao.getActiveCollectionEntryIds(WANT_TO_READ_COLLECTION_ID).toHashSet()
+    val activeStarted =
+        dao.getActiveStartedEntries(limit = ACTIVE_STARTED_OVERVIEW_LIMIT).map {
+            toDiaryEntryItem(it, cachedTiers)
+        }
+    val idsToHydrate = (audioQueueIds + inProgressIds + wantToReadIds).distinct()
+    val hydrated =
+        hydratePreviewEntriesByIds(
+            dao = dao,
+            entryIds = idsToHydrate,
+            preserveOrder = false,
+            recentCache = recentCache,
         )
+    val byId = hydrated.associateBy { it.id }
+    val queueEntries = audioQueueIds.mapNotNull { id ->
+        byId[id]?.takeIf { !it.isArchived && !it.isFinished && it.isPlayableAudio }
     }
+    val inProgressReaderEntries = inProgressIds.mapNotNull { byId[it] }
+    QueueDomainData(
+        entryById = byId,
+        audioQueueEntryIds = audioQueueIds,
+        queueEntries = queueEntries,
+        inProgressReaderEntries = inProgressReaderEntries,
+        catalog =
+            CatalogSnapshot(
+                wantQueues = wantQueues,
+                activeStartedEntries = activeStarted,
+                wantToReadEntryIds = wantToReadIds,
+                wantEntryIds = wantEntryIds,
+            ),
+    )
 }
 
 /**
@@ -316,25 +314,62 @@ private suspend fun loadWantToReadPreviewFast(
     dao: RocheDao,
     cachedEp: CachedEpScores?,
 ): List<RankedCatalogEntry> {
-    val rawRows =
+    val recentRows =
         dao.getEntriesPageByAddedAt(
             collectionId = WANT_TO_READ_COLLECTION_ID,
             limit = HOME_WANT_TO_READ_PREVIEW_LIMIT,
             offset = 0,
         )
-    if (rawRows.isEmpty()) return emptyList()
-    val addedAtByEntryId = rawRows.associate { it.entry.id to it.addedAt }
-    val domainEntries = hydrateDomainEntriesFromDao(dao, rawRows.map { it.entry })
-    val rankedById =
-        rankEntriesByOrderings(
-                entries = domainEntries,
-                isPriorityScoped = true,
-                orderings = cachedEp?.orderings.orEmpty(),
-                precomputedScores = cachedEp?.scores.orEmpty(),
-                addedAtByEntryId = addedAtByEntryId,
+    if (recentRows.isEmpty()) return emptyList()
+    val addedAtByEntryId = LinkedHashMap<String, String>(recentRows.size)
+    val entitiesById =
+        LinkedHashMap<String, com.grayvines.roche.data.local.EntryEntity>(recentRows.size)
+    for (row in recentRows) {
+        addedAtByEntryId[row.entry.id] = row.addedAt
+        entitiesById[row.entry.id] = row.entry
+    }
+    val scores = cachedEp?.scores.orEmpty()
+    if (scores.isNotEmpty()) {
+        appendTopRankedWantEntries(dao, scores, entitiesById)
+    }
+    val domainEntries = hydrateDomainEntriesFromDao(dao, entitiesById.values.toList())
+    return rankEntriesByOrderings(
+            entries = domainEntries,
+            isPriorityScoped = true,
+            orderings = cachedEp?.orderings.orEmpty(),
+            precomputedScores = scores,
+            addedAtByEntryId = addedAtByEntryId,
+        )
+        .take(HOME_WANT_TO_READ_PREVIEW_LIMIT)
+}
+
+private suspend fun appendTopRankedWantEntries(
+    dao: RocheDao,
+    scores: Map<String, com.grayvines.roche.ranking.EpRankingEngine.Score>,
+    entitiesById: LinkedHashMap<String, com.grayvines.roche.data.local.EntryEntity>,
+) {
+    val candidateIds =
+        scores.entries
+            .sortedWith(
+                compareByDescending<
+                        Map.Entry<String, com.grayvines.roche.ranking.EpRankingEngine.Score>
+                    > {
+                        it.value.mean
+                    }
+                    .thenBy { it.key }
             )
-            .associateBy { it.entry.id }
-    return rawRows.mapNotNull { row -> rankedById[row.entry.id] }
+            .take(HOME_WANT_TO_READ_PREVIEW_LIMIT)
+            .map { it.key }
+            .filter { it !in entitiesById }
+    if (candidateIds.isEmpty()) return
+    val activeIds = dao.getActiveCollectionEntryIds(WANT_TO_READ_COLLECTION_ID).toHashSet()
+    val missingActive = candidateIds.filter { it in activeIds }
+    if (missingActive.isEmpty()) return
+    for (entity in dao.getEntriesByIds(missingActive)) {
+        if (entity.mergedIntoId == null) {
+            entitiesById[entity.id] = entity
+        }
+    }
 }
 
 private suspend fun loadLightweightBoardSummaries(dao: RocheDao): List<BoardSummary> {

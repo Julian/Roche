@@ -42,7 +42,7 @@ private data class InboxTransientFlags(
     val feedBackfillCursors: Map<String, YoutubeBackfillCursor>,
 )
 
-private data class InboxPaginationKey(
+internal data class InboxPaginationKey(
     val filter: InboxFilter,
     val formatFilter: InboxFormatFilter,
     val selectedFeedId: String?,
@@ -86,6 +86,22 @@ private class InboxRetainedScopeCache {
     private var fallbackByTag: Map<String, List<InboxEntry>> = emptyMap()
     private val scopedByFeed = LinkedHashMap<String, List<InboxEntry>>()
     private val scopedByTag = LinkedHashMap<String, List<InboxEntry>>()
+    private val windowByScope = LinkedHashMap<InboxPaginationKey, InboxWindowData>()
+
+    @Synchronized
+    fun recordWindowData(query: InboxWindowQuery, data: InboxWindowData) {
+        val key = query.toPaginationKey()
+        windowByScope.remove(key)
+        windowByScope[key] = data
+        if (windowByScope.size > MAX_RETAINED_SCOPES + 1) {
+            val eldest = windowByScope.entries.iterator().next().key
+            windowByScope.remove(eldest)
+        }
+    }
+
+    @Synchronized
+    fun lookupCachedData(query: InboxWindowQuery): InboxWindowData? =
+        windowByScope[query.toPaginationKey()]
 
     @Synchronized
     fun recordAndSnapshot(
@@ -173,6 +189,7 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
         env.domainStreams
             .inbox(queryFlow)
             .map { (loadedQuery, data) ->
+                retainedScopes.recordWindowData(loadedQuery, data)
                 clearLoadingMoreIfLoaded(loadedQuery, data)
                 InboxWindowSnapshot(query = loadedQuery, data = data, isLoadingMore = false)
             }
@@ -246,8 +263,10 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
     }
 
     private fun clearLoadingMoreIfLoaded(query: InboxWindowQuery, data: InboxWindowData) {
+        val loadedKey = query.toPaginationKey()
         pagination.update { pag ->
-            if (pag.isLoadingMore && (!data.hasMore || data.visibleEntries.size <= query.limit)) {
+            val reachedTarget = !data.hasMore || query.limit >= pag.limit
+            if (pag.isLoadingMore && pag.key == loadedKey && reachedTarget) {
                 pag.copy(isLoadingMore = false)
             } else {
                 pag
@@ -282,7 +301,8 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
     private fun currentWindowSnapshot(): InboxWindowSnapshot {
         val query = currentQuery()
         val cached = env.domainStreams.latestInbox
-        val matchingData = cached?.takeIf { it.first == query }?.second
+        val matchingData =
+            cached?.takeIf { it.first == query }?.second ?: retainedScopes.lookupCachedData(query)
         return InboxWindowSnapshot(
             query = query,
             data = matchingData,
@@ -436,3 +456,11 @@ private data class InboxFeatureFlags(
     val inFlightOfflineEntryIds: Set<String>,
     val isLoadingMore: Boolean,
 )
+
+internal fun InboxWindowQuery.toPaginationKey(): InboxPaginationKey =
+    InboxPaginationKey(
+        filter = filter,
+        formatFilter = formatFilter,
+        selectedFeedId = selectedFeedId,
+        selectedTag = selectedTag,
+    )
