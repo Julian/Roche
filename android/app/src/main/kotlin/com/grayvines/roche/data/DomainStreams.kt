@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -199,6 +200,8 @@ internal constructor(
                 beforeDomainLoad?.invoke()
                 if (prevCompStamp != null && prevCompStamp != stamp.comparisonsStamp) {
                     catalog.prewarmEpInBackgroundIfNeeded()
+                } else if (catalog.hasWarmEpCache()) {
+                    catalog.refreshWarmEpIfStale(includeWtr = true)
                 }
                 prevCompStamp = stamp.comparisonsStamp
                 homeLoadCount.incrementAndGet()
@@ -261,6 +264,8 @@ internal constructor(
                 beforeDomainLoad?.invoke()
                 if (prevCompStamp != null && prevCompStamp != stamp.comparisonsStamp) {
                     catalog.prewarmEpInBackgroundIfNeeded()
+                } else if (catalog.hasWarmEpCache()) {
+                    catalog.refreshWarmEpIfStale(includeWtr = false)
                 }
                 prevCompStamp = stamp.comparisonsStamp
                 val loaded = loadQueueDomainData(dao, catalog, recentEntries)
@@ -575,6 +580,6 @@ internal constructor(
     }
 
     private fun notifySliceHydrated() {
-        _hydrationRevision.value = _hydrationRevision.value + 1L
+        _hydrationRevision.update { it + 1L }
     }
 }
