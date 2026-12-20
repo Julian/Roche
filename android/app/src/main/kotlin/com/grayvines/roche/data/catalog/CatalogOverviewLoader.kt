@@ -26,6 +26,41 @@ internal const val HOME_WANT_TO_READ_PREVIEW_LIMIT = 10
 internal const val ACTIVE_STARTED_OVERVIEW_LIMIT = 100
 internal const val CATALOG_SQL_BIND_CHUNK_SIZE = 450
 
+private class KindFallbackThumbsCache(private val dao: RocheDao) {
+    private var engagedByKind: Map<EntryKind, List<EntryThumbnailRow>>? = null
+    private var consumedByKind: Map<EntryKind, List<EntryThumbnailRow>>? = null
+
+    suspend fun getForKind(kind: EntryKind, useEngaged: Boolean): List<EntryThumbnailRow> {
+        val map =
+            if (useEngaged) {
+                engagedByKind
+                    ?: groupThumbRowsByKind(
+                            dao.getAllKindsEngagedThumbs(OVERVIEW_FALLBACK_THUMBNAIL_LIMIT_PER_KIND)
+                        )
+                        .also { engagedByKind = it }
+            } else {
+                consumedByKind
+                    ?: groupThumbRowsByKind(
+                            dao.getAllKindsConsumedThumbs(
+                                OVERVIEW_FALLBACK_THUMBNAIL_LIMIT_PER_KIND
+                            )
+                        )
+                        .also { consumedByKind = it }
+            }
+        return map[kind].orEmpty()
+    }
+
+    private fun groupThumbRowsByKind(
+        rows: List<EntryThumbnailRow>
+    ): Map<EntryKind, List<EntryThumbnailRow>> {
+        val grouped = HashMap<EntryKind, MutableList<EntryThumbnailRow>>()
+        for (row in rows) {
+            grouped.getOrPut(EntryKind.fromWireValue(row.kind)) { ArrayList() }.add(row)
+        }
+        return grouped
+    }
+}
+
 private data class OverviewLoadContext(
     val dao: RocheDao,
     val specs: List<CollectionSpecEntity>,
@@ -39,6 +74,7 @@ private data class OverviewLoadContext(
     val comparedByKind: Map<EntryKind, List<String>>,
     val manualAggregatesByColId: Map<String, CollectionAggregateRow>,
     val epScoreCache: EpScoreCache?,
+    val kindFallbackThumbs: KindFallbackThumbsCache = KindFallbackThumbsCache(dao),
 )
 
 private data class OverviewSpecBucketResult(
@@ -67,15 +103,6 @@ internal suspend fun loadCatalogOverviewSnapshot(
     val buckets = buildOverviewSummaries(ctx)
     epScoreCache?.evictUnusedScopes(buckets.activeWantScopeIds)
 
-    val recentDiary =
-        dao.getDiaryLogPageNonSong(
-                status = ConsumptionStatus.CONSUMED.wireValue,
-                minTs = "",
-                maxTs = OVERVIEW_MAX_ISO_TS_BOUND,
-                limit = RECENT_DIARY_PREVIEW_LIMIT,
-                offset = 0,
-            )
-            .map { toDiaryEntryItem(it, globalTiers) }
     val activeStartedEntries =
         dao.getActiveStartedEntries(limit = ACTIVE_STARTED_OVERVIEW_LIMIT).map {
             toDiaryEntryItem(it, globalTiers)
@@ -94,7 +121,7 @@ internal suspend fun loadCatalogOverviewSnapshot(
     return CatalogSnapshot(
         lists = sortListSummaries(buckets.lists),
         wantQueues = sortWantSummaries(buckets.wantQueues),
-        recentDiaryEntries = recentDiary,
+        recentDiaryEntries = emptyList(),
         activeStartedEntries = activeStartedEntries,
         totalDiaryCount = totalDiaryCount,
         consumedCount = diaryConsumedCount,
@@ -379,18 +406,7 @@ private suspend fun loadDynamicPreviewThumbnails(
             .take(OVERVIEW_PREVIEW_THUMBNAIL_LIMIT)
     appendUniquePreviewThumbnails(topRows, chosenIds, chosen)
     if (chosen.size < OVERVIEW_PREVIEW_THUMBNAIL_LIMIT) {
-        val fallbackRows =
-            if (useEngaged) {
-                ctx.dao.getKindEngagedThumbs(
-                    kind = kind.wireValue,
-                    limit = OVERVIEW_PREVIEW_THUMBNAIL_LIMIT + chosenIds.size,
-                )
-            } else {
-                ctx.dao.getDynamicThumbnailPreviews(
-                    kind = kind.wireValue,
-                    limit = OVERVIEW_PREVIEW_THUMBNAIL_LIMIT + chosenIds.size,
-                )
-            }
+        val fallbackRows = ctx.kindFallbackThumbs.getForKind(kind, useEngaged)
         appendUniquePreviewThumbnails(fallbackRows.asSequence(), chosenIds, chosen)
     }
     return chosen
@@ -708,4 +724,4 @@ internal suspend fun loadConsumedIdsChunked(
     return result
 }
 
-private const val OVERVIEW_MAX_ISO_TS_BOUND = "\uFFFF"
+private const val OVERVIEW_FALLBACK_THUMBNAIL_LIMIT_PER_KIND = OVERVIEW_PREVIEW_THUMBNAIL_LIMIT * 2

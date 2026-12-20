@@ -1554,6 +1554,7 @@ internal constructor(
         val existing = cachedState
         if (existing != null && existing.stamp == currentStamp) return
         epScoreCache.prewarmGlobalFromDao(dao)
+        epScoreCache.prewarmLocalFromDao(dao, WANT_TO_READ_COLLECTION_ID)
     }
 
     internal suspend fun getOrBuildCatalogSnapshot(): CatalogSnapshot {

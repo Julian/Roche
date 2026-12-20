@@ -5,6 +5,7 @@ import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.canonicalizeUrlMatchKeysBatch
 import com.grayvines.roche.core.compareHlc
+import com.grayvines.roche.core.hasDiscussionsInMetadata
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.resolveOrSynthesizeHlc
@@ -611,9 +612,14 @@ internal fun sameOptionalTimestamp(a: String?, b: String?): Boolean {
     return instA != null && instB != null && instA == instB
 }
 
-private fun EntryEntity.withNormalizedUrlMatchKey(): EntryEntity {
+private fun EntryEntity.withNormalizedEntryMetadata(): EntryEntity {
     val normalizedKey = url?.let(::canonicalizeUrlMatchKey)
-    return if (urlMatchKey == normalizedKey) this else copy(urlMatchKey = normalizedKey)
+    val nextHasDiscussions = hasDiscussionsInMetadata(metadataJson)
+    return if (urlMatchKey == normalizedKey && hasDiscussions == nextHasDiscussions) {
+        this
+    } else {
+        copy(urlMatchKey = normalizedKey, hasDiscussions = nextHasDiscussions)
+    }
 }
 
 internal suspend fun upsertEntryDirect(
@@ -628,9 +634,14 @@ internal suspend fun upsertEntryDirect(
             entity
         } else if (txCtx != null) {
             val key = entity.url?.let(txCtx::urlMatchKey)
-            if (entity.urlMatchKey == key) entity else entity.copy(urlMatchKey = key)
+            val nextHasDiscussions = hasDiscussionsInMetadata(entity.metadataJson)
+            if (entity.urlMatchKey == key && entity.hasDiscussions == nextHasDiscussions) {
+                entity
+            } else {
+                entity.copy(urlMatchKey = key, hasDiscussions = nextHasDiscussions)
+            }
         } else {
-            entity.withNormalizedUrlMatchKey()
+            entity.withNormalizedEntryMetadata()
         }
     if (existing != null && normalized == existing) return
     if (existing == null) {
@@ -766,10 +777,11 @@ private fun applyEntryUrlMatchKey(
             txCtx != null -> txCtx.urlMatchKey(rawUrl)
             else -> computedMap[rawUrl]
         }
-    return if (entry.urlMatchKey == normalizedKey) {
+    val nextHasDiscussions = hasDiscussionsInMetadata(entry.metadataJson)
+    return if (entry.urlMatchKey == normalizedKey && entry.hasDiscussions == nextHasDiscussions) {
         entry
     } else {
-        entry.copy(urlMatchKey = normalizedKey)
+        entry.copy(urlMatchKey = normalizedKey, hasDiscussions = nextHasDiscussions)
     }
 }
 

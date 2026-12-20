@@ -313,8 +313,7 @@ internal const val LIVE_INBOX_RAW_PREVIEW_SQL =
         "ec.videoUrl AS videoUrl, " +
         "COALESCE(es.inboxState, 'none') AS inboxState, " +
         "e.kind AS entryKind, " +
-        "CASE WHEN (INSTR(e.metadataJson, 'discussions') > 0 " +
-        "OR INSTR(e.metadataJson, '\\u') > 0) " +
+        "CASE WHEN e.hasDiscussions != 0 " +
         "AND json_valid(e.metadataJson) " +
         "AND json_type(e.metadataJson, '$.discussions') = 'array' " +
         "AND json_array_length(e.metadataJson, '$.discussions') > 0 " +

@@ -2,6 +2,7 @@ package com.grayvines.roche.core
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -38,6 +39,13 @@ internal fun parseMetadataJsonObject(rawMetadataJson: String?): JsonObject? {
 private fun mayContainDiscussionsKey(metadataJson: String?): Boolean {
     if (metadataJson.isNullOrBlank() || metadataJson == "{}") return false
     return metadataJson.contains(METADATA_KEY_DISCUSSIONS) || metadataJson.contains("\\u")
+}
+
+internal fun hasDiscussionsInMetadata(metadataJson: String?): Boolean {
+    if (!mayContainDiscussionsKey(metadataJson)) return false
+    val obj = parseMetadataJsonObject(metadataJson) ?: return false
+    val arr = obj[METADATA_KEY_DISCUSSIONS] as? JsonArray ?: return false
+    return arr.isNotEmpty()
 }
 
 internal fun extractDiscussionsForEntry(

@@ -16,6 +16,7 @@ import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.ItemTagRow
 import com.grayvines.roche.data.local.MIGRATION_21_22
 import com.grayvines.roche.data.local.MIGRATION_22_23
+import com.grayvines.roche.data.local.MIGRATION_23_24
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.TagRow
@@ -82,7 +83,7 @@ class FeedShowInInboxTest {
                 Room.databaseBuilder<RocheDatabase>(name = dbFile.absolutePath)
                     .setDriver(BundledSQLiteDriver())
                     .setQueryCoroutineContext(roomScope.coroutineContext)
-                    .addMigrations(MIGRATION_21_22, MIGRATION_22_23)
+                    .addMigrations(MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24)
                     .addCallback(RocheDatabase.schemaCallback())
                     .build()
             try {

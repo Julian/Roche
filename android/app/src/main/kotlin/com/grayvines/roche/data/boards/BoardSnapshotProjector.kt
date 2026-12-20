@@ -4,6 +4,7 @@ import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_HACKER_NEWS
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
+import com.grayvines.roche.core.canonicalizeUrlMatchKeysBatch
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractHackerNewsItemId
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
@@ -53,6 +54,18 @@ internal data class BoardDedupKey(
     val adapterType: String,
     val url: String,
     val externalId: String,
+    val urlMatchKey: String? = null,
+)
+
+private data class PreparedBoardDedupKeys(
+    val matchKeys: List<String>,
+    val arxivValues: List<String>,
+    val urlValues: List<String>,
+    val hnValues: List<String>,
+    val matchKeyByUrl: Map<String, String?>,
+    val arxivByUrl: Map<String, String?>,
+    val canonUrlByUrl: Map<String, String>,
+    val hnByExternalId: Map<String, String?>,
 )
 
 internal data class BoardLinkedFeedMeta(
@@ -75,24 +88,26 @@ internal data class BoardDedupLookup(
     val feedByEntryId: Map<String, BoardLinkedFeedMeta> = emptyMap(),
     val inboxStateByEntryId: Map<String, String> = emptyMap(),
     val readProgressByEntryId: Map<String, Double> = emptyMap(),
+    val precomputedMatchKeyByUrl: Map<String, String?> = emptyMap(),
+    val precomputedCanonUrlByUrl: Map<String, String> = emptyMap(),
+    val precomputedArxivByUrl: Map<String, String?> = emptyMap(),
+    val precomputedHnByExternalId: Map<String, String?> = emptyMap(),
 )
+
+private fun extractArxivIfCandidate(url: String): String? =
+    if (url.contains("arxiv", ignoreCase = true)) extractArxivIdentifier(url) else null
 
 internal fun BoardDedupLookup.resolveLinkedEntryId(
     adapterType: String,
     url: String,
     externalId: String,
+    cachedUrlMatchKey: String? = null,
 ): String? {
     val candidates = ArrayList<String>()
-    canonicalizeUrlMatchKey(url)?.let { mk -> entryIdByMatchKey[mk]?.let(candidates::add) }
-    extractArxivIdentifier(url)?.let { aid -> entryIdByArxiv[aid]?.let(candidates::add) }
-    canonicalizeSyncUrl(url)
-        .takeIf { it.isNotEmpty() }
-        ?.let { cu ->
-            entryIdByUrl[cu]?.let(candidates::add)
-        }
-    if (adapterType == SCHEME_HACKER_NEWS) {
-        extractHackerNewsItemId(externalId)?.let { hn -> entryIdByHn[hn]?.let(candidates::add) }
-    }
+    lookupMatchKeyCandidate(url, cachedUrlMatchKey)?.let(candidates::add)
+    lookupArxivCandidate(url)?.let(candidates::add)
+    lookupCanonUrlCandidate(url)?.let(candidates::add)
+    lookupHnCandidate(adapterType, externalId)?.let(candidates::add)
     return when (candidates.size) {
         0 -> null
         1 -> candidates.first()
@@ -107,6 +122,49 @@ internal fun BoardDedupLookup.resolveLinkedEntryId(
                 }
             )
     }
+}
+
+private fun BoardDedupLookup.lookupMatchKeyCandidate(
+    url: String,
+    cachedUrlMatchKey: String?,
+): String? {
+    if (entryIdByMatchKey.isEmpty()) return null
+    val mk =
+        cachedUrlMatchKey
+            ?: if (url in precomputedMatchKeyByUrl) {
+                precomputedMatchKeyByUrl[url]
+            } else {
+                canonicalizeUrlMatchKey(url)
+            }
+    return mk?.let(entryIdByMatchKey::get)
+}
+
+private fun BoardDedupLookup.lookupArxivCandidate(url: String): String? {
+    if (entryIdByArxiv.isEmpty()) return null
+    val aid =
+        if (url in precomputedArxivByUrl) {
+            precomputedArxivByUrl[url]
+        } else {
+            extractArxivIfCandidate(url)
+        }
+    return aid?.let(entryIdByArxiv::get)
+}
+
+private fun BoardDedupLookup.lookupCanonUrlCandidate(url: String): String? {
+    if (entryIdByUrl.isEmpty()) return null
+    val cu = precomputedCanonUrlByUrl[url] ?: canonicalizeSyncUrl(url)
+    return cu.takeIf { it.isNotEmpty() }?.let(entryIdByUrl::get)
+}
+
+private fun BoardDedupLookup.lookupHnCandidate(adapterType: String, externalId: String): String? {
+    if (adapterType != SCHEME_HACKER_NEWS || entryIdByHn.isEmpty()) return null
+    val hn =
+        if (externalId in precomputedHnByExternalId) {
+            precomputedHnByExternalId[externalId]
+        } else {
+            extractHackerNewsItemId(externalId)
+        }
+    return hn?.let(entryIdByHn::get)
 }
 
 internal fun BoardDedupLookup.isDismissedInFeed(entryId: String?): Boolean {
@@ -188,8 +246,9 @@ internal suspend fun loadScopedBoardDedupLookup(
     keys: List<BoardDedupKey>,
 ): BoardDedupLookup {
     if (keys.isEmpty()) return BoardDedupLookup()
-    val matchedIdents = queryScopedIdentifiers(dao, keys)
-    val matchedByKeyEntries = queryScopedMatchKeyEntries(dao, keys)
+    val prepared = prepareBoardDedupKeys(keys)
+    val matchedIdents = queryScopedIdentifiers(dao, prepared)
+    val matchedByKeyEntries = queryScopedMatchKeyEntries(dao, prepared.matchKeys)
     if (matchedIdents.isEmpty() && matchedByKeyEntries.isEmpty()) return BoardDedupLookup()
 
     val rawEntryIds = LinkedHashSet<String>(matchedIdents.size + matchedByKeyEntries.size)
@@ -235,14 +294,61 @@ internal suspend fun loadScopedBoardDedupLookup(
         feedByEntryId = feedByEntryId,
         inboxStateByEntryId = stateMaps.inboxStateByEntryId,
         readProgressByEntryId = stateMaps.readProgressByEntryId,
+        precomputedMatchKeyByUrl = prepared.matchKeyByUrl,
+        precomputedCanonUrlByUrl = prepared.canonUrlByUrl,
+        precomputedArxivByUrl = prepared.arxivByUrl,
+        precomputedHnByExternalId = prepared.hnByExternalId,
+    )
+}
+
+private fun prepareBoardDedupKeys(keys: List<BoardDedupKey>): PreparedBoardDedupKeys {
+    val matchKeyByUrl = HashMap<String, String?>(keys.size)
+    val missingMatchUrls = LinkedHashSet<String>()
+    val distinctUrls = LinkedHashSet<String>(keys.size)
+    val hnByExternalId = HashMap<String, String?>()
+
+    for (key in keys) {
+        distinctUrls.add(key.url)
+        val cachedMk = key.urlMatchKey
+        if (cachedMk != null) {
+            matchKeyByUrl[key.url] = cachedMk
+            missingMatchUrls.remove(key.url)
+        } else if (key.url !in matchKeyByUrl) {
+            missingMatchUrls.add(key.url)
+        }
+        if (key.adapterType == SCHEME_HACKER_NEWS && key.externalId !in hnByExternalId) {
+            hnByExternalId[key.externalId] = extractHackerNewsItemId(key.externalId)
+        }
+    }
+    if (missingMatchUrls.isNotEmpty()) {
+        val urlList = missingMatchUrls.toList()
+        val computed = canonicalizeUrlMatchKeysBatch(urlList)
+        for (idx in urlList.indices) {
+            matchKeyByUrl[urlList[idx]] = computed[idx]
+        }
+    }
+    val arxivByUrl = HashMap<String, String?>(distinctUrls.size)
+    val canonUrlByUrl = HashMap<String, String>(distinctUrls.size)
+    for (url in distinctUrls) {
+        arxivByUrl[url] = extractArxivIfCandidate(url)
+        canonUrlByUrl[url] = canonicalizeSyncUrl(url)
+    }
+    return PreparedBoardDedupKeys(
+        matchKeys = matchKeyByUrl.values.filterNotNull().distinct(),
+        arxivValues = arxivByUrl.values.filterNotNull().distinct(),
+        urlValues = canonUrlByUrl.values.filter { it.isNotEmpty() }.distinct(),
+        hnValues = hnByExternalId.values.filterNotNull().distinct(),
+        matchKeyByUrl = matchKeyByUrl,
+        arxivByUrl = arxivByUrl,
+        canonUrlByUrl = canonUrlByUrl,
+        hnByExternalId = hnByExternalId,
     )
 }
 
 private suspend fun queryScopedMatchKeyEntries(
     dao: RocheDao,
-    keys: List<BoardDedupKey>,
+    matchKeys: List<String>,
 ): List<EntryEntity> {
-    val matchKeys = keys.mapNotNull { canonicalizeUrlMatchKey(it.url) }.distinct()
     if (matchKeys.isEmpty()) return emptyList()
     val matched = ArrayList<EntryEntity>()
     for (chunk in matchKeys.chunked(BOARD_DEDUP_CHUNK_SIZE)) {
@@ -407,22 +513,12 @@ private fun buildBoardLinkedFeedMeta(
 
 private suspend fun queryScopedIdentifiers(
     dao: RocheDao,
-    keys: List<BoardDedupKey>,
+    prepared: PreparedBoardDedupKeys,
 ): List<EntryIdentifierEntity> {
-    val arxivValues = keys.mapNotNull { extractArxivIdentifier(it.url) }.distinct()
-    val urlValues =
-        keys.mapNotNull { canonicalizeSyncUrl(it.url).takeIf(String::isNotEmpty) }.distinct()
-    val hnValues =
-        keys
-            .asSequence()
-            .filter { it.adapterType == SCHEME_HACKER_NEWS }
-            .mapNotNull { extractHackerNewsItemId(it.externalId) }
-            .distinct()
-            .toList()
     val matched = ArrayList<EntryIdentifierEntity>()
-    querySchemeValuesChunked(dao, SCHEME_ARXIV, arxivValues, matched)
-    querySchemeValuesChunked(dao, "url", urlValues, matched)
-    querySchemeValuesChunked(dao, SCHEME_HACKER_NEWS, hnValues, matched)
+    querySchemeValuesChunked(dao, SCHEME_ARXIV, prepared.arxivValues, matched)
+    querySchemeValuesChunked(dao, "url", prepared.urlValues, matched)
+    querySchemeValuesChunked(dao, SCHEME_HACKER_NEWS, prepared.hnValues, matched)
     return matched
 }
 
@@ -535,6 +631,7 @@ internal suspend fun projectBoardsSnapshot(
                     adapterType = board.adapterType,
                     url = item.url,
                     externalId = item.externalId,
+                    urlMatchKey = item.urlMatchKey,
                 )
             }
         }
@@ -575,7 +672,13 @@ internal fun projectBoardItemView(
     state: BoardItemStateEntity?,
     dedup: BoardDedupLookup,
 ): BoardItemView {
-    val linkedId = dedup.resolveLinkedEntryId(board.adapterType, item.url, item.externalId)
+    val linkedId =
+        dedup.resolveLinkedEntryId(
+            adapterType = board.adapterType,
+            url = item.url,
+            externalId = item.externalId,
+            cachedUrlMatchKey = item.urlMatchKey,
+        )
     val linkedFeed = linkedId?.let { dedup.feedByEntryId[it] }
     return BoardItemView(
         boardId = item.boardId,

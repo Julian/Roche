@@ -190,8 +190,8 @@ class AppGraph(context: Context) : AutoCloseable {
         createAudioDataSourceFactory(appContext, baseClient = publicHttpClient)
 
     fun prewarm() {
-        networkTierProvider.isVpnTransportActive()
-        appScope.launch {
+        appScope.launch(Dispatchers.IO) {
+            networkTierProvider.isVpnTransportActive()
             settings.prewarm()
             PeerSyncScheduler.schedulePeriodicSync(appContext)
         }

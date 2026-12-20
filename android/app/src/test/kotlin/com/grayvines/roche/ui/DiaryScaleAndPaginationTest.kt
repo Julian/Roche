@@ -79,13 +79,19 @@ class DiaryScaleAndPaginationTest {
             seedScaleFixture()
 
             val snap = env.repository.catalog.getSnapshot()
-            assertEquals(RECENT_DIARY_PREVIEW_LIMIT, snap.recentDiaryEntries.size)
+            assertTrue(snap.recentDiaryEntries.isEmpty())
             // 80 non-song book logs (70 song plays hidden by default)
             assertEquals(80, snap.totalDiaryCount)
-            assertTrue(snap.recentDiaryEntries.none { it.kind == EntryKind.SONG })
             // 1 consumed song + 70 consumed books = 71 distinct diary-visible consumed entries
             assertEquals(71, snap.consumedCount)
-            assertTrue(snap.recentDiaryEntries.all { it.url != null })
+            val diaryPage =
+                env.repository.catalog.loadDiaryPage(
+                    status = ConsumptionStatus.CONSUMED,
+                    limit = RECENT_DIARY_PREVIEW_LIMIT,
+                )
+            assertEquals(RECENT_DIARY_PREVIEW_LIMIT, diaryPage.entries.size)
+            assertTrue(diaryPage.entries.none { it.kind == EntryKind.SONG })
+            assertTrue(diaryPage.entries.all { it.url != null })
         }
 
     @Test

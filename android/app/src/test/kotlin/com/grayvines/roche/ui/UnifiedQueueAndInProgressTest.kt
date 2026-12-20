@@ -79,8 +79,11 @@ class UnifiedQueueAndInProgressTest {
             listOf("book-reread", "book-active"),
             snap.activeStartedEntries.map { it.entryId },
         )
-        assertTrue(snap.recentDiaryEntries.all { it.status == ConsumptionStatus.CONSUMED })
-        assertTrue(snap.recentDiaryEntries.none { it.entryId == "book-active" })
+        assertTrue(snap.recentDiaryEntries.isEmpty())
+        val consumedDiary =
+            env.repository.catalog.loadDiaryPage(status = ConsumptionStatus.CONSUMED).entries
+        assertTrue(consumedDiary.all { it.status == ConsumptionStatus.CONSUMED })
+        assertTrue(consumedDiary.none { it.entryId == "book-active" })
         assertTrue(snap.wantQueues.none { it.collectionId == UP_NEXT_COLLECTION_ID })
     }
 

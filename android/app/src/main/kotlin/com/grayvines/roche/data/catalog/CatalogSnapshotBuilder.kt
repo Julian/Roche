@@ -412,14 +412,32 @@ private fun parseDiscographyAlbumItem(item: JsonObject?): DiscographyAlbumItem? 
     return DiscographyAlbumItem(title, year, thumb, appleId, releaseType)
 }
 
-internal fun decodeComparisonOrdering(rawJson: String): List<List<String>>? = runCatching {
+internal fun decodeComparisonOrderingRaw(rawJson: String): List<List<String>>? = runCatching {
     coreJson.decodeFromString(
         ListSerializer(ListSerializer(kotlinx.serialization.serializer<String>())),
         rawJson,
     )
 }
     .getOrNull()
-    ?.takeIf { EpRankingEngine.validateOrdering(it).isSuccess }
+
+internal fun isStructurallyValidOrdering(ordering: List<List<String>>): Boolean {
+    val seen = HashSet<String>()
+    var total = 0
+    val allValid = ordering.all { group ->
+        group.isNotEmpty() &&
+            group.all { rawId ->
+                val trimmed = rawId.trim()
+                total++
+                trimmed.isNotEmpty() &&
+                    seen.add(trimmed) &&
+                    total <= EpRankingEngine.MAX_COMPARISON_WIDTH
+            }
+    }
+    return allValid && total >= EpRankingEngine.MIN_K
+}
+
+internal fun decodeComparisonOrdering(rawJson: String): List<List<String>>? =
+    decodeComparisonOrderingRaw(rawJson)?.takeIf(::isStructurallyValidOrdering)
 
 private fun formatDiaryTimestamp(rawIso: String): Pair<String, String> {
     val parsed = parseIsoInstant(rawIso)

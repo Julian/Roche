@@ -25,15 +25,16 @@ data class EntryEntity(
     val url: String? = null,
     val publishedAt: String? = null,
     val releaseYear: Int? = null,
-    val summary: String? = null,
     val thumbnailUrl: String? = null,
-    val metadataJson: String = "{}",
     val mergedIntoId: String? = null,
     val createdAt: String,
     val updatedAt: String,
     val hlc: String = "",
     val isLocalDirty: Boolean = false,
     val urlMatchKey: String? = null,
+    val hasDiscussions: Boolean = false,
+    val summary: String? = null,
+    val metadataJson: String = "{}",
 )
 
 @Entity(
@@ -51,13 +52,13 @@ data class EntryEntity(
 data class EntryContentEntity(
     @PrimaryKey val entryId: String,
     val contentType: String = DEFAULT_ENTRY_KIND,
-    val contentText: String? = null,
-    val contentHtml: String? = null,
     val audioUrl: String? = null,
     val videoUrl: String? = null,
     val duration: String? = null,
     val thumbnailMediaId: String? = null,
     val fallbackFeedTitle: String? = null,
+    val contentText: String? = null,
+    val contentHtml: String? = null,
 )
 
 @Entity(
