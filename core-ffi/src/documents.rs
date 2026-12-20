@@ -10,46 +10,6 @@ use roche_core::document_meta::{
 
 const MAX_FFI_PDF_BYTES: usize = 25 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiParsedPublicationDate {
-    pub published_at: Option<String>,
-    pub release_year: Option<i32>,
-}
-
-impl From<ParsedPublicationDate> for FfiParsedPublicationDate {
-    fn from(date: ParsedPublicationDate) -> Self {
-        Self { published_at: date.published_at_iso(), release_year: date.release_year }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiExtractedDocumentMetadata {
-    pub title: Option<String>,
-    pub authors: Vec<String>,
-    pub published_at: Option<String>,
-    pub release_year: Option<i32>,
-    pub summary: Option<String>,
-    pub doi: Option<String>,
-    pub arxiv_id: Option<String>,
-    pub isbn: Option<String>,
-}
-
-impl From<ExtractedDocumentMetadata> for FfiExtractedDocumentMetadata {
-    fn from(meta: ExtractedDocumentMetadata) -> Self {
-        let published_at = meta.published_at_iso();
-        Self {
-            title: meta.title,
-            authors: meta.authors,
-            published_at,
-            release_year: meta.release_year,
-            summary: meta.summary,
-            doi: meta.doi,
-            arxiv_id: meta.arxiv_id,
-            isbn: meta.isbn,
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Document Identifiers, Titles, Dates, and External API Parsers
 // ---------------------------------------------------------------------------
@@ -80,14 +40,14 @@ pub fn doc_is_placeholder_entry_title(title: String, url: Option<String>) -> boo
 
 #[uniffi::export]
 #[must_use]
-pub fn doc_parse_publication_date(raw: String) -> Option<FfiParsedPublicationDate> {
-    parse_publication_date_str(&raw).map(FfiParsedPublicationDate::from)
+pub fn doc_parse_publication_date(raw: String) -> Option<ParsedPublicationDate> {
+    parse_publication_date_str(&raw)
 }
 
 #[uniffi::export]
 #[must_use]
-pub fn doc_parse_crossref_work_json(raw_json: String) -> Option<FfiExtractedDocumentMetadata> {
-    parse_crossref_work_json(&raw_json).map(FfiExtractedDocumentMetadata::from)
+pub fn doc_parse_crossref_work_json(raw_json: String) -> Option<ExtractedDocumentMetadata> {
+    parse_crossref_work_json(&raw_json)
 }
 
 // ---------------------------------------------------------------------------
@@ -105,11 +65,8 @@ pub fn doc_split_author_names(raw: String) -> Vec<String> {
 pub fn doc_extract_metadata_from_plain_text(
     text: String,
     source_url: Option<String>,
-) -> FfiExtractedDocumentMetadata {
-    FfiExtractedDocumentMetadata::from(extract_metadata_from_plain_text_cleaned(
-        &text,
-        source_url.as_deref(),
-    ))
+) -> ExtractedDocumentMetadata {
+    extract_metadata_from_plain_text_cleaned(&text, source_url.as_deref())
 }
 
 #[uniffi::export]
@@ -118,14 +75,10 @@ pub fn doc_extract_pdf_metadata(
     pdf_bytes: Vec<u8>,
     source_url: Option<String>,
     page1_plain_text: Option<String>,
-) -> FfiExtractedDocumentMetadata {
+) -> ExtractedDocumentMetadata {
     let bounded = &pdf_bytes[..pdf_bytes.len().min(MAX_FFI_PDF_BYTES)];
-    let extracted = extract_pdf_metadata_with_options(
-        bounded,
-        source_url.as_deref(),
-        page1_plain_text.as_deref(),
-    );
-    FfiExtractedDocumentMetadata::from(extracted.metadata)
+    extract_pdf_metadata_with_options(bounded, source_url.as_deref(), page1_plain_text.as_deref())
+        .metadata
 }
 
 #[cfg(test)]
@@ -155,7 +108,7 @@ mod tests {
 
         let pdf_date = doc_parse_publication_date("D:20261020103249+11'00'".to_owned()).unwrap();
         assert_eq!(pdf_date.release_year, Some(2026));
-        assert_eq!(pdf_date.published_at.as_deref(), Some("2026-10-19T23:32:49Z"));
+        assert_eq!(pdf_date.published_at_iso().as_deref(), Some("2026-10-19T23:32:49Z"));
 
         let crossref = doc_parse_crossref_work_json(
             r#"{"message":{"title":["Fast Algorithms"],"author":[{"given":"Ada","family":"Lovelace"}],"published-print":{"date-parts":[[2021,3,1]]},"DOI":"10.4007/ANNALS.2021.193.2.4","abstract":"<jats:p>A &amp; B bound.</jats:p>"}}"#.to_owned(),
@@ -163,7 +116,7 @@ mod tests {
         .unwrap();
         assert_eq!(crossref.title.as_deref(), Some("Fast Algorithms"));
         assert_eq!(crossref.authors, vec!["Ada Lovelace"]);
-        assert_eq!(crossref.published_at.as_deref(), Some("2021-03-01T12:00:00Z"));
+        assert_eq!(crossref.published_at_iso().as_deref(), Some("2021-03-01T12:00:00Z"));
         assert_eq!(crossref.summary.as_deref(), Some("A & B bound."));
         assert_eq!(crossref.doi.as_deref(), Some("10.4007/annals.2021.193.2.4"));
     }

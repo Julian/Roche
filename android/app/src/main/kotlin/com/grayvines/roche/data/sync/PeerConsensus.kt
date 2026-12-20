@@ -7,8 +7,10 @@ import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
 import java.time.Instant
-import uniffi.roche_core_ffi.FfiPeerNode
-import uniffi.roche_core_ffi.FfiPollableSource
+import java.util.Locale
+import uniffi.roche_core.FeedPollState
+import uniffi.roche_core.NetworkTier as CoreNetworkTier
+import uniffi.roche_core.PeerNode
 import uniffi.roche_core_ffi.hrwComputeThroughputWeight
 import uniffi.roche_core_ffi.hrwShouldPeerPoll
 import uniffi.roche_core_ffi.hrwUpdateThroughputEwma
@@ -43,7 +45,7 @@ internal fun shouldPeerPollFeed(
 ): Boolean =
     hrwShouldPeerPoll(
         localPeerId = localPeerId,
-        activePeers = activePeers.map(PeerNodeDto::toFfiPeerNode),
+        activePeers = activePeers.map { it.toCorePeerNode(nowInstant.epochSecond) },
         source = feed.toFfiPollableSource(),
         nowEpochSecs = nowInstant.epochSecond,
         forceLocalForNonPublic = true,
@@ -57,7 +59,7 @@ internal fun shouldPeerPollBoard(
 ): Boolean =
     hrwShouldPeerPoll(
         localPeerId = localPeerId,
-        activePeers = activePeers.map(PeerNodeDto::toFfiPeerNode),
+        activePeers = activePeers.map { it.toCorePeerNode(nowEpochSeconds) },
         source = board.toFfiPollableSource(),
         nowEpochSecs = nowEpochSeconds,
         forceLocalForNonPublic = true,
@@ -98,9 +100,10 @@ internal class PeerPollDecisionCache(
 ) {
     private val lock = Any()
     private var cachedPeersRef: List<PeerNodeDto> = initialActivePeers
-    private var cachedFfiPeers: List<FfiPeerNode> =
-        initialActivePeers.map(PeerNodeDto::toFfiPeerNode)
-    private val ffiSourcesByKey = HashMap<PollSourceCacheKey, FfiPollableSource>()
+    private var cachedPeersHaveFallbackLastSeen: Boolean =
+        initialActivePeers.any { parseIsoEpochSecs(it.lastSeenAt) == null }
+    private var cachedCorePeers: List<PeerNode> = emptyList()
+    private val ffiSourcesByKey = HashMap<PollSourceCacheKey, FeedPollState>()
     private val decisionByKey = HashMap<PollSourceCacheKey, Boolean>()
     private var cachedNowEpochSecs: Long = Long.MIN_VALUE
     private var evaluations: Int = 0
@@ -160,14 +163,23 @@ internal class PeerPollDecisionCache(
         key: PollSourceCacheKey,
         activePeers: List<PeerNodeDto>,
         nowEpochSecs: Long,
-        buildSource: () -> FfiPollableSource,
+        buildSource: () -> FeedPollState,
     ): Boolean =
         synchronized(lock) {
             val peersChanged = activePeers !== cachedPeersRef && activePeers != cachedPeersRef
-            if (peersChanged || nowEpochSecs != cachedNowEpochSecs) {
+            val timeChanged = nowEpochSecs != cachedNowEpochSecs
+            if (peersChanged || timeChanged) {
                 if (peersChanged) {
                     cachedPeersRef = activePeers
-                    cachedFfiPeers = activePeers.map(PeerNodeDto::toFfiPeerNode)
+                    cachedPeersHaveFallbackLastSeen =
+                        activePeers.any { parseIsoEpochSecs(it.lastSeenAt) == null }
+                }
+                if (
+                    peersChanged ||
+                        cachedCorePeers.size != activePeers.size ||
+                        (cachedPeersHaveFallbackLastSeen && timeChanged)
+                ) {
+                    cachedCorePeers = activePeers.map { it.toCorePeerNode(nowEpochSecs) }
                 }
                 cachedNowEpochSecs = nowEpochSecs
                 decisionByKey.clear()
@@ -177,7 +189,7 @@ internal class PeerPollDecisionCache(
                 evaluations += 1
                 hrwShouldPeerPoll(
                     localPeerId = localPeerId,
-                    activePeers = cachedFfiPeers,
+                    activePeers = cachedCorePeers,
                     source = ffiSource,
                     nowEpochSecs = nowEpochSecs,
                     forceLocalForNonPublic = true,
@@ -186,35 +198,45 @@ internal class PeerPollDecisionCache(
         }
 }
 
-private fun PeerNodeDto.toFfiPeerNode(): FfiPeerNode =
-    FfiPeerNode(
+private fun parseCoreNetworkTier(raw: String): CoreNetworkTier =
+    when (raw.trim().lowercase(Locale.ROOT)) {
+        "wired" -> CoreNetworkTier.WIRED
+        "cellular" -> CoreNetworkTier.CELLULAR
+        "offline" -> CoreNetworkTier.OFFLINE
+        else -> CoreNetworkTier.WIFI
+    }
+
+private fun formatEpochSecsIso(epochSecs: Long): String = Instant.ofEpochSecond(epochSecs).toString()
+
+private fun PeerNodeDto.toCorePeerNode(fallbackNowEpochSecs: Long): PeerNode =
+    PeerNode(
         peerId = peerId,
         deviceName = deviceName,
-        networkTier = networkTier,
+        networkTier = parseCoreNetworkTier(networkTier),
         weight = weight,
-        lastSeenEpochSecs = parseIsoEpochSecs(lastSeenAt),
+        lastSeenAt = formatEpochSecsIso(parseIsoEpochSecs(lastSeenAt) ?: fallbackNowEpochSecs),
     )
 
-internal fun FeedRow.toFfiPollableSource(): FfiPollableSource =
-    FfiPollableSource(
+internal fun FeedRow.toFfiPollableSource(): FeedPollState =
+    FeedPollState(
         url = canonicalizeSyncUrl(url),
-        pollIntervalMins = pollInterval,
+        pollInterval = pollInterval.toLong(),
         isActive = isActive,
-        lastPolledEpochSecs = parseIsoEpochSecs(lastPolled),
+        lastPolled = parseIsoEpochSecs(lastPolled)?.let(::formatEpochSecsIso),
         lastPolledBy = lastPolledBy,
         lastError = lastError,
         lastErrorBy = lastErrorBy,
-        consecutiveFailures = consecutiveFailures,
+        consecutiveFailures = consecutiveFailures.toLong(),
     )
 
-private fun BoardEntity.toFfiPollableSource(): FfiPollableSource =
-    FfiPollableSource(
+private fun BoardEntity.toFfiPollableSource(): FeedPollState =
+    FeedPollState(
         url = canonicalizeSyncUrl(sourceUrl),
-        pollIntervalMins = pollInterval,
+        pollInterval = pollInterval.toLong(),
         isActive = isActive,
-        lastPolledEpochSecs = parseIsoEpochSecs(lastPolledAt),
+        lastPolled = parseIsoEpochSecs(lastPolledAt)?.let(::formatEpochSecsIso),
         lastPolledBy = lastPolledBy,
         lastError = lastError,
         lastErrorBy = lastErrorBy,
-        consecutiveFailures = consecutiveFailures,
+        consecutiveFailures = consecutiveFailures.toLong(),
     )

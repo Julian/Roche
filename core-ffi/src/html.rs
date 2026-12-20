@@ -10,43 +10,6 @@ use roche_core::html::{
     },
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiWebPageSnapshot {
-    pub title: Option<String>,
-    pub author: Option<String>,
-    pub authors: Vec<String>,
-    pub published_at: Option<String>,
-    pub release_year: Option<i32>,
-    pub doi: Option<String>,
-    pub isbn: Option<String>,
-    pub summary: Option<String>,
-    pub content_html: Option<String>,
-    pub thumbnail_url: Option<String>,
-    pub canonical_url: Option<String>,
-    pub duration_secs: Option<i64>,
-}
-
-impl From<ExtractedSnapshot> for FfiWebPageSnapshot {
-    fn from(snap: ExtractedSnapshot) -> Self {
-        let published_at = snap.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string());
-        let content_html = (!snap.content_html.trim().is_empty()).then_some(snap.content_html);
-        Self {
-            title: snap.title,
-            author: snap.author,
-            authors: snap.authors,
-            published_at,
-            release_year: snap.release_year,
-            doi: snap.doi,
-            isbn: snap.isbn,
-            summary: snap.summary,
-            content_html,
-            thumbnail_url: snap.thumbnail_url,
-            canonical_url: snap.canonical_url.map(String::from),
-            duration_secs: snap.duration_secs,
-        }
-    }
-}
-
 #[uniffi::export]
 #[must_use]
 pub fn html_sanitize(raw_html: String, base_url: Option<String>) -> String {
@@ -68,14 +31,13 @@ pub fn html_extract_snapshot(
     page_url: String,
     include_body_html: bool,
     preserve_channel_authors: bool,
-) -> FfiWebPageSnapshot {
+) -> ExtractedSnapshot {
     let parsed = parse_optional_base_url(Some(&page_url));
     HtmlSanitizer::extract_snapshot_with_options(
         &raw_html,
         parsed.as_ref(),
         ExtractSnapshotOptions { include_body_html, preserve_channel_authors },
     )
-    .into()
 }
 
 #[uniffi::export]
@@ -223,10 +185,16 @@ mod tests {
         );
         assert_eq!(video_snap.title.as_deref(), Some("Essence of Linear Algebra"));
         assert_eq!(video_snap.authors, vec!["3Blue1Brown"]);
-        assert_eq!(video_snap.published_at.as_deref(), Some("2024-06-15T12:00:00Z"));
+        assert_eq!(
+            video_snap
+                .published_at
+                .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+                .as_deref(),
+            Some("2024-06-15T12:00:00Z")
+        );
         assert_eq!(video_snap.release_year, Some(2024));
         assert_eq!(video_snap.duration_secs, Some(754));
-        assert_eq!(video_snap.content_html, None);
+        assert_eq!(video_snap.content_html, "");
 
         let article_snap = html_extract_snapshot(
             html.to_owned(),
@@ -234,7 +202,7 @@ mod tests {
             true,
             false,
         );
-        assert!(article_snap.content_html.as_deref().unwrap_or("").contains("Body text"));
+        assert!(article_snap.content_html.contains("Body text"));
         assert_eq!(article_snap.duration_secs, None);
 
         assert_eq!(

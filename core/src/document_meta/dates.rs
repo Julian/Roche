@@ -6,8 +6,9 @@ use crate::feeds::date::{is_weekday_token, parse_day_token, parse_month_token};
 
 /// Normalized publication date extracted from a document, feed, web page, or user edit.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ParsedPublicationDate {
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<crate::UtcDateTime>,
     pub release_year: Option<i32>,
 }
 

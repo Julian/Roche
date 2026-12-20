@@ -22,7 +22,6 @@ pub use antennapod::{
     merge_antennapod_queue_order, validate_antennapod_db_header,
 };
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 pub use favicon::{
     extract_html_favicon_urls, is_feed_proxy_host, is_svg_favicon_url, is_valid_favicon_response,
     resolve_and_validate_favicon_url, resolve_favicon_candidates,
@@ -442,12 +441,13 @@ pub fn resolve_subscribed_feed_title(
 /// Normalized item returned by [`parse_feed_xml`] across RSS, Atom, RDF, Podcast, arXiv, and
 /// `YouTube` Atom feeds.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ParsedFeedItem {
     pub title: String,
     pub url: Option<Url>,
     pub guid: Option<String>,
     pub authors: Vec<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<crate::UtcDateTime>,
     pub description: String,
     pub content_html: Option<String>,
     /// Item-specific thumbnail URL (without feed/show fallback artwork).
@@ -500,6 +500,7 @@ impl ParsedFeedItem {
 
 /// Normalized feed batch returned by [`parse_feed_xml`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ParsedFeedBatch {
     pub resolved_feed_type: FeedType,
     pub title: Option<String>,
