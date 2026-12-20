@@ -11,14 +11,17 @@ use super::{
 use crate::{
     html::{
         HtmlSanitizer,
-        code_lang::extract_language_hint_from_class,
+        code_lang::{extract_language_hint_from_class, normalize_code_class_attr},
         dom::{
             DomElement, DomNode, extract_plain_text_excerpt, has_non_ws_text, parse_html_fragment,
             serialize_nodes,
         },
+        policy::normalize_prose_id,
+        semantic::preprocess_semantic_fragment_nodes,
     },
     math::render_latex_expr_to_mathml,
     media_urls::is_tracking_image_url,
+    url_guard::{resolve_url_against_base, sanitize_public_http_href, validate_public_url},
 };
 
 fn is_tracking_pixel_img(src: &str, width: Option<&str>, height: Option<&str>) -> bool {
@@ -128,6 +131,7 @@ struct HardenState<'a, 'h> {
     synthetic_ids: HashMap<String, String>,
     seen_ids: HashSet<String>,
     trim_next_variation_selectors: bool,
+    ensure_external_link_rel: bool,
     highlight_code: Option<CodeHighlightHook<'h>>,
 }
 
@@ -230,29 +234,35 @@ fn harden_non_img_element(
 
     if let Some(lvl) = parse_heading_level(&el.tag) {
         heading_tag_for_level((lvl + state.heading_shift).min(6)).clone_into(&mut el.tag);
-    } else if el.tag == "a"
-        && !state.known_ids.is_empty()
-        && let Some(href) = el.attr("href").map(str::to_owned)
-        && let Some(local_id) =
-            resolve_local_prose_fragment(&href, state.article_url, &state.known_ids)
-                .map(str::to_owned)
-    {
-        let inject_id = if el.has_attr("id") {
+    } else if el.tag == "a" {
+        let local_target = if state.known_ids.is_empty() {
             None
         } else {
-            extract_same_page_fragment(&href, state.article_url).and_then(|frag| {
-                let frag_str = frag.as_ref();
-                let norm = frag_str.strip_prefix(PROSE_ID_PREFIX).unwrap_or(frag_str);
-                state
-                    .synthetic_ids
-                    .get(norm)
-                    .and_then(|synth| state.seen_ids.insert(synth.clone()).then(|| synth.clone()))
+            el.attr("href").and_then(|href| {
+                resolve_local_prose_fragment(href, state.article_url, &state.known_ids)
+                    .map(|local_id| (href.to_owned(), local_id.to_owned()))
             })
         };
-        el.remove_attrs(&["target", "rel"]);
-        el.set_attr("href", format!("#{local_id}"));
-        if let Some(synth) = inject_id {
-            el.attrs.insert(0, ("id".to_owned(), synth));
+        if let Some((href, local_id)) = local_target {
+            let inject_id = if el.has_attr("id") {
+                None
+            } else {
+                extract_same_page_fragment(&href, state.article_url).and_then(|frag| {
+                    let frag_str = frag.as_ref();
+                    let norm = frag_str.strip_prefix(PROSE_ID_PREFIX).unwrap_or(frag_str);
+                    state.synthetic_ids.get(norm).and_then(|synth| {
+                        state.seen_ids.insert(synth.clone()).then(|| synth.clone())
+                    })
+                })
+            };
+            el.remove_attrs(&["target", "rel"]);
+            el.set_attr("href", format!("#{local_id}"));
+            if let Some(synth) = inject_id {
+                el.attrs.insert(0, ("id".to_owned(), synth));
+            }
+        } else if state.ensure_external_link_rel {
+            el.remove_attrs(&["target"]);
+            el.set_attr("rel", "noopener noreferrer".to_owned());
         }
     } else if el.tag == "pre" {
         if !el.has_attr("tabindex") {
@@ -273,6 +283,88 @@ fn harden_non_img_element(
     Some(el)
 }
 
+/// Normalizes untrusted DOM attributes before single-pass reader hardening so `harden_dom_nodes`
+/// sees the same canonical `id`, `code[class]`, public `img[src]`, and attribute-free `<span>`
+/// wrappers inside `<pre>`/`<math>` that `ammonia` enforces downstream.
+fn prepare_untrusted_dom_for_hardening(
+    nodes: &mut [DomNode],
+    valid_base: Option<&Url>,
+    in_pre: bool,
+    in_math: bool,
+) {
+    for node in nodes {
+        let DomNode::Element(el) = node else {
+            continue;
+        };
+        if let Some(raw_id) = el.attr("id").map(str::to_owned) {
+            if let Some(norm_id) = normalize_prose_id(&raw_id) {
+                el.set_attr("id", norm_id.into_owned());
+            } else {
+                el.remove_attrs(&["id"]);
+            }
+        }
+        if el.tag == "img"
+            && let Some(raw_src) = el.attr("src").map(str::to_owned)
+        {
+            let safe_src = resolve_url_against_base(&raw_src, valid_base)
+                .filter(|resolved| sanitize_public_http_href(resolved.as_str()).is_some());
+            if let Some(resolved) = safe_src {
+                el.set_attr("src", resolved.into());
+            } else {
+                el.remove_attrs(&["src"]);
+            }
+        } else if el.tag == "code"
+            && let Some(raw_cls) = el.attr("class").map(str::to_owned)
+        {
+            if let Some(norm_cls) = normalize_code_class_attr(&raw_cls) {
+                el.set_attr("class", norm_cls);
+            } else {
+                el.remove_attrs(&["class"]);
+            }
+        } else if el.tag == "span" && (in_pre || in_math) {
+            el.attrs.retain(|(k, _)| k.eq_ignore_ascii_case("id"));
+        } else if in_math {
+            el.remove_attrs(&["class"]);
+        }
+
+        let next_pre = in_pre || el.tag == "pre";
+        let next_math = in_math || el.tag == "math";
+        prepare_untrusted_dom_for_hardening(&mut el.children, valid_base, next_pre, next_math);
+    }
+}
+
+fn sanitize_and_harden_reader_html_inner(
+    raw_html: &str,
+    article_url: Option<&Url>,
+    article_title: Option<&str>,
+    highlight_code: Option<CodeHighlightHook<'_>>,
+) -> String {
+    if raw_html.trim().is_empty() {
+        return String::new();
+    }
+    let valid_base = article_url.filter(|base| validate_public_url(base).is_ok());
+    let allow_highlight_spans = highlight_code.is_some();
+
+    // Pass 1 (`html5ever`): semantic preprocessing + reader hardening + optional highlighting.
+    let mut nodes = preprocess_semantic_fragment_nodes(raw_html, valid_base);
+    prepare_untrusted_dom_for_hardening(&mut nodes, valid_base, false, false);
+    let hardened_html = harden_parsed_dom_nodes(
+        nodes,
+        raw_html.len(),
+        article_url,
+        article_title,
+        true,
+        highlight_code,
+    );
+
+    // Pass 2 (`ammonia` / `html5ever`): final allowlist sanitization on the hardened output.
+    HtmlSanitizer::sanitize_reader_html_with_valid_base(
+        &hardened_html,
+        valid_base,
+        allow_highlight_spans,
+    )
+}
+
 /// Sanitizes untrusted article/board HTML with `ammonia` and applies Roche's reader prose
 /// accessibility/privacy hardening without code syntax highlighting.
 #[must_use]
@@ -281,8 +373,7 @@ pub fn sanitize_and_harden_reader_html(
     article_url: Option<&Url>,
     article_title: Option<&str>,
 ) -> String {
-    let cleaned = HtmlSanitizer::clean_with_base(raw_html, article_url);
-    harden_reader_prose_html_inner(&cleaned, article_url, article_title, None)
+    sanitize_and_harden_reader_html_inner(raw_html, article_url, article_title, None)
 }
 
 /// Sanitizes untrusted article/board HTML with `ammonia` and applies Roche's reader prose
@@ -305,8 +396,12 @@ pub fn sanitize_and_harden_reader_html_with_highlighter(
     article_title: Option<&str>,
     highlight_code: CodeHighlightHook<'_>,
 ) -> String {
-    let cleaned = HtmlSanitizer::clean_with_base(raw_html, article_url);
-    harden_reader_prose_html_inner(&cleaned, article_url, article_title, Some(highlight_code))
+    sanitize_and_harden_reader_html_inner(
+        raw_html,
+        article_url,
+        article_title,
+        Some(highlight_code),
+    )
 }
 
 /// Applies reader prose accessibility/privacy hardening to already-sanitized HTML without code
@@ -317,16 +412,18 @@ pub fn harden_reader_prose_html_with_context(
     article_url: Option<&Url>,
     article_title: Option<&str>,
 ) -> String {
-    harden_reader_prose_html_inner(clean_html, article_url, article_title, None)
+    let nodes = parse_html_fragment(clean_html);
+    harden_parsed_dom_nodes(nodes, clean_html.len(), article_url, article_title, false, None)
 }
 
-fn harden_reader_prose_html_inner(
-    clean_html: &str,
+fn harden_parsed_dom_nodes(
+    mut nodes: Vec<DomNode>,
+    capacity_hint: usize,
     article_url: Option<&Url>,
     article_title: Option<&str>,
+    ensure_external_link_rel: bool,
     highlight_code: Option<CodeHighlightHook<'_>>,
 ) -> String {
-    let mut nodes = parse_html_fragment(clean_html);
     strip_duplicate_leading_h1(&mut nodes, article_title);
 
     let mut analysis = DomAnalysis::default();
@@ -342,10 +439,11 @@ fn harden_reader_prose_html_inner(
         synthetic_ids,
         seen_ids: HashSet::new(),
         trim_next_variation_selectors: false,
+        ensure_external_link_rel,
         highlight_code,
     };
     let hardened = harden_dom_nodes(nodes, &mut state);
-    let mut out = String::with_capacity(clean_html.len() + 64);
+    let mut out = String::with_capacity(capacity_hint + 64);
     serialize_nodes(&hardened, &mut out);
     out
 }

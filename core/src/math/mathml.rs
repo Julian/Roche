@@ -1,25 +1,32 @@
 use std::fmt::Write as _;
 
 use super::{
-    MAX_DISPLAY_MATH_LEN, MathNode, StyledMathRun,
-    latex::{
-        StyledMathWriter, collapse_mrow, insert_operator_spacing, is_fence_char, parse_latex_nodes,
-    },
+    MAX_DISPLAY_MATH_LEN, MathNode,
+    latex::{is_fence_char, parse_latex_nodes},
 };
+#[cfg(any(feature = "uniffi", test))]
+use super::{
+    StyledMathRun,
+    latex::{StyledMathWriter, collapse_mrow, insert_operator_spacing},
+};
+use crate::html_escape::push_escaped_html;
+#[cfg(any(feature = "uniffi", test))]
 use crate::{
+    document_meta::collapse_whitespace,
     html::{
         dom::{DomElement, DomNode, parse_html_fragment},
         policy::PLAIN_TEXT_SKIP_TAGS,
     },
-    html_escape::push_escaped_html,
 };
 
+#[cfg(any(feature = "uniffi", test))]
 const MAX_MATHML_DOM_DEPTH: usize = 32;
 
 /// Converts a Presentation `MathML` fragment (`<math>...</math>`) into coalesced styled text runs
 /// suitable for rich-text UI toolkits that do not render native `MathML` (e.g. Android Compose).
 ///
 /// Skips `<annotation>`, `<annotation-xml>`, `<script>`, and other non-presentation containers.
+#[cfg(any(feature = "uniffi", test))]
 #[must_use]
 pub fn render_mathml_styled_runs(mathml: &str) -> Vec<StyledMathRun> {
     let trimmed = mathml.trim();
@@ -36,6 +43,7 @@ pub fn render_mathml_styled_runs(mathml: &str) -> Vec<StyledMathRun> {
     writer.finish()
 }
 
+#[cfg(any(feature = "uniffi", test))]
 fn mathml_dom_to_math_nodes(nodes: &[DomNode], depth: usize) -> Vec<MathNode> {
     if depth >= MAX_MATHML_DOM_DEPTH {
         return Vec::new();
@@ -44,7 +52,7 @@ fn mathml_dom_to_math_nodes(nodes: &[DomNode], depth: usize) -> Vec<MathNode> {
     for node in nodes {
         match node {
             DomNode::Text(t) => {
-                let collapsed: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                let collapsed = collapse_whitespace(t);
                 if !collapsed.is_empty() {
                     out.push(MathNode::Mtext(collapsed));
                 }
@@ -60,6 +68,7 @@ fn mathml_dom_to_math_nodes(nodes: &[DomNode], depth: usize) -> Vec<MathNode> {
     insert_operator_spacing(&out)
 }
 
+#[cfg(any(feature = "uniffi", test))]
 fn canonical_mathml_variant(raw: Option<&str>) -> Option<&'static str> {
     match raw?.trim().to_ascii_lowercase().as_str() {
         "normal" => Some("normal"),
@@ -71,6 +80,7 @@ fn canonical_mathml_variant(raw: Option<&str>) -> Option<&'static str> {
     }
 }
 
+#[cfg(any(feature = "uniffi", test))]
 fn mathml_binary_node(
     children: &[DomNode],
     depth: usize,
@@ -88,6 +98,7 @@ fn mathml_binary_node(
     }
 }
 
+#[cfg(any(feature = "uniffi", test))]
 fn mathml_mover_node(children: &[DomNode], depth: usize) -> Option<MathNode> {
     let mut kids = mathml_child_elements(children, depth);
     match kids.len() {
@@ -113,6 +124,7 @@ fn mathml_mover_node(children: &[DomNode], depth: usize) -> Option<MathNode> {
     }
 }
 
+#[cfg(any(feature = "uniffi", test))]
 fn mathml_separated_node(
     children: &[DomNode],
     depth: usize,
@@ -136,6 +148,7 @@ fn mathml_separated_node(
     Some(collapse_mrow(flat))
 }
 
+#[cfg(any(feature = "uniffi", test))]
 fn mathml_element_to_node(el: &DomElement, depth: usize) -> Option<MathNode> {
     if depth >= MAX_MATHML_DOM_DEPTH || PLAIN_TEXT_SKIP_TAGS.contains(&el.tag.as_str()) {
         return None;
@@ -167,7 +180,7 @@ fn mathml_element_to_node(el: &DomElement, depth: usize) -> Option<MathNode> {
         }
         "mtext" => {
             let text = el.plain_text_skipping(&PLAIN_TEXT_SKIP_TAGS);
-            let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let collapsed = collapse_whitespace(&text);
             (!collapsed.is_empty()).then_some(MathNode::Mtext(collapsed))
         }
         "mspace" => Some(MathNode::Mspace("0.167em")),
@@ -221,6 +234,7 @@ fn mathml_element_to_node(el: &DomElement, depth: usize) -> Option<MathNode> {
     }
 }
 
+#[cfg(any(feature = "uniffi", test))]
 fn mathml_child_elements(nodes: &[DomNode], depth: usize) -> Vec<MathNode> {
     nodes
         .iter()

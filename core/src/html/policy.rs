@@ -2,7 +2,10 @@ use std::borrow::Cow;
 
 use url::Url;
 
-use crate::{media_urls::resolve_and_validate_thumbnail_url, url_guard::validate_public_url};
+use crate::{
+    document_meta::strip_prefix_ignore_ascii_case, media_urls::resolve_and_validate_thumbnail_url,
+    url_guard::resolve_public_url,
+};
 
 const MAX_PROSE_ID_LEN: usize = 128;
 
@@ -229,7 +232,7 @@ pub(super) fn normalize_prose_id(raw: &str) -> Option<Cow<'_, str>> {
     {
         return None;
     }
-    if trimmed.len() > 6 && trimmed[..6].eq_ignore_ascii_case("prose-") {
+    if strip_prefix_ignore_ascii_case(trimmed, "prose-").is_some_and(|rest| !rest.is_empty()) {
         Some(Cow::Borrowed(trimmed))
     } else {
         Some(Cow::Owned(format!("prose-{trimmed}")))
@@ -241,25 +244,13 @@ pub(super) fn normalize_prose_id(raw: &str) -> Option<Cow<'_, str>> {
 /// hosts.
 #[must_use]
 pub(super) fn resolve_public_canonical_url(raw: &str, fallback_base: Option<&Url>) -> Option<Url> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let candidate = match Url::parse(trimmed) {
-        Ok(u) => u,
-        Err(url::ParseError::RelativeUrlWithoutBase) => fallback_base?.join(trimmed).ok()?,
-        Err(_) => return None,
-    };
-    if !matches!(candidate.scheme(), "http" | "https") {
-        return None;
-    }
+    let candidate = resolve_public_url(raw, fallback_base)?;
     if let Some(host) = candidate.host_str()
         && (host.eq_ignore_ascii_case("roche.local")
             || host.to_ascii_lowercase().ends_with(".roche.local"))
     {
         return None;
     }
-    validate_public_url(&candidate).ok()?;
     Some(candidate)
 }
 

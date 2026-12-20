@@ -24,10 +24,7 @@ const LOCAL_PDF_SCHEME: &str = "localpdf://";
 /// (ASCII case-insensitive, leading/trailing whitespace ignored, zero allocation).
 #[must_use]
 fn is_local_pdf_url(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    trimmed.len() >= LOCAL_PDF_SCHEME.len()
-        && trimmed.as_bytes()[..LOCAL_PDF_SCHEME.len()]
-            .eq_ignore_ascii_case(LOCAL_PDF_SCHEME.as_bytes())
+    crate::document_meta::strip_prefix_ignore_ascii_case(raw.trim(), LOCAL_PDF_SCHEME).is_some()
 }
 
 pub(crate) fn has_ascii_control_byte(s: &str) -> bool {
@@ -86,6 +83,53 @@ fn extract_strict_http_raw_host(trimmed: &str) -> std::result::Result<&str, Ssrf
 #[must_use]
 pub const fn is_allowed_public_port(port: u16) -> bool {
     matches!(port, 80 | 443 | 8080 | 8443)
+}
+
+/// Resolves `raw` against an optional `base` URL, handling protocol-relative (`//host/...`),
+/// absolute, and relative references without applying SSRF filtering.
+#[must_use]
+pub(crate) fn resolve_url_against_base(raw: &str, base: Option<&Url>) -> Option<Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("//") {
+        let base = base?;
+        if !matches!(base.scheme(), "http" | "https") {
+            return None;
+        }
+        return Url::parse(&format!("{}:{trimmed}", base.scheme())).ok();
+    }
+    match Url::parse(trimmed) {
+        Ok(url) => Some(url),
+        Err(url::ParseError::RelativeUrlWithoutBase) => base?.join(trimmed).ok(),
+        Err(_) => None,
+    }
+}
+
+/// Resolves `raw` against an optional `base` URL (supporting protocol-relative, absolute, and
+/// relative references) and enforces strict public-URL SSRF validation via [`parse_public_url`].
+#[must_use]
+pub(crate) fn resolve_public_url(raw: &str, base: Option<&Url>) -> Option<Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("//") {
+        let base = base?;
+        if !matches!(base.scheme(), "http" | "https") {
+            return None;
+        }
+        return parse_public_url(&format!("{}:{trimmed}", base.scheme())).ok();
+    }
+    match Url::parse(trimmed) {
+        Ok(_) => parse_public_url(trimmed).ok(),
+        Err(url::ParseError::RelativeUrlWithoutBase) => {
+            let joined = base?.join(trimmed).ok()?;
+            parse_public_url(joined.as_str()).ok()
+        }
+        Err(_) => None,
+    }
 }
 
 /// Parses and validates an external HTTP(S) [`Url`], rejecting SSRF targets and parser differentials.

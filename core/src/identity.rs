@@ -2,7 +2,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::{
-    media_urls::{extract_youtube_video_id, is_arxiv_host, is_valid_arxiv_id, strip_arxiv_version},
+    media_urls::{canonical_arxiv_id_from_url, extract_youtube_video_id},
     url_guard::decode_percent_utf8,
 };
 
@@ -119,24 +119,8 @@ fn is_tracking_query_param(raw_key: &str, raw_value: Option<&str>) -> bool {
 }
 
 fn canonical_arxiv_match_key(parsed: &Url) -> Option<String> {
-    if !is_arxiv_host(parsed.host_str()) {
-        return None;
-    }
-    let path = parsed.path();
-    let rest = path
-        .strip_prefix("/abs/")
-        .or_else(|| path.strip_prefix("/pdf/"))
-        .or_else(|| path.strip_prefix("/html/"))?;
-    let trimmed = rest.trim_matches('/');
-    let without_pdf = if trimmed.len() > 4
-        && trimmed.as_bytes()[trimmed.len() - 4..].eq_ignore_ascii_case(b".pdf")
-    {
-        &trimmed[..trimmed.len() - 4]
-    } else {
-        trimmed
-    };
-    let versionless = strip_arxiv_version(without_pdf);
-    is_valid_arxiv_id(versionless).then(|| format!("https://arxiv.org/abs/{versionless}"))
+    let versionless = canonical_arxiv_id_from_url(parsed, true)?;
+    Some(format!("https://arxiv.org/abs/{versionless}"))
 }
 
 /// Computes a loose canonical HTTP(S) match key for linking equivalent URLs across feeds, boards,

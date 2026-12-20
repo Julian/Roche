@@ -7,6 +7,7 @@ use super::{
 ///
 /// Accepts expressions with or without surrounding `$` / `$$` / `\(...\)` / `\[...\]` delimiters
 /// for rich-text UI toolkits (such as Jetpack Compose `AnnotatedString` or inline Compose HTML).
+#[cfg(any(feature = "uniffi", test))]
 #[must_use]
 pub fn render_latex_expr_styled_runs(expr: &str) -> Vec<StyledMathRun> {
     let stripped = strip_surrounding_latex_math_delimiters(expr);
@@ -18,6 +19,7 @@ pub fn render_latex_expr_styled_runs(expr: &str) -> Vec<StyledMathRun> {
     writer.finish()
 }
 
+#[cfg(any(feature = "uniffi", test))]
 fn strip_surrounding_latex_math_delimiters(raw: &str) -> &str {
     let trimmed = raw.trim();
     for (open, close) in [("$$", "$$"), ("$", "$"), (r"\(", r"\)"), (r"\[", r"\]")] {
@@ -66,7 +68,7 @@ impl PlainMathWriter {
     }
 
     fn finish(self) -> String {
-        self.out.split_whitespace().collect::<Vec<_>>().join(" ")
+        crate::document_meta::collapse_whitespace(&self.out)
     }
 
     fn ends_with_tight_open(&self) -> bool {

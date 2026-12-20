@@ -153,7 +153,7 @@ where
     Deserialize::deserialize(deserializer).map(Some)
 }
 
-fn round_playback_speed(speed: f64) -> f64 {
+pub(crate) fn round_playback_speed(speed: f64) -> f64 {
     (speed * 100.0).round() / 100.0
 }
 

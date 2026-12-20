@@ -21,7 +21,7 @@ use crate::{
         normalize_feed_plain_text, normalize_feed_title_text, normalize_plain_text,
         normalize_title_text,
     },
-    url_guard::validate_public_url,
+    url_guard::resolve_public_url as guard_resolve_public_url,
     xml_util,
 };
 
@@ -280,17 +280,10 @@ impl XmlFeedParserState {
         if raw_base.len() > MAX_XML_BASE_LEN {
             return None;
         }
-        let resolved = match Url::parse(&raw_base) {
-            Ok(abs) => abs,
-            Err(url::ParseError::RelativeUrlWithoutBase) => {
-                self.current_xml_base()?.join(&raw_base).ok()?
-            }
-            Err(_) => return None,
-        };
+        let resolved = guard_resolve_public_url(&raw_base, self.current_xml_base().as_deref())?;
         if resolved.as_str().len() > MAX_XML_BASE_LEN {
             return None;
         }
-        validate_public_url(&resolved).ok()?;
         Some(Rc::new(resolved))
     }
 
@@ -1894,17 +1887,7 @@ pub(super) fn parse_xml_feed(content: &str, base_url: Option<&Url>) -> Result<Ra
 /// Resolves a raw link URL against an optional base URL and enforces SSRF/public-host validation.
 #[must_use]
 pub(super) fn resolve_public_url(raw: &str, base_url: Option<&Url>) -> Option<Url> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let parsed = match Url::parse(trimmed) {
-        Ok(url) => url,
-        Err(url::ParseError::RelativeUrlWithoutBase) => base_url?.join(trimmed).ok()?,
-        Err(_) => return None,
-    };
-    validate_public_url(&parsed).ok()?;
-    Some(parsed)
+    guard_resolve_public_url(raw, base_url)
 }
 
 /// Picks the preferred validated HTTP(S) content link for an item/entry.
