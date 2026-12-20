@@ -86,7 +86,8 @@ impl SyncRepo<'_> {
     }
 
     pub async fn prune_stale_peer_nodes(&self, older_than_days: i64) -> Result<u64> {
-        let cutoff = crate::util::clock::now_utc() - duration_days(older_than_days.max(1));
+        let cutoff =
+            crate::util::clock::now_utc().saturating_sub(duration_days(older_than_days.max(1)));
         let _write_guard = self.write_lock.acquire().await?;
         let res = sqlx::query(
             "DELETE FROM peer_nodes
@@ -139,7 +140,7 @@ impl SyncRepo<'_> {
         conn: &mut SqliteConnection,
         now: UtcDateTime,
     ) -> Result<Vec<PeerNode>> {
-        let cutoff = now - SignedDuration::from_mins(PEER_LEASE_TTL_MINUTES);
+        let cutoff = now.saturating_sub(SignedDuration::from_mins(PEER_LEASE_TTL_MINUTES));
         Ok(sqlx::query_as!(
             PeerNode,
             "SELECT peer_id,

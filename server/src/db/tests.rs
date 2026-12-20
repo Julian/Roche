@@ -733,4 +733,49 @@ async fn test_utc_datetime_sqlite_encode_decode_legacy_formats_and_ordering() {
             .unwrap();
     let expected_pre = UtcDateTime::from_unix_secs_nanos(-1, 500_000_000).unwrap();
     assert!((pre_julian - expected_pre).as_millis().abs() <= 1);
+
+    // 4. Rejects out-of-range INTEGER, non-finite/huge REAL, BLOB, NULL, invalid text, and
+    //    overflowing offsets (never silently stripping offsets).
+    for bad_int in [i64::MIN, i64::MAX] {
+        assert!(
+            sqlx::query_scalar::<_, UtcDateTime>("SELECT ?")
+                .bind(bad_int)
+                .fetch_one(pool)
+                .await
+                .is_err(),
+            "INTEGER {bad_int} must fail decode"
+        );
+    }
+    for bad_real in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e20] {
+        assert!(
+            sqlx::query_scalar::<_, UtcDateTime>("SELECT ?")
+                .bind(bad_real)
+                .fetch_one(pool)
+                .await
+                .is_err(),
+            "REAL {bad_real} must fail decode"
+        );
+    }
+    assert!(sqlx::query_scalar::<_, UtcDateTime>("SELECT 9e999").fetch_one(pool).await.is_err());
+    assert!(
+        sqlx::query_scalar::<_, UtcDateTime>("SELECT X'deadbeef'").fetch_one(pool).await.is_err()
+    );
+    assert!(sqlx::query_scalar::<_, UtcDateTime>("SELECT NULL").fetch_one(pool).await.is_err());
+    for bad_text in [
+        "not-a-timestamp",
+        "2026-01-01",
+        "2026-01-01T00:00:00Z[America/New_York]",
+        "2026-01-01T00:00:00+24:00",
+        "2026-01-01T00:00:00+02:00:30",
+        "9999-12-31T23:59:59-01:00",
+    ] {
+        assert!(
+            sqlx::query_scalar::<_, UtcDateTime>("SELECT ?")
+                .bind(bad_text)
+                .fetch_one(pool)
+                .await
+                .is_err(),
+            "TEXT '{bad_text}' must fail decode"
+        );
+    }
 }

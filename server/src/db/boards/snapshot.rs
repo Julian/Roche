@@ -232,7 +232,8 @@ impl BoardRepo<'_> {
     /// been seen in a snapshot or updated within `grace_hours` (default 48h). No tombstones are
     /// recorded.
     pub async fn prune_expired_item_states(&self, grace_hours: i64) -> Result<u64> {
-        let cutoff = now_utc() - SignedDuration::from_hours(grace_hours.max(1));
+        let cutoff = now_utc()
+            .saturating_sub(SignedDuration::from_secs(grace_hours.max(1).saturating_mul(3_600)));
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let res = sqlx::query(
             "DELETE FROM board_item_states

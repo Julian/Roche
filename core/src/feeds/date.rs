@@ -31,7 +31,8 @@ pub(super) fn parse_feed_date(raw: &str) -> Option<UtcDateTime> {
 }
 
 fn has_leap_second_token(input: &str) -> bool {
-    let bytes = input.as_bytes();
+    let before_comment = input.split('(').next().unwrap_or(input);
+    let bytes = before_comment.as_bytes();
     bytes.windows(3).enumerate().any(|(i, w)| {
         w == b":60"
             && i > 0
@@ -594,6 +595,11 @@ mod tests {
         );
         assert_eq!(
             fmt_iso("2026-05-01 12:30:00 +0000 (Coordinated Universal Time)").as_deref(),
+            Some("2026-05-01T12:30:00Z")
+        );
+        // Parenthesized comment containing `:60` must not trigger leap-second rejection
+        assert_eq!(
+            fmt_iso("Fri, 01 May 2026 12:30:00 +0000 (ref 1:60)").as_deref(),
             Some("2026-05-01T12:30:00Z")
         );
         // US `Mon DD, YYYY` + AM/PM

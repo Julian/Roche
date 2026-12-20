@@ -177,7 +177,7 @@ impl SyncRepo<'_> {
     }
 
     pub async fn prune_tombstones_older_than_days(&self, days: i64) -> Result<u64> {
-        let cutoff = crate::util::clock::now_utc() - duration_days(days.max(0));
+        let cutoff = crate::util::clock::now_utc().saturating_sub(duration_days(days.max(0)));
         let has_expired: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM sync_tombstones
              WHERE strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(recorded_at, deleted_at))
