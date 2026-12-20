@@ -201,7 +201,7 @@ impl CatalogRepo<'_> {
     async fn apply_merge_ops_in_tx(
         tx: &mut crate::db::WriteTx<'_>,
         merges: &[SongDedupMergeOp],
-        now: chrono::DateTime<chrono::Utc>,
+        now: roche_core::UtcDateTime,
         counts: &mut SongDedupApplyCounts,
     ) -> DbResult<()> {
         for op in merges {
@@ -272,7 +272,7 @@ impl CatalogRepo<'_> {
         tx: &mut crate::db::WriteTx<'_>,
         op: &SongDedupMetadataOp,
         dup_to_canon: &HashMap<&str, &str>,
-        now: chrono::DateTime<chrono::Utc>,
+        now: roche_core::UtcDateTime,
     ) -> DbResult<Option<String>> {
         let desired_duration_ms = op.duration_ms.filter(|&ms| ms > 0);
         let desired_release_year = op.release_year.filter(|yr| (1900..=2100).contains(yr));
@@ -342,7 +342,7 @@ impl CatalogRepo<'_> {
         tx: &mut crate::db::WriteTx<'_>,
         entry_id: &str,
         preferred_uri: &str,
-        now: chrono::DateTime<chrono::Utc>,
+        now: roche_core::UtcDateTime,
     ) -> DbResult<()> {
         let (cur_meta_str, cur_url): (String, Option<String>) =
             sqlx::query_as("SELECT metadata_json, url FROM entries WHERE id = ?")

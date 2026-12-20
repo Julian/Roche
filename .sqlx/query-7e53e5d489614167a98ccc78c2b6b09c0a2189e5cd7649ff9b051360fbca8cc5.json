@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id,\n                    device_name,\n                    created_at AS \"created_at: DateTime<Utc>\",\n                    last_used_at AS \"last_used_at: DateTime<Utc>\"\n             FROM device_tokens\n             ORDER BY created_at DESC",
+  "query": "SELECT id,\n                    device_name,\n                    created_at AS \"created_at: UtcDateTime\",\n                    last_used_at AS \"last_used_at: UtcDateTime\"\n             FROM device_tokens\n             ORDER BY created_at DESC",
   "describe": {
     "columns": [
       {
@@ -26,7 +26,7 @@
         }
       },
       {
-        "name": "created_at: DateTime<Utc>",
+        "name": "created_at: UtcDateTime",
         "ordinal": 2,
         "type_info": "Text",
         "origin": {
@@ -37,7 +37,7 @@
         }
       },
       {
-        "name": "last_used_at: DateTime<Utc>",
+        "name": "last_used_at: UtcDateTime",
         "ordinal": 3,
         "type_info": "Text",
         "origin": {
@@ -58,5 +58,5 @@
       true
     ]
   },
-  "hash": "9f4e888901594af3e492dbf65000a50de564d82af68640224f719b81d171074b"
+  "hash": "7e53e5d489614167a98ccc78c2b6b09c0a2189e5cd7649ff9b051360fbca8cc5"
 }

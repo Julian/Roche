@@ -1,7 +1,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
-use chrono::DateTime;
 use roche_core::{
+    UtcDateTime,
     domain::{FeedType, OpmlOutline, PodcastFeedSettings},
     feeds::{
         DiscoveredFeedMetadata, MappedAntennaPodEpisodeOutcome, MappedAntennaPodFeed,
@@ -86,7 +86,7 @@ impl From<YouTubeBrowseItem> for FfiYoutubeBrowseItem {
             author: item.author,
             thumbnail_url: item.thumbnail_url,
             duration_secs: item.duration_secs,
-            published_at_epoch_secs: item.published_at.map(|dt| dt.timestamp()),
+            published_at_epoch_secs: item.published_at.map(UtcDateTime::timestamp_secs),
             is_short: item.is_short,
         }
     }
@@ -307,7 +307,7 @@ pub fn youtube_parse_browse_html(
     is_playlist: bool,
     default_author: Option<String>,
 ) -> Result<FfiYoutubeBrowsePage, FfiFeedError> {
-    let now = DateTime::from_timestamp(now_epoch_secs, 0).ok_or_else(|| {
+    let now = UtcDateTime::from_unix_secs(now_epoch_secs).ok_or_else(|| {
         invalid_input("Invalid UTC epoch timestamp for YouTube browse HTML parse")
     })?;
     parse_youtube_browse_html_with_options(&html, now, is_playlist, default_author.as_deref())
@@ -322,7 +322,7 @@ pub fn youtube_parse_browse_continuation(
     is_playlist: bool,
     default_author: Option<String>,
 ) -> Result<FfiYoutubeBrowsePage, FfiFeedError> {
-    let now = DateTime::from_timestamp(now_epoch_secs, 0).ok_or_else(|| {
+    let now = UtcDateTime::from_unix_secs(now_epoch_secs).ok_or_else(|| {
         invalid_input("Invalid UTC epoch timestamp for YouTube browse continuation parse")
     })?;
     parse_youtube_browse_continuation_with_options(

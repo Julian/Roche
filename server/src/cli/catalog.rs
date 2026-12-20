@@ -487,7 +487,7 @@ pub(super) async fn run_diary_cmd(
     }
     let mut current_month = String::new();
     for item in entries {
-        let month_label = item.ts.format("%B %Y").to_string();
+        let month_label = item.ts.format_utc("%B %Y");
         if month_label != current_month {
             if !current_month.is_empty() {
                 println!();
@@ -495,7 +495,7 @@ pub(super) async fn run_diary_cmd(
             println!("=== {month_label} ===");
             current_month = month_label;
         }
-        let date_str = item.ts.format("%Y-%m-%d").to_string();
+        let date_str = item.ts.to_ymd_string();
         let creators = if item.entry.creators.is_empty() {
             String::new()
         } else {
@@ -596,7 +596,7 @@ mod tests {
         let s1 = insert("Dreams", 1977, 257_000, "spotify:track:orig").await;
         let s2 = insert("Dreams - Remaster", 2004, 257_200, "spotify:track:dup_hot").await;
         for sec in 1..=2 {
-            let ts = chrono::DateTime::from_timestamp(1_700_000_000 + sec, 0);
+            let ts = roche_core::UtcDateTime::from_unix_secs(1_700_000_000 + sec);
             db.catalog()
                 .log_consumption(&s2, ConsumptionStatus::Consumed, None, ts)
                 .await

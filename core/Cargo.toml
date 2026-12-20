@@ -16,11 +16,11 @@ uniffi = ["dep:uniffi"]
 ammonia = "4"
 anyhow = "1"
 brotli-decompressor = "6"
-chrono = { version = "0.4", features = ["serde"] }
 encoding_rs = "0.8"
 flate2 = "1"
 hayro-syntax = { version = "0.10", default-features = false, features = ["std"] }
 html5ever = "0.40"
+jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 memchr = "2"
 percent-encoding = "2"
 quick-xml = "0.42"
@@ -29,7 +29,7 @@ serde_json = "1"
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "macros"], optional = true }
 thiserror = "2"
-ts-rs = { version = "12", features = ["chrono-impl", "no-serde-warnings", "serde-json-impl", "url-impl"], optional = true }
+ts-rs = { version = "12", features = ["no-serde-warnings", "serde-json-impl", "url-impl"], optional = true }
 unicode-normalization = "0.1"
 uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"], optional = true }
 url = { version = "2", features = ["serde"] }

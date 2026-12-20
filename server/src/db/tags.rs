@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::identity::{collection_entry_natural_key, deterministic_tag_id, tag_natural_key};
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
@@ -55,7 +55,7 @@ pub struct Tag {
     pub id: String,
     pub name: String,
     pub color: Option<HexColor>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
     pub unread_count: i64,
 }
 
@@ -94,8 +94,8 @@ impl<'a> TagRepo<'a> {
         tx: &mut WriteTx<'_>,
         name: &str,
         color: Option<&HexColor>,
-        created_at: DateTime<Utc>,
-        now: DateTime<Utc>,
+        created_at: UtcDateTime,
+        now: UtcDateTime,
     ) -> std::result::Result<String, sqlx::Error> {
         let new_tag_id = deterministic_tag_id(name);
         let nat_key = tag_natural_key(name);
@@ -158,7 +158,7 @@ impl<'a> TagRepo<'a> {
         tx: &mut WriteTx<'_>,
         item_id: &str,
         name: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<Tag, sqlx::Error> {
         let tag_id = Self::get_or_create_in_tx(tx, name, None, now, now).await?;
         Self::attach_in_tx(tx, item_id, &tag_id, now).await?;
@@ -175,7 +175,7 @@ impl<'a> TagRepo<'a> {
         tx: &mut WriteTx<'_>,
         item_id: &str,
         tag_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let nat_key = collection_entry_natural_key(tag_id, item_id);
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::CollectionEntry, &nat_key).await?;
@@ -455,7 +455,7 @@ impl TagRepo<'_> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use chrono::Utc;
+    use roche_core::UtcDateTime;
     use url::Url;
 
     use crate::db::{
@@ -506,7 +506,7 @@ mod tests {
                 Some(ItemStatus::Archived),
                 None,
                 Some(1.0),
-                ReadAtPatch::MarkRead(Utc::now()),
+                ReadAtPatch::MarkRead(UtcDateTime::now()),
                 None,
             )
             .await

@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT ts as \"ts!: DateTime<Utc>\", notes as \"notes?\"\n               FROM consumption_log WHERE id = ?",
+  "query": "SELECT ts as \"ts!: UtcDateTime\", notes as \"notes?\"\n               FROM consumption_log WHERE id = ?",
   "describe": {
     "columns": [
       {
-        "name": "ts!: DateTime<Utc>",
+        "name": "ts!: UtcDateTime",
         "ordinal": 0,
         "type_info": "Text",
         "origin": {
@@ -34,5 +34,5 @@
       true
     ]
   },
-  "hash": "e18c9b5d077052126d34fbec42f35fd5d048f26cb85e0fd40a9c60925aba8561"
+  "hash": "defdeeeb45c7c5025ae7cb4c702045e4b92621e95e7c0eef11ddda3463f73691"
 }

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, Utc};
+use roche_core::UtcDateTime;
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use roche_core::{
@@ -948,7 +948,7 @@ impl CatalogRepo<'_> {
         input: &UpsertEntryInput,
         kind: EntryKind,
         title: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<String> {
         let (id, _) = Self::upsert_entry_with_created_cached_in_tx(
             tx, input, kind, title, now, None, None, None,
@@ -962,7 +962,7 @@ impl CatalogRepo<'_> {
         input: &UpsertEntryInput,
         kind: EntryKind,
         title: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         cache: Option<&mut BatchTxCache>,
     ) -> DbResult<String> {
         let (id, _) = Self::upsert_entry_with_created_cached_in_tx(
@@ -977,8 +977,8 @@ impl CatalogRepo<'_> {
         input: &UpsertEntryInput,
         kind: EntryKind,
         title: &str,
-        now: DateTime<Utc>,
-        explicit_created_at: Option<DateTime<Utc>>,
+        now: UtcDateTime,
+        explicit_created_at: Option<UtcDateTime>,
         explicit_hlc: Option<&str>,
     ) -> DbResult<(String, bool)> {
         Self::upsert_entry_with_created_cached_in_tx(
@@ -1000,8 +1000,8 @@ impl CatalogRepo<'_> {
         input: &UpsertEntryInput,
         kind: EntryKind,
         title: &str,
-        now: DateTime<Utc>,
-        explicit_created_at: Option<DateTime<Utc>>,
+        now: UtcDateTime,
+        explicit_created_at: Option<UtcDateTime>,
         explicit_hlc: Option<&str>,
         mut cache: Option<&mut BatchTxCache>,
     ) -> DbResult<(String, bool)> {
@@ -1277,7 +1277,7 @@ impl CatalogRepo<'_> {
         let clean_summary = input.summary.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let clean_thumb = input.thumbnail_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let effective_release_year =
-            input.release_year.or_else(|| input.published_at.map(|dt| dt.year()));
+            input.release_year.or_else(|| input.published_at.map(UtcDateTime::year));
 
         let (final_id, created) = if let Some(existing_id) = matched_id {
             let clean_existing_title = if kind == EntryKind::Album {
@@ -1495,7 +1495,7 @@ impl CatalogRepo<'_> {
     pub(crate) async fn ensure_artist_entry_in_tx(
         tx: &mut WriteTx<'_>,
         artist_name: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<String> {
         Self::ensure_artist_entry_cached_in_tx(tx, artist_name, now, None).await
     }
@@ -1503,7 +1503,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn ensure_artist_entry_cached_in_tx(
         tx: &mut WriteTx<'_>,
         artist_name: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         mut cache: Option<&mut BatchTxCache>,
     ) -> DbResult<String> {
         let trimmed = artist_name.trim();
@@ -1765,17 +1765,17 @@ fn validate_editable_entry_url(raw: &str) -> DbResult<()> {
 }
 
 fn harmonize_updated_publication_dates(
-    existing_published_at: Option<DateTime<Utc>>,
+    existing_published_at: Option<UtcDateTime>,
     existing_release_year: Option<i32>,
-    patch_published_at: crate::util::Patch<DateTime<Utc>>,
+    patch_published_at: crate::util::Patch<UtcDateTime>,
     patch_release_year: crate::util::Patch<i32>,
-) -> (Option<DateTime<Utc>>, Option<i32>) {
+) -> (Option<UtcDateTime>, Option<i32>) {
     use crate::util::Patch;
     match patch_published_at {
         Patch::Set(dt) => match patch_release_year {
             Patch::Set(yr) if yr != dt.year() => {
                 let same_date_as_existing =
-                    existing_published_at.is_some_and(|ex| ex.date_naive() == dt.date_naive());
+                    existing_published_at.is_some_and(|ex| ex.date_utc() == dt.date_utc());
                 let year_changed = existing_release_year != Some(yr);
                 if same_date_as_existing && year_changed {
                     // User changed only the pre-filled Year input while Date stayed unchanged

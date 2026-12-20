@@ -1821,7 +1821,7 @@ fn test_try_reserve_enrichment_slot_bounds_concurrency_before_marking_cache() {
 
 #[test]
 fn test_web_music_links_only_show_wikipedia_and_spotify() {
-    let now = chrono::Utc::now();
+    let now = roche_core::UtcDateTime::now();
     let entry = CatalogEntry {
         id: "alb-1".to_owned(),
         kind: EntryKind::Album,
@@ -2116,7 +2116,7 @@ async fn test_in_progress_api_boundaries_log_validation_and_up_next_isolation() 
         )
         .await
         .unwrap();
-    let future_ts = chrono::Utc::now() + chrono::Duration::hours(2);
+    let future_ts = roche_core::UtcDateTime::now() + jiff::SignedDuration::from_hours(2);
     db.catalog()
         .log_consumption(
             &overlap_item.id,
@@ -2143,7 +2143,7 @@ async fn test_in_progress_api_boundaries_log_validation_and_up_next_isolation() 
                 &b.id,
                 crate::db::ConsumptionStatus::Started,
                 None,
-                Some(chrono::Utc::now() + chrono::Duration::minutes(idx)),
+                Some(roche_core::UtcDateTime::now() + jiff::SignedDuration::from_mins(idx)),
             )
             .await
             .unwrap();
@@ -2330,13 +2330,13 @@ async fn test_in_progress_api_boundaries_log_validation_and_up_next_isolation() 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
-    use chrono::{TimeZone, Utc};
+    use roche_core::UtcDateTime;
 
     let (db, app) = setup_web_app(Config::default()).await;
     let (cookie, _csrf) = login_browser(&db, &app).await;
 
-    let pub_2025 = Utc.with_ymd_and_hms(2025, 4, 1, 0, 0, 0).unwrap();
-    let pub_2018 = Utc.with_ymd_and_hms(2018, 2, 1, 0, 0, 0).unwrap();
+    let pub_2025 = UtcDateTime::from_ymd_hms(2025, 4, 1, 0, 0, 0).unwrap();
+    let pub_2018 = UtcDateTime::from_ymd_hms(2018, 2, 1, 0, 0, 0).unwrap();
 
     // Queue an "A..." article first (newer published_at) and a "Z..." article second (older published_at).
     let item_a = db
@@ -2374,8 +2374,8 @@ async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
         .await
         .unwrap();
 
-    let added_t1 = Utc.with_ymd_and_hms(2026, 2, 1, 10, 0, 0).unwrap();
-    let added_t2 = Utc.with_ymd_and_hms(2026, 2, 5, 10, 0, 0).unwrap();
+    let added_t1 = UtcDateTime::from_ymd_hms(2026, 2, 1, 10, 0, 0).unwrap();
+    let added_t2 = UtcDateTime::from_ymd_hms(2026, 2, 5, 10, 0, 0).unwrap();
     sqlx::query(
         "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
     )

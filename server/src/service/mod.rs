@@ -21,8 +21,8 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
 use moka::sync::Cache;
+use roche_core::UtcDateTime;
 use roche_core::html::{ExtractedSnapshot, HtmlSanitizer};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -105,14 +105,14 @@ pub enum ArticleSnapshotError {
 pub enum InProgressRow {
     Item {
         item: Item,
-        activity_at: DateTime<Utc>,
+        activity_at: UtcDateTime,
     },
     Catalog {
         log_id: String,
         entry: CatalogEntry,
-        ts: DateTime<Utc>,
+        ts: UtcDateTime,
         notes: Option<String>,
-        activity_at: DateTime<Utc>,
+        activity_at: UtcDateTime,
     },
 }
 
@@ -134,7 +134,7 @@ impl InProgressRow {
     }
 
     #[must_use]
-    pub const fn activity_at(&self) -> DateTime<Utc> {
+    pub const fn activity_at(&self) -> UtcDateTime {
         match self {
             Self::Item { activity_at, .. } | Self::Catalog { activity_at, .. } => *activity_at,
         }

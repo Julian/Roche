@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::math::strip_inline_math_delimiters;
 use serde::{Deserialize, Serialize};
 
@@ -66,7 +66,7 @@ pub(super) struct LogConsumptionRequest {
     notes: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
-    ts: Option<DateTime<Utc>>,
+    ts: Option<UtcDateTime>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -80,7 +80,7 @@ pub(super) struct GeneratorUpdateRequest {
     current_entry_id: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
-    drawn_at: Option<DateTime<Utc>>,
+    drawn_at: Option<UtcDateTime>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -116,7 +116,7 @@ pub(super) struct UpdateDiaryLogRequest {
     #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
     notes: Patch<String>,
     #[cfg_attr(test, ts(optional = nullable))]
-    ts: Option<DateTime<Utc>>,
+    ts: Option<UtcDateTime>,
 }
 
 pub(super) async fn catalog_lists_create(

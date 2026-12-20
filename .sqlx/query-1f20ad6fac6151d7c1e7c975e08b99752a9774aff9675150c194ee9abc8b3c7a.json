@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT inbox_state as \"inbox_state!\",\n                          read_at as \"read_at?: DateTime<Utc>\",\n                          progress as \"progress!: f64\",\n                          interaction_updated_at as \"interaction_updated_at?: DateTime<Utc>\"\n                   FROM entry_state WHERE entry_id = ?",
+  "query": "SELECT inbox_state as \"inbox_state!\",\n                          read_at as \"read_at?: UtcDateTime\",\n                          progress as \"progress!: f64\",\n                          interaction_updated_at as \"interaction_updated_at?: UtcDateTime\"\n                   FROM entry_state WHERE entry_id = ?",
   "describe": {
     "columns": [
       {
@@ -15,7 +15,7 @@
         }
       },
       {
-        "name": "read_at?: DateTime<Utc>",
+        "name": "read_at?: UtcDateTime",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
@@ -37,7 +37,7 @@
         }
       },
       {
-        "name": "interaction_updated_at?: DateTime<Utc>",
+        "name": "interaction_updated_at?: UtcDateTime",
         "ordinal": 3,
         "type_info": "Text",
         "origin": {
@@ -58,5 +58,5 @@
       true
     ]
   },
-  "hash": "2b83f255d90b47ec45b4865b4ba86783096b2075a10eb79770edf428b2e52aef"
+  "hash": "1f20ad6fac6151d7c1e7c975e08b99752a9774aff9675150c194ee9abc8b3c7a"
 }

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     hrw::normalize_consecutive_failures,
     identity::{deterministic_feed_id, feed_natural_key},
@@ -42,7 +42,7 @@ pub struct Feed {
     pub thumbnail_url: Option<String>,
     pub language: Option<String>,
     pub poll_interval: i64,
-    pub last_polled: Option<DateTime<Utc>>,
+    pub last_polled: Option<UtcDateTime>,
     #[serde(default)]
     pub last_polled_by: Option<String>,
     pub last_error: Option<String>,
@@ -59,7 +59,7 @@ pub struct Feed {
     pub show_in_inbox: bool,
     #[serde(flatten)]
     pub podcast_settings: PodcastFeedSettings,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
     pub unread_count: i64,
 }
 
@@ -154,7 +154,7 @@ struct RawFeedRow {
     thumbnail_url: Option<String>,
     language: Option<String>,
     poll_interval: i64,
-    last_polled: Option<DateTime<Utc>>,
+    last_polled: Option<UtcDateTime>,
     last_polled_by: Option<String>,
     last_error: Option<String>,
     last_error_by: Option<String>,
@@ -172,7 +172,7 @@ struct RawFeedRow {
     include_filter: String,
     exclude_filter: String,
     min_duration_secs: Option<i64>,
-    created_at: DateTime<Utc>,
+    created_at: UtcDateTime,
     unread_count: i64,
 }
 
@@ -228,7 +228,7 @@ pub struct PollItemCandidate {
     pub url: Url,
     pub guid: Option<String>,
     pub creators: Vec<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub summary: String,
     pub content_html: Option<String>,
     pub thumbnail_url: Option<String>,
@@ -269,7 +269,7 @@ pub struct BackfillVideoCandidate {
     pub author: Option<String>,
     pub thumbnail_url: Option<String>,
     pub duration_secs: Option<i64>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,7 +294,7 @@ pub(super) const fn entry_kind_for_feed_type(feed_type: FeedType) -> EntryKind {
 async fn reclassify_rss_audio_rows_in_tx(
     tx: &mut WriteTx<'_>,
     rows: Vec<(String, EntryKind, ContentType, Option<String>)>,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> std::result::Result<(), sqlx::Error> {
     for (entry_id, existing_kind, existing_ct, entry_url) in rows {
         let target_ct = entry_url
@@ -339,13 +339,13 @@ pub struct NewFeedRow<'a> {
     pub fetch_full_content: bool,
     pub show_in_inbox: bool,
     pub podcast_settings: PodcastFeedSettings,
-    pub last_polled: Option<DateTime<Utc>>,
+    pub last_polled: Option<UtcDateTime>,
     pub last_polled_by: Option<&'a str>,
     pub last_error: Option<&'a str>,
     pub last_error_by: Option<&'a str>,
     pub consecutive_failures: i64,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
     pub entry_hlc: Option<&'a str>,
     pub feed_hlc: Option<&'a str>,
 }
@@ -462,7 +462,7 @@ impl<'a> FeedRepo<'a> {
         thumbnail_url: Option<&str>,
         podcast_settings: Option<&PodcastFeedSettingsPatch>,
         prefer_incoming_title: bool,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<Option<String>, sqlx::Error> {
         let existing_archived: Option<(String, FeedType, Option<String>)> = sqlx::query_as(
             "SELECT collection_id, source_type, feed_title FROM feed_sources
@@ -918,7 +918,7 @@ impl<'a> FeedRepo<'a> {
         tx: &mut WriteTx<'_>,
         outline: OpmlOutline,
         default_interval: i64,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<Option<Feed>> {
         let xml_url_str = outline.xml_url.as_str();
         let id = deterministic_feed_id(xml_url_str);
@@ -1204,7 +1204,7 @@ impl<'a> FeedRepo<'a> {
         new_url_str: &str,
         req: &FeedUpdateRequest<'_>,
         feed_hlc: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<()> {
         let conflict: Option<String> = sqlx::query_scalar(
             "SELECT collection_id FROM feed_sources
@@ -1277,7 +1277,7 @@ impl<'a> FeedRepo<'a> {
         new_url_str: &str,
         req: &FeedUpdateRequest<'_>,
         clear_old_placeholder_title: bool,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let effective_type = req.feed_type.unwrap_or(existing.source_type);
         let yt_channel_id = (effective_type == FeedType::Youtube)
@@ -1360,7 +1360,7 @@ impl<'a> FeedRepo<'a> {
         url_state: &FeedUrlUpdateState<'_>,
         req: &FeedUpdateRequest<'_>,
         feed_hlc: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<bool, sqlx::Error> {
         let title_or_thumb_mutated = Self::apply_feed_title_and_thumb_updates_in_tx(
             tx, id, existing, url_state, req, feed_hlc, now,
@@ -1428,7 +1428,7 @@ impl<'a> FeedRepo<'a> {
         url_state: &FeedUrlUpdateState<'_>,
         req: &FeedUpdateRequest<'_>,
         feed_hlc: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<bool, sqlx::Error> {
         let mut mutated = if !url_state.url_changed
             && let Some(thumb) = req.clean_thumb
@@ -1520,7 +1520,7 @@ impl<'a> FeedRepo<'a> {
         existing_type: FeedType,
         new_type: FeedType,
         feed_hlc: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<bool, sqlx::Error> {
         if !matches!(
             (existing_type, new_type),
@@ -1738,7 +1738,7 @@ impl<'a> FeedRepo<'a> {
         tx: &mut WriteTx<'_>,
         feed_id: &str,
         new_type: FeedType,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         match new_type {
             FeedType::Podcast => {
@@ -1752,7 +1752,7 @@ impl<'a> FeedRepo<'a> {
     async fn promote_feed_audio_items_to_podcast_in_tx(
         tx: &mut WriteTx<'_>,
         feed_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let rows: Vec<(String, EntryKind, ContentType, bool, bool)> = sqlx::query_as(
             "SELECT DISTINCT
@@ -1838,7 +1838,7 @@ impl<'a> FeedRepo<'a> {
     async fn demote_feed_podcast_items_to_rss_in_tx(
         tx: &mut WriteTx<'_>,
         feed_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let rows: Vec<(String, EntryKind, ContentType, Option<String>)> = sqlx::query_as(
             "SELECT DISTINCT e.id, e.kind, ec.content_type, e.url
@@ -1900,7 +1900,7 @@ impl<'a> FeedRepo<'a> {
     pub(crate) async fn delete_feed_preserving_history_in_tx(
         tx: &mut WriteTx<'_>,
         feed_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         Self::delete_feed_preserving_history_at_hlc_in_tx(tx, feed_id, now, None).await
     }
@@ -2052,8 +2052,8 @@ impl<'a> FeedRepo<'a> {
     pub(crate) async fn delete_feed_preserving_history_at_hlc_in_tx(
         tx: &mut WriteTx<'_>,
         feed_id: &str,
-        now: DateTime<Utc>,
-        sync_tombstone: Option<(&str, DateTime<Utc>)>,
+        now: UtcDateTime,
+        sync_tombstone: Option<(&str, UtcDateTime)>,
     ) -> std::result::Result<(), sqlx::Error> {
         let feed_url: Option<String> =
             sqlx::query_scalar("SELECT feed_url FROM feed_sources WHERE collection_id = ?")

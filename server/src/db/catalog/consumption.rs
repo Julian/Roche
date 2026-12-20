@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Utc};
+use jiff::SignedDuration;
+use roche_core::UtcDateTime;
 use roche_core::{
     crdt::resolve_incoming_consumption_log_id,
     hlc::{compare_hlc, max_hlc},
@@ -29,7 +30,7 @@ use crate::{
 pub async fn remove_from_want_queues_in_tx(
     tx: &mut WriteTx<'_>,
     entry_id: &str,
-    ts: DateTime<Utc>,
+    ts: UtcDateTime,
 ) -> std::result::Result<(), sqlx::Error> {
     let want_col_ids: Vec<String> = sqlx::query_scalar(
         "SELECT ce.collection_id
@@ -113,7 +114,7 @@ impl CatalogRepo<'_> {
         entry_id: &str,
         status: ConsumptionStatus,
         notes: Option<&str>,
-        ts: Option<DateTime<Utc>>,
+        ts: Option<UtcDateTime>,
     ) -> DbResult<ConsumptionLogView> {
         let now = now_utc();
         let event_ts = ts.unwrap_or(now);
@@ -132,7 +133,7 @@ impl CatalogRepo<'_> {
         input: &UpsertEntryInput,
         status: ConsumptionStatus,
         notes: Option<&str>,
-        ts: Option<DateTime<Utc>>,
+        ts: Option<UtcDateTime>,
     ) -> DbResult<ConsumptionLogView> {
         let kind =
             input.kind.ok_or_else(|| DbError::InvalidInput("Entry kind is required".to_owned()))?;
@@ -163,9 +164,9 @@ impl CatalogRepo<'_> {
             .ok_or_else(|| DbError::NotFound(format!("Entry '{canon_id}'")))?;
         let row = sqlx::query_as!(
             ConsumptionLogRow,
-            r#"SELECT id as "id!", entry_id as "entry_id!", ts as "ts!: DateTime<Utc>",
+            r#"SELECT id as "id!", entry_id as "entry_id!", ts as "ts!: UtcDateTime",
                       status as "status!: ConsumptionStatus", notes as "notes?",
-                      created_at as "created_at!: DateTime<Utc>"
+                      created_at as "created_at!: UtcDateTime"
                FROM consumption_log
                WHERE id = ?"#,
             log_id,
@@ -188,8 +189,8 @@ impl CatalogRepo<'_> {
         entry_id: &str,
         status: ConsumptionStatus,
         notes: Option<&str>,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
     ) -> DbResult<(String, String)> {
         Self::log_consumption_cached_in_tx(tx, entry_id, status, notes, event_ts, now, None).await
     }
@@ -199,8 +200,8 @@ impl CatalogRepo<'_> {
         entry_id: &str,
         status: ConsumptionStatus,
         notes: Option<&str>,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
         cache: Option<&mut BatchTxCache>,
     ) -> DbResult<(String, String)> {
         let canon_id = Self::follow_merged_id_in_tx(tx.conn(), entry_id)
@@ -244,8 +245,8 @@ impl CatalogRepo<'_> {
         raw_entry_id: &str,
         status: ConsumptionStatus,
         notes: Option<&str>,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
         explicit_hlc: Option<&str>,
     ) -> DbResult<(String, String, bool)> {
         let canon_id = Self::follow_merged_id_in_tx(tx.conn(), raw_entry_id)
@@ -293,7 +294,7 @@ impl CatalogRepo<'_> {
     async fn detach_want_and_audio_queues_for_consumed_in_tx(
         tx: &mut WriteTx<'_>,
         entry_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         synced_hlc: Option<&str>,
     ) -> std::result::Result<(), sqlx::Error> {
         if let Some(clean_hlc) = synced_hlc.map(str::trim).filter(|s| !s.is_empty()) {
@@ -317,8 +318,8 @@ impl CatalogRepo<'_> {
     pub(crate) async fn promote_entry_consumed_side_effects_in_tx(
         tx: &mut WriteTx<'_>,
         entry_id: &str,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
         synced_hlc: &str,
     ) -> DbResult<()> {
         Self::detach_want_and_audio_queues_for_consumed_in_tx(tx, entry_id, now, Some(synced_hlc))
@@ -334,8 +335,8 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         entry_id: &str,
         notes: Option<&str>,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
     ) -> DbResult<Option<String>> {
         Ok(Self::ensure_auto_consumed_with_parents_inner_in_tx(
             tx, entry_id, notes, event_ts, now, true, None,
@@ -348,8 +349,8 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         entry_id: &str,
         notes: Option<&str>,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
         advance_generators: bool,
         explicit_hlc: Option<&str>,
     ) -> DbResult<Option<(String, bool)>> {
@@ -435,8 +436,8 @@ impl CatalogRepo<'_> {
         canon_id: &str,
         status: ConsumptionStatus,
         clean_notes: Option<&str>,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
         advance_generators: bool,
         explicit_hlc: Option<&str>,
     ) -> DbResult<bool> {
@@ -462,8 +463,8 @@ impl CatalogRepo<'_> {
         canon_id: &str,
         status: ConsumptionStatus,
         clean_notes: Option<&str>,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
         advance_generators: bool,
         explicit_hlc: Option<&str>,
         mut cache: Option<&mut BatchTxCache>,
@@ -564,8 +565,8 @@ impl CatalogRepo<'_> {
         existing_status: ConsumptionStatus,
         existing_notes: Option<&str>,
         clean_notes: Option<&str>,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
         advance_generators: bool,
         mut cache: Option<&mut BatchTxCache>,
     ) -> DbResult<()> {
@@ -611,8 +612,8 @@ impl CatalogRepo<'_> {
     async fn engage_consumed_parents_in_tx(
         tx: &mut WriteTx<'_>,
         canon_id: &str,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
     ) -> DbResult<()> {
         Self::engage_consumed_parents_cached_in_tx(tx, canon_id, event_ts, now, None).await
     }
@@ -620,8 +621,8 @@ impl CatalogRepo<'_> {
     async fn engage_consumed_parents_cached_in_tx(
         tx: &mut WriteTx<'_>,
         canon_id: &str,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
         mut cache: Option<&mut BatchTxCache>,
     ) -> DbResult<()> {
         let row_meta = sqlx::query!(
@@ -693,8 +694,8 @@ impl CatalogRepo<'_> {
     pub(crate) async fn ensure_once_consumed_in_tx(
         tx: &mut WriteTx<'_>,
         entry_id: &str,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let already = sqlx::query_scalar!(
             r#"SELECT 1 as "found!: i64" FROM consumption_log WHERE entry_id = ? AND status = 'consumed' LIMIT 1"#,
@@ -1104,7 +1105,7 @@ impl CatalogRepo<'_> {
         log_id: &str,
         status: Option<ConsumptionStatus>,
         notes: crate::util::Patch<&str>,
-        ts: Option<DateTime<Utc>>,
+        ts: Option<UtcDateTime>,
     ) -> DbResult<ConsumptionLogView> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -1171,7 +1172,7 @@ impl CatalogRepo<'_> {
     pub(crate) async fn delete_consumed_logs_for_entry_in_tx(
         tx: &mut WriteTx<'_>,
         entry_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<usize> {
         let Some(canon_id) = Self::follow_merged_id_in_tx(tx.conn(), entry_id).await? else {
             return Ok(0);
@@ -1198,8 +1199,8 @@ impl CatalogRepo<'_> {
     pub(crate) async fn delete_recent_auto_consumed_log_for_entry_in_tx(
         tx: &mut WriteTx<'_>,
         entry_id: &str,
-        now: DateTime<Utc>,
-        max_age: chrono::Duration,
+        now: UtcDateTime,
+        max_age: SignedDuration,
     ) -> DbResult<(bool, bool)> {
         let Some(canon_id) = Self::follow_merged_id_in_tx(tx.conn(), entry_id).await? else {
             return Ok((false, false));

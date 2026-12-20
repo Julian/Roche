@@ -117,7 +117,8 @@ mod tests {
         extract::Request,
         http::{StatusCode, header},
     };
-    use chrono::Utc;
+    use jiff::SignedDuration;
+    use roche_core::UtcDateTime;
     use roche_core::{hlc::HlcTimestamp, http_body::decompress_http_body_owned};
     use tower::ServiceExt as _;
 
@@ -444,7 +445,7 @@ mod tests {
             serde_json::from_slice(&to_bytes(init_resp.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
 
-        let now = Utc::now() - chrono::Duration::seconds(5);
+        let now = UtcDateTime::now() - SignedDuration::from_secs(5);
         let hlc1 = HlcTimestamp::new(now.timestamp_millis(), 1, "android-echo-1").encode();
         let hlc2 = HlcTimestamp::new(now.timestamp_millis(), 2, "android-echo-1").encode();
 

@@ -4,7 +4,8 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
+use jiff::{civil::Date, fmt::strtime};
+use roche_core::{UtcDateTime, time::days_between_dates};
 
 use super::{
     BACKUP_TMP_PREFIX, BackupEntry, RetainedBackup, RetentionPlan, RetentionPolicy, RetentionTier,
@@ -19,21 +20,21 @@ const EXT_DB_ZST: &str = ".db.zst";
 
 /// Formats a managed backup filename for `timestamp` (UTC).
 #[must_use]
-pub fn format_backup_filename(timestamp: DateTime<Utc>, compressed: bool) -> String {
+pub fn format_backup_filename(timestamp: UtcDateTime, compressed: bool) -> String {
     let ext = if compressed { EXT_DB_ZST } else { EXT_DB };
-    format!("{BACKUP_FILE_PREFIX}{}{ext}", timestamp.format("%Y-%m-%dT%H-%M-%SZ"))
+    format!("{BACKUP_FILE_PREFIX}{}{ext}", timestamp.format_utc("%Y-%m-%dT%H-%M-%SZ"))
 }
 
 /// Formats a managed backup filename with millisecond precision when a same-second filename exists.
 #[must_use]
-pub(super) fn format_backup_filename_millis(timestamp: DateTime<Utc>, compressed: bool) -> String {
+pub(super) fn format_backup_filename_millis(timestamp: UtcDateTime, compressed: bool) -> String {
     let ext = if compressed { EXT_DB_ZST } else { EXT_DB };
-    format!("{BACKUP_FILE_PREFIX}{}{ext}", timestamp.format("%Y-%m-%dT%H-%M-%S-%3fZ"))
+    format!("{BACKUP_FILE_PREFIX}{}{ext}", timestamp.format_utc("%Y-%m-%dT%H-%M-%S-%3fZ"))
 }
 
 /// Parses a managed Roche backup filename (`roche-YYYY-MM-DDTHH-MM-SSZ.db[.zst]` or millisecond variant).
 #[must_use]
-pub fn parse_backup_filename(file_name: &str) -> Option<(DateTime<Utc>, bool)> {
+pub fn parse_backup_filename(file_name: &str) -> Option<(UtcDateTime, bool)> {
     let rest = file_name.strip_prefix(BACKUP_FILE_PREFIX)?;
     let (ts_part, compressed) = if let Some(s) = rest.strip_suffix(EXT_DB_ZST) {
         (s, true)
@@ -41,10 +42,18 @@ pub fn parse_backup_filename(file_name: &str) -> Option<(DateTime<Utc>, bool)> {
         (rest.strip_suffix(EXT_DB)?, false)
     };
 
-    let naive = NaiveDateTime::parse_from_str(ts_part, "%Y-%m-%dT%H-%M-%SZ")
-        .or_else(|_| NaiveDateTime::parse_from_str(ts_part, "%Y-%m-%dT%H-%M-%S-%3fZ"))
-        .ok()?;
-    Some((DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc), compressed))
+    let civil_dt = if ts_part.len() == 20 {
+        strtime::parse("%Y-%m-%dT%H-%M-%SZ", ts_part).ok()?.to_datetime().ok()?
+    } else if ts_part.len() == 24
+        && ts_part.as_bytes()[19] == b'-'
+        && ts_part.as_bytes()[23] == b'Z'
+        && ts_part.as_bytes()[20..23].iter().all(u8::is_ascii_digit)
+    {
+        strtime::parse("%Y-%m-%dT%H-%M-%S-%3fZ", ts_part).ok()?.to_datetime().ok()?
+    } else {
+        return None;
+    };
+    Some((UtcDateTime::from_utc_datetime(civil_dt)?, compressed))
 }
 
 /// Plans which managed backups to retain and prune under a non-overlapping calendar GFS policy:
@@ -74,14 +83,14 @@ pub fn plan_retention(entries: &[BackupEntry], policy: RetentionPolicy) -> Reten
     });
 
     let newest_idx = ordered_indices[0];
-    let anchor_date = entries[newest_idx].timestamp.date_naive();
+    let anchor_date = entries[newest_idx].timestamp.date_utc();
     let mut tiers_by_idx: BTreeMap<usize, Vec<RetentionTier>> = BTreeMap::new();
 
     // 1. Daily tier (and unconditional protection of newest_idx when keep_daily == 0).
     if policy.keep_daily > 0 {
-        let mut seen_days: HashSet<NaiveDate> = HashSet::with_capacity(policy.keep_daily);
+        let mut seen_days: HashSet<Date> = HashSet::with_capacity(policy.keep_daily);
         for &idx in &ordered_indices {
-            let day = entries[idx].timestamp.date_naive();
+            let day = entries[idx].timestamp.date_utc();
             if seen_days.insert(day) {
                 add_tier(&mut tiers_by_idx, idx, RetentionTier::Daily);
                 if seen_days.len() >= policy.keep_daily {
@@ -98,8 +107,7 @@ pub fn plan_retention(entries: &[BackupEntry], policy: RetentionPolicy) -> Reten
         let mut seen_weeks: HashSet<(i32, u32)> = HashSet::new();
         let mut kept_weeks = 0usize;
         for &idx in &ordered_indices {
-            let iso = entries[idx].timestamp.date_naive().iso_week();
-            if !seen_weeks.insert((iso.year(), iso.week())) {
+            if !seen_weeks.insert(entries[idx].timestamp.iso_week_year_and_week()) {
                 continue;
             }
             if tiers_by_idx.contains_key(&idx) {
@@ -118,10 +126,10 @@ pub fn plan_retention(entries: &[BackupEntry], policy: RetentionPolicy) -> Reten
     if policy.keep_monthly > 0 {
         let min_monthly_age =
             i64::try_from(policy.keep_weekly).unwrap_or(i64::MAX / 7).saturating_mul(7);
-        let mut seen_months: HashSet<(i32, u32)> = HashSet::new();
+        let mut seen_months: HashSet<(i16, i8)> = HashSet::new();
         let mut kept_months = 0usize;
         for &idx in &ordered_indices {
-            let date = entries[idx].timestamp.date_naive();
+            let date = entries[idx].timestamp.date_utc();
             let month_key = (date.year(), date.month());
             if seen_months.contains(&month_key) {
                 continue;
@@ -131,7 +139,7 @@ pub fn plan_retention(entries: &[BackupEntry], policy: RetentionPolicy) -> Reten
                 seen_months.insert(month_key);
                 continue;
             }
-            let age_days = anchor_date.signed_duration_since(date).num_days();
+            let age_days = days_between_dates(anchor_date, date);
             if age_days < min_monthly_age {
                 continue;
             }
@@ -215,13 +223,13 @@ pub async fn list_backups(backup_dir: &Path) -> Result<Vec<BackupEntry>> {
 pub async fn is_backup_due(
     backup_dir: &Path,
     interval_hours: u64,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Result<bool> {
     let existing = list_backups(backup_dir).await?;
     let Some(newest) = existing.first() else {
         return Ok(true);
     };
-    let elapsed_secs = now.signed_duration_since(newest.timestamp).num_seconds();
+    let elapsed_secs = now.duration_since(newest.timestamp).as_secs();
     let threshold_secs = i64::try_from(interval_hours.saturating_mul(3600)).unwrap_or(i64::MAX);
     Ok(elapsed_secs >= threshold_secs)
 }

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{hrw::NetworkTier, identity::canonical_ordering_json};
 use serde::Deserialize;
 
@@ -268,7 +268,7 @@ fn test_cross_stack_artist_wikipedia_scoring_and_spotify_html() {
 }
 
 async fn seed_initial_sync_entries(db: &Db, entries: &[SyncEntryRecord]) {
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     for entry in entries {
         let created = entry.created_at.unwrap_or(now);
         let updated = entry.updated_at.unwrap_or(created);
@@ -427,7 +427,7 @@ async fn assert_expected_entries_and_states(
     expected: &ExpectedSyncOutcomeFixture,
 ) {
     for exp_st in &expected.entry_states {
-        let row: (InboxState, Option<DateTime<Utc>>, f64, String) = sqlx::query_as(
+        let row: (InboxState, Option<UtcDateTime>, f64, String) = sqlx::query_as(
             "SELECT inbox_state, read_at, progress, hlc FROM entry_state WHERE entry_id = ?",
         )
         .bind(&exp_st.entry_id)

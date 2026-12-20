@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, SubsecRound, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     crdt::{
         EditMergeAuthority, EntryBibliographicSnapshot, EntryStateSnapshot, FeedTitleMergeInput,
@@ -61,7 +61,7 @@ struct ExistingFeedRow {
     entry_summary: Option<String>,
     entry_thumbnail_url: Option<String>,
     entry_metadata_json: String,
-    last_polled_at: Option<DateTime<Utc>>,
+    last_polled_at: Option<UtcDateTime>,
     last_polled_by: Option<String>,
     last_error: Option<String>,
     last_error_by: Option<String>,
@@ -81,7 +81,7 @@ struct ExistingEntryRow {
     title: String,
     creators_json: String,
     url: Option<String>,
-    published_at: Option<DateTime<Utc>>,
+    published_at: Option<UtcDateTime>,
     release_year: Option<i32>,
     summary: Option<String>,
     thumbnail_url: Option<String>,
@@ -97,7 +97,7 @@ struct PrefetchedEntryRow {
     title: String,
     creators_json: String,
     url: Option<String>,
-    published_at: Option<DateTime<Utc>>,
+    published_at: Option<UtcDateTime>,
     release_year: Option<i32>,
     summary: Option<String>,
     thumbnail_url: Option<String>,
@@ -140,9 +140,9 @@ struct PrefetchedContentRow {
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct EntryStateRow {
     inbox_state: InboxState,
-    read_at: Option<DateTime<Utc>>,
+    read_at: Option<UtcDateTime>,
     progress: f64,
-    interaction_updated_at: Option<DateTime<Utc>>,
+    interaction_updated_at: Option<UtcDateTime>,
     hlc: String,
 }
 
@@ -150,9 +150,9 @@ struct EntryStateRow {
 struct PrefetchedEntryStateRow {
     entry_id: String,
     inbox_state: InboxState,
-    read_at: Option<DateTime<Utc>>,
+    read_at: Option<UtcDateTime>,
     progress: f64,
-    interaction_updated_at: Option<DateTime<Utc>>,
+    interaction_updated_at: Option<UtcDateTime>,
     hlc: String,
 }
 
@@ -857,7 +857,7 @@ struct WorkMergeTarget<'a> {
     target_kind: EntryKind,
     final_title: &'a str,
     entry_hlc: &'a str,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -1369,7 +1369,7 @@ impl SyncRepo<'_> {
         existing: ExistingFeedRow,
         fs: &SyncFeedSource,
         fields: &NormalizedFeedFields<'_>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         since_seq: i64,
     ) -> Result<FeedMergeOutcome> {
         let config_newer = lww_incoming_wins(&fields.fs_hlc, &existing.hlc);
@@ -1756,10 +1756,10 @@ impl SyncRepo<'_> {
     async fn insert_new_feed_in_tx(
         tx: &mut WriteTx<'_>,
         incoming_id: &str,
-        rec_created_at: Option<DateTime<Utc>>,
+        rec_created_at: Option<UtcDateTime>,
         fs: &SyncFeedSource,
         fields: &NormalizedFeedFields<'_>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         track_echo: bool,
     ) -> Result<FeedMergeOutcome> {
         let local_id = if uuid::Uuid::parse_str(incoming_id).is_ok() {
@@ -2029,7 +2029,7 @@ impl SyncRepo<'_> {
         tx: &mut SqliteConnection,
         det_id: String,
         input: TagMergeInput<'_>,
-        created_at: DateTime<Utc>,
+        created_at: UtcDateTime,
         ctx: &mut MergeContext<'_>,
     ) -> Result<String> {
         let safe_created_at = clamp_incoming_timestamp(created_at, ctx.now);
@@ -2536,7 +2536,7 @@ impl SyncRepo<'_> {
         ) {
             let id = Self::direct_insert_new_work_in_tx(tx, &direct_params, cache).await?;
             let effective_release_year =
-                rec.release_year.or_else(|| clamped_published.map(|dt| dt.year()));
+                rec.release_year.or_else(|| clamped_published.map(UtcDateTime::year));
             let no_auto_derived_arxiv = !normalized_idents.iter().any(|ni| {
                 ni.scheme == "arxiv"
                     && !rec
@@ -2641,7 +2641,7 @@ impl SyncRepo<'_> {
             .prep
             .record
             .release_year
-            .or_else(|| params.clamped_published.map(|dt| dt.year()));
+            .or_else(|| params.clamped_published.map(UtcDateTime::year));
         entries_core::insert_entry_row_in_tx(
             tx,
             &EntryInsertParams {
@@ -2703,7 +2703,7 @@ impl SyncRepo<'_> {
         prep: &PreparedSyncEntry,
         incoming_won_entry_hlc: bool,
         db_created_new: bool,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         cache: &mut Pass1bCache,
     ) -> Result<bool> {
         let rec = &prep.record;
@@ -2875,7 +2875,7 @@ impl SyncRepo<'_> {
         target_id: &str,
         st: &SyncEntryState,
         st_hlc: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         cache: &mut Pass1bCache,
     ) -> Result<(bool, bool)> {
         let inc_snap = EntryStateSnapshot {
@@ -3179,9 +3179,9 @@ struct DirectInsertWorkParams<'a> {
     clean_url: Option<&'a str>,
     normalized_idents: &'a [EntryIdentifier],
     url_match_key: Option<&'a str>,
-    clamped_updated: DateTime<Utc>,
-    clamped_created: Option<DateTime<Utc>>,
-    clamped_published: Option<DateTime<Utc>>,
+    clamped_updated: UtcDateTime,
+    clamped_created: Option<UtcDateTime>,
+    clamped_published: Option<UtcDateTime>,
     cached_sync_seq: i64,
 }
 
@@ -3271,10 +3271,10 @@ fn entry_state_matches_incoming(
     persisted: &EntryStateSnapshot,
     st: &SyncEntryState,
     st_hlc: &str,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> bool {
     let clamped_interaction = clamp_incoming_timestamp_opt(st.interaction_updated_at, now);
-    let expected_interaction = clamped_interaction.map(|ts| ts.trunc_subsecs(3));
+    let expected_interaction = clamped_interaction.map(UtcDateTime::trunc_millis);
     !st.hlc.trim().is_empty()
         && st_hlc == st.hlc.trim()
         && clamped_interaction == st.interaction_updated_at
@@ -3584,7 +3584,7 @@ async fn existing_entry_has_conflicting_feed_guid_in_tx(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
-    use chrono::{DateTime, Utc};
+    use roche_core::UtcDateTime;
     use roche_core::{
         hlc::HlcTimestamp,
         identity::{deterministic_comparison_id, deterministic_feed_id, item_natural_key},
@@ -3636,7 +3636,7 @@ mod tests {
         conn: &mut sqlx::SqliteConnection,
         feed_id: &str,
         feed_url: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         feed_hlc: &str,
     ) {
         sqlx::query(
@@ -3677,7 +3677,7 @@ mod tests {
         url: &str,
         html: Option<&str>,
         inbox_state: InboxState,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         entry_hlc: &str,
     ) -> SyncEntryRecord {
         let mut rec = base_entry(id, EntryKind::Article, title, entry_hlc);
@@ -3703,7 +3703,7 @@ mod tests {
     fn feed_membership(
         feed_id: &str,
         entry_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         edge_hlc: &str,
     ) -> SyncCollectionEntryRecord {
         SyncCollectionEntryRecord {
@@ -3718,7 +3718,7 @@ mod tests {
     #[tokio::test]
     async fn pass_1b_batch_prefetch_handles_direct_insert_in_batch_dups_and_edits() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let old_hlc = hlc(1_700_000_000_000, 1, "server");
         let new_hlc = hlc(1_700_000_050_000, 1, "peer-a");
         let newer_hlc = hlc(1_700_000_090_000, 1, "peer-a");
@@ -3816,7 +3816,7 @@ mod tests {
     #[tokio::test]
     async fn pass_1b_and_graph_merge_resolve_redirects_and_album_fallback() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let old_hlc = hlc(1_700_000_000_000, 1, "server");
         let new_hlc = hlc(1_700_000_050_000, 1, "peer-a");
         let feed_url = "https://music.example.com/rss.xml";
@@ -3921,7 +3921,7 @@ mod tests {
     #[tokio::test]
     async fn pass_1b_scoped_item_tombstone_index_suppresses_without_full_table_load() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let feed_url = "https://scoped.example.com/feed.xml";
         let feed_id = deterministic_feed_id(feed_url);
         let tomb_hlc = hlc(1_700_000_050_000, 1, "server");
@@ -4014,7 +4014,7 @@ mod tests {
     #[tokio::test]
     async fn incoming_edit_clears_doi_and_url_allowing_same_batch_entry_to_claim_them() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let old_hlc = hlc(1_700_000_000_000, 1, "server");
         let newer_hlc = hlc(1_700_000_090_000, 1, "peer-a");
 
@@ -4093,7 +4093,7 @@ mod tests {
     async fn same_batch_podcast_episodes_with_shared_homepage_url_and_conflicting_guids_stay_distinct()
      {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let feed_url = "https://show.example.com/rss.xml";
         let feed_id = deterministic_feed_id(feed_url);
         let hlc_val = hlc(1_700_000_050_000, 1, "peer-a");
@@ -4150,7 +4150,7 @@ mod tests {
     async fn pass_2_merge_redirect_fold_invalidates_id_resolver_cache_for_subsequent_graph_merges()
     {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let old_hlc = hlc(1_700_000_000_000, 1, "server");
         let new_hlc = hlc(1_700_000_080_000, 1, "peer-a");
 

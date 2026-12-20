@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 pub use roche_core::domain::{DynamicCollectionRule, EntryIdentifier};
 use roche_core::external_links::EXTERNAL_ID_DISPLAY_ORDER;
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,7 @@ pub struct CatalogEntry {
     pub title: String,
     pub creators: Vec<String>,
     pub url: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub release_year: Option<i32>,
     pub summary: Option<String>,
     pub thumbnail_url: Option<String>,
@@ -46,8 +46,8 @@ pub struct CatalogEntry {
     pub metadata: serde_json::Value,
     pub identifiers: Vec<EntryIdentifier>,
     pub merged_into_id: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
 }
 
 impl CatalogEntry {
@@ -174,14 +174,14 @@ pub(super) struct RawEntryRow {
     pub title: String,
     pub creators_json: String,
     pub url: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub release_year: Option<i32>,
     pub summary: Option<String>,
     pub thumbnail_url: Option<String>,
     pub metadata_json: String,
     pub merged_into_id: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
 }
 
 impl RawEntryRow {
@@ -225,7 +225,7 @@ pub struct UpsertEntryInput {
     pub url: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub release_year: Option<i32>,
@@ -256,7 +256,7 @@ pub struct UpdateEntryInput {
     pub title: Option<String>,
     pub creators: Option<Vec<String>>,
     pub url: Patch<String>,
-    pub published_at: Patch<DateTime<Utc>>,
+    pub published_at: Patch<UtcDateTime>,
     pub release_year: Patch<i32>,
     pub summary: Patch<String>,
     pub thumbnail_url: Patch<String>,
@@ -279,8 +279,8 @@ pub struct CollectionSummary {
     pub member_count: usize,
     pub comparison_count: usize,
     pub has_generator: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
 }
 
 impl CollectionSummary {
@@ -300,10 +300,10 @@ impl CollectionSummary {
 pub struct ConsumptionLogView {
     pub id: String,
     pub entry: CatalogEntry,
-    pub ts: DateTime<Utc>,
+    pub ts: UtcDateTime,
     pub status: ConsumptionStatus,
     pub notes: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
@@ -311,20 +311,20 @@ pub struct ConsumptionLogView {
 pub struct ConsumptionLogRow {
     pub id: String,
     pub entry_id: String,
-    pub ts: DateTime<Utc>,
+    pub ts: UtcDateTime,
     pub status: ConsumptionStatus,
     pub notes: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ComparisonRecord {
     pub id: String,
-    pub ts: DateTime<Utc>,
+    pub ts: UtcDateTime,
     pub scope_collection_id: Option<String>,
     pub ordering: Vec<Vec<String>>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,8 +335,8 @@ pub struct CollectionGeneratorState {
     pub collection_title: String,
     pub enabled: bool,
     pub current_entry: Option<CatalogEntry>,
-    pub drawn_at: Option<DateTime<Utc>>,
-    pub updated_at: DateTime<Utc>,
+    pub drawn_at: Option<UtcDateTime>,
+    pub updated_at: UtcDateTime,
     pub total_pool: usize,
     pub consumed_count: usize,
     pub abandoned_count: usize,
@@ -441,7 +441,7 @@ pub struct WantSearchMatch {
 pub struct ActiveStartedEntry {
     pub log_id: String,
     pub entry: CatalogEntry,
-    pub ts: DateTime<Utc>,
+    pub ts: UtcDateTime,
     pub notes: Option<String>,
 }
 
@@ -456,8 +456,8 @@ pub(super) struct RawCollectionRow {
     pub rule_json: Option<String>,
     pub color: Option<String>,
     pub has_generator: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
 }
 
 impl RawCollectionRow {
@@ -506,7 +506,7 @@ pub struct BatchLogInput {
     #[serde(default)]
     pub notes: Option<String>,
     #[serde(default)]
-    pub ts: Option<DateTime<Utc>>,
+    pub ts: Option<UtcDateTime>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -515,7 +515,7 @@ pub struct BatchComparisonInput {
     pub scope_collection_id: Option<String>,
     pub ordering: Vec<Vec<String>>,
     #[serde(default)]
-    pub ts: Option<DateTime<Utc>>,
+    pub ts: Option<UtcDateTime>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -524,7 +524,7 @@ pub struct BatchCollectionMemberInput {
     #[serde(default)]
     pub position: Option<f64>,
     #[serde(default)]
-    pub added_at: Option<DateTime<Utc>>,
+    pub added_at: Option<UtcDateTime>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -577,7 +577,7 @@ pub struct BatchGeneratorInput {
     #[serde(default)]
     pub current_entry_ref: Option<String>,
     #[serde(default)]
-    pub drawn_at: Option<DateTime<Utc>>,
+    pub drawn_at: Option<UtcDateTime>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -659,7 +659,7 @@ pub struct CollectionRankingInputs {
     pub collection: CollectionSummary,
     pub is_priority_scope: bool,
     pub members: Vec<CatalogEntry>,
-    pub added_at_by_id: HashMap<String, DateTime<Utc>>,
+    pub added_at_by_id: HashMap<String, UtcDateTime>,
 }
 
 /// Lightweight collection snapshot containing only rankable member IDs (avoiding full-collection
@@ -729,7 +729,7 @@ pub struct ManualWantQueueBatch {
     pub orderings: Vec<Vec<Vec<String>>>,
     pub compared_members: Vec<CatalogEntry>,
     pub uncompared_slice: Vec<CatalogEntry>,
-    pub added_at_by_id: HashMap<String, DateTime<Utc>>,
+    pub added_at_by_id: HashMap<String, UtcDateTime>,
 }
 
 /// Database-ready payload for a single locally imported document (PDF or HTML).

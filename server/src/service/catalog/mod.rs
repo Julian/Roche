@@ -8,7 +8,7 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::identity::WANT_TO_READ_SLUG;
 use serde::{Deserialize, Serialize};
 
@@ -94,8 +94,8 @@ pub struct UpdateEntryPatch {
     #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
     pub url: Patch<String>,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable, as = "Option<DateTime<Utc>>"))]
-    pub published_at: Patch<DateTime<Utc>>,
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<UtcDateTime>"))]
+    pub published_at: Patch<UtcDateTime>,
     /// Optional human-friendly date string (e.g. `"2026-10-20"`, `"2026-10"`, `"2026"`) when callers
     /// prefer date strings over RFC3339 `published_at`.
     #[serde(default)]
@@ -370,7 +370,7 @@ impl<'a> CatalogService<'a> {
         log_id: &str,
         status: Option<ConsumptionStatus>,
         notes: Patch<&str>,
-        ts: Option<DateTime<Utc>>,
+        ts: Option<UtcDateTime>,
     ) -> Result<ConsumptionLogView, AppError> {
         Ok(self.repo.update_consumption_log(log_id, status, notes, ts).await?)
     }
@@ -398,7 +398,7 @@ impl<'a> CatalogService<'a> {
         slug_or_id: &str,
         enabled: Option<bool>,
         current_entry_id: Option<&str>,
-        drawn_at: Option<DateTime<Utc>>,
+        drawn_at: Option<UtcDateTime>,
     ) -> Result<CollectionGeneratorState, AppError> {
         Ok(self
             .repo
@@ -679,7 +679,7 @@ impl<'a> CatalogService<'a> {
         &self,
         scope_collection_id: Option<&str>,
         ordering: &[Vec<String>],
-        ts: Option<DateTime<Utc>>,
+        ts: Option<UtcDateTime>,
     ) -> Result<ComparisonRecord, AppError> {
         let record = self.repo.append_comparison(scope_collection_id, ordering, ts).await?;
         if scope_collection_id.is_none() {
@@ -712,7 +712,7 @@ impl<'a> CatalogService<'a> {
         entry: Option<&UpsertEntryInput>,
         status: ConsumptionStatus,
         notes: Option<&str>,
-        ts: Option<DateTime<Utc>>,
+        ts: Option<UtcDateTime>,
     ) -> Result<ConsumptionLogView, AppError> {
         if let Some(eid) = entry_id.map(str::trim).filter(|s| !s.is_empty()) {
             return Ok(self.repo.log_consumption(eid, status, notes, ts).await?);

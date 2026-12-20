@@ -241,7 +241,7 @@ async fn test_youtube_fetch_html_err_skips_fetch_feed_and_canonicalizes_mobile_s
 async fn test_youtube_backfill_preserves_atom_state_skips_known_pages_and_handles_playlists() {
     use std::sync::{Arc, Mutex};
 
-    use chrono::{TimeZone as _, Utc};
+    use roche_core::UtcDateTime;
 
     use crate::db::{InboxState, ItemFilter, ItemStatusFilter, PollBatch, PollItemCandidate};
 
@@ -461,7 +461,7 @@ async fn test_youtube_backfill_preserves_atom_state_skips_known_pages_and_handle
         )
         .await
         .unwrap();
-    let exact_atom_ts = Utc.with_ymd_and_hms(2026, 3, 28, 15, 42, 11).unwrap();
+    let exact_atom_ts = UtcDateTime::from_ymd_hms(2026, 3, 28, 15, 42, 11).unwrap();
     let inserted_atom = db
         .feeds()
         .record_poll_batch(

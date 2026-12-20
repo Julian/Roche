@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     boards::{
         BoardOrderMode, BoardSourceSpec, BoardType, extract_hn_item_id,
@@ -125,7 +125,7 @@ impl BoardRepo<'_> {
         order_mode: BoardOrderMode,
         poll_interval: i64,
         canon_source_url: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<Board> {
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Board, existing_id).await?;
         let hlc = tx.next_hlc().await?;
@@ -442,7 +442,7 @@ impl BoardRepo<'_> {
         external_id: &str,
         fallback_url: Option<&str>,
         dismissed: bool,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<BoardItemState> {
         let snap_ts =
             Self::resolve_snapshot_ts_in_tx(tx.conn(), board_id, external_id, now).await?;
@@ -590,7 +590,7 @@ impl BoardRepo<'_> {
     pub(crate) async fn clear_board_dismissals_for_entry_in_tx(
         tx: &mut WriteTx<'_>,
         entry_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<()> {
         let Some(keys) = Self::load_entry_board_match_keys_in_tx(tx.conn(), entry_id, None).await?
         else {
@@ -729,7 +729,7 @@ impl BoardRepo<'_> {
     async fn insert_new_promoted_entry_in_tx(
         tx: &mut WriteTx<'_>,
         prepared: &PreparedPromoteItem<'_>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let meta_json = merge_discussions_into_metadata_json("{}", &prepared.discussion_links);
         entries_core::insert_entry_row_in_tx(
@@ -767,7 +767,7 @@ impl BoardRepo<'_> {
         tx: &mut WriteTx<'_>,
         existing_id: &str,
         prepared: &PreparedPromoteItem<'_>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<bool, sqlx::Error> {
         let cur: ExistingPromoteEntry = sqlx::query_as(
             "SELECT e.creators_json,
@@ -821,7 +821,7 @@ impl BoardRepo<'_> {
         existing_id: &str,
         cur: &ExistingPromoteEntry,
         prepared: &PreparedPromoteItem<'_>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let merged_meta =
             merge_discussions_into_metadata_json(&cur.metadata_json, &prepared.discussion_links);
@@ -887,7 +887,7 @@ impl BoardRepo<'_> {
         tx: &mut WriteTx<'_>,
         entry_id: &str,
         action: &BoardPromoteAction,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<()> {
         match action {
             BoardPromoteAction::Queue => {
@@ -936,7 +936,7 @@ impl BoardRepo<'_> {
         tx: &mut WriteTx<'_>,
         entry_id: &str,
         notes: Option<&str>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<()> {
         let cur_inbox: Option<InboxState> =
             sqlx::query_scalar("SELECT inbox_state FROM entry_state WHERE entry_id = ?")
@@ -994,7 +994,7 @@ impl BoardRepo<'_> {
         entry_id: &str,
         tag_id: Option<&str>,
         tag_name: Option<&str>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<()> {
         if let Some(tid) = tag_id.map(str::trim).filter(|s| !s.is_empty()) {
             let exists: Option<i64> = sqlx::query_scalar(

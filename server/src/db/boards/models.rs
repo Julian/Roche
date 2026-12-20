@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Datelike, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     boards::{BoardOrderMode, BoardType, DiscussionLink, extract_hn_item_id},
     classify::classify_url,
@@ -27,7 +27,7 @@ pub struct Board {
     pub order_mode: BoardOrderMode,
     pub poll_interval: i64,
     pub is_active: bool,
-    pub last_polled_at: Option<DateTime<Utc>>,
+    pub last_polled_at: Option<UtcDateTime>,
     #[serde(default)]
     pub last_polled_by: Option<String>,
     pub last_error: Option<String>,
@@ -35,11 +35,11 @@ pub struct Board {
     pub last_error_by: Option<String>,
     #[serde(default)]
     pub consecutive_failures: i64,
-    pub snapshot_fetched_at: Option<DateTime<Utc>>,
+    pub snapshot_fetched_at: Option<UtcDateTime>,
     #[serde(default)]
     pub snapshot_hlc: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
     #[serde(default)]
     pub item_count: i64,
     #[serde(default)]
@@ -64,13 +64,13 @@ pub struct BoardItem {
     pub discussion_url: Option<String>,
     pub author: Option<String>,
     pub domain: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub score: Option<i64>,
     pub comment_count: Option<i64>,
     pub summary: Option<String>,
     pub self_text_html: Option<String>,
     pub metadata_json: String,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: UtcDateTime,
 }
 
 impl BoardItem {
@@ -85,10 +85,10 @@ impl BoardItem {
 pub struct BoardItemState {
     pub board_id: String,
     pub external_id: String,
-    pub seen_at: Option<DateTime<Utc>>,
-    pub dismissed_at: Option<DateTime<Utc>>,
-    pub last_seen_in_snapshot_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub seen_at: Option<UtcDateTime>,
+    pub dismissed_at: Option<UtcDateTime>,
+    pub last_seen_in_snapshot_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
     pub hlc: String,
 }
 
@@ -106,16 +106,16 @@ pub struct BoardItemView {
     pub discussion_url: Option<String>,
     pub author: Option<String>,
     pub domain: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub score: Option<i64>,
     pub comment_count: Option<i64>,
     pub summary: Option<String>,
     pub self_text_html: Option<String>,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: UtcDateTime,
     pub is_seen: bool,
-    pub seen_at: Option<DateTime<Utc>>,
+    pub seen_at: Option<UtcDateTime>,
     pub is_dismissed: bool,
-    pub dismissed_at: Option<DateTime<Utc>>,
+    pub dismissed_at: Option<UtcDateTime>,
     pub linked_entry_id: Option<String>,
     pub in_want_to_read: bool,
     pub is_favorite: bool,
@@ -166,7 +166,7 @@ pub struct BoardPollCandidate {
     pub discussion_url: Option<String>,
     pub author: Option<String>,
     pub domain: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub score: Option<i64>,
     pub comment_count: Option<i64>,
     pub summary: Option<String>,
@@ -176,7 +176,7 @@ pub struct BoardPollCandidate {
 
 impl BoardPollCandidate {
     #[must_use]
-    pub fn into_board_item(self, board_id: &str, fetched_at: DateTime<Utc>) -> BoardItem {
+    pub fn into_board_item(self, board_id: &str, fetched_at: UtcDateTime) -> BoardItem {
         BoardItem {
             board_id: board_id.to_owned(),
             external_id: self.external_id,
@@ -231,7 +231,7 @@ pub enum BoardPromoteAction {
 pub struct BoardPromoteContent {
     pub title: Option<String>,
     pub authors: Vec<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub release_year: Option<i32>,
     pub content_html: Option<String>,
     pub summary: Option<String>,
@@ -257,7 +257,7 @@ pub(super) struct ItemLookupKeys {
 #[derive(sqlx::FromRow)]
 pub(super) struct EntryStatusFlags {
     pub(super) id: String,
-    pub(super) created_at: DateTime<Utc>,
+    pub(super) created_at: UtcDateTime,
     pub(super) in_want_to_read: bool,
     pub(super) is_favorite: bool,
     pub(super) is_finished: bool,
@@ -319,7 +319,7 @@ pub(super) struct PreparedPromoteItem<'a> {
     pub(super) creators: Vec<String>,
     pub(super) creators_json: String,
     pub(super) board_submitter: Option<&'a str>,
-    pub(super) effective_published_at: Option<DateTime<Utc>>,
+    pub(super) effective_published_at: Option<UtcDateTime>,
     pub(super) effective_release_year: Option<i32>,
     pub(super) discussion_links: Vec<DiscussionLink>,
 }
@@ -385,7 +385,7 @@ impl<'a> PreparedPromoteItem<'a> {
             content.published_at
         };
         let effective_release_year =
-            content.release_year.or_else(|| effective_published_at.map(|dt| dt.year()));
+            content.release_year.or_else(|| effective_published_at.map(UtcDateTime::year));
         let board_submitter = (!is_self_post)
             .then_some(item.author.as_deref())
             .flatten()

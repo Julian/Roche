@@ -1,8 +1,7 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{identity::canonicalize_sync_url, url_guard::parse_public_url};
+use crate::{UtcDateTime, identity::canonicalize_sync_url, url_guard::parse_public_url};
 
 pub const SERVER_PEER_ID: &str = "server";
 pub const PEER_LEASE_TTL_MINUTES: i64 = 120;
@@ -46,7 +45,7 @@ pub struct PeerNode {
     pub device_name: String,
     pub network_tier: NetworkTier,
     pub weight: f64,
-    pub last_seen_at: DateTime<Utc>,
+    pub last_seen_at: UtcDateTime,
 }
 
 /// Minimal feed state required by the pure cooperative-polling scheduler.
@@ -54,7 +53,7 @@ pub trait PollableFeed {
     fn url_str(&self) -> &str;
     fn poll_interval_mins(&self) -> i64;
     fn is_active(&self) -> bool;
-    fn last_polled(&self) -> Option<DateTime<Utc>>;
+    fn last_polled(&self) -> Option<UtcDateTime>;
     fn last_polled_by(&self) -> Option<&str>;
     fn last_error(&self) -> Option<&str>;
     fn last_error_by(&self) -> Option<&str>;
@@ -67,7 +66,7 @@ pub struct FeedPollState {
     pub url: String,
     pub poll_interval: i64,
     pub is_active: bool,
-    pub last_polled: Option<DateTime<Utc>>,
+    pub last_polled: Option<UtcDateTime>,
     pub last_polled_by: Option<String>,
     pub last_error: Option<String>,
     pub last_error_by: Option<String>,
@@ -84,7 +83,7 @@ impl PollableFeed for FeedPollState {
     fn is_active(&self) -> bool {
         self.is_active
     }
-    fn last_polled(&self) -> Option<DateTime<Utc>> {
+    fn last_polled(&self) -> Option<UtcDateTime> {
         self.last_polled
     }
     fn last_polled_by(&self) -> Option<&str> {
@@ -248,8 +247,8 @@ pub fn update_throughput_ewma(current_weight: f64, sample_weight: f64) -> f64 {
 
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
-fn peer_liveness_factor(last_seen_at: DateTime<Utc>, now: DateTime<Utc>) -> f64 {
-    let stale_secs = (now - last_seen_at).num_seconds();
+fn peer_liveness_factor(last_seen_at: UtcDateTime, now: UtcDateTime) -> f64 {
+    let stale_secs = (now - last_seen_at).as_secs();
     if stale_secs <= 120 { 1.0 } else { 1.0 / (1.0 + ((stale_secs - 120) as f64) / 180.0) }
 }
 
@@ -290,7 +289,7 @@ pub fn select_feed_poller<'a>(
     peers: &'a [PeerNode],
     feed_url: &str,
     poll_interval_mins: i64,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
     last_polled_by: Option<&str>,
     last_error: Option<&str>,
     last_error_by: Option<&str>,
@@ -299,7 +298,7 @@ pub fn select_feed_poller<'a>(
     let interval_secs = poll_interval_mins.max(1).saturating_mul(60);
     let canon_url = canonicalize_sync_url(feed_url);
     let phase_secs = feed_phase_offset_secs(&canon_url, poll_interval_mins);
-    let epoch = now.timestamp().saturating_sub(phase_secs).div_euclid(interval_secs);
+    let epoch = now.timestamp_secs().saturating_sub(phase_secs).div_euclid(interval_secs);
 
     let mut best_peer: Option<(&'a str, f64)> = None;
     for peer in peers {
@@ -365,7 +364,7 @@ fn evaluate_poll_schedule<F: PollableFeed>(
         next_scheduled_poll_epoch_secs(
             feed.url_str(),
             feed.poll_interval_mins(),
-            lp.timestamp(),
+            lp.timestamp_secs(),
             effective_failures,
         )
     });
@@ -378,12 +377,12 @@ fn evaluate_poll_schedule<F: PollableFeed>(
 pub fn is_feed_due_or_rescue_for_peer<F: PollableFeed>(
     local_peer_id: &str,
     feed: &F,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> bool {
     if !feed.is_active() {
         return false;
     }
-    let now_secs = now.timestamp();
+    let now_secs = now.timestamp_secs();
     let schedule = evaluate_poll_schedule(local_peer_id, feed, now_secs);
     schedule.is_cross_peer_rescue || now_secs >= schedule.due_at_secs
 }
@@ -397,7 +396,7 @@ pub fn should_peer_poll_feed_with_policy<F: PollableFeed>(
     local_peer_id: &str,
     active_peers: &[PeerNode],
     feed: &F,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
     force_local_for_non_public: bool,
 ) -> bool {
     if force_local_for_non_public && parse_public_url(feed.url_str()).is_err() {
@@ -417,12 +416,12 @@ pub fn should_peer_poll_feed<F: PollableFeed>(
     local_peer_id: &str,
     active_peers: &[PeerNode],
     feed: &F,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> bool {
     if !feed.is_active() {
         return false;
     }
-    let now_secs = now.timestamp();
+    let now_secs = now.timestamp_secs();
     let schedule = evaluate_poll_schedule(local_peer_id, feed, now_secs);
     let is_normally_due = now_secs >= schedule.due_at_secs;
     if !schedule.is_cross_peer_rescue && !is_normally_due {
@@ -492,7 +491,7 @@ mod tests {
                 <= 1e-12
         );
 
-        let now = DateTime::from_timestamp(1_700_000_000, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        let now = UtcDateTime::from_unix_secs(1_700_000_000).unwrap_or(UtcDateTime::UNIX_EPOCH);
         let lan_feed = FeedPollState {
             url: "http://192.168.1.50/rss.xml".to_owned(),
             poll_interval: 30,
@@ -508,7 +507,7 @@ mod tests {
 
     #[test]
     fn test_select_feed_poller_canonicalizes_feed_url() {
-        let now = DateTime::from_timestamp(1_700_000_000, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        let now = UtcDateTime::from_unix_secs(1_700_000_000).unwrap_or(UtcDateTime::UNIX_EPOCH);
         let peers = vec![
             PeerNode {
                 peer_id: "server".to_owned(),
@@ -558,7 +557,7 @@ mod tests {
 
     #[test]
     fn test_effective_weight_nan_phase_spread_slot_stability_and_backoff_caps() {
-        let now = DateTime::from_timestamp(1_780_315_200, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        let now = UtcDateTime::from_unix_secs(1_780_315_200).unwrap_or(UtcDateTime::UNIX_EPOCH);
         let nan_peer = PeerNode {
             peer_id: "bad".to_owned(),
             device_name: "Bad".to_owned(),
@@ -619,9 +618,9 @@ mod tests {
         ];
         let slot_start = 1_780_315_200 + phase;
         let slot_start_dt =
-            DateTime::from_timestamp(slot_start, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
-        let slot_end_dt = DateTime::from_timestamp(slot_start + interval_secs - 1, 0)
-            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+            UtcDateTime::from_unix_secs(slot_start).unwrap_or(UtcDateTime::UNIX_EPOCH);
+        let slot_end_dt = UtcDateTime::from_unix_secs(slot_start + interval_secs - 1)
+            .unwrap_or(UtcDateTime::UNIX_EPOCH);
         assert_eq!(
             select_feed_poller(&peers, url, 30, slot_start_dt, None, None, None, None),
             select_feed_poller(&peers, url, 30, slot_end_dt, None, None, None, None),

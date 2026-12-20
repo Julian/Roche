@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use tokio_util::sync::CancellationToken;
 
@@ -224,7 +224,7 @@ where
 
 async fn resolve_output_target(
     opts: &BackupOptions,
-    timestamp: DateTime<Utc>,
+    timestamp: UtcDateTime,
 ) -> Result<(PathBuf, PathBuf, bool)> {
     if let Some(ref explicit) = opts.explicit_output {
         if let Ok(meta) = tokio::fs::symlink_metadata(explicit).await {

@@ -366,7 +366,7 @@ async fn test_scrub_board_submitter_creators_on_promote() {
         discussion_url: Some("https://news.ycombinator.com/item?id=50775641".to_owned()),
         author: Some("aghuang".to_owned()),
         domain: Some("anthropic.com".to_owned()),
-        published_at: Some(chrono::Utc::now()),
+        published_at: Some(roche_core::UtcDateTime::now()),
         score: Some(100),
         comment_count: Some(50),
         summary: None,
@@ -664,4 +664,73 @@ async fn test_write_lock_prevents_concurrent_writers_from_starving_readers() {
     db.pool().close().await;
     drop(db);
     let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+}
+
+#[tokio::test]
+async fn test_utc_datetime_sqlite_encode_decode_legacy_formats_and_ordering() {
+    use roche_core::UtcDateTime;
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    let whole = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let half = UtcDateTime::parse_rfc3339("2026-01-01T00:00:00.500Z").unwrap();
+    let later = UtcDateTime::parse_rfc3339("2026-01-01T00:00:00.501Z").unwrap();
+
+    // 1. Encoded wire format preserves `+00:00` AutoSi and monotonic SQLite TEXT ordering.
+    let encoded_whole: String =
+        sqlx::query_scalar("SELECT ?").bind(whole).fetch_one(pool).await.unwrap();
+    let encoded_half: String =
+        sqlx::query_scalar("SELECT ?").bind(half).fetch_one(pool).await.unwrap();
+    assert_eq!(encoded_whole, "2026-01-01T00:00:00+00:00");
+    assert_eq!(encoded_half, "2026-01-01T00:00:00.500+00:00");
+
+    let ordered: Vec<UtcDateTime> = sqlx::query_scalar(
+        "SELECT ts FROM (SELECT ? AS ts UNION ALL SELECT ? UNION ALL SELECT ?) ORDER BY ts ASC",
+    )
+    .bind(later)
+    .bind(whole)
+    .bind(half)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(ordered, vec![whole, half, later]);
+
+    // 2. Decodes all legacy SQLite text formats (Z, +00:00, space-separated with/without TZ).
+    for raw in [
+        "2026-01-01T00:00:00Z",
+        "2026-01-01T00:00:00+00:00",
+        "2026-01-01 00:00:00",
+        "2026-01-01 00:00:00+00:00",
+        "2026-01-01 00:00:00Z",
+    ] {
+        let decoded: UtcDateTime =
+            sqlx::query_scalar("SELECT ?").bind(raw).fetch_one(pool).await.unwrap();
+        assert_eq!(decoded, whole, "failed decoding SQLite text '{raw}'");
+    }
+
+    let decoded_space_ms: UtcDateTime =
+        sqlx::query_scalar("SELECT '2026-01-01 00:00:00.500'").fetch_one(pool).await.unwrap();
+    assert_eq!(decoded_space_ms, half);
+
+    // 3. Decodes SQLite INTEGER (Unix epoch seconds) and REAL (pre- and post-epoch Julian days).
+    let decoded_int: UtcDateTime =
+        sqlx::query_scalar("SELECT 1700000000").fetch_one(pool).await.unwrap();
+    assert_eq!(decoded_int, UtcDateTime::from_unix_secs(1_700_000_000).unwrap());
+
+    let post_julian: UtcDateTime =
+        sqlx::query_scalar("SELECT julianday('1970-01-01T00:00:01.500Z')")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let expected_post = UtcDateTime::from_unix_secs_nanos(1, 500_000_000).unwrap();
+    assert!((post_julian - expected_post).as_millis().abs() <= 1);
+
+    let pre_julian: UtcDateTime =
+        sqlx::query_scalar("SELECT julianday('1969-12-31T23:59:59.500Z')")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let expected_pre = UtcDateTime::from_unix_secs_nanos(-1, 500_000_000).unwrap();
+    assert!((pre_julian - expected_pre).as_millis().abs() <= 1);
 }

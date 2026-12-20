@@ -2134,7 +2134,7 @@ mod tests {
             .await
             .expect("log orig play");
         for sec in 1..=3 {
-            let ts = chrono::DateTime::from_timestamp(1_700_000_000 + sec, 0);
+            let ts = roche_core::UtcDateTime::from_unix_secs(1_700_000_000 + sec);
             db.catalog()
                 .log_consumption(&remaster, crate::domain::ConsumptionStatus::Consumed, None, ts)
                 .await

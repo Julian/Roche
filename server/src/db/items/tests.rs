@@ -1,4 +1,5 @@
-use chrono::{DateTime, Utc};
+use jiff::SignedDuration;
+use roche_core::UtcDateTime;
 use url::Url;
 
 use super::*;
@@ -295,10 +296,8 @@ async fn test_default_published_sort_and_archive_batch() {
     let feed_url = Url::parse("https://example.com/archive.xml").unwrap();
     let feed = db.feeds().create(FeedType::Rss, &feed_url, Some("Archive"), None).await.unwrap();
 
-    let older_pub =
-        DateTime::parse_from_rfc3339("2013-04-21T08:00:00Z").unwrap().with_timezone(&Utc);
-    let newer_pub =
-        DateTime::parse_from_rfc3339("2026-11-06T22:00:00Z").unwrap().with_timezone(&Utc);
+    let older_pub = UtcDateTime::parse_rfc3339("2013-04-21T08:00:00Z").unwrap();
+    let newer_pub = UtcDateTime::parse_rfc3339("2026-11-06T22:00:00Z").unwrap();
 
     let url_new = Url::parse("https://example.com/2026-post").unwrap();
     let item_new = items
@@ -368,8 +367,7 @@ async fn test_default_published_sort_and_archive_batch() {
     assert!(meta_new.content_html.is_none());
     assert_eq!(meta_new.summary.as_deref(), Some("Clean & fast summary"));
 
-    let custom_read_ts =
-        DateTime::parse_from_rfc3339("2026-03-31T09:30:00Z").unwrap().with_timezone(&Utc);
+    let custom_read_ts = UtcDateTime::parse_rfc3339("2026-03-31T09:30:00Z").unwrap();
     assert!(
         items
             .update(&item_new.id, None, None, None, ReadAtPatch::MarkRead(custom_read_ts))
@@ -873,13 +871,11 @@ async fn test_new_finished_dismissed_triage_semantics() {
 
 #[tokio::test]
 async fn test_list_filtered_sort_by_added_at() {
-    use chrono::TimeZone;
-
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let items = db.items();
 
-    let newer_pub = Utc.with_ymd_and_hms(2025, 5, 1, 0, 0, 0).unwrap();
-    let older_pub = Utc.with_ymd_and_hms(2019, 1, 1, 0, 0, 0).unwrap();
+    let newer_pub = UtcDateTime::from_ymd_hms(2025, 5, 1, 0, 0, 0).unwrap();
+    let older_pub = UtcDateTime::from_ymd_hms(2019, 1, 1, 0, 0, 0).unwrap();
 
     let item_a = items
         .create(&NewItem {
@@ -909,8 +905,8 @@ async fn test_list_filtered_sort_by_added_at() {
     db.catalog().add_collection_entry(WANT_TO_READ_COLLECTION_ID, &item_a.id, None).await.unwrap();
     db.catalog().add_collection_entry(WANT_TO_READ_COLLECTION_ID, &item_z.id, None).await.unwrap();
 
-    let added_earlier = Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
-    let added_later = Utc.with_ymd_and_hms(2026, 1, 2, 10, 0, 0).unwrap();
+    let added_earlier = UtcDateTime::from_ymd_hms(2026, 1, 1, 10, 0, 0).unwrap();
+    let added_later = UtcDateTime::from_ymd_hms(2026, 1, 2, 10, 0, 0).unwrap();
     sqlx::query(
         "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
     )
@@ -996,7 +992,7 @@ async fn test_unified_video_queueing_want_videos_lifecycle_and_fresh_db_add() {
     // 3. Video in want:videos stays Unread even with read_at set, and appears in ItemStatusFilter::Unread
     assert!(
         items
-            .update(&saved_vid.id, None, None, None, ReadAtPatch::MarkRead(Utc::now()))
+            .update(&saved_vid.id, None, None, None, ReadAtPatch::MarkRead(UtcDateTime::now()))
             .await
             .unwrap()
     );
@@ -1259,7 +1255,7 @@ async fn test_feed_show_in_inbox_filtering_counts_batch_dismiss_and_multi_feed()
     )
     .bind(&visible_feed.id)
     .bind(&shared.id)
-    .bind(chrono::Utc::now() + chrono::Duration::seconds(10))
+    .bind(UtcDateTime::now() + SignedDuration::from_secs(10))
     .execute(db.pool())
     .await
     .unwrap();

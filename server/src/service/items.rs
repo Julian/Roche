@@ -183,7 +183,7 @@ impl ItemService<'_> {
                 .undo_recent_auto_finish_for_reader_item(
                     item_id,
                     requeue_non_feed,
-                    chrono::Duration::minutes(15),
+                    jiff::SignedDuration::from_mins(15),
                 )
                 .await?
         {
@@ -1046,9 +1046,8 @@ mod tests {
             .await
             .unwrap();
         service.items().finish_reader_item(&old_log_item.id, None).await.unwrap();
-        let aged_rfc3339 = (chrono::Utc::now() - chrono::Duration::minutes(30))
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string();
+        let aged_rfc3339 = (roche_core::UtcDateTime::now() - jiff::SignedDuration::from_mins(30))
+            .to_rfc3339_secs();
         sqlx::query("UPDATE consumption_log SET created_at = ?, ts = ? WHERE entry_id = ?")
             .bind(&aged_rfc3339)
             .bind(&aged_rfc3339)

@@ -150,7 +150,7 @@ async fn run_backup_list(
         );
         println!(
             "{}  {:>10}  [{:<20}]  {}",
-            entry.timestamp.format("%Y-%m-%d %H:%M:%SZ"),
+            entry.timestamp.format_utc("%Y-%m-%d %H:%M:%SZ"),
             format_bytes(entry.size_bytes),
             tier_label,
             sanitize_terminal_text(&entry.file_name)

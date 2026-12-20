@@ -1,7 +1,6 @@
 use std::{borrow::Cow, rc::Rc};
 
 use anyhow::{Result, bail};
-use chrono::{DateTime, Utc};
 use quick_xml::{
     Reader,
     events::{BytesRef, BytesStart, Event},
@@ -97,8 +96,8 @@ pub(super) struct RawXmlEntry {
     pub(super) named_authors: Vec<String>,
     pub(super) email_authors: Vec<String>,
     pub(super) itunes_author: Option<String>,
-    pub(super) published_at: Option<DateTime<Utc>>,
-    pub(super) updated_at: Option<DateTime<Utc>>,
+    pub(super) published_at: Option<crate::UtcDateTime>,
+    pub(super) updated_at: Option<crate::UtcDateTime>,
     pub(super) media_items: Vec<RawXmlMedia>,
     pub(super) media_thumbnails: Vec<RawXmlUrl>,
     pub(super) itunes_image: Option<RawXmlUrl>,

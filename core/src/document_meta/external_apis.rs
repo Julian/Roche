@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use crate::UtcDateTime;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -273,12 +273,8 @@ fn parse_crossref_date_parts(val: &serde_json::Value) -> Option<ParsedPublicatio
         parts.get(1).and_then(serde_json::Value::as_u64).and_then(|m| u32::try_from(m).ok());
     let day = parts.get(2).and_then(serde_json::Value::as_u64).and_then(|d| u32::try_from(d).ok());
     let published_at = match (month, day) {
-        (Some(m), Some(d)) => NaiveDate::from_ymd_opt(year, m, d)
-            .and_then(|nd| nd.and_hms_opt(12, 0, 0))
-            .map(|dt| dt.and_utc()),
-        (Some(m), None) => NaiveDate::from_ymd_opt(year, m, 1)
-            .and_then(|nd| nd.and_hms_opt(12, 0, 0))
-            .map(|dt| dt.and_utc()),
+        (Some(m), Some(d)) => UtcDateTime::from_ymd_hms(year, m, d, 12, 0, 0),
+        (Some(m), None) => UtcDateTime::from_ymd_hms(year, m, 1, 12, 0, 0),
         _ => None,
     };
     Some(ParsedPublicationDate { published_at, release_year: Some(year) })

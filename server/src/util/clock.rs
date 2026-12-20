@@ -1,7 +1,7 @@
-use chrono::{DateTime, SubsecRound, Utc};
+use roche_core::UtcDateTime;
 
 /// Returns the current UTC timestamp truncated to milliseconds (`YYYY-MM-DDTHH:MM:SS.sss+00:00`).
 #[must_use]
-pub fn now_utc() -> DateTime<Utc> {
-    Utc::now().trunc_subsecs(3)
+pub fn now_utc() -> UtcDateTime {
+    UtcDateTime::now().trunc_millis()
 }

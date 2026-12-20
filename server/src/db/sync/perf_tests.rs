@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::too_many_lines)]
 
-use chrono::{DateTime, Duration, Utc};
+use roche_core::{UtcDateTime, time::duration_days};
 use roche_core::{
     hlc::HlcTimestamp,
     identity::{WANT_TO_READ_COLLECTION_ID, canonicalize_and_digest_memberships},
@@ -233,7 +233,7 @@ async fn test_query_plans_for_sync_perf_indexes_streaming_and_tombstone_pruning(
     );
 
     // 6. Tombstone pruning pre-check & single-pass DELETE ... RETURNING avoid `idx_sync_tombstones_sync_seq` scan.
-    let cutoff = Utc::now().to_rfc3339();
+    let cutoff = UtcDateTime::now().to_rfc3339();
     let prune_check_plan = explain_plan(
         pool,
         "SELECT 1 FROM sync_tombstones
@@ -359,7 +359,7 @@ async fn test_comparison_entries_backfill_triggers_and_edge_cases() {
     migrator_pre37.migrations.to_mut().retain(|m| m.version <= 36);
     migrator_pre37.run(&pre_pool).await.expect("run migrations <= 36");
 
-    let ts = Utc::now().to_rfc3339();
+    let ts = UtcDateTime::now().to_rfc3339();
     for (id, ordering_json) in [
         ("c-normal", r#"[["e1","e2"],["e3"]]"#),
         ("c-dups", r#"[["e1","e1"],["e2","e1"]]"#),
@@ -575,7 +575,7 @@ async fn test_comparison_entries_backfill_triggers_and_edge_cases() {
 async fn test_filter_pure_private_feed_entries_batched_parity() {
     let db = Db::connect("sqlite::memory:").await.expect("in-memory db");
     let pool = db.pool();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let now_str = now.to_rfc3339();
     let hlc = HlcTimestamp::from_datetime(now, "test").encode();
 
@@ -843,7 +843,7 @@ async fn test_filter_pure_private_feed_entries_batched_parity() {
     }
 }
 
-async fn pull_head_memberships_digest(db: &Db, now: DateTime<Utc>) -> String {
+async fn pull_head_memberships_digest(db: &Db, now: UtcDateTime) -> String {
     let head_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
         .fetch_one(db.pool())
         .await
@@ -858,7 +858,7 @@ async fn pull_head_memberships_digest(db: &Db, now: DateTime<Utc>) -> String {
 
 async fn assert_digest_invalidated_and_matches_naive(
     db: &Db,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
     label: &str,
     prev_misses: u64,
 ) -> (String, u64) {
@@ -877,7 +877,7 @@ async fn assert_digest_invalidated_and_matches_naive(
 async fn test_membership_digest_cache_hits_invalidations_and_naive_parity() {
     let db = Db::connect("sqlite::memory:").await.expect("in-memory db");
     let pool = db.pool();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let now_str = now.to_rfc3339();
     let hlc = HlcTimestamp::from_datetime(now, "test").encode();
 
@@ -1378,7 +1378,7 @@ async fn test_fts_trigger_when_guards_and_verify_and_heal_fts_index() {
 async fn test_prune_tombstones_older_than_days_advances_min_retained_seq_and_noops() {
     let db = Db::connect("sqlite::memory:").await.expect("in-memory db");
     let pool = db.pool();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
 
     // 1. Empty table -> returns 0, min_retained_seq stays 0.
     assert_eq!(db.sync().prune_tombstones_older_than_days(30).await.unwrap(), 0);
@@ -1416,9 +1416,9 @@ async fn test_prune_tombstones_older_than_days_advances_min_retained_seq_and_noo
     assert_eq!(min_after_noop, 0);
 
     // 3. Insert 3 expired tombstones with mixed timestamp formats + NULL recorded_at fallback.
-    let expired_z = (now - Duration::days(45)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let expired_space = (now - Duration::days(60)).format("%Y-%m-%d %H:%M:%S").to_string();
-    let expired_offset = (now - Duration::days(90)).to_rfc3339();
+    let expired_z = (now - duration_days(45)).to_rfc3339_secs();
+    let expired_space = (now - duration_days(60)).format_utc("%Y-%m-%d %H:%M:%S");
+    let expired_offset = (now - duration_days(90)).to_rfc3339();
     for (key, del_at, rec_at) in [
         ("exp-z", expired_z.as_str(), Some(expired_z.as_str())),
         ("exp-space", expired_space.as_str(), Some(expired_space.as_str())),
@@ -1479,7 +1479,7 @@ async fn test_prune_tombstones_older_than_days_advances_min_retained_seq_and_noo
 async fn test_membership_streaming_exact_boundary_and_multi_chunk_parity() {
     let db = Db::connect("sqlite::memory:").await.expect("in-memory db");
     let pool = db.pool();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let now_str = now.to_rfc3339();
     let hlc = HlcTimestamp::from_datetime(now, "test").encode();
 

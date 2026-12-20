@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use jiff::SignedDuration;
+use roche_core::UtcDateTime;
 use roche_core::{
     crdt::{
         CollectionEntryMergeSnapshot, EntryBibliographicSnapshot, GeneratorMergeSnapshot,
@@ -54,7 +55,7 @@ struct ExistingCollectionEntryRow {
 #[derive(sqlx::FromRow)]
 struct ExistingMembershipRow {
     position: Option<f64>,
-    added_at: DateTime<Utc>,
+    added_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
 }
@@ -64,7 +65,7 @@ struct PrefetchedMembershipRow {
     collection_id: String,
     entry_id: String,
     position: Option<f64>,
-    added_at: DateTime<Utc>,
+    added_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
 }
@@ -200,8 +201,8 @@ struct CollectionSpecRoleRule {
 struct ExistingGeneratorRow {
     enabled: bool,
     current_entry_id: Option<String>,
-    drawn_at: Option<DateTime<Utc>>,
-    updated_at: DateTime<Utc>,
+    drawn_at: Option<UtcDateTime>,
+    updated_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
 }
@@ -216,8 +217,8 @@ struct ActiveGeneratorRow {
 struct GeneratorTargetState {
     enabled: bool,
     current_entry_id: Option<String>,
-    drawn_at: Option<DateTime<Utc>>,
-    updated_at: DateTime<Utc>,
+    drawn_at: Option<UtcDateTime>,
+    updated_at: UtcDateTime,
     hlc: String,
     local_won_conflict: bool,
 }
@@ -872,7 +873,7 @@ impl SyncRepo<'_> {
         entry_id: &str,
         inc_snap: &CollectionEntryMergeSnapshot,
         existing_memberships: &mut HashMap<(String, String), ExistingMembershipRow>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         since_seq: i64,
     ) -> Result<bool> {
         let key = (col_id.to_owned(), entry_id.to_owned());
@@ -1419,7 +1420,7 @@ impl SyncRepo<'_> {
         col_id: &str,
         local_gen: Option<&ExistingGeneratorRow>,
         target: &GeneratorTargetState,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<()> {
         let needs_upsert = local_gen.is_none_or(|local| {
             target.enabled != local.enabled
@@ -1457,7 +1458,7 @@ impl SyncRepo<'_> {
                 if now > local.updated_at {
                     now
                 } else {
-                    local.updated_at + chrono::Duration::milliseconds(1)
+                    local.updated_at + SignedDuration::from_millis(1)
                 }
             });
             sqlx::query("UPDATE collection_generators SET updated_at = ? WHERE collection_id = ?")
@@ -1474,7 +1475,7 @@ impl SyncRepo<'_> {
         col_id: &str,
         target: &mut GeneratorTargetState,
         id_resolver: &mut super::IdResolver,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<bool> {
         let now_ms = now.timestamp_millis();
         let mut mutated = false;
@@ -1619,7 +1620,7 @@ impl SyncRepo<'_> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use chrono::Utc;
+    use roche_core::UtcDateTime;
     use roche_core::{
         hlc::HlcTimestamp,
         identity::{
@@ -1638,7 +1639,7 @@ mod tests {
     #[tokio::test]
     async fn auto_log_dedup_does_not_downgrade_cached_hlc_in_same_batch() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let now_ms = now.timestamp_millis();
         let hlc_low = hlc(now_ms - 30_000, 1, "peer-a");
         let hlc_mid = hlc(now_ms - 15_000, 1, "peer-a");
@@ -1712,7 +1713,7 @@ mod tests {
     #[tokio::test]
     async fn parent_auto_log_and_cleared_tombstone_stay_coherent_in_same_batch() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let now_ms = now.timestamp_millis();
         let hlc_seed = hlc(now_ms - 60_000, 1, "server");
         let hlc_ep = hlc(now_ms - 10_000, 1, "peer-a");
@@ -1804,7 +1805,7 @@ mod tests {
     #[tokio::test]
     async fn consumed_album_artist_synthesis_invalidates_negative_id_cache_for_comparisons() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let hlc_val = hlc(now.timestamp_millis(), 1, "peer-a");
         let artist_id = deterministic_title_entry_id("artist", "bill evans");
 

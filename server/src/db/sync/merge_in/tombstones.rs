@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     boards::BoardType,
     crdt::tombstone_beats_record,
@@ -113,14 +113,14 @@ impl SimpleTombstoneTable {
 
 struct NormalizedTombstone<'a> {
     key: &'a str,
-    safe_deleted_at: DateTime<Utc>,
+    safe_deleted_at: UtcDateTime,
     tomb_hlc: String,
     input_exact: bool,
 }
 
 fn normalize_tombstone<'a>(
     tomb: &'a SyncTombstone,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
     peer_id: &str,
 ) -> Option<NormalizedTombstone<'a>> {
     let key = tomb.natural_key.trim();
@@ -519,7 +519,7 @@ impl SyncRepo<'_> {
         conn: &mut SqliteConnection,
         old_canon_feed: &str,
         canon_item: &str,
-        deleted_at: DateTime<Utc>,
+        deleted_at: UtcDateTime,
         tomb_hlc: &str,
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
@@ -558,7 +558,7 @@ impl SyncRepo<'_> {
         }
         let prefix = format!("{canon_feed}\0");
         let prefix_end = format!("{canon_feed}\u{0001}");
-        let tombs: Vec<(String, DateTime<Utc>, String)> = sqlx::query_as(
+        let tombs: Vec<(String, UtcDateTime, String)> = sqlx::query_as(
             "SELECT natural_key, deleted_at, hlc
              FROM sync_tombstones
              WHERE entity_type = 'item'
@@ -572,10 +572,8 @@ impl SyncRepo<'_> {
         if tombs.is_empty() {
             return Ok(());
         }
-        let mut tomb_by_item_url: std::collections::HashMap<
-            String,
-            (String, DateTime<Utc>, String),
-        > = std::collections::HashMap::with_capacity(tombs.len());
+        let mut tomb_by_item_url: std::collections::HashMap<String, (String, UtcDateTime, String)> =
+            std::collections::HashMap::with_capacity(tombs.len());
         for (nat_key, deleted_at, hlc) in tombs {
             if let Some(item_part) = nat_key.strip_prefix(&prefix) {
                 let canon_item = canonicalize_sync_url(item_part);
@@ -798,7 +796,7 @@ impl SyncRepo<'_> {
 mod tests {
     use std::collections::HashSet;
 
-    use chrono::Utc;
+    use roche_core::UtcDateTime;
     use roche_core::{
         hlc::HlcTimestamp,
         identity::{deterministic_feed_id, deterministic_item_id},
@@ -818,7 +816,7 @@ mod tests {
         merged_into_id: Option<&str>,
         hlc: &str,
     ) {
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         sqlx::query(
             "INSERT INTO entries (id, kind, title, url, merged_into_id, created_at, updated_at, hlc)
              VALUES (?, 'article', ?, ?, ?, ?, ?, ?)",
@@ -852,7 +850,7 @@ mod tests {
         feed_url: &str,
         hlc: &str,
     ) {
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         sqlx::query(
             "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
              VALUES (?, 'publication', ?, ?, ?, ?)",
@@ -888,7 +886,7 @@ mod tests {
     async fn find_item_tombstone_candidates_uses_indexed_union_seeks_without_table_scans() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
         let mut conn = db.pool().acquire().await.unwrap();
-        let hlc = HlcTimestamp::from_datetime(Utc::now(), "peer-plan").encode();
+        let hlc = HlcTimestamp::from_datetime(UtcDateTime::now(), "peer-plan").encode();
         let feed_url = "https://example.org/feed.xml";
         let feed_id = deterministic_feed_id(feed_url);
         seed_feed(&mut conn, &feed_id, feed_url, &hlc).await;
@@ -953,7 +951,7 @@ mod tests {
 
     async fn seed_tombstone_semantics_fixture(
         conn: &mut sqlx::SqliteConnection,
-        now: chrono::DateTime<Utc>,
+        now: UtcDateTime,
         hlc: &str,
         primary_feed_url: &str,
         other_feed_url: &str,
@@ -1025,7 +1023,7 @@ mod tests {
     async fn find_item_tombstone_candidates_preserves_exact_feed_and_manual_semantics() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
         let mut conn = db.pool().acquire().await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let hlc = HlcTimestamp::from_datetime(now, "peer-sem").encode();
         let primary_feed_url = "https://feeds.example.org/a.xml";
         let other_feed_url = "https://feeds.example.org/b.xml";
@@ -1076,7 +1074,7 @@ mod tests {
     async fn apply_entry_tombstone_short_circuits_history_scan_when_entry_does_not_exist() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
         let mut conn = db.pool().acquire().await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let hlc = HlcTimestamp::from_datetime(now, "peer-short").encode();
         let missing_id = "missing-entry-id";
 

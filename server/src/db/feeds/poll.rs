@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     hrw::{MAX_CONSECUTIVE_FAILURES, SERVER_PEER_ID},
     identity::{
@@ -37,7 +37,7 @@ struct ExistingFeedPollMeta {
     thumbnail_url: Option<String>,
     entry_edited_hlc: Option<String>,
     language: Option<String>,
-    last_polled_at: Option<DateTime<Utc>>,
+    last_polled_at: Option<UtcDateTime>,
     new_episodes_action: NewEpisodesAction,
     include_filter: String,
     exclude_filter: String,
@@ -283,7 +283,7 @@ impl FeedRepo<'_> {
         feed_id: &'f str,
         batch: &PollBatch,
         peer_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<PollFeedContext<'f>, sqlx::Error> {
         let new_title = batch.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let new_desc = batch.description.as_deref().filter(|s| !s.is_empty());
@@ -461,7 +461,7 @@ impl FeedRepo<'_> {
         tx: &mut WriteTx<'_>,
         feed_id: &str,
         entry_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let ce_hlc = tx.next_hlc().await?;
         sqlx::query(
@@ -515,7 +515,7 @@ impl FeedRepo<'_> {
         entry_id: &str,
         item: &PollItemCandidate,
         keys: &PollItemKeys,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let audio_size = item.audio_url.is_some().then_some(keys.enclosure_file_size).flatten();
         let video_size = (item.audio_url.is_none() && item.video_url.is_some())
@@ -550,7 +550,7 @@ impl FeedRepo<'_> {
         existing_id: &str,
         item: &PollItemCandidate,
         keys: &PollItemKeys,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<bool, sqlx::Error> {
         let snapshot: Option<ExistingPollItemSnapshot> = sqlx::query_as(
             "SELECT e.title AS title,
@@ -633,13 +633,13 @@ impl FeedRepo<'_> {
         item: &PollItemCandidate,
         keys: &PollItemKeys,
         is_consumed: bool,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<bool, sqlx::Error> {
         let item_url_str = item.url.as_str();
         let item_thumb = item.thumbnail_url.as_deref();
         let item_content_html = item.content_html.as_deref();
         let clean_summary = Some(item.summary.as_str()).filter(|s| !s.trim().is_empty());
-        let item_release_year = item.published_at.map(|dt| dt.year());
+        let item_release_year = item.published_at.map(UtcDateTime::year);
         let entry_hlc = tx.next_hlc().await?;
         sqlx::query(
             "UPDATE entries
@@ -721,7 +721,7 @@ impl FeedRepo<'_> {
         item: &PollItemCandidate,
         keys: &PollItemKeys,
         snapshot: Option<&ExistingPollItemSnapshot>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         // Existing non-inbox entry (e.g., previously promoted/finished from a Board or manually
         // saved) now arrived in a subscribed feed: link it into Feed Inbox while preserving
@@ -769,7 +769,7 @@ impl FeedRepo<'_> {
         ctx: &PollFeedContext<'_>,
         item: &PollItemCandidate,
         keys: &PollItemKeys,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<Option<String>, sqlx::Error> {
         if ctx.parent_feed_type == Some(FeedType::Podcast)
             && let Some(ref filter_settings) = ctx.podcast_filter_settings
@@ -811,7 +811,7 @@ impl FeedRepo<'_> {
                 creators_json: &creators_json,
                 url: Some(item.url.as_str()),
                 published_at: item.published_at,
-                release_year: item.published_at.map(|dt| dt.year()),
+                release_year: item.published_at.map(UtcDateTime::year),
                 summary: Some(item.summary.as_str()),
                 thumbnail_url: item.thumbnail_url.as_deref(),
                 metadata_json: &initial_meta_json,
@@ -838,7 +838,7 @@ impl FeedRepo<'_> {
                     creators_json: &creators_json,
                     url: Some(item.url.as_str()),
                     published_at: item.published_at,
-                    release_year: item.published_at.map(|dt| dt.year()),
+                    release_year: item.published_at.map(UtcDateTime::year),
                     summary: Some(item.summary.as_str()),
                     thumbnail_url: item.thumbnail_url.as_deref(),
                     metadata_json: &initial_meta_json,
@@ -889,7 +889,7 @@ impl FeedRepo<'_> {
         tx: &mut WriteTx<'_>,
         ctx: &PollFeedContext<'_>,
         inserted: &[(String, PollItemCandidate)],
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         if ctx.is_first_poll
             || ctx.parent_feed_type != Some(FeedType::Podcast)
@@ -898,7 +898,7 @@ impl FeedRepo<'_> {
         {
             return Ok(());
         }
-        let mut playable: Vec<(&str, Option<DateTime<Utc>>)> = inserted
+        let mut playable: Vec<(&str, Option<UtcDateTime>)> = inserted
             .iter()
             .filter(|(_, cand)| {
                 cand.audio_url.as_deref().is_some_and(|u| !u.trim().is_empty())
@@ -1032,7 +1032,7 @@ impl FeedRepo<'_> {
                         creators_json: &creators_json,
                         url: Some(item_url_str),
                         published_at: item.published_at,
-                        release_year: item.published_at.map(|dt| dt.year()),
+                        release_year: item.published_at.map(UtcDateTime::year),
                         summary: Some(""),
                         thumbnail_url: item.thumbnail_url.as_deref(),
                         ..EntryInsertParams::minimal(&det_id, EntryKind::Video, title, now, now)
@@ -1163,7 +1163,7 @@ impl FeedRepo<'_> {
         parent_feed_type: Option<FeedType>,
         item: &PollItemCandidate,
         keys: &PollItemKeys,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         snapshot: Option<&ExistingPollItemSnapshot>,
     ) -> std::result::Result<(), sqlx::Error> {
         let feed_guid_val = keys.feed_guid_val.as_deref();
@@ -1394,7 +1394,7 @@ impl FeedRepo<'_> {
         audio_url: Option<&str>,
         file_size: Option<i64>,
         clean_duration: Option<i64>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<bool, sqlx::Error> {
         let before_enclosure: Option<(Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
             "SELECT remote_url, file_size, duration FROM entry_media
@@ -1459,7 +1459,7 @@ impl FeedRepo<'_> {
         video_url: Option<&str>,
         file_size: Option<i64>,
         clean_duration: Option<i64>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(bool, bool), sqlx::Error> {
         let before_enclosure: Option<(Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
             "SELECT remote_url, file_size, duration FROM entry_media

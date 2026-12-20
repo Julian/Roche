@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
@@ -11,8 +11,8 @@ const MAX_PAIRING_ATTEMPTS: i64 = 25;
 pub struct DeviceToken {
     pub id: String,
     pub device_name: String,
-    pub created_at: DateTime<Utc>,
-    pub last_used_at: Option<DateTime<Utc>>,
+    pub created_at: UtcDateTime,
+    pub last_used_at: Option<UtcDateTime>,
 }
 
 pub struct AuthRepo<'a> {
@@ -26,7 +26,7 @@ impl<'a> AuthRepo<'a> {
         Self { pool, write_lock }
     }
 
-    pub async fn save_pairing_code(&self, code: &str, expires_at: DateTime<Utc>) -> Result<()> {
+    pub async fn save_pairing_code(&self, code: &str, expires_at: UtcDateTime) -> Result<()> {
         let now = now_utc();
         let normalized = code.trim().to_ascii_lowercase();
         let code_hash = sha256_hex(&normalized);
@@ -224,8 +224,8 @@ impl<'a> AuthRepo<'a> {
             DeviceToken,
             "SELECT id,
                     device_name,
-                    created_at AS \"created_at: DateTime<Utc>\",
-                    last_used_at AS \"last_used_at: DateTime<Utc>\"
+                    created_at AS \"created_at: UtcDateTime\",
+                    last_used_at AS \"last_used_at: UtcDateTime\"
              FROM device_tokens
              ORDER BY created_at DESC",
         )
@@ -245,7 +245,7 @@ impl<'a> AuthRepo<'a> {
         id: &str,
         label: &str,
         token_hash: &str,
-        expires_at: DateTime<Utc>,
+        expires_at: UtcDateTime,
     ) -> Result<()> {
         let now = now_utc();
         let _write_guard = self.write_lock.acquire().await?;

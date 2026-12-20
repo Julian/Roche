@@ -1,14 +1,16 @@
-use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::strip_prefix_ignore_ascii_case;
-use crate::feeds::date::{is_weekday_token, parse_day_token, parse_month_token};
+use crate::{
+    UtcDateTime,
+    feeds::date::{is_weekday_token, parse_day_token, parse_month_token},
+};
 
 /// Normalized publication date extracted from a document, feed, web page, or user edit.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ParsedPublicationDate {
-    pub published_at: Option<crate::UtcDateTime>,
+    pub published_at: Option<UtcDateTime>,
     pub release_year: Option<i32>,
 }
 
@@ -16,13 +18,13 @@ impl ParsedPublicationDate {
     /// Formats `published_at` as a UTC RFC 3339 whole-seconds timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
     #[must_use]
     pub fn published_at_iso(&self) -> Option<String> {
-        self.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        self.published_at.map(UtcDateTime::to_rfc3339_secs)
     }
 }
 
 /// Parses a PDF Info date (`D:YYYYMMDDHHmmSS+HH'mm'` or `YYYYMMDD`) into a UTC timestamp.
 #[must_use]
-pub(super) fn parse_pdf_date(raw: &str) -> Option<DateTime<Utc>> {
+pub(super) fn parse_pdf_date(raw: &str) -> Option<UtcDateTime> {
     let trimmed = raw.trim();
     let cleaned =
         trimmed.strip_prefix("D:").or_else(|| trimmed.strip_prefix("d:")).unwrap_or(trimmed);
@@ -39,27 +41,24 @@ pub(super) fn parse_pdf_date(raw: &str) -> Option<DateTime<Utc>> {
     let hour: u32 = digits.get(8..10).and_then(|s| s.parse().ok()).unwrap_or(12).min(23);
     let min: u32 = digits.get(10..12).and_then(|s| s.parse().ok()).unwrap_or(0).min(59);
     let sec: u32 = digits.get(12..14).and_then(|s| s.parse().ok()).unwrap_or(0).min(59);
-    let date = NaiveDate::from_ymd_opt(year, month, day)
-        .or_else(|| NaiveDate::from_ymd_opt(year, month, 1))?;
-    let naive = date.and_hms_opt(hour, min, sec)?;
     // Apply PDF timezone offset if present (`+HH'mm'`, `-HH'mm'`, `Z`)
     let rest = &cleaned[digits.len().min(cleaned.len())..];
-    if let Some(sign) = rest.as_bytes().first().copied().filter(|b| *b == b'+' || *b == b'-') {
-        let tz_digits: String = rest[1..].chars().filter(char::is_ascii_digit).take(4).collect();
-        if tz_digits.len() >= 2
-            && let Ok(tz_h) = tz_digits[0..2].parse::<i32>()
-        {
-            let tz_m = tz_digits.get(2..4).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
-            let offset_secs =
-                (tz_h.min(23) * 3600 + tz_m.min(59) * 60) * if sign == b'-' { -1 } else { 1 };
-            if let Some(fixed) = chrono::FixedOffset::east_opt(offset_secs)
-                && let Some(dt) = fixed.from_local_datetime(&naive).single()
+    let offset_secs =
+        rest.as_bytes().first().copied().filter(|b| *b == b'+' || *b == b'-').map_or(0, |sign| {
+            let tz_digits: String =
+                rest[1..].chars().filter(char::is_ascii_digit).take(4).collect();
+            if tz_digits.len() >= 2
+                && let Ok(tz_h) = tz_digits[0..2].parse::<i32>()
             {
-                return Some(dt.with_timezone(&Utc));
+                let tz_m = tz_digits.get(2..4).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+                (tz_h.min(23) * 3600 + tz_m.min(59) * 60) * if sign == b'-' { -1 } else { 1 }
+            } else {
+                0
             }
-        }
-    }
-    Some(naive.and_utc())
+        });
+    UtcDateTime::from_ymd_hms_with_offset(year, month, day, hour, min, sec, offset_secs).or_else(
+        || UtcDateTime::from_ymd_hms_with_offset(year, month, 1, hour, min, sec, offset_secs),
+    )
 }
 
 /// Parses a publication date string (ISO 8601, RFC 3339, PDF date, `20th October 2026`,
@@ -71,16 +70,14 @@ pub fn parse_publication_date_str(raw: &str) -> Option<ParsedPublicationDate> {
         return None;
     }
     // 1. Full RFC 3339 timestamp
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        let utc = dt.with_timezone(&Utc);
+    if let Ok(utc) = UtcDateTime::parse_rfc3339(trimmed) {
         return is_plausible_year(utc.year()).then_some(ParsedPublicationDate {
             published_at: Some(utc),
             release_year: Some(utc.year()),
         });
     }
     // 2. RFC 2822
-    if let Ok(dt) = DateTime::parse_from_rfc2822(trimmed) {
-        let utc = dt.with_timezone(&Utc);
+    if let Some(utc) = UtcDateTime::parse_rfc2822_strict(trimmed) {
         return is_plausible_year(utc.year()).then_some(ParsedPublicationDate {
             published_at: Some(utc),
             release_year: Some(utc.year()),
@@ -130,25 +127,17 @@ fn parse_numeric_ymd_date(raw: &str) -> Option<ParsedPublicationDate> {
         && let (Ok(y), Ok(m), Ok(d)) =
             (parts[0].parse::<i32>(), parts[1].parse::<u32>(), parts[2].parse::<u32>())
         && is_plausible_year(y)
-        && let Some(nd) = NaiveDate::from_ymd_opt(y, m, d)
-        && let Some(dt) = nd.and_hms_opt(12, 0, 0)
+        && let Some(dt) = UtcDateTime::from_ymd_hms(y, m, d, 12, 0, 0)
     {
-        return Some(ParsedPublicationDate {
-            published_at: Some(dt.and_utc()),
-            release_year: Some(y),
-        });
+        return Some(ParsedPublicationDate { published_at: Some(dt), release_year: Some(y) });
     }
     if parts.len() == 2
         && parts[0].len() == 4
         && let (Ok(y), Ok(m)) = (parts[0].parse::<i32>(), parts[1].parse::<u32>())
         && is_plausible_year(y)
-        && let Some(nd) = NaiveDate::from_ymd_opt(y, m, 1)
-        && let Some(dt) = nd.and_hms_opt(12, 0, 0)
+        && let Some(dt) = UtcDateTime::from_ymd_hms(y, m, 1, 12, 0, 0)
     {
-        return Some(ParsedPublicationDate {
-            published_at: Some(dt.and_utc()),
-            release_year: Some(y),
-        });
+        return Some(ParsedPublicationDate { published_at: Some(dt), release_year: Some(y) });
     }
     None
 }
@@ -201,8 +190,7 @@ fn parse_natural_month_date(raw: &str) -> Option<ParsedPublicationDate> {
     let y = year?;
     let m = month?;
     let d = day.unwrap_or(1);
-    let nd = NaiveDate::from_ymd_opt(y, m, d)?;
-    let dt = nd.and_hms_opt(12, 0, 0)?.and_utc();
+    let dt = UtcDateTime::from_ymd_hms(y, m, d, 12, 0, 0)?;
     Some(ParsedPublicationDate { published_at: Some(dt), release_year: Some(y) })
 }
 

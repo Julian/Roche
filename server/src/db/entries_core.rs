@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Utc};
+use roche_core::UtcDateTime;
 use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
 use sqlx::SqliteConnection;
 
@@ -242,7 +242,7 @@ pub const IS_IN_ANY_WANT_QUEUE_SQL_E: &str = in_any_want_queue_sql!("e.id");
 pub async fn resolve_default_want_collection_id_in_tx(
     tx: &mut WriteTx<'_>,
     entry_kind: EntryKind,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> DbResult<String> {
     if entry_kind == EntryKind::Video {
         CatalogRepo::ensure_want_collection_id_in_tx(tx, "want:videos", now).await
@@ -269,14 +269,14 @@ pub struct EntryInsertParams<'a> {
     pub title: &'a str,
     pub creators_json: &'a str,
     pub url: Option<&'a str>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub release_year: Option<i32>,
     pub summary: Option<&'a str>,
     pub thumbnail_url: Option<&'a str>,
     pub metadata_json: &'a str,
     pub merged_into_id: Option<&'a str>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
     pub hlc: Option<&'a str>,
 }
 
@@ -288,8 +288,8 @@ impl<'a> EntryInsertParams<'a> {
         id: &'a str,
         kind: EntryKind,
         title: &'a str,
-        created_at: DateTime<Utc>,
-        updated_at: DateTime<Utc>,
+        created_at: UtcDateTime,
+        updated_at: UtcDateTime,
     ) -> Self {
         Self {
             id,
@@ -315,10 +315,10 @@ impl<'a> EntryInsertParams<'a> {
 pub struct EntryStateUpsert<'a> {
     pub entry_id: &'a str,
     pub inbox_state: InboxState,
-    pub read_at: Option<DateTime<Utc>>,
+    pub read_at: Option<UtcDateTime>,
     pub progress: f64,
-    pub interaction_updated_at: Option<DateTime<Utc>>,
-    pub updated_at: DateTime<Utc>,
+    pub interaction_updated_at: Option<UtcDateTime>,
+    pub updated_at: UtcDateTime,
 }
 
 /// Policy-driven metadata backfill payload for updating missing fields on a live `entries` row
@@ -328,7 +328,7 @@ pub struct EntryMetadataBackfill<'a> {
     pub title: Option<&'a str>,
     pub heal_unnormalized_title: bool,
     pub creators_json: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub release_year: Option<i32>,
     pub summary: Option<&'a str>,
     pub thumbnail_url: Option<&'a str>,
@@ -357,7 +357,7 @@ struct EntryBackfillSnapshot {
     title: String,
     url: Option<String>,
     creators_json: String,
-    published_at: Option<DateTime<Utc>>,
+    published_at: Option<UtcDateTime>,
     release_year: Option<i32>,
     summary: Option<String>,
     thumbnail_url: Option<String>,
@@ -534,7 +534,7 @@ pub async fn find_best_entry_id_by_url_match_key_in_tx(
 pub async fn touch_entry_sync_seq_in_tx(
     conn: &mut SqliteConnection,
     entry_id: &str,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> std::result::Result<bool, sqlx::Error> {
     let res = sqlx::query("UPDATE entries SET updated_at = ? WHERE id = ?")
         .bind(now)
@@ -550,7 +550,7 @@ pub async fn touch_entry_sync_seq_in_tx(
 pub async fn touch_entry_with_hlc_in_tx(
     tx: &mut WriteTx<'_>,
     entry_id: &str,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> std::result::Result<bool, sqlx::Error> {
     let hlc = tx.next_hlc().await?;
     let res = sqlx::query("UPDATE entries SET updated_at = ?, hlc = ? WHERE id = ?")
@@ -604,7 +604,7 @@ pub async fn backfill_entry_metadata_in_tx(
     tx: &mut WriteTx<'_>,
     id: &str,
     backfill: &EntryMetadataBackfill<'_>,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> std::result::Result<bool, sqlx::Error> {
     if backfill.is_empty() {
         return Ok(false);
@@ -641,7 +641,7 @@ pub async fn backfill_entry_metadata_in_tx(
 
     let new_published_at = existing.published_at.or(backfill.published_at);
     let candidate_year =
-        backfill.release_year.or_else(|| backfill.published_at.map(|dt| dt.year()));
+        backfill.release_year.or_else(|| backfill.published_at.map(UtcDateTime::year));
     let new_release_year = existing.release_year.or(candidate_year);
     let new_summary = existing.summary.clone().or_else(|| backfill.summary.map(str::to_owned));
     let new_thumb =
@@ -941,7 +941,7 @@ pub async fn ensure_entry_state_in_tx(
     tx: &mut WriteTx<'_>,
     entry_id: &str,
     inbox_state: InboxState,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcDateTime,
 ) -> std::result::Result<(), sqlx::Error> {
     let hlc = tx.next_hlc().await?;
     sqlx::query(

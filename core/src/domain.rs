@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
+use crate::UtcDateTime;
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 
@@ -399,20 +399,20 @@ pub enum ItemStatus {
     Archived,
 }
 
-/// Domain enum replacing `Option<Option<DateTime<Utc>>>` for updating an item's read timestamp.
+/// Domain enum replacing `Option<Option<UtcDateTime>>` for updating an item's read timestamp.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ReadAtPatch {
     /// Leave the existing `read_at` timestamp untouched (unless archiving/unarchiving requires a default transition).
     #[default]
     Unchanged,
     /// Explicitly mark the item as read at the given timestamp.
-    MarkRead(DateTime<Utc>),
+    MarkRead(UtcDateTime),
     /// Explicitly clear `read_at` (`NULL`) to mark the item as unread.
     MarkUnread,
 }
 
-impl From<Option<Option<DateTime<Utc>>>> for ReadAtPatch {
-    fn from(opt: Option<Option<DateTime<Utc>>>) -> Self {
+impl From<Option<Option<UtcDateTime>>> for ReadAtPatch {
+    fn from(opt: Option<Option<UtcDateTime>>) -> Self {
         match opt {
             None => Self::Unchanged,
             Some(Some(ts)) => Self::MarkRead(ts),
@@ -1211,7 +1211,7 @@ mod tests {
 
     #[test]
     fn test_read_at_patch_from_option_option() {
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         assert_eq!(ReadAtPatch::from(None), ReadAtPatch::Unchanged);
         assert_eq!(ReadAtPatch::from(Some(Some(now))), ReadAtPatch::MarkRead(now));
         assert_eq!(ReadAtPatch::from(Some(None)), ReadAtPatch::MarkUnread);

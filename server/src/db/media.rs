@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::identity::{
     deterministic_enclosure_media_id, deterministic_entity_uuid,
     deterministic_video_enclosure_media_id,
@@ -48,7 +48,7 @@ impl<'a> MediaRepo<'a> {
         tx: &mut SqliteConnection,
         item_id: &str,
         spec: &NewMediaSpec<'_>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<Media> {
         if let Some(existing_id) = sqlx::query_scalar::<_, String>(
             "SELECT id FROM entry_media WHERE entry_id = ? AND local_path = ? LIMIT 1",
@@ -134,7 +134,7 @@ impl<'a> MediaRepo<'a> {
         remote_url: Option<&str>,
         file_size: Option<i64>,
         duration: Option<i64>,
-        created_at: DateTime<Utc>,
+        created_at: UtcDateTime,
         overwrite: bool,
     ) -> std::result::Result<(), sqlx::Error> {
         let clean_url = remote_url.map(str::trim).filter(|s| !s.is_empty());
@@ -176,7 +176,7 @@ impl<'a> MediaRepo<'a> {
         entry_id: &str,
         audio_url: Option<&str>,
         duration: Option<i64>,
-        created_at: DateTime<Utc>,
+        created_at: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         Self::upsert_audio_enclosure_with_size_in_tx(
             conn, entry_id, audio_url, None, duration, created_at,
@@ -190,7 +190,7 @@ impl<'a> MediaRepo<'a> {
         audio_url: Option<&str>,
         file_size: Option<i64>,
         duration: Option<i64>,
-        created_at: DateTime<Utc>,
+        created_at: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let enc_id = deterministic_enclosure_media_id(entry_id);
         Self::upsert_enclosure_media_in_tx(
@@ -213,7 +213,7 @@ impl<'a> MediaRepo<'a> {
         audio_url: Option<&str>,
         file_size: Option<i64>,
         duration: Option<i64>,
-        created_at: DateTime<Utc>,
+        created_at: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let enc_id = deterministic_enclosure_media_id(entry_id);
         Self::upsert_enclosure_media_in_tx(
@@ -236,7 +236,7 @@ impl<'a> MediaRepo<'a> {
         video_url: Option<&str>,
         file_size: Option<i64>,
         duration: Option<i64>,
-        created_at: DateTime<Utc>,
+        created_at: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let enc_id = deterministic_video_enclosure_media_id(entry_id);
         Self::upsert_enclosure_media_in_tx(
@@ -259,7 +259,7 @@ impl<'a> MediaRepo<'a> {
         video_url: Option<&str>,
         file_size: Option<i64>,
         duration: Option<i64>,
-        created_at: DateTime<Utc>,
+        created_at: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let enc_id = deterministic_video_enclosure_media_id(entry_id);
         Self::upsert_enclosure_media_in_tx(
@@ -332,7 +332,7 @@ impl<'a> MediaRepo<'a> {
         entry_id: &str,
         source_url: Option<&str>,
         duration: i64,
-        created_at: DateTime<Utc>,
+        created_at: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         if duration <= 0 {
             return Ok(());

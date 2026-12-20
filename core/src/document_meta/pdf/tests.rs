@@ -141,7 +141,7 @@ ET";
     );
     assert_eq!(meta.authors, vec!["David Harvey"]);
     assert_eq!(meta.release_year, Some(2026));
-    assert_eq!(meta.published_at.unwrap().format("%Y-%m-%d").to_string(), "2026-10-20");
+    assert_eq!(meta.published_at.unwrap().to_ymd_string(), "2026-10-20");
     assert_eq!(meta.summary.as_deref(), Some("I offer some thoughts about the algorithm."));
 }
 

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     crdt::{
         EntryStateSnapshot, merge_entry_state_for_duplicate_fold, rewrite_ordering_after_merge,
@@ -154,7 +154,7 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         dup_resolved: &str,
         canon_resolved: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         // Compress any prior chains pointing to `dup_resolved`
         let chain_hlc = tx.next_hlc().await?;
@@ -346,9 +346,9 @@ impl CatalogRepo<'_> {
 
         let dup_state = sqlx::query!(
             r#"SELECT inbox_state as "inbox_state!",
-                      read_at as "read_at?: DateTime<Utc>",
+                      read_at as "read_at?: UtcDateTime",
                       progress as "progress!: f64",
-                      interaction_updated_at as "interaction_updated_at?: DateTime<Utc>"
+                      interaction_updated_at as "interaction_updated_at?: UtcDateTime"
                FROM entry_state WHERE entry_id = ?"#,
             dup_resolved,
         )
@@ -357,9 +357,9 @@ impl CatalogRepo<'_> {
         if let Some(ds) = dup_state {
             let canon_state = sqlx::query!(
                 r#"SELECT inbox_state as "inbox_state!",
-                          read_at as "read_at?: DateTime<Utc>",
+                          read_at as "read_at?: UtcDateTime",
                           progress as "progress!: f64",
-                          interaction_updated_at as "interaction_updated_at?: DateTime<Utc>"
+                          interaction_updated_at as "interaction_updated_at?: UtcDateTime"
                    FROM entry_state WHERE entry_id = ?"#,
                 canon_resolved,
             )
@@ -433,7 +433,7 @@ impl CatalogRepo<'_> {
         let dup_auto_id = deterministic_auto_consumption_log_id(dup_resolved);
         let canon_auto_id = deterministic_auto_consumption_log_id(canon_resolved);
         let dup_auto_row = sqlx::query!(
-            r#"SELECT ts as "ts!: DateTime<Utc>", notes as "notes?"
+            r#"SELECT ts as "ts!: UtcDateTime", notes as "notes?"
                FROM consumption_log WHERE id = ?"#,
             &dup_auto_id,
         )
@@ -476,7 +476,7 @@ impl CatalogRepo<'_> {
 
         // Rewrite comparisons involving `dup_resolved` (in ordering OR scope_collection_id)
         // using new deterministic comparison IDs + causal HLC so additive peer sync converges!
-        let comp_rows: Vec<(String, DateTime<Utc>, Option<String>, String)> = sqlx::query_as(
+        let comp_rows: Vec<(String, UtcDateTime, Option<String>, String)> = sqlx::query_as(
             "SELECT id, ts, scope_collection_id, ordering_json
              FROM comparisons
              WHERE id IN (
@@ -546,7 +546,7 @@ impl CatalogRepo<'_> {
         .await?;
 
         // Migrate or delete any `collection_generators` row owned by `dup_resolved`
-        let dup_gen: Option<(bool, Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
+        let dup_gen: Option<(bool, Option<String>, Option<UtcDateTime>)> = sqlx::query_as(
             "SELECT enabled, current_entry_id, drawn_at
              FROM collection_generators
              WHERE collection_id = ?",
@@ -702,7 +702,7 @@ impl CatalogRepo<'_> {
         dup_resolved: &str,
         canon_resolved: &str,
     ) -> std::result::Result<(), sqlx::Error> {
-        let dup_memberships: Vec<(String, Option<f64>, DateTime<Utc>, String)> = sqlx::query_as(
+        let dup_memberships: Vec<(String, Option<f64>, UtcDateTime, String)> = sqlx::query_as(
             "SELECT collection_id, position, added_at, hlc
              FROM collection_entries
              WHERE entry_id = ? AND collection_id != ?",

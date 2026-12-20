@@ -1,8 +1,10 @@
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, TimeZone, Timelike as _, Utc};
+use jiff::civil::{Date, Time};
+
+use crate::UtcDateTime;
 
 const MAX_DATE_INPUT_LEN: usize = 128;
 
-/// Parses real-world RSS, Atom, and RDF timestamps into a UTC [`DateTime`] truncated to whole
+/// Parses real-world RSS, Atom, and RDF timestamps into a [`UtcDateTime`] truncated to whole
 /// seconds.
 ///
 /// Supports RFC 3339 / ISO 8601 (with or without seconds, fractional seconds, `T` separator, or
@@ -11,43 +13,62 @@ const MAX_DATE_INPUT_LEN: usize = 128;
 /// years, `Mon DD, YYYY`, `DD-Mon-YYYY`, `AM`/`PM`, multi-word parenthesized timezone comments,
 /// and common US/EU/global timezone abbreviations).
 #[must_use]
-pub(super) fn parse_feed_date(raw: &str) -> Option<DateTime<Utc>> {
+pub(super) fn parse_feed_date(raw: &str) -> Option<UtcDateTime> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_DATE_INPUT_LEN {
         return None;
     }
 
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return validate_and_truncate_utc(&dt);
+    let is_leap = has_leap_second_token(trimmed);
+    if let Ok(dt) = UtcDateTime::parse_rfc3339(trimmed) {
+        return validate_and_truncate_utc(dt, is_leap);
     }
-    if let Ok(dt) = DateTime::parse_from_rfc2822(trimmed) {
-        return validate_and_truncate_utc(&dt);
+    if let Some(dt) = UtcDateTime::parse_rfc2822_strict(trimmed) {
+        return validate_and_truncate_utc(dt, is_leap);
     }
 
     parse_lenient_iso8601(trimmed).or_else(|| parse_lenient_rfc2822(trimmed))
 }
 
-fn validate_and_truncate_utc<Tz: TimeZone>(dt: &DateTime<Tz>) -> Option<DateTime<Utc>> {
-    let utc = dt.with_timezone(&Utc);
-    if utc.nanosecond() >= 1_000_000_000 && (utc.hour() != 23 || utc.minute() != 59) {
+fn has_leap_second_token(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    bytes.windows(3).enumerate().any(|(i, w)| {
+        w == b":60"
+            && i > 0
+            && bytes[i - 1].is_ascii_digit()
+            && !bytes.get(i + 3).is_some_and(u8::is_ascii_digit)
+    })
+}
+
+fn validate_and_truncate_utc(dt: UtcDateTime, is_leap_second: bool) -> Option<UtcDateTime> {
+    if is_leap_second && (dt.hour() != 23 || dt.minute() != 59) {
         return None;
     }
-    DateTime::from_timestamp(utc.timestamp(), 0)
+    Some(dt.trunc_secs())
+}
+
+fn make_date(year: i32, month: u32, day: u32) -> Option<Date> {
+    let y = i16::try_from(year).ok()?;
+    let m = i8::try_from(month).ok()?;
+    let d = i8::try_from(day).ok()?;
+    Date::new(y, m, d).ok()
+}
+
+fn make_time(hour: u32, min: u32, sec: u32) -> Option<Time> {
+    let h = i8::try_from(hour).ok()?;
+    let m = i8::try_from(min).ok()?;
+    let s = i8::try_from(sec).ok()?;
+    Time::new(h, m, s, 0).ok()
 }
 
 fn combine_with_offset(
-    date: NaiveDate,
-    time: NaiveTime,
+    date: Date,
+    time: Time,
     is_leap_second: bool,
     offset_secs: i32,
-) -> Option<DateTime<Utc>> {
-    let offset = FixedOffset::east_opt(offset_secs)?;
-    let dt = offset.from_local_datetime(&date.and_time(time)).single()?;
-    let utc = dt.with_timezone(&Utc);
-    if is_leap_second && (utc.hour() != 23 || utc.minute() != 59) {
-        return None;
-    }
-    DateTime::from_timestamp(utc.timestamp(), 0)
+) -> Option<UtcDateTime> {
+    let utc = UtcDateTime::from_civil_with_offset(date.to_datetime(time), offset_secs)?;
+    validate_and_truncate_utc(utc, is_leap_second)
 }
 
 fn parse_u32_digits(s: &str) -> Option<u32> {
@@ -57,7 +78,7 @@ fn parse_u32_digits(s: &str) -> Option<u32> {
     s.parse::<u32>().ok()
 }
 
-fn parse_lenient_iso8601(input: &str) -> Option<DateTime<Utc>> {
+fn parse_lenient_iso8601(input: &str) -> Option<UtcDateTime> {
     let bytes = input.as_bytes();
     if bytes.len() < 7 || !bytes[..4].iter().all(u8::is_ascii_digit) {
         return None;
@@ -90,10 +111,10 @@ fn parse_lenient_iso8601(input: &str) -> Option<DateTime<Utc>> {
         (day_str.parse::<u32>().ok()?, tail)
     };
 
-    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let date = make_date(year, month, day)?;
     let tail = after_date.trim();
     if tail.is_empty() {
-        return combine_with_offset(date, NaiveTime::MIN, false, 0);
+        return combine_with_offset(date, Time::MIN, false, 0);
     }
 
     let time_and_tz = match tail.as_bytes()[0] {
@@ -115,8 +136,8 @@ fn take_leading_digits(s: &str) -> (&str, &str) {
 }
 
 /// Parses `HH:MM[:SS[.fff...]]` from the start of `input`, returning
-/// `(NaiveTime, is_leap_second, remaining_str)`.
-fn parse_time_prefix(input: &str) -> Option<(NaiveTime, bool, &str)> {
+/// `(Time, is_leap_second, remaining_str)`.
+fn parse_time_prefix(input: &str) -> Option<(Time, bool, &str)> {
     let (h_str, rest) = take_leading_digits(input);
     if h_str.is_empty() || h_str.len() > 2 {
         return None;
@@ -151,11 +172,11 @@ fn parse_time_prefix(input: &str) -> Option<(NaiveTime, bool, &str)> {
 
     let hour = h_str.parse::<u32>().ok()?;
     let min = m_str.parse::<u32>().ok()?;
-    let time = NaiveTime::from_hms_opt(hour, min, sec)?;
+    let time = make_time(hour, min, sec)?;
     Some((time, is_leap_second, rest))
 }
 
-fn parse_lenient_rfc2822(input: &str) -> Option<DateTime<Utc>> {
+fn parse_lenient_rfc2822(input: &str) -> Option<UtcDateTime> {
     let raw_tokens: Vec<&str> = input
         .split(|c: char| c.is_ascii_whitespace() || c == ',')
         .filter(|s| !s.is_empty())
@@ -187,7 +208,7 @@ fn parse_lenient_rfc2822(input: &str) -> Option<DateTime<Utc>> {
         && let Some(month) = parse_month_token(rest[1])
         && let Some(year) = parse_year_token(rest[2])
     {
-        let date = NaiveDate::from_ymd_opt(year, month, day)?;
+        let date = make_date(year, month, day)?;
         return finish_rfc2822_time_and_tz(date, &rest[3..]);
     }
 
@@ -196,7 +217,7 @@ fn parse_lenient_rfc2822(input: &str) -> Option<DateTime<Utc>> {
         && let Some(day) = parse_day_token(rest[1])
     {
         if let Some(year) = parse_year_token(rest[2]) {
-            let date = NaiveDate::from_ymd_opt(year, month, day)?;
+            let date = make_date(year, month, day)?;
             return finish_rfc2822_time_and_tz(date, &rest[3..]);
         }
         // ctime: `May 1 12:30:00 2026` or `May 1 12:30:00 UTC 2026`
@@ -205,7 +226,7 @@ fn parse_lenient_rfc2822(input: &str) -> Option<DateTime<Utc>> {
             if rest.len() >= 4
                 && let Some(year) = parse_four_digit_year(last)
             {
-                let date = NaiveDate::from_ymd_opt(year, month, day)?;
+                let date = make_date(year, month, day)?;
                 return finish_rfc2822_time_and_tz(date, &rest[2..rest.len() - 1]);
             }
         }
@@ -214,7 +235,7 @@ fn parse_lenient_rfc2822(input: &str) -> Option<DateTime<Utc>> {
     None
 }
 
-fn parse_hyphenated_date<'a>(tokens: &'a [&'a str]) -> Option<(NaiveDate, &'a [&'a str])> {
+fn parse_hyphenated_date<'a>(tokens: &'a [&'a str]) -> Option<(Date, &'a [&'a str])> {
     let first = *tokens.first()?;
     let mut parts = first.split('-');
     let p0 = parts.next()?;
@@ -226,13 +247,13 @@ fn parse_hyphenated_date<'a>(tokens: &'a [&'a str]) -> Option<(NaiveDate, &'a [&
     let day = parse_day_token(p0)?;
     let month = parse_month_token(p1)?;
     let year = parse_year_token(p2)?;
-    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let date = make_date(year, month, day)?;
     Some((date, &tokens[1..]))
 }
 
-fn finish_rfc2822_time_and_tz(date: NaiveDate, tokens: &[&str]) -> Option<DateTime<Utc>> {
+fn finish_rfc2822_time_and_tz(date: Date, tokens: &[&str]) -> Option<UtcDateTime> {
     if tokens.is_empty() {
-        return combine_with_offset(date, NaiveTime::MIN, false, 0);
+        return combine_with_offset(date, Time::MIN, false, 0);
     }
 
     let mut pos = 0;
@@ -260,7 +281,7 @@ fn finish_rfc2822_time_and_tz(date: NaiveDate, tokens: &[&str]) -> Option<DateTi
         }
         (adjusted_time, is_leap)
     } else {
-        (NaiveTime::MIN, false)
+        (Time::MIN, false)
     };
 
     let offset_secs = if let Some(tz) = inline_tz {
@@ -275,7 +296,7 @@ fn finish_rfc2822_time_and_tz(date: NaiveDate, tokens: &[&str]) -> Option<DateTi
     combine_with_offset(date, time, is_leap_second, offset_secs)
 }
 
-fn apply_ampm(time: NaiveTime, is_pm: bool) -> Option<NaiveTime> {
+fn apply_ampm(time: Time, is_pm: bool) -> Option<Time> {
     let h = time.hour();
     if h == 0 || h > 12 {
         return None;
@@ -286,7 +307,7 @@ fn apply_ampm(time: NaiveTime, is_pm: bool) -> Option<NaiveTime> {
         (other, true) => other + 12,
         (other, false) => other,
     };
-    NaiveTime::from_hms_opt(adjusted_hour, time.minute(), time.second())
+    Time::new(adjusted_hour, time.minute(), time.second(), 0).ok()
 }
 
 fn is_single_parenthesized_token(tok: &str) -> bool {
@@ -507,7 +528,7 @@ mod tests {
     use super::*;
 
     fn fmt_iso(raw: &str) -> Option<String> {
-        parse_feed_date(raw).map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        parse_feed_date(raw).map(UtcDateTime::to_rfc3339_secs)
     }
 
     #[test]

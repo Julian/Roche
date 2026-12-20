@@ -434,7 +434,7 @@ async fn test_diary_jan_1st_space_timestamp_and_auto_consumption_idempotency() {
 
     // Replaying auto-completion at a different timestamp must NOT duplicate the Diary entry
     let mut tx = db.begin_write().await.unwrap();
-    let now = chrono::Utc::now();
+    let now = roche_core::UtcDateTime::now();
     let returned_id =
         CatalogRepo::ensure_auto_consumed_with_parents_in_tx(&mut tx, &book.id, None, now, now)
             .await
@@ -836,7 +836,7 @@ async fn test_merge_entries_escapes_like_wildcards_in_comparisons() {
             .unwrap();
     }
 
-    let comp_ts = chrono::Utc::now() - chrono::Duration::hours(2);
+    let comp_ts = roche_core::UtcDateTime::now() - jiff::SignedDuration::from_hours(2);
     let unrelated_comp = catalog
         .append_comparison(
             None,
@@ -866,7 +866,7 @@ async fn test_merge_entries_escapes_like_wildcards_in_comparisons() {
     catalog.merge_entries("work_a", "work_canon").await.unwrap();
 
     // Unrelated comparison containing "workXa" must be completely untouched
-    let unrelated_created: Option<chrono::DateTime<chrono::Utc>> =
+    let unrelated_created: Option<roche_core::UtcDateTime> =
         sqlx::query_scalar("SELECT created_at FROM comparisons WHERE id = ?")
             .bind(&unrelated_comp.id)
             .fetch_optional(db.pool())
@@ -1151,9 +1151,7 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
         })
         .await
         .unwrap();
-    let ts_2024 = chrono::DateTime::parse_from_rfc3339("2024-06-15T12:00:00Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let ts_2024 = roche_core::UtcDateTime::parse_rfc3339("2024-06-15T12:00:00Z").unwrap();
     let log = catalog
         .log_consumption(&book.id, ConsumptionStatus::Started, Some("Chapter one"), Some(ts_2024))
         .await
@@ -1299,9 +1297,7 @@ async fn test_update_entry_edits_metadata_harmonizes_dates_identifiers_and_prote
         .await
         .unwrap();
 
-    let pub_dt = chrono::DateTime::parse_from_rfc3339("2026-10-20T12:00:00Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let pub_dt = roche_core::UtcDateTime::parse_rfc3339("2026-10-20T12:00:00Z").unwrap();
     let edited = catalog
         .update_entry(
             &paper.id,
@@ -1413,7 +1409,7 @@ async fn test_list_active_started_entries_tie_breakers_and_rereads() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let catalog = db.catalog();
 
-    let ts = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+    let ts = |s: &str| roche_core::UtcDateTime::parse_rfc3339(s).unwrap();
 
     let active_book = catalog
         .upsert_entry(&UpsertEntryInput {
@@ -1559,7 +1555,7 @@ async fn test_list_active_started_entries_edge_cases_and_want_entry_ids_in() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let catalog = db.catalog();
 
-    let ts = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+    let ts = |s: &str| roche_core::UtcDateTime::parse_rfc3339(s).unwrap();
 
     // 1. Duplicate `started` rows on the same entry (including identical `ts`) collapse to 1 row
     let dup_started = catalog
@@ -1800,7 +1796,7 @@ async fn test_list_active_started_entries_edge_cases_and_want_entry_ids_in() {
 
 #[tokio::test]
 async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_year() {
-    use chrono::{TimeZone, Utc};
+    use roche_core::UtcDateTime;
 
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let catalog = db.catalog();
@@ -1844,7 +1840,7 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
             &movie.id,
             ConsumptionStatus::Consumed,
             None,
-            Some(Utc.with_ymd_and_hms(2026, 1, 15, 12, 0, 0).unwrap()),
+            Some(UtcDateTime::from_ymd_hms(2026, 1, 15, 12, 0, 0).unwrap()),
         )
         .await
         .unwrap();
@@ -1853,7 +1849,7 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
             &book.id,
             ConsumptionStatus::Consumed,
             None,
-            Some(Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap()),
+            Some(UtcDateTime::from_ymd_hms(2026, 3, 10, 12, 0, 0).unwrap()),
         )
         .await
         .unwrap();
@@ -1862,7 +1858,7 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
             &book.id,
             ConsumptionStatus::Started,
             None,
-            Some(Utc.with_ymd_and_hms(2026, 3, 2, 12, 0, 0).unwrap()),
+            Some(UtcDateTime::from_ymd_hms(2026, 3, 2, 12, 0, 0).unwrap()),
         )
         .await
         .unwrap();
@@ -1872,7 +1868,7 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
             &song.id,
             ConsumptionStatus::Consumed,
             None,
-            Some(Utc.with_ymd_and_hms(2026, 2, 20, 12, 0, 0).unwrap()),
+            Some(UtcDateTime::from_ymd_hms(2026, 2, 20, 12, 0, 0).unwrap()),
         )
         .await
         .unwrap();
@@ -1881,7 +1877,7 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
             &artist.id,
             ConsumptionStatus::Consumed,
             None,
-            Some(Utc.with_ymd_and_hms(2026, 3, 22, 12, 0, 0).unwrap()),
+            Some(UtcDateTime::from_ymd_hms(2026, 3, 22, 12, 0, 0).unwrap()),
         )
         .await
         .unwrap();
@@ -1890,7 +1886,7 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
             &movie.id,
             ConsumptionStatus::Consumed,
             None,
-            Some(Utc.with_ymd_and_hms(2025, 12, 31, 23, 59, 59).unwrap()),
+            Some(UtcDateTime::from_ymd_hms(2025, 12, 31, 23, 59, 59).unwrap()),
         )
         .await
         .unwrap();

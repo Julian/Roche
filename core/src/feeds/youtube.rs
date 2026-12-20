@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(feed.items[0].title, "Test Video");
         assert_eq!(feed.items[0].description, "A description mentioning secondVidId");
         assert_eq!(
-            feed.items[0].published_at.map(|dt| dt.to_rfc3339()),
+            feed.items[0].published_at.map(crate::UtcDateTime::to_rfc3339),
             Some("2026-10-14T08:00:00+00:00".to_string())
         );
         assert_eq!(
