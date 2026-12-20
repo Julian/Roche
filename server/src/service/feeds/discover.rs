@@ -2,13 +2,13 @@ use std::time::Duration;
 
 use url::Url;
 
-use super::{FeedService, MAX_YOUTUBE_DISCOVERY_HTML_BYTES, fetch_youtube_html_once};
+use super::{FeedService, fetch_youtube_html_once};
 use crate::{
     domain::FeedType,
     feeds::{discover_feed_metadata, is_url_placeholder_feed_title},
     ingest::{
-        FeedFetcher, FeedIngester, discover_feed_icon_with_timeout,
-        probe_favicon_candidates_with_timeout,
+        FeedFetcher, FeedIngester, MAX_YOUTUBE_DISCOVERY_HTML_BYTES,
+        discover_feed_icon_with_timeout, probe_favicon_candidates_with_timeout,
     },
     service::AppError,
     util::media_urls::{

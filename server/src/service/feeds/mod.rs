@@ -20,12 +20,11 @@ use crate::{
     db::{CreateFeedParams, Feed},
     domain::{FeedType, PodcastFeedSettingsPatch},
     feeds::{FeedSource, is_placeholder_feed_title, is_url_placeholder_feed_title},
-    ingest::{FeedFetcher, FeedIngester, PollOutcome},
+    ingest::{FeedFetcher, FeedIngester, MAX_YOUTUBE_DISCOVERY_HTML_BYTES, PollOutcome},
     util::{media_urls::is_youtube_feed_url, url_guard::validate_public_url},
 };
 
 pub const MAX_BACKFILL_PAGES_PER_CALL: usize = 50;
-pub const MAX_YOUTUBE_DISCOVERY_HTML_BYTES: usize = 5 * 1024 * 1024;
 
 /// Failure mode returned by [`fetch_youtube_html_once`].
 pub enum YoutubeHtmlFetchError {

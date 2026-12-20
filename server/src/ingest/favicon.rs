@@ -217,8 +217,6 @@ async fn discover_youtube_channel_avatar_unbounded<F: FeedFetcher>(
     feed_url: &Url,
     allow_feed_fallback: bool,
 ) -> FaviconDiscoveryOutcome {
-    const MAX_YOUTUBE_CHANNEL_HTML_BYTES: usize = 5 * 1024 * 1024;
-
     let Some(channel_id) = extract_youtube_channel_id(feed_url.as_str()) else {
         return FaviconDiscoveryOutcome::default();
     };
@@ -227,29 +225,20 @@ async fn discover_youtube_channel_avatar_unbounded<F: FeedFetcher>(
         return FaviconDiscoveryOutcome::default();
     };
 
-    let raw_html = match fetcher.fetch_html(&channel_url).await {
-        Ok(Some(html)) => html,
-        Ok(None) if allow_feed_fallback => {
-            match fetcher.fetch_text_bounded(&channel_url, MAX_YOUTUBE_CHANNEL_HTML_BYTES).await {
-                Ok(html) => html,
-                Err(err) => {
-                    return FaviconDiscoveryOutcome {
-                        icon_url: None,
-                        discovered_title: None,
-                        error: Some(sanitize_upstream_error(&err)),
-                    };
-                }
+    let raw_html =
+        match super::fetch_youtube_html_with_fallback(fetcher, &channel_url, allow_feed_fallback)
+            .await
+        {
+            Ok(Some(html)) => html,
+            Ok(None) => return FaviconDiscoveryOutcome::default(),
+            Err(err) => {
+                return FaviconDiscoveryOutcome {
+                    icon_url: None,
+                    discovered_title: None,
+                    error: Some(sanitize_upstream_error(&err)),
+                };
             }
-        }
-        Ok(None) => return FaviconDiscoveryOutcome::default(),
-        Err(err) => {
-            return FaviconDiscoveryOutcome {
-                icon_url: None,
-                discovered_title: None,
-                error: Some(sanitize_upstream_error(&err)),
-            };
-        }
-    };
+        };
 
     let base_url = channel_url.clone();
     let Ok(discovered) =

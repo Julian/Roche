@@ -59,9 +59,6 @@ pub use self::{
 pub use self::auth::{create_device_token, create_pairing_code};
 #[cfg(test)]
 pub use self::boards::BoardReaderFallbackReason;
-// Re-exported for `ingest/favicon.rs` during final branch merge.
-#[allow(unused_imports)]
-pub use self::feeds::{YoutubeHtmlFetchError, fetch_youtube_html_once};
 use self::{
     audio_queue::AudioQueueService,
     auth::{

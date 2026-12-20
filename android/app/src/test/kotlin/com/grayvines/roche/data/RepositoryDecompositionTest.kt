@@ -173,26 +173,11 @@ class RepositoryDecompositionTest {
     }
 
     @Test
-    fun `catalog store owns database writeLock and BoardRepository rejects cross-database catalog`() {
+    fun `catalog store owns database writeLock shared across focused repositories`() {
         val ownCatalog = CatalogStore(env.database)
         assertSame(env.database.writeLock, ownCatalog.writeLock)
-        val transport = { _: HttpRequest -> HttpResponse(statusCode = 200, body = "{}") }
-        val fetcher = PublicWebFetcher(transport)
-        val syncManager = env.repository.sync
-        ManagedTestDatabase().use { other ->
-            val otherCatalog = CatalogStore(other.database)
-            assertThrows(IllegalArgumentException::class.java) {
-                BoardRepository(
-                    database = env.database,
-                    publicWebFetcher = fetcher,
-                    settings = env.settings,
-                    catalog = otherCatalog,
-                    boardAdapterRegistry = BoardAdapterRegistry.default(fetcher),
-                    syncManager = syncManager,
-                    feedRepository = env.repository.feeds,
-                )
-            }
-        }
+        assertSame(env.database, ownCatalog.database)
+        assertSame(env.database.writeLock, env.repository.catalog.writeLock)
     }
 
     @Test
@@ -323,7 +308,6 @@ private fun buildTestBoardRepository(
             mutationNotifier = notifier,
         )
     return BoardRepository(
-        database = env.database,
         publicWebFetcher = fetcher,
         settings = env.settings,
         catalog = catalog,

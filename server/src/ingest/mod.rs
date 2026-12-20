@@ -165,6 +165,26 @@ pub trait FeedFetcher: Send + Sync + 'static {
     }
 }
 
+/// Upper bound for fallback text fetches of `YouTube` channel/handle/watch HTML pages.
+pub const MAX_YOUTUBE_DISCOVERY_HTML_BYTES: usize = 5 * 1024 * 1024;
+
+/// Fetches a `YouTube` HTML page via [`FeedFetcher::fetch_html`], optionally falling back to
+/// [`FeedFetcher::fetch_text_bounded`] capped at [`MAX_YOUTUBE_DISCOVERY_HTML_BYTES`] when
+/// `fetch_html` returns `Ok(None)`.
+pub async fn fetch_youtube_html_with_fallback<F: FeedFetcher>(
+    fetcher: &F,
+    url: &Url,
+    allow_text_fallback: bool,
+) -> Result<Option<String>> {
+    match fetcher.fetch_html(url).await? {
+        Some(html) => Ok(Some(html)),
+        None if allow_text_fallback => {
+            fetcher.fetch_text_bounded(url, MAX_YOUTUBE_DISCOVERY_HTML_BYTES).await.map(Some)
+        }
+        None => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod boxed_fetcher {
     use std::{future::Future, pin::Pin};
