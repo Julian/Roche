@@ -42,23 +42,10 @@ const FEED_PROXY_HOSTS: [&str; 22] = [
     "omnycontent.com",
 ];
 
-/// Builds `{scheme}://{host}{:port}/apple-touch-icon.png` for a valid HTTP(S) URL.
-#[must_use]
-pub fn resolve_origin_favicon_url(raw_url: &str) -> Option<String> {
-    let parsed = Url::parse(raw_url.trim()).ok()?;
-    let scheme = parsed.scheme();
-    if !matches!(scheme, "http" | "https") {
-        return None;
-    }
-    let host = parsed.host_str().filter(|h| !h.is_empty())?;
-    let port_part = parsed.port().map_or_else(String::new, |p| format!(":{p}"));
-    Some(format!("{scheme}://{host}{port_part}/apple-touch-icon.png"))
-}
-
 /// Resolves a `DuckDuckGo` fallback favicon URL for public non-IP domain names, blocking private,
 /// local, tailnet, non-HTTP(S), and raw IP hosts so internal hostnames are never leaked.
 #[must_use]
-pub fn resolve_fallback_favicon_url(raw_url: &str) -> Option<String> {
+fn resolve_fallback_favicon_url(raw_url: &str) -> Option<String> {
     let parsed = Url::parse(raw_url.trim()).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
@@ -931,10 +918,6 @@ mod tests {
     #[test]
     fn test_origin_fallback_svg_and_feed_proxy_detection() {
         let messy = "https://www.ArsTechnica.com:8443/2026/04/my article [draft]|v2?q=a b#s";
-        assert_eq!(
-            resolve_origin_favicon_url(messy).as_deref(),
-            Some("https://www.arstechnica.com:8443/apple-touch-icon.png")
-        );
         assert_eq!(
             resolve_fallback_favicon_url(messy).as_deref(),
             Some("https://icons.duckduckgo.com/ip3/arstechnica.com.ico")

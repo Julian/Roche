@@ -210,7 +210,7 @@ pub fn merge_entry_state_for_duplicate_fold(
 /// Chooses the merged title between an existing entry row and an incoming sync record, replacing
 /// URL-placeholder titles and preferring base album titles over edition-suffixed variants.
 #[must_use]
-pub fn compute_merged_entry_title(
+fn compute_merged_entry_title(
     existing_title: &str,
     existing_url: Option<&str>,
     inc_url: Option<&str>,
@@ -1053,7 +1053,7 @@ pub fn canonicalize_comparison_ordering<S: std::hash::BuildHasher>(
 }
 
 /// Metadata keys produced purely by feed/inbox ingestion or media playback (not catalog curation).
-pub const INBOX_ONLY_METADATA_KEYS: [&str; 9] = [
+const INBOX_ONLY_METADATA_KEYS: [&str; 9] = [
     "chapters",
     "podcastindex_chapter_url",
     "podcastindex_transcript_url",

@@ -13,7 +13,7 @@ use crate::{
     db::{CatalogEntry, CatalogRepo, CollectionSummary},
     domain::{ListStatusFilter, default_list_status_filter},
     ranking::{
-        MAX_K_DEFAULT, MIN_K, N_QUANTILES, RANDOM_SEED_EVERY, Score, SelectedCluster,
+        ClusterRng, MAX_K_DEFAULT, MIN_K, N_QUANTILES, RANDOM_SEED_EVERY, Score, SelectedCluster,
         rescale_to_quantiles_with_uncompared, select_cluster_prioritized,
         split_compared_bands_around_zero_by, tier_label,
     },
@@ -804,7 +804,7 @@ async fn pick_uncovered_from_pool_async<A: ClusterAcceptor>(
     acceptor: &mut A,
 ) -> Result<Option<A::Output>, AppError> {
     let initial = {
-        let mut rng = rand::rng();
+        let mut rng = ClusterRng::from_seed(rand::random());
         select_cluster_prioritized(
             scores,
             pool_member_ids,
@@ -845,7 +845,7 @@ async fn pick_uncovered_from_pool_async<A: ClusterAcceptor>(
                 break;
             }
             let cand = {
-                let mut rng = rand::rng();
+                let mut rng = ClusterRng::from_seed(rand::random());
                 select_cluster_prioritized(
                     scores,
                     &remaining_ids,
@@ -867,7 +867,7 @@ async fn pick_uncovered_from_pool_async<A: ClusterAcceptor>(
     if max_covered_retries > 0 {
         for _ in 0..max_covered_retries {
             let cand = {
-                let mut rng = rand::rng();
+                let mut rng = ClusterRng::from_seed(rand::random());
                 select_cluster_prioritized(
                     scores,
                     pool_member_ids,

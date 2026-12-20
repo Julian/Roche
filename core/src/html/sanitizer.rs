@@ -178,8 +178,9 @@ impl HtmlSanitizer {
 
     /// Extracts the primary article body from a full HTML5 webpage, applying inline `<style>`
     /// typographic rules, boilerplate stripping, video-embed rewriting, and `ammonia` sanitization.
+    #[cfg(test)]
     #[must_use]
-    pub fn extract_article_html_with_base(raw_html: &str, base_url: Option<&Url>) -> String {
+    fn extract_article_html_with_base(raw_html: &str, base_url: Option<&Url>) -> String {
         let valid_base = base_url.filter(|base| validate_public_url(base).is_ok());
         let doc = dom::parse_html_document(raw_html);
         let css_rules = semantic::parse_stylesheet_typographic_rules_from_dom(&doc);
@@ -333,7 +334,7 @@ impl HtmlSanitizer {
     /// Converts Atom `type="text"` content/summary into escaped HTML paragraphs, preserving
     /// intentional single line breaks as `<br>` while escaping `<`, `>`, and `&`.
     #[must_use]
-    pub fn format_atom_plain_text_html(raw: &str) -> Option<String> {
+    pub(crate) fn format_atom_plain_text_html(raw: &str) -> Option<String> {
         Self::format_plain_text_paragraphs_html_impl(raw, true)
     }
 

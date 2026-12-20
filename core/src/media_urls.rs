@@ -243,7 +243,7 @@ pub fn extract_youtube_channel_id(input: &str) -> Option<String> {
 }
 
 #[must_use]
-pub fn is_valid_youtube_playlist_id(candidate: &str) -> bool {
+fn is_valid_youtube_playlist_id(candidate: &str) -> bool {
     (2..=128).contains(&candidate.len())
         && candidate.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
@@ -608,7 +608,7 @@ pub(crate) fn resolve_and_validate_thumbnail_url(
 /// enforcing full public-URL SSRF validation alongside emoji, tracking-pixel, and `.svg`/`.ico`
 /// filtering.
 #[must_use]
-pub fn resolve_article_image_url(raw_url: &str, base_url: Option<&str>) -> Option<String> {
+pub(crate) fn resolve_article_image_url(raw_url: &str, base_url: Option<&str>) -> Option<String> {
     let candidate = raw_url.trim().replace("&amp;", "&");
     let parsed_base = base_url.and_then(|b| Url::parse(b.trim()).ok());
     resolve_and_validate_thumbnail_url(&candidate, parsed_base.as_ref())

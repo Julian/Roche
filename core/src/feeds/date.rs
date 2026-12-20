@@ -11,7 +11,7 @@ const MAX_DATE_INPUT_LEN: usize = 128;
 /// years, `Mon DD, YYYY`, `DD-Mon-YYYY`, `AM`/`PM`, multi-word parenthesized timezone comments,
 /// and common US/EU/global timezone abbreviations).
 #[must_use]
-pub fn parse_feed_date(raw: &str) -> Option<DateTime<Utc>> {
+pub(super) fn parse_feed_date(raw: &str) -> Option<DateTime<Utc>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_DATE_INPUT_LEN {
         return None;

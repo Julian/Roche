@@ -17,7 +17,6 @@ pub struct FfiValidatedBoardSource {
     pub source_url: String,
     pub source_config_json: String,
     pub default_title: String,
-    pub default_order_mode: String,
     pub deterministic_board_id: String,
 }
 
@@ -33,7 +32,6 @@ pub struct FfiParsedHnItem {
     pub score: Option<i64>,
     pub comment_count: Option<i64>,
     pub raw_self_text: Option<String>,
-    pub item_type: String,
 }
 
 impl From<ParsedHnItem> for FfiParsedHnItem {
@@ -49,7 +47,6 @@ impl From<ParsedHnItem> for FfiParsedHnItem {
             score: item.score,
             comment_count: item.comment_count,
             raw_self_text: item.raw_self_text,
-            item_type: item.item_type,
         }
     }
 }
@@ -74,7 +71,6 @@ pub fn board_validate_source_config(
         source_url: spec.source_url,
         source_config_json: spec.source_config_json,
         default_title: spec.default_title,
-        default_order_mode: spec.default_order_mode.as_str().to_owned(),
         deterministic_board_id: det_id,
     })
 }
@@ -228,7 +224,6 @@ mod tests {
         assert_eq!(validated.source_url, "https://news.ycombinator.com/ask");
         assert_eq!(validated.source_config_json, r#"{"section":"ask"}"#);
         assert_eq!(validated.default_title, "Ask HN");
-        assert_eq!(validated.default_order_mode, "ranked");
         assert_eq!(validated.deterministic_board_id, deterministic_board_id("hacker_news", "ask"));
 
         assert_eq!(

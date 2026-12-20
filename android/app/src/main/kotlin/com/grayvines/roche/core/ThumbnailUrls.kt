@@ -10,7 +10,6 @@ import uniffi.roche_core_ffi.urlIsNonThumbnail
 import uniffi.roche_core_ffi.urlIsSvgFavicon
 import uniffi.roche_core_ffi.urlIsValidRasterFaviconResponse
 import uniffi.roche_core_ffi.urlResolveAndValidateFavicon
-import uniffi.roche_core_ffi.urlResolveArticleImage
 import uniffi.roche_core_ffi.urlResolveFaviconCandidates
 import uniffi.roche_core_ffi.urlUpgradeHttpDefaultPortToHttps
 
@@ -57,9 +56,6 @@ internal fun selectRasterHttpsFaviconUrl(rawUrl: String?, baseUrl: String? = nul
 internal fun isEmojiImageUrl(url: String): Boolean = urlIsEmojiImage(url)
 
 internal fun isNonThumbnailUrl(url: String): Boolean = urlIsNonThumbnail(url)
-
-internal fun resolveArticleImageUrl(rawUrl: String, baseUrl: String? = null): String? =
-    urlResolveArticleImage(rawUrl, baseUrl)
 
 internal fun extractFirstImageUrlFromHtml(html: String?, baseUrl: String? = null): String? =
     html?.let {

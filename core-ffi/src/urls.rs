@@ -28,7 +28,7 @@ use roche_core::{
         extract_youtube_channel_path_id, extract_youtube_feed_channel_id,
         extract_youtube_playlist_id_lenient, extract_youtube_video_id, is_emoji_image_url,
         is_non_thumbnail_url, is_valid_arxiv_id, is_valid_youtube_channel_id,
-        is_valid_youtube_handle, is_youtube_channel_or_feed, resolve_article_image_url,
+        is_valid_youtube_handle, is_youtube_channel_or_feed,
     },
     url_guard::{
         extract_clean_domain, extract_query_param, is_allowed_public_port, is_global_ip,
@@ -378,12 +378,6 @@ pub fn url_is_non_thumbnail(raw_url: String) -> bool {
 
 #[uniffi::export]
 #[must_use]
-pub fn url_resolve_article_image(raw_url: String, base_url: Option<String>) -> Option<String> {
-    resolve_article_image_url(&raw_url, base_url.as_deref())
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn url_extract_first_image_from_html(html: String, base_url: Option<String>) -> Option<String> {
     extract_first_image_url_from_html(&html, base_url.as_deref())
 }
@@ -551,8 +545,6 @@ mod tests {
             url_extract_all_images_from_html(s(unsafe_html), Some(s("https://example.com/"))),
             vec!["https://cdn.example.com/real.webp".to_owned()]
         );
-        assert_eq!(url_resolve_article_image(s("http://127.0.0.1/a.png"), None), None);
-        assert_eq!(url_resolve_article_image(s("https://u:p@cdn.example.com/a.png"), None), None);
 
         assert_eq!(
             external_identifier_url(s("imdb"), s("tt0079944"), Some(s("movie"))).as_deref(),

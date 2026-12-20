@@ -880,8 +880,14 @@ pub enum ActivityEntityType {
     Feed,
     Item,
     Tag,
+    /// Legacy `activity_log` entity type (table dropped in migration 033; never stored in
+    /// `sync_tombstones`). Retained solely for backwards-compatible JSON deserialization of
+    /// older wire payloads.
     Media,
     Entry,
+    /// Legacy `activity_log` entity type (table dropped in migration 033; never stored in
+    /// `sync_tombstones`). Retained solely for backwards-compatible JSON deserialization of
+    /// older wire payloads.
     Collection,
     CollectionEntry,
     CollectionGenerator,

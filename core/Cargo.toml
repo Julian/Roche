@@ -9,7 +9,6 @@ publish = false
 [features]
 default = []
 sqlx = ["dep:sqlx"]
-tracing = ["dep:tracing"]
 ts = ["dep:ts-rs"]
 uniffi = ["dep:uniffi"]
 
@@ -25,13 +24,11 @@ html5ever = "0.40"
 memchr = "2"
 percent-encoding = "2"
 quick-xml = "0.42"
-rand = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "macros"], optional = true }
 thiserror = "2"
-tracing = { version = "0.1", optional = true }
 ts-rs = { version = "12", features = ["chrono-impl", "no-serde-warnings", "serde-json-impl", "url-impl"], optional = true }
 unicode-normalization = "0.1"
 uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"], optional = true }

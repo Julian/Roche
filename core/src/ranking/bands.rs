@@ -1,27 +1,18 @@
 use std::{cmp::Ordering, collections::HashMap, hash::BuildHasher};
 
-use super::{MEAN_TIE_EPSILON, Score, sort_by_score_with_ties};
+use super::{MEAN_TIE_EPSILON, Score};
 use crate::math::strip_inline_math_delimiters;
 
 /// Strategy for resolving which side of `mean = 0.0` claims tie-band boundary items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ZeroBandAnchor {
-    /// Walk descending from highest mean to lowest, matching [`sort_by_score_with_ties`].
+enum ZeroBandAnchor {
+    /// Walk descending from highest mean to lowest, matching `sort_by_score_with_ties`.
     DescendingScore,
     /// Walk ascending from lowest mean to highest, matching quantile bucketing.
     ///
     /// Guarantees every entry in `zero_compared` shares `uncompared`'s bucket in
     /// [`crate::ranking::rescale_to_quantiles_with_uncompared`].
     AscendingQuantile,
-}
-
-/// Title normalization mode used for equal-score tie breaking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TitleTieBreakMode {
-    /// ASCII-lowercase raw titles (matching `SQLite`'s built-in `ORDER BY LOWER(title), id`).
-    AsciiRaw,
-    /// Strip inline math/HTML delimiters and Unicode-lowercase for human-facing display order.
-    PlainUnicode,
 }
 
 /// Partition of compared items around the uncompared `mean = 0.0` tie group.
@@ -81,87 +72,14 @@ pub fn cmp_title_id_ascii(title_a: &str, id_a: &str, title_b: &str, id_b: &str) 
 
 /// Normalizes a display title by stripping inline math/HTML delimiters and lowercasing.
 #[must_use]
-pub fn normalize_plain_title_sort_key(title: &str) -> String {
+fn normalize_plain_title_sort_key(title: &str) -> String {
     strip_inline_math_delimiters(title).to_lowercase()
-}
-
-/// Compares two items by plain-normalized lowercase title, breaking ties by `id`.
-#[must_use]
-pub fn cmp_title_id_tiebreak(title_a: &str, id_a: &str, title_b: &str, id_b: &str) -> Ordering {
-    normalize_plain_title_sort_key(title_a)
-        .cmp(&normalize_plain_title_sort_key(title_b))
-        .then_with(|| id_a.cmp(id_b))
-}
-
-/// Sorts `items` in place by descending mean, breaking ties with [`cmp_title_id_tiebreak`].
-pub fn sort_items_by_score_and_title<T, S, IdFn, TitleFn>(
-    items: &mut [T],
-    scores: &HashMap<String, Score, S>,
-    id_of: IdFn,
-    title_of: TitleFn,
-) where
-    S: BuildHasher,
-    IdFn: Fn(&T) -> &str,
-    TitleFn: Fn(&T) -> &str,
-{
-    sort_items_by_score_and_title_with_mode(
-        items,
-        scores,
-        TitleTieBreakMode::PlainUnicode,
-        id_of,
-        title_of,
-    );
-}
-
-/// Sorts `items` in place by descending posterior mean with an explicit [`TitleTieBreakMode`].
-pub fn sort_items_by_score_and_title_with_mode<T, S, IdFn, TitleFn>(
-    items: &mut [T],
-    scores: &HashMap<String, Score, S>,
-    mode: TitleTieBreakMode,
-    id_of: IdFn,
-    title_of: TitleFn,
-) where
-    S: BuildHasher,
-    IdFn: Fn(&T) -> &str,
-    TitleFn: Fn(&T) -> &str,
-{
-    if items.len() <= 1 {
-        return;
-    }
-    match mode {
-        TitleTieBreakMode::AsciiRaw => {
-            sort_by_score_with_ties(items, scores, &id_of, |a, b| {
-                cmp_title_id_ascii(title_of(a), id_of(a), title_of(b), id_of(b))
-            });
-        }
-        TitleTieBreakMode::PlainUnicode => {
-            let mut keyed: Vec<(usize, f64, String)> = items
-                .iter()
-                .enumerate()
-                .map(|(idx, item)| {
-                    let mean = scores.get(id_of(item)).copied().unwrap_or_default().mean;
-                    (idx, mean, normalize_plain_title_sort_key(title_of(item)))
-                })
-                .collect();
-            sort_slice_by_mean_with_ties(
-                &mut keyed,
-                |entry| entry.1,
-                |a, b| {
-                    a.2.cmp(&b.2)
-                        .then_with(|| id_of(&items[a.0]).cmp(id_of(&items[b.0])))
-                        .then_with(|| a.0.cmp(&b.0))
-                },
-            );
-            let mut order: Vec<usize> = keyed.into_iter().map(|(idx, _, _)| idx).collect();
-            permute_in_place(items, &mut order);
-        }
-    }
 }
 
 /// Partitions compared items into above, zero-tied, and below bands around `mean = 0.0`.
 ///
-/// Uses [`ZeroBandAnchor::DescendingScore`] and [`TitleTieBreakMode::AsciiRaw`] to match
-/// [`sort_by_score_with_ties`] and `SQLite`'s `ORDER BY LOWER(title), id`.
+/// Uses [`ZeroBandAnchor::DescendingScore`] and ASCII raw title tie-breaking to match
+/// `SQLite`'s `ORDER BY LOWER(title), id`.
 #[must_use]
 pub fn split_compared_bands_around_zero_by<T, S, IdFn, TitleFn>(
     compared: Vec<T>,
@@ -175,69 +93,17 @@ where
     IdFn: Fn(&T) -> &str,
     TitleFn: Fn(&T) -> &str,
 {
-    split_compared_bands_with_options(
-        compared,
-        scores,
-        has_uncompared,
-        ZeroBandAnchor::DescendingScore,
-        TitleTieBreakMode::AsciiRaw,
-        id_of,
-        title_of,
-    )
-}
-
-/// Partitions compared items around `mean = 0.0` using explicit anchor and tie-break modes.
-#[must_use]
-pub fn split_compared_bands_with_options<T, S, IdFn, TitleFn>(
-    compared: Vec<T>,
-    scores: &HashMap<String, Score, S>,
-    has_uncompared: bool,
-    anchor: ZeroBandAnchor,
-    title_mode: TitleTieBreakMode,
-    id_of: IdFn,
-    title_of: TitleFn,
-) -> ZeroSplitBands<T>
-where
-    S: BuildHasher,
-    IdFn: Fn(&T) -> &str,
-    TitleFn: Fn(&T) -> &str,
-{
     if compared.is_empty() {
         return ZeroSplitBands::default();
     }
-    match title_mode {
-        TitleTieBreakMode::AsciiRaw => split_compared_bands_by_mean(
-            compared,
-            has_uncompared,
-            anchor,
-            &|item| scores.get(id_of(item)).copied().unwrap_or_default().mean,
-            &id_of,
-            &|a, b| cmp_title_id_ascii(title_of(a), id_of(a), title_of(b), id_of(b)),
-        ),
-        TitleTieBreakMode::PlainUnicode => {
-            let keyed: Vec<(T, f64, String)> = compared
-                .into_iter()
-                .map(|item| {
-                    let mean = scores.get(id_of(&item)).copied().unwrap_or_default().mean;
-                    let key = normalize_plain_title_sort_key(title_of(&item));
-                    (item, mean, key)
-                })
-                .collect();
-            let bands = split_compared_bands_by_mean(
-                keyed,
-                has_uncompared,
-                anchor,
-                &|entry| entry.1,
-                &|entry| id_of(&entry.0),
-                &|a, b| a.2.cmp(&b.2).then_with(|| id_of(&a.0).cmp(id_of(&b.0))),
-            );
-            ZeroSplitBands {
-                above: bands.above.into_iter().map(|(item, _, _)| item).collect(),
-                zero_compared: bands.zero_compared.into_iter().map(|(item, _, _)| item).collect(),
-                below: bands.below.into_iter().map(|(item, _, _)| item).collect(),
-            }
-        }
-    }
+    split_compared_bands_by_mean(
+        compared,
+        has_uncompared,
+        ZeroBandAnchor::DescendingScore,
+        &|item| scores.get(id_of(item)).copied().unwrap_or_default().mean,
+        &id_of,
+        &|a, b| cmp_title_id_ascii(title_of(a), id_of(a), title_of(b), id_of(b)),
+    )
 }
 
 /// Returns original item indices sorted by descending mean and stripped Unicode-lowercase title.
@@ -253,8 +119,8 @@ pub fn sort_item_indices_by_score_and_title(items: &[RankableItemRef]) -> Vec<u3
 
 /// Partitions original item indices into `above`, `zero_compared`, and `below` bands.
 ///
-/// Uses [`ZeroBandAnchor::AscendingQuantile`] and [`TitleTieBreakMode::PlainUnicode`] so every
-/// `zero_compared` entry shares `default_bucket` with uncompared items in
+/// Uses [`ZeroBandAnchor::AscendingQuantile`] and stripped Unicode-lowercase title tie-breaking so
+/// every `zero_compared` entry shares `default_bucket` with uncompared items in
 /// [`crate::ranking::rescale_to_quantiles_with_uncompared`].
 #[must_use]
 pub fn split_compared_band_indices(
@@ -316,20 +182,6 @@ fn sort_slice_by_mean_with_ties<T>(
             items[tie_start..tie_end].sort_by(&mut tie_cmp);
         }
         tie_start = tie_end;
-    }
-}
-
-/// Applies `order` (`order[dest]` = source index for `dest`) to `items` in place.
-fn permute_in_place<T>(items: &mut [T], order: &mut [usize]) {
-    for i in 0..items.len() {
-        let mut current = i;
-        while order[current] != i {
-            let next = order[current];
-            items.swap(current, next);
-            order[current] = current;
-            current = next;
-        }
-        order[current] = current;
     }
 }
 
@@ -507,7 +359,9 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::ranking::{N_QUANTILES, rescale_to_quantiles_with_uncompared};
+    use crate::ranking::{
+        N_QUANTILES, rescale_to_quantiles_with_uncompared, sort_by_score_with_ties,
+    };
 
     fn item(id: &str, title: &str, mean: f64) -> RankableItemRef {
         RankableItemRef { id: id.to_owned(), title: title.to_owned(), mean }
@@ -645,23 +499,8 @@ mod tests {
             item("w", "H<sub>2</sub>O", 1.0),
             item("h", "Halo", 1.0),
         ];
-        let equal = items
-            .iter()
-            .map(|it| (it.id.clone(), Score { mean: 1.0, variance: 0.2 }))
-            .collect::<HashMap<_, _>>();
         let ordered = sort_item_indices_by_score_and_title(&items);
         assert_eq!(map_ids(&items, &ordered), vec!["a", "b", "w", "h", "z"]);
-
-        // Exercise in-place cycle permutation with precomputed PlainUnicode keys.
-        let mut in_place = items;
-        sort_items_by_score_and_title(
-            &mut in_place,
-            &equal,
-            |it| it.id.as_str(),
-            |it| it.title.as_str(),
-        );
-        let in_place_ids: Vec<&str> = in_place.iter().map(|it| it.id.as_str()).collect();
-        assert_eq!(in_place_ids, vec!["a", "b", "w", "h", "z"]);
     }
 
     #[test]
@@ -734,14 +573,21 @@ mod tests {
         assert_eq!(all_indices, vec![0, 1, 2, 3, 4]);
 
         // Missing scores default cleanly to mean = 0.0 in generic score-map helpers.
-        let mut generic =
+        let generic =
             vec![("scored-low", "Aardvark"), ("missing-b", "Beta"), ("missing-a", "Alpha")];
         let partial_scores =
             HashMap::from([("scored-low".to_owned(), Score { mean: -1.0, variance: 0.5 })]);
-        sort_items_by_score_and_title(&mut generic, &partial_scores, |&(id, _)| id, |&(_, t)| t);
-        assert_eq!(
-            generic.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
-            vec!["missing-a", "missing-b", "scored-low"]
+        let bands = split_compared_bands_around_zero_by(
+            generic,
+            &partial_scores,
+            true,
+            |&(id, _)| id,
+            |&(_, t)| t,
         );
+        assert_eq!(
+            bands.zero_compared.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
+            vec!["missing-a", "missing-b"]
+        );
+        assert_eq!(bands.below.iter().map(|&(id, _)| id).collect::<Vec<_>>(), vec!["scored-low"]);
     }
 }

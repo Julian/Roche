@@ -11,52 +11,6 @@ const PARALLEL_DAMPING_DECAY: f64 = 0.7;
 const PARALLEL_MIN_DAMPING: f64 = 0.2;
 const PARALLEL_MAX_FLOOR_STAGNATION: usize = 6;
 
-#[cfg(feature = "tracing")]
-macro_rules! ep_warn {
-    ($($tt:tt)*) => {
-        tracing::warn!($($tt)*)
-    };
-}
-
-#[cfg(not(feature = "tracing"))]
-macro_rules! ep_warn {
-    ($($field:ident $(= $val:expr)?,)* $msg:literal $(,)?) => {{
-        $(
-            ep_warn!(@discard $field $(= $val)?);
-        )*
-        let _ = $msg;
-    }};
-    (@discard $field:ident = $val:expr) => {
-        let _ = &$val;
-    };
-    (@discard $field:ident) => {
-        let _ = &$field;
-    };
-}
-
-#[cfg(feature = "tracing")]
-macro_rules! ep_debug {
-    ($($tt:tt)*) => {
-        tracing::debug!($($tt)*)
-    };
-}
-
-#[cfg(not(feature = "tracing"))]
-macro_rules! ep_debug {
-    ($($field:ident $(= $val:expr)?,)* $msg:literal $(,)?) => {{
-        $(
-            ep_debug!(@discard $field $(= $val)?);
-        )*
-        let _ = $msg;
-    }};
-    (@discard $field:ident = $val:expr) => {
-        let _ = &$val;
-    };
-    (@discard $field:ident) => {
-        let _ = &$field;
-    };
-}
-
 /// Validates a k-way comparison ordering (list of non-empty tie groups with distinct IDs,
 /// `MIN_K <= total <= MAX_COMPARISON_WIDTH`).
 pub fn validate_ordering(ordering: &[Vec<String>]) -> Result<(), String> {
@@ -114,11 +68,6 @@ pub fn extract_ep_components(
     for ord in orderings {
         let width: usize = ord.iter().map(Vec::len).sum();
         if width > MAX_COMPARISON_WIDTH {
-            ep_warn!(
-                width,
-                max_width = MAX_COMPARISON_WIDTH,
-                "Ignoring oversized comparison ordering during EP inference"
-            );
             continue;
         }
         for (gi, winners) in ord.iter().enumerate() {
@@ -271,11 +220,6 @@ fn ep_pairwise_component(
     if let Some(res) = ep_pairwise_component_parallel(n_items, pairs, alpha, max_iter) {
         return Some(res);
     }
-    ep_debug!(
-        n_items,
-        n_pairs = pairs.len(),
-        "Parallel EP did not converge; falling back to sequential EP"
-    );
     ep_pairwise_component_sequential(n_items, pairs, alpha, max_iter)
 }
 
@@ -457,24 +401,12 @@ fn ep_pairwise_component_sequential(
             let f_var = cov[a * n_items + a] + cov[b * n_items + b] - 2.0 * cov[lo * n_items + hi];
             let f_mean = mean[a] - mean[b];
             if f_var <= 0.0 || !f_var.is_finite() {
-                ep_warn!(
-                    n_items,
-                    n_pairs = pairs.len(),
-                    f_var,
-                    "EP pairwise inference aborted due to non-positive or non-finite cavity variance"
-                );
                 return None;
             }
             let tau_tot = 1.0 / f_var;
             let nu_tot = tau_tot * f_mean;
             let tau_cav = tau_tot - tau[i];
             if tau_cav <= 0.0 || !tau_cav.is_finite() {
-                ep_warn!(
-                    n_items,
-                    n_pairs = pairs.len(),
-                    tau_cav,
-                    "EP pairwise inference aborted due to non-positive or non-finite cavity precision"
-                );
                 return None;
             }
             let nu_cav = nu_tot - nu[i];
@@ -483,23 +415,10 @@ fn ep_pairwise_component_sequential(
 
             let (_, dlogpart, d2logpart) = match_moments_logit(mean_cav, cov_cav);
             if !dlogpart.is_finite() || !d2logpart.is_finite() {
-                ep_warn!(
-                    n_items,
-                    n_pairs = pairs.len(),
-                    dlogpart,
-                    d2logpart,
-                    "EP pairwise inference aborted due to non-finite moment derivatives"
-                );
                 return None;
             }
             let denom = 1.0 + d2logpart / tau_cav;
             if !denom.is_finite() || denom.abs() <= f64::EPSILON {
-                ep_warn!(
-                    n_items,
-                    n_pairs = pairs.len(),
-                    denom,
-                    "EP pairwise inference aborted due to degenerate site update denominator"
-                );
                 return None;
             }
             tau[i] = -d2logpart / denom;
@@ -511,11 +430,6 @@ fn ep_pairwise_component_sequential(
                 || !delta_tau.is_finite()
                 || !delta_nu.is_finite()
             {
-                ep_warn!(
-                    n_items,
-                    n_pairs = pairs.len(),
-                    "EP pairwise inference aborted due to non-finite site parameters"
-                );
                 return None;
             }
 
@@ -544,12 +458,6 @@ fn ep_pairwise_component_sequential(
                 let scale = if delta_tau.abs() > 0.0 {
                     let denom = 1.0 + delta_tau * f_var;
                     if !denom.is_finite() || denom <= f64::EPSILON {
-                        ep_warn!(
-                            n_items,
-                            n_pairs = pairs.len(),
-                            denom,
-                            "EP pairwise inference aborted due to degenerate rank-1 covariance update"
-                        );
                         return None;
                     }
                     let s = -delta_tau / denom;
@@ -590,22 +498,10 @@ fn ep_pairwise_component_sequential(
             sys[d * n_items + d] += alpha;
         }
         if !ws.factor_invert_and_solve(&mut cov, &xs, &mut mean) {
-            ep_warn!(
-                n_items,
-                n_pairs = pairs.len(),
-                "EP pairwise inference aborted due to non-positive-definite precision matrix"
-            );
             return None;
         }
 
-        let Some(max_delta) = max_finite_site_delta(&tau, &tau_old, &nu, &nu_old) else {
-            ep_warn!(
-                n_items,
-                n_pairs = pairs.len(),
-                "EP pairwise inference aborted due to non-finite site delta"
-            );
-            return None;
-        };
+        let max_delta = max_finite_site_delta(&tau, &tau_old, &nu, &nu_old)?;
         if max_delta <= THRESHOLD {
             let variances: Vec<f64> = (0..n_items).map(|k| cov[k * n_items + k]).collect();
             if mean.iter().all(|v| v.is_finite())
@@ -613,20 +509,9 @@ fn ep_pairwise_component_sequential(
             {
                 return Some((mean, variances));
             }
-            ep_warn!(
-                n_items,
-                n_pairs = pairs.len(),
-                "EP pairwise inference aborted due to non-finite posterior mean or variance"
-            );
             return None;
         }
     }
-    ep_warn!(
-        n_items,
-        n_pairs = pairs.len(),
-        max_iter,
-        "EP pairwise inference did not converge within max_iter; falling back to prior scores"
-    );
     None
 }
 

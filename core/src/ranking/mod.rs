@@ -13,16 +13,14 @@ use serde::{Deserialize, Serialize};
 
 pub use self::{
     bands::{
-        RankableItemRef, SplitBandIndices, TitleTieBreakMode, ZeroBandAnchor, ZeroSplitBands,
-        cmp_title_id_ascii, cmp_title_id_tiebreak, normalize_plain_title_sort_key,
-        sort_item_indices_by_score_and_title, sort_items_by_score_and_title,
-        sort_items_by_score_and_title_with_mode, split_compared_band_indices,
-        split_compared_bands_around_zero_by, split_compared_bands_with_options,
+        RankableItemRef, SplitBandIndices, ZeroSplitBands, cmp_title_id_ascii,
+        sort_item_indices_by_score_and_title, split_compared_band_indices,
+        split_compared_bands_around_zero_by,
     },
     board::{RankBoard, RankBoardRow, RankDropZone},
     cluster::{
-        ClusterSelectOptions, SelectedCluster, confusability, select_cluster_prioritized,
-        select_cluster_prioritized_with_options, select_cluster_with_seed,
+        ClusterRng, ClusterSelectOptions, SelectedCluster, select_cluster_prioritized,
+        select_cluster_with_seed,
     },
     ep::{EpComponent, extract_ep_components, infer_scores, solve_ep_component, validate_ordering},
     quantiles::{
@@ -42,7 +40,7 @@ const MIN_CONFUSABILITY: f64 = 0.15;
 pub const RANDOM_SEED_EVERY: usize = 5;
 pub const N_QUANTILES: usize = 5;
 const TIER_LETTERS: [char; N_QUANTILES] = ['D', 'C', 'B', 'A', 'S'];
-pub const MEAN_TIE_EPSILON: f64 = 1e-5;
+pub(crate) const MEAN_TIE_EPSILON: f64 = 1e-5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "RankingScore"))]
@@ -69,6 +67,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
 
     use super::{
+        cluster::confusability,
         math::{match_moments_logit, max_finite_site_delta},
         *,
     };
@@ -153,7 +152,7 @@ mod tests {
         scores.insert("b".to_owned(), Score { mean: 0.0, variance: 0.1 });
         scores.insert("c".to_owned(), Score { mean: -5.0, variance: 0.1 });
 
-        let mut rng = rand::rng();
+        let mut rng = ClusterRng::from_system_time();
         let focus = vec!["a".to_owned()];
         let cluster = select_cluster_prioritized(&scores, &items, 5, false, Some(&focus), &mut rng)
             .ordered_ids;
@@ -222,8 +221,6 @@ mod tests {
 
     #[test]
     fn test_select_cluster_prioritized_preserves_seed_and_confusability_order() {
-        use rand::SeedableRng as _;
-
         let items: Vec<String> =
             ["focus", "hi", "near1", "near2", "far"].into_iter().map(ToOwned::to_owned).collect();
         let scores = HashMap::from([
@@ -234,7 +231,7 @@ mod tests {
             ("far".to_owned(), Score { mean: 0.3, variance: 0.2 }),
         ]);
 
-        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        let mut rng = ClusterRng::from_seed(7);
         let focus = vec!["focus".to_owned()];
         let sel = select_cluster_prioritized(&scores, &items, 5, false, Some(&focus), &mut rng);
 
@@ -250,14 +247,12 @@ mod tests {
 
     #[test]
     fn test_select_cluster_force_random_seed_explores_beyond_k2() {
-        use rand::SeedableRng as _;
-
         let items: Vec<String> = (0..6).map(|i| format!("i{i}")).collect();
         let scores: HashMap<String, Score> = (0..6)
             .map(|i| (format!("i{i}"), Score { mean: 0.0, variance: 1.0 - f64::from(i) * 0.05 }))
             .collect();
 
-        let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+        let mut rng = ClusterRng::from_seed(42);
         let mut seen_seeds = HashSet::new();
         for _ in 0..80 {
             let sel = select_cluster_prioritized(&scores, &items, 2, true, None, &mut rng);
