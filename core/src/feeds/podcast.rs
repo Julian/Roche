@@ -18,6 +18,7 @@ const MAX_MIME_TYPE_LEN: usize = 128;
 /// Maximum allowed chapter title length in characters.
 const MAX_CHAPTER_TITLE_CHARS: usize = 512;
 /// Upper bound on JSON chapter `startTime` seconds (~1 year) to prevent `f64 -> i64` overflow.
+#[cfg(test)]
 const MAX_CHAPTER_START_SECS: f64 = 31_536_000.0;
 /// Upper bound on chapter `start_ms` (~1 year).
 const MAX_CHAPTER_START_MS: i64 = 31_536_000_000;
@@ -79,7 +80,7 @@ impl PodcastEpisodeMeta {
 /// Accepts `HH:MM:SS.mmm`, `HH:MM:SS`, `MM:SS.mmm`, `MM:SS`, `SS.mmm`, and `SS`, capped at
 /// [`MAX_CHAPTER_START_MS`] (~1 year).
 #[must_use]
-pub fn parse_podlove_timestamp_ms(raw: &str) -> Option<i64> {
+pub(super) fn parse_podlove_timestamp_ms(raw: &str) -> Option<i64> {
     let (total_secs, ms) = parse_clock_duration_parts(raw, true)?;
     let total_ms = total_secs.checked_mul(1_000)?.checked_add(ms)?;
     (0..=MAX_CHAPTER_START_MS).contains(&total_ms).then_some(total_ms)
@@ -123,7 +124,7 @@ fn sanitize_chapter_title(raw: &str) -> Option<String> {
 /// Validates, normalizes, sorts by `start_ms`, deduplicates by `start_ms`, and caps chapters at
 /// [`MAX_PODCAST_CHAPTERS`].
 #[must_use]
-pub fn normalize_podcast_chapters(chapters: Vec<PodcastChapter>) -> Vec<PodcastChapter> {
+pub(super) fn normalize_podcast_chapters(chapters: Vec<PodcastChapter>) -> Vec<PodcastChapter> {
     let mut cleaned: Vec<PodcastChapter> = chapters
         .into_iter()
         .filter_map(|ch| {
@@ -149,8 +150,9 @@ pub fn normalize_podcast_chapters(chapters: Vec<PodcastChapter>) -> Vec<PodcastC
 ///
 /// Tolerates individual malformed elements, validates URLs via [`parse_public_url`], sorts by
 /// `start_ms`, deduplicates, and caps at [`MAX_PODCAST_CHAPTERS`].
+#[cfg(test)]
 #[must_use]
-pub fn parse_podcast_json_chapters(raw_json: &str) -> Vec<PodcastChapter> {
+fn parse_podcast_json_chapters(raw_json: &str) -> Vec<PodcastChapter> {
     let Ok(Value::Object(root)) = serde_json::from_str::<Value>(raw_json) else {
         return Vec::new();
     };
@@ -540,7 +542,7 @@ pub fn merge_podcast_metadata_json(
 /// Like [`merge_podcast_metadata_json`], additionally accepting an optional `played_duration_ms`
 /// field. Returns `None` when the merged object would be empty.
 #[must_use]
-pub fn merge_podcast_metadata_json_with_progress(
+pub(super) fn merge_podcast_metadata_json_with_progress(
     existing: Option<&Value>,
     patch: &PodcastEpisodeMeta,
     played_duration_ms: Option<i64>,

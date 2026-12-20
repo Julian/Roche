@@ -1,18 +1,62 @@
 use std::{
     collections::{HashMap, HashSet},
     hash::BuildHasher,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
 };
-
-use rand::{Rng, RngExt, SeedableRng as _};
 
 use super::{
     MAX_K_DEFAULT, MIN_CONFUSABILITY, MIN_K, Score,
     math::{SQRT2, cody_erfc},
 };
 
+/// Lightweight deterministic `SplitMix64` PRNG for cluster tie-breaking and random seed selection.
+#[derive(Debug, Clone)]
+pub struct ClusterRng {
+    state: u64,
+}
+
+impl ClusterRng {
+    #[must_use]
+    pub const fn from_seed(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    #[must_use]
+    pub fn from_system_time() -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| {
+            let low = d.as_nanos() & u128::from(u64::MAX);
+            u64::try_from(low).unwrap_or(0)
+        });
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        Self::from_seed(nanos ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    }
+
+    const fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn next_f64(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+
+    fn next_index(&mut self, len: usize) -> usize {
+        if len <= 1 {
+            return 0;
+        }
+        usize::try_from(self.next_u64() % u64::try_from(len).unwrap_or(u64::MAX)).unwrap_or(0)
+    }
+}
+
 /// Posterior probability that the apparently-worse item is actually better (`0.5` = uncertain, `0` = separated).
 #[must_use]
-pub fn confusability(a: Score, b: Score) -> f64 {
+pub(super) fn confusability(a: Score, b: Score) -> f64 {
     let diff_var = a.variance + b.variance;
     if diff_var <= 0.0 {
         return if (a.mean - b.mean).abs() <= f64::EPSILON { 0.5 } else { 0.0 };
@@ -75,13 +119,13 @@ impl Default for ClusterSelectOptions {
 
 /// Selects a cluster of up to `max_k` items along with its selection-priority order
 /// (`[seed, highest confusability neighbor, ...]`), returning `< 2` items when settled.
-pub fn select_cluster_prioritized<T: AsRef<str>, R: Rng + ?Sized, S: BuildHasher>(
+pub fn select_cluster_prioritized<T: AsRef<str>, S: BuildHasher>(
     scores: &HashMap<String, Score, S>,
     item_ids: &[T],
     max_k: usize,
     force_random_seed: bool,
     seed_pool: Option<&[String]>,
-    rng: &mut R,
+    rng: &mut ClusterRng,
 ) -> SelectedCluster {
     select_cluster_prioritized_with_options(
         scores,
@@ -96,14 +140,14 @@ pub fn select_cluster_prioritized<T: AsRef<str>, R: Rng + ?Sized, S: BuildHasher
 
 /// Selects a cluster with explicit [`ClusterSelectOptions`] (e.g. relaxed confusability floor
 /// or unrestricted random seeding during skip retries).
-pub fn select_cluster_prioritized_with_options<T: AsRef<str>, R: Rng + ?Sized, S: BuildHasher>(
+fn select_cluster_prioritized_with_options<T: AsRef<str>, S: BuildHasher>(
     scores: &HashMap<String, Score, S>,
     item_ids: &[T],
     max_k: usize,
     force_random_seed: bool,
     seed_pool: Option<&[String]>,
     options: ClusterSelectOptions,
-    rng: &mut R,
+    rng: &mut ClusterRng,
 ) -> SelectedCluster {
     let cap = max_k.max(MIN_K);
     if item_ids.is_empty() {
@@ -123,7 +167,7 @@ pub fn select_cluster_prioritized_with_options<T: AsRef<str>, R: Rng + ?Sized, S
             if candidates.is_empty() {
                 return SelectedCluster { ordered_ids: Vec::new(), priority_ids: Vec::new() };
             }
-            let pick = rng.random_range(0..candidates.len());
+            let pick = rng.next_index(candidates.len());
             candidates[pick]
         } else {
             let top_k = cap.max(MAX_K_DEFAULT);
@@ -134,12 +178,12 @@ pub fn select_cluster_prioritized_with_options<T: AsRef<str>, R: Rng + ?Sized, S
                     continue;
                 }
                 let var = scores.get(id).copied().unwrap_or_default().variance;
-                insert_top_k_desc(&mut top, top_k, (var, rng.random::<f64>(), id));
+                insert_top_k_desc(&mut top, top_k, (var, rng.next_f64(), id));
             }
             if top.is_empty() {
                 return SelectedCluster { ordered_ids: Vec::new(), priority_ids: Vec::new() };
             }
-            let pick = rng.random_range(0..top.len());
+            let pick = rng.next_index(top.len());
             top[pick].2
         }
     } else {
@@ -150,7 +194,7 @@ pub fn select_cluster_prioritized_with_options<T: AsRef<str>, R: Rng + ?Sized, S
                 continue;
             }
             let var = scores.get(id).copied().unwrap_or_default().variance;
-            let tie = rng.random::<f64>();
+            let tie = rng.next_f64();
             if best.is_none_or(|b| var.total_cmp(&b.0).then_with(|| tie.total_cmp(&b.1)).is_gt()) {
                 best = Some((var, tie, id));
             }
@@ -178,7 +222,7 @@ pub fn select_cluster_prioritized_with_options<T: AsRef<str>, R: Rng + ?Sized, S
             if conf < options.min_confusability {
                 continue;
             }
-            insert_top_k_desc(&mut top_neighbors, needed, (conf, rng.random::<f64>(), id));
+            insert_top_k_desc(&mut top_neighbors, needed, (conf, rng.next_f64(), id));
         }
     }
 
@@ -197,8 +241,8 @@ pub fn select_cluster_prioritized_with_options<T: AsRef<str>, R: Rng + ?Sized, S
     SelectedCluster { ordered_ids, priority_ids }
 }
 
-/// Selects a cluster with explicit [`ClusterSelectOptions`], seeding a deterministic `StdRng` when
-/// `seed` is `Some` or using the thread-local RNG when `None`.
+/// Selects a cluster with explicit [`ClusterSelectOptions`], seeding a deterministic [`ClusterRng`]
+/// when `seed` is `Some` or using system-time entropy when `None`.
 #[must_use]
 pub fn select_cluster_with_seed<T: AsRef<str>, S: BuildHasher>(
     scores: &HashMap<String, Score, S>,
@@ -209,31 +253,15 @@ pub fn select_cluster_with_seed<T: AsRef<str>, S: BuildHasher>(
     options: ClusterSelectOptions,
     seed: Option<u64>,
 ) -> SelectedCluster {
-    seed.map_or_else(
-        || {
-            let mut rng = rand::rng();
-            select_cluster_prioritized_with_options(
-                scores,
-                item_ids,
-                max_k,
-                force_random_seed,
-                seed_pool,
-                options,
-                &mut rng,
-            )
-        },
-        |s| {
-            let mut rng = rand::rngs::StdRng::seed_from_u64(s);
-            select_cluster_prioritized_with_options(
-                scores,
-                item_ids,
-                max_k,
-                force_random_seed,
-                seed_pool,
-                options,
-                &mut rng,
-            )
-        },
+    let mut rng = seed.map_or_else(ClusterRng::from_system_time, ClusterRng::from_seed);
+    select_cluster_prioritized_with_options(
+        scores,
+        item_ids,
+        max_k,
+        force_random_seed,
+        seed_pool,
+        options,
+        &mut rng,
     )
 }
 
@@ -251,7 +279,7 @@ mod tests {
             scores.insert(id.clone(), Score { mean, variance });
         }
 
-        let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+        let mut rng = ClusterRng::from_seed(11);
         let focus = vec!["i0".to_owned()];
         let strict = select_cluster_prioritized(&scores, &items, 3, false, Some(&focus), &mut rng);
         assert_eq!(strict.ordered_ids, vec!["i0".to_owned()]);
@@ -285,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn select_cluster_with_seed_matches_std_rng_deterministically() {
+    fn select_cluster_with_seed_matches_cluster_rng_deterministically() {
         let items: Vec<String> = (0..6).map(|i| format!("i{i}")).collect();
         let scores: HashMap<String, Score> =
             items.iter().map(|id| (id.clone(), Score::default())).collect();
@@ -293,7 +321,7 @@ mod tests {
 
         let seeded_a = select_cluster_with_seed(&scores, &items, 3, true, None, opts, Some(42));
         let seeded_b = select_cluster_with_seed(&scores, &items, 3, true, None, opts, Some(42));
-        let mut expected_rng = rand::rngs::StdRng::seed_from_u64(42);
+        let mut expected_rng = ClusterRng::from_seed(42);
         let expected = select_cluster_prioritized_with_options(
             &scores,
             &items,

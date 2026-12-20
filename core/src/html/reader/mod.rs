@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// Shared reading-time rate (words per minute) used across web and Android readers.
-pub const ARTICLE_WORDS_PER_MINUTE: usize = 230;
+const ARTICLE_WORDS_PER_MINUTE: usize = 230;
 
 const PROSE_ID_PREFIX: &str = "prose-";
 const FOOTNOTE_BACKARROW_TEXT: &str = "↩\u{FE0E}";
@@ -300,7 +300,7 @@ fn parse_html_pixel_dimension(raw: &str) -> Option<u32> {
 /// Normalizes an article title or heading string for duplicate-heading comparison by stripping
 /// inline HTML tags and LaTeX math delimiters, collapsing whitespace, and lowercasing.
 #[must_use]
-pub fn normalize_title_for_comparison(raw: &str) -> String {
+pub(super) fn normalize_title_for_comparison(raw: &str) -> String {
     strip_inline_math_delimiters(raw)
         .split_whitespace()
         .collect::<Vec<_>>()

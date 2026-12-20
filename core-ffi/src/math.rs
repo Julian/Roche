@@ -3,8 +3,8 @@
 
 use roche_core::math::{
     StyledMathRun, normalize_feed_plain_text, normalize_plain_paragraphs, normalize_plain_text,
-    normalize_title_text, render_inline_math_styled_runs, render_latex_expr_styled_runs,
-    render_mathml_styled_runs, should_heal_unnormalized_title, strip_inline_math_delimiters,
+    normalize_title_text, render_inline_math_styled_runs, should_heal_unnormalized_title,
+    strip_inline_math_delimiters,
 };
 
 #[uniffi::export]
@@ -17,12 +17,6 @@ pub fn math_strip_inline_delimiters(text: String) -> String {
 #[must_use]
 pub fn math_render_inline_styled_runs(text: String) -> Vec<StyledMathRun> {
     render_inline_math_styled_runs(&text)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn math_render_latex_expr_styled_runs(raw_latex: String) -> Vec<StyledMathRun> {
-    render_latex_expr_styled_runs(&raw_latex)
 }
 
 #[uniffi::export]
@@ -58,12 +52,6 @@ pub fn math_should_heal_unnormalized_title(
     should_heal_unnormalized_title(&existing_title, &candidate_title)
 }
 
-#[uniffi::export]
-#[must_use]
-pub fn math_render_mathml_styled_runs(mathml: String) -> Vec<StyledMathRun> {
-    render_mathml_styled_runs(&mathml)
-}
-
 #[cfg(test)]
 mod tests {
     use roche_core::math::MathScript;
@@ -94,12 +82,6 @@ mod tests {
         assert!(runs.iter().any(|r| r.text == "o" && r.italic));
         assert!(runs.iter().all(|r| !(r.italic && r.text.contains("log"))));
 
-        let latex_runs = math_render_latex_expr_styled_runs(r"p \geq 17 + x^\top".to_owned());
-        let latex_text: String = latex_runs.iter().map(|r| r.text.as_str()).collect();
-        assert_eq!(latex_text, "p ≥ 17+x⊤");
-        assert!(latex_runs.iter().any(|r| r.text == "p" && r.italic));
-        assert!(latex_runs.iter().any(|r| r.text == "⊤" && r.script == MathScript::Superscript));
-
         assert_eq!(
             math_normalize_title_text(
                 r#"<span class="j"><i>Nature</i></span> &mdash; H<sub>2</sub>O"#.to_owned()
@@ -128,12 +110,5 @@ mod tests {
             "XSS via &lt;script&gt;alert(1)&lt;/script&gt; in JS".to_owned(),
             "XSS via in JS".to_owned()
         ));
-        let mathml_runs = math_render_mathml_styled_runs(
-            "<math><msup><mi>x</mi><mn>2</mn></msup><mo>+</mo><mn>1</mn></math>".to_owned(),
-        );
-        let mathml_text: String = mathml_runs.iter().map(|r| r.text.as_str()).collect();
-        assert_eq!(mathml_text, "x2+1");
-        assert!(mathml_runs.iter().any(|r| r.text == "x" && r.italic));
-        assert!(mathml_runs.iter().any(|r| r.text == "2" && r.script == MathScript::Superscript));
     }
 }

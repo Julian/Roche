@@ -25,36 +25,34 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 pub use favicon::{
     extract_html_favicon_urls, is_feed_proxy_host, is_svg_favicon_url, is_valid_favicon_response,
-    resolve_and_validate_favicon_url, resolve_fallback_favicon_url, resolve_favicon_candidates,
-    resolve_origin_favicon_url, upgrade_http_default_port_to_https,
+    resolve_and_validate_favicon_url, resolve_favicon_candidates,
+    upgrade_http_default_port_to_https,
 };
 pub use html_discovery::{
-    DiscoveredFeedMetadata, discover_feed_metadata, extract_feed_candidates_from_html,
-    format_plain_text_description_html, format_strict_plain_text_description_html,
+    DiscoveredFeedMetadata, discover_feed_metadata, format_plain_text_description_html,
+    format_strict_plain_text_description_html,
 };
 pub use opml::{OpmlDocument, OpmlExportEntry, export_opml_xml};
 pub use podcast::{
     PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
     backfill_podcast_metadata_json_with_progress, extract_podcast_metadata_from_value,
-    merge_podcast_metadata_json, merge_podcast_metadata_json_with_progress,
-    normalize_podcast_chapters, parse_chapters_from_episode_notes, parse_podcast_json_chapters,
-    parse_podlove_timestamp_ms, sanitize_entry_metadata_podcast_fields,
+    merge_podcast_metadata_json, parse_chapters_from_episode_notes,
+    sanitize_entry_metadata_podcast_fields,
 };
-pub use podcast_filter::{matches_podcast_episode_filter, parse_podcast_filter_terms};
+pub use podcast_filter::matches_podcast_episode_filter;
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 pub use xml_feed::parse_duration_secs;
 pub use youtube_browse::{
     YouTubeBrowseItem, YouTubeBrowsePage, build_youtube_browse_continuation_url,
-    build_youtube_browse_post_body, extract_innertube_api_key, extract_innertube_client_version,
-    extract_yt_initial_data_json, is_valid_youtube_api_key, is_valid_youtube_client_version,
-    is_valid_youtube_continuation_token, parse_relative_published_at,
-    parse_youtube_browse_continuation, parse_youtube_browse_continuation_with_options,
-    parse_youtube_browse_html, parse_youtube_browse_html_with_options,
+    build_youtube_browse_post_body, is_valid_youtube_api_key, is_valid_youtube_client_version,
+    is_valid_youtube_continuation_token, parse_youtube_browse_continuation,
+    parse_youtube_browse_continuation_with_options, parse_youtube_browse_html,
+    parse_youtube_browse_html_with_options,
 };
 pub use youtube_html::{
-    YouTubeWatchMetadata, extract_youtube_html_channel_avatar, extract_youtube_html_channel_title,
-    extract_youtube_video_duration_secs, parse_youtube_watch_metadata,
+    YouTubeWatchMetadata, extract_youtube_html_channel_avatar, extract_youtube_video_duration_secs,
+    parse_youtube_watch_metadata,
 };
 
 pub use crate::xml_util::decode_html_entities;
@@ -346,7 +344,7 @@ pub fn is_url_placeholder_feed_title(title: &str, feed_url: &str) -> bool {
 /// while preserving non-`YouTube` domain names (such as `lobste.rs`) so explicit LWW renames
 /// converge cleanly across peers.
 #[must_use]
-pub fn is_sync_placeholder_feed_title(title: Option<&str>, feed_url: &str) -> bool {
+pub(crate) fn is_sync_placeholder_feed_title(title: Option<&str>, feed_url: &str) -> bool {
     let Some(raw) = title else {
         return true;
     };

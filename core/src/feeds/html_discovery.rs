@@ -8,9 +8,8 @@ use super::{
         rank_favicon_candidates, resolve_public_base_href,
     },
     youtube_html::{
-        clean_youtube_channel_title, extract_channel_id_from_path_url,
-        extract_feed_channel_id_from_href, extract_youtube_channel_id_from_tags,
-        extract_youtube_channel_title_from_tags, order_youtube_discovery_candidates,
+        clean_youtube_channel_title, extract_youtube_channel_title_from_tags,
+        order_youtube_discovery_candidates,
     },
 };
 use crate::{
@@ -23,23 +22,13 @@ use crate::{
     html_escape::push_escaped_html,
     media_urls::{
         extract_youtube_channel_id, extract_youtube_playlist_id, extract_youtube_video_id,
-        is_valid_youtube_channel_id, is_youtube_feed_url, is_youtube_host,
-        resolve_and_validate_thumbnail_url, youtube_feed_url_for_channel_id,
+        is_youtube_feed_url, is_youtube_host, resolve_and_validate_thumbnail_url,
+        youtube_feed_url_for_channel_id,
     },
     url_guard::{parse_public_url, validate_public_url},
 };
 
-const FEED_LINK_MIME_TYPES: [&str; 6] = [
-    "application/rss+xml",
-    "application/atom+xml",
-    "application/rdf+xml",
-    "application/feed+json",
-    "application/xml",
-    "text/xml",
-];
-const COMMON_FEED_PATHS: [&str; 6] =
-    ["/feed", "/rss.xml", "/atom.xml", "/feed.xml", "/index.xml", "/rss"];
-const SERVER_FALLBACK_FEED_PATHS: [&str; 6] =
+const FALLBACK_FEED_PATHS: [&str; 6] =
     ["/feed.xml", "/rss.xml", "/atom.xml", "/index.xml", "/feed", "/rss"];
 
 /// Discovered RSS/Atom/`YouTube` feed candidates, clean page title, site favicon URL, and
@@ -119,17 +108,15 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
             push_valid(u);
         }
     } else {
-        for u in
-            tags.server_alt_links.iter().cloned().chain(tags.server_anchor_links.iter().cloned())
-        {
+        for u in tags.alt_links.iter().cloned().chain(tags.anchor_links.iter().cloned()) {
             push_valid(u);
         }
-        for rel_path in SERVER_FALLBACK_FEED_PATHS {
+        for rel_path in FALLBACK_FEED_PATHS {
             if let Ok(u) = base_url.join(rel_path) {
                 push_valid(u);
             }
         }
-        for u in tags.server_comment_alt_links.iter().cloned() {
+        for u in tags.comment_alt_links.iter().cloned() {
             push_valid(u);
         }
     }
@@ -163,70 +150,6 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
     }
 }
 
-/// Extracts ordered, deduplicated public feed discovery candidate URLs from an HTML document.
-///
-/// Mirrors the Android & Web discovery order:
-/// 1. `<link rel="alternate|feed" type="application/rss+xml|...">` (non-comment feeds first)
-/// 2. Discovered `YouTube` channel RSS feed URL (if any)
-/// 3. Direct feed `<a href="...">` links (non-`YouTube` pages)
-/// 4. Comment alternate feeds (non-`YouTube` pages)
-/// 5. Common origin fallback paths (`/feed`, `/rss.xml`, `/atom.xml`, etc., non-`YouTube` pages)
-#[must_use]
-pub fn extract_feed_candidates_from_html(raw_html: &str, base_url: &str) -> Vec<String> {
-    let parsed_base = Url::parse(base_url.trim()).ok();
-    let is_yt_base = parsed_base.as_ref().is_some_and(|u| is_youtube_host(u.host_str()));
-    let is_video_page = parsed_base.as_ref().and_then(extract_youtube_video_id).is_some();
-    let tags = collect_discovery_tags(raw_html, parsed_base.as_ref());
-    let youtube_feed = extract_youtube_channel_id_from_tags(raw_html, is_video_page, &tags)
-        .and_then(|cid| youtube_feed_url_for_channel_id(&cid).ok())
-        .map(String::from);
-
-    let mut raw_candidates = tags.primary_alternates;
-    if let Some(yt) = youtube_feed {
-        raw_candidates.push(yt);
-    }
-    if !is_yt_base {
-        raw_candidates.extend(tags.anchor_feeds);
-        raw_candidates.extend(tags.comment_alternates);
-        raw_candidates.extend(build_origin_fallback_feed_urls(base_url));
-    }
-
-    let trimmed_base = base_url.trim();
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for candidate in raw_candidates {
-        let trimmed = candidate.trim();
-        if trimmed.is_empty()
-            || trimmed.eq_ignore_ascii_case(trimmed_base)
-            || parse_public_url(trimmed).is_err()
-        {
-            continue;
-        }
-        if seen.insert(trimmed.to_owned()) {
-            out.push(trimmed.to_owned());
-        }
-    }
-    out
-}
-
-/// Builds common origin fallback RSS/Atom probe URLs (`/feed`, `/rss.xml`, `/atom.xml`, etc.) for
-/// a validated public HTTP(S) page URL, rejecting private/loopback/tailnet/credentialed URLs.
-#[must_use]
-fn build_origin_fallback_feed_urls(base_url: &str) -> Vec<String> {
-    let Ok(parsed) = parse_public_url(base_url.trim()) else {
-        return Vec::new();
-    };
-    let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
-        return Vec::new();
-    };
-    let host_lower = host.to_ascii_lowercase();
-    let origin = parsed.port().map_or_else(
-        || format!("{}://{host_lower}", parsed.scheme()),
-        |port| format!("{}://{host_lower}:{port}", parsed.scheme()),
-    );
-    COMMON_FEED_PATHS.iter().map(|path| format!("{origin}{path}")).collect()
-}
-
 fn resolve_html_url(raw: &str, base: Option<&Url>) -> Option<Url> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -241,22 +164,14 @@ fn resolve_html_url(raw: &str, base: Option<&Url>) -> Option<Url> {
 
 #[derive(Default)]
 pub(super) struct DiscoveryTags {
-    pub(super) primary_alternates: Vec<String>,
-    pub(super) comment_alternates: Vec<String>,
-    pub(super) anchor_feeds: Vec<String>,
-    pub(super) server_alt_links: Vec<Url>,
-    pub(super) server_comment_alt_links: Vec<Url>,
-    pub(super) server_anchor_links: Vec<Url>,
+    pub(super) alt_links: Vec<Url>,
+    pub(super) comment_alt_links: Vec<Url>,
+    pub(super) anchor_links: Vec<Url>,
     pub(super) yt_rss_links: Vec<Url>,
     pub(super) yt_canonical_links: Vec<Url>,
     pub(super) yt_meta_channel_ids: Vec<Url>,
     pub(super) yt_meta_identifiers: Vec<Url>,
     pub(super) yt_og_urls: Vec<Url>,
-    pub(super) rss_alternate_channel_id: Option<String>,
-    pub(super) canonical_channel_id: Option<String>,
-    pub(super) meta_itemprop_channel_id: Option<String>,
-    pub(super) meta_identifier_or_channel_id: Option<String>,
-    pub(super) og_url_channel_id: Option<String>,
     pub(super) og_image_https: Option<String>,
     pub(super) og_image_thumbnail: Option<String>,
     pub(super) citation_title: Option<String>,
@@ -407,18 +322,7 @@ fn handle_link_element(
     let mime_lower = raw_type.to_ascii_lowercase();
     let mime_essence = mime_lower.split(';').next().unwrap_or("").trim();
 
-    if has_canonical && out.canonical_channel_id.is_none() {
-        out.canonical_channel_id = extract_channel_id_from_path_url(resolved.as_str());
-    }
-
-    if has_alternate
-        && out.rss_alternate_channel_id.is_none()
-        && matches!(mime_essence, "application/rss+xml" | "application/atom+xml")
-    {
-        out.rss_alternate_channel_id = extract_feed_channel_id_from_href(resolved.as_str());
-    }
-
-    let is_server_feed_mime = mime_lower.contains("rss")
+    let is_feed_mime = mime_lower.contains("rss")
         || mime_lower.contains("atom")
         || mime_lower.contains("rdf")
         || mime_essence == "application/xml"
@@ -428,7 +332,7 @@ fn handle_link_element(
         && let Some(cid) = extract_youtube_channel_id(resolved.as_str())
         && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
     {
-        if (has_alternate && (is_server_feed_mime || is_youtube_feed_url(&resolved)))
+        if (has_alternate && (is_feed_mime || is_youtube_feed_url(&resolved)))
             || (!has_canonical && !is_itemprop_url && is_youtube_feed_url(&resolved))
         {
             out.yt_rss_links.push(yt_url);
@@ -440,8 +344,8 @@ fn handle_link_element(
         let url_lower = resolved.as_str().to_ascii_lowercase();
         let title_lower = el.attr("title").unwrap_or("").to_ascii_lowercase();
         if is_youtube_feed_url(&resolved) {
-            out.server_alt_links.push(resolved.clone());
-        } else if is_server_feed_mime
+            out.alt_links.push(resolved);
+        } else if is_feed_mime
             && !mime_lower.contains("oembed")
             && !mime_lower.contains("opensearch")
         {
@@ -450,22 +354,10 @@ fn handle_link_element(
                 || url_lower.contains("comments-rss")
                 || title_lower.contains("comments");
             if is_comments {
-                out.server_comment_alt_links.push(resolved.clone());
+                out.comment_alt_links.push(resolved);
             } else {
-                out.server_alt_links.push(resolved.clone());
+                out.alt_links.push(resolved);
             }
-        }
-    }
-
-    if (has_alternate || has_feed) && FEED_LINK_MIME_TYPES.contains(&mime_essence) {
-        let title_lower = el.attr("title").unwrap_or("").to_ascii_lowercase();
-        let resolved_str = resolved.to_string();
-        let is_comments = resolved_str.to_ascii_lowercase().contains("comments/feed")
-            || title_lower.contains("comments");
-        if is_comments {
-            out.comment_alternates.push(resolved_str);
-        } else {
-            out.primary_alternates.push(resolved_str);
         }
     }
 }
@@ -499,22 +391,11 @@ fn handle_itemprop_meta_attr(key: &str, trimmed: &str, out: &mut DiscoveryTags) 
         {
             out.yt_meta_channel_ids.push(yt_url);
         }
-        if is_valid_youtube_channel_id(trimmed) {
-            if out.meta_itemprop_channel_id.is_none() {
-                out.meta_itemprop_channel_id = Some(trimmed.to_owned());
-            }
-            if out.meta_identifier_or_channel_id.is_none() {
-                out.meta_identifier_or_channel_id = Some(trimmed.to_owned());
-            }
-        }
     } else if key.eq_ignore_ascii_case("identifier") {
         if let Some(cid) = extract_youtube_channel_id(trimmed)
             && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
         {
             out.yt_meta_identifiers.push(yt_url);
-        }
-        if out.meta_identifier_or_channel_id.is_none() && is_valid_youtube_channel_id(trimmed) {
-            out.meta_identifier_or_channel_id = Some(trimmed.to_owned());
         }
     } else if key.eq_ignore_ascii_case("name")
         && out.meta_itemprop_name.is_none()
@@ -538,11 +419,6 @@ fn handle_named_meta_attr(
             && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
         {
             out.yt_og_urls.push(yt_url);
-        }
-        if out.og_url_channel_id.is_none() {
-            out.og_url_channel_id = extract_channel_id_from_path_url(candidate).or_else(|| {
-                extract_youtube_channel_id(candidate).filter(|_| candidate.contains("/channel/"))
-            });
         }
     } else if key.eq_ignore_ascii_case("og:image") {
         if let Some(thumb) = resolve_and_validate_thumbnail_url(trimmed, base) {
@@ -596,9 +472,6 @@ fn handle_anchor_element(el: &DomElement, base: Option<&Url>, out: &mut Discover
         return;
     };
     let resolved_str = resolved.as_str();
-    if is_direct_feed_url(resolved_str) {
-        out.anchor_feeds.push(resolved_str.to_owned());
-    }
     let path = resolved.path().to_ascii_lowercase();
     let trimmed_path = path.trim_end_matches('/');
     let has_rss_ext =
@@ -616,7 +489,7 @@ fn handle_anchor_element(el: &DomElement, base: Option<&Url>, out: &mut Discover
         || path.contains("/feeds/comments/")
         || resolved_str.to_ascii_lowercase().contains("comments-rss");
     if looks_like_feed && !is_comments {
-        out.server_anchor_links.push(resolved);
+        out.anchor_links.push(resolved);
     }
 }
 
@@ -900,24 +773,26 @@ mod tests {
     }
 
     #[test]
-    fn test_build_origin_fallback_feed_urls_enforces_ssrf_and_first_base_href() {
+    fn test_discover_feed_metadata_enforces_ssrf_and_first_base_href() {
+        for blocked in [
+            "http://127.0.0.1:8080/page",
+            "https://user:pass@169.254.169.254/",
+            "https://nas.tail123.ts.net/blog",
+        ] {
+            let base = Url::parse(blocked).unwrap();
+            assert_eq!(
+                discover_feed_metadata("<html></html>", &base).candidates,
+                Vec::<Url>::new()
+            );
+        }
+
+        let public_base = Url::parse("https://blog.example.com/posts/1").unwrap();
         assert_eq!(
-            build_origin_fallback_feed_urls("http://127.0.0.1:8080/page"),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            build_origin_fallback_feed_urls("https://user:pass@169.254.169.254/"),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            build_origin_fallback_feed_urls("https://nas.tail123.ts.net/blog"),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            build_origin_fallback_feed_urls("https://blog.example.com/posts/1")
+            discover_feed_metadata("<html></html>", &public_base)
+                .candidates
                 .first()
-                .map(String::as_str),
-            Some("https://blog.example.com/feed")
+                .map(Url::as_str),
+            Some("https://blog.example.com/feed.xml")
         );
 
         // Per HTML5 only the first `<base href>` sets document base.
@@ -926,9 +801,10 @@ mod tests {
             <base href="https://second.example.com/">
             <link rel="alternate" type="application/atom+xml" href="feed.xml">
         </head></html>"#;
-        let candidates = extract_feed_candidates_from_html(html, "https://origin.example.com/");
+        let origin = Url::parse("https://origin.example.com/").unwrap();
+        let discovered = discover_feed_metadata(html, &origin);
         assert_eq!(
-            candidates.first().map(String::as_str),
+            discovered.candidates.first().map(Url::as_str),
             Some("https://first.example.com/feed.xml")
         );
     }
@@ -954,14 +830,16 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_feed_candidates_from_html_priorities() {
+    fn test_discover_feed_metadata_priorities() {
         let html = r#"<!DOCTYPE html><html><head>
             <link rel="alternate" type="application/rss+xml" title="Comments Feed" href="/comments/feed/">
             <link rel="alternate" type="application/atom+xml" title="Main Feed" href="/atom.xml">
         </head><body>
             <a href="/blog/rss.xml">RSS</a>
         </body></html>"#;
-        let candidates = extract_feed_candidates_from_html(html, "https://blog.example.com/posts/");
+        let base = Url::parse("https://blog.example.com/posts/").unwrap();
+        let candidates: Vec<String> =
+            discover_feed_metadata(html, &base).candidates.into_iter().map(String::from).collect();
         assert_eq!(
             candidates.first().map(String::as_str),
             Some("https://blog.example.com/atom.xml")

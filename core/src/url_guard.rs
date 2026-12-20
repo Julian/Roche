@@ -18,12 +18,12 @@ const TAILSCALE_ULA_PREFIX: [u8; 6] = [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0];
 pub const MAX_SYNC_URL_LEN: usize = 2048;
 
 /// Local-only Android PDF URI scheme that must never cross peer sync boundaries.
-pub const LOCAL_PDF_SCHEME: &str = "localpdf://";
+const LOCAL_PDF_SCHEME: &str = "localpdf://";
 
 /// Returns `true` when `raw` starts with the local-only `localpdf://` URI scheme
 /// (ASCII case-insensitive, leading/trailing whitespace ignored, zero allocation).
 #[must_use]
-pub fn is_local_pdf_url(raw: &str) -> bool {
+fn is_local_pdf_url(raw: &str) -> bool {
     let trimmed = raw.trim();
     trimmed.len() >= LOCAL_PDF_SCHEME.len()
         && trimmed.as_bytes()[..LOCAL_PDF_SCHEME.len()]

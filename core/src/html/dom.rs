@@ -41,11 +41,11 @@ impl DomElement {
     }
 
     #[must_use]
-    pub fn has_attr(&self, name: &str) -> bool {
+    pub(crate) fn has_attr(&self, name: &str) -> bool {
         self.attrs.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
     }
 
-    pub fn remove_attrs(&mut self, names: &[&str]) {
+    pub(crate) fn remove_attrs(&mut self, names: &[&str]) {
         self.attrs.retain(|(k, _)| !names.iter().any(|n| k.eq_ignore_ascii_case(n)));
     }
 
@@ -143,7 +143,7 @@ pub fn parse_html_document(raw_html: &str) -> ParsedHtmlDocument {
 
 /// Parses an HTML5 body fragment (context `<body>`) in a single pass via `html5ever`.
 #[must_use]
-pub fn parse_html_fragment(raw_html: &str) -> Vec<DomNode> {
+pub(crate) fn parse_html_fragment(raw_html: &str) -> Vec<DomNode> {
     let context = QualName::new(None, Namespace::from(HTML_NAMESPACE), LocalName::from("body"));
     let mut doc_children =
         parse_fragment(HtmlDomSink::new(), ParseOpts::default(), context, Vec::new(), false)
@@ -183,7 +183,7 @@ where
 
 /// Returns `true` when decoded text contains at least one non-whitespace Unicode scalar value.
 #[must_use]
-pub fn has_non_ws_text(text: &str) -> bool {
+pub(crate) fn has_non_ws_text(text: &str) -> bool {
     text.chars().any(|c| !c.is_whitespace())
 }
 
@@ -282,7 +282,7 @@ pub(super) fn extract_plain_text(nodes: &[DomNode], skip_tags: &[&str]) -> Strin
 /// Extracts a whitespace-collapsed plain-text excerpt of at most `max_chars` characters directly
 /// from parsed DOM nodes.
 #[must_use]
-pub fn extract_plain_text_excerpt(nodes: &[DomNode], max_chars: usize) -> String {
+pub(crate) fn extract_plain_text_excerpt(nodes: &[DomNode], max_chars: usize) -> String {
     extract_plain_text_excerpt_skipping(nodes, max_chars, &[])
 }
 

@@ -249,7 +249,8 @@ impl RankBoard {
     }
 
     /// Collapses all items into a single tie bucket (no-op if empty).
-    pub fn tie_all(&mut self) {
+    #[cfg(test)]
+    fn tie_all(&mut self) {
         let flat = self.flat_ids();
         self.buckets = if flat.is_empty() { Vec::new() } else { vec![flat] };
     }

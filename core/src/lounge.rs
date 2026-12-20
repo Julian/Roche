@@ -6,17 +6,17 @@ use crate::media_urls::is_valid_youtube_video_id;
 
 pub const LOUNGE_BASE_URL: &str = "https://www.youtube.com/api/lounge";
 pub const LOUNGE_ORIGIN: &str = "https://www.youtube.com";
-pub const DEFAULT_TV_NAME: &str = "Linked TV";
-pub const DEFAULT_TOKEN_TTL_MS: i64 = 12 * 60 * 60 * 1_000;
-pub const MAX_TV_NAME_CHARS: usize = 120;
+const DEFAULT_TV_NAME: &str = "Linked TV";
+const DEFAULT_TOKEN_TTL_MS: i64 = 12 * 60 * 60 * 1_000;
+const MAX_TV_NAME_CHARS: usize = 120;
 pub const MAX_LOUNGE_FIELD_LEN: usize = 2048;
 pub const MAX_PLAYBACK_SECONDS: f64 = 1_000_000.0;
-pub const MIN_PAIRING_CODE_DIGITS: usize = 9;
-pub const MAX_PAIRING_CODE_DIGITS: usize = 16;
-pub const MIN_RESUME_PROGRESS: f64 = 0.01;
-pub const MAX_RESUME_PROGRESS: f64 = 0.98;
-pub const MIN_VOLUME: u8 = 0;
-pub const MAX_VOLUME: u8 = 100;
+const MIN_PAIRING_CODE_DIGITS: usize = 9;
+const MAX_PAIRING_CODE_DIGITS: usize = 16;
+const MIN_RESUME_PROGRESS: f64 = 0.01;
+const MAX_RESUME_PROGRESS: f64 = 0.98;
+const MIN_VOLUME: u8 = 0;
+const MAX_VOLUME: u8 = 100;
 
 /// Structured parse failure reasons for `YouTube` Lounge pairing and availability responses.
 ///
@@ -186,7 +186,7 @@ pub fn compute_resume_start_seconds(read_progress: f64, duration_seconds: Option
 ///
 /// Rejects empty strings, ASCII control bytes, and values exceeding [`MAX_LOUNGE_FIELD_LEN`].
 #[must_use]
-pub fn validate_lounge_field(raw: &str) -> Option<String> {
+fn validate_lounge_field(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_LOUNGE_FIELD_LEN

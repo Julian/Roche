@@ -86,13 +86,13 @@ pub fn build_youtube_browse_post_body(
 
 /// Extracts the first valid `INNERTUBE_API_KEY` string from `YouTube` HTML.
 #[must_use]
-pub fn extract_innertube_api_key(html: &str) -> Option<String> {
+fn extract_innertube_api_key(html: &str) -> Option<String> {
     extract_validated_json_string_for_key(html, "INNERTUBE_API_KEY", is_valid_youtube_api_key)
 }
 
 /// Extracts the first valid `INNERTUBE_CLIENT_VERSION` string from `YouTube` HTML.
 #[must_use]
-pub fn extract_innertube_client_version(html: &str) -> Option<String> {
+fn extract_innertube_client_version(html: &str) -> Option<String> {
     extract_validated_json_string_for_key(
         html,
         "INNERTUBE_CLIENT_VERSION",
@@ -101,8 +101,9 @@ pub fn extract_innertube_client_version(html: &str) -> Option<String> {
 }
 
 /// Extracts the raw balanced `ytInitialData` JSON object string from `YouTube` browse HTML.
+#[cfg(test)]
 #[must_use]
-pub fn extract_yt_initial_data_json(html: &str) -> Option<String> {
+fn extract_yt_initial_data_json(html: &str) -> Option<String> {
     let mut budget = html.len().saturating_mul(2).max(65_536);
     for value_start in find_yt_initial_data_slices(html) {
         if budget == 0 {
@@ -222,7 +223,7 @@ fn parse_clock_duration_secs(raw: &str) -> Option<i64> {
 /// Handles formats such as `"2 weeks ago"`, `"2w ago"`, `"3 months ago"`, `"1 year ago"`,
 /// `"Streamed 4 days ago"`, and `"Premiered 3 hours ago"` (truncated to whole seconds).
 #[must_use]
-pub fn parse_relative_published_at(raw: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+fn parse_relative_published_at(raw: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let base = now.trunc_subsecs(0);
     for segment in raw.split(['•', '·']) {
         if let Some(delta_secs) = parse_relative_segment_secs(segment)

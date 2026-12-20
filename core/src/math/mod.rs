@@ -10,8 +10,9 @@ pub use inline_text::{
     normalize_plain_text, normalize_title_text, render_inline_math_html,
     render_inline_math_styled_runs, should_heal_unnormalized_title, strip_inline_math_delimiters,
 };
-pub use latex::render_latex_expr_styled_runs;
-pub use mathml::{render_latex_expr_to_mathml, render_mathml_styled_runs};
+pub(crate) use latex::render_latex_expr_styled_runs;
+pub use mathml::render_latex_expr_to_mathml;
+pub(crate) use mathml::render_mathml_styled_runs;
 
 const MAX_INLINE_MATH_LEN: usize = 240;
 const MAX_DISPLAY_MATH_LEN: usize = 2048;

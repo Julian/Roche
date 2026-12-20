@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
-roche-core = { version = "0.1.0", path = "../core", features = ["sqlx", "tracing"] }
+roche-core = { version = "0.1.0", path = "../core", features = ["sqlx"] }
 
 # HTTP framework
 axum = { version = "0.8", features = ["macros"] }
@@ -92,7 +92,7 @@ zstd = { version = "0.14", default-features = false }
 mime_guess = { version = "2", default-features = false }
 
 [dev-dependencies]
-roche-core = { version = "0.1.0", path = "../core", features = ["sqlx", "tracing", "ts"] }
+roche-core = { version = "0.1.0", path = "../core", features = ["sqlx", "ts"] }
 tower = { version = "0.5", features = ["util"] }
 ts-rs = { version = "12", features = ["chrono-impl", "no-serde-warnings", "serde-json-impl", "url-impl"] }
 

@@ -395,7 +395,7 @@ pub fn merge_discussions_into_metadata_json(
 /// CRDT union-merge of raw JSON `"discussions"` arrays by canonicalized `url`, preserving existing
 /// order and enriching blank `source`/`external_id`/`label` fields from incoming items.
 #[must_use]
-pub fn merge_discussions_json_arrays(
+pub(crate) fn merge_discussions_json_arrays(
     existing: &[serde_json::Value],
     incoming: &[serde_json::Value],
 ) -> Vec<serde_json::Value> {
@@ -436,17 +436,6 @@ pub fn merge_discussions_json_arrays(
             }
         },
     )
-}
-
-/// Serialized JSON-array wrapper over [`merge_discussions_json_arrays`] for FFI callers.
-#[must_use]
-pub fn merge_discussions_json_array_strings(existing_json: &str, incoming_json: &str) -> String {
-    let existing =
-        serde_json::from_str::<Vec<serde_json::Value>>(existing_json).unwrap_or_default();
-    let incoming =
-        serde_json::from_str::<Vec<serde_json::Value>>(incoming_json).unwrap_or_default();
-    let merged = merge_discussions_json_arrays(&existing, &incoming);
-    serde_json::Value::Array(merged).to_string()
 }
 
 #[cfg(test)]

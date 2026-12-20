@@ -179,25 +179,6 @@ pub fn parse_youtube_watch_metadata(raw_html: &str, base_url: &Url) -> YouTubeWa
     YouTubeWatchMetadata { title, author, description, thumbnail_url, duration_secs }
 }
 
-/// Extracts a `YouTube` channel display title from a fetched watch or channel HTML page.
-///
-/// Returns `None` if no valid `UC...` channel ID can be verified on the page (e.g. consent wall).
-#[must_use]
-pub fn extract_youtube_html_channel_title(raw_html: &str, page_url: &str) -> Option<String> {
-    let parsed_page = Url::parse(page_url.trim()).ok()?;
-    let is_video_page = extract_youtube_video_id(&parsed_page).is_some();
-    let tags = collect_discovery_tags(raw_html, Some(&parsed_page));
-    extract_youtube_channel_id_from_tags(raw_html, is_video_page, &tags)?;
-
-    if is_video_page {
-        return extract_youtube_channel_title_from_tags(raw_html, true, &tags);
-    }
-    if is_youtube_non_video_or_playlist_page(&parsed_page) {
-        return extract_youtube_channel_title_from_tags(raw_html, false, &tags);
-    }
-    None
-}
-
 /// Extracts a `YouTube` channel avatar URL (`og:image`, HTTPS, public host) from a channel page.
 #[must_use]
 pub fn extract_youtube_html_channel_avatar(raw_html: &str, page_url: &str) -> Option<String> {
@@ -245,29 +226,6 @@ pub fn extract_json_duration_fallbacks(
         .map(|ms| ms / 1_000)
         .and_then(|secs| i64::try_from(secs).ok())
         .filter(|&secs| secs > 0)
-}
-
-pub(super) fn extract_youtube_channel_id_from_tags(
-    raw_html: &str,
-    is_video_page: bool,
-    tags: &DiscoveryTags,
-) -> Option<String> {
-    if is_video_page {
-        return tags
-            .meta_itemprop_channel_id
-            .clone()
-            .or_else(|| tags.rss_alternate_channel_id.clone())
-            .or_else(|| extract_json_channel_id_field(raw_html, "channelId"))
-            .or_else(|| extract_json_channel_id_field(raw_html, "externalChannelId"));
-    }
-
-    tags.rss_alternate_channel_id
-        .clone()
-        .or_else(|| tags.canonical_channel_id.clone())
-        .or_else(|| tags.meta_identifier_or_channel_id.clone())
-        .or_else(|| tags.og_url_channel_id.clone())
-        .or_else(|| extract_json_channel_id_field(raw_html, "externalId"))
-        .or_else(|| extract_json_channel_id_field(raw_html, "browseId"))
 }
 
 pub(super) fn extract_youtube_channel_title_from_tags(
@@ -361,36 +319,6 @@ fn extract_youtube_json_feed_candidates(raw_html: &str, is_video_page: bool) -> 
     }
 
     cids.into_iter().filter_map(|cid| youtube_feed_url_for_channel_id(&cid).ok()).collect()
-}
-
-pub(super) fn extract_channel_id_from_path_url(raw: &str) -> Option<String> {
-    let parsed = Url::parse(raw.trim()).ok()?;
-    if !is_youtube_host(parsed.host_str()) {
-        return None;
-    }
-    let mut segments = parsed.path_segments()?;
-    let first = segments.next()?;
-    if !first.eq_ignore_ascii_case("channel") {
-        return None;
-    }
-    let second = segments.next()?.trim();
-    is_valid_youtube_channel_id(second).then(|| second.to_owned())
-}
-
-pub(super) fn extract_feed_channel_id_from_href(href: &str) -> Option<String> {
-    let parsed = Url::parse(href.trim()).ok()?;
-    if !is_youtube_host(parsed.host_str()) {
-        return None;
-    }
-    let path = parsed.path();
-    if !path.eq_ignore_ascii_case("/feeds/videos.xml") {
-        return None;
-    }
-    parsed
-        .query_pairs()
-        .find(|(k, _)| k == "channel_id")
-        .map(|(_, v)| v.trim().to_owned())
-        .filter(|id| is_valid_youtube_channel_id(id))
 }
 
 #[derive(Default)]
@@ -720,13 +648,7 @@ fn extract_json_object_title_field(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-
-    fn extract_youtube_html_channel_id(raw_html: &str, page_url: &str) -> Option<String> {
-        let parsed_page = Url::parse(page_url.trim()).ok();
-        let is_video_page = parsed_page.as_ref().and_then(extract_youtube_video_id).is_some();
-        let tags = collect_discovery_tags(raw_html, parsed_page.as_ref());
-        extract_youtube_channel_id_from_tags(raw_html, is_video_page, &tags)
-    }
+    use crate::feeds::discover_feed_metadata;
 
     #[test]
     fn test_parse_iso8601_duration_secs() {
@@ -762,11 +684,9 @@ mod tests {
             <script>var ytInitialData = {"metadata":{"channelMetadataRenderer":{"title":"3Blue1Brown"}}};</script>
         </body></html>"#;
         let url = "https://www.youtube.com/@3blue1brown";
-        assert_eq!(
-            extract_youtube_html_channel_id(html, url).as_deref(),
-            Some("UCX6OQ3DkcsbYNE6H8uQQuVA")
-        );
-        assert_eq!(extract_youtube_html_channel_title(html, url).as_deref(), Some("3Blue1Brown"));
+        let meta = discover_feed_metadata(html, &Url::parse(url).unwrap());
+        assert_eq!(meta.youtube_channel_id.as_deref(), Some("UCX6OQ3DkcsbYNE6H8uQQuVA"));
+        assert_eq!(meta.youtube_channel_title.as_deref(), Some("3Blue1Brown"));
         assert_eq!(
             extract_youtube_html_channel_avatar(html, url).as_deref(),
             Some("https://yt3.googleusercontent.com/avatar=s900")
@@ -796,16 +716,11 @@ mod tests {
         </head><body>
             <span itemprop="author"><link itemprop="name" content="3Blue1Brown"></span>
         </body></html>"#;
-        let watch_url = "https://www.youtube.com/watch?v=aircAruvnKk";
+        let watch_url = Url::parse("https://www.youtube.com/watch?v=aircAruvnKk").unwrap();
         assert_eq!(extract_youtube_video_duration_secs(watch_html), Some(1_002));
-        assert_eq!(
-            extract_youtube_html_channel_id(watch_html, watch_url).as_deref(),
-            Some("UCYO_jab_esuFRV4b17AJtAw")
-        );
-        assert_eq!(
-            extract_youtube_html_channel_title(watch_html, watch_url).as_deref(),
-            Some("3Blue1Brown")
-        );
+        let watch_meta = discover_feed_metadata(watch_html, &watch_url);
+        assert_eq!(watch_meta.youtube_channel_id.as_deref(), Some("UCYO_jab_esuFRV4b17AJtAw"));
+        assert_eq!(watch_meta.youtube_channel_title.as_deref(), Some("3Blue1Brown"));
     }
 
     #[test]
