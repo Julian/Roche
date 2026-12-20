@@ -59,7 +59,7 @@ class GeneratorOverviewAndSyncFixesTest {
     fun `generator overview produces distinct poolCompletedCount, poolRemainingCount, and entryCount`() =
         runTest {
             val db = openDb()
-            val catalog = CatalogStore(dao = db.dao(), writeLock = db.writeLock)
+            val catalog = CatalogStore(db)
             catalog.ensureSystemSeeded()
             seedDistinctGeneratorFixture(db)
 
@@ -81,7 +81,7 @@ class GeneratorOverviewAndSyncFixesTest {
     fun `generator overview handles paused, empty, completed, and consumed-plus-abandoned pools`() =
         runTest {
             val db = openDb()
-            val catalog = CatalogStore(dao = db.dao(), writeLock = db.writeLock)
+            val catalog = CatalogStore(db)
             catalog.ensureSystemSeeded()
             seedEdgeCaseGenerators(db)
 
@@ -106,7 +106,7 @@ class GeneratorOverviewAndSyncFixesTest {
     fun `abandoned album with consumed child song stays excluded until explicitly re-engaged`() =
         runTest {
             val db = openDb()
-            val catalog = CatalogStore(dao = db.dao(), writeLock = db.writeLock)
+            val catalog = CatalogStore(db)
             catalog.ensureSystemSeeded()
             db.inWriteTx {
                 val dao = db.dao()

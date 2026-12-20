@@ -20,11 +20,11 @@ import com.grayvines.roche.data.local.restoreAudioQueueItemInTx
  */
 class AudioQueueStore
 internal constructor(
-    private val database: RocheDatabase,
     private val catalog: CatalogStore,
     private val localPeerIdProvider: suspend () -> String,
     private val mutationNotifier: LocalMutationNotifier,
 ) {
+    private val database: RocheDatabase = catalog.database
     private val dao = database.dao()
 
     suspend fun getQueueEntryIds(): List<String> = database.collectionDao().getAudioQueueEntryIds()
@@ -33,92 +33,63 @@ internal constructor(
         entryId: String,
         placement: AudioQueuePlacement = AudioQueuePlacement.END,
         activeEntryId: String? = null,
-    ): List<String> {
-        catalog.ensureSystemSeeded()
-        val nodeId = localPeerIdProvider()
-        val result = database.inWriteTx {
-            dao.enqueueAudioEntryInTx(
-                entryId = entryId,
-                placement = placement,
-                activeEntryId = activeEntryId,
-                nodeId = nodeId,
-            )
-        }
-        if (result.changed) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return result.queueEntryIds
-    }
+    ): List<String> =
+        mutateQueue({ it.changed }) { nodeId ->
+                dao.enqueueAudioEntryInTx(
+                    entryId = entryId,
+                    placement = placement,
+                    activeEntryId = activeEntryId,
+                    nodeId = nodeId,
+                )
+            }
+            .queueEntryIds
 
-    suspend fun reorder(orderedEntryIds: List<String>): List<String> {
-        catalog.ensureSystemSeeded()
-        val nodeId = localPeerIdProvider()
-        val result = database.inWriteTx {
-            dao.reorderAudioQueueInTx(orderedEntryIds, nodeId = nodeId)
-        }
-        if (result.changed) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return result.queueEntryIds
-    }
+    suspend fun reorder(orderedEntryIds: List<String>): List<String> =
+        mutateQueue({ it.changed }) { nodeId ->
+                dao.reorderAudioQueueInTx(orderedEntryIds, nodeId = nodeId)
+            }
+            .queueEntryIds
 
-    suspend fun remove(entryId: String): Pair<Int, List<String>> {
+    suspend fun remove(entryId: String): Pair<Int, List<String>> =
+        mutateQueue({ it.first >= 0 }) { nodeId ->
+            dao.removeAudioQueueEntryInTx(entryId, nodeId = nodeId)
+        }
+
+    suspend fun moveToEnd(entryId: String): List<String> =
+        mutateQueue({ it.changed }) { nodeId ->
+                dao.moveAudioQueueEntryToEndInTx(entryId, nodeId = nodeId)
+            }
+            .queueEntryIds
+
+    suspend fun clear(): List<String> =
+        mutateQueue(List<String>::isNotEmpty) { nodeId -> dao.clearAudioQueueInTx(nodeId = nodeId) }
+
+    suspend fun restoreQueue(orderedEntryIds: List<String>): List<String> =
+        mutateQueue({ it.changed }) { nodeId ->
+                dao.restoreAudioQueueInTx(orderedEntryIds, nodeId = nodeId)
+            }
+            .queueEntryIds
+
+    suspend fun restoreItemAtIndex(entryId: String, previousIndex: Int): List<String> =
+        mutateQueue({ it.changed }) { nodeId ->
+                dao.restoreAudioQueueItemInTx(
+                    entryId = entryId,
+                    previousIndex = previousIndex,
+                    nodeId = nodeId,
+                )
+            }
+            .queueEntryIds
+
+    private suspend inline fun <T> mutateQueue(
+        didChange: (T) -> Boolean,
+        crossinline block: suspend (nodeId: String) -> T,
+    ): T {
         catalog.ensureSystemSeeded()
         val nodeId = localPeerIdProvider()
-        val result = database.inWriteTx { dao.removeAudioQueueEntryInTx(entryId, nodeId = nodeId) }
-        if (result.first >= 0) {
+        val result = database.inWriteTx { block(nodeId) }
+        if (didChange(result)) {
             mutationNotifier.notifyLocalMutation()
         }
         return result
-    }
-
-    suspend fun moveToEnd(entryId: String): List<String> {
-        catalog.ensureSystemSeeded()
-        val nodeId = localPeerIdProvider()
-        val result = database.inWriteTx {
-            dao.moveAudioQueueEntryToEndInTx(entryId, nodeId = nodeId)
-        }
-        if (result.changed) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return result.queueEntryIds
-    }
-
-    suspend fun clear(): List<String> {
-        catalog.ensureSystemSeeded()
-        val nodeId = localPeerIdProvider()
-        val removedIds = database.inWriteTx { dao.clearAudioQueueInTx(nodeId = nodeId) }
-        if (removedIds.isNotEmpty()) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return removedIds
-    }
-
-    suspend fun restoreQueue(orderedEntryIds: List<String>): List<String> {
-        catalog.ensureSystemSeeded()
-        val nodeId = localPeerIdProvider()
-        val result = database.inWriteTx {
-            dao.restoreAudioQueueInTx(orderedEntryIds, nodeId = nodeId)
-        }
-        if (result.changed) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return result.queueEntryIds
-    }
-
-    suspend fun restoreItemAtIndex(entryId: String, previousIndex: Int): List<String> {
-        catalog.ensureSystemSeeded()
-        val nodeId = localPeerIdProvider()
-        val result = database.inWriteTx {
-            dao.restoreAudioQueueItemInTx(
-                entryId = entryId,
-                previousIndex = previousIndex,
-                nodeId = nodeId,
-            )
-        }
-        if (result.changed) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return result.queueEntryIds
     }
 }

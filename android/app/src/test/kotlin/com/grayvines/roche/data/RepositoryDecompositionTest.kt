@@ -62,8 +62,7 @@ class RepositoryDecompositionTest {
             val probe = MutationLockProbe(env.database.writeLock)
             val catalog =
                 CatalogStore(
-                    dao = env.database.dao(),
-                    writeLock = env.database.writeLock,
+                    database = env.database,
                     mutationNotifier = probe.notifier,
                 )
 
@@ -174,53 +173,25 @@ class RepositoryDecompositionTest {
     }
 
     @Test
-    fun `focused repositories reject mismatched CatalogStore writeLock`() {
-        val mismatchedCatalog = CatalogStore(dao = env.database.dao(), writeLock = DbWriteLock())
+    fun `catalog store owns database writeLock and BoardRepository rejects cross-database catalog`() {
+        val ownCatalog = CatalogStore(env.database)
+        assertSame(env.database.writeLock, ownCatalog.writeLock)
         val transport = { _: HttpRequest -> HttpResponse(statusCode = 200, body = "{}") }
         val fetcher = PublicWebFetcher(transport)
-        val offlineCache =
-            OfflineCacheManager(
-                dao = env.database.dao(),
-                serverApi = tailnetServerApi(transport),
-                publicWebFetcher = fetcher,
-                settings = env.settings,
-                writeLock = env.database.writeLock,
-            )
         val syncManager = env.repository.sync
-        assertThrows(IllegalArgumentException::class.java) {
-            WorkspaceSnapshotStream(env.database, mismatchedCatalog, syncManager)
-        }
-        assertThrows(IllegalArgumentException::class.java) {
-            InboxRepository(
-                database = env.database,
-                catalog = mismatchedCatalog,
-                offlineCacheManager = offlineCache,
-                localPeerIdProvider = { "peer" },
-                mutationNotifier = LocalMutationNotifier.NO_OP,
-                latestSnapshotProvider = { null },
-            )
-        }
-        assertThrows(IllegalArgumentException::class.java) {
-            FeedRepository(
-                database = env.database,
-                serverApi = tailnetServerApi(transport),
-                publicWebFetcher = fetcher,
-                settings = env.settings,
-                catalog = mismatchedCatalog,
-                offlineCacheManager = offlineCache,
-                syncManager = syncManager,
-            )
-        }
-        assertThrows(IllegalArgumentException::class.java) {
-            BoardRepository(
-                database = env.database,
-                publicWebFetcher = fetcher,
-                settings = env.settings,
-                catalog = mismatchedCatalog,
-                boardAdapterRegistry = BoardAdapterRegistry.default(fetcher),
-                syncManager = syncManager,
-                feedRepository = env.repository.feeds,
-            )
+        ManagedTestDatabase().use { other ->
+            val otherCatalog = CatalogStore(other.database)
+            assertThrows(IllegalArgumentException::class.java) {
+                BoardRepository(
+                    database = env.database,
+                    publicWebFetcher = fetcher,
+                    settings = env.settings,
+                    catalog = otherCatalog,
+                    boardAdapterRegistry = BoardAdapterRegistry.default(fetcher),
+                    syncManager = syncManager,
+                    feedRepository = env.repository.feeds,
+                )
+            }
         }
     }
 
@@ -295,12 +266,7 @@ private fun buildTestInboxRepository(
     env: TestRocheEnv,
     notifier: LocalMutationNotifier,
 ): InboxRepository {
-    val catalog =
-        CatalogStore(
-            dao = env.database.dao(),
-            writeLock = env.database.writeLock,
-            mutationNotifier = notifier,
-        )
+    val catalog = CatalogStore(database = env.database, mutationNotifier = notifier)
     val transport = { _: HttpRequest -> HttpResponse(statusCode = 200, body = "{}") }
     val offlineCache =
         OfflineCacheManager(
@@ -311,7 +277,6 @@ private fun buildTestInboxRepository(
             writeLock = env.database.writeLock,
         )
     return InboxRepository(
-        database = env.database,
         catalog = catalog,
         offlineCacheManager = offlineCache,
         localPeerIdProvider = { "peer-test" },
@@ -335,12 +300,7 @@ private fun buildTestBoardRepository(
             settings = env.settings,
             writeLock = env.database.writeLock,
         )
-    val catalog =
-        CatalogStore(
-            dao = env.database.dao(),
-            writeLock = env.database.writeLock,
-            mutationNotifier = notifier,
-        )
+    val catalog = CatalogStore(database = env.database, mutationNotifier = notifier)
     val syncManager =
         SyncManager(
             database = env.database,
@@ -354,7 +314,6 @@ private fun buildTestBoardRepository(
         )
     val feeds =
         FeedRepository(
-            database = env.database,
             serverApi = tailnetServerApi(transport),
             publicWebFetcher = fetcher,
             settings = env.settings,

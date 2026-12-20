@@ -28,6 +28,7 @@ import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.deleteEntryCascade
 import com.grayvines.roche.data.local.deleteMemberWithTombstoneInTx
@@ -48,15 +49,20 @@ import kotlinx.coroutines.sync.withLock
 
 class CatalogStore
 internal constructor(
-    private val dao: RocheDao,
-    override val writeLock: DbWriteLock,
+    internal val database: RocheDatabase,
     private val seeder: CatalogSeeder,
+    private val dao: RocheDao = database.dao(),
     private val mutationNotifier: LocalMutationNotifier = LocalMutationNotifier.NO_OP,
     private val localPeerIdProvider: suspend () -> String = { DEFAULT_LOCAL_HLC_NODE },
 ) : CatalogSyncPort {
-    private val mutationMutex: DbWriteLock = writeLock
+    override val writeLock: DbWriteLock
+        get() = database.writeLock
+
+    private val mutationMutex: DbWriteLock
+        get() = database.writeLock
+
     private val snapshotCacheMutex = Mutex()
-    internal val epScoreCache = EpScoreCache(writeLock = writeLock)
+    internal val epScoreCache = EpScoreCache(writeLock = database.writeLock)
     private var cachedState: CachedCatalogState? = null
 
     internal val epCacheStats: EpScoreCacheStats
@@ -75,21 +81,21 @@ internal constructor(
         private set
 
     constructor(
-        dao: RocheDao,
-        writeLock: DbWriteLock,
+        database: RocheDatabase,
+        dao: RocheDao = database.dao(),
         random: Random = Random.Default,
         mutationNotifier: LocalMutationNotifier = LocalMutationNotifier.NO_OP,
         localPeerIdProvider: suspend () -> String = { DEFAULT_LOCAL_HLC_NODE },
     ) : this(
-        dao = dao,
-        writeLock = writeLock,
+        database = database,
         seeder =
             CatalogSeeder(
                 dao = dao,
-                writeLock = writeLock,
+                writeLock = database.writeLock,
                 localPeerIdProvider = { localPeerIdProvider().ifBlank { DEFAULT_LOCAL_HLC_NODE } },
                 random = random,
             ),
+        dao = dao,
         mutationNotifier = mutationNotifier,
         localPeerIdProvider = localPeerIdProvider,
     )

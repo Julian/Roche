@@ -167,7 +167,7 @@ class BoardAttributionAndQueueSortTest {
         runTest {
             ManagedTestDatabase().use { managed ->
                 val dao = managed.database.dao()
-                val catalog = CatalogStore(dao = dao, writeLock = managed.database.writeLock)
+                val catalog = CatalogStore(managed.database)
                 catalog.ensureSystemSeeded()
                 seedTwoWantArticles(managed)
                 // Prefer Alpha over Zebra in EP priority so priority order differs from addedAt

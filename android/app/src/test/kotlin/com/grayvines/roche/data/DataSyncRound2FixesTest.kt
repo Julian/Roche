@@ -216,11 +216,7 @@ class DataSyncRound2FixesTest {
         runTest {
             val dao = database.dao()
             val catalog =
-                CatalogStore(
-                    dao = dao,
-                    writeLock = database.writeLock,
-                    localPeerIdProvider = { "android-peer-1" },
-                )
+                CatalogStore(database = database, localPeerIdProvider = { "android-peer-1" })
             catalog.ensureSystemSeeded()
             val nowIso = "2026-11-18T12:00:00Z"
             val baseMs = System.currentTimeMillis() - 60_000L
@@ -340,11 +336,7 @@ class DataSyncRound2FixesTest {
         runTest {
             val dao = database.dao()
             val catalog =
-                CatalogStore(
-                    dao = dao,
-                    writeLock = database.writeLock,
-                    localPeerIdProvider = { "android-peer-1" },
-                )
+                CatalogStore(database = database, localPeerIdProvider = { "android-peer-1" })
             catalog.ensureSystemSeeded()
             val nowIso = "2026-11-18T12:00:00Z"
             val baseMs = System.currentTimeMillis() - 60_000L
@@ -518,7 +510,7 @@ class DataSyncRound2FixesTest {
     fun `PeerSyncCoordinator quarantines 1-entry 413 poison pill and drains remaining entries`() =
         runTest {
             val dao = database.dao()
-            val catalog = CatalogStore(dao = dao, writeLock = database.writeLock)
+            val catalog = CatalogStore(database)
             catalog.ensureSystemSeeded()
             val listId = catalog.createCustomList("Poison Pill List")
             val nowIso = "2026-11-18T12:00:00Z"
@@ -757,12 +749,7 @@ class DataSyncRound2FixesTest {
     @Test
     fun `exhausted enabled generator does not bump HLC or mark dirty on sync`() = runTest {
         val dao = database.dao()
-        val catalog =
-            CatalogStore(
-                dao = dao,
-                writeLock = database.writeLock,
-                localPeerIdProvider = { "android-peer-1" },
-            )
+        val catalog = CatalogStore(database = database, localPeerIdProvider = { "android-peer-1" })
         catalog.ensureSystemSeeded()
         val listId = catalog.createCustomList("Empty Pool")
         val initialHlc =
@@ -1473,11 +1460,7 @@ class DataSyncRound2FixesTest {
         runTest {
             val dao = database.dao()
             val catalog =
-                CatalogStore(
-                    dao = dao,
-                    writeLock = database.writeLock,
-                    localPeerIdProvider = { "android-peer-1" },
-                )
+                CatalogStore(database = database, localPeerIdProvider = { "android-peer-1" })
             catalog.ensureSystemSeeded()
             val nowMs = System.currentTimeMillis()
             val nowIso = formatUtcMillisIso(java.time.Instant.ofEpochMilli(nowMs))

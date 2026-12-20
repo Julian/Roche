@@ -53,7 +53,7 @@ class LargeListStatusAndEdgeCasesTest {
     fun `consumed track plus consumed album, merged track, and abandoned status obey SQL rules`() =
         runTest {
             val db = openDb()
-            val catalog = CatalogStore(dao = db.dao(), writeLock = db.writeLock)
+            val catalog = CatalogStore(db)
             catalog.ensureSystemSeeded()
             seedEdgeAlbumFixture(db)
 
@@ -81,7 +81,7 @@ class LargeListStatusAndEdgeCasesTest {
     fun `large consumed dynamic list and large manual list obey status filter semantics`() =
         runTest {
             val db = openDb()
-            val catalog = CatalogStore(dao = db.dao(), writeLock = db.writeLock)
+            val catalog = CatalogStore(db)
             catalog.ensureSystemSeeded()
             seedLargeCollectionsFixture(db)
 
@@ -128,7 +128,7 @@ class LargeListStatusAndEdgeCasesTest {
                 )
             )
         }
-        val catalog = CatalogStore(dao = dao, writeLock = db.writeLock)
+        val catalog = CatalogStore(db)
         catalog.ensureSystemSeeded()
         val migrated = dao.getAllCollectionSpecs().firstOrNull { it.collectionId == albumsId }
         assertEquals("""{"kind":"album"}""", migrated?.ruleJson)

@@ -57,7 +57,7 @@ class BoardAndQueueEdgeCasesTest {
             assertTrue(LARGE_WANT_COUNT > SMALL_COLLECTION_IN_MEMORY_LIMIT)
             ManagedTestDatabase().use { managed ->
                 val dao = managed.database.dao()
-                val catalog = CatalogStore(dao = dao, writeLock = managed.database.writeLock)
+                val catalog = CatalogStore(managed.database)
                 catalog.ensureSystemSeeded()
                 val baseTime = Instant.parse("2026-01-01T00:00:00Z")
                 val entries = ArrayList<EntryEntity>(LARGE_WANT_COUNT)

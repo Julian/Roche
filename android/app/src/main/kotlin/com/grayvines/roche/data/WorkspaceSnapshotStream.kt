@@ -1,7 +1,6 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.local.RocheDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -16,19 +15,12 @@ import kotlinx.coroutines.flow.onStart
 
 class WorkspaceSnapshotStream
 internal constructor(
-    database: RocheDatabase,
     private val catalog: CatalogStore,
     private val syncManager: SyncManager,
     private val beforeSnapshotLoad: (suspend () -> Unit)? = null,
 ) {
-    private val dao = database.dao()
+    private val dao = catalog.database.dao()
     private val entryCache = InboxEntryCache()
-
-    init {
-        require(catalog.writeLock === database.writeLock) {
-            "CatalogStore must share database.writeLock"
-        }
-    }
 
     internal val unifiedSnapshotLoader =
         UnifiedSnapshotLoader(dao = dao, catalog = catalog, entryCache = entryCache)

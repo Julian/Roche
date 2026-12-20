@@ -155,7 +155,6 @@ internal constructor(
         val backgroundScope: CoroutineScope?,
         val albumStreamingResolver: AlbumStreamingResolver?,
         val thumbnailDiskCache: ThumbnailDiskCache,
-        val catalogStore: CatalogStore?,
         val publicWebFetcher: PublicWebFetcher,
         val maxOfflineCacheBytes: Long,
         val clockMs: () -> Long,
@@ -174,8 +173,7 @@ internal constructor(
     companion object {
         /**
          * Single acyclic repository graph factory shared by [com.grayvines.roche.AppGraph] and
-         * tests. When a custom [catalogStore] is supplied, it must share [database]'s `writeLock`
-         * and retains its own `mutationNotifier`.
+         * tests. Every store and repository in the graph derives its `writeLock` from [database].
          */
         internal fun create(
             database: RocheDatabase,
@@ -186,7 +184,6 @@ internal constructor(
             backgroundScope: CoroutineScope? = null,
             albumStreamingResolver: AlbumStreamingResolver? = null,
             thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache(cacheDir),
-            catalogStore: CatalogStore? = null,
             publicWebFetcher: PublicWebFetcher = PublicWebFetcher(),
             maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
             clockMs: () -> Long = System::currentTimeMillis,
@@ -197,9 +194,6 @@ internal constructor(
                 ),
             beforeSnapshotLoad: (suspend () -> Unit)? = null,
         ): RocheRepository {
-            require(catalogStore == null || catalogStore.writeLock === database.writeLock) {
-                "CatalogStore must share database.writeLock"
-            }
             val inputs =
                 GraphInputs(
                     database = database,
@@ -210,7 +204,6 @@ internal constructor(
                     backgroundScope = backgroundScope,
                     albumStreamingResolver = albumStreamingResolver,
                     thumbnailDiskCache = thumbnailDiskCache,
-                    catalogStore = catalogStore,
                     publicWebFetcher = publicWebFetcher,
                     maxOfflineCacheBytes = maxOfflineCacheBytes,
                     clockMs = clockMs,
@@ -248,34 +241,30 @@ internal constructor(
                     publicWebFetcher = inputs.publicWebFetcher,
                     boardAdapterRegistry = boardRegistry,
                     offlineCacheManager = offlineCache,
-                    catalogSync = inputs.catalogStore ?: seeder,
+                    catalogSync = seeder,
                     backgroundScope = inputs.backgroundScope,
                     clockMs = inputs.clockMs,
                     serverConnectivity = inputs.serverConnectivity,
                 )
             val catalog =
-                inputs.catalogStore
-                    ?: CatalogStore(
-                        dao = db.dao(),
-                        writeLock = db.writeLock,
-                        seeder = seeder,
-                        mutationNotifier = sync,
-                        localPeerIdProvider = inputs.localPeerIdProvider,
-                    )
+                CatalogStore(
+                    database = db,
+                    seeder = seeder,
+                    mutationNotifier = sync,
+                    localPeerIdProvider = inputs.localPeerIdProvider,
+                )
             return CoreGraph(offlineCache, boardRegistry, sync, catalog)
         }
 
         private fun assembleRepositories(inputs: GraphInputs, core: CoreGraph): RocheRepository {
             val snapshotStream =
                 WorkspaceSnapshotStream(
-                    database = inputs.database,
                     catalog = core.catalog,
                     syncManager = core.sync,
                     beforeSnapshotLoad = inputs.beforeSnapshotLoad,
                 )
             val inbox =
                 InboxRepository(
-                    database = inputs.database,
                     catalog = core.catalog,
                     offlineCacheManager = core.offlineCache,
                     localPeerIdProvider = inputs.localPeerIdProvider,
@@ -285,7 +274,6 @@ internal constructor(
                 )
             val feeds =
                 FeedRepository(
-                    database = inputs.database,
                     serverApi = inputs.serverApi,
                     publicWebFetcher = inputs.publicWebFetcher,
                     settings = inputs.settings,
@@ -308,7 +296,6 @@ internal constructor(
                 )
             val audioQueue =
                 AudioQueueStore(
-                    database = inputs.database,
                     catalog = core.catalog,
                     localPeerIdProvider = inputs.localPeerIdProvider,
                     mutationNotifier = core.sync,

@@ -617,7 +617,7 @@ class PeerSyncRetryAndSchedulingTest {
                 cacheDir = tempDir,
                 networkTierProvider = tierProvider,
             )
-        val catalog = CatalogStore(dao = env.database.dao(), writeLock = env.database.writeLock)
+        val catalog = CatalogStore(env.database)
         return SyncManager(
             database = env.database,
             serverApi = serverApi,

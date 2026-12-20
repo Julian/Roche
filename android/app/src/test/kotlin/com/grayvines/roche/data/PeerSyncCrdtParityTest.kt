@@ -220,7 +220,7 @@ class PeerSyncCrdtParityTest {
         runTest {
             ManagedTestDatabase().use { managed ->
                 val dao = managed.database.dao()
-                val catalog = CatalogStore(dao = dao, writeLock = managed.database.writeLock)
+                val catalog = CatalogStore(managed.database)
                 catalog.ensureSystemSeeded()
                 seedGeneratorMergeFixtures(dao)
 
