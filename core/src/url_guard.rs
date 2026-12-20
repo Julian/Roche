@@ -511,6 +511,52 @@ pub const fn is_global_ip(ip: IpAddr) -> bool {
     }
 }
 
+const fn is_disallowed_server_ipv4(v4: Ipv4Addr) -> bool {
+    let [a, b, ..] = v4.octets();
+    // Reject non-host/local/link-local/multicast/reserved ranges while allowing RFC 1918 LAN
+    // (`10/8`, `172.16/12`, `192.168/16`), Tailscale CGNAT (`100.64/10`), and global IPs for
+    // self-hosted Roche server endpoints.
+    matches!((a, b), (0 | 127 | 224..=255, _) | (169, 254))
+}
+
+const fn is_disallowed_server_ipv6(v6: Ipv6Addr) -> bool {
+    if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
+        return true;
+    }
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_disallowed_server_ipv4(v4);
+    }
+    let s = v6.segments();
+    // Reject link-local (`fe80::/10`), deprecated IPv4-compatible (`::/96`), and SIIT
+    // (`::ffff:0:0:0/96`, RFC 2765) while allowing ULA (`fc00::/7`) and global IPv6 servers.
+    (s[0] & 0xffc0) == 0xfe80 || matches!(s, [0, 0, 0, 0, 0 | 0xffff, 0, _, _])
+}
+
+/// Returns `true` when `ip` is disallowed as a resolved self-hosted Roche server endpoint address.
+///
+/// Rejects loopback, unspecified, link-local, multicast, reserved, `::/96`, SIIT
+/// `::ffff:0:0:0/96`, and IPv4-mapped disallowed IPv4 targets while permitting global, RFC 1918
+/// LAN, Tailscale CGNAT, and IPv6 ULA server addresses.
+#[must_use]
+pub const fn is_disallowed_server_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_disallowed_server_ipv4(v4),
+        IpAddr::V6(v6) => is_disallowed_server_ipv6(v6),
+    }
+}
+
+/// Returns `true` when raw 4-byte IPv4 or 16-byte IPv6 octets represent a disallowed server
+/// endpoint address (or an unrecognized address byte length).
+#[must_use]
+pub fn is_disallowed_server_ip_bytes(bytes: &[u8]) -> bool {
+    match bytes {
+        [a, b, c, d] => is_disallowed_server_ipv4(Ipv4Addr::new(*a, *b, *c, *d)),
+        slice => <[u8; 16]>::try_from(slice)
+            .ok()
+            .is_none_or(|v6| is_disallowed_server_ipv6(Ipv6Addr::from(v6))),
+    }
+}
+
 /// Decodes `%XX` percent-encoded UTF-8 byte sequences lossily while leaving invalid escapes literal.
 #[must_use]
 pub fn decode_percent_utf8(input: &str) -> String {
@@ -1026,5 +1072,67 @@ mod tests {
         assert!(!is_syncable_tombstone("entry", "localpdf://doc-1"));
         assert!(is_syncable_tombstone("tag", "rust"));
         assert!(!is_syncable_tombstone("tag", "LOCALPDF://tag"));
+    }
+
+    #[test]
+    fn test_is_disallowed_server_ip_permits_lan_tailscale_and_global_while_blocking_special() {
+        // Allowed self-hosted server targets: global, RFC 1918 LAN, Tailscale CGNAT/ULA
+        for allowed in [
+            "93.184.216.34",
+            "10.0.0.5",
+            "172.16.1.1",
+            "192.168.1.50",
+            "100.64.0.1",
+            "2606:4700:4700::1111",
+            "fc00::1",
+            "fd7a:115c:a1e0::1",
+            "::ffff:192.168.1.50",
+            "::ffff:93.184.216.34",
+        ] {
+            let ip: IpAddr = allowed.parse().expect("valid test ip");
+            assert!(!is_disallowed_server_ip(ip), "expected allowed server IP: {allowed}");
+            let bytes = match ip {
+                IpAddr::V4(v4) => v4.octets().to_vec(),
+                IpAddr::V6(v6) => v6.octets().to_vec(),
+            };
+            assert!(
+                !is_disallowed_server_ip_bytes(&bytes),
+                "expected allowed server IP bytes: {allowed}"
+            );
+        }
+
+        // Disallowed: 0/8, 127/8, 169.254/16, 224+, ::, ::1, fe80::/10, ff00::/8, ::/96, SIIT, mapped bad
+        for blocked in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "127.0.0.1",
+            "169.254.169.254",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::192.168.1.1",
+            "::ffff:0:192.168.1.1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "fe80::1",
+            "febf::1",
+            "ff02::1",
+        ] {
+            let ip: IpAddr = blocked.parse().expect("valid test ip");
+            assert!(is_disallowed_server_ip(ip), "expected blocked server IP: {blocked}");
+            let bytes = match ip {
+                IpAddr::V4(v4) => v4.octets().to_vec(),
+                IpAddr::V6(v6) => v6.octets().to_vec(),
+            };
+            assert!(
+                is_disallowed_server_ip_bytes(&bytes),
+                "expected blocked server IP bytes: {blocked}"
+            );
+        }
+
+        assert!(is_disallowed_server_ip_bytes(&[]));
+        assert!(is_disallowed_server_ip_bytes(&[1, 2, 3]));
     }
 }

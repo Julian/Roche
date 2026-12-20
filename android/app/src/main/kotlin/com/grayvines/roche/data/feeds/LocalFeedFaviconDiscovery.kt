@@ -1,13 +1,7 @@
 package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.extractHtmlFaviconUrls
-import com.grayvines.roche.core.isFeedProxyHost
-import com.grayvines.roche.core.isHttpsUrl
-import com.grayvines.roche.core.isSvgFaviconUrl
-import com.grayvines.roche.core.isSyncablePublicUrl
-import com.grayvines.roche.core.resolveAndValidateFaviconUrl
 import com.grayvines.roche.core.runSuspendCatching
-import com.grayvines.roche.core.upgradeHttpDefaultPortToHttps
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.RocheDao
@@ -15,7 +9,8 @@ import com.grayvines.roche.data.local.updateFeedThumbnailIfMissingInTx
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.withTimeoutOrNull
-import uniffi.roche_core_ffi.urlParse
+import uniffi.roche_core_ffi.urlBuildFaviconProbeCandidates
+import uniffi.roche_core_ffi.urlResolveFaviconHomepage
 
 private const val DEFAULT_FAVICON_COOLDOWN_MS = 24L * 60L * 60L * 1_000L
 private const val MAX_FAVICON_COOLDOWN_ENTRIES = 2_048
@@ -24,9 +19,6 @@ private const val FAVICON_PROBE_TIMEOUT_MS = 4_000L
 private const val FAVICON_DISCOVERY_TOTAL_TIMEOUT_MS = 10_000L
 internal const val DISCOVERY_FAVICON_PROBE_TOTAL_TIMEOUT_MS = 6_000L
 private const val MAX_FAVICON_PROBE_CANDIDATES = 6
-private const val FEED_TYPE_ARXIV = "arxiv"
-private const val ARXIV_HOMEPAGE_URL = "https://arxiv.org/"
-private const val ARXIV_RSS_HOST = "rss.arxiv.org"
 
 /**
  * Bounded in-memory negative cache preventing repeated homepage/favicon probes on every poll for
@@ -75,63 +67,25 @@ internal fun resolveFaviconHomepageUrl(
     feedType: String,
     feedUrl: String,
     siteUrl: String?,
-): String? {
-    if (feedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true)) return null
-    val cleanSite = siteUrl?.trim()?.takeIf { it.isNotEmpty() && isSyncablePublicUrl(it) }
-    return if (feedType.equals(FEED_TYPE_ARXIV, ignoreCase = true)) {
-        resolveArxivHomepageUrl(cleanSite)
-    } else {
-        resolveGeneralHomepageUrl(cleanSite, feedUrl)
-    }
-}
-
-private fun resolveArxivHomepageUrl(cleanSite: String?): String {
-    val parsedSite = cleanSite?.let(::urlParse)
-    val validArxivSite =
-        parsedSite != null &&
-            !isFeedProxyHost(parsedSite.host) &&
-            !parsedSite.host.equals(ARXIV_RSS_HOST, ignoreCase = true) &&
-            !parsedSite.path.startsWith("/rss/")
-    return if (validArxivSite) {
-        ensureHttpsPublicUrl(cleanSite) ?: ARXIV_HOMEPAGE_URL
-    } else {
-        ARXIV_HOMEPAGE_URL
-    }
-}
-
-private fun resolveGeneralHomepageUrl(cleanSite: String?, feedUrl: String): String? {
-    val siteCandidate =
-        cleanSite
-            ?.takeIf { urlParse(it)?.let { p -> !isFeedProxyHost(p.host) } == true }
-            ?.let(::ensureHttpsPublicUrl)
-    if (siteCandidate != null) return siteCandidate
-    val cleanFeed = feedUrl.trim().takeIf { it.isNotEmpty() && isSyncablePublicUrl(it) }
-    val parsedFeed = cleanFeed?.let(::urlParse)?.takeUnless { isFeedProxyHost(it.host) }
-    return parsedFeed
-        ?.let { buildOriginRootUrl(it.scheme, it.host, it.port?.toInt()) }
-        ?.let(::ensureHttpsPublicUrl)
-}
+): String? =
+    urlResolveFaviconHomepage(
+        feedType = parseCoreFeedType(feedType),
+        feedUrl = feedUrl,
+        siteUrl = siteUrl,
+        httpsOnly = true,
+    )
 
 internal fun buildHttpsFaviconProbeCandidates(
     initialCandidates: List<String>,
     homepageUrl: String?,
-): List<String> {
-    val out = ArrayList<String>(MAX_FAVICON_PROBE_CANDIDATES)
-    val seen = HashSet<String>(MAX_FAVICON_PROBE_CANDIDATES)
-    for (raw in initialCandidates) {
-        appendHttpsRasterCandidate(out, seen, raw, homepageUrl)
-        if (out.size >= MAX_FAVICON_PROBE_CANDIDATES) return out
-    }
-    val parsedHome = homepageUrl?.let(::urlParse)
-    if (parsedHome != null) {
-        val origin =
-            buildOriginRootUrl(parsedHome.scheme, parsedHome.host, parsedHome.port?.toInt())
-                .trimEnd('/')
-        appendHttpsRasterCandidate(out, seen, "$origin/favicon.ico", homepageUrl)
-        appendHttpsRasterCandidate(out, seen, "$origin/apple-touch-icon.png", homepageUrl)
-    }
-    return out
-}
+): List<String> =
+    urlBuildFaviconProbeCandidates(
+        initialCandidates = initialCandidates,
+        homepageUrl = homepageUrl,
+        maxCandidates = MAX_FAVICON_PROBE_CANDIDATES.toUInt(),
+        httpsOnly = true,
+        allowSvg = false,
+    )
 
 internal suspend fun probeFirstRasterFaviconCandidate(
     publicWebFetcher: PublicWebFetcher,
@@ -222,37 +176,4 @@ internal suspend fun discoverFeedFaviconIfMissing(
             )
         }
     return if (persisted) discovered else null
-}
-
-private fun appendHttpsRasterCandidate(
-    out: MutableList<String>,
-    seen: MutableSet<String>,
-    raw: String,
-    baseUrl: String?,
-) {
-    if (out.size >= MAX_FAVICON_PROBE_CANDIDATES) return
-    val validated = resolveAndValidateFaviconUrl(raw, baseUrl) ?: return
-    if (isSvgFaviconUrl(validated)) return
-    val httpsUrl = ensureHttpsPublicUrl(validated) ?: return
-    if (seen.add(httpsUrl)) {
-        out.add(httpsUrl)
-    }
-}
-
-private fun ensureHttpsPublicUrl(rawUrl: String): String? =
-    if (isHttpsUrl(rawUrl)) {
-        rawUrl.trim().takeIf(::isSyncablePublicUrl)
-    } else {
-        upgradeHttpDefaultPortToHttps(rawUrl)
-    }
-
-private fun buildOriginRootUrl(scheme: String, host: String, port: Int?): String {
-    val formattedHost =
-        if (':' in host && !host.startsWith('[')) {
-            "[$host]"
-        } else {
-            host
-        }
-    val portSuffix = if (port != null) ":$port" else ""
-    return "$scheme://$formattedHost$portSuffix/"
 }

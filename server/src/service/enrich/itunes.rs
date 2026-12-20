@@ -1,6 +1,14 @@
 use std::collections::HashMap;
 
-use roche_core::identity_norm::fold_latin_diacritics_lowercase;
+use roche_core::{
+    discography::{
+        canonical_release_type,
+        classify_and_clean_release_title as core_classify_and_clean_release_title,
+        fold_clean_release_title_key, normalize_album_match_key as core_normalize_album_match_key,
+        release_type_sort_rank,
+    },
+    identity_norm::fold_latin_diacritics_lowercase,
+};
 use serde_json::Value;
 use url::Url;
 
@@ -275,159 +283,12 @@ pub struct ItunesArtistDiscography {
     pub primary_genre: Option<String>,
 }
 
-const DASH_EDITION_SUFFIXES: &[&str] = &[
-    " - deluxe edition",
-    " - deluxe version",
-    " - deluxe",
-    " - expanded edition",
-    " - special edition",
-    " - collector's edition",
-    " - collectors edition",
-    " - anniversary edition",
-    " - bonus track version",
-    " - bonus edition",
-    " - remastered edition",
-    " - remastered",
-    " - remaster",
-    " - super deluxe",
-];
-
-fn strip_dash_edition_suffix(raw: &str) -> &str {
-    let mut cur = raw.trim();
-    loop {
-        let lower = cur.to_ascii_lowercase();
-        if let Some(matched) = DASH_EDITION_SUFFIXES.iter().find(|suf| lower.ends_with(*suf)) {
-            let prefix = cur[..cur.len() - matched.len()].trim_end();
-            if !prefix.is_empty() {
-                cur = prefix;
-                continue;
-            }
-        }
-        // Also strip trailing ` - YYYY Remaster(ed)` or ` - 20th Anniversary Edition`.
-        if let Some((prefix, tail)) = cur.rsplit_once(" - ") {
-            let tail_lower = tail.trim().to_ascii_lowercase();
-            let is_year_edition = tail_lower.len() >= 12
-                && tail_lower.as_bytes()[..4].iter().all(u8::is_ascii_digit)
-                && (tail_lower[4..].trim_start().starts_with("remaster")
-                    || tail_lower[4..].trim_start().starts_with("anniversary"));
-            let is_ordinal_anniversary = tail_lower.contains("anniversary")
-                && tail_lower.as_bytes().first().is_some_and(u8::is_ascii_digit);
-            if (is_year_edition || is_ordinal_anniversary) && !prefix.trim().is_empty() {
-                cur = prefix.trim_end();
-                continue;
-            }
-        }
-        break;
-    }
-    cur
-}
-
-fn strip_trailing_type_marker(raw: &str) -> (&str, Option<&'static str>) {
-    let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    for (suffix, kind) in [
-        (" - single", "single"),
-        (" (single)", "single"),
-        (" [single]", "single"),
-        (" - ep", "ep"),
-        (" (ep)", "ep"),
-        (" [ep]", "ep"),
-    ] {
-        if lower.ends_with(suffix) {
-            let prefix = trimmed[..trimmed.len() - suffix.len()].trim_end();
-            if !prefix.is_empty() {
-                return (prefix, Some(kind));
-            }
-        }
-    }
-    (trimmed, None)
-}
-
-fn contains_phrase_tokens(haystack_tokens: &str, phrase: &str) -> bool {
-    let h = format!(" {haystack_tokens} ");
-    let needle = format!(" {phrase} ");
-    h.contains(&needle)
-}
-
-fn has_bracketed_live_marker(lower: &str) -> bool {
-    for opener in ["(live", "[live"] {
-        let mut rest = lower;
-        while let Some(idx) = rest.find(opener) {
-            let after = &rest[idx + opener.len()..];
-            let next_ch = after.chars().next();
-            if next_ch.is_none_or(|c| !c.is_alphanumeric()) {
-                return true;
-            }
-            rest = after;
-        }
-    }
-    false
-}
-
-fn infer_secondary_release_type(raw_title: &str) -> &'static str {
-    let lower = raw_title.to_ascii_lowercase();
-    let tokens = normalize_artist_tokens(raw_title);
-    let is_live = has_bracketed_live_marker(&lower)
-        || lower.ends_with(" - live")
-        || lower.contains(" - live ")
-        || tokens.starts_with("live at ")
-        || tokens.starts_with("live in ")
-        || tokens.starts_with("live from ")
-        || tokens.starts_with("live on ")
-        || contains_phrase_tokens(&tokens, "mtv unplugged")
-        || contains_phrase_tokens(&tokens, "unplugged");
-    if is_live {
-        return "live";
-    }
-    let is_compilation = contains_phrase_tokens(&tokens, "greatest hits")
-        || contains_phrase_tokens(&tokens, "best of")
-        || contains_phrase_tokens(&tokens, "very best")
-        || contains_phrase_tokens(&tokens, "anthology")
-        || contains_phrase_tokens(&tokens, "complete recordings")
-        || contains_phrase_tokens(&tokens, "singles collection")
-        || contains_phrase_tokens(&tokens, "platinum collection")
-        || tokens.starts_with("the essential ")
-        || tokens.starts_with("essential ");
-    if is_compilation {
-        return "compilation";
-    }
-    "album"
-}
-
-fn canonical_release_type(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "album" => Some("album"),
-        "ep" => Some("ep"),
-        "single" => Some("single"),
-        "live" => Some("live"),
-        "compilation" => Some("compilation"),
-        _ => None,
-    }
-}
-
 /// Extracts a clean display title and canonical recording type (`album`, `ep`, `single`, `live`,
 /// `compilation`) from a raw album/collection title.
 #[must_use]
 pub fn classify_and_clean_release_title(raw_title: &str) -> (String, String) {
-    let trimmed = raw_title.trim();
-    let mut cur = trimmed.to_owned();
-    let mut explicit_type: Option<&'static str> = None;
-    for _ in 0..8 {
-        let before = cur.clone();
-        let (after_marker, found_marker) = strip_trailing_type_marker(&cur);
-        if explicit_type.is_none() {
-            explicit_type = found_marker;
-        }
-        let stripped_brackets = strip_album_edition_suffix(after_marker);
-        let stripped_dash = strip_dash_edition_suffix(&stripped_brackets);
-        stripped_dash.clone_into(&mut cur);
-        if cur == before {
-            break;
-        }
-    }
-    let display_title = if cur.is_empty() { trimmed.to_owned() } else { cur };
-    let release_type = explicit_type.unwrap_or_else(|| infer_secondary_release_type(trimmed));
-    (display_title, release_type.to_owned())
+    let cleaned = core_classify_and_clean_release_title(raw_title);
+    (cleaned.title, cleaned.release_type)
 }
 
 /// Infers a canonical recording type for a catalog entry (`metadata.release_type` if stored,
@@ -445,22 +306,9 @@ pub fn infer_album_release_type(entry: &CatalogEntry) -> String {
     entry.kind.as_str().to_owned()
 }
 
-fn release_type_sort_rank(rt: &str) -> u8 {
-    match rt {
-        "album" => 0,
-        "ep" => 1,
-        "live" => 2,
-        "compilation" => 3,
-        "single" => 4,
-        _ => 5,
-    }
-}
-
 #[must_use]
 pub fn normalize_album_match_key(title: &str) -> String {
-    let (clean, _) = classify_and_clean_release_title(title);
-    let folded = fold_latin_diacritics_lowercase(&clean).replace('&', " and ");
-    strip_leading_the(&normalize_artist_tokens(&folded)).to_owned()
+    core_normalize_album_match_key(title)
 }
 
 #[must_use]
@@ -537,11 +385,6 @@ pub(super) fn serialize_discography(albums: &[DiscographyAlbum]) -> Vec<Value> {
         .collect()
 }
 
-fn fold_clean_title_key(clean_title: &str) -> String {
-    let folded = fold_latin_diacritics_lowercase(clean_title).replace('&', " and ");
-    strip_leading_the(&normalize_artist_tokens(&folded)).to_owned()
-}
-
 pub(super) async fn resolve_itunes_artist_discography<M: TextFetcher>(
     artist_name: &str,
     fetcher: &M,
@@ -613,7 +456,7 @@ fn parse_itunes_artist_discography_bundle_checked(
         }
 
         let (display_title, release_type) = classify_and_clean_release_title(raw_title);
-        let key = fold_clean_title_key(&display_title);
+        let key = fold_clean_release_title_key(&display_title);
         if key.is_empty() {
             continue;
         }

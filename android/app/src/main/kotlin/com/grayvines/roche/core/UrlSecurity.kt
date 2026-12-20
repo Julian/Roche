@@ -4,6 +4,7 @@ import com.grayvines.roche.BuildConfig
 import java.net.Inet6Address
 import java.net.InetAddress
 import uniffi.roche_core_ffi.urlIsAllowedPublicPort
+import uniffi.roche_core_ffi.urlIsDisallowedServerIpBytes
 import uniffi.roche_core_ffi.urlIsLoopbackHost
 import uniffi.roche_core_ffi.urlIsPublicHost
 import uniffi.roche_core_ffi.urlIsPublicIpBytes
@@ -36,6 +37,9 @@ internal fun isScopedIpv6Address(addr: InetAddress): Boolean =
 
 internal fun isPublicInetAddress(addr: InetAddress): Boolean =
     !isScopedIpv6Address(addr) && urlIsPublicIpBytes(addr.address)
+
+internal fun isDisallowedServerInetAddress(addr: InetAddress): Boolean =
+    isScopedIpv6Address(addr) || urlIsDisallowedServerIpBytes(addr.address)
 
 internal fun isLoopbackHost(
     rawHost: String,

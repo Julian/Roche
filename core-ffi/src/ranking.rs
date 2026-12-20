@@ -6,10 +6,12 @@ use std::collections::HashMap;
 
 use roche_core::ranking::{
     ClusterSelectOptions, EpComponent, RankBoard, RankBoardRow, RankDropZone, RankableItemRef,
-    Score, SelectedCluster, SplitBandIndices, extract_ep_components, infer_scores,
-    rescale_to_quantiles, rescale_to_quantiles_with_uncompared, select_cluster_with_seed,
-    solve_ep_component, sort_item_indices_by_score_and_title, split_compared_band_indices,
-    tier_label, validate_ordering,
+    Score, SelectedCluster, SplitBandIndices, decode_ep_component_scores,
+    encode_ep_component_scores, ep_component_digest, extract_ep_components, infer_scores,
+    partition_ep_lpt_buckets, rescale_to_quantiles, rescale_to_quantiles_with_uncompared,
+    select_cluster_with_seed, should_offload_ep_components, solve_ep_component,
+    sort_item_indices_by_score_and_title, split_compared_band_indices, tier_label,
+    validate_ordering,
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -107,15 +109,81 @@ pub fn ranking_extract_ep_components(
         .collect()
 }
 
-#[uniffi::export]
-#[must_use]
-pub fn ranking_solve_ep_component(component: FfiEpComponent) -> Option<Vec<Score>> {
+fn ffi_component_to_core(component: FfiEpComponent) -> Option<EpComponent> {
     let mut pairs = Vec::with_capacity(component.pairs.len());
     for pair in component.pairs {
         pairs.push((to_usize(pair.winner_idx)?, to_usize(pair.loser_idx)?));
     }
-    let core_component = EpComponent { items: component.items, pairs };
+    Some(EpComponent { items: component.items, pairs })
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn ranking_solve_ep_component(component: FfiEpComponent) -> Option<Vec<Score>> {
+    let core_component = ffi_component_to_core(component)?;
     solve_ep_component(&core_component)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn ranking_ep_component_digest(component: FfiEpComponent) -> Vec<u8> {
+    let pairs = component
+        .pairs
+        .into_iter()
+        .map(|pair| {
+            (
+                to_usize(pair.winner_idx).unwrap_or(usize::MAX),
+                to_usize(pair.loser_idx).unwrap_or(usize::MAX),
+            )
+        })
+        .collect();
+    let core_component = EpComponent { items: component.items, pairs };
+    ep_component_digest(&core_component).to_vec()
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn ranking_encode_ep_component_scores(scores: Vec<Score>) -> Vec<u8> {
+    encode_ep_component_scores(&scores)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn ranking_decode_ep_component_scores(
+    blob: Vec<u8>,
+    stored_item_count: u32,
+    expected_item_count: u32,
+) -> Option<Vec<Score>> {
+    decode_ep_component_scores(&blob, to_usize(stored_item_count)?, to_usize(expected_item_count)?)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn ranking_should_offload_ep_components(item_counts: Vec<u32>, pair_counts: Vec<u32>) -> bool {
+    let dims = item_counts
+        .into_iter()
+        .zip(pair_counts)
+        .map(|(n, m)| (to_usize(n).unwrap_or(usize::MAX), to_usize(m).unwrap_or(usize::MAX)));
+    should_offload_ep_components(dims)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn ranking_partition_ep_lpt_buckets(
+    item_counts: Vec<u32>,
+    pair_counts: Vec<u32>,
+    worker_count: u32,
+) -> Vec<Vec<u32>> {
+    let dims: Vec<(usize, usize)> = item_counts
+        .into_iter()
+        .zip(pair_counts)
+        .map(|(n, m)| (to_usize(n).unwrap_or(usize::MAX), to_usize(m).unwrap_or(usize::MAX)))
+        .collect();
+    let workers = to_usize(worker_count).unwrap_or(usize::MAX);
+    partition_ep_lpt_buckets(&dims, workers)
+        .into_iter()
+        .map(|bucket| bucket.into_iter().map(to_u32_saturating).collect())
+        .collect()
 }
 
 #[uniffi::export]
@@ -289,8 +357,18 @@ mod tests {
 
         let comps = ranking_extract_ep_components(items.clone(), orderings);
         assert_eq!(comps.len(), 1);
+        let digest = ranking_ep_component_digest(comps[0].clone());
+        assert_eq!(digest.len(), 32);
         let solved = ranking_solve_ep_component(comps[0].clone()).unwrap();
         assert_eq!(solved.len(), 3);
+        let blob = ranking_encode_ep_component_scores(solved.clone());
+        assert_eq!(ranking_decode_ep_component_scores(blob, 3, 3), Some(solved));
+        assert!(!ranking_should_offload_ep_components(vec![3], vec![3]));
+        assert!(ranking_should_offload_ep_components(vec![40], vec![1]));
+        assert_eq!(
+            ranking_partition_ep_lpt_buckets(vec![10, 20, 30, 20], vec![0, 0, 0, 0], 2),
+            vec![vec![2], vec![1, 3, 0]]
+        );
 
         let invalid_comp = FfiEpComponent {
             items: vec![s("a"), s("b")],

@@ -1,12 +1,10 @@
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 
 use moka::sync::Cache;
-use roche_core::{
-    feeds::{
-        discover_feed_metadata, extract_html_favicon_urls, is_feed_proxy_host,
-        resolve_and_validate_favicon_url, upgrade_http_default_port_to_https,
-    },
-    url_guard::{bracket_ipv6_host, parse_public_url},
+use roche_core::feeds::{
+    build_favicon_probe_candidates, discover_feed_metadata, extract_html_favicon_urls,
+    resolve_and_validate_favicon_url, resolve_favicon_homepage_url,
+    upgrade_http_default_port_to_https,
 };
 use url::Url;
 
@@ -92,92 +90,6 @@ pub fn is_offline_blocked(err: &anyhow::Error) -> bool {
     })
 }
 
-fn origin_root_url(url: &Url) -> Option<Url> {
-    if validate_public_url(url).is_err() {
-        return None;
-    }
-    let host = url.host_str()?;
-    let port_suffix = url.port().map_or_else(String::new, |p| format!(":{p}"));
-    let formatted_host = bracket_ipv6_host(host);
-    Url::parse(&format!("{}://{formatted_host}{port_suffix}/", url.scheme())).ok()
-}
-
-fn resolve_favicon_homepage_url(
-    feed_type: FeedType,
-    feed_url: &Url,
-    site_url: Option<&str>,
-) -> Option<Url> {
-    if feed_type == FeedType::Arxiv {
-        if let Some(raw_site) = site_url.map(str::trim).filter(|s| !s.is_empty())
-            && let Ok(parsed) = parse_public_url(raw_site)
-            && let Some(host) = parsed.host_str()
-            && !is_feed_proxy_host(host)
-            && !host.eq_ignore_ascii_case("rss.arxiv.org")
-            && !host.eq_ignore_ascii_case("export.arxiv.org")
-            && !parsed.path().starts_with("/rss/")
-        {
-            return Some(parsed);
-        }
-        return Url::parse("https://arxiv.org/").ok();
-    }
-
-    if let Some(raw_site) = site_url.map(str::trim).filter(|s| !s.is_empty())
-        && let Ok(parsed) = parse_public_url(raw_site)
-        && let Some(host) = parsed.host_str()
-        && !is_feed_proxy_host(host)
-    {
-        return Some(parsed);
-    }
-
-    if let Some(host) = feed_url.host_str()
-        && !is_feed_proxy_host(host)
-    {
-        return origin_root_url(feed_url);
-    }
-
-    None
-}
-
-fn push_unique_candidate(
-    out: &mut Vec<String>,
-    seen: &mut HashSet<String>,
-    raw: &str,
-    limit: usize,
-) {
-    if out.len() >= limit {
-        return;
-    }
-    let Some(validated) = resolve_and_validate_favicon_url(raw, None) else {
-        return;
-    };
-    if seen.insert(validated.clone()) {
-        out.push(validated);
-    }
-}
-
-fn append_origin_fallback_candidates(
-    out: &mut Vec<String>,
-    seen: &mut HashSet<String>,
-    homepage: &Url,
-) {
-    let Some(origin) = origin_root_url(homepage) else {
-        return;
-    };
-    let origin_str = origin.as_str().trim_end_matches('/');
-    push_unique_candidate(
-        out,
-        seen,
-        &format!("{origin_str}/favicon.ico"),
-        MAX_FAVICON_PROBE_CANDIDATES,
-    );
-    push_unique_candidate(
-        out,
-        seen,
-        &format!("{origin_str}/apple-touch-icon.png"),
-        MAX_FAVICON_PROBE_CANDIDATES,
-    );
-}
-
 enum ProbeStepOutcome {
     Found(String),
     Miss,
@@ -235,21 +147,13 @@ async fn probe_favicon_candidates_unbounded<F: FeedFetcher>(
     initial_candidates: &[String],
     fallback_homepage: Option<&Url>,
 ) -> FaviconDiscoveryOutcome {
-    let mut candidates = Vec::with_capacity(MAX_FAVICON_PROBE_CANDIDATES);
-    let mut seen = HashSet::with_capacity(MAX_FAVICON_PROBE_CANDIDATES);
-    // Reserve at least one slot for `/favicon.ico` when a homepage origin is available so
-    // pages declaring 6+ broken `<link rel="icon">` entries never crowd out `/favicon.ico`.
-    let initial_limit = if fallback_homepage.is_some() {
-        MAX_FAVICON_PROBE_CANDIDATES.saturating_sub(1)
-    } else {
-        MAX_FAVICON_PROBE_CANDIDATES
-    };
-    for raw in initial_candidates {
-        push_unique_candidate(&mut candidates, &mut seen, raw, initial_limit);
-    }
-    if let Some(home) = fallback_homepage {
-        append_origin_fallback_candidates(&mut candidates, &mut seen, home);
-    }
+    let candidates = build_favicon_probe_candidates(
+        initial_candidates,
+        fallback_homepage,
+        MAX_FAVICON_PROBE_CANDIDATES,
+        false,
+        true,
+    );
     if candidates.is_empty() {
         return FaviconDiscoveryOutcome::default();
     }
@@ -449,7 +353,7 @@ async fn discover_feed_icon_inner<F: FeedFetcher>(
             .await;
         }
 
-        let homepage_url = resolve_favicon_homepage_url(feed_type, feed_url, site_url);
+        let homepage_url = resolve_favicon_homepage_url(feed_type, Some(feed_url), site_url, false);
         let mut initial_candidates = Vec::with_capacity(MAX_FAVICON_PROBE_CANDIDATES);
         if let Some(pre) = pre_discovered_icon_url.map(str::trim).filter(|s| !s.is_empty()) {
             initial_candidates.push(pre.to_owned());

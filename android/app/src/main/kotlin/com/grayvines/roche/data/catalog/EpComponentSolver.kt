@@ -16,11 +16,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
+import uniffi.roche_core_ffi.rankingPartitionEpLptBuckets
+import uniffi.roche_core_ffi.rankingShouldOffloadEpComponents
 
 private const val INITIAL_COMPONENT_MAP_CAP = 32
 private const val MAX_CONCURRENT_EP_WORKERS = 4
-private const val OFFLOAD_MIN_MAX_N = 40
-private const val OFFLOAD_CUBIC_WORK = 64_000L
 private const val MILLIS_PER_SECOND = 1_000L
 
 @JvmInline internal value class CachedComponentSolve(val scores: List<EpRankingEngine.Score>?)
@@ -307,45 +307,22 @@ internal class EpComponentSolver(
 
     private fun shouldOffload(
         misses: List<Pair<IndexedEpComponent, CompletableDeferred<CachedComponentSolve>>>
-    ): Boolean {
-        var maxN = 0
-        var totalWork = 0L
-        for ((indexed, _) in misses) {
-            val n = indexed.component.items.size
-            if (n > maxN) maxN = n
-            val nLong = n.toLong()
-            totalWork += nLong * nLong * nLong + indexed.component.pairs.size.toLong()
-        }
-        return maxN >= OFFLOAD_MIN_MAX_N || totalWork >= OFFLOAD_CUBIC_WORK
-    }
+    ): Boolean =
+        rankingShouldOffloadEpComponents(
+            itemCounts = misses.map { it.first.component.items.size.toUInt() },
+            pairCounts = misses.map { it.first.component.pairs.size.toUInt() },
+        )
 
     private fun partitionBuckets(
         misses: List<Pair<IndexedEpComponent, CompletableDeferred<CachedComponentSolve>>>,
         workerCount: Int,
     ): List<List<Pair<IndexedEpComponent, CompletableDeferred<CachedComponentSolve>>>> {
-        val ranked =
-            misses
-                .mapIndexed { idx, pair ->
-                    val n = pair.first.component.items.size.toLong()
-                    val work = n * n * n + pair.first.component.pairs.size.toLong()
-                    Triple(idx, work, pair)
-                }
-                .sortedWith(
-                    compareByDescending<Triple<Int, Long, *>> { it.second }.thenBy { it.first }
-                )
-        val buckets =
-            List(workerCount) {
-                ArrayList<Pair<IndexedEpComponent, CompletableDeferred<CachedComponentSolve>>>()
-            }
-        val loads = LongArray(workerCount)
-        for ((_, work, item) in ranked) {
-            var target = 0
-            for (i in 1 until workerCount) {
-                if (loads[i] < loads[target]) target = i
-            }
-            loads[target] += work
-            buckets[target].add(item)
-        }
-        return buckets
+        val indexBuckets =
+            rankingPartitionEpLptBuckets(
+                itemCounts = misses.map { it.first.component.items.size.toUInt() },
+                pairCounts = misses.map { it.first.component.pairs.size.toUInt() },
+                workerCount = workerCount.coerceAtLeast(0).toUInt(),
+            )
+        return indexBuckets.map { indices -> indices.map { misses[it.toInt()] } }
     }
 }

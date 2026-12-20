@@ -658,11 +658,11 @@ internal fun mapFfiFeedItem(
     )
 }
 
-private fun parseCoreFeedType(raw: String): CoreFeedType =
+internal fun parseCoreFeedType(raw: String): CoreFeedType =
     when (raw.trim().lowercase(Locale.ROOT)) {
         FEED_TYPE_PODCAST -> CoreFeedType.PODCAST
         FEED_TYPE_YOUTUBE -> CoreFeedType.YOUTUBE
-        "arxiv" -> CoreFeedType.ARXIV
+        FEED_TYPE_ARXIV -> CoreFeedType.ARXIV
         else -> CoreFeedType.RSS
     }
 
@@ -705,7 +705,7 @@ internal fun resolveCandidateMediaType(
 
 internal fun resolveCandidateContentType(feedType: String, itemUrl: String): String =
     when {
-        feedType.equals("arxiv", ignoreCase = true) || isArxivUrl(itemUrl) -> "paper"
+        feedType.equals(FEED_TYPE_ARXIV, ignoreCase = true) || isArxivUrl(itemUrl) -> "paper"
         feedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true) || isYoutubeUrl(itemUrl) ->
             CONTENT_TYPE_VIDEO
         isDirectAudioUrl(itemUrl) -> CONTENT_TYPE_AUDIO
@@ -719,7 +719,7 @@ internal fun canonicalizeEntryUrl(rawUrl: String, feedType: String): String {
         return canonicalYoutubeWatchUrl(ytVideoId)
     }
     val shouldCheckArxiv =
-        feedType.equals("arxiv", ignoreCase = true) ||
+        feedType.equals(FEED_TYPE_ARXIV, ignoreCase = true) ||
             trimmed.contains("arxiv.org/abs/", ignoreCase = true)
     if (shouldCheckArxiv && trimmed.contains("/abs/", ignoreCase = true)) {
         canonicalArxivAbstractUrl(trimmed)?.let {
@@ -806,5 +806,6 @@ private const val MAX_FEED_ERROR_CHARS = 120
 private const val MAX_YT_DURATION_ENRICH_PER_POLL = 15
 private const val CONTENT_TYPE_AUDIO = "audio"
 private const val CONTENT_TYPE_VIDEO = "video"
+internal const val FEED_TYPE_ARXIV = "arxiv"
 internal const val FEED_TYPE_PODCAST = "podcast"
 internal const val FEED_TYPE_YOUTUBE = "youtube"

@@ -2,6 +2,10 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use roche_core::{
+    discography::{
+        CleanedReleaseTitle, canonical_release_type, classify_and_clean_release_title,
+        normalize_album_match_key, release_type_sort_rank,
+    },
     document_meta::{normalize_doi, normalize_isbn},
     domain::{CollectionRole, EntryIdentifier, EntryKind, derive_manual_collection_slug_and_id},
     identity::{
@@ -193,6 +197,30 @@ pub fn catalog_strip_album_edition_suffix(raw_title: String) -> String {
 
 #[uniffi::export]
 #[must_use]
+pub fn catalog_canonical_release_type(raw: String) -> Option<String> {
+    canonical_release_type(&raw).map(str::to_owned)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn catalog_classify_and_clean_release_title(raw_title: String) -> CleanedReleaseTitle {
+    classify_and_clean_release_title(&raw_title)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn catalog_normalize_album_match_key(title: String) -> String {
+    normalize_album_match_key(&title)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn catalog_release_type_sort_rank(release_type: String) -> u32 {
+    u32::from(release_type_sort_rank(&release_type))
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn catalog_fold_latin_diacritics_lowercase(raw: String) -> String {
     fold_latin_diacritics_lowercase(&raw)
 }
@@ -289,6 +317,18 @@ mod tests {
             catalog_strip_album_edition_suffix(s("In Rainbows (Deluxe Edition)")),
             "In Rainbows"
         );
+        assert_eq!(catalog_canonical_release_type(s(" EP ")).as_deref(), Some("ep"));
+        assert_eq!(catalog_canonical_release_type(s("other")), None);
+        assert_eq!(
+            catalog_classify_and_clean_release_title(s("Into the Flame (Deluxe Edition) - EP")),
+            CleanedReleaseTitle { title: s("Into the Flame"), release_type: s("ep") }
+        );
+        assert_eq!(
+            catalog_normalize_album_match_key(s("Kind of Blue (Legacy Edition) - 2019 Remaster")),
+            "kind of blue"
+        );
+        assert_eq!(catalog_release_type_sort_rank(s("album")), 0);
+        assert_eq!(catalog_release_type_sort_rank(s("single")), 4);
         assert_eq!(catalog_fold_latin_diacritics_lowercase(s("Élan & Straße")), "elan & strasse");
 
         let entry_id = catalog_choose_deterministic_entry_id(

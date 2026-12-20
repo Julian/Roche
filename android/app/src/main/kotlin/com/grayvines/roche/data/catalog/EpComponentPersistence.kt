@@ -9,18 +9,19 @@ import com.grayvines.roche.data.local.EpComponentCacheEntity
 import com.grayvines.roche.ranking.EpRankingEngine
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.security.MessageDigest
+import uniffi.roche_core.Score as CoreScore
+import uniffi.roche_core_ffi.FfiEpComponent
+import uniffi.roche_core_ffi.FfiEpPair
+import uniffi.roche_core_ffi.rankingDecodeEpComponentScores
+import uniffi.roche_core_ffi.rankingEncodeEpComponentScores
+import uniffi.roche_core_ffi.rankingEpComponentDigest
 
 internal const val EP_CACHE_BLOB_VERSION: Byte = 1
 internal const val MAX_PERSISTED_EP_COMPONENTS: Int = 1024
 internal const val EP_CACHE_TOUCH_INTERVAL_SECS: Long = 3_600L
 
-private val EP_DIGEST_DOMAIN_TAG: ByteArray = "roche-ep-v1".toByteArray(Charsets.UTF_8)
 private val HEX_CHARS: CharArray = "0123456789abcdef".toCharArray()
 private const val DIGEST_BYTE_LEN = 32
-private const val DIGEST_BUFFER_BYTES = 4096
-private const val SCORE_RECORD_BYTES = 16
-private const val HEADER_BYTES = 2
 private const val NIBBLE_MASK = 0x0f
 private const val HIGH_NIBBLE_SHIFT = 4
 
@@ -75,108 +76,34 @@ internal class ComponentDigest(
 }
 
 internal class EpDigestHasher {
-    private val md: MessageDigest = MessageDigest.getInstance("SHA-256")
-    private val buf: ByteBuffer =
-        ByteBuffer.allocate(DIGEST_BUFFER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
-
-    fun digest(component: EpRankingEngine.EpComponent): ComponentDigest {
-        md.reset()
-        buf.clear()
-        putBytes(EP_DIGEST_DOMAIN_TAG)
-        putInt(EpRankingEngine.EP_SOLVER_VERSION)
-        putLong(EpRankingEngine.PRIOR_ALPHA.toRawBits())
-        putLong(component.items.size.toLong())
-        for (item in component.items) {
-            val utf8 = item.toByteArray(Charsets.UTF_8)
-            putLong(utf8.size.toLong())
-            putBytes(utf8)
-        }
-        putLong(component.pairs.size.toLong())
-        for ((a, b) in component.pairs) {
-            putLong(a.toLong())
-            putLong(b.toLong())
-        }
-        flushBuffer()
-        val raw = md.digest()
-        return requireNotNull(ComponentDigest.fromBytes(raw))
-    }
-
-    private fun putInt(value: Int) {
-        if (buf.remaining() < Int.SIZE_BYTES) flushBuffer()
-        buf.putInt(value)
-    }
-
-    private fun putLong(value: Long) {
-        if (buf.remaining() < Long.SIZE_BYTES) flushBuffer()
-        buf.putLong(value)
-    }
-
-    private fun putBytes(data: ByteArray) {
-        if (data.size <= buf.remaining()) {
-            buf.put(data)
-        } else {
-            flushBuffer()
-            if (data.size <= buf.capacity()) {
-                buf.put(data)
-            } else {
-                md.update(data)
-            }
-        }
-    }
-
-    private fun flushBuffer() {
-        val len = buf.position()
-        if (len > 0) {
-            md.update(buf.array(), 0, len)
-            buf.clear()
-        }
-    }
+    fun digest(component: EpRankingEngine.EpComponent): ComponentDigest =
+        computeComponentDigest(component)
 }
 
-internal fun computeComponentDigest(component: EpRankingEngine.EpComponent): ComponentDigest =
-    EpDigestHasher().digest(component)
-
-internal fun encodeComponentScores(scores: List<EpRankingEngine.Score>): ByteArray {
-    val out = ByteArray(HEADER_BYTES + scores.size * SCORE_RECORD_BYTES)
-    out[0] = EP_CACHE_BLOB_VERSION
-    out[1] = 1
-    val buf =
-        ByteBuffer.wrap(out, HEADER_BYTES, out.size - HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
-    for (score in scores) {
-        buf.putDouble(score.mean)
-        buf.putDouble(score.variance)
-    }
-    return out
+internal fun computeComponentDigest(component: EpRankingEngine.EpComponent): ComponentDigest {
+    val ffiComponent =
+        FfiEpComponent(
+            items = component.items,
+            pairs = component.pairs.map { (w, l) -> FfiEpPair(w.toUInt(), l.toUInt()) },
+        )
+    return requireNotNull(ComponentDigest.fromBytes(rankingEpComponentDigest(ffiComponent)))
 }
+
+internal fun encodeComponentScores(scores: List<EpRankingEngine.Score>): ByteArray =
+    rankingEncodeEpComponentScores(scores.map { CoreScore(mean = it.mean, variance = it.variance) })
 
 internal fun decodeComponentScores(
     blob: ByteArray,
     storedItemCount: Int,
     expectedItemCount: Int,
 ): List<EpRankingEngine.Score>? {
-    val expectedLen = expectedItemCount.toLong() * SCORE_RECORD_BYTES.toLong() + HEADER_BYTES
-    val headerValid =
-        storedItemCount == expectedItemCount &&
-            expectedItemCount > 0 &&
-            blob.size >= HEADER_BYTES &&
-            blob[0] == EP_CACHE_BLOB_VERSION &&
-            blob[1] == 1.toByte() &&
-            blob.size.toLong() == expectedLen
-    if (!headerValid) return null
-    val buf =
-        ByteBuffer.wrap(blob, HEADER_BYTES, blob.size - HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
-    val scores = ArrayList<EpRankingEngine.Score>(expectedItemCount)
-    var valid = true
-    for (i in 0 until expectedItemCount) {
-        val mean = buf.double
-        val variance = buf.double
-        if (!mean.isFinite() || !variance.isFinite() || variance < 0.0) {
-            valid = false
-            break
-        }
-        scores.add(EpRankingEngine.Score(mean = mean, variance = variance))
-    }
-    return if (valid) scores else null
+    if (storedItemCount < 0 || expectedItemCount <= 0) return null
+    return rankingDecodeEpComponentScores(
+            blob = blob,
+            storedItemCount = storedItemCount.toUInt(),
+            expectedItemCount = expectedItemCount.toUInt(),
+        )
+        ?.map { EpRankingEngine.Score(mean = it.mean, variance = it.variance) }
 }
 
 internal data class PersistedComponentHit(
