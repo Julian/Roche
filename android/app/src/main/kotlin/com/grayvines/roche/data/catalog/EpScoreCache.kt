@@ -8,6 +8,7 @@ import com.grayvines.roche.data.local.DiaryDao
 import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.ranking.EpRankingEngine
+import uniffi.roche_core_ffi.crdtCanonicalizeComparisonOrderingsBatch
 
 internal const val MAX_CACHED_EP_COMPONENTS = 512
 internal const val MAX_CACHED_EP_SCOPES = 64
@@ -119,6 +120,24 @@ internal class EpScoreCache(
         if (refreshWarmGlobalStamp(txStamp, mergeKeys)) return
         val consistent = readGlobalConsistent(dao)
         resolveGlobalInternal(
+            comparisons = consistent.comparisons,
+            redirects = consistent.redirects,
+            stamp = consistent.stamp,
+            dao = dao,
+            persistToSqlite = true,
+            countHit = false,
+        )
+    }
+
+    suspend fun prewarmLocalFromDao(dao: RocheDao, scopeCollectionId: String) {
+        val quickStamp = readScopeStamp(dao)
+        if (hasWarmLocalForStamp(scopeCollectionId, quickStamp)) return
+        val (txStamp, redirects) = readStampAndRedirects(dao)
+        val mergeKeys = canonicalMergeKeys(redirects)
+        if (refreshWarmLocalStamp(scopeCollectionId, txStamp, mergeKeys)) return
+        val consistent = readLocalConsistent(dao, scopeCollectionId)
+        resolveLocalInternal(
+            scopeCollectionId = scopeCollectionId,
             comparisons = consistent.comparisons,
             redirects = consistent.redirects,
             stamp = consistent.stamp,
@@ -344,6 +363,30 @@ internal class EpScoreCache(
             ok
         }
 
+    private fun hasWarmLocalForStamp(scopeCollectionId: String, stamp: EpScopeStamp): Boolean =
+        synchronized(lock) {
+            val scope = cachedLocalScopes[scopeCollectionId]
+            val full = cachedLocalByScope[scopeCollectionId]
+            scope != null && full != null && scope.matchesStamp(stamp) && full.key == scope.key
+        }
+
+    private fun refreshWarmLocalStamp(
+        scopeCollectionId: String,
+        stamp: EpScopeStamp,
+        mergeKeys: List<Pair<String, String>>,
+    ): Boolean =
+        synchronized(lock) {
+            val scope = cachedLocalScopes[scopeCollectionId]
+            val full = cachedLocalByScope[scopeCollectionId]
+            val matched =
+                scope != null && full != null && scope.matchesCompStampAndMerges(stamp, mergeKeys)
+            val ok = matched && full.key == scope.key
+            if (ok && isStampAtLeast(stamp, scope.stamp)) {
+                cachedLocalScopes[scopeCollectionId] = scope.copy(stamp = stamp)
+            }
+            ok
+        }
+
     private fun updateGlobalScopeStamp(expected: CachedScopeSnapshot, stamp: EpScopeStamp) {
         synchronized(lock) {
             if (cachedGlobalScope === expected && isStampAtLeast(stamp, expected.stamp)) {
@@ -506,11 +549,12 @@ internal class EpScoreCache(
         scopeCollectionId: String,
         key: EpScoreKey,
         stamp: EpScopeStamp?,
+        countHit: Boolean = true,
     ): CachedEpScores? =
         synchronized(lock) {
             val cur = cachedLocalByScope[scopeCollectionId]
             if (cur != null && cur.key == key) {
-                localHits += 1
+                if (countHit) localHits += 1
                 val curScope = cachedLocalScopes[scopeCollectionId]
                 if (curScope != null && curScope.canAdvanceStamp(stamp, key)) {
                     cachedLocalScopes[scopeCollectionId] =
@@ -539,7 +583,7 @@ internal class EpScoreCache(
             return it
         }
         val snapshot = buildScopeSnapshot(comparisons, redirects)
-        val computed = buildFullCachedScores(snapshot, dao, persistToSqlite)
+        val computed = buildFullCachedScores(solver, snapshot, dao, persistToSqlite)
         return commitGlobalResult(key, stamp, snapshot, computed, countHit)
     }
 
@@ -572,18 +616,19 @@ internal class EpScoreCache(
         stamp: EpScopeStamp?,
         dao: DiaryDao?,
         persistToSqlite: Boolean,
+        countHit: Boolean = true,
     ): CachedEpScores {
         if (comparisons.isEmpty()) {
             clearLocalIfMonotonic(scopeCollectionId, stamp)
             return EMPTY_CACHED_EP_SCORES
         }
         val key = buildEpScoreKey(comparisons, redirects)
-        tryHitLocalByKey(scopeCollectionId, key, stamp)?.let {
+        tryHitLocalByKey(scopeCollectionId, key, stamp, countHit)?.let {
             return it
         }
         val snapshot = buildScopeSnapshot(comparisons, redirects)
-        val computed = buildFullCachedScores(snapshot, dao, persistToSqlite)
-        return commitLocalResult(scopeCollectionId, key, stamp, snapshot, computed)
+        val computed = buildFullCachedScores(solver, snapshot, dao, persistToSqlite)
+        return commitLocalResult(scopeCollectionId, key, stamp, snapshot, computed, countHit)
     }
 
     private fun commitLocalResult(
@@ -592,11 +637,12 @@ internal class EpScoreCache(
         stamp: EpScopeStamp?,
         snapshot: ScopeOrderingsSnapshot,
         computed: CachedEpScores,
+        countHit: Boolean = true,
     ): CachedEpScores =
         synchronized(lock) {
             val cur = cachedLocalByScope[scopeCollectionId]
             if (cur != null && cur.key == key) {
-                localHits += 1
+                if (countHit) localHits += 1
                 cur.result
             } else {
                 val existingStamp = cachedLocalScopes[scopeCollectionId]?.stamp
@@ -611,28 +657,29 @@ internal class EpScoreCache(
                 computed
             }
         }
+}
 
-    private suspend fun buildFullCachedScores(
-        snapshot: ScopeOrderingsSnapshot,
-        dao: DiaryDao?,
-        persistToSqlite: Boolean,
-    ): CachedEpScores {
-        if (snapshot.orderings.isEmpty()) return EMPTY_CACHED_EP_SCORES
-        val scores = LinkedHashMap<String, EpRankingEngine.Score>(snapshot.comparedIds.size)
-        for (id in snapshot.comparedIds) {
-            scores[id] = EpRankingEngine.Score()
-        }
-        val resolved = solver.resolveComponents(snapshot.components, dao, persistToSqlite)
-        for ((indexed, solve) in resolved) {
-            val compScores = solve.scores
-            if (compScores != null && compScores.size == indexed.component.items.size) {
-                for (i in indexed.component.items.indices) {
-                    scores[indexed.component.items[i]] = compScores[i]
-                }
+internal suspend fun buildFullCachedScores(
+    solver: EpComponentSolver,
+    snapshot: ScopeOrderingsSnapshot,
+    dao: DiaryDao?,
+    persistToSqlite: Boolean,
+): CachedEpScores {
+    if (snapshot.orderings.isEmpty()) return EMPTY_CACHED_EP_SCORES
+    val scores = LinkedHashMap<String, EpRankingEngine.Score>(snapshot.comparedIds.size)
+    for (id in snapshot.comparedIds) {
+        scores[id] = EpRankingEngine.Score()
+    }
+    val resolved = solver.resolveComponents(snapshot.components, dao, persistToSqlite)
+    for ((indexed, solve) in resolved) {
+        val compScores = solve.scores
+        if (compScores != null && compScores.size == indexed.component.items.size) {
+            for (i in indexed.component.items.indices) {
+                scores[indexed.component.items[i]] = compScores[i]
             }
         }
-        return CachedEpScores(orderings = snapshot.orderings, scores = scores)
     }
+    return CachedEpScores(orderings = snapshot.orderings, scores = scores)
 }
 
 internal suspend fun readScopeStamp(dao: RocheDao): EpScopeStamp {
@@ -782,25 +829,26 @@ internal fun computeEpScoresCold(
 internal fun decodeCanonicalOrderings(
     comparisons: List<ComparisonEntity>,
     redirects: MergeRedirectIndex,
-): List<List<List<String>>> = comparisons.mapNotNull { comp ->
-    decodeComparisonOrdering(comp.orderingJson)?.let { decoded ->
-        if (redirects.isEmpty) decoded else remapOrderingWithRedirects(decoded, redirects)
+): List<List<List<String>>> {
+    if (comparisons.isEmpty()) return emptyList()
+    val validRaw = ArrayList<List<List<String>>>(comparisons.size)
+    for (comp in comparisons) {
+        val parsed = decodeComparisonOrderingRaw(comp.orderingJson)
+        if (parsed != null && isStructurallyValidOrdering(parsed)) {
+            validRaw.add(parsed)
+        }
     }
+    if (validRaw.isEmpty()) return emptyList()
+    return crdtCanonicalizeComparisonOrderingsBatch(
+            orderings = validRaw,
+            redirects = redirects.redirects,
+        )
+        .filter(::hasValidCanonicalOrderingWidth)
 }
 
-internal fun remapOrderingWithRedirects(
-    ordering: List<List<String>>,
-    redirects: MergeRedirectIndex,
-): List<List<String>>? {
-    val seen = HashSet<String>()
-    val remapped = ordering.mapNotNull { group ->
-        group
-            .map { redirects.resolve(it) }
-            .filter { it.isNotEmpty() && seen.add(it) }
-            .takeIf { it.isNotEmpty() }
-    }
-    return remapped.takeIf { EpRankingEngine.validateOrdering(it).isSuccess }
-}
+private fun hasValidCanonicalOrderingWidth(ordering: List<List<String>>): Boolean =
+    ordering.all { it.isNotEmpty() } &&
+        ordering.sumOf { it.size } in EpRankingEngine.MIN_K..EpRankingEngine.MAX_COMPARISON_WIDTH
 
 internal fun canonicalMergeKeys(redirects: MergeRedirectIndex): List<Pair<String, String>> =
     if (redirects.isEmpty) {

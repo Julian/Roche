@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.room3.Database
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
-import androidx.room3.migration.Migration
 import androidx.room3.withReadTransaction
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteDriver
@@ -35,7 +34,7 @@ import kotlin.coroutines.CoroutineContext
             BoardItemEntity::class,
             BoardItemStateEntity::class,
         ],
-    version = 23,
+    version = 24,
     exportSchema = true,
 )
 abstract class RocheDatabase : RoomDatabase() {
@@ -97,74 +96,24 @@ abstract class RocheDatabase : RoomDatabase() {
             Room.databaseBuilder<RocheDatabase>(context.applicationContext, DATABASE_NAME)
                 .setDriver(ConfiguredBundledSQLiteDriver())
                 .addCallback(schemaCallback())
-                .addMigrations(MIGRATION_21_22, MIGRATION_22_23)
+                .addMigrations(MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
     }
 }
 
-private const val SCHEMA_VERSION_21 = 21
-private const val SCHEMA_VERSION_22 = 22
-private const val SCHEMA_VERSION_23 = 23
+private const val TABLE_ENTRIES = "entries"
 private const val COL_IS_LOCAL_DIRTY = "isLocalDirty"
 private const val COL_IS_SNAPSHOT_DIRTY = "isSnapshotDirty"
-private const val COL_HLC = "hlc"
+private const val COL_HAS_DISCUSSIONS = "hasDiscussions"
 private const val TABLE_INFO_NAME_COL = 1
+private const val TR_ENTRIES_HAS_DISCUSSIONS_AI = "tr_entries_has_discussions_ai"
+private const val TR_ENTRIES_HAS_DISCUSSIONS_AU = "tr_entries_has_discussions_au"
 
-internal val MIGRATION_21_22: Migration =
-    object : Migration(SCHEMA_VERSION_21, SCHEMA_VERSION_22) {
-        override suspend fun migrate(connection: SQLiteConnection) {
-            connection.execSQL(
-                "ALTER TABLE `feed_sources` ADD COLUMN `showInInbox` INTEGER NOT NULL DEFAULT 1"
-            )
-        }
-    }
-
-internal val MIGRATION_22_23: Migration =
-    object : Migration(SCHEMA_VERSION_22, SCHEMA_VERSION_23) {
-        private val droppedIndices: List<String> =
-            listOf(
-                "index_entries_publishedAt_createdAt",
-                "index_entries_createdAt",
-                "index_entries_isLocalDirty",
-                "index_entry_content_contentType",
-                "index_entry_state_isCachedOffline",
-                "index_collection_entries_addedAt",
-                "index_collection_entries_isLocalDirty",
-                "index_consumption_log_createdAt",
-                "index_consumption_log_isLocalDirty",
-                "index_comparisons_createdAt",
-                "index_comparisons_isLocalDirty",
-                "index_board_items_url",
-            )
-
-        private val createdIndices: List<Pair<String, List<List<String>>>> =
-            listOf(
-                "entries" to listOf(listOf(COL_IS_LOCAL_DIRTY, "updatedAt")),
-                "collection_entries" to listOf(listOf(COL_IS_LOCAL_DIRTY, COL_HLC)),
-                "collection_generators" to
-                    listOf(listOf("currentEntryId"), listOf(COL_IS_LOCAL_DIRTY)),
-                "consumption_log" to listOf(listOf(COL_IS_LOCAL_DIRTY, COL_HLC)),
-                "comparisons" to listOf(listOf(COL_IS_LOCAL_DIRTY, COL_HLC)),
-                "sync_tombstones" to listOf(listOf(COL_IS_LOCAL_DIRTY, "entityType")),
-            )
-
-        override suspend fun migrate(connection: SQLiteConnection) {
-            for (indexName in droppedIndices) {
-                connection.execSQL("DROP INDEX IF EXISTS `$indexName`")
-            }
-            for ((table, indexColSets) in createdIndices) {
-                for (cols in indexColSets) {
-                    val indexName = "index_${table}_${cols.joinToString("_")}"
-                    val colsSql = cols.joinToString(", ") { "`$it`" }
-                    connection.execSQL(
-                        "CREATE INDEX IF NOT EXISTS `$indexName` ON `$table` ($colsSql)"
-                    )
-                }
-            }
-            RocheSchemaCallback.reinstallTableRevisionTriggers(connection)
-        }
-    }
+internal fun reinstallSchemaTriggers(connection: SQLiteConnection) {
+    RocheSchemaCallback.reinstallTableRevisionTriggers(connection)
+    RocheSchemaCallback.reinstallHasDiscussionsTriggers(connection)
+}
 
 private class CompositeRocheDao(private val db: RocheDatabase) :
     RocheDao,
@@ -181,11 +130,12 @@ private class CompositeRocheDao(private val db: RocheDatabase) :
 }
 
 private object RocheSchemaCallback : RoomDatabase.Callback() {
-    private val DIRTY_ONLY_COLUMNS: Set<String> = setOf(COL_IS_LOCAL_DIRTY, COL_IS_SNAPSHOT_DIRTY)
+    private val EXCLUDED_REV_UPDATE_COLUMNS: Set<String> =
+        setOf(COL_IS_LOCAL_DIRTY, COL_IS_SNAPSHOT_DIRTY, COL_HAS_DISCUSSIONS)
 
     private val REVISION_TRACKED_TABLES: List<String> =
         listOf(
-            "entries",
+            TABLE_ENTRIES,
             "entry_identifiers",
             "collection_specs",
             "collection_entries",
@@ -203,17 +153,79 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
     override suspend fun onCreate(connection: SQLiteConnection) {
         configureConnectionPragmas(connection)
         installTableRevisionTriggers(connection)
+        installHasDiscussionsTriggersIfMissing(connection)
     }
 
     override suspend fun onOpen(connection: SQLiteConnection) {
         configureConnectionPragmas(connection)
         installTableRevisionTriggers(connection)
+        installHasDiscussionsTriggersIfMissing(connection)
     }
 
     fun reinstallTableRevisionTriggers(connection: SQLiteConnection) {
         for (table in existingTrackedTables(connection)) {
             recreateTableTriggers(connection, table, buildUpdateClause(connection, table))
         }
+    }
+
+    fun reinstallHasDiscussionsTriggers(connection: SQLiteConnection) {
+        if (!tableHasColumn(connection, TABLE_ENTRIES, COL_HAS_DISCUSSIONS)) return
+        connection.execSQL("DROP TRIGGER IF EXISTS `$TR_ENTRIES_HAS_DISCUSSIONS_AI`")
+        connection.execSQL("DROP TRIGGER IF EXISTS `$TR_ENTRIES_HAS_DISCUSSIONS_AU`")
+        createHasDiscussionsTriggers(connection)
+    }
+
+    private fun installHasDiscussionsTriggersIfMissing(connection: SQLiteConnection) {
+        if (!tableHasColumn(connection, TABLE_ENTRIES, COL_HAS_DISCUSSIONS)) return
+        val existing = HashSet<String>()
+        connection
+            .prepare(
+                "SELECT `name` FROM `sqlite_master` WHERE `type` = 'trigger' " +
+                    "AND `name` IN ('$TR_ENTRIES_HAS_DISCUSSIONS_AI', '$TR_ENTRIES_HAS_DISCUSSIONS_AU')"
+            )
+            .use { stmt ->
+                while (stmt.step()) {
+                    existing.add(stmt.getText(0))
+                }
+            }
+        if (
+            TR_ENTRIES_HAS_DISCUSSIONS_AI !in existing || TR_ENTRIES_HAS_DISCUSSIONS_AU !in existing
+        ) {
+            createHasDiscussionsTriggers(connection)
+        }
+    }
+
+    private fun createHasDiscussionsTriggers(connection: SQLiteConnection) {
+        val expr = hasDiscussionsSqlExpr("NEW.`metadataJson`")
+        val flipSql =
+            "UPDATE `entries` " +
+                "SET `hasDiscussions` = CASE WHEN NEW.`hasDiscussions` = 0 THEN 1 ELSE 0 END " +
+                "WHERE `id` = NEW.`id`"
+        connection.execSQL(
+            "CREATE TRIGGER IF NOT EXISTS `$TR_ENTRIES_HAS_DISCUSSIONS_AI` " +
+                "AFTER INSERT ON `entries` " +
+                "WHEN NEW.`hasDiscussions` != ($expr) " +
+                "BEGIN $flipSql; END"
+        )
+        connection.execSQL(
+            "CREATE TRIGGER IF NOT EXISTS `$TR_ENTRIES_HAS_DISCUSSIONS_AU` " +
+                "AFTER UPDATE OF `metadataJson` ON `entries` " +
+                "WHEN NEW.`hasDiscussions` != ($expr) " +
+                "BEGIN $flipSql; END"
+        )
+    }
+
+    private fun tableHasColumn(
+        connection: SQLiteConnection,
+        table: String,
+        column: String,
+    ): Boolean {
+        connection.prepare("PRAGMA table_info(`$table`)").use { stmt ->
+            while (stmt.step()) {
+                if (stmt.getText(TABLE_INFO_NAME_COL) == column) return true
+            }
+        }
+        return false
     }
 
     private fun installTableRevisionTriggers(connection: SQLiteConnection) {
@@ -275,7 +287,7 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
         connection.prepare("PRAGMA table_info(`$table`)").use { stmt ->
             while (stmt.step()) {
                 val name = stmt.getText(TABLE_INFO_NAME_COL)
-                if (name !in DIRTY_ONLY_COLUMNS) {
+                if (name !in EXCLUDED_REV_UPDATE_COLUMNS) {
                     columns.add(name)
                 }
             }

@@ -97,6 +97,9 @@ interface SyncDao {
     @Query("SELECT flagValue FROM local_sync_flags WHERE flagKey = :key LIMIT 1")
     suspend fun getLocalSyncFlag(key: String): String?
 
+    @Query("SELECT flagKey FROM local_sync_flags WHERE flagKey IN (:keys)")
+    suspend fun getPresentLocalSyncFlags(keys: List<String>): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLocalSyncFlag(flag: LocalSyncFlagEntity)
 

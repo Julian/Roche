@@ -7,6 +7,8 @@ import androidx.room3.Query
 import androidx.room3.Transaction
 import androidx.room3.Update
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
+import com.grayvines.roche.core.canonicalizeUrlMatchKeysBatch
+import com.grayvines.roche.core.hasDiscussionsInMetadata
 
 @Dao
 interface CatalogEntryDao {
@@ -229,7 +231,11 @@ interface CatalogEntryDao {
 
     @Transaction
     suspend fun upsertEntry(entry: EntryEntity) {
-        val normalized = entry.copy(urlMatchKey = entry.url?.let(::canonicalizeUrlMatchKey))
+        val normalized =
+            entry.copy(
+                urlMatchKey = entry.url?.let(::canonicalizeUrlMatchKey),
+                hasDiscussions = hasDiscussionsInMetadata(entry.metadataJson),
+            )
         if (insertEntryIgnore(normalized) == -1L) {
             updateEntry(normalized)
         }
@@ -245,11 +251,21 @@ interface CatalogEntryDao {
     @Transaction
     suspend fun upsertEntries(entries: List<EntryEntity>) {
         if (entries.isEmpty()) return
-        val deduped =
-            entries
-                .associateBy { it.id }
-                .values
-                .map { it.copy(urlMatchKey = it.url?.let(::canonicalizeUrlMatchKey)) }
+        val unique = entries.associateBy { it.id }.values.toList()
+        val nonNullUrls = unique.mapNotNull { it.url }.distinct()
+        val keysByUrl =
+            if (nonNullUrls.isEmpty()) {
+                emptyMap()
+            } else {
+                val keys = canonicalizeUrlMatchKeysBatch(nonNullUrls)
+                nonNullUrls.indices.associate { idx -> nonNullUrls[idx] to keys[idx] }
+            }
+        val deduped = unique.map { entry ->
+            entry.copy(
+                urlMatchKey = entry.url?.let { keysByUrl[it] },
+                hasDiscussions = hasDiscussionsInMetadata(entry.metadataJson),
+            )
+        }
         val rowIds = insertEntriesIgnore(deduped)
         val existing = deduped.filterIndexed { index, _ -> rowIds[index] == -1L }
         if (existing.isNotEmpty()) {

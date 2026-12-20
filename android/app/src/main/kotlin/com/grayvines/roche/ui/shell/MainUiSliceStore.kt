@@ -29,8 +29,10 @@ import com.grayvines.roche.ui.reader.ReaderUiState
 import com.grayvines.roche.ui.search.SearchFeatureModel
 import com.grayvines.roche.ui.search.SearchUiState
 import com.grayvines.roche.ui.settings.SettingsUiState
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -43,6 +45,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.shareIn
@@ -67,6 +70,7 @@ internal data class MainUiSliceDeps(
     val catalogCollectionFeature: CatalogCollectionFeatureModel,
     val catalogDetailFeature: CatalogDetailFeatureModel,
     val stopTimeoutMillis: Long = SLICE_STOP_TIMEOUT_MS,
+    val computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     val settingsForUi: Flow<Settings> =
         settingsRepository.settings.onStart { emit(currentRawSettings()) }.distinctUntilChanged()
@@ -151,6 +155,7 @@ internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
                 )
             }
             .distinctUntilChanged()
+            .flowOn(deps.computationDispatcher)
             .shareIn(
                 scope = deps.scope,
                 started =
@@ -248,10 +253,11 @@ internal fun CoreEntriesDerived.matchesInput(input: CoreEntriesInput): Boolean =
 internal fun <T> Flow<T>.stateInRefreshingSlice(
     scope: CoroutineScope,
     stopTimeoutMillis: Long,
+    computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
     snapshotNow: () -> T,
 ): StateFlow<T> =
     RefreshingSliceStateFlow(
-        upstream = this,
+        upstream = this.flowOn(computationDispatcher),
         scope = scope,
         stopTimeoutMillis = stopTimeoutMillis,
         snapshotNow = snapshotNow,

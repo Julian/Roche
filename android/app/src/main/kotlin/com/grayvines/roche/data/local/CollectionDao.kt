@@ -22,6 +22,9 @@ interface CollectionDao {
     @Query("SELECT * FROM collection_specs WHERE collectionId = :id LIMIT 1")
     suspend fun getCollectionSpecById(id: String): CollectionSpecEntity?
 
+    @Query("SELECT * FROM collection_specs WHERE collectionId IN (:ids)")
+    suspend fun getCollectionSpecsByIds(ids: List<String>): List<CollectionSpecEntity>
+
     @Query("SELECT * FROM collection_specs WHERE LOWER(slug) = LOWER(:slug) LIMIT 1")
     suspend fun getCollectionSpecBySlug(slug: String): CollectionSpecEntity?
 

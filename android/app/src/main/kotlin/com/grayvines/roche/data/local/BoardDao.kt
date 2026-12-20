@@ -6,7 +6,7 @@ import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Transaction
 import androidx.room3.Update
-import com.grayvines.roche.core.canonicalizeUrlMatchKey
+import com.grayvines.roche.core.canonicalizeUrlMatchKeysBatch
 import java.time.OffsetDateTime
 import java.time.temporal.ChronoUnit
 
@@ -147,7 +147,10 @@ interface BoardDao {
     ) {
         deleteBoardItemsForBoard(boardId)
         if (items.isNotEmpty()) {
-            val normalized = items.map { it.copy(urlMatchKey = canonicalizeUrlMatchKey(it.url)) }
+            val matchKeys = canonicalizeUrlMatchKeysBatch(items.map { it.url })
+            val normalized = items.mapIndexed { idx, item ->
+                item.copy(urlMatchKey = matchKeys[idx])
+            }
             insertBoardItems(normalized)
             val externalIds = normalized.map { it.externalId }.distinct()
             for (chunk in externalIds.chunked(SQLITE_DELETE_CHUNK_SIZE)) {

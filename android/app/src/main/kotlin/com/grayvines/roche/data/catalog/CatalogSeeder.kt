@@ -60,16 +60,50 @@ internal class CatalogSeeder(
 ) : CatalogSyncPort {
     @Volatile private var systemSeeded = false
 
+    @Volatile
+    internal var writeLockAcquisitions: Int = 0
+        private set
+
     override suspend fun ensureSystemSeeded() {
         if (systemSeeded) return
+        if (isAlreadySeededReadOnly()) {
+            systemSeeded = true
+            return
+        }
         writeLock.withLock {
+            writeLockAcquisitions += 1
             if (!systemSeeded) {
-                withContext(NonCancellable) {
-                    seedSystemSpecs()
+                if (isAlreadySeededReadOnly()) {
                     systemSeeded = true
+                } else {
+                    withContext(NonCancellable) {
+                        seedSystemSpecs()
+                        systemSeeded = true
+                    }
                 }
             }
         }
+    }
+
+    private suspend fun isAlreadySeededReadOnly(): Boolean = dao.executeInReadTransaction {
+        checkSeededInReadTx()
+    }
+
+    private suspend fun checkSeededInReadTx(): Boolean {
+        if (dao.getCollectionSpecById(LEGACY_PLACEHOLDER_COLLECTION_ID) != null) return false
+        if (dao.getPresentLocalSyncFlags(REQUIRED_REPAIR_FLAGS).size < REQUIRED_REPAIR_FLAGS.size) {
+            return false
+        }
+        val specsById =
+            dao.getCollectionSpecsByIds(SYSTEM_COLLECTION_IDS).associateBy { it.collectionId }
+        val starredSpec = specsById[STARRED_COLLECTION_ID]
+        val specsComplete =
+            specsById.size == SYSTEM_COLLECTION_IDS.size &&
+                starredSpec != null &&
+                !starredSpec.isDynamic &&
+                starredSpec.role == CollectionRole.LIST.wireValue
+        return specsComplete &&
+            dao.getExistingEntryIdsIn(SYSTEM_COLLECTION_IDS).size == SYSTEM_COLLECTION_IDS.size
     }
 
     override suspend fun drawRandomRemainingId(collectionId: String): String? {
@@ -80,11 +114,8 @@ internal class CatalogSeeder(
     private suspend fun seedSystemSpecs() {
         pruneLegacyPlaceholder()
         val existingSpecs = dao.getAllCollectionSpecs().associateBy { it.collectionId }
-        val systemIds =
-            listOf(STARRED_COLLECTION_ID, UP_NEXT_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID) +
-                EntryKind.systemDynamicKinds.map { systemCollectionUuid(it.systemListSlug) }
         val wasEmptyDatabase = !dao.hasAnyEntries()
-        val existingEntryIds = dao.getEntriesByIds(systemIds).mapTo(HashSet()) { it.id }
+        val existingEntryIds = dao.getExistingEntryIdsIn(SYSTEM_COLLECTION_IDS).toHashSet()
         val seedHlc = HlcTimestamp.fromIsoOrEpoch(SEED_EPOCH_ISO, DEFAULT_LOCAL_HLC_NODE).encode()
 
         val specsToInsert = ArrayList<CollectionSpecEntity>()
@@ -108,6 +139,31 @@ internal class CatalogSeeder(
             identsToInsert = identsToInsert,
         )
 
+        persistSeedWritesInTx(
+            entriesToInsert = entriesToInsert,
+            specsToInsert = specsToInsert,
+            identsToInsert = identsToInsert,
+            wasEmptyDatabase = wasEmptyDatabase,
+        )
+        if (!wasEmptyDatabase) {
+            migrateManualInboxOnce()
+            runPodcastRepairsOnce()
+            migrateKindListRulesOnce(dao)
+        }
+    }
+
+    private suspend fun persistSeedWritesInTx(
+        entriesToInsert: List<EntryEntity>,
+        specsToInsert: List<CollectionSpecEntity>,
+        identsToInsert: List<EntryIdentifierEntity>,
+        wasEmptyDatabase: Boolean,
+    ) {
+        val hasWrites =
+            entriesToInsert.isNotEmpty() ||
+                specsToInsert.isNotEmpty() ||
+                identsToInsert.isNotEmpty() ||
+                wasEmptyDatabase
+        if (!hasWrites) return
         dao.executeInTransaction {
             if (entriesToInsert.isNotEmpty()) {
                 dao.upsertEntries(entriesToInsert)
@@ -119,19 +175,10 @@ internal class CatalogSeeder(
                 dao.insertEntryIdentifiersIgnore(identsToInsert)
             }
             if (wasEmptyDatabase) {
-                dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_MIGRATED_MANUAL_WANT_READ, "1"))
-                dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_REPAIRED_IMPLICIT_PODCASTS, "1"))
-                dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_DECOUPLED_RSS_AUDIO_ENTRIES, "1"))
-                dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_MIGRATED_PODCAST_PREFS_HLC, "1"))
-                dao.upsertLocalSyncFlag(
-                    LocalSyncFlagEntity(FLAG_MIGRATED_ALL_ENTRIES_DEFAULT_KIND_LISTS, "1")
-                )
+                for (flagKey in REQUIRED_REPAIR_FLAGS) {
+                    dao.upsertLocalSyncFlag(LocalSyncFlagEntity(flagKey, "1"))
+                }
             }
-        }
-        if (!wasEmptyDatabase) {
-            migrateManualInboxOnce()
-            runPodcastRepairsOnce()
-            migrateKindListRulesOnce(dao)
         }
     }
 
@@ -367,3 +414,16 @@ private const val LEGACY_PLACEHOLDER_COLLECTION_ID = "9eb44de7-bdfb-5bea-85d1-be
 private const val FLAG_MIGRATED_MANUAL_WANT_READ = "migrated_manual_inbox_to_want_read_v1"
 private const val FLAG_MIGRATED_ALL_ENTRIES_DEFAULT_KIND_LISTS =
     "migrated_all_entries_default_kind_lists_v1"
+
+private val SYSTEM_COLLECTION_IDS: List<String> =
+    listOf(STARRED_COLLECTION_ID, UP_NEXT_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID) +
+        EntryKind.systemDynamicKinds.map { systemCollectionUuid(it.systemListSlug) }
+
+private val REQUIRED_REPAIR_FLAGS: List<String> =
+    listOf(
+        FLAG_MIGRATED_MANUAL_WANT_READ,
+        FLAG_REPAIRED_IMPLICIT_PODCASTS,
+        FLAG_DECOUPLED_RSS_AUDIO_ENTRIES,
+        FLAG_MIGRATED_PODCAST_PREFS_HLC,
+        FLAG_MIGRATED_ALL_ENTRIES_DEFAULT_KIND_LISTS,
+    )

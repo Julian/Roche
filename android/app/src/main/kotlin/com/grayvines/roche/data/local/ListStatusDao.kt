@@ -186,6 +186,36 @@ interface ListStatusDao {
         limit: Int,
     ): List<EntryThumbnailRow>
 
+    @Query(
+        "$ENGAGED_NO_COMPARED_IDS_CTE, " +
+            "ranked AS (" +
+            "SELECT e.id AS id, e.kind AS kind, e.thumbnailUrl AS thumbnailUrl, " +
+            "ROW_NUMBER() OVER (PARTITION BY e.kind ORDER BY e.id ASC) AS rn " +
+            "FROM engaged_ids g " +
+            "CROSS JOIN entries e ON e.id = g.id " +
+            "WHERE $ACTIVE_ENTRY_WHERE " +
+            "AND e.thumbnailUrl IS NOT NULL AND e.thumbnailUrl != ''" +
+            ") " +
+            "SELECT id, kind, thumbnailUrl FROM ranked WHERE rn <= :limitPerKind"
+    )
+    suspend fun getAllKindsEngagedThumbs(limitPerKind: Int): List<EntryThumbnailRow>
+
+    @Query(
+        "WITH consumed_ids(id) AS (" +
+            "SELECT DISTINCT entryId FROM consumption_log WHERE status = 'consumed'" +
+            "), " +
+            "ranked AS (" +
+            "SELECT e.id AS id, e.kind AS kind, e.thumbnailUrl AS thumbnailUrl, " +
+            "ROW_NUMBER() OVER (PARTITION BY e.kind ORDER BY e.id ASC) AS rn " +
+            "FROM consumed_ids c " +
+            "CROSS JOIN entries e ON e.id = c.id " +
+            "WHERE $ACTIVE_ENTRY_WHERE " +
+            "AND e.thumbnailUrl IS NOT NULL AND e.thumbnailUrl != ''" +
+            ") " +
+            "SELECT id, kind, thumbnailUrl FROM ranked WHERE rn <= :limitPerKind"
+    )
+    suspend fun getAllKindsConsumedThumbs(limitPerKind: Int): List<EntryThumbnailRow>
+
     // --- Manual / Generator Collection Queries ---
 
     @Query(

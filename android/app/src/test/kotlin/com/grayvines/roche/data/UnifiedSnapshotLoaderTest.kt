@@ -88,7 +88,8 @@ class UnifiedSnapshotLoaderTest {
             catalog.getSnapshot()
             val refreshed = loader.loadSnapshot(activePeers = listOf(peerB), observedStamp = stamp)
             assertEquals(txAfterFirst + 2, loader.unifiedTxCount)
-            assertTrue(refreshed.catalog.recentDiaryEntries.any { it.entryId == addedId })
+            assertEquals(first.catalog.consumedCount + 1, refreshed.catalog.consumedCount)
+            assertTrue(catalog.loadDiaryPage().entries.any { it.entryId == addedId })
         }
 
     @Test

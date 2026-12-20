@@ -568,7 +568,7 @@ class RocheCatalogAndSyncTest {
             // consumedCount
             val artistsList = afterOneSnap.lists.first { it.slug == "artists" }
             assertTrue(artistsList.entryCount >= 1)
-            assertTrue(afterOneSnap.recentDiaryEntries.none { it.kind == EntryKind.ARTIST })
+            assertTrue(catalog.loadDiaryPage().entries.none { it.kind == EntryKind.ARTIST })
             assertEquals(1, afterOneSnap.consumedCount)
         }
 
@@ -644,12 +644,9 @@ class RocheCatalogAndSyncTest {
             )
 
             val snap = catalog.getSnapshot()
-            assertTrue(
-                snap.recentDiaryEntries.any {
-                    it.entryId == canonId && it.notes == "Noir atmosphere"
-                }
-            )
-            assertTrue(snap.recentDiaryEntries.none { it.entryId == dupId })
+            val diaryEntries = catalog.loadDiaryPage().entries
+            assertTrue(diaryEntries.any { it.entryId == canonId && it.notes == "Noir atmosphere" })
+            assertTrue(diaryEntries.none { it.entryId == dupId })
             val customMembers = catalog.loadCollectionPage(customListId).entries.map { it.entry.id }
             assertEquals(listOf(canonId), customMembers)
             val moviesSpec = snap.lists.first { it.slug == "movies" }

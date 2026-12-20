@@ -321,8 +321,7 @@ internal fun buildCatalogDetailModel(entryId: String, state: ModalUiState): Cata
         loadedDetailLogs?.logs ?: catalog.recentDiaryEntries.filter { it.entryId == entry.id }
     val isLoadingDiaryLogs =
         loadedDetailLogs == null &&
-            (entry.kind == EntryKind.SONG ||
-                catalog.totalDiaryCount > catalog.recentDiaryEntries.size) &&
+            (entry.kind == EntryKind.SONG || catalog.totalDiaryCount > 0) &&
             state.catalogDetailStack.lastOrNull() == entry.id
     return CatalogDetailModel(
         entry = entry,
