@@ -25,10 +25,13 @@ const CATALOG_SEARCH_LIMIT: usize = 80;
 const LIST_PREVIEW_THUMB_LIMIT: usize = 5;
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct ListsOverviewQuery {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     q: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     kind: Option<String>,
 }
 
@@ -164,16 +167,22 @@ pub(in crate::api) async fn lists_overview_get(
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct ListDetailQuery {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     page: Option<usize>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     status: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     tier: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     kind: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     q: Option<String>,
 }
 

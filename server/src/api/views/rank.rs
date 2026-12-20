@@ -54,32 +54,46 @@ fn append_rank_k_set_cookie(resp: &mut Response, rank_k: usize, secure: bool) {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct RankSessionApiQuery {
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     want: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     focus: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     round: Option<usize>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     skip: Option<usize>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     max_rounds: Option<usize>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     done: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     random: Option<usize>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     covered: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     excluded: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     add_covered: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     round_excluded: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     active_ids: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     k: Option<usize>,
 }
 

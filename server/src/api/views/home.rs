@@ -72,8 +72,10 @@ pub(in crate::api) async fn refresh_all_sources(
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct HomeQuery {
     #[serde(default = "crate::util::default_true")]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     include_unread: bool,
 }
 
@@ -260,10 +262,13 @@ pub(in crate::api) async fn home_get(
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct RichSearchQuery {
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     q: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     limit: Option<usize>,
 }
 

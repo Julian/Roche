@@ -332,24 +332,42 @@ pub struct ItemPage {
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct ItemFilter {
+    #[cfg_attr(test, ts(optional = nullable))]
     pub status: Option<ItemStatusFilter>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub feed_id: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub tag_id: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub collection_id: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub inbox_only: Option<bool>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub in_progress_only: Option<bool>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub content_type: Option<ContentType>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub has_audio: Option<bool>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub podcast_only: Option<bool>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub is_favorite: Option<bool>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub is_read: Option<bool>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub include_content: Option<bool>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub search: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub sort: Option<ItemSortField>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub order: Option<SortOrder>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub page: Option<usize>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub per_page: Option<usize>,
 }
 

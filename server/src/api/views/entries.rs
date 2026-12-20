@@ -33,8 +33,10 @@ use crate::{
 };
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct EntryDetailRichQuery {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     merge_preview: Option<String>,
 }
 

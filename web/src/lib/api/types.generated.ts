@@ -6,6 +6,14 @@ export type TierLetter = "S" | "A" | "B" | "C" | "D";
 
 export type ItemMetadata = PodcastEpisodeMeta & Record<string, unknown>;
 
+export const WANT_TO_READ_COLLECTION_ID = "2ef71101-a716-5331-9515-cb7b5ce8b3c3";
+export const WANT_TO_READ_SLUG = "want:read";
+export const WANT_TO_WATCH_VIDEOS_SLUG = "want:videos";
+export const IN_PROGRESS_MIN_PROGRESS = 0.03;
+export const READER_AUTO_READ_THRESHOLD = 0.98;
+export const MIN_K = 2;
+export const MAX_K_DEFAULT = 5;
+
 export type EntryKind = "article" | "paper" | "video" | "podcast_episode" | "song" | "movie" | "book" | "game" | "album" | "tv" | "artist" | "podcast" | "publication" | "channel" | "collection";
 
 export type ContentType = "article" | "video" | "paper" | "audio" | "pdf";
@@ -270,6 +278,32 @@ export type RankSessionPayload = { collection: CollectionSummary, want: boolean,
 export type RankSubmitRequest = { ordering: Array<Array<string>>, want?: boolean, covered?: string | null, excluded?: string | null, round_excluded?: Array<string>, k?: number | null, };
 
 export type RankSubmitResponse = { comparison: ComparisonRecord, next_covered: string, next_excluded: string, undo_excluded: string | null, want: boolean, };
+
+export type BackgroundQuery = { background?: boolean, };
+
+export type AntennaPodImportQuery = { dry_run?: boolean, background?: boolean, };
+
+export type ItemFilter = { status?: ItemStatusFilter | null, feed_id?: string | null, tag_id?: string | null, collection_id?: string | null, inbox_only?: boolean | null, in_progress_only?: boolean | null, content_type?: ContentType | null, has_audio?: boolean | null, podcast_only?: boolean | null, is_favorite?: boolean | null, is_read?: boolean | null, include_content?: boolean | null, search?: string | null, sort?: ItemSortField | null, order?: SortOrder | null, page?: number | null, per_page?: number | null, };
+
+export type BoardItemsQuery = { page?: number | null, per_page?: number | null, include_dismissed?: boolean | null, dismissed_only?: boolean | null, live_more?: boolean | null, live_offset?: number | null, };
+
+export type HomeQuery = { include_unread?: boolean, };
+
+export type RichSearchQuery = { q?: string, limit?: number | null, };
+
+export type ItemReaderQuery = { view?: string | null, };
+
+export type ListsOverviewQuery = { q?: string | null, kind?: string | null, };
+
+export type ListDetailQuery = { page?: number | null, status?: string | null, tier?: string | null, kind?: string | null, q?: string | null, };
+
+export type EntryDetailRichQuery = { merge_preview?: string | null, };
+
+export type DiaryPageQuery = { year?: number | null, status?: string | null, kind?: string | null, page?: number | null, };
+
+export type QueuesQuery = { sort?: string | null, };
+
+export type RankSessionApiQuery = { want?: boolean, focus?: string | null, round?: number | null, skip?: number | null, max_rounds?: number | null, done?: boolean, random?: number | null, covered?: string | null, excluded?: string | null, add_covered?: string | null, round_excluded?: string | null, active_ids?: string | null, k?: number | null, };
 
 export type TvDevice = { id: string, name: string, screen_id: string, created_at: string, updated_at: string, };
 

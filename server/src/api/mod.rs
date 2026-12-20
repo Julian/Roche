@@ -56,8 +56,10 @@ const LONG_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Shared `?background=true` query parameter for async feed and board refresh endpoints.
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 struct BackgroundQuery {
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     background: bool,
 }
 
