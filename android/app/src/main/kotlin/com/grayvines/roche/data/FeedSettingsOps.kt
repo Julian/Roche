@@ -10,7 +10,7 @@ import com.grayvines.roche.data.local.updateFeedPodcastSettingsGraph
 import com.grayvines.roche.model.NewEpisodesAction
 import com.grayvines.roche.model.PodcastFeedSettings
 
-internal fun FeedSourceEntity.toPodcastFeedSettings(): PodcastFeedSettings =
+private fun FeedSourceEntity.toPodcastFeedSettings(): PodcastFeedSettings =
     PodcastFeedSettings(
         autoDownloadEpisodes = autoDownloadEpisodes,
         customPlaybackSpeed = customPlaybackSpeed,

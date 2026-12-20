@@ -45,6 +45,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal const val FEED_LOG_TAG = "FeedRepository"
+
 internal data class FeedPlaybackTarget(
     val feedId: String,
     val customPlaybackSpeed: Float?,
@@ -77,7 +79,7 @@ internal constructor(
         )
     private val wantToReadContext =
         WantToReadEnrichmentContext(
-            database = database,
+            catalog = catalog,
             publicWebFetcher = publicWebFetcher,
             offlineCacheManager = offlineCacheManager,
             syncManager = syncManager,
@@ -436,7 +438,6 @@ internal constructor(
         withContext(Dispatchers.Default) {
             saveWantToReadUrl(
                 context = wantToReadContext,
-                catalog = catalog,
                 inputUrl = inputUrl,
                 titleOverride = titleOverride,
                 tagCsv = tagCsv,

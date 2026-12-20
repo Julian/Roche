@@ -24,7 +24,6 @@ import com.grayvines.roche.data.feeds.SharedPdfCacheStore
 import com.grayvines.roche.data.feeds.enrichWantToReadItemOnDevice
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.data.local.CollectionEntryEntity
-import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
@@ -45,7 +44,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 internal data class WantToReadEnrichmentContext(
-    val database: RocheDatabase,
+    val catalog: CatalogStore,
     val publicWebFetcher: PublicWebFetcher,
     val offlineCacheManager: OfflineCacheManager,
     val syncManager: SyncManager,
@@ -53,11 +52,13 @@ internal data class WantToReadEnrichmentContext(
     val sharedPdfCacheStore: SharedPdfCacheStore,
     val cacheDir: File?,
     val backgroundScope: CoroutineScope?,
-)
+) {
+    val database: RocheDatabase
+        get() = catalog.database
+}
 
 internal suspend fun saveWantToReadUrl(
     context: WantToReadEnrichmentContext,
-    catalog: CatalogStore,
     inputUrl: String,
     titleOverride: String?,
     tagCsv: String,
@@ -84,9 +85,7 @@ internal suspend fun saveWantToReadUrl(
         )
     val persisted =
         persistWantToReadItemLocally(
-            database = context.database,
-            catalog = catalog,
-            syncManager = context.syncManager,
+            context = context,
             localEntity = localEntity,
             normalizedUrl = normalizedUrl,
             cleanTitleOverride = cleanTitleOverride,
@@ -94,17 +93,12 @@ internal suspend fun saveWantToReadUrl(
         )
     val remainingPdfStream =
         handleSharedPdfCacheAttachment(
-            database = context.database,
-            catalog = catalog,
-            offlineCacheManager = context.offlineCacheManager,
-            syncManager = context.syncManager,
-            cacheDir = context.cacheDir,
+            context = context,
             persisted = persisted,
             isLocalPdf = isLocalPdf,
             pdfInputStream = pdfInputStream,
             awaitPdfCacheCopy = awaitPdfCacheCopy,
             allowOverwriteExistingPdf = allowOverwriteExistingPdf,
-            sharedPdfCacheStore = context.sharedPdfCacheStore,
         )
     runWantToReadEnrichment(
         context = context,
@@ -167,23 +161,16 @@ private suspend fun copySharedPdfIfPresent(
     stream: InputStream?,
 ) {
     if (stream == null) return
-    copySharedPdfToOfflineCache(
-        sharedPdfCacheStore = context.sharedPdfCacheStore,
-        offlineCacheManager = context.offlineCacheManager,
-        dao = context.database.dao(),
-        writeLock = context.database.writeLock,
-        itemId = itemId,
-        stream = stream,
-    )
+    copySharedPdfToOfflineCache(context = context, itemId = itemId, stream = stream)
 }
 
-internal data class PersistedWantItem(
+private data class PersistedWantItem(
     val row: InboxItemRow,
     val wasNewlyInserted: Boolean,
     val queueTitle: String = WANT_TO_READ_TITLE,
 )
 
-internal fun resolveSavedItemTitle(
+private fun resolveSavedItemTitle(
     cleanTitleOverride: String?,
     hostTitle: String,
     inferredType: ContentType,
@@ -195,24 +182,19 @@ internal fun resolveSavedItemTitle(
             "$hostTitle — Saved Entry"
         }
 
-internal suspend fun handleSharedPdfCacheAttachment(
-    database: RocheDatabase,
-    catalog: CatalogStore,
-    offlineCacheManager: OfflineCacheManager,
-    syncManager: SyncManager,
-    cacheDir: File?,
+private suspend fun handleSharedPdfCacheAttachment(
+    context: WantToReadEnrichmentContext,
     persisted: PersistedWantItem,
     isLocalPdf: Boolean,
     pdfInputStream: InputStream?,
     awaitPdfCacheCopy: Boolean,
     allowOverwriteExistingPdf: Boolean,
-    sharedPdfCacheStore: SharedPdfCacheStore,
 ): InputStream? {
     if (pdfInputStream == null) return null
     val existingCachedPdfPresent =
         isLocalPdf &&
-            cacheDir != null &&
-            findCachedPdfFileForEntry(cacheDir, persisted.row.id) != null
+            context.cacheDir != null &&
+            findCachedPdfFileForEntry(context.cacheDir, persisted.row.id) != null
     val targetAlreadyProtected = !isLocalPdf || existingCachedPdfPresent
     val refuseOverwrite =
         !persisted.wasNewlyInserted && !allowOverwriteExistingPdf && targetAlreadyProtected
@@ -223,39 +205,27 @@ internal suspend fun handleSharedPdfCacheAttachment(
     if (!awaitPdfCacheCopy) return pdfInputStream
     val copied =
         copySharedPdfToOfflineCache(
-            sharedPdfCacheStore = sharedPdfCacheStore,
-            offlineCacheManager = offlineCacheManager,
-            dao = database.dao(),
-            writeLock = database.writeLock,
+            context = context,
             itemId = persisted.row.id,
             stream = pdfInputStream,
             allowOverwriteExisting = allowOverwriteExistingPdf,
         )
     if (!copied && isLocalPdf) {
-        rollbackFailedLocalPdfSave(
-            database = database,
-            catalog = catalog,
-            offlineCacheManager = offlineCacheManager,
-            syncManager = syncManager,
-            persisted = persisted,
-        )
+        rollbackFailedLocalPdfSave(context = context, persisted = persisted)
         error("Could not save shared PDF to offline cache (limit reached or already exists)")
     }
     return null
 }
 
 private suspend fun rollbackFailedLocalPdfSave(
-    database: RocheDatabase,
-    catalog: CatalogStore,
-    offlineCacheManager: OfflineCacheManager,
-    syncManager: SyncManager,
+    context: WantToReadEnrichmentContext,
     persisted: PersistedWantItem,
 ) {
     if (!persisted.wasNewlyInserted) return
-    catalog.ensureSystemSeeded()
-    val nodeId = syncManager.currentLocalPeerId()
-    val dao = database.dao()
-    database.inWriteTx {
+    context.catalog.ensureSystemSeeded()
+    val nodeId = context.syncManager.currentLocalPeerId()
+    val dao = context.database.dao()
+    context.database.inWriteTx {
         dao.deleteItemPreservingHistory(
             itemId = persisted.row.id,
             recordTombstones = false,
@@ -263,47 +233,42 @@ private suspend fun rollbackFailedLocalPdfSave(
             nodeId = nodeId,
         )
     }
-    offlineCacheManager.evictCachedItemFiles(persisted.row.id)
+    context.offlineCacheManager.evictCachedItemFiles(persisted.row.id)
 }
 
-internal suspend fun copySharedPdfToOfflineCache(
-    sharedPdfCacheStore: SharedPdfCacheStore,
-    offlineCacheManager: OfflineCacheManager,
-    dao: RocheDao,
-    writeLock: DbWriteLock,
+private suspend fun copySharedPdfToOfflineCache(
+    context: WantToReadEnrichmentContext,
     itemId: String,
     stream: InputStream,
     allowOverwriteExisting: Boolean = false,
 ): Boolean {
     val copied =
-        sharedPdfCacheStore.copyStreamToCache(
-            dao = dao,
-            writeLock = writeLock,
+        context.sharedPdfCacheStore.copyStreamToCache(
+            dao = context.database.dao(),
+            writeLock = context.database.writeLock,
             itemId = itemId,
             stream = stream,
             allowOverwriteExisting = allowOverwriteExisting,
         )
     if (copied) {
-        offlineCacheManager.notifyItemFilesChanged(itemId)
+        context.offlineCacheManager.notifyItemFilesChanged(itemId)
     }
     return copied
 }
 
-internal suspend fun persistWantToReadItemLocally(
-    database: RocheDatabase,
-    catalog: CatalogStore,
-    syncManager: SyncManager,
+private suspend fun persistWantToReadItemLocally(
+    context: WantToReadEnrichmentContext,
     localEntity: InboxItemRow,
     normalizedUrl: String,
     cleanTitleOverride: String?,
     tags: List<String>,
 ): PersistedWantItem {
-    catalog.ensureSystemSeeded()
-    val nodeId = syncManager.currentLocalPeerId()
-    return database.inWriteTx {
+    context.catalog.ensureSystemSeeded()
+    val nodeId = context.syncManager.currentLocalPeerId()
+    return context.database.inWriteTx {
         persistWantToReadInTx(
-            dao = database.dao(),
-            catalog = catalog,
+            dao = context.database.dao(),
+            catalog = context.catalog,
             localEntity = localEntity,
             normalizedUrl = normalizedUrl,
             cleanTitleOverride = cleanTitleOverride,

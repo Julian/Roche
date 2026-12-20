@@ -20,11 +20,10 @@ import com.grayvines.roche.data.settings.SettingsRepository
 import java.io.File
 import kotlinx.coroutines.flow.first
 
-internal const val FEED_LOG_TAG = "FeedRepository"
 private const val HTTP_NOT_FOUND = 404
 private const val HTTP_METHOD_NOT_ALLOWED = 405
 
-internal fun isMissingEndpointFailure(error: Throwable): Boolean =
+private fun isMissingEndpointFailure(error: Throwable): Boolean =
     when (error) {
         is ProblemDetailsException ->
             error.statusCode == HTTP_NOT_FOUND || error.statusCode == HTTP_METHOD_NOT_ALLOWED
@@ -109,7 +108,7 @@ internal suspend fun importOpmlCore(
     return serverImported ?: importOpmlLocally(database, syncManager, mutationNotifier, trimmed)
 }
 
-internal suspend fun handleOpmlServerFailure(syncManager: SyncManager, err: Throwable) {
+private suspend fun handleOpmlServerFailure(syncManager: SyncManager, err: Throwable) {
     if (isAuthFailure(err)) {
         syncManager.recordServerAuthFailure(err)
         throw err
@@ -129,7 +128,7 @@ internal suspend fun handleOpmlServerFailure(syncManager: SyncManager, err: Thro
     }
 }
 
-internal suspend fun importOpmlLocally(
+private suspend fun importOpmlLocally(
     database: RocheDatabase,
     syncManager: SyncManager,
     mutationNotifier: LocalMutationNotifier,
@@ -183,7 +182,7 @@ internal suspend fun enrichCatalogEntryOnlineCore(
     return enriched
 }
 
-internal suspend fun tryServerCatalogEnrichment(
+private suspend fun tryServerCatalogEnrichment(
     syncManager: SyncManager,
     serverApi: RocheServerApi,
     endpoint: AuthorizedServerEndpoint,

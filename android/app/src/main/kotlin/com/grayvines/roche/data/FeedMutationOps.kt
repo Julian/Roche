@@ -43,7 +43,7 @@ import com.grayvines.roche.model.FeedType
 import java.util.UUID
 import kotlinx.coroutines.flow.first
 
-internal data class EditedFeedUrlTarget(
+private data class EditedFeedUrlTarget(
     val url: String,
     val thumbnailUrl: String? = null,
     val title: String? = null,
@@ -58,7 +58,7 @@ internal fun isYoutubeFeedInput(rawInput: String): Boolean {
     return isYoutubeUrl(normalizeUserSubmittedUrl(trimmed))
 }
 
-internal suspend fun resolveEditedFeedUrlInput(
+private suspend fun resolveEditedFeedUrlInput(
     publicWebFetcher: PublicWebFetcher,
     existing: FeedRow,
     trimmed: String,
@@ -218,7 +218,7 @@ internal suspend fun subscribeFeedLocally(
     return dao.getFeedById(subscribedEntity.id)?.title ?: subscribedEntity.title
 }
 
-internal suspend fun recordDeletedFeedTombstones(
+private suspend fun recordDeletedFeedTombstones(
     dao: RocheDao,
     existing: FeedRow,
     hlc: String,
@@ -245,7 +245,7 @@ internal suspend fun recordDeletedFeedTombstones(
     )
 }
 
-internal suspend fun upsertOrUnarchiveFeedLocked(
+private suspend fun upsertOrUnarchiveFeedLocked(
     database: RocheDatabase,
     rawUrl: String,
     canonicalUrl: String,
