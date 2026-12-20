@@ -14,6 +14,7 @@ import type {
   BoardDismissViewRequest,
   BoardDismissViewResponse,
   BoardItemsPagePayload,
+  BoardItemsQuery,
   BoardItemState,
   BoardPromoteAction,
   BoardPromoteViewResponse,
@@ -25,12 +26,12 @@ import type {
   CollectionGeneratorState,
   CollectionSummary,
   ConsumptionLogView,
-  ContentType,
   ControlTvRequest,
   CreateBoardRequest,
   CreateCollectionRequest,
   CreateFeedRequest,
   DiaryPagePayload,
+  DiaryPageQuery,
   EntryDetailRichPayload,
   EntryDetailView,
   EntryLogRequest,
@@ -50,11 +51,12 @@ import type {
   HomePayload,
   InboxPagePayload,
   ItemDetail,
+  ItemFilter,
   ItemReaderPayload,
-  ItemSortField,
-  ItemStatusFilter,
   ListDetailPayload,
+  ListDetailQuery,
   ListsOverviewPayload,
+  ListsOverviewQuery,
   LogConsumptionRequest,
   MergeEntryRequest,
   OpmlImportResponse,
@@ -64,6 +66,7 @@ import type {
   QueuesPayload,
   QuickLogRequest,
   QuickLogResponse,
+  RankSessionApiQuery,
   RankSessionPayload,
   RankSubmitRequest,
   RankSubmitResponse,
@@ -75,7 +78,6 @@ import type {
   SaveItemRequest,
   SaveItemResponse,
   SessionStatus,
-  SortOrder,
   SyncStatus,
   TagsListResponse,
   TvControlResponse,
@@ -118,70 +120,12 @@ function patchJson<T>(path: string, body?: unknown, opts?: MutateOpts): Promise<
   return api.patch<T>(path);
 }
 
-export interface InboxQueryParams {
-  status?: ItemStatusFilter | string | null;
-  feed_id?: string | null;
-  tag_id?: string | null;
-  collection_id?: string | null;
-  inbox_only?: boolean | null;
-  in_progress_only?: boolean | null;
-  content_type?: ContentType | string | null;
-  has_audio?: boolean | null;
-  podcast_only?: boolean | null;
-  is_favorite?: boolean | null;
-  is_read?: boolean | null;
-  include_content?: boolean | null;
-  search?: string | null;
-  sort?: ItemSortField | string | null;
-  order?: SortOrder | string | null;
-  page?: number | null;
-  per_page?: number | null;
-}
-
-export interface BoardItemsQueryParams {
-  page?: number | null;
-  per_page?: number | null;
-  include_dismissed?: boolean | null;
-  dismissed_only?: boolean | null;
-  live_more?: boolean | null;
-  live_offset?: number | null;
-}
-
-export interface ListsOverviewQueryParams {
-  q?: string | null;
-  kind?: string | null;
-}
-
-export interface ListDetailQueryParams {
-  page?: number | null;
-  status?: string | null;
-  tier?: string | null;
-  kind?: string | null;
-  q?: string | null;
-}
-
-export interface DiaryPageQueryParams {
-  year?: number | string | null;
-  status?: string | null;
-  kind?: string | null;
-  page?: number | null;
-}
-
-export interface RankSessionQueryParams {
-  want?: boolean | null;
-  focus?: string | null;
-  round?: number | null;
-  skip?: number | null;
-  max_rounds?: number | string | null;
-  done?: boolean | null;
-  random?: number | string | null;
-  covered?: string | null;
-  excluded?: string | null;
-  add_covered?: string | null;
-  round_excluded?: string | null;
-  active_ids?: string | null;
-  k?: number | string | null;
-}
+export type InboxQueryParams = ItemFilter;
+export type BoardItemsQueryParams = BoardItemsQuery;
+export type ListsOverviewQueryParams = ListsOverviewQuery;
+export type ListDetailQueryParams = ListDetailQuery;
+export type DiaryPageQueryParams = DiaryPageQuery;
+export type RankSessionQueryParams = RankSessionApiQuery;
 
 export const endpoints = {
   auth: {

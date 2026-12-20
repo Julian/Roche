@@ -103,11 +103,12 @@
   }
 
   async function loadDiary(): Promise<void> {
+    const parsedYear = /^\d+$/.test(yearParam) ? Number.parseInt(yearParam, 10) : undefined;
     await diaryFetch.run(
       (signal) =>
         endpoints.catalog.diaryPage(
           {
-            year: yearParam || undefined,
+            year: parsedYear,
             status: statusParam || undefined,
             kind: kindParam || undefined,
             page: pageParam,
