@@ -15,21 +15,26 @@ class ConfirmDialogStore {
   #resolver: ((accepted: boolean) => void) | null = null;
 
   ask(opts: ConfirmOptions): Promise<boolean> {
+    const priorTrigger = this.open ? (this.options?.triggerEl ?? null) : null;
+    const priorFallback = this.open ? (this.options?.fallbackFocusEl ?? null) : null;
+
     if (this.#resolver) {
       const prev = this.#resolver;
       this.#resolver = null;
       prev(false);
     }
 
-    const capturedTrigger =
-      opts.triggerEl ??
-      (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+    const activeEl =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
         ? document.activeElement
-        : null);
+        : null;
+    const capturedTrigger = opts.triggerEl ?? priorTrigger ?? activeEl;
+    const capturedFallback = opts.fallbackFocusEl ?? priorFallback;
 
     this.options = {
       ...opts,
       triggerEl: capturedTrigger,
+      fallbackFocusEl: capturedFallback,
     };
     this.open = true;
 

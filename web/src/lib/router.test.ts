@@ -271,4 +271,45 @@ describe('restoreScrollPosition', () => {
     expect(h2.scrollTo).not.toHaveBeenCalled();
     expect(h2.isCleanedUp()).toBe(true);
   });
+
+  it('cleans up immediately when observeLayout settles synchronously', () => {
+    let maxScroll = 100;
+    let layoutDisconnected = false;
+    const scrollTo = vi.fn<(top: number) => void>();
+    const observeUserInterrupt = vi.fn(() => () => {});
+    const setTimeoutFn = vi.fn(
+      () => 1 as unknown as ReturnType<typeof setTimeout>,
+    );
+    const frames: Array<() => void> = [];
+
+    restoreScrollPosition(900, {
+      getMaxScroll: () => maxScroll,
+      scrollTo,
+      scheduleFrame: (cb) => {
+        frames.push(cb);
+        return frames.length;
+      },
+      cancelFrame: () => {},
+      setTimeoutFn,
+      clearTimeoutFn: () => {},
+      observeLayout: (cb) => {
+        // Layout grows and settles synchronously during registration
+        maxScroll = 1400;
+        cb();
+        return () => {
+          layoutDisconnected = true;
+        };
+      },
+      observeUserInterrupt,
+      timeoutMs: 1000,
+    });
+
+    for (const cb of frames) cb();
+
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    expect(scrollTo).toHaveBeenCalledWith(900);
+    expect(layoutDisconnected).toBe(true);
+    expect(observeUserInterrupt).not.toHaveBeenCalled();
+    expect(setTimeoutFn).not.toHaveBeenCalled();
+  });
 });

@@ -56,13 +56,14 @@
   }
 
   async function handleRemove(deviceId: string, name: string): Promise<void> {
+    if (removingId === deviceId) return;
     const confirmed = await confirmDialog.ask({
       title: 'Remove Linked TV',
       message: `Remove '${name}' from your linked TVs?`,
       confirmLabel: 'Remove TV',
       destructive: true,
     });
-    if (!confirmed) return;
+    if (!confirmed || removingId === deviceId) return;
     removingId = deviceId;
     errorMsg = null;
     statusMsg = null;

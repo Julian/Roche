@@ -93,6 +93,7 @@
 
   async function handleDeleteBoard(): Promise<void> {
     if (busy) return;
+    const targetBoardId = board.id;
     const confirmed = await confirmDialog.ask({
       title: 'Delete Board',
       message: `Delete board '${boardTitle}'?`,
@@ -100,7 +101,7 @@
       destructive: true,
       fallbackFocusEl: triggerEl,
     });
-    if (!confirmed) return;
+    if (!confirmed || busy || board.id !== targetBoardId) return;
     busy = true;
     try {
       const id = board.id;

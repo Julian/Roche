@@ -42,6 +42,7 @@
   let errorMsg = $derived(queuesFetch.error);
   let busyEntryIds = $state<Record<string, boolean>>({});
   let finishedRows = $state<Record<string, FinishedRowTarget>>({});
+  let queueHeadingEl = $state<HTMLHeadingElement | null>(null);
 
   function parseSortParam(raw: string | null): QueueSortOption {
     if (
@@ -408,7 +409,7 @@
   <section class="queue-main" aria-label="Want queues">
     <div class="list-detail-head">
       <div class="list-detail-title-group">
-        <h2>Queue</h2>
+        <h2 bind:this={queueHeadingEl} tabindex="-1">Queue</h2>
         {#if data || audioQueue.count > 0}
           <span class="list-count-badge">
             {#if hasActiveFilters && data}
@@ -423,7 +424,12 @@
 
     {#if audioQueue.count > 0 || Boolean(audioQueue.error)}
       <section class="queue-section" aria-label="Audio Up Next">
-        <AudioQueueList showHeader heading="Audio Up Next" titleHtml={audioQueue.titleHtml} />
+        <AudioQueueList
+          showHeader
+          heading="Audio Up Next"
+          titleHtml={audioQueue.titleHtml}
+          fallbackFocusEl={queueHeadingEl}
+        />
       </section>
     {/if}
 

@@ -643,7 +643,7 @@
         confirmLabel: 'Dismiss',
         destructive: true,
       });
-      if (!confirmed) {
+      if (!confirmed || batchBusy) {
         return;
       }
     }

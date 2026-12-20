@@ -369,93 +369,105 @@ export async function startSeededRocheServer(
 ): Promise<RunningRocheServer> {
   const serverBin = resolveServerBinary();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'roche-web-a11y-'));
-  seed(serverBin, dataDir);
-
-  // Mint the initial pairing code before spawning `serve` to avoid concurrent startup SQLite writes.
-  const pairingCode = runServerCli(serverBin, ['--data-dir', dataDir, 'pair'], dataDir).trim();
-  expect(pairingCode.length).toBeGreaterThan(0);
 
   let serverProcess: ChildProcess | undefined;
   let serverClosedPromise: Promise<void> | undefined;
   let baseUrl = '';
   let logTracker = new ServerLogTracker();
   let serverExitInfo: string | null = null;
-
-  const maxStartAttempts = 3;
-  for (let attempt = 1; attempt <= maxStartAttempts; attempt++) {
-    const port = await getFreePort();
-    baseUrl = `http://127.0.0.1:${port}`;
-    logTracker = new ServerLogTracker();
-    serverExitInfo = null;
-
-    const child = spawn(
-      serverBin,
-      ['--data-dir', dataDir, '--host', '127.0.0.1', '--port', String(port), 'serve'],
-      {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: rocheTestEnv(dataDir, { RUST_LOG: 'warn' }),
-      }
-    );
-    serverProcess = child;
-    serverClosedPromise = new Promise<void>((resolve) => {
-      child.once('close', () => resolve());
-      child.once('error', () => resolve());
-    });
-    child.stdout?.on('data', (chunk: Buffer) => {
-      logTracker.append('stdout', chunk);
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      logTracker.append('stderr', chunk);
-    });
-    child.once('exit', (code: number | null, signal: NodeJS.Signals | null) => {
-      serverExitInfo = `exit(code=${code}, signal=${signal})`;
-    });
-    child.once('error', (err: Error) => {
-      serverExitInfo = `error(${err.message})`;
-    });
-
-    try {
-      await waitForServer(baseUrl, child, () => logTracker.getRecentLogs());
-      break;
-    } catch (err) {
-      await stopServerGracefully(child, serverClosedPromise);
-      logTracker.flush();
-      if (attempt < maxStartAttempts && isAddrInUseError(err, logTracker.getRecentLogs())) {
-        continue;
-      }
-      throw err;
-    }
-  }
-
   let sessionCookies: Awaited<ReturnType<BrowserContext['cookies']>> = [];
-  const authContext = await browser.newContext({ serviceWorkers: 'block' });
-  const authExternalRequests: string[] = [];
+
   try {
-    await installOfflineBrowserGuard(authContext, baseUrl, authExternalRequests);
-    const authPage = await authContext.newPage();
-    await authPage.goto(`${baseUrl}/login`, { waitUntil: 'load' });
-    await authPage.fill('#pairing_code', pairingCode);
-    await Promise.all([
-      authPage.waitForURL((url) => url.pathname === '/'),
-      authPage.click('button[type="submit"]'),
-    ]);
-    sessionCookies = await authContext.cookies();
-    expect(
-      authExternalRequests,
-      `Unexpected outbound browser requests during login: ${authExternalRequests.join(', ')}`
-    ).toEqual([]);
-    logTracker.assertNoNewOutboundViolations('beforeAll');
+    seed(serverBin, dataDir);
+
+    // Mint the initial pairing code before spawning `serve` to avoid concurrent startup SQLite writes.
+    const pairingCode = runServerCli(serverBin, ['--data-dir', dataDir, 'pair'], dataDir).trim();
+    expect(pairingCode.length).toBeGreaterThan(0);
+
+    const maxStartAttempts = 3;
+    for (let attempt = 1; attempt <= maxStartAttempts; attempt++) {
+      const port = await getFreePort();
+      baseUrl = `http://127.0.0.1:${port}`;
+      logTracker = new ServerLogTracker();
+      serverExitInfo = null;
+
+      const child = spawn(
+        serverBin,
+        ['--data-dir', dataDir, '--host', '127.0.0.1', '--port', String(port), 'serve'],
+        {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: rocheTestEnv(dataDir, { RUST_LOG: 'warn' }),
+        }
+      );
+      serverProcess = child;
+      serverClosedPromise = new Promise<void>((resolve) => {
+        child.once('close', () => resolve());
+        child.once('error', () => resolve());
+      });
+      child.stdout?.on('data', (chunk: Buffer) => {
+        logTracker.append('stdout', chunk);
+      });
+      child.stderr?.on('data', (chunk: Buffer) => {
+        logTracker.append('stderr', chunk);
+      });
+      child.once('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+        serverExitInfo = `exit(code=${code}, signal=${signal})`;
+      });
+      child.once('error', (err: Error) => {
+        serverExitInfo = `error(${err.message})`;
+      });
+
+      try {
+        await waitForServer(baseUrl, child, () => logTracker.getRecentLogs());
+        break;
+      } catch (err) {
+        await stopServerGracefully(child, serverClosedPromise);
+        serverProcess = undefined;
+        serverClosedPromise = undefined;
+        logTracker.flush();
+        if (attempt < maxStartAttempts && isAddrInUseError(err, logTracker.getRecentLogs())) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    const authContext = await browser.newContext({ serviceWorkers: 'block' });
+    const authExternalRequests: string[] = [];
+    try {
+      await installOfflineBrowserGuard(authContext, baseUrl, authExternalRequests);
+      const authPage = await authContext.newPage();
+      await authPage.goto(`${baseUrl}/login`, { waitUntil: 'load' });
+      await authPage.fill('#pairing_code', pairingCode);
+      await Promise.all([
+        authPage.waitForURL((url) => url.pathname === '/'),
+        authPage.click('button[type="submit"]'),
+      ]);
+      sessionCookies = await authContext.cookies();
+      expect(
+        authExternalRequests,
+        `Unexpected outbound browser requests during login: ${authExternalRequests.join(', ')}`
+      ).toEqual([]);
+      logTracker.assertNoNewOutboundViolations('beforeAll');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `beforeAll login failed against ${baseUrl}: ${msg}\n${formatServerDiagnostics(serverProcess, serverExitInfo, logTracker.getRecentLogs())}`,
+        { cause: err }
+      );
+    } finally {
+      await authContext.unrouteAll({ behavior: 'ignoreErrors' });
+      await authContext.close();
+    }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    await stopServerGracefully(serverProcess, serverClosedPromise);
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    throw new Error(
-      `beforeAll login failed against ${baseUrl}: ${msg}\n${formatServerDiagnostics(serverProcess, serverExitInfo, logTracker.getRecentLogs())}`,
-      { cause: err }
-    );
-  } finally {
-    await authContext.unrouteAll({ behavior: 'ignoreErrors' });
-    await authContext.close();
+    try {
+      await stopServerGracefully(serverProcess, serverClosedPromise);
+    } finally {
+      if (fs.existsSync(dataDir)) {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    }
+    throw err;
   }
 
   return {

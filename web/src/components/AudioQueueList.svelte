@@ -24,6 +24,7 @@
     showHeader?: boolean;
     heading?: string;
     titleHtml?: Record<string, string>;
+    fallbackFocusEl?: HTMLElement | null;
     onClose?: () => void;
   }
 
@@ -32,16 +33,20 @@
     showHeader = true,
     heading = 'Audio Up Next',
     titleHtml,
+    fallbackFocusEl = null,
     onClose,
   }: Props = $props();
 
   let busy = $state(false);
-  let dragFromIdx = $state<number | null>(null);
+  let draggedItemId = $state<string | null>(null);
   let dropTargetIdx = $state<number | null>(null);
   let failedThumbs = $state<Set<string>>(new Set());
   let listEl = $state<HTMLOListElement | null>(null);
   let reorderAnnouncement = $state('');
   let abortActiveDrag: (() => void) | null = null;
+  let dragFromIdx = $derived(
+    draggedItemId ? audioQueue.items.findIndex((i) => i.id === draggedItemId) : -1,
+  );
 
   onDestroy(() => {
     abortActiveDrag?.();
@@ -156,8 +161,9 @@
       message: `Remove all ${count} ${count === 1 ? 'episode' : 'episodes'} from Up Next?`,
       confirmLabel: 'Clear Queue',
       destructive: true,
+      fallbackFocusEl,
     });
-    if (!confirmed) return;
+    if (!confirmed || busy || audioQueue.count === 0) return;
     busy = true;
     try {
       await audioQueue.clear();
@@ -167,34 +173,45 @@
   }
 
   function clearPointerDrag(): void {
-    dragFromIdx = null;
+    draggedItemId = null;
     dropTargetIdx = null;
     abortActiveDrag = null;
   }
 
-  function handleRowPointerDown(e: PointerEvent, idx: number): void {
+  function handleRowPointerDown(e: PointerEvent, itemId: string): void {
     if (!canReorder || busy) return;
     abortActiveDrag?.();
     abortActiveDrag = startPointerReorder(e, {
       handleSelector: '.aq-drag-handle',
       onStart: () => {
-        dragFromIdx = idx;
+        draggedItemId = itemId;
         dropTargetIdx = null;
       },
-      onMove: (clientY) => {
+      onMove: (_clientX, clientY) => {
         if (!listEl) return;
+        const currentFromIdx = audioQueue.items.findIndex((i) => i.id === itemId);
+        if (currentFromIdx < 0) {
+          dropTargetIdx = null;
+          return;
+        }
         const rows = Array.from(listEl.querySelectorAll<HTMLElement>('.aq-row')).map((el, i) => {
           const r = el.getBoundingClientRect();
           return { idx: i, top: r.top, height: r.height };
         });
-        dropTargetIdx = hitTestListDrop(clientY, idx, rows);
+        dropTargetIdx = hitTestListDrop(clientY, currentFromIdx, rows);
       },
       onCommit: () => {
-        const fromIdx = dragFromIdx;
+        const currentFromIdx = audioQueue.items.findIndex((i) => i.id === itemId);
         const targetIdx = dropTargetIdx;
         clearPointerDrag();
-        if (fromIdx !== null && targetIdx !== null && fromIdx !== targetIdx) {
-          void handleMove(fromIdx, targetIdx);
+        if (
+          currentFromIdx >= 0 &&
+          targetIdx !== null &&
+          targetIdx >= 0 &&
+          targetIdx < audioQueue.items.length &&
+          currentFromIdx !== targetIdx
+        ) {
+          void handleMove(currentFromIdx, targetIdx);
         }
       },
       onCancel: () => {
@@ -280,18 +297,18 @@
         {@const durLabel = itemDurationLabel(item)}
         {@const thumbUrl = safeHttpHref(item.thumbnail_url)}
         {@const showThumb = Boolean(thumbUrl && !failedThumbs.has(thumbUrl))}
-        {@const isDragging = dragFromIdx === idx}
+        {@const isDragging = draggedItemId === item.id}
         {@const isDropBefore =
-          dropTargetIdx === idx && dragFromIdx !== null && dragFromIdx > idx}
+          dropTargetIdx === idx && dragFromIdx >= 0 && dragFromIdx > idx}
         {@const isDropAfter =
-          dropTargetIdx === idx && dragFromIdx !== null && dragFromIdx < idx}
+          dropTargetIdx === idx && dragFromIdx >= 0 && dragFromIdx < idx}
         <li
           class="aq-row"
           class:is-current={isLoaded}
           class:is-dragging={isDragging}
           class:is-drop-before={isDropBefore}
           class:is-drop-after={isDropAfter}
-          onpointerdown={(e) => handleRowPointerDown(e, idx)}
+          onpointerdown={(e) => handleRowPointerDown(e, item.id)}
         >
           {#if canReorder}
             <span class="aq-drag-handle" aria-hidden="true" title="Drag to reorder">

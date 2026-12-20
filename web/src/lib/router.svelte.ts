@@ -1,6 +1,7 @@
 // Lightweight History API router built with Svelte 5 runes.
 
 import { classifyReturnTo, safeDecodeSegment } from './returnTo';
+import { confirmDialog } from './stores/confirm.svelte';
 
 export type NavSection =
   | 'home'
@@ -258,7 +259,15 @@ export function restoreScrollPosition(
     stopLayout = env.observeLayout?.(() => {
       attempt();
     }) ?? null;
+    if (settled) {
+      cleanup();
+      return;
+    }
     stopInterrupt = env.observeUserInterrupt?.(cancel) ?? null;
+    if (settled) {
+      cleanup();
+      return;
+    }
     timerId = env.setTimeoutFn(() => {
       timerId = null;
       if (settled) return;
@@ -309,6 +318,7 @@ class RouterStore {
     }
 
     window.addEventListener('popstate', (event: PopStateEvent) => {
+      confirmDialog.reset();
       this.#abortScrollRestore();
       this.#syncFromWindow();
       const savedY =
@@ -377,6 +387,7 @@ class RouterStore {
 
   navigate(to: string, opts: { replace?: boolean; preserveScroll?: boolean } = {}): void {
     if (typeof window === 'undefined') return;
+    confirmDialog.reset();
     this.#abortScrollRestore();
     let parsed: URL;
     try {

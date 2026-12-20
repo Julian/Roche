@@ -1,21 +1,28 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import ModalDialog from './ModalDialog.svelte';
 
   let cancelBtnEl = $state<HTMLButtonElement | null>(null);
   let confirmBtnEl = $state<HTMLButtonElement | null>(null);
 
-  function handleOpen(): void {
-    const isDestructive = Boolean(confirmDialog.options?.destructive);
-    void tick().then(() => {
-      if (isDestructive) {
-        cancelBtnEl?.focus();
-      } else {
-        confirmBtnEl?.focus();
-      }
-    });
-  }
+  $effect(() => {
+    const currentOptions = confirmDialog.options;
+    if (confirmDialog.open && currentOptions) {
+      void tick().then(() => {
+        if (!confirmDialog.open || confirmDialog.options !== currentOptions) return;
+        if (currentOptions.destructive) {
+          cancelBtnEl?.focus();
+        } else {
+          confirmBtnEl?.focus();
+        }
+      });
+    }
+  });
+
+  onDestroy(() => {
+    confirmDialog.reset();
+  });
 </script>
 
 <ModalDialog
@@ -28,7 +35,6 @@
   dialogClass="roche-confirm-modal"
   returnFocusEl={confirmDialog.options?.triggerEl ?? null}
   fallbackFocusEl={confirmDialog.options?.fallbackFocusEl ?? null}
-  onOpen={handleOpen}
   onClose={() => confirmDialog.cancel()}
 >
   <p id="roche-confirm-message" class="confirm-message">

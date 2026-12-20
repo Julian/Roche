@@ -599,13 +599,23 @@
   async function handleFinishToggle(rankAfter = false): Promise<void> {
     if (!data || triageBusy || fetchingFull) return;
     if (isFinished) {
+      const targetItemId = data.detail.id;
       const confirmed = await confirmDialog.ask({
         title: 'Undo Finished',
         message: 'Undo Finished and remove this item from your Diary?',
         confirmLabel: 'Undo Finished',
         destructive: true,
       });
-      if (!confirmed || !data) return;
+      if (
+        !confirmed ||
+        !data ||
+        data.detail.id !== targetItemId ||
+        !isFinished ||
+        triageBusy ||
+        fetchingFull
+      ) {
+        return;
+      }
     }
     triageBusy = true;
     dismissAutoFinishToast();

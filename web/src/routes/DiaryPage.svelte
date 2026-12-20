@@ -136,13 +136,14 @@
   });
 
   async function handleDeleteLog(logId: string, title: string): Promise<void> {
+    if (busy) return;
     const confirmed = await confirmDialog.ask({
       title: 'Delete Diary Entry',
       message: `Delete diary log for '${title}'?`,
       confirmLabel: 'Delete',
       destructive: true,
     });
-    if (!confirmed) return;
+    if (!confirmed || busy) return;
     busy = true;
     try {
       await endpoints.catalog.deleteDiaryLog(logId);

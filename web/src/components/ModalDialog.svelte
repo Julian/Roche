@@ -40,12 +40,12 @@
   let wasOpen = false;
 
   function canReceiveFocus(el: HTMLElement | null | undefined): el is HTMLElement {
-    return Boolean(
-      el &&
-        el.isConnected &&
-        typeof el.focus === 'function' &&
-        (typeof el.getClientRects !== 'function' || el.getClientRects().length > 0),
-    );
+    if (!el || !el.isConnected || typeof el.focus !== 'function') return false;
+    if ('disabled' in el && Boolean((el as HTMLButtonElement).disabled)) return false;
+    if (el.getAttribute('aria-disabled') === 'true') return false;
+    if (typeof el.closest === 'function' && el.closest('[inert]') !== null) return false;
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false;
+    return true;
   }
 
   function restoreTriggerFocus(): void {
