@@ -63,7 +63,8 @@ internal constructor(
 
     private val snapshotCacheMutex = Mutex()
     internal val epScoreCache = EpScoreCache(writeLock = database.writeLock)
-    private var cachedState: CachedCatalogState? = null
+    @Volatile private var cachedState: CachedCatalogState? = null
+    @Volatile private var cachedGlobalTiers: CachedGlobalTiersState? = null
     private val _epWarmupRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     internal val epWarmupRevision: kotlinx.coroutines.flow.StateFlow<Long> = _epWarmupRevision
 
@@ -1545,55 +1546,70 @@ internal constructor(
             catalogTableReloads += 1
             catalogSnapshotBuilds += 1
             cachedState = CachedCatalogState(resolved.stamp, resolved.snapshot)
+            cachedGlobalTiers =
+                CachedGlobalTiersState(
+                    stamp = resolved.stamp.toGlobalTiersStamp(),
+                    tiers = resolved.snapshot.globalTiers,
+                )
         } else {
             catalogSnapshotCacheHits += 1
         }
         return resolved.snapshot
     }
 
-    internal fun peekCachedGlobalTiers(): GlobalTierIndex? = cachedState?.snapshot?.globalTiers
+    internal fun peekCachedGlobalTiers(catalogStamp: CatalogStampRow): GlobalTierIndex? {
+        val fromOverview = cachedState?.takeIf { it.stamp == catalogStamp }?.snapshot?.globalTiers
+        return fromOverview
+            ?: cachedGlobalTiers?.takeIf { it.stamp == catalogStamp.toGlobalTiersStamp() }?.tiers
+    }
 
-    internal fun peekCachedLocalEp(scopeCollectionId: String): CachedEpScores? =
-        epScoreCache.peekCachedLocal(scopeCollectionId)
+    internal fun peekCachedLocalEp(
+        scopeCollectionId: String,
+        catalogStamp: CatalogStampRow,
+    ): CachedEpScores? =
+        epScoreCache.peekCachedLocalForStamp(
+            scopeCollectionId = scopeCollectionId,
+            stamp =
+                EpScopeStamp(
+                    comparisonsStamp = catalogStamp.comparisonsStamp,
+                    entriesStamp = catalogStamp.entriesStamp,
+                ),
+        )
 
     internal suspend fun prewarmEpInBackgroundIfNeeded(): Boolean {
         ensureSystemSeeded()
         val globalWarmed = epScoreCache.prewarmGlobalFromDao(dao)
         val wantWarmed = epScoreCache.prewarmLocalFromDao(dao, WANT_TO_READ_COLLECTION_ID)
-        if (globalWarmed || wantWarmed) {
+        val stamp = dao.getCatalogStamp()
+        val tiersUpdated =
+            if (peekCachedGlobalTiers(stamp) == null) {
+                resolveAndCacheGlobalTiers(stamp)
+                true
+            } else {
+                false
+            }
+        val updated = globalWarmed || wantWarmed || tiersUpdated
+        if (updated) {
             _epWarmupRevision.value = _epWarmupRevision.value + 1L
-            return true
         }
-        return false
+        return updated
     }
 
     internal suspend fun loadGlobalTiersFast(): GlobalTierIndex {
-        val cached = cachedState?.snapshot?.globalTiers
-        val warmGlobal = if (cached == null) epScoreCache.peekCachedGlobal() else null
-        return when {
-            cached != null -> {
-                cached
+        val currentStamp = dao.getCatalogStamp()
+        return peekCachedGlobalTiers(currentStamp) ?: resolveAndCacheGlobalTiers(currentStamp)
+    }
+
+    private suspend fun resolveAndCacheGlobalTiers(initialStamp: CatalogStampRow): GlobalTierIndex {
+        val resolved = epScoreCache.resolveGlobalFromDao(dao, persistToSqlite = true)
+        val (txStamp, tiers) =
+            dao.executeInReadTransaction {
+                dao.getCatalogStamp() to computeGlobalTiersFromScores(dao, resolved)
             }
-            warmGlobal == null || warmGlobal.scores.isEmpty() -> {
-                GlobalTierIndex()
-            }
-            else -> {
-                val globalComparedJson = encodeOptionalSqlJsonArray(warmGlobal.scores.keys.toList())
-                val engagedCountByKind = buildMap {
-                    for (row in dao.getEngagedEntryCountsByKind(globalComparedJson)) {
-                        val kind = EntryKind.fromWireValue(row.kind)
-                        put(kind, (this[kind] ?: 0) + row.count)
-                    }
-                }
-                val comparedByKind = loadComparedEntriesByKind(dao, warmGlobal.scores.keys)
-                computeGlobalTierIndex(
-                    consumedCountByKind = engagedCountByKind,
-                    comparedConsumedByKind = comparedByKind,
-                    globalScores = warmGlobal.scores,
-                    globalOrderings = warmGlobal.orderings,
-                )
-            }
+        if (txStamp.comparisonsStamp == initialStamp.comparisonsStamp) {
+            cachedGlobalTiers = CachedGlobalTiersState(txStamp.toGlobalTiersStamp(), tiers)
         }
+        return tiers
     }
 
     internal suspend fun prewarmGlobalEpIfNeededLocked() {
@@ -1645,6 +1661,45 @@ internal data class CachedCatalogState(
     val stamp: CatalogStampRow,
     val snapshot: CatalogSnapshot,
 )
+
+internal data class GlobalTiersStamp(
+    val entriesStamp: Long,
+    val logsStamp: Long,
+    val comparisonsStamp: Long,
+)
+
+internal data class CachedGlobalTiersState(
+    val stamp: GlobalTiersStamp,
+    val tiers: GlobalTierIndex,
+)
+
+internal fun CatalogStampRow.toGlobalTiersStamp(): GlobalTiersStamp =
+    GlobalTiersStamp(
+        entriesStamp = entriesStamp,
+        logsStamp = logsStamp,
+        comparisonsStamp = comparisonsStamp,
+    )
+
+internal suspend fun computeGlobalTiersFromScores(
+    dao: RocheDao,
+    resolved: CachedEpScores,
+): GlobalTierIndex {
+    if (resolved.scores.isEmpty()) return GlobalTierIndex()
+    val globalComparedJson = encodeOptionalSqlJsonArray(resolved.scores.keys.toList())
+    val engagedCountByKind = buildMap {
+        for (row in dao.getEngagedEntryCountsByKind(globalComparedJson)) {
+            val kind = EntryKind.fromWireValue(row.kind)
+            put(kind, (this[kind] ?: 0) + row.count)
+        }
+    }
+    val comparedByKind = loadComparedEntriesByKind(dao, resolved.scores.keys)
+    return computeGlobalTierIndex(
+        consumedCountByKind = engagedCountByKind,
+        comparedConsumedByKind = comparedByKind,
+        globalScores = resolved.scores,
+        globalOrderings = resolved.orderings,
+    )
+}
 
 internal fun RankedCatalogEntry.toRankCandidate(selectionPriority: Int = 0): RankClusterCandidate =
     RankClusterCandidate(

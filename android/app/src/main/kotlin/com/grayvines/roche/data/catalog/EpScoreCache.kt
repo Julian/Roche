@@ -109,8 +109,27 @@ internal class EpScoreCache(
 
     fun peekCachedGlobal(): CachedEpScores? = synchronized(lock) { cachedGlobal?.result }
 
+    fun peekCachedGlobalForStamp(stamp: EpScopeStamp): CachedEpScores? =
+        synchronized(lock) {
+            val scope = cachedGlobalScope
+            val entry = cachedGlobal
+            val hit = scope != null && entry != null && scope.matchesStamp(stamp)
+            if (hit && entry.key == scope.key) entry.result else null
+        }
+
     fun peekCachedLocal(scopeCollectionId: String): CachedEpScores? =
         synchronized(lock) { cachedLocalByScope[scopeCollectionId]?.result }
+
+    fun peekCachedLocalForStamp(
+        scopeCollectionId: String,
+        stamp: EpScopeStamp,
+    ): CachedEpScores? =
+        synchronized(lock) {
+            val scope = cachedLocalScopes[scopeCollectionId]
+            val entry = cachedLocalByScope[scopeCollectionId]
+            val hit = scope != null && entry != null && scope.matchesStamp(stamp)
+            if (hit && entry.key == scope.key) entry.result else null
+        }
 
     /**
      * Pre-warms global EP scores outside any open Room transaction so cold launches solve on

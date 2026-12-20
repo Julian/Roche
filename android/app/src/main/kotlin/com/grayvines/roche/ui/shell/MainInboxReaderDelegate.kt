@@ -552,7 +552,8 @@ internal class OptimisticStarCoordinator(private val host: MainViewModel) {
             val persistedFav = host.peekCachedEntry(entryId)?.isFavorite
             val settled =
                 persistedFav != null &&
-                    host.currentTransientState().optimisticFavorites[entryId] == persistedFav
+                    host.currentTransientState().optimisticFavorites[entryId] == persistedFav &&
+                    host.repository.domainStreams.isStarSettledInActiveSlices(entryId, persistedFav)
             if (forceClear || settled) {
                 host.updateTransient { current ->
                     current.copy(optimisticFavorites = current.optimisticFavorites - entryId)

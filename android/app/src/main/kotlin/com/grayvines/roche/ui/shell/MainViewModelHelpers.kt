@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
@@ -183,10 +184,22 @@ internal suspend fun observeSettledStarEntriesNarrow(
                 emptyFlow()
             } else {
                 val idList = keys.toList()
-                domainStreams.starSettlementStamp.conflate().map {
-                    val starred = domainStreams.dao.getStarredEntryIdsIn(idList).toHashSet()
-                    idList.associateWith { it in starred }
-                }
+                combine(domainStreams.starSettlementStamp, domainStreams.hydrationRevision) { s, h
+                        ->
+                        s to h
+                    }
+                    .conflate()
+                    .map {
+                        val starred = domainStreams.dao.getStarredEntryIdsIn(idList).toHashSet()
+                        buildMap {
+                            for (id in idList) {
+                                val persistedFav = id in starred
+                                if (domainStreams.isStarSettledInActiveSlices(id, persistedFav)) {
+                                    put(id, persistedFav)
+                                }
+                            }
+                        }
+                    }
             }
         }
         .collect(onSettled)

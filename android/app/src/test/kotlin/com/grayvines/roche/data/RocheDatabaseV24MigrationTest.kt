@@ -224,6 +224,14 @@ class RocheDatabaseV24MigrationTest {
         conn.execSQL("UPDATE `entries` SET `metadataJson` = '{}' WHERE `id` = 'e-raw-sql'")
         assertEquals(0, readHasDiscussions(conn, "e-raw-sql"))
         assertEquals(revBeforeUpdate + 1L, readEntriesRevision(conn))
+
+        // Non-0/1 value (e.g. 2) self-heals directly to exact 0/1
+        conn.execSQL(
+            "INSERT INTO `entries` (`id`, `kind`, `title`, `creatorsJson`, `createdAt`, " +
+                "`updatedAt`, `hlc`, `isLocalDirty`, `hasDiscussions`, `metadataJson`) VALUES " +
+                "('e-raw-heal', 'article', 'Heal', '[]', '$TEST_TS', '$TEST_TS', '$TEST_HLC', 0, 2, '{}')"
+        )
+        assertEquals(0, readHasDiscussions(conn, "e-raw-heal"))
     }
 
     private fun readHasDiscussions(conn: SQLiteConnection, id: String): Int =

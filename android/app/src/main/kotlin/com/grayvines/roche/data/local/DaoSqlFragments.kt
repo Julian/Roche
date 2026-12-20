@@ -491,6 +491,10 @@ internal const val FEED_UNREAD_COUNTS_SQL =
         "UNION " +
         "SELECT entryId FROM entry_state WHERE inboxState = 'none' AND readAt IS NULL " +
         "UNION " +
+        "SELECT ec0.entryId FROM entry_content ec0 " +
+        "LEFT JOIN entry_state es0 ON es0.entryId = ec0.entryId " +
+        "WHERE es0.entryId IS NULL " +
+        "UNION " +
         "SELECT ce_w.entryId FROM collection_entries ce_w " +
         "LEFT JOIN collection_specs cs_w ON cs_w.collectionId = ce_w.collectionId " +
         "WHERE ce_w.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +

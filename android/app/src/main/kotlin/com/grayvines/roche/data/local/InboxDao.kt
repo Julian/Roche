@@ -371,11 +371,15 @@ interface InboxDao {
     suspend fun getUnarchivedInboxItemIds(): List<String>
 
     @Query(
-        "SELECT ce.entryId FROM collection_entries ce " +
-            "INNER JOIN entry_state es ON es.entryId = ce.entryId " +
+        "SELECT e.id FROM collection_entries ce " +
             "INNER JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :feedId AND e.mergedIntoId IS NULL " +
-            "AND es.inboxState = 'unread' AND NOT $IS_FINISHED_EXPR"
+            "LEFT JOIN entry_state es ON es.entryId = e.id " +
+            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+            "WHERE ce.collectionId = :feedId " +
+            "AND $IS_LIVE_ITEM_WHERE " +
+            "AND $FEED_ID_SUBQUERY = :feedId " +
+            "AND NOT $IS_ARCHIVED_ES_EXPR " +
+            "AND NOT $IS_FINISHED_EXPR"
     )
     suspend fun getUnarchivedItemIdsForFeed(feedId: String): List<String>
 

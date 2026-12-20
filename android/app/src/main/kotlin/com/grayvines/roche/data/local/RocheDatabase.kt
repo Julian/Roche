@@ -197,21 +197,18 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
 
     private fun createHasDiscussionsTriggers(connection: SQLiteConnection) {
         val expr = hasDiscussionsSqlExpr("NEW.`metadataJson`")
-        val flipSql =
-            "UPDATE `entries` " +
-                "SET `hasDiscussions` = CASE WHEN NEW.`hasDiscussions` = 0 THEN 1 ELSE 0 END " +
-                "WHERE `id` = NEW.`id`"
+        val setSql = "UPDATE `entries` SET `hasDiscussions` = ($expr) WHERE `id` = NEW.`id`"
         connection.execSQL(
             "CREATE TRIGGER IF NOT EXISTS `$TR_ENTRIES_HAS_DISCUSSIONS_AI` " +
                 "AFTER INSERT ON `entries` " +
                 "WHEN NEW.`hasDiscussions` != ($expr) " +
-                "BEGIN $flipSql; END"
+                "BEGIN $setSql; END"
         )
         connection.execSQL(
             "CREATE TRIGGER IF NOT EXISTS `$TR_ENTRIES_HAS_DISCUSSIONS_AU` " +
                 "AFTER UPDATE OF `metadataJson` ON `entries` " +
                 "WHEN NEW.`hasDiscussions` != ($expr) " +
-                "BEGIN $flipSql; END"
+                "BEGIN $setSql; END"
         )
     }
 

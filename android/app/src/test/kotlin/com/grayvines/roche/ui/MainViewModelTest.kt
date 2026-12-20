@@ -1399,7 +1399,11 @@ class MainViewModelTest {
                         it.searchResults.size == 3 &&
                         !it.searchResults.first { e -> e.id == "ep-stage-1" }.readAt.isNullOrBlank()
                 }
-            val beforeQueue = viewModel.queueState.first { it.queueEntries.size == 2 }
+            val beforeQueue =
+                viewModel.queueState.first {
+                    it.queueEntries.size == 2 &&
+                        !it.queueEntries.first { e -> e.id == "ep-stage-1" }.readAt.isNullOrBlank()
+                }
             viewModel.readerState.first { it.activePlayerNotesContent != null }
             viewModel.shellState.first { it.isPlayerFullscreenOpen }
             viewModel.playerController.cancelAutoTickerForTest()

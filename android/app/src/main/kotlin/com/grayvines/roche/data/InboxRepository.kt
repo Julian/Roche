@@ -159,8 +159,7 @@ internal constructor(
                     }
                 val snippetsById = buildFtsSnippetsMap(dao, tokenQueries)
                 val matchedCollectionIds = dao.searchCollectionIdsByTitle(likePattern)
-                val globalTiers =
-                    latestSnapshotProvider()?.catalog?.globalTiers ?: catalog.loadGlobalTiersFast()
+                val globalTiers = catalog.loadGlobalTiersFast()
                 val matchedDiaryRows =
                     if (tokenQueries.isNotEmpty()) {
                         val combinedMatch = tokenQueries.joinToString(" ")

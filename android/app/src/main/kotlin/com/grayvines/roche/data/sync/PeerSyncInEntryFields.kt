@@ -21,6 +21,7 @@ import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractEntryEditedHlc
 import com.grayvines.roche.core.extractYearPrefix
 import com.grayvines.roche.core.formatDurationSecondsLabel
+import com.grayvines.roche.core.hasDiscussionsInMetadata
 import com.grayvines.roche.core.mergeEntryMetadataJson
 import com.grayvines.roche.core.normalizeIdentifierScheme
 import com.grayvines.roche.core.normalizePlainParagraphs
@@ -322,6 +323,7 @@ private fun buildNewEntryOutcome(
             hlc = entryHlc,
             isLocalDirty = false,
             urlMatchKey = if (omitUrlMatchKey) null else txCtx.urlMatchKey(cleanUrl),
+            hasDiscussions = hasDiscussionsInMetadata(resolvedMeta),
         )
     return MergedEntryOutcome(
         entity = entity,
@@ -437,6 +439,12 @@ private fun assembleMergedEntryEntity(
                 omitUrlMatchKey -> null
                 merged.url == existing.url && existing.urlMatchKey != null -> existing.urlMatchKey
                 else -> txCtx.urlMatchKey(merged.url)
+            },
+        hasDiscussions =
+            if (metadataJson == existing.metadataJson) {
+                existing.hasDiscussions
+            } else {
+                hasDiscussionsInMetadata(metadataJson)
             },
     )
 }

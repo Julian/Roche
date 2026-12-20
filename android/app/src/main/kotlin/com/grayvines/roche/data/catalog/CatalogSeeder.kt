@@ -90,10 +90,11 @@ internal class CatalogSeeder(
     }
 
     private suspend fun checkSeededInReadTx(): Boolean {
-        if (dao.getCollectionSpecById(LEGACY_PLACEHOLDER_COLLECTION_ID) != null) return false
-        if (dao.getPresentLocalSyncFlags(REQUIRED_REPAIR_FLAGS).size < REQUIRED_REPAIR_FLAGS.size) {
-            return false
-        }
+        val legacySpec = dao.getCollectionSpecById(LEGACY_PLACEHOLDER_COLLECTION_ID)
+        val hasFlags =
+            dao.getPresentLocalSyncFlags(REQUIRED_REPAIR_FLAGS).size >= REQUIRED_REPAIR_FLAGS.size
+        val needsLegacyWork = legacySpec != null && legacyPlaceholderNeedsWork(legacySpec)
+        if (!hasFlags || needsLegacyWork) return false
         val specsById =
             dao.getCollectionSpecsByIds(SYSTEM_COLLECTION_IDS).associateBy { it.collectionId }
         val starredSpec = specsById[STARRED_COLLECTION_ID]
@@ -105,6 +106,20 @@ internal class CatalogSeeder(
         return specsComplete &&
             dao.getExistingEntryIdsIn(SYSTEM_COLLECTION_IDS).size == SYSTEM_COLLECTION_IDS.size
     }
+
+    private suspend fun legacyPlaceholderNeedsWork(legacySpec: CollectionSpecEntity): Boolean =
+        when {
+            CollectionRole.fromWireValue(legacySpec.role) == CollectionRole.SYSTEM -> {
+                true
+            }
+            dao.countCollectionEntries(LEGACY_PLACEHOLDER_COLLECTION_ID) > 0 -> {
+                false
+            }
+            else -> {
+                val gen = dao.getCollectionGenerator(LEGACY_PLACEHOLDER_COLLECTION_ID)
+                gen == null || !gen.enabled && gen.currentEntryId.isNullOrBlank()
+            }
+        }
 
     override suspend fun drawRandomRemainingId(collectionId: String): String? {
         val remaining = dao.getEligibleDrawEntryIds(collectionId)
