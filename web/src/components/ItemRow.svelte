@@ -1,5 +1,9 @@
 <script lang="ts">
-  import type { Item } from '../lib/api/types';
+  import {
+    IN_PROGRESS_MIN_PROGRESS,
+    READER_AUTO_READ_THRESHOLD,
+    type Item,
+  } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { player } from '../lib/stores/player.svelte';
@@ -110,8 +114,8 @@
       !item.duration ||
       item.is_finished ||
       item.status === 'archived' ||
-      item.read_progress < 0.03 ||
-      item.read_progress >= 0.98
+      item.read_progress < IN_PROGRESS_MIN_PROGRESS ||
+      item.read_progress >= READER_AUTO_READ_THRESHOLD
     ) {
       return null;
     }
@@ -124,8 +128,8 @@
       remainingText !== null ||
       item.is_finished ||
       item.status === 'archived' ||
-      item.read_progress < 0.03 ||
-      item.read_progress >= 0.98
+      item.read_progress < IN_PROGRESS_MIN_PROGRESS ||
+      item.read_progress >= READER_AUTO_READ_THRESHOLD
     ) {
       return null;
     }

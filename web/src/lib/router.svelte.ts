@@ -131,6 +131,149 @@ export function activeNavForRoute(route: RouteMatch): NavSection {
   }
 }
 
+const DEFAULT_SCROLL_RESTORE_TIMEOUT_MS = 2_500;
+const SCROLL_INTERRUPT_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End',
+  ' ',
+]);
+
+export interface ScrollRestoreEnvironment {
+  getMaxScroll: () => number;
+  scrollTo: (top: number) => void;
+  scheduleFrame: (cb: () => void) => number;
+  cancelFrame: (id: number) => void;
+  setTimeoutFn: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimeoutFn: (id: ReturnType<typeof setTimeout>) => void;
+  observeLayout?: (onChange: () => void) => () => void;
+  observeUserInterrupt?: (onInterrupt: () => void) => () => void;
+  timeoutMs?: number;
+}
+
+function defaultScrollRestoreEnv(): ScrollRestoreEnvironment {
+  return {
+    getMaxScroll: () => Math.max(0, document.documentElement.scrollHeight - window.innerHeight),
+    scrollTo: (top) => window.scrollTo({ top, behavior: 'auto' }),
+    scheduleFrame: (cb) => requestAnimationFrame(cb),
+    cancelFrame: (id) => cancelAnimationFrame(id),
+    setTimeoutFn: (cb, ms) => setTimeout(cb, ms),
+    clearTimeoutFn: (id) => clearTimeout(id),
+    observeLayout: (onChange) => {
+      const cleanups: Array<() => void> = [];
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(onChange);
+        ro.observe(document.documentElement);
+        if (document.body) ro.observe(document.body);
+        cleanups.push(() => ro.disconnect());
+      } else if (typeof MutationObserver !== 'undefined' && document.body) {
+        const mo = new MutationObserver(onChange);
+        mo.observe(document.body, { childList: true, subtree: true });
+        cleanups.push(() => mo.disconnect());
+      }
+      return () => {
+        for (const fn of cleanups) fn();
+      };
+    },
+    observeUserInterrupt: (onInterrupt) => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (SCROLL_INTERRUPT_KEYS.has(e.key)) {
+          onInterrupt();
+        }
+      };
+      const opts: AddEventListenerOptions = { passive: true };
+      window.addEventListener('wheel', onInterrupt, opts);
+      window.addEventListener('touchstart', onInterrupt, opts);
+      window.addEventListener('pointerdown', onInterrupt, opts);
+      window.addEventListener('keydown', onKeyDown);
+      return () => {
+        window.removeEventListener('wheel', onInterrupt);
+        window.removeEventListener('touchstart', onInterrupt);
+        window.removeEventListener('pointerdown', onInterrupt);
+        window.removeEventListener('keydown', onKeyDown);
+      };
+    },
+  };
+}
+
+/**
+ * Restores `targetY` after `popstate`, waiting for lazy route chunks and async page data
+ * to expand document height rather than clamping to 0 on the first frame. Cancels cleanly
+ * on user scroll input, subsequent navigation, or timeout.
+ */
+export function restoreScrollPosition(
+  targetY: number,
+  env: ScrollRestoreEnvironment = defaultScrollRestoreEnv(),
+): () => void {
+  if (!Number.isFinite(targetY) || targetY <= 0) {
+    const frameId = env.scheduleFrame(() => env.scrollTo(0));
+    return () => env.cancelFrame(frameId);
+  }
+
+  let settled = false;
+  let frameId: number | null = null;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let stopLayout: (() => void) | null = null;
+  let stopInterrupt: (() => void) | null = null;
+
+  const cleanup = () => {
+    if (frameId !== null) {
+      env.cancelFrame(frameId);
+      frameId = null;
+    }
+    if (timerId !== null) {
+      env.clearTimeoutFn(timerId);
+      timerId = null;
+    }
+    stopLayout?.();
+    stopLayout = null;
+    stopInterrupt?.();
+    stopInterrupt = null;
+  };
+
+  const cancel = () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+  };
+
+  const attempt = (): boolean => {
+    if (settled) return true;
+    const maxScroll = Math.max(0, env.getMaxScroll());
+    if (maxScroll >= targetY) {
+      settled = true;
+      cleanup();
+      env.scrollTo(targetY);
+      return true;
+    }
+    return false;
+  };
+
+  frameId = env.scheduleFrame(() => {
+    frameId = null;
+    if (attempt()) return;
+    stopLayout = env.observeLayout?.(() => {
+      attempt();
+    }) ?? null;
+    stopInterrupt = env.observeUserInterrupt?.(cancel) ?? null;
+    timerId = env.setTimeoutFn(() => {
+      timerId = null;
+      if (settled) return;
+      const maxScroll = Math.max(0, env.getMaxScroll());
+      settled = true;
+      cleanup();
+      if (maxScroll > 0) {
+        env.scrollTo(Math.min(targetY, maxScroll));
+      }
+    }, env.timeoutMs ?? DEFAULT_SCROLL_RESTORE_TIMEOUT_MS);
+  });
+
+  return cancel;
+}
+
 class RouterStore {
   pathname = $state(typeof window !== 'undefined' ? window.location.pathname : '/');
   search = $state(typeof window !== 'undefined' ? window.location.search : '');
@@ -139,10 +282,24 @@ class RouterStore {
   activeNav = $derived(activeNavForRoute(this.route));
   fullPath = $derived(`${this.pathname}${this.search}`);
   #initialized = false;
+  #cancelScrollRestore: (() => void) | null = null;
+
+  #abortScrollRestore(): void {
+    this.#cancelScrollRestore?.();
+    this.#cancelScrollRestore = null;
+  }
 
   init(): void {
     if (this.#initialized || typeof window === 'undefined') return;
     this.#initialized = true;
+
+    if ('scrollRestoration' in window.history) {
+      try {
+        window.history.scrollRestoration = 'manual';
+      } catch {
+        // Ignore restricted history environments
+      }
+    }
 
     // Canonicalize legacy redirect aliases on initial load.
     const canonical = canonicalizePath(window.location.pathname);
@@ -152,13 +309,14 @@ class RouterStore {
     }
 
     window.addEventListener('popstate', (event: PopStateEvent) => {
+      this.#abortScrollRestore();
       this.#syncFromWindow();
       const savedY =
         event.state && typeof (event.state as { scrollY?: unknown }).scrollY === 'number'
           ? (event.state as { scrollY: number }).scrollY
           : null;
       if (savedY !== null) {
-        requestAnimationFrame(() => window.scrollTo({ top: savedY, behavior: 'auto' }));
+        this.#cancelScrollRestore = restoreScrollPosition(savedY);
       }
     });
 
@@ -219,6 +377,7 @@ class RouterStore {
 
   navigate(to: string, opts: { replace?: boolean; preserveScroll?: boolean } = {}): void {
     if (typeof window === 'undefined') return;
+    this.#abortScrollRestore();
     let parsed: URL;
     try {
       parsed = new URL(to, window.location.origin);

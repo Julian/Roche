@@ -1,3 +1,4 @@
+import { READER_AUTO_READ_THRESHOLD } from '../api/types';
 import { toast } from '../stores/toast.svelte';
 import {
   inferAudioMimeType,
@@ -448,7 +449,8 @@ class ChromecastStore {
           const idleReason = media?.idleReason;
           const reachedEnd =
             idleReason === 'FINISHED' ||
-            (this.duration > 0 && this.#lastKnownTime / this.duration >= 0.98);
+            (this.duration > 0 &&
+              this.#lastKnownTime / this.duration >= READER_AUTO_READ_THRESHOLD);
           if (
             reachedEnd &&
             this.#currentLoadId > 0 &&

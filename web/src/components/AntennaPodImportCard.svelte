@@ -1,6 +1,4 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
-  import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { AntennaPodImportReport } from '../lib/api/types';
   import { toast } from '../lib/stores/toast.svelte';
@@ -12,6 +10,7 @@
     MAX_ANTENNAPOD_DB_BYTES,
     validateAntennaPodFileHeader,
   } from '../lib/utils/antennapodImport';
+  import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
 
   interface Props {
     onImported: (
@@ -22,19 +21,22 @@
 
   let { onImported }: Props = $props();
 
+  const previewFetch = createRouteFetch({
+    fallbackError: 'Unable to preview AntennaPod backup.',
+  });
+  const importFetch = createRouteFetch({
+    fallbackError: 'AntennaPod import failed.',
+  });
+
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let selectedFile = $state<File | null>(null);
   let preview = $state<AntennaPodImportReport | null>(null);
-  let previewBusy = $state(false);
-  let importBusy = $state(false);
+  let previewBusy = $derived(previewFetch.loading);
+  let importBusy = $derived(importFetch.loading);
   let errorMsg = $state<string | null>(null);
   let lastSuccessMsg = $state<string | null>(null);
   let liveAnnouncement = $state('');
   let backgroundRefresh = $state(true);
-
-  let previewController: AbortController | null = null;
-  let importController: AbortController | null = null;
-  let selectionGen = 0;
 
   let previewHasChanges = $derived(preview ? hasAntennaPodImportChanges(preview) : false);
   let isAlreadyUpToDate = $derived(
@@ -58,26 +60,23 @@
 
   function handleCancel(): void {
     if (importBusy) return;
-    selectionGen += 1;
-    previewController?.abort();
-    previewController = null;
+    previewFetch.reset();
     selectedFile = null;
     preview = null;
-    previewBusy = false;
     errorMsg = null;
     liveAnnouncement = '';
     resetFileInput();
   }
 
+  type PreviewResult =
+    | { ok: true; report: AntennaPodImportReport }
+    | { ok: false; error: string };
+
   async function handleFileChange(e: Event): Promise<void> {
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0] ?? null;
 
-    selectionGen += 1;
-    const gen = selectionGen;
-    previewController?.abort();
-    previewController = null;
-
+    previewFetch.reset();
     errorMsg = null;
     lastSuccessMsg = null;
     liveAnnouncement = '';
@@ -85,11 +84,8 @@
 
     if (!file) {
       selectedFile = null;
-      previewBusy = false;
       return;
     }
-
-    selectedFile = file;
 
     // Fast size check before slicing bytes
     if (file.size <= 0 || file.size > MAX_ANTENNAPOD_DB_BYTES) {
@@ -97,64 +93,59 @@
       if (sizeErr) {
         errorMsg = sizeErr;
         selectedFile = null;
-        previewBusy = false;
         resetFileInput();
         return;
       }
     }
 
-    previewBusy = true;
-    let headerBytes: Uint8Array;
-    try {
-      const headerBuf = await file.slice(0, ANTENNAPOD_HEADER_PROBE_BYTES).arrayBuffer();
-      if (gen !== selectionGen) return;
-      headerBytes = new Uint8Array(headerBuf);
-    } catch {
-      if (gen !== selectionGen) return;
-      errorMsg = 'Could not read the selected file.';
-      selectedFile = null;
-      previewBusy = false;
-      resetFileInput();
-      return;
-    }
+    selectedFile = file;
 
-    const validationError = validateAntennaPodFileHeader(headerBytes, file.size);
-    if (validationError) {
-      errorMsg = validationError;
-      selectedFile = null;
-      previewBusy = false;
-      resetFileInput();
-      return;
-    }
+    await previewFetch.run<PreviewResult | null>(
+      async (signal) => {
+        let headerBytes: Uint8Array;
+        try {
+          const headerBuf = await file.slice(0, ANTENNAPOD_HEADER_PROBE_BYTES).arrayBuffer();
+          if (signal.aborted) return null;
+          headerBytes = new Uint8Array(headerBuf);
+        } catch {
+          return { ok: false, error: 'Could not read the selected file.' };
+        }
 
-    liveAnnouncement = `Inspecting ${file.name}…`;
-    const controller = new AbortController();
-    previewController = controller;
-    try {
-      const report = await endpoints.feeds.importAntennaPod(file, {
-        dryRun: true,
-        background: false,
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted || gen !== selectionGen) return;
-      preview = report;
-      backgroundRefresh = report.feeds_created > 0;
-      liveAnnouncement = formatAntennaPodImportSummary(report);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      if (gen !== selectionGen) return;
-      errorMsg = err instanceof ApiError ? err.message : 'Unable to preview AntennaPod backup.';
-      liveAnnouncement = '';
-      selectedFile = null;
-      resetFileInput();
-    } finally {
-      if (previewController === controller) {
-        previewController = null;
-      }
-      if (gen === selectionGen) {
-        previewBusy = false;
-      }
-    }
+        const validationError = validateAntennaPodFileHeader(headerBytes, file.size);
+        if (validationError) {
+          return { ok: false, error: validationError };
+        }
+
+        liveAnnouncement = `Inspecting ${file.name}…`;
+        const report = await endpoints.feeds.importAntennaPod(file, {
+          dryRun: true,
+          background: false,
+          signal,
+        });
+        return { ok: true, report };
+      },
+      {
+        onSuccess: (result) => {
+          if (!result) return;
+          if (!result.ok) {
+            errorMsg = result.error;
+            selectedFile = null;
+            resetFileInput();
+            return;
+          }
+          preview = result.report;
+          backgroundRefresh = result.report.feeds_created > 0;
+          liveAnnouncement = formatAntennaPodImportSummary(result.report);
+        },
+        onError: (_err, msg) => {
+          errorMsg = msg;
+          liveAnnouncement = '';
+          selectedFile = null;
+          resetFileInput();
+          return false;
+        },
+      },
+    );
   }
 
   async function handleConfirmImport(): Promise<void> {
@@ -162,46 +153,35 @@
     const file = selectedFile;
     const shouldBackground = preview.feeds_created > 0 && backgroundRefresh;
     errorMsg = null;
-    importBusy = true;
     liveAnnouncement = `Importing ${file.name}…`;
 
-    const controller = new AbortController();
-    importController = controller;
-    try {
-      const report = await endpoints.feeds.importAntennaPod(file, {
-        dryRun: false,
-        background: shouldBackground,
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
-
-      const summary = formatAntennaPodImportSummary(report);
-      selectedFile = null;
-      preview = null;
-      resetFileInput();
-      lastSuccessMsg = summary;
-      liveAnnouncement = summary;
-      toast.show(summary);
-      await onImported(report, { background: shouldBackground });
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      const msg = err instanceof ApiError ? err.message : 'AntennaPod import failed.';
-      errorMsg = msg;
-      liveAnnouncement = '';
-      toast.show(msg, { isError: true });
-    } finally {
-      if (importController === controller) {
-        importController = null;
-      }
-      importBusy = false;
-    }
+    await importFetch.run(
+      (signal) =>
+        endpoints.feeds.importAntennaPod(file, {
+          dryRun: false,
+          background: shouldBackground,
+          signal,
+        }),
+      {
+        onSuccess: async (report) => {
+          const summary = formatAntennaPodImportSummary(report);
+          selectedFile = null;
+          preview = null;
+          resetFileInput();
+          lastSuccessMsg = summary;
+          liveAnnouncement = summary;
+          toast.show(summary);
+          await onImported(report, { background: shouldBackground });
+        },
+        onError: (_err, msg) => {
+          errorMsg = msg;
+          liveAnnouncement = '';
+          toast.show(msg, { isError: true });
+          return false;
+        },
+      },
+    );
   }
-
-  onDestroy(() => {
-    selectionGen += 1;
-    previewController?.abort();
-    importController?.abort();
-  });
 </script>
 
 <section class="rail-block rail-card" aria-labelledby="ap-import-heading">

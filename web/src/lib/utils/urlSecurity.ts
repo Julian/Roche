@@ -8,7 +8,8 @@ export function extractDisplayHost(rawUrl: string | null | undefined): string | 
   }
 }
 
-const YOUTUBE_HANDLE_RE = /^@[\p{L}\p{N}._-]{1,64}$/u;
+// Mirrors `core/src/media_urls.rs::is_valid_youtube_handle` (leading alphanumeric required).
+const YOUTUBE_HANDLE_RE = /^@[\p{L}\p{N}][\p{L}\p{N}._-]{0,63}$/u;
 const YOUTUBE_CHANNEL_ID_RE = /^UC[A-Za-z0-9_-]{22}$/;
 
 export function isYouTubeHandle(raw: string | null | undefined): boolean {

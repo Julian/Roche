@@ -1,16 +1,15 @@
 import { sendProgressBeacon } from '../api/client';
-
-export type ProgressSource = 'reader' | 'audio' | 'video' | null;
+import type { ProgressSource } from '../api/types';
 
 export type ProgressSender = (
   itemId: string,
   progress: number,
-  source: ProgressSource,
+  source: ProgressSource | null,
   keepalive: boolean,
 ) => void | Promise<void>;
 
 export interface ProgressReporterOptions {
-  source: ProgressSource;
+  source: ProgressSource | null;
   /** Minimum milliseconds between periodic reports (default: 5,000ms). */
   minIntervalMs?: number;
   /** Minimum fraction delta for periodic reports (0 disables delta filtering; default: 0.005). */
@@ -43,7 +42,7 @@ export function computePlaybackFraction(currentTime: number, duration: number): 
  * while preserving keepalive semantics for lifecycle boundaries (pause, switch, unload).
  */
 export class ProgressReporter {
-  readonly #source: ProgressSource;
+  readonly #source: ProgressSource | null;
   readonly #minIntervalMs: number;
   readonly #minPeriodicDelta: number;
   readonly #minFlushDelta: number;

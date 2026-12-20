@@ -1,6 +1,8 @@
 import { ApiError } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import {
+  IN_PROGRESS_MIN_PROGRESS,
+  READER_AUTO_READ_THRESHOLD,
   WANT_TO_READ_COLLECTION_ID,
   WANT_TO_READ_SLUG,
   WANT_TO_WATCH_VIDEOS_SLUG,
@@ -25,7 +27,8 @@ const YOUTUBE_HOSTS = new Set([
 ]);
 
 const YOUTUBE_SHORT_HOSTS = new Set(['youtu.be', 'www.youtu.be']);
-const YOUTUBE_VIDEO_PATH_RE = /^\/(?:shorts|live|embed|v)\/([^/?#]+)/i;
+const YOUTUBE_VIDEO_PATH_PREFIXES = new Set(['shorts', 'embed', 'v', 'live']);
+// Intentionally stricter than Rust's 1..=64 check so cast/embed video IDs remain canonical 11-char IDs.
 const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
 export interface VideoLikeItem {
@@ -75,34 +78,43 @@ export function isYouTubeVideoUrl(rawUrl: string | null | undefined): boolean {
   const parsed = parseYouTubeUrl(rawUrl);
   if (!parsed) return false;
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
-  const pathname = parsed.pathname;
+  const segments = parsed.pathname.slice(1).split('/');
   if (YOUTUBE_SHORT_HOSTS.has(host)) {
-    const segments = pathname.split('/').filter(Boolean);
-    return segments.length >= 1;
+    return Boolean(segments[0]);
   }
-  const lowerPath = pathname.toLowerCase();
-  return lowerPath === '/watch' || YOUTUBE_VIDEO_PATH_RE.test(pathname);
+  const lowerPath = parsed.pathname.toLowerCase();
+  if (lowerPath === '/watch') return true;
+  const prefix = segments[0]?.toLowerCase() ?? '';
+  return YOUTUBE_VIDEO_PATH_PREFIXES.has(prefix) && Boolean(segments[1]);
 }
 
 export function extractYouTubeVideoId(rawUrl: string | null | undefined): string | null {
   const parsed = parseYouTubeUrl(rawUrl);
   if (!parsed) return null;
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  const segments = parsed.pathname.slice(1).split('/');
   if (YOUTUBE_SHORT_HOSTS.has(host)) {
-    const first = parsed.pathname.split('/').filter(Boolean)[0]?.trim() ?? '';
+    const first = segments[0] ?? '';
     return YOUTUBE_VIDEO_ID_RE.test(first) ? first : null;
   }
   const lowerPath = parsed.pathname.toLowerCase();
   if (lowerPath === '/watch') {
-    const v = parsed.searchParams.get('v')?.trim() ?? '';
-    return YOUTUBE_VIDEO_ID_RE.test(v) ? v : null;
+    for (const candidate of parsed.searchParams.getAll('v')) {
+      if (YOUTUBE_VIDEO_ID_RE.test(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
   }
-  const match = parsed.pathname.match(YOUTUBE_VIDEO_PATH_RE);
-  const candidate = match?.[1]?.trim() ?? '';
-  return YOUTUBE_VIDEO_ID_RE.test(candidate) ? candidate : null;
+  const prefix = segments[0]?.toLowerCase() ?? '';
+  if (YOUTUBE_VIDEO_PATH_PREFIXES.has(prefix)) {
+    const candidate = segments[1] ?? '';
+    return YOUTUBE_VIDEO_ID_RE.test(candidate) ? candidate : null;
+  }
+  return null;
 }
 
-/** Returns integer resume seconds when watch progress is between 2% and 98% of a known duration. */
+/** Returns integer resume seconds when watch progress is in `[IN_PROGRESS_MIN_PROGRESS, READER_AUTO_READ_THRESHOLD)` of a known duration. */
 export function computeVideoResumeSeconds(
   readProgress: number | null | undefined,
   durationSeconds: number | null | undefined,
@@ -113,8 +125,8 @@ export function computeVideoResumeSeconds(
     !Number.isFinite(readProgress) ||
     !Number.isFinite(durationSeconds) ||
     durationSeconds <= 0 ||
-    readProgress <= 0.02 ||
-    readProgress >= 0.98
+    readProgress < IN_PROGRESS_MIN_PROGRESS ||
+    readProgress >= READER_AUTO_READ_THRESHOLD
   ) {
     return undefined;
   }

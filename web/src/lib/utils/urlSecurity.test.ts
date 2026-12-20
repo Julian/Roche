@@ -17,7 +17,12 @@ describe('urlSecurity utilities', () => {
     expect(extractDisplayHost(null)).toBeNull();
 
     expect(isYouTubeHandle('@3Blue1Brown')).toBe(true);
+    expect(isYouTubeHandle('@café')).toBe(true);
     expect(isYouTubeHandle('3Blue1Brown')).toBe(false);
+    expect(isYouTubeHandle('@.leadingdot')).toBe(false);
+    expect(isYouTubeHandle('@-leadingdash')).toBe(false);
+    expect(isYouTubeHandle('@_leadingunder')).toBe(false);
+    expect(isYouTubeHandle('@...')).toBe(false);
     expect(isYouTubeChannelId('UCYO_jab_esuFRV4b17AJtAw')).toBe(true);
     expect(isYouTubeChannelId('UCshort')).toBe(false);
   });

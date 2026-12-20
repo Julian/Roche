@@ -35,22 +35,72 @@ function effectiveReleaseYear(row: RankedEntryRow): number | null {
   return null;
 }
 
-function compareIdsDesc(aId: string, bId: string): number {
-  if (aId === bId) return 0;
-  return bId > aId ? 1 : -1;
+/** Must match `core/src/ranking/mod.rs::MEAN_TIE_EPSILON`. */
+const MEAN_TIE_EPSILON = 1e-5;
+
+function compareCodePoints(a: string, b: string): number {
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const ca = a.codePointAt(i)!;
+    const cb = b.codePointAt(j)!;
+    if (ca !== cb) return ca < cb ? -1 : 1;
+    i += ca > 0xffff ? 2 : 1;
+    j += cb > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
 }
 
-function compareIdsAsc(aId: string, bId: string): number {
-  if (aId === bId) return 0;
-  return aId > bId ? 1 : -1;
+function toAsciiLower(raw: string): string {
+  return raw.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+}
+
+/** Matches Rust `core/src/ranking/bands.rs::cmp_title_id_ascii`. */
+function compareTitleIdAscii(a: RankedEntryRow, b: RankedEntryRow): number {
+  const titleCmp = compareCodePoints(toAsciiLower(a.entry.title), toAsciiLower(b.entry.title));
+  if (titleCmp !== 0) return titleCmp;
+  return compareCodePoints(a.entry.id, b.entry.id);
+}
+
+function compareIdsDesc(aId: string, bId: string): number {
+  return compareCodePoints(bId, aId);
+}
+
+function finiteMean(row: RankedEntryRow): number {
+  return Number.isFinite(row.score.mean) ? row.score.mean : 0;
+}
+
+/**
+ * Sorts rows by descending `score.mean` with `MEAN_TIE_EPSILON` tie-banding
+ * and ASCII-lowercase title + ID tie-breaking, ignoring display `row.rank`
+ * (which the server overwrites with 1..N indices under non-priority sorts).
+ */
+function sortByPriority(rows: RankedEntryRow[]): RankedEntryRow[] {
+  rows.sort((a, b) => finiteMean(b) - finiteMean(a) || compareTitleIdAscii(a, b));
+  let idx = 0;
+  while (idx < rows.length) {
+    const baseMean = finiteMean(rows[idx]!);
+    let tieEnd = idx + 1;
+    while (tieEnd < rows.length && Math.abs(finiteMean(rows[tieEnd]!) - baseMean) <= MEAN_TIE_EPSILON) {
+      tieEnd += 1;
+    }
+    if (tieEnd - idx > 1) {
+      const band = rows.slice(idx, tieEnd).sort(compareTitleIdAscii);
+      rows.splice(idx, tieEnd - idx, ...band);
+    }
+    idx = tieEnd;
+  }
+  return rows;
 }
 
 export function sortQueueRows(
   rows: readonly RankedEntryRow[],
   sort: QueueSortOption,
-  titlePlain?: Readonly<Record<string, string>>,
 ): RankedEntryRow[] {
   const copy = rows.slice();
+  if (sort === 'priority') {
+    return sortByPriority(copy);
+  }
   copy.sort((a, b) => {
     switch (sort) {
       case 'added_desc': {
@@ -65,12 +115,6 @@ export function sortQueueRows(
         );
         if (createdDiff !== 0) return createdDiff;
         return compareIdsDesc(a.entry.id, b.entry.id);
-      }
-      case 'priority': {
-        if (a.rank !== b.rank) return a.rank - b.rank;
-        const scoreDiff = b.score.mean - a.score.mean;
-        if (scoreDiff !== 0) return scoreDiff;
-        return compareIdsAsc(a.entry.id, b.entry.id);
       }
       case 'published_desc': {
         const yearDiff = compareNullableNumbersDesc(
@@ -90,17 +134,8 @@ export function sortQueueRows(
         if (addedDiff !== 0) return addedDiff;
         return compareIdsDesc(a.entry.id, b.entry.id);
       }
-      case 'title_asc': {
-        const aTitle = (titlePlain?.[a.entry.id] ?? a.entry.title).trim();
-        const bTitle = (titlePlain?.[b.entry.id] ?? b.entry.title).trim();
-        const cmp = aTitle.localeCompare(bTitle, undefined, {
-          sensitivity: 'base',
-          numeric: true,
-        });
-        if (cmp !== 0) return cmp;
-        if (a.rank !== b.rank) return a.rank - b.rank;
-        return compareIdsAsc(a.entry.id, b.entry.id);
-      }
+      case 'title_asc':
+        return compareTitleIdAscii(a, b);
     }
   });
   return copy;

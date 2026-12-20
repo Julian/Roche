@@ -39,6 +39,9 @@ describe('video and YouTube utilities', () => {
     expect(isYouTubeHandle(`@${'a'.repeat(65)}`)).toBe(false);
     expect(isYouTubeHandle('3Blue1Brown')).toBe(false);
     expect(isYouTubeHandle('@')).toBe(false);
+    expect(isYouTubeHandle('@.foo')).toBe(false);
+    expect(isYouTubeHandle('@-bar')).toBe(false);
+    expect(isYouTubeHandle('@_baz')).toBe(false);
     expect(isYouTubeHandle('@has space')).toBe(false);
 
     expect(isYouTubeChannelId('UCYO_jab_esuFRV4b17AJtAw')).toBe(true);
@@ -444,6 +447,9 @@ describe('video and YouTube utilities', () => {
     expect(extractYouTubeVideoId('https://www.youtube.com/watch?v=aircAruvnKk')).toBe(
       'aircAruvnKk',
     );
+    expect(extractYouTubeVideoId('https://www.youtube.com/watch?v=&v=aircAruvnKk')).toBe(
+      'aircAruvnKk',
+    );
     expect(extractYouTubeVideoId('https://youtube.com/watch?v=dQw4w9WgXcQ&t=42s&list=PL123')).toBe(
       'dQw4w9WgXcQ',
     );
@@ -480,7 +486,10 @@ describe('video and YouTube utilities', () => {
     expect(extractYouTubeVideoId('https://www.youtube.com/watch?v=bad!chars!!')).toBeNull();
     expect(extractYouTubeVideoId('https://www.youtube.com/watch')).toBeNull();
     expect(extractYouTubeVideoId('https://youtu.be/')).toBeNull();
+    expect(extractYouTubeVideoId('https://youtu.be//aircAruvnKk')).toBeNull();
     expect(extractYouTubeVideoId('https://youtu.be/short')).toBeNull();
+    expect(extractYouTubeVideoId('https://www.youtube.com/watch?v=%20aircAruvnKk')).toBeNull();
+    expect(extractYouTubeVideoId('https://www.youtube.com/shorts//aircAruvnKk')).toBeNull();
     expect(extractYouTubeVideoId('https://www.youtube.com/shorts/abc123')).toBeNull();
     expect(extractYouTubeVideoId('https://www.youtube.com/embed/abc$1234567')).toBeNull();
 
@@ -505,6 +514,8 @@ describe('video and YouTube utilities', () => {
 
   it('computes video resume seconds and detects unmodified primary clicks', () => {
     expect(computeVideoResumeSeconds(0.5, 600)).toBe(300);
+    expect(computeVideoResumeSeconds(0.03, 600)).toBe(18);
+    expect(computeVideoResumeSeconds(0.029, 600)).toBeUndefined();
     expect(computeVideoResumeSeconds(0.02, 600)).toBeUndefined();
     expect(computeVideoResumeSeconds(0.98, 600)).toBeUndefined();
     expect(computeVideoResumeSeconds(0.5, 0)).toBeUndefined();

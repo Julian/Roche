@@ -1,6 +1,10 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { Item } from '../lib/api/types';
+  import {
+    IN_PROGRESS_MIN_PROGRESS,
+    READER_AUTO_READ_THRESHOLD,
+    type Item,
+  } from '../lib/api/types';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { player } from '../lib/stores/player.svelte';
   import {
@@ -84,7 +88,11 @@
 
   function itemDurationLabel(item: Item): string | null {
     if (!item.duration || item.duration <= 0) return null;
-    if (item.read_progress >= 0.03 && item.read_progress < 0.98 && !item.is_finished) {
+    if (
+      item.read_progress >= IN_PROGRESS_MIN_PROGRESS &&
+      item.read_progress < READER_AUTO_READ_THRESHOLD &&
+      !item.is_finished
+    ) {
       const rem = computeRemainingSeconds(item.duration, item.read_progress, item.is_finished);
       const remFmt = formatRemainingListeningTime(rem);
       if (remFmt) return remFmt;

@@ -7,6 +7,7 @@
     ItemDetail,
     ItemReaderPayload,
     PodcastChapter,
+    ProgressSource,
   } from '../lib/api/types';
   import { returnToReaderBackLabel, safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
@@ -27,6 +28,7 @@
   } from '../lib/utils/format';
   import { findActiveChapterIndex } from '../lib/utils/chapters';
   import { clampPlaybackSpeed, formatTrimClock } from '../lib/utils/playbackTrim';
+  import { ProgressReporter } from '../lib/utils/progressReporter';
   import { createReaderDwell } from '../lib/utils/readerDwell.svelte';
   import { computeScrollProgress, READER_SHORT_PAGE_MAX_SCROLL } from '../lib/utils/readerProgress';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
@@ -81,7 +83,6 @@
   let audioQueueBusy = $state(false);
   let fetchingFull = $derived(fetchFull.loading);
   let feedPrefBusy = $state(false);
-  let lastSentPct = 0;
   let autoFinishToastId: number | null = null;
   let autoFinishedFromQueue = false;
   let fetchGen = 0;
@@ -101,7 +102,7 @@
   function sendTrackedProgress(
     itemId: string,
     progress: number,
-    source: 'reader' | 'audio' | 'video' | null,
+    source: ProgressSource | null,
     keepalive: boolean,
   ): void {
     const p = sendProgressBeacon(itemId, progress, source, keepalive);
@@ -112,6 +113,14 @@
       }
     });
   }
+
+  const readerProgress = new ProgressReporter({
+    source: 'reader',
+    minIntervalMs: 0,
+    minPeriodicDelta: 0.05,
+    minFlushDelta: 0.01,
+    send: sendTrackedProgress,
+  });
 
   function canAutoTrackScroll(): boolean {
     return Boolean(
@@ -132,18 +141,14 @@
       document.documentElement.scrollHeight,
       window.innerHeight,
     );
-    if (snap.isShortPage) return;
-    if (snap.frac > 0.01 && Math.abs(snap.frac - lastSentPct) >= 0.01) {
-      lastSentPct = snap.frac;
-      sendTrackedProgress(data.detail.id, snap.frac, 'reader', keepalive);
-    }
+    if (snap.isShortPage || snap.frac <= 0.01) return;
+    readerProgress.flush(data.detail.id, snap.frac, keepalive);
   }
 
   function handleScrollFraction(frac: number): void {
     if (!data || data.triage_state !== 'new') return;
-    if (frac - lastSentPct >= 0.05) {
-      lastSentPct = frac;
-      sendTrackedProgress(data.detail.id, frac, 'reader', false);
+    if (frac > readerProgress.lastPostedProgress) {
+      readerProgress.reportPeriodic(data.detail.id, frac, false);
     }
   }
 
@@ -163,7 +168,7 @@
     autoFinishedFromQueue = Boolean(data.detail.in_want_to_read);
     const itemId = data.detail.id;
     const snapGen = fetchGen;
-    sendTrackedProgress(itemId, 1, 'reader', true);
+    readerProgress.force(itemId, 1, true);
     data = {
       ...data,
       triage_state: 'finished',
@@ -346,7 +351,7 @@
   async function loadReader(viewParam?: string | null): Promise<void> {
     autoFinishTriggered = false;
     autoFinishedFromQueue = false;
-    lastSentPct = 0;
+    readerProgress.reset(0);
     abortFetchFull();
     reader.clearShortDwell();
     dismissAutoFinishToast();
@@ -453,7 +458,7 @@
           router.setTitle(updated.title_plain);
           autoFinishTriggered = false;
           autoFinishedFromQueue = false;
-          lastSentPct = 0;
+          readerProgress.reset(0);
           reader.resetReadPct();
           await tick();
           if (signal.aborted || fetchFull.destroyed || data?.detail.id !== itemId) return;

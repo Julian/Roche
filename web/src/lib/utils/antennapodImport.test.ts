@@ -7,6 +7,7 @@ import {
   formatBackupFileSize,
   hasAntennaPodImportChanges,
   MAX_ANTENNAPOD_DB_BYTES,
+  MIN_SQLITE_DB_BYTES,
   SQLITE_HEADER_LENGTH,
   validateAntennaPodFileHeader,
 } from './antennapodImport';
@@ -41,7 +42,8 @@ function emptyReport(overrides: Partial<AntennaPodImportReport> = {}): AntennaPo
 }
 
 describe('validateAntennaPodFileHeader', () => {
-  it('accepts a valid SQLite 3 header within the 512 MiB limit', () => {
+  it('accepts a valid SQLite 3 header within [MIN_SQLITE_DB_BYTES, 512 MiB]', () => {
+    expect(validateAntennaPodFileHeader(sqliteHeaderBytes(), MIN_SQLITE_DB_BYTES)).toBeNull();
     expect(validateAntennaPodFileHeader(sqliteHeaderBytes(), 4096)).toBeNull();
     expect(validateAntennaPodFileHeader(sqliteHeaderBytes(8), MAX_ANTENNAPOD_DB_BYTES)).toBeNull();
   });
@@ -58,13 +60,16 @@ describe('validateAntennaPodFileHeader', () => {
     ).toMatch(/512 MiB/i);
   });
 
-  it('rejects files shorter than 16 bytes', () => {
+  it('rejects files shorter than 16 bytes or truncated below MIN_SQLITE_DB_BYTES (100 bytes)', () => {
     expect(validateAntennaPodFileHeader(sqliteHeaderBytes().subarray(0, 15), 15)).toMatch(
       /too small/i,
     );
+    expect(
+      validateAntennaPodFileHeader(sqliteHeaderBytes(), MIN_SQLITE_DB_BYTES - 1),
+    ).toMatch(/too small|truncated/i);
   });
 
-  it('rejects ZIP archives with an actionable export hint', () => {
+  it('rejects ZIP archives (including empty ZIP magic PK\\x05\\x06) with an actionable export hint', () => {
     const zip = new Uint8Array(32);
     zip[0] = 0x50;
     zip[1] = 0x4b;
@@ -73,6 +78,15 @@ describe('validateAntennaPodFileHeader', () => {
     const msg = validateAntennaPodFileHeader(zip, 1024);
     expect(msg).toMatch(/ZIP archive/i);
     expect(msg).toContain('Settings → Import/Export → Database Export');
+
+    const emptyZip = new Uint8Array(22);
+    emptyZip[0] = 0x50;
+    emptyZip[1] = 0x4b;
+    emptyZip[2] = 0x05;
+    emptyZip[3] = 0x06;
+    const emptyZipMsg = validateAntennaPodFileHeader(emptyZip, emptyZip.length);
+    expect(emptyZipMsg).toMatch(/ZIP archive/i);
+    expect(emptyZipMsg).toContain('Settings → Import/Export → Database Export');
   });
 
   it('rejects OPML and XML files (including UTF-8 BOM and leading whitespace) with OPML Import guidance', () => {

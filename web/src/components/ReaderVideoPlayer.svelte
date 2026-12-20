@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { sendProgressBeacon } from '../lib/api/client';
+  import { READER_AUTO_READ_THRESHOLD } from '../lib/api/types';
   import { player } from '../lib/stores/player.svelte';
   import { PlaybackSeekController } from '../lib/stores/player/playbackPlan';
   import { toast } from '../lib/stores/toast.svelte';
   import { formatTrimClock } from '../lib/utils/playbackTrim';
-  import { ProgressReporter } from '../lib/utils/progressReporter';
+  import { computePlaybackFraction, ProgressReporter } from '../lib/utils/progressReporter';
 
   interface Props {
     itemId: string;
@@ -50,7 +50,7 @@
     source: 'video',
     minIntervalMs: 5_000,
     minPeriodicDelta: 0,
-    minFlushDelta: 0,
+    minFlushDelta: 0.0005,
   });
 
   export function pause(): void {
@@ -80,19 +80,11 @@
   }
 
   function flushProgress(keepalive: boolean, targetItemId = itemId): void {
-    if (
-      !autoFinishSent &&
-      videoEl &&
-      Number.isFinite(videoEl.duration) &&
-      videoEl.duration > 0 &&
-      videoEl.currentTime > 0
-    ) {
-      sendProgressBeacon(
-        targetItemId,
-        Math.max(0, Math.min(1, videoEl.currentTime / videoEl.duration)),
-        'video',
-        keepalive,
-      );
+    if (!autoFinishSent && videoEl && videoEl.currentTime > 0) {
+      const frac = computePlaybackFraction(videoEl.currentTime, videoEl.duration);
+      if (frac !== null) {
+        videoProgress.flush(targetItemId, frac, keepalive);
+      }
     }
   }
 
@@ -205,7 +197,7 @@
       return;
     }
     const frac = Math.max(0, Math.min(1, videoEl.currentTime / videoEl.duration));
-    if (frac >= 0.98) {
+    if (frac >= READER_AUTO_READ_THRESHOLD) {
       if (!autoFinishSent) {
         if (isVideoPodcast) {
           triggerPodcastFinish();
@@ -221,8 +213,11 @@
 
   function handlePause(): void {
     playing = false;
-    if (!autoFinishSent && videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
-      sendProgressBeacon(itemId, videoEl.currentTime / videoEl.duration, 'video', true);
+    if (!autoFinishSent && videoEl) {
+      const frac = computePlaybackFraction(videoEl.currentTime, videoEl.duration);
+      if (frac !== null) {
+        videoProgress.flush(itemId, frac, true);
+      }
     }
   }
 
@@ -233,7 +228,7 @@
       triggerPodcastFinish();
     } else {
       autoFinishSent = true;
-      sendProgressBeacon(itemId, 1, 'video', true);
+      videoProgress.force(itemId, 1, true);
     }
   }
 

@@ -1,6 +1,8 @@
 // Typed fetch wrapper with automatic X-Roche-Csrf header injection,
 // RFC 9457 Problem Details error handling, and single-retry CSRF recovery.
 
+import type { ProgressSource } from './types';
+
 export class ApiError extends Error {
   readonly status: number;
   readonly title: string;
@@ -175,7 +177,7 @@ export const api = {
 export function sendProgressBeacon(
   itemId: string,
   progress: number,
-  source: 'reader' | 'audio' | 'video' | null = null,
+  source: ProgressSource | null = null,
   keepalive = false,
 ): Promise<void> {
   if (!itemId || !Number.isFinite(progress)) return Promise.resolve();
