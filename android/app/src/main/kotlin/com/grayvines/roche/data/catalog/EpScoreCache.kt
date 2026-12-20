@@ -644,12 +644,12 @@ internal suspend fun readScopeStamp(dao: RocheDao): EpScopeStamp {
 }
 
 internal suspend fun readStampAndRedirects(dao: RocheDao): Pair<EpScopeStamp, MergeRedirectIndex> =
-    dao.executeInTransaction {
+    dao.executeInReadTransaction {
         readScopeStamp(dao) to MergeRedirectIndex.load(dao)
     }
 
 internal suspend fun readGlobalConsistent(dao: RocheDao): ConsistentScopeRead =
-    dao.executeInTransaction {
+    dao.executeInReadTransaction {
         val stamp = readScopeStamp(dao)
         val redirects = MergeRedirectIndex.load(dao)
         val comparisons = dao.getGlobalComparisons()
@@ -659,7 +659,7 @@ internal suspend fun readGlobalConsistent(dao: RocheDao): ConsistentScopeRead =
 internal suspend fun readLocalConsistent(
     dao: RocheDao,
     scopeCollectionId: String,
-): ConsistentScopeRead = dao.executeInTransaction {
+): ConsistentScopeRead = dao.executeInReadTransaction {
     val stamp = readScopeStamp(dao)
     val redirects = MergeRedirectIndex.load(dao)
     val comparisons = loadScopedComparisons(dao, scopeCollectionId, redirects)

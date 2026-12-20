@@ -1,7 +1,10 @@
 // UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
 #![allow(clippy::needless_pass_by_value)]
 
-use std::{cmp::Ordering, collections::HashMap};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+};
 
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use roche_core::{
@@ -31,7 +34,10 @@ use roche_core::{
         compute_throughput_weight, is_feed_due_or_rescue_for_peer, normalize_consecutive_failures,
         should_peer_poll_feed, update_throughput_ewma,
     },
-    identity::canonicalize_and_digest_memberships as core_canonicalize_and_digest_memberships,
+    identity::{
+        canonicalize_and_digest_memberships as core_canonicalize_and_digest_memberships,
+        canonicalize_sync_url, deterministic_item_id,
+    },
     url_guard::{MAX_SYNC_URL_LEN, parse_public_url},
 };
 
@@ -184,6 +190,14 @@ pub struct FfiSyncProtocolLimits {
     pub max_inline_html_bytes: u32,
     pub max_url_len: u32,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiItemTombstoneIndex {
+    pub det_id_to_natural_key: HashMap<String, String>,
+    pub tombstoned_urls: Vec<String>,
+}
+
+const ITEM_TOMBSTONE_MANUAL_PREFIX: &str = "manual";
 
 fn epoch_secs_to_utc(secs: i64) -> DateTime<Utc> {
     let fallback = if secs < 0 { DateTime::<Utc>::MIN_UTC } else { DateTime::<Utc>::MAX_UTC };
@@ -399,6 +413,25 @@ pub fn hlc_witness(
 ) -> HlcTimestamp {
     let mut clock = HlcClock::from_parts(node_id, last);
     clock.witness(&remote, now_ms)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn hlc_witness_batch(
+    last: Option<String>,
+    node_id: String,
+    remote_hlcs: Vec<String>,
+    now_ms: i64,
+) -> String {
+    let parsed_last = last.as_deref().and_then(HlcTimestamp::parse);
+    let mut clock = HlcClock::from_parts(node_id, parsed_last);
+    let mut last_witnessed: Option<HlcTimestamp> = None;
+    for raw in &remote_hlcs {
+        if let Some(parsed) = HlcTimestamp::parse(raw) {
+            last_witnessed = Some(clock.witness(&parsed, now_ms));
+        }
+    }
+    last_witnessed.unwrap_or_else(|| clock.tick(now_ms)).encode()
 }
 
 #[uniffi::export]
@@ -770,6 +803,47 @@ pub fn crdt_canonicalize_comparison_ordering(
     redirects: HashMap<String, String>,
 ) -> Vec<Vec<String>> {
     canonicalize_comparison_ordering(&ordering, &redirects)
+}
+
+#[uniffi::export]
+#[must_use]
+#[allow(clippy::implicit_hasher)]
+pub fn crdt_canonicalize_comparison_orderings_batch(
+    orderings: Vec<Vec<Vec<String>>>,
+    redirects: HashMap<String, String>,
+) -> Vec<Vec<Vec<String>>> {
+    orderings
+        .iter()
+        .map(|ordering| canonicalize_comparison_ordering(ordering, &redirects))
+        .collect()
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn crdt_build_item_tombstone_index(item_keys: Vec<String>) -> FfiItemTombstoneIndex {
+    let mut det_id_to_natural_key = HashMap::with_capacity(item_keys.len());
+    let mut seen_urls = HashSet::with_capacity(item_keys.len());
+    let mut tombstoned_urls = Vec::with_capacity(item_keys.len());
+
+    for nat_key in item_keys {
+        let Some((feed_part, rest)) = nat_key.split_once('\0') else {
+            continue;
+        };
+        let canon_rest = canonicalize_sync_url(rest);
+        let det_id = (!rest.contains('\0')).then(|| {
+            let canon_feed = (feed_part != ITEM_TOMBSTONE_MANUAL_PREFIX)
+                .then(|| canonicalize_sync_url(feed_part));
+            deterministic_item_id(canon_feed.as_deref(), &canon_rest)
+        });
+        if !rest.is_empty() && seen_urls.insert(canon_rest.clone()) {
+            tombstoned_urls.push(canon_rest);
+        }
+        if let Some(det_id) = det_id {
+            det_id_to_natural_key.insert(det_id, nat_key);
+        }
+    }
+
+    FfiItemTombstoneIndex { det_id_to_natural_key, tombstoned_urls }
 }
 
 #[uniffi::export]
@@ -1376,5 +1450,281 @@ mod tests {
             ]),
             "a49bef7f35736ac3183a2a0374359cda2ff10d593900d08137a050d78b1e6121"
         );
+    }
+
+    fn hlc_str(wall_ms: i64, counter: i32, node_id: &str) -> String {
+        hlc_encode(hlc_create(wall_ms, counter, s(node_id)))
+    }
+
+    fn single_item_witness_in_tx(
+        last: Option<&str>,
+        node_id: &str,
+        remote_hlcs: &[String],
+        now_ms: i64,
+    ) -> String {
+        let mut current = hlc_parse(last.map(str::to_owned));
+        let mut witnessed_any = false;
+        for raw in remote_hlcs {
+            if let Some(parsed) = hlc_parse(Some(raw.clone())) {
+                current = Some(hlc_witness(current, s(node_id), parsed, now_ms));
+                witnessed_any = true;
+            }
+        }
+        let next = if witnessed_any {
+            current.unwrap_or_else(|| hlc_tick(None, s(node_id), now_ms))
+        } else {
+            hlc_tick(current, s(node_id), now_ms)
+        };
+        hlc_encode(next)
+    }
+
+    #[test]
+    fn ffi_hlc_witness_batch_matches_single_item_and_edge_cases() {
+        let now_ms = 1_750_000_000_000_i64;
+        let max_drift = roche_core::hlc::MAX_CLOCK_DRIFT_MS;
+        let existing_at_now = hlc_str(now_ms, 0, "android1");
+        let ahead_ms = now_ms + 5_000;
+        let far_future = hlc_str(now_ms + max_drift + 60_000, 9, "server");
+        let max_counter_remote = hlc_str(ahead_ms, i32::from(u16::MAX), "overflow");
+        let existing_ahead = hlc_str(now_ms + 10_000, 3, "android1");
+
+        let cases = [
+            (None, "android 1!", vec![], "empty remotes with None last"),
+            (Some(""), "android 1!", vec![], "empty string last"),
+            (Some("not-an-hlc"), "android 1!", vec![], "malformed last"),
+            (Some(existing_at_now.as_str()), "android1", vec![], "empty remotes ticks existing"),
+            (
+                Some(existing_at_now.as_str()),
+                "android1",
+                vec![String::new(), s("   "), s("bad"), s("001750000000000-zzzz-peer")],
+                "all-invalid remotes fall back to tick",
+            ),
+            (
+                None,
+                "android1",
+                vec![hlc_str(now_ms - 10_000, 4, "server")],
+                "past remote advances to now_ms",
+            ),
+            (None, "android1", vec![far_future.clone()], "far-future remote clamped to max drift"),
+            (
+                Some(existing_at_now.as_str()),
+                "android 1!",
+                vec![
+                    hlc_str(ahead_ms, 0, "peer-a"),
+                    String::new(),
+                    hlc_str(ahead_ms, 0, "peer-b"),
+                    s("garbage"),
+                    hlc_str(ahead_ms, 5, "peer-c"),
+                    hlc_str(ahead_ms - 1_000, 99, "peer-d"),
+                ],
+                "multiple remotes at identical max physical time advance counter in order",
+            ),
+            (
+                Some(existing_ahead.as_str()),
+                "android1",
+                vec![hlc_str(now_ms, 0, "srv"), hlc_str(now_ms + 10_000, 2, "srv2")],
+                "last ahead of all remotes keeps advancing counter",
+            ),
+            (
+                Some(far_future.as_str()),
+                "android1",
+                vec![hlc_str(now_ms, 0, "srv")],
+                "last beyond drift clamped during witness",
+            ),
+            (
+                None,
+                "android1",
+                vec![max_counter_remote, hlc_str(ahead_ms, 0, "peer-e")],
+                "u16::MAX counter overflow advances wall_ms",
+            ),
+        ];
+
+        for (last, node_id, remotes, label) in cases {
+            let expected = single_item_witness_in_tx(last, node_id, &remotes, now_ms);
+            let actual = hlc_witness_batch(last.map(str::to_owned), s(node_id), remotes, now_ms);
+            assert_eq!(actual, expected, "case={label}");
+        }
+    }
+
+    #[test]
+    fn ffi_hlc_witness_batch_encoded_invariants() {
+        let now_ms = 1_750_000_000_000_i64;
+        let max_drift = roche_core::hlc::MAX_CLOCK_DRIFT_MS;
+        let existing_at_now = hlc_str(now_ms, 0, "android1");
+        let ahead_ms = now_ms + 5_000;
+        let max_allowed = now_ms + max_drift;
+
+        assert_eq!(
+            hlc_witness_batch(None, s("android 1!"), vec![], now_ms),
+            format!("{now_ms:015}-0000-android1")
+        );
+        assert_eq!(
+            hlc_witness_batch(Some(existing_at_now.clone()), s("android1"), vec![s("bad")], now_ms),
+            format!("{now_ms:015}-0001-android1")
+        );
+        assert_eq!(
+            hlc_witness_batch(
+                None,
+                s("android1"),
+                vec![hlc_str(now_ms + max_drift + 60_000, 9, "server")],
+                now_ms,
+            ),
+            format!("{max_allowed:015}-0001-android1")
+        );
+        assert_eq!(
+            hlc_witness_batch(
+                Some(existing_at_now),
+                s("android 1!"),
+                vec![
+                    hlc_str(ahead_ms, 0, "peer-a"),
+                    hlc_str(ahead_ms, 0, "peer-b"),
+                    hlc_str(ahead_ms, 5, "peer-c"),
+                    hlc_str(ahead_ms - 1_000, 99, "peer-d"),
+                ],
+                now_ms,
+            ),
+            format!("{ahead_ms:015}-0007-android1")
+        );
+    }
+
+    fn reference_item_tombstone_index(keys: &[String]) -> FfiItemTombstoneIndex {
+        let mut det_id_to_natural_key = HashMap::new();
+        let mut tombstoned_urls = Vec::new();
+        let mut seen_urls = HashSet::new();
+        for nat_key in keys {
+            let parts: Vec<&str> = nat_key.split('\0').collect();
+            if parts.len() == 2 {
+                let canon_feed = (parts[0] != ITEM_TOMBSTONE_MANUAL_PREFIX)
+                    .then(|| canonicalize_sync_url(parts[0]));
+                let canon_item = canonicalize_sync_url(parts[1]);
+                det_id_to_natural_key.insert(
+                    deterministic_item_id(canon_feed.as_deref(), &canon_item),
+                    nat_key.clone(),
+                );
+            }
+            if let Some(sep) = nat_key.find('\0')
+                && sep + 1 < nat_key.len()
+            {
+                let url = canonicalize_sync_url(&nat_key[sep + 1..]);
+                if seen_urls.insert(url.clone()) {
+                    tombstoned_urls.push(url);
+                }
+            }
+        }
+        FfiItemTombstoneIndex { det_id_to_natural_key, tombstoned_urls }
+    }
+
+    #[test]
+    fn ffi_crdt_build_item_tombstone_index_matches_kotlin_semantics() {
+        assert_eq!(
+            crdt_build_item_tombstone_index(vec![]),
+            FfiItemTombstoneIndex {
+                det_id_to_natural_key: HashMap::new(),
+                tombstoned_urls: vec![]
+            }
+        );
+
+        let trailing_nul = crdt_build_item_tombstone_index(vec![s("manual\0")]);
+        assert_eq!(
+            trailing_nul.det_id_to_natural_key.get(&deterministic_item_id(None, "")),
+            Some(&s("manual\0"))
+        );
+        assert_eq!(trailing_nul.tombstoned_urls, Vec::<String>::new());
+
+        let keys = vec![
+            s("manual\0HTTPS://Example.COM:443/post"),
+            s("HTTPS://Feed.Example.COM/rss.xml\0https://example.com/post"),
+            s("https://feed2.example.com/atom.xml\0https://example.com/second"),
+            s("\0https://example.com/empty-feed"),
+            s("manual\0"),
+            s("https://feed.example.com/rss.xml\0"),
+            s("manual\0   "),
+            s("550e8400-e29b-41d4-a716-446655440000"),
+            String::new(),
+            s("https://feed.example.com/rss\0https://example.com/extra\0tail"),
+            s("manual\0HTTPS://EXAMPLE.COM/dup"),
+            s("manual\0https://example.com/dup"),
+        ];
+
+        let expected = reference_item_tombstone_index(&keys);
+        let index = crdt_build_item_tombstone_index(keys);
+        assert_eq!(index, expected);
+
+        assert_eq!(
+            index
+                .det_id_to_natural_key
+                .get(&deterministic_item_id(None, "https://example.com/post")),
+            Some(&s("manual\0HTTPS://Example.COM:443/post"))
+        );
+        assert_eq!(
+            index.det_id_to_natural_key.get(&deterministic_item_id(
+                Some("https://feed.example.com/rss.xml"),
+                "https://example.com/post",
+            )),
+            Some(&s("HTTPS://Feed.Example.COM/rss.xml\0https://example.com/post"))
+        );
+        assert_eq!(
+            index
+                .det_id_to_natural_key
+                .get(&deterministic_item_id(None, "https://example.com/dup")),
+            Some(&s("manual\0https://example.com/dup"))
+        );
+        assert_eq!(
+            index
+                .det_id_to_natural_key
+                .get(&deterministic_item_id(None, "https://example.com/empty-feed")),
+            Some(&s("\0https://example.com/empty-feed"))
+        );
+        assert_eq!(
+            index.tombstoned_urls,
+            vec![
+                s("https://example.com/post"),
+                s("https://example.com/second"),
+                s("https://example.com/empty-feed"),
+                String::new(),
+                s("https://example.com/extra%00tail"),
+                s("https://example.com/dup"),
+            ]
+        );
+    }
+
+    #[test]
+    fn ffi_crdt_canonicalize_comparison_orderings_batch_matches_single_item() {
+        let redirects =
+            HashMap::from([(s("a"), s("b")), (s("b"), s("c")), (s("x"), s("y")), (s("y"), s("x"))]);
+
+        assert_eq!(
+            crdt_canonicalize_comparison_orderings_batch(vec![], redirects.clone()),
+            Vec::<Vec<Vec<String>>>::new()
+        );
+
+        let orderings = vec![
+            vec![],
+            vec![vec![s("  "), s(" a ")], vec![s("")]],
+            vec![vec![s("a"), s("d")], vec![s("b"), s("c")]],
+            vec![vec![s("x"), s("y"), s("z")]],
+            vec![vec![s(" keep "), s("keep")], vec![s("other")]],
+        ];
+
+        let expected: Vec<Vec<Vec<String>>> = orderings
+            .iter()
+            .map(|ord| crdt_canonicalize_comparison_ordering(ord.clone(), redirects.clone()))
+            .collect();
+        let actual = crdt_canonicalize_comparison_orderings_batch(orderings.clone(), redirects);
+        assert_eq!(actual, expected);
+        assert_eq!(actual[0], Vec::<Vec<String>>::new());
+        assert_eq!(actual[1], vec![vec![s("c")]]);
+        assert_eq!(actual[2], vec![vec![s("c"), s("d")]]);
+        assert_eq!(actual[4], vec![vec![s("keep")], vec![s("other")]]);
+
+        let expected_no_redirects: Vec<Vec<Vec<String>>> = orderings
+            .iter()
+            .map(|ord| crdt_canonicalize_comparison_ordering(ord.clone(), HashMap::new()))
+            .collect();
+        let actual_no_redirects =
+            crdt_canonicalize_comparison_orderings_batch(orderings, HashMap::new());
+        assert_eq!(actual_no_redirects, expected_no_redirects);
+        assert_eq!(actual_no_redirects[1], vec![vec![s("a")]]);
+        assert_eq!(actual_no_redirects[4], vec![vec![s("keep")], vec![s("other")]]);
     }
 }

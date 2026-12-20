@@ -87,6 +87,12 @@ pub fn url_canonicalize_match_key(raw: String) -> Option<String> {
 
 #[uniffi::export]
 #[must_use]
+pub fn url_canonicalize_match_keys_batch(urls: Vec<String>) -> Vec<Option<String>> {
+    urls.iter().map(|url| canonicalize_url_match_key(url)).collect()
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn url_extract_query_param(raw_query: String, key: String) -> Option<String> {
     extract_query_param(&raw_query, &key)
 }
@@ -621,6 +627,47 @@ mod tests {
         assert_eq!(
             url_upgrade_http_default_port_to_https(s("http://example.com:8080/favicon.ico")),
             None
+        );
+    }
+
+    #[test]
+    fn ffi_url_canonicalize_match_keys_batch_matches_single_item() {
+        assert_eq!(url_canonicalize_match_keys_batch(vec![]), Vec::<Option<String>>::new());
+
+        let inputs = vec![
+            s("http://www.Example.COM/2026/post/?utm_source=rss&ref=hn#top"),
+            s("https://youtu.be/dQw4w9WgXcQ?si=abc"),
+            s("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"),
+            s("https://arxiv.org/pdf/2301.07041v2.pdf"),
+            s("https://example.com/2026/post"),
+            String::new(),
+            s("   "),
+            s("localpdf://doc-1"),
+            s("https://user:pass@example.com/secret"),
+            s("not a url"),
+            s("ftp://example.com/file"),
+        ];
+
+        let expected: Vec<Option<String>> =
+            inputs.iter().map(|url| url_canonicalize_match_key(url.clone())).collect();
+        let actual = url_canonicalize_match_keys_batch(inputs);
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(actual, expected);
+        assert_eq!(
+            actual,
+            vec![
+                Some(s("https://example.com/2026/post")),
+                Some(s("https://youtube.com/watch?v=dQw4w9WgXcQ")),
+                Some(s("https://youtube.com/watch?v=dQw4w9WgXcQ")),
+                Some(s("https://arxiv.org/abs/2301.07041")),
+                Some(s("https://example.com/2026/post")),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ]
         );
     }
 }

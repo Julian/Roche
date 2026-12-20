@@ -11,7 +11,6 @@ import com.grayvines.roche.core.UP_NEXT_SLUG
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.canonicalizeSyncUrl
-import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.decodeCreatorsJson
 import com.grayvines.roche.core.deriveCollectionIdentity
@@ -307,7 +306,7 @@ private fun buildNewEntryOutcome(
             updatedAt = clampedUpdatedAt,
             hlc = entryHlc,
             isLocalDirty = false,
-            urlMatchKey = cleanUrl?.let(::canonicalizeUrlMatchKey),
+            urlMatchKey = txCtx.urlMatchKey(cleanUrl),
         )
     return MergedEntryOutcome(
         entity = entity,
@@ -395,7 +394,12 @@ private fun assembleMergedEntryEntity(
         updatedAt = nextUpdatedAt,
         hlc = merged.hlc,
         isLocalDirty = nextDirty,
-        urlMatchKey = merged.url?.let(::canonicalizeUrlMatchKey),
+        urlMatchKey =
+            if (merged.url == existing.url && existing.urlMatchKey != null) {
+                existing.urlMatchKey
+            } else {
+                txCtx.urlMatchKey(merged.url)
+            },
     )
 }
 
@@ -858,6 +862,56 @@ private suspend fun deleteSingleUrlIdentifier(
     dao.deleteEntryIdentifiersByScheme(IDENT_SCHEME_URL, identOwner)
     if (remainingUrlIdents.isNotEmpty()) {
         dao.insertEntryIdentifiersIgnore(remainingUrlIdents)
+    }
+}
+
+internal fun collectPreprocessedWorkIdentRows(
+    identOwner: String,
+    pre: PreprocessedWorkEntry,
+    editAuthority: EditMergeAuthority,
+    idRemap: Map<String, String>,
+): List<EntryIdentifierEntity> = buildList {
+    val protectEdited = editAuthority == EditMergeAuthority.EXISTING_EDIT
+    for (ident in pre.normalizedIdents) {
+        toPreprocessedWorkIdentRow(identOwner, ident, protectEdited, idRemap)?.let(::add)
+    }
+    if (!protectEdited && pre.cleanUrl != null) {
+        appendPreprocessedUrlIdents(
+            identOwner = identOwner,
+            pre = pre,
+            includeArxiv = editAuthority != EditMergeAuthority.INCOMING_EDIT,
+            out = this,
+        )
+    }
+}
+
+private fun toPreprocessedWorkIdentRow(
+    identOwner: String,
+    ident: PreNormalizedIdent,
+    protectEdited: Boolean,
+    idRemap: Map<String, String>,
+): EntryIdentifierEntity? {
+    if (protectEdited && crdtIsEditableIdentScheme(ident.scheme)) return null
+    val value =
+        if (ident.scheme == SCHEME_FEED_GUID) {
+            remapFeedGuidValue(ident.rawNormalizedValue, idRemap)
+        } else {
+            ident.rawNormalizedValue
+        }
+    return value
+        .takeIf { it.isNotEmpty() }
+        ?.let { EntryIdentifierEntity(ident.scheme, it, identOwner) }
+}
+
+private fun appendPreprocessedUrlIdents(
+    identOwner: String,
+    pre: PreprocessedWorkEntry,
+    includeArxiv: Boolean,
+    out: MutableList<EntryIdentifierEntity>,
+) {
+    pre.canonUrl?.let { out.add(EntryIdentifierEntity(IDENT_SCHEME_URL, it, identOwner)) }
+    if (includeArxiv) {
+        pre.arxivIdFromUrl?.let { out.add(EntryIdentifierEntity(SCHEME_ARXIV, it, identOwner)) }
     }
 }
 

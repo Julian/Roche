@@ -16,23 +16,20 @@ import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_TAG
 import com.grayvines.roche.core.TOMBSTONE_TYPE_BOARD
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
-import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.deterministicTagId
-import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.feedNaturalKey
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.maxHlc
-import com.grayvines.roche.core.normalizeIdentifierScheme
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.tagNaturalKey
 import com.grayvines.roche.data.catalog.CatalogSyncPort
-import com.grayvines.roche.data.catalog.chooseDeterministicEntryId
 import com.grayvines.roche.data.catalog.normalizeIdentifierValue
+import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.EntryContentEntity
@@ -40,16 +37,15 @@ import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
 import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedSourceEntity
+import com.grayvines.roche.data.local.LocalSyncFlagEntity
 import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.deleteEntryCascade
 import com.grayvines.roche.data.local.deleteFeedPreservingHistory
-import com.grayvines.roche.data.local.deleteItemPreservingHistory
 import com.grayvines.roche.data.local.ensureStarredSpecExists
 import com.grayvines.roche.data.local.ensureUpNextSpecExists
-import com.grayvines.roche.data.local.entryHasCatalogHistory
 import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.data.remote.PeerSyncRequestDto
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
@@ -57,18 +53,35 @@ import com.grayvines.roche.data.remote.SyncCollectionEntryDto
 import com.grayvines.roche.data.remote.SyncCollectionSpecDto
 import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.data.remote.SyncFeedSourceDto
-import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.model.CollectionRole
-import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import uniffi.roche_core.EditMergeAuthority
 import uniffi.roche_core_ffi.crdtIsPureInboxRecord
-import uniffi.roche_core_ffi.crdtIsReservedSyncIdentScheme
 import uniffi.roche_core_ffi.crdtTombstoneBeatsRecord
 import uniffi.roche_core_ffi.hlcClampIncomingTimestampIso
+
+private data class ReconcileWriteTxArgs(
+    val response: PeerSyncResponseDto,
+    val preprocessed: PreprocessedPeerSyncResponse,
+    val serverNode: String,
+    val localPeerId: String,
+    val nowIso: String,
+    val nowMs: Long,
+    val sentBatch: TrackedOutgoingSyncBatch,
+    val catalogStore: CatalogSyncPort?,
+    val onEntityStage: (SyncEntityKind) -> Unit,
+    val sessionCache: PeerSyncInSessionCache?,
+    val persistCursorInTx: String?,
+    val onWriteTxEntered: ((witnessedHlc: String) -> Unit)?,
+    val onCursorCommittedInTx: (() -> Unit)?,
+)
 
 internal suspend fun reconcilePeerSyncResponse(
     dao: RocheDao,
@@ -78,6 +91,10 @@ internal suspend fun reconcilePeerSyncResponse(
     sentBatch: TrackedOutgoingSyncBatch = TrackedOutgoingSyncBatch(PeerSyncRequestDto(peerId = "")),
     catalogStore: CatalogSyncPort? = null,
     onEntityStage: (SyncEntityKind) -> Unit = {},
+    sessionCache: PeerSyncInSessionCache? = null,
+    persistCursorInTx: String? = null,
+    onWriteTxEntered: ((witnessedHlc: String) -> Unit)? = null,
+    onCursorCommittedInTx: (() -> Unit)? = null,
 ): Map<String, String> {
     require(catalogStore == null || catalogStore.writeLock === writeLock) {
         "CatalogStore must share writeLock"
@@ -87,46 +104,93 @@ internal suspend fun reconcilePeerSyncResponse(
     val effectiveLocalPeerId = localPeerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
     val nowIso = response.syncTimestamp.ifBlank { nowUtcIso() }
     val syncNowMs = System.currentTimeMillis()
-    val allRemoteHlcs = collectResponseHlcs(response)
+    val preprocessed = preprocessPeerSyncResponse(response, serverNode, nowIso, syncNowMs)
+    currentCoroutineContext().ensureActive()
+    val args =
+        ReconcileWriteTxArgs(
+            response = response,
+            preprocessed = preprocessed,
+            serverNode = serverNode,
+            localPeerId = effectiveLocalPeerId,
+            nowIso = nowIso,
+            nowMs = syncNowMs,
+            sentBatch = sentBatch,
+            catalogStore = catalogStore,
+            onEntityStage = onEntityStage,
+            sessionCache = sessionCache,
+            persistCursorInTx = persistCursorInTx,
+            onWriteTxEntered = onWriteTxEntered,
+            onCursorCommittedInTx = onCursorCommittedInTx,
+        )
+    return writeLock.withLock {
+        withContext(NonCancellable) {
+            val idRemap = dao.executeInTransaction { executeReconcileInWriteTx(dao, args) }
+            args.onCursorCommittedInTx?.invoke()
+            idRemap
+        }
+    }
+}
 
-    return writeLock.withWriteTx(dao) {
-        dao.ensureStarredSpecExists()
-        dao.ensureUpNextSpecExists()
+private suspend fun executeReconcileInWriteTx(
+    dao: RocheDao,
+    args: ReconcileWriteTxArgs,
+): Map<String, String> {
+    dao.ensureStarredSpecExists()
+    dao.ensureUpNextSpecExists()
+    val witnessedHlc =
         PersistedHlcClock.witnessInTx(
             dao = dao,
-            nodeId = effectiveLocalPeerId,
-            remoteHlcValues = allRemoteHlcs,
-            nowMs = syncNowMs,
+            nodeId = args.localPeerId,
+            remoteHlcValues = args.preprocessed.remoteHlcs,
+            nowMs = args.nowMs,
         )
-        acknowledgeSentDirtyRows(dao, sentBatch)
-        val txCtx =
-            SyncTransactionContext(
-                dao = dao,
-                serverNode = serverNode,
-                localPeerId = effectiveLocalPeerId,
-                nowIso = nowIso,
-                nowMs = syncNowMs,
-            )
-        reconcilePeerSyncInTx(txCtx, response, catalogStore, onEntityStage)
+    args.onWriteTxEntered?.invoke(witnessedHlc)
+    acknowledgeSentDirtyRows(dao, args.sentBatch)
+    val txCtx =
+        SyncTransactionContext(
+            dao = dao,
+            serverNode = args.serverNode,
+            localPeerId = args.localPeerId,
+            nowIso = args.nowIso,
+            nowMs = args.nowMs,
+            sessionCache = args.sessionCache,
+            precomputedUrlMatchKeys = args.preprocessed.urlMatchKeysByRawUrl,
+            precomputedCanonSyncUrls = args.preprocessed.canonSyncUrlsByRawUrl,
+            bufferTombstoneDeletes = true,
+        )
+    val idRemap =
+        reconcilePeerSyncInTx(
+            txCtx = txCtx,
+            response = args.response,
+            preprocessed = args.preprocessed,
+            catalogStore = args.catalogStore,
+            onEntityStage = args.onEntityStage,
+        )
+    if (args.persistCursorInTx != null) {
+        dao.upsertLocalSyncFlag(
+            LocalSyncFlagEntity(FLAG_LAST_PEER_SYNC_CURSOR, args.persistCursorInTx)
+        )
     }
+    return idRemap
 }
 
 private suspend fun reconcilePeerSyncInTx(
     txCtx: SyncTransactionContext,
     response: PeerSyncResponseDto,
+    preprocessed: PreprocessedPeerSyncResponse,
     catalogStore: CatalogSyncPort?,
     onEntityStage: (SyncEntityKind) -> Unit,
 ): Map<String, String> {
     if (response.tombstones.isNotEmpty()) {
         onEntityStage(SyncEntityKind.DELETIONS)
     }
-    val deferred = applyEntryTombstonesInTx(txCtx, response.tombstones)
+    val deferred = applyEntryTombstonesInTx(txCtx, preprocessed)
     txCtx.flushPendingTombstones()
-    val mergedEntries = mergeIncomingEntriesInTx(txCtx, response, onEntityStage)
+    val mergedEntries = mergeIncomingEntriesInTx(txCtx, response, preprocessed, onEntityStage)
     val remainingEntryDeletes =
         applyGraphTombstonesInTx(
             txCtx = txCtx,
-            tombstones = response.tombstones,
+            graphTombstones = preprocessed.graphTombstones,
             redirects = mergedEntries.redirects,
             deferred = deferred,
         )
@@ -144,27 +208,13 @@ private suspend fun reconcilePeerSyncInTx(
     if (response.boards.isNotEmpty() || response.boardItemStates.isNotEmpty()) {
         onEntityStage(SyncEntityKind.BOARDS)
     }
-    mergeIncomingBoardsInTx(txCtx = txCtx, response = response)
+    mergeIncomingBoardsInTx(
+        txCtx = txCtx,
+        response = response,
+        validatedBoards = preprocessed.validatedBoards,
+    )
+    txCtx.flushPendingTombstones()
     return mergedEntries.idRemap
-}
-
-private fun collectResponseHlcs(response: PeerSyncResponseDto): List<String?> = buildList {
-    add(response.serverHlc)
-    response.entries.forEach { rec ->
-        add(rec.hlc)
-        add(rec.state?.hlc)
-        add(rec.feedSource?.hlc)
-    }
-    response.collectionEntries.forEach { add(it.hlc) }
-    response.collectionGenerators.forEach { add(it.hlc) }
-    response.consumptionLog.forEach { add(it.hlc) }
-    response.comparisons.forEach { add(it.hlc) }
-    response.tombstones.forEach { add(it.hlc) }
-    response.boards.forEach { board ->
-        add(board.hlc)
-        add(board.snapshotHlc)
-    }
-    response.boardItemStates.forEach { add(it.hlc) }
 }
 
 private suspend fun acknowledgeSentDirtyRows(
@@ -176,16 +226,18 @@ private suspend fun acknowledgeSentDirtyRows(
 
 private class TombstoneBatchCache(
     private val txCtx: SyncTransactionContext,
-    private val incomingTombstones: List<SyncTombstoneDto>,
+    private val preprocessed: PreprocessedPeerSyncResponse,
 ) {
     private val dao: RocheDao = txCtx.dao
     private var itemIndexLoaded = false
     private val feedUrlsByColId = HashMap<String, String>()
-    private val membershipsByEntry = HashMap<String, MutableList<String>>()
+    private val membershipsByEntry = HashMap<String, MutableList<CollectionEntryEntity>>()
     private val statesById = HashMap<String, EntryStateEntity>()
     private val entriesById = HashMap<String, EntryEntity>()
     private val entriesByCanonUrl = HashMap<String, MutableList<EntryEntity>>()
     private val urlIdentOwnerByCanonUrl = HashMap<String, String>()
+    private var itemHistoryLookup: BulkCatalogHistoryLookup = BulkCatalogHistoryLookup.EMPTY
+    private var entryHistoryLookup: BulkCatalogHistoryLookup? = null
     private var tagEntries: MutableList<Pair<CollectionSpecEntity, EntryEntity>>? = null
 
     suspend fun findFeed(canonKey: String, rawKey: String = canonKey): FeedSourceEntity? =
@@ -194,6 +246,8 @@ private class TombstoneBatchCache(
     fun onFeedDeleted(feedId: String, canonKey: String, matchedFeedUrl: String? = null) {
         txCtx.onFeedDeleted(feedId, canonKey, matchedFeedUrl)
         itemIndexLoaded = false
+        itemHistoryLookup.markMembershipsMutated()
+        entryHistoryLookup?.markMembershipsMutated()
     }
 
     suspend fun findItemCandidates(
@@ -222,18 +276,47 @@ private class TombstoneBatchCache(
         return candidates
     }
 
+    fun stateFor(entryId: String): EntryStateEntity? = statesById[entryId]
+
     fun stateHlcFor(entryId: String): String? = statesById[entryId]?.hlc
 
-    suspend fun refreshItemAfterDelete(entryId: String) {
+    suspend fun membershipsFor(entryId: String): List<CollectionEntryEntity> =
+        membershipsByEntry[entryId]
+            ?: dao.getCollectionEntriesForEntry(entryId).toMutableList().also {
+                membershipsByEntry[entryId] = it
+            }
+
+    fun itemHistoryLookup(): BulkCatalogHistoryLookup = itemHistoryLookup
+
+    suspend fun entryHistoryLookup(): BulkCatalogHistoryLookup {
+        val existing = entryHistoryLookup
+        if (existing != null) return existing
+        val entryKeys =
+            preprocessed.entryTombstones.mapNotNull { tomb ->
+                tomb.rawKey.takeIf { tomb.entityType == TOMBSTONE_ENTITY_ENTRY }
+            }
+        return BulkCatalogHistoryLookup.preload(dao, entryKeys).also { entryHistoryLookup = it }
+    }
+
+    suspend fun refreshItemAfterDelete(entryId: String, preserved: Boolean? = null) {
         txCtx.invalidateKnownEntry(entryId)
+        entryHistoryLookup?.markMembershipsMutated()
         if (!itemIndexLoaded) return
         val prevEntry = entriesById.remove(entryId)
         prevEntry
             ?.url
             ?.takeIf { it.isNotBlank() }
             ?.let { rawUrl ->
-                entriesByCanonUrl[canonicalizeSyncUrl(rawUrl)]?.removeAll { it.id == entryId }
+                entriesByCanonUrl[txCtx.canonicalizeSyncUrlCached(rawUrl)]?.removeAll {
+                    it.id == entryId
+                }
             }
+        if (preserved == false) {
+            urlIdentOwnerByCanonUrl.entries.removeAll { it.value == entryId }
+            statesById.remove(entryId)
+            membershipsByEntry[entryId] = ArrayList()
+            return
+        }
         val updatedEntry = dao.getEntryById(entryId)?.takeIf { it.mergedIntoId.isNullOrBlank() }
         if (updatedEntry != null) {
             entriesById[entryId] = updatedEntry
@@ -241,7 +324,7 @@ private class TombstoneBatchCache(
                 ?.takeIf { it.isNotBlank() }
                 ?.let { rawUrl ->
                     entriesByCanonUrl
-                        .getOrPut(canonicalizeSyncUrl(rawUrl)) { ArrayList() }
+                        .getOrPut(txCtx.canonicalizeSyncUrlCached(rawUrl)) { ArrayList() }
                         .add(updatedEntry)
                 }
         } else {
@@ -253,9 +336,7 @@ private class TombstoneBatchCache(
         } else {
             statesById.remove(entryId)
         }
-        val updatedCols =
-            dao.getCollectionEntriesForEntry(entryId).mapTo(ArrayList()) { it.collectionId }
-        membershipsByEntry[entryId] = updatedCols
+        membershipsByEntry[entryId] = dao.getCollectionEntriesForEntry(entryId).toMutableList()
     }
 
     suspend fun findTagEntries(wantSlug: String, canonKey: String): List<EntryEntity> {
@@ -271,13 +352,27 @@ private class TombstoneBatchCache(
     fun onTagDeleted(entryId: String) {
         tagEntries?.removeAll { it.second.id == entryId }
         entriesById.remove(entryId)
+        pruneDeletedCollectionFromCache(entryId)
         txCtx.onSpecDeleted(entryId)
         txCtx.invalidateKnownEntry(entryId)
     }
 
-    suspend fun onEntryDeleted(entryId: String) {
+    suspend fun onEntryDeleted(entryId: String, hadSpec: Boolean = false) {
         txCtx.onSpecDeleted(entryId)
-        refreshItemAfterDelete(entryId)
+        if (hadSpec) {
+            pruneDeletedCollectionFromCache(entryId)
+            itemHistoryLookup.markGeneratorsMutated()
+            entryHistoryLookup?.markGeneratorsMutated()
+        }
+        refreshItemAfterDelete(entryId, preserved = false)
+    }
+
+    private fun pruneDeletedCollectionFromCache(collectionId: String) {
+        for (memberships in membershipsByEntry.values) {
+            memberships.removeAll { it.collectionId == collectionId }
+        }
+        itemHistoryLookup.markMembershipsMutated()
+        entryHistoryLookup?.markMembershipsMutated()
     }
 
     private suspend fun loadTagEntriesFromDao():
@@ -306,28 +401,27 @@ private class TombstoneBatchCache(
         entriesById.clear()
         entriesByCanonUrl.clear()
         urlIdentOwnerByCanonUrl.clear()
-        for (src in txCtx.feedSources()) {
-            feedUrlsByColId[src.collectionId] = canonicalizeSyncUrl(src.feedUrl)
-        }
-        val (detIds, canonItems) = collectIncomingItemTombstoneTargets(incomingTombstones)
+        feedUrlsByColId.putAll(txCtx.feedCanonUrlById())
+        val targets = preprocessed.incomingItemTombstoneTargets
         val lookup =
             loadTargetedInboxEntriesByUrls(
                 dao = dao,
-                canonUrls = canonItems,
-                extraEntryIds = detIds,
+                canonUrls = targets.tombstonedUrls,
+                extraEntryIds = targets.detIdToNaturalKey.keys,
                 txCtx = txCtx,
             )
         urlIdentOwnerByCanonUrl.putAll(lookup.urlIdentOwnerByCanonUrl)
         for (entry in lookup.entriesById.values) {
             if (entry.mergedIntoId.isNullOrBlank()) {
                 entriesById[entry.id] = entry
-                val canonUrl = canonicalizeSyncUrl(entry.url.orEmpty())
+                val canonUrl = txCtx.canonicalizeSyncUrlCached(entry.url.orEmpty())
                 if (canonUrl.isNotEmpty()) {
                     entriesByCanonUrl.getOrPut(canonUrl) { ArrayList() }.add(entry)
                 }
             }
         }
         prefetchItemStatesAndMemberships(entriesById.keys)
+        itemHistoryLookup = BulkCatalogHistoryLookup.preload(dao, entriesById.keys)
         itemIndexLoaded = true
     }
 
@@ -341,41 +435,10 @@ private class TombstoneBatchCache(
                 statesById[state.entryId] = state
             }
             for (mem in dao.getMembershipsByEntryIds(chunk)) {
-                membershipsByEntry.getOrPut(mem.entryId) { ArrayList() }.add(mem.collectionId)
+                membershipsByEntry.getOrPut(mem.entryId) { ArrayList() }.add(mem)
             }
         }
     }
-
-    private fun collectIncomingItemTombstoneTargets(
-        tombstones: List<SyncTombstoneDto>
-    ): Pair<Set<String>, Set<String>> {
-        val detIds = LinkedHashSet<String>()
-        val canonItems = LinkedHashSet<String>()
-        for (tomb in tombstones) {
-            if (!tomb.entityType.trim().equals(TOMBSTONE_ENTITY_ITEM, ignoreCase = true)) continue
-            val parts = tomb.naturalKey.trim().split('\u0000')
-            if (parts.size == 2) {
-                val canonFeed =
-                    if (parts[0] == ITEM_TOMBSTONE_MANUAL_PREFIX) {
-                        null
-                    } else {
-                        canonicalizeSyncUrl(parts[0])
-                    }
-                val canonItem = canonicalizeSyncUrl(parts[1])
-                detIds.add(deterministicItemId(canonFeed, canonItem))
-                if (canonItem.isNotEmpty()) {
-                    canonItems.add(canonItem)
-                }
-            }
-        }
-        return detIds to canonItems
-    }
-
-    private suspend fun membershipsForEntry(entryId: String): List<String> =
-        membershipsByEntry[entryId]
-            ?: dao.getCollectionEntriesForEntry(entryId)
-                .mapTo(ArrayList()) { it.collectionId }
-                .also { membershipsByEntry[entryId] = it }
 
     private fun hasMatchableInboxState(entryId: String, canonFeed: String?): Boolean {
         val state = statesById[entryId] ?: return false
@@ -395,13 +458,14 @@ private class TombstoneBatchCache(
             return false
         }
         val matchesUrl =
-            entry.id == urlIdentOwnerId || canonicalizeSyncUrl(entry.url.orEmpty()) == canonItem
+            entry.id == urlIdentOwnerId ||
+                txCtx.canonicalizeSyncUrlCached(entry.url.orEmpty()) == canonItem
         return if (entry.id == detId) {
             true
         } else if (!matchesUrl) {
             false
         } else {
-            val entryColIds = membershipsForEntry(entry.id)
+            val entryColIds = membershipsFor(entry.id).map { it.collectionId }
             val entryFeeds = entryColIds.mapNotNull { feedUrlsByColId[it] }
             if (canonFeed == null) {
                 entryFeeds.isEmpty()
@@ -432,25 +496,44 @@ private data class DeferredTombstoneCleanups(
 
 private suspend fun applyEntryTombstonesInTx(
     txCtx: SyncTransactionContext,
-    tombstones: List<SyncTombstoneDto>,
+    preprocessed: PreprocessedPeerSyncResponse,
 ): DeferredTombstoneCleanups {
     val deferred = DeferredTombstoneCleanups()
-    if (tombstones.isEmpty()) return deferred
-    val cache = TombstoneBatchCache(txCtx, tombstones)
-    for (tomb in tombstones) {
-        val rawKey = tomb.naturalKey.trim()
-        if (rawKey.isEmpty()) continue
-        val deletedAt = hlcClampIncomingTimestampIso(tomb.deletedAt, txCtx.nowMs) ?: txCtx.nowIso
-        val tombHlc = txCtx.resolveHlc(tomb.hlc, deletedAt)
-        when (tomb.entityType.trim().lowercase(Locale.ROOT)) {
+    if (preprocessed.entryTombstones.isEmpty()) return deferred
+    val cache = TombstoneBatchCache(txCtx, preprocessed)
+    for (tomb in preprocessed.entryTombstones) {
+        when (tomb.entityType) {
             TOMBSTONE_ENTITY_FEED ->
-                applyFeedTombstone(txCtx, cache, rawKey, deletedAt, tombHlc, deferred.itemCleanups)
+                applyFeedTombstone(
+                    txCtx,
+                    cache,
+                    tomb.rawKey,
+                    tomb.deletedAt,
+                    tomb.tombHlc,
+                    deferred.itemCleanups,
+                )
             TOMBSTONE_ENTITY_ITEM ->
-                applyItemTombstone(txCtx, cache, rawKey, deletedAt, tombHlc, deferred.itemCleanups)
-            TOMBSTONE_ENTITY_TAG -> applyTagTombstone(txCtx, cache, rawKey, deletedAt, tombHlc)
+                applyItemTombstone(
+                    txCtx,
+                    cache,
+                    tomb.rawKey,
+                    tomb.deletedAt,
+                    tomb.tombHlc,
+                    deferred.itemCleanups,
+                )
+            TOMBSTONE_ENTITY_TAG ->
+                applyTagTombstone(txCtx, cache, tomb.rawKey, tomb.deletedAt, tomb.tombHlc)
             TOMBSTONE_ENTITY_ENTRY ->
-                applyEntryTombstone(txCtx, cache, rawKey, deletedAt, tombHlc, deferred.entryDeletes)
-            TOMBSTONE_TYPE_BOARD -> applyBoardTombstoneInTx(txCtx, rawKey, deletedAt, tombHlc)
+                applyEntryTombstone(
+                    txCtx,
+                    cache,
+                    tomb.rawKey,
+                    tomb.deletedAt,
+                    tomb.tombHlc,
+                    deferred.entryDeletes,
+                )
+            TOMBSTONE_TYPE_BOARD ->
+                applyBoardTombstoneInTx(txCtx, tomb.rawKey, tomb.deletedAt, tomb.tombHlc)
         }
     }
     return deferred
@@ -458,24 +541,32 @@ private suspend fun applyEntryTombstonesInTx(
 
 private suspend fun applyGraphTombstonesInTx(
     txCtx: SyncTransactionContext,
-    tombstones: List<SyncTombstoneDto>,
+    graphTombstones: List<PreparedIncomingTombstone>,
     redirects: MergeRedirectIndex,
     deferred: DeferredTombstoneCleanups,
 ): List<DeferredEntryDelete> {
-    for (tomb in tombstones) {
-        val rawKey = tomb.naturalKey.trim()
-        if (rawKey.isEmpty()) continue
-        val deletedAt = hlcClampIncomingTimestampIso(tomb.deletedAt, txCtx.nowMs) ?: txCtx.nowIso
-        val tombHlc = txCtx.resolveHlc(tomb.hlc, deletedAt)
-        when (tomb.entityType.trim().lowercase(Locale.ROOT)) {
+    for (tomb in graphTombstones) {
+        when (tomb.entityType) {
             TOMBSTONE_ENTITY_COLLECTION_ENTRY ->
-                applyCollectionEntryTombstone(txCtx, redirects, rawKey, deletedAt, tombHlc)
+                applyCollectionEntryTombstone(
+                    txCtx,
+                    redirects,
+                    tomb.rawKey,
+                    tomb.deletedAt,
+                    tomb.tombHlc,
+                )
             TOMBSTONE_ENTITY_COLLECTION_GENERATOR ->
-                applyGeneratorTombstone(txCtx, redirects, rawKey, deletedAt, tombHlc)
+                applyGeneratorTombstone(
+                    txCtx,
+                    redirects,
+                    tomb.rawKey,
+                    tomb.deletedAt,
+                    tomb.tombHlc,
+                )
             TOMBSTONE_ENTITY_CONSUMPTION_LOG ->
-                applyConsumptionLogTombstone(txCtx, rawKey, deletedAt, tombHlc)
+                applyConsumptionLogTombstone(txCtx, tomb.rawKey, tomb.deletedAt, tomb.tombHlc)
             TOMBSTONE_ENTITY_COMPARISON ->
-                applyComparisonTombstone(txCtx, rawKey, deletedAt, tombHlc)
+                applyComparisonTombstone(txCtx, tomb.rawKey, tomb.deletedAt, tomb.tombHlc)
         }
     }
     finalizeDeferredItemCleanups(txCtx, deferred.itemCleanups)
@@ -530,34 +621,58 @@ private suspend fun applyItemTombstone(
     tombHlc: String,
     deferredItems: MutableList<DeferredItemCleanup>,
 ) {
-    val dao = txCtx.dao
     val parts = rawKey.split('\u0000')
     if (parts.size != 2) {
         txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_ITEM, rawKey, deletedAt, tombHlc)
         return
     }
     val canonFeed =
-        if (parts[0] == ITEM_TOMBSTONE_MANUAL_PREFIX) null else canonicalizeSyncUrl(parts[0])
-    val canonItem = canonicalizeSyncUrl(parts[1])
-    val canonKey = itemNaturalKey(canonFeed, canonItem)
-    val detId = deterministicItemId(canonFeed, canonItem)
-
-    val candidates = cache.findItemCandidates(detId, canonFeed, canonItem)
+        if (parts[0] == ITEM_TOMBSTONE_MANUAL_PREFIX) {
+            null
+        } else {
+            txCtx.canonicalizeSyncUrlCached(parts[0])
+        }
+    val canonItem = txCtx.canonicalizeSyncUrlCached(parts[1])
+    val candidates =
+        cache.findItemCandidates(deterministicItemId(canonFeed, canonItem), canonFeed, canonItem)
     val blockedByNewer = candidates.any { cand ->
-        val liveHlc = maxHlc(cache.stateHlcFor(cand.id), cand.hlc)
-        !crdtTombstoneBeatsRecord(tombHlc, liveHlc)
+        !crdtTombstoneBeatsRecord(tombHlc, maxHlc(cache.stateHlcFor(cand.id), cand.hlc))
     }
     if (blockedByNewer) return
+    evictItemTombstoneCandidates(txCtx, cache, candidates, deletedAt, tombHlc, deferredItems)
+    txCtx.upsertCleanTombstone(
+        TOMBSTONE_ENTITY_ITEM,
+        itemNaturalKey(canonFeed, canonItem),
+        deletedAt,
+        tombHlc,
+    )
+    if (canonFeed != null) {
+        recordMigratedFeedItemTombstone(txCtx, canonFeed, canonItem, deletedAt, tombHlc)
+    }
+}
+
+private suspend fun evictItemTombstoneCandidates(
+    txCtx: SyncTransactionContext,
+    cache: TombstoneBatchCache,
+    candidates: List<EntryEntity>,
+    deletedAt: String,
+    tombHlc: String,
+    deferredItems: MutableList<DeferredItemCleanup>,
+) {
+    val historyLookup = cache.itemHistoryLookup()
     for (cand in candidates) {
-        val evicted =
-            dao.deleteItemPreservingHistory(
-                itemId = cand.id,
-                recordTombstones = false,
-                hlcOverride = tombHlc,
+        val outcome =
+            deleteSyncedItemPreservingHistoryBulk(
+                txCtx = txCtx,
+                entry = cand,
+                prevState = cache.stateFor(cand.id),
+                initialMemberships = cache.membershipsFor(cand.id),
+                detachWantQueues = true,
+                syncHlc = tombHlc,
                 deletedAtIso = deletedAt,
-                isSyncReplay = true,
+                historyLookup = historyLookup,
             )
-        if (evicted && dao.getEntryById(cand.id) != null) {
+        if (outcome.evicted && outcome.entryPreserved) {
             deferredItems.add(
                 DeferredItemCleanup(
                     entryId = cand.id,
@@ -567,11 +682,7 @@ private suspend fun applyItemTombstone(
                 )
             )
         }
-        cache.refreshItemAfterDelete(cand.id)
-    }
-    txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_ITEM, canonKey, deletedAt, tombHlc)
-    if (canonFeed != null) {
-        recordMigratedFeedItemTombstone(txCtx, canonFeed, canonItem, deletedAt, tombHlc)
+        cache.refreshItemAfterDelete(cand.id, preserved = outcome.entryPreserved)
     }
 }
 
@@ -583,7 +694,7 @@ private suspend fun recordMigratedFeedItemTombstone(
     tombHlc: String,
 ) {
     val movedFeed = txCtx.feedSourcesById()[deterministicFeedId(canonFeed)]
-    if (movedFeed != null && canonicalizeSyncUrl(movedFeed.feedUrl) != canonFeed) {
+    if (movedFeed != null && txCtx.canonicalizeSyncUrlCached(movedFeed.feedUrl) != canonFeed) {
         val migratedKey = itemNaturalKey(movedFeed.feedUrl, canonItem)
         txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_ITEM, migratedKey, deletedAt, tombHlc)
     }
@@ -684,6 +795,9 @@ private suspend fun applyComparisonTombstone(
     val existing = txCtx.dao.getComparisonById(compId)
     if (existing != null && !crdtTombstoneBeatsRecord(tombHlc, existing.hlc)) return
     txCtx.dao.deleteComparisonById(compId)
+    if (existing != null) {
+        txCtx.invalidateComparisonOrderingRefIndex()
+    }
     txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_COMPARISON, compId, deletedAt, tombHlc)
 }
 
@@ -718,13 +832,14 @@ private suspend fun applyEntryTombstone(
             !crdtTombstoneBeatsRecord(tombHlc, existing.hlc) -> {
                 false
             }
-            dao.entryHasCatalogHistory(rawKey) -> {
+            hasCatalogHistoryInTx(txCtx, rawKey, cache.entryHistoryLookup()) -> {
                 deferred.add(DeferredEntryDelete(rawKey, deletedAt, tombHlc))
                 false
             }
             else -> {
+                val hadSpec = rawKey in txCtx.specsById()
                 dao.deleteEntryCascade(rawKey)
-                cache.onEntryDeleted(rawKey)
+                cache.onEntryDeleted(rawKey, hadSpec = hadSpec)
                 true
             }
         }
@@ -739,28 +854,28 @@ private suspend fun finalizeDeferredItemCleanups(
 ) {
     if (deferredItems.isEmpty()) return
     val dao = txCtx.dao
-    val specsById = txCtx.specsById()
     val liveFeedIds = txCtx.feedSourcesById().keys
+    val historyLookup = BulkCatalogHistoryLookup.preload(dao, deferredItems.map { it.entryId })
     for (item in deferredItems) {
         val entry = dao.getEntryById(item.entryId)
         val state = dao.getEntryStateById(item.entryId)
         val liveHlc = entry?.let { maxHlc(state?.hlc, it.hlc) }
         val isLive = entry != null && entry.mergedIntoId.isNullOrBlank()
+        val memberships =
+            if (isLive) dao.getCollectionEntriesForEntry(item.entryId) else emptyList()
         val keptInLiveFeed =
-            !item.detachWantQueues &&
-                dao.getCollectionEntriesForEntry(item.entryId).any {
-                    it.collectionId in liveFeedIds
-                }
+            !item.detachWantQueues && memberships.any { it.collectionId in liveFeedIds }
         val beatsLive = liveHlc != null && crdtTombstoneBeatsRecord(item.tombHlc, liveHlc)
         if (isLive && !keptInLiveFeed && beatsLive) {
-            dao.deleteItemPreservingHistory(
-                itemId = item.entryId,
-                recordTombstones = false,
+            deleteSyncedItemPreservingHistoryBulk(
+                txCtx = txCtx,
+                entry = entry,
+                prevState = state,
+                initialMemberships = memberships,
                 detachWantQueues = item.detachWantQueues,
-                hlcOverride = item.tombHlc,
-                preloadedSpecsById = specsById,
+                syncHlc = item.tombHlc,
                 deletedAtIso = item.deletedAt,
-                isSyncReplay = true,
+                historyLookup = historyLookup,
             )
             txCtx.invalidateKnownEntry(item.entryId)
         }
@@ -773,6 +888,11 @@ private suspend fun finalizeDeferredEntryDeletes(
 ): List<DeferredEntryDelete> {
     if (deferredEntryDeletes.isEmpty()) return emptyList()
     val dao = txCtx.dao
+    val historyLookup =
+        BulkCatalogHistoryLookup.preload(
+            dao,
+            deferredEntryDeletes.mapNotNull { it.rawKey.trim().takeIf(String::isNotEmpty) },
+        )
     val stillDeferred = ArrayList<DeferredEntryDelete>()
     for (item in deferredEntryDeletes) {
         val key = item.rawKey.trim()
@@ -782,20 +902,23 @@ private suspend fun finalizeDeferredEntryDeletes(
                 !isProtectedTombstoneTarget(txCtx, key) &&
                 existing?.mergedIntoId.isNullOrBlank()
         val hlcBeats = existing == null || crdtTombstoneBeatsRecord(item.tombHlc, existing.hlc)
-        if (canDelete && hlcBeats) {
-            if (!dao.entryHasCatalogHistory(key)) {
-                dao.deleteEntryCascade(key)
-                txCtx.onSpecDeleted(key)
-                txCtx.invalidateKnownEntry(key)
-                txCtx.upsertCleanTombstone(
-                    TOMBSTONE_ENTITY_ENTRY,
-                    key,
-                    item.deletedAt,
-                    item.tombHlc,
-                )
-            } else {
-                stillDeferred.add(item)
+        if (!canDelete || !hlcBeats) continue
+        if (!hasCatalogHistoryInTx(txCtx, key, historyLookup)) {
+            if (key in txCtx.specsById()) {
+                historyLookup.markGeneratorsMutated()
             }
+            dao.deleteEntryCascade(key)
+            historyLookup.markMembershipsMutated()
+            txCtx.onSpecDeleted(key)
+            txCtx.invalidateKnownEntry(key)
+            txCtx.upsertCleanTombstone(
+                TOMBSTONE_ENTITY_ENTRY,
+                key,
+                item.deletedAt,
+                item.tombHlc,
+            )
+        } else {
+            stillDeferred.add(item)
         }
     }
     return stillDeferred
@@ -832,6 +955,7 @@ internal data class IncomingEntriesMergeCtx(
 private suspend fun mergeIncomingEntriesInTx(
     txCtx: SyncTransactionContext,
     response: PeerSyncResponseDto,
+    preprocessed: PreprocessedPeerSyncResponse,
     onEntityStage: (SyncEntityKind) -> Unit,
 ): MergedIncomingEntriesResult {
     val dao = txCtx.dao
@@ -852,9 +976,9 @@ private suspend fun mergeIncomingEntriesInTx(
             suppressedEntryIds = emptySet(),
         )
     }
-    val ctx = buildIncomingEntriesMergeCtx(txCtx, response)
+    val ctx = buildIncomingEntriesMergeCtx(txCtx, response, preprocessed)
     val explicitMerges = ArrayList<Pair<String, String>>()
-    mergeOrderedIncomingEntries(dao, response.entries, ctx, explicitMerges, onEntityStage)
+    mergeOrderedIncomingEntries(dao, preprocessed, ctx, explicitMerges, onEntityStage)
 
     val mergeRedirects = MergeRedirectIndex.load(dao)
     val combinedRedirects = MergeRedirectIndex(ctx.idRemap).mergedWith(mergeRedirects)
@@ -880,85 +1004,37 @@ private suspend fun mergeIncomingEntriesInTx(
     )
 }
 
-private data class PartitionedIncomingEntries(
-    val existingFeeds: List<SyncEntryRecordDto>,
-    val newFeeds: List<SyncEntryRecordDto>,
-    val specEntries: List<SyncEntryRecordDto>,
-    val workEntries: List<SyncEntryRecordDto>,
-    val pendingMerges: List<SyncEntryRecordDto>,
-    val hasAnyFeed: Boolean,
-    val hasAnyCollection: Boolean,
-    val hasAnyItem: Boolean,
-)
-
-private fun partitionIncomingEntries(
-    entries: List<SyncEntryRecordDto>,
-    existingFeedIds: Set<String>,
-): PartitionedIncomingEntries {
-    val existingFeeds = ArrayList<SyncEntryRecordDto>()
-    val newFeeds = ArrayList<SyncEntryRecordDto>()
-    val specEntries = ArrayList<SyncEntryRecordDto>()
-    val workEntries = ArrayList<SyncEntryRecordDto>()
-    val pendingMerges = ArrayList<SyncEntryRecordDto>()
-    var hasAnyFeed = false
-    var hasAnyCollection = false
-    var hasAnyItem = false
-    for (rec in entries) {
-        when {
-            rec.feedSource != null -> hasAnyFeed = true
-            rec.collectionSpec != null -> hasAnyCollection = true
-            else -> hasAnyItem = true
-        }
-        when {
-            !rec.mergedIntoId.isNullOrBlank() -> pendingMerges.add(rec)
-            rec.feedSource != null && rec.id.trim() in existingFeedIds -> existingFeeds.add(rec)
-            rec.feedSource != null -> newFeeds.add(rec)
-            rec.collectionSpec != null -> specEntries.add(rec)
-            else -> workEntries.add(rec)
-        }
-    }
-    return PartitionedIncomingEntries(
-        existingFeeds = existingFeeds,
-        newFeeds = newFeeds,
-        specEntries = specEntries,
-        workEntries = workEntries,
-        pendingMerges = pendingMerges,
-        hasAnyFeed = hasAnyFeed,
-        hasAnyCollection = hasAnyCollection,
-        hasAnyItem = hasAnyItem,
-    )
-}
-
 private suspend fun mergeOrderedIncomingEntries(
     dao: RocheDao,
-    entries: List<SyncEntryRecordDto>,
+    preprocessed: PreprocessedPeerSyncResponse,
     ctx: IncomingEntriesMergeCtx,
     explicitMerges: MutableList<Pair<String, String>>,
     onEntityStage: (SyncEntityKind) -> Unit,
 ) {
-    val partitioned = partitionIncomingEntries(entries, ctx.existingFeedIds)
-    if (partitioned.hasAnyFeed) {
+    if (preprocessed.hasAnyFeed) {
         onEntityStage(SyncEntityKind.FEEDS)
     }
-    mergeExistingFeedsWithRetries(dao, partitioned.existingFeeds, ctx)
-    for (rec in partitioned.newFeeds) {
+    val (existingFeeds, newFeeds) =
+        preprocessed.feedEntries.partition { it.id.trim() in ctx.existingFeedIds }
+    mergeExistingFeedsWithRetries(dao, existingFeeds, ctx)
+    for (rec in newFeeds) {
         mergeIncomingFeedEntry(dao, rec, ctx)
     }
     for (chunk in ctx.syncedFeedIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         dao.clearFallbackFeedTitleForFeeds(chunk)
     }
     enforceMovedFeedItemTombstones(dao, ctx)
-    if (partitioned.hasAnyCollection) {
+    if (preprocessed.hasAnyCollection) {
         onEntityStage(SyncEntityKind.COLLECTIONS)
     }
-    for (rec in partitioned.specEntries) {
+    for (rec in preprocessed.specEntries) {
         mergeIncomingSpecEntry(dao, rec, ctx)
     }
-    if (partitioned.hasAnyItem) {
+    if (preprocessed.hasAnyItem) {
         onEntityStage(SyncEntityKind.ITEMS)
     }
-    mergeWorkEntriesBatchInTx(dao, partitioned.workEntries, ctx)
-    for (rec in partitioned.pendingMerges) {
+    mergeWorkEntriesBatchInTx(dao, preprocessed.workEntries, ctx)
+    for (rec in preprocessed.pendingMerges) {
         mergePendingRedirectEntry(dao, rec, ctx)?.let(explicitMerges::add)
     }
 }
@@ -999,7 +1075,8 @@ private suspend fun enforceMovedMemberTombstone(
     val state = dao.getEntryStateById(entryId) ?: return
     val isLiveInbox =
         state.inboxState == INBOX_STATE_UNREAD || state.inboxState == INBOX_STATE_DISMISSED
-    val canonItem = if (isLiveInbox) canonicalizeSyncUrl(entry.url.orEmpty()) else ""
+    val canonItem =
+        if (isLiveInbox) ctx.txCtx.canonicalizeSyncUrlCached(entry.url.orEmpty()) else ""
     val tomb =
         if (canonItem.isNotEmpty()) {
             ctx.txCtx
@@ -1010,12 +1087,14 @@ private suspend fun enforceMovedMemberTombstone(
     if (tomb != null) {
         val liveHlc = maxHlc(state.hlc, entry.hlc)
         if (crdtTombstoneBeatsRecord(tomb.hlc, liveHlc)) {
-            dao.deleteItemPreservingHistory(
-                itemId = entryId,
-                recordTombstones = false,
-                hlcOverride = tomb.hlc,
+            deleteSyncedItemPreservingHistoryBulk(
+                txCtx = ctx.txCtx,
+                entry = entry,
+                prevState = state,
+                initialMemberships = null,
+                detachWantQueues = true,
+                syncHlc = tomb.hlc,
                 deletedAtIso = tomb.deletedAt,
-                isSyncReplay = true,
             )
             ctx.txCtx.invalidateKnownEntry(entryId)
         } else {
@@ -1042,6 +1121,7 @@ private suspend fun foldIncomingAndDeferredMerges(
     val dao = txCtx.dao
     val foldCache = DuplicateFoldBatchCache(dao)
     val membershipTombstones = txCtx.tombstonesFor(TOMBSTONE_ENTITY_COLLECTION_ENTRY)
+    var foldedAny = false
     for ((dupId, canonId) in pendingFolds) {
         if (canFoldDuplicateEntries(dao, dupId, canonId)) {
             foldMergedDuplicateInDao(
@@ -1053,7 +1133,11 @@ private suspend fun foldIncomingAndDeferredMerges(
                 collectionEntryTombstones = membershipTombstones,
             )
             txCtx.refreshSpecIfLoaded(dupId)
+            foldedAny = true
         }
+    }
+    if (foldedAny) {
+        txCtx.invalidateComparisonOrderingRefIndex()
     }
 }
 
@@ -1085,11 +1169,11 @@ private fun collectPendingMergeFolds(
 private suspend fun buildIncomingEntriesMergeCtx(
     txCtx: SyncTransactionContext,
     response: PeerSyncResponseDto,
+    preprocessed: PreprocessedPeerSyncResponse,
 ): IncomingEntriesMergeCtx {
-    val existingFeedSources = txCtx.feedSources().toList()
-    val existingFeedIds =
-        existingFeedSources.mapTo(HashSet(existingFeedSources.size)) { it.collectionId }
-    val feedUrlsByColId = buildFeedUrlLookup(existingFeedSources, response.entries)
+    val existingFeedCanonById = txCtx.feedCanonUrlById()
+    val existingFeedIds = HashSet(existingFeedCanonById.keys)
+    val feedUrlsByColId = buildFeedUrlLookup(txCtx, existingFeedCanonById, preprocessed.feedEntries)
     val parentFeedsByEntryId =
         buildParentFeedUrlsByEntry(
             dao = txCtx.dao,
@@ -1102,17 +1186,17 @@ private suspend fun buildIncomingEntriesMergeCtx(
         response.collectionEntries
             .filter { it.collectionId.trim() in wantColIds }
             .mapTo(HashSet()) { it.entryId.trim() }
-    val itemTombs = txCtx.tombstonesFor(TOMBSTONE_ENTITY_ITEM)
+    val itemDetIdMap = HashMap(txCtx.itemTombstoneIndex().detIdToNaturalKey)
     return IncomingEntriesMergeCtx(
         txCtx = txCtx,
-        itemDetIdToNatKey = buildItemTombstoneDetIdMap(itemTombs.keys),
+        itemDetIdToNatKey = itemDetIdMap,
         existingFeedIds = existingFeedIds,
         movedFeedsById = LinkedHashMap(),
         deferredFeedUrlIds = HashSet(),
         syncedFeedIds = LinkedHashSet(),
         parentFeedsByEntryId = parentFeedsByEntryId,
         incomingWtrEntryIds = incomingWtrEntryIds,
-        incomingCatalogReferencedIds = collectIncomingCatalogRefIds(response),
+        incomingCatalogReferencedIds = preprocessed.incomingCatalogReferencedIds,
         idRemap = HashMap(),
         suppressedEntryIds = HashSet(),
     )
@@ -1137,39 +1221,22 @@ private suspend fun resolveWantCollectionIds(
     }
 }
 
-private fun buildItemTombstoneDetIdMap(itemKeys: Set<String>): MutableMap<String, String> =
-    HashMap<String, String>(itemKeys.size).apply {
-        for (natKey in itemKeys) {
-            val parts = natKey.split('\u0000')
-            if (parts.size == 2) {
-                val canonFeed =
-                    if (parts[0] == ITEM_TOMBSTONE_MANUAL_PREFIX) {
-                        null
-                    } else {
-                        canonicalizeSyncUrl(parts[0])
-                    }
-                val canonItem = canonicalizeSyncUrl(parts[1])
-                put(deterministicItemId(canonFeed, canonItem), natKey)
+private fun buildFeedUrlLookup(
+    txCtx: SyncTransactionContext,
+    existingFeedCanonById: Map<String, String>,
+    incomingFeedEntries: List<SyncEntryRecordDto>,
+): Map<String, String> =
+    buildMap(existingFeedCanonById.size + incomingFeedEntries.size) {
+        putAll(existingFeedCanonById)
+        for (rec in incomingFeedEntries) {
+            val fs = rec.feedSource ?: continue
+            val cleanId = rec.id.trim()
+            val canonUrl = txCtx.canonicalizeSyncUrlCached(fs.feedUrl)
+            if (cleanId.isNotEmpty() && canonUrl.isNotEmpty()) {
+                put(cleanId, canonUrl)
             }
         }
     }
-
-private fun buildFeedUrlLookup(
-    existingFeedSources: List<FeedSourceEntity>,
-    incomingEntries: List<SyncEntryRecordDto>,
-): Map<String, String> = buildMap {
-    for (src in existingFeedSources) {
-        put(src.collectionId, canonicalizeSyncUrl(src.feedUrl))
-    }
-    for (rec in incomingEntries) {
-        val fs = rec.feedSource ?: continue
-        val cleanId = rec.id.trim()
-        val canonUrl = canonicalizeSyncUrl(fs.feedUrl)
-        if (cleanId.isNotEmpty() && canonUrl.isNotEmpty()) {
-            put(cleanId, canonUrl)
-        }
-    }
-}
 
 private suspend fun buildParentFeedUrlsByEntry(
     dao: RocheDao,
@@ -1206,19 +1273,6 @@ private suspend fun buildParentFeedUrlsByEntry(
     return result
 }
 
-private fun collectIncomingCatalogRefIds(response: PeerSyncResponseDto): Set<String> = buildSet {
-    response.consumptionLog.forEach { log ->
-        log.entryId.trim().takeIf { it.isNotEmpty() }?.let(::add)
-    }
-    response.collectionGenerators.forEach { gen ->
-        gen.currentEntryId?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-    }
-    response.comparisons.forEach { comp ->
-        comp.scopeCollectionId?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-        comp.ordering.flatten().forEach { id -> id.trim().takeIf { it.isNotEmpty() }?.let(::add) }
-    }
-}
-
 private suspend fun mergeIncomingFeedEntry(
     dao: RocheDao,
     rec: SyncEntryRecordDto,
@@ -1232,7 +1286,7 @@ private suspend fun mergeIncomingFeedEntry(
     if (isSuppressedByTombstone(rec, entryHlc, ctx.txCtx)) {
         rawId.takeIf { it.isNotEmpty() }?.let(ctx.suppressedEntryIds::add)
     } else {
-        val targetId = resolveAcceptableFeedTargetId(dao, rawId, trimmedUrl, ctx.txCtx)
+        val targetId = resolveAcceptableFeedTargetId(rawId, trimmedUrl, ctx.txCtx)
         if (targetId != null) {
             upsertAcceptedFeedEntry(dao, rec, fsDto, rawId, targetId, entryHlc, ctx)
         }
@@ -1255,7 +1309,6 @@ private suspend fun upsertAcceptedFeedEntry(
 }
 
 private suspend fun resolveAcceptableFeedTargetId(
-    dao: RocheDao,
     rawId: String,
     trimmedFeedUrl: String,
     txCtx: SyncTransactionContext,
@@ -1281,7 +1334,7 @@ private suspend fun resolveFeedTargetId(
     if (rawId.isNotEmpty() && dao.getEntryById(rawId) != null) {
         return txCtx.followMergedId(rawId) ?: rawId
     }
-    val canonUrl = canonicalizeSyncUrl(trimmedFeedUrl)
+    val canonUrl = txCtx.canonicalizeSyncUrlCached(trimmedFeedUrl)
     return feedByCanon[canonUrl] ?: rawId.ifEmpty { allocateUnoccupiedFeedId(dao, canonUrl) }
 }
 
@@ -1358,7 +1411,7 @@ private suspend fun upsertAcceptedSpecEntry(
             existing = existingEntry,
             txCtx = ctx.txCtx,
         )
-    upsertEntryDirect(dao, outcome.entity, existingEntry)
+    upsertEntryDirect(dao, outcome.entity, existingEntry, ctx.txCtx)
     ctx.txCtx.onEntryUpserted(outcome.entity.id)
     mergeIncomingSpecInDao(
         txCtx = ctx.txCtx,
@@ -1370,6 +1423,20 @@ private suspend fun upsertAcceptedSpecEntry(
         entryIncomingWins = outcome.metadataIncomingWins,
         mergedEntryTitle = outcome.entity.title,
     )
+    if (effectiveRole == CollectionRole.TAG) {
+        val mergedSpec = ctx.txCtx.specsById()[targetId]
+        val isLiveTagSpec =
+            mergedSpec != null &&
+                !mergedSpec.isDynamic &&
+                CollectionRole.fromWireValue(mergedSpec.role) == CollectionRole.TAG
+        if (isLiveTagSpec) {
+            ctx.txCtx.onTagUpserted(
+                entryId = outcome.entity.id,
+                title = outcome.entity.title,
+                slug = mergedSpec.slug,
+            )
+        }
+    }
 }
 
 private suspend fun resolveCollectionSpecTargetId(
@@ -1379,7 +1446,6 @@ private suspend fun resolveCollectionSpecTargetId(
     specDto: SyncCollectionSpecDto,
     effectiveRole: CollectionRole,
 ): String? {
-    val dao = txCtx.dao
     if (effectiveRole == CollectionRole.TAG) {
         return resolveTagTargetId(txCtx, rawId, cleanTitle)
     }
@@ -1389,7 +1455,7 @@ private suspend fun resolveCollectionSpecTargetId(
     }
     val specsById = txCtx.specsById()
     val existingSpec = requestedId?.let { id ->
-        specsById[id] ?: cleanSlug?.let { dao.getCollectionSpecBySlug(it) }
+        specsById[id] ?: cleanSlug?.let { txCtx.findSpecBySlug(it) }
     }
     return when {
         requestedId == null -> null
@@ -1404,27 +1470,14 @@ private suspend fun resolveTagTargetId(
     rawId: String,
     cleanTitle: String,
 ): String {
-    val dao = txCtx.dao
     val normTag = normalizeTagName(cleanTitle)
     val detId = deterministicTagId(normTag)
     val tagSlug = "$TAG_SLUG_PREFIX$normTag"
-    val existingByRaw = rawId.takeIf { it.isNotEmpty() && isLiveTagEntry(txCtx, it) }
-    val existingByDet = detId.takeIf { isLiveTagEntry(txCtx, it) }
-    val existingBySlug =
-        dao.getCollectionSpecBySlug(tagSlug)?.collectionId?.takeIf { isLiveTagEntry(txCtx, it) }
-    val existingByName = dao.getTagByName(normTag)?.id?.takeIf { isLiveTagEntry(txCtx, it) }
-    return existingByRaw
-        ?: existingByDet
-        ?: existingBySlug
-        ?: existingByName
+    return rawId.takeIf { it.isNotEmpty() && txCtx.isLiveTag(it) }
+        ?: detId.takeIf { txCtx.isLiveTag(it) }
+        ?: txCtx.findLiveTagIdBySlug(tagSlug)
+        ?: txCtx.findLiveTagIdByTitle(normTag)
         ?: rawId.ifEmpty { detId }
-}
-
-private suspend fun isLiveTagEntry(txCtx: SyncTransactionContext, id: String): Boolean {
-    val spec = txCtx.specsById()[id] ?: return false
-    if (CollectionRole.fromWireValue(spec.role) != CollectionRole.TAG) return false
-    val entry = txCtx.dao.getEntryById(id)
-    return entry != null && entry.mergedIntoId.isNullOrBlank()
 }
 
 private suspend fun isSpecEntrySuppressedByTombstone(
@@ -1477,20 +1530,20 @@ private class WorkEntriesBatchState(
 
 private suspend fun mergeWorkEntriesBatchInTx(
     dao: RocheDao,
-    workEntries: List<SyncEntryRecordDto>,
+    workEntries: List<PreprocessedWorkEntry>,
     ctx: IncomingEntriesMergeCtx,
 ) {
     if (workEntries.isEmpty()) return
     val batch = prefetchWorkEntriesBatch(dao, workEntries, ctx)
-    for (rec in workEntries) {
-        mergeWorkEntryInBatch(dao, rec, ctx, batch)
+    for (pre in workEntries) {
+        mergeWorkEntryInBatch(dao, pre, ctx, batch)
     }
-    flushWorkEntriesBatch(dao, batch)
+    flushWorkEntriesBatch(dao, batch, ctx.txCtx)
 }
 
 private suspend fun prefetchWorkEntriesBatch(
     dao: RocheDao,
-    workEntries: List<SyncEntryRecordDto>,
+    workEntries: List<PreprocessedWorkEntry>,
     ctx: IncomingEntriesMergeCtx,
 ): WorkEntriesBatchState {
     val specsById = ctx.txCtx.specsById()
@@ -1538,58 +1591,39 @@ private suspend fun prefetchWorkEntriesBatch(
 }
 
 private fun collectWorkPrefetchKeys(
-    workEntries: List<SyncEntryRecordDto>,
+    workEntries: List<PreprocessedWorkEntry>,
     idRemap: Map<String, String>,
 ): Pair<Set<String>, Map<String, Set<String>>> {
     val candidateIds = LinkedHashSet<String>(workEntries.size)
     val valuesByScheme = HashMap<String, MutableSet<String>>()
-    for (rec in workEntries) {
-        val resolvedKind = EntryKind.fromWireValue(rec.kind)
-        val cleanTitle = rec.title.trim().ifEmpty { rec.url?.trim().orEmpty() }
-        if (resolvedKind == EntryKind.COLLECTION || cleanTitle.isEmpty()) continue
-        val rawId = rec.id.trim()
-        if (rawId.isNotEmpty()) {
-            candidateIds.add(rawId)
-        } else {
-            candidateIds.add(
-                chooseDeterministicEntryId(
-                    explicitId = null,
-                    kind = resolvedKind,
-                    title = cleanTitle,
-                    creators = rec.creators,
-                    identifiers = rec.identifiers,
-                )
-            )
+    for (pre in workEntries) {
+        val lookupId = pre.rawId.ifEmpty { pre.deterministicFallbackId.orEmpty() }
+        if (lookupId.isNotEmpty()) {
+            candidateIds.add(lookupId)
         }
-        collectWorkIdentPrefetchValues(rec, resolvedKind, idRemap, valuesByScheme)
+        collectWorkIdentPrefetchValues(pre, idRemap, valuesByScheme)
     }
     return candidateIds to valuesByScheme
 }
 
 private fun collectWorkIdentPrefetchValues(
-    rec: SyncEntryRecordDto,
-    resolvedKind: EntryKind,
+    pre: PreprocessedWorkEntry,
     idRemap: Map<String, String>,
     valuesByScheme: MutableMap<String, MutableSet<String>>,
 ) {
-    for (ident in rec.identifiers) {
-        val scheme = normalizeIdentifierScheme(ident.scheme)
-        if (scheme.isNotEmpty() && !crdtIsReservedSyncIdentScheme(scheme)) {
-            val rawVal = normalizeIdentifierValue(resolvedKind, scheme, ident.value)
-            val normalized =
-                if (scheme == SCHEME_FEED_GUID) remapFeedGuidValue(rawVal, idRemap) else rawVal
-            if (normalized.isNotEmpty()) {
-                valuesByScheme.getOrPut(scheme) { HashSet() }.add(normalized)
+    for (ident in pre.normalizedIdents) {
+        val normalized =
+            if (ident.scheme == SCHEME_FEED_GUID) {
+                remapFeedGuidValue(ident.rawNormalizedValue, idRemap)
+            } else {
+                ident.rawNormalizedValue
             }
+        if (normalized.isNotEmpty()) {
+            valuesByScheme.getOrPut(ident.scheme) { HashSet() }.add(normalized)
         }
     }
-    val cleanUrl = rec.url?.trim()?.takeIf { it.isNotEmpty() } ?: return
-    canonicalizeSyncUrl(cleanUrl)
-        .takeIf { it.isNotEmpty() }
-        ?.let { valuesByScheme.getOrPut(IDENT_SCHEME_URL) { HashSet() }.add(it) }
-    extractArxivIdentifier(cleanUrl)?.let {
-        valuesByScheme.getOrPut(SCHEME_ARXIV) { HashSet() }.add(it)
-    }
+    pre.canonUrl?.let { valuesByScheme.getOrPut(IDENT_SCHEME_URL) { HashSet() }.add(it) }
+    pre.arxivIdFromUrl?.let { valuesByScheme.getOrPut(SCHEME_ARXIV) { HashSet() }.add(it) }
 }
 
 private suspend fun prefetchWorkEntriesAndRedirects(
@@ -1621,26 +1655,17 @@ private suspend fun prefetchWorkEntriesAndRedirects(
 
 private suspend fun mergeWorkEntryInBatch(
     dao: RocheDao,
-    rec: SyncEntryRecordDto,
+    pre: PreprocessedWorkEntry,
     ctx: IncomingEntriesMergeCtx,
     batch: WorkEntriesBatchState,
 ) {
-    val resolvedKind = EntryKind.fromWireValue(rec.kind)
-    val cleanTitle = rec.title.trim().ifEmpty { rec.url?.trim().orEmpty() }
-    if (resolvedKind == EntryKind.COLLECTION || cleanTitle.isEmpty()) return
-
-    val entryHlc = ctx.txCtx.resolveHlc(rec.hlc, rec.updatedAt ?: rec.createdAt)
-    val itemAction = resolveEntrySuppression(dao, rec, entryHlc, ctx)
-    val rawId = rec.id.trim()
+    val itemAction = resolveEntrySuppression(pre, ctx)
     if (itemAction == ItemTombstoneAction.SUPPRESS_ENTRY) {
-        rawId.takeIf { it.isNotEmpty() }?.let(ctx.suppressedEntryIds::add)
+        pre.rawId.takeIf { it.isNotEmpty() }?.let(ctx.suppressedEntryIds::add)
     } else {
         applyAcceptedWorkEntryInBatch(
             dao = dao,
-            rec = rec,
-            resolvedKind = resolvedKind,
-            cleanTitle = cleanTitle,
-            entryHlc = entryHlc,
+            pre = pre,
             itemAction = itemAction,
             ctx = ctx,
             batch = batch,
@@ -1650,16 +1675,13 @@ private suspend fun mergeWorkEntryInBatch(
 
 private suspend fun applyAcceptedWorkEntryInBatch(
     dao: RocheDao,
-    rec: SyncEntryRecordDto,
-    resolvedKind: EntryKind,
-    cleanTitle: String,
-    entryHlc: String,
+    pre: PreprocessedWorkEntry,
     itemAction: ItemTombstoneAction,
     ctx: IncomingEntriesMergeCtx,
     batch: WorkEntriesBatchState,
 ) {
-    val rawId = rec.id.trim()
-    val targetId = resolveTargetEntryIdInBatch(rec, resolvedKind, cleanTitle, ctx.idRemap, batch)
+    val rawId = pre.rawId
+    val targetId = resolveTargetEntryIdInBatch(pre, ctx.idRemap, batch)
     val existingEntry = batch.workingEntriesById[targetId]
     val blocked =
         isProtectedSystemCollectionId(targetId) ||
@@ -1671,11 +1693,11 @@ private suspend fun applyAcceptedWorkEntryInBatch(
     }
     val outcome =
         buildMergedEntryOutcome(
-            rec = rec,
+            rec = pre.rec,
             targetId = targetId,
-            resolvedKind = resolvedKind,
-            cleanTitle = cleanTitle,
-            entryHlc = entryHlc,
+            resolvedKind = pre.resolvedKind,
+            cleanTitle = pre.cleanTitle,
+            entryHlc = pre.entryHlc,
             existing = existingEntry,
             txCtx = ctx.txCtx,
         )
@@ -1683,12 +1705,12 @@ private suspend fun applyAcceptedWorkEntryInBatch(
     batch.touchedEntryIds.add(targetId)
     ctx.txCtx.onEntryUpserted(targetId)
     if (itemAction != ItemTombstoneAction.SUPPRESS_INBOX_ONLY) {
-        applyWorkContentAndStateInBatch(ctx.txCtx, targetId, rec, outcome, batch)
+        applyWorkContentAndStateInBatch(ctx.txCtx, targetId, pre.rec, outcome, batch)
     }
     mergeWorkIdentifiersInBatch(
         dao = dao,
         mergedEntry = outcome.entity,
-        rec = rec,
+        pre = pre,
         existingEntry = existingEntry,
         editAuthority = outcome.authority,
         idRemap = ctx.idRemap,
@@ -1734,7 +1756,7 @@ private fun applyWorkContentAndStateInBatch(
 private suspend fun mergeWorkIdentifiersInBatch(
     dao: RocheDao,
     mergedEntry: EntryEntity,
-    rec: SyncEntryRecordDto,
+    pre: PreprocessedWorkEntry,
     existingEntry: EntryEntity?,
     editAuthority: EditMergeAuthority,
     idRemap: Map<String, String>,
@@ -1742,7 +1764,6 @@ private suspend fun mergeWorkIdentifiersInBatch(
 ) {
     val identOwner = resolveWorkIdentOwner(dao, mergedEntry, batch)
     val resolvedKind = EntryKind.fromWireValue(mergedEntry.kind)
-    val cleanUrl = rec.url?.trim()?.takeIf { it.isNotEmpty() }
     if (editAuthority == EditMergeAuthority.INCOMING_EDIT) {
         val existingKind = existingEntry?.let { EntryKind.fromWireValue(it.kind) } ?: resolvedKind
         clearEditedIdentsInBatch(
@@ -1754,15 +1775,24 @@ private suspend fun mergeWorkIdentifiersInBatch(
         )
     }
     val rows =
-        collectIncomingIdentRows(
-            identOwner = identOwner,
-            resolvedKind = resolvedKind,
-            rec = rec,
-            cleanUrl = cleanUrl,
-            editAuthority = editAuthority,
-            isPlainEntry = true,
-            idRemap = idRemap,
-        )
+        if (resolvedKind == pre.resolvedKind) {
+            collectPreprocessedWorkIdentRows(
+                identOwner = identOwner,
+                pre = pre,
+                editAuthority = editAuthority,
+                idRemap = idRemap,
+            )
+        } else {
+            collectIncomingIdentRows(
+                identOwner = identOwner,
+                resolvedKind = resolvedKind,
+                rec = pre.rec,
+                cleanUrl = pre.cleanUrl,
+                editAuthority = editAuthority,
+                isPlainEntry = true,
+                idRemap = idRemap,
+            )
+        }
     for (row in rows.distinctBy { it.scheme to it.value }) {
         val key = row.scheme to row.value
         if (key !in batch.entryIdBySchemeValue) {
@@ -1847,14 +1877,18 @@ private fun removeOwnerIdentsByScheme(
     batch.clearedSchemesByOwner.getOrPut(owner) { LinkedHashSet() }.add(scheme)
 }
 
-private suspend fun flushWorkEntriesBatch(dao: RocheDao, batch: WorkEntriesBatchState) {
+private suspend fun flushWorkEntriesBatch(
+    dao: RocheDao,
+    batch: WorkEntriesBatchState,
+    txCtx: SyncTransactionContext,
+) {
     val (entriesToInsert, entriesToUpdate) =
         partitionChangedRows(
             batch.touchedEntryIds,
             batch.originalEntriesById,
             batch.workingEntriesById,
         )
-    flushEntriesBatch(dao, entriesToInsert, entriesToUpdate)
+    flushEntriesBatch(dao, entriesToInsert, entriesToUpdate, txCtx)
 
     val (contentsToInsert, contentsToUpdate) =
         partitionChangedRows(
@@ -1990,7 +2024,7 @@ private suspend fun applyMergeToExistingEntry(
                 hlc = maxHlc(entryHlc, existingDup.hlc),
                 isLocalDirty = false,
             )
-        upsertEntryDirect(dao, updated, existingDup)
+        upsertEntryDirect(dao, updated, existingDup, ctx.txCtx)
         ctx.txCtx.onEntryUpserted(updated.id)
         mergeIncomingIdentifiersInDao(
             dao = dao,
@@ -2052,7 +2086,7 @@ private suspend fun insertNewRedirectStub(
             hlc = entryHlc,
             isLocalDirty = false,
         )
-    upsertEntryDirect(dao, stub, existing = null)
+    upsertEntryDirect(dao, stub, existing = null, txCtx = ctx.txCtx)
     ctx.txCtx.onEntryUpserted(stub.id)
     mergeIncomingIdentifiersInDao(
         dao = dao,
@@ -2066,51 +2100,47 @@ private suspend fun insertNewRedirectStub(
 }
 
 private suspend fun resolveEntrySuppression(
-    dao: RocheDao,
-    rec: SyncEntryRecordDto,
-    entryHlc: String,
+    pre: PreprocessedWorkEntry,
     ctx: IncomingEntriesMergeCtx,
 ): ItemTombstoneAction =
-    if (isSuppressedByTombstone(rec, entryHlc, ctx.txCtx)) {
+    if (isSuppressedByTombstone(pre.rec, pre.entryHlc, ctx.txCtx)) {
         ItemTombstoneAction.SUPPRESS_ENTRY
     } else {
-        resolveItemTombstoneAction(dao, rec, entryHlc, ctx)
+        resolveItemTombstoneAction(pre, ctx)
     }
 
 private suspend fun resolveItemTombstoneAction(
-    dao: RocheDao,
-    rec: SyncEntryRecordDto,
-    entryHlc: String,
+    pre: PreprocessedWorkEntry,
     ctx: IncomingEntriesMergeCtx,
 ): ItemTombstoneAction {
+    val rec = pre.rec
     val isSpecialEntry = rec.feedSource != null || rec.collectionSpec != null
     val hasInboxData = rec.state != null || rec.content != null
     if (isSpecialEntry || !hasInboxData) return ItemTombstoneAction.ALLOW
-    val rawId = rec.id.trim()
+    val rawId = pre.rawId
     val parentFeeds = ctx.parentFeedsByEntryId[rawId].orEmpty()
     val inboxState = rec.state?.inboxState?.trim()?.lowercase(Locale.ROOT)
     val hasActiveInbox = inboxState == INBOX_STATE_UNREAD || inboxState == INBOX_STATE_DISMISSED
     val eligibleForCheck = parentFeeds.isEmpty() || hasActiveInbox || rec.content != null
     val matchingTombs =
         if (eligibleForCheck) {
-            findMatchingItemTombstones(rec, rawId, parentFeeds, ctx)
+            findMatchingItemTombstones(pre, parentFeeds, ctx)
         } else {
             emptyList()
         }
     return if (matchingTombs.isEmpty()) {
         ItemTombstoneAction.ALLOW
     } else {
-        applyItemTombstoneDecision(dao, rec, entryHlc, matchingTombs, ctx)
+        applyItemTombstoneDecision(pre, matchingTombs, ctx)
     }
 }
 
 private suspend fun findMatchingItemTombstones(
-    rec: SyncEntryRecordDto,
-    rawId: String,
+    pre: PreprocessedWorkEntry,
     parentFeeds: Set<String>,
     ctx: IncomingEntriesMergeCtx,
 ): List<TombstoneEntity> {
-    val canonUrl = rec.url?.trim()?.takeIf { it.isNotEmpty() }?.let(::canonicalizeSyncUrl)
+    val canonUrl = pre.canonUrl
     val keys = LinkedHashSet<String>()
     if (canonUrl != null) {
         if (parentFeeds.isEmpty()) {
@@ -2119,21 +2149,20 @@ private suspend fun findMatchingItemTombstones(
             parentFeeds.forEach { feedUrl -> keys.add(itemNaturalKey(feedUrl, canonUrl)) }
         }
     }
-    ctx.itemDetIdToNatKey[rawId]?.let { keys.add(it) }
+    ctx.itemDetIdToNatKey[pre.rawId]?.let { keys.add(it) }
     val itemTombs = ctx.txCtx.tombstonesFor(TOMBSTONE_ENTITY_ITEM)
     return keys.mapNotNull { key -> itemTombs[key] }
 }
 
 private suspend fun applyItemTombstoneDecision(
-    dao: RocheDao,
-    rec: SyncEntryRecordDto,
-    entryHlc: String,
+    pre: PreprocessedWorkEntry,
     matchingTombs: List<TombstoneEntity>,
     ctx: IncomingEntriesMergeCtx,
 ): ItemTombstoneAction {
-    val rawId = rec.id.trim()
+    val rec = pre.rec
+    val rawId = pre.rawId
     val stateHlc = rec.state?.let { st -> resolveIncomingStateHlc(ctx.txCtx, rec, st) }
-    val maxIncHlc = maxHlc(entryHlc, stateHlc)
+    val maxIncHlc = maxHlc(pre.entryHlc, stateHlc)
     val inboxState = rec.state?.inboxState?.trim()?.lowercase(Locale.ROOT)
     val hasInboxState = inboxState == INBOX_STATE_UNREAD || inboxState == INBOX_STATE_DISMISSED
     val carriesLiveInbox = hasInboxState || rec.content != null || rawId in ctx.incomingWtrEntryIds
@@ -2152,7 +2181,7 @@ private suspend fun applyItemTombstoneDecision(
         }
         return ItemTombstoneAction.ALLOW
     }
-    return if (isPureInboxRecord(dao, rec, rawId, ctx.incomingCatalogReferencedIds)) {
+    return if (isPureInboxRecord(ctx.txCtx, rec, rawId, ctx.incomingCatalogReferencedIds)) {
         ItemTombstoneAction.SUPPRESS_ENTRY
     } else {
         ItemTombstoneAction.SUPPRESS_INBOX_ONLY
@@ -2160,7 +2189,7 @@ private suspend fun applyItemTombstoneDecision(
 }
 
 private suspend fun isPureInboxRecord(
-    dao: RocheDao,
+    txCtx: SyncTransactionContext,
     rec: SyncEntryRecordDto,
     rawId: String,
     incomingCatalogReferencedIds: Set<String>,
@@ -2179,7 +2208,7 @@ private suspend fun isPureInboxRecord(
             metadataKeys = metadataKeys,
             identSchemes = identSchemes,
         )
-    val hasNoHistory = rawId.isEmpty() || !dao.entryHasCatalogHistory(rawId)
+    val hasNoHistory = rawId.isEmpty() || !hasCatalogHistoryInTx(txCtx, rawId)
     return isPureByCrdt && rawId !in incomingCatalogReferencedIds && hasNoHistory
 }
 
@@ -2231,13 +2260,11 @@ private suspend fun isSuppressedByTagTombstone(
 }
 
 private fun resolveTargetEntryIdInBatch(
-    rec: SyncEntryRecordDto,
-    resolvedKind: EntryKind,
-    cleanTitle: String,
+    pre: PreprocessedWorkEntry,
     idRemap: Map<String, String>,
     batch: WorkEntriesBatchState,
 ): String {
-    val rawId = rec.id.trim()
+    val rawId = pre.rawId
     val existingById =
         if (rawId.isNotEmpty()) {
             followMergedIdInBatch(rawId, batch.workingEntriesById)
@@ -2245,20 +2272,17 @@ private fun resolveTargetEntryIdInBatch(
         } else {
             null
         }
-    val incomingFeedGuids =
-        extractNormalizedIncomingFeedGuids(rec.identifiers, resolvedKind, idRemap)
+    val incomingFeedGuids = extractNormalizedIncomingFeedGuids(pre.normalizedIdents, idRemap)
     return existingById
-        ?: matchIdentOwnerInBatch(rec.identifiers, resolvedKind, idRemap, incomingFeedGuids, batch)
-        ?: matchCanonUrlOwnerInBatch(rec.url, resolvedKind, incomingFeedGuids, batch)
-        ?: rawId.ifEmpty {
-            chooseDeterministicEntryId(
-                explicitId = null,
-                kind = resolvedKind,
-                title = cleanTitle.ifEmpty { rec.url.orEmpty() },
-                creators = rec.creators,
-                identifiers = rec.identifiers,
-            )
-        }
+        ?: matchIdentOwnerInBatch(
+            normalizedIdents = pre.normalizedIdents,
+            resolvedKind = pre.resolvedKind,
+            idRemap = idRemap,
+            incomingFeedGuids = incomingFeedGuids,
+            batch = batch,
+        )
+        ?: matchCanonUrlOwnerInBatch(pre.canonUrl, pre.resolvedKind, incomingFeedGuids, batch)
+        ?: rawId.ifEmpty { checkNotNull(pre.deterministicFallbackId) }
 }
 
 private fun followMergedIdInBatch(
@@ -2290,14 +2314,12 @@ private suspend fun allocateUnoccupiedFeedId(dao: RocheDao, canonUrl: String): S
 }
 
 private fun extractNormalizedIncomingFeedGuids(
-    identifiers: List<EntryIdentifierDto>,
-    resolvedKind: EntryKind,
+    normalizedIdents: List<PreNormalizedIdent>,
     idRemap: Map<String, String>,
 ): Set<String> = buildSet {
-    for (ident in identifiers) {
-        if (normalizeIdentifierScheme(ident.scheme) == SCHEME_FEED_GUID) {
-            val rawVal = normalizeIdentifierValue(resolvedKind, SCHEME_FEED_GUID, ident.value)
-            val remapped = remapFeedGuidValue(rawVal, idRemap)
+    for (ident in normalizedIdents) {
+        if (ident.scheme == SCHEME_FEED_GUID) {
+            val remapped = remapFeedGuidValue(ident.rawNormalizedValue, idRemap)
             if (remapped.isNotEmpty()) add(remapped)
         }
     }
@@ -2318,7 +2340,7 @@ private fun hasConflictingFeedGuidInBatch(
 }
 
 private fun matchIdentOwnerInBatch(
-    identifiers: List<EntryIdentifierDto>,
+    normalizedIdents: List<PreNormalizedIdent>,
     resolvedKind: EntryKind,
     idRemap: Map<String, String>,
     incomingFeedGuids: Set<String>,
@@ -2327,32 +2349,35 @@ private fun matchIdentOwnerInBatch(
     // Match strong non-URL identifiers (e.g. `feed_guid`, `doi`, `isbn`) before falling back to
     // `url` so wire ordering never collapses a GUID-bearing episode into a GUID-less URL owner.
     val strongMatch =
-        identifiers
+        normalizedIdents
             .asSequence()
-            .filter { normalizeIdentifierScheme(it.scheme) != IDENT_SCHEME_URL }
+            .filter { it.scheme != IDENT_SCHEME_URL }
             .firstNotNullOfOrNull { ident ->
                 matchSingleIdentInBatch(ident, resolvedKind, idRemap, incomingFeedGuids, batch)
             }
     return strongMatch
-        ?: identifiers
+        ?: normalizedIdents
             .asSequence()
-            .filter { normalizeIdentifierScheme(it.scheme) == IDENT_SCHEME_URL }
+            .filter { it.scheme == IDENT_SCHEME_URL }
             .firstNotNullOfOrNull { ident ->
                 matchSingleIdentInBatch(ident, resolvedKind, idRemap, incomingFeedGuids, batch)
             }
 }
 
 private fun matchSingleIdentInBatch(
-    ident: EntryIdentifierDto,
+    ident: PreNormalizedIdent,
     resolvedKind: EntryKind,
     idRemap: Map<String, String>,
     incomingFeedGuids: Set<String>,
     batch: WorkEntriesBatchState,
 ): String? {
-    val s = normalizeIdentifierScheme(ident.scheme)
-    if (s.isEmpty() || crdtIsReservedSyncIdentScheme(s)) return null
-    val rawVal = normalizeIdentifierValue(resolvedKind, s, ident.value)
-    val v = if (s == SCHEME_FEED_GUID) remapFeedGuidValue(rawVal, idRemap) else rawVal
+    val s = ident.scheme
+    val v =
+        if (s == SCHEME_FEED_GUID) {
+            remapFeedGuidValue(ident.rawNormalizedValue, idRemap)
+        } else {
+            ident.rawNormalizedValue
+        }
     val owner = v.takeIf { it.isNotEmpty() }?.let { batch.entryIdBySchemeValue[s to it] }
     val resolved = owner?.let { followMergedIdInBatch(it, batch.workingEntriesById) ?: it }
     val compatible =
@@ -2365,13 +2390,12 @@ private fun matchSingleIdentInBatch(
 }
 
 private fun matchCanonUrlOwnerInBatch(
-    rawUrl: String?,
+    canonUrl: String?,
     resolvedKind: EntryKind,
     incomingFeedGuids: Set<String>,
     batch: WorkEntriesBatchState,
 ): String? {
-    val cleanUrl = rawUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(::canonicalizeSyncUrl)
-    val urlOwner = cleanUrl?.let { batch.entryIdBySchemeValue[IDENT_SCHEME_URL to it] }
+    val urlOwner = canonUrl?.let { batch.entryIdBySchemeValue[IDENT_SCHEME_URL to it] }
     val resolved = urlOwner?.let { followMergedIdInBatch(it, batch.workingEntriesById) ?: it }
     return resolved?.takeIf { id ->
         batch.workingEntriesById[id]?.let { EntryKind.fromWireValue(it.kind) == resolvedKind } ==

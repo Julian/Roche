@@ -3,6 +3,7 @@ package com.grayvines.roche.data.sync
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.SyncDao
 import com.grayvines.roche.data.remote.PeerSyncRequestDto
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.ProblemDetailsException
@@ -69,13 +70,19 @@ internal fun resolveResetModeForReason(resetReason: String?): String =
 internal fun isPullOnlyResetMode(resetMode: String): Boolean = resetMode != RESET_MODE_BIDIRECTIONAL
 
 internal suspend fun persistPendingResetMode(
-    dao: RocheDao,
+    dao: SyncDao,
     writeLock: DbWriteLock,
     resetReason: String?,
+    cursorFlagValue: String? = null,
 ): String {
     val mode = resolveResetModeForReason(resetReason)
     writeLock.withWriteTx(dao) {
         dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_PENDING_RESET_MODE, mode))
+        if (cursorFlagValue != null) {
+            dao.upsertLocalSyncFlag(
+                LocalSyncFlagEntity(FLAG_LAST_PEER_SYNC_CURSOR, cursorFlagValue)
+            )
+        }
     }
     return mode
 }

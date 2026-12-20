@@ -22,9 +22,13 @@ class DbWriteLock {
         companion object Key : CoroutineContext.Key<HeldElement>
     }
 
-    suspend fun <T> withLock(block: suspend () -> T): T {
+    internal suspend fun isHeldByCurrentCoroutine(): Boolean {
         val held = currentCoroutineContext()[HeldElement]
-        if (held != null && held.owner === this) {
+        return held != null && held.owner === this
+    }
+
+    suspend fun <T> withLock(block: suspend () -> T): T {
+        if (isHeldByCurrentCoroutine()) {
             return block()
         }
         return mutex.withLock { withContext(HeldElement(this)) { block() } }
@@ -35,8 +39,7 @@ class DbWriteLock {
      * lock without suspending and returns `null` when another writer holds it.
      */
     suspend fun <T> tryWithLock(block: suspend () -> T): T? {
-        val held = currentCoroutineContext()[HeldElement]
-        if (held != null && held.owner === this) {
+        if (isHeldByCurrentCoroutine()) {
             return block()
         }
         if (!mutex.tryLock()) return null

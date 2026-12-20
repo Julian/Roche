@@ -4,6 +4,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import uniffi.roche_core_ffi.urlCanonicalizeMatchKey
+import uniffi.roche_core_ffi.urlCanonicalizeMatchKeysBatch
 import uniffi.roche_core_ffi.urlCanonicalizeSync
 import uniffi.roche_core_ffi.urlExtractQueryParam
 import uniffi.roche_core_ffi.urlHasPdfMagicHeader
@@ -96,3 +97,11 @@ internal fun splitHierarchicalUrl(trimmed: String): SplitHierarchicalUrl? =
  * Delegates directly to Rust `roche_core::identity::canonicalize_url_match_key`.
  */
 internal fun canonicalizeUrlMatchKey(raw: String): String? = urlCanonicalizeMatchKey(raw)
+
+/**
+ * Batch variant of [canonicalizeUrlMatchKey] that crosses FFI once for all [urls].
+ *
+ * Delegates directly to Rust `roche_core_ffi::url_canonicalize_match_keys_batch`.
+ */
+internal fun canonicalizeUrlMatchKeysBatch(urls: List<String>): List<String?> =
+    if (urls.isEmpty()) emptyList() else urlCanonicalizeMatchKeysBatch(urls)

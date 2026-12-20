@@ -58,9 +58,9 @@ internal class UnifiedSnapshotLoader(
 
     /**
      * Loads a transactionally consistent workspace snapshot (inbox, boards, and catalog overview)
-     * in a single SQLite transaction. Lock order is strictly `loadMutex` ->
-     * `catalog.snapshotCacheMutex` -> Room transaction, matching standalone
-     * [CatalogStore.getOrBuildCatalogSnapshot] (`snapshotCacheMutex` -> Room transaction).
+     * in a single SQLite read transaction. Lock order is strictly `loadMutex` ->
+     * `catalog.snapshotCacheMutex` -> Room read transaction, matching standalone
+     * [CatalogStore.getOrBuildCatalogSnapshot] (`snapshotCacheMutex` -> Room read transaction).
      */
     suspend fun loadSnapshot(
         activePeers: List<PeerNodeDto>,
@@ -80,7 +80,7 @@ internal class UnifiedSnapshotLoader(
             return it
         }
         catalog.prewarmGlobalEpIfNeededLocked()
-        val txResult = dao.executeInTransaction {
+        val txResult = dao.executeInReadTransaction {
             val currentStamp = dao.getRepositoryStamp()
             SnapshotTxResult(
                 stamp = currentStamp,

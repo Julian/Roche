@@ -108,7 +108,7 @@ internal constructor(
         val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
         val safeLimit = limit.coerceAtLeast(1)
         val safeOffset = offset.coerceAtLeast(0)
-        return dao.executeInTransaction {
+        return dao.executeInReadTransaction {
             loadDiaryPageFromDao(
                 dao = dao,
                 status = status,
@@ -156,7 +156,7 @@ internal constructor(
         val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
         val safeLimit = limit.coerceAtLeast(1)
         val safeOffset = offset.coerceAtLeast(0)
-        return dao.executeInTransaction {
+        return dao.executeInReadTransaction {
             val totalCount = dao.countDiaryLogsForEntry(resolvedId)
             val rows = dao.getDiaryLogsForEntry(resolvedId, safeLimit, safeOffset)
             EntryDiaryLogsResult(
@@ -1536,7 +1536,7 @@ internal constructor(
         return snapshotCacheMutex.withLock {
             prewarmGlobalEpIfNeededLocked()
             commitOverviewSnapshotLocked(
-                dao.executeInTransaction { resolveOverviewInTxLocked(dao.getCatalogStamp()) }
+                dao.executeInReadTransaction { resolveOverviewInTxLocked(dao.getCatalogStamp()) }
             )
         }
     }

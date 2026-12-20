@@ -288,6 +288,8 @@ internal data class PeerSyncEnv(
     val onMultiPagePullActiveChanged: (Boolean) -> Unit,
     val clockMs: () -> Long = System::currentTimeMillis,
     val membershipDigestCache: MembershipDigestCache? = null,
+    val throttleGuard: MultiPageThrottleGuard =
+        MultiPageThrottleGuard(onMultiPagePullActiveChanged),
 )
 
 internal data class CombinedCooperativePollOutcome(
@@ -314,42 +316,24 @@ internal suspend fun pollCooperativeFeedsAndBoardsConcurrently(
     adapterRegistry: BoardAdapterRegistry = BoardAdapterRegistry.default(publicWebFetcher),
     tracker: SyncProgressTracker? = null,
     maxConcurrency: Int = COOPERATIVE_POLL_MAX_CONCURRENCY,
+    throttleGuard: MultiPageThrottleGuard? = null,
 ): CombinedCooperativePollOutcome {
+    val batchThrottle = throttleGuard?.let(::CooperativePollBatchThrottle)
     val (feedOutcome, boardOutcome) =
-        coroutineScope {
-            val sharedPermits = Semaphore(maxConcurrency.coerceAtLeast(1))
-            val feedDeferred = async {
-                pollCooperativeFeedsOnDevice(
-                    dao = dao,
-                    publicWebFetcher = publicWebFetcher,
-                    localPeerId = localPeerId,
-                    activePeers = activePeers,
-                    writeLock = writeLock,
-                    permits = sharedPermits,
-                    persistMeasuredWeight = false,
-                    onProgressInit = { total ->
-                        tracker?.setLocalPollTotal(SyncEntityKind.FEEDS, total)
-                    },
-                    onEntityPolled = { tracker?.onLocalSourcePolled(SyncEntityKind.FEEDS) },
-                )
-            }
-            val boardDeferred = async {
-                pollCooperativeBoardsOnDevice(
-                    dao = dao,
-                    publicWebFetcher = publicWebFetcher,
-                    localPeerId = localPeerId,
-                    activePeers = activePeers,
-                    writeLock = writeLock,
-                    adapterRegistry = adapterRegistry,
-                    permits = sharedPermits,
-                    persistMeasuredWeight = false,
-                    onProgressInit = { total ->
-                        tracker?.setLocalPollTotal(SyncEntityKind.BOARDS, total)
-                    },
-                    onEntityPolled = { tracker?.onLocalSourcePolled(SyncEntityKind.BOARDS) },
-                )
-            }
-            feedDeferred.await() to boardDeferred.await()
+        try {
+            runConcurrentFeedAndBoardPolls(
+                dao = dao,
+                publicWebFetcher = publicWebFetcher,
+                localPeerId = localPeerId,
+                activePeers = activePeers,
+                writeLock = writeLock,
+                adapterRegistry = adapterRegistry,
+                tracker = tracker,
+                maxConcurrency = maxConcurrency,
+                batchThrottle = batchThrottle,
+            )
+        } finally {
+            batchThrottle?.close()
         }
     val allSamples = feedOutcome.samples + boardOutcome.samples
     val combinedWeight =
@@ -359,6 +343,50 @@ internal suspend fun pollCooperativeFeedsAndBoardsConcurrently(
         boardOutcome = boardOutcome,
         measuredWeight = combinedWeight,
     )
+}
+
+private suspend fun runConcurrentFeedAndBoardPolls(
+    dao: RocheDao,
+    publicWebFetcher: PublicWebFetcher,
+    localPeerId: String,
+    activePeers: List<PeerNodeDto>,
+    writeLock: DbWriteLock,
+    adapterRegistry: BoardAdapterRegistry,
+    tracker: SyncProgressTracker?,
+    maxConcurrency: Int,
+    batchThrottle: CooperativePollBatchThrottle?,
+): Pair<CooperativePollOutcome, CooperativePollOutcome> = coroutineScope {
+    val sharedPermits = Semaphore(maxConcurrency.coerceAtLeast(1))
+    val feedDeferred = async {
+        pollCooperativeFeedsOnDevice(
+            dao = dao,
+            publicWebFetcher = publicWebFetcher,
+            localPeerId = localPeerId,
+            activePeers = activePeers,
+            writeLock = writeLock,
+            permits = sharedPermits,
+            persistMeasuredWeight = false,
+            onProgressInit = { total -> tracker?.setLocalPollTotal(SyncEntityKind.FEEDS, total) },
+            onEntityPolled = { tracker?.onLocalSourcePolled(SyncEntityKind.FEEDS) },
+            batchThrottle = batchThrottle,
+        )
+    }
+    val boardDeferred = async {
+        pollCooperativeBoardsOnDevice(
+            dao = dao,
+            publicWebFetcher = publicWebFetcher,
+            localPeerId = localPeerId,
+            activePeers = activePeers,
+            writeLock = writeLock,
+            adapterRegistry = adapterRegistry,
+            permits = sharedPermits,
+            persistMeasuredWeight = false,
+            onProgressInit = { total -> tracker?.setLocalPollTotal(SyncEntityKind.BOARDS, total) },
+            onEntityPolled = { tracker?.onLocalSourcePolled(SyncEntityKind.BOARDS) },
+            batchThrottle = batchThrottle,
+        )
+    }
+    feedDeferred.await() to boardDeferred.await()
 }
 
 private suspend fun persistCombinedCooperativeWeight(
@@ -388,6 +416,7 @@ internal suspend fun runCooperativePollAndPostSync(
             activePeers = initialCycle.latestPeers,
             writeLock = env.writeLock,
             tracker = tracker,
+            throttleGuard = env.throttleGuard,
         )
     var hasAutoDownloadChanges = combined.hasAutoDownloadCandidates
     if (combined.attemptedCount > 0) {
@@ -409,6 +438,23 @@ internal suspend fun runCooperativePollAndPostSync(
     return hasAutoDownloadChanges
 }
 
+private data class SyncCycleRuntime(
+    val env: PeerSyncEnv,
+    val sessionCache: PeerSyncInSessionCache,
+    val cursorSession: SyncCursorSession,
+    val tracker: SyncProgressTracker,
+)
+
+private data class RoundAndContinuationResult(
+    val initialRound: SinglePeerSyncResult,
+    val continuation: ContinuationOutcome?,
+)
+
+private data class FetchedInitialRound(
+    val tracked: TrackedOutgoingSyncBatch,
+    val roundCall: SyncRoundCallResult,
+)
+
 internal suspend fun runFullSyncCycle(
     env: PeerSyncEnv,
     currentSettings: Settings,
@@ -419,64 +465,120 @@ internal suspend fun runFullSyncCycle(
     allowReconcile: Boolean = true,
     idRemapSink: MutableMap<String, String>? = null,
     tracker: SyncProgressTracker,
+    sessionCache: PeerSyncInSessionCache? = null,
+    cursorSession: SyncCursorSession? = null,
 ): SyncCycleOutcome? {
-    val startingSinceSeq =
-        sinceSeqOverride ?: parseSyncSeqCursor(currentSettings.lastPeerSyncCursor)
-    tracker.startPull(startingSinceSeq)
+    val resolvedCursor = resolveStartingSyncCursor(env.dao, currentSettings, sinceSeqOverride)
+    val ownsCursorSession = cursorSession == null
+    val effectiveCursorSession =
+        cursorSession ?: SyncCursorSession.fromResolved(currentSettings.serverUrl, resolvedCursor)
+    val effectiveSettings =
+        if (resolvedCursor.recoveredFromSqlite) {
+            currentSettings.copy(lastPeerSyncCursor = resolvedCursor.effectiveCursor)
+        } else {
+            currentSettings
+        }
+    val runtime =
+        SyncCycleRuntime(
+            env = env,
+            sessionCache = sessionCache ?: PeerSyncInSessionCache(),
+            cursorSession = effectiveCursorSession,
+            tracker = tracker,
+        )
+    tracker.startPull(resolvedCursor.startingSinceSeq)
+    return try {
+        executeFullSyncCycleBody(
+            runtime = runtime,
+            effectiveSettings = effectiveSettings,
+            startingSinceSeq = resolvedCursor.startingSinceSeq,
+            weightOverride = weightOverride,
+            sinceSeqOverride = sinceSeqOverride,
+            allowMidCycleReset = allowMidCycleReset,
+            isResetRetry = isResetRetry,
+            allowReconcile = allowReconcile,
+            idRemapSink = idRemapSink,
+        )
+    } finally {
+        if (ownsCursorSession) {
+            effectiveCursorSession.mirrorCommittedCursorOnExit(
+                dao = env.dao,
+                writeLock = env.writeLock,
+                onSyncCursorUpdated = env.onSyncCursorUpdated,
+            )
+        }
+    }
+}
+
+private suspend fun executeFullSyncCycleBody(
+    runtime: SyncCycleRuntime,
+    effectiveSettings: Settings,
+    startingSinceSeq: Long,
+    weightOverride: Double?,
+    sinceSeqOverride: Long?,
+    allowMidCycleReset: Boolean,
+    isResetRetry: Boolean,
+    allowReconcile: Boolean,
+    idRemapSink: MutableMap<String, String>?,
+): SyncCycleOutcome? {
+    val env = runtime.env
+    var latestPeers: List<PeerNodeDto> = emptyList()
+    val updatePeers: (List<PeerNodeDto>) -> Unit = { peers ->
+        latestPeers = peers
+        env.onPeersUpdated(peers)
+    }
     val attempt =
         executeInitialRoundWithResetRetry(
-            env = env,
-            currentSettings = currentSettings,
+            runtime = runtime,
+            currentSettings = effectiveSettings,
             startingSinceSeq = startingSinceSeq,
             weightOverride = weightOverride,
             sinceSeqOverride = sinceSeqOverride,
             isResetRetry = isResetRetry,
             idRemapSink = idRemapSink,
-            tracker = tracker,
+            onPagePeers = updatePeers,
         ) ?: return null
-    val initialPeers = attempt.round.response.activePeers
-    env.onPeersUpdated(initialPeers)
-    return if (attempt.round.response.resetRequired) {
-        persistPendingResetMode(env.dao, env.writeLock, attempt.round.response.resetReason)
+    val response = attempt.round.response
+    return if (response.resetRequired) {
+        updatePeers(response.activePeers)
+        persistPendingResetMode(env.dao, env.writeLock, response.resetReason)
         SyncCycleOutcome(
             settings = attempt.settings,
-            latestPeers = initialPeers,
+            latestPeers = latestPeers,
             caughtUp = false,
             incompleteReason =
                 "Sync failed: server requested repeated reset " +
-                    "(${attempt.round.response.resetReason ?: UNKNOWN_RESET_REASON})",
+                    "(${response.resetReason ?: UNKNOWN_RESET_REASON})",
         )
     } else {
         finishSyncCycle(
-            env = env,
-            workingSettings = attempt.settings,
+            runtime = runtime,
+            cont = checkNotNull(attempt.continuation),
             initialRound = attempt.round,
-            initialPeers = initialPeers,
-            startingSinceSeq = if (attempt.didReset) 0L else startingSinceSeq,
+            latestPeers = latestPeers,
             weightOverride = weightOverride,
             allowMidCycleReset = allowMidCycleReset && !attempt.didReset,
             allowReconcile = allowReconcile && !attempt.didReset && startingSinceSeq > 0L,
+            updatePeers = updatePeers,
             idRemapSink = idRemapSink,
-            tracker = tracker,
         )
     }
 }
 
 private suspend fun executeInitialRoundWithResetRetry(
-    env: PeerSyncEnv,
+    runtime: SyncCycleRuntime,
     currentSettings: Settings,
     startingSinceSeq: Long,
     weightOverride: Double?,
     sinceSeqOverride: Long?,
     isResetRetry: Boolean,
     idRemapSink: MutableMap<String, String>?,
-    tracker: SyncProgressTracker,
+    onPagePeers: (List<PeerNodeDto>) -> Unit,
 ): InitialRoundAttempt? {
     val effectiveIsResetRetry =
-        resolveEffectiveIsResetRetry(env.dao, startingSinceSeq, isResetRetry)
-    val firstRound =
-        executeSinglePeerSyncRound(
-            env = env,
+        resolveEffectiveIsResetRetry(runtime.env.dao, startingSinceSeq, isResetRetry)
+    val firstAttempt =
+        runRoundAndContinuePages(
+            runtime = runtime,
             currentSettings = currentSettings,
             options =
                 SyncRoundOptions(
@@ -485,64 +587,88 @@ private suspend fun executeInitialRoundWithResetRetry(
                     isResetRetry = effectiveIsResetRetry,
                     idRemapSink = idRemapSink,
                 ),
-            tracker = tracker,
+            startingSinceSeq = startingSinceSeq,
+            weightOverride = weightOverride,
+            onPagePeers = onPagePeers,
         ) ?: return null
-    return if (!firstRound.response.resetRequired) {
-        InitialRoundAttempt(currentSettings, firstRound, didReset = false)
+    val firstResp = firstAttempt.initialRound.response
+    return if (!firstResp.resetRequired) {
+        InitialRoundAttempt(
+            settings = currentSettings,
+            round = firstAttempt.initialRound,
+            continuation = firstAttempt.continuation,
+            didReset = false,
+        )
     } else {
-        val resetMode =
-            persistPendingResetMode(env.dao, env.writeLock, firstRound.response.resetReason)
-        env.onSyncCursorUpdated(RESET_CURSOR_VALUE)
-        tracker.startPull(0L)
-        val resetSettings = currentSettings.copy(lastPeerSyncCursor = RESET_CURSOR_VALUE)
-        val retryRound =
-            executeSinglePeerSyncRound(
-                env = env,
-                currentSettings = resetSettings,
-                options =
-                    SyncRoundOptions(
-                        weightOverride = weightOverride,
-                        sinceSeqOverride = 0L,
-                        isResetRetry = isPullOnlyResetMode(resetMode),
-                        idRemapSink = idRemapSink,
-                    ),
-                tracker = tracker,
-            )
-        retryRound?.let { InitialRoundAttempt(resetSettings, it, didReset = true) }
+        retryInitialRoundAfterReset(
+            runtime = runtime,
+            currentSettings = currentSettings,
+            resetReason = firstResp.resetReason,
+            weightOverride = weightOverride,
+            idRemapSink = idRemapSink,
+            onPagePeers = onPagePeers,
+        )
+    }
+}
+
+private suspend fun retryInitialRoundAfterReset(
+    runtime: SyncCycleRuntime,
+    currentSettings: Settings,
+    resetReason: String?,
+    weightOverride: Double?,
+    idRemapSink: MutableMap<String, String>?,
+    onPagePeers: (List<PeerNodeDto>) -> Unit,
+): InitialRoundAttempt? {
+    val env = runtime.env
+    val resetMode =
+        runtime.cursorSession.persistResetAndMirror(
+            dao = env.dao,
+            writeLock = env.writeLock,
+            resetReason = resetReason,
+            resetCursor = RESET_CURSOR_VALUE,
+            onSyncCursorUpdated = env.onSyncCursorUpdated,
+        )
+    runtime.tracker.startPull(0L)
+    val resetSettings = currentSettings.copy(lastPeerSyncCursor = RESET_CURSOR_VALUE)
+    val retryAttempt =
+        runRoundAndContinuePages(
+            runtime = runtime,
+            currentSettings = resetSettings,
+            options =
+                SyncRoundOptions(
+                    weightOverride = weightOverride,
+                    sinceSeqOverride = 0L,
+                    isResetRetry = isPullOnlyResetMode(resetMode),
+                    idRemapSink = idRemapSink,
+                ),
+            startingSinceSeq = 0L,
+            weightOverride = weightOverride,
+            onPagePeers = onPagePeers,
+        )
+    return retryAttempt?.let {
+        InitialRoundAttempt(
+            settings = resetSettings,
+            round = it.initialRound,
+            continuation = it.continuation,
+            didReset = true,
+        )
     }
 }
 
 private suspend fun finishSyncCycle(
-    env: PeerSyncEnv,
-    workingSettings: Settings,
+    runtime: SyncCycleRuntime,
+    cont: ContinuationOutcome,
     initialRound: SinglePeerSyncResult,
-    initialPeers: List<PeerNodeDto>,
-    startingSinceSeq: Long,
+    latestPeers: List<PeerNodeDto>,
     weightOverride: Double?,
     allowMidCycleReset: Boolean,
     allowReconcile: Boolean,
+    updatePeers: (List<PeerNodeDto>) -> Unit,
     idRemapSink: MutableMap<String, String>? = null,
-    tracker: SyncProgressTracker,
-): SyncCycleOutcome? {
-    var latestPeers = initialPeers
-    val updatePeers: (List<PeerNodeDto>) -> Unit = { peers ->
-        latestPeers = peers
-        env.onPeersUpdated(peers)
-    }
-    val cont =
-        applyCursorAndContinuePages(
-            env = env,
-            baseSettings = workingSettings,
-            round = initialRound,
-            startingSinceSeq = startingSinceSeq,
-            weightOverride = weightOverride,
-            tracker = tracker,
-            onPagePeers = updatePeers,
-            idRemapSink = idRemapSink,
-        )
-    return when {
+): SyncCycleOutcome? =
+    when {
         cont.resetTriggered && allowMidCycleReset ->
-            retryAfterMidSyncReset(env, cont, weightOverride, idRemapSink, tracker)
+            retryAfterMidSyncReset(runtime, cont, weightOverride, idRemapSink)
         cont.resetTriggered ->
             SyncCycleOutcome(
                 settings = cont.settings,
@@ -552,27 +678,24 @@ private suspend fun finishSyncCycle(
             )
         else ->
             drainAndReconcileSyncCycle(
-                env = env,
+                runtime = runtime,
                 cont = cont,
                 initialRound = initialRound,
                 latestPeers = latestPeers,
                 weightOverride = weightOverride,
                 allowReconcile = allowReconcile,
                 updatePeers = updatePeers,
-                tracker = tracker,
             )
     }
-}
 
 private suspend fun retryAfterMidSyncReset(
-    env: PeerSyncEnv,
+    runtime: SyncCycleRuntime,
     cont: ContinuationOutcome,
     weightOverride: Double?,
     idRemapSink: MutableMap<String, String>?,
-    tracker: SyncProgressTracker,
 ): SyncCycleOutcome? =
     runFullSyncCycle(
-        env = env,
+        env = runtime.env,
         currentSettings = cont.settings,
         weightOverride = weightOverride,
         sinceSeqOverride = 0L,
@@ -580,53 +703,27 @@ private suspend fun retryAfterMidSyncReset(
         isResetRetry = isPullOnlyResetMode(resolveResetModeForReason(cont.resetReason)),
         allowReconcile = false,
         idRemapSink = idRemapSink,
-        tracker = tracker,
+        tracker = runtime.tracker,
+        sessionCache = runtime.sessionCache,
+        cursorSession = runtime.cursorSession,
     )
 
 private suspend fun drainAndReconcileSyncCycle(
-    env: PeerSyncEnv,
+    runtime: SyncCycleRuntime,
     cont: ContinuationOutcome,
     initialRound: SinglePeerSyncResult,
     latestPeers: List<PeerNodeDto>,
     weightOverride: Double?,
     allowReconcile: Boolean,
     updatePeers: (List<PeerNodeDto>) -> Unit,
-    tracker: SyncProgressTracker,
 ): SyncCycleOutcome {
-    val drain =
-        drainOverflowEntryPushes(env, cont, initialRound, weightOverride, updatePeers, tracker)
+    val env = runtime.env
+    val drain = drainOverflowEntryPushes(runtime, cont, initialRound, weightOverride, updatePeers)
     if (drain.caughtUp) {
         clearPendingResetModeIfSet(env.dao, env.writeLock)
     }
-    val serverDigest = drain.collectionMembershipsDigest
     val reconcileOutcome =
-        if (allowReconcile && drain.caughtUp && !serverDigest.isNullOrBlank()) {
-            tracker.startMembershipReconcile()
-            runPostDrainReconcile(
-                dao = env.dao,
-                writeLock = env.writeLock,
-                serverApi = env.serverApi,
-                settings = drain.settings,
-                serverDigest = serverDigest,
-                catalogStore = env.catalogStore,
-                clockMs = env.clockMs,
-                digestCache = env.membershipDigestCache,
-            ) { curSettings, sinceSeq, remap ->
-                runFullSyncCycle(
-                    env = env,
-                    currentSettings = curSettings,
-                    weightOverride = weightOverride,
-                    sinceSeqOverride = sinceSeq,
-                    allowMidCycleReset = false,
-                    isResetRetry = true,
-                    allowReconcile = false,
-                    idRemapSink = remap,
-                    tracker = tracker,
-                )
-            }
-        } else {
-            PostDrainReconcileOutcome(settings = drain.settings)
-        }
+        runPostDrainReconcileIfEligible(runtime, drain, weightOverride, allowReconcile)
     val incompleteReason =
         cont.incompleteReason ?: drain.incompleteReason ?: reconcileOutcome.incompleteReason
     return SyncCycleOutcome(
@@ -641,20 +738,219 @@ private suspend fun drainAndReconcileSyncCycle(
     )
 }
 
+private suspend fun runPostDrainReconcileIfEligible(
+    runtime: SyncCycleRuntime,
+    drain: ContinuationOutcome,
+    weightOverride: Double?,
+    allowReconcile: Boolean,
+): PostDrainReconcileOutcome {
+    val serverDigest = drain.collectionMembershipsDigest
+    if (!allowReconcile || !drain.caughtUp || serverDigest.isNullOrBlank()) {
+        return PostDrainReconcileOutcome(settings = drain.settings)
+    }
+    val env = runtime.env
+    runtime.tracker.startMembershipReconcile()
+    return runPostDrainReconcile(
+        dao = env.dao,
+        writeLock = env.writeLock,
+        serverApi = env.serverApi,
+        settings = drain.settings,
+        serverDigest = serverDigest,
+        catalogStore = env.catalogStore,
+        clockMs = env.clockMs,
+        digestCache = env.membershipDigestCache,
+    ) { curSettings, sinceSeq, remap ->
+        runFullSyncCycle(
+            env = env,
+            currentSettings = curSettings,
+            weightOverride = weightOverride,
+            sinceSeqOverride = sinceSeq,
+            allowMidCycleReset = false,
+            isResetRetry = true,
+            allowReconcile = false,
+            idRemapSink = remap,
+            tracker = runtime.tracker,
+            sessionCache = runtime.sessionCache,
+            cursorSession = runtime.cursorSession,
+        )
+    }
+}
+
+private suspend fun runRoundAndContinuePages(
+    runtime: SyncCycleRuntime,
+    currentSettings: Settings,
+    options: SyncRoundOptions,
+    startingSinceSeq: Long,
+    weightOverride: Double?,
+    onPagePeers: (List<PeerNodeDto>) -> Unit,
+): RoundAndContinuationResult? {
+    val fetched =
+        fetchSinglePeerSyncRound(runtime.env, currentSettings, options, runtime.tracker)
+            ?: return null
+    val response = fetched.roundCall.response
+    return if (response.resetRequired) {
+        RoundAndContinuationResult(
+            initialRound = SinglePeerSyncResult(response = response),
+            continuation = null,
+        )
+    } else {
+        reconcileWithMultiPageThrottle(
+            runtime = runtime,
+            fetched = fetched,
+            currentSettings = currentSettings,
+            options = options,
+            startingSinceSeq = startingSinceSeq,
+            weightOverride = weightOverride,
+            onPagePeers = onPagePeers,
+        )
+    }
+}
+
+private suspend fun reconcileWithMultiPageThrottle(
+    runtime: SyncCycleRuntime,
+    fetched: FetchedInitialRound,
+    currentSettings: Settings,
+    options: SyncRoundOptions,
+    startingSinceSeq: Long,
+    weightOverride: Double?,
+    onPagePeers: (List<PeerNodeDto>) -> Unit,
+): RoundAndContinuationResult {
+    val response = fetched.roundCall.response
+    val willContinue = response.hasMore && response.syncSeq > 0L
+    if (willContinue) {
+        runtime.env.throttleGuard.enter()
+    }
+    return try {
+        coroutineScope {
+            reconcileInitialRoundAndContinuePages(
+                scope = this,
+                runtime = runtime,
+                fetched = fetched,
+                currentSettings = currentSettings,
+                options = options,
+                startingSinceSeq = startingSinceSeq,
+                weightOverride = weightOverride,
+                willContinue = willContinue,
+                onPagePeers = onPagePeers,
+            )
+        }
+    } finally {
+        if (willContinue) {
+            runtime.env.throttleGuard.exit()
+        }
+    }
+}
+
+private class Page2PrefetchSlot(
+    private val enabled: Boolean,
+    private val launchFetch: (String?) -> Deferred<Result<FetchedContinuationPage?>>,
+) {
+    var prefetched: Deferred<Result<FetchedContinuationPage?>>? = null
+        private set
+
+    var witnessedClientHlc: String? = null
+        private set
+
+    fun onWriteTxEntered(hlc: String) {
+        witnessedClientHlc = hlc
+        if (enabled && prefetched == null) {
+            prefetched = launchFetch(hlc.takeIf { it.isNotBlank() })
+        }
+    }
+
+    fun takePrefetched(): Deferred<Result<FetchedContinuationPage?>>? = prefetched.also {
+        prefetched = null
+    }
+
+    fun cancelIfPending() {
+        prefetched?.cancel()
+        prefetched = null
+    }
+}
+
+private suspend fun reconcileInitialRoundAndContinuePages(
+    scope: CoroutineScope,
+    runtime: SyncCycleRuntime,
+    fetched: FetchedInitialRound,
+    currentSettings: Settings,
+    options: SyncRoundOptions,
+    startingSinceSeq: Long,
+    weightOverride: Double?,
+    willContinue: Boolean,
+    onPagePeers: (List<PeerNodeDto>) -> Unit,
+): RoundAndContinuationResult {
+    val response = fetched.roundCall.response
+    val effectiveTracked = resolveEffectiveTrackedBatch(fetched)
+    val page2Slot =
+        Page2PrefetchSlot(
+            enabled = willContinue && !hasDeferredOutboundOverflow(effectiveTracked),
+            launchFetch = { clientHlc ->
+                launchContinuationPageFetch(
+                    env = runtime.env,
+                    scope = scope,
+                    currentSettings = currentSettings,
+                    sinceSeq = response.syncSeq,
+                    weightOverride = weightOverride,
+                    clientHlc = clientHlc,
+                )
+            },
+        )
+    return try {
+        val roundResult =
+            reconcileSyncRoundCall(
+                runtime = runtime,
+                currentSettings = currentSettings,
+                options = options,
+                tracked = fetched.tracked,
+                effectiveTracked = effectiveTracked,
+                roundCall = fetched.roundCall,
+                onWriteTxEntered = page2Slot::onWriteTxEntered,
+            )
+        onPagePeers(response.activePeers)
+        val cont =
+            applyCursorAndContinuePages(
+                runtime = runtime,
+                baseSettings = currentSettings,
+                round = roundResult,
+                startingSinceSeq = startingSinceSeq,
+                weightOverride = weightOverride,
+                initialPrefetchedPage2 = page2Slot.takePrefetched(),
+                initialClientHlc = page2Slot.witnessedClientHlc,
+                onPagePeers = onPagePeers,
+                idRemapSink = options.idRemapSink,
+            )
+        RoundAndContinuationResult(initialRound = roundResult, continuation = cont)
+    } finally {
+        page2Slot.cancelIfPending()
+    }
+}
+
+private fun resolveEffectiveTrackedBatch(fetched: FetchedInitialRound): TrackedOutgoingSyncBatch =
+    fetched.roundCall.retriedRequestAfter413?.let { retried ->
+        buildRetriedTrackedRequest(fetched.tracked, retried)
+    } ?: fetched.tracked
+
+private fun hasDeferredOutboundOverflow(tracked: TrackedOutgoingSyncBatch): Boolean =
+    tracked.byteOverflowEntryIds.isNotEmpty() ||
+        tracked.countOverflowEntryIds.isNotEmpty() ||
+        tracked.deferredOverflow.hasNonBoardSnapshotOverflow ||
+        tracked.deferredOverflow.boardSnapshotIds.isNotEmpty()
+
 private suspend fun applyCursorAndContinuePages(
-    env: PeerSyncEnv,
+    runtime: SyncCycleRuntime,
     baseSettings: Settings,
     round: SinglePeerSyncResult,
     startingSinceSeq: Long,
     weightOverride: Double?,
-    tracker: SyncProgressTracker,
-    onPagePeers: (List<PeerNodeDto>) -> Unit = env.onPeersUpdated,
+    initialPrefetchedPage2: Deferred<Result<FetchedContinuationPage?>>?,
+    initialClientHlc: String?,
+    onPagePeers: (List<PeerNodeDto>) -> Unit,
     idRemapSink: MutableMap<String, String>? = null,
 ): ContinuationOutcome {
     val firstResp = round.response
     val state =
         ContinuationLoopState(
-            settings = advancePersistedSyncSeq(env, baseSettings, firstResp.syncSeq),
+            settings = advanceInMemorySyncSeq(baseSettings, firstResp.syncSeq),
             pageSeq = firstResp.syncSeq,
             hasMore = firstResp.hasMore && firstResp.syncSeq > 0L,
             aborted = firstResp.hasMore && firstResp.syncSeq <= 0L,
@@ -662,45 +958,39 @@ private suspend fun applyCursorAndContinuePages(
             anyForwardProgress = firstResp.syncSeq > startingSinceSeq && firstResp.syncSeq > 0L,
             hasAutoDownloadChanges = round.hasAutoDownloadChanges,
         )
-    val enteredMultiPage = state.hasMore
-    if (enteredMultiPage) {
-        env.onMultiPagePullActiveChanged(true)
-    }
-    try {
-        if (state.hasMore) {
-            runPipelinedContinuationPages(
-                env = env,
-                state = state,
-                weightOverride = weightOverride,
-                tracker = tracker,
-                onPagePeers = onPagePeers,
-                idRemapSink = idRemapSink,
-            )
-        }
-    } finally {
-        if (enteredMultiPage) {
-            env.onMultiPagePullActiveChanged(false)
-        }
+    if (state.hasMore) {
+        runPipelinedContinuationPages(
+            runtime = runtime,
+            state = state,
+            weightOverride = weightOverride,
+            initialPrefetchedPage2 = initialPrefetchedPage2,
+            initialClientHlc = initialClientHlc,
+            onPagePeers = onPagePeers,
+            idRemapSink = idRemapSink,
+        )
+    } else {
+        initialPrefetchedPage2?.cancel()
     }
     return buildContinuationOutcome(state)
 }
 
 private suspend fun runPipelinedContinuationPages(
-    env: PeerSyncEnv,
+    runtime: SyncCycleRuntime,
     state: ContinuationLoopState,
     weightOverride: Double?,
-    tracker: SyncProgressTracker,
+    initialPrefetchedPage2: Deferred<Result<FetchedContinuationPage?>>?,
+    initialClientHlc: String?,
     onPagePeers: (List<PeerNodeDto>) -> Unit,
     idRemapSink: MutableMap<String, String>?,
 ) = coroutineScope {
-    var prefetchedNext: Deferred<Result<FetchedContinuationPage?>>? = null
-    var latestClientHlc = env.dao.getLocalSyncFlag(FLAG_LOCAL_HLC)
+    var prefetchedNext: Deferred<Result<FetchedContinuationPage?>>? = initialPrefetchedPage2
+    var latestClientHlc = initialClientHlc ?: runtime.env.dao.getLocalSyncFlag(FLAG_LOCAL_HLC)
     var page = 0
     try {
         while (state.hasMore && page < MAX_DELTA_CONTINUATION_PAGES) {
             val currentFetched =
                 awaitOrFetchContinuationPage(
-                    env = env,
+                    env = runtime.env,
                     prefetched = prefetchedNext,
                     state = state,
                     weightOverride = weightOverride,
@@ -710,19 +1000,18 @@ private suspend fun runPipelinedContinuationPages(
             prefetchedNext = null
             val step =
                 reconcileAndPrefetchContinuationPage(
-                    env = env,
+                    runtime = runtime,
                     scope = this,
                     state = state,
                     currentFetched = currentFetched,
                     page = page,
                     weightOverride = weightOverride,
                     latestClientHlc = latestClientHlc,
-                    tracker = tracker,
                     idRemapSink = idRemapSink,
                 )
             latestClientHlc = step.nextClientHlc
             prefetchedNext = step.prefetchedNext
-            applyContinuationPageResponse(env, state, currentFetched?.response, onPagePeers)
+            applyContinuationPageResponse(runtime, state, currentFetched?.response, onPagePeers)
             page++
         }
     } finally {
@@ -736,14 +1025,13 @@ private data class ContinuationStepResult(
 )
 
 private suspend fun reconcileAndPrefetchContinuationPage(
-    env: PeerSyncEnv,
+    runtime: SyncCycleRuntime,
     scope: CoroutineScope,
     state: ContinuationLoopState,
     currentFetched: FetchedContinuationPage?,
     page: Int,
     weightOverride: Double?,
     latestClientHlc: String?,
-    tracker: SyncProgressTracker,
     idRemapSink: MutableMap<String, String>?,
 ): ContinuationStepResult {
     val resp = currentFetched?.response
@@ -753,7 +1041,7 @@ private suspend fun reconcileAndPrefetchContinuationPage(
     val nextClientHlc = maxHlc(latestClientHlc, resp.serverHlc).takeIf { it.isNotBlank() }
     val prefetched =
         launchPrefetchIfEligible(
-            env = env,
+            env = runtime.env,
             scope = scope,
             state = state,
             resp = resp,
@@ -761,15 +1049,23 @@ private suspend fun reconcileAndPrefetchContinuationPage(
             weightOverride = weightOverride,
             clientHlc = nextClientHlc,
         )
-    tracker.onPullPageReceived(page + CONTINUATION_PAGE_OFFSET, resp)
+    runtime.tracker.onPullPageReceived(page + CONTINUATION_PAGE_OFFSET, resp)
+    val nextCursor =
+        if (resp.syncSeq > state.pageSeq) {
+            resolveNextCursorToPersist(state.settings.lastPeerSyncCursor, resp.syncSeq)
+        } else {
+            null
+        }
+    val persistCursorFlag = nextCursor?.let(runtime.cursorSession::encodeInTxCursorFlag)
     reconcileContinuationPage(
-        env = env,
+        runtime = runtime,
         currentSettings = state.settings,
         fetched = currentFetched,
+        nextCursor = nextCursor,
+        persistCursorInTx = persistCursorFlag,
         idRemapSink = idRemapSink,
-        onEntityStage = tracker::onReconcileStage,
     )
-    tracker.onPullPageApplied(resp)
+    runtime.tracker.onPullPageApplied(resp)
     return ContinuationStepResult(nextClientHlc = nextClientHlc, prefetchedNext = prefetched)
 }
 
@@ -785,18 +1081,32 @@ private fun launchPrefetchIfEligible(
     val canPrefetchNext =
         resp.hasMore && resp.syncSeq > state.pageSeq && nextPageIndex < MAX_DELTA_CONTINUATION_PAGES
     if (!canPrefetchNext) return null
-    val nextSettings = state.settings
-    val nextSinceSeq = resp.syncSeq
-    return scope.async {
-        runSuspendCatching {
-            fetchContinuationPageOverNetwork(
-                env = env,
-                currentSettings = nextSettings,
-                sinceSeq = nextSinceSeq,
-                weightOverride = weightOverride,
-                clientHlc = clientHlc,
-            )
-        }
+    return launchContinuationPageFetch(
+        env = env,
+        scope = scope,
+        currentSettings = state.settings,
+        sinceSeq = resp.syncSeq,
+        weightOverride = weightOverride,
+        clientHlc = clientHlc,
+    )
+}
+
+private fun launchContinuationPageFetch(
+    env: PeerSyncEnv,
+    scope: CoroutineScope,
+    currentSettings: Settings,
+    sinceSeq: Long,
+    weightOverride: Double?,
+    clientHlc: String?,
+): Deferred<Result<FetchedContinuationPage?>> = scope.async {
+    runSuspendCatching {
+        fetchContinuationPageOverNetwork(
+            env = env,
+            currentSettings = currentSettings,
+            sinceSeq = sinceSeq,
+            weightOverride = weightOverride,
+            clientHlc = clientHlc,
+        )
     }
 }
 
@@ -842,15 +1152,21 @@ private suspend fun awaitOrFetchContinuationPage(
     }
 
 private suspend fun applyContinuationPageResponse(
-    env: PeerSyncEnv,
+    runtime: SyncCycleRuntime,
     state: ContinuationLoopState,
     pageResp: PeerSyncResponseDto?,
     onPagePeers: (List<PeerNodeDto>) -> Unit,
 ) {
+    val env = runtime.env
     when {
         pageResp?.resetRequired == true -> {
-            persistPendingResetMode(env.dao, env.writeLock, pageResp.resetReason)
-            env.onSyncCursorUpdated(RESET_CURSOR_VALUE)
+            runtime.cursorSession.persistResetAndMirror(
+                dao = env.dao,
+                writeLock = env.writeLock,
+                resetReason = pageResp.resetReason,
+                resetCursor = RESET_CURSOR_VALUE,
+                onSyncCursorUpdated = env.onSyncCursorUpdated,
+            )
             state.settings = state.settings.copy(lastPeerSyncCursor = RESET_CURSOR_VALUE)
             state.resetTriggered = true
             state.resetReason = pageResp.resetReason
@@ -859,7 +1175,7 @@ private suspend fun applyContinuationPageResponse(
         }
         pageResp != null && pageResp.syncSeq > state.pageSeq -> {
             onPagePeers(pageResp.activePeers)
-            state.settings = advancePersistedSyncSeq(env, state.settings, pageResp.syncSeq)
+            state.settings = advanceInMemorySyncSeq(state.settings, pageResp.syncSeq)
             state.pageSeq = pageResp.syncSeq
             state.hasMore = pageResp.hasMore
             state.lastDigest = pageResp.collectionMembershipsDigest
@@ -880,20 +1196,18 @@ private suspend fun applyContinuationPageResponse(
     }
 }
 
-private suspend fun advancePersistedSyncSeq(
-    env: PeerSyncEnv,
-    settings: Settings,
-    candidateSeq: Long,
-): Settings {
-    if (!shouldAdvanceSyncSeq(settings.lastPeerSyncCursor, candidateSeq)) {
-        return settings
-    }
+private fun resolveNextCursorToPersist(previousCursor: String, candidateSeq: Long): String? {
+    if (!shouldAdvanceSyncSeq(previousCursor, candidateSeq)) return null
     val nextCursor = candidateSeq.toString()
-    if (settings.lastPeerSyncCursor != nextCursor) {
-        env.onSyncCursorUpdated(nextCursor)
-    }
-    return settings.copy(lastPeerSyncCursor = nextCursor)
+    return nextCursor.takeIf { it != previousCursor }
 }
+
+private fun advanceInMemorySyncSeq(settings: Settings, candidateSeq: Long): Settings =
+    if (shouldAdvanceSyncSeq(settings.lastPeerSyncCursor, candidateSeq)) {
+        settings.copy(lastPeerSyncCursor = candidateSeq.toString())
+    } else {
+        settings
+    }
 
 private suspend fun fetchContinuationPageOverNetwork(
     env: PeerSyncEnv,
@@ -922,12 +1236,14 @@ private suspend fun fetchContinuationPageOverNetwork(
 }
 
 private suspend fun reconcileContinuationPage(
-    env: PeerSyncEnv,
+    runtime: SyncCycleRuntime,
     currentSettings: Settings,
     fetched: FetchedContinuationPage,
+    nextCursor: String?,
+    persistCursorInTx: String?,
     idRemapSink: MutableMap<String, String>?,
-    onEntityStage: (SyncEntityKind) -> Unit,
 ) {
+    val env = runtime.env
     val pageRemap =
         reconcilePeerSyncResponse(
             dao = env.dao,
@@ -936,18 +1252,32 @@ private suspend fun reconcileContinuationPage(
             localPeerId = currentSettings.peerId,
             sentBatch = TrackedOutgoingSyncBatch(request = fetched.request),
             catalogStore = env.catalogStore,
-            onEntityStage = onEntityStage,
+            onEntityStage = runtime.tracker::onReconcileStage,
+            sessionCache = runtime.sessionCache,
+            persistCursorInTx = persistCursorInTx,
+            onCursorCommittedInTx = {
+                if (nextCursor != null) {
+                    runtime.cursorSession.recordCommitted(
+                        nextCursor = nextCursor,
+                        persistedToSqlite = persistCursorInTx != null,
+                    )
+                }
+            },
         )
     idRemapSink?.putAll(pageRemap)
 }
 
+private fun OverflowDrainState.expectsMultipleRounds(): Boolean =
+    queues.remainingIds.size > budgets.maxEntries ||
+        queues.remainingBoardSnapshotIds.size > 1 ||
+        queues.remainingIds.isNotEmpty() && queues.remainingBoardSnapshotIds.isNotEmpty()
+
 private suspend fun drainOverflowEntryPushes(
-    env: PeerSyncEnv,
+    runtime: SyncCycleRuntime,
     initialOutcome: ContinuationOutcome,
     initialRound: SinglePeerSyncResult,
     weightOverride: Double?,
     onPagePeers: (List<PeerNodeDto>) -> Unit,
-    tracker: SyncProgressTracker,
 ): ContinuationOutcome {
     val state =
         OverflowDrainState.create(
@@ -959,11 +1289,22 @@ private suspend fun drainOverflowEntryPushes(
     var roundIdx = 0
     var keepDraining = state.hasRemainingWork()
     var hasAutoDownloadChanges = initialOutcome.hasAutoDownloadChanges
-    while (keepDraining && roundIdx < MAX_OVERFLOW_PUSH_ROUNDS) {
-        val stepResult = executeOverflowDrainStep(env, state, weightOverride, onPagePeers, tracker)
-        keepDraining = stepResult.keepDraining
-        hasAutoDownloadChanges = hasAutoDownloadChanges || stepResult.hasAutoDownloadChanges
-        roundIdx++
+    var throttleEntered = false
+    try {
+        while (keepDraining && roundIdx < MAX_OVERFLOW_PUSH_ROUNDS) {
+            if (!throttleEntered && (roundIdx > 0 || state.expectsMultipleRounds())) {
+                runtime.env.throttleGuard.enter()
+                throttleEntered = true
+            }
+            val stepResult = executeOverflowDrainStep(runtime, state, weightOverride, onPagePeers)
+            keepDraining = stepResult.keepDraining
+            hasAutoDownloadChanges = hasAutoDownloadChanges || stepResult.hasAutoDownloadChanges
+            roundIdx++
+        }
+    } finally {
+        if (throttleEntered) {
+            runtime.env.throttleGuard.exit()
+        }
     }
     val fullyDrained = state.caughtUp && !state.hasRemainingWork()
     return ContinuationOutcome(
@@ -981,37 +1322,29 @@ private data class OverflowDrainStepOutcome(
 )
 
 private suspend fun executeOverflowDrainStep(
-    env: PeerSyncEnv,
+    runtime: SyncCycleRuntime,
     state: OverflowDrainState,
     weightOverride: Double?,
     onPagePeers: (List<PeerNodeDto>) -> Unit,
-    tracker: SyncProgressTracker,
 ): OverflowDrainStepOutcome {
     val prevProgress = state.snapshotProgress()
     val attemptedForcedIds = state.nextForcedEntryBatch()
-    val nextRound =
-        executeSinglePeerSyncRound(
-            env = env,
+    val attempt =
+        runRoundAndContinuePages(
+            runtime = runtime,
             currentSettings = state.settings,
             options = buildOverflowRoundOptions(state, weightOverride, attemptedForcedIds),
-            tracker = tracker,
+            startingSinceSeq = parseSyncSeqCursor(state.settings.lastPeerSyncCursor),
+            weightOverride = weightOverride,
+            onPagePeers = onPagePeers,
         )
+    val nextRound = attempt?.initialRound
     if (nextRound == null || nextRound.response.resetRequired) {
-        recordOverflowStepFailure(env, state, nextRound, onPagePeers)
+        recordOverflowStepFailure(runtime, state, nextRound, onPagePeers)
         return OverflowDrainStepOutcome(keepDraining = false)
     }
     state.queues.alreadySentIds.addAll(nextRound.sentEntryIds)
-    onPagePeers(nextRound.response.activePeers)
-    val contOutcome =
-        applyCursorAndContinuePages(
-            env = env,
-            baseSettings = state.settings,
-            round = nextRound,
-            startingSinceSeq = parseSyncSeqCursor(state.settings.lastPeerSyncCursor),
-            weightOverride = weightOverride,
-            tracker = tracker,
-            onPagePeers = onPagePeers,
-        )
+    val contOutcome = checkNotNull(attempt.continuation)
     state.settings = contOutcome.settings
     state.caughtUp = contOutcome.caughtUp
     if (contOutcome.incompleteReason != null) {
@@ -1048,7 +1381,7 @@ private fun buildOverflowRoundOptions(
     )
 
 private suspend fun recordOverflowStepFailure(
-    env: PeerSyncEnv,
+    runtime: SyncCycleRuntime,
     state: OverflowDrainState,
     nextRound: SinglePeerSyncResult?,
     onPagePeers: (List<PeerNodeDto>) -> Unit,
@@ -1058,8 +1391,14 @@ private suspend fun recordOverflowStepFailure(
     if (nextRound == null) {
         state.incompleteReason = "Sync failed: server could not accept follow-up sync batch"
     } else {
-        persistPendingResetMode(env.dao, env.writeLock, nextRound.response.resetReason)
-        env.onSyncCursorUpdated(RESET_CURSOR_VALUE)
+        val env = runtime.env
+        runtime.cursorSession.persistResetAndMirror(
+            dao = env.dao,
+            writeLock = env.writeLock,
+            resetReason = nextRound.response.resetReason,
+            resetCursor = RESET_CURSOR_VALUE,
+            onSyncCursorUpdated = env.onSyncCursorUpdated,
+        )
         state.settings = state.settings.copy(lastPeerSyncCursor = RESET_CURSOR_VALUE)
         state.incompleteReason =
             "Sync failed: server reset cursor while uploading changes " +
@@ -1068,12 +1407,12 @@ private suspend fun recordOverflowStepFailure(
     }
 }
 
-private suspend fun executeSinglePeerSyncRound(
+private suspend fun fetchSinglePeerSyncRound(
     env: PeerSyncEnv,
     currentSettings: Settings,
-    options: SyncRoundOptions = SyncRoundOptions(),
+    options: SyncRoundOptions,
     tracker: SyncProgressTracker,
-): SinglePeerSyncResult? {
+): FetchedInitialRound? {
     val tracked =
         buildTrackedPeerSyncRequest(
             dao = env.dao,
@@ -1089,32 +1428,30 @@ private suspend fun executeSinglePeerSyncRound(
     val roundCall =
         callSyncPeerRound(env, currentSettings, tracked.request, options.maxPayloadBytes)
             ?: return null
-    return if (roundCall.response.resetRequired) {
-        SinglePeerSyncResult(response = roundCall.response)
-    } else {
-        reconcileSyncRoundCall(env, currentSettings, options, tracked, roundCall, tracker)
-    }
+    return FetchedInitialRound(tracked = tracked, roundCall = roundCall)
 }
 
 private suspend fun reconcileSyncRoundCall(
-    env: PeerSyncEnv,
+    runtime: SyncCycleRuntime,
     currentSettings: Settings,
     options: SyncRoundOptions,
     tracked: TrackedOutgoingSyncBatch,
+    effectiveTracked: TrackedOutgoingSyncBatch,
     roundCall: SyncRoundCallResult,
-    tracker: SyncProgressTracker,
+    onWriteTxEntered: ((witnessedHlc: String) -> Unit)? = null,
 ): SinglePeerSyncResult {
+    val env = runtime.env
+    val tracker = runtime.tracker
     val response = roundCall.response
-    val effectiveTracked =
-        roundCall.retriedRequestAfter413?.let { retried ->
-            buildRetriedTrackedRequest(tracked, retried)
-        } ?: tracked
     tracker.markUploadAccepted(effectiveTracked.request)
     val reportPull =
         !options.isOverflowDrainRound || response.hasMore || hasIncomingSyncRecords(response)
     if (reportPull) {
         tracker.onPullPageReceived(pageNumber = INITIAL_PULL_PAGE_NUMBER, response = response)
     }
+    val nextCursor =
+        resolveNextCursorToPersist(currentSettings.lastPeerSyncCursor, response.syncSeq)
+    val persistCursorFlag = nextCursor?.let(runtime.cursorSession::encodeInTxCursorFlag)
     val roundRemap =
         reconcilePeerSyncResponse(
             dao = env.dao,
@@ -1124,6 +1461,17 @@ private suspend fun reconcileSyncRoundCall(
             sentBatch = effectiveTracked,
             catalogStore = env.catalogStore,
             onEntityStage = if (reportPull) tracker::onReconcileStage else NOOP_ENTITY_STAGE,
+            sessionCache = runtime.sessionCache,
+            persistCursorInTx = persistCursorFlag,
+            onWriteTxEntered = onWriteTxEntered,
+            onCursorCommittedInTx = {
+                if (nextCursor != null) {
+                    runtime.cursorSession.recordCommitted(
+                        nextCursor = nextCursor,
+                        persistedToSqlite = persistCursorFlag != null,
+                    )
+                }
+            },
         )
     if (reportPull) {
         tracker.onPullPageApplied(response)
@@ -1232,6 +1580,7 @@ private fun buildContinuationOutcome(state: ContinuationLoopState): Continuation
 private data class InitialRoundAttempt(
     val settings: Settings,
     val round: SinglePeerSyncResult,
+    val continuation: ContinuationOutcome?,
     val didReset: Boolean,
 )
 
@@ -1320,37 +1669,47 @@ internal suspend fun pollCooperativeFeedsOnDevice(
     onEntityPolled: () -> Unit = {},
     permits: Semaphore = Semaphore(COOPERATIVE_POLL_MAX_CONCURRENCY),
     persistMeasuredWeight: Boolean = true,
+    batchThrottle: CooperativePollBatchThrottle? = null,
+    throttleGuard: MultiPageThrottleGuard? = null,
 ): CooperativePollOutcome {
     val decisionCache = PeerPollDecisionCache(localPeerId, activePeers)
-    return pollCooperativeEntities(
-        CooperativePollConfig(
-            dao = dao,
-            localPeerId = localPeerId,
-            activePeers = activePeers,
-            writeLock = writeLock,
-            effectiveClock = nowInstant?.let { fixed -> { fixed } } ?: clock,
-            onProgressInit = onProgressInit,
-            onEntityPolled = onEntityPolled,
-            permits = permits,
-            persistMeasuredWeight = persistMeasuredWeight,
-            loadCandidates = { dao.getAllFeeds() },
-            entityId = { it.id },
-            isDueForPeer = { feed, peers, sliceNow ->
-                decisionCache.shouldPollFeed(peers, feed, sliceNow)
-            },
-            isAutoDownloadCandidate = { feed -> feed.isActive && feed.autoDownloadEpisodes },
-            pollOne = { feed, effectiveClock ->
-                LocalFeedPoller.pollFeed(
-                    dao = dao,
-                    publicWebFetcher = publicWebFetcher,
-                    feed = feed,
-                    localPeerId = localPeerId,
-                    clock = effectiveClock,
-                    writeLock = writeLock,
-                )
-            },
+    val ownedThrottle =
+        if (batchThrottle == null) throttleGuard?.let(::CooperativePollBatchThrottle) else null
+    val effectiveThrottle = batchThrottle ?: ownedThrottle
+    return try {
+        pollCooperativeEntities(
+            CooperativePollConfig(
+                dao = dao,
+                localPeerId = localPeerId,
+                activePeers = activePeers,
+                writeLock = writeLock,
+                effectiveClock = nowInstant?.let { fixed -> { fixed } } ?: clock,
+                onProgressInit = onProgressInit,
+                onEntityPolled = onEntityPolled,
+                permits = permits,
+                persistMeasuredWeight = persistMeasuredWeight,
+                batchThrottle = effectiveThrottle,
+                loadCandidates = { dao.getAllFeeds() },
+                entityId = { it.id },
+                isDueForPeer = { feed, peers, sliceNow ->
+                    decisionCache.shouldPollFeed(peers, feed, sliceNow)
+                },
+                isAutoDownloadCandidate = { feed -> feed.isActive && feed.autoDownloadEpisodes },
+                pollOne = { feed, effectiveClock ->
+                    LocalFeedPoller.pollFeed(
+                        dao = dao,
+                        publicWebFetcher = publicWebFetcher,
+                        feed = feed,
+                        localPeerId = localPeerId,
+                        clock = effectiveClock,
+                        writeLock = writeLock,
+                    )
+                },
+            )
         )
-    )
+    } finally {
+        ownedThrottle?.close()
+    }
 }
 
 internal suspend fun pollCooperativeBoardsOnDevice(
@@ -1366,37 +1725,47 @@ internal suspend fun pollCooperativeBoardsOnDevice(
     onEntityPolled: () -> Unit = {},
     permits: Semaphore = Semaphore(COOPERATIVE_POLL_MAX_CONCURRENCY),
     persistMeasuredWeight: Boolean = true,
+    batchThrottle: CooperativePollBatchThrottle? = null,
+    throttleGuard: MultiPageThrottleGuard? = null,
 ): CooperativePollOutcome {
     val decisionCache = PeerPollDecisionCache(localPeerId, activePeers)
-    return pollCooperativeEntities(
-        CooperativePollConfig(
-            dao = dao,
-            localPeerId = localPeerId,
-            activePeers = activePeers,
-            writeLock = writeLock,
-            effectiveClock = nowInstant?.let { fixed -> { fixed } } ?: clock,
-            onProgressInit = onProgressInit,
-            onEntityPolled = onEntityPolled,
-            permits = permits,
-            persistMeasuredWeight = persistMeasuredWeight,
-            loadCandidates = { dao.getActiveBoards() },
-            entityId = { it.id },
-            isDueForPeer = { board, peers, sliceNow ->
-                decisionCache.shouldPollBoard(peers, board, sliceNow.epochSecond)
-            },
-            pollOne = { board, effectiveClock ->
-                LocalBoardPoller.pollBoard(
-                    dao = dao,
-                    publicWebFetcher = publicWebFetcher,
-                    board = board,
-                    localPeerId = localPeerId,
-                    adapterRegistry = adapterRegistry,
-                    clock = effectiveClock,
-                    writeLock = writeLock,
-                )
-            },
+    val ownedThrottle =
+        if (batchThrottle == null) throttleGuard?.let(::CooperativePollBatchThrottle) else null
+    val effectiveThrottle = batchThrottle ?: ownedThrottle
+    return try {
+        pollCooperativeEntities(
+            CooperativePollConfig(
+                dao = dao,
+                localPeerId = localPeerId,
+                activePeers = activePeers,
+                writeLock = writeLock,
+                effectiveClock = nowInstant?.let { fixed -> { fixed } } ?: clock,
+                onProgressInit = onProgressInit,
+                onEntityPolled = onEntityPolled,
+                permits = permits,
+                persistMeasuredWeight = persistMeasuredWeight,
+                batchThrottle = effectiveThrottle,
+                loadCandidates = { dao.getActiveBoards() },
+                entityId = { it.id },
+                isDueForPeer = { board, peers, sliceNow ->
+                    decisionCache.shouldPollBoard(peers, board, sliceNow.epochSecond)
+                },
+                pollOne = { board, effectiveClock ->
+                    LocalBoardPoller.pollBoard(
+                        dao = dao,
+                        publicWebFetcher = publicWebFetcher,
+                        board = board,
+                        localPeerId = localPeerId,
+                        adapterRegistry = adapterRegistry,
+                        clock = effectiveClock,
+                        writeLock = writeLock,
+                    )
+                },
+            )
         )
-    )
+    } finally {
+        ownedThrottle?.close()
+    }
 }
 
 private data class CooperativePollConfig<T>(
@@ -1409,6 +1778,7 @@ private data class CooperativePollConfig<T>(
     val onEntityPolled: () -> Unit,
     val permits: Semaphore,
     val persistMeasuredWeight: Boolean,
+    val batchThrottle: CooperativePollBatchThrottle? = null,
     val loadCandidates: suspend () -> List<T>,
     val entityId: (T) -> String,
     val isDueForPeer: (T, List<PeerNodeDto>, Instant) -> Boolean,
@@ -1445,6 +1815,7 @@ private suspend fun <T> pollCooperativeEntities(
         return CooperativePollOutcome(0, 0, null)
     }
     var reportedTotal = roundCandidates.size
+    config.batchThrottle?.onDueSourcesDiscovered(reportedTotal)
     config.onProgressInit(reportedTotal)
     while (roundCandidates.isNotEmpty()) {
         runCooperativePollPoolRound(
@@ -1465,13 +1836,19 @@ private suspend fun <T> pollCooperativeEntities(
             }
         roundCandidates = nextRound
         if (roundCandidates.isNotEmpty() && updatedTotal != reportedTotal) {
-            reportedTotal = updatedTotal
-            config.onProgressInit(reportedTotal)
+            reportedTotal = updateCooperativePollTotal(config, reportedTotal, updatedTotal)
         }
     }
     if (state.attemptedIds.size != reportedTotal) {
         config.onProgressInit(state.attemptedIds.size)
     }
+    return finalizeCooperativePollOutcome(config, state)
+}
+
+private suspend fun <T> finalizeCooperativePollOutcome(
+    config: CooperativePollConfig<T>,
+    state: CooperativePollState,
+): CooperativePollOutcome {
     val finalWeight = state.measuredWeight
     if (config.persistMeasuredWeight && finalWeight != null) {
         persistMeasuredThroughputWeight(config.dao, config.writeLock, finalWeight)
@@ -1483,6 +1860,19 @@ private suspend fun <T> pollCooperativeEntities(
         hasAutoDownloadCandidates = state.hasAutoDownloadCandidates,
         samples = state.samples.toList(),
     )
+}
+
+private fun <T> updateCooperativePollTotal(
+    config: CooperativePollConfig<T>,
+    previousTotal: Int,
+    updatedTotal: Int,
+): Int {
+    val delta = (updatedTotal - previousTotal).coerceAtLeast(0)
+    if (delta > 0) {
+        config.batchThrottle?.onDueSourcesDiscovered(delta)
+    }
+    config.onProgressInit(updatedTotal)
+    return updatedTotal
 }
 
 private suspend fun persistMeasuredThroughputWeight(

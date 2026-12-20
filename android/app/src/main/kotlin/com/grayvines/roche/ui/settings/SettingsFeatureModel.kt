@@ -79,6 +79,7 @@ internal class SettingsFeatureModel(
         val normalizedTargetUrl = normalizeServerUrl(action.serverUrl)
         val nextHost = extractNormalizedServerHost(normalizedTargetUrl)
         var clearedTokenOnHostChange = false
+        var credentialsChanged = false
         settingsRepository.update { current ->
             val currentHost = extractNormalizedServerHost(current.serverUrl)
             val hostChanged = currentHost.isNotEmpty() && nextHost != currentHost
@@ -92,9 +93,16 @@ internal class SettingsFeatureModel(
             if (hostChanged && current.bearerToken.isNotBlank() && nextToken.isBlank()) {
                 clearedTokenOnHostChange = true
             }
+            val normalizedCurrentUrl = normalizeServerUrl(current.serverUrl)
+            credentialsChanged =
+                normalizedCurrentUrl != normalizedTargetUrl ||
+                    current.bearerToken.trim() != nextToken.trim()
             current.copy(serverUrl = action.serverUrl, bearerToken = nextToken)
         }
-        syncManager.clearServerConfigState(clearLastSyncedAt = false)
+        syncManager.clearServerConfigState(
+            clearLastSyncedAt = false,
+            clearSyncCursor = credentialsChanged,
+        )
         if (action.feedback == ConfigSaveFeedback.SHOW_BANNER) {
             val msg =
                 if (clearedTokenOnHostChange) {
