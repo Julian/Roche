@@ -63,6 +63,8 @@ class PeerSyncAtomicCursorTest {
             configureServer(cursor = "0")
             val flagTransitions = CopyOnWriteArrayList<Boolean>()
             val seenSinceSeqs = CopyOnWriteArrayList<Long>()
+            val seenClientHlcs = CopyOnWriteArrayList<String?>()
+            val serverHlcBaseMs = System.currentTimeMillis() + 20_000L
             val page2RequestedLatch = CountDownLatch(1)
             val throttleActiveBeforePage1Reconcile = AtomicBoolean(false)
             val waitedOnPage2DuringPage1 = AtomicBoolean(false)
@@ -75,6 +77,8 @@ class PeerSyncAtomicCursorTest {
                         sequentialPagesApi(
                             totalPages = 3L,
                             seenSinceSeqs = seenSinceSeqs,
+                            seenClientHlcs = seenClientHlcs,
+                            serverHlcBaseMs = serverHlcBaseMs,
                             onPage2Request = page2RequestedLatch::countDown,
                         ),
                     catalogStore = env.repository.catalog,
@@ -106,6 +110,9 @@ class PeerSyncAtomicCursorTest {
             assertTrue(waitedOnPage2DuringPage1.get())
             assertEquals(listOf(true, false), flagTransitions.toList())
             assertEquals(listOf(0L, 1L, 2L), seenSinceSeqs.toList())
+            val expectedPage1ServerHlc =
+                HlcTimestamp.create(serverHlcBaseMs + 1L, 0, "server").encode()
+            assertEquals(expectedPage1ServerHlc, seenClientHlcs[1])
             assertEquals("3", env.settings.settings.first().lastPeerSyncCursor)
             assertNotNull(env.database.dao().getEntryById("item-page-1"))
             assertNotNull(env.database.dao().getEntryById("item-page-3"))
@@ -554,10 +561,13 @@ class PeerSyncAtomicCursorTest {
     private fun sequentialPagesApi(
         totalPages: Long,
         seenSinceSeqs: CopyOnWriteArrayList<Long>,
+        seenClientHlcs: CopyOnWriteArrayList<String?> = CopyOnWriteArrayList(),
+        serverHlcBaseMs: Long = 1_795_500_000_000L,
         onPage2Request: () -> Unit,
     ): RocheServerApi = tailnetServerApi { req ->
         val sinceSeq = extractSinceSeq(req.body)
         seenSinceSeqs.add(sinceSeq)
+        seenClientHlcs.add(extractClientHlc(req.body))
         if (sinceSeq == 1L) {
             onPage2Request()
         }
@@ -569,6 +579,7 @@ class PeerSyncAtomicCursorTest {
                     seq = nextSeq,
                     hasMore = nextSeq < totalPages,
                     includeTombstone = nextSeq == 1L,
+                    hlcBaseMs = serverHlcBaseMs,
                 ),
         )
     }
@@ -607,12 +618,18 @@ class PeerSyncAtomicCursorTest {
         return match?.groupValues?.get(1)?.toLong() ?: 0L
     }
 
+    private fun extractClientHlc(body: String?): String? {
+        val match = Regex(""""client_hlc":"([^"]+)"""").find(body.orEmpty())
+        return match?.groupValues?.get(1)
+    }
+
     private fun buildPageJson(
         seq: Long,
         hasMore: Boolean,
         includeTombstone: Boolean = false,
+        hlcBaseMs: Long = 1_795_500_000_000L,
     ): String {
-        val hlc = HlcTimestamp.create(1_795_500_000_000L + seq, 0, "server").encode()
+        val hlc = HlcTimestamp.create(hlcBaseMs + seq, 0, "server").encode()
         val tombstonesJson =
             if (includeTombstone) {
                 """[{"entity_type":"entry","natural_key":"nonexistent-page-$seq","deleted_at":"$TEST_TS","hlc":"$hlc"}]"""

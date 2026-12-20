@@ -267,7 +267,7 @@ internal suspend fun buildTrackedPeerSyncRequest(
             config.forcedEntryIds.isEmpty() &&
             dao.hasAnyLocalDirtyRowsRaw() == 0
     ) {
-        return buildEmptyDeltaTrackedBatch(dao, config)
+        return buildEmptyDeltaTrackedBatch(config)
     }
     val limits = syncProtocolLimits()
     val caches = OutgoingBatchCaches()
@@ -309,10 +309,7 @@ internal suspend fun buildTrackedPeerSyncRequest(
     )
 }
 
-private suspend fun buildEmptyDeltaTrackedBatch(
-    dao: RocheDao,
-    config: PeerSyncRequestConfig,
-): TrackedOutgoingSyncBatch {
+private fun buildEmptyDeltaTrackedBatch(config: PeerSyncRequestConfig): TrackedOutgoingSyncBatch {
     val effectiveWeight =
         if (config.networkTier == NetworkTier.OFFLINE) 0.0 else config.weightOverride
     val sinceSeq = config.sinceSeq.coerceAtLeast(0L)
@@ -324,7 +321,7 @@ private suspend fun buildEmptyDeltaTrackedBatch(
                 networkTier = config.networkTier.wireValue,
                 weight = effectiveWeight,
                 sinceSeq = sinceSeq,
-                clientHlc = resolveOutgoingClientHlc(dao, config.peerId),
+                clientHlc = null,
                 omitUnchangedEcho = sinceSeq > 0L && !config.isResetRetry,
             ),
         markDeferredRowsDirty = false,
