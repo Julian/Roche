@@ -204,7 +204,7 @@ class PeerSyncOutboundPerfTest {
             assertTrue(idleDelta.request.collectionEntries.isEmpty())
             assertTrue(idleDelta.request.tombstones.isEmpty())
             assertTrue(idleDelta.request.omitUnchangedEcho)
-            assertFalse(idleDelta.request.clientHlc.isNullOrBlank())
+            assertNull(idleDelta.request.clientHlc)
         }
 
     @Test

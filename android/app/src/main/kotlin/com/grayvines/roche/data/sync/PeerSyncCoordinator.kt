@@ -843,18 +843,14 @@ private suspend fun reconcileWithMultiPageThrottle(
 
 private class Page2PrefetchSlot(
     private val enabled: Boolean,
-    private val launchFetch: (String?) -> Deferred<Result<FetchedContinuationPage?>>,
+    private val launchFetch: () -> Deferred<Result<FetchedContinuationPage?>>,
 ) {
     var prefetched: Deferred<Result<FetchedContinuationPage?>>? = null
         private set
 
-    var witnessedClientHlc: String? = null
-        private set
-
-    fun onWriteTxEntered(hlc: String) {
-        witnessedClientHlc = hlc
+    fun onWriteTxEntered() {
         if (enabled && prefetched == null) {
-            prefetched = launchFetch(hlc.takeIf { it.isNotBlank() })
+            prefetched = launchFetch()
         }
     }
 
@@ -881,17 +877,19 @@ private suspend fun reconcileInitialRoundAndContinuePages(
 ): RoundAndContinuationResult {
     val response = fetched.roundCall.response
     val effectiveTracked = resolveEffectiveTrackedBatch(fetched)
+    val page2ClientHlc =
+        maxHlc(effectiveTracked.request.clientHlc, response.serverHlc).takeIf { it.isNotBlank() }
     val page2Slot =
         Page2PrefetchSlot(
             enabled = willContinue && !hasDeferredOutboundOverflow(effectiveTracked),
-            launchFetch = { clientHlc ->
+            launchFetch = {
                 launchContinuationPageFetch(
                     env = runtime.env,
                     scope = scope,
                     currentSettings = currentSettings,
                     sinceSeq = response.syncSeq,
                     weightOverride = weightOverride,
-                    clientHlc = clientHlc,
+                    clientHlc = page2ClientHlc,
                 )
             },
         )
@@ -915,7 +913,7 @@ private suspend fun reconcileInitialRoundAndContinuePages(
                 startingSinceSeq = startingSinceSeq,
                 weightOverride = weightOverride,
                 initialPrefetchedPage2 = page2Slot.takePrefetched(),
-                initialClientHlc = page2Slot.witnessedClientHlc,
+                initialClientHlc = page2ClientHlc,
                 onPagePeers = onPagePeers,
                 idRemapSink = options.idRemapSink,
             )
@@ -1438,7 +1436,7 @@ private suspend fun reconcileSyncRoundCall(
     tracked: TrackedOutgoingSyncBatch,
     effectiveTracked: TrackedOutgoingSyncBatch,
     roundCall: SyncRoundCallResult,
-    onWriteTxEntered: ((witnessedHlc: String) -> Unit)? = null,
+    onWriteTxEntered: (() -> Unit)? = null,
 ): SinglePeerSyncResult {
     val env = runtime.env
     val tracker = runtime.tracker

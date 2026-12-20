@@ -256,6 +256,35 @@ impl HlcClock {
             self.tick(now_ms)
         }
     }
+
+    /// Witnesses a batch of raw remote HLC strings in a single causal step by selecting the
+    /// maximum drift-clamped valid `(wall_ms, counter)` and witnessing it once (avoiding
+    /// logical counter runaway across large multi-record sync pages).
+    pub fn witness_batch<'a>(
+        &mut self,
+        remotes: impl IntoIterator<Item = &'a str>,
+        now_ms: i64,
+    ) -> HlcTimestamp {
+        let max_allowed_wall = compute_max_allowed_wall(now_ms);
+        let mut max_clamped: Option<(i64, u16)> = None;
+        for raw in remotes {
+            if let Some(parsed) = HlcTimestamp::parse(raw) {
+                let candidate = if parsed.wall_ms > max_allowed_wall {
+                    (max_allowed_wall, 0)
+                } else {
+                    (parsed.wall_ms.clamp(0, MAX_HLC_WALL_MS), parsed.counter)
+                };
+                if max_clamped.is_none_or(|cur| candidate > cur) {
+                    max_clamped = Some(candidate);
+                }
+            }
+        }
+        if let Some((max_ms, max_counter)) = max_clamped {
+            self.witness(&HlcTimestamp::new(max_ms, max_counter, String::new()), now_ms)
+        } else {
+            self.tick(now_ms)
+        }
+    }
 }
 
 /// Compares two HLC strings with valid HLC timestamps strictly dominating invalid/empty strings
@@ -345,6 +374,36 @@ mod tests {
             resolve_or_synthesize_hlc_ms(&far_future.encode(), None, now_ms, "ignored"),
             format!("{max_allowed:015}-0000-srv")
         );
+    }
+
+    #[test]
+    fn test_witness_batch_selects_max_clamped_without_counter_runaway() {
+        let now_ms = 1_750_000_000_000_i64;
+        let ahead_ms = now_ms + 5_000;
+        let max_allowed = compute_max_allowed_wall(now_ms);
+
+        // 5,000 older historical HLCs following an ahead-of-now server_hlc must advance
+        // the logical counter by at most 1 (never overflowing u16::MAX).
+        let mut batch = Vec::with_capacity(5_005);
+        batch.push(HlcTimestamp::new(ahead_ms, 5, "srv").encode());
+        batch.push(HlcTimestamp::new(ahead_ms, 0, "peer-a").encode());
+        for i in 0..5_000_i64 {
+            batch.push(HlcTimestamp::new(ahead_ms - 1_000 - i, 99, "hist").encode());
+        }
+        let mut clock =
+            HlcClock::new("android1", Some(&HlcTimestamp::new(now_ms, 0, "a").encode()));
+        let witnessed = clock.witness_batch(batch.iter().map(String::as_str), now_ms);
+        assert_eq!(witnessed.wall_ms, ahead_ms);
+        assert_eq!(witnessed.counter, 6);
+
+        // Far-future drifted HLC clamps to (max_allowed, 0), so an in-bounds HLC at
+        // (max_allowed, 7) strictly dominates it.
+        let drifted = HlcTimestamp::new(max_allowed + 60_000, 99, "skew").encode();
+        let in_bounds = HlcTimestamp::new(max_allowed, 7, "ok").encode();
+        let mut drift_clock = HlcClock::new("android1", None);
+        let drift_res = drift_clock.witness_batch([drifted.as_str(), in_bounds.as_str()], now_ms);
+        assert_eq!(drift_res.wall_ms, max_allowed);
+        assert_eq!(drift_res.counter, 8);
     }
 
     #[test]

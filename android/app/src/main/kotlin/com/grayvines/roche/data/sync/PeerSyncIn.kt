@@ -79,7 +79,7 @@ private data class ReconcileWriteTxArgs(
     val onEntityStage: (SyncEntityKind) -> Unit,
     val sessionCache: PeerSyncInSessionCache?,
     val persistCursorInTx: String?,
-    val onWriteTxEntered: ((witnessedHlc: String) -> Unit)?,
+    val onWriteTxEntered: (() -> Unit)?,
     val onCursorCommittedInTx: (() -> Unit)?,
 )
 
@@ -93,7 +93,7 @@ internal suspend fun reconcilePeerSyncResponse(
     onEntityStage: (SyncEntityKind) -> Unit = {},
     sessionCache: PeerSyncInSessionCache? = null,
     persistCursorInTx: String? = null,
-    onWriteTxEntered: ((witnessedHlc: String) -> Unit)? = null,
+    onWriteTxEntered: (() -> Unit)? = null,
     onCursorCommittedInTx: (() -> Unit)? = null,
 ): Map<String, String> {
     require(catalogStore == null || catalogStore.writeLock === writeLock) {
@@ -137,14 +137,13 @@ private suspend fun executeReconcileInWriteTx(
 ): Map<String, String> {
     dao.ensureStarredSpecExists()
     dao.ensureUpNextSpecExists()
-    val witnessedHlc =
-        PersistedHlcClock.witnessInTx(
-            dao = dao,
-            nodeId = args.localPeerId,
-            remoteHlcValues = args.preprocessed.remoteHlcs,
-            nowMs = args.nowMs,
-        )
-    args.onWriteTxEntered?.invoke(witnessedHlc)
+    PersistedHlcClock.witnessInTx(
+        dao = dao,
+        nodeId = args.localPeerId,
+        remoteHlcValues = args.preprocessed.remoteHlcs,
+        nowMs = args.nowMs,
+    )
+    args.onWriteTxEntered?.invoke()
     acknowledgeSentDirtyRows(dao, args.sentBatch)
     val txCtx =
         SyncTransactionContext(

@@ -86,22 +86,24 @@ class PeerSyncMergeInPerfAndPipelineTest {
             assertEquals(expectedEmptyTick, dao.getLocalSyncFlag(FLAG_LOCAL_HLC))
 
             // Case 2: Mixed past, equal-ms high-counter, malformed, and far-future HLCs
+            // witness_batch selects the single max drift-clamped HLC and witnesses once (no counter
+            // runaway across thousands of older historical records).
             dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_LOCAL_HLC, initialHlc))
-            val remoteList =
-                listOf(
-                    null,
-                    "bad-token",
-                    HlcTimestamp.create(nowMs - 10_000L, 0, "peer-a").encode(),
-                    HlcTimestamp.create(nowMs, 9, "peer-b").encode(),
-                    HlcTimestamp.create(nowMs, 4, "peer-c").encode(),
-                    HlcTimestamp.create(nowMs + 99_999_999L, 5, "peer-future").encode(),
-                )
-            val seqClock = HlcClock(nodeId, initialHlc)
-            for (raw in remoteList) {
-                val parsed = HlcTimestamp.parse(raw) ?: continue
-                seqClock.witness(parsed, nowMs)
+            val aheadMs = nowMs + 5_000L
+            val remoteList = buildList {
+                add(null)
+                add("bad-token")
+                add(HlcTimestamp.create(aheadMs, 5, "server").encode())
+                add(HlcTimestamp.create(aheadMs, 0, "peer-a").encode())
+                add(HlcTimestamp.create(nowMs, 9, "peer-b").encode())
+                for (idx in 1..2_000) {
+                    add(HlcTimestamp.create(aheadMs - idx.toLong(), 99, "hist").encode())
+                }
             }
-            val expectedBatch = checkNotNull(seqClock.current()).encode()
+            val expectedSingleWitness =
+                HlcClock(nodeId, initialHlc)
+                    .witness(HlcTimestamp.create(aheadMs, 5, "server"), nowMs)
+                    .encode()
 
             val actualBatch =
                 env.database.writeLock.withWriteTx(dao) {
@@ -112,8 +114,8 @@ class PeerSyncMergeInPerfAndPipelineTest {
                         nowMs = nowMs,
                     )
                 }
-            assertEquals(expectedBatch, actualBatch)
-            assertEquals(expectedBatch, dao.getLocalSyncFlag(FLAG_LOCAL_HLC))
+            assertEquals(expectedSingleWitness, actualBatch)
+            assertEquals(expectedSingleWitness, dao.getLocalSyncFlag(FLAG_LOCAL_HLC))
         }
 
     @Test

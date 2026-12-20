@@ -423,15 +423,9 @@ pub fn hlc_witness_batch(
     remote_hlcs: Vec<String>,
     now_ms: i64,
 ) -> String {
-    let parsed_last = last.as_deref().and_then(HlcTimestamp::parse);
-    let mut clock = HlcClock::from_parts(node_id, parsed_last);
-    let mut last_witnessed: Option<HlcTimestamp> = None;
-    for raw in &remote_hlcs {
-        if let Some(parsed) = HlcTimestamp::parse(raw) {
-            last_witnessed = Some(clock.witness(&parsed, now_ms));
-        }
-    }
-    last_witnessed.unwrap_or_else(|| clock.tick(now_ms)).encode()
+    HlcClock::new(node_id, last.as_deref())
+        .witness_batch(remote_hlcs.iter().map(String::as_str), now_ms)
+        .encode()
 }
 
 #[uniffi::export]
@@ -1456,22 +1450,34 @@ mod tests {
         hlc_encode(hlc_create(wall_ms, counter, s(node_id)))
     }
 
-    fn single_item_witness_in_tx(
+    fn max_clamped_single_witness_in_tx(
         last: Option<&str>,
         node_id: &str,
         remote_hlcs: &[String],
         now_ms: i64,
     ) -> String {
-        let mut current = hlc_parse(last.map(str::to_owned));
-        let mut witnessed_any = false;
+        let current = hlc_parse(last.map(str::to_owned));
+        let max_allowed = now_ms
+            .clamp(0, roche_core::hlc::MAX_HLC_WALL_MS)
+            .saturating_add(roche_core::hlc::MAX_CLOCK_DRIFT_MS)
+            .min(roche_core::hlc::MAX_HLC_WALL_MS);
+        let mut max_remote: Option<HlcTimestamp> = None;
         for raw in remote_hlcs {
             if let Some(parsed) = hlc_parse(Some(raw.clone())) {
-                current = Some(hlc_witness(current, s(node_id), parsed, now_ms));
-                witnessed_any = true;
+                let clamped = if parsed.wall_ms > max_allowed {
+                    HlcTimestamp::new(max_allowed, 0, String::new())
+                } else {
+                    HlcTimestamp::new(parsed.wall_ms, parsed.counter, String::new())
+                };
+                if max_remote.as_ref().is_none_or(|cur| {
+                    (clamped.wall_ms, clamped.counter) > (cur.wall_ms, cur.counter)
+                }) {
+                    max_remote = Some(clamped);
+                }
             }
         }
-        let next = if witnessed_any {
-            current.unwrap_or_else(|| hlc_tick(None, s(node_id), now_ms))
+        let next = if let Some(remote) = max_remote {
+            hlc_witness(current, s(node_id), remote, now_ms)
         } else {
             hlc_tick(current, s(node_id), now_ms)
         };
@@ -1540,7 +1546,7 @@ mod tests {
         ];
 
         for (last, node_id, remotes, label) in cases {
-            let expected = single_item_witness_in_tx(last, node_id, &remotes, now_ms);
+            let expected = max_clamped_single_witness_in_tx(last, node_id, &remotes, now_ms);
             let actual = hlc_witness_batch(last.map(str::to_owned), s(node_id), remotes, now_ms);
             assert_eq!(actual, expected, "case={label}");
         }
@@ -1573,7 +1579,7 @@ mod tests {
         );
         assert_eq!(
             hlc_witness_batch(
-                Some(existing_at_now),
+                Some(existing_at_now.clone()),
                 s("android 1!"),
                 vec![
                     hlc_str(ahead_ms, 0, "peer-a"),
@@ -1583,7 +1589,15 @@ mod tests {
                 ],
                 now_ms,
             ),
-            format!("{ahead_ms:015}-0007-android1")
+            format!("{ahead_ms:015}-0006-android1")
+        );
+        let mut huge_batch = vec![hlc_str(ahead_ms, 5, "server")];
+        for offset in 1..=5_000_i64 {
+            huge_batch.push(hlc_str(ahead_ms - offset, 99, "hist"));
+        }
+        assert_eq!(
+            hlc_witness_batch(Some(existing_at_now), s("android1"), huge_batch, now_ms),
+            format!("{ahead_ms:015}-0006-android1")
         );
     }
 
