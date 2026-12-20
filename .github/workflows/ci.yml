@@ -283,14 +283,10 @@ jobs:
           if-no-files-found: error
 
   instrumented:
-    name: Instrumented tests (${{ matrix.device.name }})
+    name: Instrumented tests (Pixel 10 Pro, API 37)
     needs: [checks]
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        device: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && fromJSON('[{"name":"Pixel 9, API 36","task":"pixel9Api36DebugAndroidTest"},{"name":"Pixel 10 Pro, API 37","task":"pixel10ProApi37DebugAndroidTest"}]') || fromJSON('[{"name":"Pixel 10 Pro, API 37","task":"pixel10ProApi37DebugAndroidTest"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -327,13 +323,10 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Fetch the managed device image
-        env:
-          SETUP: ${{ matrix.device.task }}
         run: |
-          setup_task=":app:${SETUP%DebugAndroidTest}Setup"
           extra_flags=""
           for attempt in 1 2 3; do
-            ./android/gradlew -p android "$setup_task" $extra_flags -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android" && break
+            ./android/gradlew -p android :app:pixel10ProApi37Setup $extra_flags -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android" && break
             test "$attempt" -lt 3 || exit 1
             pkill -f qemu-system || true
             rm -rf "${ANDROID_HOME:-/usr/local/lib/android/sdk}/.temp"
@@ -341,19 +334,18 @@ jobs:
             sleep 5
           done
       - name: Run instrumented tests on the managed device
-        env:
-          TASK: ${{ matrix.device.task }}
         run: >
-          ./android/gradlew -p android ":app:$TASK"
+          ./android/gradlew -p android :app:pixel10ProApi37DebugAndroidTest
           -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
           -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() || cancelled()
         with:
-          name: instrumented-test-report-${{ matrix.device.task }}
+          name: instrumented-test-report
           path: |
             android/app/build/reports/androidTests/
             android/app/build/outputs/androidTest-results/
+          if-no-files-found: ignore
 
   profile:
     name: Record the baseline profile
@@ -397,7 +389,7 @@ jobs:
         run: |
           extra_flags=""
           for attempt in 1 2 3; do
-            ./android/gradlew -p android :baselineprofile:pixel9Api36AospSetup $extra_flags -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android" && break
+            ./android/gradlew -p android :baselineprofile:pixel10ProApi37AospSetup $extra_flags -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android" && break
             test "$attempt" -lt 3 || exit 1
             pkill -f qemu-system || true
             rm -rf "${ANDROID_HOME:-/usr/local/lib/android/sdk}/.temp"
@@ -407,11 +399,13 @@ jobs:
       - name: Record the profile on the managed AOSP emulator
         run: ./android/gradlew -p android :app:generateReleaseBaselineProfile -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android"
       - name: Upload baseline profile test report on failure
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: baselineprofile-test-report
-          path: android/baselineprofile/build/reports/androidTests/
+          path: |
+            android/baselineprofile/build/reports/androidTests/
+            android/baselineprofile/build/outputs/androidTest-results/
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

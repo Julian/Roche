@@ -1,8 +1,7 @@
 package com.grayvines.roche.ui.theme
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
+import android.view.WindowInsetsController
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -23,7 +22,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowInsetsControllerCompat
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
@@ -117,16 +115,16 @@ fun RocheTheme(
     val rocheColors = if (themeMode == ThemeMode.DARK) DarkRocheColors else LightRocheColors
     val darkTheme = rocheColors.isDark
     val headlineFamily = headlineFont.toFontFamily()
+    val activity = LocalActivity.current
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as? Activity ?: view.context.findActivity())?.window
-            if (window != null) {
-                WindowInsetsControllerCompat(window, view).apply {
-                    isAppearanceLightStatusBars = !darkTheme
-                    isAppearanceLightNavigationBars = !darkTheme
-                }
-            }
+            val appearanceMask =
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            val appearance = if (darkTheme) 0 else appearanceMask
+            (activity?.window?.insetsController ?: view.windowInsetsController)
+                ?.setSystemBarsAppearance(appearance, appearanceMask)
         }
     }
 
@@ -143,13 +141,6 @@ fun RocheTheme(
         )
     }
 }
-
-internal tailrec fun Context.findActivity(): Activity? =
-    when (this) {
-        is Activity -> this
-        is ContextWrapper -> baseContext.findActivity()
-        else -> null
-    }
 
 object RocheCornerRadius {
     val Micro: Dp = 2.dp

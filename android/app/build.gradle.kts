@@ -1,3 +1,4 @@
+import com.android.build.api.dsl.ManagedVirtualDevice
 import org.gradle.api.attributes.Usage
 import org.gradle.api.file.FileCollection
 import org.gradle.api.tasks.InputFiles
@@ -73,7 +74,7 @@ android {
 
     defaultConfig {
         applicationId = "com.grayvines.roche"
-        minSdk = 36
+        minSdk = 37
         targetSdk = 37
         versionName = versionNameFromTag.get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -143,21 +144,11 @@ android {
         }
         managedDevices {
             localDevices {
-                create("pixel9Api36") {
-                    device = "Pixel 9"
-                    apiLevel = 36
-                    systemImageSource = "google"
-                }
                 create("pixel10ProApi37") {
                     device = "Pixel 10 Pro"
                     apiLevel = 37
                     systemImageSource = "google"
-                }
-            }
-            groups {
-                create("phones") {
-                    targetDevices.add(localDevices["pixel9Api36"])
-                    targetDevices.add(localDevices["pixel10ProApi37"])
+                    pageAlignment = ManagedVirtualDevice.PageAlignment.FORCE_16KB_PAGES
                 }
             }
         }
@@ -243,9 +234,7 @@ dependencies {
 
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.androidx.test.core.ktx)
     androidTestImplementation(libs.androidx.test.ext.junit)
-    androidTestImplementation(libs.androidx.test.uiautomator)
     androidTestImplementation(libs.androidx.test.espresso.core)
     androidTestImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(libs.compose.ui.test.junit4.accessibility)

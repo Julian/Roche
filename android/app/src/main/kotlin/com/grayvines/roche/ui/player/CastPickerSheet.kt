@@ -1,13 +1,11 @@
 package com.grayvines.roche.ui.player
 
 import android.Manifest
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -55,7 +53,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -123,6 +120,7 @@ internal fun CastDevicesPanel(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val activity = LocalActivity.current
     val currentOnAction by rememberUpdatedState(onAction)
     var permissionDeniedOnce by rememberSaveable { mutableStateOf(false) }
     val localNetworkPermissionLauncher =
@@ -133,20 +131,14 @@ internal fun CastDevicesPanel(
     CastDiscoveryLifecycleEffect(onAction = currentOnAction)
     val shouldOpenPermissionSettings =
         permissionDeniedOnce &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN &&
-            context.findActivity()?.let { activity ->
-                !ActivityCompat.shouldShowRequestPermissionRationale(
-                    activity,
-                    Manifest.permission.ACCESS_LOCAL_NETWORK,
-                )
-            } == true
+            activity?.shouldShowRequestPermissionRationale(
+                Manifest.permission.ACCESS_LOCAL_NETWORK
+            ) == false
     val onRequestLocalNetworkPermission = {
         if (shouldOpenPermissionSettings) {
             openAppSettings(context)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
-            localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
         } else {
-            currentOnAction(MainAction.RestartCastDiscovery)
+            localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
         }
     }
     Column(
@@ -364,13 +356,6 @@ private fun ChromecastNoDevicesBlock() {
         )
     }
 }
-
-private tailrec fun Context.findActivity(): Activity? =
-    when (this) {
-        is Activity -> this
-        is ContextWrapper -> baseContext.findActivity()
-        else -> null
-    }
 
 private fun openAppSettings(context: Context) {
     val intent =

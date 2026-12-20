@@ -1,19 +1,9 @@
 package com.grayvines.roche.playback.cast
 
-import android.os.Build
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class CastDiscoveryStateTest {
-    @Test
-    fun `local network permission is required starting on Android 17`() {
-        assertFalse(needsLocalNetworkPermission(Build.VERSION_CODES.BAKLAVA))
-        assertTrue(needsLocalNetworkPermission(Build.VERSION_CODES.CINNAMON_BUN))
-        assertTrue(needsLocalNetworkPermission(Build.VERSION_CODES.CINNAMON_BUN + 1))
-    }
-
     @Test
     fun `resolveNextDiscoveryStatus returns IDLE when unavailable or not scanning`() {
         assertEquals(

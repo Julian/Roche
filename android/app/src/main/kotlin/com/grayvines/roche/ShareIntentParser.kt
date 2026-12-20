@@ -88,7 +88,7 @@ fun extractSharedContentFromIntent(
             .firstOrNull { findFirstHttpUrl(it) != null }
             ?: clipItems.firstNotNullOfOrNull { it.text?.toString()?.takeIf(String::isNotBlank) }
     val streamUriObj = readParcelableUriExtra(current, Intent.EXTRA_STREAM) ?: firstClipUri
-    val originatingUriObj = readParcelableUriExtra(current, EXTRA_ORIGINATING_URI)
+    val originatingUriObj = readParcelableUriExtra(current, Intent.EXTRA_ORIGINATING_URI)
     val displayName = streamUriObj?.let(displayNameResolver)
     return extractSharedContent(
         action = current.action,
@@ -265,7 +265,6 @@ private fun sanitizeCandidateTitle(candidate: String?, extractedUrl: String): St
 
 private const val TEXT_MIME_PREFIX = "text/"
 private const val PDF_MIME_TYPE = "application/pdf"
-private const val EXTRA_ORIGINATING_URI = "android.intent.extra.ORIGINATING_URI"
 private const val PDF_EXT_LEN = 4
 private const val MAX_PDF_SLUG_LEN = 48
 private const val MIN_DELIMITED_LENGTH = 2

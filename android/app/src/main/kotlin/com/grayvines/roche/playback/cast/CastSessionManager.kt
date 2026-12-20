@@ -3,10 +3,8 @@ package com.grayvines.roche.playback.cast
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import androidx.core.content.ContextCompat
 import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
 import com.google.android.gms.cast.Cast
@@ -51,8 +49,8 @@ data class ChromecastUiState(
 
 /**
  * Manages Google Cast session lifecycle, reference-counted MediaRouter discovery for the Default
- * Media Receiver (`CC1AD845`), Android 17 `ACCESS_LOCAL_NETWORK` gating, scan/connect timeout
- * recovery, and Cast volume control without `AppCompat` or XML dialogs.
+ * Media Receiver (`CC1AD845`), `ACCESS_LOCAL_NETWORK` gating, scan/connect timeout recovery, and
+ * Cast volume control without `AppCompat` or XML dialogs.
  *
  * Gracefully degrades to `isAvailable = false` on devices without Google Play Services.
  */
@@ -495,16 +493,9 @@ class CastSessionManager(context: Context) : AutoCloseable {
     }
 }
 
-internal fun needsLocalNetworkPermission(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
-    sdkInt >= Build.VERSION_CODES.CINNAMON_BUN
-
-internal fun hasLocalNetworkPermission(context: Context): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) return true
-    return ContextCompat.checkSelfPermission(
-        context,
-        Manifest.permission.ACCESS_LOCAL_NETWORK,
-    ) == PackageManager.PERMISSION_GRANTED
-}
+internal fun hasLocalNetworkPermission(context: Context): Boolean =
+    context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) ==
+        PackageManager.PERMISSION_GRANTED
 
 internal fun resolveNextDiscoveryStatus(
     isAvailable: Boolean,
