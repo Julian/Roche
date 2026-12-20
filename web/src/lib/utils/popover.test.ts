@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  computeAnchoredPopoverPosition,
   createPopoverHandlers,
   hasOpenAutoPopover,
   hasOpenModalDialog,
@@ -89,5 +90,34 @@ describe('popover utilities', () => {
     open = true;
     handlers.ontoggle({ newState: 'closed' } as ToggleEvent);
     expect(open).toBe(false);
+  });
+
+  it('computes viewport-clamped anchored popover coordinates with bottom-edge flip', () => {
+    // Standard right-aligned placement below trigger
+    expect(
+      computeAnchoredPopoverPosition(
+        { top: 100, bottom: 132, left: 900, right: 980 },
+        { width: 300, height: 220 },
+        { width: 1280, height: 800 },
+      ),
+    ).toEqual({ top: 138, left: 680 });
+
+    // Flips above trigger when below overflows bottom viewport margin
+    expect(
+      computeAnchoredPopoverPosition(
+        { top: 640, bottom: 672, left: 900, right: 980 },
+        { width: 300, height: 220 },
+        { width: 1280, height: 800 },
+      ),
+    ).toEqual({ top: 414, left: 680 });
+
+    // Clamps horizontally inside narrow mobile viewport
+    expect(
+      computeAnchoredPopoverPosition(
+        { top: 80, bottom: 112, left: 16, right: 120 },
+        { width: 300, height: 200 },
+        { width: 360, height: 640 },
+      ),
+    ).toEqual({ top: 118, left: 12 });
   });
 });

@@ -9,6 +9,11 @@
   import { toast } from '../lib/stores/toast.svelte';
   import { safeHttpHref } from '../lib/utils/format';
   import { isInteractiveEnterTarget, shouldIgnoreGlobalShortcut } from '../lib/utils/keyboard';
+  import {
+    hitTestRankDrop,
+    startPointerReorder,
+    type RankDropZone,
+  } from '../lib/utils/pointerReorder';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import {
     MAX_K_DEFAULT,
@@ -69,7 +74,26 @@
   // Drag state
   let draggedId = $state<string | null>(null);
   let dropTargetId = $state<string | null>(null);
-  let dropZone = $state<'before' | 'tie' | 'after' | null>(null);
+  let dropZone = $state<RankDropZone | null>(null);
+  let rankAnnouncement = $state('');
+  let boardEl = $state<HTMLDivElement | null>(null);
+  let abortActiveDrag: (() => void) | null = null;
+
+  function cardTitle(cardId: string): string {
+    const entry = entriesById.get(cardId);
+    if (!entry) return 'item';
+    return data?.title_plain[entry.id] ?? entry.title;
+  }
+
+  function announceCardPosition(cardId: string, buckets = board.buckets): void {
+    const nums = rankNumbersForBuckets(buckets);
+    const rank = nums.get(cardId);
+    if (rank === undefined) return;
+    const tied = isCardTied(buckets, cardId);
+    rankAnnouncement = tied
+      ? `${cardTitle(cardId)} tied at rank ${rank}.`
+      : `${cardTitle(cardId)} moved to rank ${rank}.`;
+  }
 
   let wantParam = $derived(router.route.query.get('want') === 'true');
   let focusParam = $derived(router.route.query.get('focus') ?? '');
@@ -279,19 +303,25 @@
 
   async function handleMoveUp(cardId: string): Promise<void> {
     if (busy) return;
-    board = { ...board, buckets: moveCardUp(board.buckets, cardId), selectedId: cardId };
+    const nextBuckets = moveCardUp(board.buckets, cardId);
+    board = { ...board, buckets: nextBuckets, selectedId: cardId };
+    announceCardPosition(cardId, nextBuckets);
     await preserveMoveFocus(cardId, 'up');
   }
 
   async function handleMoveDown(cardId: string): Promise<void> {
     if (busy) return;
-    board = { ...board, buckets: moveCardDown(board.buckets, cardId), selectedId: cardId };
+    const nextBuckets = moveCardDown(board.buckets, cardId);
+    board = { ...board, buckets: nextBuckets, selectedId: cardId };
+    announceCardPosition(cardId, nextBuckets);
     await preserveMoveFocus(cardId, 'down');
   }
 
   async function handleToggleTie(cardId: string): Promise<void> {
     if (busy) return;
-    board = { ...board, buckets: toggleTieWithAbove(board.buckets, cardId), selectedId: cardId };
+    const nextBuckets = toggleTieWithAbove(board.buckets, cardId);
+    board = { ...board, buckets: nextBuckets, selectedId: cardId };
+    announceCardPosition(cardId, nextBuckets);
     await tick();
     const tieBtn = document.querySelector<HTMLButtonElement>(
       `.js-rank-card[data-entry-id="${CSS.escape(cardId)}"] .js-card-tie`,
@@ -468,46 +498,55 @@
     }
   }
 
-  function handleDragStart(e: DragEvent, cardId: string): void {
-    if (busy) {
-      e.preventDefault();
-      return;
-    }
-    draggedId = cardId;
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', cardId);
-    }
-  }
-
-  function handleDragOver(e: DragEvent, targetId: string): void {
-    if (busy || !draggedId || draggedId === targetId) return;
-    e.preventDefault();
-    const el = e.currentTarget as HTMLElement;
-    const rect = el.getBoundingClientRect();
-    const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
-    dropTargetId = targetId;
-    dropZone = relY < 0.27 ? 'before' : relY > 0.73 ? 'after' : 'tie';
-  }
-
-  function handleDrop(e: DragEvent, targetId: string): void {
-    e.preventDefault();
-    if (!busy && draggedId && draggedId !== targetId && dropZone) {
-      board = {
-        ...board,
-        buckets: dropCardOnTarget(board.buckets, draggedId, targetId, dropZone),
-        selectedId: draggedId,
-      };
-    }
+  function clearPointerDrag(): void {
     draggedId = null;
     dropTargetId = null;
     dropZone = null;
+    abortActiveDrag = null;
   }
 
-  function handleDragEnd(): void {
-    draggedId = null;
-    dropTargetId = null;
-    dropZone = null;
+  function handleCardPointerDown(e: PointerEvent, cardId: string): void {
+    if (busy) return;
+    board = { ...board, selectedId: cardId };
+    abortActiveDrag?.();
+    abortActiveDrag = startPointerReorder(e, {
+      handleSelector: '.rank-grip',
+      onStart: () => {
+        draggedId = cardId;
+        dropTargetId = null;
+        dropZone = null;
+      },
+      onMove: (clientY) => {
+        if (!boardEl) return;
+        const cards = Array.from(boardEl.querySelectorAll<HTMLElement>('.js-rank-card')).map(
+          (el) => {
+            const r = el.getBoundingClientRect();
+            return { id: el.dataset.entryId ?? '', top: r.top, height: r.height };
+          },
+        );
+        const hit = hitTestRankDrop(clientY, cardId, cards);
+        dropTargetId = hit?.targetId ?? null;
+        dropZone = hit?.zone ?? null;
+      },
+      onCommit: () => {
+        const targetId = dropTargetId;
+        const zone = dropZone;
+        clearPointerDrag();
+        if (!busy && targetId && targetId !== cardId && zone) {
+          const nextBuckets = dropCardOnTarget(board.buckets, cardId, targetId, zone);
+          board = {
+            ...board,
+            buckets: nextBuckets,
+            selectedId: cardId,
+          };
+          announceCardPosition(cardId, nextBuckets);
+        }
+      },
+      onCancel: () => {
+        clearPointerDrag();
+        rankAnnouncement = 'Reordering cancelled.';
+      },
+    });
   }
 
   onMount(() => {
@@ -533,10 +572,14 @@
         }
       } else if ((e.key === 'J' || (e.key === 'ArrowDown' && e.shiftKey)) && selId) {
         e.preventDefault();
-        board = { ...board, buckets: moveCardDown(board.buckets, selId), selectedId: selId };
+        const nextBuckets = moveCardDown(board.buckets, selId);
+        board = { ...board, buckets: nextBuckets, selectedId: selId };
+        announceCardPosition(selId, nextBuckets);
       } else if ((e.key === 'K' || (e.key === 'ArrowUp' && e.shiftKey)) && selId) {
         e.preventDefault();
-        board = { ...board, buckets: moveCardUp(board.buckets, selId), selectedId: selId };
+        const nextBuckets = moveCardUp(board.buckets, selId);
+        board = { ...board, buckets: nextBuckets, selectedId: selId };
+        announceCardPosition(selId, nextBuckets);
       } else if (/^[1-9]$/.test(e.key) && selId) {
         e.preventDefault();
         const slot = Number.parseInt(e.key, 10);
@@ -544,12 +587,17 @@
         const nextFlat = flattenBuckets(nextBuckets);
         const nextSel = nextFlat[(nextFlat.indexOf(selId) + 1) % nextFlat.length] ?? selId;
         board = { ...board, buckets: nextBuckets, selectedId: nextSel };
+        announceCardPosition(selId, nextBuckets);
       } else if (e.key === '=' && selId) {
         e.preventDefault();
-        board = { ...board, buckets: toggleTieWithAbove(board.buckets, selId), selectedId: selId };
+        const nextBuckets = toggleTieWithAbove(board.buckets, selId);
+        board = { ...board, buckets: nextBuckets, selectedId: selId };
+        announceCardPosition(selId, nextBuckets);
       } else if (e.key === 't') {
         e.preventDefault();
-        board = { ...board, buckets: toggleTieAll(board.buckets) };
+        const nextBuckets = toggleTieAll(board.buckets);
+        board = { ...board, buckets: nextBuckets };
+        rankAnnouncement = isAllTied(nextBuckets) ? 'All items tied.' : 'All items untied.';
       } else if ((e.key === 'x' || e.key === 'Backspace' || e.key === 'Delete') && selId) {
         e.preventDefault();
         board = excludeCard(board, selId, 'manual');
@@ -575,6 +623,7 @@
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      abortActiveDrag?.();
       window.removeEventListener('keydown', onKeyDown);
     };
   });
@@ -716,6 +765,7 @@
         {/if}
 
         <div
+          bind:this={boardEl}
           id="roche-rank-board"
           class="rank-board"
           class:is-loading={busy}
@@ -745,19 +795,12 @@
                     role="group"
                     aria-label={plainTitle}
                     data-entry-id={cardId}
-                    draggable={!busy}
-                    ondragstart={(e) => handleDragStart(e, cardId)}
-                    ondragover={(e) => handleDragOver(e, cardId)}
-                    ondrop={(e) => handleDrop(e, cardId)}
-                    ondragend={handleDragEnd}
-                    onpointerdown={() => {
-                      if (!busy) board = { ...board, selectedId: cardId };
-                    }}
+                    onpointerdown={(e) => handleCardPointerDown(e, cardId)}
                     onfocusin={() => {
                       if (!busy) board = { ...board, selectedId: cardId };
                     }}
                   >
-                    <span class="rank-grip" aria-hidden="true">
+                    <span class="rank-grip" aria-hidden="true" title="Drag to reorder">
                       <Icons name="grip" class="rank-grip-icon" />
                     </span>
 
@@ -896,6 +939,8 @@
             {/each}
           </div>
         </div>
+
+        <p class="sr-only" role="status" aria-live="polite">{rankAnnouncement}</p>
 
         <div class="rank-actions">
           <button
@@ -1047,6 +1092,13 @@
     color: var(--ink-faint);
     display: inline-flex;
     align-items: center;
+    justify-content: center;
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .rank-grip:active {
+    cursor: grabbing;
   }
 
   .rank-grip :global(.rank-grip-icon) {
@@ -1111,6 +1163,10 @@
   @media (pointer: coarse) {
     .rank-controls .btn-small {
       min-width: 44px;
+      min-height: 44px;
+    }
+    .rank-grip {
+      min-width: 32px;
       min-height: 44px;
     }
   }

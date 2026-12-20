@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import {
     IN_PROGRESS_MIN_PROGRESS,
     READER_AUTO_READ_THRESHOLD,
@@ -13,6 +14,7 @@
     formatRemainingListeningTime,
     safeHttpHref,
   } from '../lib/utils/format';
+  import { hitTestListDrop, startPointerReorder } from '../lib/utils/pointerReorder';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
@@ -37,6 +39,13 @@
   let dragFromIdx = $state<number | null>(null);
   let dropTargetIdx = $state<number | null>(null);
   let failedThumbs = $state<Set<string>>(new Set());
+  let listEl = $state<HTMLOListElement | null>(null);
+  let reorderAnnouncement = $state('');
+  let abortActiveDrag: (() => void) | null = null;
+
+  onDestroy(() => {
+    abortActiveDrag?.();
+  });
 
   let remainingSummary = $derived(
     formatRemainingListeningTime(audioQueue.remainingDurationSecs),
@@ -85,10 +94,15 @@
   }
 
   async function handleMove(fromIdx: number, toIdx: number): Promise<void> {
-    if (busy) return;
+    if (busy || fromIdx === toIdx) return;
+    const movedItem = audioQueue.items[fromIdx];
+    const movedTitle = movedItem
+      ? (audioQueue.titlePlain[movedItem.id] ?? movedItem.title)
+      : 'Episode';
     busy = true;
     try {
       await audioQueue.move(fromIdx, toIdx);
+      reorderAnnouncement = `Moved ${movedTitle} to position ${toIdx + 1} of ${audioQueue.items.length}.`;
     } finally {
       busy = false;
     }
@@ -96,9 +110,14 @@
 
   async function handleMoveToTop(entryId: string): Promise<void> {
     if (busy) return;
+    const movedTitle =
+      audioQueue.titlePlain[entryId] ??
+      audioQueue.items.find((i) => i.id === entryId)?.title ??
+      'Episode';
     busy = true;
     try {
       await audioQueue.moveToTop(entryId);
+      reorderAnnouncement = `Moved ${movedTitle} to top of Up Next.`;
     } finally {
       busy = false;
     }
@@ -106,9 +125,14 @@
 
   async function handleMoveToEnd(entryId: string): Promise<void> {
     if (busy) return;
+    const movedTitle =
+      audioQueue.titlePlain[entryId] ??
+      audioQueue.items.find((i) => i.id === entryId)?.title ??
+      'Episode';
     busy = true;
     try {
       await audioQueue.moveToEnd(entryId);
+      reorderAnnouncement = `Moved ${movedTitle} to end of Up Next.`;
     } finally {
       busy = false;
     }
@@ -142,46 +166,42 @@
     }
   }
 
-  function handleDragStart(e: DragEvent, idx: number): void {
-    if (!canReorder) return;
-    dragFromIdx = idx;
-    dropTargetIdx = idx;
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', String(idx));
-    }
-  }
-
-  function handleDragOver(e: DragEvent, idx: number): void {
-    if (!canReorder || dragFromIdx === null) return;
-    e.preventDefault();
-    if (e.dataTransfer) {
-      e.dataTransfer.dropEffect = 'move';
-    }
-    if (dropTargetIdx !== idx) {
-      dropTargetIdx = idx;
-    }
-  }
-
-  function handleDragLeave(idx: number): void {
-    if (dropTargetIdx === idx) {
-      dropTargetIdx = null;
-    }
-  }
-
-  function handleDrop(e: DragEvent, targetIdx: number): void {
-    if (!canReorder) return;
-    e.preventDefault();
-    const fromIdx = dragFromIdx;
+  function clearPointerDrag(): void {
     dragFromIdx = null;
     dropTargetIdx = null;
-    if (fromIdx === null || fromIdx === targetIdx) return;
-    void handleMove(fromIdx, targetIdx);
+    abortActiveDrag = null;
   }
 
-  function handleDragEnd(): void {
-    dragFromIdx = null;
-    dropTargetIdx = null;
+  function handleRowPointerDown(e: PointerEvent, idx: number): void {
+    if (!canReorder || busy) return;
+    abortActiveDrag?.();
+    abortActiveDrag = startPointerReorder(e, {
+      handleSelector: '.aq-drag-handle',
+      onStart: () => {
+        dragFromIdx = idx;
+        dropTargetIdx = null;
+      },
+      onMove: (clientY) => {
+        if (!listEl) return;
+        const rows = Array.from(listEl.querySelectorAll<HTMLElement>('.aq-row')).map((el, i) => {
+          const r = el.getBoundingClientRect();
+          return { idx: i, top: r.top, height: r.height };
+        });
+        dropTargetIdx = hitTestListDrop(clientY, idx, rows);
+      },
+      onCommit: () => {
+        const fromIdx = dragFromIdx;
+        const targetIdx = dropTargetIdx;
+        clearPointerDrag();
+        if (fromIdx !== null && targetIdx !== null && fromIdx !== targetIdx) {
+          void handleMove(fromIdx, targetIdx);
+        }
+      },
+      onCancel: () => {
+        clearPointerDrag();
+        reorderAnnouncement = 'Reordering cancelled.';
+      },
+    });
   }
 </script>
 
@@ -249,7 +269,8 @@
       Up Next is empty. Use <strong>Play Next</strong> or <strong>+ Up Next</strong> on any episode.
     </p>
   {:else}
-    <ol class="audio-queue-list" aria-label="Ordered Up Next audio queue">
+    <p class="sr-only" role="status" aria-live="polite">{reorderAnnouncement}</p>
+    <ol bind:this={listEl} class="audio-queue-list" aria-label="Ordered Up Next audio queue">
       {#each audioQueue.items as item, idx (item.id)}
         {@const isLoaded = player.isItemLoaded(item.id)}
         {@const isPlaying = player.isItemPlaying(item.id)}
@@ -270,12 +291,7 @@
           class:is-dragging={isDragging}
           class:is-drop-before={isDropBefore}
           class:is-drop-after={isDropAfter}
-          draggable={canReorder && !busy}
-          ondragstart={(e) => handleDragStart(e, idx)}
-          ondragover={(e) => handleDragOver(e, idx)}
-          ondragleave={() => handleDragLeave(idx)}
-          ondrop={(e) => handleDrop(e, idx)}
-          ondragend={handleDragEnd}
+          onpointerdown={(e) => handleRowPointerDown(e, idx)}
         >
           {#if canReorder}
             <span class="aq-drag-handle" aria-hidden="true" title="Drag to reorder">
@@ -532,6 +548,7 @@
     justify-content: center;
     color: var(--ink-faint);
     cursor: grab;
+    touch-action: none;
     flex-shrink: 0;
     padding: 0.1rem;
   }
@@ -704,7 +721,8 @@
       min-width: 44px;
     }
     .aq-drag-handle {
-      display: none;
+      min-width: 36px;
+      min-height: 44px;
     }
   }
 

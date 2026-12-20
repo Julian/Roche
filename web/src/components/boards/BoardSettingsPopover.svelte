@@ -5,7 +5,7 @@
   import type { Board, BoardOrderMode } from '../../lib/api/types';
   import { confirmDialog } from '../../lib/stores/confirm.svelte';
   import { toast } from '../../lib/stores/toast.svelte';
-  import { createPopoverHandlers } from '../../lib/utils/popover';
+  import { anchorPopoverFallback, createPopoverHandlers } from '../../lib/utils/popover';
 
   interface Props {
     board: Board;
@@ -137,6 +137,7 @@
     class="board-settings-panel"
     tabindex="-1"
     aria-label="Board settings"
+    use:anchorPopoverFallback={{ trigger: triggerEl, open, gap: 6, margin: 12, align: 'right' }}
     onbeforetoggle={popover.onbeforetoggle}
     ontoggle={popover.ontoggle}
   >
