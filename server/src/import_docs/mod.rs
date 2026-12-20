@@ -271,7 +271,7 @@ pub async fn import_local_documents_with_fetcher<M: TextFetcher + 'static>(
     let jobs = validate_manifest_jobs(manifest, effective_base).await?;
 
     let active_fetcher = if opts.enrich { fetcher } else { None };
-    let prepared = prepare_documents_concurrently(
+    let mut prepared = prepare_documents_concurrently(
         jobs,
         opts.reflow_pdfs,
         opts.dry_run,
@@ -308,13 +308,13 @@ pub async fn import_local_documents_with_fetcher<M: TextFetcher + 'static>(
         .await
         .context("Failed to persist imported local documents to database")?;
 
-    finalize_import_report_and_media(db, media_store, &prepared, &db_result, opts.dry_run).await
+    finalize_import_report_and_media(db, media_store, &mut prepared, &db_result, opts.dry_run).await
 }
 
 async fn finalize_import_report_and_media(
     db: &Db,
     media_store: &MediaStore,
-    prepared: &[PreparedDoc],
+    prepared: &mut [PreparedDoc],
     db_result: &LocalDocDbBatchResult,
     dry_run: bool,
 ) -> Result<LocalDocsImportReport> {
@@ -327,14 +327,14 @@ async fn finalize_import_report_and_media(
     };
     let mut media_failures: Vec<String> = Vec::new();
 
-    for (prep, applied) in prepared.iter().zip(db_result.items.iter()) {
+    for (prep, applied) in prepared.iter_mut().zip(db_result.items.iter()) {
         let mut pdf_stored_path = None;
         if prep.format == DocFormat::Pdf {
             let planned_rel_path = format!("pdfs/{}.pdf", applied.entry_id);
             if dry_run {
                 pdf_stored_path = Some(planned_rel_path);
             } else {
-                let Some(pdf_bytes) = prep.pdf_bytes.as_deref() else {
+                let Some(pdf_bytes) = prep.pdf_bytes.take() else {
                     media_failures.push(format!(
                         "entry '{}' ('{}' / {}): missing prepared PDF bytes",
                         applied.entry_id, prep.db_input.entry.title, prep.display_path
@@ -345,7 +345,7 @@ async fn finalize_import_report_and_media(
                     db,
                     media_store,
                     &applied.entry_id,
-                    pdf_bytes,
+                    &pdf_bytes,
                     MAX_LOCAL_PDF_BYTES,
                 )
                 .await

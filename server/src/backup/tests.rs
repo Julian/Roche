@@ -456,6 +456,21 @@ async fn test_media_mirror_rejects_parent_symlink_overlap_and_tolerates_deletes(
     assert_eq!(s3.removed_files, 1);
     assert!(!dst_dir.join("pdfs/a.pdf").exists());
 
+    // Pre-existing symlink-to-directory inside the destination mirror must be rejected without
+    // writing outside `dst_dir`.
+    let outside_dir = root.join("outside");
+    tokio::fs::create_dir_all(&outside_dir).await.unwrap();
+    tokio::fs::write(media_dir.join("pdfs/b.pdf"), b"%PDF-1.7\nb").await.unwrap();
+    std::os::unix::fs::symlink(&outside_dir, dst_dir.join("pdfs")).unwrap();
+    assert!(
+        mirror_media_dir(&media_dir, &dst_dir).await.is_err(),
+        "symlink-to-directory inside destination mirror must be rejected"
+    );
+    assert!(
+        !outside_dir.join("b.pdf").exists(),
+        "mirror must never write through a destination symlink into an external directory"
+    );
+
     let _ = tokio::fs::remove_dir_all(&root).await;
 }
 

@@ -59,10 +59,15 @@ pub(super) async fn mirror_media_dir_with_cancel(
     }
 
     let src_owned = canon_src;
-    let dst_owned = dest_media_dir.to_path_buf();
-    tokio::task::spawn_blocking(move || mirror_media_dir_blocking(&src_owned, &dst_owned, &cancel))
-        .await
-        .map_err(|e| anyhow::anyhow!("Media mirror task failed: {e}"))?
+    let dst_owned = canon_dst;
+    let reported_dst = dest_media_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut stats = mirror_media_dir_blocking(&src_owned, &dst_owned, &cancel)?;
+        stats.dest_dir = reported_dst;
+        Ok(stats)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("Media mirror task failed: {e}"))?
 }
 
 fn paths_overlap(a: &Path, b: &Path) -> bool {
@@ -100,13 +105,17 @@ fn mirror_media_dir_blocking(
     };
     let mut seen_rel: HashSet<PathBuf> = HashSet::new();
 
-    let walker = WalkDir::new(src_root).follow_links(false).into_iter().filter_entry(|entry| {
-        if entry.depth() == 0 {
-            return true;
-        }
-        !entry.path_is_symlink()
-            && !entry.file_name().to_string_lossy().starts_with(MEDIA_TEMP_PREFIX)
-    });
+    let walker = WalkDir::new(src_root)
+        .follow_links(false)
+        .follow_root_links(false)
+        .into_iter()
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            !entry.path_is_symlink()
+                && !entry.file_name().to_string_lossy().starts_with(MEDIA_TEMP_PREFIX)
+        });
 
     for entry_res in walker {
         if cancel.is_cancelled() {
@@ -128,12 +137,17 @@ fn mirror_media_dir_blocking(
         }
         if ft.is_dir() {
             let cur_dst = dst_root.join(&rel_path);
-            // If a previous mirror had a regular file where a directory now exists, replace it.
-            if let Ok(dm) = std::fs::symlink_metadata(&cur_dst)
-                && !dm.is_dir()
-                && !dm.file_type().is_symlink()
-            {
-                std::fs::remove_file(&cur_dst)?;
+            if let Ok(dm) = std::fs::symlink_metadata(&cur_dst) {
+                if dm.file_type().is_symlink() {
+                    anyhow::bail!(
+                        "Refusing to traverse symlink inside backup media mirror: {}",
+                        cur_dst.display()
+                    );
+                }
+                // If a previous mirror had a regular file where a directory now exists, replace it.
+                if !dm.is_dir() {
+                    std::fs::remove_file(&cur_dst)?;
+                }
             }
             ensure_private_dir_sync(&cur_dst)?;
         } else if ft.is_file() {
@@ -202,6 +216,7 @@ fn prune_stale_mirror_files(dst_root: &Path, expected_rel: &HashSet<PathBuf>) ->
     let mut removed = 0usize;
     let walker = WalkDir::new(dst_root)
         .follow_links(false)
+        .follow_root_links(false)
         .contents_first(true)
         .into_iter()
         .filter_entry(|entry| entry.depth() == 0 || !entry.path_is_symlink());

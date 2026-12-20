@@ -83,7 +83,8 @@ where
     }
 
     /// Waits for any in-flight holder of `key` to finish, then acquires exclusive ownership.
-    /// When the returned guard drops with no other waiters, the map entry is evicted cleanly.
+    /// When the returned guard drops (or if this future is cancelled while waiting) with no other
+    /// holders or waiters remaining, the map entry is evicted cleanly.
     pub async fn acquire<Q>(&self, key: &Q) -> KeyedLockGuard<K, V>
     where
         K: Borrow<Q> + Send + Sync,
@@ -92,7 +93,20 @@ where
     {
         let owned_key = key.to_owned();
         let mutex = self.lock_for(key);
-        let guard = mutex.lock_owned().await;
+        let mut pending = PendingAcquireGuard {
+            locks: &self.locks,
+            key: &owned_key,
+            mutex: Some(Arc::clone(&mutex)),
+        };
+        let guard = {
+            // Keep `OwnedLockFuture` scoped inside this block so it drops *before* `pending`
+            // if `acquire()` is cancelled while awaiting, letting `pending`'s `Drop` observe
+            // `strong_count == 2` and evict the key cleanly.
+            let lock_fut = mutex.lock_owned();
+            lock_fut.await
+        };
+        pending.disarm();
+        drop(pending);
         KeyedLockGuard { guard: Some(guard), locks: Arc::clone(&self.locks), key: owned_key }
     }
 
@@ -133,6 +147,33 @@ where
     }
 }
 
+fn evict_handle_if_unshared<K, Q, V, H>(
+    locks: &Mutex<HashMap<K, Arc<AsyncMutex<V>>>>,
+    key: &Q,
+    handle: H,
+    mutex_ref: impl FnOnce(&H) -> &Arc<AsyncMutex<V>>,
+) where
+    K: Eq + Hash + Borrow<Q>,
+    Q: Eq + Hash + ?Sized,
+{
+    let mut map = locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // `handle` is still alive while `map` is locked, so `Arc::ptr_eq` is ABA-free and
+    // `strong_count == 2` means only `map` and `handle` hold references to this mutex.
+    let should_remove = map.get(key).is_some_and(|entry| {
+        Arc::ptr_eq(entry, mutex_ref(&handle)) && Arc::strong_count(entry) == 2
+    });
+    if should_remove {
+        map.remove(key);
+        drop(map);
+        drop(handle);
+    } else {
+        // Drop `handle` while `map` is still locked so any concurrent dropper acquiring `map`
+        // next is guaranteed to observe the decremented `strong_count`.
+        drop(handle);
+        drop(map);
+    }
+}
+
 fn release_and_evict_if_unshared<K, Q, V>(
     locks: &Mutex<HashMap<K, Arc<AsyncMutex<V>>>>,
     key: &Q,
@@ -141,17 +182,30 @@ fn release_and_evict_if_unshared<K, Q, V>(
     K: Eq + Hash + Borrow<Q>,
     Q: Eq + Hash + ?Sized,
 {
-    let mut map = locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    // `guard` is still alive while `map` is locked, so `Arc::ptr_eq` is ABA-free and
-    // `strong_count == 2` means only `map` and `guard` hold references to this mutex.
-    let should_remove = map.get(key).is_some_and(|entry| {
-        Arc::ptr_eq(entry, OwnedMutexGuard::mutex(&guard)) && Arc::strong_count(entry) == 2
-    });
-    if should_remove {
-        map.remove(key);
+    evict_handle_if_unshared(locks, key, guard, OwnedMutexGuard::mutex);
+}
+
+/// RAII cleanup guard armed inside [`KeyedAsyncLocks::acquire`] before awaiting `lock_owned()`.
+/// If the future is cancelled while waiting, `Drop` evicts `key` if no other holder or waiter
+/// still references the same underlying mutex.
+struct PendingAcquireGuard<'a, K: Eq + Hash, V> {
+    locks: &'a Mutex<HashMap<K, Arc<AsyncMutex<V>>>>,
+    key: &'a K,
+    mutex: Option<Arc<AsyncMutex<V>>>,
+}
+
+impl<K: Eq + Hash, V> PendingAcquireGuard<'_, K, V> {
+    fn disarm(&mut self) {
+        self.mutex = None;
     }
-    drop(guard);
-    drop(map);
+}
+
+impl<K: Eq + Hash, V> Drop for PendingAcquireGuard<'_, K, V> {
+    fn drop(&mut self) {
+        if let Some(mutex) = self.mutex.take() {
+            evict_handle_if_unshared(self.locks, self.key, mutex, |m| m);
+        }
+    }
 }
 
 /// RAII guard returned by [`KeyedAsyncLocks::acquire`] / [`KeyedAsyncLocks::try_acquire`] that
@@ -173,6 +227,11 @@ impl<K: Eq + Hash, V> Drop for KeyedLockGuard<K, V> {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+
     use super::KeyedAsyncLocks;
 
     #[tokio::test]
@@ -190,5 +249,52 @@ mod tests {
         drop(g1);
         waiter.await.expect("waiter completed");
         assert_eq!(locks.tracked_len(), 0, "map entry must be evicted once all holders drop");
+    }
+
+    #[tokio::test]
+    async fn cancelled_acquire_after_holder_drops_still_evicts_entry() {
+        let locks = KeyedAsyncLocks::<String, ()>::new();
+        let g1 = locks.try_acquire("feed-cancel-after").expect("initial holder");
+        assert_eq!(locks.tracked_len(), 1);
+
+        // Poll a queued `acquire` once so it registers on the same mutex and suspends at `.await`.
+        let mut waiter = Box::pin(locks.acquire("feed-cancel-after"));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(waiter.as_mut().poll(&mut cx).is_pending(), "waiter must block while g1 is held");
+
+        // Dropping `g1` first leaves the map entry alive because `waiter` still holds refs.
+        drop(g1);
+        assert_eq!(locks.tracked_len(), 1);
+
+        // Cancelling the queued waiter without polling it again must evict the map entry.
+        drop(waiter);
+        assert_eq!(
+            locks.tracked_len(),
+            0,
+            "cancelled waiter after holder drop must not leak a map entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_acquire_while_holder_active_does_not_evict_prematurely() {
+        let locks = KeyedAsyncLocks::<String, ()>::new();
+        let g1 = locks.try_acquire("feed-cancel-before").expect("initial holder");
+        let mut cx = Context::from_waker(Waker::noop());
+
+        let mut waiter1 = Box::pin(locks.acquire("feed-cancel-before"));
+        let mut waiter2 = Box::pin(locks.acquire("feed-cancel-before"));
+        assert!(waiter1.as_mut().poll(&mut cx).is_pending());
+        assert!(waiter2.as_mut().poll(&mut cx).is_pending());
+
+        // Cancel `waiter1` while `g1` and `waiter2` are still live: entry must remain tracked.
+        drop(waiter1);
+        assert!(locks.contains_key("feed-cancel-before"));
+
+        // Drop `g1`, then complete `waiter2` and drop its guard: entry must evict cleanly.
+        drop(g1);
+        let g2 = waiter2.await;
+        assert_eq!(locks.tracked_len(), 1);
+        drop(g2);
+        assert_eq!(locks.tracked_len(), 0);
     }
 }

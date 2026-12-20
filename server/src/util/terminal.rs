@@ -29,16 +29,63 @@ fn consume_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
 }
 
-/// Consumes an OSC/DCS/SOS/PM/APC control string until BEL (`\x07`) or ST (`\x1b\\` / `\u{009C}`).
-fn consume_string_escape_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+/// Consumes an OSC/DCS/SOS/PM/APC control string until BEL (`\x07`), CAN (`\x18`), SUB (`\x1a`),
+/// C1 ST (`\u{009C}`), 7-bit ST (`\x1b\\`), or another `ESC` (`\x1b`) starting a new escape
+/// sequence.
+///
+/// Returns `true` if a new `ESC` (not followed by `\\`) interrupted the control string so the
+/// caller can iteratively parse that next escape sequence.
+fn consume_string_escape_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
     while let Some(c) = chars.next() {
         match c {
-            '\x07' | '\u{009C}' => break,
-            '\x1b' if chars.peek() == Some(&'\\') => {
-                chars.next();
-                break;
+            '\x07' | '\x18' | '\x1a' | '\u{009C}' => return false,
+            '\x1b' => {
+                if chars.peek() == Some(&'\\') {
+                    chars.next();
+                    return false;
+                }
+                return true;
             }
             _ => {}
+        }
+    }
+    false
+}
+
+/// Consumes a 7-bit escape sequence after `ESC` (`\x1b`), looping iteratively if an unterminated
+/// OSC/DCS/SOS/PM/APC control string is interrupted by another `ESC`.
+fn consume_escape_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    loop {
+        match chars.peek().copied() {
+            Some('[') => {
+                chars.next();
+                consume_csi_sequence(chars);
+                return;
+            }
+            Some(']' | 'P' | 'X' | '^' | '_') => {
+                chars.next();
+                if !consume_string_escape_sequence(chars) {
+                    return;
+                }
+            }
+            Some('\x20'..='\x2F') => {
+                while let Some(&c) = chars.peek() {
+                    if ('\x20'..='\x2F').contains(&c) {
+                        chars.next();
+                    } else {
+                        if ('\x30'..='\x7E').contains(&c) {
+                            chars.next();
+                        }
+                        break;
+                    }
+                }
+                return;
+            }
+            Some('\x30'..='\x7E') => {
+                chars.next();
+                return;
+            }
+            _ => return,
         }
     }
 }
@@ -52,35 +99,12 @@ pub fn sanitize_terminal_text(input: &str) -> String {
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            '\x1b' => match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    consume_csi_sequence(&mut chars);
-                }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
-                    chars.next();
-                    consume_string_escape_sequence(&mut chars);
-                }
-                Some('\x20'..='\x2F') => {
-                    while let Some(&c) = chars.peek() {
-                        if ('\x20'..='\x2F').contains(&c) {
-                            chars.next();
-                        } else {
-                            if ('\x30'..='\x7E').contains(&c) {
-                                chars.next();
-                            }
-                            break;
-                        }
-                    }
-                }
-                Some('\x30'..='\x7E') => {
-                    chars.next();
-                }
-                _ => {}
-            },
+            '\x1b' => consume_escape_sequence(&mut chars),
             '\u{009B}' => consume_csi_sequence(&mut chars),
             '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                consume_string_escape_sequence(&mut chars);
+                if consume_string_escape_sequence(&mut chars) {
+                    consume_escape_sequence(&mut chars);
+                }
             }
             c if c.is_control() || is_bidi_or_invisible_format_char(c) => {}
             c => out.push(c),
@@ -109,5 +133,27 @@ mod tests {
             sanitize_terminal_text(malicious),
             "SafeRedLinkGreentxt.exeLRIRLIFSIPDITitle — こんにちは"
         );
+    }
+
+    #[test]
+    fn test_sanitize_terminal_text_handles_unterminated_and_interrupted_escape_sequences() {
+        // ESC at EOF
+        assert_eq!(sanitize_terminal_text("Hello\x1b"), "Hello");
+        // Unterminated CSI at EOF and CSI interrupted by another CSI
+        assert_eq!(sanitize_terminal_text("Hello\x1b[31"), "Hello");
+        assert_eq!(sanitize_terminal_text("Hello\x1b[31\x1b[32mWorld"), "HelloWorld");
+        // Unterminated OSC and DCS at EOF
+        assert_eq!(sanitize_terminal_text("Hello\x1b]0;unterminated"), "Hello");
+        assert_eq!(sanitize_terminal_text("Hello\x1bPunterminated"), "Hello");
+        // Unterminated OSC terminated by CAN (\x18) or SUB (\x1a)
+        assert_eq!(
+            sanitize_terminal_text("\x1b]0;title\x18Hello\x1b]0;other\x1aWorld"),
+            "HelloWorld"
+        );
+        // Unterminated OSC followed by CSI (7-bit and C1)
+        assert_eq!(sanitize_terminal_text("\x1b]0;unterminated\x1b[31mHello"), "Hello");
+        assert_eq!(sanitize_terminal_text("\u{009D}0;unterminated\x1b[31mHello"), "Hello");
+        // Chained unterminated OSCs transition iteratively without recursion
+        assert_eq!(sanitize_terminal_text("\x1b]0;first\x1b]0;second\x1b[31mDone"), "Done");
     }
 }

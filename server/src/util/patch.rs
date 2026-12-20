@@ -79,4 +79,11 @@ mod tests {
         let set: SamplePatch = serde_json::from_str(r#"{"name":"Ada","year":2026}"#).expect("set");
         assert_eq!(set, SamplePatch { name: Patch::Set("Ada".to_owned()), year: Patch::Set(2026) });
     }
+
+    #[test]
+    fn patch_rejects_invalid_field_type() {
+        let err = serde_json::from_str::<SamplePatch>(r#"{"year":"bad"}"#)
+            .expect_err("non-integer year must fail deserialization");
+        assert!(err.is_data(), "expected JSON data error, got: {err}");
+    }
 }
