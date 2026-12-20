@@ -430,4 +430,164 @@ class DomainStreamsReviewFixesTest {
             freshSeeder.ensureSystemSeeded()
             assertEquals(0, freshSeeder.writeLockAcquisitions)
         }
+
+    @Test
+    fun `non-comparison feed poll preserves warm Home WTR order and cached global tiers with zero re-solves`() =
+        runTest {
+            val (wtr1, wtr2, bookIds) = seedComparisonFixture()
+            val catalog = env.repository.catalog
+            catalog.recordComparison(
+                listOf(listOf(wtr2), listOf(wtr1)),
+                scopeCollectionId = WANT_TO_READ_COLLECTION_ID,
+            )
+            catalog.recordComparison(bookIds.map(::listOf))
+            catalog.prewarmEpInBackgroundIfNeeded()
+
+            val vm = createViewModel()
+            val homeJob = launch(UnconfinedTestDispatcher()) { vm.homeState.collect {} }
+            val queueJob = launch(UnconfinedTestDispatcher()) { vm.queueState.collect {} }
+            try {
+                val initialHome =
+                    vm.homeState.first {
+                        !it.isInitialLoading &&
+                            it.catalog.wantToReadPreview.firstOrNull()?.entry?.id == wtr2
+                    }
+                assertEquals(wtr2, initialHome.catalog.wantToReadPreview.first().entry.id)
+                vm.queueState.first { !it.isInitialLoading }
+                val solvesBeforePoll = catalog.epCacheStats.componentSolves
+
+                val dao = env.database.dao()
+                dao.upsertFeed(FeedRow("feed-poll", "Poll Feed", "https://poll.example/rss"))
+                dao.upsertItem(samplePolledItem("polled-1", "feed-poll", "Fresh Polled Story"))
+                val afterPollHome = vm.homeState.first { it.inboxUnreadCount == 1 }
+                assertEquals(wtr2, afterPollHome.catalog.wantToReadPreview.first().entry.id)
+                assertTrue(
+                    afterPollHome.catalog.wantToReadPreview[0].mean >
+                        afterPollHome.catalog.wantToReadPreview[1].mean
+                )
+                val cachedTiers = catalog.peekCachedGlobalTiers(dao.getCatalogStamp())
+                assertNotNull(cachedTiers)
+                assertNotNull(cachedTiers!!.tierForConsumed(bookIds[0], EntryKind.BOOK))
+                assertEquals(solvesBeforePoll, catalog.epCacheStats.componentSolves)
+            } finally {
+                homeJob.cancel()
+                queueJob.cancel()
+            }
+        }
+
+    @Test
+    fun `empty zero-comparison library does not loop after EP warmup and subsequent writes`() =
+        runTest {
+            val catalog = env.repository.catalog
+            catalog.prewarmEpInBackgroundIfNeeded()
+            val vm = createViewModel()
+            val homeJob = launch(UnconfinedTestDispatcher()) { vm.homeState.collect {} }
+            try {
+                vm.homeState.first { !it.isInitialLoading }
+                val loadsBefore = env.repository.domainStreams.homeLoadCount.get()
+                val epRevBefore = catalog.epWarmupRevision.value
+
+                val dao = env.database.dao()
+                dao.upsertFeed(FeedRow("feed-empty", "Empty Feed", "https://empty.example/rss"))
+                dao.upsertItem(samplePolledItem("empty-1", "feed-empty", "Story"))
+                vm.homeState.first { it.inboxUnreadCount == 1 }
+                assertEquals(epRevBefore, catalog.epWarmupRevision.value)
+                assertEquals(0, catalog.epCacheStats.componentSolves)
+                assertTrue(env.repository.domainStreams.homeLoadCount.get() <= loadsBefore + 3)
+            } finally {
+                homeJob.cancel()
+            }
+        }
+
+    @Test
+    fun `Home WTR preview surfaces active ranked entry behind more than ten removed top entries`() =
+        runTest {
+            val catalog = env.repository.catalog
+            val dao = env.database.dao()
+            catalog.ensureSystemSeeded()
+            val removedIds =
+                (1..12).map { i ->
+                    catalog.upsertEntry(
+                        UpsertCatalogEntryInput(kind = EntryKind.ARTICLE, title = "Removed $i")
+                    )
+                }
+            val removedBottom =
+                (1..3).map { i ->
+                    catalog.upsertEntry(
+                        UpsertCatalogEntryInput(kind = EntryKind.ARTICLE, title = "Bottom $i")
+                    )
+                }
+            val activeRanked =
+                catalog.upsertEntry(
+                    UpsertCatalogEntryInput(kind = EntryKind.ARTICLE, title = "Active Ranked")
+                )
+            dao.upsertCollectionEntry(
+                CollectionEntryEntity(
+                    collectionId = WANT_TO_READ_COLLECTION_ID,
+                    entryId = activeRanked,
+                    addedAt = "2026-01-01T00:00:00Z",
+                )
+            )
+            val newerUnranked =
+                (1..11).map { i ->
+                    val id =
+                        catalog.upsertEntry(
+                            UpsertCatalogEntryInput(kind = EntryKind.ARTICLE, title = "Newer $i")
+                        )
+                    dao.upsertCollectionEntry(
+                        CollectionEntryEntity(
+                            collectionId = WANT_TO_READ_COLLECTION_ID,
+                            entryId = id,
+                            addedAt = "2026-12-01T00:00:${i.toString().padStart(2, '0')}Z",
+                        )
+                    )
+                    id
+                }
+            for (removedId in removedIds) {
+                catalog.recordComparison(
+                    listOf(listOf(removedId), listOf(removedBottom[0]), listOf(removedBottom[1])),
+                    scopeCollectionId = WANT_TO_READ_COLLECTION_ID,
+                )
+            }
+            catalog.recordComparison(
+                listOf(listOf(activeRanked), listOf(removedBottom[2])),
+                scopeCollectionId = WANT_TO_READ_COLLECTION_ID,
+            )
+            catalog.prewarmEpInBackgroundIfNeeded()
+
+            val vm = createViewModel()
+            val homeJob = launch(UnconfinedTestDispatcher()) { vm.homeState.collect {} }
+            try {
+                val loaded =
+                    vm.homeState.first {
+                        !it.isInitialLoading && it.catalog.wantToReadPreview.size == 10
+                    }
+                assertEquals(activeRanked, loaded.catalog.wantToReadPreview.first().entry.id)
+                assertTrue(newerUnranked.size == 11)
+            } finally {
+                homeJob.cancel()
+            }
+        }
+
+    private fun samplePolledItem(id: String, feedId: String, title: String) =
+        InboxItemRow(
+            id = id,
+            feedId = feedId,
+            feedTitle = "Feed",
+            title = title,
+            url = "https://example.com/$id",
+            author = null,
+            summary = null,
+            contentText = null,
+            contentHtml = "<p>Body</p>",
+            contentType = "article",
+            status = "unread",
+            isFavorite = false,
+            isCachedOffline = false,
+            publishedAt = "2026-12-02T00:00:00Z",
+            createdAt = "2026-12-02T00:00:00Z",
+            readProgress = 0.0,
+            thumbnailMediaId = null,
+            duration = null,
+        )
 }

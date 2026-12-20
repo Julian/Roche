@@ -22,6 +22,7 @@ import com.grayvines.roche.data.catalog.resolveSpecTitle
 import com.grayvines.roche.data.catalog.sortWantSummaries
 import com.grayvines.roche.data.catalog.toDiaryEntryItem
 import com.grayvines.roche.data.local.CollectionGeneratorEntity
+import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.getAudioQueueEntryIds
@@ -32,6 +33,7 @@ import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.ranking.EpRankingEngine
 
 internal const val HOME_UNREAD_PREVIEW_LIMIT = 20
 internal const val HOME_IN_PROGRESS_LIMIT = 10
@@ -322,8 +324,7 @@ private suspend fun loadWantToReadPreviewFast(
         )
     if (recentRows.isEmpty()) return emptyList()
     val addedAtByEntryId = LinkedHashMap<String, String>(recentRows.size)
-    val entitiesById =
-        LinkedHashMap<String, com.grayvines.roche.data.local.EntryEntity>(recentRows.size)
+    val entitiesById = LinkedHashMap<String, EntryEntity>(recentRows.size)
     for (row in recentRows) {
         addedAtByEntryId[row.entry.id] = row.addedAt
         entitiesById[row.entry.id] = row.entry
@@ -345,25 +346,22 @@ private suspend fun loadWantToReadPreviewFast(
 
 private suspend fun appendTopRankedWantEntries(
     dao: RocheDao,
-    scores: Map<String, com.grayvines.roche.ranking.EpRankingEngine.Score>,
-    entitiesById: LinkedHashMap<String, com.grayvines.roche.data.local.EntryEntity>,
+    scores: Map<String, EpRankingEngine.Score>,
+    entitiesById: LinkedHashMap<String, EntryEntity>,
 ) {
-    val candidateIds =
+    val activeIds = dao.getActiveCollectionEntryIds(WANT_TO_READ_COLLECTION_ID).toHashSet()
+    if (activeIds.isEmpty()) return
+    val missingActive =
         scores.entries
+            .asSequence()
+            .filter { (id, _) -> id in activeIds && id !in entitiesById }
             .sortedWith(
-                compareByDescending<
-                        Map.Entry<String, com.grayvines.roche.ranking.EpRankingEngine.Score>
-                    > {
-                        it.value.mean
-                    }
+                compareByDescending<Map.Entry<String, EpRankingEngine.Score>> { it.value.mean }
                     .thenBy { it.key }
             )
             .take(HOME_WANT_TO_READ_PREVIEW_LIMIT)
             .map { it.key }
-            .filter { it !in entitiesById }
-    if (candidateIds.isEmpty()) return
-    val activeIds = dao.getActiveCollectionEntryIds(WANT_TO_READ_COLLECTION_ID).toHashSet()
-    val missingActive = candidateIds.filter { it in activeIds }
+            .toList()
     if (missingActive.isEmpty()) return
     for (entity in dao.getEntriesByIds(missingActive)) {
         if (entity.mergedIntoId == null) {

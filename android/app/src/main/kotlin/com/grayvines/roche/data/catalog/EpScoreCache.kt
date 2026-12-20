@@ -41,7 +41,7 @@ internal data class ScopeOrderingsSnapshot(
     }
 }
 
-private data class CachedScopeSnapshot(
+internal data class CachedScopeSnapshot(
     val stamp: EpScopeStamp?,
     val mergeKeys: List<Pair<String, String>>,
     val key: EpScoreKey,
@@ -64,6 +64,138 @@ internal data class ConsistentScopeRead(
     val comparisons: List<ComparisonEntity>,
 )
 
+internal class EpScopeCacheSlot {
+    var scope: CachedScopeSnapshot? = null
+        private set
+
+    private var entry: CachedEpEntry? = null
+    private var emptyStamp: EpScopeStamp? = null
+    private var emptyMergeKeys: List<Pair<String, String>> = emptyList()
+
+    val hasEntry: Boolean
+        get() = entry != null
+
+    fun peek(): CachedEpScores? = entry?.result
+
+    fun validEntryForStamp(stamp: EpScopeStamp): CachedEpScores? {
+        val curScope = scope ?: return null
+        val curEntry = entry ?: return null
+        return if (curScope.matchesStamp(stamp) && curEntry.key == curScope.key) {
+            curEntry.result
+        } else {
+            null
+        }
+    }
+
+    fun isEmptyForStamp(stamp: EpScopeStamp): Boolean = emptyStamp == stamp
+
+    fun peekForStamp(stamp: EpScopeStamp): CachedEpScores? =
+        validEntryForStamp(stamp) ?: if (isEmptyForStamp(stamp)) EMPTY_CACHED_EP_SCORES else null
+
+    fun hasWarmForStamp(stamp: EpScopeStamp): Boolean =
+        validEntryForStamp(stamp) != null || isEmptyForStamp(stamp)
+
+    fun validEntryForCompStamp(
+        stamp: EpScopeStamp,
+        mergeKeys: List<Pair<String, String>>,
+    ): CachedEpEntry? {
+        val curScope = scope ?: return null
+        val curEntry = entry ?: return null
+        val matched =
+            curScope.matchesCompStampAndMerges(stamp, mergeKeys) && curEntry.key == curScope.key
+        if (!matched) return null
+        if (isStampAtLeast(stamp, curScope.stamp)) {
+            scope = curScope.copy(stamp = stamp)
+        }
+        return curEntry
+    }
+
+    fun matchesAndAdvanceEmpty(
+        stamp: EpScopeStamp,
+        mergeKeys: List<Pair<String, String>>,
+    ): Boolean {
+        val curEmpty = emptyStamp ?: return false
+        val sameCompAndMerges =
+            curEmpty.comparisonsStamp == stamp.comparisonsStamp && emptyMergeKeys == mergeKeys
+        if (!sameCompAndMerges) return false
+        if (isStampAtLeast(stamp, curEmpty)) {
+            emptyStamp = stamp
+        }
+        return true
+    }
+
+    fun refreshWarmStamp(
+        stamp: EpScopeStamp,
+        mergeKeys: List<Pair<String, String>>,
+    ): Boolean =
+        validEntryForCompStamp(stamp, mergeKeys) != null || matchesAndAdvanceEmpty(stamp, mergeKeys)
+
+    fun updateScopeStamp(expected: CachedScopeSnapshot, stamp: EpScopeStamp) {
+        if (scope === expected && isStampAtLeast(stamp, expected.stamp)) {
+            scope = expected.copy(stamp = stamp)
+        }
+    }
+
+    fun commitScopeMonotonic(
+        stamp: EpScopeStamp?,
+        key: EpScoreKey,
+        snapshot: ScopeOrderingsSnapshot,
+    ) {
+        if (isStampAtLeast(stamp, currentStamp())) {
+            scope = CachedScopeSnapshot(stamp, key.merges, key, snapshot)
+            emptyStamp = null
+            emptyMergeKeys = emptyList()
+        }
+    }
+
+    fun clearIfMonotonic(stamp: EpScopeStamp?, mergeKeys: List<Pair<String, String>>) {
+        if (stamp == null || isStampAtLeast(stamp, currentStamp())) {
+            scope = null
+            entry = null
+            emptyStamp = stamp
+            emptyMergeKeys = if (stamp != null) mergeKeys else emptyList()
+        }
+    }
+
+    fun tryHitByKey(key: EpScoreKey, stamp: EpScopeStamp?): CachedEpScores? {
+        val cur = entry
+        return if (cur != null && cur.key == key) {
+            val curScope = scope
+            if (curScope != null && curScope.canAdvanceStamp(stamp, key)) {
+                scope = curScope.copy(stamp = stamp, mergeKeys = key.merges)
+            }
+            cur.result
+        } else {
+            null
+        }
+    }
+
+    fun commitResult(
+        key: EpScoreKey,
+        stamp: EpScopeStamp?,
+        snapshot: ScopeOrderingsSnapshot,
+        computed: CachedEpScores,
+    ): Pair<CachedEpScores, Boolean> {
+        val cur = entry
+        if (cur != null && cur.key == key) {
+            val curScope = scope
+            if (curScope != null && curScope.canAdvanceStamp(stamp, key)) {
+                scope = curScope.copy(stamp = stamp, mergeKeys = key.merges)
+            }
+            return cur.result to true
+        }
+        if (stamp == null || isStampAtLeast(stamp, currentStamp())) {
+            scope = CachedScopeSnapshot(stamp, key.merges, key, snapshot)
+            entry = CachedEpEntry(key, computed)
+            emptyStamp = null
+            emptyMergeKeys = emptyList()
+        }
+        return computed to false
+    }
+
+    private fun currentStamp(): EpScopeStamp? = scope?.stamp ?: emptyStamp
+}
+
 internal class EpScoreCache(
     maxCachedComponents: Int = MAX_CACHED_EP_COMPONENTS,
     writeLock: DbWriteLock? = null,
@@ -72,18 +204,11 @@ internal class EpScoreCache(
 ) {
     private val lock = Any()
     private val solver = EpComponentSolver(maxCachedComponents, writeLock, solveComponentFn)
-    private var cachedGlobalScope: CachedScopeSnapshot? = null
-    private var cachedGlobal: CachedEpEntry? = null
-    private val cachedLocalScopes =
-        object : LinkedHashMap<String, CachedScopeSnapshot>(INITIAL_SCOPE_MAP_CAP, 0.75f, true) {
+    private val globalSlot = EpScopeCacheSlot()
+    private val localSlots =
+        object : LinkedHashMap<String, EpScopeCacheSlot>(INITIAL_SCOPE_MAP_CAP, 0.75f, true) {
             override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<String, CachedScopeSnapshot>?
-            ): Boolean = size > MAX_CACHED_EP_SCOPES
-        }
-    private val cachedLocalByScope =
-        object : LinkedHashMap<String, CachedEpEntry>(INITIAL_SCOPE_MAP_CAP, 0.75f, true) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<String, CachedEpEntry>?
+                eldest: MutableMap.MutableEntry<String, EpScopeCacheSlot>?
             ): Boolean = size > MAX_CACHED_EP_SCOPES
         }
 
@@ -101,35 +226,24 @@ internal class EpScoreCache(
                     globalHits = globalHits,
                     localRecomputes = localRecomputes,
                     localHits = localHits,
-                    cachedScopeCount = cachedLocalByScope.size,
+                    cachedScopeCount = localSlots.values.count { it.hasEntry },
                     localRecomputesByScope = HashMap(localRecomputesByScope),
                     componentSolves = solver.componentSolves,
                 )
             }
 
-    fun peekCachedGlobal(): CachedEpScores? = synchronized(lock) { cachedGlobal?.result }
+    fun peekCachedGlobal(): CachedEpScores? = synchronized(lock) { globalSlot.peek() }
 
     fun peekCachedGlobalForStamp(stamp: EpScopeStamp): CachedEpScores? =
-        synchronized(lock) {
-            val scope = cachedGlobalScope
-            val entry = cachedGlobal
-            val hit = scope != null && entry != null && scope.matchesStamp(stamp)
-            if (hit && entry.key == scope.key) entry.result else null
-        }
+        synchronized(lock) { globalSlot.peekForStamp(stamp) }
 
     fun peekCachedLocal(scopeCollectionId: String): CachedEpScores? =
-        synchronized(lock) { cachedLocalByScope[scopeCollectionId]?.result }
+        synchronized(lock) { localSlots[scopeCollectionId]?.peek() }
 
     fun peekCachedLocalForStamp(
         scopeCollectionId: String,
         stamp: EpScopeStamp,
-    ): CachedEpScores? =
-        synchronized(lock) {
-            val scope = cachedLocalScopes[scopeCollectionId]
-            val entry = cachedLocalByScope[scopeCollectionId]
-            val hit = scope != null && entry != null && scope.matchesStamp(stamp)
-            if (hit && entry.key == scope.key) entry.result else null
-        }
+    ): CachedEpScores? = synchronized(lock) { localSlots[scopeCollectionId]?.peekForStamp(stamp) }
 
     /**
      * Pre-warms global EP scores outside any open Room transaction so cold launches solve on
@@ -138,10 +252,10 @@ internal class EpScoreCache(
      */
     suspend fun prewarmGlobalFromDao(dao: RocheDao): Boolean {
         val quickStamp = readScopeStamp(dao)
-        if (hasWarmGlobalForStamp(quickStamp)) return false
+        if (synchronized(lock) { globalSlot.hasWarmForStamp(quickStamp) }) return false
         val (txStamp, redirects) = readStampAndRedirects(dao)
         val mergeKeys = canonicalMergeKeys(redirects)
-        if (refreshWarmGlobalStamp(txStamp, mergeKeys)) return false
+        if (synchronized(lock) { globalSlot.refreshWarmStamp(txStamp, mergeKeys) }) return false
         val consistent = readGlobalConsistent(dao)
         resolveGlobalInternal(
             comparisons = consistent.comparisons,
@@ -156,10 +270,18 @@ internal class EpScoreCache(
 
     suspend fun prewarmLocalFromDao(dao: RocheDao, scopeCollectionId: String): Boolean {
         val quickStamp = readScopeStamp(dao)
-        if (hasWarmLocalForStamp(scopeCollectionId, quickStamp)) return false
+        val warm =
+            synchronized(lock) {
+                localSlots[scopeCollectionId]?.hasWarmForStamp(quickStamp) == true
+            }
+        if (warm) return false
         val (txStamp, redirects) = readStampAndRedirects(dao)
         val mergeKeys = canonicalMergeKeys(redirects)
-        if (refreshWarmLocalStamp(scopeCollectionId, txStamp, mergeKeys)) return false
+        val refreshed =
+            synchronized(lock) {
+                localSlots[scopeCollectionId]?.refreshWarmStamp(txStamp, mergeKeys) == true
+            }
+        if (refreshed) return false
         val consistent = readLocalConsistent(dao, scopeCollectionId)
         resolveLocalInternal(
             scopeCollectionId = scopeCollectionId,
@@ -183,7 +305,7 @@ internal class EpScoreCache(
         inTxRedirects: MergeRedirectIndex? = null,
     ): ScopeOrderingsSnapshot {
         val quickStamp = readScopeStamp(dao)
-        val existing = synchronized(lock) { cachedGlobalScope }
+        val existing = synchronized(lock) { globalSlot.scope }
         if (existing != null && existing.matchesStamp(quickStamp)) {
             return existing.snapshot
         }
@@ -191,7 +313,7 @@ internal class EpScoreCache(
             if (inTxRedirects != null) quickStamp to inTxRedirects else readStampAndRedirects(dao)
         val mergeKeys = canonicalMergeKeys(redirects)
         return if (existing != null && existing.matchesCompStampAndMerges(txStamp, mergeKeys)) {
-            updateGlobalScopeStamp(existing, txStamp)
+            synchronized(lock) { globalSlot.updateScopeStamp(existing, txStamp) }
             existing.snapshot
         } else {
             val consistent =
@@ -214,7 +336,7 @@ internal class EpScoreCache(
         inTxRedirects: MergeRedirectIndex? = null,
     ): ScopeOrderingsSnapshot {
         val quickStamp = readScopeStamp(dao)
-        val existing = synchronized(lock) { cachedLocalScopes[scopeCollectionId] }
+        val existing = synchronized(lock) { localSlots[scopeCollectionId]?.scope }
         if (existing != null && existing.matchesStamp(quickStamp)) {
             return existing.snapshot
         }
@@ -222,7 +344,9 @@ internal class EpScoreCache(
             if (inTxRedirects != null) quickStamp to inTxRedirects else readStampAndRedirects(dao)
         val mergeKeys = canonicalMergeKeys(redirects)
         return if (existing != null && existing.matchesCompStampAndMerges(txStamp, mergeKeys)) {
-            updateLocalScopeStamp(scopeCollectionId, existing, txStamp)
+            synchronized(lock) {
+                localSlots[scopeCollectionId]?.updateScopeStamp(existing, txStamp)
+            }
             existing.snapshot
         } else {
             val consistent =
@@ -321,18 +445,19 @@ internal class EpScoreCache(
     }
 
     fun evictUnusedScopes(activeScopeIds: Set<String>) {
-        synchronized(lock) {
-            cachedLocalByScope.keys.retainAll(activeScopeIds)
-            cachedLocalScopes.keys.retainAll(activeScopeIds)
-        }
+        synchronized(lock) { localSlots.keys.retainAll(activeScopeIds) }
     }
+
+    private fun getOrCreateLocalSlotLocked(scopeCollectionId: String): EpScopeCacheSlot =
+        localSlots.getOrPut(scopeCollectionId) { EpScopeCacheSlot() }
 
     private fun rebuildGlobalScope(
         existing: CachedScopeSnapshot?,
         consistent: ConsistentScopeRead,
     ): ScopeOrderingsSnapshot {
         if (consistent.comparisons.isEmpty()) {
-            clearGlobalIfMonotonic(consistent.stamp)
+            val mergeKeys = canonicalMergeKeys(consistent.redirects)
+            synchronized(lock) { globalSlot.clearIfMonotonic(consistent.stamp, mergeKeys) }
             return ScopeOrderingsSnapshot.EMPTY
         }
         val key = buildEpScoreKey(consistent.comparisons, consistent.redirects)
@@ -342,7 +467,7 @@ internal class EpScoreCache(
             } else {
                 buildScopeSnapshot(consistent.comparisons, consistent.redirects)
             }
-        commitGlobalScopeMonotonic(consistent.stamp, key, snapshot)
+        synchronized(lock) { globalSlot.commitScopeMonotonic(consistent.stamp, key, snapshot) }
         return snapshot
     }
 
@@ -352,7 +477,8 @@ internal class EpScoreCache(
         consistent: ConsistentScopeRead,
     ): ScopeOrderingsSnapshot {
         if (consistent.comparisons.isEmpty()) {
-            clearLocalIfMonotonic(scopeCollectionId, consistent.stamp)
+            val mergeKeys = canonicalMergeKeys(consistent.redirects)
+            clearLocalIfMonotonic(scopeCollectionId, consistent.stamp, mergeKeys)
             return ScopeOrderingsSnapshot.EMPTY
         }
         val key = buildEpScoreKey(consistent.comparisons, consistent.redirects)
@@ -362,137 +488,31 @@ internal class EpScoreCache(
             } else {
                 buildScopeSnapshot(consistent.comparisons, consistent.redirects)
             }
-        commitLocalScopeMonotonic(scopeCollectionId, consistent.stamp, key, snapshot)
+        synchronized(lock) {
+            getOrCreateLocalSlotLocked(scopeCollectionId)
+                .commitScopeMonotonic(consistent.stamp, key, snapshot)
+        }
         return snapshot
     }
 
-    private fun hasWarmGlobalForStamp(stamp: EpScopeStamp): Boolean =
-        synchronized(lock) {
-            val scope = cachedGlobalScope
-            val full = cachedGlobal
-            scope != null && full != null && scope.matchesStamp(stamp) && full.key == scope.key
-        }
-
-    private fun refreshWarmGlobalStamp(
-        stamp: EpScopeStamp,
-        mergeKeys: List<Pair<String, String>>,
-    ): Boolean =
-        synchronized(lock) {
-            val scope = cachedGlobalScope
-            val full = cachedGlobal
-            val matched =
-                scope != null && full != null && scope.matchesCompStampAndMerges(stamp, mergeKeys)
-            val ok = matched && full.key == scope.key
-            if (ok && isStampAtLeast(stamp, scope.stamp)) {
-                cachedGlobalScope = scope.copy(stamp = stamp)
-            }
-            ok
-        }
-
-    private fun hasWarmLocalForStamp(scopeCollectionId: String, stamp: EpScopeStamp): Boolean =
-        synchronized(lock) {
-            val scope = cachedLocalScopes[scopeCollectionId]
-            val full = cachedLocalByScope[scopeCollectionId]
-            scope != null && full != null && scope.matchesStamp(stamp) && full.key == scope.key
-        }
-
-    private fun refreshWarmLocalStamp(
-        scopeCollectionId: String,
-        stamp: EpScopeStamp,
-        mergeKeys: List<Pair<String, String>>,
-    ): Boolean =
-        synchronized(lock) {
-            val scope = cachedLocalScopes[scopeCollectionId]
-            val full = cachedLocalByScope[scopeCollectionId]
-            val matched =
-                scope != null && full != null && scope.matchesCompStampAndMerges(stamp, mergeKeys)
-            val ok = matched && full.key == scope.key
-            if (ok && isStampAtLeast(stamp, scope.stamp)) {
-                cachedLocalScopes[scopeCollectionId] = scope.copy(stamp = stamp)
-            }
-            ok
-        }
-
-    private fun updateGlobalScopeStamp(expected: CachedScopeSnapshot, stamp: EpScopeStamp) {
-        synchronized(lock) {
-            if (cachedGlobalScope === expected && isStampAtLeast(stamp, expected.stamp)) {
-                cachedGlobalScope = expected.copy(stamp = stamp)
-            }
-        }
-    }
-
-    private fun updateLocalScopeStamp(
-        scopeCollectionId: String,
-        expected: CachedScopeSnapshot,
-        stamp: EpScopeStamp,
-    ) {
-        synchronized(lock) {
-            if (
-                cachedLocalScopes[scopeCollectionId] === expected &&
-                    isStampAtLeast(stamp, expected.stamp)
-            ) {
-                cachedLocalScopes[scopeCollectionId] = expected.copy(stamp = stamp)
-            }
-        }
-    }
-
-    private fun commitGlobalScopeMonotonic(
-        stamp: EpScopeStamp?,
-        key: EpScoreKey,
-        snapshot: ScopeOrderingsSnapshot,
-    ) {
-        synchronized(lock) {
-            if (isStampAtLeast(stamp, cachedGlobalScope?.stamp)) {
-                cachedGlobalScope = CachedScopeSnapshot(stamp, key.merges, key, snapshot)
-            }
-        }
-    }
-
-    private fun commitLocalScopeMonotonic(
+    private fun clearLocalIfMonotonic(
         scopeCollectionId: String,
         stamp: EpScopeStamp?,
-        key: EpScoreKey,
-        snapshot: ScopeOrderingsSnapshot,
+        mergeKeys: List<Pair<String, String>>,
     ) {
         synchronized(lock) {
-            if (isStampAtLeast(stamp, cachedLocalScopes[scopeCollectionId]?.stamp)) {
-                cachedLocalScopes[scopeCollectionId] =
-                    CachedScopeSnapshot(stamp, key.merges, key, snapshot)
-            }
-        }
-    }
-
-    private fun clearGlobalIfMonotonic(stamp: EpScopeStamp?) {
-        synchronized(lock) {
-            if (stamp == null || isStampAtLeast(stamp, cachedGlobalScope?.stamp)) {
-                cachedGlobalScope = null
-                cachedGlobal = null
-            }
-        }
-    }
-
-    private fun clearLocalIfMonotonic(scopeCollectionId: String, stamp: EpScopeStamp?) {
-        synchronized(lock) {
-            if (
-                stamp == null || isStampAtLeast(stamp, cachedLocalScopes[scopeCollectionId]?.stamp)
-            ) {
-                cachedLocalScopes.remove(scopeCollectionId)
-                cachedLocalByScope.remove(scopeCollectionId)
+            if (stamp == null) {
+                localSlots.remove(scopeCollectionId)
+            } else {
+                getOrCreateLocalSlotLocked(scopeCollectionId).clearIfMonotonic(stamp, mergeKeys)
             }
         }
     }
 
     private fun tryHitGlobalByStamp(stamp: EpScopeStamp): CachedEpScores? =
         synchronized(lock) {
-            val scope = cachedGlobalScope
-            val entry = cachedGlobal
-            val hit = scope != null && entry != null && scope.matchesStamp(stamp)
-            if (hit && entry.key == scope.key) {
-                globalHits += 1
-                entry.result
-            } else {
-                null
-            }
+            globalSlot.validEntryForStamp(stamp)?.also { globalHits += 1 }
+                ?: if (globalSlot.isEmptyForStamp(stamp)) EMPTY_CACHED_EP_SCORES else null
         }
 
     private fun tryHitGlobalByComparisonsStamp(
@@ -500,19 +520,12 @@ internal class EpScoreCache(
         mergeKeys: List<Pair<String, String>>,
     ): CachedEpScores? =
         synchronized(lock) {
-            val scope = cachedGlobalScope
-            val entry = cachedGlobal
-            val matched =
-                scope != null && entry != null && scope.matchesCompStampAndMerges(stamp, mergeKeys)
-            if (matched && entry.key == scope.key) {
-                if (isStampAtLeast(stamp, scope.stamp)) {
-                    cachedGlobalScope = scope.copy(stamp = stamp)
+            globalSlot.validEntryForCompStamp(stamp, mergeKeys)?.result?.also { globalHits += 1 }
+                ?: if (globalSlot.matchesAndAdvanceEmpty(stamp, mergeKeys)) {
+                    EMPTY_CACHED_EP_SCORES
+                } else {
+                    null
                 }
-                globalHits += 1
-                entry.result
-            } else {
-                null
-            }
         }
 
     private fun tryHitLocalByStamp(
@@ -520,15 +533,9 @@ internal class EpScoreCache(
         stamp: EpScopeStamp,
     ): CachedEpScores? =
         synchronized(lock) {
-            val scope = cachedLocalScopes[scopeCollectionId]
-            val entry = cachedLocalByScope[scopeCollectionId]
-            val hit = scope != null && entry != null && scope.matchesStamp(stamp)
-            if (hit && entry.key == scope.key) {
-                localHits += 1
-                entry.result
-            } else {
-                null
-            }
+            val slot = localSlots[scopeCollectionId] ?: return null
+            slot.validEntryForStamp(stamp)?.also { localHits += 1 }
+                ?: if (slot.isEmptyForStamp(stamp)) EMPTY_CACHED_EP_SCORES else null
         }
 
     private fun tryHitLocalByComparisonsStamp(
@@ -537,19 +544,13 @@ internal class EpScoreCache(
         mergeKeys: List<Pair<String, String>>,
     ): CachedEpScores? =
         synchronized(lock) {
-            val scope = cachedLocalScopes[scopeCollectionId]
-            val entry = cachedLocalByScope[scopeCollectionId]
-            val matched =
-                scope != null && entry != null && scope.matchesCompStampAndMerges(stamp, mergeKeys)
-            if (matched && entry.key == scope.key) {
-                if (isStampAtLeast(stamp, scope.stamp)) {
-                    cachedLocalScopes[scopeCollectionId] = scope.copy(stamp = stamp)
+            val slot = localSlots[scopeCollectionId] ?: return null
+            slot.validEntryForCompStamp(stamp, mergeKeys)?.result?.also { localHits += 1 }
+                ?: if (slot.matchesAndAdvanceEmpty(stamp, mergeKeys)) {
+                    EMPTY_CACHED_EP_SCORES
+                } else {
+                    null
                 }
-                localHits += 1
-                entry.result
-            } else {
-                null
-            }
         }
 
     private fun tryHitGlobalByKey(
@@ -558,16 +559,8 @@ internal class EpScoreCache(
         countHit: Boolean,
     ): CachedEpScores? =
         synchronized(lock) {
-            val cur = cachedGlobal
-            if (cur != null && cur.key == key) {
+            globalSlot.tryHitByKey(key, stamp)?.also {
                 if (countHit) globalHits += 1
-                val curScope = cachedGlobalScope
-                if (curScope != null && curScope.canAdvanceStamp(stamp, key)) {
-                    cachedGlobalScope = curScope.copy(stamp = stamp, mergeKeys = key.merges)
-                }
-                cur.result
-            } else {
-                null
             }
         }
 
@@ -578,17 +571,8 @@ internal class EpScoreCache(
         countHit: Boolean = true,
     ): CachedEpScores? =
         synchronized(lock) {
-            val cur = cachedLocalByScope[scopeCollectionId]
-            if (cur != null && cur.key == key) {
+            localSlots[scopeCollectionId]?.tryHitByKey(key, stamp)?.also {
                 if (countHit) localHits += 1
-                val curScope = cachedLocalScopes[scopeCollectionId]
-                if (curScope != null && curScope.canAdvanceStamp(stamp, key)) {
-                    cachedLocalScopes[scopeCollectionId] =
-                        curScope.copy(stamp = stamp, mergeKeys = key.merges)
-                }
-                cur.result
-            } else {
-                null
             }
         }
 
@@ -601,7 +585,8 @@ internal class EpScoreCache(
         countHit: Boolean = true,
     ): CachedEpScores {
         if (comparisons.isEmpty()) {
-            clearGlobalIfMonotonic(stamp)
+            val mergeKeys = canonicalMergeKeys(redirects)
+            synchronized(lock) { globalSlot.clearIfMonotonic(stamp, mergeKeys) }
             return EMPTY_CACHED_EP_SCORES
         }
         val key = buildEpScoreKey(comparisons, redirects)
@@ -621,18 +606,13 @@ internal class EpScoreCache(
         countHit: Boolean,
     ): CachedEpScores =
         synchronized(lock) {
-            val cur = cachedGlobal
-            if (cur != null && cur.key == key) {
+            val (scores, wasHit) = globalSlot.commitResult(key, stamp, snapshot, computed)
+            if (wasHit) {
                 if (countHit) globalHits += 1
-                cur.result
             } else {
-                if (stamp == null || isStampAtLeast(stamp, cachedGlobalScope?.stamp)) {
-                    cachedGlobalScope = CachedScopeSnapshot(stamp, key.merges, key, snapshot)
-                    cachedGlobal = CachedEpEntry(key, computed)
-                }
                 globalRecomputes += 1
-                computed
             }
+            scores
         }
 
     private suspend fun resolveLocalInternal(
@@ -645,7 +625,7 @@ internal class EpScoreCache(
         countHit: Boolean = true,
     ): CachedEpScores {
         if (comparisons.isEmpty()) {
-            clearLocalIfMonotonic(scopeCollectionId, stamp)
+            clearLocalIfMonotonic(scopeCollectionId, stamp, canonicalMergeKeys(redirects))
             return EMPTY_CACHED_EP_SCORES
         }
         val key = buildEpScoreKey(comparisons, redirects)
@@ -666,22 +646,16 @@ internal class EpScoreCache(
         countHit: Boolean = true,
     ): CachedEpScores =
         synchronized(lock) {
-            val cur = cachedLocalByScope[scopeCollectionId]
-            if (cur != null && cur.key == key) {
+            val slot = getOrCreateLocalSlotLocked(scopeCollectionId)
+            val (scores, wasHit) = slot.commitResult(key, stamp, snapshot, computed)
+            if (wasHit) {
                 if (countHit) localHits += 1
-                cur.result
             } else {
-                val existingStamp = cachedLocalScopes[scopeCollectionId]?.stamp
-                if (stamp == null || isStampAtLeast(stamp, existingStamp)) {
-                    cachedLocalScopes[scopeCollectionId] =
-                        CachedScopeSnapshot(stamp, key.merges, key, snapshot)
-                    cachedLocalByScope[scopeCollectionId] = CachedEpEntry(key, computed)
-                }
                 localRecomputes += 1
                 localRecomputesByScope[scopeCollectionId] =
                     (localRecomputesByScope[scopeCollectionId] ?: 0) + 1
-                computed
             }
+            scores
         }
 }
 

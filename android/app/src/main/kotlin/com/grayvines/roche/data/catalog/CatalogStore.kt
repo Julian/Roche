@@ -44,6 +44,7 @@ import com.grayvines.roche.ranking.RankClusterCandidate
 import java.time.Instant
 import java.util.Locale
 import kotlin.random.Random
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -1557,6 +1558,9 @@ internal constructor(
         return resolved.snapshot
     }
 
+    internal fun hasWarmEpCache(): Boolean =
+        _epWarmupRevision.value > 0L || cachedGlobalTiers != null || cachedState != null
+
     internal fun peekCachedGlobalTiers(catalogStamp: CatalogStampRow): GlobalTierIndex? {
         val fromOverview = cachedState?.takeIf { it.stamp == catalogStamp }?.snapshot?.globalTiers
         return fromOverview
@@ -1590,9 +1594,31 @@ internal constructor(
             }
         val updated = globalWarmed || wantWarmed || tiersUpdated
         if (updated) {
-            _epWarmupRevision.value = _epWarmupRevision.value + 1L
+            _epWarmupRevision.update { it + 1L }
         }
         return updated
+    }
+
+    internal suspend fun refreshWarmEpIfStale(includeWtr: Boolean) {
+        if (!hasWarmEpCache()) return
+        val stamp = dao.getCatalogStamp()
+        val needsTiers = peekCachedGlobalTiers(stamp) == null
+        val needsWtr = includeWtr && peekCachedLocalEp(WANT_TO_READ_COLLECTION_ID, stamp) == null
+        if (!needsTiers && !needsWtr) return
+        val globalSolved = if (needsTiers) epScoreCache.prewarmGlobalFromDao(dao) else false
+        val wantSolved =
+            if (needsWtr) {
+                epScoreCache.prewarmLocalFromDao(dao, WANT_TO_READ_COLLECTION_ID)
+            } else {
+                false
+            }
+        val postStamp = dao.getCatalogStamp()
+        if (peekCachedGlobalTiers(postStamp) == null) {
+            resolveAndCacheGlobalTiers(postStamp)
+        }
+        if (globalSolved || wantSolved) {
+            _epWarmupRevision.update { it + 1L }
+        }
     }
 
     internal suspend fun loadGlobalTiersFast(): GlobalTierIndex {
@@ -1606,7 +1632,11 @@ internal constructor(
             dao.executeInReadTransaction {
                 dao.getCatalogStamp() to computeGlobalTiersFromScores(dao, resolved)
             }
-        if (txStamp.comparisonsStamp == initialStamp.comparisonsStamp) {
+        val stampsAligned =
+            txStamp.comparisonsStamp == initialStamp.comparisonsStamp &&
+                txStamp.entriesStamp == initialStamp.entriesStamp &&
+                txStamp.membersStamp == initialStamp.membersStamp
+        if (stampsAligned) {
             cachedGlobalTiers = CachedGlobalTiersState(txStamp.toGlobalTiersStamp(), tiers)
         }
         return tiers
@@ -1619,7 +1649,7 @@ internal constructor(
         val globalWarmed = epScoreCache.prewarmGlobalFromDao(dao)
         val wantWarmed = epScoreCache.prewarmLocalFromDao(dao, WANT_TO_READ_COLLECTION_ID)
         if (globalWarmed || wantWarmed) {
-            _epWarmupRevision.value = _epWarmupRevision.value + 1L
+            _epWarmupRevision.update { it + 1L }
         }
     }
 
@@ -1665,6 +1695,7 @@ internal data class CachedCatalogState(
 internal data class GlobalTiersStamp(
     val entriesStamp: Long,
     val logsStamp: Long,
+    val membersStamp: Long,
     val comparisonsStamp: Long,
 )
 
@@ -1677,6 +1708,7 @@ internal fun CatalogStampRow.toGlobalTiersStamp(): GlobalTiersStamp =
     GlobalTiersStamp(
         entriesStamp = entriesStamp,
         logsStamp = logsStamp,
+        membersStamp = membersStamp,
         comparisonsStamp = comparisonsStamp,
     )
 
