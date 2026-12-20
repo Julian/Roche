@@ -76,8 +76,10 @@ governor = { version = "0.10", default-features = false, features = ["std"] }
 hex = "0.4"
 mime_guess = { version = "2", default-features = false }
 moka = { version = "0.12", default-features = false, features = ["sync"] }
+percent-encoding = "2"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

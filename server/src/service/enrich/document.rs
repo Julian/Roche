@@ -435,24 +435,12 @@ async fn fetch_and_inspect_remote_pdf(
     if !is_valid_pdf_bytes(&bytes) {
         return false;
     }
-    let rel_path = format!("pdfs/{entry_id}.pdf");
-    let saved_path = match service.media_store.write_bytes(&rel_path, &bytes).await {
-        Ok(file_size) => {
-            if service
-                .db
-                .media()
-                .create(entry_id, MediaType::Pdf, &rel_path, Some(file_size), None)
-                .await
-                .is_ok()
-            {
-                service.media_store.validate_path_async(Path::new(&rel_path)).await.ok()
-            } else {
-                let _ = service.media_store.delete_file(&rel_path).await;
-                None
-            }
-        }
-        Err(_) => None,
-    };
+    let saved_path = service
+        .media_store
+        .store_pdf_with_db(&service.db, entry_id, &bytes, false)
+        .await
+        .ok()
+        .map(|(_, path)| path);
     let pdf_meta = discover_pdf_metadata_from_bytes(
         bytes,
         saved_path,

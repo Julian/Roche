@@ -605,7 +605,6 @@ mod tests {
         let mut cfg = config::Config::default();
         cfg.server.host = "127.0.0.1".to_string();
         cfg.server.port = occupied_port;
-        cfg.storage.data_dir = temp_dir.clone();
         cfg.storage.database_path = db_path.clone();
         cfg.media.download_dir = media_dir.join("downloads");
         cfg.storage.media_dir = media_dir;
@@ -703,7 +702,6 @@ mod tests {
         let mut cfg = config::Config::default();
         cfg.server.host = "127.0.0.1".to_string();
         cfg.server.port = occupied_port;
-        cfg.storage.data_dir = temp_dir.clone();
         cfg.storage.database_path = temp_dir.join("roche.db");
         cfg.storage.media_dir = media_dir;
         cfg.media.download_dir = downloads_dir;

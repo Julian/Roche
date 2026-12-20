@@ -194,7 +194,7 @@ impl<F: FeedFetcher> PollScheduler<F> {
                 .sync()
                 .upsert_peer_node(
                     SERVER_PEER_ID,
-                    "Roche Headless Peer",
+                    crate::db::SERVER_PEER_DEVICE_NAME,
                     NetworkTier::Wifi,
                     current_weight,
                     now,

@@ -9,6 +9,9 @@ use crate::{
     util::fs_perms::{create_private_tempfile_in, ensure_private_dir, normalize_lexical},
 };
 
+/// Prefix used for atomic temp files and staging directories inside `media_dir`.
+pub const MEDIA_TEMP_PREFIX: &str = ".tmp-";
+
 /// Manages media files on disk while strictly enforcing path containment within `media_dir`
 /// to prevent path traversal (`../`), symlink escapes, or arbitrary host file deletion.
 #[derive(Debug, Clone)]
@@ -141,7 +144,7 @@ impl MediaStore {
             let parent = verified_path.parent().ok_or_else(|| {
                 anyhow::anyhow!("Media path has no parent: {}", verified_path.display())
             })?;
-            let mut tmp = create_private_tempfile_in(parent, ".tmp-")?;
+            let mut tmp = create_private_tempfile_in(parent, MEDIA_TEMP_PREFIX)?;
             tmp.as_file_mut().write_all(&data)?;
             tmp.as_file_mut().flush()?;
             tmp.persist(&verified_path).map_err(|e| e.error)?;
@@ -152,8 +155,30 @@ impl MediaStore {
         Ok(len)
     }
 
-    pub async fn delete_file(&self, stored_path: &str) -> Result<()> {
-        self.remove(stored_path).await
+    /// Writes `pdf_bytes` to `pdfs/{entry_id}.pdf` and registers its `entry_media` row in `db`,
+    /// rolling back the written file if DB registration fails (unless `preserve_existing_on_rollback`
+    /// is `true` because an older file already existed at that path).
+    ///
+    /// Returns `(relative_path, validated_absolute_path)` on success.
+    pub async fn store_pdf_with_db(
+        &self,
+        db: &crate::db::Db,
+        entry_id: &str,
+        pdf_bytes: &[u8],
+        preserve_existing_on_rollback: bool,
+    ) -> Result<(String, PathBuf)> {
+        let rel_path = format!("pdfs/{entry_id}.pdf");
+        let file_size = self.write_bytes(&rel_path, pdf_bytes).await?;
+        if let Err(err) =
+            db.media().create(entry_id, MediaType::Pdf, &rel_path, Some(file_size), None).await
+        {
+            if !preserve_existing_on_rollback {
+                let _ = self.remove(&rel_path).await;
+            }
+            return Err(err.into());
+        }
+        let saved_path = self.validate_path_async(Path::new(&rel_path)).await?;
+        Ok((rel_path, saved_path))
     }
 
     /// Removes any `.tmp-*` temporary files older than `max_age` inside `base_dir`, `pdfs/`, and `thumbnails/`.
@@ -166,7 +191,10 @@ impl MediaStore {
                 continue;
             };
             removed += crate::util::fs_perms::cleanup_stale_temp_entries(
-                &safe_dir, ".tmp-", max_age, false,
+                &safe_dir,
+                MEDIA_TEMP_PREFIX,
+                max_age,
+                false,
             )
             .await;
         }
@@ -326,7 +354,7 @@ mod tests {
             assert!(!name.to_string_lossy().starts_with(".tmp-"));
         }
 
-        store.delete_file("pdfs/paper-1.pdf").await.unwrap();
+        store.remove("pdfs/paper-1.pdf").await.unwrap();
         assert!(!temp_dir.join("pdfs/paper-1.pdf").exists());
 
         // Stale .tmp-* file in pdfs/ is cleaned up by cleanup_stale_temp_files

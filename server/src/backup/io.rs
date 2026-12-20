@@ -175,12 +175,6 @@ pub(super) async fn path_exists_no_symlink(path: &Path) -> Result<bool> {
 }
 
 pub(super) async fn reject_if_symlink(path: &Path) -> Result<()> {
-    match tokio::fs::symlink_metadata(path).await {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            anyhow::bail!("Refusing to follow symlinked backup path: {}", path.display());
-        }
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("Failed to inspect path {}", path.display())),
-    }
+    let _ = path_exists_no_symlink(path).await?;
+    Ok(())
 }

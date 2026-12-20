@@ -2678,7 +2678,7 @@ async fn test_starred_batch_generator_rejected_and_collection_tombstone_enforced
         .unwrap();
     assert!(db.catalog().get_collection_summary(&tomb_id).await.is_err());
 
-    // #5: ItemRepo::delete_returning_outcome preserves readable content when in a manual list
+    // #5: ItemRepo::delete preserves readable content when in a manual list
     let list_col = db
         .catalog()
         .create_manual_collection(
@@ -2707,9 +2707,14 @@ async fn test_starred_batch_generator_rejected_and_collection_tombstone_enforced
         .await
         .unwrap();
     db.catalog().add_collection_entry(&list_col.id, &saved.id, None).await.unwrap();
-    let outcome = db.items().delete_returning_outcome(&saved.id).await.unwrap();
-    assert!(outcome.deleted);
-    assert!(!outcome.readable_content_removed);
+    assert!(db.items().delete(&saved.id).await.unwrap());
+    let preserved_html: Option<Option<String>> =
+        sqlx::query_scalar("SELECT content_html FROM entry_content WHERE entry_id = ?")
+            .bind(&saved.id)
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(preserved_html, Some(Some("<p>keep me</p>".to_owned())));
 
     // #12: count_rankable_members matches actual member count
     assert_eq!(db.catalog().count_rankable_members(&list_col.id, false).await.unwrap(), 1);

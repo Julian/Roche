@@ -4,11 +4,11 @@ use anyhow::{Context, Result};
 use futures_util::stream::{self, StreamExt as _};
 use roche_core::url_guard::is_tailscale_cgnat_ipv4;
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
 use url::Url;
 
 use crate::{
     config::{TailscaleConfig, is_valid_dns_label, is_valid_service_name, normalize_service_name},
+    content::{BoundedCommandError, BoundedCommandOutput, run_bounded_command_output},
     util::url_guard::bracket_ipv6_host,
 };
 
@@ -20,6 +20,8 @@ const SERVE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 const MAX_CONCURRENT_PROBES: usize = 16;
 const MAX_HEALTH_BYTES: usize = 16 * 1024;
+const MAX_TAILSCALE_STDOUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TAILSCALE_STDERR_BYTES: usize = 64 * 1024;
 const MACOS_APP_TAILSCALE_BIN: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -490,10 +492,9 @@ async fn configure_node_https(
         tailscale_bin,
         &["serve", "--bg", &https_arg, &target_arg],
         SERVE_TIMEOUT,
+        "`tailscale serve` for node HTTPS",
     )
-    .await
-    .context("Timed out running `tailscale serve` for node HTTPS")?
-    .context("Failed to spawn `tailscale serve` for node HTTPS")?;
+    .await?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -538,10 +539,9 @@ async fn advertise_service_with_target(
         &cfg.tailscale_bin,
         &["serve", "--bg", &service_arg, "--https=443", &target_arg],
         SERVE_TIMEOUT,
+        "`tailscale serve`",
     )
-    .await
-    .context("Timed out running `tailscale serve`")?
-    .context("Failed to spawn `tailscale serve`")?;
+    .await?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -661,13 +661,13 @@ async fn probe_single(client: &reqwest::Client, base_url: &str) -> Option<Discov
 }
 
 async fn run_tailscale_json(tailscale_bin: &Path, args: &[&str], label: &str) -> Result<String> {
-    let output = run_tailscale_cmd(tailscale_bin, args, STATUS_TIMEOUT)
-        .await
-        .with_context(|| format!("Timed out querying `{label}`"))?
-        .with_context(|| format!("Failed to execute `{label}`"))?;
+    let output = run_tailscale_cmd(tailscale_bin, args, STATUS_TIMEOUT, label).await?;
 
     if !output.status.success() {
         anyhow::bail!("{label} exited with {}", output.status);
+    }
+    if output.stdout_truncated {
+        anyhow::bail!("{label} output exceeded {MAX_TAILSCALE_STDOUT_BYTES} bytes");
     }
 
     String::from_utf8(output.stdout).with_context(|| format!("Invalid UTF-8 in {label} output"))
@@ -709,10 +709,22 @@ async fn run_tailscale_cmd(
     tailscale_bin: &Path,
     args: &[&str],
     timeout: Duration,
-) -> std::result::Result<std::io::Result<std::process::Output>, tokio::time::error::Elapsed> {
+    label: &str,
+) -> Result<BoundedCommandOutput> {
     let resolved = resolve_tailscale_bin(tailscale_bin);
-    tokio::time::timeout(timeout, Command::new(resolved).args(args).kill_on_drop(true).output())
-        .await
+    run_bounded_command_output(
+        resolved,
+        args,
+        MAX_TAILSCALE_STDOUT_BYTES,
+        MAX_TAILSCALE_STDERR_BYTES,
+        timeout,
+    )
+    .await
+    .map_err(|err| match err {
+        BoundedCommandError::TimedOut => anyhow::anyhow!("Timed out running {label}"),
+        BoundedCommandError::Spawn(e) => anyhow::anyhow!("Failed to spawn {label}: {e}"),
+        BoundedCommandError::Io(e) => anyhow::anyhow!("Failed to read output from {label}: {e}"),
+    })
 }
 
 fn append_node_candidates(candidates: &mut Vec<String>, node: &RawNode) {

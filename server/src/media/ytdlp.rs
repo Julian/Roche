@@ -1,19 +1,18 @@
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 
 use anyhow::Result;
 use serde::Deserialize;
-use tokio::process::Command;
 use url::Url;
 
 use crate::{
     config::MediaConfig,
+    content::{BoundedCommandError, run_bounded_command_output},
     db::{Media, MediaRepo},
     domain::MediaType,
-    media::MediaStore,
+    media::{MEDIA_TEMP_PREFIX, MediaStore},
     util::{
         fs_perms::{
             create_private_tempdir_async, ensure_private_dir, tighten_private_file_if_exists,
@@ -24,6 +23,8 @@ use crate::{
 
 const YTDLP_TIMEOUT: Duration = Duration::from_secs(600);
 const YTDLP_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_YTDLP_VERSION_STDOUT_BYTES: usize = 4 * 1024;
+const MAX_YTDLP_STDERR_BYTES: usize = 64 * 1024;
 #[cfg(test)]
 pub const DEFAULT_MAX_VIDEO_SIZE_MB: u64 = 500;
 
@@ -198,21 +199,22 @@ impl YtDlpWorker {
 
     /// Checks `yt-dlp --version` asynchronously without blocking Tokio runtime threads.
     pub async fn check_version(&self) -> Result<String> {
-        let mut cmd = Command::new(&self.config.ytdlp_path);
-        cmd.arg("--version")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let output = tokio::time::timeout(YTDLP_VERSION_TIMEOUT, cmd.output())
-            .await
-            .map_err(|_| anyhow::anyhow!("yt-dlp --version timed out"))?
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "Failed to spawn yt-dlp at '{}': {e}",
-                    self.config.ytdlp_path.display()
-                )
-            })?;
+        let output = run_bounded_command_output(
+            &self.config.ytdlp_path,
+            ["--version"],
+            MAX_YTDLP_VERSION_STDOUT_BYTES,
+            MAX_YTDLP_STDERR_BYTES,
+            YTDLP_VERSION_TIMEOUT,
+        )
+        .await
+        .map_err(|err| match err {
+            BoundedCommandError::TimedOut => anyhow::anyhow!("yt-dlp --version timed out"),
+            BoundedCommandError::Spawn(e) => anyhow::anyhow!(
+                "Failed to spawn yt-dlp at '{}': {e}",
+                self.config.ytdlp_path.display()
+            ),
+            BoundedCommandError::Io(e) => anyhow::anyhow!("Failed reading yt-dlp --version: {e}"),
+        })?;
         if !output.status.success() {
             anyhow::bail!("yt-dlp --version exited with {}", output.status);
         }
@@ -232,8 +234,11 @@ impl YtDlpWorker {
 
         ensure_private_dir(self.media_store.base_dir()).await?;
         ensure_private_dir(&base_downloads).await?;
-        let staging_dir =
-            create_private_tempdir_async(Some(base_downloads), format!(".tmp-{item_id}-")).await?;
+        let staging_dir = create_private_tempdir_async(
+            Some(base_downloads),
+            format!("{MEDIA_TEMP_PREFIX}{item_id}-"),
+        )
+        .await?;
         let verified_staging_dir = self.media_store.validate_path_async(staging_dir.path()).await?;
         let args = Self::build_args_with_limit(
             item_id,
@@ -265,22 +270,24 @@ impl YtDlpWorker {
         item_dir: &Path,
         args: &[String],
     ) -> Result<(Vec<Media>, VideoMetadata)> {
-        let mut cmd = Command::new(&self.config.ytdlp_path);
-        cmd.args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        let output = tokio::time::timeout(YTDLP_TIMEOUT, cmd.output())
-            .await
-            .map_err(|_| anyhow::anyhow!("yt-dlp timed out after {}s", YTDLP_TIMEOUT.as_secs()))?
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "Failed to spawn yt-dlp at '{}': {e}",
-                    self.config.ytdlp_path.display()
-                )
-            })?;
+        let output = run_bounded_command_output(
+            &self.config.ytdlp_path,
+            args,
+            0,
+            MAX_YTDLP_STDERR_BYTES,
+            YTDLP_TIMEOUT,
+        )
+        .await
+        .map_err(|err| match err {
+            BoundedCommandError::TimedOut => {
+                anyhow::anyhow!("yt-dlp timed out after {}s", YTDLP_TIMEOUT.as_secs())
+            }
+            BoundedCommandError::Spawn(e) => anyhow::anyhow!(
+                "Failed to spawn yt-dlp at '{}': {e}",
+                self.config.ytdlp_path.display()
+            ),
+            BoundedCommandError::Io(e) => anyhow::anyhow!("Failed reading yt-dlp output: {e}"),
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

@@ -22,13 +22,6 @@ use super::{
 use super::{NewItem, TagNames};
 use crate::db::DbResult as Result;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ItemDeleteOutcome {
-    pub deleted: bool,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub readable_content_removed: bool,
-}
-
 #[derive(sqlx::FromRow)]
 #[allow(clippy::struct_excessive_bools)]
 struct ExistingItemStateRow {
@@ -1085,9 +1078,9 @@ impl ItemRepo<'_> {
         now: DateTime<Utc>,
         sync_tomb: Option<(&str, DateTime<Utc>)>,
         has_newer_up_next: bool,
-    ) -> std::result::Result<ItemDeleteOutcome, sqlx::Error> {
+    ) -> std::result::Result<bool, sqlx::Error> {
         if !entries_core::touch_entry_sync_seq_in_tx(tx.conn(), item_id, now).await? {
-            return Ok(ItemDeleteOutcome { deleted: false, readable_content_removed: false });
+            return Ok(false);
         }
         let sync_hlc = sync_tomb.map(|(h, _)| h);
         let (state_hlc, interaction_ts) = if let Some((tomb_hlc, deleted_at)) = sync_tomb {
@@ -1146,19 +1139,19 @@ impl ItemRepo<'_> {
             sync_hlc,
         )
         .await?;
-        Ok(ItemDeleteOutcome { deleted: true, readable_content_removed: !keep_readable_content })
+        Ok(true)
     }
 
     /// Removes an item from Inbox (or deletes a saved item) while preserving its `entries` record
     /// when catalog history (consumption log, comparisons, lists/want queues, or active generator)
     /// or a newer `Up Next` queue membership references it.
-    async fn delete_inbox_item_preserving_history_outcome_with_hlc_in_tx(
+    pub(crate) async fn delete_inbox_item_preserving_history_at_hlc_in_tx(
         tx: &mut WriteTx<'_>,
         item_id: &str,
         detach_want_queues: bool,
         now: DateTime<Utc>,
         sync_tombstone: Option<(&str, DateTime<Utc>)>,
-    ) -> std::result::Result<ItemDeleteOutcome, sqlx::Error> {
+    ) -> std::result::Result<bool, sqlx::Error> {
         let sync_tomb = sync_tombstone.and_then(|(raw_hlc, deleted_at)| {
             let clean = raw_hlc.trim();
             (!clean.is_empty()).then_some((clean, deleted_at))
@@ -1168,7 +1161,7 @@ impl ItemRepo<'_> {
         if let Some((tomb_hlc, _)) = sync_tomb
             && Self::should_skip_synced_delete_in_tx(tx.conn(), item_id, tomb_hlc).await?
         {
-            return Ok(ItemDeleteOutcome { deleted: false, readable_content_removed: false });
+            return Ok(false);
         }
 
         if detach_want_queues {
@@ -1199,26 +1192,7 @@ impl ItemRepo<'_> {
             .bind(item_id)
             .execute(tx.conn())
             .await?;
-        let deleted = res.rows_affected() > 0;
-        Ok(ItemDeleteOutcome { deleted, readable_content_removed: deleted })
-    }
-
-    pub(crate) async fn delete_inbox_item_preserving_history_at_hlc_in_tx(
-        tx: &mut WriteTx<'_>,
-        item_id: &str,
-        detach_want_queues: bool,
-        now: DateTime<Utc>,
-        sync_tombstone: Option<(&str, DateTime<Utc>)>,
-    ) -> std::result::Result<bool, sqlx::Error> {
-        Ok(Self::delete_inbox_item_preserving_history_outcome_with_hlc_in_tx(
-            tx,
-            item_id,
-            detach_want_queues,
-            now,
-            sync_tombstone,
-        )
-        .await?
-        .deleted)
+        Ok(res.rows_affected() > 0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1677,10 +1651,6 @@ impl ItemRepo<'_> {
     }
 
     pub async fn delete(&self, id: &str) -> Result<bool> {
-        Ok(self.delete_returning_outcome(id).await?.deleted)
-    }
-
-    pub(crate) async fn delete_returning_outcome(&self, id: &str) -> Result<ItemDeleteOutcome> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
@@ -1701,16 +1671,15 @@ impl ItemRepo<'_> {
         let existing_keys: Option<(Option<String>, Option<String>)> =
             key_qb.build_query_as().fetch_optional(tx.conn()).await?;
         let Some((item_url_opt, feed_url)) = existing_keys else {
-            return Ok(ItemDeleteOutcome { deleted: false, readable_content_removed: false });
+            return Ok(false);
         };
         let item_url = item_url_opt.unwrap_or_default();
 
-        let outcome = Self::delete_inbox_item_preserving_history_outcome_with_hlc_in_tx(
-            &mut tx, id, true, now, None,
-        )
-        .await?;
-        if !outcome.deleted {
-            return Ok(outcome);
+        let deleted =
+            Self::delete_inbox_item_preserving_history_at_hlc_in_tx(&mut tx, id, true, now, None)
+                .await?;
+        if !deleted {
+            return Ok(false);
         }
         if !item_url.is_empty() {
             SyncRepo::record_tombstone(
@@ -1722,6 +1691,6 @@ impl ItemRepo<'_> {
             .await?;
         }
         tx.commit().await?;
-        Ok(outcome)
+        Ok(true)
     }
 }

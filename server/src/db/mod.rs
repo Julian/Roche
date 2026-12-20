@@ -6,8 +6,6 @@ use sqlx::sqlite::{
 };
 
 mod audio_queue;
-// Untouched peer-sync scope (`db/auth.rs`, `db/sync/**`) contains helper methods used only in tests.
-#[cfg_attr(not(test), allow(dead_code))]
 mod auth;
 mod boards;
 mod catalog;
@@ -18,7 +16,6 @@ mod items;
 mod maintenance;
 mod media;
 pub mod query_util;
-#[allow(dead_code, unused_imports)]
 mod sync;
 mod tags;
 #[cfg(test)]
@@ -84,8 +81,9 @@ pub use sync::{
 };
 pub use sync::{
     PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,
-    SyncBoardItemRecord, SyncBoardRecord, SyncCollectionMembershipsSnapshot, SyncEntryRecord,
-    SyncFeedSource, SyncMembershipRepairRequest, SyncMembershipRepairResponse, SyncRepo,
+    SERVER_PEER_DEVICE_NAME, SyncBoardItemRecord, SyncBoardRecord,
+    SyncCollectionMembershipsSnapshot, SyncEntryRecord, SyncFeedSource,
+    SyncMembershipRepairRequest, SyncMembershipRepairResponse, SyncRepo,
 };
 pub use tags::{Tag, TagRepo};
 pub use tv_devices::{TvDeviceRepo, TvDeviceRow, TvDeviceSummary};

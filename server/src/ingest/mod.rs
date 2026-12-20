@@ -1,13 +1,9 @@
 mod boards;
 mod favicon;
 
-use std::{
-    collections::HashMap,
-    future::Future,
-    pin::Pin,
-    sync::{Arc, Mutex, Weak},
-    time::Duration,
-};
+#[cfg(test)]
+use std::{collections::HashMap, sync::Mutex};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 #[cfg(test)]
 pub use boards::HackerNewsAdapter;
@@ -40,10 +36,11 @@ use crate::{
         is_valid_pdf_bytes, resolve_pdf_url, retry_with_delays,
     },
     db::{Db, DbError, Feed, FeedRepo, PollBatch, PollItemCandidate},
-    domain::{ContentType, FeedType, MediaType},
+    domain::{ContentType, FeedType},
     feeds::{ParsedFeedBatch, is_placeholder_feed_title, parse_feed_xml},
     media::{MediaStore, ytdlp::DynVideoDownloader},
     util::{
+        keyed_locks::{KeyedAsyncLocks, KeyedLockGuard},
         media_urls::{
             canonical_youtube_watch_url, extract_youtube_video_id, youtube_thumbnail_url,
         },
@@ -116,13 +113,6 @@ pub struct FeedFetchValidators<'a> {
     pub last_modified: Option<&'a str>,
 }
 
-/// Outcome of a conditional feed fetch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConditionalFeedFetch {
-    NotModified,
-    Modified { body: String, etag: Option<String>, last_modified: Option<String> },
-}
-
 pub trait FeedFetcher: Send + Sync + 'static {
     fn fetch_feed(&self, url: &Url) -> impl Future<Output = Result<String>> + Send;
 
@@ -146,11 +136,11 @@ pub trait FeedFetcher: Send + Sync + 'static {
         &self,
         url: &Url,
         _validators: FeedFetchValidators<'_>,
-    ) -> impl Future<Output = Result<ConditionalFeedFetch>> + Send {
+    ) -> impl Future<Output = Result<ConditionalTextResponse>> + Send {
         let fut = self.fetch_feed(url);
         async move {
-            let body = fut.await?;
-            Ok(ConditionalFeedFetch::Modified { body, etag: None, last_modified: None })
+            let text = fut.await?;
+            Ok(ConditionalTextResponse::Modified { text, etag: None, last_modified: None })
         }
     }
 
@@ -182,7 +172,7 @@ mod boxed_fetcher {
     use anyhow::Result;
     use url::Url;
 
-    use super::{ConditionalFeedFetch, FeedFetchValidators, FeedFetcher};
+    use super::{ConditionalTextResponse, FeedFetchValidators, FeedFetcher};
 
     type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -207,7 +197,7 @@ mod boxed_fetcher {
             &self,
             url: &'a Url,
             validators: FeedFetchValidators<'a>
-        ) -> Result<ConditionalFeedFetch>;
+        ) -> Result<ConditionalTextResponse>;
         fn fetch_html<'a>(&self, url: &'a Url) -> Result<Option<String>>;
         fn fetch_pdf<'a>(&self, url: &'a Url) -> Result<Option<Vec<u8>>>;
         fn post_json<'a>(&self, url: &'a Url, json_body: &'a str) -> Result<Option<String>>;
@@ -290,7 +280,7 @@ impl FeedFetcher for DynFeedFetcher {
         &self,
         url: &Url,
         validators: FeedFetchValidators<'_>,
-    ) -> Result<ConditionalFeedFetch> {
+    ) -> Result<ConditionalTextResponse> {
         dispatch_dyn_fetcher!(self, fetch_feed_conditional(url, validators))
     }
 
@@ -368,7 +358,7 @@ impl FeedFetcher for OfflineFeedFetcher {
         &self,
         url: &Url,
         _validators: FeedFetchValidators<'_>,
-    ) -> impl Future<Output = Result<ConditionalFeedFetch>> {
+    ) -> impl Future<Output = Result<ConditionalTextResponse>> {
         std::future::ready(Err(Self::reject(url)))
     }
 
@@ -419,8 +409,8 @@ impl FeedFetcher for HttpFeedFetcher {
         &self,
         url: &Url,
         validators: FeedFetchValidators<'_>,
-    ) -> Result<ConditionalFeedFetch> {
-        let resp = Self::fetch_with_retry(|| {
+    ) -> Result<ConditionalTextResponse> {
+        Ok(Self::fetch_with_retry(|| {
             self.client.fetch_text_conditional(
                 url,
                 MAX_FEED_BYTES,
@@ -428,13 +418,7 @@ impl FeedFetcher for HttpFeedFetcher {
                 validators.last_modified,
             )
         })
-        .await?;
-        match resp {
-            ConditionalTextResponse::NotModified => Ok(ConditionalFeedFetch::NotModified),
-            ConditionalTextResponse::Modified { text, etag, last_modified } => {
-                Ok(ConditionalFeedFetch::Modified { body: text, etag, last_modified })
-            }
-        }
+        .await?)
     }
 
     async fn fetch_html(&self, url: &Url) -> Result<Option<String>> {
@@ -534,80 +518,13 @@ impl FeedConditionalCache {
     }
 }
 
-#[derive(Debug)]
-pub struct FeedPollGuard {
-    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
-    locks: Arc<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>>,
-    feed_id: String,
-}
+/// Per-feed exclusive poll guard that evicts its lock entry when dropped with no remaining waiters.
+pub type FeedPollGuard = KeyedLockGuard<String, ()>;
 
-impl Drop for FeedPollGuard {
-    fn drop(&mut self) {
-        // Drop the OwnedMutexGuard first so the Arc strong count decrements before cleanup.
-        drop(self.guard.take());
-        if let Ok(mut map) = self.locks.lock()
-            && map.get(&self.feed_id).is_some_and(|w| w.strong_count() == 0)
-        {
-            map.remove(&self.feed_id);
-        }
-    }
-}
-
-/// Weak-backed per-feed poll lock registry shared across `PollScheduler` and `RocheService`
+/// Auto-evicting per-feed poll lock registry shared across `PollScheduler` and `RocheService`
 /// so scheduled background polls, Refresh All batches, and single-feed manual refreshes
 /// never fetch the same feed concurrently.
-#[derive(Debug, Clone, Default)]
-pub struct FeedPollLocks {
-    locks: Arc<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>>,
-}
-
-impl FeedPollLocks {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn lock_for(&self, feed_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut map = self.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = map.get(feed_id).and_then(Weak::upgrade) {
-            return existing;
-        }
-        if map.len() >= 64 {
-            map.retain(|_, weak| weak.strong_count() > 0);
-        }
-        let mutex = Arc::new(tokio::sync::Mutex::new(()));
-        map.insert(feed_id.to_owned(), Arc::downgrade(&mutex));
-        mutex
-    }
-
-    /// Non-blocking attempt to acquire exclusive poll ownership for `feed_id`.
-    /// Returns `None` if another poll for `feed_id` is already in flight.
-    #[must_use]
-    pub fn try_acquire(&self, feed_id: &str) -> Option<FeedPollGuard> {
-        let mutex = self.lock_for(feed_id);
-        mutex.try_lock_owned().ok().map(|guard| FeedPollGuard {
-            guard: Some(guard),
-            locks: Arc::clone(&self.locks),
-            feed_id: feed_id.to_owned(),
-        })
-    }
-
-    /// Waits for any in-flight poll of `feed_id` to complete, then acquires exclusive ownership.
-    pub async fn acquire(&self, feed_id: &str) -> FeedPollGuard {
-        let mutex = self.lock_for(feed_id);
-        let guard = mutex.lock_owned().await;
-        FeedPollGuard {
-            guard: Some(guard),
-            locks: Arc::clone(&self.locks),
-            feed_id: feed_id.to_owned(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn tracked_len(&self) -> usize {
-        self.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
-    }
-}
+pub type FeedPollLocks = KeyedAsyncLocks<String, ()>;
 
 pub struct MediaIngestContext<'a, F> {
     pub db: &'a Db,
@@ -996,66 +913,44 @@ impl FeedIngester {
         };
         match fetched {
             Ok(Some(bytes)) if is_valid_pdf_bytes(&bytes) => {
-                let rel_path = format!("pdfs/{item_id}.pdf");
-                match ctx.media_store.write_bytes(&rel_path, &bytes).await {
-                    Ok(file_size) => {
-                        if let Err(e) = ctx
-                            .db
-                            .media()
-                            .create(item_id, MediaType::Pdf, &rel_path, Some(file_size), None)
-                            .await
-                        {
-                            let _ = ctx.media_store.delete_file(&rel_path).await;
-                            tracing::warn!(
-                                item_id = %item_id,
-                                error = %e,
-                                "Failed to record PDF media row"
-                            );
-                        } else {
-                            let saved_path = ctx
-                                .media_store
-                                .validate_path_async(std::path::Path::new(&rel_path))
-                                .await
-                                .ok();
-                            let adapter = FetcherAsText {
-                                fetcher: ctx.fetcher,
-                                timeout: Duration::from_secs(8),
-                            };
-                            let meta = discover_pdf_metadata_from_bytes(
-                                bytes.clone(),
-                                saved_path.clone(),
-                                Some(url.as_str().to_owned()),
-                                Some(&adapter),
-                            )
-                            .await;
-                            let reflow_html = resolve_paper_reader_html(
-                                meta.arxiv_id.as_deref(),
-                                saved_path.as_deref(),
-                                Some(bytes),
-                                meta.title.as_deref(),
-                                Some(&adapter),
-                            )
-                            .await;
-                            if !meta.is_empty() || reflow_html.is_some() {
-                                let _ = ctx
-                                    .db
-                                    .items()
-                                    .apply_document_enrichment(
-                                        item_id,
-                                        &meta,
-                                        None,
-                                        reflow_html.as_deref(),
-                                        false,
-                                    )
-                                    .await;
-                            }
+                match ctx.media_store.store_pdf_with_db(ctx.db, item_id, &bytes, false).await {
+                    Ok((_rel_path, saved_path)) => {
+                        let adapter =
+                            FetcherAsText { fetcher: ctx.fetcher, timeout: Duration::from_secs(8) };
+                        let meta = discover_pdf_metadata_from_bytes(
+                            bytes.clone(),
+                            Some(saved_path.clone()),
+                            Some(url.as_str().to_owned()),
+                            Some(&adapter),
+                        )
+                        .await;
+                        let reflow_html = resolve_paper_reader_html(
+                            meta.arxiv_id.as_deref(),
+                            Some(saved_path.as_path()),
+                            Some(bytes),
+                            meta.title.as_deref(),
+                            Some(&adapter),
+                        )
+                        .await;
+                        if !meta.is_empty() || reflow_html.is_some() {
+                            let _ = ctx
+                                .db
+                                .items()
+                                .apply_document_enrichment(
+                                    item_id,
+                                    &meta,
+                                    None,
+                                    reflow_html.as_deref(),
+                                    false,
+                                )
+                                .await;
                         }
                     }
                     Err(e) => {
                         tracing::warn!(
                             item_id = %item_id,
                             error = %e,
-                            "Failed to write PDF file to media_dir"
+                            "Failed to store or record PDF media"
                         );
                     }
                 }
@@ -1243,7 +1138,7 @@ impl FeedIngester {
         fetcher: &F,
         cached: Option<&CachedFeedPoll>,
         use_conditional_headers: bool,
-    ) -> std::result::Result<ConditionalFeedFetch, PollError> {
+    ) -> std::result::Result<ConditionalTextResponse, PollError> {
         if let Some(prev) = cached {
             fetcher
                 .fetch_feed_conditional(
@@ -1260,15 +1155,15 @@ impl FeedIngester {
                 .fetch_feed_conditional(&feed.url, FeedFetchValidators::default())
                 .await
                 .map_err(PollError::Upstream)?;
-            if matches!(res, ConditionalFeedFetch::NotModified) {
+            if matches!(res, ConditionalTextResponse::NotModified) {
                 return Err(PollError::Upstream(anyhow::anyhow!(
                     "Upstream server returned HTTP 304 Not Modified to an unconditional request"
                 )));
             }
             Ok(res)
         } else {
-            let body = fetcher.fetch_feed(&feed.url).await.map_err(PollError::Upstream)?;
-            Ok(ConditionalFeedFetch::Modified { body, etag: None, last_modified: None })
+            let text = fetcher.fetch_feed(&feed.url).await.map_err(PollError::Upstream)?;
+            Ok(ConditionalTextResponse::Modified { text, etag: None, last_modified: None })
         }
     }
 
@@ -1289,7 +1184,7 @@ impl FeedIngester {
         )
         .await?
         {
-            ConditionalFeedFetch::NotModified => {
+            ConditionalTextResponse::NotModified => {
                 let Some(prev) = cached else {
                     return Err(PollError::Upstream(anyhow::anyhow!(
                         "Upstream server returned HTTP 304 Not Modified to an unconditional request"
@@ -1312,8 +1207,8 @@ impl FeedIngester {
                     fetch_full_content: feed.feed_type == FeedType::Rss && feed.fetch_full_content,
                 });
             }
-            ConditionalFeedFetch::Modified { body, etag, last_modified } => {
-                (body, etag, last_modified)
+            ConditionalTextResponse::Modified { text, etag, last_modified } => {
+                (text, etag, last_modified)
             }
         };
 
@@ -2064,16 +1959,16 @@ mod tests {
                 &self,
                 _url: &Url,
                 validators: FeedFetchValidators<'_>,
-            ) -> impl Future<Output = Result<ConditionalFeedFetch>> + Send {
+            ) -> impl Future<Output = Result<ConditionalTextResponse>> + Send {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 if self.send_304.load(Ordering::SeqCst)
                     && validators.etag == Some(self.etag.as_str())
                 {
                     self.not_modified_hits.fetch_add(1, Ordering::SeqCst);
-                    return std::future::ready(Ok(ConditionalFeedFetch::NotModified));
+                    return std::future::ready(Ok(ConditionalTextResponse::NotModified));
                 }
-                std::future::ready(Ok(ConditionalFeedFetch::Modified {
-                    body: self.xml.clone(),
+                std::future::ready(Ok(ConditionalTextResponse::Modified {
+                    text: self.xml.clone(),
                     etag: Some(self.etag.clone()),
                     last_modified: Some("Mon, 23 Nov 2026 12:00:00 GMT".to_owned()),
                 }))
@@ -2178,8 +2073,8 @@ mod tests {
                 &self,
                 _url: &Url,
                 _validators: FeedFetchValidators<'_>,
-            ) -> impl Future<Output = Result<ConditionalFeedFetch>> + Send {
-                std::future::ready(Ok(ConditionalFeedFetch::NotModified))
+            ) -> impl Future<Output = Result<ConditionalTextResponse>> + Send {
+                std::future::ready(Ok(ConditionalTextResponse::NotModified))
             }
         }
         let fresh_cache = FeedConditionalCache::new();
@@ -2841,16 +2736,16 @@ Second paragraph with a &lt; b.</summary>
                 &self,
                 url: &Url,
                 validators: FeedFetchValidators<'_>,
-            ) -> impl Future<Output = Result<ConditionalFeedFetch>> + Send {
+            ) -> impl Future<Output = Result<ConditionalTextResponse>> + Send {
                 if self.send_304.load(Ordering::SeqCst) && validators.etag.is_some() {
-                    return std::future::ready(Ok(ConditionalFeedFetch::NotModified));
+                    return std::future::ready(Ok(ConditionalTextResponse::NotModified));
                 }
                 let res = self
                     .feeds
                     .get(url.as_str())
                     .cloned()
-                    .map(|body| ConditionalFeedFetch::Modified {
-                        body,
+                    .map(|text| ConditionalTextResponse::Modified {
+                        text,
                         etag: Some("\"etag-1\"".to_owned()),
                         last_modified: None,
                     })

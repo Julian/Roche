@@ -10,6 +10,7 @@ pub use http::{
     ConditionalTextResponse, HttpFetchError, SafeHttpClient, TextFetchError, TextFetcher,
 };
 pub use pdf_reflow::extract_reflowed_pdf_html;
+pub use process::{BoundedCommandError, BoundedCommandOutput, run_bounded_command_output};
 pub use reader_html::{
     estimate_html_reading_minutes, render_summary_paragraphs_html, sanitize_and_harden_reader_html,
 };
