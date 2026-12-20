@@ -1458,7 +1458,7 @@ impl SyncRepo<'_> {
                 if now > local.updated_at {
                     now
                 } else {
-                    local.updated_at + SignedDuration::from_millis(1)
+                    local.updated_at.saturating_add(SignedDuration::from_millis(1))
                 }
             });
             sqlx::query("UPDATE collection_generators SET updated_at = ? WHERE collection_id = ?")

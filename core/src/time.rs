@@ -261,17 +261,37 @@ impl UtcDateTime {
         self.0.checked_sub(dur).ok().map(Self)
     }
 
+    /// Adds a [`SignedDuration`], saturating at [`Self::MAX`] or [`Self::MIN`] on overflow.
+    #[must_use]
+    pub fn saturating_add(self, dur: SignedDuration) -> Self {
+        self.checked_add(dur)
+            .unwrap_or_else(|| if dur < SignedDuration::ZERO { Self::MIN } else { Self::MAX })
+    }
+
+    /// Subtracts a [`SignedDuration`], saturating at [`Self::MIN`] or [`Self::MAX`] on overflow.
+    #[must_use]
+    pub fn saturating_sub(self, dur: SignedDuration) -> Self {
+        self.checked_sub(dur)
+            .unwrap_or_else(|| if dur < SignedDuration::ZERO { Self::MAX } else { Self::MIN })
+    }
+
     /// Returns the signed duration from `earlier` to `self` (`self - earlier`).
     #[must_use]
     pub fn duration_since(self, earlier: Self) -> SignedDuration {
         self.0.duration_since(earlier.0)
     }
 
-    /// Parses an RFC 3339 timestamp (with `Z` or numeric offset in `-23:59..=+23:59`) into UTC.
+    /// Parses an RFC 3339 timestamp (with `Z` or whole-minute numeric offset in `-23:59..=+23:59`
+    /// and no RFC 9557 `[...]` time zone annotations) into UTC.
     pub fn parse_rfc3339(raw: &str) -> Result<Self, ParseDateTimeError> {
         let pieces = TEMPORAL_PARSER
             .parse_pieces(raw)
             .map_err(|e| ParseDateTimeError::new(e.to_string()))?;
+        if pieces.time_zone_annotation().is_some() {
+            return Err(ParseDateTimeError::new(format!(
+                "unexpected time zone annotation in RFC 3339 timestamp: {raw}"
+            )));
+        }
         let Some(time) = pieces.time() else {
             return Err(ParseDateTimeError::new(format!(
                 "missing time component in RFC 3339 timestamp: {raw}"
@@ -282,9 +302,9 @@ impl UtcDateTime {
                 "missing UTC offset in RFC 3339 timestamp: {raw}"
             )));
         };
-        // RFC 3339 strictly bounds numeric offsets to -23:59..=+23:59 (whereas jiff's Temporal
-        // parser permits offsets up to ±25:59:59).
-        if offset.seconds().abs() >= 86_400 {
+        // RFC 3339 strictly bounds numeric offsets to whole minutes in -23:59..=+23:59
+        // (whereas jiff's Temporal parser permits sub-minute offsets and up to ±25:59:59).
+        if offset.seconds().abs() >= 86_400 || offset.seconds() % 60 != 0 {
             return Err(ParseDateTimeError::new(format!("RFC 3339 offset out of range: {raw}")));
         }
         let dt = pieces.date().to_datetime(time);
@@ -369,7 +389,7 @@ impl UtcDateTime {
     /// Formats this UTC instant using a `strftime`-compatible format string.
     #[must_use]
     pub fn format_utc(self, fmt: &str) -> String {
-        strtime::format(fmt, self.to_utc_datetime()).unwrap_or_else(|_| self.to_rfc3339_z())
+        strtime::format(fmt, self.0).unwrap_or_else(|_| self.to_rfc3339_z())
     }
 }
 
@@ -381,10 +401,10 @@ pub fn format_utc_datetime_secs(dt: UtcDateTime) -> String {
     dt.to_rfc3339_secs()
 }
 
-/// Returns a [`SignedDuration`] corresponding to `days` whole 24-hour days.
+/// Returns a [`SignedDuration`] corresponding to `days` whole 24-hour days, saturating on overflow.
 #[must_use]
 pub const fn duration_days(days: i64) -> SignedDuration {
-    SignedDuration::from_hours(days.saturating_mul(24))
+    SignedDuration::from_secs(days.saturating_mul(86_400))
 }
 
 /// Returns the signed calendar day difference `later - earlier`.
@@ -419,16 +439,26 @@ pub fn parse_ymd_date(raw: &str) -> Option<Date> {
 ///   `2026-01-01 00:00:00`, `2026-01-01 00:00:00.123`, `2026-01-01 00:00`)
 pub fn parse_sqlite_datetime_text(raw: &str) -> Result<UtcDateTime, String> {
     let trimmed = raw.trim();
-    if let Ok(ts) = TEMPORAL_PARSER.parse_timestamp(trimmed) {
-        return Ok(UtcDateTime(ts));
+    let pieces =
+        TEMPORAL_PARSER.parse_pieces(trimmed).map_err(|_| format!("invalid datetime: {raw}"))?;
+    if pieces.time_zone_annotation().is_some() {
+        return Err(format!("invalid datetime: {raw}"));
     }
-    if trimmed.contains(':')
-        && let Ok(dt) = TEMPORAL_PARSER.parse_datetime(trimmed)
-        && let Ok(ts) = Offset::UTC.to_timestamp(dt)
-    {
-        return Ok(UtcDateTime(ts));
-    }
-    Err(format!("invalid datetime: {raw}"))
+    let Some(time) = pieces.time() else {
+        return Err(format!("invalid datetime: {raw}"));
+    };
+    let dt = pieces.date().to_datetime(time);
+    let offset = match pieces.offset() {
+        Some(poffset) => {
+            let numeric = poffset.to_numeric_offset();
+            if numeric.seconds().abs() >= 86_400 || numeric.seconds() % 60 != 0 {
+                return Err(format!("invalid datetime: {raw}"));
+            }
+            numeric
+        }
+        None => Offset::UTC,
+    };
+    offset.to_timestamp(dt).map(UtcDateTime).map_err(|_| format!("invalid datetime: {raw}"))
 }
 
 fn has_known_rfc2822_zone(raw: &str) -> bool {
@@ -439,8 +469,14 @@ fn has_known_rfc2822_zone(raw: &str) -> bool {
     let after_colon = &before_comment[last_colon + 1..];
     let after_digits = after_colon.trim_start_matches(|c: char| c.is_ascii_digit());
     let zone = after_digits.split_ascii_whitespace().next().unwrap_or("");
-    if zone.starts_with('+') || zone.starts_with('-') {
-        return true;
+    let bytes = zone.as_bytes();
+    if bytes.first().is_some_and(|&b| b == b'+' || b == b'-') {
+        if bytes.len() != 5 || !bytes[1..].iter().all(u8::is_ascii_digit) {
+            return false;
+        }
+        let hh = (bytes[1] - b'0') * 10 + (bytes[2] - b'0');
+        let mm = (bytes[3] - b'0') * 10 + (bytes[4] - b'0');
+        return hh <= 23 && mm <= 59;
     }
     matches!(
         zone.to_ascii_lowercase().as_str(),
@@ -525,7 +561,21 @@ impl Serialize for UtcDateTime {
 
 impl<'de> Deserialize<'de> for UtcDateTime {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Timestamp::deserialize(deserializer).map(Self)
+        struct UtcDateTimeVisitor;
+
+        impl serde::de::Visitor<'_> for UtcDateTimeVisitor {
+            type Value = UtcDateTime;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an RFC 3339 timestamp string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                UtcDateTime::parse_rfc3339(value).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(UtcDateTimeVisitor)
     }
 }
 
@@ -561,7 +611,7 @@ mod sqlx_impl {
         }
 
         fn compatible(ty: &SqliteTypeInfo) -> bool {
-            matches!(ty.name(), "TEXT" | "DATETIME" | "INTEGER" | "REAL")
+            matches!(ty.name(), "TEXT" | "DATETIME" | "INTEGER" | "INT" | "REAL")
         }
     }
 
@@ -578,7 +628,7 @@ mod sqlx_impl {
                     let raw = <&str as Decode<Sqlite>>::decode(value)?;
                     parse_sqlite_datetime_text(raw).map_err(Into::into)
                 }
-                "INTEGER" => {
+                "INTEGER" | "INT" => {
                     let secs = <i64 as Decode<Sqlite>>::decode(value)?;
                     Ok(Self(Timestamp::from_second(secs)?))
                 }
@@ -707,9 +757,35 @@ mod tests {
     fn rfc3339_enforces_2359_offset_bounds_and_rfc2822_strict_rejects_unknown_zones() {
         assert!(UtcDateTime::parse_rfc3339("2026-05-01T12:00:00+23:59").is_ok());
         assert!(UtcDateTime::parse_rfc3339("2026-05-01T12:00:00-23:59").is_ok());
-        assert!(UtcDateTime::parse_rfc3339("2026-05-01T12:00:00+24:00").is_err());
-        assert!(UtcDateTime::parse_rfc3339("2026-05-01T12:00:00+25:00").is_err());
-        assert!(UtcDateTime::parse_rfc3339("2026-05-01").is_err());
+        for bad in [
+            "2026-05-01T12:00:00+24:00",
+            "2026-05-01T12:00:00+25:00",
+            "2026-05-01T12:00:00-24:00",
+            "2026-05-01T12:00:00+02:00:30",
+            "2026-05-01T12:00:00Z[America/New_York]",
+            "2026-05-01T12:00:00+00:00[Bogus/Zone]",
+            "2026-05-01",
+        ] {
+            assert!(UtcDateTime::parse_rfc3339(bad).is_err(), "parse_rfc3339 must reject {bad}");
+            let json = serde_json::to_string(bad).unwrap();
+            assert!(
+                serde_json::from_str::<UtcDateTime>(&json).is_err(),
+                "Deserialize must reject {bad}"
+            );
+        }
+        // Non-string JSON tokens must be rejected by Deserialize.
+        for bad_json in ["1700000000", "true", "null", "{}", "[]"] {
+            assert!(
+                serde_json::from_str::<UtcDateTime>(bad_json).is_err(),
+                "Deserialize must reject JSON token {bad_json}"
+            );
+        }
+
+        // SQLite text parser must never silently strip an overflowing or annotated offset.
+        assert!(parse_sqlite_datetime_text("9999-12-31T23:59:59-01:00").is_err());
+        assert!(parse_sqlite_datetime_text("2026-01-01T00:00:00Z[America/New_York]").is_err());
+        assert!(parse_sqlite_datetime_text("2026-01-01T00:00:00+24:00").is_err());
+        assert!(parse_sqlite_datetime_text("2026-01-01T00:00:00+02:00:30").is_err());
 
         assert_eq!(
             UtcDateTime::parse_rfc2822_strict("Fri, 01 May 2026 12:30:00 +0000"),
@@ -719,8 +795,37 @@ mod tests {
             UtcDateTime::parse_rfc2822_strict("01 Jul 2026 12:00:00 EDT"),
             UtcDateTime::from_ymd_hms(2026, 7, 1, 16, 0, 0)
         );
-        // Non-RFC-2822 zones must return None so extended parsers handle or reject them accurately.
+        // Non-RFC-2822 zones and out-of-range ±HHMM offsets must return None.
         assert_eq!(UtcDateTime::parse_rfc2822_strict("01 Jul 2026 12:00:00 BST"), None);
         assert_eq!(UtcDateTime::parse_rfc2822_strict("5 Jan 2026 12:00:00 BOGUS"), None);
+        assert_eq!(UtcDateTime::parse_rfc2822_strict("Fri, 01 May 2026 12:30:00 +2400"), None);
+        assert_eq!(UtcDateTime::parse_rfc2822_strict("Fri, 01 May 2026 12:30:00 +2500"), None);
+        assert_eq!(UtcDateTime::parse_rfc2822_strict("Fri, 01 May 2026 12:30:00 -2400"), None);
+        assert_eq!(UtcDateTime::parse_rfc2822_strict("Fri, 01 May 2026 12:30:00 +0060"), None);
+    }
+
+    #[test]
+    fn duration_days_saturating_arithmetic_and_format_utc_directives() {
+        assert_eq!(duration_days(i64::MAX), SignedDuration::from_secs(i64::MAX));
+        assert_eq!(duration_days(i64::MIN), SignedDuration::from_secs(i64::MIN));
+
+        let sample = UtcDateTime::from_ymd_hms(2026, 5, 1, 12, 30, 0).unwrap();
+        assert_eq!(sample.saturating_add(SignedDuration::from_secs(i64::MAX)), UtcDateTime::MAX);
+        assert_eq!(sample.saturating_add(SignedDuration::from_secs(i64::MIN)), UtcDateTime::MIN);
+        assert_eq!(sample.saturating_sub(SignedDuration::from_secs(i64::MAX)), UtcDateTime::MIN);
+        assert_eq!(sample.saturating_sub(SignedDuration::from_secs(i64::MIN)), UtcDateTime::MAX);
+        assert_eq!(
+            UtcDateTime::MAX.saturating_add(SignedDuration::from_millis(1)),
+            UtcDateTime::MAX
+        );
+        assert_eq!(
+            UtcDateTime::MIN.saturating_sub(SignedDuration::from_millis(1)),
+            UtcDateTime::MIN
+        );
+
+        // `format_utc` passes `Timestamp` so `%s`, `%z`, `%:z` all work cleanly in UTC.
+        assert_eq!(sample.format_utc("%s"), sample.timestamp_secs().to_string());
+        assert_eq!(sample.format_utc("%z"), "+0000");
+        assert_eq!(sample.format_utc("%:z"), "+00:00");
     }
 }

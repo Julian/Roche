@@ -84,7 +84,7 @@ fn generate_human_readable_pairing_code() -> String {
 pub async fn create_pairing_code(repo: AuthRepo<'_>, ttl_seconds: u64) -> DbResult<String> {
     let code = generate_human_readable_pairing_code();
     let ttl = i64::try_from(ttl_seconds).unwrap_or(300).max(1);
-    let expires_at = now_utc() + jiff::SignedDuration::from_secs(ttl);
+    let expires_at = now_utc().saturating_add(jiff::SignedDuration::from_secs(ttl));
     repo.save_pairing_code(&code, expires_at).await?;
     Ok(code)
 }
@@ -315,7 +315,8 @@ impl AuthService<'_> {
         let raw_token = generate_token(self.service.config.auth.token_length);
         let token_hash = hash_token(&raw_token);
         let id = Uuid::new_v4().to_string();
-        let expires_at = now_utc() + roche_core::time::duration_days(WEB_SESSION_TTL_DAYS);
+        let expires_at =
+            now_utc().saturating_add(roche_core::time::duration_days(WEB_SESSION_TTL_DAYS));
         self.service.db.auth().create_web_session(&id, label, &token_hash, expires_at).await?;
         Ok(raw_token)
     }
