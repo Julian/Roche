@@ -1,9 +1,8 @@
 use chrono::NaiveDate;
-use quick_xml::{Reader, events::Event};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ExtractedDocumentMetadata, collapse_whitespace,
+    ExtractedDocumentMetadata,
     dates::{ParsedPublicationDate, is_plausible_year},
     identifiers::{extract_arxiv_id_from_doi, normalize_doi, normalize_isbn},
 };
@@ -285,124 +284,8 @@ fn parse_crossref_date_parts(val: &serde_json::Value) -> Option<ParsedPublicatio
     Some(ParsedPublicationDate { published_at, release_year: Some(year) })
 }
 
-fn is_inline_jats_tag(raw_name: &str) -> bool {
-    let local = raw_name.rsplit_once(':').map_or(raw_name, |(_, l)| l);
-    matches!(
-        local.to_ascii_lowercase().as_str(),
-        "italic"
-            | "bold"
-            | "i"
-            | "b"
-            | "em"
-            | "strong"
-            | "sup"
-            | "sub"
-            | "scp"
-            | "monospace"
-            | "underline"
-            | "overline"
-            | "strike"
-            | "roman"
-            | "sans-serif"
-            | "styled-content"
-            | "named-content"
-            | "ext-link"
-            | "xref"
-            | "uri"
-            | "a"
-            | "span"
-            | "code"
-    )
-}
-
-fn maybe_push_jats_space(out: &mut String, tag_name: &str) {
-    if !is_inline_jats_tag(tag_name) && !out.is_empty() && !out.ends_with(' ') {
-        out.push(' ');
-    }
-}
-
-fn escape_non_tag_lt(raw: &str) -> std::borrow::Cow<'_, str> {
-    let bytes = raw.as_bytes();
-    let Some(first_lt) = memchr::memchr(b'<', bytes) else {
-        return std::borrow::Cow::Borrowed(raw);
-    };
-    let mut out = String::with_capacity(raw.len());
-    let mut cursor = 0usize;
-    let mut pos = first_lt;
-    loop {
-        let tail = &bytes[pos..];
-        if tail.starts_with(b"<!--") {
-            let after_comment = memchr::memmem::find(&bytes[pos + 4..], b"-->")
-                .map_or(bytes.len(), |rel| pos + 4 + rel + 3);
-            out.push_str(&raw[cursor..after_comment]);
-            cursor = after_comment;
-        } else if tail.starts_with(b"<![CDATA[") {
-            let after_cdata = memchr::memmem::find(&bytes[pos + 9..], b"]]>")
-                .map_or(bytes.len(), |rel| pos + 9 + rel + 3);
-            out.push_str(&raw[cursor..after_cdata]);
-            cursor = after_cdata;
-        } else if bytes.get(pos + 1).is_some_and(|&b| {
-            b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?' | b'_' | b':')
-        }) {
-            out.push_str(&raw[cursor..=pos]);
-            cursor = pos + 1;
-        } else {
-            out.push_str(&raw[cursor..pos]);
-            out.push_str("&lt;");
-            cursor = pos + 1;
-        }
-        let Some(rel) = memchr::memchr(b'<', &bytes[cursor..]) else {
-            break;
-        };
-        pos = cursor + rel;
-    }
-    out.push_str(&raw[cursor..]);
-    std::borrow::Cow::Owned(out)
-}
-
 fn strip_jats_tags(raw: &str) -> String {
-    let prepared = escape_non_tag_lt(raw);
-    let mut reader = Reader::from_str(prepared.as_ref());
-    reader.config_mut().check_end_names = false;
-    reader.config_mut().check_comments = false;
-    reader.config_mut().allow_dangling_amp = true;
-    let mut out = String::with_capacity(prepared.len());
-    loop {
-        let before_pos = usize::try_from(reader.buffer_position()).unwrap_or(prepared.len());
-        match reader.read_event() {
-            Ok(Event::Start(tag) | Event::Empty(tag)) => {
-                maybe_push_jats_space(&mut out, tag.name().as_ref());
-            }
-            Ok(Event::End(tag)) => {
-                maybe_push_jats_space(&mut out, tag.name().as_ref());
-            }
-            Ok(Event::Text(text)) => {
-                out.push_str(text.as_ref());
-            }
-            Ok(Event::CData(cdata)) => {
-                out.push_str(cdata.as_ref());
-            }
-            Ok(Event::GeneralRef(entity)) => {
-                let name = entity.as_ref();
-                if let Some(decoded) = crate::xml_util::resolve_entity_name(name) {
-                    out.push_str(&decoded);
-                } else {
-                    out.push('&');
-                    out.push_str(name);
-                    out.push(';');
-                }
-            }
-            Ok(Event::Eof) => break,
-            Ok(_) => {}
-            Err(_) => {
-                if let Some(tail) = prepared.get(before_pos..) {
-                    out.push_str(&crate::xml_util::decode_html_entities(tail));
-                }
-                break;
-            }
-        }
-    }
-    collapse_whitespace(&out)
+    normalize_plain_text(raw)
 }
 
 #[cfg(test)]

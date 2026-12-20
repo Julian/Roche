@@ -9,6 +9,7 @@ use super::{
     mathml::render_latex_expr_to_mathml,
 };
 use crate::{
+    document_meta::collapse_whitespace,
     html::policy::is_block_tag,
     html_escape::{escape_html, push_escaped_html},
     xml_util::decode_html_entities,
@@ -49,22 +50,34 @@ enum KnownTagKind {
 
 enum InlineNode<'a> {
     Text(&'a str),
+    RawText(&'a str),
     SpaceBoundary,
     Format(InlineFormat, Vec<Self>),
     Math { expr: &'a str, display: bool },
 }
 
-fn strip_known_ns_prefix(raw_name: &str) -> (&str, bool) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KnownNsPrefix {
+    None,
+    Jats,
+    Other,
+}
+
+fn strip_known_ns_prefix(raw_name: &str) -> (&str, KnownNsPrefix) {
     if let Some((prefix, local)) = raw_name.split_once(':')
         && !local.is_empty()
-        && (prefix.eq_ignore_ascii_case("jats")
-            || prefix.eq_ignore_ascii_case("xhtml")
-            || prefix.eq_ignore_ascii_case("html")
-            || prefix.eq_ignore_ascii_case("mml"))
     {
-        return (local, true);
+        if prefix.eq_ignore_ascii_case("jats") {
+            return (local, KnownNsPrefix::Jats);
+        }
+        if prefix.eq_ignore_ascii_case("xhtml")
+            || prefix.eq_ignore_ascii_case("html")
+            || prefix.eq_ignore_ascii_case("mml")
+        {
+            return (local, KnownNsPrefix::Other);
+        }
     }
-    (raw_name, false)
+    (raw_name, KnownNsPrefix::None)
 }
 
 fn classify_known_tag(local_lower: &str) -> Option<KnownTagKind> {
@@ -154,9 +167,10 @@ fn parse_close_tag(text: &str, start: usize) -> Option<ParsedCloseTag> {
     }
     let name_end = parse_tag_name_slice(bytes, start + 2)?;
     let raw_name = &text[start + 2..name_end];
-    let (local, _) = strip_known_ns_prefix(raw_name);
+    let (local, ns_prefix) = strip_known_ns_prefix(raw_name);
     let local_lower = local.to_ascii_lowercase();
-    let kind = classify_known_tag(&local_lower)?;
+    let kind = classify_known_tag(&local_lower)
+        .or_else(|| (ns_prefix == KnownNsPrefix::Jats).then_some(KnownTagKind::BlockStrip))?;
 
     let mut i = name_end;
     let limit = (start + MAX_INLINE_TAG_BYTES).min(bytes.len());
@@ -265,10 +279,12 @@ fn parse_open_tag(text: &str, start: usize, scan_budget: &mut usize) -> Option<P
     }
     let name_end = parse_tag_name_slice(bytes, start + 1)?;
     let raw_name = &text[start + 1..name_end];
-    let (local, has_ns_prefix) = strip_known_ns_prefix(raw_name);
+    let (local, ns_prefix) = strip_known_ns_prefix(raw_name);
+    let has_ns_prefix = ns_prefix != KnownNsPrefix::None;
     let is_all_lowercase = !local.bytes().any(|b| b.is_ascii_uppercase());
     let local_lower = local.to_ascii_lowercase();
-    let kind = classify_known_tag(&local_lower)?;
+    let kind = classify_known_tag(&local_lower)
+        .or_else(|| (ns_prefix == KnownNsPrefix::Jats).then_some(KnownTagKind::BlockStrip))?;
 
     let next_byte = *bytes.get(name_end)?;
     let (attrs, self_closing, end_idx) = if next_byte == b'>' {
@@ -644,6 +660,26 @@ fn parse_inline_nodes(text: &str) -> Vec<InlineNode<'_>> {
                 plain_start = next_i;
                 continue;
             }
+            if bytes[i..].starts_with(b"<![CDATA[") {
+                builder.push_text(&text[plain_start..i]);
+                let cdata_start = i + 9;
+                if let Some(rel) = memchr::memmem::find(&bytes[cdata_start..], b"]]>") {
+                    let cdata_end = cdata_start + rel;
+                    if cdata_end > cdata_start {
+                        builder.push_node(InlineNode::RawText(&text[cdata_start..cdata_end]));
+                    }
+                    let next_i = cdata_end + 3;
+                    i = next_i;
+                    plain_start = next_i;
+                } else {
+                    if cdata_start < bytes.len() {
+                        builder.push_node(InlineNode::RawText(&text[cdata_start..]));
+                    }
+                    i = bytes.len();
+                    plain_start = bytes.len();
+                }
+                continue;
+            }
             if bytes.get(i + 1) == Some(&b'/')
                 && let Some(close) = parse_close_tag(text, i)
             {
@@ -775,8 +811,12 @@ impl CanonicalTagEmitter {
                         self.pending_space = true;
                     }
                 }
-                InlineNode::Text(raw) => {
-                    let decoded = decode_leaf_text_for_render(raw);
+                InlineNode::Text(raw) | InlineNode::RawText(raw) => {
+                    let decoded = if matches!(node, InlineNode::RawText(_)) {
+                        Cow::Borrowed(*raw)
+                    } else {
+                        decode_leaf_text_for_render(raw)
+                    };
                     if decoded.is_empty() {
                         continue;
                     }
@@ -824,11 +864,12 @@ impl CanonicalTagEmitter {
     fn push_normalized_text_leaf(
         &mut self,
         raw: &str,
+        decode_entities: bool,
         preserve_format: bool,
         node_has_next: bool,
         following_closes: FormatCloseMask,
     ) {
-        let decoded = if raw.contains('&') {
+        let decoded = if decode_entities && raw.contains('&') {
             Cow::Owned(decode_html_entities(raw))
         } else {
             Cow::Borrowed(raw)
@@ -841,7 +882,7 @@ impl CanonicalTagEmitter {
         if starts_ws && self.started {
             self.pending_space = true;
         }
-        let collapsed: String = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
+        let collapsed = collapse_whitespace(&decoded);
         if collapsed.is_empty() {
             if ends_ws && self.started {
                 self.pending_space = true;
@@ -891,16 +932,17 @@ impl CanonicalTagEmitter {
                         self.pending_space = true;
                     }
                 }
-                InlineNode::Text(raw) => {
+                InlineNode::Text(raw) | InlineNode::RawText(raw) => {
                     self.push_normalized_text_leaf(
                         raw,
+                        matches!(node, InlineNode::Text(_)),
                         preserve_format,
                         node_has_next,
                         following_closes,
                     );
                 }
                 InlineNode::Math { expr, display } => {
-                    let collapsed: String = expr.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let collapsed = collapse_whitespace(expr);
                     if collapsed.is_empty() {
                         continue;
                     }
@@ -998,9 +1040,10 @@ fn collect_format_mask_in_node(node: &InlineNode<'_>) -> FormatCloseMask {
             }
             mask
         }
-        InlineNode::Text(_) | InlineNode::SpaceBoundary | InlineNode::Math { .. } => {
-            FormatCloseMask::EMPTY
-        }
+        InlineNode::Text(_)
+        | InlineNode::RawText(_)
+        | InlineNode::SpaceBoundary
+        | InlineNode::Math { .. } => FormatCloseMask::EMPTY,
     }
 }
 
@@ -1144,8 +1187,12 @@ impl PlainStripEmitter {
                         self.pending_space = true;
                     }
                 }
-                InlineNode::Text(raw) => {
-                    let decoded = decode_leaf_text_for_render(raw);
+                InlineNode::Text(raw) | InlineNode::RawText(raw) => {
+                    let decoded = if matches!(node, InlineNode::RawText(_)) {
+                        Cow::Borrowed(*raw)
+                    } else {
+                        decode_leaf_text_for_render(raw)
+                    };
                     if decoded.is_empty() {
                         continue;
                     }
@@ -1210,8 +1257,12 @@ fn emit_styled_inline_nodes(
                     *pending_space = true;
                 }
             }
-            InlineNode::Text(raw) => {
-                let decoded = decode_leaf_text_for_render(raw);
+            InlineNode::Text(raw) | InlineNode::RawText(raw) => {
+                let decoded = if matches!(node, InlineNode::RawText(_)) {
+                    Cow::Borrowed(*raw)
+                } else {
+                    decode_leaf_text_for_render(raw)
+                };
                 if decoded.is_empty() {
                     continue;
                 }
@@ -1335,9 +1386,8 @@ pub fn should_heal_unnormalized_title(existing_title: &str, candidate_title: &st
     if norm_cand.is_empty() || norm_cand == existing_title {
         return false;
     }
-    let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let plain_existing = collapse(&strip_inline_math_delimiters(existing_title));
-    let plain_cand = collapse(&strip_inline_math_delimiters(&norm_cand));
+    let plain_existing = collapse_whitespace(&strip_inline_math_delimiters(existing_title));
+    let plain_cand = collapse_whitespace(&strip_inline_math_delimiters(&norm_cand));
 
     let norm_existing = normalize_title_text(existing_title);
     let unwrapped_existing = normalize_feed_title_text(existing_title);

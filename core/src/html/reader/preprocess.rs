@@ -15,7 +15,7 @@ use crate::{
         policy::{PLAIN_TEXT_SKIP_TAGS, is_void_tag},
         semantic::{contains_ascii_case_insensitive, preprocess_reader_fragment_nodes},
     },
-    html_escape::push_escaped_html,
+    html_escape::{push_escaped_html, push_escaped_html_text},
     math::{MathScript, StyledMathRun, render_latex_expr_styled_runs, render_mathml_styled_runs},
     media_urls::{is_emoji_image_url, resolve_article_image_url},
 };
@@ -166,14 +166,11 @@ fn serialize_compose_nodes(nodes: &[DomNode], out: &mut String, self_close_br: b
 }
 
 fn push_escaped_compose_text(out: &mut String, text: &str) {
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\u{00A0}' => out.push_str("&nbsp;"),
-            other => out.push(other),
+    for (idx, part) in text.split('\u{00A0}').enumerate() {
+        if idx > 0 {
+            out.push_str("&nbsp;");
         }
+        push_escaped_html_text(out, part);
     }
 }
 

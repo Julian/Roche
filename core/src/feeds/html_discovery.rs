@@ -25,7 +25,7 @@ use crate::{
         is_youtube_feed_url, is_youtube_host, resolve_and_validate_thumbnail_url,
         youtube_feed_url_for_channel_id,
     },
-    url_guard::{parse_public_url, validate_public_url},
+    url_guard::{parse_public_url, resolve_url_against_base, validate_public_url},
 };
 
 const FALLBACK_FEED_PATHS: [&str; 6] =
@@ -151,15 +151,7 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
 }
 
 fn resolve_html_url(raw: &str, base: Option<&Url>) -> Option<Url> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    match Url::parse(trimmed) {
-        Ok(url) => Some(url),
-        Err(url::ParseError::RelativeUrlWithoutBase) => base?.join(trimmed).ok(),
-        Err(_) => None,
-    }
+    resolve_url_against_base(raw, base)
 }
 
 #[derive(Default)]

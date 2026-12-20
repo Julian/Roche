@@ -8,7 +8,7 @@ use html5ever::{
 };
 
 use super::policy::{is_block_or_break_tag, is_void_tag};
-use crate::html_escape::push_escaped_html;
+use crate::html_escape::{push_escaped_html, push_escaped_html_text};
 
 const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
 
@@ -191,7 +191,7 @@ pub(crate) fn has_non_ws_text(text: &str) -> bool {
 pub fn serialize_nodes(nodes: &[DomNode], out: &mut String) {
     for node in nodes {
         match node {
-            DomNode::Text(text) => push_escaped_text(out, text),
+            DomNode::Text(text) => push_escaped_html_text(out, text),
             DomNode::TrustedRawHtml(raw) => out.push_str(raw),
             DomNode::Element(el) => {
                 out.push('<');
@@ -211,17 +211,6 @@ pub fn serialize_nodes(nodes: &[DomNode], out: &mut String) {
                     out.push('>');
                 }
             }
-        }
-    }
-}
-
-fn push_escaped_text(out: &mut String, text: &str) {
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            other => out.push(other),
         }
     }
 }

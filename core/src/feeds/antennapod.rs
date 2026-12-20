@@ -12,7 +12,7 @@ use crate::{
     domain::{
         ContentType, InboxState, NewEpisodesAction, PODCAST_FILTER_MAX_CHARS,
         PODCAST_MIN_DURATION_SECS_MAX, PODCAST_PLAYBACK_SPEED_MAX, PODCAST_PLAYBACK_SPEED_MIN,
-        PODCAST_SKIP_SECS_MAX, PodcastFeedSettings,
+        PODCAST_SKIP_SECS_MAX, PodcastFeedSettings, round_playback_speed,
     },
     html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
     identity::MAX_FEED_GUID_LEN,
@@ -208,10 +208,6 @@ fn parse_antennapod_feed_tags(raw: Option<&str>) -> Vec<String> {
     tags
 }
 
-fn round_speed_2dp(speed: f64) -> f64 {
-    (speed * 100.0).round() / 100.0
-}
-
 fn label_for_skipped_feed(raw: &RawAntennaPodFeed) -> String {
     clean_opt_str(raw.custom_title.as_deref())
         .or_else(|| clean_opt_str(raw.title.as_deref()))
@@ -285,10 +281,10 @@ pub fn map_antennapod_feed(raw: &RawAntennaPodFeed) -> MappedAntennaPodFeedOutco
     let language = clean_opt_str(raw.language.as_deref()).map(|l| truncate_chars(&l, 64));
     let author = clean_opt_str(raw.author.as_deref());
 
-    let custom_playback_speed = raw
-        .feed_playback_speed
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .map(|v| round_speed_2dp(v.clamp(PODCAST_PLAYBACK_SPEED_MIN, PODCAST_PLAYBACK_SPEED_MAX)));
+    let custom_playback_speed =
+        raw.feed_playback_speed.filter(|v| v.is_finite() && *v > 0.0).map(|v| {
+            round_playback_speed(v.clamp(PODCAST_PLAYBACK_SPEED_MIN, PODCAST_PLAYBACK_SPEED_MAX))
+        });
     let skip_intro_secs = raw.feed_skip_intro.clamp(0, PODCAST_SKIP_SECS_MAX);
     let skip_ending_secs = raw.feed_skip_ending.clamp(0, PODCAST_SKIP_SECS_MAX);
     let skip_silence = match raw.feed_skip_silence {

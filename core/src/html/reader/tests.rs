@@ -95,6 +95,21 @@ fn server_hardening_rewrites_footnotes_latex_and_emojis() {
     assert!(out.contains("&lt;evil&gt;"), "got: {out}");
     assert!(out.contains("↩\u{FE0E}"), "got: {out}");
     assert!(!out.contains('\u{FE0F}'), "got: {out}");
+    assert!(!out.contains("noopener"), "local footnotes should not carry rel: {out}");
+
+    // Spoofed `syn-*` classes outside highlighter output must never survive the 2-pass pipeline,
+    // and external links must always retain `rel="noopener noreferrer"`.
+    let spoofed = concat!(
+        r#"<p><span class="syn-kw">fake</span> <a href="https://example.org/ext">ext</a></p>"#,
+        r#"<math><mtext><span class="syn-kw">math-fake</span></mtext></math>"#,
+    );
+    let hardened_spoof =
+        sanitize_and_harden_reader_html_with_highlighter(spoofed, None, None, &mut |_, _| {});
+    assert!(!hardened_spoof.contains("syn-kw"), "spoofed syn-kw survived: {hardened_spoof}");
+    assert!(
+        hardened_spoof.contains(r#"href="https://example.org/ext" rel="noopener noreferrer""#),
+        "external link missing rel: {hardened_spoof}"
+    );
 }
 
 #[test]

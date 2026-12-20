@@ -17,6 +17,7 @@ use crate::{
     document_meta::{
         ParsedPublicationDate, collapse_whitespace, extract_doi_from_text, normalize_doi,
         normalize_isbn, parse_publication_date_str, split_author_names,
+        strip_prefix_ignore_ascii_case,
     },
     feeds::youtube_html::{extract_json_duration_fallbacks, parse_meta_duration_secs},
     html_escape::push_escaped_html,
@@ -24,7 +25,10 @@ use crate::{
     media_urls::{
         extract_first_image_url_with_base, is_youtube_any_host, resolve_and_validate_thumbnail_url,
     },
-    url_guard::{decode_percent_utf8, sanitize_public_http_href, validate_public_url},
+    url_guard::{
+        decode_percent_utf8, resolve_url_against_base, sanitize_public_http_href,
+        validate_public_url,
+    },
 };
 
 pub const MAX_SUMMARY_CHARS: usize = 320;
@@ -66,7 +70,23 @@ impl ammonia::UrlRelativeEvaluate<'_> for ThreadLocalUrlRelative {
     }
 }
 
-static SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
+struct ReaderThreadLocalUrlRelative;
+
+impl ammonia::UrlRelativeEvaluate<'_> for ReaderThreadLocalUrlRelative {
+    fn evaluate<'a>(&self, url: &'a str) -> Option<Cow<'a, str>> {
+        if url.trim_start().starts_with('#') {
+            return Some(Cow::Borrowed(url));
+        }
+        ThreadLocalUrlRelative.evaluate(url)
+    }
+}
+
+const READER_HIGHLIGHT_SPAN_CLASSES: [&str; 10] = [
+    "syn-cm", "syn-kw", "syn-str", "syn-num", "syn-fn", "syn-ty", "syn-attr", "syn-op", "syn-del",
+    "syn-add",
+];
+
+fn base_sanitizer_builder() -> ammonia::Builder<'static> {
     let mut builder = ammonia::Builder::default();
     builder.url_schemes(HashSet::from(["http", "https", "mailto"]));
     builder.add_clean_content_tags(PROSE_CLEAN_CONTENT_TAGS);
@@ -79,29 +99,63 @@ static SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(||
     builder.set_tag_attribute_value("img", "loading", "lazy");
     builder.set_tag_attribute_value("img", "decoding", "async");
     builder.url_relative(ammonia::UrlRelative::Custom(Box::new(ThreadLocalUrlRelative)));
+    builder
+}
+
+fn filter_common_sanitized_attr<'a>(
+    element: &str,
+    attribute: &str,
+    value: &'a str,
+) -> Option<Cow<'a, str>> {
+    if attribute.eq_ignore_ascii_case("id") {
+        return normalize_prose_id(value);
+    }
+    if element.eq_ignore_ascii_case("code") && attribute.eq_ignore_ascii_case("class") {
+        return normalize_code_class_attr(value).map(Cow::Owned);
+    }
+    match filter_mathml_layout_attr(element, attribute, value) {
+        MathMlAttrFilter::Keep(v) => return Some(v),
+        MathMlAttrFilter::Drop => return None,
+        MathMlAttrFilter::NotHandled => {}
+    }
+    ACTIVE_BASE_URL.with(|cell| {
+        HtmlSanitizer::filter_sanitized_url_attr(element, attribute, value, cell.borrow().as_ref())
+    })
+}
+
+fn build_reader_sanitizer_builder(allow_highlight_spans: bool) -> ammonia::Builder<'static> {
+    let mut builder = base_sanitizer_builder();
+    builder.url_relative(ammonia::UrlRelative::Custom(Box::new(ReaderThreadLocalUrlRelative)));
+    builder.link_rel(None);
+    builder.add_tag_attributes("a", ["rel"]);
+    builder.add_tag_attributes("pre", ["tabindex"]);
+    if allow_highlight_spans {
+        builder.add_allowed_classes("span", READER_HIGHLIGHT_SPAN_CLASSES);
+    }
     builder.attribute_filter(|element, attribute, value| {
-        if attribute.eq_ignore_ascii_case("id") {
-            return normalize_prose_id(value);
+        if element.eq_ignore_ascii_case("a") && attribute.eq_ignore_ascii_case("rel") {
+            return (value == "noopener noreferrer")
+                .then_some(Cow::Borrowed("noopener noreferrer"));
         }
-        if element.eq_ignore_ascii_case("code") && attribute.eq_ignore_ascii_case("class") {
-            return normalize_code_class_attr(value).map(Cow::Owned);
+        if element.eq_ignore_ascii_case("pre") && attribute.eq_ignore_ascii_case("tabindex") {
+            return (value == "0").then_some(Cow::Borrowed("0"));
         }
-        match filter_mathml_layout_attr(element, attribute, value) {
-            MathMlAttrFilter::Keep(v) => return Some(v),
-            MathMlAttrFilter::Drop => return None,
-            MathMlAttrFilter::NotHandled => {}
-        }
-        ACTIVE_BASE_URL.with(|cell| {
-            HtmlSanitizer::filter_sanitized_url_attr(
-                element,
-                attribute,
-                value,
-                cell.borrow().as_ref(),
-            )
-        })
+        filter_common_sanitized_attr(element, attribute, value)
     });
     builder
+}
+
+static SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
+    let mut builder = base_sanitizer_builder();
+    builder.attribute_filter(filter_common_sanitized_attr);
+    builder
 });
+
+static READER_SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> =
+    LazyLock::new(|| build_reader_sanitizer_builder(false));
+
+static READER_HIGHLIGHT_SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> =
+    LazyLock::new(|| build_reader_sanitizer_builder(true));
 
 pub struct HtmlSanitizer;
 
@@ -201,6 +255,7 @@ impl HtmlSanitizer {
     ///
     /// Strips clean-content container tags, rewrites recognized video embeds, removes unrecognized
     /// `<iframe>` elements, and lifts inline typographic styles and semantic classes.
+    #[cfg(any(feature = "uniffi", test))]
     #[must_use]
     pub fn preprocess_reader_fragment(raw_html: &str, base_url: Option<&Url>) -> String {
         let valid_base = base_url.filter(|base| validate_public_url(base).is_ok());
@@ -210,6 +265,20 @@ impl HtmlSanitizer {
     fn sanitize_prepared_html_with_valid_base(html: &str, valid_base: Option<&Url>) -> String {
         let _guard = ActiveBaseUrlGuard::push(valid_base.cloned());
         SANITIZER_BUILDER.clean(html).to_string()
+    }
+
+    pub(super) fn sanitize_reader_html_with_valid_base(
+        html: &str,
+        valid_base: Option<&Url>,
+        allow_highlight_spans: bool,
+    ) -> String {
+        let _guard = ActiveBaseUrlGuard::push(valid_base.cloned());
+        let builder = if allow_highlight_spans {
+            &*READER_HIGHLIGHT_SANITIZER_BUILDER
+        } else {
+            &*READER_SANITIZER_BUILDER
+        };
+        builder.clean(html).to_string()
     }
 
     fn filter_sanitized_url_attr<'a>(
@@ -233,17 +302,13 @@ impl HtmlSanitizer {
             if trimmed.starts_with('#') {
                 return Some(Cow::Borrowed(trimmed));
             }
-            if trimmed.len() > "mailto:".len()
-                && trimmed.get(.."mailto:".len()).is_some_and(|p| p.eq_ignore_ascii_case("mailto:"))
+            if strip_prefix_ignore_ascii_case(trimmed, "mailto:")
+                .is_some_and(|rest| !rest.is_empty())
             {
                 return Some(Cow::Borrowed(trimmed));
             }
         }
-        let resolved = match Url::parse(trimmed) {
-            Ok(url) => url,
-            Err(url::ParseError::RelativeUrlWithoutBase) => valid_base?.join(trimmed).ok()?,
-            Err(_) => return None,
-        };
+        let resolved = resolve_url_against_base(trimmed, valid_base)?;
         sanitize_public_http_href(resolved.as_str())?;
         Some(Cow::Owned(resolved.into()))
     }
@@ -312,7 +377,7 @@ impl HtmlSanitizer {
             lines.clear();
         };
         for line in normalized.split('\n') {
-            let collapsed: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            let collapsed = collapse_whitespace(line);
             if collapsed.is_empty() {
                 flush(&mut out, &mut para_lines);
             } else {
@@ -344,7 +409,7 @@ impl HtmlSanitizer {
         if plain_text.trim().is_empty() || max_chars == 0 {
             return String::new();
         }
-        let collapsed = plain_text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let collapsed = collapse_whitespace(plain_text);
         dom::truncate_excerpt(&collapsed, max_chars)
     }
 

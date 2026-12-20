@@ -1,6 +1,7 @@
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use url::Url;
 
+use super::strip_prefix_ignore_ascii_case;
 use crate::{media_urls::extract_arxiv_id, url_guard::decode_percent_utf8};
 
 const DOI_PATH_ENCODE_SET: &AsciiSet =
@@ -29,17 +30,6 @@ pub fn normalize_doi(raw: &str) -> Option<String> {
 
     let cleaned = trim_doi_token(&candidate);
     is_valid_doi(cleaned).then(|| cleaned.to_ascii_lowercase())
-}
-
-pub(super) fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len()
-        && s.is_char_boundary(prefix.len())
-        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
-    {
-        Some(&s[prefix.len()..])
-    } else {
-        None
-    }
 }
 
 fn trim_doi_token(raw: &str) -> &str {

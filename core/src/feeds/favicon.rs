@@ -10,7 +10,7 @@ use crate::{
     media_urls::{has_disallowed_image_scheme, is_emoji_image_url, is_tracking_image_url},
     url_guard::{
         MAX_SYNC_URL_LEN, bracket_ipv6_host, clean_display_host, has_ascii_control_byte,
-        parse_public_url, validate_public_host,
+        parse_public_url, resolve_public_url, validate_public_host,
     },
 };
 
@@ -127,24 +127,8 @@ pub fn resolve_and_validate_favicon_url(raw: &str, base_url: Option<&str>) -> Op
     {
         return None;
     }
-    let parsed = if candidate.starts_with("//") {
-        let base = Url::parse(base_url?.trim()).ok()?;
-        if !matches!(base.scheme(), "http" | "https") {
-            return None;
-        }
-        let abs = format!("{}:{candidate}", base.scheme());
-        parse_public_url(&abs).ok()?
-    } else {
-        match Url::parse(candidate) {
-            Ok(_) => parse_public_url(candidate).ok()?,
-            Err(url::ParseError::RelativeUrlWithoutBase) => {
-                let base = parse_public_url(base_url?.trim()).ok()?;
-                let joined = base.join(candidate).ok()?;
-                parse_public_url(joined.as_str()).ok()?
-            }
-            Err(_) => return None,
-        }
-    };
+    let parsed_base = base_url.and_then(|b| Url::parse(b.trim()).ok());
+    let parsed = resolve_public_url(candidate, parsed_base.as_ref())?;
     if parsed.as_str().len() > MAX_SYNC_URL_LEN || is_favicon_noise_url(&parsed) {
         return None;
     }
@@ -394,18 +378,7 @@ fn parse_declared_icon_size(raw: Option<&str>) -> DeclaredIconSize {
 /// so malicious/private/non-canonical base URLs cannot hijack relative link resolution.
 #[must_use]
 pub(super) fn resolve_public_base_href(raw: &str, current_base: Option<&Url>) -> Option<Url> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    match Url::parse(trimmed) {
-        Ok(_) => parse_public_url(trimmed).ok(),
-        Err(url::ParseError::RelativeUrlWithoutBase) => {
-            let joined = current_base?.join(trimmed).ok()?;
-            parse_public_url(joined.as_str()).ok()
-        }
-        Err(_) => None,
-    }
+    resolve_public_url(raw, current_base)
 }
 
 fn raster_format_rank(url: &str, mime_essence: &str) -> u8 {

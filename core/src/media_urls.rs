@@ -8,7 +8,7 @@ use crate::{
         dom::{parse_html_document, walk_elements},
         policy::{META_CLEAN_CONTENT_TAGS, resolve_thumbnail_from_img_attrs},
     },
-    url_guard::{has_ascii_control_byte, parse_public_url},
+    url_guard::{has_ascii_control_byte, parse_public_url, resolve_public_url},
 };
 
 #[must_use]
@@ -92,24 +92,41 @@ pub fn strip_arxiv_version(arxiv_id: &str) -> &str {
     trimmed
 }
 
+/// Extracts a canonical versionless arXiv identifier from an arXiv `/abs/` or `/pdf/` URL
+/// (and optionally `/html/` when `allow_html_path` is `true`).
+#[must_use]
+pub(crate) fn canonical_arxiv_id_from_url(raw_url: &Url, allow_html_path: bool) -> Option<String> {
+    if !matches!(raw_url.scheme(), "http" | "https") || !is_arxiv_host(raw_url.host_str()) {
+        return None;
+    }
+    let path = raw_url.path();
+    let matches_prefix = path.starts_with("/abs/")
+        || path.starts_with("/pdf/")
+        || (allow_html_path && path.starts_with("/html/"));
+    if !matches_prefix {
+        return None;
+    }
+    let rest = path
+        .strip_prefix("/abs/")
+        .or_else(|| path.strip_prefix("/pdf/"))
+        .or_else(|| path.strip_prefix("/html/"))?;
+    let trimmed = rest.trim_matches('/');
+    let without_pdf = if trimmed.len() > 4
+        && trimmed.as_bytes()[trimmed.len() - 4..].eq_ignore_ascii_case(b".pdf")
+    {
+        &trimmed[..trimmed.len() - 4]
+    } else {
+        trimmed
+    };
+    let versionless = strip_arxiv_version(without_pdf);
+    is_valid_arxiv_id(versionless).then(|| versionless.to_owned())
+}
+
 /// Canonicalizes an arXiv `/abs/` or `/pdf/` URL to HTTPS without a `vN` version suffix
 /// (`https://arxiv.org/abs/<id>`) so Rust and Android generate identical deterministic item UUIDs.
 #[must_use]
 pub fn canonical_arxiv_abstract_url(raw_url: &Url) -> Option<Url> {
-    if !matches!(raw_url.scheme(), "http" | "https") {
-        return None;
-    }
-    let path = raw_url.path();
-    if !is_arxiv_host(raw_url.host_str())
-        || (!path.starts_with("/abs/") && !path.starts_with("/pdf/"))
-    {
-        return None;
-    }
-    let arxiv_id = extract_arxiv_id(raw_url.as_str())?;
-    let versionless = strip_arxiv_version(&arxiv_id);
-    if !is_valid_arxiv_id(versionless) {
-        return None;
-    }
+    let versionless = canonical_arxiv_id_from_url(raw_url, false)?;
     Url::parse(&format!("https://arxiv.org/abs/{versionless}")).ok()
 }
 
@@ -210,12 +227,37 @@ pub fn is_valid_youtube_video_id(candidate: &str) -> bool {
         && candidate.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+fn extract_query_channel_id(parsed: &Url) -> Option<String> {
+    parsed.query_pairs().find_map(|(key, value)| {
+        (key == "channel_id" && is_valid_youtube_channel_id(&value)).then(|| value.into_owned())
+    })
+}
+
+fn extract_path_channel_id(parsed: &Url, root_only: bool) -> Option<String> {
+    let mut segments = parsed.path_segments()?;
+    if root_only {
+        let first = segments.next()?;
+        let second = segments.next()?;
+        return (first.eq_ignore_ascii_case("channel") && is_valid_youtube_channel_id(second))
+            .then(|| second.to_owned());
+    }
+    while let Some(seg) = segments.next() {
+        if seg.eq_ignore_ascii_case("channel")
+            && let Some(candidate) = segments.next()
+            && is_valid_youtube_channel_id(candidate)
+        {
+            return Some(candidate.to_owned());
+        }
+    }
+    None
+}
+
 #[must_use]
 pub fn extract_youtube_channel_id(input: &str) -> Option<String> {
     let trimmed = input.trim();
 
     if is_valid_youtube_channel_id(trimmed) {
-        return Some(trimmed.to_string());
+        return Some(trimmed.to_owned());
     }
 
     let parsed = Url::parse(trimmed).ok()?;
@@ -223,23 +265,7 @@ pub fn extract_youtube_channel_id(input: &str) -> Option<String> {
         return None;
     }
 
-    for (key, value) in parsed.query_pairs() {
-        if key == "channel_id" && is_valid_youtube_channel_id(&value) {
-            return Some(value.into_owned());
-        }
-    }
-
-    let mut segments = parsed.path_segments()?;
-    while let Some(seg) = segments.next() {
-        if seg.eq_ignore_ascii_case("channel")
-            && let Some(candidate) = segments.next()
-            && is_valid_youtube_channel_id(candidate)
-        {
-            return Some(candidate.to_string());
-        }
-    }
-
-    None
+    extract_query_channel_id(&parsed).or_else(|| extract_path_channel_id(&parsed, false))
 }
 
 #[must_use]
@@ -331,11 +357,7 @@ pub fn extract_youtube_channel_path_id(raw_input: &str, match_path_only: bool) -
     if !matches!(parsed.scheme(), "http" | "https") || !is_youtube_web_host(parsed.host_str()) {
         return None;
     }
-    let mut segments = parsed.path_segments()?;
-    let first = segments.next()?;
-    let second = segments.next()?;
-    (first.eq_ignore_ascii_case("channel") && is_valid_youtube_channel_id(second))
-        .then(|| second.to_owned())
+    extract_path_channel_id(&parsed, true)
 }
 
 /// Extracts a `UC...` channel ID from a bare ID, a `youtube.com/channel/<id>` URL, or a
@@ -350,12 +372,7 @@ pub fn extract_youtube_feed_channel_id(raw_url: &str) -> Option<String> {
     if !matches!(parsed.scheme(), "http" | "https") || !is_youtube_feed_url(&parsed) {
         return None;
     }
-    for (key, value) in parsed.query_pairs() {
-        if key == "channel_id" && is_valid_youtube_channel_id(&value) {
-            return Some(value.into_owned());
-        }
-    }
-    None
+    extract_query_channel_id(&parsed)
 }
 
 /// Returns `true` when `raw_url` points to a `YouTube` channel page (`/@handle`, `/channel/UC...`,
@@ -581,23 +598,7 @@ pub(crate) fn resolve_and_validate_thumbnail_url(
     {
         return None;
     }
-    let parsed = if candidate.starts_with("//") {
-        let base = base_url?;
-        if !matches!(base.scheme(), "http" | "https") {
-            return None;
-        }
-        let abs = format!("{}:{candidate}", base.scheme());
-        parse_public_url(&abs).ok()?
-    } else {
-        match Url::parse(candidate) {
-            Ok(_) => parse_public_url(candidate).ok()?,
-            Err(url::ParseError::RelativeUrlWithoutBase) => {
-                let joined = base_url?.join(candidate).ok()?;
-                parse_public_url(joined.as_str()).ok()?
-            }
-            Err(_) => return None,
-        }
-    };
+    let parsed = resolve_public_url(candidate, base_url)?;
     if is_non_thumbnail_url(parsed.as_str()) {
         return None;
     }
@@ -607,6 +608,7 @@ pub(crate) fn resolve_and_validate_thumbnail_url(
 /// Resolves an article `<img src>` URL against an optional `base_url`, unescaping `&amp;` and
 /// enforcing full public-URL SSRF validation alongside emoji, tracking-pixel, and `.svg`/`.ico`
 /// filtering.
+#[cfg(any(feature = "uniffi", test))]
 #[must_use]
 pub(crate) fn resolve_article_image_url(raw_url: &str, base_url: Option<&str>) -> Option<String> {
     let candidate = raw_url.trim().replace("&amp;", "&");

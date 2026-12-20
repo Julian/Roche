@@ -16,11 +16,14 @@ use super::{
         PROSE_CLEAN_CONTENT_TAGS, is_block_tag, is_void_tag, resolve_thumbnail_from_img_attrs,
     },
 };
+#[cfg(any(feature = "uniffi", test))]
+use crate::url_guard::validate_public_url;
 use crate::{
+    document_meta::collapse_whitespace,
     media_urls::{
         is_valid_youtube_video_id, is_youtube_any_host, resolve_and_validate_thumbnail_url,
     },
-    url_guard::validate_public_url,
+    url_guard::resolve_url_against_base,
 };
 
 /// Typographic styling flags lifted from stylesheet rules, semantic classes, or inline `style`.
@@ -565,8 +568,41 @@ pub(super) fn preprocess_semantic_fragment(raw_html: &str, base_url: Option<&Url
     preprocess_parsed_dom(root, &HashMap::new(), base_url, PreprocessDomOptions::default()).html
 }
 
+/// Parses `raw_html` once via `html5ever`, strips clean-content containers, rewrites recognized
+/// video embeds, lifts semantic typographic styles/classes, and returns the transformed DOM tree.
+#[must_use]
+pub(super) fn preprocess_semantic_fragment_nodes(
+    raw_html: &str,
+    base_url: Option<&Url>,
+) -> Vec<DomNode> {
+    if raw_html.is_empty() {
+        return Vec::new();
+    }
+    if !raw_html.contains(['<', '&']) {
+        return vec![DomNode::Text(raw_html.to_owned())];
+    }
+    let mut root = parse_html_fragment(raw_html);
+    strip_clean_content_tags(&mut root);
+    rewrite_video_embeds(&mut root, base_url);
+    let empty_rules = HashMap::new();
+    let config = TransformConfig { css_rules: &empty_rules, preserve_img_class: false };
+    let mut transformed = Vec::with_capacity(root.len());
+    for node in root {
+        transform_node(
+            node,
+            config,
+            TypographicFlags::default(),
+            AncestorContext::default(),
+            None,
+            &mut transformed,
+        );
+    }
+    transformed
+}
+
 /// Parses `raw_html` once via `html5ever` and applies reader semantic preprocessing directly to
 /// the DOM tree without an intermediate HTML serialization/re-parse round-trip.
+#[cfg(any(feature = "uniffi", test))]
 #[must_use]
 pub(super) fn preprocess_reader_fragment_nodes(
     raw_html: &str,
@@ -602,6 +638,7 @@ pub(super) fn preprocess_reader_fragment_nodes(
 /// `<object>`, `<embed>`, `<annotation-xml>`, etc.), rewrites recognized video embeds, removes
 /// unrecognized `<iframe>` elements, preserves `<img>` `class` attributes for downstream inline
 /// LaTeX/emoji detection, and lifts semantic styles/classes.
+#[cfg(any(feature = "uniffi", test))]
 #[must_use]
 pub(super) fn preprocess_reader_fragment(raw_html: &str, base_url: Option<&Url>) -> String {
     if !raw_html.contains('<') {
@@ -838,11 +875,7 @@ fn parse_embed_iframe_url(raw_src: &str, base_url: Option<&Url>) -> Option<Url> 
     let parsed = if raw_src.starts_with("//") {
         Url::parse(&format!("https:{raw_src}")).ok()?
     } else {
-        match Url::parse(raw_src) {
-            Ok(url) => url,
-            Err(url::ParseError::RelativeUrlWithoutBase) => base_url?.join(raw_src).ok()?,
-            Err(_) => return None,
-        }
+        resolve_url_against_base(raw_src, base_url)?
     };
     matches!(parsed.scheme(), "http" | "https").then_some(parsed)
 }
@@ -856,7 +889,7 @@ fn extract_clean_video_embed_title(el: &DomElement) -> Option<String> {
         let Some(raw) = el.attr(attr) else {
             continue;
         };
-        let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let collapsed = collapse_whitespace(raw);
         if collapsed.is_empty() {
             continue;
         }

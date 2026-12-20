@@ -1,7 +1,7 @@
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::identifiers::strip_prefix_ignore_ascii_case;
+use super::strip_prefix_ignore_ascii_case;
 use crate::feeds::date::{is_weekday_token, parse_day_token, parse_month_token};
 
 /// Normalized publication date extracted from a document, feed, web page, or user edit.

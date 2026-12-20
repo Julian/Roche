@@ -34,6 +34,19 @@ pub fn push_escaped_html(out: &mut String, raw: &str) {
     }
 }
 
+/// Appends `raw` to `out`, escaping `&`, `<`, and `>` for HTML text nodes while keeping quotes
+/// unescaped (matching HTML5 text serialization).
+pub(crate) fn push_escaped_html_text(out: &mut String, raw: &str) {
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            other => out.push(other),
+        }
+    }
+}
+
 /// Returns a newly allocated HTML-escaped copy of `raw`.
 #[must_use]
 pub fn escape_html(raw: &str) -> String {

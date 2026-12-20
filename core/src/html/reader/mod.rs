@@ -1,5 +1,7 @@
+#[cfg(any(feature = "uniffi", test))]
 mod ast;
 mod harden;
+#[cfg(any(feature = "uniffi", test))]
 mod preprocess;
 #[cfg(test)]
 mod tests;
@@ -8,19 +10,22 @@ use std::borrow::Cow;
 
 use url::Url;
 
+#[cfg(any(feature = "uniffi", test))]
 pub use ast::{ArticleBlock, ParsedArticleDocument, parse_html_article_document};
 pub use harden::{
     CodeHighlightHook, harden_reader_prose_html_with_context, sanitize_and_harden_reader_html,
     sanitize_and_harden_reader_html_with_highlighter,
 };
+#[cfg(any(feature = "uniffi", test))]
 pub use preprocess::{
     apply_mark_background_hex, prepare_inline_html_for_compose, strip_inline_html_to_plain_text,
 };
 
 use crate::{
+    document_meta::{collapse_whitespace, strip_prefix_ignore_ascii_case},
     html::semantic::contains_ascii_case_insensitive,
     math::{render_inline_math_html, strip_inline_math_delimiters},
-    url_guard::sanitize_public_http_href,
+    url_guard::{resolve_url_against_base, sanitize_public_http_href},
 };
 
 /// Shared reading-time rate (words per minute) used across web and Android readers.
@@ -30,8 +35,9 @@ const PROSE_ID_PREFIX: &str = "prose-";
 const FOOTNOTE_BACKARROW_TEXT: &str = "↩\u{FE0E}";
 const MAX_HTML_TAG_SCAN_BYTES: usize = 2_048;
 const MAX_HTML_ENTITY_LEN: usize = 12;
-const MAILTO_SCHEME_PREFIX_LEN: usize = 7;
+#[cfg(any(feature = "uniffi", test))]
 const MAX_TABLE_ROWS: usize = 200;
+#[cfg(any(feature = "uniffi", test))]
 const MAX_TABLE_COLS: usize = 24;
 const INVISIBLE_NAMED_ENTITIES: [&str; 9] =
     ["nbsp", "ensp", "emsp", "thinsp", "tab", "newline", "zwnj", "zwj", "shy"];
@@ -239,6 +245,7 @@ const fn heading_tag_for_level(level: u8) -> &'static str {
     }
 }
 
+#[cfg(any(feature = "uniffi", test))]
 fn strip_variation_chars(text: &str) -> String {
     text.chars().filter(|&c| !matches!(c, '\u{FE0E}' | '\u{FE0F}')).collect()
 }
@@ -251,6 +258,7 @@ fn strip_leading_variation_selectors(raw: &mut String) {
     }
 }
 
+#[cfg(any(feature = "uniffi", test))]
 fn is_footnote_backarrow_alt(alt: &str) -> bool {
     strip_variation_chars(alt).trim() == "↩"
 }
@@ -293,6 +301,7 @@ fn parse_non_negative_html_pixel_dimension(raw: &str) -> Option<u32> {
     without_px.trim().parse::<u32>().ok().filter(|&px| i32::try_from(px).is_ok())
 }
 
+#[cfg(any(feature = "uniffi", test))]
 fn parse_html_pixel_dimension(raw: &str) -> Option<u32> {
     parse_non_negative_html_pixel_dimension(raw).filter(|&px| px > 0)
 }
@@ -301,11 +310,7 @@ fn parse_html_pixel_dimension(raw: &str) -> Option<u32> {
 /// inline HTML tags and LaTeX math delimiters, collapsing whitespace, and lowercasing.
 #[must_use]
 pub(super) fn normalize_title_for_comparison(raw: &str) -> String {
-    strip_inline_math_delimiters(raw)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    collapse_whitespace(&strip_inline_math_delimiters(raw)).to_lowercase()
 }
 
 fn extract_same_page_fragment<'a>(
@@ -317,11 +322,7 @@ fn extract_same_page_fragment<'a>(
         Cow::Borrowed(frag.trim())
     } else {
         let base = article_url?;
-        let parsed = match Url::parse(trimmed) {
-            Ok(url) => url,
-            Err(url::ParseError::RelativeUrlWithoutBase) => base.join(trimmed).ok()?,
-            Err(_) => return None,
-        };
+        let parsed = resolve_url_against_base(trimmed, Some(base))?;
         let frag = parsed.fragment()?.trim();
         let same_scheme = parsed.scheme().eq_ignore_ascii_case(base.scheme());
         let same_host =
@@ -382,8 +383,7 @@ fn reciprocal_footnote_candidates(raw_frag: &str) -> Vec<String> {
 }
 
 fn is_valid_mailto_href(trimmed: &str) -> bool {
-    trimmed.get(..MAILTO_SCHEME_PREFIX_LEN).is_some_and(|p| p.eq_ignore_ascii_case("mailto:"))
-        && trimmed.len() > MAILTO_SCHEME_PREFIX_LEN
+    strip_prefix_ignore_ascii_case(trimmed, "mailto:").is_some_and(|rest| !rest.is_empty())
 }
 
 fn has_explicit_uri_scheme(candidate: &str) -> bool {

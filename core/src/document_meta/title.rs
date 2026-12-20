@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use url::Url;
 
-use super::identifiers::{looks_like_arxiv_token, strip_prefix_ignore_ascii_case};
+use super::{identifiers::looks_like_arxiv_token, strip_prefix_ignore_ascii_case};
 use crate::{
     identity_norm::fold_latin_diacritics_lowercase, math::strip_inline_math_delimiters,
     url_guard::decode_percent_utf8,

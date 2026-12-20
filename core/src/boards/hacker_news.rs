@@ -7,8 +7,9 @@ use url::Url;
 
 use super::BoardOrderMode;
 use crate::{
-    math::normalize_title_text, media_urls::canonical_arxiv_abstract_url,
-    url_guard::parse_public_url,
+    math::normalize_title_text,
+    media_urls::canonical_arxiv_abstract_url,
+    url_guard::{extract_clean_domain_opt, parse_public_url},
 };
 
 pub const HN_WEB_HOST: &str = "news.ycombinator.com";
@@ -232,14 +233,7 @@ pub fn hn_item_api_url(id: u64) -> String {
 /// from an HTTP(S) URL.
 #[must_use]
 fn extract_domain(raw_url: &str) -> Option<String> {
-    let parsed = Url::parse(raw_url.trim()).ok()?;
-    let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() {
-        return None;
-    }
-    let stripped =
-        host.strip_prefix("www.").filter(|rest| rest.contains('.')).unwrap_or(host.as_str());
-    Some(stripped.to_owned())
+    extract_clean_domain_opt(raw_url)
 }
 
 /// Parses a Hacker News Firebase stories endpoint JSON array (`[42123456, ...]`), filtering out
