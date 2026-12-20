@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use chrono::Utc;
+use roche_core::UtcDateTime;
 use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
 use url::Url;
 
@@ -313,7 +313,13 @@ ET\n";
 
     let delta = db
         .sync()
-        .collect_peer_sync_response_with_budget(0, 100, 1024 * 1024, String::new(), Utc::now())
+        .collect_peer_sync_response_with_budget(
+            0,
+            100,
+            1024 * 1024,
+            String::new(),
+            UtcDateTime::now(),
+        )
         .await
         .unwrap();
     for id in &all_ids {
@@ -517,7 +523,7 @@ async fn test_reimport_clears_tombstones_refreshes_modified_html_upgrades_articl
             &mut tx,
             ActivityEntityType::Item,
             &nat_key,
-            Utc::now(),
+            UtcDateTime::now(),
         )
         .await
         .unwrap();
@@ -525,7 +531,7 @@ async fn test_reimport_clears_tombstones_refreshes_modified_html_upgrades_articl
             &mut tx,
             ActivityEntityType::Entry,
             &essay_id,
-            Utc::now(),
+            UtcDateTime::now(),
         )
         .await
         .unwrap();

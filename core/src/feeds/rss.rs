@@ -864,7 +864,7 @@ mod tests {
         assert_eq!(items[0].content_html.as_deref(), Some("<p>Full RDF article body.</p>"));
         assert_eq!(items[0].authors, vec!["Ada Lovelace"]);
         assert_eq!(
-            items[0].published_at.map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            items[0].published_at.map(crate::UtcDateTime::to_rfc3339_secs),
             Some("2026-04-10T09:00:00Z".to_owned())
         );
     }
@@ -927,7 +927,7 @@ mod tests {
         );
         assert_eq!(items[0].authors, vec!["Alice Smith"]);
         assert_eq!(
-            items[0].published_at.map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            items[0].published_at.map(crate::UtcDateTime::to_rfc3339_secs),
             Some("2026-01-05T14:05:00Z".to_owned())
         );
         assert_eq!(items[0].description, "Fallback summary from iTunes");
@@ -992,7 +992,7 @@ mod tests {
         );
         assert_eq!(items[0].authors, vec!["writer@example.org"]);
         assert_eq!(
-            items[0].published_at.map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            items[0].published_at.map(crate::UtcDateTime::to_rfc3339_secs),
             Some("2026-06-01T10:00:00Z".to_owned())
         );
     }
@@ -1159,7 +1159,7 @@ mod tests {
         assert_eq!(items[0].title, "Item After Channel Br");
         assert_eq!(items[0].description, "<p>Line 1<br/>Line 2");
         assert_eq!(
-            items[0].published_at.map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            items[0].published_at.map(crate::UtcDateTime::to_rfc3339_secs),
             Some("2026-05-01T12:00:00Z".to_owned())
         );
         assert_eq!(

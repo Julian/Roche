@@ -7,7 +7,6 @@ mod preflight;
 mod tests;
 mod xmp;
 
-use chrono::{DateTime, Datelike, Utc};
 use hayro_syntax::{
     Pdf,
     metadata::Metadata,
@@ -44,7 +43,7 @@ struct PdfInfoAndXmp {
     title: Option<String>,
     authors: Vec<String>,
     summary: Option<String>,
-    creation_date: Option<DateTime<Utc>>,
+    creation_date: Option<crate::UtcDateTime>,
     doi: Option<String>,
     arxiv_id: Option<String>,
     all_dois: Vec<String>,
@@ -199,7 +198,8 @@ fn combine_pdf_metadata(
             (None, Some(_), _) => None,
             (None, None, info_dt) => info_dt,
         };
-    let release_year = layout_meta.release_year.or_else(|| published_at.map(|dt| dt.year()));
+    let release_year =
+        layout_meta.release_year.or_else(|| published_at.map(crate::UtcDateTime::year));
     let summary = layout_meta.summary.or(info_meta.summary);
     let doi = info_meta.doi.or(layout_meta.doi);
     let arxiv_id = info_meta.arxiv_id.or(layout_meta.arxiv_id);

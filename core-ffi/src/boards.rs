@@ -43,7 +43,7 @@ impl From<ParsedHnItem> for FfiParsedHnItem {
             discussion_url: item.discussion_url,
             author: item.author,
             domain: item.domain,
-            published_at_epoch_secs: item.published_at.map(|dt| dt.timestamp()),
+            published_at_epoch_secs: item.published_at.map(roche_core::UtcDateTime::timestamp_secs),
             score: item.score,
             comment_count: item.comment_count,
             raw_self_text: item.raw_self_text,

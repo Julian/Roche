@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     domain::{AudioQueuePlacement, NewEpisodesAction},
     identity::{UP_NEXT_COLLECTION_ID, collection_entry_natural_key},
@@ -26,7 +26,7 @@ pub const MAX_AUTO_QUEUE_PER_POLL: usize = 25;
 pub async fn remove_entry_from_audio_queue_in_tx(
     tx: &mut WriteTx<'_>,
     entry_id: &str,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> std::result::Result<bool, sqlx::Error> {
     let trimmed = entry_id.trim();
     if trimmed.is_empty() {
@@ -95,7 +95,7 @@ pub async fn enqueue_audio_entries_in_tx(
     tx: &mut WriteTx<'_>,
     chronological_entry_ids: &[String],
     action: NewEpisodesAction,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> std::result::Result<usize, sqlx::Error> {
     if action == NewEpisodesAction::Inbox || chronological_entry_ids.is_empty() {
         return Ok(0);
@@ -157,7 +157,7 @@ pub async fn load_audio_queue_entry_ids_in_conn(
 pub async fn replace_audio_queue_order_in_tx(
     tx: &mut WriteTx<'_>,
     ordered_ids: &[String],
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> std::result::Result<(), sqlx::Error> {
     if ordered_ids.is_empty() {
         return Ok(());
@@ -274,7 +274,7 @@ impl<'a> AudioQueueRepo<'a> {
         ordered_ids: &[String],
         existing_pos: &HashMap<String, Option<f64>>,
         inserted_ids: &HashSet<&str>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let mut promoted_ids: Vec<String> = Vec::new();
         for (idx, eid) in ordered_ids.iter().enumerate() {
@@ -935,12 +935,16 @@ mod tests {
         );
 
         // 3. Synced consumed log with newer HLC prunes queued row (without writing a fresh tombstone)
-        let newer_hlc =
-            HlcTimestamp::from_datetime(now_utc() + chrono::Duration::seconds(60), "peer-remote")
-                .encode();
-        let older_hlc =
-            HlcTimestamp::from_datetime(now_utc() - chrono::Duration::seconds(60), "peer-old")
-                .encode();
+        let newer_hlc = HlcTimestamp::from_datetime(
+            now_utc() + jiff::SignedDuration::from_secs(60),
+            "peer-remote",
+        )
+        .encode();
+        let older_hlc = HlcTimestamp::from_datetime(
+            now_utc() - jiff::SignedDuration::from_secs(60),
+            "peer-old",
+        )
+        .encode();
         db.sync()
             .merge_peer_state(&PeerSyncRequest {
                 peer_id: "peer-remote".to_owned(),
@@ -958,10 +962,10 @@ mod tests {
                     SyncConsumptionLogRecord {
                         id: "sync-consumed-ep4-stale".to_owned(),
                         entry_id: ep4.clone(),
-                        ts: now_utc() - chrono::Duration::seconds(60),
+                        ts: now_utc() - jiff::SignedDuration::from_secs(60),
                         status: ConsumptionStatus::Consumed,
                         notes: None,
-                        created_at: Some(now_utc() - chrono::Duration::seconds(60)),
+                        created_at: Some(now_utc() - jiff::SignedDuration::from_secs(60)),
                         hlc: older_hlc,
                     },
                 ],
@@ -1017,9 +1021,11 @@ mod tests {
         // Case 1: Tombstoned UP_NEXT removal on canonical is NOT resurrected by merging a stale dup
         db.audio_queue().add_to_audio_queue(canon1, AudioQueuePlacement::End, None).await.unwrap();
         db.audio_queue().add_to_audio_queue(dup1, AudioQueuePlacement::End, None).await.unwrap();
-        let stale_dup_hlc =
-            HlcTimestamp::from_datetime(now_utc() - chrono::Duration::seconds(120), "peer-stale")
-                .encode();
+        let stale_dup_hlc = HlcTimestamp::from_datetime(
+            now_utc() - jiff::SignedDuration::from_secs(120),
+            "peer-stale",
+        )
+        .encode();
         sqlx::query(
             "UPDATE collection_entries SET hlc = ? WHERE collection_id = ? AND entry_id = ?",
         )
@@ -1049,12 +1055,16 @@ mod tests {
         // Case 2: Newer-HLC dup UP_NEXT position overwrites older canonical position cleanly
         db.audio_queue().add_to_audio_queue(canon2, AudioQueuePlacement::End, None).await.unwrap();
         db.audio_queue().add_to_audio_queue(dup2, AudioQueuePlacement::End, None).await.unwrap();
-        let older_canon_hlc =
-            HlcTimestamp::from_datetime(now_utc() - chrono::Duration::seconds(60), "peer-old")
-                .encode();
-        let newer_dup_hlc =
-            HlcTimestamp::from_datetime(now_utc() + chrono::Duration::seconds(60), "peer-new")
-                .encode();
+        let older_canon_hlc = HlcTimestamp::from_datetime(
+            now_utc() - jiff::SignedDuration::from_secs(60),
+            "peer-old",
+        )
+        .encode();
+        let newer_dup_hlc = HlcTimestamp::from_datetime(
+            now_utc() + jiff::SignedDuration::from_secs(60),
+            "peer-new",
+        )
+        .encode();
         sqlx::query(
             "UPDATE collection_entries SET position = 9.0, hlc = ? WHERE collection_id = ? AND entry_id = ?",
         )

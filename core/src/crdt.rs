@@ -3,9 +3,8 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use chrono::{DateTime, Datelike, SubsecRound, Utc};
-
 use crate::{
+    UtcDateTime,
     boards::merge_discussions_json_arrays,
     document_meta::is_placeholder_entry_title,
     domain::{EntryKind, InboxState},
@@ -79,9 +78,9 @@ pub fn should_incoming_win_hlc(
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntryStateSnapshot {
     pub inbox_state: InboxState,
-    pub read_at: Option<DateTime<Utc>>,
+    pub read_at: Option<UtcDateTime>,
     pub progress: f64,
-    pub interaction_updated_at: Option<DateTime<Utc>>,
+    pub interaction_updated_at: Option<UtcDateTime>,
     pub hlc: String,
 }
 
@@ -98,11 +97,11 @@ const fn clamp_progress(raw: f64) -> f64 {
 #[must_use]
 pub fn normalize_incoming_entry_state(
     incoming: &EntryStateSnapshot,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> EntryStateSnapshot {
     let progress = clamp_progress(incoming.progress);
     let interaction_updated_at = clamp_incoming_timestamp_opt(incoming.interaction_updated_at, now)
-        .map(|ts| ts.trunc_subsecs(3));
+        .map(UtcDateTime::trunc_millis);
     let clamped_read = clamp_incoming_timestamp_opt(incoming.read_at, now);
     let read_at = if incoming.inbox_state == InboxState::Dismissed {
         clamped_read.or(interaction_updated_at).or(Some(now))
@@ -129,13 +128,13 @@ pub fn normalize_incoming_entry_state(
 pub fn resolve_merged_entry_state(
     existing: &EntryStateSnapshot,
     incoming: &EntryStateSnapshot,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> EntryStateSnapshot {
     let ex_progress = clamp_progress(existing.progress);
     let inc_progress = clamp_progress(incoming.progress);
-    let ex_inter = existing.interaction_updated_at.map(|ts| ts.trunc_subsecs(3));
+    let ex_inter = existing.interaction_updated_at.map(UtcDateTime::trunc_millis);
     let inc_inter = clamp_incoming_timestamp_opt(incoming.interaction_updated_at, now)
-        .map(|ts| ts.trunc_subsecs(3));
+        .map(UtcDateTime::trunc_millis);
     let inc_read_at = clamp_incoming_timestamp_opt(incoming.read_at, now);
 
     let (inbox_state, raw_read_at, progress, interaction_updated_at, hlc) =
@@ -185,7 +184,7 @@ const fn join_inbox_state(a: InboxState, b: InboxState) -> InboxState {
 pub fn merge_entry_state_for_duplicate_fold(
     canonical: Option<&EntryStateSnapshot>,
     duplicate: &EntryStateSnapshot,
-) -> (InboxState, Option<DateTime<Utc>>, f64, Option<DateTime<Utc>>) {
+) -> (InboxState, Option<UtcDateTime>, f64, Option<UtcDateTime>) {
     let dup_progress = clamp_progress(duplicate.progress);
     let Some(canon) = canonical else {
         return (
@@ -295,7 +294,7 @@ pub struct EntryBibliographicSnapshot {
     pub title: String,
     pub creators: Vec<String>,
     pub url: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub release_year: Option<i32>,
     pub summary: Option<String>,
     pub thumbnail_url: Option<String>,
@@ -312,7 +311,7 @@ pub struct MergedEntryFields {
     pub title: String,
     pub creators: Vec<String>,
     pub url: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub release_year: Option<i32>,
     pub summary: Option<String>,
     pub thumbnail_url: Option<String>,
@@ -352,7 +351,7 @@ struct ResolvedBibliographicParts {
     title: String,
     creators: Vec<String>,
     url: Option<String>,
-    published_at: Option<DateTime<Utc>>,
+    published_at: Option<UtcDateTime>,
     release_year: Option<i32>,
     summary: Option<String>,
     thumbnail_url: Option<String>,
@@ -361,7 +360,7 @@ struct ResolvedBibliographicParts {
 fn resolve_unedited_entry_fields(
     existing: &EntryBibliographicSnapshot,
     incoming: &EntryBibliographicSnapshot,
-    clamped_published: Option<DateTime<Utc>>,
+    clamped_published: Option<UtcDateTime>,
     inc_newer: bool,
 ) -> ResolvedBibliographicParts {
     let is_collection = existing.kind == EntryKind::Collection;
@@ -455,7 +454,7 @@ fn resolve_unedited_entry_fields(
 pub fn resolve_merged_entry_fields(
     existing: &EntryBibliographicSnapshot,
     incoming: &EntryBibliographicSnapshot,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
     local_dirty: bool,
 ) -> MergedEntryFields {
     let inc_newer = should_incoming_win_hlc(&incoming.hlc, Some(&existing.hlc), local_dirty);
@@ -480,7 +479,8 @@ pub fn resolve_merged_entry_fields(
             } else {
                 clean_inc_title.to_owned()
             };
-            let next_year = incoming.release_year.or_else(|| clamped_published.map(|dt| dt.year()));
+            let next_year =
+                incoming.release_year.or_else(|| clamped_published.map(UtcDateTime::year));
             let next_thumb = clean_opt_string(incoming.thumbnail_url.as_deref())
                 .or_else(|| clean_opt_string(existing.thumbnail_url.as_deref()));
             ResolvedBibliographicParts {
@@ -537,7 +537,7 @@ pub fn resolve_merged_entry_fields(
 /// Pure value representation of feed or board poll telemetry for CRDT merging.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PollTelemetrySnapshot {
-    pub last_polled_at: Option<DateTime<Utc>>,
+    pub last_polled_at: Option<UtcDateTime>,
     pub last_polled_by: Option<String>,
     pub last_error: Option<String>,
     pub last_error_by: Option<String>,
@@ -579,7 +579,7 @@ impl PollTelemetrySnapshot {
 pub fn resolve_merged_poll_telemetry(
     existing: &PollTelemetrySnapshot,
     incoming: &PollTelemetrySnapshot,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
     config_wins: bool,
     url_changed: bool,
     unarchived: bool,
@@ -800,8 +800,8 @@ pub fn resolve_incoming_consumption_log_id(
 pub struct GeneratorMergeSnapshot {
     pub enabled: bool,
     pub current_entry_id: Option<String>,
-    pub drawn_at: Option<DateTime<Utc>>,
-    pub updated_at: DateTime<Utc>,
+    pub drawn_at: Option<UtcDateTime>,
+    pub updated_at: UtcDateTime,
     pub hlc: String,
 }
 
@@ -821,7 +821,7 @@ pub struct GeneratorMergeOutcome {
 pub fn resolve_winning_generator_state(
     existing: Option<&GeneratorMergeSnapshot>,
     incoming: &GeneratorMergeSnapshot,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> GeneratorMergeOutcome {
     let inc_entry = clean_opt_string(incoming.current_entry_id.as_deref());
     let inc_drawn = clamp_incoming_timestamp_opt(incoming.drawn_at, now);
@@ -906,7 +906,7 @@ pub fn resolve_winning_generator_state(
 #[derive(Debug, Clone, PartialEq)]
 pub struct CollectionEntryMergeSnapshot {
     pub position: Option<f64>,
-    pub added_at: DateTime<Utc>,
+    pub added_at: UtcDateTime,
     pub hlc: String,
 }
 
@@ -942,7 +942,7 @@ fn sanitize_position(pos: Option<f64>) -> Option<f64> {
 pub fn resolve_merged_collection_entry(
     existing: Option<&CollectionEntryMergeSnapshot>,
     incoming: &CollectionEntryMergeSnapshot,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> CollectionEntryMergeOutcome {
     let inc_pos = sanitize_position(incoming.position);
     let inc_added = clamp_incoming_timestamp(incoming.added_at, now);
@@ -1110,10 +1110,10 @@ where
 /// Pure value representation of a board item's user interaction state for CRDT merging.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardItemStateSnapshot {
-    pub seen_at: Option<DateTime<Utc>>,
-    pub dismissed_at: Option<DateTime<Utc>>,
-    pub last_seen_in_snapshot_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub seen_at: Option<UtcDateTime>,
+    pub dismissed_at: Option<UtcDateTime>,
+    pub last_seen_in_snapshot_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
     pub hlc: String,
 }
 
@@ -1122,7 +1122,7 @@ pub struct BoardItemStateSnapshot {
 #[must_use]
 pub fn normalize_incoming_board_item_state(
     incoming: &BoardItemStateSnapshot,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> BoardItemStateSnapshot {
     BoardItemStateSnapshot {
         seen_at: clamp_incoming_timestamp_opt(incoming.seen_at, now),
@@ -1146,7 +1146,7 @@ pub fn normalize_incoming_board_item_state(
 pub fn resolve_merged_board_item_state(
     existing: &BoardItemStateSnapshot,
     incoming: &BoardItemStateSnapshot,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> BoardItemStateSnapshot {
     let inc_seen = clamp_incoming_timestamp_opt(incoming.seen_at, now);
     let inc_dismissed = clamp_incoming_timestamp_opt(incoming.dismissed_at, now);
@@ -1345,16 +1345,20 @@ pub fn rewrite_ordering_after_merge(
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use jiff::SignedDuration;
 
     use super::*;
+
+    fn ymd_hms(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> UtcDateTime {
+        UtcDateTime::from_ymd_hms(year, month, day, hour, min, sec).expect("valid test date")
+    }
 
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_equal_hlc_entry_state_merge_is_commutative_and_clamped() {
-        let t1 = Utc.with_ymd_and_hms(2026, 6, 1, 10, 0, 0).unwrap();
-        let t2 = Utc.with_ymd_and_hms(2026, 6, 1, 11, 0, 0).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+        let t1 = ymd_hms(2026, 6, 1, 10, 0, 0);
+        let t2 = ymd_hms(2026, 6, 1, 11, 0, 0);
+        let now = ymd_hms(2026, 6, 1, 12, 0, 0);
         let hlc = "001780315200000-0001-peer-a".to_owned();
 
         let a = EntryStateSnapshot {
@@ -1440,10 +1444,10 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_resolve_merged_board_item_state_lww_and_commutative_equal_hlc_join() {
-        let t1 = Utc.with_ymd_and_hms(2026, 6, 1, 10, 0, 0).unwrap();
-        let t2 = Utc.with_ymd_and_hms(2026, 6, 1, 11, 0, 0).unwrap();
-        let t3 = Utc.with_ymd_and_hms(2026, 6, 1, 11, 30, 0).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+        let t1 = ymd_hms(2026, 6, 1, 10, 0, 0);
+        let t2 = ymd_hms(2026, 6, 1, 11, 0, 0);
+        let t3 = ymd_hms(2026, 6, 1, 11, 30, 0);
+        let now = ymd_hms(2026, 6, 1, 12, 0, 0);
 
         let same_hlc = "001780315200000-0001-peer-a".to_owned();
         let a = BoardItemStateSnapshot {
@@ -1495,8 +1499,8 @@ mod tests {
         assert_eq!(res2.hlc, res.hlc);
 
         // Fresh incoming board item state clamps future/pre-epoch timestamps via normalize_incoming_board_item_state
-        let future = Utc.with_ymd_and_hms(2099, 1, 1, 0, 0, 0).unwrap();
-        let max_clamped = Utc.with_ymd_and_hms(2026, 6, 1, 13, 0, 0).unwrap();
+        let future = ymd_hms(2099, 1, 1, 0, 0, 0);
+        let max_clamped = ymd_hms(2026, 6, 1, 13, 0, 0);
         let fresh = BoardItemStateSnapshot {
             seen_at: Some(future),
             dismissed_at: None,
@@ -1559,11 +1563,11 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_equal_hlc_entry_state_submillisecond_commutativity_and_idempotency() {
-        let base = Utc.with_ymd_and_hms(2026, 6, 15, 11, 50, 0).unwrap();
-        let t_micros_a = base + chrono::Duration::microseconds(123_456);
-        let t_micros_b = base + chrono::Duration::microseconds(123_789);
-        let t_millis = base + chrono::Duration::milliseconds(123);
-        let now = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
+        let base = ymd_hms(2026, 6, 15, 11, 50, 0);
+        let t_micros_a = base + SignedDuration::from_micros(123_456);
+        let t_micros_b = base + SignedDuration::from_micros(123_789);
+        let t_millis = base + SignedDuration::from_millis(123);
+        let now = ymd_hms(2026, 6, 15, 12, 0, 0);
         let hlc = "001781524200000-0001-peer-a".to_owned();
 
         let a = EntryStateSnapshot {
@@ -1606,8 +1610,8 @@ mod tests {
     fn test_resolve_edit_merge_authority_and_bibliographic_fields() {
         let h1 = "001780315200000-0001-peer-a";
         let h2 = "001780316000000-0000-peer-b";
-        let now = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
-        let pub1 = Utc.with_ymd_and_hms(2025, 1, 10, 0, 0, 0).unwrap();
+        let now = ymd_hms(2026, 6, 15, 12, 0, 0);
+        let pub1 = ymd_hms(2025, 1, 10, 0, 0, 0);
 
         assert_eq!(resolve_edit_merge_authority(None, None), EditMergeAuthority::Unedited);
         assert_eq!(resolve_edit_merge_authority(None, Some(h1)), EditMergeAuthority::IncomingEdit);
@@ -1700,10 +1704,10 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_resolve_merged_poll_telemetry_clamping_tie_break_url_change_and_unarchive() {
-        let t1 = Utc.with_ymd_and_hms(2026, 6, 1, 10, 0, 0).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
-        let far_future = Utc.with_ymd_and_hms(2099, 1, 1, 0, 0, 0).unwrap();
-        let max_clamped = Utc.with_ymd_and_hms(2026, 6, 1, 13, 0, 0).unwrap();
+        let t1 = ymd_hms(2026, 6, 1, 10, 0, 0);
+        let now = ymd_hms(2026, 6, 1, 12, 0, 0);
+        let far_future = ymd_hms(2099, 1, 1, 0, 0, 0);
+        let max_clamped = ymd_hms(2026, 6, 1, 13, 0, 0);
 
         let ex = PollTelemetrySnapshot {
             last_polled_at: Some(t1),
@@ -1820,9 +1824,9 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_generator_and_collection_entry_merge_commutativity_and_clamping() {
-        let t1 = Utc.with_ymd_and_hms(2026, 6, 1, 10, 0, 0).unwrap();
-        let t2 = Utc.with_ymd_and_hms(2026, 6, 1, 11, 0, 0).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+        let t1 = ymd_hms(2026, 6, 1, 10, 0, 0);
+        let t2 = ymd_hms(2026, 6, 1, 11, 0, 0);
+        let now = ymd_hms(2026, 6, 1, 12, 0, 0);
         let h1 = "001780315200000-0001-peer-a".to_owned();
         let h2 = "001780316000000-0000-peer-b".to_owned();
 
@@ -1916,7 +1920,7 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_competing_placeholders_untrimmed_album_and_edited_thumbnail_commutativity() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
+        let now = ymd_hms(2026, 6, 15, 12, 0, 0);
         let url = Some("https://example.org/subnlogn.pdf");
 
         // Two competing placeholders must converge via LWW instead of oscillating.

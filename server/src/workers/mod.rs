@@ -326,7 +326,7 @@ mod tests {
             .unwrap();
         db.items().delete(&item.id).await.unwrap();
 
-        let old_ts = chrono::Utc::now() - chrono::Duration::days(45);
+        let old_ts = roche_core::UtcDateTime::now() - roche_core::time::duration_days(45);
         db.sync()
             .upsert_peer_node(
                 "stale-peer-99",
@@ -377,8 +377,10 @@ mod tests {
         };
         db.boards().record_poll_batch(&board.id, &batch).await.unwrap();
 
-        let old_ts = (chrono::Utc::now() - chrono::Duration::hours(72)).to_rfc3339();
-        let recent_ts = (chrono::Utc::now() - chrono::Duration::hours(6)).to_rfc3339();
+        let old_ts =
+            (roche_core::UtcDateTime::now() - jiff::SignedDuration::from_hours(72)).to_rfc3339();
+        let recent_ts =
+            (roche_core::UtcDateTime::now() - jiff::SignedDuration::from_hours(6)).to_rfc3339();
 
         // 100: present in board_items, old timestamps -> MUST BE RETAINED.
         // 200: absent from board_items, old last_seen_in_snapshot_at but recent updated_at -> RETAINED.

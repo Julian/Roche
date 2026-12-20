@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     document_meta::{normalize_doi, normalize_isbn},
     identity_norm::normalize_identifier_scheme,
@@ -74,7 +74,7 @@ pub struct LocalDocSpec {
     #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     #[serde(default)]
     pub release_year: Option<i32>,
     #[serde(default)]

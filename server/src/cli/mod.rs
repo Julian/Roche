@@ -90,9 +90,10 @@ impl Cli {
                     } else {
                         for d in devices {
                             let safe_name = sanitize_terminal_text(&d.device_name);
-                            let last = d
-                                .last_used_at
-                                .map_or_else(|| "never".to_string(), |ts| ts.to_rfc3339());
+                            let last = d.last_used_at.map_or_else(
+                                || "never".to_string(),
+                                roche_core::UtcDateTime::to_rfc3339,
+                            );
                             println!(
                                 "{}\t{safe_name}\tcreated={}\tlast_used={last}",
                                 d.id,

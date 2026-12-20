@@ -1,4 +1,5 @@
-use chrono::{TimeZone, Utc};
+use jiff::SignedDuration;
+use roche_core::UtcDateTime;
 use roche_core::{
     boards::{BOARD_STATE_GRACE_HOURS, BoardOrderMode, BoardSourceSpec, HackerNewsSection},
     identity::{board_natural_key, deterministic_board_id, deterministic_item_id},
@@ -25,7 +26,7 @@ fn sample_candidate(
         discussion_url: Some(format!("https://news.ycombinator.com/item?id={external_id}")),
         author: Some("pg".to_owned()),
         domain: Some("example.com".to_owned()),
-        published_at: Some(Utc.timestamp_opt(published_ts, 0).unwrap()),
+        published_at: Some(UtcDateTime::from_unix_secs(published_ts).unwrap()),
         score: Some(120),
         comment_count: Some(45),
         summary: None,
@@ -126,13 +127,13 @@ async fn test_snapshot_replace_isolation_dismiss_backfill_and_48h_pruning() {
         ranked.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(),
         vec!["101", "102", "103"]
     );
-    let chrono = db
+    let chronological = db
         .boards()
         .list_items_view(&board.id, BoardOrderMode::Chronological, false, 0, 10)
         .await
         .unwrap();
     assert_eq!(
-        chrono.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(),
+        chronological.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(),
         vec!["102", "103", "101"]
     );
 
@@ -167,7 +168,7 @@ async fn test_snapshot_replace_isolation_dismiss_backfill_and_48h_pruning() {
     );
 
     // Age "103" (absent from snapshot) and "101" (still in snapshot) beyond 48h
-    let old_ts = Utc::now() - chrono::Duration::hours(BOARD_STATE_GRACE_HOURS + 5);
+    let old_ts = UtcDateTime::now() - SignedDuration::from_hours(BOARD_STATE_GRACE_HOURS + 5);
     sqlx::query(
         "UPDATE board_item_states SET last_seen_in_snapshot_at = ?, updated_at = ?
          WHERE board_id = ? AND external_id IN ('101', '103')",
@@ -634,7 +635,7 @@ async fn test_mixed_duplicate_finished_standalone_beats_dismissed_feed() {
     let mixed_url = "https://blog.example.com/mixed-dup";
     let standalone_id = "standalone-finished-dup";
     let feed_dup_id = "feed-dismissed-dup";
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     sqlx::query(
         "INSERT INTO entries (id, kind, title, url, url_match_key, created_at, updated_at, hlc)
          VALUES (?, 'article', 'Standalone Finished', ?, ?, ?, ?, '1-0001-t'),
@@ -730,7 +731,7 @@ async fn test_dedup_ranking_prefers_subscribed_feed_over_standalone() {
         .create(crate::db::FeedType::Rss, &feed_url, Some("Example Blog"), None)
         .await
         .unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let dual_url = "https://blog.example.com/dual-rank";
     let standalone_unread_id = deterministic_item_id(None, dual_url);
     let feed_unread_id = "feed-unread-winner";
@@ -846,7 +847,7 @@ async fn test_promote_never_stores_board_submitter_as_creator_and_preserves_mult
         "HN submission timestamp must not be stored as external article publication date"
     );
 
-    let enriched_pub = Utc.with_ymd_and_hms(2023, 8, 14, 0, 0, 0).unwrap();
+    let enriched_pub = UtcDateTime::from_ymd_hms(2023, 8, 14, 0, 0, 0).unwrap();
     let doc_meta = roche_core::document_meta::ExtractedDocumentMetadata {
         title: Some("Real Essay Title".to_owned()),
         authors: vec!["Jane Doe".to_owned(), "John Smith".to_owned()],
@@ -876,7 +877,7 @@ async fn test_promote_never_stores_board_submitter_as_creator_and_preserves_mult
     // 2. Cached multi-author extract stores distinct deduped authors, real title, and real year,
     //    ignoring `item.author` ("pg").
     let item_302 = db.boards().get_item(&board.id, "302").await.unwrap().unwrap();
-    let cached_pub = Utc.with_ymd_and_hms(2021, 5, 10, 0, 0, 0).unwrap();
+    let cached_pub = UtcDateTime::from_ymd_hms(2021, 5, 10, 0, 0, 0).unwrap();
     let promo_302 = db
         .boards()
         .promote_item_to_entry(
@@ -999,8 +1000,8 @@ async fn test_hydrate_item_views_tiebreaks_by_created_at_asc_then_id_asc() {
         .await
         .unwrap();
 
-    let t_older = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
-    let t_newer = chrono::DateTime::from_timestamp(1_700_000_600, 0).unwrap();
+    let t_older = UtcDateTime::from_unix_secs(1_700_000_000).unwrap();
+    let t_newer = UtcDateTime::from_unix_secs(1_700_000_600).unwrap();
 
     // Case 1: Same priority tier (standalone unfinished), different created_at.
     // Newer entry matches via url_match_key (pushed first in raw_candidates),

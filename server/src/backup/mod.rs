@@ -13,7 +13,7 @@ use std::{
 };
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 
 #[cfg(test)]
 pub use self::retention::{format_backup_filename, parse_backup_filename};
@@ -76,7 +76,7 @@ impl RetentionTier {
 pub struct BackupEntry {
     pub path: PathBuf,
     pub file_name: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcDateTime,
     pub size_bytes: u64,
 }
 

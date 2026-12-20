@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Datelike, Utc};
+use jiff::SignedDuration;
+use roche_core::UtcDateTime;
 use roche_core::{
     crdt::tombstone_beats_record,
     hlc::{compare_hlc, max_hlc},
@@ -33,7 +34,7 @@ struct ExistingItemStateRow {
     is_favorite: bool,
     in_want_to_read: bool,
     progress: f64,
-    read_at: Option<DateTime<Utc>>,
+    read_at: Option<UtcDateTime>,
 }
 #[cfg(test)]
 use crate::domain::FeedType;
@@ -104,7 +105,7 @@ pub(super) fn should_auto_finish_from_progress(
 async fn ensure_auto_finished_in_tx(
     tx: &mut WriteTx<'_>,
     entry_id: &str,
-    ts: DateTime<Utc>,
+    ts: UtcDateTime,
 ) -> Result<()> {
     let _ =
         CatalogRepo::ensure_auto_consumed_with_parents_in_tx(tx, entry_id, None, ts, ts).await?;
@@ -117,7 +118,7 @@ pub async fn set_collection_flag_membership_in_tx(
     collection_id: &str,
     entry_id: &str,
     present: bool,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> std::result::Result<(), sqlx::Error> {
     let nat_key = collection_entry_natural_key(collection_id, entry_id);
     if present {
@@ -156,7 +157,7 @@ pub async fn set_favorite_membership_in_tx(
     tx: &mut WriteTx<'_>,
     entry_id: &str,
     is_favorite: bool,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> std::result::Result<(), sqlx::Error> {
     set_collection_flag_membership_in_tx(tx, STARRED_COLLECTION_ID, entry_id, is_favorite, now)
         .await
@@ -262,7 +263,7 @@ impl ItemRepo<'_> {
         det_item_id: &str,
         entry_kind: EntryKind,
         input: &ManualItemInput<'_>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         entries_core::insert_entry_row_in_tx(
             tx,
@@ -290,7 +291,7 @@ impl ItemRepo<'_> {
         det_item_id: &str,
         trimmed_title: &str,
         input: &ManualItemInput<'_>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let has_feed_source: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM collection_entries ce
@@ -548,7 +549,7 @@ impl ItemRepo<'_> {
         &self,
         id: &str,
         requeue_non_feed: bool,
-        max_age: chrono::Duration,
+        max_age: SignedDuration,
     ) -> Result<bool> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -648,7 +649,7 @@ impl ItemRepo<'_> {
         read_progress: Option<f64>,
         read_at: ReadAtPatch,
         progress_source: Option<ProgressSource>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         allow_auto_log: bool,
     ) -> Result<bool> {
         let mut check_qb = QueryBuilder::<Sqlite>::new("SELECT i.kind, ");
@@ -898,7 +899,7 @@ impl ItemRepo<'_> {
     async fn detach_want_and_starred_for_delete_in_tx(
         tx: &mut WriteTx<'_>,
         item_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         sync_hlc: Option<&str>,
     ) -> std::result::Result<(), sqlx::Error> {
         if let Some(tomb_hlc) = sync_hlc {
@@ -965,7 +966,7 @@ impl ItemRepo<'_> {
         tx: &mut WriteTx<'_>,
         item_id: &str,
         detach_tags: bool,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         sync_hlc: Option<&str>,
     ) -> std::result::Result<(), sqlx::Error> {
         if let Some(tomb_hlc) = sync_hlc {
@@ -1075,8 +1076,8 @@ impl ItemRepo<'_> {
     async fn preserve_deleted_item_state_in_tx(
         tx: &mut WriteTx<'_>,
         item_id: &str,
-        now: DateTime<Utc>,
-        sync_tomb: Option<(&str, DateTime<Utc>)>,
+        now: UtcDateTime,
+        sync_tomb: Option<(&str, UtcDateTime)>,
         has_newer_up_next: bool,
     ) -> std::result::Result<bool, sqlx::Error> {
         if !entries_core::touch_entry_sync_seq_in_tx(tx.conn(), item_id, now).await? {
@@ -1149,8 +1150,8 @@ impl ItemRepo<'_> {
         tx: &mut WriteTx<'_>,
         item_id: &str,
         detach_want_queues: bool,
-        now: DateTime<Utc>,
-        sync_tombstone: Option<(&str, DateTime<Utc>)>,
+        now: UtcDateTime,
+        sync_tombstone: Option<(&str, UtcDateTime)>,
     ) -> std::result::Result<bool, sqlx::Error> {
         let sync_tomb = sync_tombstone.and_then(|(raw_hlc, deleted_at)| {
             let clean = raw_hlc.trim();
@@ -1201,7 +1202,7 @@ impl ItemRepo<'_> {
         id: &str,
         title: Option<&str>,
         authors: &[String],
-        published_at: Option<DateTime<Utc>>,
+        published_at: Option<UtcDateTime>,
         summary: Option<&str>,
         thumbnail_url: Option<&str>,
         content_html: Option<&str>,
@@ -1211,7 +1212,7 @@ impl ItemRepo<'_> {
             heal_unnormalized_title: false,
             creators_json: crate::db::serialize_creators_json(authors),
             published_at,
-            release_year: published_at.map(|dt| dt.year()),
+            release_year: published_at.map(UtcDateTime::year),
             summary: clean_non_empty(summary),
             thumbnail_url: clean_non_empty(thumbnail_url),
             promote_article_to_kind: None,
@@ -1361,7 +1362,7 @@ impl ItemRepo<'_> {
         entry_kind: EntryKind,
         html: &str,
         overwrite_html: bool,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<bool, sqlx::Error> {
         let default_ct =
             entries_core::resolve_entry_content_type_in_tx(tx.conn(), entry_id, entry_kind).await?;
@@ -1393,7 +1394,7 @@ impl ItemRepo<'_> {
             heal_unnormalized_title: false,
             creators_json: crate::db::serialize_creators_json(&meta.authors),
             published_at: meta.published_at,
-            release_year: meta.release_year.or_else(|| meta.published_at.map(|dt| dt.year())),
+            release_year: meta.release_year.or_else(|| meta.published_at.map(UtcDateTime::year)),
             summary: clean_non_empty(meta.summary.as_deref()),
             thumbnail_url: clean_non_empty(thumbnail_url),
             promote_article_to_kind: None,
@@ -1573,7 +1574,7 @@ impl ItemRepo<'_> {
         entry_kind: EntryKind,
         creators_json: &str,
         canon_url: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<()> {
         entries_core::insert_entry_row_in_tx(
             tx,
@@ -1581,7 +1582,7 @@ impl ItemRepo<'_> {
                 creators_json,
                 url: Some(new_item.url.as_str()),
                 published_at: new_item.published_at,
-                release_year: new_item.published_at.map(|dt| dt.year()),
+                release_year: new_item.published_at.map(UtcDateTime::year),
                 summary: new_item.summary,
                 ..EntryInsertParams::minimal(id, entry_kind, new_item.title, now, now)
             },

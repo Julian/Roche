@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use sqlx::SqliteConnection;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _};
 
@@ -216,7 +216,7 @@ impl CatalogRepo<'_> {
         cache: &mut BatchTxCache,
         doc: &LocalDocDbInput,
         want_to_read_id: Option<&str>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<LocalDocDbAppliedItem> {
         let kind = doc
             .entry
@@ -314,7 +314,7 @@ impl CatalogRepo<'_> {
         entry_id: &str,
         doc: &LocalDocDbInput,
         want_to_read_id: Option<&str>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<bool> {
         let has_consumed: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM consumption_log WHERE entry_id = ? AND status = 'consumed')",
@@ -387,7 +387,7 @@ impl CatalogRepo<'_> {
         entry_id: &str,
         kind: EntryKind,
         incoming_url: Option<&str>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<Option<String>> {
         let (cur_url, cur_meta_json): (Option<String>, String) =
             sqlx::query_as("SELECT url, metadata_json FROM entries WHERE id = ?")
@@ -605,7 +605,7 @@ impl CatalogRepo<'_> {
     async fn apply_batch_in_tx(
         tx: &mut WriteTx<'_>,
         batch: &CatalogBatchInput,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         cache: &mut BatchTxCache,
     ) -> DbResult<CatalogBatchResult> {
         let mut ref_map: HashMap<String, String> =
@@ -713,7 +713,7 @@ impl CatalogRepo<'_> {
         cache: &mut BatchTxCache,
         collections: &[BatchCollectionInput],
         resolved_col_ids: &[String],
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<usize> {
         let mut count = 0usize;
         for (col, col_id) in collections.iter().zip(resolved_col_ids.iter()) {
@@ -721,7 +721,7 @@ impl CatalogRepo<'_> {
             // semantics) so playlists with repeated tracks do not bounce and churn sync_seq on
             // idempotent re-imports.
             let mut order: Vec<String> = Vec::with_capacity(col.members.len());
-            let mut merged: HashMap<String, (Option<f64>, Option<DateTime<Utc>>)> =
+            let mut merged: HashMap<String, (Option<f64>, Option<UtcDateTime>)> =
                 HashMap::with_capacity(col.members.len());
             for member in &col.members {
                 let member_id =
@@ -757,8 +757,8 @@ impl CatalogRepo<'_> {
     async fn prune_unlisted_collection_members_in_tx(
         tx: &mut WriteTx<'_>,
         col_id: &str,
-        keep: &HashMap<String, (Option<f64>, Option<DateTime<Utc>>)>,
-        now: DateTime<Utc>,
+        keep: &HashMap<String, (Option<f64>, Option<UtcDateTime>)>,
+        now: UtcDateTime,
     ) -> DbResult<()> {
         let existing_members: Vec<String> =
             sqlx::query_scalar("SELECT entry_id FROM collection_entries WHERE collection_id = ?")
@@ -831,7 +831,7 @@ impl CatalogRepo<'_> {
     async fn upsert_batch_collection_spec_in_tx(
         tx: &mut WriteTx<'_>,
         col: &BatchCollectionInput,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<String> {
         let explicit_id = col.id.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let explicit_slug = col.slug.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -959,7 +959,7 @@ impl CatalogRepo<'_> {
         clean_title: &str,
         derived_slug: &str,
         target_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<()> {
         if is_protected_system_collection_id(target_id) {
             return Err(DbError::Conflict(format!(
@@ -1024,7 +1024,7 @@ impl CatalogRepo<'_> {
         ex_color: Option<&str>,
         requested_title: Option<&str>,
         col: &BatchCollectionInput,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<()> {
         let existing_entry: Option<(EntryKind, Option<String>, String, Option<String>)> =
             sqlx::query_as("SELECT kind, merged_into_id, title, summary FROM entries WHERE id = ?")
@@ -1089,7 +1089,7 @@ impl CatalogRepo<'_> {
         ref_map: &HashMap<String, String>,
         cache: &mut BatchTxCache,
         comparisons: &[BatchComparisonInput],
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<usize> {
         let mut recorded = 0usize;
         for cmp in comparisons {
@@ -1133,7 +1133,7 @@ impl CatalogRepo<'_> {
         ref_map: &HashMap<String, String>,
         cache: &mut BatchTxCache,
         generators: &[BatchGeneratorInput],
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<usize> {
         let mut updated = 0usize;
         for gen_input in generators {
@@ -1332,9 +1332,8 @@ fn derive_batch_collection_slug_and_id(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
-    use chrono::TimeZone;
 
-    use roche_core::identity::STARRED_COLLECTION_ID;
+    use roche_core::{UtcDateTime, identity::STARRED_COLLECTION_ID};
 
     use crate::db::{
         BatchCollectionInput, BatchCollectionMemberInput, BatchComparisonInput, BatchEntryInput,
@@ -1343,9 +1342,9 @@ mod tests {
     };
 
     fn sample_catalog_batch(dry_run: bool) -> CatalogBatchInput {
-        let ts1 = chrono::Utc.with_ymd_and_hms(2025, 4, 1, 10, 0, 0).unwrap();
-        let ts2 = chrono::Utc.with_ymd_and_hms(2025, 4, 2, 10, 0, 0).unwrap();
-        let ts3 = chrono::Utc.with_ymd_and_hms(2025, 4, 3, 10, 0, 0).unwrap();
+        let ts1 = UtcDateTime::from_ymd_hms(2025, 4, 1, 10, 0, 0).unwrap();
+        let ts2 = UtcDateTime::from_ymd_hms(2025, 4, 2, 10, 0, 0).unwrap();
+        let ts3 = UtcDateTime::from_ymd_hms(2025, 4, 3, 10, 0, 0).unwrap();
         CatalogBatchInput {
             collections: vec![BatchCollectionInput {
                 ref_key: Some("col:canon".to_owned()),
@@ -1609,7 +1608,7 @@ mod tests {
             .resolve_entry("Weird Fishes/Arpeggi", Some(EntryKind::Song), None)
             .await
             .unwrap();
-        let stored_added_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        let stored_added_at: UtcDateTime = sqlx::query_scalar(
             "SELECT added_at FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
         )
         .bind(STARRED_COLLECTION_ID)
@@ -1617,7 +1616,7 @@ mod tests {
         .fetch_one(db.pool())
         .await
         .unwrap();
-        assert_eq!(stored_added_at, chrono::Utc.with_ymd_and_hms(2024, 3, 15, 18, 30, 0).unwrap());
+        assert_eq!(stored_added_at, UtcDateTime::from_ymd_hms(2024, 3, 15, 18, 30, 0).unwrap());
 
         // 3. Idempotent re-run must NOT bump sync_seq on entries, collection_entries, or logs!
         let seq_before: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
@@ -1737,7 +1736,7 @@ mod tests {
                 entry_ref: "SPOTIFY:track:4wajJ1o7jWIg62YqpkHC7S".to_owned(),
                 status: ConsumptionStatus::Consumed,
                 notes: Some("Updated live note".to_owned()),
-                ts: Some(chrono::Utc.with_ymd_and_hms(2024, 5, 1, 21, 15, 0).unwrap()),
+                ts: Some(UtcDateTime::from_ymd_hms(2024, 5, 1, 21, 15, 0).unwrap()),
             }],
             ..Default::default()
         };

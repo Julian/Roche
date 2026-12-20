@@ -1,7 +1,9 @@
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
+
+use crate::UtcDateTime;
 
 pub const MAX_HLC_WALL_MS: i64 = 999_999_999_999_999;
 pub const MAX_CLOCK_DRIFT_MS: i64 = 3_600_000;
@@ -33,19 +35,19 @@ const fn is_valid_hlc_node_char(c: char) -> bool {
 
 /// Clamps an incoming peer wall-clock timestamp into `[1970-01-01T00:00:00Z, now + MAX_CLOCK_DRIFT_MS]`.
 #[must_use]
-pub fn clamp_incoming_timestamp(ts: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
+pub fn clamp_incoming_timestamp(ts: UtcDateTime, now: UtcDateTime) -> UtcDateTime {
     let max_ts = now
-        .checked_add_signed(chrono::Duration::milliseconds(MAX_CLOCK_DRIFT_MS))
-        .unwrap_or(DateTime::<Utc>::MAX_UTC)
-        .max(DateTime::<Utc>::UNIX_EPOCH);
-    ts.clamp(DateTime::<Utc>::UNIX_EPOCH, max_ts)
+        .checked_add(SignedDuration::from_millis(MAX_CLOCK_DRIFT_MS))
+        .unwrap_or(UtcDateTime::MAX)
+        .max(UtcDateTime::UNIX_EPOCH);
+    ts.clamp(UtcDateTime::UNIX_EPOCH, max_ts)
 }
 
 #[must_use]
 pub fn clamp_incoming_timestamp_opt(
-    ts: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
+    ts: Option<UtcDateTime>,
+    now: UtcDateTime,
+) -> Option<UtcDateTime> {
     ts.map(|t| clamp_incoming_timestamp(t, now))
 }
 
@@ -54,13 +56,11 @@ pub fn clamp_incoming_timestamp_opt(
 /// Preserves historical diary/comparison dates while rejecting BCE dates (which SQLite `strftime`
 /// rejects as `NULL`) and far-future timestamps.
 #[must_use]
-pub fn clamp_incoming_upper_timestamp(ts: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
-    let min_ts = chrono::NaiveDate::from_ymd_opt(1, 1, 1)
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map_or(DateTime::<Utc>::UNIX_EPOCH, |dt| dt.and_utc());
+pub fn clamp_incoming_upper_timestamp(ts: UtcDateTime, now: UtcDateTime) -> UtcDateTime {
+    let min_ts = UtcDateTime::YEAR_1;
     let max_ts = now
-        .checked_add_signed(chrono::Duration::milliseconds(MAX_CLOCK_DRIFT_MS))
-        .unwrap_or(DateTime::<Utc>::MAX_UTC)
+        .checked_add(SignedDuration::from_millis(MAX_CLOCK_DRIFT_MS))
+        .unwrap_or(UtcDateTime::MAX)
         .max(min_ts);
     ts.clamp(min_ts, max_ts)
 }
@@ -87,7 +87,7 @@ impl HlcTimestamp {
     }
 
     #[must_use]
-    pub fn from_datetime(dt: DateTime<Utc>, node_id: &str) -> Self {
+    pub fn from_datetime(dt: UtcDateTime, node_id: &str) -> Self {
         Self::new(dt.timestamp_millis(), 0, node_id)
     }
 
@@ -326,13 +326,13 @@ pub fn resolve_or_synthesize_hlc_ms(
 #[must_use]
 pub fn resolve_or_synthesize_hlc(
     raw_hlc: &str,
-    fallback_ts: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    fallback_ts: Option<UtcDateTime>,
+    now: UtcDateTime,
     peer_id: &str,
 ) -> String {
     resolve_or_synthesize_hlc_ms(
         raw_hlc,
-        fallback_ts.map(|dt| dt.timestamp_millis()),
+        fallback_ts.map(UtcDateTime::timestamp_millis),
         now.timestamp_millis(),
         peer_id,
     )
@@ -408,13 +408,10 @@ mod tests {
 
     #[test]
     fn test_clamp_incoming_timestamp_overflow_safe_extremes() {
-        let sample = DateTime::from_timestamp_millis(1_780_315_200_000)
-            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
-        assert_eq!(clamp_incoming_timestamp(sample, DateTime::<Utc>::MAX_UTC), sample);
-        assert_eq!(clamp_incoming_upper_timestamp(sample, DateTime::<Utc>::MAX_UTC), sample);
-        assert_eq!(
-            clamp_incoming_timestamp(sample, DateTime::<Utc>::MIN_UTC),
-            DateTime::<Utc>::UNIX_EPOCH
-        );
+        let sample =
+            UtcDateTime::from_unix_millis(1_780_315_200_000).unwrap_or(UtcDateTime::UNIX_EPOCH);
+        assert_eq!(clamp_incoming_timestamp(sample, UtcDateTime::MAX), sample);
+        assert_eq!(clamp_incoming_upper_timestamp(sample, UtcDateTime::MAX), sample);
+        assert_eq!(clamp_incoming_timestamp(sample, UtcDateTime::MIN), UtcDateTime::UNIX_EPOCH);
     }
 }

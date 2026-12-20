@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     boards::{BoardOrderMode, BoardSourceSpec, BoardType},
     hrw::{NetworkTier, PeerNode},
@@ -58,11 +58,11 @@ pub struct SyncEntryState {
     #[serde(default)]
     pub inbox_state: InboxState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub read_at: Option<DateTime<Utc>>,
+    pub read_at: Option<UtcDateTime>,
     #[serde(default)]
     pub progress: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub interaction_updated_at: Option<DateTime<Utc>>,
+    pub interaction_updated_at: Option<UtcDateTime>,
     #[serde(default)]
     pub hlc: String,
 }
@@ -126,7 +126,7 @@ pub struct SyncFeedSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_duration_secs: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_polled_at: Option<DateTime<Utc>>,
+    pub last_polled_at: Option<UtcDateTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_polled_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -215,7 +215,7 @@ pub struct SyncEntryRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_year: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,9 +229,9 @@ pub struct SyncEntryRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_into_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<UtcDateTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<UtcDateTime>,
     #[serde(default)]
     pub hlc: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,7 +250,7 @@ pub struct SyncCollectionEntryRecord {
     pub entry_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<f64>,
-    pub added_at: DateTime<Utc>,
+    pub added_at: UtcDateTime,
     #[serde(default)]
     pub hlc: String,
 }
@@ -262,8 +262,8 @@ pub struct SyncCollectionGeneratorRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_entry_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub drawn_at: Option<DateTime<Utc>>,
-    pub updated_at: DateTime<Utc>,
+    pub drawn_at: Option<UtcDateTime>,
+    pub updated_at: UtcDateTime,
     #[serde(default)]
     pub hlc: String,
 }
@@ -273,12 +273,12 @@ pub struct SyncConsumptionLogRecord {
     #[serde(default)]
     pub id: String,
     pub entry_id: String,
-    pub ts: DateTime<Utc>,
+    pub ts: UtcDateTime,
     pub status: ConsumptionStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<UtcDateTime>,
     #[serde(default)]
     pub hlc: String,
 }
@@ -287,12 +287,12 @@ pub struct SyncConsumptionLogRecord {
 pub struct SyncComparisonRecord {
     #[serde(default)]
     pub id: String,
-    pub ts: DateTime<Utc>,
+    pub ts: UtcDateTime,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_collection_id: Option<String>,
     pub ordering: Vec<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<UtcDateTime>,
     #[serde(default)]
     pub hlc: String,
 }
@@ -310,7 +310,7 @@ pub struct SyncBoardItemRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -321,7 +321,7 @@ pub struct SyncBoardItemRecord {
     pub self_text_html: Option<String>,
     #[serde(default = "default_empty_json_object")]
     pub metadata_json: String,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: UtcDateTime,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -341,7 +341,7 @@ pub struct SyncBoardRecord {
     #[serde(default = "default_true")]
     pub is_active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_polled_at: Option<DateTime<Utc>>,
+    pub last_polled_at: Option<UtcDateTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_polled_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -351,11 +351,11 @@ pub struct SyncBoardRecord {
     #[serde(default)]
     pub consecutive_failures: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot_fetched_at: Option<DateTime<Utc>>,
+    pub snapshot_fetched_at: Option<UtcDateTime>,
     #[serde(default)]
     pub snapshot_hlc: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
     #[serde(default)]
     pub hlc: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,11 +367,11 @@ pub struct SyncBoardItemStateRecord {
     pub board_id: String,
     pub external_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seen_at: Option<DateTime<Utc>>,
+    pub seen_at: Option<UtcDateTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dismissed_at: Option<DateTime<Utc>>,
-    pub last_seen_in_snapshot_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub dismissed_at: Option<UtcDateTime>,
+    pub last_seen_in_snapshot_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
     #[serde(default)]
     pub hlc: String,
 }
@@ -447,7 +447,7 @@ pub struct PeerSyncResponse {
     pub server_peer_id: String,
     pub sync_seq: i64,
     pub server_hlc: String,
-    pub sync_timestamp: DateTime<Utc>,
+    pub sync_timestamp: UtcDateTime,
     #[serde(default)]
     pub has_more: bool,
     #[serde(default)]
@@ -521,7 +521,7 @@ pub struct SyncMembershipRepairResponse {
     pub server_peer_id: String,
     pub sync_seq: i64,
     pub server_hlc: String,
-    pub sync_timestamp: DateTime<Utc>,
+    pub sync_timestamp: UtcDateTime,
     #[serde(default)]
     pub entries: Vec<SyncEntryRecord>,
     #[serde(default)]
@@ -691,13 +691,13 @@ pub struct PreparedSyncBoardItem {
     pub discussion_url: Option<String>,
     pub author: Option<String>,
     pub domain: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub score: Option<i64>,
     pub comment_count: Option<i64>,
     pub summary: Option<String>,
     pub self_text_html: Option<String>,
     pub metadata_json: String,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: UtcDateTime,
     pub server_modified: bool,
 }
 
@@ -832,12 +832,11 @@ impl PreparedSyncBoard {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
 
     use super::*;
 
     fn sample_record(kind: EntryKind, url: &str) -> SyncEntryRecord {
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         SyncEntryRecord {
             id: "entry-1".to_owned(),
             kind,

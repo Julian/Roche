@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use roche_core::{UtcDateTime, time::duration_days};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
@@ -9,7 +9,7 @@ use crate::db::{ActivityEntityType, DbResult as Result, WriteTx};
 pub struct SyncTombstone {
     pub entity_type: ActivityEntityType,
     pub natural_key: String,
-    pub deleted_at: DateTime<Utc>,
+    pub deleted_at: UtcDateTime,
     #[serde(default)]
     pub hlc: String,
 }
@@ -25,7 +25,7 @@ impl SyncRepo<'_> {
         tx: &mut WriteTx<'_>,
         entity_type: ActivityEntityType,
         natural_key: &str,
-        deleted_at: DateTime<Utc>,
+        deleted_at: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let hlc = tx.next_hlc().await?;
         Self::record_tombstone_with_hlc(tx.conn(), entity_type, natural_key, deleted_at, &hlc).await
@@ -35,7 +35,7 @@ impl SyncRepo<'_> {
         conn: &mut SqliteConnection,
         entity_type: ActivityEntityType,
         natural_key: &str,
-        deleted_at: DateTime<Utc>,
+        deleted_at: UtcDateTime,
         hlc: &str,
     ) -> std::result::Result<(), sqlx::Error> {
         let _ = Self::record_tombstone_with_hlc_tracked(
@@ -53,11 +53,11 @@ impl SyncRepo<'_> {
         conn: &mut SqliteConnection,
         entity_type: ActivityEntityType,
         natural_key: &str,
-        deleted_at: DateTime<Utc>,
+        deleted_at: UtcDateTime,
         hlc: &str,
     ) -> std::result::Result<TombstoneWriteOutcome, sqlx::Error> {
         let recorded_at = crate::util::clock::now_utc();
-        let existing: Option<(String, Option<DateTime<Utc>>, i64)> = sqlx::query_as(
+        let existing: Option<(String, Option<UtcDateTime>, i64)> = sqlx::query_as(
             "SELECT hlc, recorded_at, sync_seq
              FROM sync_tombstones
              WHERE entity_type = ? AND natural_key = ?",
@@ -149,7 +149,7 @@ impl SyncRepo<'_> {
         }
         let old_prefix = format!("{old_canon}\0");
         let old_prefix_end = format!("{old_canon}\u{0001}");
-        let rows: Vec<(String, DateTime<Utc>, String)> = sqlx::query_as(
+        let rows: Vec<(String, UtcDateTime, String)> = sqlx::query_as(
             "SELECT natural_key, deleted_at, hlc
              FROM sync_tombstones
              WHERE entity_type = 'item'
@@ -177,7 +177,7 @@ impl SyncRepo<'_> {
     }
 
     pub async fn prune_tombstones_older_than_days(&self, days: i64) -> Result<u64> {
-        let cutoff = crate::util::clock::now_utc() - chrono::Duration::days(days.max(0));
+        let cutoff = crate::util::clock::now_utc() - duration_days(days.max(0));
         let has_expired: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM sync_tombstones
              WHERE strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(recorded_at, deleted_at))

@@ -4,7 +4,6 @@ use std::{
     time::Duration,
 };
 
-use chrono::Datelike;
 use roche_core::{
     document_meta::{
         CrossrefWorkCandidate, ExtractedDocumentMetadata, crossref_work_matches_paper,
@@ -98,7 +97,7 @@ pub async fn fetch_arxiv_atom_record<F: TextFetcher>(
             title: (!clean_title.is_empty()).then_some(clean_title),
             authors: paper.authors,
             published_at: paper.published_at,
-            release_year: paper.published_at.map(|dt| dt.year()),
+            release_year: paper.published_at.map(roche_core::UtcDateTime::year),
             summary: (!clean_summary.is_empty()).then_some(clean_summary),
             doi: linked_doi.clone(),
             arxiv_id: Some(aid_owned),

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, TimeZone, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     domain::{EntryKind, FeedType, InboxState, NewEpisodesAction, PodcastFeedSettings},
     feeds::{
@@ -79,13 +79,13 @@ impl ExistingFeedRow {
 struct ExistingEpisodeSnapshot {
     summary: Option<String>,
     thumbnail_url: Option<String>,
-    published_at: Option<DateTime<Utc>>,
+    published_at: Option<UtcDateTime>,
     metadata_json: String,
     content_html: Option<String>,
     inbox_state: Option<InboxState>,
-    read_at: Option<DateTime<Utc>>,
+    read_at: Option<UtcDateTime>,
     progress: Option<f64>,
-    interaction_updated_at: Option<DateTime<Utc>>,
+    interaction_updated_at: Option<UtcDateTime>,
     is_consumed: bool,
     linked_to_feed: bool,
     has_chapters: bool,
@@ -98,8 +98,8 @@ struct MappedEpisodeImportState {
     playable: bool,
 }
 
-fn epoch_ms_to_utc(ms: i64) -> Option<DateTime<Utc>> {
-    Utc.timestamp_millis_opt(ms).single()
+fn epoch_ms_to_utc(ms: i64) -> Option<UtcDateTime> {
+    UtcDateTime::from_unix_millis(ms)
 }
 
 fn collect_eligible_queue_ids(
@@ -134,8 +134,8 @@ fn is_playable_mapped_episode(ep: &MappedAntennaPodEpisode) -> bool {
 fn compute_monotonic_episode_state(
     snap: &ExistingEpisodeSnapshot,
     mapped: &MappedAntennaPodEpisode,
-    now: DateTime<Utc>,
-) -> (InboxState, Option<DateTime<Utc>>, f64, Option<DateTime<Utc>>, bool) {
+    now: UtcDateTime,
+) -> (InboxState, Option<UtcDateTime>, f64, Option<UtcDateTime>, bool) {
     let cur_inbox = snap.inbox_state.unwrap_or(InboxState::None);
     let cur_progress = snap.progress.unwrap_or(0.0);
     let mapped_read_at = mapped.read_at_ms.and_then(epoch_ms_to_utc);
@@ -389,7 +389,7 @@ async fn update_existing_feed_in_tx(
     existing: &ExistingFeedRow,
     mapped: &MappedAntennaPodFeed,
     merged_settings: &PodcastFeedSettings,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Result<(), sqlx::Error> {
     let heal_title = is_placeholder_feed_title(existing.feed_title.as_deref(), &mapped.feed_url)
         && !is_placeholder_feed_title(Some(&mapped.title), &mapped.feed_url);
@@ -461,7 +461,7 @@ async fn upsert_episode_in_tx(
     roche_feed_id: &str,
     feed_url: &str,
     mapped: &MappedAntennaPodEpisode,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
     report: &mut AntennaPodImportReport,
 ) -> DbResult<(String, bool, InboxState)> {
     let feed_guid_val =
@@ -538,7 +538,7 @@ async fn upsert_episode_in_tx(
             .bind(mapped.summary.as_deref())
             .bind(mapped.thumbnail_url.as_deref())
             .bind(published_at)
-            .bind(published_at.map(|dt| dt.year()))
+            .bind(published_at.map(UtcDateTime::year))
             .bind(next_meta.as_deref())
             .bind(now)
             .bind(&entry_hlc)
@@ -639,7 +639,7 @@ async fn upsert_episode_in_tx(
             creators_json: &creators_json,
             url: Some(&mapped.url),
             published_at,
-            release_year: published_at.map(|dt| dt.year()),
+            release_year: published_at.map(UtcDateTime::year),
             summary: mapped.summary.as_deref(),
             thumbnail_url: mapped.thumbnail_url.as_deref(),
             metadata_json: &mapped.metadata_json,
@@ -759,7 +759,7 @@ async fn upsert_episode_media_in_tx(
     conn: &mut SqliteConnection,
     entry_id: &str,
     mapped: &MappedAntennaPodEpisode,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Result<bool, sqlx::Error> {
     if !episode_media_would_backfill_in_conn(&mut *conn, entry_id, mapped).await? {
         return Ok(false);
@@ -799,7 +799,7 @@ async fn upsert_episode_media_in_tx(
 pub async fn apply_antennapod_import(
     db: &Db,
     prepared: &PreparedAntennaPodImport,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
     dry_run: bool,
 ) -> DbResult<AntennaPodImportReport> {
     let mut report = AntennaPodImportReport {

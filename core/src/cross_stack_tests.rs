@@ -2,11 +2,11 @@
 
 use std::net::IpAddr;
 
-use chrono::{DateTime, TimeZone, Utc};
 use serde::Deserialize;
 use url::Url;
 
 use crate::{
+    UtcDateTime,
     boards::{merge_discussions_json_arrays, parse_hn_item_json},
     classify::{classify_url, infer_feed_type},
     crdt::{
@@ -625,7 +625,7 @@ fn test_cross_stack_poll_decision_matrix() {
     assert!(cases.len() >= 12);
 
     for case in cases {
-        let now = Utc.timestamp_opt(case.now_epoch_secs, 0).unwrap();
+        let now = UtcDateTime::from_unix_secs(case.now_epoch_secs).unwrap();
         let peers: Vec<PeerNode> = case
             .peers
             .iter()
@@ -638,14 +638,17 @@ fn test_cross_stack_poll_decision_matrix() {
                     Some("inf") => f64::INFINITY,
                     _ => p.weight,
                 },
-                last_seen_at: Utc.timestamp_opt(p.last_seen_epoch_secs, 0).unwrap(),
+                last_seen_at: UtcDateTime::from_unix_secs(p.last_seen_epoch_secs).unwrap(),
             })
             .collect();
         let feed = FeedPollState {
             url: case.feed.url.clone(),
             poll_interval: case.feed.poll_interval_mins,
             is_active: case.feed.is_active,
-            last_polled: case.feed.last_polled_epoch_secs.map(|s| Utc.timestamp_opt(s, 0).unwrap()),
+            last_polled: case
+                .feed
+                .last_polled_epoch_secs
+                .map(|s| UtcDateTime::from_unix_secs(s).unwrap()),
             last_polled_by: case.feed.last_polled_by.clone(),
             last_error: case.feed.last_error.clone(),
             last_error_by: case.feed.last_error_by.clone(),
@@ -681,7 +684,7 @@ fn assert_youtube_xml_fixture(fixture: &FeedXmlFixtureVector) {
         );
         assert_eq!(youtube_thumbnail_url(watch_url), exp.thumbnail_url, "{}", fixture.name);
         assert_eq!(
-            item.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            item.published_at.map(UtcDateTime::to_rfc3339_secs),
             exp.published_at,
             "{}",
             fixture.name
@@ -768,7 +771,7 @@ fn assert_rss_xml_fixture(fixture: &FeedXmlFixtureVector) {
         let joined_authors = (!item.authors.is_empty()).then(|| item.authors.join(", "));
         assert_eq!(joined_authors, exp.author, "{}", fixture.name);
         assert_eq!(
-            item.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            item.published_at.map(UtcDateTime::to_rfc3339_secs),
             exp.published_at,
             "{}",
             fixture.name
@@ -836,8 +839,8 @@ fn test_cross_stack_placeholder_entry_titles() {
     }
 }
 
-fn parse_utc_rfc3339(raw: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(raw).unwrap().with_timezone(&Utc)
+fn parse_utc_rfc3339(raw: &str) -> UtcDateTime {
+    UtcDateTime::parse_rfc3339(raw).unwrap()
 }
 
 fn to_board_item_state_snapshot(fixture: &BoardItemStateFixture) -> BoardItemStateSnapshot {
@@ -943,7 +946,7 @@ fn test_cross_stack_board_adapters() {
                 assert_eq!(actual.score, exp.score, "{}", case.name);
                 assert_eq!(actual.comment_count, exp.comment_count, "{}", case.name);
                 assert_eq!(
-                    actual.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                    actual.published_at.map(UtcDateTime::to_rfc3339_secs),
                     exp.published_at,
                     "{}",
                     case.name

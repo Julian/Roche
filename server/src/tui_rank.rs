@@ -466,14 +466,14 @@ pub fn open_system_browser(url: &str) -> Result<()> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use chrono::Utc;
     use ratatui::backend::TestBackend;
+    use roche_core::UtcDateTime;
 
     use super::*;
     use crate::db::EntryKind;
 
     fn sample_entry(id: &str, title: &str) -> CatalogEntry {
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         CatalogEntry {
             id: id.to_owned(),
             kind: EntryKind::Album,

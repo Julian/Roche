@@ -2,7 +2,8 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, Utc};
+use jiff::SignedDuration;
+use roche_core::{UtcDateTime, time::duration_days};
 use roche_core::{hlc::*, hrw::*, identity::*};
 use serde::Deserialize;
 use url::Url;
@@ -21,7 +22,7 @@ fn make_feed_sync_entry(
     feed_title: Option<&str>,
     description: Option<&str>,
     is_active: bool,
-    last_polled_at: Option<DateTime<Utc>>,
+    last_polled_at: Option<UtcDateTime>,
     last_polled_by: Option<&str>,
     hlc: &str,
 ) -> SyncEntryRecord {
@@ -122,7 +123,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
     assert_eq!(STARRED_COLLECTION_ID, deterministic_system_collection_id("starred"));
     assert_eq!(UP_NEXT_COLLECTION_ID, deterministic_system_collection_id("up_next"));
 
-    let now = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z").unwrap().with_timezone(&Utc);
+    let now = UtcDateTime::parse_rfc3339("2026-06-01T12:00:00Z").unwrap();
     let mut peers = vec![
         PeerNode {
             peer_id: "server".to_string(),
@@ -228,7 +229,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
         thumbnail_url: None,
         language: None,
         poll_interval: 30,
-        last_polled: Some(now - chrono::Duration::minutes(1)),
+        last_polled: Some(now - SignedDuration::from_mins(1)),
         last_polled_by: Some("server".to_string()),
         last_error: Some("Upstream server returned HTTP 403 Forbidden".to_string()),
         last_error_by: Some("server".to_string()),
@@ -305,9 +306,9 @@ async fn test_peer_sync_merges_without_duplication_and_respects_tombstones() {
     let now = crate::util::clock::now_utc();
     let mut peer_clock = HlcClock::new("android-peer-1", None);
     let stale_hlc =
-        HlcTimestamp::from_datetime(now - chrono::Duration::minutes(10), "android-peer-1").encode();
+        HlcTimestamp::from_datetime(now - SignedDuration::from_mins(10), "android-peer-1").encode();
     let fresh_hlc =
-        peer_clock.tick((now + chrono::Duration::seconds(5)).timestamp_millis()).encode();
+        peer_clock.tick((now + SignedDuration::from_secs(5)).timestamp_millis()).encode();
 
     let item3_url = Url::parse("https://example.com/post-3").unwrap();
     let req = PeerSyncRequest {
@@ -380,8 +381,8 @@ async fn test_peer_sync_merges_without_duplication_and_respects_tombstones() {
                 metadata: None,
                 identifiers: Vec::new(),
                 merged_into_id: None,
-                created_at: Some(now - chrono::Duration::minutes(10)),
-                updated_at: Some(now - chrono::Duration::minutes(10)),
+                created_at: Some(now - SignedDuration::from_mins(10)),
+                updated_at: Some(now - SignedDuration::from_mins(10)),
                 hlc: stale_hlc.clone(),
                 content: None,
                 state: Some(SyncEntryState {
@@ -461,7 +462,7 @@ async fn test_peer_sync_merges_without_duplication_and_respects_tombstones() {
                 collection_id: feed.id.clone(),
                 entry_id: post2_id.clone(),
                 position: None,
-                added_at: now - chrono::Duration::minutes(10),
+                added_at: now - SignedDuration::from_mins(10),
                 hlc: stale_hlc,
             },
             SyncCollectionEntryRecord {
@@ -532,7 +533,7 @@ async fn test_peer_sync_merges_without_duplication_and_respects_tombstones() {
     // Routine server poll error updates telemetry WITHOUT bumping feed config HLC, so peer archive wins
     db.feeds().mark_error(&feed.id, "transient error").await.unwrap();
     let archive_hlc =
-        peer_clock.tick((now + chrono::Duration::seconds(10)).timestamp_millis()).encode();
+        peer_clock.tick((now + SignedDuration::from_secs(10)).timestamp_millis()).encode();
     let archive_req = PeerSyncRequest {
         peer_id: "android-peer-1".to_string(),
         device_name: Some("Pixel 10 Pro".to_string()),
@@ -565,7 +566,7 @@ async fn test_peer_sync_merges_without_duplication_and_respects_tombstones() {
 
     // Second peer sending an older HLC with `is_active: true` must NOT unarchive the feed
     let older_peer2_hlc =
-        HlcTimestamp::from_datetime(now - chrono::Duration::minutes(1), "android-peer-2").encode();
+        HlcTimestamp::from_datetime(now - SignedDuration::from_mins(1), "android-peer-2").encode();
     let peer2_req = PeerSyncRequest {
         peer_id: "android-peer-2".to_string(),
         device_name: Some("Tablet".to_string()),
@@ -723,7 +724,7 @@ async fn test_tombstone_resurrection_requires_newer_hlc_and_preserves_custom_fee
     assert!(db.tags().delete(&tag.id).await.unwrap());
     let del_after = crate::util::clock::now_utc();
     let stale_hlc =
-        HlcTimestamp::from_datetime(del_after - chrono::Duration::minutes(5), "android-peer-1")
+        HlcTimestamp::from_datetime(del_after - SignedDuration::from_mins(5), "android-peer-1")
             .encode();
 
     // Stale offline poll (`last_polled_at > del_after`, but config `hlc < tomb.hlc`) must NOT resurrect
@@ -739,7 +740,7 @@ async fn test_tombstone_resurrection_requires_newer_hlc_and_preserves_custom_fee
                 Some("Stale Offline Copy"),
                 None,
                 true,
-                Some(del_after + chrono::Duration::minutes(5)),
+                Some(del_after + SignedDuration::from_mins(5)),
                 Some("android-peer-1"),
                 &stale_hlc,
             ),
@@ -751,7 +752,7 @@ async fn test_tombstone_resurrection_requires_newer_hlc_and_preserves_custom_fee
     assert!(stale_resp.entries.is_empty(), "Stale HLC must not resurrect deleted feed or tag");
 
     // Explicit re-creation with newer HLC clears tombstones and recreates feed + tag
-    let recreate_ts = del_after + chrono::Duration::seconds(10);
+    let recreate_ts = del_after + SignedDuration::from_secs(10);
     let recreate_hlc = HlcTimestamp::from_datetime(recreate_ts, "android-peer-1").encode();
     let recreate_req = PeerSyncRequest {
         peer_id: "android-peer-1".to_string(),
@@ -796,7 +797,7 @@ async fn test_tombstone_resurrection_requires_newer_hlc_and_preserves_custom_fee
             Some("Raw Upstream RSS Title"),
             Some("Updated desc"),
             true,
-            Some(recreate_ts + chrono::Duration::minutes(30)),
+            Some(recreate_ts + SignedDuration::from_mins(30)),
             Some("android-peer-1"),
             &recreate_hlc,
         )],
@@ -807,7 +808,7 @@ async fn test_tombstone_resurrection_requires_newer_hlc_and_preserves_custom_fee
     assert_eq!(updated_feed.title.as_deref(), Some("My Custom Feed Name"));
     assert_eq!(
         updated_feed.last_polled,
-        Some(recreate_ts + chrono::Duration::minutes(30)),
+        Some(recreate_ts + SignedDuration::from_mins(30)),
         "Poll telemetry advances even when config HLC preserves custom feed title"
     );
 }
@@ -899,7 +900,7 @@ async fn test_sync_seq_pagination_and_pruned_cursor_reset() {
     // Tombstone pruning advances `min_retained_seq`; stale `since_seq < min_retained_seq` signals `reset_required`
     let del_id = expected_ids.iter().next().unwrap().clone();
     assert!(db.items().delete(&del_id).await.unwrap());
-    let old_del = Utc::now() - chrono::Duration::days(40);
+    let old_del = UtcDateTime::now() - duration_days(40);
     sqlx::query("UPDATE sync_tombstones SET deleted_at = ?, recorded_at = ?")
         .bind(old_del)
         .bind(old_del)
@@ -951,7 +952,7 @@ async fn test_sync_seq_pagination_and_pruned_cursor_reset() {
         .fetch_one(db.pool())
         .await
         .unwrap();
-    let incoming_now = Utc::now();
+    let incoming_now = UtcDateTime::now();
     let incoming_hlc =
         HlcClock::new("ahead-writer-peer", None).tick(incoming_now.timestamp_millis());
     let (ahead_with_writes_resp, _) = db
@@ -1302,7 +1303,7 @@ fn test_cross_stack_golden_vectors() {
         assert_eq!(deterministic_tag_id(&case.tag_name), case.expected_tag_id);
     }
 
-    let epoch_zero = DateTime::UNIX_EPOCH;
+    let epoch_zero = UtcDateTime::UNIX_EPOCH;
     for case in &vectors.hrw_elections {
         let peer_nodes: Vec<PeerNode> = case
             .peers
@@ -1497,7 +1498,7 @@ async fn test_offline_peer_write_propagates_across_sync_seq_regardless_of_wall_c
     let sync = db.sync();
 
     // Peer A wrote offline 2 years ago on a badly skewed wall clock (`t1`)
-    let t1 = DateTime::parse_from_rfc3339("2024-01-01T10:00:00Z").unwrap().with_timezone(&Utc);
+    let t1 = UtcDateTime::parse_rfc3339("2024-01-01T10:00:00Z").unwrap();
     let hlc_a = HlcTimestamp::from_datetime(t1, "peer-a").encode();
 
     // Peer B performs an initial sync FIRST, capturing monotonic `seq_b`
@@ -1721,8 +1722,7 @@ async fn test_peer_sync_preserves_single_consumption_log_and_never_auto_logs_bul
         .await
         .unwrap();
 
-    let t_android =
-        DateTime::parse_from_rfc3339("2026-11-20T09:12:34.567Z").unwrap().with_timezone(&Utc);
+    let t_android = UtcDateTime::parse_rfc3339("2026-11-20T09:12:34.567Z").unwrap();
     let hlc_android = HlcTimestamp::from_datetime(t_android, "phone-1").encode();
     let log_id = deterministic_consumption_log_id(&ep.id, t_android.timestamp_millis(), "consumed");
 
@@ -1821,8 +1821,7 @@ async fn test_peer_sync_referenced_entries_slug_collision_and_idempotent_stabili
     let feed =
         db.feeds().create(FeedType::Podcast, &feed_url, Some("Paged Podcast"), None).await.unwrap();
 
-    let base_ts =
-        DateTime::parse_from_rfc3339("2026-07-01T12:00:00.000Z").unwrap().with_timezone(&Utc);
+    let base_ts = UtcDateTime::parse_rfc3339("2026-07-01T12:00:00.000Z").unwrap();
     let mut created_ids = Vec::new();
     for idx in 0..3 {
         let ep_url = Url::parse(&format!("https://example.com/ep-{idx}")).unwrap();
@@ -1900,7 +1899,7 @@ async fn test_peer_sync_referenced_entries_slug_collision_and_idempotent_stabili
     let col_b = "bbbbbbbb-0000-4000-8000-bbbbbbbbbbbb".to_owned();
     let hlc_a = HlcTimestamp::from_datetime(base_ts, "peer-a").encode();
     let hlc_b =
-        HlcTimestamp::from_datetime(base_ts + chrono::Duration::seconds(5), "peer-b").encode();
+        HlcTimestamp::from_datetime(base_ts + SignedDuration::from_secs(5), "peer-b").encode();
 
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -1985,7 +1984,7 @@ async fn test_peer_sync_referenced_entries_slug_collision_and_idempotent_stabili
                     identifiers: Vec::new(),
                     merged_into_id: None,
                     created_at: Some(base_ts),
-                    updated_at: Some(base_ts + chrono::Duration::seconds(5)),
+                    updated_at: Some(base_ts + SignedDuration::from_secs(5)),
                     hlc: hlc_b.clone(),
                     content: None,
                     state: None,
@@ -2093,7 +2092,7 @@ async fn test_deleted_feed_with_history_hides_from_lists_and_inbox_sync_material
         .unwrap();
     assert!(db.items().get(&pre_entry.id).await.unwrap().is_none());
 
-    let mobile_hlc = HlcTimestamp::from_datetime(Utc::now(), "peer-mobile").encode();
+    let mobile_hlc = HlcTimestamp::from_datetime(UtcDateTime::now(), "peer-mobile").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
             peer_id: "peer-mobile".to_owned(),
@@ -2171,8 +2170,9 @@ async fn test_unicode_tags_membership_tombstones_and_mid_pagination_writes() {
 
     // Syncing `"äpfel"` from a peer maps to existing `"Äpfel"` tag without duplicating
     let mut peer_clock = HlcClock::new("peer-u", None);
-    let t1_hlc =
-        peer_clock.tick((Utc::now() + chrono::Duration::seconds(2)).timestamp_millis()).encode();
+    let t1_hlc = peer_clock
+        .tick((UtcDateTime::now() + SignedDuration::from_secs(2)).timestamp_millis())
+        .encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
             peer_id: "peer-u".to_owned(),
@@ -2181,7 +2181,7 @@ async fn test_unicode_tags_membership_tombstones_and_mid_pagination_writes() {
                 collection_id: "peer-local-apfel".to_owned(),
                 entry_id: item.id.clone(),
                 position: None,
-                added_at: Utc::now(),
+                added_at: UtcDateTime::now(),
                 hlc: t1_hlc.clone(),
             }],
             ..PeerSyncRequest::default()
@@ -2211,7 +2211,7 @@ async fn test_unicode_tags_membership_tombstones_and_mid_pagination_writes() {
                 collection_id: "peer-local-apfel".to_owned(),
                 entry_id: item.id.clone(),
                 position: None,
-                added_at: Utc::now(),
+                added_at: UtcDateTime::now(),
                 hlc: t1_hlc,
             }],
             ..PeerSyncRequest::default()
@@ -2263,15 +2263,16 @@ async fn test_unicode_tags_membership_tombstones_and_mid_pagination_writes() {
     assert_eq!(after_unstar_untag.tombstones.len(), 2);
 
     // Incoming tombstone for `"ÄPFEL"` with newer HLC deletes `"Äpfel"` tag
-    let del_hlc =
-        peer_clock.tick((Utc::now() + chrono::Duration::seconds(10)).timestamp_millis()).encode();
+    let del_hlc = peer_clock
+        .tick((UtcDateTime::now() + SignedDuration::from_secs(10)).timestamp_millis())
+        .encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
             peer_id: "peer-u".to_owned(),
             tombstones: vec![SyncTombstone {
                 entity_type: ActivityEntityType::Tag,
                 natural_key: "ÄPFEL".to_owned(),
-                deleted_at: Utc::now() + chrono::Duration::seconds(10),
+                deleted_at: UtcDateTime::now() + SignedDuration::from_secs(10),
                 hlc: del_hlc,
             }],
             ..PeerSyncRequest::default()
@@ -2370,7 +2371,7 @@ async fn test_manual_item_tombstone_deletes_want_to_read_item() {
     assert_eq!(saved.inbox_state, InboxState::None);
     assert!(db.items().get(&saved.id).await.unwrap().is_some());
 
-    let future_ts = Utc::now() + chrono::Duration::seconds(30);
+    let future_ts = UtcDateTime::now() + SignedDuration::from_secs(30);
     let tomb_hlc = HlcTimestamp::from_datetime(future_ts, "peer-android").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -2399,7 +2400,7 @@ fn test_hlc_drift_cap_and_saturation_without_wrap() {
     let witnessed = clock.witness(&far_future, now_ms);
     assert!(witnessed.wall_ms <= now_ms + MAX_CLOCK_DRIFT_MS);
 
-    let now_dt = DateTime::from_timestamp_millis(now_ms).unwrap();
+    let now_dt = UtcDateTime::from_unix_millis(now_ms).unwrap();
     let resolved = resolve_or_synthesize_hlc(&far_future.encode(), None, now_dt, "skewed-peer");
     let parsed = HlcTimestamp::parse(&resolved).unwrap();
     assert_eq!(parsed.wall_ms, now_ms + MAX_CLOCK_DRIFT_MS);
@@ -2463,7 +2464,7 @@ async fn test_collection_generator_tombstone_prevents_resurrection_and_syncs_del
     }));
 
     // Stale incoming generator with older HLC must NOT resurrect deleted generator
-    let stale_ts = Utc::now() - chrono::Duration::minutes(5);
+    let stale_ts = UtcDateTime::now() - SignedDuration::from_mins(5);
     let stale_hlc = HlcTimestamp::from_datetime(stale_ts, "stale-peer").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -2483,7 +2484,7 @@ async fn test_collection_generator_tombstone_prevents_resurrection_and_syncs_del
     assert_eq!(db.catalog().list_collection_generators(false).await.unwrap().len(), 0);
 
     // Newer incoming generator clears tombstone and restores generator
-    let newer_ts = Utc::now() + chrono::Duration::seconds(30);
+    let newer_ts = UtcDateTime::now() + SignedDuration::from_secs(30);
     let newer_hlc = HlcTimestamp::from_datetime(newer_ts, "peer-a").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -2503,7 +2504,7 @@ async fn test_collection_generator_tombstone_prevents_resurrection_and_syncs_del
     assert_eq!(db.catalog().list_collection_generators(false).await.unwrap().len(), 1);
 
     // Incoming CollectionGenerator tombstone with even newer HLC deletes local generator
-    let del_ts = Utc::now() + chrono::Duration::seconds(60);
+    let del_ts = UtcDateTime::now() + SignedDuration::from_secs(60);
     let del_hlc = HlcTimestamp::from_datetime(del_ts, "peer-b").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -2625,7 +2626,7 @@ async fn test_starred_batch_generator_rejected_and_collection_tombstone_enforced
 
     // #11: Entry tombstone blocks stale manual collection resurrection
     let tomb_id = deterministic_system_collection_id("custom:deleted-list");
-    let tomb_ts = Utc::now() + chrono::Duration::seconds(60);
+    let tomb_ts = UtcDateTime::now() + SignedDuration::from_secs(60);
     let tomb_hlc = HlcTimestamp::from_datetime(tomb_ts, "peer-a").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -2641,7 +2642,7 @@ async fn test_starred_batch_generator_rejected_and_collection_tombstone_enforced
         .await
         .unwrap();
 
-    let stale_ts = Utc::now() - chrono::Duration::minutes(5);
+    let stale_ts = UtcDateTime::now() - SignedDuration::from_mins(5);
     let stale_hlc = HlcTimestamp::from_datetime(stale_ts, "peer-b").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -2753,7 +2754,7 @@ async fn test_peer_finish_draw_preserves_peer_next_draw_and_returns_conflict_win
 
     // Initialize generator explicitly on Album A with an older timestamp so the peer's offline
     // finish (also earlier than server `now`) is strictly newer than the initial draw.
-    let initial_ts = Utc::now() - chrono::Duration::minutes(10);
+    let initial_ts = UtcDateTime::now() - SignedDuration::from_mins(10);
     db.catalog()
         .update_collection_generator(&col.id, Some(true), Some(&album_ids[0]), Some(initial_ts))
         .await
@@ -2768,10 +2769,10 @@ async fn test_peer_finish_draw_preserves_peer_next_draw_and_returns_conflict_win
         .unwrap();
 
     // Peer finished Album A 2 minutes ago (earlier than server `now`!) and drew Album B.
-    let peer_finish_ts = Utc::now() - chrono::Duration::minutes(2);
+    let peer_finish_ts = UtcDateTime::now() - SignedDuration::from_mins(2);
     let peer_log_hlc = HlcTimestamp::from_datetime(peer_finish_ts, "android").encode();
     let peer_gen_hlc =
-        HlcTimestamp::from_datetime(peer_finish_ts + chrono::Duration::milliseconds(1), "android")
+        HlcTimestamp::from_datetime(peer_finish_ts + SignedDuration::from_millis(1), "android")
             .encode();
 
     let (resp, _) = db
@@ -2812,7 +2813,7 @@ async fn test_peer_finish_draw_preserves_peer_next_draw_and_returns_conflict_win
     // Now a second peer with an already up-to-date `since_seq` sends a stale generator pointing
     // at Album C with an older HLC. Server must keep Album B AND echo it back in the response so
     // the stale peer converges.
-    let stale_ts = peer_finish_ts - chrono::Duration::seconds(30);
+    let stale_ts = peer_finish_ts - SignedDuration::from_secs(30);
     let stale_hlc = HlcTimestamp::from_datetime(stale_ts, "stale-peer").encode();
     let (conflict_resp, _) = db
         .sync()
@@ -2889,7 +2890,7 @@ fn test_staggered_phase_distribution_and_zero_post_refresh_all_pileup() {
     let phase = feed_phase_offset_secs(url, 30);
     assert!(phase > 0 && phase < 1800);
     let slot_start = next_phase_slot_at_or_after(1_700_000_000, phase, 1800);
-    let base_dt = DateTime::from_timestamp(slot_start, 0).unwrap();
+    let base_dt = UtcDateTime::from_unix_secs(slot_start).unwrap();
     let peers = vec![
         PeerNode {
             peer_id: "server".to_owned(),
@@ -2916,7 +2917,7 @@ fn test_staggered_phase_distribution_and_zero_post_refresh_all_pileup() {
     let expected_winner =
         select_feed_poller(&peers, url, 30, base_dt, None, None, None, None).unwrap();
     for delta in [1_i64, 60, 600, 1200, 1799] {
-        let t = DateTime::from_timestamp(slot_start + delta, 0).unwrap();
+        let t = UtcDateTime::from_unix_secs(slot_start + delta).unwrap();
         let fresh_peers: Vec<PeerNode> = peers
             .iter()
             .cloned()
@@ -2953,8 +2954,8 @@ fn test_exponential_backoff_cap_and_cross_peer_rescue_prevents_ping_pong() {
     let url = Url::parse("https://broken.example.org/rss.xml").unwrap();
     let phase = feed_phase_offset_secs(url.as_str(), 30);
     let slot_start = next_phase_slot_at_or_after(1_700_000_000, phase, 1800);
-    let last_polled = DateTime::from_timestamp(slot_start, 0).unwrap();
-    let now = DateTime::from_timestamp(slot_start + 60, 0).unwrap();
+    let last_polled = UtcDateTime::from_unix_secs(slot_start).unwrap();
+    let now = UtcDateTime::from_unix_secs(slot_start + 60).unwrap();
     let peers = vec![
         PeerNode {
             peer_id: "server".to_owned(),
@@ -3006,7 +3007,7 @@ fn test_exponential_backoff_cap_and_cross_peer_rescue_prevents_ping_pong() {
         consecutive_failures: 2,
         ..fail1
     };
-    let check_1m_later = DateTime::from_timestamp(now.timestamp() + 60, 0).unwrap();
+    let check_1m_later = UtcDateTime::from_unix_secs(now.timestamp_secs() + 60).unwrap();
     let fresh_peers_1m: Vec<PeerNode> = peers
         .iter()
         .cloned()
@@ -3019,9 +3020,9 @@ fn test_exponential_backoff_cap_and_cross_peer_rescue_prevents_ping_pong() {
     assert!(!should_peer_poll_feed("android-1", &fresh_peers_1m, &fail2, check_1m_later));
 
     // Still backed off at +70m (2x interval < 2h target delay; must NOT prematurely overdue-rescue!).
-    let due_at_k2 = next_scheduled_poll_epoch_secs(url.as_str(), 30, now.timestamp(), 2);
-    let before_due = DateTime::from_timestamp(due_at_k2 - 60, 0).unwrap();
-    assert!(before_due.timestamp() - now.timestamp() > 3600);
+    let due_at_k2 = next_scheduled_poll_epoch_secs(url.as_str(), 30, now.timestamp_secs(), 2);
+    let before_due = UtcDateTime::from_unix_secs(due_at_k2 - 60).unwrap();
+    assert!(before_due.timestamp_secs() - now.timestamp_secs() > 3600);
     let fresh_peers_before: Vec<PeerNode> = peers
         .iter()
         .cloned()
@@ -3034,7 +3035,7 @@ fn test_exponential_backoff_cap_and_cross_peer_rescue_prevents_ping_pong() {
     assert!(!should_peer_poll_feed("android-1", &fresh_peers_before, &fail2, before_due));
 
     // At `due_at_k2`, exactly one peer claims the retry; at `due_at_k2 + 30m`, either peer can rescue.
-    let at_due = DateTime::from_timestamp(due_at_k2, 0).unwrap();
+    let at_due = UtcDateTime::from_unix_secs(due_at_k2).unwrap();
     let fresh_peers_due: Vec<PeerNode> = peers
         .iter()
         .cloned()
@@ -3050,7 +3051,7 @@ fn test_exponential_backoff_cap_and_cross_peer_rescue_prevents_ping_pong() {
         "Exactly one peer should own the backed-off retry at due_at"
     );
 
-    let overdue_rescue_time = DateTime::from_timestamp(due_at_k2 + 1800, 0).unwrap();
+    let overdue_rescue_time = UtcDateTime::from_unix_secs(due_at_k2 + 1800).unwrap();
     let fresh_peers_overdue: Vec<PeerNode> = peers
         .iter()
         .cloned()
@@ -3071,12 +3072,12 @@ async fn test_peer_sync_consecutive_failures_normalization_and_remote_unarchive_
         db.feeds().create(FeedType::Rss, &feed_url, Some("Backoff Feed"), None).await.unwrap();
     let base_ts = crate::util::clock::now_utc();
     let hlc1 =
-        HlcTimestamp::from_datetime(base_ts + chrono::Duration::seconds(5), "phone-1").encode();
+        HlcTimestamp::from_datetime(base_ts + SignedDuration::from_secs(5), "phone-1").encode();
 
     // 1. Wire backwards-compat: deserialize raw JSON `SyncFeedSource` OMITTING `"consecutive_failures"`
     //    from a pre-upgrade peer with non-blank `last_error` -> serde defaults to 0, server normalizes
     //    to 1 on merge and echoes 1 back.
-    let t1 = base_ts + chrono::Duration::seconds(5);
+    let t1 = base_ts + SignedDuration::from_secs(5);
     let legacy_fs_json = serde_json::json!({
         "feed_url": feed_url.as_str(),
         "source_type": "rss",
@@ -3118,7 +3119,7 @@ async fn test_peer_sync_consecutive_failures_normalization_and_remote_unarchive_
     assert_eq!(fs1.consecutive_failures, 1);
 
     // 2. Peer sends over-cap `consecutive_failures = 99` -> clamped to MAX_CONSECUTIVE_FAILURES (20).
-    let t2 = base_ts + chrono::Duration::seconds(10);
+    let t2 = base_ts + SignedDuration::from_secs(10);
     let mut cap_entry = make_feed_sync_entry(
         &feed.id,
         feed_url.as_str(),
@@ -3154,7 +3155,7 @@ async fn test_peer_sync_consecutive_failures_normalization_and_remote_unarchive_
     //    (without a newer `last_polled_at`) -> server clears stale failure state!
     assert!(db.feeds().archive(&feed.id).await.unwrap());
     let unarchive_hlc =
-        HlcTimestamp::from_datetime(base_ts + chrono::Duration::minutes(2), "phone-1").encode();
+        HlcTimestamp::from_datetime(base_ts + SignedDuration::from_mins(2), "phone-1").encode();
     let unarchive_entry = make_feed_sync_entry(
         &feed.id,
         feed_url.as_str(),
@@ -3315,7 +3316,7 @@ async fn test_manual_wtr_and_feed_items_cannot_resurrect_past_item_tombstones() 
     assert!(db.items().delete(&saved.id).await.unwrap());
     assert!(db.items().get(&saved.id).await.unwrap().is_none());
 
-    let stale_ts = Utc::now() - chrono::Duration::minutes(10);
+    let stale_ts = UtcDateTime::now() - SignedDuration::from_mins(10);
     let stale_hlc = HlcTimestamp::from_datetime(stale_ts, "peer-stale").encode();
 
     // 1. Stale manual/WTR item carrying `InboxState::None` + content must NOT resurrect
@@ -3512,7 +3513,7 @@ async fn test_manual_wtr_and_feed_items_cannot_resurrect_past_item_tombstones() 
     assert!(db.items().get(&saved.id).await.unwrap().is_none());
 
     // 5. Newer manual item clears the `manual\0` tombstone and resurrects cleanly
-    let newer_ts = Utc::now() + chrono::Duration::seconds(30);
+    let newer_ts = UtcDateTime::now() + SignedDuration::from_secs(30);
     let newer_hlc = HlcTimestamp::from_datetime(newer_ts, "peer-fresh").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -3589,7 +3590,7 @@ async fn test_renamed_tag_sync_updates_in_place_without_duplication() {
     db.tags().add_to_item(&item.id, &tag.id).await.unwrap();
 
     // Stale rename must be ignored
-    let stale_ts = Utc::now() - chrono::Duration::minutes(10);
+    let stale_ts = UtcDateTime::now() - SignedDuration::from_mins(10);
     let stale_hlc = HlcTimestamp::from_datetime(stale_ts, "peer-stale").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -3604,7 +3605,7 @@ async fn test_renamed_tag_sync_updates_in_place_without_duplication() {
     assert_eq!(tags_after_stale[0].name, "OldTopic");
 
     // Newer rename with the original tag ID updates title, slug, color, and entry_identifiers in-place
-    let newer_ts = Utc::now() + chrono::Duration::seconds(30);
+    let newer_ts = UtcDateTime::now() + SignedDuration::from_secs(30);
     let newer_hlc = HlcTimestamp::from_datetime(newer_ts, "peer-rename").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -3683,7 +3684,7 @@ async fn test_collection_entry_tombstone_clears_or_redraws_dangling_generator() 
         .unwrap();
 
     // Incoming CollectionEntry tombstone removes Book A -> generator must redraw Book B
-    let first_delete_ts = Utc::now() + chrono::Duration::seconds(20);
+    let first_delete_ts = UtcDateTime::now() + SignedDuration::from_secs(20);
     let first_delete_hlc = HlcTimestamp::from_datetime(first_delete_ts, "peer-a").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -3702,7 +3703,7 @@ async fn test_collection_entry_tombstone_clears_or_redraws_dangling_generator() 
     assert_eq!(after_a.current_entry.as_ref().map(|e| e.id.as_str()), Some(book_b.id.as_str()));
 
     // Incoming CollectionEntry tombstone removes Book B (last entry) -> generator must clear to None
-    let second_delete_ts = Utc::now() + chrono::Duration::seconds(40);
+    let second_delete_ts = UtcDateTime::now() + SignedDuration::from_secs(40);
     let second_delete_hlc = HlcTimestamp::from_datetime(second_delete_ts, "peer-a").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -3745,9 +3746,9 @@ async fn test_generator_noop_sync_does_not_bump_sync_seq_or_overwrite_hlc() {
         .unwrap();
 
     // Store a Z-formatted timestamp & explicit peer HLC so naive re-binding (+00:00) would trip the AU trigger
-    let local_ts = Utc::now() - chrono::Duration::minutes(1);
+    let local_ts = UtcDateTime::now() - SignedDuration::from_mins(1);
     let local_hlc = HlcTimestamp::from_datetime(local_ts, "peer-winner").encode();
-    let z_formatted = local_ts.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let z_formatted = local_ts.to_rfc3339_secs();
     sqlx::query("UPDATE collection_generators SET updated_at = ?, hlc = ? WHERE collection_id = ?")
         .bind(&z_formatted)
         .bind(&local_hlc)
@@ -3765,7 +3766,7 @@ async fn test_generator_noop_sync_does_not_bump_sync_seq_or_overwrite_hlc() {
     assert_eq!(hlc_before, local_hlc);
 
     // Stale incoming generator with older HLC and identical (enabled, current_entry_id)
-    let stale_ts = local_ts - chrono::Duration::minutes(5);
+    let stale_ts = local_ts - SignedDuration::from_mins(5);
     let stale_hlc = HlcTimestamp::from_datetime(stale_ts, "peer-stale").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -3806,7 +3807,7 @@ async fn test_consumption_log_tombstone_cleared_on_newer_sync_resurrection() {
         .await
         .unwrap();
     let log_id = "custom-log-id-123";
-    let tomb_ts = Utc::now();
+    let tomb_ts = UtcDateTime::now();
     let tomb_hlc = HlcTimestamp::from_datetime(tomb_ts, "peer-del").encode();
 
     // Apply incoming ConsumptionLog tombstone
@@ -3825,7 +3826,7 @@ async fn test_consumption_log_tombstone_cleared_on_newer_sync_resurrection() {
         .unwrap();
 
     // Stale log must remain suppressed and tombstone must remain present
-    let stale_ts = tomb_ts - chrono::Duration::seconds(30);
+    let stale_ts = tomb_ts - SignedDuration::from_secs(30);
     let stale_hlc = HlcTimestamp::from_datetime(stale_ts, "peer-stale").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -3851,7 +3852,7 @@ async fn test_consumption_log_tombstone_cleared_on_newer_sync_resurrection() {
     assert!(log_exists.is_none());
 
     // Newer log resurrects row AND clears the ConsumptionLog tombstone
-    let newer_ts = tomb_ts + chrono::Duration::seconds(30);
+    let newer_ts = tomb_ts + SignedDuration::from_secs(30);
     let newer_hlc = HlcTimestamp::from_datetime(newer_ts, "peer-new").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -3938,10 +3939,10 @@ async fn test_graph_tombstones_resolve_remapped_ids_in_same_sync_batch() {
     //  1. `dup` merged into `canon` (populating `id_resolver` during `merge_incoming_entries_in_tx`)
     //  2. `CollectionEntry` tombstone referencing `(list_alias -> list.id, dup.id)`
     //  3. `CollectionGenerator` tombstone referencing a remapped manual collection alias
-    let future_ts = Utc::now() + chrono::Duration::seconds(30);
+    let future_ts = UtcDateTime::now() + SignedDuration::from_secs(30);
     let merge_hlc = HlcTimestamp::from_datetime(future_ts, "peer-merge").encode();
     let tomb_hlc =
-        HlcTimestamp::from_datetime(future_ts + chrono::Duration::seconds(5), "peer-merge")
+        HlcTimestamp::from_datetime(future_ts + SignedDuration::from_secs(5), "peer-merge")
             .encode();
     let list_alias_id = "peer-local-weekend-watch-alias";
 
@@ -4001,13 +4002,13 @@ async fn test_graph_tombstones_resolve_remapped_ids_in_same_sync_batch() {
                 SyncTombstone {
                     entity_type: ActivityEntityType::CollectionEntry,
                     natural_key: collection_entry_natural_key(list_alias_id, &dup.id),
-                    deleted_at: future_ts + chrono::Duration::seconds(5),
+                    deleted_at: future_ts + SignedDuration::from_secs(5),
                     hlc: tomb_hlc.clone(),
                 },
                 SyncTombstone {
                     entity_type: ActivityEntityType::CollectionGenerator,
                     natural_key: list_alias_id.to_owned(),
-                    deleted_at: future_ts + chrono::Duration::seconds(5),
+                    deleted_at: future_ts + SignedDuration::from_secs(5),
                     hlc: tomb_hlc,
                 },
             ],
@@ -4062,10 +4063,9 @@ async fn test_hlc_sanitization_timestamp_clamping_and_recorded_at_pruning() {
 
     // 3. PeerSync clamps future timestamps and keeps tombstones with ancient deleted_at alive via recorded_at
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
-    let far_future = now + chrono::Duration::days(3650);
-    let ancient =
-        chrono::DateTime::parse_from_rfc3339("1970-01-02T00:00:00Z").unwrap().with_timezone(&Utc);
+    let now = UtcDateTime::now();
+    let far_future = now + duration_days(3650);
+    let ancient = UtcDateTime::parse_rfc3339("1970-01-02T00:00:00Z").unwrap();
     let hlc = HlcTimestamp::new(now.timestamp_millis(), 1, "peer-a").encode();
 
     db.sync()
@@ -4105,17 +4105,14 @@ async fn test_hlc_sanitization_timestamp_clamping_and_recorded_at_pruning() {
         .await
         .unwrap();
 
-    let (created_at, updated_at, published_at): (
-        DateTime<Utc>,
-        DateTime<Utc>,
-        Option<DateTime<Utc>>,
-    ) = sqlx::query_as(
-        "SELECT created_at, updated_at, published_at FROM entries WHERE id = 'future-work-1'",
-    )
-    .fetch_one(db.pool())
-    .await
-    .unwrap();
-    let max_allowed = Utc::now() + chrono::Duration::milliseconds(MAX_CLOCK_DRIFT_MS + 5_000);
+    let (created_at, updated_at, published_at): (UtcDateTime, UtcDateTime, Option<UtcDateTime>) =
+        sqlx::query_as(
+            "SELECT created_at, updated_at, published_at FROM entries WHERE id = 'future-work-1'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let max_allowed = UtcDateTime::now() + SignedDuration::from_millis(MAX_CLOCK_DRIFT_MS + 5_000);
     assert!(created_at <= max_allowed);
     assert!(updated_at <= max_allowed);
     assert!(published_at.unwrap() <= max_allowed);
@@ -4137,7 +4134,7 @@ async fn test_hlc_sanitization_timestamp_clamping_and_recorded_at_pruning() {
 #[tokio::test]
 async fn test_protected_collections_history_tombstone_and_peer_pruning() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let movie = db
         .catalog()
         .upsert_entry(&crate::db::UpsertEntryInput {
@@ -4154,7 +4151,7 @@ async fn test_protected_collections_history_tombstone_and_peer_pruning() {
 
     let movies_col_id = deterministic_system_collection_id("movies");
     let tomb_hlc =
-        HlcTimestamp::new((now + chrono::Duration::seconds(30)).timestamp_millis(), 1, "peer-b")
+        HlcTimestamp::new((now + SignedDuration::from_secs(30)).timestamp_millis(), 1, "peer-b")
             .encode();
 
     db.sync()
@@ -4232,7 +4229,7 @@ async fn test_protected_collections_history_tombstone_and_peer_pruning() {
     let peer_b_weight = db.sync().get_peer_weight("peer-b").await.unwrap().unwrap();
     assert!((0.2..=2.0).contains(&peer_b_weight));
 
-    let stale_ts = now - chrono::Duration::days(45);
+    let stale_ts = now - duration_days(45);
     sqlx::query("UPDATE peer_nodes SET last_seen_at = ? WHERE peer_id IN ('peer-b', ?)")
         .bind(stale_ts)
         .bind(SERVER_PEER_ID)
@@ -4249,7 +4246,7 @@ async fn test_protected_collections_history_tombstone_and_peer_pruning() {
 #[allow(clippy::too_many_lines)]
 async fn test_sync_hlc_monotonicity_reserved_schemes_and_page_budget() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
 
     // 1. Incoming new work carrying reserved schemes (`slug`, `tag`, `feed_url`) must not abort sync,
     //    and headless `kind = 'collection'` entries without `collection_spec` must be skipped.
@@ -4333,21 +4330,21 @@ async fn test_sync_hlc_monotonicity_reserved_schemes_and_page_budget() {
         })
         .await
         .unwrap();
-    let high_hlc = HlcTimestamp::from_datetime(now + chrono::Duration::seconds(30), "srv").encode();
+    let high_hlc = HlcTimestamp::from_datetime(now + SignedDuration::from_secs(30), "srv").encode();
     sqlx::query("UPDATE entries SET hlc = ? WHERE id = ?")
         .bind(&high_hlc)
         .bind(&album.id)
         .execute(db.pool())
         .await
         .unwrap();
-    let orig_created: DateTime<Utc> =
+    let orig_created: UtcDateTime =
         sqlx::query_scalar("SELECT created_at FROM entries WHERE id = ?")
             .bind(&album.id)
             .fetch_one(db.pool())
             .await
             .unwrap();
 
-    let older_ts = now - chrono::Duration::hours(5);
+    let older_ts = now - SignedDuration::from_hours(5);
     let older_hlc = HlcTimestamp::from_datetime(older_ts, "peer-old").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -4377,7 +4374,7 @@ async fn test_sync_hlc_monotonicity_reserved_schemes_and_page_budget() {
         })
         .await
         .unwrap();
-    let (after_hlc, after_created): (String, DateTime<Utc>) =
+    let (after_hlc, after_created): (String, UtcDateTime) =
         sqlx::query_as("SELECT hlc, created_at FROM entries WHERE id = ?")
             .bind(&album.id)
             .fetch_one(db.pool())
@@ -4544,7 +4541,7 @@ async fn test_sync_hlc_monotonicity_reserved_schemes_and_page_budget() {
 #[tokio::test]
 async fn test_incremental_generator_delta_bundles_drawn_entry_and_membership() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
 
     let list = db
         .catalog()
@@ -4627,7 +4624,7 @@ async fn test_incremental_generator_delta_bundles_drawn_entry_and_membership() {
 #[tokio::test]
 async fn test_comparison_tombstone_sync_deletes_and_blocks_stale_resurrection() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
 
     let a = db
         .catalog()
@@ -4704,9 +4701,9 @@ async fn test_comparison_tombstone_sync_deletes_and_blocks_stale_resurrection() 
 #[allow(clippy::too_many_lines)]
 async fn test_rust_hlc_causal_monotonicity_under_peer_clock_skew() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     // Simulate a peer whose local wall clock is 5 minutes ahead of the server (within MAX_CLOCK_DRIFT_MS).
-    let skewed_future = now + chrono::Duration::minutes(5);
+    let skewed_future = now + SignedDuration::from_mins(5);
     let skewed_hlc = HlcTimestamp::from_datetime(skewed_future, "android-skewed").encode();
 
     let feed_url = "https://skewed.example.com/rss.xml";
@@ -5057,7 +5054,7 @@ async fn test_merge_entries_orders_generator_hlc_above_tombstone_without_wall_cl
 
     catalog.merge_entries(&dup_col.id, &canon_col.id).await.unwrap();
 
-    let (tomb_deleted_at, tomb_hlc): (DateTime<Utc>, String) = sqlx::query_as(
+    let (tomb_deleted_at, tomb_hlc): (UtcDateTime, String) = sqlx::query_as(
         "SELECT deleted_at, hlc FROM sync_tombstones
          WHERE entity_type = 'collection_generator' AND natural_key = ?",
     )
@@ -5065,7 +5062,7 @@ async fn test_merge_entries_orders_generator_hlc_above_tombstone_without_wall_cl
     .fetch_one(db.pool())
     .await
     .unwrap();
-    let (canon_updated_at, canon_hlc): (DateTime<Utc>, String) =
+    let (canon_updated_at, canon_hlc): (UtcDateTime, String) =
         sqlx::query_as("SELECT updated_at, hlc FROM collection_generators WHERE collection_id = ?")
             .bind(&canon_col.id)
             .fetch_one(db.pool())
@@ -5197,13 +5194,13 @@ async fn test_all_local_repo_writes_stamp_valid_causal_hlcs_and_single_insert_me
 
     // Verify `merge_in` inserts incoming work + consumption log with exact incoming HLC in one write
     // without post-insert double-writes.
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let seq_before: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
         .fetch_one(db.pool())
         .await
         .unwrap();
     let inc_hlc =
-        HlcTimestamp::from_datetime(now - chrono::Duration::seconds(5), "peer-one").encode();
+        HlcTimestamp::from_datetime(now - SignedDuration::from_secs(5), "peer-one").encode();
     let work_id = "single-insert-work-1";
     let log_id = "single-insert-log-1";
     let _ = db
@@ -5223,8 +5220,8 @@ async fn test_all_local_repo_writes_stamp_valid_causal_hlcs_and_single_insert_me
                 thumbnail_url: None,
                 metadata: None,
                 merged_into_id: None,
-                created_at: Some(now - chrono::Duration::seconds(10)),
-                updated_at: Some(now - chrono::Duration::seconds(5)),
+                created_at: Some(now - SignedDuration::from_secs(10)),
+                updated_at: Some(now - SignedDuration::from_secs(5)),
                 hlc: inc_hlc.clone(),
                 identifiers: Vec::new(),
                 content: None,
@@ -5235,10 +5232,10 @@ async fn test_all_local_repo_writes_stamp_valid_causal_hlcs_and_single_insert_me
             consumption_log: vec![SyncConsumptionLogRecord {
                 id: log_id.to_owned(),
                 entry_id: work_id.to_owned(),
-                ts: now - chrono::Duration::seconds(5),
+                ts: now - SignedDuration::from_secs(5),
                 status: ConsumptionStatus::Consumed,
                 notes: Some("Masterpiece".to_owned()),
-                created_at: Some(now - chrono::Duration::seconds(5)),
+                created_at: Some(now - SignedDuration::from_secs(5)),
                 hlc: inc_hlc.clone(),
             }],
             ..PeerSyncRequest::default()
@@ -5278,11 +5275,11 @@ async fn test_sync_never_auto_upgrades_rss_to_podcast_and_reverts_via_newer_hlc(
     let ep_id = deterministic_item_id(Some(feed_url.as_str()), ep_url.as_str());
     let now = crate::util::clock::now_utc();
     let hlc_t1 =
-        HlcTimestamp::from_datetime(now + chrono::Duration::seconds(10), "phone-1").encode();
+        HlcTimestamp::from_datetime(now + SignedDuration::from_secs(10), "phone-1").encode();
     let hlc_t2 =
-        HlcTimestamp::from_datetime(now + chrono::Duration::seconds(20), "phone-1").encode();
+        HlcTimestamp::from_datetime(now + SignedDuration::from_secs(20), "phone-1").encode();
     let hlc_t3 =
-        HlcTimestamp::from_datetime(now + chrono::Duration::seconds(30), "phone-1").encode();
+        HlcTimestamp::from_datetime(now + SignedDuration::from_secs(30), "phone-1").encode();
 
     // 1. Syncing an audio entry into an RSS feed must NOT auto-upgrade the feed to Podcast.
     db.sync()
@@ -5565,7 +5562,7 @@ async fn test_sync_never_auto_upgrades_rss_to_podcast_and_reverts_via_newer_hlc(
 #[allow(clippy::too_many_lines)]
 async fn test_sync_audio_reclassification_duration_paper_video_and_feed_split_brain() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
 
     let feed_url = Url::parse("https://notes.example.com/feed").unwrap();
     let feed = db.feeds().create(FeedType::Podcast, &feed_url, Some("Notes"), None).await.unwrap();
@@ -5827,7 +5824,7 @@ async fn test_sync_audio_reclassification_duration_paper_video_and_feed_split_br
 #[tokio::test]
 async fn test_sync_narrated_article_preserves_article_kind_and_audio_enclosure() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let feed_url = Url::parse("https://substack.example.com/feed").unwrap();
     let feed = db.feeds().create(FeedType::Rss, &feed_url, Some("Essayist"), None).await.unwrap();
     let item_url = "https://substack.example.com/p/read-aloud";
@@ -5999,7 +5996,7 @@ async fn test_peer_sync_feed_url_edit_lww_conflict_and_moved_delete_tombstone() 
         db.feeds().create(FeedType::Rss, &other_url, Some("Other Blog"), None).await.unwrap();
     db.feeds().mark_error(&feed.id, "410 Gone").await.unwrap();
 
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let hlc_stale = "000000000000001-0000-android-stale".to_owned();
     let hlc_newer = HlcTimestamp::new(now.timestamp_millis() + 60_000, 1, "android-1").encode();
     let hlc_newer2 = HlcTimestamp::new(now.timestamp_millis() + 120_000, 1, "android-1").encode();
@@ -6141,7 +6138,7 @@ async fn test_peer_sync_feed_url_edge_cases_resubscribe_swap_tombstones_and_stal
         .await
         .unwrap();
 
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let hlc_move = HlcTimestamp::new(now.timestamp_millis() + 60_000, 1, "android-1").encode();
     let hlc_del = HlcTimestamp::new(now.timestamp_millis() + 120_000, 1, "android-1").encode();
     let hlc_stale = "000000000000001-0000-android-old".to_owned();
@@ -6215,7 +6212,7 @@ async fn test_peer_sync_feed_url_edge_cases_resubscribe_swap_tombstones_and_stal
         Some("Feed One"),
         None,
         true,
-        Some(now + chrono::Duration::seconds(90)),
+        Some(now + SignedDuration::from_secs(90)),
         Some("HTTP 404"),
         &hlc_stale,
     );
@@ -6369,7 +6366,7 @@ async fn test_peer_sync_edited_hlc_lww_clears_fields_reconciles_identifiers_and_
         .unwrap();
 
     // 1. Incoming edited peer record clears creators, summary, year, and replaces DOI
-    let edit_ts = Utc::now() + chrono::Duration::seconds(10);
+    let edit_ts = UtcDateTime::now() + SignedDuration::from_secs(10);
     let edit_hlc = HlcTimestamp::from_datetime(edit_ts, "peer-android").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -6412,7 +6409,7 @@ async fn test_peer_sync_edited_hlc_lww_clears_fields_reconciles_identifiers_and_
     assert_eq!(after_edit.identifier("doi"), Some("10.1000/new-doi"));
 
     // 2. Unedited peer with higher entries.hlc (e.g. feed poll) MUST NOT overwrite user edit
-    let poll_ts = Utc::now() + chrono::Duration::seconds(30);
+    let poll_ts = UtcDateTime::now() + SignedDuration::from_secs(30);
     let poll_hlc = HlcTimestamp::from_datetime(poll_ts, "peer-stale").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -6464,7 +6461,7 @@ async fn test_peer_sync_edited_hlc_lww_clears_fields_reconciles_identifiers_and_
         })
         .await
         .unwrap();
-    let older_ts = Utc::now() - chrono::Duration::seconds(60);
+    let older_ts = UtcDateTime::now() - SignedDuration::from_secs(60);
     let older_hlc = HlcTimestamp::from_datetime(older_ts, "peer-enricher").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -6513,9 +6510,7 @@ async fn test_peer_sync_equal_edited_hlc_thumbnail_preservation_and_date_harmoni
             title: "Original Paper".to_owned(),
             creators: vec!["Author One".to_owned()],
             url: Some(arxiv_url.to_owned()),
-            published_at: Some(
-                DateTime::parse_from_rfc3339("2023-01-17T12:00:00Z").unwrap().with_timezone(&Utc),
-            ),
+            published_at: Some(UtcDateTime::parse_rfc3339("2023-01-17T12:00:00Z").unwrap()),
             release_year: Some(2023),
             thumbnail_url: Some("https://cdn.example.org/cover.jpg".to_owned()),
             identifiers: vec![crate::db::EntryIdentifier {
@@ -6529,7 +6524,7 @@ async fn test_peer_sync_equal_edited_hlc_thumbnail_preservation_and_date_harmoni
 
     // 1. IncomingEdit with thumbnail_url: None preserves existing thumbnail, and with empty
     //    identifiers does NOT resurrect deleted `arxiv` identifier from URL.
-    let edit_ts = Utc::now() + chrono::Duration::seconds(15);
+    let edit_ts = UtcDateTime::now() + SignedDuration::from_secs(15);
     let edit_hlc = HlcTimestamp::from_datetime(edit_ts, "peer-a").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -6571,7 +6566,7 @@ async fn test_peer_sync_equal_edited_hlc_thumbnail_preservation_and_date_harmoni
 
     // 2. Equal edited_hlc re-sync must preserve curated edits (never revert to unedited heuristics)
     let newer_generic_hlc =
-        HlcTimestamp::from_datetime(edit_ts + chrono::Duration::seconds(5), "peer-b").encode();
+        HlcTimestamp::from_datetime(edit_ts + SignedDuration::from_secs(5), "peer-b").encode();
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
             peer_id: "peer-b".to_owned(),
@@ -6610,7 +6605,7 @@ async fn test_peer_sync_equal_edited_hlc_thumbnail_preservation_and_date_harmoni
     assert_eq!(after_equal.identifier("doi"), None);
 
     // 3. update_entry date/year harmonization & strict identifier validation
-    let d1 = DateTime::parse_from_rfc3339("2025-05-10T12:00:00Z").unwrap().with_timezone(&Utc);
+    let d1 = UtcDateTime::parse_rfc3339("2025-05-10T12:00:00Z").unwrap();
     let updated_date = db
         .catalog()
         .update_entry(
@@ -6626,7 +6621,7 @@ async fn test_peer_sync_equal_edited_hlc_thumbnail_preservation_and_date_harmoni
         .entry;
     assert_eq!(updated_date.release_year, Some(2025));
     assert_eq!(
-        updated_date.published_at.map(|d| d.format("%Y-%m-%d").to_string()).as_deref(),
+        updated_date.published_at.map(UtcDateTime::to_ymd_string).as_deref(),
         Some("2025-05-10")
     );
 
@@ -6736,7 +6731,7 @@ async fn test_peer_sync_feed_include_shorts_hlc_lww_and_legacy_wire_compat() {
     assert!(synced_feed_2.feed_source.as_ref().unwrap().include_shorts);
 
     // Incoming newer HLC toggling include_shorts = false wins via LWW
-    let newer_ts = Utc::now() + chrono::Duration::seconds(30);
+    let newer_ts = UtcDateTime::now() + SignedDuration::from_secs(30);
     let newer_hlc = HlcTimestamp::from_datetime(newer_ts, "android-shorts").encode();
     let mut rec = make_feed_sync_entry(
         &feed.id,
@@ -6762,7 +6757,7 @@ async fn test_peer_sync_feed_include_shorts_hlc_lww_and_legacy_wire_compat() {
     assert!(!db.feeds().get(&feed.id).await.unwrap().unwrap().include_shorts);
 
     // Incoming older HLC trying to flip include_shorts back to true loses via LWW
-    let older_ts = Utc::now() - chrono::Duration::seconds(60);
+    let older_ts = UtcDateTime::now() - SignedDuration::from_secs(60);
     let older_hlc = HlcTimestamp::from_datetime(older_ts, "android-old").encode();
     let mut stale_rec = make_feed_sync_entry(
         &feed.id,
@@ -6848,7 +6843,7 @@ async fn test_peer_sync_feed_fetch_full_content_hlc_lww_and_legacy_wire_compat()
     assert!(synced_feed_2.feed_source.as_ref().unwrap().fetch_full_content);
 
     // Incoming newer HLC toggling fetch_full_content = false wins via LWW
-    let newer_ts = Utc::now() + chrono::Duration::seconds(30);
+    let newer_ts = UtcDateTime::now() + SignedDuration::from_secs(30);
     let newer_hlc = HlcTimestamp::from_datetime(newer_ts, "android-full").encode();
     let mut rec = make_feed_sync_entry(
         &feed.id,
@@ -6874,7 +6869,7 @@ async fn test_peer_sync_feed_fetch_full_content_hlc_lww_and_legacy_wire_compat()
     assert!(!db.feeds().get(&feed.id).await.unwrap().unwrap().fetch_full_content);
 
     // Incoming older HLC trying to flip fetch_full_content back to true loses via LWW
-    let older_ts = Utc::now() - chrono::Duration::seconds(60);
+    let older_ts = UtcDateTime::now() - SignedDuration::from_secs(60);
     let older_hlc = HlcTimestamp::from_datetime(older_ts, "android-old").encode();
     let mut stale_rec = make_feed_sync_entry(
         &feed.id,
@@ -6924,7 +6919,7 @@ async fn test_sync_youtube_feed_url_change_clears_stale_thumbnail_and_playlist_c
         .unwrap();
     assert!(feed.thumbnail_url.is_some());
 
-    let newer_ts = Utc::now() + chrono::Duration::seconds(30);
+    let newer_ts = UtcDateTime::now() + SignedDuration::from_secs(30);
     let newer_hlc = HlcTimestamp::from_datetime(newer_ts, "android-yt").encode();
     let rec = make_feed_sync_entry(
         &feed.id,
@@ -6971,7 +6966,7 @@ async fn test_sync_strips_url_placeholder_feed_titles_and_heals_poisoned_server_
         "https://www.youtube.com/feeds/videos.xml?channel_id=UCuAXFkgsw1L7xaCfnd5JJOw";
 
     // 1. New feed synced from an older Android peer with feed_title = feed_url must store NULL, not the URL
-    let hlc_1 = HlcTimestamp::from_datetime(Utc::now(), "android-legacy").encode();
+    let hlc_1 = HlcTimestamp::from_datetime(UtcDateTime::now(), "android-legacy").encode();
     let poisoned_new = make_feed_sync_entry(
         &deterministic_feed_id(yt_url),
         yt_url,
@@ -7001,9 +6996,11 @@ async fn test_sync_strips_url_placeholder_feed_titles_and_heals_poisoned_server_
         db.feeds().set_title_if_placeholder(&inserted.id, "3Blue1Brown").await.unwrap().as_deref(),
         Some("3Blue1Brown")
     );
-    let hlc_2 =
-        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(30), "android-legacy")
-            .encode();
+    let hlc_2 = HlcTimestamp::from_datetime(
+        UtcDateTime::now() + SignedDuration::from_secs(30),
+        "android-legacy",
+    )
+    .encode();
     let poisoned_update = make_feed_sync_entry(
         &inserted.id,
         yt_url,
@@ -7047,7 +7044,8 @@ async fn test_sync_strips_url_placeholder_feed_titles_and_heals_poisoned_server_
         .await
         .unwrap();
     let future_hlc =
-        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(60), "server").encode();
+        HlcTimestamp::from_datetime(UtcDateTime::now() + SignedDuration::from_secs(60), "server")
+            .encode();
     sqlx::query(
         "UPDATE feed_sources SET feed_title = ?, language = 'en', hlc = ? WHERE collection_id = ?",
     )
@@ -7065,9 +7063,11 @@ async fn test_sync_strips_url_placeholder_feed_titles_and_heals_poisoned_server_
     .await
     .unwrap();
 
-    let older_hlc =
-        HlcTimestamp::from_datetime(Utc::now() - chrono::Duration::seconds(60), "android-new")
-            .encode();
+    let older_hlc = HlcTimestamp::from_datetime(
+        UtcDateTime::now() - SignedDuration::from_secs(60),
+        "android-new",
+    )
+    .encode();
     let mut healing_update = make_feed_sync_entry(
         &feed2.id,
         second_channel_url,
@@ -7134,9 +7134,11 @@ async fn test_sync_strips_url_placeholder_feed_titles_and_heals_poisoned_server_
         .create(FeedType::Rss, &Url::parse(lobsters_url).unwrap(), Some("Lobsters"), None)
         .await
         .unwrap();
-    let rename_hlc =
-        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(90), "android-rename")
-            .encode();
+    let rename_hlc = HlcTimestamp::from_datetime(
+        UtcDateTime::now() + SignedDuration::from_secs(90),
+        "android-rename",
+    )
+    .encode();
     let rename_rec = make_feed_sync_entry(
         &lobsters.id,
         lobsters_url,
@@ -7171,7 +7173,8 @@ async fn test_sync_strips_url_placeholder_feed_titles_and_heals_poisoned_server_
         .await
         .unwrap();
     let server_future_hlc =
-        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(180), "server").encode();
+        HlcTimestamp::from_datetime(UtcDateTime::now() + SignedDuration::from_secs(180), "server")
+            .encode();
     sqlx::query("UPDATE feed_sources SET hlc = ? WHERE collection_id = ?")
         .bind(&server_future_hlc)
         .bind(&diverged.id)
@@ -7184,9 +7187,11 @@ async fn test_sync_strips_url_placeholder_feed_titles_and_heals_poisoned_server_
         .execute(db.pool())
         .await
         .unwrap();
-    let older_sync_hlc =
-        HlcTimestamp::from_datetime(Utc::now() - chrono::Duration::seconds(30), "android-sync")
-            .encode();
+    let older_sync_hlc = HlcTimestamp::from_datetime(
+        UtcDateTime::now() - SignedDuration::from_secs(30),
+        "android-sync",
+    )
+    .encode();
     let diverged_rec = make_feed_sync_entry(
         &diverged.id,
         diverged_url,
@@ -7222,9 +7227,11 @@ async fn test_sync_strips_url_placeholder_feed_titles_and_heals_poisoned_server_
         .create(FeedType::Rss, &Url::parse(old_blog_url).unwrap(), Some("old.example.com"), None)
         .await
         .unwrap();
-    let url_change_hlc =
-        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(240), "android-edit")
-            .encode();
+    let url_change_hlc = HlcTimestamp::from_datetime(
+        UtcDateTime::now() + SignedDuration::from_secs(240),
+        "android-edit",
+    )
+    .encode();
     let url_change_rec = make_feed_sync_entry(
         &blog.id,
         new_blog_url,
@@ -7420,8 +7427,8 @@ async fn test_collection_memberships_digest_and_snapshot_anti_entropy() {
 async fn test_collection_memberships_snapshot_filters_and_binary_ordering() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let catalog = db.catalog();
-    let now = Utc::now().to_rfc3339();
-    let hlc = HlcTimestamp::from_datetime(Utc::now(), "test").encode();
+    let now = UtcDateTime::now().to_rfc3339();
+    let hlc = HlcTimestamp::from_datetime(UtcDateTime::now(), "test").encode();
 
     // Empty DB returns current sync_clock.current_seq, empty collections, and empty SHA-256 digest
     let initial_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
@@ -7576,7 +7583,8 @@ async fn test_collection_memberships_snapshot_filters_and_binary_ordering() {
 
     // Post-write digest consistency: ingesting a new membership in merge_peer_state reflects it immediately
     let incoming_hlc =
-        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(10), "android").encode();
+        HlcTimestamp::from_datetime(UtcDateTime::now() + SignedDuration::from_secs(10), "android")
+            .encode();
     let (resp, _) = db
         .sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -7586,7 +7594,7 @@ async fn test_collection_memberships_snapshot_filters_and_binary_ordering() {
                 collection_id: "col-B".to_owned(),
                 entry_id: song.id.clone(),
                 position: None,
-                added_at: Utc::now(),
+                added_at: UtcDateTime::now(),
                 hlc: incoming_hlc,
             }],
             ..PeerSyncRequest::default()
@@ -7712,9 +7720,11 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
 
     // 2b. Legacy pre-M1 peer sending a newer HLC with omitted podcast settings updates poll_interval
     //     WITHOUT clobbering any of the 9 existing podcast settings!
-    let legacy_newer_hlc =
-        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(15), "legacy-peer")
-            .encode();
+    let legacy_newer_hlc = HlcTimestamp::from_datetime(
+        UtcDateTime::now() + SignedDuration::from_secs(15),
+        "legacy-peer",
+    )
+    .encode();
     let mut legacy_newer = make_feed_sync_entry(
         &feed.id,
         feed_url.as_str(),
@@ -7750,9 +7760,11 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
     assert_eq!(after_legacy.podcast_settings.min_duration_secs, Some(900));
 
     // 3. Incoming newer HLC from M1+ peer wins via LWW (and out-of-range values are sanitized cleanly)
-    let newer_hlc =
-        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(30), "android-pod")
-            .encode();
+    let newer_hlc = HlcTimestamp::from_datetime(
+        UtcDateTime::now() + SignedDuration::from_secs(30),
+        "android-pod",
+    )
+    .encode();
     let mut incoming = make_feed_sync_entry(
         &feed.id,
         feed_url.as_str(),
@@ -7794,9 +7806,11 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
     assert_eq!(after_newer.podcast_settings.min_duration_secs, None);
 
     // 4. Older HLC trying to overwrite podcast settings loses via LWW
-    let older_hlc =
-        HlcTimestamp::from_datetime(Utc::now() - chrono::Duration::seconds(60), "android-old")
-            .encode();
+    let older_hlc = HlcTimestamp::from_datetime(
+        UtcDateTime::now() - SignedDuration::from_secs(60),
+        "android-old",
+    )
+    .encode();
     let mut stale = make_feed_sync_entry(
         &feed.id,
         feed_url.as_str(),
@@ -7961,7 +7975,7 @@ async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_
             Some("https://cdn.remap.example.com/ep1.mp4"),
             Some(50_000_000),
             Some(600),
-            Utc::now(),
+            UtcDateTime::now(),
         )
         .await
         .unwrap();
@@ -7972,9 +7986,11 @@ async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_
     //    `feed_guid = "{remote_feed_id}:shared-guid-1"`, rotated URL, [B1] SSRF metadata, AND
     //    [B2] legacy ContentType::Audio with video_url = None (must preserve hybrid video!)
     let remote_feed_id = "remote-feed-uuid-999";
-    let newer_hlc =
-        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(30), "peer-remote")
-            .encode();
+    let newer_hlc = HlcTimestamp::from_datetime(
+        UtcDateTime::now() + SignedDuration::from_secs(30),
+        "peer-remote",
+    )
+    .encode();
     let remote_feed_rec = make_feed_sync_entry(
         remote_feed_id,
         feed_url.as_str(),
@@ -8012,8 +8028,8 @@ async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_
             value: format!("{remote_feed_id}:shared-guid-1"),
         }],
         merged_into_id: None,
-        created_at: Some(Utc::now()),
-        updated_at: Some(Utc::now()),
+        created_at: Some(UtcDateTime::now()),
+        updated_at: Some(UtcDateTime::now()),
         hlc: newer_hlc.clone(),
         content: Some(SyncEntryContent {
             content_type: ContentType::Audio,
@@ -8026,7 +8042,7 @@ async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_
             inbox_state: InboxState::Unread,
             progress: 0.25,
             read_at: None,
-            interaction_updated_at: Some(Utc::now()),
+            interaction_updated_at: Some(UtcDateTime::now()),
             hlc: newer_hlc.clone(),
         }),
         collection_spec: None,
@@ -8042,7 +8058,7 @@ async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_
                 collection_id: remote_feed_id.to_owned(),
                 entry_id: "remote-ep-uuid-999".to_owned(),
                 position: None,
-                added_at: Utc::now(),
+                added_at: UtcDateTime::now(),
                 hlc: newer_hlc.clone(),
             }],
             ..PeerSyncRequest::default()
@@ -8080,13 +8096,14 @@ async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_
     let tomb_url = "https://remap.example.com/ep/deleted";
     let tomb_key = roche_core::identity::item_natural_key(Some(feed_url.as_str()), tomb_url);
     let tomb_hlc =
-        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(120), "server").encode();
+        HlcTimestamp::from_datetime(UtcDateTime::now() + SignedDuration::from_secs(120), "server")
+            .encode();
     sqlx::query(
         "INSERT INTO sync_tombstones (entity_type, natural_key, deleted_at, hlc)
          VALUES ('item', ?, ?, ?)",
     )
     .bind(&tomb_key)
-    .bind(Utc::now())
+    .bind(UtcDateTime::now())
     .bind(&tomb_hlc)
     .execute(db.pool())
     .await
@@ -8113,8 +8130,8 @@ async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_
             value: format!("{}:deleted-guid", local_feed.id),
         }],
         merged_into_id: None,
-        created_at: Some(Utc::now()),
-        updated_at: Some(Utc::now()),
+        created_at: Some(UtcDateTime::now()),
+        updated_at: Some(UtcDateTime::now()),
         hlc: newer_hlc.clone(),
         content: Some(SyncEntryContent {
             content_type: ContentType::Audio,
@@ -8127,7 +8144,7 @@ async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_
             inbox_state: InboxState::Unread,
             progress: 0.0,
             read_at: None,
-            interaction_updated_at: Some(Utc::now()),
+            interaction_updated_at: Some(UtcDateTime::now()),
             hlc: newer_hlc.clone(),
         }),
         collection_spec: None,
@@ -8143,7 +8160,7 @@ async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_
                 collection_id: local_feed.id.clone(),
                 entry_id: "stale-deleted-ep".to_owned(),
                 position: None,
-                added_at: Utc::now(),
+                added_at: UtcDateTime::now(),
                 hlc: newer_hlc,
             }],
             ..PeerSyncRequest::default()
@@ -8311,9 +8328,11 @@ async fn test_peer_sync_audio_queue_add_reorder_remove_resurrect_and_stale_rejec
     assert_eq!(b_q3, vec![ep3.clone()]);
 
     // 4. Stale incoming add for ep1 (HLC older than tombstone) must NOT resurrect ep1
-    let stale_hlc =
-        HlcTimestamp::from_datetime(Utc::now() - chrono::Duration::seconds(60), "stale-peer")
-            .encode();
+    let stale_hlc = HlcTimestamp::from_datetime(
+        UtcDateTime::now() - SignedDuration::from_secs(60),
+        "stale-peer",
+    )
+    .encode();
     peer_b
         .sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -8323,7 +8342,7 @@ async fn test_peer_sync_audio_queue_add_reorder_remove_resurrect_and_stale_rejec
                 collection_id: UP_NEXT_COLLECTION_ID.to_owned(),
                 entry_id: ep1.clone(),
                 position: Some(0.5),
-                added_at: Utc::now() - chrono::Duration::seconds(60),
+                added_at: UtcDateTime::now() - SignedDuration::from_secs(60),
                 hlc: stale_hlc,
             }],
             ..PeerSyncRequest::default()
@@ -8336,7 +8355,8 @@ async fn test_peer_sync_audio_queue_add_reorder_remove_resurrect_and_stale_rejec
 
     // 5. Newer incoming add for ep1 (HLC newer than tombstone) clears tombstone and resurrects ep1 at top
     let newer_hlc =
-        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(30), "peer-c").encode();
+        HlcTimestamp::from_datetime(UtcDateTime::now() + SignedDuration::from_secs(30), "peer-c")
+            .encode();
     peer_b
         .sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -8346,7 +8366,7 @@ async fn test_peer_sync_audio_queue_add_reorder_remove_resurrect_and_stale_rejec
                 collection_id: UP_NEXT_COLLECTION_ID.to_owned(),
                 entry_id: ep1.clone(),
                 position: Some(0.5),
-                added_at: Utc::now(),
+                added_at: UtcDateTime::now(),
                 hlc: newer_hlc,
             }],
             ..PeerSyncRequest::default()
@@ -8393,7 +8413,7 @@ async fn test_peer_sync_reset_reason_wire_serialization_and_precedence() {
 
     // Pruned tombstones: reset_reason = Some(TombstonesPruned) -> "tombstones_pruned".
     assert!(db.items().delete(&item.id).await.unwrap());
-    let old_del = Utc::now() - chrono::Duration::days(40);
+    let old_del = UtcDateTime::now() - duration_days(40);
     sqlx::query("UPDATE sync_tombstones SET deleted_at = ?, recorded_at = ?")
         .bind(old_del)
         .bind(old_del)
@@ -8452,7 +8472,7 @@ async fn test_peer_sync_reset_reason_wire_serialization_and_precedence() {
 #[tokio::test]
 async fn test_outbound_sync_bundles_future_seq_merged_into_target_chain() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let hlc = HlcTimestamp::from_datetime(now, SERVER_PEER_ID).encode();
 
     // Seed an entry A -> B -> C chain where A has the lowest sync_seq and B, C have higher seqs.
@@ -8558,7 +8578,7 @@ async fn test_outbound_sync_bundles_future_seq_merged_into_target_chain() {
 #[tokio::test]
 async fn test_inbound_sync_resolves_reversed_multi_hop_merged_into_chain() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let hlc = HlcTimestamp::from_datetime(now, "remote-peer").encode();
     let make_book = |id: &str, title: &str, merged_into: Option<&str>| SyncEntryRecord {
         id: id.to_owned(),
@@ -8635,7 +8655,7 @@ async fn test_inbound_sync_resolves_reversed_multi_hop_merged_into_chain() {
 #[tokio::test]
 async fn test_outbound_sync_filters_tombstones_normalizes_payloads_and_excludes_dynamic_probe() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let hlc = HlcTimestamp::from_datetime(now, SERVER_PEER_ID).encode();
     let seq_start: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
         .fetch_one(db.pool())
@@ -8826,7 +8846,8 @@ async fn test_outbound_sync_filters_tombstones_normalizes_payloads_and_excludes_
     .execute(db.pool())
     .await
     .unwrap();
-    let expired_ts = now - chrono::Duration::hours(roche_core::boards::BOARD_STATE_GRACE_HOURS + 6);
+    let expired_ts =
+        now - SignedDuration::from_hours(roche_core::boards::BOARD_STATE_GRACE_HOURS + 6);
     sqlx::query(
         "INSERT INTO board_item_states
          (board_id, external_id, seen_at, dismissed_at, last_seen_in_snapshot_at, updated_at, hlc)
@@ -9017,7 +9038,7 @@ async fn test_outbound_sync_filters_tombstones_normalizes_payloads_and_excludes_
 #[tokio::test]
 async fn test_outbound_sync_and_anti_entropy_exclude_private_feeds_and_pure_items() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let hlc = HlcTimestamp::from_datetime(now, SERVER_PEER_ID).encode();
 
     // Seed a non-public feed BEFORE the incremental sync cursor so it is not in raw_entries.
@@ -9454,7 +9475,7 @@ async fn test_peer_sync_feed_thumbnail_crdt_convergence_and_edited_hlc_clear_pro
         .unwrap();
 
     // Stamp deterministic baseline T1..T3 within valid non-future HLC bounds
-    let base_ms = chrono::Utc::now().timestamp_millis() - 10_000;
+    let base_ms = UtcDateTime::now().timestamp_millis() - 10_000;
     let hlc_t1 = format!("{:015}-0001-peer-a", base_ms + 100);
     let hlc_t2 = format!("{:015}-0001-peer-a", base_ms + 200);
     let hlc_t3 = format!("{:015}-0001-peer-b", base_ms + 300);
@@ -9957,7 +9978,7 @@ async fn test_peer_sync_feed_show_in_inbox_lww_and_legacy_peer_compat() {
 #[tokio::test]
 async fn test_multi_page_podcast_catchup_drains_all_entries_and_uses_sync_seq_indexes() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let hlc = HlcTimestamp::from_datetime(now, SERVER_PEER_ID).encode();
     let feed_id = "pod-scale-feed";
     let episode_count = 3_200usize;
@@ -10083,7 +10104,7 @@ async fn test_multi_page_podcast_catchup_drains_all_entries_and_uses_sync_seq_in
 #[tokio::test]
 async fn test_peer_sync_preserves_distinct_shared_url_podcast_episodes_by_feed_guid() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let hlc = HlcTimestamp::from_datetime(now, "android-peer").encode();
     let feed_url = "https://shared-sync.example.com/feed.xml";
     let feed_id = roche_core::identity::deterministic_feed_id(feed_url);
@@ -10305,7 +10326,7 @@ async fn test_peer_sync_preserves_distinct_shared_url_podcast_episodes_by_feed_g
     let mut alias_rec =
         make_ep("unseen-remote-id", "guid-2", "Ep 2 Alias Sync", "https://cdn.example.com/2.mp3");
     alias_rec.hlc =
-        HlcTimestamp::from_datetime(now + chrono::Duration::seconds(5), "android-peer").encode();
+        HlcTimestamp::from_datetime(now + SignedDuration::from_secs(5), "android-peer").encode();
     let _ = db
         .sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -10375,7 +10396,7 @@ async fn test_multi_page_full_resync_crosses_min_retained_seq_without_tombstone_
 
     let doomed_id = item_ids.remove(17);
     assert!(db.items().delete(&doomed_id).await.unwrap());
-    let old_del = Utc::now() - chrono::Duration::days(40);
+    let old_del = UtcDateTime::now() - duration_days(40);
     sqlx::query("UPDATE sync_tombstones SET deleted_at = ?, recorded_at = ?")
         .bind(old_del)
         .bind(old_del)
@@ -10509,7 +10530,7 @@ async fn test_pure_pull_read_only_fast_path_and_all_write_fallbacks() {
                         url: item_url,
                         guid: Some(format!("fp-{idx}")),
                         creators: Vec::new(),
-                        published_at: Some(Utc::now()),
+                        published_at: Some(UtcDateTime::now()),
                         summary: format!("Summary {idx}"),
                         content_html: Some(format!("<p>Body {idx}</p>")),
                         thumbnail_url: None,
@@ -10681,7 +10702,7 @@ async fn test_pure_pull_read_only_fast_path_and_all_write_fallbacks() {
     assert!((explicit_weight - 0.25).abs() < 1e-9);
 
     // 3d. Fallback when peer `last_seen_at` is > 30s stale.
-    let stale_ts = Utc::now() - chrono::Duration::seconds(45);
+    let stale_ts = UtcDateTime::now() - SignedDuration::from_secs(45);
     sqlx::query("UPDATE peer_nodes SET last_seen_at = ? WHERE peer_id = 'android-fast'")
         .bind(stale_ts)
         .execute(db.pool())
@@ -10699,7 +10720,7 @@ async fn test_pure_pull_read_only_fast_path_and_all_write_fallbacks() {
         })
         .await
         .unwrap();
-    let refreshed_seen: DateTime<Utc> =
+    let refreshed_seen: UtcDateTime =
         sqlx::query_scalar("SELECT last_seen_at FROM peer_nodes WHERE peer_id = 'android-fast'")
             .fetch_one(db.pool())
             .await
@@ -10707,7 +10728,7 @@ async fn test_pure_pull_read_only_fast_path_and_all_write_fallbacks() {
     assert!(refreshed_seen > stale_ts, "stale last_seen_at (>30s) must refresh via write path");
 
     // 3e. Fallback when skewed `client_hlc` exceeds `sync_clock.last_hlc`.
-    let skewed_future = Utc::now() + chrono::Duration::minutes(5);
+    let skewed_future = UtcDateTime::now() + SignedDuration::from_mins(5);
     let skewed_hlc = HlcTimestamp::from_datetime(skewed_future, "android-fast").encode();
     let _ = db
         .sync()
@@ -10838,8 +10859,8 @@ async fn test_pure_pull_read_only_fast_path_and_all_write_fallbacks() {
          VALUES ('log-terminal-b1', ?, ?, 'consumed', ?)",
     )
     .bind(&b1.id)
-    .bind(Utc::now())
-    .bind(HlcTimestamp::from_datetime(Utc::now(), "server").encode())
+    .bind(UtcDateTime::now())
+    .bind(HlcTimestamp::from_datetime(UtcDateTime::now(), "server").encode())
     .execute(db.pool())
     .await
     .unwrap();
@@ -10953,8 +10974,8 @@ async fn test_remaining_counts_and_server_head_seq_across_multipage_sync() {
         &mut conn,
         ActivityEntityType::Entry,
         "deleted-entry-1",
-        Utc::now(),
-        &HlcTimestamp::from_datetime(Utc::now(), "server").encode(),
+        UtcDateTime::now(),
+        &HlcTimestamp::from_datetime(UtcDateTime::now(), "server").encode(),
     )
     .await
     .unwrap();
@@ -11128,11 +11149,11 @@ async fn test_remaining_counts_and_server_head_seq_across_multipage_sync() {
 #[tokio::test]
 async fn test_item_tombstone_index_and_collection_cycle_guard_in_same_batch() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let old_hlc =
-        HlcTimestamp::from_datetime(now - chrono::Duration::minutes(10), "peer-a").encode();
+        HlcTimestamp::from_datetime(now - SignedDuration::from_mins(10), "peer-a").encode();
     let mid_hlc =
-        HlcTimestamp::from_datetime(now - chrono::Duration::minutes(5), "server").encode();
+        HlcTimestamp::from_datetime(now - SignedDuration::from_mins(5), "server").encode();
     let new_hlc = HlcTimestamp::from_datetime(now, "peer-a").encode();
 
     // Seed two item tombstones at `mid_hlc`:
@@ -11147,7 +11168,7 @@ async fn test_item_tombstone_index_and_collection_cycle_guard_in_same_batch() {
             &mut conn,
             ActivityEntityType::Item,
             &item_natural_key(Some(feed_url), suppressed_url),
-            now - chrono::Duration::minutes(5),
+            now - SignedDuration::from_mins(5),
             &mid_hlc,
         )
         .await
@@ -11156,7 +11177,7 @@ async fn test_item_tombstone_index_and_collection_cycle_guard_in_same_batch() {
             &mut conn,
             ActivityEntityType::Item,
             &item_natural_key(None, revived_url),
-            now - chrono::Duration::minutes(5),
+            now - SignedDuration::from_mins(5),
             &mid_hlc,
         )
         .await
@@ -11319,7 +11340,7 @@ async fn test_item_tombstone_index_and_collection_cycle_guard_in_same_batch() {
 #[tokio::test]
 async fn test_non_spec_same_batch_cycle_and_max_ancestor_depth_enforcement() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let hlc = HlcTimestamp::from_datetime(now, "peer-depth").encode();
 
     let make_book = |id: &str| SyncEntryRecord {
@@ -11494,10 +11515,10 @@ async fn test_non_spec_same_batch_cycle_and_max_ancestor_depth_enforcement() {
 #[tokio::test]
 async fn test_item_tombstone_index_in_batch_multi_feed_and_mid_batch_clear() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now();
-    let t_old = now - chrono::Duration::minutes(15);
-    let t_mid = now - chrono::Duration::minutes(10);
-    let t_new = now - chrono::Duration::minutes(5);
+    let now = UtcDateTime::now();
+    let t_old = now - SignedDuration::from_mins(15);
+    let t_mid = now - SignedDuration::from_mins(10);
+    let t_new = now - SignedDuration::from_mins(5);
     let hlc_old = HlcTimestamp::from_datetime(t_old, "peer-a").encode();
     let hlc_mid = HlcTimestamp::from_datetime(t_mid, "peer-a").encode();
     let hlc_new = HlcTimestamp::from_datetime(t_new, "peer-b").encode();
@@ -11756,7 +11777,7 @@ async fn test_pure_pull_read_only_clock_skew_offline_stale_server_and_malformed_
     let head_seq = init_resp.sync_seq;
 
     // 1a. Negative clock skew on client peer (`last_seen_at > now`) forces write-path refresh.
-    let future_ts = Utc::now() + chrono::Duration::seconds(120);
+    let future_ts = UtcDateTime::now() + SignedDuration::from_secs(120);
     sqlx::query("UPDATE peer_nodes SET last_seen_at = ? WHERE peer_id = 'android-fb'")
         .bind(future_ts)
         .execute(db.pool())
@@ -11774,7 +11795,7 @@ async fn test_pure_pull_read_only_clock_skew_offline_stale_server_and_malformed_
         })
         .await
         .unwrap();
-    let client_seen_after: DateTime<Utc> =
+    let client_seen_after: UtcDateTime =
         sqlx::query_scalar("SELECT last_seen_at FROM peer_nodes WHERE peer_id = 'android-fb'")
             .fetch_one(db.pool())
             .await
@@ -11803,7 +11824,7 @@ async fn test_pure_pull_read_only_clock_skew_offline_stale_server_and_malformed_
         })
         .await
         .unwrap();
-    let server_seen_after_skew: DateTime<Utc> =
+    let server_seen_after_skew: UtcDateTime =
         sqlx::query_scalar("SELECT last_seen_at FROM peer_nodes WHERE peer_id = ?")
             .bind(SERVER_PEER_ID)
             .fetch_one(db.pool())
@@ -11850,7 +11871,7 @@ async fn test_pure_pull_read_only_clock_skew_offline_stale_server_and_malformed_
         .unwrap();
 
     // 3. Stale `'server'` peer row (>30s) while client peer is fresh must fall back to write path.
-    let stale_server_ts = Utc::now() - chrono::Duration::seconds(45);
+    let stale_server_ts = UtcDateTime::now() - SignedDuration::from_secs(45);
     sqlx::query("UPDATE peer_nodes SET last_seen_at = ? WHERE peer_id = ?")
         .bind(stale_server_ts)
         .bind(SERVER_PEER_ID)
@@ -11869,7 +11890,7 @@ async fn test_pure_pull_read_only_clock_skew_offline_stale_server_and_malformed_
         })
         .await
         .unwrap();
-    let server_seen_refreshed: DateTime<Utc> =
+    let server_seen_refreshed: UtcDateTime =
         sqlx::query_scalar("SELECT last_seen_at FROM peer_nodes WHERE peer_id = ?")
             .bind(SERVER_PEER_ID)
             .fetch_one(db.pool())

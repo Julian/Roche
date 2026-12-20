@@ -245,7 +245,7 @@ mod tests {
         assert_eq!(paper.authors, vec!["Ada Lovelace", "Grace Hopper"]);
         assert_eq!(paper.url.as_ref().map(Url::as_str), Some("https://arxiv.org/abs/2401.11111"));
         assert_eq!(
-            paper.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            paper.published_at.map(crate::UtcDateTime::to_rfc3339_secs),
             Some("2024-01-10T18:00:00Z".to_owned())
         );
         assert_eq!(paper.description, "Compiler testing study.");
@@ -279,7 +279,7 @@ mod tests {
         );
         assert_eq!(rss2_feed.items[0].authors, vec!["Grace Hopper"]);
         assert_eq!(
-            rss2_feed.items[0].published_at.map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            rss2_feed.items[0].published_at.map(crate::UtcDateTime::to_rfc3339_secs),
             Some("2026-04-02T08:00:00Z".to_owned())
         );
 

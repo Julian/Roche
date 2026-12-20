@@ -6,7 +6,6 @@ mod pdf;
 mod title;
 mod verify;
 
-use chrono::Datelike;
 use serde::{Deserialize, Serialize};
 
 pub use self::{
@@ -50,7 +49,7 @@ impl ExtractedDocumentMetadata {
     /// Formats `published_at` as a UTC RFC 3339 whole-seconds timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
     #[must_use]
     pub fn published_at_iso(&self) -> Option<String> {
-        self.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        self.published_at.map(crate::UtcDateTime::to_rfc3339_secs)
     }
 
     #[must_use]
@@ -78,7 +77,7 @@ impl ExtractedDocumentMetadata {
         }
         if self.release_year.is_none() {
             self.release_year =
-                fallback.release_year.or_else(|| self.published_at.map(|dt| dt.year()));
+                fallback.release_year.or_else(|| self.published_at.map(crate::UtcDateTime::year));
         }
         if self.summary.is_none() {
             self.summary = fallback.summary;
@@ -174,19 +173,19 @@ mod tests {
     fn test_parse_publication_date_str_variants() {
         let d1 = parse_publication_date_str("20th October 2026").unwrap();
         assert_eq!(d1.release_year, Some(2026));
-        assert_eq!(d1.published_at.unwrap().format("%Y-%m-%d").to_string(), "2026-10-20");
+        assert_eq!(d1.published_at.unwrap().to_ymd_string(), "2026-10-20");
 
         let d2 = parse_publication_date_str("October 20, 2026").unwrap();
         assert_eq!(d2.release_year, Some(2026));
-        assert_eq!(d2.published_at.unwrap().format("%Y-%m-%d").to_string(), "2026-10-20");
+        assert_eq!(d2.published_at.unwrap().to_ymd_string(), "2026-10-20");
 
         let d3 = parse_publication_date_str("2026-10-20").unwrap();
         assert_eq!(d3.release_year, Some(2026));
-        assert_eq!(d3.published_at.unwrap().format("%Y-%m-%d").to_string(), "2026-10-20");
+        assert_eq!(d3.published_at.unwrap().to_ymd_string(), "2026-10-20");
 
         let d4 = parse_publication_date_str("D:20261020135200+11'00'").unwrap();
         assert_eq!(d4.release_year, Some(2026));
-        assert_eq!(d4.published_at.unwrap().format("%Y-%m-%d").to_string(), "2026-10-20");
+        assert_eq!(d4.published_at.unwrap().to_ymd_string(), "2026-10-20");
 
         let d5 = parse_publication_date_str("1979").unwrap();
         assert_eq!(d5.release_year, Some(1979));
@@ -212,7 +211,7 @@ mod tests {
         assert_eq!(meta.title.as_deref(), Some("Integer multiplication in time O(n log n)"));
         assert_eq!(meta.authors, vec!["David Harvey", "Joris van der Hoeven"]);
         assert_eq!(meta.release_year, Some(2021));
-        assert_eq!(meta.published_at.unwrap().format("%Y-%m-%d").to_string(), "2021-03-15");
+        assert_eq!(meta.published_at.unwrap().to_ymd_string(), "2021-03-15");
         assert_eq!(meta.summary.as_deref(), Some("We show how to multiply two n-bit integers."));
         assert_eq!(meta.doi.as_deref(), Some("10.1145/3453483.3454032"));
     }
@@ -238,7 +237,7 @@ I have not checked most of the details.
         );
         assert_eq!(meta.authors, vec!["David Harvey"]);
         assert_eq!(meta.release_year, Some(2026));
-        assert_eq!(meta.published_at.unwrap().format("%Y-%m-%d").to_string(), "2026-10-20");
+        assert_eq!(meta.published_at.unwrap().to_ymd_string(), "2026-10-20");
         assert!(meta.summary.as_deref().unwrap().starts_with("I offer some thoughts"));
 
         let cleaned_placeholder = extract_metadata_from_plain_text_cleaned(

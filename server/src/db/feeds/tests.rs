@@ -812,7 +812,7 @@ async fn test_reverse_order_board_finish_and_dismiss_dedup_when_feed_polls_later
         })
         .await
         .unwrap();
-    let stale_read_at = chrono::Utc::now();
+    let stale_read_at = roche_core::UtcDateTime::now();
     sqlx::query("UPDATE entry_state SET inbox_state = 'none', read_at = ? WHERE entry_id = ?")
         .bind(stale_read_at)
         .bind(&manual.id)
@@ -1299,7 +1299,7 @@ async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosu
         .update(&ep42_id, None, None, Some(0.45), crate::db::ReadAtPatch::Unchanged)
         .await
         .unwrap();
-    let read_ts = chrono::Utc::now();
+    let read_ts = roche_core::UtcDateTime::now();
     db.items()
         .update(
             &ep43_id,
@@ -1457,7 +1457,8 @@ async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosu
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap() {
-    use chrono::Duration;
+    use jiff::SignedDuration;
+    use roche_core::UtcDateTime;
     use roche_core::domain::{AudioQueuePlacement, NewEpisodesAction, PodcastFeedSettingsPatch};
 
     let db = Db::connect("sqlite::memory:").await.unwrap();
@@ -1487,13 +1488,13 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
         .unwrap();
     assert!(feed.last_polled.is_none());
 
-    let base_ts = chrono::Utc::now() - Duration::hours(48);
+    let base_ts = UtcDateTime::now() - SignedDuration::from_hours(48);
     let mk_ep = |guid: &str, title: &str, dur: Option<i64>, offset_hrs: i64| PollItemCandidate {
         title: title.to_owned(),
         url: Url::parse(&format!("https://filterpod.example.com/ep/{guid}")).unwrap(),
         guid: Some(guid.to_owned()),
         creators: vec!["Host".to_owned()],
-        published_at: Some(base_ts + Duration::hours(offset_hrs)),
+        published_at: Some(base_ts + SignedDuration::from_hours(offset_hrs)),
         summary: format!("Summary {guid}"),
         content_html: Some(format!("<p>{guid}</p>")),
         thumbnail_url: None,
@@ -1647,7 +1648,7 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
         peer_b.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
     assert_eq!(peer_b_q, vec![ep101_id.clone(), ep102_id.clone(), ep1_id.clone()]);
 
-    // 4. QueueBottom + MAX_AUTO_QUEUE_PER_POLL (25) cap: appends only the newest 25 in chrono order
+    // 4. QueueBottom + MAX_AUTO_QUEUE_PER_POLL (25) cap: appends only the newest 25 in chronological order
     let bottom_patch = PodcastFeedSettingsPatch {
         new_episodes_action: Some(NewEpisodesAction::QueueBottom),
         ..Default::default()

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Datelike, Utc};
+use crate::UtcDateTime;
 
 use super::{
     ExtractedDocumentMetadata, LayoutLine, collapse_whitespace, extract_arxiv_id_from_text,
@@ -157,7 +157,7 @@ pub(super) fn extract_metadata_from_layout_lines(
         title,
         authors,
         published_at,
-        release_year: release_year.or_else(|| published_at.map(|dt| dt.year())),
+        release_year: release_year.or_else(|| published_at.map(UtcDateTime::year)),
         summary,
         doi,
         arxiv_id,
@@ -284,10 +284,10 @@ fn extract_title_plain_lines(lines: &[LayoutLine]) -> (Option<String>, usize) {
 fn extract_header_after_title(
     lines: &[LayoutLine],
     start_idx: usize,
-) -> (Vec<String>, Option<DateTime<Utc>>, Option<i32>, Option<String>) {
+) -> (Vec<String>, Option<UtcDateTime>, Option<i32>, Option<String>) {
     let mut authors: Vec<String> = Vec::new();
     let mut seen_authors: HashSet<String> = HashSet::new();
-    let mut published_at: Option<DateTime<Utc>> = None;
+    let mut published_at: Option<UtcDateTime> = None;
     let mut release_year: Option<i32> = None;
     let mut abstract_idx: Option<usize> = None;
 

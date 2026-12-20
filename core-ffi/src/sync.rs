@@ -6,8 +6,8 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use roche_core::{
+    UtcDateTime,
     crdt::{
         BoardItemStateSnapshot, CollectionEntryMergeSnapshot, EditMergeAuthority,
         EntryBibliographicSnapshot, EntryStateSnapshot, FeedTitleMergeInput, FeedTitleMergeOutcome,
@@ -172,43 +172,14 @@ pub struct FfiItemTombstoneIndex {
 
 const ITEM_TOMBSTONE_MANUAL_PREFIX: &str = "manual";
 
-fn epoch_secs_to_utc(secs: i64) -> DateTime<Utc> {
-    let fallback = if secs < 0 { DateTime::<Utc>::MIN_UTC } else { DateTime::<Utc>::MAX_UTC };
-    DateTime::from_timestamp(secs, 0).unwrap_or(fallback)
+fn epoch_secs_to_utc(secs: i64) -> UtcDateTime {
+    let fallback = if secs < 0 { UtcDateTime::MIN } else { UtcDateTime::MAX };
+    UtcDateTime::from_unix_secs(secs).unwrap_or(fallback)
 }
 
-fn epoch_millis_to_utc(ms: i64) -> DateTime<Utc> {
-    let fallback = if ms < 0 { DateTime::<Utc>::MIN_UTC } else { DateTime::<Utc>::MAX_UTC };
-    DateTime::from_timestamp_millis(ms).unwrap_or(fallback)
-}
-
-fn parse_rfc3339_utc(raw: &str) -> Option<DateTime<Utc>> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    DateTime::parse_from_rfc3339(trimmed).ok().map(|dt| dt.with_timezone(&Utc))
-}
-
-fn parse_rfc3339_utc_opt(raw: Option<&str>) -> Option<DateTime<Utc>> {
-    raw.and_then(parse_rfc3339_utc)
-}
-
-fn parse_published_at_utc(raw: Option<&str>) -> Option<DateTime<Utc>> {
-    let clean = raw.map(str::trim).filter(|s| !s.is_empty())?;
-    if let Some(dt) = parse_rfc3339_utc(clean) {
-        return Some(dt);
-    }
-    if clean.len() == 10
-        && let Ok(date) = NaiveDate::parse_from_str(clean, "%Y-%m-%d")
-    {
-        return date.and_hms_opt(0, 0, 0).map(|naive| naive.and_utc());
-    }
-    None
-}
-
-fn format_rfc3339_utc(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+fn epoch_millis_to_utc(ms: i64) -> UtcDateTime {
+    let fallback = if ms < 0 { UtcDateTime::MIN } else { UtcDateTime::MAX };
+    UtcDateTime::from_unix_millis(ms).unwrap_or(fallback)
 }
 
 const fn ordering_to_i32(ord: Ordering) -> i32 {
@@ -221,21 +192,24 @@ const fn ordering_to_i32(ord: Ordering) -> i32 {
 
 fn to_core_board_item_snapshot(snap: FfiBoardItemStateSnapshot) -> BoardItemStateSnapshot {
     BoardItemStateSnapshot {
-        seen_at: parse_rfc3339_utc_opt(snap.seen_at.as_deref()),
-        dismissed_at: parse_rfc3339_utc_opt(snap.dismissed_at.as_deref()),
-        last_seen_in_snapshot_at: parse_rfc3339_utc(&snap.last_seen_in_snapshot_at)
-            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
-        updated_at: parse_rfc3339_utc(&snap.updated_at).unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+        seen_at: UtcDateTime::parse_rfc3339_opt(snap.seen_at.as_deref()),
+        dismissed_at: UtcDateTime::parse_rfc3339_opt(snap.dismissed_at.as_deref()),
+        last_seen_in_snapshot_at: UtcDateTime::parse_rfc3339_trimmed(
+            &snap.last_seen_in_snapshot_at,
+        )
+        .unwrap_or(UtcDateTime::UNIX_EPOCH),
+        updated_at: UtcDateTime::parse_rfc3339_trimmed(&snap.updated_at)
+            .unwrap_or(UtcDateTime::UNIX_EPOCH),
         hlc: snap.hlc,
     }
 }
 
 fn from_core_board_item_snapshot(snap: BoardItemStateSnapshot) -> FfiBoardItemStateSnapshot {
     FfiBoardItemStateSnapshot {
-        seen_at: snap.seen_at.map(format_rfc3339_utc),
-        dismissed_at: snap.dismissed_at.map(format_rfc3339_utc),
-        last_seen_in_snapshot_at: format_rfc3339_utc(snap.last_seen_in_snapshot_at),
-        updated_at: format_rfc3339_utc(snap.updated_at),
+        seen_at: snap.seen_at.map(UtcDateTime::to_rfc3339_z),
+        dismissed_at: snap.dismissed_at.map(UtcDateTime::to_rfc3339_z),
+        last_seen_in_snapshot_at: snap.last_seen_in_snapshot_at.to_rfc3339_z(),
+        updated_at: snap.updated_at.to_rfc3339_z(),
         hlc: snap.hlc,
     }
 }
@@ -243,9 +217,11 @@ fn from_core_board_item_snapshot(snap: BoardItemStateSnapshot) -> FfiBoardItemSt
 fn to_core_entry_state(snap: FfiEntryStateSnapshot, fallback: InboxState) -> EntryStateSnapshot {
     EntryStateSnapshot {
         inbox_state: InboxState::parse_or(Some(&snap.inbox_state), fallback),
-        read_at: parse_rfc3339_utc_opt(snap.read_at.as_deref()),
+        read_at: UtcDateTime::parse_rfc3339_opt(snap.read_at.as_deref()),
         progress: snap.progress,
-        interaction_updated_at: parse_rfc3339_utc_opt(snap.interaction_updated_at.as_deref()),
+        interaction_updated_at: UtcDateTime::parse_rfc3339_opt(
+            snap.interaction_updated_at.as_deref(),
+        ),
         hlc: snap.hlc,
     }
 }
@@ -253,9 +229,9 @@ fn to_core_entry_state(snap: FfiEntryStateSnapshot, fallback: InboxState) -> Ent
 fn from_core_entry_state(snap: EntryStateSnapshot) -> FfiEntryStateSnapshot {
     FfiEntryStateSnapshot {
         inbox_state: snap.inbox_state.as_str().to_owned(),
-        read_at: snap.read_at.map(format_rfc3339_utc),
+        read_at: snap.read_at.map(UtcDateTime::to_rfc3339_z),
         progress: snap.progress,
-        interaction_updated_at: snap.interaction_updated_at.map(format_rfc3339_utc),
+        interaction_updated_at: snap.interaction_updated_at.map(UtcDateTime::to_rfc3339_z),
         hlc: snap.hlc,
     }
 }
@@ -266,7 +242,7 @@ fn to_core_entry_bibliographic(snap: FfiEntryBibliographicSnapshot) -> EntryBibl
         title: snap.title,
         creators: snap.creators,
         url: snap.url,
-        published_at: parse_published_at_utc(snap.published_at.as_deref()),
+        published_at: snap.published_at.as_deref().and_then(UtcDateTime::parse_rfc3339_or_ymd),
         release_year: snap.release_year,
         summary: snap.summary,
         thumbnail_url: snap.thumbnail_url,
@@ -277,7 +253,7 @@ fn to_core_entry_bibliographic(snap: FfiEntryBibliographicSnapshot) -> EntryBibl
 
 fn to_core_poll_telemetry(snap: FfiPollTelemetrySnapshot) -> PollTelemetrySnapshot {
     PollTelemetrySnapshot {
-        last_polled_at: parse_rfc3339_utc_opt(snap.last_polled_at.as_deref()),
+        last_polled_at: UtcDateTime::parse_rfc3339_opt(snap.last_polled_at.as_deref()),
         last_polled_by: snap.last_polled_by,
         last_error: snap.last_error,
         last_error_by: snap.last_error_by,
@@ -287,7 +263,7 @@ fn to_core_poll_telemetry(snap: FfiPollTelemetrySnapshot) -> PollTelemetrySnapsh
 
 fn from_core_poll_telemetry(snap: PollTelemetrySnapshot) -> FfiPollTelemetrySnapshot {
     FfiPollTelemetrySnapshot {
-        last_polled_at: snap.last_polled_at.map(format_rfc3339_utc),
+        last_polled_at: snap.last_polled_at.map(UtcDateTime::to_rfc3339_z),
         last_polled_by: snap.last_polled_by,
         last_error: snap.last_error,
         last_error_by: snap.last_error_by,
@@ -300,24 +276,24 @@ fn from_core_poll_telemetry(snap: PollTelemetrySnapshot) -> FfiPollTelemetrySnap
 
 fn to_core_generator(
     snap: FfiGeneratorMergeSnapshot,
-    fallback_now: DateTime<Utc>,
+    fallback_now: UtcDateTime,
 ) -> GeneratorMergeSnapshot {
     GeneratorMergeSnapshot {
         enabled: snap.enabled,
         current_entry_id: snap.current_entry_id,
-        drawn_at: parse_rfc3339_utc_opt(snap.drawn_at.as_deref()),
-        updated_at: parse_rfc3339_utc(&snap.updated_at).unwrap_or(fallback_now),
+        drawn_at: UtcDateTime::parse_rfc3339_opt(snap.drawn_at.as_deref()),
+        updated_at: UtcDateTime::parse_rfc3339_trimmed(&snap.updated_at).unwrap_or(fallback_now),
         hlc: snap.hlc,
     }
 }
 
 fn to_core_collection_entry(
     snap: FfiCollectionEntryMergeSnapshot,
-    fallback_now: DateTime<Utc>,
+    fallback_now: UtcDateTime,
 ) -> CollectionEntryMergeSnapshot {
     CollectionEntryMergeSnapshot {
         position: snap.position,
-        added_at: parse_rfc3339_utc(&snap.added_at).unwrap_or(fallback_now),
+        added_at: UtcDateTime::parse_rfc3339_trimmed(&snap.added_at).unwrap_or(fallback_now),
         hlc: snap.hlc,
     }
 }
@@ -416,10 +392,10 @@ pub fn hlc_resolve_or_synthesize(
 #[must_use]
 pub fn hlc_clamp_incoming_timestamp_iso(raw_iso: Option<String>, now_ms: i64) -> Option<String> {
     let clean = raw_iso.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-    let Some(parsed_utc) = parse_rfc3339_utc(clean) else {
+    let Some(parsed_utc) = UtcDateTime::parse_rfc3339_trimmed(clean) else {
         return Some(clean.to_owned());
     };
-    Some(format_rfc3339_utc(clamp_incoming_timestamp(parsed_utc, epoch_millis_to_utc(now_ms))))
+    Some(clamp_incoming_timestamp(parsed_utc, epoch_millis_to_utc(now_ms)).to_rfc3339_z())
 }
 
 #[uniffi::export]
@@ -429,13 +405,10 @@ pub fn hlc_clamp_incoming_upper_timestamp_iso(
     now_ms: i64,
 ) -> Option<String> {
     let clean = raw_iso.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-    let Some(parsed_utc) = parse_rfc3339_utc(clean) else {
+    let Some(parsed_utc) = UtcDateTime::parse_rfc3339_trimmed(clean) else {
         return Some(clean.to_owned());
     };
-    Some(format_rfc3339_utc(clamp_incoming_upper_timestamp(
-        parsed_utc,
-        epoch_millis_to_utc(now_ms),
-    )))
+    Some(clamp_incoming_upper_timestamp(parsed_utc, epoch_millis_to_utc(now_ms)).to_rfc3339_z())
 }
 
 // --- HRW Peer Consensus & Cooperative Polling ---
@@ -675,7 +648,7 @@ pub fn crdt_resolve_merged_entry_fields(
         title: merged.title,
         creators: merged.creators,
         url: merged.url,
-        published_at: merged.published_at.map(format_rfc3339_utc),
+        published_at: merged.published_at.map(UtcDateTime::to_rfc3339_z),
         release_year: merged.release_year,
         summary: merged.summary,
         thumbnail_url: merged.thumbnail_url,
@@ -753,8 +726,8 @@ pub fn crdt_resolve_winning_generator_state(
         state: FfiGeneratorMergeSnapshot {
             enabled: outcome.state.enabled,
             current_entry_id: outcome.state.current_entry_id,
-            drawn_at: outcome.state.drawn_at.map(format_rfc3339_utc),
-            updated_at: format_rfc3339_utc(outcome.state.updated_at),
+            drawn_at: outcome.state.drawn_at.map(UtcDateTime::to_rfc3339_z),
+            updated_at: outcome.state.updated_at.to_rfc3339_z(),
             hlc: outcome.state.hlc,
         },
         incoming_won: outcome.incoming_won,
@@ -776,7 +749,7 @@ pub fn crdt_resolve_merged_collection_entry(
     FfiCollectionEntryMergeOutcome {
         state: FfiCollectionEntryMergeSnapshot {
             position: outcome.state.position,
-            added_at: format_rfc3339_utc(outcome.state.added_at),
+            added_at: outcome.state.added_at.to_rfc3339_z(),
             hlc: outcome.state.hlc,
         },
         changed: outcome.changed,

@@ -503,7 +503,7 @@ async fn test_find_artist_ids_by_names_resolves_ascii_and_unicode_artists() {
 
 #[tokio::test]
 async fn test_entry_detail_caps_log_history_while_preserving_exact_total_log_count() {
-    use chrono::TimeZone as _;
+    use jiff::SignedDuration;
 
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let svc = CatalogService::new(&db);
@@ -517,9 +517,9 @@ async fn test_entry_detail_caps_log_history_while_preserving_exact_total_log_cou
         })
         .await
         .unwrap();
-    let base = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let base = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     for i in 0..120 {
-        let ts = base + chrono::Duration::minutes(i);
+        let ts = base + SignedDuration::from_mins(i);
         svc.repo()
             .log_consumption(&song.id, ConsumptionStatus::Consumed, None, Some(ts))
             .await
@@ -712,7 +712,7 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
 
 #[tokio::test]
 async fn test_diary_validation_search_union_and_has_consumed_log_beyond_cap() {
-    use chrono::TimeZone as _;
+    use jiff::SignedDuration;
 
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let svc = CatalogService::new(&db);
@@ -736,7 +736,7 @@ async fn test_diary_validation_search_union_and_has_consumed_log_beyond_cap() {
         })
         .await
         .unwrap();
-    let ts_2025 = chrono::Utc.with_ymd_and_hms(2025, 6, 1, 12, 0, 0).unwrap();
+    let ts_2025 = UtcDateTime::from_ymd_hms(2025, 6, 1, 12, 0, 0).unwrap();
     svc.repo()
         .log_consumption(&book.id, ConsumptionStatus::Consumed, Some("oceanic"), Some(ts_2025))
         .await
@@ -763,7 +763,7 @@ async fn test_diary_validation_search_union_and_has_consumed_log_beyond_cap() {
 
     // L6: has_consumed_log stays true even when >100 newer non-consumed logs exist.
     for i in 1..=105 {
-        let ts = ts_2025 + chrono::Duration::hours(i);
+        let ts = ts_2025 + SignedDuration::from_hours(i);
         svc.repo()
             .log_consumption(&book.id, ConsumptionStatus::Started, None, Some(ts))
             .await
@@ -791,8 +791,8 @@ fn test_split_compared_bands_matches_sort_by_score_with_ties_on_tie_chain_edges(
         metadata: serde_json::json!({}),
         identifiers: Vec::new(),
         merged_into_id: None,
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
+        created_at: UtcDateTime::now(),
+        updated_at: UtcDateTime::now(),
     };
 
     // Case 1: (+1.4e-5, +0.8e-5) tie together strictly ABOVE uncompared (0.0).
@@ -1425,17 +1425,15 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
 
 #[tokio::test]
 async fn test_load_want_queues_overview_sorting_modes_and_added_at() {
-    use chrono::TimeZone;
-
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let cache = EpScoreCache::new();
     let svc = CatalogService::with_cache(&db, &cache);
     let read_q = svc.repo().get_or_create_want_collection("read").await.unwrap();
 
-    let t1 = Utc.with_ymd_and_hms(2025, 1, 1, 10, 0, 0).unwrap();
-    let t2 = Utc.with_ymd_and_hms(2025, 1, 2, 10, 0, 0).unwrap();
-    let t3 = Utc.with_ymd_and_hms(2025, 1, 3, 10, 0, 0).unwrap();
-    let t4 = Utc.with_ymd_and_hms(2025, 1, 4, 10, 0, 0).unwrap();
+    let t1 = UtcDateTime::from_ymd_hms(2025, 1, 1, 10, 0, 0).unwrap();
+    let t2 = UtcDateTime::from_ymd_hms(2025, 1, 2, 10, 0, 0).unwrap();
+    let t3 = UtcDateTime::from_ymd_hms(2025, 1, 3, 10, 0, 0).unwrap();
+    let t4 = UtcDateTime::from_ymd_hms(2025, 1, 4, 10, 0, 0).unwrap();
 
     // Create 4 items with distinct titles, publication dates, and added_at timestamps:
     // - "Alpha Oldest" (added t1, published 2024)
@@ -1443,10 +1441,25 @@ async fn test_load_want_queues_overview_sorting_modes_and_added_at() {
     // - "Charlie New"  (added t3, published 2025-06-01)
     // - "Zulu Latest"  (added t4, published 2020)
     let specs = [
-        ("Alpha Oldest", Some(Utc.with_ymd_and_hms(2024, 3, 1, 0, 0, 0).unwrap()), Some(2024), t1),
+        (
+            "Alpha Oldest",
+            Some(UtcDateTime::from_ymd_hms(2024, 3, 1, 0, 0, 0).unwrap()),
+            Some(2024),
+            t1,
+        ),
         ("Bravo Mid", None, None, t2),
-        ("Charlie New", Some(Utc.with_ymd_and_hms(2025, 6, 1, 0, 0, 0).unwrap()), Some(2025), t3),
-        ("Zulu Latest", Some(Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap()), Some(2020), t4),
+        (
+            "Charlie New",
+            Some(UtcDateTime::from_ymd_hms(2025, 6, 1, 0, 0, 0).unwrap()),
+            Some(2025),
+            t3,
+        ),
+        (
+            "Zulu Latest",
+            Some(UtcDateTime::from_ymd_hms(2020, 1, 1, 0, 0, 0).unwrap()),
+            Some(2020),
+            t4,
+        ),
     ];
     let mut ids = Vec::new();
     for (title, pub_at, year, added_at) in specs {
@@ -1529,29 +1542,27 @@ async fn test_load_want_queues_overview_sorting_modes_and_added_at() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn test_load_want_queues_overview_pagination_across_all_sort_modes() {
-    use chrono::TimeZone;
-
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let cache = EpScoreCache::new();
     let svc = CatalogService::with_cache(&db, &cache);
     let read_q = svc.repo().get_or_create_want_collection("read").await.unwrap();
 
-    let t1 = Utc.with_ymd_and_hms(2025, 1, 1, 10, 0, 0).unwrap();
-    let t2 = Utc.with_ymd_and_hms(2025, 1, 2, 10, 0, 0).unwrap();
-    let t3 = Utc.with_ymd_and_hms(2025, 1, 3, 10, 0, 0).unwrap();
-    let t4 = Utc.with_ymd_and_hms(2025, 1, 4, 10, 0, 0).unwrap();
-    let t5 = Utc.with_ymd_and_hms(2025, 1, 5, 10, 0, 0).unwrap();
-    let t6 = Utc.with_ymd_and_hms(2025, 1, 6, 10, 0, 0).unwrap();
+    let t1 = UtcDateTime::from_ymd_hms(2025, 1, 1, 10, 0, 0).unwrap();
+    let t2 = UtcDateTime::from_ymd_hms(2025, 1, 2, 10, 0, 0).unwrap();
+    let t3 = UtcDateTime::from_ymd_hms(2025, 1, 3, 10, 0, 0).unwrap();
+    let t4 = UtcDateTime::from_ymd_hms(2025, 1, 4, 10, 0, 0).unwrap();
+    let t5 = UtcDateTime::from_ymd_hms(2025, 1, 5, 10, 0, 0).unwrap();
+    let t6 = UtcDateTime::from_ymd_hms(2025, 1, 6, 10, 0, 0).unwrap();
 
     // 6 items (3 compared: Charlie > Echo > Alpha; 3 uncompared: Bravo, Delta, Foxtrot) arranged
     // so EVERY sort mode mixes compared and uncompared items on both sides of page_size = 2 and 3.
     let specs = [
-        ("Alpha", Some(Utc.with_ymd_and_hms(2024, 3, 1, 0, 0, 0).unwrap()), Some(2024), t1),
-        ("Bravo", Some(Utc.with_ymd_and_hms(2021, 1, 1, 0, 0, 0).unwrap()), Some(2021), t5),
-        ("Charlie", Some(Utc.with_ymd_and_hms(2025, 6, 1, 0, 0, 0).unwrap()), Some(2025), t3),
+        ("Alpha", Some(UtcDateTime::from_ymd_hms(2024, 3, 1, 0, 0, 0).unwrap()), Some(2024), t1),
+        ("Bravo", Some(UtcDateTime::from_ymd_hms(2021, 1, 1, 0, 0, 0).unwrap()), Some(2021), t5),
+        ("Charlie", Some(UtcDateTime::from_ymd_hms(2025, 6, 1, 0, 0, 0).unwrap()), Some(2025), t3),
         ("Delta", None, None, t2),
-        ("Echo", Some(Utc.with_ymd_and_hms(2022, 5, 1, 0, 0, 0).unwrap()), Some(2022), t6),
-        ("Foxtrot", Some(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()), Some(2026), t4),
+        ("Echo", Some(UtcDateTime::from_ymd_hms(2022, 5, 1, 0, 0, 0).unwrap()), Some(2022), t6),
+        ("Foxtrot", Some(UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap()), Some(2026), t4),
     ];
     let mut ids = Vec::new();
     for (title, pub_at, year, added_at) in specs {
@@ -2189,7 +2200,6 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
-    use chrono::TimeZone;
     use roche_core::domain::ListStatusFilter;
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let svc = CatalogService::new(&db);
@@ -2296,8 +2306,8 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
     svc.repo().log_consumption(&a_lose.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
 
     // `a_abandoned` was started then later abandoned -> NOT in Engaged or Started.
-    let t1 = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
-    let t2 = chrono::Utc.with_ymd_and_hms(2026, 1, 2, 10, 0, 0).unwrap();
+    let t1 = UtcDateTime::from_ymd_hms(2026, 1, 1, 10, 0, 0).unwrap();
+    let t2 = UtcDateTime::from_ymd_hms(2026, 1, 2, 10, 0, 0).unwrap();
     svc.repo()
         .log_consumption(&a_abandoned.id, ConsumptionStatus::Started, None, Some(t1))
         .await
@@ -2472,7 +2482,6 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn test_abandoned_album_not_implied_started_by_child_song() {
-    use chrono::TimeZone;
     use roche_core::domain::ListStatusFilter;
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let svc = CatalogService::new(&db);
@@ -2500,10 +2509,10 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
         .await
         .unwrap();
 
-    let t1 = Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap();
-    let t2 = Utc.with_ymd_and_hms(2026, 12, 2, 10, 0, 0).unwrap();
-    let t2_later = Utc.with_ymd_and_hms(2026, 12, 2, 15, 0, 0).unwrap();
-    let t3 = Utc.with_ymd_and_hms(2026, 12, 3, 10, 0, 0).unwrap();
+    let t1 = UtcDateTime::from_ymd_hms(2026, 12, 1, 10, 0, 0).unwrap();
+    let t2 = UtcDateTime::from_ymd_hms(2026, 12, 2, 10, 0, 0).unwrap();
+    let t2_later = UtcDateTime::from_ymd_hms(2026, 12, 2, 15, 0, 0).unwrap();
+    let t3 = UtcDateTime::from_ymd_hms(2026, 12, 3, 10, 0, 0).unwrap();
     svc.repo()
         .log_consumption(&song.id, ConsumptionStatus::Consumed, None, Some(t1))
         .await

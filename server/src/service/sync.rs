@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     boards::BoardSourceSpec,
     crdt::{MAX_SYNC_BOARD_SNAPSHOT_ITEMS, MAX_SYNC_BOARDS, MAX_SYNC_GENERATORS},
@@ -58,7 +58,7 @@ pub struct SyncStatus {
     pub archived_items_count: i64,
     pub is_refreshing: bool,
     pub active_refresh_count: usize,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcDateTime,
 }
 
 pub struct SyncService<'a> {
@@ -827,7 +827,7 @@ fn prepare_sync_board_item(mut item: SyncBoardItemRecord) -> Option<PreparedSync
 mod tests {
     use std::collections::HashSet;
 
-    use chrono::Utc;
+    use roche_core::UtcDateTime;
     use roche_core::{
         boards::{BoardOrderMode, BoardType},
         identity::{deterministic_board_id, deterministic_feed_id},
@@ -926,7 +926,7 @@ mod tests {
                 collection_id: blocked_det_id,
                 entry_id: "item-orphan".to_owned(),
                 position: None,
-                added_at: Utc::now(),
+                added_at: UtcDateTime::now(),
                 hlc: String::new(),
             }],
             ..PeerSyncRequest::default()
@@ -978,7 +978,7 @@ mod tests {
                 collection_id: incompatible_det_id,
                 entry_id: "item-yt-orphan".to_owned(),
                 position: None,
-                added_at: Utc::now(),
+                added_at: UtcDateTime::now(),
                 hlc: String::new(),
             }],
             ..PeerSyncRequest::default()
@@ -1091,7 +1091,7 @@ mod tests {
     #[tokio::test]
     async fn test_prepare_and_merge_board_snapshot_sanitizes_self_text_html_off_write_lock() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let board_id = deterministic_board_id("hacker_news", "ask");
 
         let raw_boards = vec![SyncBoardRecord {
@@ -1267,7 +1267,7 @@ mod tests {
     #[test]
     fn test_sanitize_peer_sync_filters_non_syncable_tombstones() {
         // Inbound tombstones filter out localpdf, private/tailnet feeds, and credentialed URLs.
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let make_tomb =
             |entity_type: crate::db::ActivityEntityType, key: &str| crate::db::SyncTombstone {
                 entity_type,

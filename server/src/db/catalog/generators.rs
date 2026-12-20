@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use rand::RngExt;
+use roche_core::UtcDateTime;
 use sqlx::SqliteConnection;
 
 use super::{
@@ -18,8 +18,8 @@ struct RawGeneratorRow {
     collection_title: String,
     enabled: bool,
     current_entry_id: Option<String>,
-    drawn_at: Option<DateTime<Utc>>,
-    updated_at: DateTime<Utc>,
+    drawn_at: Option<UtcDateTime>,
+    updated_at: UtcDateTime,
     total_pool: i64,
     consumed_count: i64,
     abandoned_count: i64,
@@ -29,15 +29,15 @@ struct RawGeneratorRow {
 struct RawExistingGenRow {
     enabled: bool,
     current_entry_id: Option<String>,
-    drawn_at: Option<DateTime<Utc>>,
+    drawn_at: Option<UtcDateTime>,
 }
 
 #[derive(sqlx::FromRow)]
 struct RawGeneratorStateRow {
     enabled: bool,
     current_entry_id: Option<String>,
-    drawn_at: Option<DateTime<Utc>>,
-    updated_at: DateTime<Utc>,
+    drawn_at: Option<UtcDateTime>,
+    updated_at: UtcDateTime,
 }
 
 macro_rules! list_generators_sql {
@@ -222,7 +222,7 @@ impl CatalogRepo<'_> {
         slug_or_id: &str,
         enabled: Option<bool>,
         explicit_entry_id: Option<&str>,
-        explicit_drawn_at: Option<DateTime<Utc>>,
+        explicit_drawn_at: Option<UtcDateTime>,
     ) -> DbResult<CollectionGeneratorState> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -359,8 +359,8 @@ impl CatalogRepo<'_> {
         collection_title: &str,
         enabled_override: Option<bool>,
         explicit_entry_id: Option<&str>,
-        explicit_drawn_at: Option<DateTime<Utc>>,
-        now: DateTime<Utc>,
+        explicit_drawn_at: Option<UtcDateTime>,
+        now: UtcDateTime,
     ) -> DbResult<Option<String>> {
         let cur: Option<RawExistingGenRow> = sqlx::query_as(
             "SELECT enabled, current_entry_id, drawn_at
@@ -448,10 +448,10 @@ impl CatalogRepo<'_> {
         collection_id: &str,
         collection_title: &str,
         explicit_entry_id: Option<&str>,
-        explicit_drawn_at: Option<DateTime<Utc>>,
-        now: DateTime<Utc>,
+        explicit_drawn_at: Option<UtcDateTime>,
+        now: UtcDateTime,
         current_id: &mut Option<String>,
-        drawn_at: &mut Option<DateTime<Utc>>,
+        drawn_at: &mut Option<UtcDateTime>,
     ) -> DbResult<()> {
         if let Some(raw_explicit) = explicit_entry_id.map(str::trim).filter(|s| !s.is_empty()) {
             let canon_explicit = Self::follow_merged_id_in_tx(tx, raw_explicit)
@@ -499,7 +499,7 @@ impl CatalogRepo<'_> {
     pub(crate) async fn advance_generators_for_entry_in_tx(
         tx: &mut WriteTx<'_>,
         canon_entry_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let affected: Vec<(String, bool)> = sqlx::query_as(
             "SELECT collection_id, enabled
@@ -539,7 +539,7 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         collection_id: &str,
         removed_entry_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let enabled_opt: Option<bool> = sqlx::query_scalar(
             "SELECT enabled

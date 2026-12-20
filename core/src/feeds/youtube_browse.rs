@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
+use jiff::SignedDuration;
 use serde_json::Value;
 use url::Url;
 
@@ -127,7 +127,7 @@ pub struct YouTubeBrowseItem {
     pub author: Option<String>,
     pub thumbnail_url: Option<String>,
     pub duration_secs: Option<i64>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<crate::UtcDateTime>,
     pub is_short: bool,
 }
 
@@ -145,7 +145,7 @@ pub struct YouTubeBrowsePage {
 ///
 /// Extracts `ytInitialData`, `INNERTUBE_API_KEY`, `INNERTUBE_CLIENT_VERSION`, video items, and
 /// the continuation token (if more pages exist).
-pub fn parse_youtube_browse_html(html: &str, now: DateTime<Utc>) -> Result<YouTubeBrowsePage> {
+pub fn parse_youtube_browse_html(html: &str, now: crate::UtcDateTime) -> Result<YouTubeBrowsePage> {
     parse_youtube_browse_html_with_options(html, now, false, None)
 }
 
@@ -153,7 +153,7 @@ pub fn parse_youtube_browse_html(html: &str, now: DateTime<Utc>) -> Result<YouTu
 /// playlist mode and optional default author fallback (applied only when `!is_playlist`).
 pub fn parse_youtube_browse_html_with_options(
     html: &str,
-    now: DateTime<Utc>,
+    now: crate::UtcDateTime,
     is_playlist: bool,
     default_author: Option<&str>,
 ) -> Result<YouTubeBrowsePage> {
@@ -181,7 +181,7 @@ pub fn parse_youtube_browse_html_with_options(
 /// and the next continuation token (if more pages exist).
 pub fn parse_youtube_browse_continuation(
     json_body: &str,
-    now: DateTime<Utc>,
+    now: crate::UtcDateTime,
 ) -> Result<YouTubeBrowsePage> {
     parse_youtube_browse_continuation_with_options(json_body, now, false, None)
 }
@@ -190,7 +190,7 @@ pub fn parse_youtube_browse_continuation(
 /// default author fallback (applied only when `!is_playlist`).
 pub fn parse_youtube_browse_continuation_with_options(
     json_body: &str,
-    now: DateTime<Utc>,
+    now: crate::UtcDateTime,
     is_playlist: bool,
     default_author: Option<&str>,
 ) -> Result<YouTubeBrowsePage> {
@@ -223,12 +223,11 @@ fn parse_clock_duration_secs(raw: &str) -> Option<i64> {
 /// Handles formats such as `"2 weeks ago"`, `"2w ago"`, `"3 months ago"`, `"1 year ago"`,
 /// `"Streamed 4 days ago"`, and `"Premiered 3 hours ago"` (truncated to whole seconds).
 #[must_use]
-fn parse_relative_published_at(raw: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let base = now.trunc_subsecs(0);
+fn parse_relative_published_at(raw: &str, now: crate::UtcDateTime) -> Option<crate::UtcDateTime> {
+    let base = now.trunc_secs();
     for segment in raw.split(['•', '·']) {
         if let Some(delta_secs) = parse_relative_segment_secs(segment)
-            && let Some(delta) = TimeDelta::try_seconds(delta_secs)
-            && let Some(ts) = base.checked_sub_signed(delta)
+            && let Some(ts) = base.checked_sub(SignedDuration::from_secs(delta_secs))
         {
             return Some(ts);
         }
@@ -376,7 +375,7 @@ fn extract_browse_page_title(root: &Value, is_playlist: bool) -> Option<String> 
 }
 
 struct BrowseCollector<'a> {
-    now: DateTime<Utc>,
+    now: crate::UtcDateTime,
     is_playlist: bool,
     default_author: Option<&'a str>,
     items: Vec<YouTubeBrowseItem>,
@@ -385,7 +384,7 @@ struct BrowseCollector<'a> {
 }
 
 impl<'a> BrowseCollector<'a> {
-    fn new(now: DateTime<Utc>, is_playlist: bool, default_author: Option<&'a str>) -> Self {
+    fn new(now: crate::UtcDateTime, is_playlist: bool, default_author: Option<&'a str>) -> Self {
         Self {
             now,
             is_playlist,
@@ -648,7 +647,7 @@ fn extract_video_id_from_nav_url(nav_url: &str) -> Option<String> {
 
 fn parse_lockup_view_model(
     lockup: &Value,
-    now: DateTime<Utc>,
+    now: crate::UtcDateTime,
     is_playlist: bool,
 ) -> Option<YouTubeBrowseItem> {
     let content_type = lockup.get("contentType").and_then(Value::as_str).map(str::trim);
@@ -741,10 +740,10 @@ fn parse_channel_from_a11y_label(raw: &str) -> Option<String> {
 
 fn extract_lockup_metadata_rows(
     rows: &[Value],
-    now: DateTime<Utc>,
+    now: crate::UtcDateTime,
     is_playlist: bool,
-) -> (Option<String>, Option<DateTime<Utc>>) {
-    let mut published_at: Option<DateTime<Utc>> = None;
+) -> (Option<String>, Option<crate::UtcDateTime>) {
+    let mut published_at: Option<crate::UtcDateTime> = None;
     let mut author: Option<String> = None;
 
     for (row_idx, row) in rows.iter().enumerate() {
@@ -792,7 +791,7 @@ fn is_candidate_lockup_author(
     is_playlist: bool,
     part: &Value,
     text: &str,
-    now: DateTime<Utc>,
+    now: crate::UtcDateTime,
 ) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty()
@@ -869,7 +868,10 @@ fn extract_lockup_duration_and_shorts(overlays: &[Value]) -> (Option<i64>, bool)
     (duration_secs, is_short)
 }
 
-fn parse_legacy_video_renderer(renderer: &Value, now: DateTime<Utc>) -> Option<YouTubeBrowseItem> {
+fn parse_legacy_video_renderer(
+    renderer: &Value,
+    now: crate::UtcDateTime,
+) -> Option<YouTubeBrowseItem> {
     if renderer.get("isPlayable").and_then(Value::as_bool) == Some(false) {
         return None;
     }
@@ -1024,12 +1026,11 @@ fn is_shorts_url(raw: &str) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
-    use chrono::TimeZone as _;
-
     use super::*;
+    use crate::time::duration_days;
 
-    fn fixed_now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 4, 15, 12, 0, 0).unwrap()
+    fn fixed_now() -> crate::UtcDateTime {
+        crate::UtcDateTime::from_ymd_hms(2026, 4, 15, 12, 0, 0).unwrap()
     }
 
     #[test]
@@ -1052,33 +1053,27 @@ mod tests {
         let now = fixed_now();
         assert_eq!(
             parse_relative_published_at("2 hours ago", now),
-            Some(now - TimeDelta::hours(2))
+            Some(now - SignedDuration::from_hours(2))
         );
-        assert_eq!(parse_relative_published_at("3 days ago", now), Some(now - TimeDelta::days(3)));
-        assert_eq!(
-            parse_relative_published_at("2 weeks ago", now),
-            Some(now - TimeDelta::days(14))
-        );
-        assert_eq!(parse_relative_published_at("2w ago", now), Some(now - TimeDelta::days(14)));
+        assert_eq!(parse_relative_published_at("3 days ago", now), Some(now - duration_days(3)));
+        assert_eq!(parse_relative_published_at("2 weeks ago", now), Some(now - duration_days(14)));
+        assert_eq!(parse_relative_published_at("2w ago", now), Some(now - duration_days(14)));
         assert_eq!(
             parse_relative_published_at("5 months ago", now),
-            Some(now - TimeDelta::days(150))
+            Some(now - duration_days(150))
         );
-        assert_eq!(
-            parse_relative_published_at("1 year ago", now),
-            Some(now - TimeDelta::days(365))
-        );
+        assert_eq!(parse_relative_published_at("1 year ago", now), Some(now - duration_days(365)));
         assert_eq!(
             parse_relative_published_at("Streamed 4 days ago", now),
-            Some(now - TimeDelta::days(4))
+            Some(now - duration_days(4))
         );
         assert_eq!(
             parse_relative_published_at("Premiered 3 hours ago", now),
-            Some(now - TimeDelta::hours(3))
+            Some(now - SignedDuration::from_hours(3))
         );
         assert_eq!(
             parse_relative_published_at("1.2M views • 3 weeks ago", now),
-            Some(now - TimeDelta::days(21))
+            Some(now - duration_days(21))
         );
         assert_eq!(parse_relative_published_at("1.2M views", now), None);
         assert_eq!(parse_relative_published_at("Scheduled for May 1, 2026", now), None);
@@ -1253,7 +1248,7 @@ mod tests {
             Some("https://i.ytimg.com/vi/zqzk43bSdDI/maxresdefault.jpg")
         );
         assert_eq!(v1.duration_secs, Some(13 * 60 + 39));
-        assert_eq!(v1.published_at, Some(now - TimeDelta::days(14)));
+        assert_eq!(v1.published_at, Some(now - duration_days(14)));
         assert!(!v1.is_short);
 
         let v2 = &page.items[1];
@@ -1261,7 +1256,7 @@ mod tests {
         assert_eq!(v2.watch_url.as_str(), "https://www.youtube.com/watch?v=shortVid123");
         assert!(v2.is_short);
         assert_eq!(v2.duration_secs, None);
-        assert_eq!(v2.published_at, Some(now - TimeDelta::days(3)));
+        assert_eq!(v2.published_at, Some(now - duration_days(3)));
         assert_eq!(
             v2.thumbnail_url.as_deref(),
             Some("https://i.ytimg.com/vi/shortVid123/hqdefault.jpg")
@@ -1374,13 +1369,13 @@ mod tests {
         assert_eq!(page.items[0].video_id, "fNk_zzaMoSs");
         assert_eq!(page.items[0].author.as_deref(), Some("3Blue1Brown"));
         assert_eq!(page.items[0].duration_secs, Some(9 * 60 + 52));
-        assert_eq!(page.items[0].published_at, Some(now - TimeDelta::days(150)));
+        assert_eq!(page.items[0].published_at, Some(now - duration_days(150)));
 
         assert_eq!(page.items[1].video_id, "k7RM-ot2NWY");
         assert_eq!(page.items[1].title, "Linear combinations, span, and basis vectors");
         assert_eq!(page.items[1].author.as_deref(), Some("3Blue1Brown"));
         assert_eq!(page.items[1].duration_secs, Some(599));
-        assert_eq!(page.items[1].published_at, Some(now - TimeDelta::days(365)));
+        assert_eq!(page.items[1].published_at, Some(now - duration_days(365)));
     }
 
     #[test]
@@ -1450,7 +1445,7 @@ mod tests {
         assert_eq!(page.items[0].title, "Classic Legacy Video");
         assert_eq!(page.items[0].author.as_deref(), Some("Rick Astley"));
         assert_eq!(page.items[0].duration_secs, Some(3_600 + 2 * 60 + 5));
-        assert_eq!(page.items[0].published_at, Some(now - TimeDelta::days(730)));
+        assert_eq!(page.items[0].published_at, Some(now - duration_days(730)));
         assert!(!page.items[0].is_short);
 
         assert_eq!(page.items[1].video_id, "abcDEF12345");

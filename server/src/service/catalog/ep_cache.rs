@@ -610,7 +610,7 @@ impl CatalogService<'_> {
                             }
                         };
 
-                    let now_secs = now_utc().timestamp();
+                    let now_secs = now_utc().timestamp_secs();
                     let mut to_touch: Vec<ComponentDigest> = Vec::new();
                     let mut to_solve: Vec<(IndexedEpComponent, InFlightGuard)> = Vec::new();
                     for (indexed, guard) in claimed {

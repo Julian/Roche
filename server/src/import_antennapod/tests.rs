@@ -442,7 +442,10 @@ async fn test_antennapod_dry_run_commit_idempotency_and_monotonic_reimport() {
     assert_eq!(f1_items.len(), 5);
     let ep101 = f1_items.iter().find(|i| i.title == "New Ep 101").unwrap();
     assert_eq!(ep101.inbox_state, InboxState::Unread);
-    assert_eq!(ep101.published_at.map(|dt| dt.timestamp()), Some(1_700_000_000));
+    assert_eq!(
+        ep101.published_at.map(roche_core::UtcDateTime::timestamp_secs),
+        Some(1_700_000_000)
+    );
     let ep101_full = db.items().get(&ep101.id).await.unwrap().unwrap();
     let ep101_html = ep101_full.content_html.as_deref().unwrap_or("");
     assert!(ep101_html.contains("Show notes"));

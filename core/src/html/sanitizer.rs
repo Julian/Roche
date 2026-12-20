@@ -1,6 +1,5 @@
 use std::{borrow::Cow, cell::RefCell, collections::HashSet, sync::LazyLock};
 
-use chrono::Datelike;
 use url::Url;
 
 use super::{
@@ -487,8 +486,9 @@ impl HtmlSanitizer {
             .or(jsonld.date)
             .or(acc.time_date);
         let published_at = best_date.and_then(|d| d.published_at);
-        let release_year =
-            best_date.and_then(|d| d.release_year).or_else(|| published_at.map(|dt| dt.year()));
+        let release_year = best_date
+            .and_then(|d| d.release_year)
+            .or_else(|| published_at.map(crate::UtcDateTime::year));
         let doi = acc.doi.take().or_else(|| jsonld.doi.take()).or_else(|| {
             base_url.and_then(|u| {
                 normalize_doi(u.as_str())
@@ -1360,7 +1360,7 @@ mod tests {
         assert_eq!(snap.author.as_deref(), Some("David Harvey, Joris van der Hoeven"));
         assert_eq!(snap.release_year, Some(2021));
         assert_eq!(
-            snap.published_at.map(|dt| dt.format("%Y-%m-%d").to_string()).as_deref(),
+            snap.published_at.map(crate::UtcDateTime::to_ymd_string).as_deref(),
             Some("2021-03-15")
         );
         assert_eq!(snap.doi.as_deref(), Some("10.4007/annals.2021.193.2.4"));
@@ -1398,7 +1398,7 @@ mod tests {
         assert_eq!(ld_snap.authors, vec!["Leslie Lamport"]);
         assert_eq!(ld_snap.release_year, Some(1978));
         assert_eq!(
-            ld_snap.published_at.map(|dt| dt.format("%Y-%m-%d").to_string()).as_deref(),
+            ld_snap.published_at.map(crate::UtcDateTime::to_ymd_string).as_deref(),
             Some("1978-07-01")
         );
         assert_eq!(ld_snap.doi.as_deref(), Some("10.1145/359545.359563"));
@@ -1902,7 +1902,7 @@ mod tests {
         assert_eq!(snap.author.as_deref(), Some("3Blue1Brown"));
         assert_eq!(snap.release_year, Some(2024));
         assert_eq!(
-            snap.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()).as_deref(),
+            snap.published_at.map(crate::UtcDateTime::to_rfc3339_secs).as_deref(),
             Some("2024-06-15T12:00:00Z")
         );
         assert_eq!(snap.summary.as_deref(), Some("Visual intuition for matrices."));

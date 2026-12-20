@@ -1,7 +1,7 @@
 use std::{collections::HashSet, str::FromStr};
 
+use crate::UtcDateTime;
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -278,7 +278,7 @@ pub struct ParsedHnItem {
     pub discussion_url: String,
     pub author: Option<String>,
     pub domain: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub score: Option<i64>,
     pub comment_count: Option<i64>,
     pub raw_self_text: Option<String>,
@@ -359,7 +359,7 @@ pub fn parse_hn_item_json_with_fallback(
     };
 
     let author = raw.by.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let published_at = raw.time.filter(|&t| t > 0).and_then(|t| DateTime::from_timestamp(t, 0));
+    let published_at = raw.time.filter(|&t| t > 0).and_then(UtcDateTime::from_unix_secs);
     let score = raw.score.filter(|&s| s >= 0);
     let comment_count = raw.descendants.filter(|&c| c >= 0);
     let raw_self_text =

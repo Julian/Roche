@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, Utc};
+use roche_core::UtcDateTime;
 use serde::{Deserialize, Serialize};
 
 use super::{CatalogService, ep_cache::EpScoreCache};
@@ -26,7 +26,7 @@ pub struct RankedEntryRow {
     pub tier: Option<char>,
     pub bar_pct: f64,
     #[serde(default)]
-    pub added_at: Option<DateTime<Utc>>,
+    pub added_at: Option<UtcDateTime>,
     #[serde(default)]
     pub is_unranked: bool,
 }
@@ -396,7 +396,7 @@ impl CatalogService<'_> {
             && !status_narrows_pool;
 
         let make_row =
-            |rank: usize, entry: CatalogEntry, added_at: Option<DateTime<Utc>>| -> RankedEntryRow {
+            |rank: usize, entry: CatalogEntry, added_at: Option<UtcDateTime>| -> RankedEntryRow {
                 let score = compared_scores.get(&entry.id).copied().unwrap_or_default();
                 let tier = compared_tiers.get(&entry.id).copied().or(uncompared_tier);
                 let bar_pct = ((score.mean / scale + 1.0) * 50.0).clamp(2.0, 100.0);
@@ -535,7 +535,7 @@ impl CatalogService<'_> {
             let zero_start_global = above_len;
             let zero_end_global = above_len + zero_total_matching;
             let mut near_zero_slice: Vec<(usize, String)> = Vec::new();
-            let mut zero_sql_slice: Vec<(usize, CatalogEntry, Option<DateTime<Utc>>)> = Vec::new();
+            let mut zero_sql_slice: Vec<(usize, CatalogEntry, Option<UtcDateTime>)> = Vec::new();
             if end_idx > zero_start_global && start_idx < zero_end_global {
                 let z_offset = start_idx.saturating_sub(zero_start_global);
                 let z_limit = end_idx.min(zero_end_global) - start_idx.max(zero_start_global);
@@ -591,7 +591,7 @@ impl CatalogService<'_> {
                 }
             }
 
-            let mut unengaged_sql_slice: Vec<(usize, CatalogEntry, Option<DateTime<Utc>>)> =
+            let mut unengaged_sql_slice: Vec<(usize, CatalogEntry, Option<UtcDateTime>)> =
                 Vec::new();
             if unengaged_total_matching > 0 && end_idx > below_end_global {
                 let u_offset = start_idx.saturating_sub(below_end_global);
@@ -1154,9 +1154,9 @@ pub(super) fn cmp_entry_title_id_ascii(a: &CatalogEntry, b: &CatalogEntry) -> st
 
 fn cmp_added_desc(
     a: &CatalogEntry,
-    a_added: Option<DateTime<Utc>>,
+    a_added: Option<UtcDateTime>,
     b: &CatalogEntry,
-    b_added: Option<DateTime<Utc>>,
+    b_added: Option<UtcDateTime>,
 ) -> std::cmp::Ordering {
     b_added
         .cmp(&a_added)
@@ -1166,12 +1166,12 @@ fn cmp_added_desc(
 
 fn cmp_published_desc(
     a: &CatalogEntry,
-    a_added: Option<DateTime<Utc>>,
+    a_added: Option<UtcDateTime>,
     b: &CatalogEntry,
-    b_added: Option<DateTime<Utc>>,
+    b_added: Option<UtcDateTime>,
 ) -> std::cmp::Ordering {
-    let a_year = a.release_year.or_else(|| a.published_at.map(|dt| dt.year()));
-    let b_year = b.release_year.or_else(|| b.published_at.map(|dt| dt.year()));
+    let a_year = a.release_year.or_else(|| a.published_at.map(UtcDateTime::year));
+    let b_year = b.release_year.or_else(|| b.published_at.map(UtcDateTime::year));
     b_year
         .cmp(&a_year)
         .then_with(|| b.published_at.cmp(&a.published_at))

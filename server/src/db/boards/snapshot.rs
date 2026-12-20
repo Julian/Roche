@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Utc};
+use jiff::SignedDuration;
+use roche_core::UtcDateTime;
 use roche_core::{
     hrw::{MAX_CONSECUTIVE_FAILURES, SERVER_PEER_ID},
     identity::canonicalize_url_match_key,
@@ -124,7 +125,7 @@ impl BoardRepo<'_> {
         conn: &mut SqliteConnection,
         board_id: &str,
         external_ids: &[String],
-        snapshot_ts: DateTime<Utc>,
+        snapshot_ts: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
         let board_id_owned = board_id.to_owned();
         let _ = exec_chunked_by_ids(conn, external_ids, |chunk| {
@@ -190,9 +191,9 @@ impl BoardRepo<'_> {
         conn: &mut SqliteConnection,
         board_id: &str,
         external_id: &str,
-        fallback: DateTime<Utc>,
-    ) -> std::result::Result<DateTime<Utc>, sqlx::Error> {
-        let item_ts: Option<DateTime<Utc>> = sqlx::query_scalar(
+        fallback: UtcDateTime,
+    ) -> std::result::Result<UtcDateTime, sqlx::Error> {
+        let item_ts: Option<UtcDateTime> = sqlx::query_scalar(
             "SELECT fetched_at FROM board_items WHERE board_id = ? AND external_id = ? LIMIT 1",
         )
         .bind(board_id)
@@ -202,7 +203,7 @@ impl BoardRepo<'_> {
         if let Some(ts) = item_ts {
             return Ok(ts);
         }
-        let board_ts: Option<Option<DateTime<Utc>>> =
+        let board_ts: Option<Option<UtcDateTime>> =
             sqlx::query_scalar("SELECT snapshot_fetched_at FROM boards WHERE id = ? LIMIT 1")
                 .bind(board_id)
                 .fetch_optional(&mut *conn)
@@ -231,7 +232,7 @@ impl BoardRepo<'_> {
     /// been seen in a snapshot or updated within `grace_hours` (default 48h). No tombstones are
     /// recorded.
     pub async fn prune_expired_item_states(&self, grace_hours: i64) -> Result<u64> {
-        let cutoff = now_utc() - chrono::Duration::hours(grace_hours.max(1));
+        let cutoff = now_utc() - SignedDuration::from_hours(grace_hours.max(1));
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let res = sqlx::query(
             "DELETE FROM board_item_states

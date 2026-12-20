@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use jiff::SignedDuration;
+use roche_core::UtcDateTime;
 use roche_core::{
     boards::{BOARD_STATE_GRACE_HOURS, BoardOrderMode},
     crdt::{
@@ -35,12 +36,12 @@ struct ExistingBoardRow {
     order_mode: BoardOrderMode,
     poll_interval: i64,
     is_active: bool,
-    last_polled_at: Option<DateTime<Utc>>,
+    last_polled_at: Option<UtcDateTime>,
     last_polled_by: Option<String>,
     last_error: Option<String>,
     last_error_by: Option<String>,
     consecutive_failures: i64,
-    snapshot_fetched_at: Option<DateTime<Utc>>,
+    snapshot_fetched_at: Option<UtcDateTime>,
     snapshot_hlc: String,
     hlc: String,
     sync_seq: i64,
@@ -50,10 +51,10 @@ struct ExistingBoardRow {
 struct PrefetchedBoardItemStateRow {
     board_id: String,
     external_id: String,
-    seen_at: Option<DateTime<Utc>>,
-    dismissed_at: Option<DateTime<Utc>>,
-    last_seen_in_snapshot_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    seen_at: Option<UtcDateTime>,
+    dismissed_at: Option<UtcDateTime>,
+    last_seen_in_snapshot_at: UtcDateTime,
+    updated_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
 }
@@ -62,8 +63,8 @@ struct PreparedBoardItemState<'a> {
     target_board_id: &'a str,
     external_id: &'a str,
     state: &'a SyncBoardItemStateRecord,
-    inc_last_seen: DateTime<Utc>,
-    inc_updated: DateTime<Utc>,
+    inc_last_seen: UtcDateTime,
+    inc_updated: UtcDateTime,
     is_expired: bool,
 }
 
@@ -324,8 +325,8 @@ impl SyncRepo<'_> {
     async fn merge_board_snapshot_in_tx(
         conn: &mut SqliteConnection,
         board_id: &str,
-        existing_snap: (&str, Option<DateTime<Utc>>),
-        raw_snapshot_fetched_at: Option<DateTime<Utc>>,
+        existing_snap: (&str, Option<UtcDateTime>),
+        raw_snapshot_fetched_at: Option<UtcDateTime>,
         raw_snapshot_hlc: &str,
         items: &[PreparedSyncBoardItem],
         ctx: &MergeContext<'_>,
@@ -435,7 +436,7 @@ impl SyncRepo<'_> {
         item: &'a PreparedSyncBoardItem,
         seen: &mut HashSet<&'a str>,
         fallback_rank: &mut i64,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<Option<(String, bool)>> {
         let ext_id = item.external_id.as_str();
         if !seen.insert(ext_id) {
@@ -489,7 +490,7 @@ impl SyncRepo<'_> {
         if states.is_empty() {
             return Ok(());
         }
-        let grace_cutoff = ctx.now - chrono::Duration::hours(BOARD_STATE_GRACE_HOURS);
+        let grace_cutoff = ctx.now - SignedDuration::from_hours(BOARD_STATE_GRACE_HOURS);
 
         let mut candidate_items: Vec<PreparedBoardItemState<'_>> = Vec::with_capacity(states.len());
         let mut unique_board_ids: Vec<&str> = Vec::new();
@@ -746,9 +747,9 @@ mod tests {
     #[tokio::test]
     async fn test_bidirectional_board_sync_config_telemetry_snapshots_states_and_tombstones() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
-        let t_old = now - chrono::Duration::minutes(30);
-        let t_new = now - chrono::Duration::minutes(5);
+        let now = UtcDateTime::now();
+        let t_old = now - SignedDuration::from_mins(30);
+        let t_new = now - SignedDuration::from_mins(5);
         let board_id = deterministic_board_id("hacker_news", "top");
 
         // 1. Peer pushes a new board with snapshot + 2 states (one active, one >48h expired absent)
@@ -805,10 +806,10 @@ mod tests {
                 SyncBoardItemStateRecord {
                     board_id: board_id.clone(),
                     external_id: "expired-999".to_owned(),
-                    seen_at: Some(now - chrono::Duration::hours(60)),
-                    dismissed_at: Some(now - chrono::Duration::hours(60)),
-                    last_seen_in_snapshot_at: now - chrono::Duration::hours(60),
-                    updated_at: now - chrono::Duration::hours(60),
+                    seen_at: Some(now - SignedDuration::from_hours(60)),
+                    dismissed_at: Some(now - SignedDuration::from_hours(60)),
+                    last_seen_in_snapshot_at: now - SignedDuration::from_hours(60),
+                    updated_at: now - SignedDuration::from_hours(60),
                     hlc: "001795400000000-0000-android-1".to_owned(),
                 },
             ],
@@ -965,7 +966,7 @@ mod tests {
     #[tokio::test]
     async fn test_peer_sync_unions_discussions_metadata_across_peers() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let entry_id =
             roche_core::identity::deterministic_item_id(None, "https://example.com/disc");
 
@@ -1100,7 +1101,7 @@ mod tests {
             roche_core::hrw::SERVER_PEER_ID,
             &[],
             &refreshed,
-            Utc::now()
+            UtcDateTime::now()
         ));
 
         let (resp, _) = db
@@ -1124,9 +1125,9 @@ mod tests {
     #[tokio::test]
     async fn test_remote_board_unarchive_clears_stale_poll_errors() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
-        let t_old = now - chrono::Duration::minutes(20);
-        let t_new = now - chrono::Duration::minutes(2);
+        let now = UtcDateTime::now();
+        let t_old = now - SignedDuration::from_mins(20);
+        let t_new = now - SignedDuration::from_mins(2);
         let board_id = deterministic_board_id("hacker_news", "ask");
 
         // 1. Peer A pushes an archived board carrying stale poll error telemetry.
@@ -1205,9 +1206,9 @@ mod tests {
     async fn test_board_item_state_grace_cutoff_keeps_fresh_and_in_snapshot_expired_drops_absent_expired()
      {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
-        let fresh_ts = now - chrono::Duration::hours(2);
-        let expired_ts = now - chrono::Duration::hours(BOARD_STATE_GRACE_HOURS + 12);
+        let now = UtcDateTime::now();
+        let fresh_ts = now - SignedDuration::from_hours(2);
+        let expired_ts = now - SignedDuration::from_hours(BOARD_STATE_GRACE_HOURS + 12);
         let board_id = deterministic_board_id("hacker_news", "best");
 
         let req = PeerSyncRequest {
@@ -1295,11 +1296,11 @@ mod tests {
     #[tokio::test]
     async fn test_board_item_states_batch_prefetch_handles_same_batch_duplicates() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
-        let t_old = now - chrono::Duration::minutes(30);
-        let t_mid = now - chrono::Duration::minutes(20);
-        let t_new = now - chrono::Duration::minutes(5);
-        let expired_ts = now - chrono::Duration::hours(BOARD_STATE_GRACE_HOURS + 12);
+        let now = UtcDateTime::now();
+        let t_old = now - SignedDuration::from_mins(30);
+        let t_mid = now - SignedDuration::from_mins(20);
+        let t_new = now - SignedDuration::from_mins(5);
+        let expired_ts = now - SignedDuration::from_hours(BOARD_STATE_GRACE_HOURS + 12);
         let board_id = deterministic_board_id("hacker_news", "new");
 
         let hlc_old = "001795460400000-0001-peer-dup";

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::math::strip_inline_math_delimiters;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -60,8 +60,8 @@ pub(super) struct UpdateItemRequest {
     #[cfg_attr(test, ts(optional = nullable))]
     progress_source: Option<ProgressSource>,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable, as = "Option<DateTime<Utc>>"))]
-    read_at: Patch<DateTime<Utc>>,
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<UtcDateTime>"))]
+    read_at: Patch<UtcDateTime>,
     #[cfg_attr(test, ts(optional = nullable))]
     is_read: Option<bool>,
 }

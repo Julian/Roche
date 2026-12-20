@@ -1,6 +1,10 @@
 #![allow(clippy::unwrap_used)]
 
-use chrono::TimeZone;
+use jiff::SignedDuration;
+use roche_core::{
+    UtcDateTime,
+    time::{days_between_dates, duration_days},
+};
 use url::Url;
 
 use super::{
@@ -17,20 +21,20 @@ use crate::{
 };
 
 fn fake_entry(year: i32, month: u32, day: u32, hour: u32) -> BackupEntry {
-    let ts = Utc.with_ymd_and_hms(year, month, day, hour, 0, 0).unwrap();
+    let ts = UtcDateTime::from_ymd_hms(year, month, day, hour, 0, 0).unwrap();
     let file_name = format_backup_filename(ts, true);
     BackupEntry { path: PathBuf::from(&file_name), file_name, timestamp: ts, size_bytes: 1024 }
 }
 
 fn simulate_daily_backups(
-    start: DateTime<Utc>,
+    start: UtcDateTime,
     days: i64,
     policy: RetentionPolicy,
 ) -> Vec<(i64, Vec<i64>)> {
     let mut on_disk: Vec<BackupEntry> = Vec::new();
     let mut snapshots = Vec::new();
     for day in 0..days {
-        let ts = start + chrono::Duration::days(day);
+        let ts = start + duration_days(day);
         let file_name = format_backup_filename(ts, true);
         let entry = BackupEntry {
             path: PathBuf::from(&file_name),
@@ -46,10 +50,10 @@ fn simulate_daily_backups(
             "day {day}: freshly created backup {file_name} was pruned under {policy:?}"
         );
         on_disk = plan.keep.iter().map(|r| r.entry.clone()).collect();
-        let anchor_date = ts.date_naive();
+        let anchor_date = ts.date_utc();
         let ages: Vec<i64> = on_disk
             .iter()
-            .map(|e| anchor_date.signed_duration_since(e.timestamp.date_naive()).num_days())
+            .map(|e| days_between_dates(anchor_date, e.timestamp.date_utc()))
             .collect();
         snapshots.push((day, ages));
     }
@@ -58,7 +62,7 @@ fn simulate_daily_backups(
 
 #[test]
 fn test_filename_roundtrip_seconds_and_millis() {
-    let ts = Utc.with_ymd_and_hms(2026, 11, 24, 10, 48, 19).unwrap();
+    let ts = UtcDateTime::from_ymd_hms(2026, 11, 24, 10, 48, 19).unwrap();
     let zst = format_backup_filename(ts, true);
     assert_eq!(zst, "roche-2026-11-24T10-48-19Z.db.zst");
     assert_eq!(parse_backup_filename(&zst), Some((ts, true)));
@@ -67,10 +71,10 @@ fn test_filename_roundtrip_seconds_and_millis() {
     assert_eq!(raw, "roche-2026-11-24T10-48-19Z.db");
     assert_eq!(parse_backup_filename(&raw), Some((ts, false)));
 
-    let millis = format_backup_filename_millis(ts + chrono::Duration::milliseconds(42), true);
+    let millis = format_backup_filename_millis(ts + SignedDuration::from_millis(42), true);
     assert_eq!(millis, "roche-2026-11-24T10-48-19-042Z.db.zst");
     let parsed = parse_backup_filename(&millis).unwrap();
-    assert_eq!(parsed.0, ts + chrono::Duration::milliseconds(42));
+    assert_eq!(parsed.0, ts + SignedDuration::from_millis(42));
     assert!(parsed.1);
 
     assert_eq!(parse_backup_filename("notes.txt"), None);
@@ -80,7 +84,7 @@ fn test_filename_roundtrip_seconds_and_millis() {
 
 #[test]
 fn test_gfs_retention_180_day_simulations_across_policies() {
-    let start = Utc.with_ymd_and_hms(2026, 1, 1, 3, 0, 0).unwrap();
+    let start = UtcDateTime::from_ymd_hms(2026, 1, 1, 3, 0, 0).unwrap();
 
     // 1. Default policy: last 3 days + 1 weekly + 1 monthly (max 5 files, steady ages).
     let default_policy = RetentionPolicy { keep_daily: 3, keep_weekly: 1, keep_monthly: 1 };
@@ -165,7 +169,7 @@ fn test_gfs_retention_deduplicates_same_day_and_preserves_offline_history() {
     ];
     let plan = plan_retention(&same_day, policy);
     assert_eq!(plan.keep.len(), 1);
-    assert_eq!(plan.keep[0].entry.timestamp.format("%H").to_string(), "20");
+    assert_eq!(plan.keep[0].entry.timestamp.format_utc("%H"), "20");
     assert_eq!(plan.prune.len(), 2);
 
     // Host wakes up after 60 days offline: daily tier still keeps the 3 most recent distinct days
@@ -504,7 +508,7 @@ async fn test_periodic_backup_skips_when_recent_and_runs_when_due() {
 
     // Replace with an older timestamped backup (48h ago) -> next pass runs and retains both!
     let first_path = first.unwrap().path;
-    let old_ts = now_utc() - chrono::Duration::hours(48);
+    let old_ts = now_utc() - SignedDuration::from_hours(48);
     let old_path = backup_dir.join(format_backup_filename(old_ts, true));
     tokio::fs::rename(&first_path, &old_path).await.unwrap();
 

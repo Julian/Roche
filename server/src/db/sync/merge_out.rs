@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::SignedDuration;
+use roche_core::UtcDateTime;
 use roche_core::{
     boards::{BOARD_STATE_GRACE_HOURS, BoardOrderMode, BoardType},
     crdt::{PollTelemetrySnapshot, truncate_utf8_bytes},
@@ -80,14 +81,14 @@ struct RawSyncEntryRow {
     title: String,
     creators_json: String,
     url: Option<String>,
-    published_at: Option<DateTime<Utc>>,
+    published_at: Option<UtcDateTime>,
     release_year: Option<i32>,
     summary: Option<String>,
     thumbnail_url: Option<String>,
     metadata_json: String,
     merged_into_id: Option<String>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: UtcDateTime,
+    updated_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
     content_sync_seq: i64,
@@ -98,7 +99,7 @@ struct RawOutgoingCollectionEntryRow {
     collection_id: String,
     entry_id: String,
     position: Option<f64>,
-    added_at: DateTime<Utc>,
+    added_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
 }
@@ -108,8 +109,8 @@ struct RawOutgoingGeneratorRow {
     collection_id: String,
     enabled: bool,
     current_entry_id: Option<String>,
-    drawn_at: Option<DateTime<Utc>>,
-    updated_at: DateTime<Utc>,
+    drawn_at: Option<UtcDateTime>,
+    updated_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
 }
@@ -118,10 +119,10 @@ struct RawOutgoingGeneratorRow {
 struct RawOutgoingConsumptionLogRow {
     id: String,
     entry_id: String,
-    ts: DateTime<Utc>,
+    ts: UtcDateTime,
     status: crate::db::ConsumptionStatus,
     notes: Option<String>,
-    created_at: Option<DateTime<Utc>>,
+    created_at: Option<UtcDateTime>,
     hlc: String,
     sync_seq: i64,
 }
@@ -130,7 +131,7 @@ struct RawOutgoingConsumptionLogRow {
 struct RawOutgoingTombstoneRow {
     entity_type: ActivityEntityType,
     natural_key: String,
-    deleted_at: DateTime<Utc>,
+    deleted_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
 }
@@ -185,9 +186,9 @@ struct RawRemainingCountsRow {
 struct RawSyncStateRow {
     entry_id: String,
     inbox_state: InboxState,
-    read_at: Option<DateTime<Utc>>,
+    read_at: Option<UtcDateTime>,
     progress: f64,
-    interaction_updated_at: Option<DateTime<Utc>>,
+    interaction_updated_at: Option<UtcDateTime>,
     hlc: String,
 }
 
@@ -223,7 +224,7 @@ struct RawSyncFeedSourceRow {
     include_filter: String,
     exclude_filter: String,
     min_duration_secs: Option<i64>,
-    last_polled_at: Option<DateTime<Utc>>,
+    last_polled_at: Option<UtcDateTime>,
     last_polled_by: Option<String>,
     last_error: Option<String>,
     last_error_by: Option<String>,
@@ -234,10 +235,10 @@ struct RawSyncFeedSourceRow {
 #[derive(sqlx::FromRow)]
 struct RawSyncComparisonRow {
     id: String,
-    ts: DateTime<Utc>,
+    ts: UtcDateTime,
     scope_collection_id: Option<String>,
     ordering_json: String,
-    created_at: DateTime<Utc>,
+    created_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
 }
@@ -253,15 +254,15 @@ struct RawSyncBoardRow {
     order_mode: BoardOrderMode,
     poll_interval: i64,
     is_active: bool,
-    last_polled_at: Option<DateTime<Utc>>,
+    last_polled_at: Option<UtcDateTime>,
     last_polled_by: Option<String>,
     last_error: Option<String>,
     last_error_by: Option<String>,
     consecutive_failures: i64,
-    snapshot_fetched_at: Option<DateTime<Utc>>,
+    snapshot_fetched_at: Option<UtcDateTime>,
     snapshot_hlc: String,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: UtcDateTime,
+    updated_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
     snapshot_sync_seq: i64,
@@ -277,23 +278,23 @@ struct RawSyncBoardItemRow {
     discussion_url: Option<String>,
     author: Option<String>,
     domain: Option<String>,
-    published_at: Option<DateTime<Utc>>,
+    published_at: Option<UtcDateTime>,
     score: Option<i64>,
     comment_count: Option<i64>,
     summary: Option<String>,
     self_text_html: Option<String>,
     metadata_json: String,
-    fetched_at: DateTime<Utc>,
+    fetched_at: UtcDateTime,
 }
 
 #[derive(sqlx::FromRow)]
 struct RawSyncBoardItemStateRow {
     board_id: String,
     external_id: String,
-    seen_at: Option<DateTime<Utc>>,
-    dismissed_at: Option<DateTime<Utc>>,
-    last_seen_in_snapshot_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    seen_at: Option<UtcDateTime>,
+    dismissed_at: Option<UtcDateTime>,
+    last_seen_in_snapshot_at: UtcDateTime,
+    updated_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
     board_source_url: String,
@@ -329,7 +330,7 @@ pub(super) struct OutgoingSyncOptions<'a> {
     pub max_page_changes: usize,
     pub page_budget: usize,
     pub server_hlc: String,
-    pub now: DateTime<Utc>,
+    pub now: UtcDateTime,
     pub forced_reset_reason: Option<SyncResetReason>,
     pub peer_resync_min_retained_seq: i64,
     pub peer_paging_floor_seq: i64,
@@ -409,7 +410,7 @@ impl SyncRepo<'_> {
         max_page_changes: usize,
         page_budget: usize,
         server_hlc: String,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Result<PeerSyncResponse> {
         self.collect_peer_sync_response_with_options(OutgoingSyncOptions {
             requested_since_seq,
@@ -435,7 +436,7 @@ impl SyncRepo<'_> {
         max_page_changes: usize,
         page_budget: usize,
         server_hlc: String,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         forced_reset_reason: Option<SyncResetReason>,
         peer_resync_min_retained_seq: i64,
     ) -> Result<PeerSyncResponse> {
@@ -601,7 +602,7 @@ impl SyncRepo<'_> {
         current_seq: i64,
         max_page_changes: usize,
         page_budget: usize,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         echo_filter: Option<&EchoSkipFilter>,
     ) -> Result<(i64, bool, SyncPageDelta)> {
         let (mut cutoff_seq, mut has_more, mut used_bytes) = compute_sync_page_cutoff(
@@ -743,7 +744,7 @@ impl SyncRepo<'_> {
         mut tx: crate::db::ReadTx<'_>,
         sync_seq: i64,
         server_hlc: String,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         reset_reason: Option<SyncResetReason>,
         active_peers: Vec<PeerNode>,
         digest_cache_key: MembershipDigestCacheKey,
@@ -877,7 +878,7 @@ impl SyncRepo<'_> {
         content_since: i64,
         cutoff_seq: i64,
         stub_budget: Option<usize>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         non_public_feed_ids: &HashSet<String>,
         echo_filter: Option<&EchoSkipFilter>,
     ) -> Result<Option<SyncPageDelta>> {
@@ -1234,7 +1235,7 @@ impl SyncRepo<'_> {
         effective_since: i64,
         content_since: i64,
         cutoff_seq: i64,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         echo_filter: Option<&EchoSkipFilter>,
     ) -> Result<(Vec<SyncBoardRecord>, Vec<SyncBoardItemStateRecord>)> {
         let raw_states: Vec<RawSyncBoardItemStateRow> = sqlx::query_as(
@@ -1255,7 +1256,7 @@ impl SyncRepo<'_> {
         .fetch_all(&mut *conn)
         .await?;
 
-        let grace_cutoff = now - Duration::hours(BOARD_STATE_GRACE_HOURS);
+        let grace_cutoff = now - SignedDuration::from_hours(BOARD_STATE_GRACE_HOURS);
         let board_item_states: Vec<SyncBoardItemStateRecord> = raw_states
             .into_iter()
             .filter(|row| {
@@ -2775,7 +2776,7 @@ pub(super) fn compute_collection_memberships_digest(pairs: &[(String, String)]) 
 fn empty_peer_sync_response(
     sync_seq: i64,
     server_hlc: String,
-    sync_timestamp: DateTime<Utc>,
+    sync_timestamp: UtcDateTime,
     reset_reason: Option<SyncResetReason>,
     active_peers: Vec<PeerNode>,
     collection_memberships_digest: Option<String>,

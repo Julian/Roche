@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::too_many_lines)]
 
-use chrono::{DateTime, Duration, SubsecRound, Utc};
+use jiff::SignedDuration;
+use roche_core::UtcDateTime;
 use roche_core::{
     boards::{BoardSourceSpec, HackerNewsSection},
     hlc::HlcTimestamp,
@@ -44,7 +45,7 @@ fn base_entry(
     id: &str,
     kind: EntryKind,
     title: &str,
-    created_at: DateTime<Utc>,
+    created_at: UtcDateTime,
     entry_hlc: &str,
 ) -> SyncEntryRecord {
     SyncEntryRecord {
@@ -80,7 +81,7 @@ async fn current_seq(db: &Db) -> i64 {
 #[tokio::test]
 async fn test_decoupled_content_sync_seq_delta_omits_unchanged_and_tracks_content_and_media() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now() - Duration::seconds(10);
+    let now = UtcDateTime::now() - SignedDuration::from_secs(10);
     let now_ms = now.timestamp_millis();
 
     let large_html = format!("<p>{}</p>", "x".repeat(12_000));
@@ -147,7 +148,7 @@ async fn test_decoupled_content_sync_seq_delta_omits_unchanged_and_tracks_conten
          SET inbox_state = 'dismissed', read_at = ?, progress = 0.75, hlc = ?
          WHERE entry_id = ?",
     )
-    .bind(now + Duration::seconds(1))
+    .bind(now + SignedDuration::from_secs(1))
     .bind(hlc(now_ms + 1_000, 1, "server"))
     .bind(&entry.id)
     .execute(db.pool())
@@ -317,7 +318,7 @@ async fn test_decoupled_content_sync_seq_delta_omits_unchanged_and_tracks_conten
 async fn test_decoupled_content_sync_seq_promoted_private_feed_entry_and_multipage_sync() {
     let temp_dir = tempdir().unwrap();
     let db = Db::connect(&temp_dir.path().join("multipage-content.db")).await.unwrap();
-    let now = Utc::now() - Duration::seconds(10);
+    let now = UtcDateTime::now() - SignedDuration::from_secs(10);
     let now_ms = now.timestamp_millis();
 
     // Part A: Pure private-feed entry promoted to a public list after peer's since_seq must still
@@ -564,7 +565,7 @@ async fn test_decoupled_content_sync_seq_promoted_private_feed_entry_and_multipa
 #[tokio::test]
 async fn test_decoupled_snapshot_sync_seq_boards_delta_probe_and_multipage() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = Utc::now() - Duration::seconds(10);
+    let now = UtcDateTime::now() - SignedDuration::from_secs(10);
     let now_ms = now.timestamp_millis();
 
     let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
@@ -640,7 +641,7 @@ async fn test_decoupled_snapshot_sync_seq_boards_delta_probe_and_multipage() {
              consecutive_failures = 1, hlc = ?
          WHERE id = ?",
     )
-    .bind(now + Duration::seconds(2))
+    .bind(now + SignedDuration::from_secs(2))
     .bind(hlc(now_ms + 2_000, 1, "server"))
     .bind(&board.id)
     .execute(db.pool())
@@ -771,7 +772,7 @@ async fn test_decoupled_snapshot_sync_seq_boards_delta_probe_and_multipage() {
 #[tokio::test]
 async fn test_omit_unchanged_echo_clean_push_all_tables_and_legacy_false() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = (Utc::now() - Duration::seconds(20)).trunc_subsecs(3);
+    let now = (UtcDateTime::now() - SignedDuration::from_secs(20)).trunc_millis();
     let now_ms = now.timestamp_millis();
 
     // Establish peer cursor > 0.
@@ -1005,9 +1006,9 @@ async fn test_omit_unchanged_echo_clean_push_all_tables_and_legacy_false() {
     let mut book_state_update = book_rec;
     book_state_update.state = Some(SyncEntryState {
         inbox_state: InboxState::Dismissed,
-        read_at: Some(now + Duration::seconds(2)),
+        read_at: Some(now + SignedDuration::from_secs(2)),
         progress: 1.0,
-        interaction_updated_at: Some(now + Duration::seconds(2)),
+        interaction_updated_at: Some(now + SignedDuration::from_secs(2)),
         hlc: hlc(now_ms + 2_000, 1, "peer-clean"),
     });
     let (state_resp, _) = db
@@ -1061,7 +1062,7 @@ async fn test_omit_unchanged_echo_clean_push_all_tables_and_legacy_false() {
 #[tokio::test]
 async fn test_omit_unchanged_echo_never_drops_conflicts_remaps_side_effects_or_concurrent_writes() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = (Utc::now() - Duration::seconds(30)).trunc_subsecs(3);
+    let now = (UtcDateTime::now() - SignedDuration::from_secs(30)).trunc_millis();
     let now_ms = now.timestamp_millis();
 
     // Seed baseline entries for conflict, metadata merge, ID remap, tombstone, parent auto-log,
@@ -1199,9 +1200,9 @@ async fn test_omit_unchanged_echo_never_drops_conflicts_remaps_side_effects_or_c
                 SyncEntryRecord {
                     state: Some(SyncEntryState {
                         inbox_state: InboxState::Dismissed,
-                        read_at: Some(now + Duration::seconds(1)),
+                        read_at: Some(now + SignedDuration::from_secs(1)),
                         progress: 0.8,
-                        interaction_updated_at: Some(now + Duration::seconds(1)),
+                        interaction_updated_at: Some(now + SignedDuration::from_secs(1)),
                         hlc: hlc(now_ms + 1_000, 2, "peer-b"),
                     }),
                     ..base_entry(
@@ -1327,20 +1328,20 @@ async fn test_omit_unchanged_echo_never_drops_conflicts_remaps_side_effects_or_c
                     SyncConsumptionLogRecord {
                         id: "log-ep-consume".to_owned(),
                         entry_id: e_ep.to_owned(),
-                        ts: now + Duration::seconds(2),
+                        ts: now + SignedDuration::from_secs(2),
                         status: ConsumptionStatus::Consumed,
                         notes: None,
-                        created_at: Some(now + Duration::seconds(2)),
+                        created_at: Some(now + SignedDuration::from_secs(2)),
                         hlc: hlc(now_ms + 2_000, 8, "peer-a"),
                     },
                     // Consuming `e_gen_a` triggers server auto-advance of `e_gen_list` generator!
                     SyncConsumptionLogRecord {
                         id: "log-gen-consume".to_owned(),
                         entry_id: e_gen_a.to_owned(),
-                        ts: now + Duration::seconds(2),
+                        ts: now + SignedDuration::from_secs(2),
                         status: ConsumptionStatus::Consumed,
                         notes: None,
-                        created_at: Some(now + Duration::seconds(2)),
+                        created_at: Some(now + SignedDuration::from_secs(2)),
                         hlc: hlc(now_ms + 2_000, 9, "peer-a"),
                     },
                 ],
@@ -1386,7 +1387,7 @@ async fn test_omit_unchanged_echo_never_drops_conflicts_remaps_side_effects_or_c
 async fn test_repair_collection_memberships_targeted_lock_free_merges_tombstones_and_security() {
     let temp_dir = tempdir().unwrap();
     let db = Db::connect(&temp_dir.path().join("repair-test.db")).await.unwrap();
-    let now = Utc::now() - Duration::seconds(10);
+    let now = UtcDateTime::now() - SignedDuration::from_secs(10);
     let now_ms = now.timestamp_millis();
 
     let list1 = db
@@ -1683,7 +1684,7 @@ async fn test_migration_038_backfill_from_037_preserves_content_and_snapshot_seq
     );
     migrator_pre38.run(&pre_pool).await.unwrap();
 
-    let now = Utc::now() - Duration::seconds(10);
+    let now = UtcDateTime::now() - SignedDuration::from_secs(10);
     let now_ms = now.timestamp_millis();
     sqlx::query(
         "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
@@ -1808,7 +1809,7 @@ async fn test_migration_038_backfill_from_037_preserves_content_and_snapshot_seq
 #[tokio::test]
 async fn test_private_feed_promotion_after_feed_deletion_and_private_to_public_url_update() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = (Utc::now() - Duration::seconds(20)).trunc_subsecs(3);
+    let now = (UtcDateTime::now() - SignedDuration::from_secs(20)).trunc_millis();
     let now_ms = now.timestamp_millis();
 
     let pub_list = db
@@ -2027,7 +2028,7 @@ async fn test_private_feed_promotion_after_feed_deletion_and_private_to_public_u
     );
     // (3) Update `sync_feed` URL to public via peer sync (`update_existing_feed_in_tx`).
     // Use an HLC strictly ahead of `db.feeds().create`'s `now_utc()` HLC so LWW applies the URL change.
-    let sync_edit_hlc = hlc(Utc::now().timestamp_millis() + 5_000, 1, "peer-editor");
+    let sync_edit_hlc = hlc(UtcDateTime::now().timestamp_millis() + 5_000, 1, "peer-editor");
     let mut sync_feed_rec = base_entry(
         &sync_feed.id,
         EntryKind::Publication,
@@ -2088,7 +2089,7 @@ async fn test_private_feed_promotion_after_feed_deletion_and_private_to_public_u
 #[tokio::test]
 async fn test_omit_unchanged_echo_adversarial_negative_cases() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = (Utc::now() - Duration::seconds(30)).trunc_subsecs(3);
+    let now = (UtcDateTime::now() - SignedDuration::from_secs(30)).trunc_millis();
     let now_ms = now.timestamp_millis();
 
     // Seed baseline rows for adversarial checks:
@@ -2297,7 +2298,7 @@ async fn test_omit_unchanged_echo_adversarial_negative_cases() {
     // (c) Feed update with raw telemetry normalization (`consecutive_failures: 3, last_error: None`).
     // Use an HLC strictly ahead of `db.feeds().create`'s `now_utc()` HLC so LWW wins cleanly and
     // only the raw telemetry normalization forces an echo back to the peer.
-    let feed_telem_hlc = hlc(Utc::now().timestamp_millis() + 5_000, 5, "peer-neg");
+    let feed_telem_hlc = hlc(UtcDateTime::now().timestamp_millis() + 5_000, 5, "peer-neg");
     let mut rec_feed_telem = base_entry(
         &existing_feed_id,
         EntryKind::Publication,
@@ -2368,7 +2369,7 @@ async fn test_omit_unchanged_echo_adversarial_negative_cases() {
         snapshot_fetched_at: None,
         snapshot_hlc: String::new(),
         created_at: now,
-        updated_at: now + Duration::seconds(2),
+        updated_at: now + SignedDuration::from_secs(2),
         hlc: hlc(now_ms + 2_000, 7, "peer-neg"),
         snapshot_items: None,
     };
@@ -2530,7 +2531,7 @@ async fn test_omit_unchanged_echo_adversarial_negative_cases() {
 #[tokio::test]
 async fn test_entry_media_reparent_and_equal_hlc_empty_board_snapshot_bumps() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = (Utc::now() - Duration::seconds(20)).trunc_subsecs(3);
+    let now = (UtcDateTime::now() - SignedDuration::from_secs(20)).trunc_millis();
     let now_ms = now.timestamp_millis();
 
     // (a) `entry_media` `entry_id` reparenting bumps `content_sync_seq` on BOTH entries.
@@ -2712,7 +2713,7 @@ async fn test_entry_media_reparent_and_equal_hlc_empty_board_snapshot_bumps() {
 async fn test_pure_pull_multipage_paging_bounds_no_rehydration_and_reset_resets_floor() {
     let temp_dir = tempdir().unwrap();
     let db = Db::connect(&temp_dir.path().join("pure-pull-mp.db")).await.unwrap();
-    let now = (Utc::now() - Duration::seconds(20)).trunc_subsecs(3);
+    let now = (UtcDateTime::now() - SignedDuration::from_secs(20)).trunc_millis();
     let now_ms = now.timestamp_millis();
 
     // Seed a baseline entry before the peer's initial sync so `baseline_seq > 0`.
@@ -2894,7 +2895,7 @@ async fn test_pure_pull_multipage_paging_bounds_no_rehydration_and_reset_resets_
 #[tokio::test]
 async fn test_repair_html_budget_cap_cyclic_merges_and_dangling_merge_targets() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = (Utc::now() - Duration::seconds(20)).trunc_subsecs(3);
+    let now = (UtcDateTime::now() - SignedDuration::from_secs(20)).trunc_millis();
     let now_ms = now.timestamp_millis();
 
     let list = db
@@ -3032,7 +3033,7 @@ async fn test_repair_html_budget_cap_cyclic_merges_and_dangling_merge_targets() 
 #[tokio::test]
 async fn test_private_feed_bulk_promotion_distinct_sync_seq_and_multipage_pagination() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = (Utc::now() - Duration::seconds(20)).trunc_subsecs(3);
+    let now = (UtcDateTime::now() - SignedDuration::from_secs(20)).trunc_millis();
     let now_ms = now.timestamp_millis();
 
     let keep_list = db
@@ -3286,7 +3287,7 @@ async fn test_private_feed_bulk_promotion_distinct_sync_seq_and_multipage_pagina
 #[tokio::test]
 async fn test_single_page_reset_required_resets_stale_high_paging_target_seq() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let now = (Utc::now() - Duration::seconds(20)).trunc_subsecs(3);
+    let now = (UtcDateTime::now() - SignedDuration::from_secs(20)).trunc_millis();
     let now_ms = now.timestamp_millis();
 
     let article = db

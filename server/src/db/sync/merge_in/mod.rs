@@ -5,7 +5,8 @@ mod tombstones;
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::SignedDuration;
+use roche_core::UtcDateTime;
 use roche_core::{
     crdt::tombstone_beats_record,
     hlc::{HlcTimestamp, MAX_CLOCK_DRIFT_MS, MAX_HLC_WALL_MS, compare_hlc},
@@ -165,24 +166,24 @@ impl EchoSkipFilter {
 
 pub(super) struct MergeContext<'a> {
     pub peer_id: &'a str,
-    pub now: DateTime<Utc>,
+    pub now: UtcDateTime,
     pub since_seq: i64,
     pub id_resolver: IdResolver,
     pub tag_index: TagIndex,
     pub item_tombstones: ItemTombstoneIndex,
-    pub deferred_entry_deletes: Vec<(String, DateTime<Utc>, String)>,
+    pub deferred_entry_deletes: Vec<(String, UtcDateTime, String)>,
     pub echo_skip: Option<CleanEchoSkipSet>,
 }
 
 impl<'a> MergeContext<'a> {
     #[cfg(test)]
-    pub fn new(peer_id: &'a str, now: DateTime<Utc>) -> Self {
+    pub fn new(peer_id: &'a str, now: UtcDateTime) -> Self {
         Self::new_with_echo(peer_id, now, 0, false)
     }
 
     pub fn new_with_echo(
         peer_id: &'a str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         since_seq: i64,
         track_clean_echo: bool,
     ) -> Self {
@@ -1016,7 +1017,7 @@ struct PurePullPeerRow {
     device_name: String,
     network_tier: NetworkTier,
     weight: f64,
-    last_seen_at: DateTime<Utc>,
+    last_seen_at: UtcDateTime,
     synced_epoch: i64,
     resync_min_retained_seq: i64,
     paging_floor_seq: i64,
@@ -1104,9 +1105,13 @@ fn client_hlc_within_clock(client_hlc: Option<&str>, last_hlc: &str) -> bool {
         .is_some_and(|parsed| compare_hlc(&parsed.encode(), last_hlc).is_le())
 }
 
-fn is_peer_fresh(now: DateTime<Utc>, last_seen: DateTime<Utc>, freshness_limit: Duration) -> bool {
-    let age = now.signed_duration_since(last_seen);
-    age >= Duration::zero() && age <= freshness_limit
+fn is_peer_fresh(
+    now: UtcDateTime,
+    last_seen: UtcDateTime,
+    freshness_limit: SignedDuration,
+) -> bool {
+    let age = now.duration_since(last_seen);
+    age >= SignedDuration::ZERO && age <= freshness_limit
 }
 
 fn peer_row_matches_pure_pull(
@@ -1114,8 +1119,8 @@ fn peer_row_matches_pure_pull(
     device_name: &str,
     network_tier: NetworkTier,
     measured_weight: Option<f64>,
-    now: DateTime<Utc>,
-    freshness_limit: Duration,
+    now: UtcDateTime,
+    freshness_limit: SignedDuration,
     peer_reset: &PeerSyncResetState,
 ) -> bool {
     let expected_weight = expected_existing_peer_weight(network_tier, measured_weight, peer.weight);
@@ -1348,10 +1353,10 @@ impl SyncRepo<'_> {
 
     async fn is_server_peer_fresh_in_tx(
         conn: &mut SqliteConnection,
-        now: DateTime<Utc>,
-        freshness_limit: Duration,
+        now: UtcDateTime,
+        freshness_limit: SignedDuration,
     ) -> Result<bool> {
-        let server_row: Option<(String, DateTime<Utc>)> =
+        let server_row: Option<(String, UtcDateTime)> =
             sqlx::query_as("SELECT device_name, last_seen_at FROM peer_nodes WHERE peer_id = ?")
                 .bind(SERVER_PEER_ID)
                 .fetch_optional(conn)
@@ -1372,7 +1377,7 @@ impl SyncRepo<'_> {
         peer_id: &str,
         device_name: &str,
         measured_weight: Option<f64>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         now_ms: i64,
         max_page_changes: usize,
     ) -> Result<Option<PeerSyncResponse>> {
@@ -1390,7 +1395,7 @@ impl SyncRepo<'_> {
             return Ok(None);
         }
 
-        let freshness_limit = Duration::seconds(PURE_PULL_PEER_FRESHNESS_SECS);
+        let freshness_limit = SignedDuration::from_secs(PURE_PULL_PEER_FRESHNESS_SECS);
         if !Self::is_server_peer_fresh_in_tx(tx.conn(), now, freshness_limit).await? {
             return Ok(None);
         }
@@ -1798,7 +1803,8 @@ fn find_max_request_hlc<'a>(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use chrono::{DateTime, Duration, Utc};
+    use jiff::SignedDuration;
+    use roche_core::UtcDateTime;
 
     use roche_core::{
         hlc::HlcTimestamp,
@@ -1817,7 +1823,7 @@ mod tests {
     #[tokio::test]
     async fn check_and_clear_any_tombstone_is_atomic_two_phase() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let mut conn = db.pool().acquire().await.unwrap();
 
         SyncRepo::record_tombstone_with_hlc(
@@ -1916,9 +1922,9 @@ mod tests {
 
         // Simulate a winning peer whose clock was 5 minutes ahead of server `now` (legal within
         // MAX_CLOCK_DRIFT_MS), stored with Z-formatted timestamp.
-        let future_ts = Utc::now() + Duration::minutes(5);
+        let future_ts = UtcDateTime::now() + SignedDuration::from_mins(5);
         let winning_hlc = HlcTimestamp::from_datetime(future_ts, "fast-peer").encode();
-        let z_future = future_ts.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let z_future = future_ts.to_rfc3339_secs();
         sqlx::query(
             "UPDATE collection_generators SET updated_at = ?, hlc = ? WHERE collection_id = ?",
         )
@@ -1929,7 +1935,7 @@ mod tests {
         .await
         .unwrap();
 
-        let (seq0, updated0, hlc0): (i64, DateTime<Utc>, String) = sqlx::query_as(
+        let (seq0, updated0, hlc0): (i64, UtcDateTime, String) = sqlx::query_as(
             "SELECT sync_seq, updated_at, hlc FROM collection_generators WHERE collection_id = ?",
         )
         .bind(&col.id)
@@ -1940,7 +1946,7 @@ mod tests {
 
         // Two consecutive stale conflicts pointing at Book B must advance sync_seq via the trigger
         // each time while keeping winning_hlc untouched and strictly increasing updated_at.
-        let stale_ts = Utc::now() - Duration::minutes(2);
+        let stale_ts = UtcDateTime::now() - SignedDuration::from_mins(2);
         let stale_hlc = HlcTimestamp::from_datetime(stale_ts, "stale-peer").encode();
         let mut prev_seq = seq0;
         let mut prev_updated = updated0;
@@ -1971,7 +1977,7 @@ mod tests {
             assert_eq!(returned.current_entry_id.as_deref(), Some(book_a.id.as_str()));
             assert_eq!(returned.hlc, winning_hlc);
 
-            let (seq_now, updated_now, hlc_now): (i64, DateTime<Utc>, String) = sqlx::query_as(
+            let (seq_now, updated_now, hlc_now): (i64, UtcDateTime, String) = sqlx::query_as(
                 "SELECT sync_seq, updated_at, hlc FROM collection_generators WHERE collection_id = ?",
             )
             .bind(&col.id)
@@ -2013,10 +2019,10 @@ mod tests {
     #[tokio::test]
     async fn stale_synced_consumed_log_preserves_newer_want_membership_and_emits_no_tombstone() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
-        let t_old = now - Duration::minutes(30);
-        let t_mid = now - Duration::minutes(15);
-        let t_new = now - Duration::minutes(5);
+        let now = UtcDateTime::now();
+        let t_old = now - SignedDuration::from_mins(30);
+        let t_mid = now - SignedDuration::from_mins(15);
+        let t_new = now - SignedDuration::from_mins(5);
         let hlc_old = HlcTimestamp::from_datetime(t_old, "peer-a").encode();
         let hlc_mid = HlcTimestamp::from_datetime(t_mid, "peer-a").encode();
         let hlc_want = HlcTimestamp::from_datetime(t_new, "local-peer").encode();
@@ -2106,10 +2112,10 @@ mod tests {
     #[tokio::test]
     async fn sync_in_item_tombstone_preserves_newer_memberships_and_avoids_server_now_inflation() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
-        let t1 = now - Duration::minutes(40);
-        let t2 = now - Duration::minutes(20);
-        let t3 = now - Duration::minutes(5);
+        let now = UtcDateTime::now();
+        let t1 = now - SignedDuration::from_mins(40);
+        let t2 = now - SignedDuration::from_mins(20);
+        let t3 = now - SignedDuration::from_mins(5);
         let hlc_old = HlcTimestamp::from_datetime(t1, "peer-a").encode();
         let hlc_tomb = HlcTimestamp::from_datetime(t2, "peer-b").encode();
         let hlc_newer = HlcTimestamp::from_datetime(t3, "peer-a").encode();
@@ -2195,9 +2201,9 @@ mod tests {
     #[tokio::test]
     async fn sync_in_item_tombstone_matches_non_canonical_url_via_entry_identifiers() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
-        let t1 = now - Duration::minutes(20);
-        let t2 = now - Duration::minutes(5);
+        let now = UtcDateTime::now();
+        let t1 = now - SignedDuration::from_mins(20);
+        let t2 = now - SignedDuration::from_mins(5);
         let hlc_old = HlcTimestamp::from_datetime(t1, "peer-a").encode();
         let hlc_tomb = HlcTimestamp::from_datetime(t2, "peer-b").encode();
         let raw_url = "HTTPS://Example.COM:443/non-canon-story?utm_source=rss";
@@ -2265,7 +2271,7 @@ mod tests {
         entry_hlc: &str,
         state_hlc: &str,
         progress: f64,
-        ts: DateTime<Utc>,
+        ts: UtcDateTime,
     ) {
         sqlx::query(
             "INSERT INTO entries (id, kind, title, url, created_at, updated_at, hlc)
@@ -2294,7 +2300,7 @@ mod tests {
         .unwrap();
     }
 
-    async fn seed_test_feed(db: &Db, feed_id: &str, feed_url: &str, hlc: &str, ts: DateTime<Utc>) {
+    async fn seed_test_feed(db: &Db, feed_id: &str, feed_url: &str, hlc: &str, ts: UtcDateTime) {
         sqlx::query(
             "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
              VALUES (?, 'publication', 'Tomb Feed', ?, ?, ?)",
@@ -2330,10 +2336,10 @@ mod tests {
     #[tokio::test]
     async fn feed_tombstone_preserves_children_with_newer_entry_state_hlc() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
-        let t1 = now - Duration::minutes(40);
-        let t2 = now - Duration::minutes(20);
-        let t3 = now - Duration::minutes(5);
+        let now = UtcDateTime::now();
+        let t1 = now - SignedDuration::from_mins(40);
+        let t2 = now - SignedDuration::from_mins(20);
+        let t3 = now - SignedDuration::from_mins(5);
         let hlc_t1 = HlcTimestamp::from_datetime(t1, "peer-a").encode();
         let hlc_t2 = HlcTimestamp::from_datetime(t2, "peer-b").encode();
         let hlc_t3 = HlcTimestamp::from_datetime(t3, "peer-a").encode();
@@ -2418,10 +2424,10 @@ mod tests {
     #[tokio::test]
     async fn item_tombstone_preserves_non_history_item_with_newer_up_next_and_content() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
-        let t1 = now - Duration::minutes(40);
-        let t2 = now - Duration::minutes(20);
-        let t3 = now - Duration::minutes(5);
+        let now = UtcDateTime::now();
+        let t1 = now - SignedDuration::from_mins(40);
+        let t2 = now - SignedDuration::from_mins(20);
+        let t3 = now - SignedDuration::from_mins(5);
         let hlc_t1 = HlcTimestamp::from_datetime(t1, "peer-a").encode();
         let hlc_t2 = HlcTimestamp::from_datetime(t2, "peer-b").encode();
         let hlc_t3 = HlcTimestamp::from_datetime(t3, "peer-a").encode();
@@ -2464,7 +2470,7 @@ mod tests {
         let (inbox_state, progress, interaction_at, state_hlc): (
             InboxState,
             f64,
-            Option<DateTime<Utc>>,
+            Option<UtcDateTime>,
             String,
         ) = sqlx::query_as(
             "SELECT inbox_state, progress, interaction_updated_at, hlc
@@ -2497,10 +2503,10 @@ mod tests {
     #[tokio::test]
     async fn item_tombstone_preserves_item_edited_after_tombstone_hlc() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
-        let t1 = now - Duration::minutes(40);
-        let t2 = now - Duration::minutes(20);
-        let t3 = now - Duration::minutes(5);
+        let now = UtcDateTime::now();
+        let t1 = now - SignedDuration::from_mins(40);
+        let t2 = now - SignedDuration::from_mins(20);
+        let t3 = now - SignedDuration::from_mins(5);
         let hlc_t1 = HlcTimestamp::from_datetime(t1, "peer-a").encode();
         let hlc_t2 = HlcTimestamp::from_datetime(t2, "peer-b").encode();
         let hlc_t3 = HlcTimestamp::from_datetime(t3, "peer-a").encode();
@@ -2547,7 +2553,7 @@ mod tests {
         use super::find_max_request_hlc;
         use crate::db::SyncCollectionEntryRecord;
 
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let now_ms = now.timestamp_millis();
         let max_allowed_wall = now_ms + MAX_CLOCK_DRIFT_MS;
 
@@ -2614,7 +2620,7 @@ mod tests {
         use super::{super::models::SyncBoardItemStateRecord, find_max_request_hlc};
         use crate::db::SyncCollectionEntryRecord;
 
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let now_ms = now.timestamp_millis();
         // 70,000 identical future-within-drift timestamps must advance counter by 1 (not
         // overflow u16::MAX = 65,535 and push wall_ms forward).
@@ -2680,7 +2686,7 @@ mod tests {
         use super::ItemTombstoneIndex;
 
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let tomb_hlc = HlcTimestamp::from_datetime(now, "peer-tomb").encode();
         let mut conn = db.pool().acquire().await.unwrap();
         let exact_url = roche_core::identity::canonicalize_sync_url("https://site.example/a");

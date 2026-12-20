@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     boards::{DiscussionLink, extract_discussions_with_hn_ids},
     identity::STARRED_COLLECTION_ID,
@@ -234,8 +234,8 @@ pub struct Item {
     #[sqlx(try_from = "&'a str")]
     pub url: Url,
     pub author: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
+    pub published_at: Option<UtcDateTime>,
+    pub created_at: UtcDateTime,
     pub summary: Option<String>,
     pub content_html: Option<String>,
     pub thumbnail_url: Option<String>,
@@ -253,10 +253,10 @@ pub struct Item {
     pub is_favorite: bool,
     #[serde(default)]
     pub is_finished: bool,
-    pub read_at: Option<DateTime<Utc>>,
+    pub read_at: Option<UtcDateTime>,
     pub read_progress: f64,
     #[serde(default)]
-    pub interaction_updated_at: Option<DateTime<Utc>>,
+    pub interaction_updated_at: Option<UtcDateTime>,
     pub thumbnail_media_id: Option<String>,
     pub duration: Option<i64>,
     #[serde(default)]
@@ -304,7 +304,7 @@ pub struct NewItem<'a> {
     pub title: &'a str,
     pub url: &'a Url,
     pub author: Option<&'a str>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<UtcDateTime>,
     pub summary: Option<&'a str>,
     pub content_type: ContentType,
 }

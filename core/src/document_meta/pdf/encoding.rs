@@ -1,5 +1,6 @@
-use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
 use hayro_syntax::object::DateTime as HayroDateTime;
+
+use crate::UtcDateTime;
 
 pub(super) const MAX_PDF_SCAN_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_DECOMPRESSED_STREAM_BYTES: usize = 2 * 1024 * 1024;
@@ -108,9 +109,9 @@ pub(super) fn decode_winansi_byte(b: u8) -> char {
     if (0x80..=0x9F).contains(&b) { WIN1252_80_9F[usize::from(b - 0x80)] } else { char::from(b) }
 }
 
-/// Converts a `hayro-syntax` parsed PDF [`HayroDateTime`] into a UTC [`DateTime`].
+/// Converts a `hayro-syntax` parsed PDF [`HayroDateTime`] into a [`UtcDateTime`].
 #[allow(clippy::trivially_copy_pass_by_ref)]
-pub(super) fn convert_hayro_datetime(dt: &HayroDateTime) -> Option<DateTime<Utc>> {
+pub(super) fn convert_hayro_datetime(dt: &HayroDateTime) -> Option<UtcDateTime> {
     let year = i32::from(dt.year);
     if !(1900..=2100).contains(&year) {
         return None;
@@ -120,21 +121,16 @@ pub(super) fn convert_hayro_datetime(dt: &HayroDateTime) -> Option<DateTime<Utc>
     let hour = u32::from(dt.hour).min(23);
     let minute = u32::from(dt.minute).min(59);
     let second = u32::from(dt.second).min(59);
-    let date = NaiveDate::from_ymd_opt(year, month, day)
-        .or_else(|| NaiveDate::from_ymd_opt(year, month, 1))?;
-    let naive = date.and_hms_opt(hour, minute, second)?;
 
     let offset_h = i32::from(dt.utc_offset_hour).abs().min(23);
     let offset_m = i32::from(dt.utc_offset_minute).min(59);
     let sign = if dt.utc_offset_hour < 0 { -1 } else { 1 };
     let offset_secs = sign * (offset_h * 3600 + offset_m * 60);
 
-    if let Some(fixed) = FixedOffset::east_opt(offset_secs)
-        && let Some(local) = fixed.from_local_datetime(&naive).single()
-    {
-        return Some(local.with_timezone(&Utc));
-    }
-    Some(naive.and_utc())
+    UtcDateTime::from_ymd_hms_with_offset(year, month, day, hour, minute, second, offset_secs)
+        .or_else(|| {
+            UtcDateTime::from_ymd_hms_with_offset(year, month, 1, hour, minute, second, offset_secs)
+        })
 }
 
 #[cfg(test)]
@@ -213,7 +209,7 @@ mod tests {
             utc_offset_minute: 0,
         };
         assert_eq!(
-            convert_hayro_datetime(&plus).unwrap().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            convert_hayro_datetime(&plus).unwrap().to_rfc3339_secs(),
             "2026-10-20T02:52:00Z"
         );
 
@@ -228,7 +224,7 @@ mod tests {
             utc_offset_minute: 30,
         };
         assert_eq!(
-            convert_hayro_datetime(&minus).unwrap().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            convert_hayro_datetime(&minus).unwrap().to_rfc3339_secs(),
             "2024-03-11T00:00:00Z"
         );
 

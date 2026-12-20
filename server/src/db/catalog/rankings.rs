@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use roche_core::{
     domain::{ListStatusFilter, default_list_status_filter, parse_dynamic_collection_rule},
     identity::{canonical_ordering_json, deterministic_comparison_id},
@@ -31,7 +31,7 @@ impl CatalogRepo<'_> {
         &self,
         scope_collection_id: Option<&str>,
         ordering: &[Vec<String>],
-        ts: Option<DateTime<Utc>>,
+        ts: Option<UtcDateTime>,
     ) -> DbResult<ComparisonRecord> {
         let now = now_utc();
         let event_ts = ts.unwrap_or(now);
@@ -110,8 +110,8 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         clean_scope: Option<String>,
         resolved_ordering: Vec<Vec<String>>,
-        event_ts: DateTime<Utc>,
-        now: DateTime<Utc>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
     ) -> DbResult<(ComparisonRecord, bool)> {
         let comp_id = deterministic_comparison_id(
             clean_scope.as_deref(),
@@ -226,7 +226,7 @@ impl CatalogRepo<'_> {
         &self,
         manual_collection_id: Option<&str>,
         ids: &[String],
-    ) -> DbResult<(HashMap<String, CatalogEntry>, HashMap<String, DateTime<Utc>>)> {
+    ) -> DbResult<(HashMap<String, CatalogEntry>, HashMap<String, UtcDateTime>)> {
         if ids.is_empty() {
             return Ok((HashMap::new(), HashMap::new()));
         }
@@ -769,7 +769,7 @@ impl CatalogRepo<'_> {
         exclude_ids: &HashSet<String>,
         limit: usize,
         offset: usize,
-    ) -> DbResult<Vec<(CatalogEntry, Option<DateTime<Utc>>)>> {
+    ) -> DbResult<Vec<(CatalogEntry, Option<UtcDateTime>)>> {
         self.load_collection_band_slice_with_added_at(
             slug_or_id,
             want,
@@ -798,7 +798,7 @@ impl CatalogRepo<'_> {
         query: Option<&str>,
         limit: usize,
         offset: usize,
-    ) -> DbResult<Vec<(CatalogEntry, Option<DateTime<Utc>>)>> {
+    ) -> DbResult<Vec<(CatalogEntry, Option<UtcDateTime>)>> {
         self.load_collection_band_slice_with_added_at(
             slug_or_id,
             want,
@@ -814,8 +814,8 @@ impl CatalogRepo<'_> {
         &self,
         collection_id: &str,
         entry_id: &str,
-    ) -> DbResult<Option<DateTime<Utc>>> {
-        let added_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+    ) -> DbResult<Option<UtcDateTime>> {
+        let added_at: Option<UtcDateTime> = sqlx::query_scalar(
             "SELECT added_at FROM collection_entries WHERE collection_id = ? AND entry_id = ? LIMIT 1",
         )
         .bind(collection_id)
@@ -829,12 +829,12 @@ impl CatalogRepo<'_> {
         conn: &mut SqliteConnection,
         collection_id: &str,
         entry_ids: &[String],
-    ) -> DbResult<HashMap<String, DateTime<Utc>>> {
+    ) -> DbResult<HashMap<String, UtcDateTime>> {
         if entry_ids.is_empty() {
             return Ok(HashMap::new());
         }
         let col_id_owned = collection_id.to_owned();
-        let rows: Vec<(String, DateTime<Utc>)> =
+        let rows: Vec<(String, UtcDateTime)> =
             crate::db::query_util::fetch_chunked_with_builder(&mut *conn, entry_ids, |chunk| {
                 let mut qb = QueryBuilder::<Sqlite>::new(
                     "SELECT entry_id, added_at FROM collection_entries WHERE collection_id = ",
@@ -898,7 +898,7 @@ impl CatalogRepo<'_> {
         filter: &CollectionBandQuery<'_>,
         limit: usize,
         offset: usize,
-    ) -> DbResult<Vec<(CatalogEntry, Option<DateTime<Utc>>)>> {
+    ) -> DbResult<Vec<(CatalogEntry, Option<UtcDateTime>)>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -1098,7 +1098,7 @@ impl CatalogRepo<'_> {
         tx.commit().await?;
 
         let mut compared_by_col: HashMap<String, Vec<CatalogEntry>> = HashMap::new();
-        let mut added_at_by_col: HashMap<String, HashMap<String, DateTime<Utc>>> = HashMap::new();
+        let mut added_at_by_col: HashMap<String, HashMap<String, UtcDateTime>> = HashMap::new();
         for row in compared_raw {
             if let Some(entry) = hydrated_by_id.get(&row.entry.id) {
                 added_at_by_col
@@ -1295,7 +1295,7 @@ impl CatalogRepo<'_> {
         else {
             return Ok(());
         };
-        let now_secs = now_utc().timestamp();
+        let now_secs = now_utc().timestamp_secs();
         for chunk in digests.chunks(crate::db::query_util::SQLITE_BIND_CHUNK) {
             let mut qb = QueryBuilder::<Sqlite>::new("UPDATE ep_component_cache SET updated_at = ");
             qb.push_bind(now_secs);
@@ -1329,7 +1329,7 @@ impl CatalogRepo<'_> {
         else {
             return Ok(());
         };
-        let now_secs = now_utc().timestamp();
+        let now_secs = now_utc().timestamp_secs();
         for (digest, item_count, blob) in entries {
             let cnt = i64::try_from(*item_count).unwrap_or(0);
             if cnt <= 0 {
@@ -1384,7 +1384,7 @@ impl CatalogRepo<'_> {
 #[derive(sqlx::FromRow)]
 struct ScopedRawEntryRow {
     q_col_id: String,
-    q_added_at: DateTime<Utc>,
+    q_added_at: UtcDateTime,
     #[sqlx(flatten)]
     entry: RawEntryRow,
 }

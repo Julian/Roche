@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use roche_core::UtcDateTime;
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use roche_core::{
@@ -357,7 +357,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn ensure_want_collection_in_tx(
         tx: &mut WriteTx<'_>,
         target: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<RawCollectionRow> {
         let trimmed = target.trim();
         if let Ok(existing) = Self::lookup_collection_row_in_tx(tx.conn(), trimmed, true).await
@@ -395,7 +395,7 @@ impl CatalogRepo<'_> {
     pub async fn ensure_want_collection_id_in_tx(
         tx: &mut WriteTx<'_>,
         target: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<String> {
         Ok(Self::ensure_want_collection_in_tx(tx, target, now).await?.id)
     }
@@ -405,7 +405,7 @@ impl CatalogRepo<'_> {
         col_id: &str,
         member_id: &str,
         position: Option<f64>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         touch_parent_entry: bool,
     ) -> DbResult<()> {
         let _ = Self::attach_collection_member_with_added_at_in_tx(
@@ -427,8 +427,8 @@ impl CatalogRepo<'_> {
         col_id: &str,
         member_id: &str,
         position: Option<f64>,
-        explicit_added_at: Option<DateTime<Utc>>,
-        now: DateTime<Utc>,
+        explicit_added_at: Option<UtcDateTime>,
+        now: UtcDateTime,
         touch_parent_entry: bool,
     ) -> DbResult<bool> {
         if col_id == member_id {
@@ -444,7 +444,7 @@ impl CatalogRepo<'_> {
             other => other,
         };
 
-        let existing: Option<(Option<f64>, DateTime<Utc>)> = sqlx::query_as(
+        let existing: Option<(Option<f64>, UtcDateTime)> = sqlx::query_as(
             "SELECT position, added_at
              FROM collection_entries
              WHERE collection_id = ? AND entry_id = ?",
@@ -517,7 +517,7 @@ impl CatalogRepo<'_> {
     async fn touch_collection_parent_in_tx(
         conn: &mut SqliteConnection,
         col_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<()> {
         sqlx::query("UPDATE entries SET updated_at = ? WHERE id = ?")
             .bind(now)
@@ -531,7 +531,7 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         col_id: &str,
         target_entry_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         touch_parent_entry: bool,
     ) -> DbResult<bool> {
         Self::remove_collection_member_inner_in_tx(
@@ -549,7 +549,7 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         col_id: &str,
         target_entry_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<bool> {
         Self::remove_collection_member_inner_in_tx(tx, col_id, target_entry_id, now, false, false)
             .await
@@ -559,7 +559,7 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         col_id: &str,
         target_entry_id: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         touch_parent_entry: bool,
         advance_generator: bool,
     ) -> DbResult<bool> {
@@ -595,7 +595,7 @@ impl CatalogRepo<'_> {
         slug_or_id: &str,
         entry_id: &str,
         position: Option<f64>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> DbResult<()> {
         let trimmed = slug_or_id.trim();
         let col = if trimmed.len() > 5 && trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"want:") {

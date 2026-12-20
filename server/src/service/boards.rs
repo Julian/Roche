@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use moka::{policy::EvictionPolicy, sync::Cache};
+use roche_core::UtcDateTime;
 use roche_core::{
     boards::{BOARD_DEFAULT_PAGE_SIZE, BoardOrderMode, BoardSourceSpec, BoardType},
     classify::classify_url,
@@ -148,7 +148,7 @@ pub struct BoardReaderView {
 pub struct BoardDismissOutcome {
     pub board_id: String,
     pub external_id: String,
-    pub dismissed_at: DateTime<Utc>,
+    pub dismissed_at: UtcDateTime,
     pub replacement_item: Option<BoardItemView>,
 }
 

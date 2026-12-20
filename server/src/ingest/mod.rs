@@ -471,7 +471,7 @@ struct CachedFeedPoll {
     include_filter: String,
     exclude_filter: String,
     min_duration_secs: Option<i64>,
-    feed_created_at: chrono::DateTime<chrono::Utc>,
+    feed_created_at: roche_core::UtcDateTime,
     etag: Option<String>,
     last_modified: Option<String>,
     body_sha256: [u8; 32],
