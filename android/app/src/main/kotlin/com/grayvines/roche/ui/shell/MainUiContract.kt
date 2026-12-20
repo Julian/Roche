@@ -190,6 +190,8 @@ sealed interface MainAction {
 
     data class SelectInboxFormatFilter(val formatFilter: InboxFormatFilter) : NavigationUi
 
+    data object LoadMoreInbox : NavigationUi
+
     data class FilterByTag(val tagName: String?) : NavigationUi
 
     data class FilterByFeed(val feedId: String?) : NavigationUi

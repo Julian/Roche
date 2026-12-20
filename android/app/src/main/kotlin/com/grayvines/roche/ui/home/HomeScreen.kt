@@ -303,7 +303,7 @@ internal fun HomeInboxWidget(
         remember(state.allEntries) { state.allEntries.filter { it.visibleInFeedInbox && it.isNew } }
     val recentFeedEntries =
         remember(state.allEntries) { state.allEntries.filter { it.visibleInFeedInbox } }
-    val newCount = newFeedEntries.size
+    val newCount = state.inboxUnreadCount ?: newFeedEntries.size
     val filteredNew =
         remember(newFeedEntries, excludeEntryIds) {
             newFeedEntries.filter { it.id !in excludeEntryIds }

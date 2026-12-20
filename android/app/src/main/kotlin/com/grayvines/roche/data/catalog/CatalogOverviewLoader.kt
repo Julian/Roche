@@ -178,7 +178,7 @@ private suspend fun loadOverviewContext(
     )
 }
 
-private suspend fun loadTitlesByIdsChunked(
+internal suspend fun loadTitlesByIdsChunked(
     dao: RocheDao,
     ids: List<String>,
 ): Map<String, String> {
@@ -192,7 +192,7 @@ private suspend fun loadTitlesByIdsChunked(
     return titles
 }
 
-private suspend fun loadComparedEntriesByKind(
+internal suspend fun loadComparedEntriesByKind(
     dao: RocheDao,
     comparedIds: Set<String>,
 ): Map<EntryKind, List<String>> {
@@ -579,7 +579,7 @@ private suspend fun buildOverviewGeneratorStates(
     }
 }
 
-private suspend fun loadActiveDrawSnapshot(
+internal suspend fun loadActiveDrawSnapshot(
     dao: RocheDao,
     spec: CollectionSpecEntity,
     specTitle: String,

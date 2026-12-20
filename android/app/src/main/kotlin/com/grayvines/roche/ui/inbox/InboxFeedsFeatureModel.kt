@@ -2,7 +2,6 @@ package com.grayvines.roche.ui.inbox
 
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.InboxRepository
-import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.SyncManager
 import com.grayvines.roche.data.SyncStatusState
 import com.grayvines.roche.data.matchesInboxFilter
@@ -15,12 +14,9 @@ import com.grayvines.roche.ui.shell.computeActiveFeeds
 import com.grayvines.roche.ui.shell.computeArchivedFeeds
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal data class EntryProjections(
@@ -76,24 +72,19 @@ internal class InboxFeedsFeatureModel(
 
     val inFlightOfflineEntryIds: StateFlow<Set<String>> = inbox.inFlightOfflineEntryIds
 
-    fun startObservingOfflineSizes(snapshotFlow: Flow<RepositorySnapshot>) {
-        scope.launch {
-            snapshotFlow
-                .map { snap -> snap.entries.filter { it.isCachedOffline }.map { it.id } }
-                .distinctUntilChanged()
-                .collect { cachedIds ->
-                    if (cachedIds.isEmpty()) {
-                        _offlineSizes.value = OfflineCacheSizes()
-                    } else {
-                        val byId = runSuspendCatching {
-                            inbox.cachedItemBytesByEntryId()
-                        }
-                            .getOrDefault(emptyMap())
-                        _offlineSizes.value =
-                            OfflineCacheSizes(bytesByEntryId = byId, totalBytes = byId.values.sum())
-                    }
+    suspend fun computeOfflineSizesFor(cachedIds: List<String>): OfflineCacheSizes {
+        val next =
+            if (cachedIds.isEmpty()) {
+                OfflineCacheSizes()
+            } else {
+                val byId = runSuspendCatching {
+                    inbox.cachedItemBytesByEntryId()
                 }
-        }
+                    .getOrDefault(emptyMap())
+                OfflineCacheSizes(bytesByEntryId = byId, totalBytes = byId.values.sum())
+            }
+        _offlineSizes.value = next
+        return next
     }
 
     fun setManualRefreshing(refreshing: Boolean) {

@@ -12,6 +12,7 @@ import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.playback.AudioPlayerBackend
@@ -24,37 +25,51 @@ import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.createManagedPlayerController
 import com.grayvines.roche.playback.smarttube.SmartTubeController
 import com.grayvines.roche.playback.smarttube.SmartTubeUiState
+import com.grayvines.roche.ui.boards.BoardsDestinationController
 import com.grayvines.roche.ui.boards.BoardsUiState
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
 import com.grayvines.roche.ui.catalog.CatalogDetailFeatureModel
 import com.grayvines.roche.ui.catalog.CollectionDrawLauncherFeatureModel
+import com.grayvines.roche.ui.catalog.ListsDestinationController
 import com.grayvines.roche.ui.catalog.MusicLaunchEffect
+import com.grayvines.roche.ui.diary.DiaryDestinationController
 import com.grayvines.roche.ui.diary.DiaryFeatureModel
+import com.grayvines.roche.ui.feeds.FeedsDestinationController
+import com.grayvines.roche.ui.feeds.OfflineDestinationController
+import com.grayvines.roche.ui.home.HomeDestinationController
+import com.grayvines.roche.ui.inbox.InboxDestinationController
 import com.grayvines.roche.ui.inbox.InboxFeedsFeatureModel
 import com.grayvines.roche.ui.player.VideoLaunchEffect
+import com.grayvines.roche.ui.queue.QueueDestinationController
+import com.grayvines.roche.ui.queue.StarredDestinationController
 import com.grayvines.roche.ui.ranking.ActiveRankSessionUiState
 import com.grayvines.roche.ui.ranking.RankSessionAction
 import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
+import com.grayvines.roche.ui.reader.ReaderDestinationController
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureState
 import com.grayvines.roche.ui.reader.ReaderUiState
 import com.grayvines.roche.ui.reader.pickLongerReaderText
+import com.grayvines.roche.ui.search.SearchDestinationController
 import com.grayvines.roche.ui.search.SearchFeatureModel
 import com.grayvines.roche.ui.search.SearchFeatureState
 import com.grayvines.roche.ui.search.SearchUiState
+import com.grayvines.roche.ui.settings.SettingsDestinationController
 import com.grayvines.roche.ui.settings.SettingsUiState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/**
+ * Lean shell coordinator owning app-wide Navigation 3 state, playback/cast controllers, sync
+ * lifecycle, global snackbar/modals, and delegating per-destination state & narrow queries to
+ * focused destination controllers.
+ */
 class MainViewModel
 internal constructor(
     internal val repository: RocheRepository,
@@ -112,13 +127,6 @@ internal constructor(
     val smartTubeState: StateFlow<SmartTubeUiState> =
         sharedSmartTubeController?.state ?: MutableStateFlow(SmartTubeUiState())
 
-    private val sharedSnapshotFlow =
-        repository.snapshot.shareIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(),
-            replay = 1,
-        )
-
     private val catalogActionMutex = Mutex()
 
     private val inboxFeedsFeature =
@@ -142,10 +150,13 @@ internal constructor(
             scope = viewModelScope,
             resolveStreaming = repository::resolveCollectionDrawStreaming,
         )
-    private val diaryFeature = DiaryFeatureModel(viewModelScope, repository.catalog)
-    private val catalogCollectionFeature =
-        CatalogCollectionFeatureModel(viewModelScope, repository.catalog)
-    private val catalogDetailFeature = CatalogDetailFeatureModel(viewModelScope, repository.catalog)
+    internal val diaryFeature =
+        DiaryFeatureModel(
+            catalog = repository.catalog,
+            beforeDiaryLoad = repository.snapshotStream.beforeSnapshotLoad,
+        )
+    private val catalogCollectionFeature = CatalogCollectionFeatureModel(repository.catalog)
+    private val catalogDetailFeature = CatalogDetailFeatureModel(repository.catalog)
     internal val searchFeature =
         SearchFeatureModel(
             scope = viewModelScope,
@@ -187,42 +198,59 @@ internal constructor(
 
     val videoLaunchEffects: Flow<VideoLaunchEffect> = castController.videoLaunchEffects
 
-    private val sliceStore =
-        MainUiSliceStore(
-            MainUiSliceDeps(
-                scope = viewModelScope,
-                sharedSnapshotFlow = sharedSnapshotFlow,
-                latestSnapshot = { repository.latestSnapshot },
-                settingsRepository = settingsRepository,
-                navBackStack = navController.backStack,
-                transientState = transientState,
-                inboxFeedsFeature = inboxFeedsFeature,
-                readerFeature = readerFeature,
-                searchFeature = searchFeature,
-                boardsFeature = boardsFeature,
-                rankSessionFeature = rankSessionFeature,
-                drawLauncherFeature = drawLauncherFeature,
-                diaryFeature = diaryFeature,
-                catalogCollectionFeature = catalogCollectionFeature,
-                catalogDetailFeature = catalogDetailFeature,
-                stopTimeoutMillis = sliceStopTimeoutMillis,
-            )
+    private val destinationEnv =
+        DestinationUiEnv(
+            scope = viewModelScope,
+            repository = repository,
+            settingsRepository = settingsRepository,
+            navBackStack = navController.backStack,
+            transientState = transientState,
+            inboxFeedsFeature = inboxFeedsFeature,
+            stopTimeoutMillis = sliceStopTimeoutMillis,
         )
 
-    val shellState: StateFlow<ShellUiState> = sliceStore.shellState
-    val homeState: StateFlow<HomeUiState> = sliceStore.homeState
-    val inboxState: StateFlow<InboxUiState> = sliceStore.inboxState
-    val boardsState: StateFlow<BoardsUiState> = sliceStore.boardsState
-    val listsState: StateFlow<ListsUiState> = sliceStore.listsState
-    val diaryState: StateFlow<DiaryScreenUiState> = sliceStore.diaryState
-    val queueState: StateFlow<QueueUiState> = sliceStore.queueState
-    val starredState: StateFlow<StarredUiState> = sliceStore.starredState
-    val feedsState: StateFlow<FeedsUiState> = sliceStore.feedsState
-    val offlineState: StateFlow<OfflineUiState> = sliceStore.offlineState
-    val readerState: StateFlow<ReaderUiState> = sliceStore.readerState
-    val searchState: StateFlow<SearchUiState> = sliceStore.searchState
-    val settingsState: StateFlow<SettingsUiState> = sliceStore.settingsState
-    val modalState: StateFlow<ModalUiState> = sliceStore.modalState
+    private val homeController = HomeDestinationController(destinationEnv, drawLauncherFeature)
+    private val inboxController = InboxDestinationController(destinationEnv)
+    private val boardsController = BoardsDestinationController(destinationEnv, boardsFeature)
+    private val listsController =
+        ListsDestinationController(destinationEnv, catalogCollectionFeature, drawLauncherFeature)
+    private val diaryController = DiaryDestinationController(destinationEnv, diaryFeature)
+    private val queueController =
+        QueueDestinationController(destinationEnv, catalogCollectionFeature)
+    private val starredController =
+        StarredDestinationController(destinationEnv, catalogCollectionFeature)
+    private val feedsController = FeedsDestinationController(destinationEnv)
+    private val offlineController = OfflineDestinationController(destinationEnv)
+    private val readerController =
+        ReaderDestinationController(destinationEnv, readerFeature, playerState)
+    private val searchController =
+        SearchDestinationController(destinationEnv, searchFeature, catalogCollectionFeature)
+    private val settingsController = SettingsDestinationController(destinationEnv)
+    private val modalController =
+        ShellModalController(
+            env = destinationEnv,
+            boardsFeature = boardsFeature,
+            diaryFeature = diaryFeature,
+            catalogCollectionFeature = catalogCollectionFeature,
+            catalogDetailFeature = catalogDetailFeature,
+            searchFeature = searchFeature,
+        )
+
+    val shellState: StateFlow<ShellUiState> =
+        buildNarrowShellStateFlow(destinationEnv, rankSessionFeature)
+    val homeState: StateFlow<HomeUiState> = homeController.state
+    val inboxState: StateFlow<InboxUiState> = inboxController.state
+    val boardsState: StateFlow<BoardsUiState> = boardsController.state
+    val listsState: StateFlow<ListsUiState> = listsController.state
+    val diaryState: StateFlow<DiaryScreenUiState> = diaryController.state
+    val queueState: StateFlow<QueueUiState> = queueController.state
+    val starredState: StateFlow<StarredUiState> = starredController.state
+    val feedsState: StateFlow<FeedsUiState> = feedsController.state
+    val offlineState: StateFlow<OfflineUiState> = offlineController.state
+    val readerState: StateFlow<ReaderUiState> = readerController.state
+    val searchState: StateFlow<SearchUiState> = searchController.state
+    val settingsState: StateFlow<SettingsUiState> = settingsController.state
+    val modalState: StateFlow<ModalUiState> = modalController.state
 
     private val inboxReaderDelegate =
         MainInboxReaderDelegate(
@@ -256,34 +284,16 @@ internal constructor(
         if (settingsRepository.latestSettings != null) {
             playbackOrchestrator.syncPlayerFromLatestSettings(playerController)
         }
-        inboxFeedsFeature.startObservingOfflineSizes(sharedSnapshotFlow)
         if (!playerController.hasBackgroundObserver) {
             playbackOrchestrator.startBackgroundObservers(
                 scope = viewModelScope,
                 playerController = playerController,
-                snapshotFlow = sharedSnapshotFlow,
             )
         }
         observeActiveEpisodeNotes()
         observeActiveCollectionDraws()
         observeSettledStars()
         observeRemovedActiveReader()
-        diaryFeature.startObserving(
-            snapshotFlow = sharedSnapshotFlow,
-            detailEntryIdFlow = transientState.map { it.catalogDetailEntryId },
-        )
-        catalogCollectionFeature.startObserving(
-            snapshotFlow = sharedSnapshotFlow,
-            navBackStackFlow = navController.backStack,
-            transientFlow = transientState,
-            searchFlow = searchFeature.state,
-        )
-        catalogDetailFeature.startObserving(
-            snapshotFlow = sharedSnapshotFlow,
-            detailStackFlow = transientState.map { it.catalogDetailStack },
-            editingEntryIdFlow = transientState.map { it.editingCatalogEntryId },
-            contextEntryIdFlow = transientState.map { it.catalogEntryContextEntryId },
-        )
         restoredNavState?.let(::restoreNavigationSideEffects)
     }
 
@@ -320,22 +330,23 @@ internal constructor(
 
     private fun observeSettledStars() {
         viewModelScope.launch {
-            observeSettledStarEntries(
-                sharedSnapshotFlow,
-                inboxReaderDelegate::reconcileOptimisticStars,
+            observeSettledStarEntriesNarrow(
+                transientState = transientState,
+                domainStreams = repository.domainStreams,
+                onSettled = inboxReaderDelegate::reconcileOptimisticStars,
             )
         }
     }
 
     private fun observeRemovedActiveReader() {
-        viewModelScope.launch {
-            observeRemovedActiveReaderForHost(sharedSnapshotFlow, this@MainViewModel)
-        }
+        viewModelScope.launch { observeRemovedActiveReaderNarrow(this@MainViewModel) }
     }
 
     private fun observeActiveCollectionDraws() {
         viewModelScope.launch {
-            prewarmAlbumDraws(sharedSnapshotFlow, repository::prewarmCollectionDraw)
+            repository.domainStreams.enabledAlbumDraws.collect { draws ->
+                draws.forEach { draw -> repository.prewarmCollectionDraw(draw) }
+            }
         }
     }
 
@@ -361,7 +372,7 @@ internal constructor(
     }
 
     private fun refreshActivePlayerChapters(entryId: String, content: ReaderItemContent) {
-        val base = peekLatestEntries().firstOrNull { it.id == entryId }
+        val base = peekCachedEntry(entryId)
         playerController.refreshChaptersFromNotes(
             entryId = entryId,
             pickLongerReaderText(content.contentHtml, base?.contentHtml),
@@ -390,7 +401,7 @@ internal constructor(
             return
         }
         if (action is MainAction.OpenReader && !action.forceArticleView) {
-            val existing = peekLatestEntries().firstOrNull { it.id == action.entryId }
+            val existing = peekCachedEntry(action.entryId)
             if (existing?.contentType == ContentType.AUDIO) {
                 viewModelScope.launch {
                     playbackController.playAudioEntry(
@@ -420,6 +431,14 @@ internal constructor(
     }
 
     private fun applyFeatureUiTransitions(action: MainAction.Ui) {
+        when (action) {
+            MainAction.LoadMoreInbox -> inboxController.loadMore()
+            is MainAction.SelectFilter,
+            is MainAction.SelectInboxFormatFilter,
+            is MainAction.FilterByFeed,
+            is MainAction.FilterByTag -> inboxController.resetPagination()
+            else -> Unit
+        }
         dispatchFeatureUiTransition(
             action = action,
             boardsFeature = boardsFeature,
@@ -438,17 +457,44 @@ internal constructor(
         when (action) {
             is MainAction.OpenReader -> launchReaderOpenSideEffects(action.entryId)
             MainAction.LoadMoreCatalogSearch -> loadMoreCatalogSearch()
-            is MainAction.LaunchCollectionDraw ->
-                drawLauncherFeature.launchCollectionDraw(
-                    draw = action.draw,
-                    readableEntryIds = peekLatestEntries().mapTo(HashSet()) { it.id },
-                    onOpenReader = { entryId -> dispatch(MainAction.OpenReader(entryId)) },
-                    onOpenList = { colId -> dispatch(MainAction.OpenCatalogCollection(colId)) },
-                )
+            is MainAction.LaunchCollectionDraw -> launchCollectionDrawAsync(action)
             is MainAction.EnrichAndLaunchMusicDraw ->
                 drawLauncherFeature.enrichAndLaunchMusicDraw(action.draw)
             is MainAction.PlayMusicTrack -> drawLauncherFeature.launchMusicTrack(action.track)
             else -> Unit
+        }
+    }
+
+    private fun launchCollectionDrawAsync(action: MainAction.LaunchCollectionDraw) {
+        val draw = action.draw
+        val cachedReadable = draw.entryId.isNotBlank() && peekCachedEntry(draw.entryId) != null
+        val mayBeReadable =
+            draw.kind in
+                setOf(
+                    EntryKind.ARTICLE,
+                    EntryKind.PAPER,
+                    EntryKind.VIDEO,
+                    EntryKind.PODCAST_EPISODE,
+                )
+        if (cachedReadable || !mayBeReadable) {
+            val readableSet = if (cachedReadable) setOf(draw.entryId) else emptySet()
+            drawLauncherFeature.launchCollectionDraw(
+                draw = draw,
+                readableEntryIds = readableSet,
+                onOpenReader = { entryId -> dispatch(MainAction.OpenReader(entryId)) },
+                onOpenList = { colId -> dispatch(MainAction.OpenCatalogCollection(colId)) },
+            )
+            return
+        }
+        viewModelScope.launch {
+            val isReadable = repository.inbox.isLiveReaderEntry(draw.entryId)
+            val readableSet = if (isReadable) setOf(draw.entryId) else emptySet()
+            drawLauncherFeature.launchCollectionDraw(
+                draw = draw,
+                readableEntryIds = readableSet,
+                onOpenReader = { entryId -> dispatch(MainAction.OpenReader(entryId)) },
+                onOpenList = { colId -> dispatch(MainAction.OpenCatalogCollection(colId)) },
+            )
         }
     }
 
@@ -482,7 +528,7 @@ internal constructor(
     }
 
     private suspend fun reconcileRestoredSelection(restored: SavedNavigationUiState) {
-        val missing = findMissingRestoredSelection(restored, sharedSnapshotFlow.first())
+        val missing = findMissingRestoredSelectionNarrow(restored, repository)
         navController.pruneMissing(missing.readerId, missing.feedId, missing.boardReaderId)
         readerFeature.pruneMissingReader(missing.readerId)
         if (missing.boardId != null || missing.boardReaderId != null) {
@@ -536,17 +582,14 @@ internal constructor(
     }
 
     private fun resolveCurrentFavoriteState(entryId: String): Boolean? =
-        transientState.value.optimisticFavorites[entryId]
-            ?: peekLatestEntries().firstOrNull { it.id == entryId }?.isFavorite
+        transientState.value.optimisticFavorites[entryId] ?: peekCachedEntry(entryId)?.isFavorite
 
-    internal suspend fun latestEntries(): List<InboxEntry> =
-        repository.latestSnapshot?.entries ?: repository.snapshot.first().entries
-
-    internal fun peekLatestEntries(): List<InboxEntry> =
-        repository.latestSnapshot?.entries
-            ?: sharedSnapshotFlow.replayCache.lastOrNull()?.entries.orEmpty()
+    internal fun peekCachedEntry(entryId: String): InboxEntry? =
+        repository.domainStreams.recentEntries.get(entryId)
+            ?: repository.latestSnapshot?.entries?.firstOrNull { it.id == entryId }
 
     internal suspend fun cleanupRemovedEntries(removedIds: Set<String>) {
+        repository.domainStreams.recentEntries.removeAll(removedIds)
         cleanupRemovedEntriesForHost(this, removedIds)
     }
 

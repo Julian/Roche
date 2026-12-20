@@ -94,6 +94,43 @@ internal constructor(
         return rows.map { row -> toInboxEntry(row, tagNamesByItemId[row.id].orEmpty()) }
     }
 
+    internal suspend fun isLiveReaderEntry(entryId: String): Boolean {
+        val cleanId = entryId.trim()
+        return cleanId.isNotEmpty() && dao.isLiveInboxEntry(cleanId)
+    }
+
+    internal suspend fun loadLiveEntryIdsIn(entryIds: Collection<String>): Set<String> {
+        val clean = entryIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (clean.isEmpty()) return emptySet()
+        return clean.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE).flatMapTo(HashSet()) {
+            dao.getLiveInboxEntryIdsIn(it)
+        }
+    }
+
+    internal suspend fun loadLiveEntryIdsForFeed(feedId: String): List<String> =
+        dao.getLiveEntryIdsForFeed(feedId)
+
+    internal suspend fun loadOfflineCachedEntries(): List<InboxEntry> =
+        hydratePreviewEntriesByIds(dao, dao.getOfflineCachedEntryIds())
+
+    internal suspend fun findMatchingUnreadIds(
+        filter: com.grayvines.roche.model.InboxFilter,
+        formatFilter: com.grayvines.roche.model.InboxFormatFilter,
+        selectedFeedId: String?,
+        selectedTag: String?,
+        searchQuery: String,
+        optimisticFavorites: Map<String, Boolean>,
+    ): List<String> =
+        findMatchingUnreadIdsInDao(
+            dao = dao,
+            filter = filter,
+            formatFilter = formatFilter,
+            selectedFeedId = selectedFeedId,
+            selectedTag = selectedTag,
+            searchQuery = searchQuery,
+            optimisticFavorites = optimisticFavorites,
+        )
+
     internal suspend fun searchWorkspace(
         rawQuery: String,
         catalogLimit: Int = DEFAULT_CATALOG_WORKSPACE_SEARCH_LIMIT,
@@ -123,7 +160,7 @@ internal constructor(
                 val snippetsById = buildFtsSnippetsMap(dao, tokenQueries)
                 val matchedCollectionIds = dao.searchCollectionIdsByTitle(likePattern)
                 val globalTiers =
-                    (latestSnapshotProvider()?.catalog ?: catalog.getSnapshot()).globalTiers
+                    latestSnapshotProvider()?.catalog?.globalTiers ?: catalog.loadGlobalTiersFast()
                 val matchedDiaryRows =
                     if (tokenQueries.isNotEmpty()) {
                         val combinedMatch = tokenQueries.joinToString(" ")

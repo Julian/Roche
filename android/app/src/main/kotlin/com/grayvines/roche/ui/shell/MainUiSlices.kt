@@ -76,6 +76,7 @@ data class HomeUiState(
     val inProgressItems: List<InProgressItem> =
         computeInProgressItems(allEntries, catalog.activeStartedEntries),
     val offlineEntryCount: Int = allEntries.count { it.isCachedOffline },
+    val inboxUnreadCount: Int? = null,
     val resolvingMusicEntryId: String? = null,
     val isManualRefreshing: Boolean = false,
     val settings: Settings = Settings(),
@@ -114,6 +115,9 @@ data class InboxUiState(
     val refreshingFeedIds: Set<String> = emptySet(),
     val backfillingFeedId: String? = null,
     val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),
+    val hasMore: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val hasAnyEntriesInScope: Boolean? = null,
     val settings: Settings = Settings(),
 )
 

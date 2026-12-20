@@ -25,6 +25,56 @@ interface CollectionDao {
     @Query("SELECT * FROM collection_specs WHERE collectionId IN (:ids)")
     suspend fun getCollectionSpecsByIds(ids: List<String>): List<CollectionSpecEntity>
 
+    @Query(
+        "SELECT * FROM collection_specs " +
+            "WHERE LOWER(role) = 'want' OR collectionId = '$WANT_TO_READ_COLLECTION_ID'"
+    )
+    suspend fun getWantCollectionSpecs(): List<CollectionSpecEntity>
+
+    @Query(
+        "SELECT ce.collectionId AS collectionId, " +
+            "COUNT(*) AS totalCount, " +
+            "SUM(CASE WHEN EXISTS (" +
+            "SELECT 1 FROM consumption_log cl " +
+            "WHERE cl.entryId = ce.entryId AND cl.status = 'consumed'" +
+            ") THEN 1 ELSE 0 END) AS consumedCount, " +
+            "SUM(CASE WHEN NOT EXISTS (" +
+            "SELECT 1 FROM consumption_log cl " +
+            "WHERE cl.entryId = ce.entryId AND cl.status = 'consumed'" +
+            ") AND EXISTS (" +
+            "SELECT 1 FROM consumption_log cl2 " +
+            "WHERE cl2.entryId = ce.entryId AND cl2.status = 'abandoned'" +
+            ") THEN 1 ELSE 0 END) AS abandonedCount " +
+            "FROM collection_entries ce " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
+            "WHERE ce.collectionId IN (:collectionIds) AND $ACTIVE_ENTRY_WHERE " +
+            "GROUP BY ce.collectionId"
+    )
+    suspend fun getCollectionAggregatesByIds(
+        collectionIds: List<String>
+    ): List<CollectionAggregateRow>
+
+    @Query("SELECT * FROM collection_generators WHERE enabled = 1")
+    suspend fun getEnabledCollectionGenerators(): List<CollectionGeneratorEntity>
+
+    @Query(
+        "SELECT COUNT(*) FROM collection_entries ce " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
+            "WHERE ce.collectionId = '$STARRED_COLLECTION_ID' AND $ACTIVE_ENTRY_WHERE"
+    )
+    suspend fun countStarredEntries(): Int
+
+    @Query(
+        "SELECT COUNT(DISTINCT ce.entryId) FROM (" +
+            "SELECT collectionId FROM collection_specs WHERE LOWER(role) = 'want' " +
+            "UNION SELECT '$WANT_TO_READ_COLLECTION_ID'" +
+            ") wc " +
+            "CROSS JOIN collection_entries ce ON ce.collectionId = wc.collectionId " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
+            "WHERE $ACTIVE_ENTRY_WHERE"
+    )
+    suspend fun countAllWantEntries(): Int
+
     @Query("SELECT * FROM collection_specs WHERE LOWER(slug) = LOWER(:slug) LIMIT 1")
     suspend fun getCollectionSpecBySlug(slug: String): CollectionSpecEntity?
 

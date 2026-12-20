@@ -26,6 +26,7 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.ranking.RankClusterCandidate
@@ -262,11 +263,11 @@ class RankBoardAndGate5UiLogicTest {
             assertEquals(listOf("i-match"), searched.searchResults.map(InboxEntry::id))
 
             viewModel.dispatch(MainAction.ArchiveVisibleEntries)
-            val afterArchive =
-                viewModel.inboxState.first { state ->
-                    state.allEntries.first { it.id == "i-match" }.isArchived
-                }
-            assertFalse(afterArchive.allEntries.first { it.id == "i-other" }.isArchived)
+            viewModel.inboxState.first { state ->
+                state.visibleEntries.map(InboxEntry::id) == listOf("i-other")
+            }
+            assertEquals("archived", database.dao().getItemById("i-match")?.status)
+            assertEquals("unread", database.dao().getItemById("i-other")?.status)
 
             viewModel.dispatch(MainAction.SelectTab(AppTab.STARRED))
             viewModel.shellState.first { it.activeTab == AppTab.STARRED }
@@ -334,17 +335,33 @@ class RankBoardAndGate5UiLogicTest {
 
     @Test
     fun `ToggleArchive dismisses entry without flushing progress or logging Finished`() = runTest {
+        database
+            .dao()
+            .upsertFeed(
+                FeedRow(
+                    id = "f-1",
+                    title = "Feed",
+                    url = "https://example.com/rss.xml",
+                    siteUrl = null,
+                    feedType = "rss",
+                )
+            )
         database.dao().upsertItem(sampleItem("i-flush", "Reader Article"))
         val inboxJob = collectInBackground(viewModel.inboxState)
         val loaded = viewModel.inboxState.first { it.allEntries.any { e -> e.id == "i-flush" } }
         val target = loaded.allEntries.first { it.id == "i-flush" }
 
         viewModel.dispatch(MainAction.ToggleArchive(entry = target, liveReadProgress = 0.99))
+        viewModel.inboxState.first { state ->
+            state.visibleEntries.none { it.id == "i-flush" }
+        }
+        viewModel.dispatch(MainAction.SelectFilter(InboxFilter.ARCHIVED))
         val dismissed =
             viewModel.inboxState.first { state ->
-                state.allEntries.first { it.id == "i-flush" }.isDismissed
+                state.activeFilter == InboxFilter.ARCHIVED &&
+                    state.visibleEntries.any { it.id == "i-flush" }
             }
-        val entry = dismissed.allEntries.first { it.id == "i-flush" }
+        val entry = dismissed.visibleEntries.first { it.id == "i-flush" }
         assertTrue(entry.isDismissed)
         assertFalse(entry.isFinished)
         assertEquals(0.0, entry.readProgress, 1e-6)
@@ -432,6 +449,17 @@ class RankBoardAndGate5UiLogicTest {
     @Test
     fun `popActionForTopKey pops Reader back to Search and preserves searchQuery before Home`() =
         runTest {
+            database
+                .dao()
+                .upsertFeed(
+                    FeedRow(
+                        id = "f-1",
+                        title = "Feed",
+                        url = "https://example.com/rss.xml",
+                        siteUrl = null,
+                        feedType = "rss",
+                    )
+                )
             database.dao().upsertItem(sampleItem("entry-search-1", "Navigation 3 Deep Dive"))
             val inboxJob = collectInBackground(viewModel.inboxState)
             val readerJob = collectInBackground(viewModel.readerState)
@@ -823,6 +851,17 @@ class RankBoardAndGate5UiLogicTest {
     }
 
     private suspend fun seedAudioEpisode(id: String) {
+        database
+            .dao()
+            .upsertFeed(
+                FeedRow(
+                    id = "f-1",
+                    title = "Podcast Feed",
+                    url = "https://pod.example.com/rss.xml",
+                    siteUrl = null,
+                    feedType = "podcast",
+                )
+            )
         database
             .dao()
             .upsertItem(

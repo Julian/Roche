@@ -34,7 +34,8 @@ private fun reduceNavigationUiAction(
             )
         is MainAction.OpenSettingsSubpage -> state.copy(activeModal = null)
         MainAction.CloseSettingsSubpage,
-        MainAction.ResetSettingsToHub -> state
+        MainAction.ResetSettingsToHub,
+        MainAction.LoadMoreInbox -> state
         is MainAction.SelectFilter -> state.copy(activeFilter = action.filter)
         is MainAction.SelectInboxFormatFilter ->
             state.copy(activeFormatFilter = action.formatFilter)

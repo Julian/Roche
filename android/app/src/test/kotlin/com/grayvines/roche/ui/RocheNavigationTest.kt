@@ -8,7 +8,9 @@ import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
+import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
+import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.BoardAdapterType
@@ -16,6 +18,7 @@ import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.ui.boards.BoardReaderUiState
 import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.boards.applyOpenBoardReaderSelection
+import com.grayvines.roche.ui.boards.toProjectedBoardsSnapshot
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainChromeFlags
 import com.grayvines.roche.ui.shell.MainViewModel
@@ -234,7 +237,8 @@ class RocheNavigationTest {
                 readerState = readerA,
             )
 
-        val switchedToB = applyOpenBoardReaderSelection(stateA, snapshot, "board-hn", "story-b")
+        val projected = snapshot.toProjectedBoardsSnapshot()
+        val switchedToB = applyOpenBoardReaderSelection(stateA, projected, "board-hn", "story-b")
         assertNotNull(switchedToB.retainedBoardReader)
         assertEquals(
             RocheNavKey.BoardReader("board-hn", "story-a"),
@@ -248,7 +252,7 @@ class RocheNavigationTest {
                 selectedReaderExternalId = null,
                 readerState = null,
             )
-        val reopenedA = applyOpenBoardReaderSelection(closedB, snapshot, "board-hn", "story-a")
+        val reopenedA = applyOpenBoardReaderSelection(closedB, projected, "board-hn", "story-a")
         assertNull(reopenedA.retainedBoardReader)
     }
 
@@ -257,7 +261,7 @@ class RocheNavigationTest {
         @TempDir tempDir: File
     ) = runTest {
         withNavViewModel(tempDir) { env, vm ->
-            env.database.dao().upsertItem(sampleNavItem("entry-1"))
+            seedNavFeedItem(env, "entry-1")
             val inboxJob = backgroundScope.launch { vm.inboxState.collect {} }
             val shellJob = backgroundScope.launch { vm.shellState.collect {} }
             val settingsJob = backgroundScope.launch { vm.settingsState.collect {} }
@@ -303,7 +307,7 @@ class RocheNavigationTest {
     ) = runTest {
         withNavViewModel(tempDir) { env, vm ->
             seedNavBoardAndItem(env, "board-1", "story-1")
-            env.database.dao().upsertItem(sampleNavItem("entry-bg-del"))
+            seedNavFeedItem(env, "entry-bg-del")
             val boardsJob = backgroundScope.launch { vm.boardsState.collect {} }
             val inboxJob = backgroundScope.launch { vm.inboxState.collect {} }
             val readerJob = backgroundScope.launch { vm.readerState.collect {} }
@@ -449,11 +453,28 @@ private suspend fun seedNavBoardAndItem(env: TestRocheEnv, boardId: String, exte
         )
 }
 
+private suspend fun seedNavFeedItem(env: TestRocheEnv, id: String) {
+    env.database
+        .dao()
+        .upsertFeed(
+            FeedRow(
+                id = "feed-nav",
+                title = "Nav Feed",
+                url = "https://example.com/nav-feed.xml",
+                siteUrl = "https://example.com",
+                feedType = "rss",
+                isActive = true,
+                showInInbox = true,
+            )
+        )
+    env.database.dao().upsertItem(sampleNavItem(id))
+}
+
 private fun sampleNavItem(id: String): InboxItemRow =
     InboxItemRow(
         id = id,
-        feedId = null,
-        feedTitle = "Saved",
+        feedId = "feed-nav",
+        feedTitle = "Nav Feed",
         title = "Item $id",
         url = "https://example.com/$id",
         author = null,

@@ -162,6 +162,112 @@ interface InboxDao {
     @Query(LIVE_INBOX_RAW_PREVIEW_SQL)
     suspend fun getAllLiveRawPreviewRows(): List<RawInboxPreviewRow>
 
+    @Query(LIVE_RAW_PREVIEW_BY_IDS_SQL)
+    suspend fun getRawPreviewRowsByIds(ids: List<String>): List<RawInboxPreviewRow>
+
+    @Query(COUNT_VISIBLE_UNREAD_INBOX_SQL) suspend fun countVisibleUnreadInboxItems(): Int
+
+    @Query(VISIBLE_UNREAD_INBOX_IDS_SQL)
+    suspend fun getVisibleUnreadInboxIds(
+        formatMode: String = "all",
+        limit: Int,
+    ): List<String>
+
+    @Query(VISIBLE_RECENT_INBOX_IDS_SQL)
+    suspend fun getVisibleRecentInboxIds(
+        statusMode: String = "all",
+        formatMode: String = "all",
+        limit: Int,
+    ): List<String>
+
+    @Query(VISIBLE_STARRED_INBOX_IDS_SQL)
+    suspend fun getVisibleStarredInboxIds(
+        formatMode: String = "all",
+        limit: Int,
+    ): List<String>
+
+    @Query(VISIBLE_FINISHED_INBOX_IDS_SQL)
+    suspend fun getVisibleFinishedInboxIds(
+        formatMode: String = "all",
+        limit: Int,
+    ): List<String>
+
+    @Query(FEED_SCOPED_INBOX_IDS_SQL)
+    suspend fun getFeedScopedInboxIds(
+        feedId: String,
+        statusMode: String = "all",
+        formatMode: String = "all",
+        limit: Int,
+    ): List<String>
+
+    @Query(TAG_SCOPED_INBOX_IDS_SQL)
+    suspend fun getTagScopedInboxIds(
+        tagName: String,
+        statusMode: String = "all",
+        formatMode: String = "all",
+        limit: Int,
+    ): List<String>
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM entry_state es " +
+            "INNER JOIN entries e ON e.id = es.entryId " +
+            "WHERE e.mergedIntoId IS NULL AND $VISIBLE_IN_FEED_INBOX_WHERE LIMIT 1)"
+    )
+    suspend fun hasAnyVisibleInboxItem(): Boolean
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM collection_entries ce_sc " +
+            "INNER JOIN entries e ON e.id = ce_sc.entryId " +
+            "LEFT JOIN entry_state es ON es.entryId = e.id " +
+            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+            "WHERE ce_sc.collectionId = :feedId AND $IS_LIVE_ITEM_WHERE " +
+            "AND $FEED_ID_SUBQUERY = :feedId LIMIT 1)"
+    )
+    suspend fun hasAnyFeedScopedInboxItem(feedId: String): Boolean
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM collection_specs cs_tg " +
+            "INNER JOIN entries te_tg ON te_tg.id = cs_tg.collectionId " +
+            "INNER JOIN collection_entries ce_tg ON ce_tg.collectionId = cs_tg.collectionId " +
+            "INNER JOIN entries e ON e.id = ce_tg.entryId " +
+            "LEFT JOIN entry_state es ON es.entryId = e.id " +
+            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+            "WHERE cs_tg.role = 'tag' AND te_tg.mergedIntoId IS NULL " +
+            "AND LOWER(te_tg.title) = LOWER(:tagName) AND $IS_LIVE_ITEM_WHERE LIMIT 1)"
+    )
+    suspend fun hasAnyTagScopedInboxItem(tagName: String): Boolean
+
+    @Query(IN_PROGRESS_READER_ENTRY_IDS_SQL)
+    suspend fun getInProgressReaderEntryIds(limit: Int): List<String>
+
+    @Query(OFFLINE_CACHED_ENTRY_IDS_SQL) suspend fun getOfflineCachedEntryIds(): List<String>
+
+    @Query(COUNT_OFFLINE_CACHED_ENTRIES_SQL) suspend fun countOfflineCachedEntries(): Int
+
+    @Query(STARRED_LIVE_ENTRY_IDS_SQL) suspend fun getStarredLiveEntryIds(): List<String>
+
+    @Query(
+        "$LIVE_INBOX_IDS_CTE SELECT e.id " +
+            "$INBOX_CTE_FROM_WHERE $INBOX_ORDER_BY_DESC LIMIT :limit"
+    )
+    suspend fun getRecentLiveInboxEntryIds(limit: Int): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 $INBOX_FROM_WHERE AND e.id = :id LIMIT 1)")
+    suspend fun isLiveInboxEntry(id: String): Boolean
+
+    @Query("SELECT e.id $INBOX_FROM_WHERE AND e.id IN (:ids)")
+    suspend fun getLiveInboxEntryIdsIn(ids: List<String>): List<String>
+
+    @Query(
+        "SELECT ce.entryId FROM collection_entries ce " +
+            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "LEFT JOIN entry_state es ON es.entryId = e.id " +
+            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+            "WHERE ce.collectionId = :feedId AND $IS_LIVE_ITEM_WHERE " +
+            "AND $FEED_ID_SUBQUERY = :feedId"
+    )
+    suspend fun getLiveEntryIdsForFeed(feedId: String): List<String>
+
     @Query(
         "SELECT ce.entryId AS entryId, ce.collectionId AS collectionId, ce.addedAt AS addedAt " +
             "FROM feed_sources fs " +
@@ -171,7 +277,19 @@ interface InboxDao {
     )
     suspend fun getAllFeedSourceMemberships(): List<FeedEntryLinkRow>
 
+    @Query(
+        "SELECT ce.entryId AS entryId, ce.collectionId AS collectionId, ce.addedAt AS addedAt " +
+            "FROM collection_entries ce " +
+            "INNER JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
+            "INNER JOIN entries fe ON fe.id = fs.collectionId " +
+            "WHERE ce.entryId IN (:entryIds) AND fe.mergedIntoId IS NULL"
+    )
+    suspend fun getFeedSourceLinksForEntries(entryIds: List<String>): List<FeedEntryLinkRow>
+
     @Query(LEGACY_FEED_LINKS_SQL) suspend fun getAllNonFeedSourceFeedLinks(): List<FeedEntryLinkRow>
+
+    @Query(LEGACY_FEED_LINKS_FOR_ENTRIES_SQL)
+    suspend fun getLegacyFeedLinksForEntries(entryIds: List<String>): List<FeedEntryLinkRow>
 
     @Query("SELECT DISTINCT entryId FROM consumption_log WHERE status = 'consumed'")
     suspend fun getAllConsumedEntryIds(): List<String>
@@ -183,6 +301,14 @@ interface InboxDao {
             "GROUP BY entryId"
     )
     suspend fun getAllHackerNewsIds(): List<EntryHackerNewsIdRow>
+
+    @Query(
+        "SELECT entryId AS entryId, MIN(value) AS hackerNewsId " +
+            "FROM entry_identifiers " +
+            "WHERE entryId IN (:entryIds) AND scheme = 'hacker_news' " +
+            "GROUP BY entryId"
+    )
+    suspend fun getHackerNewsIdsForEntries(entryIds: List<String>): List<EntryHackerNewsIdRow>
 
     @Query("$INBOX_SELECT_LIST_PREFIX AND e.id IN (:ids)")
     suspend fun getPreviewItemsByIds(ids: List<String>): List<InboxItemRow>

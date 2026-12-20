@@ -2,33 +2,30 @@ package com.grayvines.roche.ui.catalog
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.runSuspendCatching
-import com.grayvines.roche.data.RepositorySnapshot
+import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSearchPageResult
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.DEFAULT_COLLECTION_PAGE_SIZE
-import com.grayvines.roche.data.catalog.GlobalTierIndex
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
-import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.ui.queue.resolveActiveWantQueue
 import com.grayvines.roche.ui.search.SearchFeatureState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.RocheNavKey
-import com.grayvines.roche.ui.shell.TransientUiState
-import com.grayvines.roche.ui.shell.activeTab
-import com.grayvines.roche.ui.shell.isSearchOpen
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
 data class CatalogCollectionUiState(
     val collectionId: String? = null,
@@ -64,7 +61,6 @@ private data class ActiveCollectionQueryParams(
     val kindFilter: EntryKind? = null,
     val pageLimit: Int = DEFAULT_COLLECTION_PAGE_SIZE,
     val loadMoreNonce: Int = 0,
-    val isListsTabActive: Boolean = false,
 )
 
 private data class ActiveCollectionCacheKey(
@@ -80,7 +76,6 @@ private data class StarredQueryParams(
     val kindFilters: Set<EntryKind> = emptySet(),
     val pageLimit: Int = DEFAULT_COLLECTION_PAGE_SIZE,
     val loadMoreNonce: Int = 0,
-    val isStarredTabActive: Boolean = false,
 )
 
 private data class StarredCacheKey(
@@ -91,15 +86,12 @@ private data class StarredCacheKey(
 
 private data class BrowseCatalogQueryKey(
     val revisionStamp: String,
-    val globalTiers: GlobalTierIndex,
+    val epWarmupRevision: Long,
     val active: Boolean,
     val limit: Int,
 )
 
-internal class CatalogCollectionFeatureModel(
-    private val scope: CoroutineScope,
-    private val catalog: CatalogStore,
-) {
+internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) {
     private val activeStatusOverride = MutableStateFlow<Pair<String, ListStatusFilter?>?>(null)
     private val activeTierOverride = MutableStateFlow<Pair<String, Char?>?>(null)
     private val activeKindOverride = MutableStateFlow<Pair<String, EntryKind?>?>(null)
@@ -126,17 +118,124 @@ internal class CatalogCollectionFeatureModel(
     private val _catalogBrowseState = MutableStateFlow(CatalogSearchPageResult())
     val catalogBrowseState: StateFlow<CatalogSearchPageResult> = _catalogBrowseState.asStateFlow()
 
-    fun startObserving(
-        snapshotFlow: Flow<RepositorySnapshot>,
-        navBackStackFlow: Flow<List<RocheNavKey>>,
-        transientFlow: Flow<TransientUiState>,
+    /**
+     * Cold flow loading the selected Lists collection ONLY while Lists destination is subscribed.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeActiveCollection(
+        revisionFlow: Flow<String>,
+        selectedCollectionIdFlow: Flow<String?>,
+    ): Flow<CatalogCollectionUiState> {
+        val paramsFlow =
+            combine(
+                    selectedCollectionIdFlow.distinctUntilChanged(),
+                    activeStatusOverride,
+                    activeTierOverride,
+                    activeKindOverride,
+                    activeLimitOverride,
+                    ::buildActiveCollectionParams,
+                )
+                .distinctUntilChanged()
+        return paramsFlow
+            .flatMapLatest { params ->
+                if (params.collectionId == null) {
+                    clearActiveCollectionState()
+                    flowOf(_activeCollectionState.value)
+                } else {
+                    revisionFlow.conflate().map { rev ->
+                        refreshActiveCollection(rev, params)
+                        _activeCollectionState.value
+                    }
+                }
+            }
+            .flowOn(Dispatchers.Default)
+    }
+
+    /** Cold flow loading Starred catalog page ONLY while Starred destination is subscribed. */
+    fun observeStarredCollection(revisionFlow: Flow<String>): Flow<CatalogCollectionUiState> {
+        val paramsFlow =
+            combine(starredFilterOverride, starredLimitOverride) { filter, (limit, nonce) ->
+                    StarredQueryParams(
+                        filterKey = filter.filterKey,
+                        kindFilters = filter.kindFilters,
+                        pageLimit = limit,
+                        loadMoreNonce = nonce,
+                    )
+                }
+                .distinctUntilChanged()
+        return combine(revisionFlow, paramsFlow) { rev, params -> rev to params }
+            .distinctUntilChanged()
+            .conflate()
+            .map { (rev, params) ->
+                refreshStarredCollection(rev, params)
+                _starredCollectionState.value
+            }
+            .flowOn(Dispatchers.Default)
+    }
+
+    /** Cold flow loading the active Want queue page ONLY while Queue destination is subscribed. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeActiveWantQueue(
+        revisionFlow: Flow<String>,
+        wantQueuesFlow: Flow<List<CatalogListSummary>>,
+        selectedWantCollectionIdFlow: Flow<String?>,
+    ): Flow<CatalogCollectionUiState> {
+        val targetColIdFlow =
+            combine(
+                    wantQueuesFlow.distinctUntilChanged(),
+                    selectedWantCollectionIdFlow.distinctUntilChanged(),
+                ) { queues, selectedId ->
+                    resolveActiveWantQueue(queues, selectedId)?.collectionId
+                }
+                .distinctUntilChanged()
+        return targetColIdFlow
+            .flatMapLatest { targetColId ->
+                if (targetColId == null) {
+                    flowOf(_activeWantQueueState.value)
+                } else {
+                    revisionFlow.conflate().map {
+                        refreshStaticCollection(targetColId, _activeWantQueueState)
+                        _activeWantQueueState.value
+                    }
+                }
+            }
+            .flowOn(Dispatchers.Default)
+    }
+
+    /** Cold flow loading blank catalog browse ONLY while Search is open with blank query. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeCatalogBrowseSearch(
+        revisionFlow: Flow<String>,
+        epWarmupRevisionFlow: Flow<Long>,
+        isSearchOpenFlow: Flow<Boolean>,
         searchFlow: Flow<SearchFeatureState>,
-    ) {
-        val revisionFlow = snapshotFlow.map { it.catalogRevisionStamp }.distinctUntilChanged()
-        observeActiveListCollection(revisionFlow, navBackStackFlow, transientFlow)
-        observeStarredCollection(revisionFlow, navBackStackFlow)
-        observeActiveWantQueue(snapshotFlow, navBackStackFlow, transientFlow)
-        observeCatalogBrowseSearch(snapshotFlow, navBackStackFlow, searchFlow)
+    ): Flow<CatalogSearchPageResult> {
+        val activeFlow =
+            combine(
+                    isSearchOpenFlow.distinctUntilChanged(),
+                    searchFlow.map { it.searchQuery.isBlank() }.distinctUntilChanged(),
+                ) { isOpen, isBlank ->
+                    isOpen && isBlank
+                }
+                .distinctUntilChanged()
+        return activeFlow
+            .flatMapLatest { active ->
+                if (!active) {
+                    flowOf(_catalogBrowseState.value)
+                } else {
+                    combine(revisionFlow, epWarmupRevisionFlow, browseCatalogLimit) { rev, ep, lim
+                            ->
+                            BrowseCatalogQueryKey(rev, ep, active = true, limit = lim)
+                        }
+                        .distinctUntilChanged()
+                        .conflate()
+                        .map { key ->
+                            refreshCatalogBrowse(key)
+                            _catalogBrowseState.value
+                        }
+                }
+            }
+            .flowOn(Dispatchers.Default)
     }
 
     fun setCollectionStatusFilter(collectionId: String?, status: ListStatusFilter?) {
@@ -234,48 +333,7 @@ internal class CatalogCollectionFeatureModel(
         return true
     }
 
-    private fun observeActiveListCollection(
-        revisionFlow: Flow<String>,
-        navBackStackFlow: Flow<List<RocheNavKey>>,
-        transientFlow: Flow<TransientUiState>,
-    ) {
-        val selectedTargetFlow =
-            combine(
-                    navBackStackFlow.map { it.activeTab == AppTab.LISTS }.distinctUntilChanged(),
-                    transientFlow.map { it.selectedCatalogCollectionId }.distinctUntilChanged(),
-                ) { isListsTab, colId ->
-                    isListsTab to colId
-                }
-                .distinctUntilChanged()
-        val paramsFlow =
-            combine(
-                    selectedTargetFlow,
-                    activeStatusOverride,
-                    activeTierOverride,
-                    activeKindOverride,
-                    activeLimitOverride,
-                ) { (isListsTab, colId), statusOverride, tierOverride, kindOverride, limitOverride
-                    ->
-                    buildActiveCollectionParams(
-                        isListsTab = isListsTab,
-                        colId = colId,
-                        statusOverride = statusOverride,
-                        tierOverride = tierOverride,
-                        kindOverride = kindOverride,
-                        limitOverride = limitOverride,
-                    )
-                }
-                .distinctUntilChanged()
-        scope.launch {
-            combine(revisionFlow, paramsFlow) { rev, params -> rev to params }
-                .collectLatest { (rev, params) ->
-                    refreshActiveCollection(rev, params)
-                }
-        }
-    }
-
     private fun buildActiveCollectionParams(
-        isListsTab: Boolean,
         colId: String?,
         statusOverride: Pair<String, ListStatusFilter?>?,
         tierOverride: Pair<String, Char?>?,
@@ -293,38 +351,7 @@ internal class CatalogCollectionFeatureModel(
             kindFilter = if (sameKind) kindOverride.second else null,
             pageLimit = if (sameLimit) limitOverride.second else DEFAULT_COLLECTION_PAGE_SIZE,
             loadMoreNonce = if (sameLimit) limitOverride.third else 0,
-            isListsTabActive = isListsTab,
         )
-    }
-
-    private fun observeStarredCollection(
-        revisionFlow: Flow<String>,
-        navBackStackFlow: Flow<List<RocheNavKey>>,
-    ) {
-        val starredActiveFlow =
-            navBackStackFlow.map { it.activeTab == AppTab.STARRED }.distinctUntilChanged()
-        val paramsFlow =
-            combine(starredActiveFlow, starredFilterOverride, starredLimitOverride) {
-                    active,
-                    filter,
-                    (limit, nonce) ->
-                    StarredQueryParams(
-                        filterKey = filter.filterKey,
-                        kindFilters = filter.kindFilters,
-                        pageLimit = limit,
-                        loadMoreNonce = nonce,
-                        isStarredTabActive = active,
-                    )
-                }
-                .distinctUntilChanged()
-        scope.launch {
-            combine(revisionFlow, paramsFlow) { rev, params -> rev to params }
-                .collectLatest { (rev, params) ->
-                    if (params.isStarredTabActive) {
-                        refreshStarredCollection(rev, params)
-                    }
-                }
-        }
     }
 
     private suspend fun refreshStarredCollection(
@@ -401,37 +428,6 @@ internal class CatalogCollectionFeatureModel(
         }
     }
 
-    private fun observeActiveWantQueue(
-        snapshotFlow: Flow<RepositorySnapshot>,
-        navBackStackFlow: Flow<List<RocheNavKey>>,
-        transientFlow: Flow<TransientUiState>,
-    ) {
-        val wantQueueTargetFlow =
-            combine(
-                    snapshotFlow
-                        .map { it.catalogRevisionStamp to it.catalog.wantQueues }
-                        .distinctUntilChanged(),
-                    navBackStackFlow.map { it.activeTab }.distinctUntilChanged(),
-                    transientFlow.map { it.selectedWantCollectionId }.distinctUntilChanged(),
-                ) { (rev, queues), tab, selectedId ->
-                    val targetId =
-                        if (tab == AppTab.QUEUE) {
-                            resolveActiveWantQueue(queues, selectedId)?.collectionId
-                        } else {
-                            null
-                        }
-                    rev to targetId
-                }
-                .distinctUntilChanged()
-        scope.launch {
-            wantQueueTargetFlow.collectLatest { (_, targetColId) ->
-                if (targetColId != null) {
-                    refreshStaticCollection(targetColId, _activeWantQueueState)
-                }
-            }
-        }
-    }
-
     private suspend fun refreshStaticCollection(
         collectionIdOrSlug: String,
         targetFlow: MutableStateFlow<CatalogCollectionUiState>,
@@ -457,37 +453,14 @@ internal class CatalogCollectionFeatureModel(
             )
     }
 
-    private fun observeCatalogBrowseSearch(
-        snapshotFlow: Flow<RepositorySnapshot>,
-        navBackStackFlow: Flow<List<RocheNavKey>>,
-        searchFlow: Flow<SearchFeatureState>,
-    ) {
-        val browseKeyFlow =
-            combine(
-                    snapshotFlow
-                        .map { it.catalogRevisionStamp to it.catalog.globalTiers }
-                        .distinctUntilChanged(),
-                    navBackStackFlow.map { it.isSearchOpen }.distinctUntilChanged(),
-                    searchFlow.map { it.searchQuery.isBlank() }.distinctUntilChanged(),
-                    browseCatalogLimit,
-                ) { (rev, tiers), isSearchOpen, isBlankQuery, limit ->
-                    BrowseCatalogQueryKey(rev, tiers, isSearchOpen && isBlankQuery, limit)
-                }
-                .distinctUntilChanged()
-        scope.launch {
-            browseKeyFlow.collectLatest { key ->
-                if (key.active) refreshCatalogBrowse(key)
-            }
-        }
-    }
-
     private suspend fun refreshCatalogBrowse(key: BrowseCatalogQueryKey) {
+        val tiers = catalog.loadGlobalTiersFast()
         val result = runSuspendCatching {
             catalog.searchCatalogEntries(
                 rawQuery = "",
                 includeWhenBlank = true,
                 limit = key.limit,
-                globalTiers = key.globalTiers,
+                globalTiers = tiers,
             )
         }
         val loaded = result.getOrNull() ?: return
@@ -507,7 +480,6 @@ internal class CatalogCollectionFeatureModel(
         if (prev.collectionId != null && prev.collectionId != colId) {
             clearStaleActiveOverridesFor(colId)
         }
-        if (!params.isListsTabActive) return
         val cacheKey =
             ActiveCollectionCacheKey(
                 revisionStamp,

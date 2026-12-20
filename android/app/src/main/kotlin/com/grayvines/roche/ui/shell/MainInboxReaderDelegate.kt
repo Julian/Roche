@@ -6,7 +6,6 @@ import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.SaveUrlResult
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
-import com.grayvines.roche.data.filterInboxEntries
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
@@ -214,7 +213,7 @@ internal class MainInboxReaderDelegate(
     }
 
     private suspend fun performToggleOffline(entryId: String) {
-        val prevEntry = host.latestEntries().firstOrNull { it.id == entryId }
+        val prevEntry = host.repository.inbox.loadInboxEntry(entryId)
         val wasCached = prevEntry?.isCachedOffline == true
         val cached = host.repository.inbox.toggleOfflineCache(entryId)
         host.refreshOfflineSizes()
@@ -223,7 +222,7 @@ internal class MainInboxReaderDelegate(
                 readerFeature.applyReaderContentIfActive(entryId, content)
             }
         }
-        val entry = host.latestEntries().firstOrNull { it.id == entryId } ?: prevEntry
+        val entry = host.repository.inbox.loadInboxEntry(entryId) ?: prevEntry
         val isAudio = entry?.isPlayableAudio == true
         if (wasCached && !cached) {
             val evictedLabel = if (isAudio) "Removed audio download" else "Removed offline copy"
@@ -253,7 +252,7 @@ internal class MainInboxReaderDelegate(
     }
 
     private suspend fun performCacheOffline(entryId: String) {
-        val prevEntry = host.latestEntries().firstOrNull { it.id == entryId }
+        val prevEntry = host.repository.inbox.loadInboxEntry(entryId)
         val cached = host.repository.inbox.cacheEntryOffline(entryId)
         host.refreshOfflineSizes()
         if (cached && readerFeature.state.value.selectedReaderEntryId == entryId) {
@@ -261,7 +260,7 @@ internal class MainInboxReaderDelegate(
                 readerFeature.applyReaderContentIfActive(entryId, content)
             }
         }
-        val entry = host.latestEntries().firstOrNull { it.id == entryId } ?: prevEntry
+        val entry = host.repository.inbox.loadInboxEntry(entryId) ?: prevEntry
         val isAudio = entry?.isPlayableAudio == true
         val isPdf = entry != null && isPdfLikeEntry(entry)
         val msg =
@@ -355,17 +354,15 @@ internal class MainInboxReaderDelegate(
         val selectedTag = nav.selectedTag
         val selectedFeedId = nav.selectedFeedId
         val searchQuery = searchFeature.state.value.searchQuery
-        val entries = applyOptimisticFavorites(host.latestEntries(), local.optimisticFavorites)
-        val visible =
-            filterInboxEntries(
-                entries = entries,
+        val newIds =
+            host.repository.inbox.findMatchingUnreadIds(
                 filter = local.activeFilter,
-                searchQuery = searchQuery,
-                selectedTag = selectedTag,
-                selectedFeedId = selectedFeedId,
                 formatFilter = local.activeFormatFilter,
+                selectedFeedId = selectedFeedId,
+                selectedTag = selectedTag,
+                searchQuery = searchQuery,
+                optimisticFavorites = local.optimisticFavorites,
             )
-        val newIds = visible.filter { it.isNew }.map { it.id }
         if (newIds.isEmpty()) return
         val snapshots =
             host.repository.inbox.archiveBatchWithSnapshots(
@@ -512,9 +509,7 @@ internal class MainInboxReaderDelegate(
         val clamped = speed?.let(::clampPlaybackSpeed)
         host.repository.feeds.setFeedPlaybackSpeed(feedId = feedId, speed = clamped)
         val currentEntryId = host.playerController.state.value.currentEntryId
-        val activeEntry = currentEntryId?.let { id ->
-            host.latestEntries().firstOrNull { it.id == id }
-        }
+        val activeEntry = currentEntryId?.let { id -> host.repository.inbox.loadInboxEntry(id) }
         if (activeEntry?.feedId == feedId && clamped != null) {
             host.playerController.setPlaybackSpeed(clamped)
         }
@@ -554,11 +549,7 @@ internal class OptimisticStarCoordinator(private val host: MainViewModel) {
                 next
             }
         if (remaining == 0) {
-            val persistedFav =
-                host.repository.latestSnapshot
-                    ?.entries
-                    ?.firstOrNull { it.id == entryId }
-                    ?.isFavorite
+            val persistedFav = host.peekCachedEntry(entryId)?.isFavorite
             val settled =
                 persistedFav != null &&
                     host.currentTransientState().optimisticFavorites[entryId] == persistedFav

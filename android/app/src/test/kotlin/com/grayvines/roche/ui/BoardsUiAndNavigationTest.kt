@@ -716,7 +716,7 @@ class BoardsViewModelIntegrationTest {
         runTest {
             val vm = createSeededBoardViewModel("boards_promote_vm.preferences_pb", storyCount = 5)
             val boardsJob = collectInBackground(vm.boardsState)
-            val inboxJob = collectInBackground(vm.inboxState)
+            val starredJob = collectInBackground(vm.starredState)
             val shellJob = collectInBackground(vm.shellState)
             val loaded = vm.boardsState.first { !it.isInitialLoading && it.boards.isNotEmpty() }
             val story1 = loaded.boardItemsByBoardId["board-hn"]!!.first()
@@ -727,8 +727,9 @@ class BoardsViewModelIntegrationTest {
                 afterStar.boardItemsByBoardId["board-hn"]!!.first {
                     it.externalId == story1.externalId
                 }
-            val inboxAfterStar = vm.inboxState.first { starredItem.linkedEntryId in it.entryById }
-            val promotedEntry = inboxAfterStar.entryById[starredItem.linkedEntryId]
+            val starredAfterPromote =
+                vm.starredState.first { starredItem.linkedEntryId in it.entryById }
+            val promotedEntry = starredAfterPromote.entryById[starredItem.linkedEntryId]
             assertNotNull(promotedEntry)
             assertFalse(promotedEntry!!.inFeedInbox)
             assertTrue(promotedEntry.discussions.isNotEmpty())
@@ -766,7 +767,7 @@ class BoardsViewModelIntegrationTest {
                 vm.boardsState.first { state -> state.selectedReaderExternalId == null }
             assertNull(afterDismiss.readerState)
             boardsJob.cancel()
-            inboxJob.cancel()
+            starredJob.cancel()
             shellJob.cancel()
         }
 

@@ -15,6 +15,15 @@ interface BoardDao {
     @Query("SELECT * FROM boards ORDER BY title COLLATE NOCASE ASC, id ASC")
     suspend fun getAllBoards(): List<BoardEntity>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM boards WHERE isActive = 1 LIMIT 1)")
+    suspend fun hasActiveBoards(): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM boards WHERE id = :id LIMIT 1)")
+    suspend fun boardExists(id: String): Boolean
+
+    @Query("SELECT boardId AS id, COUNT(*) AS unreadCount FROM board_items GROUP BY boardId")
+    suspend fun getBoardItemCounts(): List<IdUnreadCountRow>
+
     @Query("SELECT * FROM boards WHERE isActive = 1 ORDER BY title COLLATE NOCASE ASC, id ASC")
     suspend fun getActiveBoards(): List<BoardEntity>
 

@@ -172,6 +172,22 @@ private const val DISMISSED_OR_READ_NON_WANT_ES_EXPR =
         "AND (ce_wtr.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
         "OR LOWER(COALESCE(cs_wtr.role, '')) = 'want'))))"
 
+internal const val IS_ARCHIVED_ES_EXPR =
+    "(COALESCE(es.inboxState, 'none') = 'dismissed' " +
+        "OR (COALESCE(es.inboxState, 'none') = 'none' AND es.readAt IS NOT NULL AND NOT EXISTS (" +
+        "SELECT 1 FROM collection_entries ce_wtr " +
+        "LEFT JOIN collection_specs cs_wtr ON cs_wtr.collectionId = ce_wtr.collectionId " +
+        "WHERE ce_wtr.entryId = e.id " +
+        "AND (ce_wtr.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
+        "OR LOWER(COALESCE(cs_wtr.role, '')) = 'want'))))"
+
+internal const val VISIBLE_IN_FEED_INBOX_WHERE =
+    "COALESCE(es.inboxState, 'none') IN ('unread', 'dismissed') " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
+        "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
+        "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
+        "WHERE ce_fi.entryId = e.id AND fs_fi.showInInbox = 1 AND fe_fi.mergedIntoId IS NULL)"
+
 internal const val STATUS_EXPR =
     "CASE WHEN $DISMISSED_OR_READ_NON_WANT_ES_EXPR THEN 'archived' ELSE 'unread' END"
 
@@ -181,6 +197,29 @@ internal const val CONTENT_TYPE_EXPR =
         "WHEN 'paper' THEN 'paper' " +
         "WHEN 'podcast_episode' THEN 'audio' " +
         "ELSE 'article' END)"
+
+internal const val INBOX_FORMAT_FILTER_PREDICATE =
+    "(:formatMode = 'all' " +
+        "OR (:formatMode = 'articles' AND LOWER($CONTENT_TYPE_EXPR) " +
+        "NOT IN ('pdf', 'paper', 'video', 'audio', 'podcast')) " +
+        "OR (:formatMode = 'papers' AND LOWER($CONTENT_TYPE_EXPR) IN ('pdf', 'paper')) " +
+        "OR (:formatMode = 'videos' AND LOWER($CONTENT_TYPE_EXPR) = 'video') " +
+        "OR (:formatMode = 'podcasts' AND LOWER(e.kind) = 'podcast_episode') " +
+        "OR (:formatMode = 'audio' AND (" +
+        "LOWER($CONTENT_TYPE_EXPR) IN ('audio', 'podcast') " +
+        "OR (ec.audioUrl IS NOT NULL AND TRIM(ec.audioUrl) != '') " +
+        "OR (LOWER(e.kind) = 'podcast_episode' " +
+        "AND ec.videoUrl IS NOT NULL AND TRIM(ec.videoUrl) != ''))))"
+
+internal const val INBOX_STATUS_FILTER_PREDICATE =
+    "(:statusMode = 'all' " +
+        "OR (:statusMode = 'unread' AND NOT $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR) " +
+        "OR (:statusMode = 'archived' AND $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR) " +
+        "OR (:statusMode = 'finished' AND $IS_FINISHED_EXPR) " +
+        "OR (:statusMode = 'starred' AND $IS_FAVORITE_EXPR))"
+
+internal const val INBOX_ORDER_BY_DESC =
+    "ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC, e.id DESC"
 
 internal const val IS_LIVE_ITEM_WHERE =
     "e.mergedIntoId IS NULL " +
@@ -283,9 +322,8 @@ internal const val INBOX_SELECT_SEARCH_PREFIX = "$INBOX_SEARCH_COLUMNS$INBOX_FRO
 private const val ACTIVE_PREVIEW_PREDICATE =
     "(es.inboxState = 'unread' OR (COALESCE(es.inboxState, 'none') = 'none' AND es.readAt IS NULL))"
 
-internal const val LIVE_INBOX_RAW_PREVIEW_SQL =
-    "$LIVE_INBOX_IDS_CTE" +
-        "SELECT e.id AS id, " +
+private const val LIVE_INBOX_RAW_PREVIEW_COLUMNS =
+    "SELECT e.id AS id, " +
         "e.title AS title, " +
         "COALESCE(e.url, '') AS url, " +
         "e.creatorsJson AS creatorsJson, " +
@@ -320,8 +358,172 @@ internal const val LIVE_INBOX_RAW_PREVIEW_SQL =
         "THEN json_object('discussions', json(json_extract(e.metadataJson, '$.discussions'))) " +
         "ELSE '{}' END AS metadataJson, " +
         "e.releaseYear AS releaseYear, " +
-        "ec.fallbackFeedTitle AS fallbackFeedTitle " +
-        INBOX_CTE_FROM_WHERE
+        "ec.fallbackFeedTitle AS fallbackFeedTitle "
+
+internal const val LIVE_INBOX_RAW_PREVIEW_SQL =
+    "$LIVE_INBOX_IDS_CTE$LIVE_INBOX_RAW_PREVIEW_COLUMNS$INBOX_CTE_FROM_WHERE"
+
+internal const val LIVE_RAW_PREVIEW_BY_IDS_SQL =
+    "$LIVE_INBOX_RAW_PREVIEW_COLUMNS$INBOX_FROM_WHERE AND e.id IN (:ids)"
+
+internal const val COUNT_VISIBLE_UNREAD_INBOX_SQL =
+    "SELECT COUNT(*) FROM entry_state es " +
+        "INNER JOIN entries e ON e.id = es.entryId " +
+        "WHERE es.inboxState = 'unread' " +
+        "AND e.mergedIntoId IS NULL " +
+        "AND NOT $IS_FINISHED_EXPR " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
+        "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
+        "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
+        "WHERE ce_fi.entryId = e.id AND fs_fi.showInInbox = 1 AND fe_fi.mergedIntoId IS NULL)"
+
+internal const val VISIBLE_UNREAD_INBOX_IDS_SQL =
+    "SELECT e.id FROM entry_state es " +
+        "INNER JOIN entries e ON e.id = es.entryId " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE es.inboxState = 'unread' " +
+        "AND e.mergedIntoId IS NULL " +
+        "AND NOT $IS_FINISHED_EXPR " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
+        "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
+        "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
+        "WHERE ce_fi.entryId = e.id AND fs_fi.showInInbox = 1 AND fe_fi.mergedIntoId IS NULL) " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE " +
+        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+
+internal const val VISIBLE_RECENT_INBOX_IDS_SQL =
+    "SELECT e.id FROM entry_state es " +
+        "INNER JOIN entries e ON e.id = es.entryId " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE es.inboxState IN ('unread', 'dismissed') " +
+        "AND e.mergedIntoId IS NULL " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
+        "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
+        "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
+        "WHERE ce_fi.entryId = e.id AND fs_fi.showInInbox = 1 AND fe_fi.mergedIntoId IS NULL) " +
+        "AND $INBOX_STATUS_FILTER_PREDICATE " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE " +
+        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+
+internal const val VISIBLE_STARRED_INBOX_IDS_SQL =
+    "SELECT e.id FROM collection_entries ce_st " +
+        "INNER JOIN entries e ON e.id = ce_st.entryId " +
+        "INNER JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE ce_st.collectionId = '$STARRED_COLLECTION_ID' " +
+        "AND e.mergedIntoId IS NULL " +
+        "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE " +
+        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+
+internal const val VISIBLE_FINISHED_INBOX_IDS_SQL =
+    "SELECT e.id FROM (SELECT DISTINCT entryId FROM consumption_log WHERE status = 'consumed') c " +
+        "INNER JOIN entries e ON e.id = c.entryId " +
+        "INNER JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE e.mergedIntoId IS NULL " +
+        "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE " +
+        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+
+internal const val FEED_SCOPED_INBOX_IDS_SQL =
+    "SELECT e.id FROM collection_entries ce_sc " +
+        "INNER JOIN entries e ON e.id = ce_sc.entryId " +
+        "LEFT JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE ce_sc.collectionId = :feedId " +
+        "AND $IS_LIVE_ITEM_WHERE " +
+        "AND $FEED_ID_SUBQUERY = :feedId " +
+        "AND $INBOX_STATUS_FILTER_PREDICATE " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE " +
+        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+
+internal const val TAG_SCOPED_INBOX_IDS_SQL =
+    "SELECT DISTINCT e.id FROM collection_specs cs_tg " +
+        "INNER JOIN entries te_tg ON te_tg.id = cs_tg.collectionId " +
+        "INNER JOIN collection_entries ce_tg ON ce_tg.collectionId = cs_tg.collectionId " +
+        "INNER JOIN entries e ON e.id = ce_tg.entryId " +
+        "LEFT JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE cs_tg.role = 'tag' AND te_tg.mergedIntoId IS NULL " +
+        "AND LOWER(te_tg.title) = LOWER(:tagName) " +
+        "AND $IS_LIVE_ITEM_WHERE " +
+        "AND $INBOX_STATUS_FILTER_PREDICATE " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE " +
+        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+
+internal const val IN_PROGRESS_READER_ENTRY_IDS_SQL =
+    "SELECT e.id FROM entry_state es " +
+        "INNER JOIN entries e ON e.id = es.entryId " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE $IS_LIVE_ITEM_WHERE " +
+        "AND es.progress >= 0.02 AND es.progress < 0.98 " +
+        "AND NOT $IS_ARCHIVED_ES_EXPR " +
+        "AND NOT $IS_FINISHED_EXPR " +
+        "ORDER BY COALESCE(es.interactionUpdatedAt, es.readAt, e.publishedAt, e.createdAt) DESC, " +
+        "e.id DESC LIMIT :limit"
+
+internal const val OFFLINE_CACHED_ENTRY_IDS_SQL =
+    "SELECT e.id FROM entry_state es " +
+        "INNER JOIN entries e ON e.id = es.entryId " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE es.isCachedOffline = 1 AND $IS_LIVE_ITEM_WHERE " +
+        INBOX_ORDER_BY_DESC
+
+internal const val COUNT_OFFLINE_CACHED_ENTRIES_SQL =
+    "SELECT COUNT(*) FROM entry_state es " +
+        "INNER JOIN entries e ON e.id = es.entryId " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE es.isCachedOffline = 1 AND $IS_LIVE_ITEM_WHERE"
+
+internal const val STARRED_LIVE_ENTRY_IDS_SQL =
+    "SELECT e.id FROM collection_entries ce_st " +
+        "INNER JOIN entries e ON e.id = ce_st.entryId " +
+        "LEFT JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE ce_st.collectionId = '$STARRED_COLLECTION_ID' " +
+        "AND $IS_LIVE_ITEM_WHERE " +
+        INBOX_ORDER_BY_DESC
+
+internal const val FEED_UNREAD_COUNTS_SQL =
+    "WITH candidate_unread_ids(id) AS (" +
+        "SELECT entryId FROM entry_state WHERE inboxState = 'unread' " +
+        "UNION " +
+        "SELECT entryId FROM entry_state WHERE inboxState = 'none' AND readAt IS NULL " +
+        "UNION " +
+        "SELECT ce_w.entryId FROM collection_entries ce_w " +
+        "LEFT JOIN collection_specs cs_w ON cs_w.collectionId = ce_w.collectionId " +
+        "WHERE ce_w.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
+        "OR LOWER(COALESCE(cs_w.role, '')) = 'want'" +
+        ") " +
+        "SELECT ce.collectionId AS id, COUNT(DISTINCT e.id) AS unreadCount " +
+        "FROM candidate_unread_ids c " +
+        "CROSS JOIN entries e ON e.id = c.id " +
+        "LEFT JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "INNER JOIN collection_entries ce ON ce.entryId = e.id " +
+        "INNER JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
+        "INNER JOIN entries fe ON fe.id = fs.collectionId " +
+        "WHERE fe.mergedIntoId IS NULL " +
+        "AND $IS_LIVE_ITEM_WHERE " +
+        "AND NOT $IS_ARCHIVED_ES_EXPR " +
+        "AND NOT $IS_FINISHED_EXPR " +
+        "AND ce.collectionId = $FEED_ID_SUBQUERY " +
+        "GROUP BY ce.collectionId"
+
+internal const val TAG_UNREAD_COUNTS_SQL =
+    "SELECT ce.collectionId AS id, COUNT(DISTINCT ce.entryId) AS unreadCount " +
+        "FROM collection_specs cs " +
+        "INNER JOIN entries te ON te.id = cs.collectionId " +
+        "INNER JOIN collection_entries ce ON ce.collectionId = cs.collectionId " +
+        "INNER JOIN entries e ON e.id = ce.entryId " +
+        "LEFT JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE cs.role = 'tag' AND te.mergedIntoId IS NULL " +
+        "AND $IS_LIVE_ITEM_WHERE " +
+        "AND NOT $IS_ARCHIVED_ES_EXPR " +
+        "AND NOT $IS_FINISHED_EXPR " +
+        "GROUP BY ce.collectionId"
 
 internal const val LEGACY_FEED_LINKS_SQL =
     "SELECT ce.entryId AS entryId, ce.collectionId AS collectionId, ce.addedAt AS addedAt " +
@@ -341,6 +543,9 @@ internal const val LEGACY_FEED_LINKS_SQL =
         "AND NOT EXISTS (SELECT 1 FROM feed_sources fs WHERE fs.collectionId = e_f.id)" +
         ") legacy_feeds " +
         "INNER JOIN collection_entries ce ON ce.collectionId = legacy_feeds.collectionId"
+
+internal const val LEGACY_FEED_LINKS_FOR_ENTRIES_SQL =
+    "$LEGACY_FEED_LINKS_SQL WHERE ce.entryId IN (:entryIds)"
 
 internal const val CATALOG_STAMP_SELECT =
     "SELECT " +

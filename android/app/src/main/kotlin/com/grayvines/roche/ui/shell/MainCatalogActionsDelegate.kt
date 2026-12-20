@@ -241,9 +241,7 @@ internal class MainCatalogActionsDelegate(
             removeFromWantQueuesWithUndo(existingWantCols, entryId, label = DEFAULT_QUEUE_LABEL)
             return
         }
-        val entry =
-            host.latestEntries().firstOrNull { it.id == entryId }
-                ?: host.repository.inbox.loadInboxEntry(entryId)
+        val entry = host.peekCachedEntry(entryId) ?: host.repository.inbox.loadInboxEntry(entryId)
         val isVideo = entry != null && isVideoEntryForQueue(entry)
         runSuspendCatching {
             if (isVideo) {
@@ -535,7 +533,7 @@ internal class MainCatalogActionsDelegate(
     }
 
     private suspend fun performCompleteWantEntry(entryId: String, rankImmediately: Boolean) {
-        val isLiveReaderItem = host.latestEntries().any { it.id == entryId }
+        val isLiveReaderItem = host.repository.inbox.isLiveReaderEntry(entryId)
         if (isLiveReaderItem) {
             performMarkFeedEntryFinished(entryId, rankImmediately)
             return
@@ -607,7 +605,7 @@ internal suspend fun toggleCatalogStarWithHost(
     entryId: String,
     removeFromCollection: suspend (collectionId: String, entryId: String) -> Unit,
 ) {
-    if (host.latestEntries().any { it.id == entryId }) {
+    if (host.repository.inbox.isLiveReaderEntry(entryId)) {
         runSuspendCatching { host.repository.inbox.toggleStar(itemId = entryId) }
             .onSuccess { starred ->
                 host.updateTransient { cur ->

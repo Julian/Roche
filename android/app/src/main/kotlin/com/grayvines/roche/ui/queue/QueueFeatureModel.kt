@@ -17,7 +17,6 @@ internal class QueueFeatureModel(
     private val audioQueue: AudioQueueStore,
     private val playerController: PodcastPlayerController,
     private val playbackOrchestrator: PodcastPlaybackOrchestrator,
-    private val latestEntries: suspend () -> List<InboxEntry>,
     private val onCloseContextSheet: () -> Unit,
     private val onShowStatusMessage: (String) -> Unit,
     private val onShowUndoAction: (UndoActionEvent) -> Unit,
@@ -33,7 +32,7 @@ internal class QueueFeatureModel(
     }
 
     suspend fun addToQueue(entryId: String, playNext: Boolean) {
-        val targetEntry = latestEntries().firstOrNull { it.id == entryId }
+        val targetEntry = inbox.loadInboxEntry(entryId)
         val ineligible =
             targetEntry == null ||
                 !targetEntry.isPlayableAudio ||
@@ -60,8 +59,8 @@ internal class QueueFeatureModel(
         onCloseContextSheet()
         if (showBanner && previousIndex >= 0) {
             val titlePart =
-                latestEntries()
-                    .firstOrNull { it.id == entryId }
+                inbox
+                    .loadInboxEntry(entryId)
                     ?.title
                     ?.let(::stripInlineMathDelimiters)
                     ?.take(SNACKBAR_TITLE_LIMIT)
@@ -128,8 +127,7 @@ internal class QueueFeatureModel(
     }
 
     suspend fun evictPlayedOffline() {
-        val targets =
-            latestEntries().filter { it.isCachedOffline && isPlayedOrReadOfflineEntry(it) }
+        val targets = inbox.loadOfflineCachedEntries().filter { isPlayedOrReadOfflineEntry(it) }
         if (targets.isEmpty()) {
             onShowStatusMessage("No played or read offline copies to remove")
             return

@@ -37,3 +37,8 @@ data class EntryHackerNewsIdRow(
     val entryId: String,
     val hackerNewsId: String,
 )
+
+data class IdUnreadCountRow(
+    val id: String,
+    val unreadCount: Int,
+)

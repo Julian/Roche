@@ -31,6 +31,7 @@ data class SearchUiState(
     val tags: List<TagItem> = emptyList(),
     val audioQueueEntryIds: List<String> = emptyList(),
     val inFlightOfflineEntryIds: Set<String> = emptySet(),
+    val totalLiveEntryCount: Int? = null,
     val settings: Settings = Settings(),
 )
 

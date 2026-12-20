@@ -107,17 +107,22 @@ internal class EpScoreCache(
                 )
             }
 
+    fun peekCachedGlobal(): CachedEpScores? = synchronized(lock) { cachedGlobal?.result }
+
+    fun peekCachedLocal(scopeCollectionId: String): CachedEpScores? =
+        synchronized(lock) { cachedLocalByScope[scopeCollectionId]?.result }
+
     /**
      * Pre-warms global EP scores outside any open Room transaction so cold launches solve on
      * [kotlinx.coroutines.Dispatchers.Default] and persist to `ep_component_cache` without holding
      * a SQLite transaction.
      */
-    suspend fun prewarmGlobalFromDao(dao: RocheDao) {
+    suspend fun prewarmGlobalFromDao(dao: RocheDao): Boolean {
         val quickStamp = readScopeStamp(dao)
-        if (hasWarmGlobalForStamp(quickStamp)) return
+        if (hasWarmGlobalForStamp(quickStamp)) return false
         val (txStamp, redirects) = readStampAndRedirects(dao)
         val mergeKeys = canonicalMergeKeys(redirects)
-        if (refreshWarmGlobalStamp(txStamp, mergeKeys)) return
+        if (refreshWarmGlobalStamp(txStamp, mergeKeys)) return false
         val consistent = readGlobalConsistent(dao)
         resolveGlobalInternal(
             comparisons = consistent.comparisons,
@@ -127,14 +132,15 @@ internal class EpScoreCache(
             persistToSqlite = true,
             countHit = false,
         )
+        return true
     }
 
-    suspend fun prewarmLocalFromDao(dao: RocheDao, scopeCollectionId: String) {
+    suspend fun prewarmLocalFromDao(dao: RocheDao, scopeCollectionId: String): Boolean {
         val quickStamp = readScopeStamp(dao)
-        if (hasWarmLocalForStamp(scopeCollectionId, quickStamp)) return
+        if (hasWarmLocalForStamp(scopeCollectionId, quickStamp)) return false
         val (txStamp, redirects) = readStampAndRedirects(dao)
         val mergeKeys = canonicalMergeKeys(redirects)
-        if (refreshWarmLocalStamp(scopeCollectionId, txStamp, mergeKeys)) return
+        if (refreshWarmLocalStamp(scopeCollectionId, txStamp, mergeKeys)) return false
         val consistent = readLocalConsistent(dao, scopeCollectionId)
         resolveLocalInternal(
             scopeCollectionId = scopeCollectionId,
@@ -145,6 +151,7 @@ internal class EpScoreCache(
             persistToSqlite = true,
             countHit = false,
         )
+        return true
     }
 
     /**

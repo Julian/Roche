@@ -155,7 +155,7 @@ fun SearchOverlay(
         Column(modifier = Modifier.fillMaxWidth().zIndex(1f)) {
             SearchIntegratedTopBar(
                 query = state.searchQuery,
-                totalEntryCount = state.allEntries.size,
+                totalEntryCount = state.totalLiveEntryCount ?: state.allEntries.size,
                 canEditQuery = isSearchActive,
                 focusRequester = focusRequester,
                 onAction = onAction,

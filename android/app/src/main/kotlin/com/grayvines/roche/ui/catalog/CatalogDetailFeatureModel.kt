@@ -2,7 +2,6 @@ package com.grayvines.roche.ui.catalog
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.runSuspendCatching
-import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.catalog.AlbumTrackItem
 import com.grayvines.roche.data.catalog.ArtistLibraryAlbum
 import com.grayvines.roche.data.catalog.CatalogEntryDetailResult
@@ -12,7 +11,6 @@ import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.DiscographyAlbumItem
-import com.grayvines.roche.data.catalog.GlobalTierIndex
 import com.grayvines.roche.data.catalog.extractAlbumTracks
 import com.grayvines.roche.data.catalog.extractArtistDiscography
 import com.grayvines.roche.data.catalog.extractMetadataGenres
@@ -22,18 +20,19 @@ import com.grayvines.roche.data.catalog.resolveWikipediaUrl
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.shell.ModalUiState
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class CatalogDetailParsedMetadata(
@@ -87,20 +86,12 @@ internal data class CatalogDetailModel(
     val addableManualLists: List<CatalogListSummary>,
 )
 
-private data class DetailInvalidationKey(
-    val revisionStamp: String,
-    val globalTiers: GlobalTierIndex,
-)
-
 private data class DetailStackTarget(
     val entryId: String? = null,
     val previousEntryId: String? = null,
 )
 
-internal class CatalogDetailFeatureModel(
-    private val scope: CoroutineScope,
-    private val catalog: CatalogStore,
-) {
+internal class CatalogDetailFeatureModel(private val catalog: CatalogStore) {
     private val _loadedState = MutableStateFlow(CatalogDetailLoadedState())
     val loadedState: StateFlow<CatalogDetailLoadedState> = _loadedState.asStateFlow()
 
@@ -111,30 +102,12 @@ internal class CatalogDetailFeatureModel(
     val contextMembershipState: StateFlow<CatalogEntryContextMembership?> =
         _contextMembershipState.asStateFlow()
 
-    fun startObserving(
-        snapshotFlow: Flow<RepositorySnapshot>,
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeDetailSheet(
+        catalogRevisionFlow: Flow<String>,
+        epWarmupRevisionFlow: Flow<Long>,
         detailStackFlow: Flow<List<String>>,
-        editingEntryIdFlow: Flow<String?>,
-        contextEntryIdFlow: Flow<String?> = emptyFlow(),
-    ) {
-        observeDetailSheet(snapshotFlow, detailStackFlow)
-        observeEditingEntry(snapshotFlow, editingEntryIdFlow)
-        observeContextMembership(snapshotFlow, contextEntryIdFlow)
-    }
-
-    private fun observeDetailSheet(
-        snapshotFlow: Flow<RepositorySnapshot>,
-        detailStackFlow: Flow<List<String>>,
-    ) {
-        val invalidationFlow =
-            snapshotFlow
-                .map { snap ->
-                    DetailInvalidationKey(
-                        revisionStamp = snap.catalogRevisionStamp,
-                        globalTiers = snap.catalog.globalTiers,
-                    )
-                }
-                .distinctUntilChanged()
+    ): Flow<CatalogDetailLoadedState> {
         val detailTargetFlow =
             detailStackFlow
                 .map { stack ->
@@ -144,26 +117,32 @@ internal class CatalogDetailFeatureModel(
                     )
                 }
                 .distinctUntilChanged()
-        scope.launch {
-            combine(invalidationFlow, detailTargetFlow) { inv, target -> inv to target }
-                .collectLatest { (inv, target) -> refreshDetailSheet(inv, target) }
-        }
+        return detailTargetFlow
+            .flatMapLatest { target ->
+                val entryId = target.entryId?.trim()?.takeIf { it.isNotEmpty() }
+                if (entryId == null) {
+                    _loadedState.value = CatalogDetailLoadedState()
+                    flowOf(CatalogDetailLoadedState())
+                } else {
+                    combine(catalogRevisionFlow, epWarmupRevisionFlow) { rev, ep -> rev to ep }
+                        .distinctUntilChanged()
+                        .conflate()
+                        .map {
+                            refreshDetailSheet(entryId, target.previousEntryId)
+                            _loadedState.value
+                        }
+                }
+            }
+            .flowOn(Dispatchers.Default)
     }
 
-    private suspend fun refreshDetailSheet(
-        inv: DetailInvalidationKey,
-        target: DetailStackTarget,
-    ) {
-        val entryId = target.entryId?.trim()?.takeIf { it.isNotEmpty() }
-        if (entryId == null) {
-            _loadedState.value = CatalogDetailLoadedState()
-            return
-        }
+    private suspend fun refreshDetailSheet(entryId: String, previousEntryId: String?) {
+        val tiers = catalog.loadGlobalTiersFast()
         val loaded = runSuspendCatching {
             catalog.loadEntryDetail(
                 entryId = entryId,
-                previousEntryId = target.previousEntryId,
-                globalTiers = inv.globalTiers,
+                previousEntryId = previousEntryId,
+                globalTiers = tiers,
             )
         }
             .getOrNull()
@@ -178,61 +157,60 @@ internal class CatalogDetailFeatureModel(
         }
     }
 
-    private fun observeEditingEntry(
-        snapshotFlow: Flow<RepositorySnapshot>,
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeEditingEntry(
+        catalogRevisionFlow: Flow<String>,
         editingEntryIdFlow: Flow<String?>,
-    ) {
-        val editIdFlow = editingEntryIdFlow.distinctUntilChanged()
-        scope.launch {
-            combine(
-                    snapshotFlow.map { it.catalogRevisionStamp }.distinctUntilChanged(),
-                    editIdFlow,
-                ) { rev, entryId ->
-                    rev to entryId
+    ): Flow<CatalogEntryItem?> =
+        editingEntryIdFlow
+            .map { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .distinctUntilChanged()
+            .flatMapLatest { entryId ->
+                if (entryId == null) {
+                    _editingEntryState.value = null
+                    flowOf(null)
+                } else {
+                    catalogRevisionFlow.conflate().map {
+                        val loaded = runSuspendCatching {
+                            catalog.loadCatalogEntry(entryId)
+                        }
+                            .getOrNull()
+                        _editingEntryState.value = loaded
+                        loaded
+                    }
                 }
-                .collectLatest { (_, rawId) -> refreshEditingEntry(rawId) }
-        }
-    }
+            }
+            .flowOn(Dispatchers.Default)
 
-    private suspend fun refreshEditingEntry(rawId: String?) {
-        val entryId = rawId?.trim()?.takeIf { it.isNotEmpty() }
-        if (entryId == null) {
-            _editingEntryState.value = null
-            return
-        }
-        val loaded = runSuspendCatching { catalog.loadCatalogEntry(entryId) }.getOrNull()
-        _editingEntryState.value = loaded
-    }
-
-    private fun observeContextMembership(
-        snapshotFlow: Flow<RepositorySnapshot>,
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeContextMembership(
+        catalogRevisionFlow: Flow<String>,
         contextEntryIdFlow: Flow<String?>,
-    ) {
-        val targetIdFlow = contextEntryIdFlow.distinctUntilChanged()
-        scope.launch {
-            combine(
-                    snapshotFlow.map { it.catalogRevisionStamp }.distinctUntilChanged(),
-                    targetIdFlow,
-                ) { rev, entryId ->
-                    rev to entryId
+    ): Flow<CatalogEntryContextMembership?> =
+        contextEntryIdFlow
+            .map { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .distinctUntilChanged()
+            .flatMapLatest { entryId ->
+                if (entryId == null) {
+                    _contextMembershipState.value = null
+                    flowOf(null)
+                } else {
+                    catalogRevisionFlow.conflate().map {
+                        val memberIds = runSuspendCatching {
+                            catalog.findMemberCollectionIds(entryId)
+                        }
+                            .getOrDefault(emptySet())
+                        val next =
+                            CatalogEntryContextMembership(
+                                entryId = entryId,
+                                collectionIds = memberIds,
+                            )
+                        _contextMembershipState.value = next
+                        next
+                    }
                 }
-                .collectLatest { (_, rawId) -> refreshContextMembership(rawId) }
-        }
-    }
-
-    private suspend fun refreshContextMembership(rawId: String?) {
-        val entryId = rawId?.trim()?.takeIf { it.isNotEmpty() }
-        if (entryId == null) {
-            _contextMembershipState.value = null
-            return
-        }
-        val memberIds = runSuspendCatching {
-            catalog.findMemberCollectionIds(entryId)
-        }
-            .getOrDefault(emptySet())
-        _contextMembershipState.value =
-            CatalogEntryContextMembership(entryId = entryId, collectionIds = memberIds)
-    }
+            }
+            .flowOn(Dispatchers.Default)
 }
 
 internal fun parseCatalogDetailMetadata(

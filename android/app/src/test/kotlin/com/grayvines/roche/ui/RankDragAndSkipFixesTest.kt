@@ -190,8 +190,8 @@ class RankDragAndSkipFixesTest {
                     )
                 )
             }
-            val uiJob = collectInBackground(viewModel.modalState)
-            viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 6 } }
+            val uiJob = collectInBackground(viewModel.listsState)
+            viewModel.listsState.first { it.catalog.lists.any { list -> list.entryCount >= 6 } }
 
             viewModel.dispatch(MainAction.StartRankingSession("movies", ids[0]))
             val session0 =
@@ -224,8 +224,8 @@ class RankDragAndSkipFixesTest {
         repeat(4) {
             env.repository.catalog.recordComparison(listOf(listOf(anchorAlbum), listOf(ids[5])))
         }
-        val uiJob = collectInBackground(viewModel.modalState)
-        viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 6 } }
+        val uiJob = collectInBackground(viewModel.listsState)
+        viewModel.listsState.first { it.catalog.lists.any { list -> list.entryCount >= 6 } }
 
         viewModel.dispatch(MainAction.StartRankingSession("movies", null))
         val initial = requireNotNull(viewModel.rankSessionState.first { it?.cluster?.size == 5 })
@@ -255,8 +255,8 @@ class RankDragAndSkipFixesTest {
     fun `skip after manual exclusion on 5-item list keeps item excluded and shows notice`() =
         runTest {
             seedMovies(5)
-            val uiJob = collectInBackground(viewModel.modalState)
-            viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 5 } }
+            val uiJob = collectInBackground(viewModel.listsState)
+            viewModel.listsState.first { it.catalog.lists.any { list -> list.entryCount >= 5 } }
 
             viewModel.dispatch(MainAction.StartRankingSession("movies", null))
             val started =
@@ -282,8 +282,8 @@ class RankDragAndSkipFixesTest {
     fun `skip after manual exclusion on 6-item list swaps in unseen item while keeping excluded out`() =
         runTest {
             seedMovies(6)
-            val uiJob = collectInBackground(viewModel.modalState)
-            viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 6 } }
+            val uiJob = collectInBackground(viewModel.listsState)
+            viewModel.listsState.first { it.catalog.lists.any { list -> list.entryCount >= 6 } }
 
             viewModel.dispatch(MainAction.StartRankingSession("movies", null))
             val started =
@@ -313,8 +313,8 @@ class RankDragAndSkipFixesTest {
     fun `skip on 2-item list shows generic notice and DismissRankInlineNotice clears it cleanly`() =
         runTest {
             seedMovies(2)
-            val uiJob = collectInBackground(viewModel.modalState)
-            viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 2 } }
+            val uiJob = collectInBackground(viewModel.listsState)
+            viewModel.listsState.first { it.catalog.lists.any { list -> list.entryCount >= 2 } }
 
             viewModel.dispatch(MainAction.StartRankingSession("movies", null))
             viewModel.rankSessionState.first { it?.cluster?.size == 2 }
@@ -339,8 +339,8 @@ class RankDragAndSkipFixesTest {
     @Test
     fun `skip deprioritizes already-judged pair on 4-item list at k2`() = runTest {
         seedMovies(4)
-        val uiJob = collectInBackground(viewModel.modalState)
-        viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 4 } }
+        val uiJob = collectInBackground(viewModel.listsState)
+        viewModel.listsState.first { it.catalog.lists.any { list -> list.entryCount >= 4 } }
 
         viewModel.dispatch(MainAction.StartRankingSession("movies", null))
         val started = requireNotNull(viewModel.rankSessionState.first { it?.cluster?.size == 4 })
@@ -367,8 +367,8 @@ class RankDragAndSkipFixesTest {
     fun `skip on list where all items are already shown sets inline notice inside sheet`() =
         runTest {
             seedMovies(4)
-            val uiJob = collectInBackground(viewModel.modalState)
-            viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 4 } }
+            val uiJob = collectInBackground(viewModel.listsState)
+            viewModel.listsState.first { it.catalog.lists.any { list -> list.entryCount >= 4 } }
 
             viewModel.dispatch(MainAction.StartRankingSession("movies", null))
             val initial = viewModel.rankSessionState.first { it?.cluster?.size == 4 }

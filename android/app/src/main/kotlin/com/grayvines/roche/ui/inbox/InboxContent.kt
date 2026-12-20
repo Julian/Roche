@@ -98,6 +98,7 @@ import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.components.shouldAutoLoadMore
 import com.grayvines.roche.ui.shell.InboxUiState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
@@ -238,6 +239,13 @@ internal fun InboxEntryListBody(
         onAutoBackfill = { feedId ->
             onAction(MainAction.BackfillYoutubeFeed(feedId = feedId, silent = true))
         },
+    )
+    InboxAutoLoadMoreEffect(
+        listState = listState,
+        loadedCount = entries.size,
+        hasMore = state.hasMore,
+        isLoadingMore = state.isLoadingMore,
+        onLoadMore = { onAction(MainAction.LoadMoreInbox) },
     )
     InboxEntryLazyList(
         state = state,
@@ -446,6 +454,34 @@ private fun YoutubeAutoBackfillEffect(
     }
 }
 
+@Composable
+private fun InboxAutoLoadMoreEffect(
+    listState: LazyListState,
+    loadedCount: Int,
+    hasMore: Boolean,
+    isLoadingMore: Boolean,
+    onLoadMore: () -> Unit,
+) {
+    val currentOnLoadMore by rememberUpdatedState(onLoadMore)
+    LaunchedEffect(listState, loadedCount, hasMore, isLoadingMore) {
+        if (hasMore && !isLoadingMore && loadedCount > 0) {
+            snapshotFlow {
+                val layout = listState.layoutInfo
+                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+                shouldAutoLoadMore(
+                    lastVisibleIndex = lastVisible,
+                    totalItemsCount = layout.totalItemsCount,
+                    hasMore = hasMore,
+                    isLoadingMore = isLoadingMore,
+                )
+            }
+                .distinctUntilChanged()
+                .first { it }
+            currentOnLoadMore()
+        }
+    }
+}
+
 private fun LazyListScope.youtubeBackfillFooterItem(
     selectedFeed: FeedItem?,
     selectedTag: String?,
@@ -502,11 +538,12 @@ private fun InboxEmptyOrLoadingPane(
         val lastFailed = cursor?.lastFailed == true
         InboxEmptyState(
             hasEntriesAtAll =
-                hasEntriesInCurrentInboxScope(
-                    allEntries = state.allEntries,
-                    selectedFeed = selectedFeed,
-                    selectedTag = selectedTag,
-                ),
+                state.hasAnyEntriesInScope
+                    ?: hasEntriesInCurrentInboxScope(
+                        allEntries = state.allEntries,
+                        selectedFeed = selectedFeed,
+                        selectedTag = selectedTag,
+                    ),
             canResetFilter =
                 state.activeFilter != InboxFilter.ALL ||
                     state.activeFormatFilter != InboxFormatFilter.ALL,

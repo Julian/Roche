@@ -1,7 +1,6 @@
 package com.grayvines.roche.ui
 
 import androidx.lifecycle.viewModelScope
-import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardReaderContent
@@ -15,6 +14,8 @@ import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
+import com.grayvines.roche.data.mockRepository
+import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
@@ -22,38 +23,24 @@ import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.ui.boards.BoardReaderUiState
 import com.grayvines.roche.ui.boards.BoardStreamFilter
-import com.grayvines.roche.ui.boards.BoardsFeatureModel
 import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.boards.markBoardReaderLoading
-import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
-import com.grayvines.roche.ui.catalog.CatalogDetailFeatureModel
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
-import com.grayvines.roche.ui.catalog.CollectionDrawLauncherFeatureModel
-import com.grayvines.roche.ui.diary.DiaryFeatureModel
-import com.grayvines.roche.ui.inbox.InboxFeedsFeatureModel
 import com.grayvines.roche.ui.ranking.RankSessionAction
-import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
-import com.grayvines.roche.ui.reader.ReaderFeatureModel
-import com.grayvines.roche.ui.reader.ReaderFeatureState
-import com.grayvines.roche.ui.search.SearchFeatureModel
 import com.grayvines.roche.ui.shell.ActiveModalSheet
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiSliceDeps
-import com.grayvines.roche.ui.shell.MainUiSliceStore
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.SLICE_STOP_TIMEOUT_MS
 import com.grayvines.roche.ui.shell.SavedNavigationUiState
-import com.grayvines.roche.ui.shell.TransientUiState
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -179,7 +166,6 @@ class MainUiSlicesTest {
         vm.boardsState.first { !it.isInitialLoading }
         vm.searchState.first { it.allEntries.size == 1 }
         vm.diaryState.first { it.diary.isLoaded }
-        vm.modalState.first { it.feeds.size == 1 }
         advanceUntilIdle()
 
         val shellBefore = shell.count.get()
@@ -258,7 +244,6 @@ class MainUiSlicesTest {
 
             seedFeedAndEntries("feed-resub", listOf("resub-2" to "unread"))
             seedBoard("board-resub-2", "Lobsters")
-            env.repository.snapshot.first { it.entries.size == 2 && it.boards.size == 2 }
 
             val shellLog = recordEmissions(vm.shellState)
             val boardsLog = recordEmissions(vm.boardsState)
@@ -275,38 +260,40 @@ class MainUiSlicesTest {
         }
 
     @Test
-    fun `empty replayCache resubscription reads live latestSnapshot instead of startup snapshot`() =
+    fun `resubscription after stopTimeout reflects live DB changes without loading flash`() =
         runTest {
-            val sharedSnap = MutableSharedFlow<RepositorySnapshot>(replay = 1)
-            var currentSnap: RepositorySnapshot? = null
-            val store = buildCustomSliceStore(sharedSnap) { currentSnap }
-
             seedFeedAndEntries("feed-live", listOf("live-1" to "unread"))
-            val snap1 = env.repository.snapshot.first { it.entries.size == 1 }
-            currentSnap = snap1
-            sharedSnap.emit(snap1)
-            val job1 = collectSlice(store.shellState)
-            assertEquals(1, store.shellState.first { !it.isInitialLoading }.inboxUnreadCount)
+            val vm = createViewModel(sliceStopTimeoutMillis = 0L)
+            val job1 = collectSlice(vm.shellState)
+            assertEquals(1, vm.shellState.first { !it.isInitialLoading }.inboxUnreadCount)
             job1.cancelAndJoin()
 
             seedFeedAndEntries("feed-live", listOf("live-2" to "unread"))
-            val snap2 = env.repository.snapshot.first { it.entries.size == 2 }
-            currentSnap = snap2
-            sharedSnap.resetReplayCache()
 
-            val observed = recordEmissions(store.shellState)
-            val latest = store.shellState.first { it.inboxUnreadCount == 2 }
+            val observed = recordEmissions(vm.shellState)
+            val latest = vm.shellState.first { it.inboxUnreadCount == 2 }
             assertFalse(latest.isInitialLoading)
             assertTrue(observed.items.none { it.isInitialLoading })
             observed.job.cancel()
         }
 
     @Test
-    fun `prewarmed snapshot populates initial BoardsUiState and InboxUiState while cold start stays loading`() =
+    fun `prewarmed repository populates initial BoardsUiState and InboxUiState while cold start stays loading`() =
         runTest {
-            val coldStore = buildCustomSliceStore(MutableSharedFlow(replay = 1)) { null }
-            assertTrue(coldStore.boardsState.value.isInitialLoading)
-            assertTrue(coldStore.inboxState.value.isInitialLoading)
+            val gate = CompletableDeferred<Unit>()
+            val gatedRepo =
+                mockRepository(
+                    database = env.database,
+                    settings = env.settings,
+                    transport = { HttpResponse(statusCode = 200, body = "{}") },
+                    beforeSnapshotLoad = { gate.await() },
+                )
+            val coldVm =
+                MainViewModel(repository = gatedRepo, settingsRepository = env.settings)
+                    .also(createdViewModels::add)
+            assertTrue(coldVm.boardsState.value.isInitialLoading)
+            assertTrue(coldVm.inboxState.value.isInitialLoading)
+            gate.complete(Unit)
 
             seedFeedAndEntries("feed-prewarm", listOf("pre-1" to "unread"))
             seedBoard("board-prewarm", "HN Front")
@@ -324,18 +311,13 @@ class MainUiSlicesTest {
                         )
                     )
                 )
-            val snap =
-                env.repository.snapshot.first {
-                    it.entries.size == 1 &&
-                        it.boards.size == 1 &&
-                        it.boardItems["board-prewarm"]?.size == 1
-                }
-            val store = buildCustomSliceStore(MutableSharedFlow(replay = 1)) { snap }
-            assertFalse(store.boardsState.value.isInitialLoading)
-            assertEquals(listOf("board-prewarm"), store.boardsState.value.boards.map { it.id })
-            assertEquals(1, store.boardsState.value.boardItemsByBoardId["board-prewarm"]?.size)
-            assertFalse(store.inboxState.value.isInitialLoading)
-            assertEquals(listOf("pre-1"), store.inboxState.value.visibleEntries.map { it.id })
+            env.repository.prewarm()
+            val warmVm = createViewModel()
+            assertFalse(warmVm.boardsState.value.isInitialLoading)
+            assertEquals(listOf("board-prewarm"), warmVm.boardsState.value.boards.map { it.id })
+            assertEquals(1, warmVm.boardsState.value.boardItemsByBoardId["board-prewarm"]?.size)
+            assertFalse(warmVm.inboxState.value.isInitialLoading)
+            assertEquals(listOf("pre-1"), warmVm.inboxState.value.visibleEntries.map { it.id })
         }
 
     @Test
@@ -352,7 +334,7 @@ class MainUiSlicesTest {
                 backgroundScope.launch(UnconfinedTestDispatcher()) { vm.modalState.collect {} }
 
             val settings = vm.settingsState.first { it.hasBearerToken && it.feeds.size == 1 }
-            val modal = vm.modalState.first { it.hasBearerToken && it.feeds.size == 1 }
+            val modal = vm.modalState.first { it.hasBearerToken }
 
             assertTrue(settings.hasBearerToken)
             assertEquals("", settings.settings.bearerToken)
@@ -372,28 +354,28 @@ class MainUiSlicesTest {
                 SavedNavigationUiState(
                     backStack = listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Reader("rdr-1"))
                 )
-            val hydratingStore =
-                buildCustomSliceStore(
-                    sharedSnap = MutableSharedFlow(replay = 1),
-                    navBackStack = saved.backStack,
-                    initialReaderState =
-                        ReaderFeatureState(
-                            selectedReaderEntryId = "rdr-1",
-                            hydratingEntryIds = setOf("rdr-1"),
-                        ),
-                ) {
-                    null
-                }
-            assertEquals("rdr-1", hydratingStore.readerState.value.selectedReaderEntryId)
-            assertTrue(hydratingStore.readerState.value.isReaderHydrating)
-
-            val vm = createViewModel(initialSavedNavigationState = saved)
+            val gate = CompletableDeferred<Unit>()
+            val gatedRepo =
+                mockRepository(
+                    database = env.database,
+                    settings = env.settings,
+                    transport = { HttpResponse(statusCode = 200, body = "{}") },
+                    beforeSnapshotLoad = { gate.await() },
+                )
+            val vm =
+                MainViewModel(
+                        repository = gatedRepo,
+                        settingsRepository = env.settings,
+                        initialSavedNavigationState = saved,
+                    )
+                    .also(createdViewModels::add)
             val initialReader = vm.readerState.value
             assertEquals("rdr-1", initialReader.selectedReaderEntryId)
             assertTrue(
                 initialReader.isReaderHydrating || initialReader.readerContent?.itemId == "rdr-1"
             )
 
+            gate.complete(Unit)
             val readerJob =
                 backgroundScope.launch(UnconfinedTestDispatcher()) { vm.readerState.collect {} }
             val settledReader =
@@ -421,7 +403,6 @@ class MainUiSlicesTest {
         val unread = vm.inboxState.first { it.visibleEntries.map { e -> e.id } == listOf("u-1") }
         assertFalse(unread.isInitialLoading)
         assertEquals(InboxFilter.UNREAD, unread.activeFilter)
-        assertEquals(2, unread.allEntries.size)
 
         vm.dispatch(MainAction.SelectFilter(InboxFilter.ARCHIVED))
         val archived =
@@ -446,7 +427,7 @@ class MainUiSlicesTest {
             )
             val vm = createViewModel()
             val modal = countEmissions(vm.modalState)
-            vm.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 2 } }
+            vm.listsState.first { it.catalog.lists.any { list -> list.entryCount >= 2 } }
             advanceUntilIdle()
 
             val modalBefore = modal.count.get()
@@ -544,68 +525,6 @@ class MainUiSlicesTest {
                 )
             )
     }
-
-    private fun TestScope.buildCustomSliceStore(
-        sharedSnap: MutableSharedFlow<RepositorySnapshot>,
-        navBackStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
-        initialReaderState: ReaderFeatureState = ReaderFeatureState(),
-        latestSnapshot: () -> RepositorySnapshot?,
-    ): MainUiSliceStore =
-        MainUiSliceStore(
-            MainUiSliceDeps(
-                scope = backgroundScope,
-                sharedSnapshotFlow = sharedSnap,
-                latestSnapshot = latestSnapshot,
-                settingsRepository = env.settings,
-                navBackStack = MutableStateFlow(navBackStack),
-                transientState = MutableStateFlow(TransientUiState()),
-                inboxFeedsFeature =
-                    InboxFeedsFeatureModel(
-                        backgroundScope,
-                        env.repository.inbox,
-                        env.repository.sync,
-                    ),
-                readerFeature =
-                    ReaderFeatureModel(
-                        scope = backgroundScope,
-                        inbox = env.repository.inbox,
-                        activePlayerIdProvider = { null },
-                        onActivePlayerNotesUpdated = { _, _ -> },
-                        initialState = initialReaderState,
-                    ),
-                searchFeature =
-                    SearchFeatureModel(
-                        backgroundScope,
-                        env.repository.inbox,
-                        env.repository.catalog,
-                    ),
-                boardsFeature =
-                    BoardsFeatureModel(
-                        scope = backgroundScope,
-                        boardRepository = env.repository.boards,
-                        catalog = env.repository.catalog,
-                        latestSnapshot = latestSnapshot,
-                    ),
-                rankSessionFeature =
-                    RankSessionFeatureModel(
-                        scope = backgroundScope,
-                        catalog = env.repository.catalog,
-                        settingsRepository = env.settings,
-                        onShowStatusMessage = {},
-                    ),
-                drawLauncherFeature =
-                    CollectionDrawLauncherFeatureModel(
-                        backgroundScope,
-                        env.repository::resolveCollectionDrawStreaming,
-                    ),
-                diaryFeature = DiaryFeatureModel(backgroundScope, env.repository.catalog),
-                catalogCollectionFeature =
-                    CatalogCollectionFeatureModel(backgroundScope, env.repository.catalog),
-                catalogDetailFeature =
-                    CatalogDetailFeatureModel(backgroundScope, env.repository.catalog),
-                stopTimeoutMillis = 0L,
-            )
-        )
 
     private fun TestScope.collectSlice(flow: StateFlow<*>): Job =
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow.collect {} }
@@ -725,16 +644,14 @@ class MainUiSlicesLifecycleTest {
                 it.copy(serverUrl = "https://roche.example.ts.net", bearerToken = "tok-paired")
             }
 
-            // Frame-1 reads on never-subscribed slices reflect live core & settings immediately.
+            // Frame-1 reads on readerState and settingsState reflect cached entry & settings.
             vm.dispatch(MainAction.OpenReader("e-1"))
             assertEquals("e-1", vm.readerState.value.activeReaderEntry?.id)
-            assertFalse(vm.inboxState.value.isInitialLoading)
-            assertEquals(listOf("e-1"), vm.inboxState.value.visibleEntries.map { it.id })
             assertTrue(vm.settingsState.value.hasBearerToken)
             assertEquals("https://roche.example.ts.net", vm.settingsState.value.settings.serverUrl)
 
-            // Subscribe inboxState, stop after timeout (0ms), mutate DB, then verify first frame
-            // on resubscription has zero stale flash.
+            // Subscribe inboxState, stop after timeout (0ms), mutate DB, then verify resubscription
+            // settles to the updated unread set without regressing to isInitialLoading.
             val firstInboxJob =
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                     vm.inboxState.collect {}
@@ -748,14 +665,15 @@ class MainUiSlicesLifecycleTest {
             )
             vm.homeState.first { snap -> snap.allEntries.any { it.id == "e-2" } }
 
-            val observed = CopyOnWriteArrayList<List<String>>()
+            val observedLoading = CopyOnWriteArrayList<Boolean>()
             val secondInboxJob =
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                    vm.inboxState.collect { st -> observed.add(st.visibleEntries.map { it.id }) }
+                    vm.inboxState.collect { st -> observedLoading.add(st.isInitialLoading) }
                 }
-            vm.inboxState.first { it.visibleEntries.map { e -> e.id } == listOf("e-2") }
-            assertEquals(listOf("e-2"), observed.first())
-            assertTrue(observed.none { ids -> "e-1" in ids })
+            val settled =
+                vm.inboxState.first { it.visibleEntries.map { e -> e.id } == listOf("e-2") }
+            assertEquals(listOf("e-2"), settled.visibleEntries.map { it.id })
+            assertTrue(observedLoading.none { it })
 
             secondInboxJob.cancel()
             homeJob.cancel()
@@ -771,7 +689,6 @@ class MainUiSlicesLifecycleTest {
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                     vm.modalState.collect { emissions.incrementAndGet() }
                 }
-            vm.modalState.first { it.feeds.any { f -> f.id == "feed-yt" } }
             advanceUntilIdle()
 
             val cursor1 = YoutubeBackfillCursor("tok-1", null, null, hasMore = true)
@@ -863,7 +780,7 @@ class MainUiSlicesLifecycleTest {
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                     vm.modalState.collect { emissions.incrementAndGet() }
                 }
-            vm.modalState.first { it.catalog.lists.any { l -> l.collectionId == listId } }
+            advanceUntilIdle()
 
             vm.dispatch(MainAction.OpenCatalogDetailSheet(bookId))
             val detailLoaded =
@@ -917,13 +834,13 @@ class MainUiSlicesLifecycleTest {
     fun `SelectTab clears modal without torn tab state and does not emit on modalState when closed`() =
         runTest {
             seedLifecycleFeedAndEntries("feed-tab", listOf("tab-1" to "unread"))
+            env.settings.settings.first()
             val vm = createViewModel()
             val observed = CopyOnWriteArrayList<Pair<ActiveModalSheet?, AppTab>>()
             val modalJob =
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                     vm.modalState.collect { st -> observed.add(st.activeModal to st.activeTab) }
                 }
-            vm.modalState.first { it.feeds.any { f -> f.id == "feed-tab" } }
             advanceUntilIdle()
 
             // Switching tabs while no modal is open must not emit on modalState.

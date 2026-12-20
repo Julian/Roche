@@ -64,6 +64,8 @@ internal constructor(
     private val snapshotCacheMutex = Mutex()
     internal val epScoreCache = EpScoreCache(writeLock = database.writeLock)
     private var cachedState: CachedCatalogState? = null
+    private val _epWarmupRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    internal val epWarmupRevision: kotlinx.coroutines.flow.StateFlow<Long> = _epWarmupRevision
 
     init {
         require(seeder.writeLock === database.writeLock) {
@@ -1549,12 +1551,60 @@ internal constructor(
         return resolved.snapshot
     }
 
+    internal fun peekCachedGlobalTiers(): GlobalTierIndex? = cachedState?.snapshot?.globalTiers
+
+    internal fun peekCachedLocalEp(scopeCollectionId: String): CachedEpScores? =
+        epScoreCache.peekCachedLocal(scopeCollectionId)
+
+    internal suspend fun prewarmEpInBackgroundIfNeeded(): Boolean {
+        ensureSystemSeeded()
+        val globalWarmed = epScoreCache.prewarmGlobalFromDao(dao)
+        val wantWarmed = epScoreCache.prewarmLocalFromDao(dao, WANT_TO_READ_COLLECTION_ID)
+        if (globalWarmed || wantWarmed) {
+            _epWarmupRevision.value = _epWarmupRevision.value + 1L
+            return true
+        }
+        return false
+    }
+
+    internal suspend fun loadGlobalTiersFast(): GlobalTierIndex {
+        val cached = cachedState?.snapshot?.globalTiers
+        val warmGlobal = if (cached == null) epScoreCache.peekCachedGlobal() else null
+        return when {
+            cached != null -> {
+                cached
+            }
+            warmGlobal == null || warmGlobal.scores.isEmpty() -> {
+                GlobalTierIndex()
+            }
+            else -> {
+                val globalComparedJson = encodeOptionalSqlJsonArray(warmGlobal.scores.keys.toList())
+                val engagedCountByKind = buildMap {
+                    for (row in dao.getEngagedEntryCountsByKind(globalComparedJson)) {
+                        val kind = EntryKind.fromWireValue(row.kind)
+                        put(kind, (this[kind] ?: 0) + row.count)
+                    }
+                }
+                val comparedByKind = loadComparedEntriesByKind(dao, warmGlobal.scores.keys)
+                computeGlobalTierIndex(
+                    consumedCountByKind = engagedCountByKind,
+                    comparedConsumedByKind = comparedByKind,
+                    globalScores = warmGlobal.scores,
+                    globalOrderings = warmGlobal.orderings,
+                )
+            }
+        }
+    }
+
     internal suspend fun prewarmGlobalEpIfNeededLocked() {
         val currentStamp = dao.getCatalogStamp()
         val existing = cachedState
         if (existing != null && existing.stamp == currentStamp) return
-        epScoreCache.prewarmGlobalFromDao(dao)
-        epScoreCache.prewarmLocalFromDao(dao, WANT_TO_READ_COLLECTION_ID)
+        val globalWarmed = epScoreCache.prewarmGlobalFromDao(dao)
+        val wantWarmed = epScoreCache.prewarmLocalFromDao(dao, WANT_TO_READ_COLLECTION_ID)
+        if (globalWarmed || wantWarmed) {
+            _epWarmupRevision.value = _epWarmupRevision.value + 1L
+        }
     }
 
     internal suspend fun getOrBuildCatalogSnapshot(): CatalogSnapshot {

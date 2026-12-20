@@ -17,7 +17,7 @@ class WorkspaceSnapshotStream
 internal constructor(
     private val catalog: CatalogStore,
     private val syncManager: SyncManager,
-    private val beforeSnapshotLoad: (suspend () -> Unit)? = null,
+    internal val beforeSnapshotLoad: (suspend () -> Unit)? = null,
 ) {
     private val dao = catalog.database.dao()
     private val entryCache = InboxEntryCache()
