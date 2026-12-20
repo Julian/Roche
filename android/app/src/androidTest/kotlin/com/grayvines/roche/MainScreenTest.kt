@@ -144,6 +144,7 @@ class MainScreenTest {
                             navBackStack = tabBaseBackStack(AppTab.FEEDS),
                             feedsState =
                                 FeedsUiState(
+                                    isInitialLoading = false,
                                     feeds = listOf(feed, archivedFeed),
                                     tags = listOf(tag),
                                 ),
@@ -344,7 +345,7 @@ class MainScreenTest {
         val searchFlow = MutableStateFlow(SearchUiState(allEntries = listOf(sample)))
         val slices =
             MainScreenSlices.fromStatic(
-                    homeState = HomeUiState(allEntries = listOf(sample)),
+                    homeState = HomeUiState(isInitialLoading = false, allEntries = listOf(sample)),
                     inboxState =
                         InboxUiState(
                             isInitialLoading = false,
@@ -443,6 +444,7 @@ class MainScreenTest {
                         MainScreenSlices.fromStatic(
                             homeState =
                                 HomeUiState(
+                                    isInitialLoading = false,
                                     catalog =
                                         CatalogSnapshot(
                                             generators =
@@ -458,7 +460,7 @@ class MainScreenTest {
                                                         totalCount = 50,
                                                     )
                                                 )
-                                        )
+                                        ),
                                 )
                         ),
                     onAction = { actions.add(it) },
@@ -554,6 +556,7 @@ class MainScreenTest {
                             MainScreenSlices.fromStatic(
                                 homeState =
                                     HomeUiState(
+                                        isInitialLoading = false,
                                         allEntries = entries,
                                         catalog =
                                             CatalogSnapshot(
@@ -694,7 +697,11 @@ class MainScreenTest {
                     slices =
                         MainScreenSlices.fromStatic(
                             navBackStack = tabBaseBackStack(AppTab.FEEDS),
-                            feedsState = FeedsUiState(feeds = listOf(archivedFeed)),
+                            feedsState =
+                                FeedsUiState(
+                                    isInitialLoading = false,
+                                    feeds = listOf(archivedFeed),
+                                ),
                         ),
                     onAction = {},
                     onShareEntry = {},
@@ -878,6 +885,7 @@ class MainScreenTest {
                             navBackStack = tabBaseBackStack(AppTab.QUEUE),
                             queueState =
                                 QueueUiState(
+                                    isInitialLoading = false,
                                     entryById = mapOf(inProgressArticle.id to inProgressArticle),
                                     selectedWantCollectionId = WANT_TO_READ_COLLECTION_ID,
                                     catalog =
@@ -963,6 +971,7 @@ class MainScreenTest {
                         MainScreenSlices.fromStatic(
                             homeState =
                                 HomeUiState(
+                                    isInitialLoading = false,
                                     allEntries = listOf(inProgressArticle),
                                     catalog =
                                         CatalogSnapshot(

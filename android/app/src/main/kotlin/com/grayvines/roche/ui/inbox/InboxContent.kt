@@ -89,6 +89,7 @@ import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
+import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
@@ -483,19 +484,8 @@ private fun InboxEmptyOrLoadingPane(
     selectedTag: String?,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     if (state.isInitialLoading) {
-        Box(
-            modifier = Modifier.fillMaxSize().padding(32.dp).testTag("inbox_loading_state"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "Loading inbox…",
-                color = colors.textMuted,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Normal,
-            )
-        }
+        RocheTabLoadingState(label = "Loading inbox…", testTag = "inbox_loading_state")
     } else {
         val youtubeFeed = selectedFeed?.takeIf {
             canBackfillYoutubeScope(

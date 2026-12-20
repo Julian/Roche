@@ -63,6 +63,7 @@ class CatalogEntryContextSheetTest {
                             navBackStack = tabBaseBackStack(AppTab.LISTS),
                             listsState =
                                 ListsUiState(
+                                    isInitialLoading = false,
                                     selectedCatalogCollectionId = listA.collectionId,
                                     catalog = CatalogSnapshot(lists = listOf(listA, listB)),
                                     activeCollection =
@@ -124,6 +125,7 @@ class CatalogEntryContextSheetTest {
                             navBackStack = tabBaseBackStack(AppTab.STARRED),
                             starredState =
                                 StarredUiState(
+                                    isInitialLoading = false,
                                     catalog =
                                         CatalogSnapshot(
                                             starredEntryIds = setOf(entry1.id, entry2.id)
@@ -248,6 +250,7 @@ class CatalogEntryContextSheetTest {
                             navBackStack = tabBaseBackStack(AppTab.LISTS),
                             listsState =
                                 ListsUiState(
+                                    isInitialLoading = false,
                                     selectedCatalogCollectionId = listA.collectionId,
                                     catalog =
                                         CatalogSnapshot(

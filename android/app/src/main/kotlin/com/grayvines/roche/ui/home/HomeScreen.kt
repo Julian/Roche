@@ -50,6 +50,7 @@ import com.grayvines.roche.ui.components.BottomTabIcon
 import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
 import com.grayvines.roche.ui.components.EntrySourceMetadataRow
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheCardLoadingState
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSectionHeader
@@ -317,7 +318,12 @@ internal fun HomeInboxWidget(
                 filteredNew.ifEmpty { filteredRecent }.take(maxItems)
             }
         }
-    val headerBadge = resolveHomeInboxHeaderBadge(newCount, previewEntries.isNotEmpty())
+    val headerBadge =
+        if (state.isInitialLoading && previewEntries.isEmpty()) {
+            null
+        } else {
+            resolveHomeInboxHeaderBadge(newCount, previewEntries.isNotEmpty())
+        }
     val openInbox = { onAction(MainAction.SelectTab(AppTab.INBOX)) }
 
     Column(
@@ -332,27 +338,53 @@ internal fun HomeInboxWidget(
             onActionClick = openInbox,
         )
         RocheSurfaceCard {
-            val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
-            when {
-                allNewInContinue ->
-                    HomeActionNoteCardBody(
-                        message = "All unread items are currently in Continue above.",
-                        actionLabel = "Open Inbox",
-                        onActionClick = openInbox,
-                    )
-                previewEntries.isEmpty() ->
-                    HomeInboxEmptyBody(onOpenInbox = openInbox, onAction = onAction)
-                else ->
-                    HomeInboxPreviewList(
-                        previewEntries = previewEntries,
-                        activeAudioEntryId = activeAudioEntryId,
-                        onOpenEntry = { entry ->
-                            openHomeInboxEntry(entry, onAction, onOpenExternalUrl, onOpenVideo)
-                        },
-                        onLongPressEntry = { onAction(MainAction.OpenContextSheet(it)) },
-                    )
-            }
+            HomeInboxCardContent(
+                isInitialLoading = state.isInitialLoading,
+                allNewInContinue = allNewInContinue,
+                previewEntries = previewEntries,
+                activeAudioEntryId = activeAudioEntryId,
+                onOpenInbox = openInbox,
+                onAction = onAction,
+                onOpenExternalUrl = onOpenExternalUrl,
+            )
         }
+    }
+}
+
+@Composable
+private fun HomeInboxCardContent(
+    isInitialLoading: Boolean,
+    allNewInContinue: Boolean,
+    previewEntries: List<InboxEntry>,
+    activeAudioEntryId: String?,
+    onOpenInbox: () -> Unit,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
+    when {
+        isInitialLoading && previewEntries.isEmpty() ->
+            RocheCardLoadingState(
+                label = "Loading inbox…",
+                testTag = "home_inbox_loading_state",
+            )
+        allNewInContinue ->
+            HomeActionNoteCardBody(
+                message = "All unread items are currently in Continue above.",
+                actionLabel = "Open Inbox",
+                onActionClick = onOpenInbox,
+            )
+        previewEntries.isEmpty() ->
+            HomeInboxEmptyBody(onOpenInbox = onOpenInbox, onAction = onAction)
+        else ->
+            HomeInboxPreviewList(
+                previewEntries = previewEntries,
+                activeAudioEntryId = activeAudioEntryId,
+                onOpenEntry = { entry ->
+                    openHomeInboxEntry(entry, onAction, onOpenExternalUrl, onOpenVideo)
+                },
+                onLongPressEntry = { onAction(MainAction.OpenContextSheet(it)) },
+            )
     }
 }
 
@@ -611,47 +643,29 @@ private fun HomeWantQueueCardBody(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val horizontalPadding = if (isCompactColumn) 10.dp else 12.dp
-    if (previewItems.isEmpty() && otherWantCount == 0) {
-        if (totalCount > 0) {
-            HomeActionNoteCardBody(
-                message = "All saved items are currently in Continue above.",
-                actionLabel = "Open Queue",
-                onActionClick = { onAction(MainAction.SelectTab(AppTab.QUEUE)) },
-                stackVertically = isCompactColumn,
+    val hasNoVisibleItems = previewItems.isEmpty() && otherWantCount == 0
+    when {
+        hasNoVisibleItems && state.isInitialLoading ->
+            RocheCardLoadingState(
+                label = "Loading queue…",
+                testTag = "home_queue_loading_state",
             )
-        } else {
-            HomeActionNoteCardBody(
-                message =
-                    "Save URLs or add works to your synced Queue to read, watch, or listen next.",
-                actionLabel = "+ Save URL",
-                onActionClick = { onAction(MainAction.OpenAddSheet()) },
-                stackVertically = isCompactColumn,
-                actionTestTag = "home_queue_save_url_btn",
+        hasNoVisibleItems ->
+            HomeWantQueueEmptyCardBody(
+                totalCount = totalCount,
+                isCompactColumn = isCompactColumn,
+                onAction = onAction,
             )
-        }
-    } else {
-        HomeWantQueuePreviewList(
-            items = previewItems,
-            isCompactColumn = isCompactColumn,
-            state = state,
-            onAction = onAction,
-            onOpenExternalUrl = onOpenExternalUrl,
-        )
-        if (otherWantCount > 0) {
-            val summaryLabel =
-                if (isCompactColumn) {
-                    "+${formatIntegerCount(otherWantCount)} more"
-                } else {
-                    "+${formatIntegerCount(otherWantCount)} in other Want queues"
-                }
-            HomeQueueFooterRow(
-                label = summaryLabel,
-                showTopDivider = previewItems.isNotEmpty(),
+        else ->
+            HomeWantQueuePopulatedBody(
+                previewItems = previewItems,
+                otherWantCount = otherWantCount,
+                isCompactColumn = isCompactColumn,
                 horizontalPadding = horizontalPadding,
-                testTag = "home_other_want_queues_row",
-                onClick = { onAction(MainAction.SelectTab(AppTab.QUEUE)) },
+                state = state,
+                onAction = onAction,
+                onOpenExternalUrl = onOpenExternalUrl,
             )
-        }
     }
     if (isCompactColumn) {
         HomeQueueFooterRow(
@@ -660,6 +674,64 @@ private fun HomeWantQueueCardBody(
             horizontalPadding = horizontalPadding,
             testTag = "home_open_offline_btn",
             onClick = { onAction(MainAction.SelectTab(AppTab.OFFLINE)) },
+        )
+    }
+}
+
+@Composable
+private fun HomeWantQueueEmptyCardBody(
+    totalCount: Int,
+    isCompactColumn: Boolean,
+    onAction: (MainAction) -> Unit,
+) {
+    if (totalCount > 0) {
+        HomeActionNoteCardBody(
+            message = "All saved items are currently in Continue above.",
+            actionLabel = "Open Queue",
+            onActionClick = { onAction(MainAction.SelectTab(AppTab.QUEUE)) },
+            stackVertically = isCompactColumn,
+        )
+    } else {
+        HomeActionNoteCardBody(
+            message = "Save URLs or add works to your synced Queue to read, watch, or listen next.",
+            actionLabel = "+ Save URL",
+            onActionClick = { onAction(MainAction.OpenAddSheet()) },
+            stackVertically = isCompactColumn,
+            actionTestTag = "home_queue_save_url_btn",
+        )
+    }
+}
+
+@Composable
+private fun HomeWantQueuePopulatedBody(
+    previewItems: List<RankedCatalogEntry>,
+    otherWantCount: Int,
+    isCompactColumn: Boolean,
+    horizontalPadding: Dp,
+    state: HomeUiState,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    HomeWantQueuePreviewList(
+        items = previewItems,
+        isCompactColumn = isCompactColumn,
+        state = state,
+        onAction = onAction,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+    if (otherWantCount > 0) {
+        val summaryLabel =
+            if (isCompactColumn) {
+                "+${formatIntegerCount(otherWantCount)} more"
+            } else {
+                "+${formatIntegerCount(otherWantCount)} in other Want queues"
+            }
+        HomeQueueFooterRow(
+            label = summaryLabel,
+            showTopDivider = previewItems.isNotEmpty(),
+            horizontalPadding = horizontalPadding,
+            testTag = "home_other_want_queues_row",
+            onClick = { onAction(MainAction.SelectTab(AppTab.QUEUE)) },
         )
     }
 }
