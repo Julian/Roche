@@ -190,6 +190,13 @@
     }
   }
 
+  function parseOptionalIntParam(raw: string): number | undefined {
+    const trimmed = raw.trim();
+    if (!/^-?\d+$/.test(trimmed)) return undefined;
+    const parsed = Number.parseInt(trimmed, 10);
+    return Number.isSafeInteger(parsed) ? parsed : undefined;
+  }
+
   async function loadSession(): Promise<void> {
     const transition = pendingTransition;
     pendingTransition = null;
@@ -202,15 +209,15 @@
             focus: focusParam || undefined,
             round: roundParam || undefined,
             skip: skipParam || undefined,
-            max_rounds: maxRoundsParam || undefined,
+            max_rounds: parseOptionalIntParam(maxRoundsParam),
             done: doneParam ? true : undefined,
-            random: randomParam || undefined,
+            random: parseOptionalIntParam(randomParam),
             covered: coveredParam || undefined,
             excluded: excludedParam || undefined,
             add_covered: transition?.addCovered,
             round_excluded: transition?.roundExcluded,
             active_ids: transition?.activeIds,
-            k: kParam || undefined,
+            k: parseOptionalIntParam(kParam),
           },
           signal,
         ),

@@ -1,8 +1,9 @@
 // Pure tie-bucket k-way ranking state model.
 // Separated cleanly from Svelte components so every ranking invariant is unit-tested in Vitest.
 
-export const MIN_K = 2;
-export const MAX_K_DEFAULT = 5;
+import { MAX_K_DEFAULT, MIN_K } from '../api/types';
+
+export { MAX_K_DEFAULT, MIN_K };
 
 export type ExclusionReason = 'manual' | 'size';
 

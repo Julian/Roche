@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints, type InboxQueryParams } from '../lib/api/endpoints';
-  import type { Feed, HomePayload, Item, Tag } from '../lib/api/types';
+  import type { ContentType, Feed, HomePayload, Item, Tag } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
@@ -298,14 +298,19 @@
             ? 'dismissed'
             : 'all';
 
-    let contentType: string | undefined;
+    let contentType: ContentType | undefined;
     let hasAudio: boolean | undefined;
     let podcastOnly: boolean | undefined;
     if (kindParam === 'podcast') {
       podcastOnly = true;
     } else if (kindParam === 'audio') {
       hasAudio = true;
-    } else if (kindParam) {
+    } else if (
+      kindParam === 'article' ||
+      kindParam === 'video' ||
+      kindParam === 'paper' ||
+      kindParam === 'pdf'
+    ) {
       contentType = kindParam;
     }
 
