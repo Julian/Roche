@@ -65,6 +65,12 @@ internal constructor(
     internal val epScoreCache = EpScoreCache(writeLock = database.writeLock)
     private var cachedState: CachedCatalogState? = null
 
+    init {
+        require(seeder.writeLock === database.writeLock) {
+            "CatalogSeeder must share database.writeLock"
+        }
+    }
+
     internal val epCacheStats: EpScoreCacheStats
         get() = epScoreCache.stats
 
@@ -82,7 +88,20 @@ internal constructor(
 
     constructor(
         database: RocheDatabase,
-        dao: RocheDao = database.dao(),
+        random: Random = Random.Default,
+        mutationNotifier: LocalMutationNotifier = LocalMutationNotifier.NO_OP,
+        localPeerIdProvider: suspend () -> String = { DEFAULT_LOCAL_HLC_NODE },
+    ) : this(
+        database = database,
+        dao = database.dao(),
+        random = random,
+        mutationNotifier = mutationNotifier,
+        localPeerIdProvider = localPeerIdProvider,
+    )
+
+    internal constructor(
+        database: RocheDatabase,
+        dao: RocheDao,
         random: Random = Random.Default,
         mutationNotifier: LocalMutationNotifier = LocalMutationNotifier.NO_OP,
         localPeerIdProvider: suspend () -> String = { DEFAULT_LOCAL_HLC_NODE },
