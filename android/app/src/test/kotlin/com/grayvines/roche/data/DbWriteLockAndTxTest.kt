@@ -1,7 +1,6 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDatabase
@@ -21,6 +20,7 @@ import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -114,22 +114,14 @@ class DbWriteLockAndTxTest {
         }
 
     @Test
-    fun `repository coordinator and peer sync reject mismatched CatalogStore writeLock`() =
-        runTest {
-            val env = TestRocheEnv(tempDir, "lock_mismatch.preferences_pb")
-            try {
-                val mismatchedCatalog =
-                    CatalogStore(dao = env.database.dao(), writeLock = DbWriteLock())
+    fun `coordinator and peer sync reject mismatched CatalogStore writeLock`() = runTest {
+        val env = TestRocheEnv(tempDir, "lock_mismatch.preferences_pb")
+        try {
+            assertSame(env.database.writeLock, env.repository.catalog.writeLock)
+            ManagedTestDatabase().use { other ->
+                val mismatchedCatalog = CatalogStore(other.database)
                 val api = tailnetServerApi { HttpResponse(200, "{}") }
 
-                assertThrows(IllegalArgumentException::class.java) {
-                    RocheRepository.create(
-                        database = env.database,
-                        serverApi = api,
-                        settings = env.settings,
-                        catalogStore = mismatchedCatalog,
-                    )
-                }
                 assertThrows(IllegalArgumentException::class.java) {
                     PeerSyncCoordinator(
                         dao = env.database.dao(),
@@ -154,10 +146,11 @@ class DbWriteLockAndTxTest {
                     IllegalArgumentException::class.java,
                     syncError.exceptionOrNull()?.javaClass,
                 )
-            } finally {
-                env.close()
             }
+        } finally {
+            env.close()
         }
+    }
 }
 
 private fun testEntry(id: String, title: String, hlc: String): EntryEntity =

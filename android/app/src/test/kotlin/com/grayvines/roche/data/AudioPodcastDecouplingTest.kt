@@ -381,7 +381,7 @@ class AudioPodcastDecouplingTest {
                     )
                 )
 
-                val store = CatalogStore(dao = dao, writeLock = managed.database.writeLock)
+                val store = CatalogStore(managed.database)
                 store.ensureSystemSeeded()
 
                 // RSS audio item decoupled to article/article, audioUrl + duration preserved, HLC

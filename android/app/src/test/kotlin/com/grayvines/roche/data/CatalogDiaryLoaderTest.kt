@@ -62,8 +62,7 @@ class CatalogDiaryLoaderTest {
         assertEquals("log-2", narrowResult.entries.single().id)
         assertEquals(listOf("2026", "2025"), narrowResult.availableYears)
 
-        val storeResult =
-            CatalogStore(dao = database.dao(), writeLock = database.writeLock).loadDiaryPage()
+        val storeResult = CatalogStore(database).loadDiaryPage()
         assertEquals(2, storeResult.totalFilteredCount)
         assertEquals(listOf("log-2", "log-1"), storeResult.entries.map { it.id })
     }

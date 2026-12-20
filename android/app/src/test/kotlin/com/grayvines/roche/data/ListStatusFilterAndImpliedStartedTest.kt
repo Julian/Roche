@@ -49,7 +49,7 @@ class ListStatusFilterAndImpliedStartedTest {
     fun `albums list defaults to engaged, implies started from tracks, and supports all filter`() =
         runTest {
             val db = openDb()
-            val catalog = CatalogStore(dao = db.dao(), writeLock = db.writeLock)
+            val catalog = CatalogStore(db)
             catalog.ensureSystemSeeded()
             seedAlbumFixture(db)
 
@@ -84,7 +84,7 @@ class ListStatusFilterAndImpliedStartedTest {
     @Test
     fun `unstarted album appears in detail appearances and can be focus ranked`() = runTest {
         val db = openDb()
-        val catalog = CatalogStore(dao = db.dao(), writeLock = db.writeLock)
+        val catalog = CatalogStore(db)
         catalog.ensureSystemSeeded()
         seedAlbumFixture(db)
 

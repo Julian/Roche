@@ -414,7 +414,7 @@ class RocheCatalogAndSyncTest {
             val managedPeerDb = ManagedTestDatabase()
             val peerDb = managedPeerDb.database
             try {
-                val peerCatalog = CatalogStore(dao = peerDb.dao(), writeLock = peerDb.writeLock)
+                val peerCatalog = CatalogStore(peerDb)
                 val serverHlc = "001780000001000-0000-server-1"
                 val simulatedServerResponse =
                     PeerSyncResponseDto(

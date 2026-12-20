@@ -96,7 +96,7 @@ class UnifiedSnapshotLoaderTest {
         runTest {
             env.seedDefaultData()
             val failingDao = FailOnceOnBoardsDao(env.database.dao())
-            val isolatedCatalog = CatalogStore(dao = failingDao, writeLock = env.database.writeLock)
+            val isolatedCatalog = CatalogStore(database = env.database, dao = failingDao)
             val loader =
                 UnifiedSnapshotLoader(
                     dao = failingDao,

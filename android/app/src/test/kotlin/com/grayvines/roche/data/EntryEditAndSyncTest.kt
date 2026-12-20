@@ -45,7 +45,7 @@ class EntryEditAndSyncTest {
             val env = TestRocheEnv(tempDir, "entry_edit_store.preferences_pb")
             try {
                 val dao = env.database.dao()
-                val store = CatalogStore(dao = dao, writeLock = env.database.writeLock)
+                val store = CatalogStore(env.database)
                 store.ensureSystemSeeded()
 
                 val paperUrl = "https://web.maths.unsw.edu.au/~davidharvey/research/subnlogn.pdf"
@@ -146,7 +146,7 @@ class EntryEditAndSyncTest {
             val env = TestRocheEnv(tempDir, "entry_edit_sync.preferences_pb")
             try {
                 val dao = env.database.dao()
-                val store = CatalogStore(dao = dao, writeLock = env.database.writeLock)
+                val store = CatalogStore(env.database)
                 store.ensureSystemSeeded()
 
                 val paperUrl = "https://web.maths.unsw.edu.au/~davidharvey/research/subnlogn.pdf"
@@ -357,7 +357,7 @@ class EntryEditAndSyncTest {
             val env = TestRocheEnv(tempDir, "edit_edge_cases.preferences_pb")
             try {
                 val dao = env.database.dao()
-                val store = CatalogStore(dao = dao, writeLock = env.database.writeLock)
+                val store = CatalogStore(env.database)
                 store.ensureSystemSeeded()
 
                 val paperId =

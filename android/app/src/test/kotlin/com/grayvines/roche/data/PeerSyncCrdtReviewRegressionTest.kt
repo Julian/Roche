@@ -46,7 +46,7 @@ class PeerSyncCrdtReviewRegressionTest {
         runTest {
             ManagedTestDatabase().use { managed ->
                 val dao = managed.database.dao()
-                val catalog = CatalogStore(dao = dao, writeLock = managed.database.writeLock)
+                val catalog = CatalogStore(managed.database)
                 catalog.ensureSystemSeeded()
                 val f1Url = "https://feed-f1.example.com/rss.xml"
                 val f2Url = "https://feed-f2.example.com/rss.xml"

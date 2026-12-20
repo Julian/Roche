@@ -204,7 +204,7 @@ class PodcastClassificationAndRepairTest {
                 val dao = managed.database.dao()
                 seedCorruptedPodcastFixtures(dao)
 
-                val store = CatalogStore(dao = dao, writeLock = managed.database.writeLock)
+                val store = CatalogStore(managed.database)
                 store.ensureSystemSeeded()
 
                 assertEquals("rss", dao.getFeedSourceById("f-blog")?.sourceType)
@@ -337,7 +337,7 @@ class PodcastClassificationAndRepairTest {
                     )
                 )
 
-                val store = CatalogStore(dao = dao, writeLock = managed.database.writeLock)
+                val store = CatalogStore(managed.database)
                 store.ensureSystemSeeded()
 
                 // HLC monotonicity strictly ahead of futureHlc despite missing FLAG_LOCAL_HLC

@@ -51,7 +51,6 @@ import kotlinx.coroutines.withContext
 
 class InboxRepository
 internal constructor(
-    private val database: RocheDatabase,
     private val catalog: CatalogStore,
     private val offlineCacheManager: OfflineCacheManager,
     private val localPeerIdProvider: suspend () -> String,
@@ -59,15 +58,10 @@ internal constructor(
     private val latestSnapshotProvider: () -> RepositorySnapshot?,
     private val cacheDir: File? = null,
 ) {
+    private val database: RocheDatabase = catalog.database
     private val dao = database.dao()
 
     val inFlightOfflineEntryIds: StateFlow<Set<String>> = offlineCacheManager.inFlightEntryIds
-
-    init {
-        require(catalog.writeLock === database.writeLock) {
-            "CatalogStore must share database.writeLock"
-        }
-    }
 
     internal suspend fun loadInboxEntry(entryId: String): InboxEntry? {
         val cleanId = entryId.trim()

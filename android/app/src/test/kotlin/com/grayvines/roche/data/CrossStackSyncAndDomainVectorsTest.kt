@@ -412,12 +412,7 @@ internal suspend fun runPeerSyncScenario(
     scenario: PeerSyncScenarioVector,
 ) {
     val dao = database.dao()
-    val catalog =
-        CatalogStore(
-            dao = dao,
-            writeLock = database.writeLock,
-            localPeerIdProvider = { "local-peer" },
-        )
+    val catalog = CatalogStore(database = database, localPeerIdProvider = { "local-peer" })
     catalog.ensureSystemSeeded()
     seedInitialSyncStateInDao(dao, scenario.initial, scenario.incoming.syncTimestamp)
 

@@ -175,7 +175,7 @@ class DataSyncRemediationTest {
     fun `PeerSyncCoordinator halves payload on HTTP 413 and preserves dropped child edges`() =
         runTest {
             val dao = database.dao()
-            val catalog = CatalogStore(dao = dao, writeLock = database.writeLock)
+            val catalog = CatalogStore(database)
             catalog.ensureSystemSeeded()
             val listId = catalog.createCustomList("413 Test List")
             val nowIso = "2026-11-18T12:00:00Z"
@@ -323,11 +323,7 @@ class DataSyncRemediationTest {
 
             // CatalogStore threads localPeerIdProvider into HLCs
             val catalog =
-                CatalogStore(
-                    dao = dao,
-                    writeLock = database.writeLock,
-                    localPeerIdProvider = { "android-device-99" },
-                )
+                CatalogStore(database = database, localPeerIdProvider = { "android-device-99" })
             val listId = catalog.createCustomList("My Custom List")
             val entry = dao.getEntryById(listId)!!
             assertTrue(
@@ -341,11 +337,7 @@ class DataSyncRemediationTest {
         runTest {
             val dao = database.dao()
             val catalog =
-                CatalogStore(
-                    dao = dao,
-                    writeLock = database.writeLock,
-                    localPeerIdProvider = { "android-peer-1" },
-                )
+                CatalogStore(database = database, localPeerIdProvider = { "android-peer-1" })
             catalog.ensureSystemSeeded()
             val nowIso = "2026-11-18T12:00:00Z"
 
@@ -479,8 +471,7 @@ class DataSyncRemediationTest {
     @Test
     fun `paginated sync defers generator auto-advance until final page`() = runTest {
         val dao = database.dao()
-        val catalog =
-            CatalogStore(dao, database.writeLock, localPeerIdProvider = { "android-peer-1" })
+        val catalog = CatalogStore(database = database, localPeerIdProvider = { "android-peer-1" })
         catalog.ensureSystemSeeded()
         val nowIso = "2026-11-18T19:46:10Z"
         val initialHlc = HlcTimestamp.create(1_795_031_000_000L, 0, "server").encode()
@@ -547,12 +538,7 @@ class DataSyncRemediationTest {
     @Test
     fun `stale differing remote generator marks newer local generator dirty`() = runTest {
         val dao = database.dao()
-        val catalog =
-            CatalogStore(
-                dao = dao,
-                writeLock = database.writeLock,
-                localPeerIdProvider = { "android-peer-1" },
-            )
+        val catalog = CatalogStore(database = database, localPeerIdProvider = { "android-peer-1" })
         catalog.ensureSystemSeeded()
         val nowIso = "2026-11-18T19:46:10Z"
         val newerLocalHlc = HlcTimestamp.create(1_795_031_100_001L, 0, "android-peer-1").encode()
@@ -594,11 +580,7 @@ class DataSyncRemediationTest {
         runTest {
             val dao = database.dao()
             val catalog =
-                CatalogStore(
-                    dao = dao,
-                    writeLock = database.writeLock,
-                    localPeerIdProvider = { "android-peer-1" },
-                )
+                CatalogStore(database = database, localPeerIdProvider = { "android-peer-1" })
             catalog.ensureSystemSeeded()
             val nowIso = "2026-11-21T10:00:07.479Z"
             val initialHlc = HlcTimestamp.create(1_795_100_023_564L, 0, "android-peer-1").encode()
@@ -717,7 +699,7 @@ class DataSyncRemediationTest {
     fun `incoming comparison tombstone deletes local comparison and blocks stale resurrection`() =
         runTest {
             val dao = database.dao()
-            val catalog = CatalogStore(dao = dao, writeLock = database.writeLock)
+            val catalog = CatalogStore(database)
             val nowIso = "2026-11-20T12:00:00Z"
             val olderHlc = HlcTimestamp.create(1_700_000_000_000L, 0, "server").encode()
             val newerTombHlc = HlcTimestamp.create(1_800_000_000_000L, 0, "server").encode()
@@ -976,6 +958,6 @@ private suspend fun reconcileGeneratorSync(
                     ),
             ),
         localPeerId = "android-peer-1",
-        catalogStore = CatalogStore(dao = dao, writeLock = database.writeLock),
+        catalogStore = CatalogStore(database),
     )
 }

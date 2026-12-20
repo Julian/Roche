@@ -39,7 +39,7 @@ class BandedRankingEngineTest {
     @Test
     fun `large dynamic kind collection paginates tiers with ordinal ranks and settles across bands`() =
         runTest {
-            val catalog = CatalogStore(dao = database.dao(), writeLock = database.writeLock)
+            val catalog = CatalogStore(database)
             catalog.ensureSystemSeeded()
             seedLargeConsumedBooks(count = 512)
             // book-001 > book-002 (mean 0.0 => bandZeroCompared) > book-003 (below zero)
@@ -69,7 +69,7 @@ class BandedRankingEngineTest {
     @Test
     fun `large dynamic kind collection selects rank cluster respecting focus and exclusions`() =
         runTest {
-            val catalog = CatalogStore(dao = database.dao(), writeLock = database.writeLock)
+            val catalog = CatalogStore(database)
             catalog.ensureSystemSeeded()
             seedLargeConsumedBooks(count = 510)
             catalog.recordComparison(listOf(listOf("book-001"), listOf("book-002")))
@@ -89,7 +89,7 @@ class BandedRankingEngineTest {
     @Test
     fun `large multi-kind manual collection filters kinds settles zero band with tie breaks and draws cluster`() =
         runTest {
-            val catalog = CatalogStore(dao = database.dao(), writeLock = database.writeLock)
+            val catalog = CatalogStore(database)
             catalog.ensureSystemSeeded()
             seedLargeManualMixedCollection(bookCount = 505, movieCount = 8)
             // mix-b-001 > mix-b-002 (mean 0.0 => bandZeroCompared) > mix-b-003 (below zero)
@@ -124,7 +124,7 @@ class BandedRankingEngineTest {
     @Test
     fun `large generator manual collection restricts pagination and settlement to consumed members`() =
         runTest {
-            val catalog = CatalogStore(dao = database.dao(), writeLock = database.writeLock)
+            val catalog = CatalogStore(database)
             catalog.ensureSystemSeeded()
             seedGeneratorManualCollection(consumedCount = 505, unconsumedCount = 10)
 
@@ -143,7 +143,7 @@ class BandedRankingEngineTest {
     @Test
     fun `large priority scoped collection omits tier labels and uses scoped comparisons`() =
         runTest {
-            val catalog = CatalogStore(dao = database.dao(), writeLock = database.writeLock)
+            val catalog = CatalogStore(database)
             catalog.ensureSystemSeeded()
             val entries = (1..510).map { i -> bandedEntry("up", i, EntryKind.BOOK) }
             val memberships = entries.map { entry ->
