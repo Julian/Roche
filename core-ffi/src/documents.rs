@@ -110,6 +110,15 @@ mod tests {
         assert_eq!(pdf_date.release_year, Some(2026));
         assert_eq!(pdf_date.published_at_iso().as_deref(), Some("2026-10-19T23:32:49Z"));
 
+        // Sub-second timestamps must lower over UniFFI as whole seconds (`YYYY-MM-DDTHH:MM:SSZ`)
+        // so SQLite lexicographical timestamp comparisons remain monotonic.
+        let subsec_date =
+            doc_parse_publication_date("2024-06-15T12:34:56.789Z".to_owned()).unwrap();
+        assert_eq!(
+            subsec_date.published_at.map(roche_core::format_utc_datetime_secs).as_deref(),
+            Some("2024-06-15T12:34:56Z")
+        );
+
         let crossref = doc_parse_crossref_work_json(
             r#"{"message":{"title":["Fast Algorithms"],"author":[{"given":"Ada","family":"Lovelace"}],"published-print":{"date-parts":[[2021,3,1]]},"DOI":"10.4007/ANNALS.2021.193.2.4","abstract":"<jats:p>A &amp; B bound.</jats:p>"}}"#.to_owned(),
         )

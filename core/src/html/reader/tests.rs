@@ -113,6 +113,96 @@ fn server_hardening_rewrites_footnotes_latex_and_emojis() {
 }
 
 #[test]
+fn server_hardening_two_pass_security_and_dom_parity() {
+    let article_url = Url::parse("https://blog.example.org/post").unwrap();
+
+    // 1. Unresolved `#fragment` links (including non-`prose-` host DOM IDs and dangling
+    //    `#prose-*` anchors) must resolve against `article_url` with `rel="noopener noreferrer"`.
+    let frag_html = r##"<p><a href="#comments">Comments</a> <a href="#roche-up-next-drawer">Drawer</a> <a href="#prose-missing">Missing</a></p>"##;
+    let frag_out = sanitize_and_harden_reader_html(frag_html, Some(&article_url), None);
+    assert!(
+        frag_out
+            .contains(r#"href="https://blog.example.org/post#comments" rel="noopener noreferrer""#),
+        "unresolved #comments leaked bare fragment: {frag_out}"
+    );
+    assert!(
+        frag_out.contains(
+            r#"href="https://blog.example.org/post#roche-up-next-drawer" rel="noopener noreferrer""#
+        ),
+        "host DOM ID #roche-up-next-drawer leaked bare fragment: {frag_out}"
+    );
+    assert!(
+        frag_out.contains(
+            r#"href="https://blog.example.org/post#prose-missing" rel="noopener noreferrer""#
+        ),
+        "dangling #prose-missing leaked bare fragment: {frag_out}"
+    );
+    assert!(!frag_out.contains(r##"href="#comments""##), "got: {frag_out}");
+    assert!(!frag_out.contains(r##"href="#roche-up-next-drawer""##), "got: {frag_out}");
+
+    // Non-public `article_url` is rejected consistently across Pass 1 and Pass 2.
+    let loopback_url = Url::parse("http://127.0.0.1/post").unwrap();
+    let loopback_out = sanitize_and_harden_reader_html(
+        r##"<p><a href="#comments">Comments</a></p>"##,
+        Some(&loopback_url),
+        None,
+    );
+    assert!(!loopback_out.contains("127.0.0.1"), "loopback base leaked: {loopback_out}");
+
+    // 2. Untrusted `<pre tabindex="-1">` / `<pre tabindex="2">` is normalized to `tabindex="0"`.
+    let pre_out = sanitize_and_harden_reader_html(
+        r#"<pre tabindex="-1"><code>a</code></pre><pre tabindex="2"><code>b</code></pre>"#,
+        None,
+        None,
+    );
+    assert_eq!(pre_out.matches(r#"<pre tabindex="0">"#).count(), 2, "got: {pre_out}");
+
+    // 3. Disallowed tags stripped/unwrapped before Pass 1 cannot corrupt ID dedup, footnote
+    //    rewiring, duplicate leading `<h1>` stripping, or empty `<p>` pruning.
+    let id_collision = sanitize_and_harden_reader_html(
+        r#"<form id="fn1"></form><p id="fn1">Real note</p>"#,
+        None,
+        None,
+    );
+    assert!(
+        id_collision.contains(r#"<p id="prose-fn1">Real note</p>"#),
+        "disallowed <form id=fn1> stole id from <p>: {id_collision}"
+    );
+
+    let dangling_footnote = sanitize_and_harden_reader_html(
+        r##"<p><a href="#fn1">1</a></p><section id="fn1">Note</section>"##,
+        Some(&article_url),
+        None,
+    );
+    assert!(
+        !dangling_footnote.contains(r##"href="#prose-fn1""##),
+        "disallowed <section id=fn1> caused dangling #prose-fn1 rewire: {dangling_footnote}"
+    );
+    assert!(
+        dangling_footnote
+            .contains(r#"href="https://blog.example.org/post#fn1" rel="noopener noreferrer""#),
+        "expected external resolution for stripped target: {dangling_footnote}"
+    );
+
+    let wrapped_h1 = sanitize_and_harden_reader_html(
+        "<section><h1>Article Title</h1><p>Body</p></section>",
+        None,
+        Some("Article Title"),
+    );
+    assert!(!wrapped_h1.contains("Article Title"), "wrapped duplicate h1 survived: {wrapped_h1}");
+    assert!(wrapped_h1.contains("<p>Body</p>"), "got: {wrapped_h1}");
+
+    let hidden_input_p =
+        sanitize_and_harden_reader_html(r#"<p><input type="hidden"></p><p>Keep</p>"#, None, None);
+    assert_eq!(
+        hidden_input_p.matches("<p>").count(),
+        1,
+        "empty <p><input></p> survived: {hidden_input_p}"
+    );
+    assert!(hidden_input_p.contains("<p>Keep</p>"), "got: {hidden_input_p}");
+}
+
+#[test]
 fn ast_normalizes_inline_tags_headings_tables_and_caps() {
     let html = concat!(
         "<h2>Using <code>cargo</code> &amp; <var>x</var></h2>",
