@@ -262,12 +262,19 @@ fn harden_non_img_element(
             }
         } else if state.ensure_external_link_rel {
             el.remove_attrs(&["target"]);
+            if let Some(href) = el.attr("href") {
+                let trimmed = href.trim();
+                if trimmed.starts_with('#')
+                    && let Some(base) = state.article_url
+                    && let Ok(joined) = base.join(trimmed)
+                {
+                    el.set_attr("href", joined.into());
+                }
+            }
             el.set_attr("rel", "noopener noreferrer".to_owned());
         }
     } else if el.tag == "pre" {
-        if !el.has_attr("tabindex") {
-            el.attrs.push(("tabindex".to_owned(), "0".to_owned()));
-        }
+        el.set_attr("tabindex", "0".to_owned());
         if let Some(highlight_code) = state.highlight_code.as_deref_mut() {
             let pre_lang = el.attr("class").and_then(extract_language_hint_from_class);
             for child in &mut el.children {
@@ -283,19 +290,33 @@ fn harden_non_img_element(
     Some(el)
 }
 
-/// Normalizes untrusted DOM attributes before single-pass reader hardening so `harden_dom_nodes`
-/// sees the same canonical `id`, `code[class]`, public `img[src]`, and attribute-free `<span>`
-/// wrappers inside `<pre>`/`<math>` that `ammonia` enforces downstream.
+/// Normalizes untrusted DOM nodes and attributes before single-pass reader hardening so
+/// `harden_dom_nodes` sees the same allowed tag structure, canonical `id`, `code[class]`, public
+/// `img[src]`, and safe `<span>` attributes that Pass 2 `ammonia` enforces downstream.
 fn prepare_untrusted_dom_for_hardening(
-    nodes: &mut [DomNode],
+    nodes: Vec<DomNode>,
     valid_base: Option<&Url>,
     in_pre: bool,
     in_math: bool,
-) {
+) -> Vec<DomNode> {
+    let mut out = Vec::with_capacity(nodes.len());
     for node in nodes {
-        let DomNode::Element(el) = node else {
+        let DomNode::Element(mut el) = node else {
+            out.push(node);
             continue;
         };
+        if HtmlSanitizer::is_reader_clean_content_tag(&el.tag) {
+            continue;
+        }
+        if !HtmlSanitizer::is_reader_allowed_tag(&el.tag) {
+            // Unwrap disallowed container elements (preserving children, dropping the tag and all
+            // its attributes such as `id`); disallowed void elements like `<input>` have no
+            // children and vanish cleanly.
+            let children =
+                prepare_untrusted_dom_for_hardening(el.children, valid_base, in_pre, in_math);
+            out.extend(children);
+            continue;
+        }
         if let Some(raw_id) = el.attr("id").map(str::to_owned) {
             if let Some(norm_id) = normalize_prose_id(&raw_id) {
                 el.set_attr("id", norm_id.into_owned());
@@ -321,16 +342,27 @@ fn prepare_untrusted_dom_for_hardening(
             } else {
                 el.remove_attrs(&["class"]);
             }
-        } else if el.tag == "span" && (in_pre || in_math) {
-            el.attrs.retain(|(k, _)| k.eq_ignore_ascii_case("id"));
+        } else if el.tag == "span" {
+            if in_pre || in_math {
+                el.attrs.retain(|(k, _)| k.eq_ignore_ascii_case("id"));
+            } else if let Some(cls) = el.attr("class") {
+                if cls.split_whitespace().any(|t| t == "paper-eqno") {
+                    el.set_attr("class", "paper-eqno".to_owned());
+                } else {
+                    el.remove_attrs(&["class"]);
+                }
+            }
         } else if in_math {
             el.remove_attrs(&["class"]);
         }
 
         let next_pre = in_pre || el.tag == "pre";
         let next_math = in_math || el.tag == "math";
-        prepare_untrusted_dom_for_hardening(&mut el.children, valid_base, next_pre, next_math);
+        el.children =
+            prepare_untrusted_dom_for_hardening(el.children, valid_base, next_pre, next_math);
+        out.push(DomNode::Element(el));
     }
+    out
 }
 
 fn sanitize_and_harden_reader_html_inner(
@@ -346,12 +378,12 @@ fn sanitize_and_harden_reader_html_inner(
     let allow_highlight_spans = highlight_code.is_some();
 
     // Pass 1 (`html5ever`): semantic preprocessing + reader hardening + optional highlighting.
-    let mut nodes = preprocess_semantic_fragment_nodes(raw_html, valid_base);
-    prepare_untrusted_dom_for_hardening(&mut nodes, valid_base, false, false);
+    let nodes = preprocess_semantic_fragment_nodes(raw_html, valid_base);
+    let prepared = prepare_untrusted_dom_for_hardening(nodes, valid_base, false, false);
     let hardened_html = harden_parsed_dom_nodes(
-        nodes,
+        prepared,
         raw_html.len(),
-        article_url,
+        valid_base,
         article_title,
         true,
         highlight_code,

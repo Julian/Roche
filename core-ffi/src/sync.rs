@@ -30,8 +30,9 @@ use roche_core::{
         compare_hlc, max_hlc, resolve_or_synthesize_hlc_ms, sanitize_hlc_node_id,
     },
     hrw::{
-        DEFAULT_ONLINE_PEER_WEIGHT, FeedPollState, PeerNode, compute_throughput_weight,
-        normalize_consecutive_failures, should_peer_poll_feed_with_policy, update_throughput_ewma,
+        DEFAULT_ONLINE_PEER_WEIGHT, FeedPollState, NetworkTier, PeerNode,
+        compute_throughput_weight, normalize_consecutive_failures,
+        should_peer_poll_feed_with_policy, update_throughput_ewma,
     },
     identity::{
         canonicalize_and_digest_memberships as core_canonicalize_and_digest_memberships,
@@ -39,6 +40,27 @@ use roche_core::{
     },
     url_guard::MAX_SYNC_URL_LEN,
 };
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiPeerNode {
+    pub peer_id: String,
+    pub device_name: String,
+    pub network_tier: NetworkTier,
+    pub weight: f64,
+    pub last_seen_epoch_secs: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPollableSource {
+    pub url: String,
+    pub poll_interval: i32,
+    pub is_active: bool,
+    pub last_polled_epoch_secs: Option<i64>,
+    pub last_polled_by: Option<String>,
+    pub last_error: Option<String>,
+    pub last_error_by: Option<String>,
+    pub consecutive_failures: i32,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiMembershipPair {
@@ -454,16 +476,36 @@ pub fn hrw_update_throughput_ewma(current_weight: f64, sample_weight: f64) -> f6
 #[must_use]
 pub fn hrw_should_peer_poll(
     local_peer_id: String,
-    active_peers: Vec<PeerNode>,
-    source: FeedPollState,
+    active_peers: Vec<FfiPeerNode>,
+    source: FfiPollableSource,
     now_epoch_secs: i64,
     force_local_for_non_public: bool,
 ) -> bool {
     let now = epoch_secs_to_utc(now_epoch_secs);
+    let peers: Vec<PeerNode> = active_peers
+        .into_iter()
+        .map(|p| PeerNode {
+            peer_id: p.peer_id,
+            device_name: p.device_name,
+            network_tier: p.network_tier,
+            weight: p.weight,
+            last_seen_at: epoch_secs_to_utc(p.last_seen_epoch_secs),
+        })
+        .collect();
+    let core_source = FeedPollState {
+        url: source.url,
+        poll_interval: i64::from(source.poll_interval),
+        is_active: source.is_active,
+        last_polled: source.last_polled_epoch_secs.map(epoch_secs_to_utc),
+        last_polled_by: source.last_polled_by,
+        last_error: source.last_error,
+        last_error_by: source.last_error_by,
+        consecutive_failures: i64::from(source.consecutive_failures),
+    };
     should_peer_poll_feed_with_policy(
         &local_peer_id,
-        &active_peers,
-        &source,
+        &peers,
+        &core_source,
         now,
         force_local_for_non_public,
     )
@@ -872,34 +914,34 @@ mod tests {
         assert_eq!(hrw_normalize_consecutive_failures(Some(s("timeout")), 50), 20);
         assert!((hrw_compute_throughput_weight(-1, 10, 1.0) - 1.0).abs() <= 1e-12);
 
-        let now = epoch_secs_to_utc(1_700_000_000);
+        let now_secs = 1_700_000_000_i64;
         let peers = vec![
-            PeerNode {
+            FfiPeerNode {
                 peer_id: s("server"),
                 device_name: s("Server"),
-                network_tier: roche_core::hrw::NetworkTier::Wired,
+                network_tier: NetworkTier::Wired,
                 weight: 10.0,
-                last_seen_at: now,
+                last_seen_epoch_secs: now_secs,
             },
-            PeerNode {
+            FfiPeerNode {
                 peer_id: s("android-1"),
                 device_name: s("Pixel"),
-                network_tier: roche_core::hrw::NetworkTier::Wifi,
+                network_tier: NetworkTier::Wifi,
                 weight: 0.2,
-                last_seen_at: now,
+                last_seen_epoch_secs: now_secs,
             },
         ];
-        let lan_source = FeedPollState {
+        let lan_source = FfiPollableSource {
             url: s("http://192.168.1.50/rss.xml"),
             poll_interval: 30,
             is_active: true,
-            last_polled: None,
+            last_polled_epoch_secs: None,
             last_polled_by: None,
             last_error: None,
             last_error_by: None,
             consecutive_failures: 0,
         };
-        assert!(hrw_should_peer_poll(s("android-1"), peers, lan_source, 1_700_000_000, true));
+        assert!(hrw_should_peer_poll(s("android-1"), peers, lan_source, now_secs, true));
 
         assert!(crdt_tombstone_beats_record(enc1.clone(), enc1.clone()));
         assert!(!crdt_should_incoming_win_hlc(enc1.clone(), Some(enc1.clone()), true));
@@ -917,6 +959,46 @@ mod tests {
             ),
             vec![vec![s("canon"), s("a")]]
         );
+    }
+
+    #[test]
+    fn ffi_hrw_should_peer_poll_handles_extreme_epoch_secs() {
+        // Extreme / out-of-range epoch seconds (`i64::MIN`, `i64::MAX`, 5-digit year 10000+,
+        // negative pre-1970 timestamps) must remain infallible across non-throwing FFI.
+        let extreme_peers = vec![
+            FfiPeerNode {
+                peer_id: s("server"),
+                device_name: s("Server"),
+                network_tier: NetworkTier::Wired,
+                weight: 1.0,
+                last_seen_epoch_secs: i64::MAX,
+            },
+            FfiPeerNode {
+                peer_id: s("android-1"),
+                device_name: s("Pixel"),
+                network_tier: NetworkTier::Wifi,
+                weight: 1.0,
+                last_seen_epoch_secs: 253_402_300_800, // +10000-01-01T00:00:00Z
+            },
+        ];
+        let extreme_source = FfiPollableSource {
+            url: s("https://example.com/rss.xml"),
+            poll_interval: 30,
+            is_active: true,
+            last_polled_epoch_secs: Some(i64::MIN),
+            last_polled_by: None,
+            last_error: None,
+            last_error_by: None,
+            consecutive_failures: 0,
+        };
+        let _ = hrw_should_peer_poll(
+            s("android-1"),
+            extreme_peers.clone(),
+            extreme_source.clone(),
+            253_402_300_800,
+            true,
+        );
+        let _ = hrw_should_peer_poll(s("android-1"), extreme_peers, extreme_source, i64::MIN, true);
     }
 
     #[test]

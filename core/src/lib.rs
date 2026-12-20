@@ -27,8 +27,16 @@ pub mod url_guard;
 pub mod xml_util;
 
 /// Transparent alias for UTC timestamps so `UniFFI` custom-type macros can bind `DateTime<Utc>`
-/// as canonical RFC 3339 UTC strings (`YYYY-MM-DDTHH:MM:SS[.fff]Z`).
+/// as canonical whole-second RFC 3339 UTC strings (`YYYY-MM-DDTHH:MM:SSZ`).
 pub type UtcDateTime = chrono::DateTime<chrono::Utc>;
+
+/// Formats a UTC timestamp into canonical whole-second RFC 3339 (`YYYY-MM-DDTHH:MM:SSZ`) so
+/// SQLite ASCII lexicographical ordering stays monotonic across Rust and Android.
+#[cfg(any(feature = "uniffi", test))]
+#[must_use]
+pub fn format_utc_datetime_secs(dt: UtcDateTime) -> String {
+    dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
 
 #[cfg(feature = "uniffi")]
 use url::Url;
@@ -46,10 +54,35 @@ uniffi::custom_type!(Url, String, {
 #[cfg(feature = "uniffi")]
 uniffi::custom_type!(UtcDateTime, String, {
     remote,
-    lower: |dt: UtcDateTime| dt.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+    lower: |dt: UtcDateTime| format_utc_datetime_secs(dt),
     try_lift: |s: String| {
         chrono::DateTime::parse_from_rfc3339(&s)
             .map(|dt| dt.with_timezone(&chrono::Utc))
             .map_err(anyhow::Error::from)
     },
 });
+
+#[cfg(test)]
+mod utc_datetime_wire_tests {
+    use super::*;
+
+    #[test]
+    fn format_utc_datetime_secs_drops_subseconds_for_lexicographical_order() {
+        let whole = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .expect("valid rfc3339")
+            .with_timezone(&chrono::Utc);
+        let subsec = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00.500Z")
+            .expect("valid rfc3339")
+            .with_timezone(&chrono::Utc);
+        assert_eq!(format_utc_datetime_secs(whole), "2026-01-01T00:00:00Z");
+        assert_eq!(format_utc_datetime_secs(subsec), "2026-01-01T00:00:00Z");
+        assert!(format_utc_datetime_secs(whole) <= format_utc_datetime_secs(subsec));
+        #[cfg(feature = "uniffi")]
+        {
+            let buf = <UtcDateTime as uniffi::Lower<crate::UniFfiTag>>::lower(subsec);
+            let wire = <String as uniffi::Lift<crate::UniFfiTag>>::try_lift(buf)
+                .expect("lowered UtcDateTime lifts as UTF-8 String");
+            assert_eq!(wire, "2026-01-01T00:00:00Z");
+        }
+    }
+}

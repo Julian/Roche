@@ -143,8 +143,8 @@ fn url_is_feed_proxy(url: &Url) -> bool {
 /// Upgrades a public default-port `http://` URL (`http://host/...` or `http://host:80/...`) to
 /// `https://host/...`.
 ///
-/// Returns `None` if `raw` is not a valid public URL, is already `https://`, or specifies a
-/// non-default port such as `:8080`.
+/// Returns `None` if `raw` is not a valid public URL, is already `https://`, specifies a
+/// non-default port such as `:8080`, or would exceed [`MAX_SYNC_URL_LEN`] after upgrading.
 #[must_use]
 pub fn upgrade_http_default_port_to_https(raw: &str) -> Option<String> {
     let mut parsed = parse_public_url(raw).ok()?;
@@ -156,7 +156,8 @@ pub fn upgrade_http_default_port_to_https(raw: &str) -> Option<String> {
     }
     let _ = parsed.set_port(None);
     parsed.set_scheme("https").ok()?;
-    Some(parsed.into())
+    let upgraded: String = parsed.into();
+    (upgraded.len() <= MAX_SYNC_URL_LEN).then_some(upgraded)
 }
 
 fn build_origin_for_favicon(parsed: &Url, https_only: bool) -> Option<String> {
@@ -1443,6 +1444,40 @@ mod tests {
                 "https://site.example.org/favicon.ico",
                 "https://site.example.org/apple-touch-icon.png",
             ]
+        );
+    }
+
+    #[test]
+    fn test_favicon_http_upgrade_enforces_max_sync_url_len() {
+        // An `http://` candidate at exactly MAX_SYNC_URL_LEN bytes becomes 2049 bytes after
+        // `http://` -> `https://` upgrade and must be rejected when `https_only = true`.
+        let http_prefix = "http://site.example.org/";
+        let suffix = ".png";
+        let max_http_candidate = format!(
+            "{http_prefix}{}{suffix}",
+            "a".repeat(MAX_SYNC_URL_LEN - http_prefix.len() - suffix.len())
+        );
+        assert_eq!(max_http_candidate.len(), MAX_SYNC_URL_LEN);
+        assert_eq!(upgrade_http_default_port_to_https(&max_http_candidate), None);
+        assert_eq!(
+            build_favicon_probe_candidates(
+                std::slice::from_ref(&max_http_candidate),
+                None,
+                6,
+                true,
+                false
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            build_favicon_probe_candidates(
+                std::slice::from_ref(&max_http_candidate),
+                None,
+                6,
+                false,
+                false
+            ),
+            vec![max_http_candidate]
         );
     }
 }

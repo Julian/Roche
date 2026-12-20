@@ -74,8 +74,9 @@ struct ReaderThreadLocalUrlRelative;
 
 impl ammonia::UrlRelativeEvaluate<'_> for ReaderThreadLocalUrlRelative {
     fn evaluate<'a>(&self, url: &'a str) -> Option<Cow<'a, str>> {
-        if url.trim_start().starts_with('#') {
-            return Some(Cow::Borrowed(url));
+        let trimmed = url.trim_start();
+        if strip_prefix_ignore_ascii_case(trimmed, "#prose-").is_some_and(|rest| !rest.is_empty()) {
+            return Some(Cow::Borrowed(trimmed));
         }
         ThreadLocalUrlRelative.evaluate(url)
     }
@@ -156,6 +157,12 @@ static READER_SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> =
 
 static READER_HIGHLIGHT_SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> =
     LazyLock::new(|| build_reader_sanitizer_builder(true));
+
+static READER_ALLOWED_TAGS: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| READER_SANITIZER_BUILDER.clone_tags());
+
+static READER_CLEAN_CONTENT_TAGS: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| READER_SANITIZER_BUILDER.clone_clean_content_tags());
 
 pub struct HtmlSanitizer;
 
@@ -266,6 +273,14 @@ impl HtmlSanitizer {
     fn sanitize_prepared_html_with_valid_base(html: &str, valid_base: Option<&Url>) -> String {
         let _guard = ActiveBaseUrlGuard::push(valid_base.cloned());
         SANITIZER_BUILDER.clean(html).to_string()
+    }
+
+    pub(super) fn is_reader_allowed_tag(tag: &str) -> bool {
+        READER_ALLOWED_TAGS.contains(tag)
+    }
+
+    pub(super) fn is_reader_clean_content_tag(tag: &str) -> bool {
+        READER_CLEAN_CONTENT_TAGS.contains(tag)
     }
 
     pub(super) fn sanitize_reader_html_with_valid_base(

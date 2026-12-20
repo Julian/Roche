@@ -204,6 +204,21 @@ mod tests {
         assert_eq!(parsed_links.len(), 1);
         assert_eq!(parsed_links[0].url, "https://news.ycombinator.com/item?id=42");
 
+        // Blank `link.source` and empty/None `existing_metadata_json` default source to `"discussion"`.
+        let with_blank_source = discussions_merge_into_metadata(
+            None,
+            DiscussionLink {
+                source: "   ".to_owned(),
+                url: "https://lobste.rs/s/abc123/rust".to_owned(),
+                external_id: None,
+                label: None,
+            },
+        );
+        let blank_links = discussions_extract_for_entry(with_blank_source, None);
+        assert_eq!(blank_links.len(), 1);
+        assert_eq!(blank_links[0].source, "discussion");
+        assert_eq!(blank_links[0].url, "https://lobste.rs/s/abc123/rust");
+
         let validated = board_validate_source_config(
             "hacker_news".to_owned(),
             "ASK".to_owned(),

@@ -26,6 +26,12 @@ pub struct FfiEpPair {
     pub loser_idx: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiEpComponentDims {
+    pub item_count: u32,
+    pub pair_count: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiEpComponent {
     pub items: Vec<String>,
@@ -159,25 +165,27 @@ pub fn ranking_decode_ep_component_scores(
 
 #[uniffi::export]
 #[must_use]
-pub fn ranking_should_offload_ep_components(item_counts: Vec<u32>, pair_counts: Vec<u32>) -> bool {
-    let dims = item_counts
-        .into_iter()
-        .zip(pair_counts)
-        .map(|(n, m)| (to_usize(n).unwrap_or(usize::MAX), to_usize(m).unwrap_or(usize::MAX)));
+pub fn ranking_should_offload_ep_components(components: Vec<FfiEpComponentDims>) -> bool {
+    let dims = components.into_iter().map(|c| {
+        (to_usize(c.item_count).unwrap_or(usize::MAX), to_usize(c.pair_count).unwrap_or(usize::MAX))
+    });
     should_offload_ep_components(dims)
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn ranking_partition_ep_lpt_buckets(
-    item_counts: Vec<u32>,
-    pair_counts: Vec<u32>,
+    components: Vec<FfiEpComponentDims>,
     worker_count: u32,
 ) -> Vec<Vec<u32>> {
-    let dims: Vec<(usize, usize)> = item_counts
+    let dims: Vec<(usize, usize)> = components
         .into_iter()
-        .zip(pair_counts)
-        .map(|(n, m)| (to_usize(n).unwrap_or(usize::MAX), to_usize(m).unwrap_or(usize::MAX)))
+        .map(|c| {
+            (
+                to_usize(c.item_count).unwrap_or(usize::MAX),
+                to_usize(c.pair_count).unwrap_or(usize::MAX),
+            )
+        })
         .collect();
     let workers = to_usize(worker_count).unwrap_or(usize::MAX);
     partition_ep_lpt_buckets(&dims, workers)
@@ -363,10 +371,24 @@ mod tests {
         assert_eq!(solved.len(), 3);
         let blob = ranking_encode_ep_component_scores(solved.clone());
         assert_eq!(ranking_decode_ep_component_scores(blob, 3, 3), Some(solved));
-        assert!(!ranking_should_offload_ep_components(vec![3], vec![3]));
-        assert!(ranking_should_offload_ep_components(vec![40], vec![1]));
+        assert!(!ranking_should_offload_ep_components(vec![FfiEpComponentDims {
+            item_count: 3,
+            pair_count: 3,
+        }]));
+        assert!(ranking_should_offload_ep_components(vec![FfiEpComponentDims {
+            item_count: 40,
+            pair_count: 1,
+        }]));
         assert_eq!(
-            ranking_partition_ep_lpt_buckets(vec![10, 20, 30, 20], vec![0, 0, 0, 0], 2),
+            ranking_partition_ep_lpt_buckets(
+                vec![
+                    FfiEpComponentDims { item_count: 10, pair_count: 0 },
+                    FfiEpComponentDims { item_count: 20, pair_count: 0 },
+                    FfiEpComponentDims { item_count: 30, pair_count: 0 },
+                    FfiEpComponentDims { item_count: 20, pair_count: 0 },
+                ],
+                2,
+            ),
             vec![vec![2], vec![1, 3, 0]]
         );
 

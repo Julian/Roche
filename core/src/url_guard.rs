@@ -527,16 +527,24 @@ const fn is_disallowed_server_ipv6(v6: Ipv6Addr) -> bool {
         return is_disallowed_server_ipv4(v4);
     }
     let s = v6.segments();
-    // Reject link-local (`fe80::/10`), deprecated IPv4-compatible (`::/96`), and SIIT
-    // (`::ffff:0:0:0/96`, RFC 2765) while allowing ULA (`fc00::/7`) and global IPv6 servers.
-    (s[0] & 0xffc0) == 0xfe80 || matches!(s, [0, 0, 0, 0, 0 | 0xffff, 0, _, _])
+    // Reject link-local (`fe80::/10`), deprecated site-local (`fec0::/10`), deprecated
+    // IPv4-compatible (`::/96`), SIIT (`::ffff:0:0:0/96`, RFC 2765), NAT64 well-known
+    // (`64:ff9b::/96`, RFC 6052), Teredo (`2001:0::/32`, RFC 4380), and 6to4 (`2002::/16`,
+    // RFC 3056) while allowing ULA (`fc00::/7`) and global IPv6 servers.
+    (s[0] & 0xffc0) == 0xfe80
+        || (s[0] & 0xffc0) == 0xfec0
+        || matches!(s, [0, 0, 0, 0, 0 | 0xffff, 0, _, _])
+        || matches!(s, [0x0064, 0xff9b, 0, 0, 0, 0, _, _])
+        || (s[0] == 0x2001 && s[1] == 0x0000)
+        || s[0] == 0x2002
 }
 
 /// Returns `true` when `ip` is disallowed as a resolved self-hosted Roche server endpoint address.
 ///
-/// Rejects loopback, unspecified, link-local, multicast, reserved, `::/96`, SIIT
-/// `::ffff:0:0:0/96`, and IPv4-mapped disallowed IPv4 targets while permitting global, RFC 1918
-/// LAN, Tailscale CGNAT, and IPv6 ULA server addresses.
+/// Rejects loopback, unspecified, link-local, deprecated site-local, multicast, reserved, `::/96`,
+/// SIIT `::ffff:0:0:0/96`, NAT64 well-known `64:ff9b::/96`, Teredo `2001:0::/32`, 6to4
+/// `2002::/16`, and IPv4-mapped disallowed IPv4 targets while permitting global, RFC 1918 LAN,
+/// Tailscale CGNAT, and IPv6 ULA server addresses.
 #[must_use]
 pub const fn is_disallowed_server_ip(ip: IpAddr) -> bool {
     match ip {
@@ -1084,6 +1092,7 @@ mod tests {
             "192.168.1.50",
             "100.64.0.1",
             "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
             "fc00::1",
             "fd7a:115c:a1e0::1",
             "::ffff:192.168.1.50",
@@ -1118,6 +1127,14 @@ mod tests {
             "::ffff:169.254.169.254",
             "fe80::1",
             "febf::1",
+            "fec0::1",
+            "feff::1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::192.0.2.1",
+            "2001:0::1",
+            "2001:0:ffff::1",
+            "2002::1",
+            "2002:7f00:1::1",
             "ff02::1",
         ] {
             let ip: IpAddr = blocked.parse().expect("valid test ip");

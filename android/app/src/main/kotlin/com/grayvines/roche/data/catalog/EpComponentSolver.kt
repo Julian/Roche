@@ -16,6 +16,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
+import uniffi.roche_core_ffi.FfiEpComponentDims
 import uniffi.roche_core_ffi.rankingPartitionEpLptBuckets
 import uniffi.roche_core_ffi.rankingShouldOffloadEpComponents
 
@@ -307,11 +308,7 @@ internal class EpComponentSolver(
 
     private fun shouldOffload(
         misses: List<Pair<IndexedEpComponent, CompletableDeferred<CachedComponentSolve>>>
-    ): Boolean =
-        rankingShouldOffloadEpComponents(
-            itemCounts = misses.map { it.first.component.items.size.toUInt() },
-            pairCounts = misses.map { it.first.component.pairs.size.toUInt() },
-        )
+    ): Boolean = rankingShouldOffloadEpComponents(misses.toComponentDims())
 
     private fun partitionBuckets(
         misses: List<Pair<IndexedEpComponent, CompletableDeferred<CachedComponentSolve>>>,
@@ -319,10 +316,17 @@ internal class EpComponentSolver(
     ): List<List<Pair<IndexedEpComponent, CompletableDeferred<CachedComponentSolve>>>> {
         val indexBuckets =
             rankingPartitionEpLptBuckets(
-                itemCounts = misses.map { it.first.component.items.size.toUInt() },
-                pairCounts = misses.map { it.first.component.pairs.size.toUInt() },
+                components = misses.toComponentDims(),
                 workerCount = workerCount.coerceAtLeast(0).toUInt(),
             )
         return indexBuckets.map { indices -> indices.map { misses[it.toInt()] } }
+    }
+
+    private fun List<Pair<IndexedEpComponent, CompletableDeferred<CachedComponentSolve>>>
+        .toComponentDims(): List<FfiEpComponentDims> = map { (indexed, _) ->
+        FfiEpComponentDims(
+            itemCount = indexed.component.items.size.toUInt(),
+            pairCount = indexed.component.pairs.size.toUInt(),
+        )
     }
 }

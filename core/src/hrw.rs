@@ -41,13 +41,12 @@ impl NetworkTier {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PeerNode {
     pub peer_id: String,
     pub device_name: String,
     pub network_tier: NetworkTier,
     pub weight: f64,
-    pub last_seen_at: crate::UtcDateTime,
+    pub last_seen_at: DateTime<Utc>,
 }
 
 /// Minimal feed state required by the pure cooperative-polling scheduler.
@@ -64,12 +63,11 @@ pub trait PollableFeed {
 
 /// Plain value implementation of [`PollableFeed`] for pure tests and non-DB callers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FeedPollState {
     pub url: String,
     pub poll_interval: i64,
     pub is_active: bool,
-    pub last_polled: Option<crate::UtcDateTime>,
+    pub last_polled: Option<DateTime<Utc>>,
     pub last_polled_by: Option<String>,
     pub last_error: Option<String>,
     pub last_error_by: Option<String>,
