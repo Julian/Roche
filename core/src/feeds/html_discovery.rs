@@ -34,6 +34,7 @@ const FALLBACK_FEED_PATHS: [&str; 6] =
 /// Discovered RSS/Atom/`YouTube` feed candidates, clean page title, site favicon URL, and
 /// optional `YouTube` channel metadata from an HTML document.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DiscoveredFeedMetadata {
     pub candidates: Vec<Url>,
     pub page_title: Option<String>,
@@ -134,7 +135,11 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
     };
     let (page_title, youtube_channel_avatar_url) = (
         tags.citation_title.or(tags.raw_og_title).or(tags.html_title),
-        if is_yt && !is_yt_video && !is_yt_playlist { tags.og_image_thumbnail } else { None },
+        if is_yt && !is_yt_video && !is_yt_playlist {
+            tags.og_image_thumbnail.filter(|u| u.starts_with("https://"))
+        } else {
+            None
+        },
     );
     let site_favicon_urls = rank_favicon_candidates(tags.favicon_candidates);
     let site_favicon_url = site_favicon_urls.first().cloned();

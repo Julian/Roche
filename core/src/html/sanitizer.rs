@@ -1,6 +1,6 @@
 use std::{borrow::Cow, cell::RefCell, collections::HashSet, sync::LazyLock};
 
-use chrono::{DateTime, Datelike, Utc};
+use chrono::Datelike;
 use url::Url;
 
 use super::{
@@ -176,11 +176,12 @@ impl Default for ExtractSnapshotOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ExtractedSnapshot {
     pub title: Option<String>,
     pub author: Option<String>,
     pub authors: Vec<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<crate::UtcDateTime>,
     pub release_year: Option<i32>,
     pub doi: Option<String>,
     pub isbn: Option<String>,

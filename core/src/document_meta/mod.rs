@@ -6,7 +6,7 @@ mod pdf;
 mod title;
 mod verify;
 
-use chrono::{DateTime, Datelike, Utc};
+use chrono::Datelike;
 use serde::{Deserialize, Serialize};
 
 pub use self::{
@@ -34,10 +34,11 @@ pub use self::{
 
 /// Structured bibliographic metadata auto-discovered from a PDF, HTML page, arXiv, or Crossref.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ExtractedDocumentMetadata {
     pub title: Option<String>,
     pub authors: Vec<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<crate::UtcDateTime>,
     pub release_year: Option<i32>,
     pub summary: Option<String>,
     pub doi: Option<String>,

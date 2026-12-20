@@ -47,7 +47,7 @@ internal fun parseOpmlDocument(opmlXml: String): List<ParsedOpmlOutline> {
         }
     return parsed.map { outline ->
         ParsedOpmlOutline(
-            feedType = FeedType.fromWireValue(outline.feedType),
+            feedType = outline.feedType.toDomain(),
             xmlUrl = outline.xmlUrl,
             title = outline.title,
             htmlUrl = outline.htmlUrl?.trim()?.takeIf(::isSyncablePublicUrl),
@@ -249,6 +249,14 @@ private suspend fun insertNewOpmlFeed(
     )
     return row
 }
+
+private fun CoreFeedType.toDomain(): FeedType =
+    when (this) {
+        CoreFeedType.PODCAST -> FeedType.PODCAST
+        CoreFeedType.YOUTUBE -> FeedType.YOUTUBE
+        CoreFeedType.ARXIV -> FeedType.ARXIV
+        CoreFeedType.RSS -> FeedType.RSS
+    }
 
 private fun FeedType.toCore(): CoreFeedType =
     when (this) {

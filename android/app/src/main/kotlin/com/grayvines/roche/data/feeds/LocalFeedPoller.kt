@@ -48,6 +48,7 @@ import com.grayvines.roche.reader.sanitizeRocheHtml
 import java.net.URI
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -55,8 +56,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.roche_core.FeedType as CoreFeedType
+import uniffi.roche_core.ParsedFeedItem
 import uniffi.roche_core_ffi.FfiFeedException
-import uniffi.roche_core_ffi.FfiParsedFeedItem
 import uniffi.roche_core_ffi.crdtPickRicherText
 import uniffi.roche_core_ffi.feedParseXml
 import uniffi.roche_core_ffi.urlExtractFirstImageFromHtml
@@ -574,7 +576,11 @@ internal object LocalFeedPoller {
         require(cleanXml.isNotEmpty()) { "Feed XML is empty" }
         val ffiBatch =
             try {
-                feedParseXml(xml = cleanXml, feedUrl = feedUrl, feedType = feedType)
+                feedParseXml(
+                    xml = cleanXml,
+                    feedUrl = feedUrl,
+                    feedType = parseCoreFeedType(feedType),
+                )
             } catch (err: FfiFeedException) {
                 val reason =
                     when (err) {
@@ -602,7 +608,7 @@ internal object LocalFeedPoller {
 }
 
 internal fun mapFfiFeedItem(
-    item: FfiParsedFeedItem,
+    item: ParsedFeedItem,
     feedType: String,
     channelArtworkUrl: String?,
 ): ParsedFeedCandidateItem? {
@@ -632,15 +638,11 @@ internal fun mapFfiFeedItem(
             ?: sanitizedHtml?.let { extractFirstImgUrl(it, resolvedUrl) }
             ?: channelArtworkUrl?.takeIf { hasMedia && !isNonThumbnailUrl(it) }
     val duration = if (hasMedia) item.durationSecs?.let(::formatDurationSecondsLabel) else null
-    val publishedAt =
-        item.publishedAtEpochSecs?.let { secs ->
-            Instant.ofEpochSecond(secs).truncatedTo(ChronoUnit.SECONDS).toString()
-        }
     return ParsedFeedCandidateItem(
         title = rawTitle.ifBlank { resolvedUrl },
         url = resolvedUrl,
         author = cleanAuthors.takeIf { it.isNotEmpty() }?.joinToString(", "),
-        publishedAt = publishedAt,
+        publishedAt = item.publishedAt,
         summary = summaryText,
         contentHtml = sanitizedHtml,
         thumbnailUrl = thumbnailUrl,
@@ -656,8 +658,16 @@ internal fun mapFfiFeedItem(
     )
 }
 
+private fun parseCoreFeedType(raw: String): CoreFeedType =
+    when (raw.trim().lowercase(Locale.ROOT)) {
+        FEED_TYPE_PODCAST -> CoreFeedType.PODCAST
+        FEED_TYPE_YOUTUBE -> CoreFeedType.YOUTUBE
+        "arxiv" -> CoreFeedType.ARXIV
+        else -> CoreFeedType.RSS
+    }
+
 private fun buildPodcastMetadataPatch(
-    item: FfiParsedFeedItem,
+    item: ParsedFeedItem,
     effectiveVideoUrl: String?,
 ): PodcastEpisodeMetadataPatch? {
     val patch =

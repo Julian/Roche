@@ -30,69 +30,20 @@ use roche_core::{
         compare_hlc, max_hlc, resolve_or_synthesize_hlc_ms, sanitize_hlc_node_id,
     },
     hrw::{
-        DEFAULT_ONLINE_PEER_WEIGHT, FeedPollState, NetworkTier, PeerNode,
-        compute_throughput_weight, is_feed_due_or_rescue_for_peer, normalize_consecutive_failures,
-        should_peer_poll_feed, update_throughput_ewma,
+        DEFAULT_ONLINE_PEER_WEIGHT, FeedPollState, PeerNode, compute_throughput_weight,
+        normalize_consecutive_failures, should_peer_poll_feed_with_policy, update_throughput_ewma,
     },
     identity::{
         canonicalize_and_digest_memberships as core_canonicalize_and_digest_memberships,
         canonicalize_sync_url, deterministic_item_id,
     },
-    url_guard::{MAX_SYNC_URL_LEN, parse_public_url},
+    url_guard::MAX_SYNC_URL_LEN,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiMembershipPair {
     pub collection_id: String,
     pub entry_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct FfiPeerNode {
-    pub peer_id: String,
-    pub device_name: String,
-    pub network_tier: String,
-    pub weight: f64,
-    pub last_seen_epoch_secs: Option<i64>,
-}
-
-impl FfiPeerNode {
-    fn into_peer_node(self, now: DateTime<Utc>) -> PeerNode {
-        PeerNode {
-            peer_id: self.peer_id,
-            device_name: self.device_name,
-            network_tier: NetworkTier::parse_flexible(&self.network_tier),
-            weight: self.weight,
-            last_seen_at: self.last_seen_epoch_secs.map_or(now, epoch_secs_to_utc),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiPollableSource {
-    pub url: String,
-    pub poll_interval_mins: i32,
-    pub is_active: bool,
-    pub last_polled_epoch_secs: Option<i64>,
-    pub last_polled_by: Option<String>,
-    pub last_error: Option<String>,
-    pub last_error_by: Option<String>,
-    pub consecutive_failures: i32,
-}
-
-impl FfiPollableSource {
-    fn into_feed_poll_state(self) -> FeedPollState {
-        FeedPollState {
-            url: self.url,
-            poll_interval: i64::from(self.poll_interval_mins),
-            is_active: self.is_active,
-            last_polled: self.last_polled_epoch_secs.map(epoch_secs_to_utc),
-            last_polled_by: self.last_polled_by,
-            last_error: self.last_error,
-            last_error_by: self.last_error_by,
-            consecutive_failures: i64::from(self.consecutive_failures),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -503,18 +454,19 @@ pub fn hrw_update_throughput_ewma(current_weight: f64, sample_weight: f64) -> f6
 #[must_use]
 pub fn hrw_should_peer_poll(
     local_peer_id: String,
-    active_peers: Vec<FfiPeerNode>,
-    source: FfiPollableSource,
+    active_peers: Vec<PeerNode>,
+    source: FeedPollState,
     now_epoch_secs: i64,
     force_local_for_non_public: bool,
 ) -> bool {
     let now = epoch_secs_to_utc(now_epoch_secs);
-    let state = source.into_feed_poll_state();
-    if force_local_for_non_public && parse_public_url(&state.url).is_err() {
-        return is_feed_due_or_rescue_for_peer(&local_peer_id, &state, now);
-    }
-    let nodes: Vec<PeerNode> = active_peers.into_iter().map(|p| p.into_peer_node(now)).collect();
-    should_peer_poll_feed(&local_peer_id, &nodes, &state, now)
+    should_peer_poll_feed_with_policy(
+        &local_peer_id,
+        &active_peers,
+        &source,
+        now,
+        force_local_for_non_public,
+    )
 }
 
 // --- Pure CRDT Merge Helpers ---
@@ -920,27 +872,28 @@ mod tests {
         assert_eq!(hrw_normalize_consecutive_failures(Some(s("timeout")), 50), 20);
         assert!((hrw_compute_throughput_weight(-1, 10, 1.0) - 1.0).abs() <= 1e-12);
 
+        let now = epoch_secs_to_utc(1_700_000_000);
         let peers = vec![
-            FfiPeerNode {
+            PeerNode {
                 peer_id: s("server"),
                 device_name: s("Server"),
-                network_tier: s("wired"),
+                network_tier: roche_core::hrw::NetworkTier::Wired,
                 weight: 10.0,
-                last_seen_epoch_secs: Some(1_700_000_000),
+                last_seen_at: now,
             },
-            FfiPeerNode {
+            PeerNode {
                 peer_id: s("android-1"),
                 device_name: s("Pixel"),
-                network_tier: s("wifi"),
+                network_tier: roche_core::hrw::NetworkTier::Wifi,
                 weight: 0.2,
-                last_seen_epoch_secs: None,
+                last_seen_at: now,
             },
         ];
-        let lan_source = FfiPollableSource {
+        let lan_source = FeedPollState {
             url: s("http://192.168.1.50/rss.xml"),
-            poll_interval_mins: 30,
+            poll_interval: 30,
             is_active: true,
-            last_polled_epoch_secs: None,
+            last_polled: None,
             last_polled_by: None,
             last_error: None,
             last_error_by: None,

@@ -1,7 +1,7 @@
 package com.grayvines.roche.core
 
-import uniffi.roche_core_ffi.FfiExtractedDocumentMetadata
-import uniffi.roche_core_ffi.FfiParsedPublicationDate
+import uniffi.roche_core.ExtractedDocumentMetadata as CoreExtractedDocumentMetadata
+import uniffi.roche_core.ParsedPublicationDate as CoreParsedPublicationDate
 import uniffi.roche_core_ffi.catalogNormalizeDoi
 import uniffi.roche_core_ffi.catalogNormalizeIsbn
 import uniffi.roche_core_ffi.docEncodeDoiUrlPath
@@ -112,10 +112,10 @@ internal fun extractPdfMetadataFromBytes(
 
 internal fun normalizeWhitespace(raw: String): String = raw.trim().replace(MULTI_SPACE_REGEX, " ")
 
-private fun FfiParsedPublicationDate.toDomain(): ParsedPublicationDate =
+private fun CoreParsedPublicationDate.toDomain(): ParsedPublicationDate =
     ParsedPublicationDate(publishedAt = publishedAt, releaseYear = releaseYear)
 
-private fun FfiExtractedDocumentMetadata.toDomain(): ExtractedDocumentMetadata =
+private fun CoreExtractedDocumentMetadata.toDomain(): ExtractedDocumentMetadata =
     ExtractedDocumentMetadata(
         title = title,
         authors = authors,

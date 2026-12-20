@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::identity::canonicalize_sync_url;
+use crate::{identity::canonicalize_sync_url, url_guard::parse_public_url};
 
 pub const SERVER_PEER_ID: &str = "server";
 pub const PEER_LEASE_TTL_MINUTES: i64 = 120;
@@ -17,6 +17,7 @@ pub const MAX_PEER_WEIGHT: f64 = 10.0;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "lowercase"))]
 pub enum NetworkTier {
@@ -40,12 +41,13 @@ impl NetworkTier {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PeerNode {
     pub peer_id: String,
     pub device_name: String,
     pub network_tier: NetworkTier,
     pub weight: f64,
-    pub last_seen_at: DateTime<Utc>,
+    pub last_seen_at: crate::UtcDateTime,
 }
 
 /// Minimal feed state required by the pure cooperative-polling scheduler.
@@ -62,11 +64,12 @@ pub trait PollableFeed {
 
 /// Plain value implementation of [`PollableFeed`] for pure tests and non-DB callers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FeedPollState {
     pub url: String,
     pub poll_interval: i64,
     pub is_active: bool,
-    pub last_polled: Option<DateTime<Utc>>,
+    pub last_polled: Option<crate::UtcDateTime>,
     pub last_polled_by: Option<String>,
     pub last_error: Option<String>,
     pub last_error_by: Option<String>,
@@ -385,6 +388,24 @@ pub fn is_feed_due_or_rescue_for_peer<F: PollableFeed>(
     let now_secs = now.timestamp();
     let schedule = evaluate_poll_schedule(local_peer_id, feed, now_secs);
     schedule.is_cross_peer_rescue || now_secs >= schedule.due_at_secs
+}
+
+/// Like [`should_peer_poll_feed`], with optional local-only polling for non-public URLs.
+///
+/// When `force_local_for_non_public` is `true`, LAN/tailnet/localhost URLs are evaluated locally
+/// so a mobile peer never delegates private-network feeds to a remote peer that cannot reach them.
+#[must_use]
+pub fn should_peer_poll_feed_with_policy<F: PollableFeed>(
+    local_peer_id: &str,
+    active_peers: &[PeerNode],
+    feed: &F,
+    now: DateTime<Utc>,
+    force_local_for_non_public: bool,
+) -> bool {
+    if force_local_for_non_public && parse_public_url(feed.url_str()).is_err() {
+        return is_feed_due_or_rescue_for_peer(local_peer_id, feed, now);
+    }
+    should_peer_poll_feed(local_peer_id, active_peers, feed, now)
 }
 
 /// Determines whether `local_peer_id` should poll `feed` at `now` given `active_peers`.

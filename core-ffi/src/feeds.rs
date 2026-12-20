@@ -2,25 +2,25 @@
 
 use chrono::DateTime;
 use roche_core::{
-    domain::{FeedType, PodcastFeedSettings},
+    domain::{FeedType, OpmlOutline, PodcastFeedSettings},
     feeds::{
         DiscoveredFeedMetadata, MappedAntennaPodEpisodeOutcome, MappedAntennaPodFeed,
         MappedAntennaPodFeedOutcome, OpmlDocument, OpmlExportEntry, ParsedFeedBatch,
-        ParsedFeedItem, PodcastChapter, PodcastEpisodeMeta, RawAntennaPodEpisode,
-        RawAntennaPodFeed, YouTubeBrowseItem, YouTubeBrowsePage,
-        backfill_podcast_metadata_json_with_progress, build_youtube_browse_continuation_url,
-        build_youtube_browse_post_body, clean_non_placeholder_title,
-        count_antennapod_queue_changes, decode_html_entities, discover_feed_metadata,
-        export_opml_xml, extract_html_favicon_urls, extract_podcast_metadata_from_value,
-        extract_youtube_html_channel_avatar, extract_youtube_video_duration_secs,
-        format_plain_text_description_html, is_placeholder_feed_title,
-        is_url_placeholder_feed_title, is_valid_youtube_api_key, is_valid_youtube_client_version,
-        is_valid_youtube_continuation_token, map_antennapod_episode, map_antennapod_feed,
-        matches_podcast_episode_filter, merge_antennapod_feed_settings,
-        merge_antennapod_queue_order, parse_chapters_from_episode_notes, parse_duration_secs,
-        parse_feed_xml, parse_youtube_browse_continuation_with_options,
-        parse_youtube_browse_html_with_options, resolve_subscribed_feed_title,
-        sanitize_entry_metadata_podcast_fields, validate_antennapod_db_header,
+        PodcastChapter, PodcastEpisodeMeta, RawAntennaPodEpisode, RawAntennaPodFeed,
+        YouTubeBrowseItem, YouTubeBrowsePage, backfill_podcast_metadata_json_with_progress,
+        build_youtube_browse_continuation_url, build_youtube_browse_post_body,
+        clean_non_placeholder_title, count_antennapod_queue_changes, decode_html_entities,
+        discover_feed_metadata, export_opml_xml, extract_html_favicon_urls,
+        extract_podcast_metadata_from_value, extract_youtube_html_channel_avatar,
+        extract_youtube_video_duration_secs, format_plain_text_description_html,
+        is_placeholder_feed_title, is_url_placeholder_feed_title, is_valid_youtube_api_key,
+        is_valid_youtube_client_version, is_valid_youtube_continuation_token,
+        map_antennapod_episode, map_antennapod_feed, matches_podcast_episode_filter,
+        merge_antennapod_feed_settings, merge_antennapod_queue_order,
+        parse_chapters_from_episode_notes, parse_duration_secs, parse_feed_xml,
+        parse_youtube_browse_continuation_with_options, parse_youtube_browse_html_with_options,
+        resolve_subscribed_feed_title, sanitize_entry_metadata_podcast_fields,
+        validate_antennapod_db_header,
     },
 };
 use serde_json::Value;
@@ -62,114 +62,6 @@ impl FfiPodcastEpisodeMetaPatch {
             video_url: self.video_url,
         };
         (meta, self.played_duration_ms)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiParsedFeedItem {
-    pub title: String,
-    pub url: Option<String>,
-    pub guid: Option<String>,
-    pub authors: Vec<String>,
-    pub published_at_epoch_secs: Option<i64>,
-    pub description: String,
-    pub content_html: Option<String>,
-    pub thumbnail_url: Option<String>,
-    pub audio_url: Option<String>,
-    pub video_url: Option<String>,
-    pub enclosure_mime_type: Option<String>,
-    pub enclosure_file_size: Option<i64>,
-    pub duration_secs: Option<i64>,
-    pub chapters: Vec<PodcastChapter>,
-    pub podcastindex_chapter_url: Option<String>,
-    pub podcastindex_transcript_url: Option<String>,
-    pub podcastindex_transcript_type: Option<String>,
-    pub is_short: bool,
-    pub is_youtube_plain_description: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiParsedFeedBatch {
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub language: Option<String>,
-    pub site_url: Option<String>,
-    pub feed_thumbnail_url: Option<String>,
-    pub items: Vec<FfiParsedFeedItem>,
-}
-
-impl From<ParsedFeedItem> for FfiParsedFeedItem {
-    fn from(item: ParsedFeedItem) -> Self {
-        Self {
-            title: item.title,
-            url: item.url.map(String::from),
-            guid: item.guid,
-            authors: item.authors,
-            published_at_epoch_secs: item.published_at.map(|dt| dt.timestamp()),
-            description: item.description,
-            content_html: item.content_html,
-            thumbnail_url: item.thumbnail_url,
-            audio_url: item.audio_url.map(String::from),
-            video_url: item.video_url.map(String::from),
-            enclosure_mime_type: item.enclosure_mime_type,
-            enclosure_file_size: item.enclosure_file_size,
-            duration_secs: item.duration_secs,
-            chapters: item.chapters,
-            podcastindex_chapter_url: item.podcastindex_chapter_url,
-            podcastindex_transcript_url: item.podcastindex_transcript_url,
-            podcastindex_transcript_type: item.podcastindex_transcript_type,
-            is_short: item.is_short,
-            is_youtube_plain_description: item.is_youtube_plain_description,
-        }
-    }
-}
-
-impl From<ParsedFeedBatch> for FfiParsedFeedBatch {
-    fn from(batch: ParsedFeedBatch) -> Self {
-        Self {
-            title: batch.title,
-            description: batch.description,
-            language: batch.language,
-            site_url: batch.site_url.map(String::from),
-            feed_thumbnail_url: batch.feed_thumbnail_url,
-            items: batch.items.into_iter().map(FfiParsedFeedItem::from).collect(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiOpmlOutline {
-    pub feed_type: String,
-    pub xml_url: String,
-    pub title: Option<String>,
-    pub html_url: Option<String>,
-    pub show_in_inbox: bool,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiDiscoveredFeedMetadata {
-    pub candidates: Vec<String>,
-    pub page_title: Option<String>,
-    pub site_favicon_url: Option<String>,
-    pub site_favicon_urls: Vec<String>,
-    pub youtube_channel_id: Option<String>,
-    pub youtube_channel_title: Option<String>,
-    pub youtube_channel_avatar_url: Option<String>,
-}
-
-impl From<DiscoveredFeedMetadata> for FfiDiscoveredFeedMetadata {
-    fn from(meta: DiscoveredFeedMetadata) -> Self {
-        Self {
-            candidates: meta.candidates.into_iter().map(String::from).collect(),
-            page_title: meta.page_title,
-            site_favicon_url: meta.site_favicon_url,
-            site_favicon_urls: meta.site_favicon_urls,
-            youtube_channel_id: meta.youtube_channel_id,
-            youtube_channel_title: meta.youtube_channel_title,
-            youtube_channel_avatar_url: meta
-                .youtube_channel_avatar_url
-                .filter(|u| u.starts_with("https://")),
-        }
     }
 }
 
@@ -245,12 +137,10 @@ pub fn feed_decode_html_entities(raw: String) -> String {
 pub fn feed_parse_xml(
     xml: String,
     feed_url: String,
-    feed_type: String,
-) -> Result<FfiParsedFeedBatch, FfiFeedError> {
+    feed_type: FeedType,
+) -> Result<ParsedFeedBatch, FfiFeedError> {
     let parsed_url = Url::parse(feed_url.trim()).ok();
-    parse_feed_xml(&xml, parsed_url.as_ref(), parse_feed_type_opt(&feed_type))
-        .map(FfiParsedFeedBatch::from)
-        .map_err(invalid_input)
+    parse_feed_xml(&xml, parsed_url.as_ref(), feed_type).map_err(invalid_input)
 }
 
 // ---------------------------------------------------------------------------
@@ -320,33 +210,14 @@ pub fn podcast_sanitize_feed_settings(settings: PodcastFeedSettings) -> PodcastF
 // ---------------------------------------------------------------------------
 
 #[uniffi::export]
-pub fn opml_parse_document(opml_xml: String) -> Result<Vec<FfiOpmlOutline>, FfiFeedError> {
+pub fn opml_parse_document(opml_xml: String) -> Result<Vec<OpmlOutline>, FfiFeedError> {
     if opml_xml.len() > MAX_OPML_INPUT_BYTES {
         return Err(invalid_input("OPML file is too large"));
     }
     if opml_xml.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let outlines = OpmlDocument::parse(&opml_xml)
-        .into_iter()
-        .map(|o| FfiOpmlOutline {
-            feed_type: o.feed_type.as_str().to_owned(),
-            xml_url: o.xml_url.into(),
-            title: o.title,
-            html_url: o.html_url,
-            show_in_inbox: o.show_in_inbox,
-        })
-        .collect();
-    Ok(outlines)
-}
-
-fn parse_feed_type_opt(raw: &str) -> FeedType {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "podcast" => FeedType::Podcast,
-        "youtube" => FeedType::Youtube,
-        "arxiv" => FeedType::Arxiv,
-        _ => FeedType::Rss,
-    }
+    Ok(OpmlDocument::parse(&opml_xml))
 }
 
 #[uniffi::export]
@@ -385,11 +256,11 @@ pub fn feed_extract_html_favicon_urls(html: String, page_url: String) -> Vec<Str
 
 #[uniffi::export]
 #[must_use]
-pub fn feed_discover_metadata(raw_html: String, base_url: String) -> FfiDiscoveredFeedMetadata {
+pub fn feed_discover_metadata(raw_html: String, base_url: String) -> DiscoveredFeedMetadata {
     let Ok(parsed_url) = Url::parse(base_url.trim()) else {
-        return FfiDiscoveredFeedMetadata::default();
+        return DiscoveredFeedMetadata::default();
     };
-    discover_feed_metadata(&raw_html, &parsed_url).into()
+    discover_feed_metadata(&raw_html, &parsed_url)
 }
 
 // ---------------------------------------------------------------------------
@@ -661,15 +532,18 @@ mod tests {
         let batch = feed_parse_xml(
             rss_xml.to_owned(),
             "https://pod.example.com/feed.xml".to_owned(),
-            "podcast".to_owned(),
+            FeedType::Podcast,
         )
         .unwrap();
         assert_eq!(batch.title.as_deref(), Some("Test Pod"));
-        assert_eq!(batch.site_url.as_deref(), Some("https://pod.example.com/"));
+        assert_eq!(batch.site_url.as_ref().map(Url::as_str), Some("https://pod.example.com/"));
         assert_eq!(batch.feed_thumbnail_url.as_deref(), Some("https://pod.example.com/art.jpg"));
         assert_eq!(batch.items.len(), 1);
         assert_eq!(batch.items[0].duration_secs, Some(3_723));
-        assert_eq!(batch.items[0].audio_url.as_deref(), Some("https://pod.example.com/ep1.mp3"));
+        assert_eq!(
+            batch.items[0].audio_url.as_ref().map(Url::as_str),
+            Some("https://pod.example.com/ep1.mp3")
+        );
 
         let xxe_xml = r#"<!DOCTYPE rss [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
             <rss version="2.0"><channel><title>&xxe;</title></channel></rss>"#;
@@ -677,7 +551,7 @@ mod tests {
             feed_parse_xml(
                 xxe_xml.to_owned(),
                 "https://example.com/rss.xml".to_owned(),
-                "rss".to_owned(),
+                FeedType::Rss,
             )
             .is_err()
         );
@@ -719,10 +593,10 @@ mod tests {
         assert_eq!(exported.matches("rocheShowInInbox").count(), 1);
         let parsed = opml_parse_document(exported).unwrap();
         assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].feed_type, "podcast");
+        assert_eq!(parsed[0].feed_type, FeedType::Podcast);
         assert_eq!(parsed[0].html_url.as_deref(), Some("https://shows.example.com/"));
         assert!(parsed[0].show_in_inbox);
-        assert_eq!(parsed[1].feed_type, "rss");
+        assert_eq!(parsed[1].feed_type, FeedType::Rss);
         assert!(!parsed[1].show_in_inbox);
     }
 
@@ -774,7 +648,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            meta.candidates.first().map(String::as_str),
+            meta.candidates.first().map(Url::as_str),
             Some("https://systems.example.com/index.xml")
         );
         assert_eq!(meta.youtube_channel_avatar_url, None);

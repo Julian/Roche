@@ -19,6 +19,7 @@ pub const BOARD_STATE_GRACE_HOURS: i64 = 48;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "snake_case"))]
 pub enum BoardType {
@@ -61,6 +62,7 @@ impl FromStr for BoardType {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "lowercase"))]
 pub enum BoardOrderMode {
@@ -370,19 +372,23 @@ pub fn merge_discussion_lists(
 }
 
 /// Unions `incoming` discussion links into `metadata_json["discussions"]`, preserving all other
-/// metadata keys.
+/// metadata keys. Treats empty or whitespace-only `metadata_json` as `"{}"`.
 #[must_use]
 pub fn merge_discussions_into_metadata_json(
     metadata_json: &str,
     incoming: &[DiscussionLink],
 ) -> String {
-    let existing = parse_raw_discussions_from_metadata_json(metadata_json);
+    let base = {
+        let trimmed = metadata_json.trim();
+        if trimmed.is_empty() { "{}" } else { trimmed }
+    };
+    let existing = parse_raw_discussions_from_metadata_json(base);
     let mut merged = merge_discussion_lists(&existing, incoming);
     if merged.is_empty() {
-        return metadata_json.to_owned();
+        return base.to_owned();
     }
     apply_default_discussion_source(&mut merged);
-    let mut obj = serde_json::from_str::<serde_json::Value>(metadata_json)
+    let mut obj = serde_json::from_str::<serde_json::Value>(base)
         .ok()
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();

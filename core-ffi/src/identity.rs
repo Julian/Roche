@@ -75,7 +75,7 @@ pub fn entity_deterministic_item_id(feed_url: Option<String>, item_url: String) 
 
 #[uniffi::export]
 #[must_use]
-pub fn deterministic_feed_guid_item_id(feed_url: String, guid: String) -> String {
+pub fn entity_deterministic_feed_guid_item_id(feed_url: String, guid: String) -> String {
     roche_core::identity::deterministic_feed_guid_item_id(&feed_url, &guid)
 }
 

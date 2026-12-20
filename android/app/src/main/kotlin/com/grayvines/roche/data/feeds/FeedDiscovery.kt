@@ -51,7 +51,7 @@ import java.io.File
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import uniffi.roche_core_ffi.FfiDiscoveredFeedMetadata
+import uniffi.roche_core.DiscoveredFeedMetadata
 import uniffi.roche_core_ffi.feedDiscoverMetadata
 import uniffi.roche_core_ffi.htmlExtractSnapshot
 
@@ -226,7 +226,7 @@ private suspend fun resolveDiscoveredHtmlFeedThumbnail(
     publicWebFetcher: PublicWebFetcher,
     isYoutubeHtmlPage: Boolean,
     isPodcastFeed: Boolean,
-    meta: FfiDiscoveredFeedMetadata,
+    meta: DiscoveredFeedMetadata,
     probedFeedThumbnailUrl: String?,
     baseUrl: String,
 ): String? {
@@ -667,7 +667,7 @@ internal fun extractWebPageSnapshot(
         title = snap.title,
         author = snap.authors.firstOrNull(),
         summary = snap.summary,
-        contentHtml = snap.contentHtml?.takeIf { it.isNotBlank() }?.take(MAX_SQLITE_HTML_CHARS),
+        contentHtml = snap.contentHtml.takeIf { it.isNotBlank() }?.take(MAX_SQLITE_HTML_CHARS),
         thumbnailUrl = snap.thumbnailUrl,
         authors = snap.authors,
         publishedAt = snap.publishedAt,
