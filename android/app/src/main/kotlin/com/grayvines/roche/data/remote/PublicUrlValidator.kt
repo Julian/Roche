@@ -3,10 +3,10 @@ package com.grayvines.roche.data.remote
 import android.security.NetworkSecurityPolicy
 import com.grayvines.roche.BuildConfig
 import com.grayvines.roche.core.isAllowedPublicPort
+import com.grayvines.roche.core.isDisallowedServerInetAddress
 import com.grayvines.roche.core.isLoopbackHost
 import com.grayvines.roche.core.isPublicHost
 import com.grayvines.roche.core.isPublicInetAddress
-import com.grayvines.roche.core.isScopedIpv6Address
 import com.grayvines.roche.core.isTailnetOnlyHost
 import com.grayvines.roche.core.isTailscaleHostOrIp
 import com.grayvines.roche.core.isTailscaleInetAddress
@@ -179,63 +179,10 @@ internal fun serverAddrViolation(
             } else {
                 null
             }
-        resolved.any(::isSpecialServerAddr) ->
+        resolved.any(::isDisallowedServerInetAddress) ->
             "Server host $asciiHost resolved to a disallowed local/link-local IP"
         else -> null
     }
-
-private fun isSpecialServerAddr(addr: InetAddress): Boolean {
-    if (isScopedIpv6Address(addr)) return true
-    val bytes = addr.address
-    return when (bytes.size) {
-        IPV4_BYTE_LENGTH -> isSpecialIpv4Bytes(bytes, offset = 0)
-        IPV6_BYTE_LENGTH -> isSpecialIpv6Bytes(addr, bytes)
-        else -> true
-    }
-}
-
-private fun isSpecialIpv4Bytes(bytes: ByteArray, offset: Int): Boolean {
-    val b0 = bytes[offset].toInt() and BYTE_MASK
-    val b1 = bytes[offset + 1].toInt() and BYTE_MASK
-    val isZeroOrLoopback = b0 == 0 || b0 == IPV4_LOOPBACK_FIRST_OCTET
-    val isLinkLocal = b0 == IPV4_LINK_LOCAL_FIRST_OCTET && b1 == IPV4_LINK_LOCAL_SECOND_OCTET
-    val isReservedOrMulticast = b0 >= IPV4_MULTICAST_OR_RESERVED_MIN
-    return isZeroOrLoopback || isLinkLocal || isReservedOrMulticast
-}
-
-private fun isSpecialIpv6Bytes(addr: InetAddress, bytes: ByteArray): Boolean {
-    val isStandardSpecial =
-        addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress
-    val isNonUnicastOrPrefix =
-        addr.isMulticastAddress ||
-            hasAllZeroBytes(bytes, start = 0, endExclusive = IPV6_PREFIX_12_BYTES) ||
-            isIpv6SiitPrefix(bytes)
-    val isMappedSpecial =
-        isIpv4MappedIpv6(bytes) && isSpecialIpv4Bytes(bytes, offset = IPV6_PREFIX_12_BYTES)
-    return isStandardSpecial || isNonUnicastOrPrefix || isMappedSpecial
-}
-
-private fun hasAllZeroBytes(bytes: ByteArray, start: Int, endExclusive: Int): Boolean {
-    for (i in start until endExclusive) {
-        if (bytes[i] != 0.toByte()) return false
-    }
-    return true
-}
-
-private fun isIpv4MappedIpv6(bytes: ByteArray): Boolean =
-    hasAllZeroBytes(bytes, start = 0, endExclusive = IPV6_MAPPED_PREFIX_ZERO_LEN) &&
-        bytes[IPV6_MAPPED_PREFIX_ZERO_LEN].toInt() and BYTE_MASK == BYTE_MASK &&
-        bytes[IPV6_MAPPED_PREFIX_ZERO_LEN + 1].toInt() and BYTE_MASK == BYTE_MASK
-
-private fun isIpv6SiitPrefix(bytes: ByteArray): Boolean {
-    val hasZeroEdges =
-        hasAllZeroBytes(bytes, start = 0, endExclusive = IPV6_SIIT_ZERO_PREFIX_LEN) &&
-            hasAllZeroBytes(bytes, start = IPV6_SIIT_ZERO_START, endExclusive = IPV6_SIIT_ZERO_END)
-    val hasFfMarker =
-        bytes[IPV6_SIIT_FF_START].toInt() and BYTE_MASK == BYTE_MASK &&
-            bytes[IPV6_SIIT_FF_START + 1].toInt() and BYTE_MASK == BYTE_MASK
-    return hasZeroEdges && hasFfMarker
-}
 
 internal fun parseHttpUriOrThrow(rawUrl: String): URI {
     val sanitized = rawUrl.trim().replace(" ", "%20")
@@ -287,16 +234,3 @@ internal fun extractPortOrThrow(uri: URI): Int {
 }
 
 private const val MAX_VALID_TCP_PORT = 65_535
-private const val IPV4_BYTE_LENGTH = 4
-private const val IPV6_BYTE_LENGTH = 16
-private const val IPV6_MAPPED_PREFIX_ZERO_LEN = 10
-private const val IPV6_PREFIX_12_BYTES = 12
-private const val IPV6_SIIT_ZERO_PREFIX_LEN = 8
-private const val IPV6_SIIT_FF_START = 8
-private const val IPV6_SIIT_ZERO_START = 10
-private const val IPV6_SIIT_ZERO_END = 12
-private const val BYTE_MASK = 0xFF
-private const val IPV4_LOOPBACK_FIRST_OCTET = 127
-private const val IPV4_LINK_LOCAL_FIRST_OCTET = 169
-private const val IPV4_LINK_LOCAL_SECOND_OCTET = 254
-private const val IPV4_MULTICAST_OR_RESERVED_MIN = 224

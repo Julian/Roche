@@ -10,16 +10,16 @@ use roche_core::{
         is_arxiv_paper_url_str, is_arxiv_url_str, is_direct_audio_url_str, is_direct_feed_url,
         is_direct_video_url_str, is_likely_feed_url, is_youtube_feed_url_str, is_youtube_url_str,
     },
-    domain::EntryKind,
+    domain::{EntryKind, FeedType},
     external_links::{
         external_identifier_display_label as core_external_identifier_display_label,
         external_identifier_url_for_kind, sanitize_youtube_music_token,
         strip_youtube_playlist_prefix, validate_branded_https_url_for_scheme,
     },
     feeds::{
-        is_feed_proxy_host, is_svg_favicon_url, is_valid_favicon_response,
-        resolve_and_validate_favicon_url, resolve_favicon_candidates,
-        upgrade_http_default_port_to_https,
+        build_favicon_probe_candidates, is_feed_proxy_host, is_svg_favicon_url,
+        is_valid_favicon_response, resolve_and_validate_favicon_url, resolve_favicon_candidates,
+        resolve_favicon_homepage_url, upgrade_http_default_port_to_https,
     },
     identity::{canonicalize_sync_url, canonicalize_url_match_key},
     media_urls::{
@@ -31,10 +31,11 @@ use roche_core::{
         is_valid_youtube_handle, is_youtube_channel_or_feed,
     },
     url_guard::{
-        extract_clean_domain, extract_query_param, is_allowed_public_port, is_global_ip,
-        is_loopback_host, is_public_host, is_syncable_item_url, is_syncable_public_url,
-        is_syncable_tombstone, is_tailnet_only_host, is_tailscale_cgnat_ipv4,
-        is_tailscale_host_or_ip, is_tailscale_ip_bytes, is_tailscale_ula_bytes, parse_public_url,
+        extract_clean_domain, extract_query_param, is_allowed_public_port,
+        is_disallowed_server_ip_bytes, is_global_ip, is_loopback_host, is_public_host,
+        is_syncable_item_url, is_syncable_public_url, is_syncable_tombstone, is_tailnet_only_host,
+        is_tailscale_cgnat_ipv4, is_tailscale_host_or_ip, is_tailscale_ip_bytes,
+        is_tailscale_ula_bytes, parse_public_url,
     },
 };
 use url::Url;
@@ -144,6 +145,12 @@ pub fn url_is_public_ip_bytes(bytes: Vec<u8>) -> bool {
             <[u8; 16]>::try_from(slice).is_ok_and(|v6| is_global_ip(IpAddr::V6(Ipv6Addr::from(v6))))
         }
     }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn url_is_disallowed_server_ip_bytes(bytes: Vec<u8>) -> bool {
+    is_disallowed_server_ip_bytes(&bytes)
 }
 
 #[uniffi::export]
@@ -366,6 +373,39 @@ pub fn url_upgrade_http_default_port_to_https(raw: String) -> Option<String> {
 
 #[uniffi::export]
 #[must_use]
+pub fn url_resolve_favicon_homepage(
+    feed_type: FeedType,
+    feed_url: String,
+    site_url: Option<String>,
+    https_only: bool,
+) -> Option<String> {
+    let parsed_feed = parse_public_url(&feed_url).ok();
+    resolve_favicon_homepage_url(feed_type, parsed_feed.as_ref(), site_url.as_deref(), https_only)
+        .map(String::from)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn url_build_favicon_probe_candidates(
+    initial_candidates: Vec<String>,
+    homepage_url: Option<String>,
+    max_candidates: u32,
+    https_only: bool,
+    allow_svg: bool,
+) -> Vec<String> {
+    let parsed_home = homepage_url.as_deref().and_then(|u| parse_public_url(u).ok());
+    let limit = usize::try_from(max_candidates).unwrap_or(usize::MAX);
+    build_favicon_probe_candidates(
+        &initial_candidates,
+        parsed_home.as_ref(),
+        limit,
+        https_only,
+        allow_svg,
+    )
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn url_is_emoji_image(raw_url: String) -> bool {
     is_emoji_image_url(&raw_url)
 }
@@ -495,6 +535,10 @@ mod tests {
         assert!(!url_is_public_ip_bytes(vec![127, 0, 0, 1]));
         assert!(!url_is_public_ip_bytes(vec![100, 64, 0, 1]));
         assert!(!url_is_public_ip_bytes(vec![1, 2, 3]));
+        assert!(!url_is_disallowed_server_ip_bytes(vec![192, 168, 1, 10]));
+        assert!(url_is_disallowed_server_ip_bytes(vec![127, 0, 0, 1]));
+        assert!(url_is_disallowed_server_ip_bytes(vec![169, 254, 169, 254]));
+        assert!(url_is_disallowed_server_ip_bytes(vec![1, 2, 3]));
         assert!(url_is_loopback_host(s("10.0.2.2"), true));
         assert!(!url_is_loopback_host(s("10.0.2.2"), false));
         assert!(url_is_tailnet_only_host(s("roche")));
@@ -619,6 +663,30 @@ mod tests {
         assert_eq!(
             url_upgrade_http_default_port_to_https(s("http://example.com:8080/favicon.ico")),
             None
+        );
+        assert_eq!(
+            url_resolve_favicon_homepage(
+                FeedType::Arxiv,
+                s("https://export.arxiv.org/rss/cs.AI"),
+                Some(s("https://export.arxiv.org/rss/cs.AI")),
+                true,
+            )
+            .as_deref(),
+            Some("https://arxiv.org/")
+        );
+        assert_eq!(
+            url_build_favicon_probe_candidates(
+                vec![s("/icon.svg"), s("http://example.com/icon.png")],
+                Some(s("https://example.com/blog/")),
+                6,
+                true,
+                false,
+            ),
+            vec![
+                "https://example.com/icon.png",
+                "https://example.com/favicon.ico",
+                "https://example.com/apple-touch-icon.png",
+            ]
         );
     }
 

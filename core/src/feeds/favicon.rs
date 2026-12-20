@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use url::{Host, Url};
 
 use crate::{
+    domain::FeedType,
     html::{
         dom::{DomElement, DomNode, parse_html_document},
         policy::META_CLEAN_CONTENT_TAGS,
@@ -10,7 +11,7 @@ use crate::{
     media_urls::{has_disallowed_image_scheme, is_emoji_image_url, is_tracking_image_url},
     url_guard::{
         MAX_SYNC_URL_LEN, bracket_ipv6_host, clean_display_host, has_ascii_control_byte,
-        parse_public_url, resolve_public_url, validate_public_host,
+        parse_public_url, resolve_public_url, validate_public_host, validate_public_url,
     },
 };
 
@@ -176,6 +177,177 @@ fn build_origin_for_favicon(parsed: &Url, https_only: bool) -> Option<String> {
 
 fn non_empty_trimmed(opt: Option<&str>) -> Option<&str> {
     opt.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Returns the canonical public origin root URL (`scheme://host[:port]/`) for `url`, or `None` if
+/// `url` fails public SSRF validation.
+#[must_use]
+pub fn origin_root_url(url: &Url) -> Option<Url> {
+    if validate_public_url(url).is_err() {
+        return None;
+    }
+    let host = url.host_str().filter(|h| !h.is_empty())?;
+    let port_suffix = url.port().map_or_else(String::new, |p| format!(":{p}"));
+    let formatted_host = bracket_ipv6_host(host);
+    Url::parse(&format!("{}://{formatted_host}{port_suffix}/", url.scheme())).ok()
+}
+
+fn ensure_favicon_scheme(parsed: Url, https_only: bool) -> Option<Url> {
+    if !https_only || parsed.scheme() == "https" {
+        return (parsed.as_str().len() <= MAX_SYNC_URL_LEN).then_some(parsed);
+    }
+    let upgraded = upgrade_http_default_port_to_https(parsed.as_str())?;
+    (upgraded.len() <= MAX_SYNC_URL_LEN).then(|| Url::parse(&upgraded).ok()).flatten()
+}
+
+/// Resolves the publisher homepage URL to inspect for `<link rel="icon">` tags and origin
+/// favicon fallbacks.
+///
+/// - `YouTube` feeds use channel avatar discovery rather than website favicons and return `None`.
+/// - `arXiv` feeds ignore feed-only `rss.arxiv.org`, `export.arxiv.org`, and `/rss/` site URLs,
+///   defaulting to `https://arxiv.org/`.
+/// - General feeds prefer a non-proxy public `site_url`, falling back to `feed_url`'s origin root.
+/// - When `https_only` is `true`, default-port `http://` URLs are upgraded to `https://` and
+///   non-default-port `http://` URLs (such as `:8080`) are skipped.
+#[must_use]
+pub fn resolve_favicon_homepage_url(
+    feed_type: FeedType,
+    feed_url: Option<&Url>,
+    site_url: Option<&str>,
+    https_only: bool,
+) -> Option<Url> {
+    match feed_type {
+        FeedType::Youtube => None,
+        FeedType::Arxiv => {
+            if let Some(raw_site) = non_empty_trimmed(site_url)
+                && let Ok(parsed) = parse_public_url(raw_site)
+                && let Some(host) = parsed.host_str()
+                && !is_feed_proxy_host(host)
+                && !host.eq_ignore_ascii_case("rss.arxiv.org")
+                && !host.eq_ignore_ascii_case("export.arxiv.org")
+                && !parsed.path().starts_with("/rss/")
+                && let Some(valid) = ensure_favicon_scheme(parsed, https_only)
+            {
+                return Some(valid);
+            }
+            Url::parse("https://arxiv.org/").ok()
+        }
+        FeedType::Rss | FeedType::Podcast => {
+            if let Some(raw_site) = non_empty_trimmed(site_url)
+                && let Ok(parsed) = parse_public_url(raw_site)
+                && let Some(host) = parsed.host_str()
+                && !is_feed_proxy_host(host)
+                && let Some(valid) = ensure_favicon_scheme(parsed, https_only)
+            {
+                return Some(valid);
+            }
+            if let Some(feed) = feed_url
+                && let Some(host) = feed.host_str()
+                && !is_feed_proxy_host(host)
+                && let Some(origin) = origin_root_url(feed)
+                && let Some(valid) = ensure_favicon_scheme(origin, https_only)
+            {
+                return Some(valid);
+            }
+            None
+        }
+    }
+}
+
+fn push_favicon_probe_candidate(
+    out: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+    raw: &str,
+    base_url: Option<&str>,
+    limit: usize,
+    https_only: bool,
+    allow_svg: bool,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    let Some(validated) = resolve_and_validate_favicon_url(raw, base_url) else {
+        return;
+    };
+    if !allow_svg && is_svg_favicon_url(&validated) {
+        return;
+    }
+    let candidate = if https_only {
+        if validated.starts_with("https://") {
+            validated
+        } else {
+            let Some(upgraded) = upgrade_http_default_port_to_https(&validated) else {
+                return;
+            };
+            upgraded
+        }
+    } else {
+        validated
+    };
+    if seen.insert(candidate.clone()) {
+        out.push(candidate);
+    }
+}
+
+/// Builds a bounded, deduplicated, SSRF-safe list of favicon URLs to probe in order.
+///
+/// Validates `initial_candidates` against optional `homepage_url`, enforces `https_only` (with
+/// default-port HTTP-to-HTTPS upgrade) and `allow_svg`, reserves at least one slot for
+/// `{origin}/favicon.ico` when a valid homepage origin is present so broken `<link>` tags cannot
+/// crowd out `/favicon.ico`, and appends `{origin}/favicon.ico` and `{origin}/apple-touch-icon.png`
+/// up to `max_candidates`.
+#[must_use]
+pub fn build_favicon_probe_candidates(
+    initial_candidates: &[String],
+    homepage_url: Option<&Url>,
+    max_candidates: usize,
+    https_only: bool,
+    allow_svg: bool,
+) -> Vec<String> {
+    if max_candidates == 0 {
+        return Vec::new();
+    }
+    let fallback_origin = homepage_url
+        .and_then(origin_root_url)
+        .and_then(|origin| ensure_favicon_scheme(origin, https_only));
+    let base_hint = homepage_url.map(Url::as_str);
+    let initial_limit =
+        if fallback_origin.is_some() { max_candidates.saturating_sub(1) } else { max_candidates };
+    let mut out = Vec::with_capacity(max_candidates);
+    let mut seen = HashSet::with_capacity(max_candidates);
+    for raw in initial_candidates {
+        push_favicon_probe_candidate(
+            &mut out,
+            &mut seen,
+            raw,
+            base_hint,
+            initial_limit,
+            https_only,
+            allow_svg,
+        );
+    }
+    if let Some(origin) = fallback_origin {
+        let origin_str = origin.as_str().trim_end_matches('/');
+        push_favicon_probe_candidate(
+            &mut out,
+            &mut seen,
+            &format!("{origin_str}/favicon.ico"),
+            base_hint,
+            max_candidates,
+            https_only,
+            allow_svg,
+        );
+        push_favicon_probe_candidate(
+            &mut out,
+            &mut seen,
+            &format!("{origin_str}/apple-touch-icon.png"),
+            base_hint,
+            max_candidates,
+            https_only,
+            allow_svg,
+        );
+    }
+    out
 }
 
 /// Builds a clean, deduplicated, ordered list of public favicon URLs for a feed or item:
@@ -1172,5 +1344,105 @@ mod tests {
         );
         assert_eq!(fallthrough[0], "https://modern.example.com/favicon.ico");
         assert_eq!(fallthrough[1], "https://modern.example.com/apple-touch-icon.png");
+    }
+
+    #[test]
+    fn test_resolve_favicon_homepage_url_and_probe_candidates() {
+        let feedburner = Url::parse("https://feeds.feedburner.com/Blog").expect("valid test url");
+        assert_eq!(
+            resolve_favicon_homepage_url(
+                FeedType::Rss,
+                Some(&feedburner),
+                Some("http://blog.example.org/posts"),
+                true,
+            )
+            .map(String::from)
+            .as_deref(),
+            Some("https://blog.example.org/posts")
+        );
+
+        let http_default_port =
+            Url::parse("http://blog.example.org:80/rss.xml").expect("valid test url");
+        assert_eq!(
+            resolve_favicon_homepage_url(FeedType::Rss, Some(&http_default_port), None, true)
+                .map(String::from)
+                .as_deref(),
+            Some("https://blog.example.org/")
+        );
+
+        let https_feed =
+            Url::parse("https://fallback.example.org/rss.xml").expect("valid test url");
+        assert_eq!(
+            resolve_favicon_homepage_url(
+                FeedType::Rss,
+                Some(&https_feed),
+                Some("http://badport.example.org:8080/"),
+                true,
+            )
+            .map(String::from)
+            .as_deref(),
+            Some("https://fallback.example.org/")
+        );
+
+        // arXiv skips both rss.arxiv.org and export.arxiv.org, falling back to https://arxiv.org/
+        assert_eq!(
+            resolve_favicon_homepage_url(
+                FeedType::Arxiv,
+                None,
+                Some("https://export.arxiv.org/rss/cs.AI"),
+                true,
+            )
+            .map(String::from)
+            .as_deref(),
+            Some("https://arxiv.org/")
+        );
+        assert_eq!(
+            resolve_favicon_homepage_url(
+                FeedType::Arxiv,
+                None,
+                Some("https://rss.arxiv.org/"),
+                false,
+            )
+            .map(String::from)
+            .as_deref(),
+            Some("https://arxiv.org/")
+        );
+        assert_eq!(
+            resolve_favicon_homepage_url(FeedType::Youtube, Some(&https_feed), None, true),
+            None
+        );
+
+        // Probe candidates reserve a slot for `/favicon.ico`, filter SVG when requested, and dedup.
+        let home = Url::parse("https://site.example.org/blog/").expect("valid test url");
+        let initial = vec![
+            "/vector.svg".to_owned(),
+            "http://site.example.org/a.png".to_owned(),
+            "https://site.example.org/b.png".to_owned(),
+            "https://site.example.org/c.png".to_owned(),
+            "https://site.example.org/d.png".to_owned(),
+            "https://site.example.org/e.png".to_owned(),
+            "https://site.example.org/f.png".to_owned(),
+        ];
+        let raster_https = build_favicon_probe_candidates(&initial, Some(&home), 6, true, false);
+        assert_eq!(
+            raster_https,
+            vec![
+                "https://site.example.org/a.png",
+                "https://site.example.org/b.png",
+                "https://site.example.org/c.png",
+                "https://site.example.org/d.png",
+                "https://site.example.org/e.png",
+                "https://site.example.org/favicon.ico",
+            ]
+        );
+        let server_all = build_favicon_probe_candidates(&initial[..1], Some(&home), 6, false, true);
+        assert_eq!(
+            server_all,
+            vec![
+                "https://site.example.org/vector.svg",
+                "https://site.example.org/favicon.ico",
+                "https://site.example.org/apple-touch-icon.png",
+            ]
+        );
     }
 }

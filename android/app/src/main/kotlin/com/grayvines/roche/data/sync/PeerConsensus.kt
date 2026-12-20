@@ -100,8 +100,9 @@ internal class PeerPollDecisionCache(
 ) {
     private val lock = Any()
     private var cachedPeersRef: List<PeerNodeDto> = initialActivePeers
-    private var cachedPeersHaveFallbackLastSeen: Boolean =
-        initialActivePeers.any { parseIsoEpochSecs(it.lastSeenAt) == null }
+    private var cachedPeersHaveFallbackLastSeen: Boolean = initialActivePeers.any {
+        parseIsoEpochSecs(it.lastSeenAt) == null
+    }
     private var cachedCorePeers: List<PeerNode> = emptyList()
     private val ffiSourcesByKey = HashMap<PollSourceCacheKey, FeedPollState>()
     private val decisionByKey = HashMap<PollSourceCacheKey, Boolean>()
@@ -171,13 +172,13 @@ internal class PeerPollDecisionCache(
             if (peersChanged || timeChanged) {
                 if (peersChanged) {
                     cachedPeersRef = activePeers
-                    cachedPeersHaveFallbackLastSeen =
-                        activePeers.any { parseIsoEpochSecs(it.lastSeenAt) == null }
+                    cachedPeersHaveFallbackLastSeen = activePeers.any {
+                        parseIsoEpochSecs(it.lastSeenAt) == null
+                    }
                 }
+                val needsFallbackRefresh = cachedPeersHaveFallbackLastSeen && timeChanged
                 if (
-                    peersChanged ||
-                        cachedCorePeers.size != activePeers.size ||
-                        (cachedPeersHaveFallbackLastSeen && timeChanged)
+                    peersChanged || cachedCorePeers.size != activePeers.size || needsFallbackRefresh
                 ) {
                     cachedCorePeers = activePeers.map { it.toCorePeerNode(nowEpochSecs) }
                 }
@@ -206,9 +207,10 @@ private fun parseCoreNetworkTier(raw: String): CoreNetworkTier =
         else -> CoreNetworkTier.WIFI
     }
 
-private fun formatEpochSecsIso(epochSecs: Long): String = Instant.ofEpochSecond(epochSecs).toString()
+private fun formatEpochSecsIso(epochSecs: Long): String =
+    Instant.ofEpochSecond(epochSecs).toString()
 
-private fun PeerNodeDto.toCorePeerNode(fallbackNowEpochSecs: Long): PeerNode =
+internal fun PeerNodeDto.toCorePeerNode(fallbackNowEpochSecs: Long): PeerNode =
     PeerNode(
         peerId = peerId,
         deviceName = deviceName,
