@@ -308,13 +308,25 @@
   async function handleFinishToggle(rankAfter = false): Promise<void> {
     if (!data || !item || busy) return;
     if (isFinished && linkedEntryId) {
+      const targetExternalId = externalId;
+      const targetEntryId = linkedEntryId;
       const confirmed = await confirmDialog.ask({
         title: 'Undo Finished',
         message: 'Undo Finished and remove this item from your Diary?',
         confirmLabel: 'Undo Finished',
         destructive: true,
       });
-      if (!confirmed || !data || !item) return;
+      if (
+        !confirmed ||
+        !data ||
+        !item ||
+        busy ||
+        externalId !== targetExternalId ||
+        linkedEntryId !== targetEntryId ||
+        !isFinished
+      ) {
+        return;
+      }
     }
     busy = true;
     try {

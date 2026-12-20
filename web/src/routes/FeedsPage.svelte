@@ -389,6 +389,7 @@
   }
 
   async function handleDeleteFeed(feed: Feed): Promise<void> {
+    if (busyIds.has(feed.id)) return;
     const label = displayFeedLabel(feed);
     const confirmed = await confirmDialog.ask({
       title: 'Delete Feed',
@@ -396,7 +397,7 @@
       confirmLabel: 'Delete Feed',
       destructive: true,
     });
-    if (!confirmed) return;
+    if (!confirmed || busyIds.has(feed.id)) return;
     busyIds = new Set([...busyIds, feed.id]);
     try {
       await endpoints.feeds.delete(feed.id);

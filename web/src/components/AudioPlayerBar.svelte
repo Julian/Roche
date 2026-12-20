@@ -323,6 +323,7 @@
         showHeader
         heading="Up Next"
         titleHtml={audioQueue.titleHtml}
+        fallbackFocusEl={drawerTriggerEl}
         onClose={() => drawerPopover.close(true)}
       />
       <div class="up-next-drawer-footer">

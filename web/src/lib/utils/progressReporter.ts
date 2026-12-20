@@ -50,6 +50,7 @@ export class ProgressReporter {
   readonly #now: () => number;
   #lastPostedProgress = 0;
   #lastPostTs = 0;
+  #lastPostKeepalive = false;
 
   constructor(options: ProgressReporterOptions) {
     this.#source = options.source;
@@ -71,6 +72,7 @@ export class ProgressReporter {
   reset(initialProgress = 0): void {
     this.#lastPostedProgress = clampProgressFraction(initialProgress);
     this.#lastPostTs = 0;
+    this.#lastPostKeepalive = false;
   }
 
   /**
@@ -88,17 +90,22 @@ export class ProgressReporter {
     }
     this.#lastPostTs = now;
     this.#lastPostedProgress = frac;
+    this.#lastPostKeepalive = keepalive;
     void this.#send(itemId, frac, this.#source, keepalive);
     return true;
   }
 
   /**
    * Flushes current progress immediately unless a previous beacon already recorded a
-   * nearly identical position within `minFlushDelta`. Returns `true` if dispatched.
+   * nearly identical position within `minFlushDelta`. Upgrading from a non-keepalive post
+   * to `keepalive: true` is never suppressed so unload beacons are guaranteed to fire.
+   * Returns `true` if dispatched.
    */
   flush(itemId: string, fraction: number, keepalive: boolean): boolean {
     const frac = clampProgressFraction(fraction);
+    const upgradingKeepalive = keepalive && !this.#lastPostKeepalive;
     if (
+      !upgradingKeepalive &&
       this.#lastPostTs > 0 &&
       this.#minFlushDelta > 0 &&
       Math.abs(frac - this.#lastPostedProgress) < this.#minFlushDelta
@@ -107,6 +114,7 @@ export class ProgressReporter {
     }
     this.#lastPostTs = this.#now();
     this.#lastPostedProgress = frac;
+    this.#lastPostKeepalive = keepalive;
     void this.#send(itemId, frac, this.#source, keepalive);
     return true;
   }
@@ -116,6 +124,7 @@ export class ProgressReporter {
     const frac = clampProgressFraction(fraction);
     this.#lastPostTs = this.#now();
     this.#lastPostedProgress = frac;
+    this.#lastPostKeepalive = keepalive;
     void this.#send(itemId, frac, this.#source, keepalive);
   }
 }

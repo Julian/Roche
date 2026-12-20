@@ -119,6 +119,30 @@ export function computeAnchoredPopoverPosition(
   return { top: Math.round(top), left: Math.round(left) };
 }
 
+/**
+ * Detects when CSS already stretches a fixed popover symmetrically across the viewport
+ * (e.g., mobile `left: 0.75rem; right: 0.75rem; width: auto`), so the JS fallback only
+ * positions `top`/`bottom` instead of clobbering `right` with `auto`.
+ */
+export function isPopoverHorizontallyStretched(
+  panelRect: Pick<DOMRect, 'left' | 'right' | 'width'>,
+  viewportWidth: number,
+  margin = 12,
+): boolean {
+  if (viewportWidth <= 0 || panelRect.width <= 0) return false;
+  const leftGap = panelRect.left;
+  const rightGap = viewportWidth - panelRect.right;
+  const maxInset = Math.max(margin * 2, 48);
+  return (
+    leftGap >= 0 &&
+    rightGap >= 0 &&
+    leftGap <= maxInset &&
+    rightGap <= maxInset &&
+    Math.abs(leftGap - rightGap) <= 2 &&
+    panelRect.width >= viewportWidth - maxInset * 2 - 2
+  );
+}
+
 export interface AnchorPopoverFallbackParams {
   trigger: HTMLElement | null;
   open: boolean;
@@ -152,17 +176,30 @@ export function anchorPopoverFallback(
 
   const applyPosition = () => {
     if (!params.open || !params.trigger) return;
+    // Clear prior inline offsets before measuring so responsive CSS rules (such as mobile
+    // full-width `left`/`right` insets) take effect across viewport resizes.
+    clearInline();
     const panelRect = node.getBoundingClientRect();
+    const viewportWidth =
+      (typeof document !== 'undefined' && document.documentElement?.clientWidth) ||
+      window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const margin = params.margin ?? 12;
     const pos = computeAnchoredPopoverPosition(
       params.trigger.getBoundingClientRect(),
       { width: panelRect.width, height: panelRect.height },
-      { width: window.innerWidth, height: window.innerHeight },
-      { gap: params.gap, margin: params.margin, align: params.align },
+      { width: viewportWidth, height: viewportHeight },
+      { gap: params.gap, margin, align: params.align },
     );
     node.style.top = `${pos.top}px`;
-    node.style.left = `${pos.left}px`;
-    node.style.right = 'auto';
     node.style.bottom = 'auto';
+    if (isPopoverHorizontallyStretched(panelRect, viewportWidth, margin)) {
+      node.style.left = '';
+      node.style.right = '';
+    } else {
+      node.style.left = `${pos.left}px`;
+      node.style.right = 'auto';
+    }
   };
 
   const schedulePosition = () => {

@@ -31,15 +31,32 @@ describe('ConfirmDialogStore', () => {
     expect(confirmDialog.open).toBe(false);
   });
 
-  it('resolves any prior pending confirmation as false when a new confirmation opens', async () => {
-    const first = confirmDialog.ask({ title: 'First', message: 'First message' });
+  it('resolves any prior pending confirmation as false and preserves outer trigger focus when replacing an open modal', async () => {
+    const outerTrigger = { id: 'trigger' } as unknown as HTMLElement;
+    const outerFallback = { id: 'fallback' } as unknown as HTMLElement;
+    const first = confirmDialog.ask({
+      title: 'First',
+      message: 'First message',
+      triggerEl: outerTrigger,
+      fallbackFocusEl: outerFallback,
+    });
     const second = confirmDialog.ask({ title: 'Second', message: 'Second message' });
 
     await expect(first).resolves.toBe(false);
     expect(confirmDialog.open).toBe(true);
     expect(confirmDialog.options?.title).toBe('Second');
+    expect(confirmDialog.options?.triggerEl).toBe(outerTrigger);
+    expect(confirmDialog.options?.fallbackFocusEl).toBe(outerFallback);
 
     confirmDialog.accept();
     await expect(second).resolves.toBe(true);
+  });
+
+  it('reset resolves pending confirmation as false and clears options', async () => {
+    const pending = confirmDialog.ask({ title: 'Pending', message: 'Navigate away?' });
+    confirmDialog.reset();
+    await expect(pending).resolves.toBe(false);
+    expect(confirmDialog.open).toBe(false);
+    expect(confirmDialog.options).toBeNull();
   });
 });

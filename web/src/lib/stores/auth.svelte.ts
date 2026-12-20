@@ -4,6 +4,7 @@ import type { SessionStatus } from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
 import { router } from '../router.svelte';
 import { audioQueue } from './audioQueue.svelte';
+import { confirmDialog } from './confirm.svelte';
 import { feedPrefs } from './feedPrefs.svelte';
 import { player } from './player.svelte';
 import { refresh } from './refresh.svelte';
@@ -68,6 +69,7 @@ class AuthStore {
   }
 
   handleUnauthorized(): void {
+    confirmDialog.reset();
     this.authenticated = false;
     this.csrfToken = null;
     refresh.reset();
@@ -121,6 +123,7 @@ class AuthStore {
     try {
       await endpoints.auth.logout();
     } finally {
+      confirmDialog.reset();
       this.authenticated = false;
       this.csrfToken = null;
       this.sessionExpiredBanner = false;

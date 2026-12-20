@@ -73,15 +73,51 @@ describe('ProgressReporter', () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenLastCalledWith('vid-1', 0.1, 'video', false);
 
-    // Repeat flush within minFlushDelta is deduplicated
+    // Repeat non-keepalive flush within minFlushDelta is deduplicated
     clock += 500;
-    expect(reporter.flush('vid-1', 0.102, true)).toBe(false);
+    expect(reporter.flush('vid-1', 0.102, false)).toBe(false);
     expect(send).toHaveBeenCalledTimes(1);
+
+    // Upgrading from non-keepalive to keepalive during unload is NOT suppressed by minFlushDelta
+    expect(reporter.flush('vid-1', 0.102, true)).toBe(true);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith('vid-1', 0.102, 'video', true);
+
+    // Subsequent duplicate keepalive flush within minFlushDelta IS deduplicated
+    clock += 100;
+    expect(reporter.flush('vid-1', 0.103, true)).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
 
     // Flush with >= minFlushDelta goes through immediately regardless of minIntervalMs
     expect(reporter.flush('vid-1', 0.11, true)).toBe(true);
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(3);
     expect(send).toHaveBeenLastCalledWith('vid-1', 0.11, 'video', true);
+  });
+
+  it('allows keepalive flush immediately after a non-keepalive periodic report', () => {
+    let clock = 10_000;
+    const send = vi.fn();
+    const reporter = new ProgressReporter({
+      source: 'audio',
+      minIntervalMs: 5_000,
+      minPeriodicDelta: 0.005,
+      minFlushDelta: 0.005,
+      send,
+      now: () => clock,
+    });
+
+    expect(reporter.reportPeriodic('ep-9', 0.4, false)).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Page unload immediately after periodic tick must still send keepalive beacon
+    clock += 200;
+    expect(reporter.flush('ep-9', 0.401, true)).toBe(true);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith('ep-9', 0.401, 'audio', true);
+
+    // Duplicate unload hook (e.g. pagehide + visibilitychange) stays deduplicated
+    expect(reporter.flush('ep-9', 0.401, true)).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it('supports time-only periodic throttling when minPeriodicDelta is 0 and unconditional force()', () => {

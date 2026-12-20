@@ -225,9 +225,8 @@
             payload.priority_ids,
             payload.focus_id,
           );
-          draggedId = null;
-          dropTargetId = null;
-          dropZone = null;
+          abortActiveDrag?.();
+          clearPointerDrag();
           router.setTitle(`${payload.want ? 'Prioritize' : 'Rank'}: ${payload.collection.title}`);
         },
       },
@@ -516,15 +515,21 @@
         dropTargetId = null;
         dropZone = null;
       },
-      onMove: (clientY) => {
+      onMove: (clientX, clientY) => {
         if (!boardEl) return;
         const cards = Array.from(boardEl.querySelectorAll<HTMLElement>('.js-rank-card')).map(
           (el) => {
             const r = el.getBoundingClientRect();
-            return { id: el.dataset.entryId ?? '', top: r.top, height: r.height };
+            return {
+              id: el.dataset.entryId ?? '',
+              left: r.left,
+              width: r.width,
+              top: r.top,
+              height: r.height,
+            };
           },
         );
-        const hit = hitTestRankDrop(clientY, cardId, cards);
+        const hit = hitTestRankDrop(clientX, clientY, cardId, cards);
         dropTargetId = hit?.targetId ?? null;
         dropZone = hit?.zone ?? null;
       },
