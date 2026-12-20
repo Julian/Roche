@@ -1,7 +1,6 @@
 package com.grayvines.roche.ui.diary
 
 import com.grayvines.roche.core.runSuspendCatching
-import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.DEFAULT_DIARY_PAGE_SIZE
 import com.grayvines.roche.data.catalog.DEFAULT_ENTRY_DETAIL_LOGS_LIMIT
@@ -12,17 +11,21 @@ import com.grayvines.roche.data.catalog.GlobalTierIndex
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.shell.MainAction
-import kotlinx.coroutines.CoroutineScope
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
 data class DiaryUiState(
     val entries: List<DiaryEntryItem> = emptyList(),
@@ -41,7 +44,7 @@ data class DiaryUiState(
 
 private data class DiaryInvalidationKey(
     val revisionStamp: String,
-    val globalTiers: GlobalTierIndex,
+    val epWarmupRevision: Long,
 )
 
 private data class DiaryQueryParams(
@@ -70,8 +73,8 @@ private data class LoadedDetailCacheKey(
 )
 
 internal class DiaryFeatureModel(
-    private val scope: CoroutineScope,
     private val catalog: CatalogStore,
+    private val beforeDiaryLoad: (suspend () -> Unit)? = null,
 ) {
     private val diaryQuery = MutableStateFlow(DiaryQueryParams())
     private val detailLogsLimitOverride = MutableStateFlow<Pair<String, Int>?>(null)
@@ -79,53 +82,79 @@ internal class DiaryFeatureModel(
     private var lastLoadedDiaryKey: LoadedDiaryCacheKey? = null
     private var lastLoadedDetailKey: LoadedDetailCacheKey? = null
 
+    internal val diaryLoadCount = AtomicInteger(0)
+
     private val _diaryState = MutableStateFlow(DiaryUiState())
     val diaryState: StateFlow<DiaryUiState> = _diaryState.asStateFlow()
 
     private val _detailLogsState = MutableStateFlow<EntryDiaryLogsResult?>(null)
     val detailLogsState: StateFlow<EntryDiaryLogsResult?> = _detailLogsState.asStateFlow()
 
-    fun startObserving(
-        snapshotFlow: Flow<RepositorySnapshot>,
+    /**
+     * Cold flow driving paginated Diary loads ONLY while a collector (i.e. Diary tab) is actively
+     * subscribed. Never executes SQLite queries during cold launch to Home.
+     */
+    fun observeDiaryPage(
+        revisionStampFlow: Flow<String>,
+        epWarmupRevisionFlow: Flow<Long>,
+    ): Flow<DiaryUiState> {
+        val invalidationFlow =
+            combine(revisionStampFlow, epWarmupRevisionFlow, ::DiaryInvalidationKey)
+                .distinctUntilChanged()
+        return combine(invalidationFlow, diaryQuery) { invalidation, query ->
+                invalidation to query
+            }
+            .distinctUntilChanged()
+            .conflate()
+            .map { (invalidation, query) ->
+                beforeDiaryLoad?.invoke()
+                diaryLoadCount.incrementAndGet()
+                val tiers = catalog.loadGlobalTiersFast()
+                refreshDiaryPage(invalidation, query, tiers)
+                _diaryState.value
+            }
+            .flowOn(Dispatchers.Default)
+    }
+
+    /** Cold flow driving per-entry Diary log loads ONLY while a Catalog Detail modal is open. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeDetailLogs(
+        revisionStampFlow: Flow<String>,
+        epWarmupRevisionFlow: Flow<Long>,
         detailEntryIdFlow: Flow<String?>,
-    ) {
-        val invalidationFlow: Flow<DiaryInvalidationKey> =
-            snapshotFlow
-                .map { snap ->
-                    DiaryInvalidationKey(
-                        revisionStamp = snap.diaryRevisionStamp,
-                        globalTiers = snap.catalog.globalTiers,
-                    )
+    ): Flow<EntryDiaryLogsResult?> {
+        val detailParamsFlow =
+            combine(detailEntryIdFlow.distinctUntilChanged(), detailLogsLimitOverride) {
+                    entryId,
+                    override ->
+                    val normalizedId = entryId?.trim()?.takeIf { it.isNotEmpty() }
+                    val limit =
+                        if (normalizedId != null && override?.first == normalizedId) {
+                            override.second
+                        } else {
+                            DEFAULT_ENTRY_DETAIL_LOGS_LIMIT
+                        }
+                    DetailLogsQueryParams(entryId = normalizedId, limit = limit)
                 }
                 .distinctUntilChanged()
-        scope.launch {
-            combine(invalidationFlow, diaryQuery) { invalidation, query -> invalidation to query }
-                .collectLatest { (invalidation, query) ->
-                    refreshDiaryPage(invalidation, query)
-                }
-        }
-        scope.launch {
-            val detailParamsFlow =
-                combine(detailEntryIdFlow.distinctUntilChanged(), detailLogsLimitOverride) {
-                        entryId,
-                        override ->
-                        val normalizedId = entryId?.trim()?.takeIf { it.isNotEmpty() }
-                        val limit =
-                            if (normalizedId != null && override?.first == normalizedId) {
-                                override.second
-                            } else {
-                                DEFAULT_ENTRY_DETAIL_LOGS_LIMIT
-                            }
-                        DetailLogsQueryParams(entryId = normalizedId, limit = limit)
+        val invalidationFlow =
+            combine(revisionStampFlow, epWarmupRevisionFlow, ::DiaryInvalidationKey)
+                .distinctUntilChanged()
+        return detailParamsFlow
+            .flatMapLatest { params ->
+                if (params.entryId == null) {
+                    lastLoadedDetailKey = null
+                    _detailLogsState.value = null
+                    flowOf(null)
+                } else {
+                    invalidationFlow.conflate().map { inv ->
+                        val tiers = catalog.loadGlobalTiersFast()
+                        refreshDetailLogs(inv, params, tiers)
+                        _detailLogsState.value
                     }
-                    .distinctUntilChanged()
-            combine(invalidationFlow, detailParamsFlow) { invalidation, params ->
-                    invalidation to params
                 }
-                .collectLatest { (invalidation, params) ->
-                    refreshDetailLogs(invalidation, params)
-                }
-        }
+            }
+            .flowOn(Dispatchers.Default)
     }
 
     fun setStatusFilter(status: ConsumptionStatus?) {
@@ -191,6 +220,7 @@ internal class DiaryFeatureModel(
     private suspend fun refreshDiaryPage(
         invalidation: DiaryInvalidationKey,
         query: DiaryQueryParams,
+        tiers: GlobalTierIndex,
     ) {
         val prevState = _diaryState.value
         val desiredCacheKey =
@@ -207,18 +237,18 @@ internal class DiaryFeatureModel(
                 }
                 return
             }
-            if (appendNextDiarySlice(invalidation, query, prevState, desiredCacheKey)) {
+            if (appendNextDiarySlice(query, prevState, desiredCacheKey, tiers)) {
                 return
             }
         }
-        reloadFullDiaryWindow(invalidation, query)
+        reloadFullDiaryWindow(invalidation, query, tiers)
     }
 
     private suspend fun appendNextDiarySlice(
-        invalidation: DiaryInvalidationKey,
         query: DiaryQueryParams,
         prevState: DiaryUiState,
         cacheKey: LoadedDiaryCacheKey,
+        tiers: GlobalTierIndex,
     ): Boolean {
         val delta = (query.pageLimit - prevState.entries.size).coerceAtLeast(1)
         val result = runSuspendCatching {
@@ -228,7 +258,7 @@ internal class DiaryFeatureModel(
                 kindFilter = query.kindFilter,
                 limit = delta,
                 offset = prevState.entries.size,
-                globalTiers = invalidation.globalTiers,
+                globalTiers = tiers,
             )
         }
         val loadedRows = result.getOrNull()
@@ -247,6 +277,7 @@ internal class DiaryFeatureModel(
     private suspend fun reloadFullDiaryWindow(
         invalidation: DiaryInvalidationKey,
         query: DiaryQueryParams,
+        tiers: GlobalTierIndex,
     ) {
         val result = runSuspendCatching {
             catalog.loadDiaryPage(
@@ -255,7 +286,7 @@ internal class DiaryFeatureModel(
                 kindFilter = query.kindFilter,
                 limit = query.pageLimit,
                 offset = 0,
-                globalTiers = invalidation.globalTiers,
+                globalTiers = tiers,
             )
         }
         val loaded = result.getOrNull()
@@ -295,6 +326,7 @@ internal class DiaryFeatureModel(
     private suspend fun refreshDetailLogs(
         invalidation: DiaryInvalidationKey,
         params: DetailLogsQueryParams,
+        tiers: GlobalTierIndex,
     ) {
         val entryId = params.entryId
         if (entryId == null) {
@@ -316,7 +348,7 @@ internal class DiaryFeatureModel(
                 entryId = entryId,
                 limit = limit,
                 offset = offset,
-                globalTiers = invalidation.globalTiers,
+                globalTiers = tiers,
             )
         }
         val loaded = result.getOrNull() ?: return

@@ -193,20 +193,31 @@ class PodcastPlaybackOrchestrator(
     fun startBackgroundObservers(
         scope: CoroutineScope,
         playerController: PodcastPlayerController,
-        snapshotFlow: Flow<RepositorySnapshot> = repository.snapshot,
+        snapshotFlow: Flow<RepositorySnapshot>? = null,
     ): Job {
         playerController.hasBackgroundObserver = true
+        val currentEntryIdFlow =
+            playerController.state.map { it.currentEntryId }.distinctUntilChanged()
+        val audioSourceFlow =
+            if (snapshotFlow != null) {
+                snapshotFlow
+                    .map { Triple(it.entries, it.feeds, it.audioQueueEntryIds) }
+                    .distinctUntilChanged()
+            } else {
+                repository.domainStreams
+                    .playbackAudio(currentEntryIdFlow)
+                    .map { Triple(it.entries, it.feeds, it.audioQueueEntryIds) }
+                    .distinctUntilChanged()
+            }
         return scope.launch {
             combine(
-                    snapshotFlow
-                        .map { Triple(it.entries, it.feeds, it.audioQueueEntryIds) }
-                        .distinctUntilChanged(),
+                    audioSourceFlow,
                     settingsRepository.settings
                         .map { settings ->
                             settings.smartRewindEnabled to settings.skipSilenceEnabled
                         }
                         .distinctUntilChanged(),
-                    playerController.state.map { it.currentEntryId }.distinctUntilChanged(),
+                    currentEntryIdFlow,
                 ) { snapshotTriple, settingsPair, currentEntryId ->
                     Triple(snapshotTriple, settingsPair, currentEntryId)
                 }
@@ -219,12 +230,12 @@ class PodcastPlaybackOrchestrator(
                         fallbackQueueIds = queueIds,
                         fallbackSmartRewind = settingsPair.first,
                         fallbackSkipSilence = settingsPair.second,
+                        preferFallbackEntries = snapshotFlow == null,
                     )
                     if (currentEntryId != null) {
-                        val latestEntries = repository.latestSnapshot?.entries ?: entries
                         val activeEntry =
                             repository.inbox.loadInboxEntry(currentEntryId)
-                                ?: latestEntries.firstOrNull { it.id == currentEntryId }
+                                ?: entries.firstOrNull { it.id == currentEntryId }
                         activeEntry?.let(playerController::refreshChaptersFromEntry)
                     }
                 }

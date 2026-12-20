@@ -21,7 +21,6 @@ import com.grayvines.roche.ui.shell.QueueUiState
 import com.grayvines.roche.ui.shell.UndoActionEvent
 import com.grayvines.roche.ui.shell.UndoActionKind
 import java.io.File
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -49,7 +48,6 @@ class AudioQueueUiTest {
     @Test
     fun `QueueFeatureModel mutations and clear undo persist to synced AudioQueueStore`() = runTest {
         seedAudioEpisodes(listOf("ep-1", "ep-2", "ep-3"))
-        val snap = env.repository.snapshot.first { it.entries.size == 3 }
         val controller = PodcastPlayerController(scope = backgroundScope)
         val orchestrator = PodcastPlaybackOrchestrator(env.repository, env.settings)
         val undoEvents = ArrayList<UndoActionEvent>()
@@ -59,7 +57,6 @@ class AudioQueueUiTest {
                 audioQueue = env.repository.audioQueue,
                 playerController = controller,
                 playbackOrchestrator = orchestrator,
-                latestEntries = { snap.entries },
                 onCloseContextSheet = {},
                 onShowStatusMessage = {},
                 onShowUndoAction = { undoEvents.add(it) },
@@ -134,7 +131,6 @@ class AudioQueueUiTest {
                         createdAt = "2026-08-02T00:00:00Z",
                     )
                 )
-            val snap = env.repository.snapshot.first { it.entries.size == 4 }
             val controller = PodcastPlayerController(scope = backgroundScope)
             val orchestrator = PodcastPlaybackOrchestrator(env.repository, env.settings)
             val messages = ArrayList<String>()
@@ -144,7 +140,6 @@ class AudioQueueUiTest {
                     audioQueue = env.repository.audioQueue,
                     playerController = controller,
                     playbackOrchestrator = orchestrator,
-                    latestEntries = { snap.entries },
                     onCloseContextSheet = {},
                     onShowStatusMessage = { messages.add(it) },
                     onShowUndoAction = {},

@@ -1,19 +1,17 @@
 package com.grayvines.roche.ui.boards
 
-import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.deterministicBoardId
 import com.grayvines.roche.core.nowUtcIso
-import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.BoardRepository
 import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.boards.BOARD_DEFAULT_PAGE_SIZE
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardPageResult
-import com.grayvines.roche.data.boards.BoardPromoteAction
 import com.grayvines.roche.data.boards.BoardReaderContent
 import com.grayvines.roche.data.boards.HackerNewsSection
+import com.grayvines.roche.data.boards.ProjectedBoardsSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.EntryKind
@@ -47,7 +45,10 @@ internal class BoardsFeatureModel(
     private val scope: CoroutineScope,
     private val boardRepository: BoardRepository,
     private val catalog: CatalogStore,
-    private val latestSnapshot: () -> RepositorySnapshot?,
+    private val latestSnapshot: () -> RepositorySnapshot? = { null },
+    private val latestBoards: () -> ProjectedBoardsSnapshot? = {
+        latestSnapshot()?.toProjectedBoardsSnapshot()
+    },
     private val onCloseBoardContext: (boardId: String, externalId: String) -> Unit = { _, _ -> },
     private val onCloseDeletedBoardModals: (boardId: String) -> Unit = {},
     private val onCloseAddBoardSheet: () -> Unit = {},
@@ -107,7 +108,7 @@ internal class BoardsFeatureModel(
     }
 
     fun clearBoardReaderState() {
-        val snap = latestSnapshot()
+        val snap = latestBoards()
         _state.update { current ->
             val retained = snapshotRetainedBoardReader(current, snap) ?: current.retainedBoardReader
             current.copy(
@@ -148,7 +149,7 @@ internal class BoardsFeatureModel(
     ) {
         readerLoadJob?.cancel()
         val resolvedFallback = fallbackItem ?: resolveCurrentItem(boardId, externalId, null)
-        val snap = if (openSelection) latestSnapshot() else null
+        val snap = if (openSelection) latestBoards() else null
         _state.update { current ->
             val base =
                 if (openSelection) {
@@ -304,7 +305,7 @@ internal class BoardsFeatureModel(
     }
 
     private suspend fun performDeleteBoard(boardId: String) {
-        val snapBeforeDelete = latestSnapshot()
+        val snapBeforeDelete = latestBoards()
         boardRepository
             .deleteBoard(boardId)
             .onSuccess { deletedTitle ->
@@ -373,7 +374,7 @@ internal class BoardsFeatureModel(
     private suspend fun performLoadMore(boardId: String) {
         val pag = _state.value.paginationByBoardId[boardId] ?: BoardPaginationState()
         if (pag.isLoadingMore) return
-        val buffered = latestSnapshot()?.boardItems?.get(boardId).orEmpty()
+        val buffered = latestBoards()?.boardItems?.get(boardId).orEmpty()
         val stream =
             computeVisibleBoardStream(
                 bufferedItems = buffered,
@@ -443,7 +444,7 @@ internal class BoardsFeatureModel(
         if (closingReader) {
             cancelBoardReaderLoad()
         }
-        val snap = latestSnapshot()
+        val snap = latestBoards()
         _state.update { current ->
             val patched =
                 patchBoardItemInState(current, action.boardId, action.externalId) {
@@ -492,157 +493,34 @@ internal class BoardsFeatureModel(
         onShowStatusMessage("Restored story")
     }
 
+    private fun promoteEnv(): BoardItemPromoteEnv =
+        BoardItemPromoteEnv(
+            boardRepository = boardRepository,
+            catalog = catalog,
+            resolveCurrentItem = ::resolveCurrentItem,
+            patchTrackedBoardItem = ::patchTrackedBoardItem,
+            onShowStatusMessage = onShowStatusMessage,
+            onOpenRankSession = onOpenRankSession,
+        )
+
     private suspend fun performToggleStar(action: MainAction.ToggleBoardItemStar) {
-        val item = resolveCurrentItem(action.boardId, action.externalId, action.item)
-        val linkedId = item?.linkedEntryId
-        if (item?.isStarred == true && linkedId != null) {
-            runSuspendCatching { catalog.removeCollectionEntry(STARRED_COLLECTION_ID, linkedId) }
-                .onSuccess {
-                    patchTrackedBoardItem(action.boardId, action.externalId, closeContext = true) {
-                        it.copy(isStarred = false)
-                    }
-                    onShowStatusMessage("Removed star")
-                }
-                .onFailure { err ->
-                    onShowStatusMessage("Could not remove star (${err.message ?: "error"})")
-                }
-            return
-        }
-        boardRepository
-            .promoteBoardItem(
-                boardId = action.boardId,
-                externalId = action.externalId,
-                action = BoardPromoteAction.STAR,
-                fallbackItem = item,
-                extractedHtml = action.extractedHtml,
-            )
-            .onSuccess { res ->
-                patchTrackedBoardItem(action.boardId, action.externalId, closeContext = true) {
-                    it.copy(linkedEntryId = res.entryId, isStarred = true)
-                }
-                onShowStatusMessage("Starred")
-            }
-            .onFailure { err ->
-                onShowStatusMessage("Could not star story (${err.message ?: "error"})")
-            }
+        performToggleBoardItemStar(promoteEnv(), action)
     }
 
     private suspend fun performToggleQueue(action: MainAction.ToggleBoardItemQueue) {
-        val item = resolveCurrentItem(action.boardId, action.externalId, action.item)
-        val linkedId = item?.linkedEntryId
-        if (item?.isInQueue == true && linkedId != null) {
-            runSuspendCatching { removeBoardEntryFromWants(catalog, linkedId) }
-                .onSuccess {
-                    patchTrackedBoardItem(action.boardId, action.externalId, closeContext = true) {
-                        it.copy(isInQueue = false)
-                    }
-                    onShowStatusMessage("Removed from Queue")
-                }
-                .onFailure { err ->
-                    onShowStatusMessage("Could not remove from Queue (${err.message ?: "error"})")
-                }
-            return
-        }
-        boardRepository
-            .promoteBoardItem(
-                boardId = action.boardId,
-                externalId = action.externalId,
-                action = BoardPromoteAction.QUEUE,
-                fallbackItem = item,
-                extractedHtml = action.extractedHtml,
-            )
-            .onSuccess { res ->
-                patchTrackedBoardItem(action.boardId, action.externalId, closeContext = true) {
-                    it.copy(linkedEntryId = res.entryId, isInQueue = true)
-                }
-                onShowStatusMessage("Added to ${res.queueTitle ?: "Queue"}")
-            }
-            .onFailure { err ->
-                onShowStatusMessage("Could not queue story (${err.message ?: "error"})")
-            }
+        performToggleBoardItemQueue(promoteEnv(), action)
     }
 
     private suspend fun performFinishItem(action: MainAction.FinishBoardItem) {
-        val item = resolveCurrentItem(action.boardId, action.externalId, action.item)
-        if (item?.isFinished == true) {
-            if (action.rankImmediately) {
-                item.linkedEntryId?.let { id ->
-                    openBoardRankSessionForEntry(
-                        catalog,
-                        id,
-                        true,
-                        onOpenRankSession,
-                        onShowStatusMessage,
-                    )
-                }
-            }
-            return
-        }
-        boardRepository
-            .promoteBoardItem(
-                boardId = action.boardId,
-                externalId = action.externalId,
-                action = BoardPromoteAction.FINISH,
-                fallbackItem = item,
-                extractedHtml = action.extractedHtml,
-            )
-            .onSuccess { res ->
-                patchTrackedBoardItem(action.boardId, action.externalId, closeContext = true) {
-                    it.copy(linkedEntryId = res.entryId, isFinished = true, isInQueue = false)
-                }
-                if (action.rankImmediately) {
-                    openBoardRankSessionForEntry(
-                        catalog,
-                        res.entryId,
-                        false,
-                        onOpenRankSession,
-                        onShowStatusMessage,
-                    )
-                } else if (!action.silent) {
-                    onShowStatusMessage("Marked finished · Saved to Diary")
-                }
-            }
-            .onFailure { err ->
-                if (!action.silent) {
-                    onShowStatusMessage("Could not finish story (${err.message ?: "error"})")
-                }
-            }
+        performFinishBoardItem(promoteEnv(), action)
     }
 
     private suspend fun performUnfinishItem(action: MainAction.UnfinishBoardItem) {
-        boardRepository
-            .unfinishBoardItem(action.boardId, action.externalId, action.entryId)
-            .onSuccess {
-                patchTrackedBoardItem(action.boardId, action.externalId, closeContext = true) {
-                    it.copy(isFinished = false)
-                }
-                onShowStatusMessage("Undid Finished")
-            }
-            .onFailure { err ->
-                onShowStatusMessage("Could not undo finish (${err.message ?: "error"})")
-            }
+        performUnfinishBoardItem(promoteEnv(), action)
     }
 
     private suspend fun performPromoteToList(action: MainAction.PromoteBoardItemToList) {
-        val item = resolveCurrentItem(action.boardId, action.externalId, action.item)
-        boardRepository
-            .promoteBoardItem(
-                boardId = action.boardId,
-                externalId = action.externalId,
-                action = BoardPromoteAction.LIST,
-                fallbackItem = item,
-                extractedHtml = action.extractedHtml,
-                listId = action.listId,
-            )
-            .onSuccess { res ->
-                patchTrackedBoardItem(action.boardId, action.externalId, closeContext = true) {
-                    it.copy(linkedEntryId = res.entryId)
-                }
-                onShowStatusMessage("Added to \"${action.listTitle.take(SNACKBAR_TITLE_LIMIT)}\"")
-            }
-            .onFailure { err ->
-                onShowStatusMessage("Could not add to list (${err.message ?: "error"})")
-            }
+        performPromoteBoardItemToList(promoteEnv(), action)
     }
 
     private fun resolveCurrentItem(
@@ -651,7 +529,7 @@ internal class BoardsFeatureModel(
         fallback: BoardItemView?,
     ): BoardItemView? =
         resolveCurrentBoardItemInState(
-            snapshot = latestSnapshot(),
+            snapshot = latestBoards(),
             boardState = _state.value,
             boardId = boardId,
             externalId = externalId,
@@ -786,9 +664,16 @@ internal fun applyBoardReaderLoadResult(
     return current.copy(readerState = nextState)
 }
 
+internal fun RepositorySnapshot.toProjectedBoardsSnapshot(): ProjectedBoardsSnapshot =
+    ProjectedBoardsSnapshot(
+        boards = boards,
+        boardItems = boardItems,
+        boardItemStates = boardItemStates,
+    )
+
 internal fun applyOpenBoardReaderSelection(
     current: BoardsFeatureState,
-    snapshot: RepositorySnapshot?,
+    snapshot: ProjectedBoardsSnapshot?,
     boardId: String,
     externalId: String,
 ): BoardsFeatureState {
@@ -813,7 +698,7 @@ internal fun applyOpenBoardReaderSelection(
 
 internal fun snapshotRetainedBoardReader(
     current: BoardsFeatureState,
-    snapshot: RepositorySnapshot?,
+    snapshot: ProjectedBoardsSnapshot?,
 ): RetainedBoardReaderEntry? {
     val reader = current.readerState ?: return null
     val key = RocheNavKey.BoardReader(reader.boardId, reader.externalId)
@@ -830,7 +715,7 @@ internal fun snapshotRetainedBoardReader(
 }
 
 internal fun resolveCurrentBoardItemInState(
-    snapshot: RepositorySnapshot?,
+    snapshot: ProjectedBoardsSnapshot?,
     boardState: BoardsFeatureState,
     boardId: String,
     externalId: String,

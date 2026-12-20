@@ -252,7 +252,7 @@ internal class MainSyncFeedDelegate(
     }
 
     private suspend fun performArchiveFeedUnread(feedId: String) {
-        val newIds = host.latestEntries().filter { it.feedId == feedId && it.isNew }.map { it.id }
+        val newIds = host.repository.domainStreams.dao.getUnarchivedItemIdsForFeed(feedId)
         if (newIds.isEmpty()) return
         val snapshots =
             host.repository.inbox.archiveBatchWithSnapshots(
@@ -299,7 +299,7 @@ internal class MainSyncFeedDelegate(
     }
 
     private suspend fun performDeleteFeed(feedId: String) {
-        val feedEntryIds = host.latestEntries().filter { it.feedId == feedId }.map { it.id }.toSet()
+        val feedEntryIds = host.repository.inbox.loadLiveEntryIdsForFeed(feedId).toSet()
         host.repository.feeds
             .deleteFeed(feedId)
             .onSuccess { title ->
@@ -484,8 +484,7 @@ internal class MainSyncFeedDelegate(
         host.refreshLocalNetworkTier()
         syncResult
             .onSuccess { outcome ->
-                val hasActiveBoards =
-                    host.repository.latestSnapshot?.boards?.any { it.isActive } == true
+                val hasActiveBoards = host.repository.boards.hasActiveBoards()
                 val message =
                     formatSyncFallbackBanner(
                         outcome = outcome,

@@ -195,7 +195,7 @@ class AppGraph(context: Context) : AutoCloseable {
             settings.prewarm()
             PeerSyncScheduler.schedulePeriodicSync(appContext)
         }
-        appScope.launch { repository.prewarm() }
+        appScope.launch { repository.prewarmColdStart() }
     }
 
     override fun close() {

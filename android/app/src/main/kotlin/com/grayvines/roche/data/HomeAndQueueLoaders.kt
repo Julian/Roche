@@ -1,0 +1,368 @@
+package com.grayvines.roche.data
+
+import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.normalizeConsecutiveFailures
+import com.grayvines.roche.data.boards.BoardSummary
+import com.grayvines.roche.data.catalog.ACTIVE_STARTED_OVERVIEW_LIMIT
+import com.grayvines.roche.data.catalog.CachedEpScores
+import com.grayvines.roche.data.catalog.CatalogListSummary
+import com.grayvines.roche.data.catalog.CatalogSnapshot
+import com.grayvines.roche.data.catalog.CatalogStore
+import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
+import com.grayvines.roche.data.catalog.CollectionGeneratorState
+import com.grayvines.roche.data.catalog.GlobalTierIndex
+import com.grayvines.roche.data.catalog.HOME_WANT_TO_READ_PREVIEW_LIMIT
+import com.grayvines.roche.data.catalog.RankedCatalogEntry
+import com.grayvines.roche.data.catalog.hydrateDomainEntriesFromDao
+import com.grayvines.roche.data.catalog.isGeneratorEligible
+import com.grayvines.roche.data.catalog.loadActiveDrawSnapshot
+import com.grayvines.roche.data.catalog.loadTitlesByIdsChunked
+import com.grayvines.roche.data.catalog.rankEntriesByOrderings
+import com.grayvines.roche.data.catalog.resolveSpecTitle
+import com.grayvines.roche.data.catalog.sortWantSummaries
+import com.grayvines.roche.data.catalog.toDiaryEntryItem
+import com.grayvines.roche.data.local.CollectionGeneratorEntity
+import com.grayvines.roche.data.local.MergeRedirectIndex
+import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.getAudioQueueEntryIds
+import com.grayvines.roche.data.remote.PeerNodeDto
+import com.grayvines.roche.model.BoardAdapterType
+import com.grayvines.roche.model.BoardOrderMode
+import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.InboxEntry
+
+internal const val HOME_UNREAD_PREVIEW_LIMIT = 20
+internal const val HOME_IN_PROGRESS_LIMIT = 10
+internal const val QUEUE_IN_PROGRESS_LIMIT = 50
+
+internal data class HomeDomainData(
+    val entries: List<InboxEntry> = emptyList(),
+    val inboxUnreadCount: Int = 0,
+    val offlineEntryCount: Int = 0,
+    val catalog: CatalogSnapshot = CatalogSnapshot(),
+)
+
+internal data class QueueDomainData(
+    val entryById: Map<String, InboxEntry> = emptyMap(),
+    val audioQueueEntryIds: List<String> = emptyList(),
+    val queueEntries: List<InboxEntry> = emptyList(),
+    val inProgressReaderEntries: List<InboxEntry> = emptyList(),
+    val catalog: CatalogSnapshot = CatalogSnapshot(),
+)
+
+internal data class SettingsDomainData(
+    val activePeers: List<PeerNodeDto> = emptyList(),
+    val feeds: List<FeedItem> = emptyList(),
+    val boards: List<BoardSummary> = emptyList(),
+    val enabledGenerators: List<CollectionGeneratorState> = emptyList(),
+    val consumedCount: Int = 0,
+    val wantItemCount: Int = 0,
+    val totalStarredCount: Int = 0,
+    val inProgressCount: Int = 0,
+    val offlineEntryCount: Int = 0,
+)
+
+/**
+ * Narrow Home loader reading strictly Home's visible widgets (<50 rows total):
+ * - unread count (`COUNT(*)`) + unread/recent inbox preview (`LIMIT 20`)
+ * - in-progress reader entries (`LIMIT 10`) + active started catalog entries (`LIMIT 10`)
+ * - enabled collection draws (`collection_generators WHERE enabled = 1`)
+ * - Want-to-Read preview (`LIMIT 10`) + want queue counts
+ * - offline entry count (`COUNT(*)`)
+ *
+ * Zero Boards projection, zero full `CatalogOverviewLoader`, zero full-history entry scan, and zero
+ * cold EP solving on the critical path.
+ */
+internal suspend fun loadHomeDomainData(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    recentCache: RecentEntryCache,
+): HomeDomainData {
+    val cachedTiers = catalog.peekCachedGlobalTiers() ?: GlobalTierIndex()
+    val cachedWtrEp = catalog.peekCachedLocalEp(WANT_TO_READ_COLLECTION_ID)
+    return dao.executeInReadTransaction {
+        val unreadCount = dao.countVisibleUnreadInboxItems()
+        val unreadPreviewIds = dao.getVisibleUnreadInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
+        val recentFallbackIds =
+            if (unreadPreviewIds.size < HOME_UNREAD_PREVIEW_LIMIT) {
+                dao.getVisibleRecentInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
+            } else {
+                emptyList()
+            }
+        val inProgressIds = dao.getInProgressReaderEntryIds(limit = HOME_IN_PROGRESS_LIMIT)
+        val offlineCount = dao.countOfflineCachedEntries()
+        val activeStarted =
+            dao.getActiveStartedEntries(limit = HOME_IN_PROGRESS_LIMIT).map {
+                toDiaryEntryItem(it, cachedTiers)
+            }
+        val wantQueues = loadWantQueueSummaries(dao)
+        val wantToReadPreview = loadWantToReadPreviewFast(dao, cachedWtrEp)
+        val enabledGenerators = loadEnabledGeneratorStates(dao)
+        val wantPreviewIds = wantToReadPreview.map { it.entry.id }
+        val idsToHydrate =
+            (inProgressIds + unreadPreviewIds + recentFallbackIds + wantPreviewIds).distinct()
+        val hydratedEntries =
+            hydratePreviewEntriesByIds(
+                dao = dao,
+                entryIds = idsToHydrate,
+                preserveOrder = false,
+                recentCache = recentCache,
+            )
+        val wantEntryIds =
+            if (wantQueues.any { it.entryCount > 0 }) {
+                dao.getAllWantEntryIds().toHashSet()
+            } else {
+                emptySet()
+            }
+        HomeDomainData(
+            entries = hydratedEntries,
+            inboxUnreadCount = unreadCount,
+            offlineEntryCount = offlineCount,
+            catalog =
+                CatalogSnapshot(
+                    wantQueues = wantQueues,
+                    activeStartedEntries = activeStarted,
+                    generators = enabledGenerators,
+                    wantToReadPreview = wantToReadPreview,
+                    wantToReadEntryIds = wantPreviewIds.toHashSet(),
+                    wantEntryIds = wantEntryIds,
+                ),
+        )
+    }
+}
+
+/** Narrow Queue loader reading strictly audio queue, in-progress items, and want queues. */
+internal suspend fun loadQueueDomainData(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    recentCache: RecentEntryCache,
+): QueueDomainData {
+    val cachedTiers = catalog.peekCachedGlobalTiers() ?: GlobalTierIndex()
+    return dao.executeInReadTransaction {
+        val audioQueueIds = dao.getAudioQueueEntryIds()
+        val inProgressIds = dao.getInProgressReaderEntryIds(limit = QUEUE_IN_PROGRESS_LIMIT)
+        val wantQueues = loadWantQueueSummaries(dao)
+        val wantEntryIds =
+            if (wantQueues.any { it.entryCount > 0 }) {
+                dao.getAllWantEntryIds().toHashSet()
+            } else {
+                emptySet()
+            }
+        val wantToReadIds = dao.getActiveCollectionEntryIds(WANT_TO_READ_COLLECTION_ID).toHashSet()
+        val activeStarted =
+            dao.getActiveStartedEntries(limit = ACTIVE_STARTED_OVERVIEW_LIMIT).map {
+                toDiaryEntryItem(it, cachedTiers)
+            }
+        val idsToHydrate = (audioQueueIds + inProgressIds + wantToReadIds).distinct()
+        val hydrated =
+            hydratePreviewEntriesByIds(
+                dao = dao,
+                entryIds = idsToHydrate,
+                preserveOrder = false,
+                recentCache = recentCache,
+            )
+        val byId = hydrated.associateBy { it.id }
+        val queueEntries = audioQueueIds.mapNotNull { id ->
+            byId[id]?.takeIf { !it.isArchived && !it.isFinished && it.isPlayableAudio }
+        }
+        val inProgressReaderEntries = inProgressIds.mapNotNull { byId[it] }
+        QueueDomainData(
+            entryById = byId,
+            audioQueueEntryIds = audioQueueIds,
+            queueEntries = queueEntries,
+            inProgressReaderEntries = inProgressReaderEntries,
+            catalog =
+                CatalogSnapshot(
+                    wantQueues = wantQueues,
+                    activeStartedEntries = activeStarted,
+                    wantToReadEntryIds = wantToReadIds,
+                    wantEntryIds = wantEntryIds,
+                ),
+        )
+    }
+}
+
+/**
+ * Narrow Settings loader reading strictly aggregate counts, feeds, lightweight board summaries (no
+ * `BoardSnapshotProjector`), enabled generators, and active peers.
+ */
+internal suspend fun loadSettingsDomainData(
+    dao: RocheDao,
+    activePeers: List<PeerNodeDto>,
+): SettingsDomainData = dao.executeInReadTransaction {
+    val feedsData = loadFeedsAndTagsDomainData(dao)
+    val boardSummaries = loadLightweightBoardSummaries(dao)
+    val enabledGenerators = loadEnabledGeneratorStates(dao)
+    val consumedCount =
+        dao.getConsumedEntryCountsByKind().sumOf { row ->
+            if (EntryKind.fromWireValue(row.kind).isDiaryVisibleKind) row.count else 0
+        }
+    val wantItemCount = dao.countAllWantEntries()
+    val totalStarredCount = dao.countStarredEntries()
+    val inProgressReaderIds = dao.getInProgressReaderEntryIds(limit = ACTIVE_STARTED_OVERVIEW_LIMIT)
+    val activeStartedIds =
+        dao.getActiveStartedEntries(limit = ACTIVE_STARTED_OVERVIEW_LIMIT).map { it.entryId }
+    val inProgressCount = (inProgressReaderIds + activeStartedIds).distinct().size
+    val offlineCount = dao.countOfflineCachedEntries()
+    SettingsDomainData(
+        activePeers = activePeers,
+        feeds = feedsData.feeds,
+        boards = boardSummaries,
+        enabledGenerators = enabledGenerators,
+        consumedCount = consumedCount,
+        wantItemCount = wantItemCount,
+        totalStarredCount = totalStarredCount,
+        inProgressCount = inProgressCount,
+        offlineEntryCount = offlineCount,
+    )
+}
+
+internal suspend fun loadEnabledAlbumDraws(dao: RocheDao): List<CollectionDrawSnapshot> =
+    dao.executeInReadTransaction {
+        loadEnabledGeneratorStates(dao)
+            .mapNotNull { it.currentDraw }
+            .filter { it.kind == EntryKind.ALBUM }
+    }
+
+internal suspend fun loadWantQueueSummaries(dao: RocheDao): List<CatalogListSummary> {
+    val wantSpecs = dao.getWantCollectionSpecs()
+    if (wantSpecs.isEmpty()) return emptyList()
+    val specIds = wantSpecs.map { it.collectionId }.distinct()
+    val titlesById = loadTitlesByIdsChunked(dao, specIds)
+    val aggById = dao.getCollectionAggregatesByIds(specIds).associateBy { it.collectionId }
+    val summaries = wantSpecs.map { spec ->
+        val agg = aggById[spec.collectionId]
+        val total = agg?.totalCount ?: 0
+        CatalogListSummary(
+            collectionId = spec.collectionId,
+            slug = spec.slug ?: spec.collectionId,
+            title = resolveSpecTitle(spec, titlesById),
+            isDynamic = false,
+            role = CollectionRole.WANT,
+            entryCount = total,
+            isPriorityScoped = true,
+            poolTotalCount = total,
+        )
+    }
+    return sortWantSummaries(summaries)
+}
+
+internal suspend fun loadEnabledGeneratorStates(dao: RocheDao): List<CollectionGeneratorState> {
+    val enabledGens = dao.getEnabledCollectionGenerators()
+    if (enabledGens.isEmpty()) return emptyList()
+    val colIds = enabledGens.map { it.collectionId }.distinct()
+    val specsById = dao.getCollectionSpecsByIds(colIds).associateBy { it.collectionId }
+    val eligiblePairs = enabledGens.mapNotNull { gen ->
+        val spec = specsById[gen.collectionId]?.takeIf(::isGeneratorEligible)
+        spec?.let { it to gen }
+    }
+    if (eligiblePairs.isEmpty()) return emptyList()
+    val eligibleIds = eligiblePairs.map { it.first.collectionId }
+    val titlesById = loadTitlesByIdsChunked(dao, eligibleIds)
+    val aggById = dao.getCollectionAggregatesByIds(eligibleIds).associateBy { it.collectionId }
+    val mergeRedirects = MergeRedirectIndex.load(dao)
+    return eligiblePairs
+        .sortedWith(
+            compareBy(String.CASE_INSENSITIVE_ORDER) { (spec, _) ->
+                resolveSpecTitle(spec, titlesById)
+            }
+        )
+        .map { (spec, gen) ->
+            buildEnabledGeneratorState(dao, spec, gen, titlesById, aggById, mergeRedirects)
+        }
+}
+
+private suspend fun buildEnabledGeneratorState(
+    dao: RocheDao,
+    spec: com.grayvines.roche.data.local.CollectionSpecEntity,
+    gen: CollectionGeneratorEntity,
+    titlesById: Map<String, String>,
+    aggById: Map<String, com.grayvines.roche.data.local.CollectionAggregateRow>,
+    mergeRedirects: MergeRedirectIndex,
+): CollectionGeneratorState {
+    val title = resolveSpecTitle(spec, titlesById)
+    val agg = aggById[spec.collectionId]
+    val totalCount = agg?.totalCount ?: 0
+    val consumedCount = agg?.consumedCount ?: 0
+    val abandonedCount = agg?.abandonedCount ?: 0
+    val completedCount = consumedCount + abandonedCount
+    val remainingCount = (totalCount - completedCount).coerceAtLeast(0)
+    val drawSnapshot =
+        loadActiveDrawSnapshot(
+            dao = dao,
+            spec = spec,
+            specTitle = title,
+            gen = gen,
+            mergeRedirects = mergeRedirects,
+            drawNumber = (completedCount + 1).coerceAtLeast(1),
+            totalCount = totalCount,
+            remainingCount = remainingCount,
+        )
+    return CollectionGeneratorState(
+        collectionId = spec.collectionId,
+        collectionSlug = spec.slug ?: spec.collectionId,
+        collectionTitle = title,
+        enabled = gen.enabled,
+        currentDraw = drawSnapshot,
+        consumedCount = consumedCount,
+        abandonedCount = abandonedCount,
+        totalCount = totalCount,
+    )
+}
+
+private suspend fun loadWantToReadPreviewFast(
+    dao: RocheDao,
+    cachedEp: CachedEpScores?,
+): List<RankedCatalogEntry> {
+    val rawRows =
+        dao.getEntriesPageByAddedAt(
+            collectionId = WANT_TO_READ_COLLECTION_ID,
+            limit = HOME_WANT_TO_READ_PREVIEW_LIMIT,
+            offset = 0,
+        )
+    if (rawRows.isEmpty()) return emptyList()
+    val addedAtByEntryId = rawRows.associate { it.entry.id to it.addedAt }
+    val domainEntries = hydrateDomainEntriesFromDao(dao, rawRows.map { it.entry })
+    val rankedById =
+        rankEntriesByOrderings(
+                entries = domainEntries,
+                isPriorityScoped = true,
+                orderings = cachedEp?.orderings.orEmpty(),
+                precomputedScores = cachedEp?.scores.orEmpty(),
+                addedAtByEntryId = addedAtByEntryId,
+            )
+            .associateBy { it.entry.id }
+    return rawRows.mapNotNull { row -> rankedById[row.entry.id] }
+}
+
+private suspend fun loadLightweightBoardSummaries(dao: RocheDao): List<BoardSummary> {
+    val boards = dao.getAllBoards()
+    if (boards.isEmpty()) return emptyList()
+    val countById = dao.getBoardItemCounts().associate { it.id to it.unreadCount }
+    return boards.map { board ->
+        val total = countById[board.id] ?: 0
+        BoardSummary(
+            id = board.id,
+            adapterType =
+                BoardAdapterType.fromWireValue(board.adapterType) ?: BoardAdapterType.HACKER_NEWS,
+            title = board.title,
+            sourceKey = board.sourceKey,
+            sourceUrl = board.sourceUrl,
+            sourceConfigJson = board.sourceConfigJson,
+            pollInterval = board.pollInterval,
+            isActive = board.isActive,
+            orderMode = BoardOrderMode.fromWireValue(board.orderMode),
+            lastPolledAt = board.lastPolledAt,
+            lastPolledBy = board.lastPolledBy,
+            snapshotFetchedAt = board.snapshotFetchedAt,
+            lastError = board.lastError,
+            lastErrorBy = board.lastErrorBy,
+            consecutiveFailures =
+                normalizeConsecutiveFailures(board.lastError, board.consecutiveFailures),
+            visibleItemCount = total,
+            bufferedItemCount = total,
+        )
+    }
+}

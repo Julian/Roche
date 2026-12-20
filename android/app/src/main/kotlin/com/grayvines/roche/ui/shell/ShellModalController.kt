@@ -1,0 +1,384 @@
+package com.grayvines.roche.ui.shell
+
+import com.grayvines.roche.data.boards.BoardItemView
+import com.grayvines.roche.data.boards.BoardSummary
+import com.grayvines.roche.data.catalog.CatalogEntryItem
+import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
+import com.grayvines.roche.data.catalog.CatalogSnapshot
+import com.grayvines.roche.data.catalog.DiaryEntryItem
+import com.grayvines.roche.data.catalog.EntryDiaryLogsResult
+import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
+import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.data.settings.redactedForUi
+import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.TagItem
+import com.grayvines.roche.ui.boards.BoardPaginationState
+import com.grayvines.roche.ui.boards.BoardsFeatureModel
+import com.grayvines.roche.ui.boards.hasEphemeralItems
+import com.grayvines.roche.ui.boards.reconcileBoardPaginationFromDao
+import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
+import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
+import com.grayvines.roche.ui.catalog.CatalogDetailFeatureModel
+import com.grayvines.roche.ui.catalog.CatalogDetailLoadedState
+import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
+import com.grayvines.roche.ui.diary.DiaryFeatureModel
+import com.grayvines.roche.ui.search.SearchFeatureModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+
+private data class ModalDataPayload(
+    val activeTab: AppTab = AppTab.HOME,
+    val tags: List<TagItem> = emptyList(),
+    val feeds: List<FeedItem> = emptyList(),
+    val boards: List<BoardSummary> = emptyList(),
+    val boardItems: Map<String, List<BoardItemView>> = emptyMap(),
+    val boardPagination: Map<String, BoardPaginationState> = emptyMap(),
+    val audioQueueEntryIds: List<String> = emptyList(),
+    val backfillingFeedId: String? = null,
+    val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),
+    val loadedDetail: CatalogDetailLoadedState? = null,
+    val detailLogs: EntryDiaryLogsResult? = null,
+    val contextMembership: CatalogEntryContextMembership? = null,
+    val editingEntry: CatalogEntryItem? = null,
+    val catalog: CatalogSnapshot = CatalogSnapshot(),
+    val entryById: Map<String, InboxEntry> = emptyMap(),
+    val fallback: ModalCatalogFallback = ModalCatalogFallback(),
+)
+
+private data class ModalCatalogFallback(
+    val activeCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
+    val starredCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
+    val activeWantQueue: CatalogCollectionUiState = CatalogCollectionUiState(),
+    val diaryEntries: List<DiaryEntryItem> = emptyList(),
+    val searchCatalogMatches: List<CatalogSearchEntryMatch> = emptyList(),
+    val browseCatalogMatches: List<CatalogSearchEntryMatch> = emptyList(),
+)
+
+private data class ModalSignals(
+    val enrichingCatalogEntryIds: Set<String>,
+    val refreshingBoardIds: Set<String>,
+    val inFlightOfflineEntryIds: Set<String>,
+)
+
+/**
+ * Destination-scoped state holder for overlay modal sheets. Gates all database subscriptions via
+ * `flatMapLatest` on [ActiveModalSheet]: when no modal is open (`activeModal == null`), executes
+ * **ZERO** database queries on cold start or idle navigation.
+ */
+internal class ShellModalController(
+    private val env: DestinationUiEnv,
+    private val boardsFeature: BoardsFeatureModel,
+    private val diaryFeature: DiaryFeatureModel,
+    private val catalogCollectionFeature: CatalogCollectionFeatureModel,
+    private val catalogDetailFeature: CatalogDetailFeatureModel,
+    private val searchFeature: SearchFeatureModel,
+) {
+    private val activeModalFlow: Flow<ActiveModalSheet?> =
+        env.transientState.map { it.activeModal }.distinctUntilChanged()
+
+    private val signalsFlow: Flow<ModalSignals> =
+        combine(
+                env.transientState.map { it.enrichingCatalogEntryIds }.distinctUntilChanged(),
+                boardsFeature.state.map { it.refreshingBoardIds }.distinctUntilChanged(),
+                env.inboxFeedsFeature.inFlightOfflineEntryIds,
+                ::ModalSignals,
+            )
+            .distinctUntilChanged()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val gatedPayloadFlow: Flow<Pair<ActiveModalSheet?, ModalDataPayload>> =
+        activeModalFlow
+            .flatMapLatest { modal ->
+                buildPayloadFlowForModal(modal).map { payload -> modal to payload }
+            }
+            .distinctUntilChanged()
+
+    val state: StateFlow<ModalUiState> =
+        combine(
+                gatedPayloadFlow,
+                env.settingsForUi,
+                signalsFlow,
+                ::assembleState,
+            )
+            .distinctUntilChanged()
+            .stateInDestination(env) {
+                val modal = env.transientState.value.activeModal
+                assembleState(
+                    modalAndPayload = modal to ModalDataPayload(),
+                    rawSettings = env.currentRawSettings(),
+                    signals =
+                        ModalSignals(
+                            enrichingCatalogEntryIds =
+                                env.transientState.value.enrichingCatalogEntryIds,
+                            refreshingBoardIds = boardsFeature.state.value.refreshingBoardIds,
+                            inFlightOfflineEntryIds =
+                                env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                        ),
+                )
+            }
+
+    private fun buildPayloadFlowForModal(modal: ActiveModalSheet?): Flow<ModalDataPayload> =
+        when (modal) {
+            null,
+            is ActiveModalSheet.CastPicker,
+            is ActiveModalSheet.SmartTubeRemote,
+            is ActiveModalSheet.AntennaPodImport,
+            is ActiveModalSheet.QuickLog,
+            is ActiveModalSheet.PlayerSpeed,
+            is ActiveModalSheet.PlayerDrawer -> flowOf(ModalDataPayload())
+            is ActiveModalSheet.AddUrlOrFeed ->
+                flowOf(ModalDataPayload(activeTab = env.navBackStack.value.activeTab))
+            is ActiveModalSheet.EntryContext -> buildEntryContextFlow(modal.entryId)
+            is ActiveModalSheet.FeedContext -> buildFeedContextFlow(modal.feedId)
+            is ActiveModalSheet.AddBoard,
+            is ActiveModalSheet.EditBoard -> buildBoardsOnlyModalFlow()
+            is ActiveModalSheet.BoardStoryContext -> buildBoardContextModalFlow()
+            is ActiveModalSheet.DrawNote,
+            is ActiveModalSheet.CatalogDetail,
+            is ActiveModalSheet.EditCatalogEntry,
+            is ActiveModalSheet.CatalogEntryContext -> buildCatalogOverlayFlow(modal)
+        }
+
+    private fun buildEntryContextFlow(entryId: String): Flow<ModalDataPayload> =
+        combine(
+            env.domainStreams.entryContextModal(entryId),
+            env.optimisticFavoritesFlow,
+        ) { data, optimistic ->
+            val rawEntry = data.entry
+            val effectiveEntry = rawEntry?.let { entry ->
+                val opt = optimistic[entry.id]
+                if (opt != null && entry.isFavorite != opt) entry.copy(isFavorite = opt) else entry
+            }
+            ModalDataPayload(
+                tags = data.tags,
+                feeds = data.feeds,
+                audioQueueEntryIds = data.audioQueueEntryIds,
+                catalog =
+                    CatalogSnapshot(
+                        wantEntryIds = if (data.isInWantQueue) setOf(entryId) else emptySet()
+                    ),
+                entryById = effectiveEntry?.let { mapOf(it.id to it) }.orEmpty(),
+            )
+        }
+
+    private fun buildFeedContextFlow(feedId: String): Flow<ModalDataPayload> =
+        combine(
+            env.domainStreams.feedContextModal(feedId),
+            env.transientState
+                .map { it.backfillingFeedId to it.feedBackfillCursors }
+                .distinctUntilChanged(),
+        ) { data, (backfillingId, cursors) ->
+            ModalDataPayload(
+                feeds = listOfNotNull(data.feed),
+                tags = data.tags,
+                backfillingFeedId = backfillingId,
+                feedBackfillCursors = cursors,
+            )
+        }
+
+    private fun buildBoardsOnlyModalFlow(): Flow<ModalDataPayload> =
+        env.domainStreams.boards.map { projected ->
+            ModalDataPayload(
+                boards = projected.boards,
+                boardItems = projected.boardItems,
+            )
+        }
+
+    private fun buildBoardContextModalFlow(): Flow<ModalDataPayload> =
+        combine(
+                env.domainStreams.boards,
+                env.domainStreams.catalogOverview,
+                boardsFeature.state,
+            ) { projected, catalog, boardsState ->
+                Triple(projected, catalog, boardsState)
+            }
+            .conflate()
+            .map { (projected, catalog, boardsState) ->
+                val reconciledPag =
+                    if (boardsState.hasEphemeralItems()) {
+                        reconcileBoardPaginationFromDao(
+                            paginationByBoardId = boardsState.paginationByBoardId,
+                            boardsSnapshot = projected,
+                            dao = env.domainStreams.dao,
+                        )
+                    } else {
+                        boardsState.paginationByBoardId
+                    }
+                ModalDataPayload(
+                    boards = projected.boards,
+                    boardItems = projected.boardItems,
+                    boardPagination = reconciledPag,
+                    catalog = catalog,
+                )
+            }
+
+    private fun buildCatalogOverlayFlow(modal: ActiveModalSheet): Flow<ModalDataPayload> {
+        val revFlow = env.domainStreams.catalogRevisionStamp
+        val readableTargetId = modal.catalogEntryContextEntryId ?: modal.catalogDetailEntryId
+        val targetEntryFlow: Flow<Map<String, InboxEntry>> =
+            if (readableTargetId != null) {
+                revFlow.conflate().map {
+                    env.repository.inbox
+                        .loadInboxEntry(readableTargetId)
+                        ?.let { mapOf(it.id to it) }
+                        .orEmpty()
+                }
+            } else {
+                flowOf(emptyMap())
+            }
+        return combine(
+            env.domainStreams.catalogOverview,
+            buildCatalogModalBundleFlow(modal, revFlow),
+            combineCatalogFallbackFlow(),
+            targetEntryFlow,
+        ) { catalog, bundle, fallback, targetEntries ->
+            ModalDataPayload(
+                loadedDetail = bundle.detail,
+                detailLogs = bundle.logs,
+                editingEntry = bundle.editing,
+                contextMembership = bundle.membership,
+                catalog = catalog,
+                entryById = targetEntries,
+                fallback = fallback,
+            )
+        }
+    }
+
+    private fun buildCatalogModalBundleFlow(
+        modal: ActiveModalSheet,
+        revFlow: Flow<String>,
+    ): Flow<CatalogModalBundle> {
+        val epFlow = env.repository.catalog.epWarmupRevision
+        val detailEntryId = modal.catalogDetailEntryId
+        val editEntryId = modal.editingCatalogEntryId
+        val contextEntryId = modal.catalogEntryContextEntryId
+        val detailFlow: Flow<CatalogDetailLoadedState?> =
+            if (detailEntryId != null) {
+                catalogDetailFeature
+                    .observeDetailSheet(revFlow, epFlow, flowOf(modal.catalogDetailStack))
+                    .onStart { emit(catalogDetailFeature.loadedState.value) }
+            } else {
+                flowOf(null)
+            }
+        val logsFlow: Flow<EntryDiaryLogsResult?> =
+            if (detailEntryId != null) {
+                diaryFeature
+                    .observeDetailLogs(
+                        revisionStampFlow = env.domainStreams.diaryRevisionStamp,
+                        epWarmupRevisionFlow = epFlow,
+                        detailEntryIdFlow = flowOf(detailEntryId),
+                    )
+                    .onStart { emit(diaryFeature.detailLogsState.value) }
+            } else {
+                flowOf(null)
+            }
+        val editFlow: Flow<CatalogEntryItem?> =
+            if (editEntryId != null) {
+                catalogDetailFeature.observeEditingEntry(revFlow, flowOf(editEntryId)).onStart {
+                    emit(catalogDetailFeature.editingEntryState.value)
+                }
+            } else {
+                flowOf(null)
+            }
+        val membershipFlow: Flow<CatalogEntryContextMembership?> =
+            if (contextEntryId != null) {
+                catalogDetailFeature
+                    .observeContextMembership(revFlow, flowOf(contextEntryId))
+                    .onStart { emit(catalogDetailFeature.contextMembershipState.value) }
+            } else {
+                flowOf(null)
+            }
+        return combine(detailFlow, logsFlow, editFlow, membershipFlow, ::CatalogModalBundle)
+    }
+
+    private fun combineCatalogFallbackFlow(): Flow<ModalCatalogFallback> {
+        val collectionsFlow =
+            combine(
+                catalogCollectionFeature.activeCollectionState,
+                catalogCollectionFeature.starredCollectionState,
+                catalogCollectionFeature.activeWantQueueState,
+                ::Triple,
+            )
+        val entriesFlow =
+            combine(
+                diaryFeature.diaryState.map { it.entries }.distinctUntilChanged(),
+                searchFeature.state
+                    .map { it.workspaceSearch.matchedCatalogEntries }
+                    .distinctUntilChanged(),
+                catalogCollectionFeature.catalogBrowseState
+                    .map { it.matches }
+                    .distinctUntilChanged(),
+                ::Triple,
+            )
+        return combine(collectionsFlow, entriesFlow) { collections, entries ->
+            ModalCatalogFallback(
+                activeCollection = collections.first,
+                starredCollection = collections.second,
+                activeWantQueue = collections.third,
+                diaryEntries = entries.first,
+                searchCatalogMatches = entries.second,
+                browseCatalogMatches = entries.third,
+            )
+        }
+    }
+
+    private fun assembleState(
+        modalAndPayload: Pair<ActiveModalSheet?, ModalDataPayload>,
+        rawSettings: Settings,
+        signals: ModalSignals,
+    ): ModalUiState {
+        val (activeModal, payload) = modalAndPayload
+        val detailId = activeModal.catalogDetailEntryId
+        val contextId = activeModal.catalogEntryContextEntryId
+        val editId = activeModal.editingCatalogEntryId
+        return ModalUiState(
+            activeModal = activeModal,
+            catalogDetail = payload.loadedDetail?.detail?.takeIf { it.entry.id == detailId },
+            catalogDetailParsedMetadata =
+                payload.loadedDetail?.parsedMetadata?.takeIf { it.entryId == detailId },
+            catalogEntryContextMembership =
+                payload.contextMembership?.takeIf { it.entryId == contextId },
+            catalogDetailLogs = payload.detailLogs?.takeIf { it.entryId == detailId },
+            editingCatalogEntry = payload.editingEntry?.takeIf { it.id == editId },
+            enrichingCatalogEntryIds = signals.enrichingCatalogEntryIds,
+            hasBearerToken = rawSettings.bearerToken.isNotBlank(),
+            activeTab = payload.activeTab,
+            tags = payload.tags,
+            feeds = payload.feeds,
+            boards = payload.boards,
+            boardItemsByBoardId = payload.boardItems,
+            boardPaginationByBoardId = payload.boardPagination,
+            refreshingBoardIds = signals.refreshingBoardIds,
+            inFlightOfflineEntryIds = signals.inFlightOfflineEntryIds,
+            audioQueueEntryIds = payload.audioQueueEntryIds,
+            backfillingFeedId = payload.backfillingFeedId,
+            feedBackfillCursors = payload.feedBackfillCursors,
+            activeCollection = payload.fallback.activeCollection,
+            starredCollection = payload.fallback.starredCollection,
+            activeWantQueue = payload.fallback.activeWantQueue,
+            diaryEntries = payload.fallback.diaryEntries,
+            searchCatalogMatches = payload.fallback.searchCatalogMatches,
+            browseCatalogMatches = payload.fallback.browseCatalogMatches,
+            catalog = payload.catalog,
+            entryById = payload.entryById,
+            settings = rawSettings.redactedForUi(),
+        )
+    }
+}
+
+private data class CatalogModalBundle(
+    val detail: CatalogDetailLoadedState?,
+    val logs: EntryDiaryLogsResult?,
+    val editing: CatalogEntryItem?,
+    val membership: CatalogEntryContextMembership?,
+)

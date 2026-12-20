@@ -109,6 +109,7 @@ internal constructor(
     val sync: SyncManager,
     val catalog: CatalogStore,
     val snapshotStream: WorkspaceSnapshotStream,
+    val domainStreams: DomainStreams,
     val inbox: InboxRepository,
     val feeds: FeedRepository,
     val boards: BoardRepository,
@@ -123,7 +124,12 @@ internal constructor(
 
     private val prewarmedAlbumKeys: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
-    suspend fun prewarm(): RepositorySnapshot = snapshotStream.prewarm()
+    suspend fun prewarmColdStart() {
+        domainStreams.prewarmColdStart()
+    }
+
+    suspend fun prewarm(): RepositorySnapshot =
+        snapshotStream.prewarm().also(domainStreams::seedFromLegacySnapshot)
 
     suspend fun resolveCollectionDrawStreaming(
         draw: CollectionDrawSnapshot,
@@ -258,11 +264,8 @@ internal constructor(
 
         private fun assembleRepositories(inputs: GraphInputs, core: CoreGraph): RocheRepository {
             val snapshotStream =
-                WorkspaceSnapshotStream(
-                    catalog = core.catalog,
-                    syncManager = core.sync,
-                    beforeSnapshotLoad = inputs.beforeSnapshotLoad,
-                )
+                WorkspaceSnapshotStream(core.catalog, core.sync, inputs.beforeSnapshotLoad)
+            val domainStreams = DomainStreams(core.catalog, core.sync, inputs.beforeSnapshotLoad)
             val inbox =
                 InboxRepository(
                     catalog = core.catalog,
@@ -293,16 +296,12 @@ internal constructor(
                     syncManager = core.sync,
                     feedRepository = feeds,
                 )
-            val audioQueue =
-                AudioQueueStore(
-                    catalog = core.catalog,
-                    localPeerIdProvider = inputs.localPeerIdProvider,
-                    mutationNotifier = core.sync,
-                )
+            val audioQueue = AudioQueueStore(core.catalog, inputs.localPeerIdProvider, core.sync)
             return RocheRepository(
                 sync = core.sync,
                 catalog = core.catalog,
                 snapshotStream = snapshotStream,
+                domainStreams = domainStreams,
                 inbox = inbox,
                 feeds = feeds,
                 boards = boards,

@@ -63,6 +63,10 @@ internal constructor(
     private val dao = database.dao()
     private val boardReaderCache = BoardReaderHtmlCache()
 
+    internal suspend fun hasActiveBoards(): Boolean = dao.hasActiveBoards()
+
+    internal suspend fun boardExists(boardId: String): Boolean = dao.boardExists(boardId)
+
     suspend fun createBoard(
         adapterType: BoardAdapterType = BoardAdapterType.HACKER_NEWS,
         sectionOrUrl: String,

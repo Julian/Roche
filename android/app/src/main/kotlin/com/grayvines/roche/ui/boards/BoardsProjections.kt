@@ -8,11 +8,17 @@ import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.boards.BOARD_DEFAULT_PAGE_SIZE
+import com.grayvines.roche.data.boards.BoardDedupKey
+import com.grayvines.roche.data.boards.BoardDedupLookup
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardReaderContent
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.boards.HackerNewsSection
+import com.grayvines.roche.data.boards.ProjectedBoardsSnapshot
 import com.grayvines.roche.data.boards.entryDedupRank
+import com.grayvines.roche.data.boards.loadScopedBoardDedupLookup
+import com.grayvines.roche.data.boards.resolveLinkedEntryId
+import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
@@ -155,6 +161,132 @@ internal fun matchesBoardFilterQuery(item: BoardItemView, normalizedQuery: Strin
         item.linkedFeedTitle
             ?.let(::stripInlineMathDelimiters)
             ?.contains(normalizedQuery, ignoreCase = true) == true
+}
+
+internal suspend fun reconcileBoardPaginationFromDao(
+    paginationByBoardId: Map<String, BoardPaginationState>,
+    boardsSnapshot: ProjectedBoardsSnapshot,
+    dao: RocheDao,
+): Map<String, BoardPaginationState> {
+    if (paginationByBoardId.isEmpty()) return paginationByBoardId
+    if (paginationByBoardId.values.all { it.ephemeralItems.isEmpty() }) return paginationByBoardId
+    val adapterByBoardId = boardsSnapshot.boards.associate { it.id to it.adapterType.wireValue }
+    val keys = paginationByBoardId.flatMap { (boardId, pag) ->
+        val adapterType = adapterByBoardId[boardId] ?: BoardAdapterType.HACKER_NEWS.wireValue
+        pag.ephemeralItems.map { item ->
+            BoardDedupKey(
+                adapterType = adapterType,
+                url = item.url,
+                externalId = item.externalId,
+            )
+        }
+    }
+    val lookup = loadScopedBoardDedupLookup(dao, keys)
+    var anyChanged = false
+    val mapped = paginationByBoardId.mapValues { (boardId, pag) ->
+        if (pag.ephemeralItems.isEmpty()) {
+            pag
+        } else {
+            val adapterType = adapterByBoardId[boardId] ?: BoardAdapterType.HACKER_NEWS.wireValue
+            val updated =
+                reconcileEphemeralListFromLookup(
+                    boardId = boardId,
+                    adapterType = adapterType,
+                    items = pag.ephemeralItems,
+                    boardsSnapshot = boardsSnapshot,
+                    lookup = lookup,
+                )
+            if (updated !== pag.ephemeralItems) {
+                anyChanged = true
+                pag.copy(ephemeralItems = updated)
+            } else {
+                pag
+            }
+        }
+    }
+    return if (anyChanged) mapped else paginationByBoardId
+}
+
+private fun reconcileEphemeralListFromLookup(
+    boardId: String,
+    adapterType: String,
+    items: List<BoardItemView>,
+    boardsSnapshot: ProjectedBoardsSnapshot,
+    lookup: BoardDedupLookup,
+): List<BoardItemView> {
+    var anyItemChanged = false
+    val mapped = items.map { item ->
+        val updated =
+            reconcileSingleEphemeralFromLookup(boardId, adapterType, item, boardsSnapshot, lookup)
+        if (updated != item) {
+            anyItemChanged = true
+            updated
+        } else {
+            item
+        }
+    }
+    return if (anyItemChanged) mapped else items
+}
+
+private fun reconcileSingleEphemeralFromLookup(
+    boardId: String,
+    adapterType: String,
+    item: BoardItemView,
+    boardsSnapshot: ProjectedBoardsSnapshot,
+    lookup: BoardDedupLookup,
+): BoardItemView {
+    val state = boardsSnapshot.boardItemStates[boardId to item.externalId]
+    val linkedId =
+        item.linkedEntryId ?: lookup.resolveLinkedEntryId(adapterType, item.url, item.externalId)
+    val isFinished = resolveLinkedFlag(linkedId, lookup.finishedEntryIds, item.isFinished)
+    val withStatus =
+        item.copy(
+            seenAt = state?.seenAt ?: item.seenAt,
+            dismissedAt = if (state != null) state.dismissedAt else item.dismissedAt,
+            linkedEntryId = linkedId,
+            isStarred = resolveLinkedFlag(linkedId, lookup.starredEntryIds, item.isStarred),
+            isInQueue = resolveLinkedFlag(linkedId, lookup.inQueueEntryIds, item.isInQueue),
+            isFinished = isFinished,
+        )
+    return applyBoardFeedMetadata(withStatus, linkedId, lookup, isFinished)
+}
+
+private fun resolveLinkedFlag(
+    linkedId: String?,
+    set: Set<String>,
+    fallback: Boolean,
+): Boolean = if (linkedId != null) linkedId in set else fallback
+
+private fun applyBoardFeedMetadata(
+    item: BoardItemView,
+    linkedId: String?,
+    lookup: BoardDedupLookup,
+    isFinished: Boolean,
+): BoardItemView {
+    val feedMeta = linkedId?.let { lookup.feedByEntryId[it] }
+    val linkedInboxState = linkedId?.let { lookup.inboxStateByEntryId[it] } ?: item.linkedInboxState
+    val linkedFeedId = feedMeta?.feedId ?: item.linkedFeedId
+    val readProgress = linkedId?.let { lookup.readProgressByEntryId[it] } ?: item.linkedReadProgress
+    val dismissedInFeed = isEphemeralDismissedInFeed(linkedFeedId, linkedInboxState, isFinished)
+    return if (feedMeta == null) {
+        item.copy(
+            linkedInboxState = linkedInboxState,
+            linkedReadProgress = readProgress,
+            isDismissedInFeed = dismissedInFeed,
+        )
+    } else {
+        item.copy(
+            linkedFeedId = linkedFeedId,
+            linkedFeedTitle = feedMeta.feedTitle,
+            linkedFeedThumbnailUrl = feedMeta.feedThumbnailUrl,
+            linkedFeedSiteUrl = feedMeta.feedSiteUrl,
+            linkedFeedUrl = feedMeta.feedUrl,
+            linkedFeedType = feedMeta.feedType,
+            linkedInboxState = linkedInboxState,
+            linkedReadProgress = readProgress,
+            isDismissedInFeed = dismissedInFeed,
+        )
+    }
 }
 
 internal fun reconcileBoardPaginationMap(

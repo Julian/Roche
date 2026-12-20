@@ -100,8 +100,8 @@ class CatalogRankAndDiaryFlowsTest {
         runTest {
             val albumIds = seedAlbums(6)
             val focusId = albumIds.first()
-            val modalJob = collectInBackground(viewModel.modalState)
-            viewModel.modalState.first {
+            val listsJob = collectInBackground(viewModel.listsState)
+            viewModel.listsState.first {
                 it.catalog.lists.any { list -> list.entryCount >= 6 }
             }
 
@@ -154,7 +154,7 @@ class CatalogRankAndDiaryFlowsTest {
                     it.entityType == TOMBSTONE_ENTITY_COMPARISON && it.naturalKey == compId
                 }
             )
-            modalJob.cancel()
+            listsJob.cancel()
         }
 
     @Test
@@ -162,8 +162,8 @@ class CatalogRankAndDiaryFlowsTest {
         runTest {
             val albumIds = seedAlbums(8)
             val focusId = albumIds.first()
-            val modalJob = collectInBackground(viewModel.modalState)
-            viewModel.modalState.first {
+            val listsJob = collectInBackground(viewModel.listsState)
+            viewModel.listsState.first {
                 it.catalog.lists.any { list -> list.entryCount >= 8 }
             }
 
@@ -195,7 +195,7 @@ class CatalogRankAndDiaryFlowsTest {
             viewModel.dispatchRank(RankSessionAction.SubmitCluster(followUpOrdering))
             val afterRefineSubmit = viewModel.rankSessionState.first { it?.roundIndex == 2 }
             assertNull(afterRefineSubmit?.settlement)
-            modalJob.cancel()
+            listsJob.cancel()
         }
 
     @Test
@@ -203,8 +203,9 @@ class CatalogRankAndDiaryFlowsTest {
         runTest {
             val albumIds = seedAlbums(8)
             val focusId = albumIds.first()
-            val modalJob = collectInBackground(viewModel.modalState)
-            viewModel.modalState.first {
+            val listsJob = collectInBackground(viewModel.listsState)
+            val settingsJob = collectInBackground(viewModel.settingsState)
+            viewModel.listsState.first {
                 it.catalog.lists.any { list -> list.entryCount >= 8 }
             }
 
@@ -218,7 +219,7 @@ class CatalogRankAndDiaryFlowsTest {
                         s != null && s.targetClusterSize == 2 && s.cluster.size == 2
                     }
                 )
-            viewModel.modalState.first { it.settings.rankClusterSize == 2 }
+            viewModel.settingsState.first { it.settings.rankClusterSize == 2 }
             val firstOpponent = resizedSession.cluster.first { it.entryId != focusId }.entryId
 
             viewModel.dispatchRank(
@@ -232,7 +233,7 @@ class CatalogRankAndDiaryFlowsTest {
             assertTrue(round1Session.cluster.none { it.entryId == firstOpponent })
 
             viewModel.dispatchRank(RankSessionAction.SetClusterSize(3, reloadCluster = false))
-            viewModel.modalState.first { it.settings.rankClusterSize == 3 }
+            viewModel.settingsState.first { it.settings.rankClusterSize == 3 }
             viewModel.dispatchRank(RankSessionAction.Close)
             viewModel.rankSessionState.first { it == null }
 
@@ -243,15 +244,16 @@ class CatalogRankAndDiaryFlowsTest {
                 )
             assertEquals(3, reopenedSession.targetClusterSize)
             assertEquals(3, reopenedSession.cluster.size)
-            modalJob.cancel()
+            listsJob.cancel()
+            settingsJob.cancel()
         }
 
     @Test
     fun `partial subset exclusion cools down excluded items and undo restores them`() = runTest {
         val albumIds = seedAlbums(8)
         val focusId = albumIds.first()
-        val modalJob = collectInBackground(viewModel.modalState)
-        viewModel.modalState.first {
+        val listsJob = collectInBackground(viewModel.listsState)
+        viewModel.listsState.first {
             it.catalog.lists.any { list -> list.entryCount >= 8 }
         }
 
@@ -275,15 +277,15 @@ class CatalogRankAndDiaryFlowsTest {
         viewModel.dispatchRank(RankSessionAction.UndoLastRound)
         val afterUndo = requireNotNull(viewModel.rankSessionState.first { it?.roundIndex == 0 })
         assertTrue(afterUndo.excludedOpponents.isEmpty())
-        modalJob.cancel()
+        listsJob.cancel()
     }
 
     @Test
     fun `non-focused exclusion cooldown falls back instead of settling on covered pair`() =
         runTest {
             seedAlbums(5)
-            val modalJob = collectInBackground(viewModel.modalState)
-            viewModel.modalState.first {
+            val listsJob = collectInBackground(viewModel.listsState)
+            viewModel.listsState.first {
                 it.catalog.lists.any { list -> list.entryCount >= 5 }
             }
 
@@ -305,15 +307,15 @@ class CatalogRankAndDiaryFlowsTest {
             assertNull(round1Session.settlement)
             assertTrue(round1Session.cluster.size >= 2)
             assertTrue(round1Session.cluster.any { it.entryId in excludedThree })
-            modalJob.cancel()
+            listsJob.cancel()
         }
 
     @Test
     fun `skip after in-place shrink draws a different pair and undo restores target size`() =
         runTest {
             seedAlbums(5)
-            val modalJob = collectInBackground(viewModel.modalState)
-            viewModel.modalState.first {
+            val listsJob = collectInBackground(viewModel.listsState)
+            viewModel.listsState.first {
                 it.catalog.lists.any { list -> list.entryCount >= 5 }
             }
 
@@ -350,7 +352,7 @@ class CatalogRankAndDiaryFlowsTest {
             val undone = requireNotNull(viewModel.rankSessionState.first { it?.roundIndex == 0 })
             assertEquals(2, undone.targetClusterSize)
             assertEquals(2, undone.loadedMaxK)
-            modalJob.cancel()
+            listsJob.cancel()
         }
 
     @Test
@@ -407,7 +409,7 @@ class CatalogRankAndDiaryFlowsTest {
                     )
                 )
             val listsJob = collectInBackground(viewModel.listsState)
-            val shellJob = collectInBackground(viewModel.shellState)
+            val settingsJob = collectInBackground(viewModel.settingsState)
             viewModel.listsState.first { it.catalog.lists.isNotEmpty() }
 
             viewModel.dispatch(MainAction.ToggleCatalogStar(albumId))
@@ -434,7 +436,7 @@ class CatalogRankAndDiaryFlowsTest {
                 )
             assertEquals(albumId, quickLogState.activeModal.quickLog?.existingEntryId)
             listsJob.cancel()
-            shellJob.cancel()
+            settingsJob.cancel()
         }
 
     @Test

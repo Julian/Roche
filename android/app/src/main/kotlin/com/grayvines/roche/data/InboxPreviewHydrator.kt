@@ -1,0 +1,234 @@
+package com.grayvines.roche.data
+
+import com.grayvines.roche.core.normalizeConsecutiveFailures
+import com.grayvines.roche.data.local.EntryHackerNewsIdRow
+import com.grayvines.roche.data.local.FeedEntryLinkRow
+import com.grayvines.roche.data.local.FeedRow
+import com.grayvines.roche.data.local.RawInboxPreviewRow
+import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.FeedType
+import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.NewEpisodesAction
+import com.grayvines.roche.model.TagItem
+
+private const val HYDRATE_ID_CHUNK_SIZE = 450
+private const val MAX_RECENT_ENTRY_CACHE_SIZE = 256
+private const val RECENT_CACHE_LOAD_FACTOR = 0.75f
+
+/**
+ * Bounded thread-safe LRU cache of recently hydrated [InboxEntry] previews so Frame-1 reader
+ * navigation, optimistic star toggles, and audio type checks resolve synchronously without holding
+ * or scanning the full historical library.
+ */
+internal class RecentEntryCache(private val maxSize: Int = MAX_RECENT_ENTRY_CACHE_SIZE) {
+    private val map =
+        object : LinkedHashMap<String, InboxEntry>(maxSize, RECENT_CACHE_LOAD_FACTOR, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, InboxEntry>?
+            ): Boolean = size > maxSize
+        }
+
+    @Synchronized
+    fun record(entries: Collection<InboxEntry>) {
+        for (entry in entries) {
+            map[entry.id] = entry
+        }
+    }
+
+    @Synchronized
+    fun recordOne(entry: InboxEntry) {
+        map[entry.id] = entry
+    }
+
+    @Synchronized fun get(entryId: String): InboxEntry? = map[entryId]
+
+    @Synchronized
+    fun removeAll(entryIds: Set<String>) {
+        for (id in entryIds) {
+            map.remove(id)
+        }
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+    }
+}
+
+internal data class FeedsDomainData(
+    val feeds: List<FeedItem> = emptyList(),
+    val tags: List<TagItem> = emptyList(),
+)
+
+/**
+ * Loads all subscribed feeds and tags with exact unread counts via indexed SQL `GROUP BY` queries
+ * (~100 rows total), completely decoupled from entries, boards, catalog overview, and EP scores.
+ */
+internal suspend fun loadFeedsAndTagsDomainData(dao: RocheDao): FeedsDomainData {
+    val feeds = dao.getAllFeeds()
+    val tags = dao.getAllTags()
+    val feedUnreadById =
+        dao.getFeedUnreadCounts().associateTo(HashMap(feeds.size)) { it.id to it.unreadCount }
+    val tagUnreadById =
+        dao.getTagUnreadCounts().associateTo(HashMap(tags.size)) { it.id to it.unreadCount }
+    val domainFeeds =
+        feeds
+            .map { feed -> feed.toDomainFeedItem(unreadCount = feedUnreadById[feed.id] ?: 0) }
+            .sortedWith(
+                compareBy<FeedItem, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
+                    .thenBy { it.title }
+            )
+    val domainTags =
+        tags
+            .map { tag ->
+                TagItem(id = tag.id, name = tag.name, unreadCount = tagUnreadById[tag.id] ?: 0)
+            }
+            .sortedWith(
+                compareBy<TagItem, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
+                    .thenBy { it.name }
+            )
+    return FeedsDomainData(feeds = domainFeeds, tags = domainTags)
+}
+
+internal fun FeedRow.toDomainFeedItem(unreadCount: Int): FeedItem =
+    FeedItem(
+        id = id,
+        title = title,
+        url = url,
+        siteUrl = siteUrl,
+        feedType = FeedType.fromWireValue(feedType),
+        unreadCount = unreadCount,
+        lastPolled = lastPolled,
+        lastPolledBy = lastPolledBy,
+        lastError = lastError,
+        lastErrorBy = lastErrorBy,
+        consecutiveFailures = normalizeConsecutiveFailures(lastError, consecutiveFailures),
+        isActive = isActive,
+        autoDownloadEpisodes = autoDownloadEpisodes,
+        customPlaybackSpeed = customPlaybackSpeed,
+        skipIntroSecs = skipIntroSecs,
+        skipEndingSecs = skipEndingSecs,
+        skipSilence = skipSilence,
+        newEpisodesAction = NewEpisodesAction.fromWireValue(newEpisodesAction),
+        includeFilter = includeFilter,
+        excludeFilter = excludeFilter,
+        minDurationSecs = minDurationSecs,
+        includeShorts = includeShorts,
+        fetchFullContent = fetchFullContent,
+        showInInbox = showInInbox,
+        thumbnailUrl = thumbnailUrl,
+    )
+
+/**
+ * Hydrates a bounded list of live inbox entry IDs into [InboxEntry] previews using the exact slim
+ * projection and indexed lookup tables (zero full-table scans).
+ */
+internal suspend fun hydratePreviewEntriesByIds(
+    dao: RocheDao,
+    entryIds: List<String>,
+    knownFeedsById: Map<String, FeedRow>? = null,
+    preserveOrder: Boolean = true,
+    recentCache: RecentEntryCache? = null,
+): List<InboxEntry> {
+    val uniqueIds = entryIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (uniqueIds.isEmpty()) return emptyList()
+    val rawRows = loadRawPreviewsChunked(dao, uniqueIds)
+    if (rawRows.isEmpty()) return emptyList()
+    val foundIds = rawRows.map { it.id }
+    val lookups = loadScopedPreviewLookups(dao, foundIds, knownFeedsById)
+    val tagsByItemId = loadTagNamesChunked(dao, foundIds)
+    val authorPool = HashMap<String, String>()
+    val byId = HashMap<String, InboxEntry>(hashCollectionCapacity(rawRows.size))
+    for (raw in rawRows) {
+        val row = assemblePreviewRow(raw, lookups, authorPool)
+        byId[row.id] = toInboxEntry(row, tagsByItemId[row.id].orEmpty())
+    }
+    val ordered =
+        if (preserveOrder) {
+            uniqueIds.mapNotNull { byId[it] }
+        } else {
+            byId.values.sortedWith(
+                compareByDescending<InboxEntry> { it.publishedAt ?: it.createdAt }
+                    .thenByDescending { it.id }
+            )
+        }
+    recentCache?.record(ordered)
+    return ordered
+}
+
+private suspend fun loadRawPreviewsChunked(
+    dao: RocheDao,
+    ids: List<String>,
+): List<RawInboxPreviewRow> =
+    if (ids.size <= HYDRATE_ID_CHUNK_SIZE) {
+        dao.getRawPreviewRowsByIds(ids)
+    } else {
+        ids.chunked(HYDRATE_ID_CHUNK_SIZE).flatMap { dao.getRawPreviewRowsByIds(it) }
+    }
+
+private suspend fun loadScopedPreviewLookups(
+    dao: RocheDao,
+    ids: List<String>,
+    knownFeedsById: Map<String, FeedRow>?,
+): BulkPreviewLookups {
+    val sourceLinks = ArrayList<FeedEntryLinkRow>()
+    val legacyLinks = ArrayList<FeedEntryLinkRow>()
+    val starredIds = HashSet<String>()
+    val wantIds = HashSet<String>()
+    val consumedIds = HashSet<String>()
+    val hnRows = ArrayList<EntryHackerNewsIdRow>()
+    for (chunk in ids.chunked(HYDRATE_ID_CHUNK_SIZE)) {
+        sourceLinks.addAll(dao.getFeedSourceLinksForEntries(chunk))
+        legacyLinks.addAll(dao.getLegacyFeedLinksForEntries(chunk))
+        starredIds.addAll(dao.getStarredEntryIdsIn(chunk))
+        wantIds.addAll(dao.getWantEntryIdsIn(chunk))
+        consumedIds.addAll(dao.getConsumedEntryIdsIn(chunk))
+        hnRows.addAll(dao.getHackerNewsIdsForEntries(chunk))
+    }
+    val feedsById = resolveReferencedFeeds(dao, sourceLinks, legacyLinks, knownFeedsById)
+    val hnMap = HashMap<String, String>(hashCollectionCapacity(hnRows.size))
+    for (row in hnRows) {
+        hnMap[row.entryId] = row.hackerNewsId
+    }
+    return BulkPreviewLookups(
+        feedIndex = buildFeedMembershipIndexFromLinks(sourceLinks, legacyLinks, feedsById),
+        starredIds = starredIds,
+        wantIds = wantIds,
+        consumedIds = consumedIds,
+        hackerNewsByEntryId = hnMap,
+    )
+}
+
+private suspend fun resolveReferencedFeeds(
+    dao: RocheDao,
+    sourceLinks: List<FeedEntryLinkRow>,
+    legacyLinks: List<FeedEntryLinkRow>,
+    knownFeedsById: Map<String, FeedRow>?,
+): Map<String, FeedRow> {
+    if (knownFeedsById != null) return knownFeedsById
+    val feedIds = HashSet<String>()
+    for (link in sourceLinks) feedIds.add(link.collectionId)
+    for (link in legacyLinks) feedIds.add(link.collectionId)
+    if (feedIds.isEmpty()) return emptyMap()
+    val result = HashMap<String, FeedRow>(hashCollectionCapacity(feedIds.size))
+    for (chunk in feedIds.chunked(HYDRATE_ID_CHUNK_SIZE)) {
+        for (feed in dao.getFeedsByIds(chunk)) {
+            result[feed.id] = feed
+        }
+    }
+    return result
+}
+
+private suspend fun loadTagNamesChunked(
+    dao: RocheDao,
+    ids: List<String>,
+): Map<String, List<String>> {
+    val byId = HashMap<String, MutableList<String>>()
+    for (chunk in ids.chunked(HYDRATE_ID_CHUNK_SIZE)) {
+        for (row in dao.getTagNamesForItems(chunk)) {
+            byId.getOrPut(row.itemId) { ArrayList() }.add(row.name)
+        }
+    }
+    return byId
+}

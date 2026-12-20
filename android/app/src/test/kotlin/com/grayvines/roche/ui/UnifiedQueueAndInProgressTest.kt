@@ -430,13 +430,12 @@ class UnifiedQueueAndInProgressTest {
                 vm.dispatch(MainAction.CompleteWantEntry("ep-audio", rankImmediately = false))
                 val finishedState =
                     vm.queueState.first { state ->
-                        val ep = state.entryById["ep-audio"]
-                        ep != null &&
-                            ep.isArchived &&
-                            ep.isFinished &&
-                            "ep-audio" !in state.audioQueueEntryIds &&
+                        "ep-audio" !in state.audioQueueEntryIds &&
                             "ep-audio" !in state.catalog.wantToReadEntryIds
                     }
+                val ep = requireNotNull(env.repository.inbox.loadInboxEntry("ep-audio"))
+                assertTrue(ep.isArchived)
+                assertTrue(ep.isFinished)
                 assertFalse(finishedState.isEntryInAudioUpNext("ep-audio"))
             }
         }

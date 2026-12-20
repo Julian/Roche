@@ -768,6 +768,7 @@ class AudioPodcastDecouplingTest {
                     dao.upsertItem(
                         dao.getItemById("i-narrated")!!.copy(
                             id = "i-narrated-2",
+                            status = "unread",
                             readProgress = 0.25,
                         )
                     )

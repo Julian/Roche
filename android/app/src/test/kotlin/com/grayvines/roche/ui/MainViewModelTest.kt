@@ -272,7 +272,7 @@ class MainViewModelTest {
             assertEquals("item-1", beforeDeleteReader.selectedReaderEntryId)
 
             // Archive sets undoEvent, and DeleteEntry clears undoEvent while setting statusBanner
-            val item2 = beforeDeleteInbox.allEntries.first { it.id == "item-2" }
+            val item2 = requireNotNull(repository.inbox.loadInboxEntry("item-2"))
             viewModel.dispatch(MainAction.ToggleArchive(item2))
             val afterArchive = viewModel.shellState.first { it.undoEvent != null }
             assertEquals("item-2", afterArchive.undoEvent?.itemId)
@@ -852,7 +852,7 @@ class MainViewModelTest {
                         duration = "54:20",
                     )
             val ep3 =
-                testItem("ep-3", "Ep 3: Async I/O", "f-pod")
+                testItem("ep-3", "Ep 3: Async I/O", "f-podcast")
                     .copy(
                         feedTitle = "Oxide and Friends",
                         contentType = "audio",
@@ -917,14 +917,14 @@ class MainViewModelTest {
             viewModel.playerState.first { it.currentEntryId == "ep-1" && !it.isBuffering }
             val afterEp2CompletedInbox =
                 viewModel.inboxState.first {
-                    it.allEntries.first { e -> e.id == "ep-2" }.isArchived &&
-                        !it.allEntries.first { e -> e.id == "ep-1" }.readAt.isNullOrBlank() &&
-                        !it.allEntries.first { e -> e.id == "ep-2" }.readAt.isNullOrBlank()
+                    it.visibleEntries.none { e -> e.id == "ep-2" } &&
+                        !it.visibleEntries.first { e -> e.id == "ep-1" }.readAt.isNullOrBlank()
                 }
             val afterEp2CompletedQueue =
                 viewModel.queueState.first { it.queueEntries.map { e -> e.id } == listOf("ep-1") }
-            val ep2History = afterEp2CompletedInbox.allEntries.first { it.id == "ep-2" }
-            val ep1History = afterEp2CompletedInbox.allEntries.first { it.id == "ep-1" }
+            val ep2History = requireNotNull(repository.inbox.loadInboxEntry("ep-2"))
+            val ep1History = afterEp2CompletedInbox.visibleEntries.first { it.id == "ep-1" }
+            assertTrue(ep2History.isArchived)
             assertEquals(1.0, ep2History.readProgress, 1e-3)
             assertTrue(!ep1History.readAt.isNullOrBlank())
             assertTrue(!ep2History.readAt.isNullOrBlank())
@@ -979,11 +979,8 @@ class MainViewModelTest {
             viewModel.dispatch(MainAction.MarkFeedEntryFinished("ep-1"))
             viewModel.playerState.first { it.currentEntryId == null }
             viewModel.queueState.first { it.queueEntries.map { e -> e.id } == listOf("ep-3") }
-            val afterExplicitFinish =
-                viewModel.inboxState.first {
-                    it.allEntries.first { e -> e.id == "ep-1" }.isArchived
-                }
-            assertTrue(afterExplicitFinish.allEntries.first { it.id == "ep-1" }.isArchived)
+            viewModel.inboxState.first { it.visibleEntries.none { e -> e.id == "ep-1" } }
+            assertTrue(requireNotNull(repository.inbox.loadInboxEntry("ep-1")).isArchived)
 
             inboxJob.cancel()
             queueJob.cancel()
@@ -1398,7 +1395,9 @@ class MainViewModelTest {
                 }
             val beforeSearch =
                 viewModel.searchState.first {
-                    it.searchQuery == "Systems" && it.searchResults.size == 3
+                    it.searchQuery == "Systems" &&
+                        it.searchResults.size == 3 &&
+                        !it.searchResults.first { e -> e.id == "ep-stage-1" }.readAt.isNullOrBlank()
                 }
             val beforeQueue = viewModel.queueState.first { it.queueEntries.size == 2 }
             viewModel.readerState.first { it.activePlayerNotesContent != null }
@@ -2057,7 +2056,8 @@ class MainViewModelTest {
     @Test
     fun `want queue priority scope completion rank handoff custom list add and tie grouping work without races`() =
         runTest {
-            val modalJob = collectInBackground(viewModel.modalState)
+            val queueJob = collectInBackground(viewModel.queueState)
+            val listsJob = collectInBackground(viewModel.listsState)
             try {
                 // Seed one consumed movie so completing a Want movie has >= 2 items to rank
                 viewModel.dispatch(
@@ -2097,7 +2097,7 @@ class MainViewModelTest {
                         rankAfterLog = false,
                     )
                 )
-                viewModel.modalState.first { state ->
+                viewModel.queueState.first { state ->
                     state.catalog.wantQueues.any { it.entryCount == 2 }
                 }
                 viewModel.dispatch(MainAction.StartRankingSession("want:movie"))
@@ -2136,7 +2136,7 @@ class MainViewModelTest {
                 // Create custom manual list and log+add directly into it
                 viewModel.dispatch(MainAction.CreateCustomCatalogList("Tarkovsky Essentials"))
                 val withCustomList =
-                    viewModel.modalState.first { state ->
+                    viewModel.listsState.first { state ->
                         state.catalog.lists.any { it.title == "Tarkovsky Essentials" }
                     }
                 val customListId =
@@ -2157,7 +2157,7 @@ class MainViewModelTest {
                     )
                 )
                 val populatedCustom =
-                    viewModel.modalState.first { state ->
+                    viewModel.listsState.first { state ->
                         state.catalog.lists
                             .firstOrNull { it.collectionId == customListId }
                             ?.entryCount == 1
@@ -2178,7 +2178,8 @@ class MainViewModelTest {
                         .title,
                 )
             } finally {
-                modalJob.cancel()
+                queueJob.cancel()
+                listsJob.cancel()
             }
         }
 
@@ -2452,23 +2453,19 @@ class MainViewModelTest {
 
                 // Add sheet closes and item is persisted locally BEFORE networkGate completes!
                 val closedModal = slowVm.modalState.first { it.activeModal.addUrlOrFeed == null }
-                val immediateInbox =
-                    slowVm.inboxState.first {
-                        it.allEntries.any { e ->
-                            e.url == "https://papers.example.com/consensus.pdf"
-                        }
-                    }
                 val immediateQueue =
                     slowVm.queueState.first {
                         it.catalog.wantQueues.any { q ->
                             q.slug == "want:read" && q.entryCount == 1
                         }
                     }
+                val immediateInbox = slowVm.inboxState.first { !it.isInitialLoading }
                 assertNull(closedModal.activeModal.addUrlOrFeed)
-                val savedPdf =
-                    immediateInbox.allEntries.first {
+                val savedPdfRow =
+                    database.dao().getAllEntries().first {
                         it.url == "https://papers.example.com/consensus.pdf"
                     }
+                val savedPdf = requireNotNull(slowRepo.inbox.loadInboxEntry(savedPdfRow.id))
                 assertFalse(savedPdf.inFeedInbox)
                 assertTrue(immediateInbox.visibleEntries.none { it.id == savedPdf.id })
                 assertTrue(

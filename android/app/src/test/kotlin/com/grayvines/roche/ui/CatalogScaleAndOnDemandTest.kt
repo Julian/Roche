@@ -445,7 +445,6 @@ class CatalogScaleAndOnDemandTest {
             )
         )
         val modalJob = launch(UnconfinedTestDispatcher()) { viewModel.modalState.collect {} }
-        viewModel.modalState.first { "paper-long" in it.entryById }
         viewModel.dispatch(MainAction.OpenEditEntrySheet("paper-long"))
         val hydrated =
             viewModel.modalState
@@ -464,7 +463,8 @@ class CatalogScaleAndOnDemandTest {
             catalog.ensureSystemSeeded()
             val (artistId, albumId, articleId) = seedDetailAndBoardScenario()
             val boardsJob = launch(UnconfinedTestDispatcher()) { viewModel.boardsState.collect {} }
-            val inboxJob = launch(UnconfinedTestDispatcher()) { viewModel.inboxState.collect {} }
+            val starredJob =
+                launch(UnconfinedTestDispatcher()) { viewModel.starredState.collect {} }
             val modalJob = launch(UnconfinedTestDispatcher()) { viewModel.modalState.collect {} }
 
             val withBoard =
@@ -473,8 +473,8 @@ class CatalogScaleAndOnDemandTest {
                 }
             val story = withBoard.boardItemsByBoardId["board-hn"]!!.single()
             assertTrue(story.isStarred)
-            val inbox = viewModel.inboxState.first { articleId in it.entryById }
-            assertEquals(2026, inbox.entryById[articleId]?.releaseYear)
+            val starred = viewModel.starredState.first { articleId in it.entryById }
+            assertEquals(2026, starred.entryById[articleId]?.releaseYear)
             val txBeforeOnDemand =
                 env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount
 
@@ -511,7 +511,7 @@ class CatalogScaleAndOnDemandTest {
             )
 
             boardsJob.cancel()
-            inboxJob.cancel()
+            starredJob.cancel()
             modalJob.cancel()
         }
 

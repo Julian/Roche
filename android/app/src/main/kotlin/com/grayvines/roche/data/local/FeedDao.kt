@@ -55,6 +55,20 @@ interface FeedDao {
     @Query("$FEED_ROW_SELECT AND fs.collectionId = :id LIMIT 1")
     suspend fun getFeedById(id: String): FeedRow?
 
+    @Query("$FEED_ROW_SELECT AND fs.collectionId IN (:ids)")
+    suspend fun getFeedsByIds(ids: List<String>): List<FeedRow>
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM feed_sources fs " +
+            "INNER JOIN entries e ON e.id = fs.collectionId " +
+            "WHERE fs.collectionId = :id AND e.mergedIntoId IS NULL LIMIT 1)"
+    )
+    suspend fun feedExists(id: String): Boolean
+
+    @Query(FEED_UNREAD_COUNTS_SQL) suspend fun getFeedUnreadCounts(): List<IdUnreadCountRow>
+
+    @Query(TAG_UNREAD_COUNTS_SQL) suspend fun getTagUnreadCounts(): List<IdUnreadCountRow>
+
     // --- Tags (`collection_specs.role = 'tag'`) ---
 
     @Query(

@@ -43,19 +43,19 @@ private val CANONICAL_INBOX_STATES: Map<String, String> =
 private val CANONICAL_ENTRY_KINDS: Map<String, String> =
     EntryKind.entries.associate { it.wireValue to it.wireValue }
 
-private class FeedSourceIndex(
+internal class FeedSourceIndex(
     val bestSource: Map<String, FeedEntryLinkRow>,
     val bestFeedIdSource: Map<String, FeedEntryLinkRow>,
     val feedShowsInInboxIds: Set<String>,
 )
 
-private class FeedMembershipIndex(
+internal class FeedMembershipIndex(
     val primaryFeedByEntryId: Map<String, FeedRow>,
     val feedIdOverridesByEntryId: Map<String, String?>,
     val feedShowsInInboxIds: Set<String>,
 )
 
-private class BulkPreviewLookups(
+internal class BulkPreviewLookups(
     val feedIndex: FeedMembershipIndex,
     val starredIds: Set<String>,
     val wantIds: Set<String>,
@@ -136,9 +136,20 @@ private suspend fun loadHackerNewsMap(dao: RocheDao): Map<String, String> {
 private suspend fun buildFeedMembershipIndex(
     dao: RocheDao,
     feedsById: Map<String, FeedRow>,
+): FeedMembershipIndex =
+    buildFeedMembershipIndexFromLinks(
+        feedSourceLinks = dao.getAllFeedSourceMemberships(),
+        legacyFeedLinks = dao.getAllNonFeedSourceFeedLinks(),
+        feedsById = feedsById,
+    )
+
+internal fun buildFeedMembershipIndexFromLinks(
+    feedSourceLinks: List<FeedEntryLinkRow>,
+    legacyFeedLinks: List<FeedEntryLinkRow>,
+    feedsById: Map<String, FeedRow>,
 ): FeedMembershipIndex {
-    val sourceIndex = loadFeedSourceIndex(dao, feedsById)
-    val bestLegacy = indexEarliestFeedLinks(dao.getAllNonFeedSourceFeedLinks())
+    val sourceIndex = buildFeedSourceIndex(feedSourceLinks, feedsById)
+    val bestLegacy = indexEarliestFeedLinks(legacyFeedLinks)
     val primaryFeedByEntryId =
         HashMap<String, FeedRow>(hashCollectionCapacity(sourceIndex.bestSource.size))
     var feedIdOverrides: HashMap<String, String?>? = null
@@ -173,11 +184,10 @@ private suspend fun buildFeedMembershipIndex(
     )
 }
 
-private suspend fun loadFeedSourceIndex(
-    dao: RocheDao,
+private fun buildFeedSourceIndex(
+    feedSourceLinks: List<FeedEntryLinkRow>,
     feedsById: Map<String, FeedRow>,
 ): FeedSourceIndex {
-    val feedSourceLinks = dao.getAllFeedSourceMemberships()
     if (feedSourceLinks.isEmpty()) {
         return FeedSourceIndex(emptyMap(), emptyMap(), emptySet())
     }
@@ -251,7 +261,7 @@ private fun resolveCanonicalFeedId(
     return feedsById[rawId]?.id ?: rawId
 }
 
-private fun assemblePreviewRow(
+internal fun assemblePreviewRow(
     raw: RawInboxPreviewRow,
     lookups: BulkPreviewLookups,
     authorPool: HashMap<String, String>,

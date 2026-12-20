@@ -9,6 +9,7 @@ import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
+import com.grayvines.roche.data.collectInBackground
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.upsertItem
@@ -408,33 +409,44 @@ class CatalogEntryContextAndMoveTest {
                     duration = null,
                 )
             )
-            viewModel.inboxState.first { pdfId in it.entryById }
+            val offlineJob = collectInBackground(viewModel.offlineState)
+            val modalJob = collectInBackground(viewModel.modalState)
+            val shellJob = collectInBackground(viewModel.shellState)
+            try {
+                viewModel.offlineState.first { pdfId in it.entryById }
 
-            viewModel.dispatch(
-                MainAction.OpenCatalogEntryContextSheet(sampleContextTarget(pdfId, "Local Paper"))
-            )
-            viewModel.modalState.first {
-                it.activeModal.catalogEntryContextTarget?.entry?.id == pdfId
-            }
-
-            viewModel.dispatch(MainAction.ToggleCatalogStar(pdfId))
-            viewModel.modalState.first { it.activeModal.catalogEntryContextTarget == null }
-            viewModel.inboxState.first { it.entryById[pdfId]?.isFavorite == false }
-            val unstarred =
-                viewModel.shellState.first { it.undoEvent?.message == "Removed from Starred" }
-            assertEquals("Removed from Starred", unstarred.undoEvent?.message)
-            assertNull(
-                dao.getTombstone(
-                    TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-                    collectionEntryNaturalKey(STARRED_COLLECTION_ID, pdfId),
+                viewModel.dispatch(
+                    MainAction.OpenCatalogEntryContextSheet(
+                        sampleContextTarget(pdfId, "Local Paper")
+                    )
                 )
-            )
+                viewModel.modalState.first {
+                    it.activeModal.catalogEntryContextTarget?.entry?.id == pdfId
+                }
 
-            // Re-starring clears any stale optimisticFavorites entry cleanly.
-            viewModel.dispatch(MainAction.ToggleCatalogStar(pdfId))
-            viewModel.inboxState.first { it.entryById[pdfId]?.isFavorite == true }
-            val restarred = viewModel.shellState.first { it.statusBanner == "Added to Starred" }
-            assertEquals("Added to Starred", restarred.statusBanner)
+                viewModel.dispatch(MainAction.ToggleCatalogStar(pdfId))
+                viewModel.modalState.first { it.activeModal.catalogEntryContextTarget == null }
+                viewModel.offlineState.first { it.entryById[pdfId]?.isFavorite == false }
+                val unstarred =
+                    viewModel.shellState.first { it.undoEvent?.message == "Removed from Starred" }
+                assertEquals("Removed from Starred", unstarred.undoEvent?.message)
+                assertNull(
+                    dao.getTombstone(
+                        TOMBSTONE_ENTITY_COLLECTION_ENTRY,
+                        collectionEntryNaturalKey(STARRED_COLLECTION_ID, pdfId),
+                    )
+                )
+
+                // Re-starring clears any stale optimisticFavorites entry cleanly.
+                viewModel.dispatch(MainAction.ToggleCatalogStar(pdfId))
+                viewModel.offlineState.first { it.entryById[pdfId]?.isFavorite == true }
+                val restarred = viewModel.shellState.first { it.statusBanner == "Added to Starred" }
+                assertEquals("Added to Starred", restarred.statusBanner)
+            } finally {
+                offlineJob.cancel()
+                modalJob.cancel()
+                shellJob.cancel()
+            }
         }
 
     @Test

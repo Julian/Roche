@@ -3,10 +3,10 @@ package com.grayvines.roche.ui.shell
 import android.os.Bundle
 import androidx.lifecycle.SavedStateHandle
 import androidx.savedstate.serialization.decodeFromSavedState
+import com.grayvines.roche.data.DomainStreams
 import com.grayvines.roche.data.RepositorySnapshot
-import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
+import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.model.AppTab
-import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.playback.cast.CastSessionManager
 import com.grayvines.roche.playback.smarttube.SmartTubeController
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
@@ -21,9 +21,13 @@ import com.grayvines.roche.ui.search.SearchFeatureModel
 import com.grayvines.roche.ui.settings.AntennaPodImportCoordinator
 import com.grayvines.roche.ui.settings.SettingsFeatureModel
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 
 internal fun restoreSavedNavigationState(
@@ -165,29 +169,49 @@ private fun closeActiveReaders(
     boardsFeature.clearBoardReaderState()
 }
 
-internal suspend fun observeSettledStarEntries(
-    snapshotFlow: Flow<RepositorySnapshot>,
+@OptIn(ExperimentalCoroutinesApi::class)
+internal suspend fun observeSettledStarEntriesNarrow(
+    transientState: StateFlow<TransientUiState>,
+    domainStreams: DomainStreams,
     onSettled: (Map<String, Boolean>) -> Unit,
 ) {
-    snapshotFlow
-        .map { snap -> snap.entries.associate { it.id to it.isFavorite } }
+    transientState
+        .map { it.optimisticFavorites.keys }
         .distinctUntilChanged()
+        .flatMapLatest { keys ->
+            if (keys.isEmpty()) {
+                emptyFlow()
+            } else {
+                val idList = keys.toList()
+                domainStreams.starSettlementStamp.conflate().map {
+                    val starred = domainStreams.dao.getStarredEntryIdsIn(idList).toHashSet()
+                    idList.associateWith { it in starred }
+                }
+            }
+        }
         .collect(onSettled)
 }
 
-internal suspend fun prewarmAlbumDraws(
-    snapshotFlow: Flow<RepositorySnapshot>,
-    onPrewarm: suspend (CollectionDrawSnapshot) -> Unit,
-) {
-    snapshotFlow
-        .map { snap ->
-            snap.catalog.generators
-                .filter { it.enabled }
-                .mapNotNull { it.currentDraw }
-                .filter { it.kind == EntryKind.ALBUM }
-        }
-        .distinctUntilChanged()
-        .collect { draws -> draws.forEach { draw -> onPrewarm(draw) } }
+internal suspend fun findMissingRestoredSelectionNarrow(
+    restored: SavedNavigationUiState,
+    repository: RocheRepository,
+): MissingRestoredSelection {
+    val dao = repository.domainStreams.dao
+    repository.catalog.ensureSystemSeeded()
+    val stack = restored.resolveInitialBackStack()
+    val boardReader = stack.selectedBoardReader
+    return MissingRestoredSelection(
+        readerId =
+            stack.selectedReaderEntryId?.takeIf { targetId -> !dao.isLiveInboxEntry(targetId) },
+        feedId =
+            stack.selectedFeedId?.takeIf { targetFeedId ->
+                !dao.feedExists(targetFeedId) && !dao.hasAnyFeedScopedInboxItem(targetFeedId)
+            },
+        boardId =
+            restored.selectedBoardId?.takeIf { targetBoardId -> !dao.boardExists(targetBoardId) },
+        boardReaderId =
+            boardReader?.boardId?.takeIf { targetBoardId -> !dao.boardExists(targetBoardId) },
+    )
 }
 
 internal fun findMissingRestoredSelection(
@@ -228,7 +252,7 @@ internal fun createBoardsFeatureForHost(
         scope = scope,
         boardRepository = host.repository.boards,
         catalog = host.repository.catalog,
-        latestSnapshot = { host.repository.latestSnapshot },
+        latestBoards = { host.repository.domainStreams.latestBoards },
         onCloseBoardContext = { bId, extId ->
             host.updateActiveModal { it.clearBoardContextIfMatching(bId, extId) }
         },
@@ -295,7 +319,6 @@ internal fun createQueueFeatureForHost(host: MainViewModel): QueueFeatureModel =
         audioQueue = host.repository.audioQueue,
         playerController = host.playerController,
         playbackOrchestrator = host.playbackOrchestrator,
-        latestEntries = host::latestEntries,
         onCloseContextSheet = { host.updateActiveModal { it.clearEntryContext() } },
         onShowStatusMessage = host::showStatusMessage,
         onShowUndoAction = host::showUndoAction,
@@ -326,17 +349,26 @@ internal fun hasRestoredSelection(
         )
         .isNotEmpty()
 
-internal suspend fun observeRemovedActiveReaderForHost(
-    snapshotFlow: Flow<RepositorySnapshot>,
-    host: MainViewModel,
-) {
-    snapshotFlow.collect { snapshot ->
-        val openReaderId = host.navController.current().selectedReaderEntryId
-        if (openReaderId != null && snapshot.entries.none { it.id == openReaderId }) {
-            host.readerFeature.pruneMissingReader(openReaderId)
-            host.navController.closeReaderIfMatches(openReaderId)
+@OptIn(ExperimentalCoroutinesApi::class)
+internal suspend fun observeRemovedActiveReaderNarrow(host: MainViewModel) {
+    host.navController.backStack
+        .map { it.selectedReaderEntryId }
+        .distinctUntilChanged()
+        .flatMapLatest { openReaderId ->
+            if (openReaderId == null) {
+                emptyFlow()
+            } else {
+                host.repository.domainStreams.liveEntryExistenceStamp.conflate().map {
+                    openReaderId to host.repository.inbox.isLiveReaderEntry(openReaderId)
+                }
+            }
         }
-    }
+        .collect { (openReaderId, stillExists) ->
+            if (!stillExists) {
+                host.readerFeature.pruneMissingReader(openReaderId)
+                host.navController.closeReaderIfMatches(openReaderId)
+            }
+        }
 }
 
 internal suspend fun observeActiveEpisodeNotesForHost(host: MainViewModel) {
