@@ -1,6 +1,6 @@
 import { onMount } from 'svelte';
 import { modals } from '../stores/modals.svelte';
-import { smartTube } from '../stores/smarttube.svelte';
+import { smartTube } from '../cast/smarttube.svelte';
 import {
   DEFAULT_READER_FONT,
   READER_AUTO_FINISH_FRAC,

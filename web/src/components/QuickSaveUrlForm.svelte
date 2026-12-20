@@ -17,7 +17,6 @@
     showTitle?: boolean;
     showTags?: boolean;
     submitLabel?: string;
-    disabled?: boolean;
     errorMode?: 'toast' | 'callback';
     onError?: (msg: string | null) => void;
     onCancel?: () => void;
@@ -35,7 +34,6 @@
     showTitle = false,
     showTags = false,
     submitLabel = 'Save to Queue',
-    disabled = false,
     errorMode = 'toast',
     onError,
     onCancel,
@@ -56,7 +54,7 @@
       }
       return;
     }
-    if (submitting || disabled) return;
+    if (submitting) return;
     submitting = true;
     onError?.(null);
     try {
@@ -94,7 +92,7 @@
     <button
       type="submit"
       class="btn btn-small btn-primary"
-      disabled={submitting || disabled || !url.trim()}
+      disabled={submitting || !url.trim()}
     >
       {submitLabel}
     </button>
@@ -129,12 +127,12 @@
         <button type="button" class="btn btn-ghost js-modal-close" onclick={onCancel}>
           Cancel
         </button>
-        <button type="submit" class="btn btn-primary" disabled={submitting || disabled}>
+        <button type="submit" class="btn btn-primary" disabled={submitting}>
           {submitting ? 'Saving…' : submitLabel}
         </button>
       </div>
     {:else}
-      <button type="submit" class="btn btn-primary btn-small" disabled={submitting || disabled}>
+      <button type="submit" class="btn btn-primary btn-small" disabled={submitting}>
         {submitting ? 'Saving…' : submitLabel}
       </button>
     {/if}

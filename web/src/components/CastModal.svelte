@@ -1,8 +1,9 @@
 <script lang="ts">
   import { ApiError } from '../lib/api/client';
   import { chromecast } from '../lib/cast/chromecast.svelte';
+  import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { modals } from '../lib/stores/modals.svelte';
-  import { smartTube } from '../lib/stores/smarttube.svelte';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import Icons from './Icons.svelte';
   import ModalDialog from './ModalDialog.svelte';
 
@@ -10,20 +11,17 @@
   let deviceName = $state('');
   let pairing = $state(false);
   let removingId = $state<string | null>(null);
-  let confirmingRemoveId = $state<string | null>(null);
   let statusMsg = $state<string | null>(null);
   let errorMsg = $state<string | null>(null);
 
   function handleOpen(): void {
     errorMsg = null;
     statusMsg = null;
-    confirmingRemoveId = null;
     void smartTube.loadDevices();
   }
 
   async function handlePairSubmit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
-    confirmingRemoveId = null;
     const cleaned = pairingCode.replace(/\s+/g, '').trim();
     if (!cleaned) {
       errorMsg = 'Enter the 12-digit TV code shown on your TV.';
@@ -46,7 +44,6 @@
   }
 
   async function handleCheckStatus(deviceId: string, name: string): Promise<void> {
-    confirmingRemoveId = null;
     errorMsg = null;
     statusMsg = null;
     try {
@@ -59,12 +56,18 @@
   }
 
   async function handleRemove(deviceId: string, name: string): Promise<void> {
+    const confirmed = await confirmDialog.ask({
+      title: 'Remove Linked TV',
+      message: `Remove '${name}' from your linked TVs?`,
+      confirmLabel: 'Remove TV',
+      destructive: true,
+    });
+    if (!confirmed) return;
     removingId = deviceId;
     errorMsg = null;
     statusMsg = null;
     try {
       await smartTube.removeDevice(deviceId, { silent: true });
-      confirmingRemoveId = null;
       statusMsg = `Removed ${name}.`;
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.message : 'Unable to remove TV.';
@@ -128,10 +131,7 @@
                   class="btn btn-small"
                   class:btn-primary={!isSelected}
                   class:btn-ghost={isSelected}
-                  onclick={() => {
-                    confirmingRemoveId = null;
-                    smartTube.selectDevice(isSelected ? null : device.id);
-                  }}
+                  onclick={() => smartTube.selectDevice(isSelected ? null : device.id)}
                 >
                   {isSelected ? 'Disconnect' : 'Connect'}<span class="sr-only"> {device.name}</span>
                 </button>
@@ -143,39 +143,15 @@
                 >
                   {smartTube.checkingStatusId === device.id ? 'Checking…' : 'Check Status'}<span class="sr-only"> for {device.name}</span>
                 </button>
-                {#if confirmingRemoveId === device.id}
-                  <button
-                    type="button"
-                    class="btn btn-small btn-primary"
-                    disabled={removingId === device.id}
-                    onclick={() => void handleRemove(device.id, device.name)}
-                  >
-                    {removingId === device.id ? 'Removing…' : 'Confirm Remove'}<span class="sr-only"> {device.name}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-small btn-ghost"
-                    aria-label={`Cancel removing ${device.name}`}
-                    disabled={removingId === device.id}
-                    onclick={() => {
-                      confirmingRemoveId = null;
-                    }}
-                  >
-                    Cancel
-                  </button>
-                {:else}
-                  <button
-                    type="button"
-                    class="btn btn-small btn-ghost btn-danger-quiet"
-                    aria-label={`Remove ${device.name}`}
-                    disabled={removingId === device.id}
-                    onclick={() => {
-                      confirmingRemoveId = device.id;
-                    }}
-                  >
-                    Remove
-                  </button>
-                {/if}
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost btn-danger-quiet"
+                  aria-label={`Remove ${device.name}`}
+                  disabled={removingId === device.id}
+                  onclick={() => void handleRemove(device.id, device.name)}
+                >
+                  {removingId === device.id ? 'Removing…' : 'Remove'}
+                </button>
               </div>
             </li>
           {/each}

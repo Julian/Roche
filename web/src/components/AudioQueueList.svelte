@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { tick } from 'svelte';
   import {
     IN_PROGRESS_MIN_PROGRESS,
     READER_AUTO_READ_THRESHOLD,
     type Item,
   } from '../lib/api/types';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
+  import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { player } from '../lib/stores/player.svelte';
   import {
     computeRemainingSeconds,
@@ -23,7 +23,6 @@
     heading?: string;
     titleHtml?: Record<string, string>;
     onClose?: () => void;
-    onAfterPlay?: () => void;
   }
 
   let {
@@ -32,16 +31,12 @@
     heading = 'Audio Up Next',
     titleHtml,
     onClose,
-    onAfterPlay,
   }: Props = $props();
 
-  let confirmingClear = $state(false);
   let busy = $state(false);
   let dragFromIdx = $state<number | null>(null);
   let dropTargetIdx = $state<number | null>(null);
   let failedThumbs = $state<Set<string>>(new Set());
-  let clearBtnEl = $state<HTMLButtonElement | null>(null);
-  let cancelClearBtnEl = $state<HTMLButtonElement | null>(null);
 
   let remainingSummary = $derived(
     formatRemainingListeningTime(audioQueue.remainingDurationSecs),
@@ -50,36 +45,6 @@
   let isQueuePlaying = $derived(
     Boolean(player.isPlaying && player.track && audioQueue.has(player.track.itemId)),
   );
-
-  $effect(() => {
-    if (audioQueue.count === 0) {
-      confirmingClear = false;
-    }
-  });
-
-  function openClearConfirm(): void {
-    confirmingClear = true;
-    void tick().then(() => {
-      cancelClearBtnEl?.focus();
-    });
-  }
-
-  function cancelClear(restoreFocus = false): void {
-    confirmingClear = false;
-    if (restoreFocus) {
-      void tick().then(() => {
-        clearBtnEl?.focus();
-      });
-    }
-  }
-
-  function handleShellKeyDown(e: KeyboardEvent): void {
-    if (confirmingClear && e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      cancelClear(true);
-    }
-  }
 
   function markThumbFailed(url: string): void {
     if (failedThumbs.has(url)) return;
@@ -106,7 +71,6 @@
 
   function handlePlayEpisode(item: Item, triggerEl: HTMLElement): void {
     player.playItem(item, { triggerEl, titleHtml: resolveTitleHtml(item.id) });
-    onAfterPlay?.();
   }
 
   function handlePlayQueue(triggerEl: HTMLElement): void {
@@ -118,7 +82,6 @@
     const target = activeInQueue ?? audioQueue.items[0];
     if (!target) return;
     player.playItem(target, { triggerEl, titleHtml: resolveTitleHtml(target.id) });
-    onAfterPlay?.();
   }
 
   async function handleMove(fromIdx: number, toIdx: number): Promise<void> {
@@ -161,14 +124,19 @@
     }
   }
 
-  async function handleConfirmClear(): Promise<void> {
-    if (busy) return;
+  async function handleClearQueue(): Promise<void> {
+    if (busy || audioQueue.count === 0) return;
+    const count = audioQueue.count;
+    const confirmed = await confirmDialog.ask({
+      title: 'Clear Up Next',
+      message: `Remove all ${count} ${count === 1 ? 'episode' : 'episodes'} from Up Next?`,
+      confirmLabel: 'Clear Queue',
+      destructive: true,
+    });
+    if (!confirmed) return;
     busy = true;
     try {
-      const ok = await audioQueue.clear();
-      if (ok) {
-        confirmingClear = false;
-      }
+      await audioQueue.clear();
     } finally {
       busy = false;
     }
@@ -217,8 +185,7 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="audio-queue-shell" class:is-compact={compact} onkeydown={handleShellKeyDown}>
+<div class="audio-queue-shell" class:is-compact={compact}>
   {#if showHeader}
     <div class="aq-header">
       <div class="aq-header-left">
@@ -230,7 +197,7 @@
       </div>
 
       <div class="aq-header-actions">
-        {#if audioQueue.count > 0 && !confirmingClear}
+        {#if audioQueue.count > 0}
           <button
             type="button"
             class="btn btn-small btn-primary"
@@ -240,35 +207,13 @@
             {isQueuePlaying ? 'Pause' : 'Play'}
           </button>
           <button
-            bind:this={clearBtnEl}
             type="button"
             class="btn btn-small btn-ghost btn-danger-quiet"
             disabled={busy}
-            onclick={openClearConfirm}
+            onclick={() => void handleClearQueue()}
           >
             Clear
           </button>
-        {:else if confirmingClear}
-          <div class="aq-clear-confirm" role="group" aria-label="Confirm clear Up Next">
-            <span class="aq-clear-prompt">Clear all {audioQueue.count}?</span>
-            <button
-              type="button"
-              class="btn btn-small btn-danger"
-              disabled={busy}
-              onclick={() => void handleConfirmClear()}
-            >
-              Clear queue
-            </button>
-            <button
-              bind:this={cancelClearBtnEl}
-              type="button"
-              class="btn btn-small btn-ghost"
-              disabled={busy}
-              onclick={() => cancelClear(true)}
-            >
-              Cancel
-            </button>
-          </div>
         {/if}
 
         {#if onClose}
@@ -515,19 +460,6 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 0.35rem;
-  }
-
-  .aq-clear-confirm {
-    display: inline-flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.35rem;
-  }
-
-  .aq-clear-prompt {
-    font-size: 0.78rem;
-    color: var(--ink-soft);
-    margin-right: 0.15rem;
   }
 
   .aq-close-btn {

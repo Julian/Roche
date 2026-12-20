@@ -4,11 +4,12 @@
   import { endpoints, type InboxQueryParams } from '../lib/api/endpoints';
   import type { Feed, HomePayload, Item, Tag } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
-  import { smartTube } from '../lib/stores/smarttube.svelte';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
     feedLabel,
@@ -636,7 +637,13 @@
         : feedParam && activeFeed
           ? `Dismiss ${dismissCount} new items in ${displayFeedLabel(activeFeed)}?`
           : `Dismiss all ${dismissCount} new items in Inbox?`;
-      if (!window.confirm(confirmMsg)) {
+      const confirmed = await confirmDialog.ask({
+        title: 'Dismiss New Items',
+        message: confirmMsg,
+        confirmLabel: 'Dismiss',
+        destructive: true,
+      });
+      if (!confirmed) {
         return;
       }
     }
@@ -895,7 +902,7 @@
       </div>
 
       <details
-        class="mobile-filter-disclosure"
+        class="mobile-disclosure mobile-filter-disclosure"
         data-default-open="1"
         open={activeMobileFilterCount > 0 || undefined}
       >
@@ -1324,30 +1331,6 @@
     white-space: nowrap;
   }
 
-  .mobile-filter-disclosure {
-    border: 1px solid var(--rule);
-    border-radius: 2px;
-    background: var(--paper-deep);
-    padding: 0.35rem 0.65rem;
-  }
-
-  .mobile-filter-disclosure > summary {
-    cursor: pointer;
-    font-size: 0.78rem;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--ink-soft);
-    user-select: none;
-  }
-
-  .mobile-filter-disclosure[open] > summary {
-    margin-bottom: 0.55rem;
-    padding-bottom: 0.35rem;
-    border-bottom: 1px solid var(--rule);
-    color: var(--ink);
-  }
-
   .mobile-filter-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
@@ -1411,11 +1394,6 @@
     .inbox-load-more-btn,
     .inbox-backfill-btn {
       min-height: 44px;
-    }
-    .mobile-filter-disclosure > summary {
-      min-height: 36px;
-      display: flex;
-      align-items: center;
     }
   }
 

@@ -8,8 +8,9 @@
   import { player } from './lib/stores/player.svelte';
   import { refresh } from './lib/stores/refresh.svelte';
   import { modals } from './lib/stores/modals.svelte';
+  import { confirmDialog } from './lib/stores/confirm.svelte';
   import { pageSearch } from './lib/stores/pageSearch.svelte';
-  import { smartTube } from './lib/stores/smarttube.svelte';
+  import { smartTube } from './lib/cast/smarttube.svelte';
   import { safeLocalReturnTo } from './lib/returnTo';
   import { shouldIgnoreGlobalShortcut } from './lib/utils/keyboard';
 
@@ -22,6 +23,7 @@
   import QuickLogModal from './components/QuickLogModal.svelte';
   import ShortcutsModal from './components/ShortcutsModal.svelte';
   import CastModal from './components/CastModal.svelte';
+  import ConfirmModal from './components/ConfirmModal.svelte';
 
   import AsyncRoute from './components/AsyncRoute.svelte';
   import LoginPage from './routes/LoginPage.svelte';
@@ -103,7 +105,7 @@
       if (!auth.authenticated) return;
 
       if (e.key === '?') {
-        const otherModalOpen = modals.quickLogOpen || modals.castModalOpen;
+        const otherModalOpen = modals.quickLogOpen || modals.castModalOpen || confirmDialog.open;
         if (
           shouldIgnoreGlobalShortcut(e, otherModalOpen, {
             allowInsideDialog: modals.shortcutsOpen,
@@ -205,6 +207,7 @@
   <QuickLogModal onSaved={triggerInPlaceReload} />
   <ShortcutsModal />
   <CastModal />
+  <ConfirmModal />
 {/if}
 
 <ToastRegion />

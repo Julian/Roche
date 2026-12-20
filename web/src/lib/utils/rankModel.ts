@@ -322,35 +322,3 @@ export function manualExcludedIds(state: RankBucketState): string[] {
   }
   return out;
 }
-
-const MAX_COVERED_CLUSTERS = 12;
-
-/**
- * Computes the `#rank-skip-form input[name="covered"]` value for the currently active
- * in-memory cluster. Uses the server-supplied `serverSkipCovered` verbatim when the
- * active IDs still match the dealt cluster, and shrinks/updates immediately on in-memory
- * downward resize or card exclusion without requiring a server round-trip.
- */
-export function computeSkipCoveredForActiveCluster(
-  baseCovered: string,
-  activeIds: readonly string[],
-  serverSkipCovered: string,
-  dealtIds: readonly string[],
-): string {
-  if (
-    activeIds.length === dealtIds.length &&
-    activeIds.every((id) => dealtIds.includes(id))
-  ) {
-    return serverSkipCovered;
-  }
-  const tokens = [...new Set(activeIds.map((id) => id.trim().slice(0, 8)).filter(Boolean))].sort();
-  const sig = tokens.join('.');
-  const list = baseCovered
-    .trim()
-    .split('|')
-    .filter(Boolean);
-  if (sig && !list.includes(sig)) {
-    list.push(sig);
-  }
-  return list.slice(-MAX_COVERED_CLUSTERS).join('|');
-}

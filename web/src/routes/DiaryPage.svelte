@@ -7,6 +7,7 @@
     DiaryPagePayload,
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -135,7 +136,13 @@
   });
 
   async function handleDeleteLog(logId: string, title: string): Promise<void> {
-    if (!window.confirm(`Delete diary log for '${title}'?`)) return;
+    const confirmed = await confirmDialog.ask({
+      title: 'Delete Diary Entry',
+      message: `Delete diary log for '${title}'?`,
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
+    if (!confirmed) return;
     busy = true;
     try {
       await endpoints.catalog.deleteDiaryLog(logId);

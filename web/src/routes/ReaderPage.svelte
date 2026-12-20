@@ -12,10 +12,15 @@
   import { returnToReaderBackLabel, safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
+  import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
+  import {
+    showOutroSkippedToast,
+    undoAutoFinishedPodcastEpisode,
+  } from '../lib/stores/player/trimLifecycle';
   import { refresh } from '../lib/stores/refresh.svelte';
-  import { smartTube } from '../lib/stores/smarttube.svelte';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { isPlayableAudioItem } from '../lib/utils/audio';
   import {
@@ -27,7 +32,7 @@
     safeHttpHref,
   } from '../lib/utils/format';
   import { findActiveChapterIndex } from '../lib/utils/chapters';
-  import { clampPlaybackSpeed, formatTrimClock } from '../lib/utils/playbackTrim';
+  import { clampPlaybackSpeed } from '../lib/utils/playbackTrim';
   import { ProgressReporter } from '../lib/utils/progressReporter';
   import { createReaderDwell } from '../lib/utils/readerDwell.svelte';
   import { computeScrollProgress, READER_SHORT_PAGE_MAX_SCROLL } from '../lib/utils/readerProgress';
@@ -593,11 +598,19 @@
 
   async function handleFinishToggle(rankAfter = false): Promise<void> {
     if (!data || triageBusy || fetchingFull) return;
+    if (isFinished) {
+      const confirmed = await confirmDialog.ask({
+        title: 'Undo Finished',
+        message: 'Undo Finished and remove this item from your Diary?',
+        confirmLabel: 'Undo Finished',
+        destructive: true,
+      });
+      if (!confirmed || !data) return;
+    }
     triageBusy = true;
     dismissAutoFinishToast();
     try {
       if (isFinished) {
-        if (!window.confirm('Undo Finished and remove this item from your Diary?')) return;
         const updated = await endpoints.items.unfinish(data.detail.id, { requeue: true });
         void audioQueue.load(true);
         autoFinishTriggered = false;
@@ -790,22 +803,24 @@
       detail: { ...data.detail, is_finished: true, read_progress: 1, in_want_to_read: false },
     };
     if (opts.skippedOutroSecs) {
-      toast.show(`Skipped ${formatTrimClock(opts.skippedOutroSecs)} outro · Finished episode`, {
+      showOutroSkippedToast({
+        skipEndingSecs: opts.skippedOutroSecs,
         onUndo: async () => {
-          const updated = await endpoints.items.unfinish(itemId, { requeue: true });
-          if (!readerFetch.destroyed && fetchGen === snapGen && data && data.detail.id === itemId) {
-            opts.onUndoSuccess();
-            data = {
-              ...data,
-              detail: mergeReaderDetail(data, updated),
-              triage_state: 'new',
-              is_consumed: false,
-            };
-          }
-          if (wasQueued) {
-            await audioQueue.add(itemId, 'top', null, { silent: true });
-          }
-          toast.show('Marked unfinished');
+          await undoAutoFinishedPodcastEpisode({
+            itemId,
+            wasQueued,
+            onUnfinished: (updated) => {
+              if (!readerFetch.destroyed && fetchGen === snapGen && data && data.detail.id === itemId) {
+                opts.onUndoSuccess();
+                data = {
+                  ...data,
+                  detail: mergeReaderDetail(data, updated),
+                  triage_state: 'new',
+                  is_consumed: false,
+                };
+              }
+            },
+          });
         },
       });
     }
@@ -1294,13 +1309,6 @@
     background: var(--ink);
     border-color: var(--ink);
     color: var(--paper);
-  }
-
-  .reader-media-box {
-    background: var(--paper-deep);
-    border: 1px solid var(--rule);
-    padding: 0.9rem 1rem;
-    margin: 0 0 1.5rem;
   }
 
   .video-hero-card {

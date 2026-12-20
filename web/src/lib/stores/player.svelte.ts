@@ -5,7 +5,6 @@ import { clampExcerpt } from '../utils/format';
 import {
   clampPlaybackSpeed,
   formatSpeedDisplay,
-  formatTrimClock,
   isInsideSkipEndingZone,
 } from '../utils/playbackTrim';
 import { computePlaybackFraction, ProgressReporter } from '../utils/progressReporter';
@@ -19,6 +18,11 @@ import {
   PlaybackSeekController,
   resolveEffectiveDurationAndTime,
 } from './player/playbackPlan';
+import {
+  showIntroSkippedToast,
+  showOutroSkippedToast,
+  undoAutoFinishedPodcastEpisode,
+} from './player/trimLifecycle';
 import {
   clearPersistedTrack,
   loadSavedGlobalRate,
@@ -818,14 +822,10 @@ class AudioPlayerStore {
   }
 
   private notifyIntroSkipped(itemId: string, introSec: number): void {
-    if (introSec <= 0) return;
-    toast.show(`Skipped ${formatTrimClock(introSec)} intro`, {
-      undoLabel: 'Start at 0:00',
-      onUndo: () => {
-        if (this.track?.itemId === itemId) {
-          this.seekTo(0);
-        }
-      },
+    showIntroSkippedToast(introSec, () => {
+      if (this.track?.itemId === itemId) {
+        this.seekTo(0);
+      }
     });
   }
 
@@ -931,25 +931,23 @@ class AudioPlayerStore {
   }
 
   private async undoAutoFinishedEpisode(itemId: string, wasQueued: boolean): Promise<void> {
-    if (this.#autoFinishSentFor === itemId) {
-      this.#autoFinishSentFor = null;
-    }
-    if (this.track?.itemId === itemId) {
-      this.#seek.bypassSkipEnding();
-    }
-    await endpoints.items.unfinish(itemId, {
-      requeue: true,
+    await undoAutoFinishedPodcastEpisode({
+      itemId,
+      wasQueued,
+      onBeforeUnfinish: () => {
+        if (this.#autoFinishSentFor === itemId) {
+          this.#autoFinishSentFor = null;
+        }
+        if (this.track?.itemId === itemId) {
+          this.#seek.bypassSkipEnding();
+        }
+      },
     });
-    if (wasQueued) {
-      await audioQueue.add(itemId, 'top', null, { silent: true });
-    }
-    toast.show('Marked unfinished');
   }
 
   private handleSkipEndingTriggered(finishedId: string, skipEndingSecs: number): void {
     const wasQueued = audioQueue.has(finishedId);
     const nextItem = audioQueue.nextAfter(finishedId);
-    const trimLabel = formatTrimClock(skipEndingSecs);
     this.markFinishedFromAudio(finishedId, { suppressToast: true, wasQueued });
     if (wasQueued) {
       void audioQueue.remove(finishedId, { silent: true });
@@ -957,12 +955,11 @@ class AudioPlayerStore {
     const onUndo = () => this.undoAutoFinishedEpisode(finishedId, wasQueued);
     if (nextItem && nextItem.id !== finishedId) {
       this.playItem(nextItem);
-      toast.show(
-        `Skipped ${trimLabel} outro · Up next: ${clampExcerpt(audioQueue.titlePlain[nextItem.id] ?? nextItem.title, 48)}`,
-        {
-          onUndo,
-        },
-      );
+      showOutroSkippedToast({
+        skipEndingSecs,
+        nextTitle: audioQueue.titlePlain[nextItem.id] ?? nextItem.title,
+        onUndo,
+      });
       return;
     }
 
@@ -975,9 +972,7 @@ class AudioPlayerStore {
     }
     this.syncMediaSessionPlaybackState();
     this.syncMediaSessionPositionState();
-    toast.show(`Skipped ${trimLabel} outro · Finished episode`, {
-      onUndo,
-    });
+    showOutroSkippedToast({ skipEndingSecs, onUndo });
   }
 
   private advanceOnEpisodeEnded(finishedId: string): void {

@@ -846,7 +846,7 @@
           </div>
         </div>
 
-        <details class="mobile-add-board">
+        <details class="mobile-disclosure mobile-add-board">
           <summary>+ Add Board</summary>
           <BoardAddForm
             idPrefix="mobile-hn"
@@ -1160,27 +1160,6 @@
     }
     .boards-mobile-views {
       margin: 0;
-    }
-    .mobile-add-board {
-      border: 1px solid var(--rule);
-      border-radius: 2px;
-      background: var(--paper-deep);
-      padding: 0.35rem 0.65rem;
-    }
-    .mobile-add-board > summary {
-      cursor: pointer;
-      font-size: 0.78rem;
-      font-weight: 600;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--ink-soft);
-      user-select: none;
-    }
-    .mobile-add-board[open] > summary {
-      margin-bottom: 0.55rem;
-      padding-bottom: 0.35rem;
-      border-bottom: 1px solid var(--rule);
-      color: var(--ink);
     }
   }
 

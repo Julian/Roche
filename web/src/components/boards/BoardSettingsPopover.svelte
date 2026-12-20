@@ -3,6 +3,7 @@
   import { ApiError } from '../../lib/api/client';
   import { endpoints } from '../../lib/api/endpoints';
   import type { Board, BoardOrderMode } from '../../lib/api/types';
+  import { confirmDialog } from '../../lib/stores/confirm.svelte';
   import { toast } from '../../lib/stores/toast.svelte';
   import { createPopoverHandlers } from '../../lib/utils/popover';
 
@@ -92,7 +93,14 @@
 
   async function handleDeleteBoard(): Promise<void> {
     if (busy) return;
-    if (!window.confirm(`Delete board '${boardTitle}'?`)) return;
+    const confirmed = await confirmDialog.ask({
+      title: 'Delete Board',
+      message: `Delete board '${boardTitle}'?`,
+      confirmLabel: 'Delete Board',
+      destructive: true,
+      fallbackFocusEl: triggerEl,
+    });
+    if (!confirmed) return;
     busy = true;
     try {
       const id = board.id;

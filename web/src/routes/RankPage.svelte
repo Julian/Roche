@@ -16,7 +16,6 @@
     activeCardCount,
     canMoveDown,
     canMoveUp,
-    computeSkipCoveredForActiveCluster,
     createRankState,
     dropCardOnTarget,
     excludeCard,
@@ -108,15 +107,6 @@
 
   let activeCovered = $derived(data?.covered ?? coveredParam);
   let activeExcluded = $derived(data?.excluded ?? excludedParam);
-  let skipCoveredValue = $derived.by(() => {
-    if (!data) return '';
-    return computeSkipCoveredForActiveCluster(
-      activeCovered,
-      flattenBuckets(board.buckets),
-      data.skip_covered,
-      data.cluster.map((c) => c.id),
-    );
-  });
 
   let syncedCanonical: {
     navVersion: number;
@@ -930,7 +920,6 @@
           </button>
 
           <form id="rank-skip-form" class="inline-form" onsubmit={handleSkip}>
-            <input type="hidden" name="covered" value={skipCoveredValue} />
             <button type="submit" class="btn btn-ghost" disabled={busy}>Skip (s)</button>
           </form>
         </div>

@@ -13,7 +13,7 @@ import {
   extractYouTubeVideoId,
   isUnmodifiedPrimaryClick,
 } from '../utils/video';
-import { toast } from './toast.svelte';
+import { toast } from '../stores/toast.svelte';
 
 const ACTIVE_TV_STORAGE_KEY = 'roche_active_tv_v1';
 const STATUS_POLL_INTERVAL_MS = 5_000;
