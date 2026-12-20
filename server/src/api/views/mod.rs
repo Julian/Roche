@@ -29,22 +29,25 @@ pub(super) use self::{
         BoardReaderRichPayload, BoardUndismissViewRequest, BoardUndismissViewResponse,
     },
     diary::{
-        DiaryPagePayload, QueuesPayload, QuickLogApiResponse, WantCompleteRequest,
-        WantCompleteResponse,
+        DiaryPagePayload, DiaryPageQuery, QueuesPayload, QueuesQuery, QuickLogApiResponse,
+        WantCompleteRequest, WantCompleteResponse,
     },
     entries::{
-        EntryDetailRichPayload, EntryLogRequest, EntryLogResponse, EntryParentListLink,
-        EntryQueueToggleRequest,
+        EntryDetailRichPayload, EntryDetailRichQuery, EntryLogRequest, EntryLogResponse,
+        EntryParentListLink, EntryQueueToggleRequest,
     },
-    home::{HomePayload, InboxPagePayload, RefreshAllResponse, RichSearchPayload},
+    home::{
+        HomePayload, HomeQuery, InboxPagePayload, RefreshAllResponse, RichSearchPayload,
+        RichSearchQuery,
+    },
     lists::{
-        ListDetailPayload, ListsOverviewPayload, ResolveAddListEntryRequest,
-        ResolveAddListEntryResponse,
+        ListDetailPayload, ListDetailQuery, ListsOverviewPayload, ListsOverviewQuery,
+        ResolveAddListEntryRequest, ResolveAddListEntryResponse,
     },
-    rank::{RankSessionPayload, RankSubmitRequest, RankSubmitResponse},
+    rank::{RankSessionApiQuery, RankSessionPayload, RankSubmitRequest, RankSubmitResponse},
     reader::{
-        FetchFullContentRequest, FinishItemRequest, FinishItemResponse, ItemReaderPayload, PdfMode,
-        ReaderDiscussionLink, UnfinishItemRequest,
+        FetchFullContentRequest, FinishItemRequest, FinishItemResponse, ItemReaderPayload,
+        ItemReaderQuery, PdfMode, ReaderDiscussionLink, UnfinishItemRequest,
     },
 };
 pub(super) use self::{

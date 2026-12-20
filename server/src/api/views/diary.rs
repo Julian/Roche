@@ -30,14 +30,19 @@ const MONTH_ABBR: [&str; 12] =
     ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct DiaryPageQuery {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     year: Option<i32>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     status: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     kind: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     page: Option<usize>,
 }
 
@@ -149,8 +154,10 @@ pub(in crate::api) async fn diary_page_get(
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct QueuesQuery {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     sort: Option<String>,
 }
 

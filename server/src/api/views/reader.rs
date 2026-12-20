@@ -33,8 +33,10 @@ use crate::{
 };
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct ItemReaderQuery {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     view: Option<String>,
 }
 

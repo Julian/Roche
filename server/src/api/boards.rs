@@ -52,18 +52,25 @@ pub(super) struct BoardItemsPagePayload {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct BoardItemsQuery {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     page: Option<usize>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     per_page: Option<usize>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     include_dismissed: Option<bool>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     dismissed_only: Option<bool>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     live_more: Option<bool>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     live_offset: Option<usize>,
 }
 

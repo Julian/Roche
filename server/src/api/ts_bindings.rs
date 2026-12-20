@@ -20,15 +20,19 @@ use roche_core::{
 use ts_rs::{Config, TS};
 
 use super::{
+    BackgroundQuery,
     audio_queue::{AddAudioQueueItemRequest, ReorderAudioQueueRequest},
     auth::{SessionStatusResponse, WebLoginRequest, WebLoginResponse},
-    boards::{BoardItemsPagePayload, BoardsListResponse, UpdateBoardRequest},
+    boards::{BoardItemsPagePayload, BoardItemsQuery, BoardsListResponse, UpdateBoardRequest},
     catalog::{
         AddCollectionEntryRequest, CreateCollectionRequest, GeneratorAdvanceRequest,
         GeneratorAdvanceResponse, GeneratorUpdateRequest, LogConsumptionRequest, MergeEntryRequest,
         UpdateDiaryLogRequest, UpsertEntryResponse,
     },
-    feeds::{BackfillFeedRequest, CreateFeedRequest, FeedsListResponse, OpmlImportResponse},
+    feeds::{
+        AntennaPodImportQuery, BackfillFeedRequest, CreateFeedRequest, FeedsListResponse,
+        OpmlImportResponse,
+    },
     items::{
         AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, SaveItemRequest,
         SaveItemResponse, UpdateItemRequest,
@@ -41,13 +45,15 @@ use super::{
     views::{
         AudioQueueResponse, BoardDismissViewRequest, BoardDismissViewResponse,
         BoardPromoteViewResponse, BoardReaderRichPayload, BoardUndismissViewRequest,
-        BoardUndismissViewResponse, DiaryPagePayload, EntryDetailRichPayload, EntryLogRequest,
-        EntryLogResponse, EntryParentListLink, EntryQueueToggleRequest, FetchFullContentRequest,
-        FinishItemRequest, FinishItemResponse, HomePayload, InboxPagePayload, ItemReaderPayload,
-        ListDetailPayload, ListsOverviewPayload, PdfMode, QueuesPayload, QuickLogApiResponse,
-        RankSessionPayload, RankSubmitRequest, RankSubmitResponse, ReaderDiscussionLink,
-        RefreshAllResponse, ResolveAddListEntryRequest, ResolveAddListEntryResponse,
-        RichSearchPayload, UnfinishItemRequest, WantCompleteRequest, WantCompleteResponse,
+        BoardUndismissViewResponse, DiaryPagePayload, DiaryPageQuery, EntryDetailRichPayload,
+        EntryDetailRichQuery, EntryLogRequest, EntryLogResponse, EntryParentListLink,
+        EntryQueueToggleRequest, FetchFullContentRequest, FinishItemRequest, FinishItemResponse,
+        HomePayload, HomeQuery, InboxPagePayload, ItemReaderPayload, ItemReaderQuery,
+        ListDetailPayload, ListDetailQuery, ListsOverviewPayload, ListsOverviewQuery, PdfMode,
+        QueuesPayload, QueuesQuery, QuickLogApiResponse, RankSessionApiQuery, RankSessionPayload,
+        RankSubmitRequest, RankSubmitResponse, ReaderDiscussionLink, RefreshAllResponse,
+        ResolveAddListEntryRequest, ResolveAddListEntryResponse, RichSearchPayload,
+        RichSearchQuery, UnfinishItemRequest, WantCompleteRequest, WantCompleteResponse,
         links::{WebExternalLink, WebLinkIcon},
     },
 };
@@ -55,7 +61,7 @@ use crate::{
     db::{
         Board, BoardItemState, BoardItemView, BoardPromoteAction, CatalogEntry,
         CollectionGeneratorState, CollectionSummary, ComparisonRecord, ConsumptionLogRow,
-        ConsumptionLogView, EntryDetailView, Feed, Item, Media, Tag, TvDeviceSummary,
+        ConsumptionLogView, EntryDetailView, Feed, Item, ItemFilter, Media, Tag, TvDeviceSummary,
         UpsertEntryInput, WantSearchMatch,
     },
     service::{
@@ -102,6 +108,26 @@ fn render_web_ts_bindings() -> GeneratedBundle {
         declared_names: HashSet::from(["TierLetter".to_owned(), "ItemMetadata".to_owned()]),
         referenced_names: BTreeSet::new(),
     };
+
+    let want_to_watch_videos_slug =
+        EntryKind::Video.default_want_slug().expect("video default want slug");
+    let _ = writeln!(
+        bundle.content,
+        "export const WANT_TO_READ_COLLECTION_ID = {wtr_id:?};\n\
+         export const WANT_TO_READ_SLUG = {wtr_slug:?};\n\
+         export const WANT_TO_WATCH_VIDEOS_SLUG = {wtw_slug:?};\n\
+         export const IN_PROGRESS_MIN_PROGRESS = {in_prog};\n\
+         export const READER_AUTO_READ_THRESHOLD = {auto_read};\n\
+         export const MIN_K = {min_k};\n\
+         export const MAX_K_DEFAULT = {max_k};\n",
+        wtr_id = roche_core::identity::WANT_TO_READ_COLLECTION_ID,
+        wtr_slug = roche_core::identity::WANT_TO_READ_SLUG,
+        wtw_slug = want_to_watch_videos_slug,
+        in_prog = roche_core::domain::IN_PROGRESS_MIN_PROGRESS,
+        auto_read = roche_core::domain::READER_AUTO_READ_THRESHOLD,
+        min_k = roche_core::ranking::MIN_K,
+        max_k = roche_core::ranking::MAX_K_DEFAULT,
+    );
 
     // --- Domain Enums ---
     push_decl::<EntryKind>(&cfg, &mut bundle);
@@ -248,6 +274,21 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<RankSessionPayload>(&cfg, &mut bundle);
     push_decl::<RankSubmitRequest>(&cfg, &mut bundle);
     push_decl::<RankSubmitResponse>(&cfg, &mut bundle);
+
+    // --- API Query Parameters ---
+    push_decl::<BackgroundQuery>(&cfg, &mut bundle);
+    push_decl::<AntennaPodImportQuery>(&cfg, &mut bundle);
+    push_decl::<ItemFilter>(&cfg, &mut bundle);
+    push_decl::<BoardItemsQuery>(&cfg, &mut bundle);
+    push_decl::<HomeQuery>(&cfg, &mut bundle);
+    push_decl::<RichSearchQuery>(&cfg, &mut bundle);
+    push_decl::<ItemReaderQuery>(&cfg, &mut bundle);
+    push_decl::<ListsOverviewQuery>(&cfg, &mut bundle);
+    push_decl::<ListDetailQuery>(&cfg, &mut bundle);
+    push_decl::<EntryDetailRichQuery>(&cfg, &mut bundle);
+    push_decl::<DiaryPageQuery>(&cfg, &mut bundle);
+    push_decl::<QueuesQuery>(&cfg, &mut bundle);
+    push_decl::<RankSessionApiQuery>(&cfg, &mut bundle);
 
     // --- SmartTube / TV Casting ---
     push_decl::<TvDeviceSummary>(&cfg, &mut bundle);
