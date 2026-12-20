@@ -64,6 +64,7 @@ import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
 import com.grayvines.roche.ui.components.RocheSheetActionSpec
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TopHeaderCountPill
@@ -94,14 +95,8 @@ fun MediaCompanionScreen(
             }
         }
     val activeCollection = resolveActiveCollectionState(activeList, state.activeCollection)
-    val overviewCount =
-        remember(lists) {
-            lists.count { !it.isDynamic || it.entryCount > 0 || it.generatorEnabled }
-        }
     val effectiveDetailTotalCount = resolveDetailTotalCount(activeList, activeCollection)
-    val effectiveDetailHeaderCount = resolveDetailHeaderCount(activeList, activeCollection)
-    val headerCount =
-        formatIntegerCount(if (activeList != null) effectiveDetailHeaderCount else overviewCount)
+    val headerCount = resolveListsHeaderCount(state, activeList, activeCollection)
 
     BackHandler(enabled = activeList != null) { onAction(MainAction.SelectCatalogCollection(null)) }
     RocheRefreshableTabScaffold(
@@ -139,6 +134,22 @@ fun MediaCompanionScreen(
         )
     }
     ListsManagementOverlays(lists = lists, overlays = overlays, onAction = onAction)
+}
+
+private fun resolveListsHeaderCount(
+    state: ListsUiState,
+    activeList: CatalogListSummary?,
+    activeCollection: CatalogCollectionUiState,
+): String? {
+    val lists = state.catalog.lists
+    if (state.isInitialLoading && activeList == null && lists.isEmpty()) return null
+    val count =
+        if (activeList != null) {
+            resolveDetailHeaderCount(activeList, activeCollection)
+        } else {
+            lists.count { !it.isDynamic || it.entryCount > 0 || it.generatorEnabled }
+        }
+    return formatIntegerCount(count)
 }
 
 private fun resolveDetailTotalCount(
@@ -179,7 +190,9 @@ private fun MediaCompanionBody(
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    if (activeList == null) {
+    if (activeList == null && state.isInitialLoading && lists.isEmpty()) {
+        RocheTabLoadingState(label = "Loading lists…", testTag = "lists_loading_state")
+    } else if (activeList == null) {
         ListsOverviewPane(
             lists = lists,
             overviewScrollState = overviewScrollState,
@@ -203,7 +216,7 @@ private fun MediaCompanionBody(
 @Composable
 private fun ListsTopHeaderBar(
     activeList: CatalogListSummary?,
-    countBadge: String,
+    countBadge: String?,
     canRankActiveList: Boolean,
     showBackToHome: Boolean,
     onBackToHome: () -> Unit,

@@ -66,6 +66,7 @@ import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheStripTab
+import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
@@ -234,8 +235,10 @@ private fun QueueTabScaffold(
         onRefresh = { onAction(MainAction.ManualRefresh) },
         pullToRefreshTestTag = "queue_pull_to_refresh",
         header = {
+            val badgeCount = computeQueueCountBadge(state)
             QueueHeaderBar(
-                countBadge = computeQueueCountBadge(state),
+                countBadgeText =
+                    if (state.isInitialLoading && badgeCount == 0) null else badgeCount.toString(),
                 showBackToHome = state.settings.isUnpinnedDestination(AppTab.QUEUE),
                 hasFilterableEntries = hasFilterableEntries,
                 selectedSort = selectedSort,
@@ -270,7 +273,7 @@ private fun QueueTabScaffold(
 
 @Composable
 private fun QueueHeaderBar(
-    countBadge: Int,
+    countBadgeText: String?,
     showBackToHome: Boolean,
     hasFilterableEntries: Boolean,
     selectedSort: WantQueueSort,
@@ -282,7 +285,7 @@ private fun QueueHeaderBar(
     val colors = LocalRocheColors.current
     RocheTabTopHeader(
         title = "Queue",
-        badgeText = countBadge.toString(),
+        badgeText = countBadgeText,
         onBackToHome = onBackToHome.takeIf { showBackToHome },
     ) {
         if (hasFilterableEntries) {
@@ -385,8 +388,14 @@ private fun UnifiedQueuePane(
 ) {
     val inProgress = state.inProgressItems
     val audioUpNext = state.queueEntries
-    if (audioUpNext.isEmpty() && inProgress.isEmpty() && queues.all { it.entryCount == 0 }) {
-        UnifiedQueueEmptyState(onAction = onAction)
+    val isCompletelyEmpty =
+        audioUpNext.isEmpty() && inProgress.isEmpty() && queues.all { it.entryCount == 0 }
+    if (isCompletelyEmpty) {
+        if (state.isInitialLoading) {
+            RocheTabLoadingState(label = "Loading queue…", testTag = "queue_loading_state")
+        } else {
+            UnifiedQueueEmptyState(onAction = onAction)
+        }
         return
     }
     val isLoadingQueue = isWantQueueLoading(activeQueue, state.activeWantQueue)

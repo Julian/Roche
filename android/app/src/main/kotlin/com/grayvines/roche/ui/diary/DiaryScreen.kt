@@ -58,6 +58,7 @@ import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheStripTab
+import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
@@ -85,6 +86,8 @@ fun DiaryScreen(
             editingLogId?.let { id -> diary.entries.firstOrNull { it.id == id } }
         }
 
+    val isDiaryLoading = (state.isInitialLoading || !diary.isLoaded) && diary.entries.isEmpty()
+
     RocheRefreshableTabScaffold(
         isRefreshing = state.isManualRefreshing,
         onRefresh = { onAction(MainAction.ManualRefresh) },
@@ -93,21 +96,20 @@ fun DiaryScreen(
         header = {
             DiaryHeaderSection(
                 diary = diary,
+                hideEmptyBadge = isDiaryLoading,
                 showBackToHome = state.settings.isUnpinnedDestination(AppTab.DIARY),
                 onAction = onAction,
             )
         },
     ) {
-        if (diary.entries.isEmpty()) {
-            val isEmptySnapshot =
-                state.catalog.totalDiaryCount == 0 && state.catalog.consumedCount == 0
-            if (diary.isLoaded || isEmptySnapshot) {
-                DiaryEmptyBody(
-                    hasAnyEntries = diary.hasAnyEntries,
-                    onClearFilters = { clearDiaryFilters(diary, onAction) },
-                    onQuickLog = { onAction(MainAction.OpenQuickLogSheet(false)) },
-                )
-            }
+        if (isDiaryLoading) {
+            RocheTabLoadingState(label = "Loading diary…", testTag = "diary_loading_state")
+        } else if (diary.entries.isEmpty()) {
+            DiaryEmptyBody(
+                hasAnyEntries = diary.hasAnyEntries,
+                onClearFilters = { clearDiaryFilters(diary, onAction) },
+                onQuickLog = { onAction(MainAction.OpenQuickLogSheet(false)) },
+            )
         } else {
             DiaryDaysList(
                 state = state,
@@ -173,11 +175,12 @@ internal fun DiaryEditLogDialogHost(
 @Composable
 private fun DiaryHeaderSection(
     diary: DiaryUiState,
+    hideEmptyBadge: Boolean,
     showBackToHome: Boolean,
     onAction: (MainAction) -> Unit,
 ) {
     DiaryTopHeaderBar(
-        entryCount = diary.totalFilteredCount,
+        entryCountText = if (hideEmptyBadge) null else diary.totalFilteredCount.toString(),
         showBackToHome = showBackToHome,
         availableYears = diary.availableYears,
         selectedYear = diary.yearFilter,
@@ -196,7 +199,7 @@ private fun DiaryHeaderSection(
 
 @Composable
 private fun DiaryTopHeaderBar(
-    entryCount: Int,
+    entryCountText: String?,
     showBackToHome: Boolean,
     availableYears: List<String>,
     selectedYear: String?,
@@ -205,7 +208,7 @@ private fun DiaryTopHeaderBar(
 ) {
     RocheTabTopHeader(
         title = "Diary",
-        badgeText = entryCount.toString(),
+        badgeText = entryCountText,
         onBackToHome = onBackToHome.takeIf { showBackToHome },
     ) {
         if (availableYears.size >= 2) {

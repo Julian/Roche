@@ -45,6 +45,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
+import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
@@ -94,17 +95,13 @@ fun OfflineTabContent(
             }
         },
     ) {
-        if (offlineEntries.isEmpty() && downloadingOnly.isEmpty()) {
-            OfflineVaultEmptyState()
-        } else {
-            OfflineVaultListBody(
-                downloadingOnly = downloadingOnly,
-                offlineEntries = offlineEntries,
-                state = state,
-                listState = listState,
-                onAction = onAction,
-            )
-        }
+        OfflineVaultBody(
+            state = state,
+            offlineEntries = offlineEntries,
+            downloadingOnly = downloadingOnly,
+            listState = listState,
+            onAction = onAction,
+        )
     }
     if (confirmRemovePlayed) {
         OfflineRemovePlayedDialog(
@@ -115,6 +112,32 @@ fun OfflineTabContent(
                 onAction(MainAction.EvictPlayedOfflineEntries)
             },
         )
+    }
+}
+
+@Composable
+private fun OfflineVaultBody(
+    state: OfflineUiState,
+    offlineEntries: List<InboxEntry>,
+    downloadingOnly: List<InboxEntry>,
+    listState: LazyListState,
+    onAction: (MainAction) -> Unit,
+) {
+    when {
+        offlineEntries.isEmpty() && downloadingOnly.isEmpty() && state.isInitialLoading ->
+            RocheTabLoadingState(
+                label = "Loading offline vault…",
+                testTag = "offline_loading_state",
+            )
+        offlineEntries.isEmpty() && downloadingOnly.isEmpty() -> OfflineVaultEmptyState()
+        else ->
+            OfflineVaultListBody(
+                downloadingOnly = downloadingOnly,
+                offlineEntries = offlineEntries,
+                state = state,
+                listState = listState,
+                onAction = onAction,
+            )
     }
 }
 
@@ -215,7 +238,7 @@ private fun OfflineTopHeaderBar(
 ) {
     RocheTabTopHeader(
         title = "Offline Vault",
-        badgeText = count.toString(),
+        badgeText = if (state.isInitialLoading && count == 0) null else count.toString(),
         onBackToHome =
             if (state.settings.isUnpinnedDestination(AppTab.OFFLINE)) {
                 { onAction(MainAction.SelectTab(AppTab.HOME)) }

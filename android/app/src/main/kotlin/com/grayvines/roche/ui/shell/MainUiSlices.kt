@@ -68,6 +68,7 @@ data class ShellUiState(
 }
 
 data class HomeUiState(
+    val isInitialLoading: Boolean = true,
     val allEntries: List<InboxEntry> = emptyList(),
     val entryById: Map<String, InboxEntry> = allEntries.associateBy { it.id },
     val readableEntryIds: Set<String> = entryById.keys,
@@ -117,6 +118,7 @@ data class InboxUiState(
 )
 
 data class ListsUiState(
+    val isInitialLoading: Boolean = true,
     val catalog: CatalogSnapshot = CatalogSnapshot(),
     val selectedCatalogCollectionId: String? = null,
     val activeCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
@@ -127,6 +129,7 @@ data class ListsUiState(
 )
 
 data class DiaryScreenUiState(
+    val isInitialLoading: Boolean = true,
     val diary: DiaryUiState = DiaryUiState(),
     val catalog: CatalogSnapshot = CatalogSnapshot(),
     val readableEntryIds: Set<String> = emptySet(),
@@ -135,6 +138,7 @@ data class DiaryScreenUiState(
 )
 
 data class QueueUiState(
+    val isInitialLoading: Boolean = true,
     val entryById: Map<String, InboxEntry> = emptyMap(),
     val audioQueueEntryIds: List<String> = emptyList(),
     val queueEntries: List<InboxEntry> =
@@ -150,6 +154,7 @@ data class QueueUiState(
 )
 
 data class StarredUiState(
+    val isInitialLoading: Boolean = true,
     val starredEntries: List<InboxEntry> = emptyList(),
     val entryById: Map<String, InboxEntry> = starredEntries.associateBy { it.id },
     val audioQueueEntryIds: List<String> = emptyList(),
@@ -162,6 +167,7 @@ data class StarredUiState(
 )
 
 data class FeedsUiState(
+    val isInitialLoading: Boolean = true,
     val feeds: List<FeedItem> = emptyList(),
     val activeFeeds: List<FeedItem> = computeActiveFeeds(feeds),
     val archivedFeeds: List<FeedItem> = computeArchivedFeeds(feeds),
@@ -173,6 +179,7 @@ data class FeedsUiState(
 )
 
 data class OfflineUiState(
+    val isInitialLoading: Boolean = true,
     val offlineEntries: List<InboxEntry> = emptyList(),
     val entryById: Map<String, InboxEntry> = offlineEntries.associateBy { it.id },
     val offlineBytesByEntryId: Map<String, Long> = emptyMap(),
@@ -277,15 +284,15 @@ data class MainScreenSlices(
         fun fromStatic(
             navBackStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
             shellState: ShellUiState? = null,
-            homeState: HomeUiState = HomeUiState(),
+            homeState: HomeUiState = HomeUiState(isInitialLoading = false),
             inboxState: InboxUiState = InboxUiState(isInitialLoading = false),
             boardsState: BoardsUiState = BoardsUiState(isInitialLoading = false),
-            listsState: ListsUiState = ListsUiState(),
-            diaryState: DiaryScreenUiState = DiaryScreenUiState(),
-            queueState: QueueUiState = QueueUiState(),
-            starredState: StarredUiState = StarredUiState(),
-            feedsState: FeedsUiState = FeedsUiState(),
-            offlineState: OfflineUiState = OfflineUiState(),
+            listsState: ListsUiState = ListsUiState(isInitialLoading = false),
+            diaryState: DiaryScreenUiState = DiaryScreenUiState(isInitialLoading = false),
+            queueState: QueueUiState = QueueUiState(isInitialLoading = false),
+            starredState: StarredUiState = StarredUiState(isInitialLoading = false),
+            feedsState: FeedsUiState = FeedsUiState(isInitialLoading = false),
+            offlineState: OfflineUiState = OfflineUiState(isInitialLoading = false),
             readerState: ReaderUiState = ReaderUiState(),
             searchState: SearchUiState = SearchUiState(),
             settingsState: SettingsUiState = SettingsUiState(),

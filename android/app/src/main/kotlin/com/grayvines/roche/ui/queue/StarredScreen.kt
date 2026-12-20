@@ -42,6 +42,7 @@ import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
+import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.StarIcon
@@ -120,6 +121,7 @@ fun StarredTabContent(
         header = {
             StarredListHeaderBar(
                 totalCount = presentation.totalCount,
+                hideEmptyBadge = state.isInitialLoading && presentation.totalCount == 0,
                 showBackToHome = state.settings.isUnpinnedDestination(AppTab.STARRED),
                 onAction = onAction,
             )
@@ -167,7 +169,9 @@ private fun StarredTabBody(
     val loadedKey = state.starredCollection.selectedFilterKey ?: StarredFilterTab.ALL.key
     val isFilterSettled = state.starredCollection.isLoaded && loadedKey == activeChip.key
     if (visibleRows.isEmpty()) {
-        if (isFilterSettled && state.starredCollection.hasMore) {
+        if (state.isInitialLoading) {
+            RocheTabLoadingState(label = "Loading starred…", testTag = "starred_loading_state")
+        } else if (isFilterSettled && state.starredCollection.hasMore) {
             LaunchedEffect(state.starredCollection.entries.size) {
                 if (!state.starredCollection.isLoadingMore) {
                     onAction(MainAction.LoadMoreStarredCollection)
@@ -217,12 +221,13 @@ private fun StarredEmptyPlaceholder(activeChip: StarredFilterChipSpec) {
 @Composable
 private fun StarredListHeaderBar(
     totalCount: Int,
+    hideEmptyBadge: Boolean,
     showBackToHome: Boolean,
     onAction: (MainAction) -> Unit,
 ) {
     RocheTabTopHeader(
         title = "Starred",
-        badgeText = totalCount.toString(),
+        badgeText = if (hideEmptyBadge) null else totalCount.toString(),
         onBackToHome =
             if (showBackToHome) {
                 { onAction(MainAction.SelectTab(AppTab.HOME)) }

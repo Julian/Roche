@@ -338,22 +338,30 @@ class AccessibilityTest {
         return MainScreenSlices.fromStatic(
             navBackStack = navBackStack,
             homeState =
-                HomeUiState(allEntries = fx.entries, catalog = fx.catalog, settings = fx.settings),
+                HomeUiState(
+                    isInitialLoading = false,
+                    allEntries = fx.entries,
+                    catalog = fx.catalog,
+                    settings = fx.settings,
+                ),
             inboxState = fx.toInboxUiState(),
             listsState =
                 ListsUiState(
+                    isInitialLoading = false,
                     catalog = fx.catalog,
                     readableEntryIds = fx.entryById.keys,
                     settings = fx.settings,
                 ),
             diaryState =
                 DiaryScreenUiState(
+                    isInitialLoading = false,
                     catalog = fx.catalog,
                     readableEntryIds = fx.entryById.keys,
                     settings = fx.settings,
                 ),
             queueState =
                 QueueUiState(
+                    isInitialLoading = false,
                     entryById = fx.entryById,
                     audioQueueEntryIds = fx.audioQueueIds,
                     catalog = fx.catalog,
@@ -362,12 +370,14 @@ class AccessibilityTest {
             starredState = fx.toStarredUiState(),
             feedsState =
                 FeedsUiState(
+                    isInitialLoading = false,
                     feeds = fx.feeds,
                     tags = fx.tags,
                     settings = fx.settings,
                 ),
             offlineState =
                 OfflineUiState(
+                    isInitialLoading = false,
                     offlineEntries = computeOfflineEntries(fx.entries),
                     entryById = fx.entryById,
                     settings = fx.settings,
@@ -416,6 +426,7 @@ class AccessibilityTest {
 
         fun toStarredUiState(): StarredUiState =
             StarredUiState(
+                isInitialLoading = false,
                 starredEntries = computeStarredEntries(entries),
                 entryById = entryById,
                 audioQueueEntryIds = audioQueueIds,

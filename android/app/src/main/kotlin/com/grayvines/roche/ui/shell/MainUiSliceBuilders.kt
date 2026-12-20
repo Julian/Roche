@@ -234,12 +234,14 @@ private fun assembleHomeUiState(
 ): HomeUiState =
     if (coreKey == null) {
         HomeUiState(
+            isInitialLoading = true,
             resolvingMusicEntryId = resolvingMusicEntryId,
             isManualRefreshing = isManualRefreshing,
             settings = settings,
         )
     } else {
         HomeUiState(
+            isInitialLoading = false,
             allEntries = coreKey.entryProjections.entries,
             entryById = coreKey.entryProjections.entryById,
             readableEntryIds = coreKey.entryProjections.readableEntryIds,
@@ -392,22 +394,27 @@ internal fun buildInboxStateFlow(
         }
 }
 
-private fun CoreEntriesDerived?.toCatalogAndReadable(): Pair<CatalogSnapshot, Set<String>> =
-    (this?.catalogProjections?.catalog ?: CatalogSnapshot()) to
-        this?.entryProjections?.readableEntryIds.orEmpty()
+private fun CoreEntriesDerived?.toCatalogAndReadable():
+    Triple<Boolean, CatalogSnapshot, Set<String>> =
+    Triple(
+        this == null,
+        this?.catalogProjections?.catalog ?: CatalogSnapshot(),
+        this?.entryProjections?.readableEntryIds.orEmpty(),
+    )
 
 private fun assembleListsUiState(
-    catalogAndReadable: Pair<CatalogSnapshot, Set<String>>,
+    catalogAndReadable: Triple<Boolean, CatalogSnapshot, Set<String>>,
     settings: Settings,
     selectedCatalogCollectionId: String?,
     activeCollection: CatalogCollectionUiState,
     flags: Pair<String?, Boolean>,
 ): ListsUiState =
     ListsUiState(
-        catalog = catalogAndReadable.first,
+        isInitialLoading = catalogAndReadable.first,
+        catalog = catalogAndReadable.second,
         selectedCatalogCollectionId = selectedCatalogCollectionId,
         activeCollection = activeCollection,
-        readableEntryIds = catalogAndReadable.second,
+        readableEntryIds = catalogAndReadable.third,
         resolvingMusicEntryId = flags.first,
         isManualRefreshing = flags.second,
         settings = settings,
@@ -447,15 +454,16 @@ internal fun buildListsStateFlow(
 }
 
 private fun assembleDiaryUiState(
-    catalogAndReadable: Pair<CatalogSnapshot, Set<String>>,
+    catalogAndReadable: Triple<Boolean, CatalogSnapshot, Set<String>>,
     settings: Settings,
     diary: DiaryUiState,
     isManualRefreshing: Boolean,
 ): DiaryScreenUiState =
     DiaryScreenUiState(
+        isInitialLoading = catalogAndReadable.first,
         diary = diary,
-        catalog = catalogAndReadable.first,
-        readableEntryIds = catalogAndReadable.second,
+        catalog = catalogAndReadable.second,
+        readableEntryIds = catalogAndReadable.third,
         isManualRefreshing = isManualRefreshing,
         settings = settings,
     )
@@ -501,6 +509,7 @@ private fun assembleQueueUiState(
     isManualRefreshing: Boolean,
 ): QueueUiState =
     QueueUiState(
+        isInitialLoading = coreKey == null,
         entryById = coreKey?.entryById.orEmpty(),
         audioQueueEntryIds = coreKey?.audioQueueEntryIds.orEmpty(),
         queueEntries = coreKey?.queueEntries.orEmpty(),
@@ -555,6 +564,7 @@ private fun assembleStarredUiState(
     isManualRefreshing: Boolean,
 ): StarredUiState =
     StarredUiState(
+        isInitialLoading = coreKey == null,
         starredEntries = coreKey?.starredEntries.orEmpty(),
         entryById = coreKey?.entryById.orEmpty(),
         audioQueueEntryIds = coreKey?.audioQueueEntryIds.orEmpty(),
@@ -606,6 +616,7 @@ private fun assembleFeedsUiState(
     isManualRefreshing: Boolean,
 ): FeedsUiState =
     FeedsUiState(
+        isInitialLoading = coreKey == null,
         feeds = coreKey?.feeds.orEmpty(),
         activeFeeds = coreKey?.feedProjections?.activeFeeds.orEmpty(),
         archivedFeeds = coreKey?.feedProjections?.archivedFeeds.orEmpty(),
@@ -640,19 +651,24 @@ internal fun buildFeedsStateFlow(
         }
 
 private fun CoreEntriesDerived?.toOfflineEntriesPair():
-    Pair<List<InboxEntry>, Map<String, InboxEntry>> =
-    this?.entryProjections?.offlineEntries.orEmpty() to this?.entryProjections?.entryById.orEmpty()
+    Triple<Boolean, List<InboxEntry>, Map<String, InboxEntry>> =
+    Triple(
+        this == null,
+        this?.entryProjections?.offlineEntries.orEmpty(),
+        this?.entryProjections?.entryById.orEmpty(),
+    )
 
 private fun assembleOfflineUiState(
-    entriesPair: Pair<List<InboxEntry>, Map<String, InboxEntry>>,
+    entriesTriple: Triple<Boolean, List<InboxEntry>, Map<String, InboxEntry>>,
     settings: Settings,
     sizes: OfflineCacheSizes,
     inFlightOfflineEntryIds: Set<String>,
     isManualRefreshing: Boolean,
 ): OfflineUiState =
     OfflineUiState(
-        offlineEntries = entriesPair.first,
-        entryById = entriesPair.second,
+        isInitialLoading = entriesTriple.first,
+        offlineEntries = entriesTriple.second,
+        entryById = entriesTriple.third,
         offlineBytesByEntryId = sizes.bytesByEntryId,
         totalOfflineCacheBytes = sizes.totalBytes,
         inFlightOfflineEntryIds = inFlightOfflineEntryIds,
@@ -675,7 +691,7 @@ internal fun buildOfflineStateFlow(
         .distinctUntilChanged()
         .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
             assembleOfflineUiState(
-                entriesPair = coreEntries.current().core.toOfflineEntriesPair(),
+                entriesTriple = coreEntries.current().core.toOfflineEntriesPair(),
                 settings = deps.currentRedactedSettings(),
                 sizes = deps.inboxFeedsFeature.offlineSizes.value,
                 inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,

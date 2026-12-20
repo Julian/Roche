@@ -68,6 +68,7 @@ import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
@@ -223,7 +224,11 @@ private fun FeedsTabScaffold(
                 state = state,
                 derived = derived,
                 headerCountText =
-                    formatFeedsHeaderCount(derived.visibleFeeds.size, totalCount, isFiltered),
+                    if (state.isInitialLoading && state.feeds.isEmpty()) {
+                        null
+                    } else {
+                        formatFeedsHeaderCount(derived.visibleFeeds.size, totalCount, isFiltered)
+                    },
                 sortOrder = sortOrder,
                 hasActiveDrawer = hasActiveDrawer,
                 onSelectStatusFilter = onSelectStatusFilter,
@@ -250,6 +255,33 @@ private fun FeedsTabScaffold(
             )
         },
     ) {
+        FeedsTabBodyContent(
+            state = state,
+            derived = derived,
+            showArchived = showArchived,
+            searchQuery = searchQuery,
+            scrollState = scrollState,
+            onShowArchived = onShowArchived,
+            onClearFilters = onClearFilters,
+            onAction = onAction,
+        )
+    }
+}
+
+@Composable
+private fun FeedsTabBodyContent(
+    state: FeedsUiState,
+    derived: FeedsListDerived,
+    showArchived: Boolean,
+    searchQuery: String,
+    scrollState: ScrollState,
+    onShowArchived: () -> Unit,
+    onClearFilters: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    if (state.isInitialLoading && derived.visibleFeeds.isEmpty()) {
+        RocheTabLoadingState(label = "Loading feeds…", testTag = "feeds_loading_state")
+    } else {
         SubscribedFeedsCardList(
             feeds = derived.visibleFeeds,
             refreshingFeedIds = state.refreshingFeedIds,
@@ -271,7 +303,7 @@ private fun FeedsTabScaffold(
 private fun FeedsTabHeaderBlock(
     state: FeedsUiState,
     derived: FeedsListDerived,
-    headerCountText: String,
+    headerCountText: String?,
     sortOrder: FeedSortOrder,
     hasActiveDrawer: Boolean,
     onSelectStatusFilter: (FeedStatusFilter) -> Unit,
@@ -313,7 +345,7 @@ internal fun formatFeedsHeaderCount(
 
 @Composable
 internal fun FeedsTopHeaderBar(
-    countBadgeText: String,
+    countBadgeText: String?,
     sortOrder: FeedSortOrder,
     hasActiveDrawerFilter: Boolean,
     showBackToHome: Boolean = false,

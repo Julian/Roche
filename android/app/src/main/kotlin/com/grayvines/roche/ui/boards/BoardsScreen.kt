@@ -90,6 +90,7 @@ import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
+import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
@@ -448,14 +449,8 @@ private fun BoardsScreenBody(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     if (state.isInitialLoading && state.boards.isEmpty()) {
-        Box(
-            modifier = Modifier.fillMaxSize().padding(32.dp).testTag("boards_loading_state"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(text = "Loading boards…", color = colors.textMuted, fontSize = 14.sp)
-        }
+        RocheTabLoadingState(label = "Loading boards…", testTag = "boards_loading_state")
         return
     }
     if (activeBoard == null) {
