@@ -499,9 +499,6 @@ interface DiaryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertConsumptionLogs(logs: List<ConsumptionLogEntity>)
 
-    @Query("UPDATE consumption_log SET isLocalDirty = 0 WHERE id = :id AND hlc = :expectedHlc")
-    suspend fun clearLogDirtyIfSameHlc(id: String, expectedHlc: String)
-
     @Query("UPDATE consumption_log SET isLocalDirty = 0 WHERE isLocalDirty = 1 AND id IN (:ids)")
     suspend fun clearLogsDirtyByIds(ids: List<String>)
 
@@ -577,9 +574,6 @@ interface DiaryDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertComparisonsIgnore(comparisons: List<ComparisonEntity>)
-
-    @Query("UPDATE comparisons SET isLocalDirty = 0 WHERE id = :id AND hlc = :expectedHlc")
-    suspend fun clearComparisonDirtyIfSameHlc(id: String, expectedHlc: String)
 
     @Query("UPDATE comparisons SET isLocalDirty = 0 WHERE isLocalDirty = 1 AND id IN (:ids)")
     suspend fun clearComparisonsDirtyByIds(ids: List<String>)

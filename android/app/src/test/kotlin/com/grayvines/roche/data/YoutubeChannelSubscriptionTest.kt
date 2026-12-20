@@ -11,7 +11,7 @@ import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.discoverFeedFromUrl
 import com.grayvines.roche.data.feeds.enrichWantToReadItemOnDevice
-import com.grayvines.roche.data.feeds.extractVideoDurationLabel
+import com.grayvines.roche.data.feeds.extractVideoDurationFromHtml
 import com.grayvines.roche.data.feeds.formatPlainDescToHtml
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.data.local.FeedRow
@@ -254,10 +254,10 @@ class YoutubeChannelSubscriptionTest {
     fun `duration parser handles ISO8601, lengthSeconds, approxDurationMs, and plain description formatter`() {
         assertEquals(
             "1:02:03",
-            extractVideoDurationLabel("""<meta itemprop="duration" content="PT1H2M3S"/>"""),
+            extractVideoDurationFromHtml("""<meta itemprop="duration" content="PT1H2M3S"/>"""),
         )
-        assertEquals("10:15", extractVideoDurationLabel("""{"lengthSeconds":"615"}"""))
-        assertEquals("1:30", extractVideoDurationLabel("""{"approxDurationMs":"90000"}"""))
+        assertEquals("10:15", extractVideoDurationFromHtml("""{"lengthSeconds":"615"}"""))
+        assertEquals("1:30", extractVideoDurationFromHtml("""{"approxDurationMs":"90000"}"""))
         val rawDesc =
             listOf("First line", "Second line", "", "Visit https://example.com/a.")
                 .joinToString("\n")

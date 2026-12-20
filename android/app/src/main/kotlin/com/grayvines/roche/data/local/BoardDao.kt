@@ -67,12 +67,6 @@ interface BoardDao {
         expectedConsecutiveFailures: Int,
     )
 
-    @Query(
-        "UPDATE boards SET isSnapshotDirty = 0 " +
-            "WHERE id = :id AND snapshotHlc = :expectedSnapshotHlc"
-    )
-    suspend fun clearBoardSnapshotDirtyIfSameHlc(id: String, expectedSnapshotHlc: String)
-
     @Query("UPDATE boards SET isLocalDirty = 0 WHERE isLocalDirty = 1 AND id IN (:ids)")
     suspend fun clearBoardsDirtyByIds(ids: List<String>)
 

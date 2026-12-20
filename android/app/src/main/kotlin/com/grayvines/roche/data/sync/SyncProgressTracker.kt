@@ -256,23 +256,6 @@ internal class SyncProgressTracker(
     }
 
     @Synchronized
-    fun startLocalPolling(feedCount: Int, boardCount: Int) {
-        localPollTotals.clear()
-        localPollCompleted.clear()
-        val cleanFeeds = feedCount.coerceAtLeast(0)
-        val cleanBoards = boardCount.coerceAtLeast(0)
-        if (cleanFeeds > 0) {
-            localPollTotals[SyncEntityKind.FEEDS] = cleanFeeds
-            localPollCompleted[SyncEntityKind.FEEDS] = 0
-        }
-        if (cleanBoards > 0) {
-            localPollTotals[SyncEntityKind.BOARDS] = cleanBoards
-            localPollCompleted[SyncEntityKind.BOARDS] = 0
-        }
-        emitLocalPollingProgress()
-    }
-
-    @Synchronized
     fun setLocalPollTotal(kind: SyncEntityKind, total: Int) {
         val cleanTotal = total.coerceAtLeast(0)
         if (cleanTotal == 0) {

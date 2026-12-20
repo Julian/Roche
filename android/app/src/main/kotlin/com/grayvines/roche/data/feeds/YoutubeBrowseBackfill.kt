@@ -139,8 +139,5 @@ internal fun extractVideoDurationFromHtml(rawHtml: String, pageUrl: String = "")
     return youtubeExtractVideoDurationSecs(rawHtml)?.let(::formatDurationSecondsLabel)
 }
 
-internal fun extractVideoDurationLabel(rawHtml: String): String? =
-    youtubeExtractVideoDurationSecs(rawHtml)?.let(::formatDurationSecondsLabel)
-
 internal fun formatPlainDescToHtml(rawText: String): String =
     youtubeFormatPlainDescriptionHtml(rawText)

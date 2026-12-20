@@ -274,8 +274,6 @@ sealed interface MainAction {
 
     data class SetSmartRewind(val enabled: Boolean) : PlaybackMutation
 
-    data class SetSleepTimerMinutes(val minutes: Int?) : PlaybackMutation
-
     data class SetSleepTimerMode(val mode: SleepTimerMode) : PlaybackMutation
 
     data class SetFeedAutoDownload(

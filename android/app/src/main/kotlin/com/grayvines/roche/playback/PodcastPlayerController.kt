@@ -576,13 +576,6 @@ class PodcastPlayerController(
         }
     }
 
-    fun setSleepTimerMinutes(minutes: Int?) {
-        setSleepTimerMode(
-            minutes?.takeIf { it > 0 }?.let { SleepTimerMode.Countdown(it * 60) }
-                ?: SleepTimerMode.Off
-        )
-    }
-
     fun setSleepTimerMode(mode: SleepTimerMode) {
         val (normalized, remainingSec) = normalizeSleepTimerMode(mode)
         runtime.sleepTimerChapterIndex =
