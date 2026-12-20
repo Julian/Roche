@@ -286,7 +286,6 @@ internal constructor(
                 )
             val boards =
                 BoardRepository(
-                    database = inputs.database,
                     publicWebFetcher = inputs.publicWebFetcher,
                     settings = inputs.settings,
                     catalog = core.catalog,

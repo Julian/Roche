@@ -327,7 +327,7 @@ internal object LocalFeedPoller {
                 .take(MAX_YT_DURATION_ENRICH_PER_POLL)
         runBoundedEnrichments(candidates) { item ->
             val html = publicWebFetcher.fetchHtml(item.url).getOrNull()
-            val duration = html?.let { extractVideoDurationFromHtml(it, item.url) }
+            val duration = html?.let(::extractVideoDurationFromHtml)
             if (duration != null) {
                 writeLock.withLock {
                     dao.applyDocumentEnrichment(

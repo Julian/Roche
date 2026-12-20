@@ -51,7 +51,6 @@ import kotlinx.coroutines.withContext
 
 class BoardRepository
 internal constructor(
-    private val database: RocheDatabase,
     private val publicWebFetcher: PublicWebFetcher,
     private val settings: SettingsRepository,
     private val catalog: CatalogStore,
@@ -60,14 +59,9 @@ internal constructor(
     private val feedRepository: FeedRepository,
     private val mutationNotifier: LocalMutationNotifier = syncManager,
 ) {
+    private val database: RocheDatabase = catalog.database
     private val dao = database.dao()
     private val boardReaderCache = BoardReaderHtmlCache()
-
-    init {
-        require(catalog.writeLock === database.writeLock) {
-            "CatalogStore must share database.writeLock"
-        }
-    }
 
     suspend fun createBoard(
         adapterType: BoardAdapterType = BoardAdapterType.HACKER_NEWS,

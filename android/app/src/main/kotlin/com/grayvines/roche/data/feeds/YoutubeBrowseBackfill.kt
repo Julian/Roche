@@ -134,8 +134,8 @@ private fun FfiYoutubeBrowseItem.toCandidateItem(defaultAuthor: String?): Parsed
 internal fun extractYoutubeChannelAvatar(rawHtml: String, pageUrl: String): String? =
     youtubeExtractHtmlChannelAvatar(rawHtml = rawHtml, pageUrl = pageUrl)
 
-internal fun extractVideoDurationFromHtml(rawHtml: String, pageUrl: String = ""): String? {
-    if (rawHtml.isBlank() && pageUrl.isBlank()) return null
+internal fun extractVideoDurationFromHtml(rawHtml: String): String? {
+    if (rawHtml.isBlank()) return null
     return youtubeExtractVideoDurationSecs(rawHtml)?.let(::formatDurationSecondsLabel)
 }
 
