@@ -911,6 +911,38 @@ li.board-row:focus-within .inbox-controls-subtle {
   }
 }
 
+/* Shared Reader Media Container & Mobile Disclosure Panels */
+.reader-media-box {
+  background: var(--paper-deep);
+  border: 1px solid var(--rule);
+  padding: 0.9rem 1rem;
+  margin: 0 0 1.5rem;
+}
+
+.mobile-disclosure {
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  background: var(--paper-deep);
+  padding: 0.35rem 0.65rem;
+}
+
+.mobile-disclosure > summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  user-select: none;
+}
+
+.mobile-disclosure[open] > summary {
+  margin-bottom: 0.55rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink);
+}
+
 /* Coarse-pointer 44px touch targets (placed after primitive rules to prevent cascade shadowing) */
 @media (pointer: coarse) {
   .btn-small,
@@ -942,5 +974,10 @@ li.board-row:focus-within .inbox-controls-subtle {
     display: inline-flex;
     align-items: center;
     min-height: 44px;
+  }
+  .mobile-disclosure > summary {
+    min-height: 36px;
+    display: flex;
+    align-items: center;
   }
 }

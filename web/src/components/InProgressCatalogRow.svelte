@@ -3,7 +3,7 @@
   import { endpoints } from '../lib/api/endpoints';
   import type { CatalogEntry } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
-  import { smartTube } from '../lib/stores/smarttube.svelte';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { entryKindLabel, formatShortDate } from '../lib/utils/format';
   import type { FinishedRowTarget } from '../lib/utils/queueState';

@@ -31,8 +31,8 @@ class ChromecastStore {
   currentTime = $state(0);
   duration = $state(0);
   playerState = $state<string>('IDLE');
-  sdkLoaded = $state(false);
 
+  #sdkLoaded = false;
   #loadPromise: Promise<boolean> | null = null;
   #context: CastContext | null = null;
   #remotePlayer: CastRemotePlayer | null = null;
@@ -196,11 +196,6 @@ class ChromecastStore {
     this.#remoteController.seek();
   }
 
-  seekBy(deltaSeconds: number): void {
-    if (!this.isConnected) return;
-    this.seekTo(this.currentTime + deltaSeconds);
-  }
-
   setPlaybackRate(rate: number): void {
     if (!this.isConnected) return;
     const clamped = Math.max(0.5, Math.min(2, rate));
@@ -258,7 +253,7 @@ class ChromecastStore {
   /** @internal Test helper to reset singleton state between unit tests. */
   _resetForTest(): void {
     this.#clearSessionState();
-    this.sdkLoaded = false;
+    this.#sdkLoaded = false;
     this.#loadPromise = null;
     this.#context = null;
     this.#remotePlayer = null;
@@ -292,7 +287,7 @@ class ChromecastStore {
   }
 
   #ensureSdkLoaded(): Promise<boolean> {
-    if (this.sdkLoaded && this.#context) {
+    if (this.#sdkLoaded && this.#context) {
       return Promise.resolve(true);
     }
     if (this.#loadPromise) {
@@ -381,7 +376,7 @@ class ChromecastStore {
       this.#context = context;
       this.#remotePlayer = remotePlayer;
       this.#remoteController = remoteController;
-      this.sdkLoaded = true;
+      this.#sdkLoaded = true;
 
       context.addEventListener(fw.CastContextEventType.SESSION_STATE_CHANGED, (event) => {
         const state = event.sessionState;

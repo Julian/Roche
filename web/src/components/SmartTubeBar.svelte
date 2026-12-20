@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { smartTube } from '../lib/stores/smarttube.svelte';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import Icons from './Icons.svelte';
   import MediaScrubber from './MediaScrubber.svelte';
 

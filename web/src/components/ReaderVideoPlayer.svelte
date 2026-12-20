@@ -3,8 +3,7 @@
   import { READER_AUTO_READ_THRESHOLD } from '../lib/api/types';
   import { player } from '../lib/stores/player.svelte';
   import { PlaybackSeekController } from '../lib/stores/player/playbackPlan';
-  import { toast } from '../lib/stores/toast.svelte';
-  import { formatTrimClock } from '../lib/utils/playbackTrim';
+  import { applyLocalMediaIntroSeek } from '../lib/stores/player/trimLifecycle';
   import { computePlaybackFraction, ProgressReporter } from '../lib/utils/progressReporter';
 
   interface Props {
@@ -92,20 +91,15 @@
     if (!videoEl) return;
     const snapItemId = itemId;
     const snapResetKey = resetKey;
-    seekCtrl.markExpectedInternalSeek(introTarget);
-    videoEl.currentTime = introTarget;
-    currentTime = introTarget;
-    toast.show(`Skipped ${formatTrimClock(introTarget)} intro`, {
-      undoLabel: 'Start at 0:00',
-      onUndo: () => {
-        if (!videoEl || destroyed || itemId !== snapItemId || resetKey !== snapResetKey) {
-          return;
-        }
-        const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 0;
-        seekCtrl.onUserSeek(0, dur, isVideoPodcast ? skipEndingSecs : 0);
-        videoEl.currentTime = 0;
-        currentTime = 0;
+    applyLocalMediaIntroSeek({
+      mediaEl: videoEl,
+      seekCtrl,
+      introTarget,
+      onSeeked: (t) => {
+        currentTime = t;
       },
+      canUndo: () => Boolean(videoEl && !destroyed && itemId === snapItemId && resetKey === snapResetKey),
+      getSkipEndingSecs: () => (isVideoPodcast ? skipEndingSecs : 0),
     });
   }
 
@@ -320,13 +314,6 @@
 </div>
 
 <style>
-  .reader-media-box {
-    background: var(--paper-deep);
-    border: 1px solid var(--rule);
-    padding: 0.9rem 1rem;
-    margin: 0 0 1.5rem;
-  }
-
   .reader-media-box video {
     width: 100%;
     max-height: 28rem;

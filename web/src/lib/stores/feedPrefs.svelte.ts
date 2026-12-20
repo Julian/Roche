@@ -38,9 +38,7 @@ function toFeedPlaybackPref(feed: Feed): FeedPlaybackPref {
 
 class FeedPrefsStore {
   byId = $state<Record<string, FeedPlaybackPref>>({});
-  loading = $state(false);
   loaded = $state(false);
-  error = $state<string | null>(null);
 
   #inFlightLoad: Promise<void> | null = null;
   #loadGen = 0;
@@ -59,9 +57,7 @@ class FeedPrefsStore {
       next[f.id] = toFeedPlaybackPref(f);
     }
     this.byId = next;
-    this.loading = false;
     this.loaded = true;
-    this.error = null;
   }
 
   syncSingleFeed(feed: Feed): void {
@@ -83,8 +79,6 @@ class FeedPrefsStore {
 
     const myLoadGen = ++this.#loadGen;
     const snapFeedPatchGen = new Map(this.#feedPatchGen);
-    this.loading = true;
-    this.error = null;
 
     const run = (async () => {
       try {
@@ -105,15 +99,10 @@ class FeedPrefsStore {
         }
         this.byId = next;
         this.loaded = true;
-        this.error = null;
-      } catch (err) {
-        if (myLoadGen !== this.#loadGen) {
-          return;
-        }
-        this.error = err instanceof ApiError ? err.message : 'Unable to load feed preferences.';
+      } catch {
+        // Ignore transient background preference fetch errors; callers retry on demand.
       } finally {
         if (myLoadGen === this.#loadGen) {
-          this.loading = false;
           this.#inFlightLoad = null;
         }
       }
@@ -196,9 +185,7 @@ class FeedPrefsStore {
     this.#inFlightLoad = null;
     this.#feedPatchGen.clear();
     this.byId = {};
-    this.loading = false;
     this.loaded = false;
-    this.error = null;
   }
 }
 

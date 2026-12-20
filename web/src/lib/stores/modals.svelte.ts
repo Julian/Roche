@@ -1,3 +1,5 @@
+import { confirmDialog } from './confirm.svelte';
+
 export type QuickLogTab = 'media' | 'url';
 
 class ModalsStore {
@@ -5,7 +7,9 @@ class ModalsStore {
   quickLogTab = $state<QuickLogTab>('media');
   shortcutsOpen = $state(false);
   castModalOpen = $state(false);
-  anyOpen = $derived(this.quickLogOpen || this.shortcutsOpen || this.castModalOpen);
+  anyOpen = $derived(
+    this.quickLogOpen || this.shortcutsOpen || this.castModalOpen || confirmDialog.open,
+  );
 
   openQuickLog(tab: QuickLogTab = 'media'): void {
     this.shortcutsOpen = false;

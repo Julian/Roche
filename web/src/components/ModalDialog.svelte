@@ -6,8 +6,12 @@
     id: string;
     titleId: string;
     title: string;
+    describedBy?: string;
     closeLabel?: string;
     bodyClass?: string;
+    dialogClass?: string;
+    returnFocusEl?: HTMLElement | null;
+    fallbackFocusEl?: HTMLElement | null;
     onOpen?: () => void;
     onClose: () => void;
     headerExtra?: Snippet;
@@ -19,8 +23,12 @@
     id,
     titleId,
     title,
+    describedBy,
     closeLabel = 'Close modal',
     bodyClass = '',
+    dialogClass = '',
+    returnFocusEl = null,
+    fallbackFocusEl = null,
     onOpen,
     onClose,
     headerExtra,
@@ -28,22 +36,62 @@
   }: Props = $props();
 
   let dialogEl = $state<HTMLDialogElement | null>(null);
+  let previousFocus: HTMLElement | null = null;
+  let wasOpen = false;
+
+  function canReceiveFocus(el: HTMLElement | null | undefined): el is HTMLElement {
+    return Boolean(
+      el &&
+        el.isConnected &&
+        typeof el.focus === 'function' &&
+        (typeof el.getClientRects !== 'function' || el.getClientRects().length > 0),
+    );
+  }
+
+  function restoreTriggerFocus(): void {
+    const primary = untrack(() => returnFocusEl) ?? previousFocus;
+    previousFocus = null;
+    if (canReceiveFocus(primary)) {
+      primary.focus();
+      return;
+    }
+    const fallback = untrack(() => fallbackFocusEl);
+    if (canReceiveFocus(fallback)) {
+      fallback.focus();
+    }
+  }
 
   $effect(() => {
     if (!dialogEl) return;
     if (open) {
+      if (!wasOpen) {
+        previousFocus =
+          typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+      }
+      wasOpen = true;
       untrack(() => onOpen?.());
       if (!dialogEl.open) {
         dialogEl.showModal();
       }
-    } else if (dialogEl.open) {
-      dialogEl.close();
+    } else {
+      if (dialogEl.open) {
+        dialogEl.close();
+      }
+      if (wasOpen) {
+        wasOpen = false;
+        restoreTriggerFocus();
+      }
     }
   });
 
   function handleDialogClose(): void {
     if (open) {
       onClose();
+    } else if (wasOpen) {
+      wasOpen = false;
+      restoreTriggerFocus();
     }
   }
 
@@ -57,8 +105,9 @@
 <dialog
   {id}
   bind:this={dialogEl}
-  class="roche-modal"
+  class={dialogClass ? `roche-modal ${dialogClass}` : 'roche-modal'}
   aria-labelledby={titleId}
+  aria-describedby={describedBy}
   onclose={handleDialogClose}
   onclick={handleBackdropClick}
 >

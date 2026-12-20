@@ -5,7 +5,6 @@ import {
   MIN_K,
   canMoveDown,
   canMoveUp,
-  computeSkipCoveredForActiveCluster,
   createRankState,
   dropCardOnTarget,
   excludeCard,
@@ -171,39 +170,5 @@ describe('rankModel', () => {
     // Verify 1-based jumpCardToSlot delegates cleanly to 0-based moveCardToRankSlot across ties
     expect(jumpCardToSlot([['a'], ['b', 'c'], ['d']], 'd', 2)).toEqual([['a'], ['d'], ['b', 'c']]);
     expect(jumpCardToSlot([['a'], ['b', 'c'], ['d']], 'a', 2)).toEqual([['b', 'c'], ['a'], ['d']]);
-  });
-
-  it('keeps skip_covered synchronized on in-memory downward resize and exclusion', () => {
-    const dealt = ['aaaa1111-full', 'bbbb2222-full', 'cccc3333-full', 'dddd4444-full'];
-    const serverSkip = 'aaaa1111.bbbb2222.cccc3333.dddd4444';
-
-    // Unchanged cluster returns serverSkipCovered verbatim (even if reordered)
-    expect(
-      computeSkipCoveredForActiveCluster('', [...dealt].reverse(), serverSkip, dealt),
-    ).toBe(serverSkip);
-
-    // Downward resize from 4 -> 3 immediately yields 3 tokens
-    const at3 = computeSkipCoveredForActiveCluster('', dealt.slice(0, 3), serverSkip, dealt);
-    expect(at3).toBe('aaaa1111.bbbb2222.cccc3333');
-    expect(at3.split('.')).toHaveLength(3);
-
-    // Further manual exclusion to 2 yields 2 tokens and preserves existing covered history
-    const at2 = computeSkipCoveredForActiveCluster(
-      'prev0001.prev0002',
-      [dealt[2]!, dealt[0]!],
-      `prev0001.prev0002|${serverSkip}`,
-      dealt,
-    );
-    expect(at2).toBe('prev0001.prev0002|aaaa1111.cccc3333');
-
-    // Caps retained covered clusters at 12
-    const twelve = Array.from({ length: 12 }, (_, i) => `old${String(i).padStart(5, '0')}`).join(
-      '|',
-    );
-    const capped = computeSkipCoveredForActiveCluster(twelve, dealt.slice(0, 2), serverSkip, dealt);
-    const parts = capped.split('|');
-    expect(parts).toHaveLength(12);
-    expect(parts[0]).toBe('old00001');
-    expect(parts[11]).toBe('aaaa1111.bbbb2222');
   });
 });

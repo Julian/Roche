@@ -5,7 +5,7 @@
   import { modals } from '../lib/stores/modals.svelte';
   import { pageSearch, registerGlobalSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
-  import { smartTube } from '../lib/stores/smarttube.svelte';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import Icons from './Icons.svelte';
 
   const NAV_ITEMS: Array<{ section: Exclude<NavSection, null>; href: string; label: string }> = [
@@ -72,7 +72,7 @@
     <h1><a href="/">Roche</a></h1>
 
     <form
-      class="masthead-search"
+      class="masthead-search search-kbd-wrap"
       role="search"
       aria-label="Global search"
       onsubmit={handleSearchSubmit}
@@ -91,7 +91,7 @@
         use:registerGlobalSearch
       />
       {#if !hideGlobalSearchKbd}
-        <kbd class="search-kbd" aria-hidden="true">/</kbd>
+        <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
       {/if}
     </form>
 
@@ -213,9 +213,6 @@
   }
 
   .masthead-search {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
     margin: 0;
   }
 
@@ -243,24 +240,6 @@
     width: 15rem;
     background: var(--paper-input);
     border-color: var(--accent);
-  }
-
-  .search-kbd {
-    position: absolute;
-    right: 0.42rem;
-    font-family: var(--mono);
-    font-size: 0.68rem;
-    line-height: 1;
-    color: var(--ink-faint);
-    border: 1px solid var(--rule);
-    background: var(--paper);
-    padding: 0.12rem 0.28rem;
-    border-radius: 2px;
-    pointer-events: none;
-  }
-
-  .masthead-search:focus-within .search-kbd {
-    opacity: 0;
   }
 
   .util-btn {
@@ -375,9 +354,6 @@
     .masthead-search input.masthead-search-input:focus {
       width: 100%;
       padding-right: 0.7rem;
-    }
-    .search-kbd {
-      display: none;
     }
     .util-btn.masthead-search-toggle {
       display: inline-flex;

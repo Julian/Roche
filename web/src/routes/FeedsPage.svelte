@@ -11,6 +11,7 @@
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
+  import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { player } from '../lib/stores/player.svelte';
@@ -389,7 +390,13 @@
 
   async function handleDeleteFeed(feed: Feed): Promise<void> {
     const label = displayFeedLabel(feed);
-    if (!window.confirm(`Delete feed '${label}' and stop polling it?`)) return;
+    const confirmed = await confirmDialog.ask({
+      title: 'Delete Feed',
+      message: `Delete feed '${label}' and stop polling it?`,
+      confirmLabel: 'Delete Feed',
+      destructive: true,
+    });
+    if (!confirmed) return;
     busyIds = new Set([...busyIds, feed.id]);
     try {
       await endpoints.feeds.delete(feed.id);

@@ -10,13 +10,7 @@
   let submitting = $state(false);
   let errorMsg = $state<string | null>(null);
 
-  let returnTo = $derived.by(() => {
-    const raw = router.route.query.get('return_to');
-    const clean = safeLocalReturnTo(raw, '/');
-    const path = clean.split(/[?#]/)[0] ?? '/';
-    if (path === '/login' || path.startsWith('/api/')) return '/';
-    return clean;
-  });
+  let returnTo = $derived(safeLocalReturnTo(router.route.query.get('return_to'), '/'));
 
   $effect(() => {
     router.setTitle('Sign in');

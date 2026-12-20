@@ -7,7 +7,7 @@ import { audioQueue } from './audioQueue.svelte';
 import { feedPrefs } from './feedPrefs.svelte';
 import { player } from './player.svelte';
 import { refresh } from './refresh.svelte';
-import { smartTube } from './smarttube.svelte';
+import { smartTube } from '../cast/smarttube.svelte';
 
 class AuthStore {
   initialized = $state(false);

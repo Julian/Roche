@@ -9,6 +9,7 @@
   } from '../lib/api/types';
   import { safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
+  import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
     formatCommentsLabel,
@@ -306,10 +307,18 @@
 
   async function handleFinishToggle(rankAfter = false): Promise<void> {
     if (!data || !item || busy) return;
+    if (isFinished && linkedEntryId) {
+      const confirmed = await confirmDialog.ask({
+        title: 'Undo Finished',
+        message: 'Undo Finished and remove this item from your Diary?',
+        confirmLabel: 'Undo Finished',
+        destructive: true,
+      });
+      if (!confirmed || !data || !item) return;
+    }
     busy = true;
     try {
       if (isFinished && linkedEntryId) {
-        if (!window.confirm('Undo Finished and remove this item from your Diary?')) return;
         await endpoints.items.unfinish(linkedEntryId, { requeue: false });
         suppressAutoFinish = true;
         data = { ...data, view: { ...data.view, item: { ...item, is_finished: false } } };

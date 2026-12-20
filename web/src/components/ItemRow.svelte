@@ -7,7 +7,7 @@
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { player } from '../lib/stores/player.svelte';
-  import { smartTube } from '../lib/stores/smarttube.svelte';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { isPlayableAudioItem } from '../lib/utils/audio';
   import {
     clampExcerpt,
