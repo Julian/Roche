@@ -27,7 +27,7 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 2 } }
 
     defaultConfig {
-        minSdk = 36
+        minSdk = 37
         consumerProguardFiles("consumer-rules.pro")
     }
 
@@ -163,6 +163,8 @@ private object FfiBuildHelpers {
         throw GradleException("NDK LLVM prebuilt bin directory not found under $prebuiltRoot")
     }
 
+    // NDK r29 ships targets up to API 35; pick the highest available target <= minSdk (37)
+    // so NDK r29 works today and future NDKs never link API 38+ symbols.
     fun resolveTargetClang(prebuiltBinDir: File, rustTriple: String): File {
         val pattern = Regex("^${Regex.escape(rustTriple)}(\\d+)-clang$")
         val match =
@@ -170,12 +172,12 @@ private object FfiBuildHelpers {
                 .listFiles()
                 ?.mapNotNull { file ->
                     val api = pattern.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
-                    if (api != null && api in 24..36 && file.canExecute()) api to file else null
+                    if (api != null && api in 24..37 && file.canExecute()) api to file else null
                 }
                 ?.maxByOrNull { it.first }
         return match?.second
             ?: throw GradleException(
-                "No executable ${rustTriple}<api>-clang (API 24..36) found in $prebuiltBinDir"
+                "No executable ${rustTriple}<api>-clang (API 24..37) found in $prebuiltBinDir"
             )
     }
 }

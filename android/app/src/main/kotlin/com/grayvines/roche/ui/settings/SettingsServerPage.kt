@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui.settings
 
 import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -74,7 +74,6 @@ import com.grayvines.roche.ui.components.syncProgressAccentColor
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
-import com.grayvines.roche.ui.theme.findActivity
 import java.net.URI
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
@@ -267,10 +266,10 @@ private fun toggleSavedTokenReveal(
 
 @Composable
 private fun SecureServerWindowEffect(onPauseClearSecrets: () -> Unit) {
-    val context = LocalContext.current
+    val activity = LocalActivity.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(context) {
-        val window = context.findActivity()?.window
+    DisposableEffect(activity) {
+        val window = activity?.window
         val hadSecureFlag =
             window != null &&
                 window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0

@@ -1,3 +1,5 @@
+import com.android.build.api.dsl.ManagedVirtualDevice
+
 plugins { alias(libs.plugins.android.test) }
 
 android {
@@ -7,7 +9,7 @@ android {
     }
 
     defaultConfig {
-        minSdk = 36
+        minSdk = 37
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -34,6 +36,7 @@ android {
                     device = "Pixel 10 Pro"
                     apiLevel = 37
                     systemImageSource = "google"
+                    pageAlignment = ManagedVirtualDevice.PageAlignment.FORCE_16KB_PAGES
                 }
             }
         }
@@ -43,7 +46,6 @@ android {
 kotlin { compilerOptions { allWarningsAsErrors = true } }
 
 dependencies {
-    implementation(libs.androidx.test.core.ktx)
     implementation(libs.androidx.test.ext.junit)
     implementation(libs.androidx.test.runner)
     implementation(libs.androidx.test.uiautomator)

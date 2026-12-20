@@ -27,7 +27,7 @@ import kotlinx.coroutines.withContext
  * 1. `roche-core` PDF `/Info` dictionary, embedded XMP packet, and layout-aware FlateDecode content
  *    stream extraction (per-font `ToUnicode` CMaps, WinAnsi, and math font runs)
  * 2. Page-1 plain-text fallback via Android `PdfRenderer.Page.getTextContents()` (API 35+, minSdk
- *     36) for PDFs with unsupported stream encodings or files exceeding the local read cap
+ *     37) for PDFs with unsupported stream encodings or files exceeding the local read cap
  * 3. Authoritative arXiv / Crossref API lookup when an arXiv ID or DOI is found
  */
 internal suspend fun extractPdfMetadataOnDevice(

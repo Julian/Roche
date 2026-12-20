@@ -1,3 +1,5 @@
+import com.android.build.api.dsl.ManagedVirtualDevice
+
 plugins {
     alias(libs.plugins.android.test)
     alias(libs.plugins.baselineprofile)
@@ -10,7 +12,7 @@ android {
     }
 
     defaultConfig {
-        minSdk = 36
+        minSdk = 37
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -25,10 +27,12 @@ android {
     testOptions {
         managedDevices {
             localDevices {
-                create("pixel9Api36Aosp") {
-                    device = "Pixel 9"
-                    apiLevel = 36
+                create("pixel10ProApi37Aosp") {
+                    device = "Pixel 10 Pro"
+                    apiLevel = 37
                     systemImageSource = "aosp"
+                    // Google only publishes 4 KB AOSP system images for API 37.
+                    pageAlignment = ManagedVirtualDevice.PageAlignment.FORCE_4KB_PAGES
                     testedAbi = "x86_64"
                 }
             }
@@ -37,13 +41,15 @@ android {
 }
 
 baselineProfile {
-    managedDevices += "pixel9Api36Aosp"
+    managedDevices += "pixel10ProApi37Aosp"
     useConnectedDevices = false
 }
 
+kotlin { compilerOptions { allWarningsAsErrors = true } }
+
 dependencies {
     implementation(libs.androidx.test.ext.junit)
-    implementation(libs.androidx.test.espresso.core)
+    implementation(libs.androidx.test.runner)
     implementation(libs.androidx.test.uiautomator)
     implementation(libs.androidx.benchmark.macro.junit4)
 }
