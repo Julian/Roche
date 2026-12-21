@@ -4,9 +4,9 @@ use roche_core::{
     crdt::tombstone_beats_record,
     hlc::{clamp_incoming_timestamp, compare_hlc, max_hlc, resolve_or_synthesize_hlc},
     identity::{
-        board_natural_key, canonicalize_sync_url, collection_entry_natural_key,
-        deterministic_feed_id, deterministic_item_id, feed_natural_key,
-        is_protected_system_collection_id, item_natural_key, tag_natural_key,
+        board_natural_key, canonicalize_sync_url, canonicalize_url_match_key,
+        collection_entry_natural_key, deterministic_feed_id, deterministic_item_id,
+        feed_natural_key, is_protected_system_collection_id, item_natural_key, tag_natural_key,
     },
 };
 use sqlx::SqliteConnection;
@@ -32,7 +32,7 @@ struct ItemTombstoneCandidate {
 const FIND_FEED_ITEM_TOMBSTONE_CANDIDATES_SQL: &str = "WITH candidate_ids(id) AS (
      SELECT id FROM entries WHERE id = ?
      UNION
-     SELECT id FROM entries WHERE url = ? AND url IS NOT NULL
+     SELECT id FROM entries WHERE url_match_key = ? AND url_match_key IS NOT NULL AND url = ?
      UNION
      SELECT entry_id FROM entry_identifiers WHERE scheme = 'url' AND value = ?
  )
@@ -55,7 +55,7 @@ const FIND_FEED_ITEM_TOMBSTONE_CANDIDATES_SQL: &str = "WITH candidate_ids(id) AS
 const FIND_MANUAL_ITEM_TOMBSTONE_CANDIDATES_SQL: &str = "WITH candidate_ids(id) AS (
      SELECT id FROM entries WHERE id = ?
      UNION
-     SELECT id FROM entries WHERE url = ? AND url IS NOT NULL
+     SELECT id FROM entries WHERE url_match_key = ? AND url_match_key IS NOT NULL AND url = ?
      UNION
      SELECT entry_id FROM entry_identifiers WHERE scheme = 'url' AND value = ?
  )
@@ -413,10 +413,12 @@ impl SyncRepo<'_> {
         canon_feed_opt: Option<&str>,
         canon_item: &str,
     ) -> Result<Vec<ItemTombstoneCandidate>> {
+        let match_key = canonicalize_url_match_key(canon_item);
         if let Some(cf) = canon_feed_opt {
             let parent_feed_id = deterministic_feed_id(cf);
             Ok(sqlx::query_as(FIND_FEED_ITEM_TOMBSTONE_CANDIDATES_SQL)
                 .bind(det_id)
+                .bind(match_key.as_deref())
                 .bind(canon_item)
                 .bind(canon_item)
                 .bind(det_id)
@@ -427,6 +429,7 @@ impl SyncRepo<'_> {
         } else {
             Ok(sqlx::query_as(FIND_MANUAL_ITEM_TOMBSTONE_CANDIDATES_SQL)
                 .bind(det_id)
+                .bind(match_key.as_deref())
                 .bind(canon_item)
                 .bind(canon_item)
                 .bind(det_id)
@@ -594,7 +597,18 @@ impl SyncRepo<'_> {
              JOIN entry_state es ON es.entry_id = e.id
              WHERE ce.collection_id = ?
                AND e.merged_into_id IS NULL
-               AND es.inbox_state IN ('unread', 'dismissed')",
+               AND es.inbox_state IN ('unread', 'dismissed')
+               AND NOT (
+                   e.url_match_key IS NULL
+                   AND EXISTS (
+                       SELECT 1 FROM entry_identifiers ei
+                       WHERE ei.entry_id = e.id AND ei.scheme = 'feed_guid'
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM entry_identifiers ei
+                       WHERE ei.entry_id = e.id AND ei.scheme = 'url'
+                   )
+               )",
         )
         .bind(feed_id)
         .fetch_all(tx.conn())
@@ -804,7 +818,7 @@ mod tests {
 
     use super::{
         FIND_FEED_ITEM_TOMBSTONE_CANDIDATES_SQL, FIND_MANUAL_ITEM_TOMBSTONE_CANDIDATES_SQL,
-        MergeContext, SyncRepo,
+        MergeContext, SyncRepo, canonicalize_url_match_key,
     };
     use crate::db::Db;
 
@@ -817,13 +831,15 @@ mod tests {
         hlc: &str,
     ) {
         let now = UtcDateTime::now();
+        let match_key = url.and_then(canonicalize_url_match_key);
         sqlx::query(
-            "INSERT INTO entries (id, kind, title, url, merged_into_id, created_at, updated_at, hlc)
-             VALUES (?, 'article', ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO entries (id, kind, title, url, url_match_key, merged_into_id, created_at, updated_at, hlc)
+             VALUES (?, 'article', ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(id)
         .bind(id)
         .bind(url)
+        .bind(match_key.as_deref())
         .bind(merged_into_id)
         .bind(now)
         .bind(now)
@@ -898,9 +914,11 @@ mod tests {
         sqlx::query("ANALYZE").execute(&mut *conn).await.unwrap();
 
         let feed_plan_sql = format!("EXPLAIN QUERY PLAN {FIND_FEED_ITEM_TOMBSTONE_CANDIDATES_SQL}");
+        let target_mk = canonicalize_url_match_key("https://example.org/post/1");
         let feed_plan: Vec<(i64, i64, i64, String)> =
             sqlx::query_as(sqlx::AssertSqlSafe(feed_plan_sql))
                 .bind("det-id")
+                .bind(target_mk.as_deref())
                 .bind("https://example.org/post/1")
                 .bind("https://example.org/post/1")
                 .bind("det-id")
@@ -919,8 +937,8 @@ mod tests {
             );
         }
         assert!(
-            feed_details.iter().any(|d| d.contains("idx_entries_url")),
-            "expected idx_entries_url seek in feed plan={feed_details:?}"
+            feed_details.iter().any(|d| d.contains("idx_entries_url_match_key")),
+            "expected idx_entries_url_match_key seek in feed plan={feed_details:?}"
         );
 
         let manual_plan_sql =
@@ -928,6 +946,7 @@ mod tests {
         let manual_plan: Vec<(i64, i64, i64, String)> =
             sqlx::query_as(sqlx::AssertSqlSafe(manual_plan_sql))
                 .bind("det-id")
+                .bind(target_mk.as_deref())
                 .bind("https://example.org/post/1")
                 .bind("https://example.org/post/1")
                 .bind("det-id")
@@ -944,8 +963,8 @@ mod tests {
             );
         }
         assert!(
-            manual_details.iter().any(|d| d.contains("idx_entries_url")),
-            "expected idx_entries_url seek in manual plan={manual_details:?}"
+            manual_details.iter().any(|d| d.contains("idx_entries_url_match_key")),
+            "expected idx_entries_url_match_key seek in manual plan={manual_details:?}"
         );
     }
 

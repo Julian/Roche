@@ -345,17 +345,24 @@ impl ItemRepo<'_> {
         .execute(tx.conn())
         .await?;
 
-        sqlx::query(
-            "INSERT INTO entry_content (entry_id, content_html, content_type)
-             VALUES (?, ?, ?)
-             ON CONFLICT(entry_id) DO UPDATE SET
-                 content_html = COALESCE(NULLIF(excluded.content_html, ''), entry_content.content_html)",
-        )
-        .bind(existing_id)
-        .bind(input.content_html)
-        .bind(input.content_type)
-        .execute(tx.conn())
-        .await?;
+        if input.content_html.is_some_and(|h| !h.is_empty()) {
+            crate::db::content_codec::upsert_encoded_entry_content_html_only_in_tx(
+                tx.conn(),
+                existing_id,
+                input.content_html,
+                input.content_type,
+            )
+            .await?;
+        } else {
+            crate::db::content_codec::upsert_encoded_entry_content_if_empty_in_tx(
+                tx.conn(),
+                existing_id,
+                None,
+                input.content_type,
+                false,
+            )
+            .await?;
+        }
 
         let state_hlc = tx.next_hlc().await?;
         let state_sql = if has_feed_source.is_some() {
@@ -809,8 +816,6 @@ impl ItemRepo<'_> {
         )
         .await?;
 
-        entries_core::touch_entry_sync_seq_in_tx(tx.conn(), id, now).await?;
-
         if cur_inbox == InboxState::Dismissed && target_inbox == InboxState::Unread {
             BoardRepo::clear_board_dismissals_for_entry_in_tx(tx, id, now).await?;
         }
@@ -1080,7 +1085,11 @@ impl ItemRepo<'_> {
         sync_tomb: Option<(&str, UtcDateTime)>,
         has_newer_up_next: bool,
     ) -> std::result::Result<bool, sqlx::Error> {
-        if !entries_core::touch_entry_sync_seq_in_tx(tx.conn(), item_id, now).await? {
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM entries WHERE id = ?")
+            .bind(item_id)
+            .fetch_optional(tx.conn())
+            .await?;
+        if exists.is_none() {
             return Ok(false);
         }
         let sync_hlc = sync_tomb.map(|(h, _)| h);
@@ -1241,18 +1250,12 @@ impl ItemRepo<'_> {
         let _ = entries_core::backfill_entry_metadata_in_tx(&mut tx, id, &backfill, now).await?;
 
         if let Some(html) = clean_html {
-            let content_res = sqlx::query(
-                "UPDATE entry_content
-                 SET content_html = ?
-                 WHERE entry_id = ? AND (content_html IS NULL OR content_html = '')",
+            let _ = crate::db::content_codec::update_encoded_entry_content_if_empty_in_tx(
+                tx.conn(),
+                id,
+                html,
             )
-            .bind(html)
-            .bind(id)
-            .execute(tx.conn())
             .await?;
-            if content_res.rows_affected() > 0 {
-                entries_core::touch_entry_sync_seq_in_tx(tx.conn(), id, now).await?;
-            }
         }
 
         tx.commit().await?;
@@ -1662,16 +1665,23 @@ impl ItemRepo<'_> {
                      JOIN feed_sources fs ON fs.collection_id = ce.collection_id
                      WHERE ce.entry_id = i.id
                      ORDER BY ce.added_at ASC, ce.collection_id ASC
-                     LIMIT 1) AS feed_url
+                     LIMIT 1) AS feed_url,
+                    (EXISTS (
+                        SELECT 1 FROM entry_identifiers ei
+                        WHERE ei.entry_id = i.id AND ei.scheme = 'feed_guid'
+                    ) AND NOT EXISTS (
+                        SELECT 1 FROM entry_identifiers ei
+                        WHERE ei.entry_id = i.id AND ei.scheme = 'url'
+                    )) AS omits_url_identity
              FROM entries i
              LEFT JOIN entry_state es ON es.entry_id = i.id
              LEFT JOIN entry_content ec ON ec.entry_id = i.id
              WHERE i.id = ",
         );
         key_qb.push_bind(id).push(" AND i.merged_into_id IS NULL AND ").push(IS_LIVE_ITEM_SQL);
-        let existing_keys: Option<(Option<String>, Option<String>)> =
+        let existing_keys: Option<(Option<String>, Option<String>, bool)> =
             key_qb.build_query_as().fetch_optional(tx.conn()).await?;
-        let Some((item_url_opt, feed_url)) = existing_keys else {
+        let Some((item_url_opt, feed_url, omits_url_identity)) = existing_keys else {
             return Ok(false);
         };
         let item_url = item_url_opt.unwrap_or_default();
@@ -1682,7 +1692,16 @@ impl ItemRepo<'_> {
         if !deleted {
             return Ok(false);
         }
-        if !item_url.is_empty() {
+        if omits_url_identity {
+            let still_exists: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM entries WHERE id = ? LIMIT 1")
+                    .bind(id)
+                    .fetch_optional(tx.conn())
+                    .await?;
+            if still_exists.is_none() {
+                SyncRepo::record_tombstone(&mut tx, ActivityEntityType::Entry, id, now).await?;
+            }
+        } else if !item_url.is_empty() {
             SyncRepo::record_tombstone(
                 &mut tx,
                 ActivityEntityType::Item,

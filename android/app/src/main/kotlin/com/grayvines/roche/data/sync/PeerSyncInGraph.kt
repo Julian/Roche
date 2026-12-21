@@ -38,6 +38,7 @@ import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.buildSqlContainsPattern
+import com.grayvines.roche.data.local.hasOmittedUrlIdentityIdentifiers
 import com.grayvines.roche.data.local.isArchivedOrFinishedInTx
 import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
@@ -280,6 +281,7 @@ private suspend fun reconcileLinkedInboxTombstone(
     historyLookup: BulkCatalogHistoryLookup,
 ) {
     if (state == null || !entry.mergedIntoId.isNullOrBlank()) return
+    if (entry.urlMatchKey == null && txCtx.dao.hasOmittedUrlIdentityIdentifiers(entry.id)) return
     val itemUrl = entry.url?.takeIf { it.isNotBlank() } ?: return
     val entryColIds = entryMemberships.map { it.collectionId }
     val feedUrls = entryColIds.mapNotNull { feedUrlsByColId[it] }
@@ -1379,14 +1381,19 @@ private suspend fun backfillCanonicalEntryOnFold(
                 ),
             updatedAt = nowIso,
             urlMatchKey =
-                if (nextUrl == canon.url && canon.urlMatchKey != null) {
+                if (nextUrl == canon.url) {
                     canon.urlMatchKey
                 } else {
                     nextUrl?.let(::canonicalizeUrlMatchKey)
                 },
         )
     if (updated != canon) {
-        upsertEntryDirect(dao, updated, canon)
+        upsertEntryDirect(
+            dao = dao,
+            entity = updated,
+            existing = canon,
+            preserveNullUrlMatchKey = nextUrl == canon.url && canon.urlMatchKey == null,
+        )
     }
 }
 

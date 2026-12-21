@@ -120,7 +120,7 @@ private suspend fun RocheDao.preserveDeletedItemHistory(
     params: PreservedItemDeleteParams,
 ) {
     val itemId = entry.id
-    upsertEntry(entry.copy(updatedAt = params.nowIso))
+    upsertEntryPreservingMatchKey(entry.copy(updatedAt = params.nowIso))
     val interactionUpdatedAt =
         params.deletedAtIso?.trim()?.takeIf { it.isNotEmpty() } ?: params.nowIso
     val keepPrevDirty =

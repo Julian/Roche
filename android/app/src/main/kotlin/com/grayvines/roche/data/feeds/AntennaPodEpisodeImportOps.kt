@@ -230,19 +230,21 @@ private suspend fun chooseNewEpisodeIdInDao(
     dao: RocheDao,
     feedUrl: String,
     mapped: FfiAntennaPodMappedEpisode,
-): String {
-    val candidates = buildList {
-        if (!mapped.hasSharedUrl) {
-            add(deterministicItemId(feedUrl, mapped.url))
-        }
-        mapped.guid?.let { add(deterministicFeedGuidItemId(feedUrl, it)) }
-    }
-    for (cand in candidates) {
-        if (dao.getEntryById(cand) == null) {
-            return cand
+): Pair<String, Boolean> {
+    if (!mapped.hasSharedUrl) {
+        val urlCand = deterministicItemId(feedUrl, mapped.url)
+        if (dao.getEntryById(urlCand) == null) {
+            return urlCand to false
         }
     }
-    return UUID.randomUUID().toString()
+    val guidCand = mapped.guid?.let { deterministicFeedGuidItemId(feedUrl, it) }
+    val resolved =
+        if (guidCand != null && dao.getEntryById(guidCand) == null) {
+            guidCand
+        } else {
+            UUID.randomUUID().toString()
+        }
+    return resolved to true
 }
 
 private suspend fun loadExistingEpisodeSnapshot(
@@ -482,7 +484,7 @@ private suspend fun touchEntryForSyncInTx(
     markDirty: Boolean,
 ) {
     val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-    dao.upsertEntry(
+    dao.upsertEntryPreservingMatchKey(
         entry.copy(
             updatedAt = nowIso,
             hlc = hlc,
@@ -532,7 +534,7 @@ private suspend fun updateExistingEntryMetaInTx(
     val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
     val publishedIso = mapped.publishedAtMs?.let(::epochMsToUtcIso)
     val nextPublished = snap.entry.publishedAt?.takeIf { it.isNotBlank() } ?: publishedIso
-    dao.upsertEntry(
+    dao.upsertEntryPreservingMatchKey(
         snap.entry.copy(
             summary =
                 snap.entry.summary?.takeIf { it.isNotBlank() }
@@ -609,7 +611,7 @@ private suspend fun insertNewEpisodeInTx(
     nodeId: String,
     acc: AntennaPodReportAccumulator,
 ): String {
-    val entryId = chooseNewEpisodeIdInDao(dao, feedUrl, mapped)
+    val (entryId, omitUrlIdentity) = chooseNewEpisodeIdInDao(dao, feedUrl, mapped)
     val markDirty = isSyncableItemUrl(mapped.url)
     if (markDirty) {
         clearNewEpisodeTombstonesInTx(
@@ -618,14 +620,51 @@ private suspend fun insertNewEpisodeInTx(
             feedUrl = feedUrl,
             entryId = entryId,
             itemUrl = mapped.url,
-            clearUrlTombstones = !mapped.hasSharedUrl,
+            clearUrlTombstones = !omitUrlIdentity,
         )
     }
     val publishedIso = mapped.publishedAtMs?.let(::epochMsToUtcIso)
     val entryHlc = PersistedHlcClock.tickInTx(dao, nodeId)
-    dao.upsertEntry(
-        buildNewEpisodeEntry(entryId, mapped, publishedIso, nowIso, entryHlc, markDirty)
+    dao.upsertEntryPreservingMatchKey(
+        buildNewEpisodeEntry(
+            entryId = entryId,
+            mapped = mapped,
+            omitUrlIdentity = omitUrlIdentity,
+            publishedIso = publishedIso,
+            nowIso = nowIso,
+            entryHlc = entryHlc,
+            markDirty = markDirty,
+        )
     )
+    val readAtIso =
+        insertNewEpisodeContentAndStateInTx(dao, entryId, mapped, nowIso, nodeId, markDirty)
+    attachNewEpisodeIdentifiersAndLinks(
+        dao = dao,
+        entryId = entryId,
+        rocheFeedId = rocheFeedId,
+        mapped = mapped,
+        omitUrlIdentity = omitUrlIdentity,
+        nowIso = nowIso,
+        nodeId = nodeId,
+        markDirty = markDirty,
+    )
+    if (mapped.isFinished) {
+        insertAutoConsumedLogInTx(dao, entryId, readAtIso ?: nowIso, nowIso, nodeId, markDirty)
+        acc.finishedLogged++
+    }
+    acc.episodesCreated++
+    acc.chaptersImported += mapped.chaptersCount.toInt()
+    return entryId
+}
+
+private suspend fun insertNewEpisodeContentAndStateInTx(
+    dao: RocheDao,
+    entryId: String,
+    mapped: FfiAntennaPodMappedEpisode,
+    nowIso: String,
+    nodeId: String,
+    markDirty: Boolean,
+): String? {
     dao.upsertEntryContent(
         EntryContentEntity(
             entryId = entryId,
@@ -651,27 +690,13 @@ private suspend fun insertNewEpisodeInTx(
             isLocalDirty = markDirty,
         )
     )
-    attachNewEpisodeIdentifiersAndLinks(
-        dao,
-        entryId,
-        rocheFeedId,
-        mapped,
-        nowIso,
-        nodeId,
-        markDirty,
-    )
-    if (mapped.isFinished) {
-        insertAutoConsumedLogInTx(dao, entryId, readAtIso ?: nowIso, nowIso, nodeId, markDirty)
-        acc.finishedLogged++
-    }
-    acc.episodesCreated++
-    acc.chaptersImported += mapped.chaptersCount.toInt()
-    return entryId
+    return readAtIso
 }
 
 private fun buildNewEpisodeEntry(
     entryId: String,
     mapped: FfiAntennaPodMappedEpisode,
+    omitUrlIdentity: Boolean,
     publishedIso: String?,
     nowIso: String,
     entryHlc: String,
@@ -692,7 +717,7 @@ private fun buildNewEpisodeEntry(
         updatedAt = nowIso,
         hlc = entryHlc,
         isLocalDirty = markDirty,
-        urlMatchKey = if (mapped.hasSharedUrl) null else canonicalizeUrlMatchKey(mapped.url),
+        urlMatchKey = if (omitUrlIdentity) null else canonicalizeUrlMatchKey(mapped.url),
     )
 
 private suspend fun clearNewEpisodeTombstonesInTx(
@@ -718,11 +743,12 @@ private suspend fun attachNewEpisodeIdentifiersAndLinks(
     entryId: String,
     rocheFeedId: String,
     mapped: FfiAntennaPodMappedEpisode,
+    omitUrlIdentity: Boolean,
     nowIso: String,
     nodeId: String,
     markDirty: Boolean,
 ) {
-    if (!mapped.hasSharedUrl) {
+    if (!omitUrlIdentity) {
         val canonUrl = canonicalizeSyncUrl(mapped.url)
         if (canonUrl.isNotEmpty()) {
             dao.insertEntryIdentifierIgnore(EntryIdentifierEntity("url", canonUrl, entryId))

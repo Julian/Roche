@@ -205,9 +205,6 @@ impl<'a> TagRepo<'a> {
             .bind(item_id)
             .execute(tx.conn())
             .await?;
-            sqlx::query!("UPDATE entries SET updated_at = ? WHERE id = ?", now as _, item_id)
-                .execute(tx.conn())
-                .await?;
         }
         Ok(())
     }
@@ -263,9 +260,6 @@ impl<'a> TagRepo<'a> {
         .bind(item_id)
         .execute(tx.conn())
         .await?;
-        sqlx::query!("UPDATE entries SET updated_at = ? WHERE id = ?", now as _, item_id)
-            .execute(tx.conn())
-            .await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -377,14 +371,6 @@ impl TagRepo<'_> {
                 .execute(tx.conn())
                 .await?;
             entries_core::replace_entry_identifier_in_tx(tx.conn(), id, "tag", &nat_key).await?;
-            sqlx::query!(
-                "UPDATE entries SET updated_at = ?
-                 WHERE id IN (SELECT entry_id FROM collection_entries WHERE collection_id = ?)",
-                now as _,
-                id,
-            )
-            .execute(tx.conn())
-            .await?;
         }
 
         if let Some(c) = color {
@@ -420,15 +406,6 @@ impl TagRepo<'_> {
         if exists.is_none() {
             return Ok(false);
         }
-
-        sqlx::query!(
-            "UPDATE entries SET updated_at = ?
-             WHERE id IN (SELECT entry_id FROM collection_entries WHERE collection_id = ?)",
-            now as _,
-            id,
-        )
-        .execute(tx.conn())
-        .await?;
 
         let deleted_name = sqlx::query_scalar!(
             "DELETE FROM entries WHERE id = ? RETURNING title AS \"title!: String\"",

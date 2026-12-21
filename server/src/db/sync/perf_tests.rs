@@ -202,8 +202,8 @@ async fn test_query_plans_for_sync_perf_indexes_streaming_and_tombstone_pruning(
     .collect::<Vec<_>>()
     .join("\n");
     assert!(
-        first_chunk_plan.contains("USING COVERING INDEX sqlite_autoindex_collection_entries_1"),
-        "expected PK covering index on LIVE_COLLECTION_MEMBERS_FIRST_SQL:\n{first_chunk_plan}"
+        first_chunk_plan.contains("USING PRIMARY KEY"),
+        "expected WITHOUT ROWID PK seek on LIVE_COLLECTION_MEMBERS_FIRST_SQL:\n{first_chunk_plan}"
     );
     assert!(
         !first_chunk_plan.contains("USE TEMP B-TREE"),
@@ -224,8 +224,8 @@ async fn test_query_plans_for_sync_perf_indexes_streaming_and_tombstone_pruning(
     .collect::<Vec<_>>()
     .join("\n");
     assert!(
-        after_chunk_plan.contains("USING COVERING INDEX sqlite_autoindex_collection_entries_1"),
-        "expected PK covering index on LIVE_COLLECTION_MEMBERS_AFTER_SQL:\n{after_chunk_plan}"
+        after_chunk_plan.contains("USING PRIMARY KEY"),
+        "expected WITHOUT ROWID PK seek on LIVE_COLLECTION_MEMBERS_AFTER_SQL:\n{after_chunk_plan}"
     );
     assert!(
         !after_chunk_plan.contains("USE TEMP B-TREE"),
@@ -288,6 +288,11 @@ async fn test_query_plans_for_sync_perf_indexes_streaming_and_tombstone_pruning(
         "idx_sync_tombstones_deleted_at_iso",
         "idx_board_items_url",
         "idx_board_item_states_prune",
+        "idx_collection_entries_pos",
+        "idx_entries_kind",
+        "idx_entries_url",
+        "idx_entry_media_entry_id",
+        "idx_consumption_log_entry_status",
     ] {
         let present: Option<String> =
             sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
@@ -1272,14 +1277,18 @@ async fn test_fts_trigger_when_guards_and_verify_and_heal_fts_index() {
         "NULL content_html insert must not trigger redundant entries_fts delete+reinsert"
     );
 
-    // 2. Real content_html update DOES update FTS.
+    // 2. Real content_html update queues `fts_pending` and strips HTML markup on flush.
     sqlx::query(
-        "UPDATE entry_content SET content_html = '<p>Supercalifragilistic body token</p>'
+        "UPDATE entry_content
+         SET content_html = '<p><a href=\"https://example.test\" rel=\"noopener noreferrer\">Supercalifragilistic body token</a></p>'
          WHERE entry_id = 'fts-guard-1'",
     )
     .execute(&mut *conn)
     .await
     .unwrap();
+    drop(conn);
+    crate::db::flush_fts_pending(db.pool()).await.unwrap();
+    let mut conn = db.pool().acquire().await.expect("reacquire single conn");
     let body_hits: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'Supercalifragilistic'",
     )
@@ -1287,12 +1296,20 @@ async fn test_fts_trigger_when_guards_and_verify_and_heal_fts_index() {
     .await
     .unwrap();
     assert_eq!(body_hits, 1);
+    let markup_hits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'href OR noopener OR noreferrer'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(markup_hits, 0, "HTML tags/attributes must be stripped before indexing in FTS5");
 
     // 3. No-op UPDATE on `entry_content` MUST NOT fire `entry_content_fts_au` (total_changes delta = 1).
     let before_noop_ec: i64 =
         sqlx::query_scalar("SELECT total_changes()").fetch_one(&mut *conn).await.unwrap();
     sqlx::query(
-        "UPDATE entry_content SET content_html = '<p>Supercalifragilistic body token</p>'
+        "UPDATE entry_content
+         SET content_html = '<p><a href=\"https://example.test\" rel=\"noopener noreferrer\">Supercalifragilistic body token</a></p>'
          WHERE entry_id = 'fts-guard-1'",
     )
     .execute(&mut *conn)
@@ -1333,6 +1350,9 @@ async fn test_fts_trigger_when_guards_and_verify_and_heal_fts_index() {
         .execute(&mut *conn)
         .await
         .unwrap();
+    drop(conn);
+    crate::db::flush_fts_pending(db.pool()).await.unwrap();
+    let mut conn = db.pool().acquire().await.expect("reacquire single conn");
     let renamed_hits: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'Renamed'")
             .fetch_one(&mut *conn)
@@ -1353,21 +1373,22 @@ async fn test_fts_trigger_when_guards_and_verify_and_heal_fts_index() {
             .fetch_one(&mut *conn)
             .await
             .unwrap();
-    assert_eq!(merged_hits, 0, "merging entry must remove it from entries_fts");
+    assert_eq!(merged_hits, 0, "merging entry must remove it from entries_fts immediately");
 
     sqlx::query("UPDATE entries SET merged_into_id = NULL WHERE id = 'fts-guard-1'")
         .execute(&mut *conn)
         .await
         .unwrap();
+    drop(conn);
+    crate::db::flush_fts_pending(db.pool()).await.unwrap();
     let unmerged_hits: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'Supercalifragilistic'",
     )
-    .fetch_one(&mut *conn)
+    .fetch_one(db.pool())
     .await
     .unwrap();
     assert_eq!(unmerged_hits, 1, "unmerging entry must restore its FTS row including content_html");
 
-    drop(conn);
     assert!(
         !verify_and_heal_fts_index(db.pool()).await.unwrap(),
         "entries_fts must remain 100% healthy without needing rebuild"
@@ -1744,6 +1765,9 @@ async fn test_fts_trigger_edge_cases_delete_empty_and_merged_unmerge() {
     .execute(&mut *conn)
     .await
     .unwrap();
+    drop(conn);
+    crate::db::flush_fts_pending(db.pool()).await.unwrap();
+    let mut conn = db.pool().acquire().await.expect("reacquire single conn");
     let direct_body_hits: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'DirectBodyBeta'",
     )
@@ -1756,6 +1780,9 @@ async fn test_fts_trigger_edge_cases_delete_empty_and_merged_unmerge() {
         .execute(&mut *conn)
         .await
         .unwrap();
+    drop(conn);
+    crate::db::flush_fts_pending(db.pool()).await.unwrap();
+    let mut conn = db.pool().acquire().await.expect("reacquire single conn");
     let stripped_body_hits: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'DirectBodyBeta'",
     )
@@ -1832,10 +1859,16 @@ async fn test_fts_trigger_edge_cases_delete_empty_and_merged_unmerge() {
     .execute(&mut *conn)
     .await
     .unwrap();
+    drop(conn);
+    crate::db::flush_fts_pending(db.pool()).await.unwrap();
+    let mut conn = db.pool().acquire().await.expect("reacquire single conn");
     sqlx::query("UPDATE entry_content SET content_html = '' WHERE entry_id = 'fts-edge-1'")
         .execute(&mut *conn)
         .await
         .unwrap();
+    drop(conn);
+    crate::db::flush_fts_pending(db.pool()).await.unwrap();
+    let mut conn = db.pool().acquire().await.expect("reacquire single conn");
     let gamma_after_empty: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'TransientGamma'",
     )
@@ -1850,10 +1883,16 @@ async fn test_fts_trigger_edge_cases_delete_empty_and_merged_unmerge() {
     .execute(&mut *conn)
     .await
     .unwrap();
+    drop(conn);
+    crate::db::flush_fts_pending(db.pool()).await.unwrap();
+    let mut conn = db.pool().acquire().await.expect("reacquire single conn");
     sqlx::query("UPDATE entry_content SET content_html = NULL WHERE entry_id = 'fts-edge-1'")
         .execute(&mut *conn)
         .await
         .unwrap();
+    drop(conn);
+    crate::db::flush_fts_pending(db.pool()).await.unwrap();
+    let mut conn = db.pool().acquire().await.expect("reacquire single conn");
     let delta_after_null: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'TransientDelta'",
     )
@@ -1884,6 +1923,9 @@ async fn test_fts_trigger_edge_cases_delete_empty_and_merged_unmerge() {
     .execute(&mut *conn)
     .await
     .unwrap();
+    drop(conn);
+    crate::db::flush_fts_pending(db.pool()).await.unwrap();
+    let mut conn = db.pool().acquire().await.expect("reacquire single conn");
     let while_merged_hits: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries_fts
          WHERE entries_fts MATCH 'InitiallyMergedTitleOmega OR InitiallyMergedBodySigma'",
@@ -1897,22 +1939,23 @@ async fn test_fts_trigger_edge_cases_delete_empty_and_merged_unmerge() {
         .execute(&mut *conn)
         .await
         .unwrap();
+    drop(conn);
+    crate::db::flush_fts_pending(db.pool()).await.unwrap();
     let unmerged_title_hits: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'InitiallyMergedTitleOmega'",
     )
-    .fetch_one(&mut *conn)
+    .fetch_one(db.pool())
     .await
     .unwrap();
     let unmerged_body_hits: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'InitiallyMergedBodySigma'",
     )
-    .fetch_one(&mut *conn)
+    .fetch_one(db.pool())
     .await
     .unwrap();
     assert_eq!(unmerged_title_hits, 1);
     assert_eq!(unmerged_body_hits, 1);
 
-    drop(conn);
     assert!(
         !verify_and_heal_fts_index(db.pool()).await.unwrap(),
         "entries_fts must remain 100% healthy after all delete/empty/merge-unmerge edge cases"

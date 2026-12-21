@@ -621,9 +621,12 @@ internal suspend fun upsertEntryDirect(
     entity: EntryEntity,
     existing: EntryEntity? = null,
     txCtx: SyncTransactionContext? = null,
+    preserveNullUrlMatchKey: Boolean = false,
 ) {
     val normalized =
-        if (txCtx != null) {
+        if (preserveNullUrlMatchKey && entity.urlMatchKey == null) {
+            entity
+        } else if (txCtx != null) {
             val key = entity.url?.let(txCtx::urlMatchKey)
             if (entity.urlMatchKey == key) entity else entity.copy(urlMatchKey = key)
         } else {
@@ -696,10 +699,11 @@ internal suspend fun flushEntriesBatch(
     toInsert: List<EntryEntity>,
     toUpdate: List<EntryEntity>,
     txCtx: SyncTransactionContext? = null,
+    skipUrlMatchKeyIds: Set<String> = emptySet(),
 ) {
     flushInsertAndUpdateBatch(
-        toInsert = normalizeEntriesUrlMatchKeysBatch(toInsert, txCtx),
-        toUpdate = normalizeEntriesUrlMatchKeysBatch(toUpdate, txCtx),
+        toInsert = normalizeEntriesUrlMatchKeysBatch(toInsert, txCtx, skipUrlMatchKeyIds),
+        toUpdate = normalizeEntriesUrlMatchKeysBatch(toUpdate, txCtx, skipUrlMatchKeyIds),
         insertIgnore = dao::insertEntriesIgnore,
         update = dao::updateEntries,
     )
@@ -708,24 +712,28 @@ internal suspend fun flushEntriesBatch(
 internal fun normalizeEntriesUrlMatchKeysBatch(
     entries: List<EntryEntity>,
     txCtx: SyncTransactionContext? = null,
+    skipUrlMatchKeyIds: Set<String> = emptySet(),
 ): List<EntryEntity> {
     if (entries.isEmpty()) return entries
-    val missingUrls = collectUncachedEntryUrls(entries, txCtx)
+    val missingUrls = collectUncachedEntryUrls(entries, txCtx, skipUrlMatchKeyIds)
     val computedMap = computeUrlMatchKeyMap(missingUrls)
     if (txCtx != null && computedMap.isNotEmpty()) {
         txCtx.cacheUrlMatchKeys(computedMap)
     }
-    return entries.map { entry -> applyEntryUrlMatchKey(entry, txCtx, computedMap) }
+    return entries.map { entry ->
+        applyEntryUrlMatchKey(entry, txCtx, computedMap, skipUrlMatchKeyIds)
+    }
 }
 
 private fun collectUncachedEntryUrls(
     entries: List<EntryEntity>,
     txCtx: SyncTransactionContext?,
+    skipUrlMatchKeyIds: Set<String>,
 ): List<String> {
     val missingUrls = LinkedHashSet<String>()
     for (entry in entries) {
-        val rawUrl = entry.url?.takeIf { it.isNotBlank() } ?: continue
-        if (txCtx == null || !txCtx.hasCachedUrlMatchKey(rawUrl)) {
+        val rawUrl = entry.url?.takeIf { entry.id !in skipUrlMatchKeyIds && it.isNotBlank() }
+        if (rawUrl != null && (txCtx == null || !txCtx.hasCachedUrlMatchKey(rawUrl))) {
             missingUrls.add(rawUrl)
         }
     }
@@ -746,7 +754,11 @@ private fun applyEntryUrlMatchKey(
     entry: EntryEntity,
     txCtx: SyncTransactionContext?,
     computedMap: Map<String, String?>,
+    skipUrlMatchKeyIds: Set<String>,
 ): EntryEntity {
+    if (entry.id in skipUrlMatchKeyIds) {
+        return if (entry.urlMatchKey == null) entry else entry.copy(urlMatchKey = null)
+    }
     val rawUrl = entry.url
     val normalizedKey =
         when {

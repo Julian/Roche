@@ -468,6 +468,7 @@ pub struct ParsedFeedItem {
     pub doi: Option<String>,
     pub is_short: bool,
     pub is_youtube_plain_description: bool,
+    pub has_shared_url: bool,
 }
 
 impl ParsedFeedItem {

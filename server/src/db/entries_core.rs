@@ -269,6 +269,9 @@ pub struct EntryInsertParams<'a> {
     pub title: &'a str,
     pub creators_json: &'a str,
     pub url: Option<&'a str>,
+    /// When `true`, leaves `entries.url_match_key` as `NULL` (used for podcast episodes whose
+    /// `url` is a shared show homepage rather than an episode-unique permalink).
+    pub skip_url_match_key: bool,
     pub published_at: Option<UtcDateTime>,
     pub release_year: Option<i32>,
     pub summary: Option<&'a str>,
@@ -297,6 +300,7 @@ impl<'a> EntryInsertParams<'a> {
             title,
             creators_json: "[]",
             url: None,
+            skip_url_match_key: false,
             published_at: None,
             release_year: None,
             summary: None,
@@ -528,22 +532,6 @@ pub async fn find_best_entry_id_by_url_match_key_in_tx(
     qb.build_query_scalar().fetch_optional(&mut *conn).await
 }
 
-/// Touches `entries.updated_at` so `entries_sync_seq_au` advances `sync_seq` for delta sync
-/// without advancing `entries.hlc` (used when satellite rows like `entry_state` or `entry_content`
-/// change independently of core entry metadata).
-pub async fn touch_entry_sync_seq_in_tx(
-    conn: &mut SqliteConnection,
-    entry_id: &str,
-    now: UtcDateTime,
-) -> std::result::Result<bool, sqlx::Error> {
-    let res = sqlx::query("UPDATE entries SET updated_at = ? WHERE id = ?")
-        .bind(now)
-        .bind(entry_id)
-        .execute(&mut *conn)
-        .await?;
-    Ok(res.rows_affected() > 0)
-}
-
 /// Touches `entries.updated_at` AND mints a fresh causal `entries.hlc`, advancing `sync_seq` and
 /// causal LWW ordering together (used when identifiers, content, or media owned by the entry
 /// record change and must propagate as a newer entry revision).
@@ -704,7 +692,10 @@ async fn execute_entry_insert_in_tx(
         Some(explicit) if !explicit.is_empty() => explicit.to_owned(),
         _ => tx.next_hlc().await?,
     };
-    let url_match_key = params.url.and_then(roche_core::identity::canonicalize_url_match_key);
+    let url_match_key = (!params.skip_url_match_key)
+        .then_some(params.url)
+        .flatten()
+        .and_then(roche_core::identity::canonicalize_url_match_key);
     let res = sqlx::query(sql)
         .bind(params.id)
         .bind(params.kind)
@@ -781,6 +772,9 @@ pub async fn upsert_entry_identifier_changed_in_tx(
 
 /// Replaces an entry's sole identifier for `scheme` (for example when renaming a `'tag'`
 /// collection).
+///
+/// Uses explicit `DELETE` + `INSERT` instead of `INSERT OR REPLACE` so deleting any prior owner's
+/// conflicting row fires `entry_identifiers_sync_seq_ad` under default `recursive_triggers = OFF`.
 pub async fn replace_entry_identifier_in_tx(
     tx: &mut SqliteConnection,
     entry_id: &str,
@@ -793,8 +787,13 @@ pub async fn replace_entry_identifier_in_tx(
         .execute(&mut *tx)
         .await?;
     if !scheme.is_empty() && !value.is_empty() {
+        sqlx::query("DELETE FROM entry_identifiers WHERE scheme = ? AND value = ?")
+            .bind(scheme)
+            .bind(value)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
-            "INSERT OR REPLACE INTO entry_identifiers (scheme, value, entry_id)
+            "INSERT INTO entry_identifiers (scheme, value, entry_id)
              VALUES (?, ?, ?)",
         )
         .bind(scheme)
@@ -845,16 +844,13 @@ pub async fn insert_entry_content_in_tx(
     content_html: Option<&str>,
     content_type: ContentType,
 ) -> std::result::Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO entry_content (entry_id, content_html, content_type)
-         VALUES (?, ?, ?)",
+    super::content_codec::insert_encoded_entry_content_in_tx(
+        tx,
+        entry_id,
+        content_html,
+        content_type,
     )
-    .bind(entry_id)
-    .bind(content_html)
-    .bind(content_type)
-    .execute(&mut *tx)
-    .await?;
-    Ok(())
+    .await
 }
 
 /// Resolves the appropriate `entry_content.content_type` for `entry_id`, preferring
@@ -889,21 +885,15 @@ pub async fn upsert_entry_content_in_tx(
     overwrite_html: bool,
 ) -> std::result::Result<bool, sqlx::Error> {
     let clean_html = content_html.filter(|s| !s.trim().is_empty());
-    let existing: Option<(Option<String>, ContentType)> =
-        sqlx::query_as("SELECT content_html, content_type FROM entry_content WHERE entry_id = ?")
-            .bind(entry_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let existing = super::content_codec::select_entry_content_in_tx(tx, entry_id).await?;
 
     let Some((cur_html, cur_ct)) = existing else {
-        sqlx::query(
-            "INSERT INTO entry_content (entry_id, content_html, content_type)
-             VALUES (?, ?, ?)",
+        super::content_codec::insert_encoded_entry_content_in_tx(
+            tx,
+            entry_id,
+            clean_html,
+            content_type,
         )
-        .bind(entry_id)
-        .bind(clean_html)
-        .bind(content_type)
-        .execute(&mut *tx)
         .await?;
         return Ok(true);
     };
@@ -926,12 +916,10 @@ pub async fn upsert_entry_content_in_tx(
         return Ok(false);
     }
 
-    sqlx::query("UPDATE entry_content SET content_html = ?, content_type = ? WHERE entry_id = ?")
-        .bind(next_html)
-        .bind(next_ct)
-        .bind(entry_id)
-        .execute(&mut *tx)
-        .await?;
+    super::content_codec::upsert_encoded_entry_content_overwrite_in_tx(
+        tx, entry_id, next_html, next_ct,
+    )
+    .await?;
     Ok(true)
 }
 
@@ -985,6 +973,22 @@ pub async fn upsert_entry_state_in_tx(
     .execute(tx.conn())
     .await?;
     Ok(())
+}
+
+/// Returns `true` when a `podcast_episode` carries a `feed_guid` identifier while intentionally
+/// omitting `scheme = "url"` (shared show homepage / fallback GUID identity), so catalog/sync
+/// upserts must not synthesize a colliding `url` identifier or `url_match_key`.
+#[must_use]
+pub fn should_preserve_omitted_url_identity(
+    kind: EntryKind,
+    idents: &[crate::db::EntryIdentifier],
+) -> bool {
+    kind == EntryKind::PodcastEpisode
+        && idents.iter().any(|i| {
+            crate::db::normalize_identifier_scheme(&i.scheme)
+                == roche_core::identity::SCHEME_FEED_GUID
+        })
+        && !idents.iter().any(|i| crate::db::normalize_identifier_scheme(&i.scheme) == "url")
 }
 
 #[cfg(test)]

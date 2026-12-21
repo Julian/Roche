@@ -126,6 +126,7 @@ impl From<PrefetchedEntryRow> for ExistingEntryRow {
 
 #[derive(Clone, sqlx::FromRow)]
 struct ExistingContentRow {
+    #[sqlx(try_from = "crate::db::content_codec::DecodedContentHtml")]
     content_html: Option<String>,
     content_type: ContentType,
 }
@@ -133,6 +134,7 @@ struct ExistingContentRow {
 #[derive(sqlx::FromRow)]
 struct PrefetchedContentRow {
     entry_id: String,
+    #[sqlx(try_from = "crate::db::content_codec::DecodedContentHtml")]
     content_html: Option<String>,
     content_type: ContentType,
 }
@@ -174,6 +176,13 @@ const fn has_content_payload(prep: &PreparedSyncEntry) -> bool {
         || prep.clean_video_url.is_some()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SharedUrlPolicy {
+    Normal,
+    OmittedUrlIdentity,
+    KnownSharedPodcastUrl,
+}
+
 struct Pass1bItem<'a> {
     prep: &'a PreparedSyncEntry,
     final_title: &'a str,
@@ -183,6 +192,7 @@ struct Pass1bItem<'a> {
     det_inbox_id: Option<String>,
     url_match_key: Option<String>,
     is_active_inbox: bool,
+    shared_url_policy: SharedUrlPolicy,
     work_idents: Vec<EntryIdentifier>,
     feed_guid_remapped: bool,
 }
@@ -257,7 +267,8 @@ impl Pass1bCache {
             {
                 rec_ids.push(rec_id.to_owned());
             }
-            if (rec.state.is_some() || rec.content.is_some())
+            if item.shared_url_policy != SharedUrlPolicy::KnownSharedPodcastUrl
+                && (rec.state.is_some() || rec.content.is_some())
                 && let Some(ref item_url) = item.prep.canon_url
             {
                 if item.resolved_feed_url.is_some() {
@@ -432,7 +443,7 @@ impl Pass1bCache {
             let content_rows: Vec<PrefetchedContentRow> = fetch_chunked_by_ids(
                 tx,
                 existing_ids,
-                "SELECT entry_id, content_html, content_type
+                "SELECT entry_id, COALESCE(content_html_zstd, content_html) AS content_html, content_type
                  FROM entry_content WHERE entry_id IN (",
                 ")",
             )
@@ -650,6 +661,49 @@ impl Pass1bCache {
         }
     }
 
+    fn record_deleted_scheme(&mut self, entry_id: &str, scheme: &str) {
+        if let Some(by_scheme) = self.owned_idents.get_mut(entry_id) {
+            by_scheme.remove(scheme);
+        }
+        if let Some(owners) = self.ident_owners.get_mut(scheme) {
+            owners.retain(|_, owner| owner != entry_id);
+        }
+    }
+
+    async fn ensure_owned_idents_loaded_in_tx(
+        &mut self,
+        tx: &mut SqliteConnection,
+        entry_id: &str,
+    ) -> Result<()> {
+        if self.prefetched_owned_ident_ids.contains(entry_id) {
+            return Ok(());
+        }
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT scheme, value FROM entry_identifiers WHERE entry_id = ?")
+                .bind(entry_id)
+                .fetch_all(&mut *tx)
+                .await?;
+        let owned = self.owned_idents.entry(entry_id.to_owned()).or_default();
+        for (scheme, val) in rows {
+            owned.entry(scheme).or_default().insert(val);
+        }
+        self.prefetched_owned_ident_ids.insert(entry_id.to_owned());
+        Ok(())
+    }
+
+    fn entry_has_scheme(&self, entry_id: &str, scheme: &str) -> bool {
+        self.owned_idents
+            .get(entry_id)
+            .and_then(|by_scheme| by_scheme.get(scheme))
+            .is_some_and(|vals| !vals.is_empty())
+    }
+
+    fn entry_omits_url_identity(&self, kind: EntryKind, entry_id: &str) -> bool {
+        kind == EntryKind::PodcastEpisode
+            && self.entry_has_scheme(entry_id, roche_core::identity::SCHEME_FEED_GUID)
+            && !self.entry_has_scheme(entry_id, "url")
+    }
+
     fn record_new_entry(
         &mut self,
         entry_id: &str,
@@ -741,7 +795,8 @@ impl Pass1bCache {
             return Ok(self.existing_contents.get(entry_id).cloned());
         }
         let fetched: Option<ExistingContentRow> = sqlx::query_as(
-            "SELECT content_html, content_type FROM entry_content WHERE entry_id = ?",
+            "SELECT COALESCE(content_html_zstd, content_html) AS content_html, content_type
+             FROM entry_content WHERE entry_id = ?",
         )
         .bind(entry_id)
         .fetch_optional(&mut *tx)
@@ -1072,16 +1127,24 @@ impl SyncRepo<'_> {
             let is_active_inbox = rec.state.as_ref().is_some_and(|s| {
                 matches!(s.inbox_state, InboxState::Unread | InboxState::Dismissed)
             });
-            let det_inbox_id = prep
-                .canon_url
-                .as_deref()
-                .map(|u| deterministic_item_id(resolved_feed_url.as_deref(), u));
-            let url_match_key = prep
-                .canon_url
-                .as_deref()
-                .and_then(roche_core::identity::canonicalize_url_match_key);
             let (work_idents, feed_guid_remapped) =
                 build_work_identifiers_in_tx(conn, prep, &mut ctx.id_resolver).await?;
+            let omit_shared_url =
+                entries_core::should_preserve_omitted_url_identity(rec.kind, &work_idents);
+            let det_inbox_id = (!omit_shared_url)
+                .then(|| {
+                    prep.canon_url
+                        .as_deref()
+                        .map(|u| deterministic_item_id(resolved_feed_url.as_deref(), u))
+                })
+                .flatten();
+            let url_match_key = (!omit_shared_url)
+                .then(|| {
+                    prep.canon_url
+                        .as_deref()
+                        .and_then(roche_core::identity::canonicalize_url_match_key)
+                })
+                .flatten();
             let rec_id = rec.id.trim();
             if !rec_id.is_empty() {
                 initial_db_ids.push(rec_id.to_owned());
@@ -1098,11 +1161,17 @@ impl SyncRepo<'_> {
                 det_inbox_id,
                 url_match_key,
                 is_active_inbox,
+                shared_url_policy: if omit_shared_url {
+                    SharedUrlPolicy::OmittedUrlIdentity
+                } else {
+                    SharedUrlPolicy::Normal
+                },
                 work_idents,
                 feed_guid_remapped,
             });
         }
 
+        mark_shared_podcast_url_tombstone_skips_in_tx(conn, &mut work_items).await?;
         ctx.id_resolver.prefetch_db_ids_in_tx(conn, &initial_db_ids).await?;
         Ok(work_items)
     }
@@ -2308,6 +2377,9 @@ impl SyncRepo<'_> {
     ) -> Result<ItemTombstoneAction> {
         let prep = item.prep;
         let rec = &prep.record;
+        if item.shared_url_policy == SharedUrlPolicy::KnownSharedPodcastUrl {
+            return Ok(ItemTombstoneAction::Allow);
+        }
         let carries_item_payload = rec.state.is_some() || rec.content.is_some();
         let Some(ref item_url) = prep.canon_url else {
             return Ok(ItemTombstoneAction::Allow);
@@ -2362,6 +2434,25 @@ impl SyncRepo<'_> {
                 ctx.item_tombstones.remove(&stale);
             }
             return Ok(ItemTombstoneAction::Allow);
+        }
+        if item.shared_url_policy == SharedUrlPolicy::OmittedUrlIdentity
+            && let Some(raw_url) = rec.url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            let other_live: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM entries
+                 WHERE merged_into_id IS NULL
+                   AND id != ?
+                   AND (url = ? OR url = ?)
+                 LIMIT 1",
+            )
+            .bind(rec_id)
+            .bind(raw_url)
+            .bind(item_url)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if other_live.is_some() {
+                return Ok(ItemTombstoneAction::Allow);
+            }
         }
         // Suppress item resurrection; if pure reader item with no catalog metadata, skip entirely
         let metadata_keys: Option<Vec<&str>> = match rec.metadata.as_ref() {
@@ -2597,12 +2688,20 @@ impl SyncRepo<'_> {
             Some(params.target.entry_hlc),
         )
         .await?;
-        let match_key = params.clean_url.and_then(|u| {
-            params
-                .url_match_key
-                .map(str::to_owned)
-                .or_else(|| roche_core::identity::canonicalize_url_match_key(u))
-        });
+        let omit_shared_url_ident = entries_core::should_preserve_omitted_url_identity(
+            params.target.target_kind,
+            work_idents,
+        );
+        let match_key = (!omit_shared_url_ident)
+            .then(|| {
+                params.clean_url.and_then(|u| {
+                    params
+                        .url_match_key
+                        .map(str::to_owned)
+                        .or_else(|| roche_core::identity::canonicalize_url_match_key(u))
+                })
+            })
+            .flatten();
         cache.invalidate_entry_after_fallback(
             &created_id,
             db_created,
@@ -2642,11 +2741,16 @@ impl SyncRepo<'_> {
             .record
             .release_year
             .or_else(|| params.clamped_published.map(UtcDateTime::year));
+        let omit_shared_url_ident = entries_core::should_preserve_omitted_url_identity(
+            params.target.target_kind,
+            params.normalized_idents,
+        );
         entries_core::insert_entry_row_in_tx(
             tx,
             &EntryInsertParams {
                 creators_json: &creators_json,
                 url: params.clean_url,
+                skip_url_match_key: omit_shared_url_ident,
                 published_at: params.clamped_published,
                 release_year: effective_release_year,
                 summary: clean_summary,
@@ -2672,9 +2776,13 @@ impl SyncRepo<'_> {
             )
             .await?;
         }
-        let inserted_match_key = params.url_match_key.map(str::to_owned).or_else(|| {
-            params.clean_url.and_then(roche_core::identity::canonicalize_url_match_key)
-        });
+        let inserted_match_key = if omit_shared_url_ident {
+            None
+        } else {
+            params.url_match_key.map(str::to_owned).or_else(|| {
+                params.clean_url.and_then(roche_core::identity::canonicalize_url_match_key)
+            })
+        };
         cache.record_new_entry(
             params.det_id,
             ExistingEntryRow {
@@ -2733,17 +2841,12 @@ impl SyncRepo<'_> {
         if existing_content.as_ref().is_none_or(|ex| {
             ex.content_html.as_deref() != merged_html.as_deref() || ex.content_type != merged_ct
         }) {
-            sqlx::query(
-                "INSERT INTO entry_content (entry_id, content_html, content_type)
-                 VALUES (?, ?, ?)
-                 ON CONFLICT(entry_id) DO UPDATE SET
-                     content_html = excluded.content_html,
-                     content_type = excluded.content_type",
+            crate::db::content_codec::upsert_encoded_entry_content_overwrite_in_tx(
+                &mut *tx,
+                target_id,
+                merged_html.as_deref(),
+                merged_ct,
             )
-            .bind(target_id)
-            .bind(merged_html.as_deref())
-            .bind(merged_ct)
-            .execute(&mut *tx)
             .await?;
             cache.prefetched_content_ids.insert(target_id.to_owned());
             cache.existing_contents.insert(
@@ -3007,12 +3110,21 @@ impl SyncRepo<'_> {
         let Some(existing) = cache.get_existing_entry_in_tx(tx, existing_id).await? else {
             return Ok((false, false));
         };
+        cache.ensure_owned_idents_loaded_in_tx(tx, existing_id).await?;
 
         let (mut merged, changed, authority, content_incoming_wins) =
             compute_merged_entry_row(&existing, item.prep, target);
+        let incoming_omits_url =
+            entries_core::should_preserve_omitted_url_identity(merged.kind, &item.work_idents);
+        let existing_omits_url = cache.entry_omits_url_identity(existing.kind, existing_id);
+        let omit_merged_url_match_key =
+            if content_incoming_wins { incoming_omits_url } else { existing_omits_url };
         if changed {
-            let merged_url_match_key =
-                merged.url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
+            let merged_url_match_key = (!omit_merged_url_match_key)
+                .then(|| {
+                    merged.url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key)
+                })
+                .flatten();
             sqlx::query(
                 "UPDATE entries
                  SET kind = ?,
@@ -3052,13 +3164,16 @@ impl SyncRepo<'_> {
             cache.existing_entries.insert(existing_id.to_owned(), merged.clone());
         }
 
-        // Reconcile editable document identifiers when an explicit user edit wins LWW
+        // Reconcile editable document identifiers, DAI URL rotations, and podcast repair pruning
         let idents_clean = Self::reconcile_existing_entry_identifiers_in_tx(
             tx,
             existing_id,
             &existing,
             &merged,
             authority,
+            content_incoming_wins,
+            incoming_omits_url,
+            existing_omits_url,
             &item.work_idents,
             cache,
         )
@@ -3083,12 +3198,16 @@ impl SyncRepo<'_> {
         Ok((content_incoming_wins, row_matches_incoming))
     }
 
+    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
     async fn reconcile_existing_entry_identifiers_in_tx(
         tx: &mut SqliteConnection,
         existing_id: &str,
         existing: &ExistingEntryRow,
         merged: &ExistingEntryRow,
         authority: EditMergeAuthority,
+        content_incoming_wins: bool,
+        incoming_omits_url: bool,
+        existing_omits_url: bool,
         work_idents: &[EntryIdentifier],
         cache: &mut Pass1bCache,
     ) -> Result<bool> {
@@ -3102,22 +3221,33 @@ impl SyncRepo<'_> {
             .execute(&mut *tx)
             .await?;
             cache.record_deleted_editable_idents(existing_id);
-            if merged.url != existing.url
-                && let Some(ref old_url) = existing.url
-            {
-                let old_norm = crate::db::normalize_identifier_value(existing.kind, "url", old_url);
-                if !old_norm.is_empty() {
-                    sqlx::query(
-                        "DELETE FROM entry_identifiers
-                         WHERE entry_id = ? AND scheme = 'url' AND value = ?",
-                    )
-                    .bind(existing_id)
-                    .bind(&old_norm)
-                    .execute(&mut *tx)
-                    .await?;
-                    cache.record_deleted_identifier(existing_id, "url", &old_norm);
-                }
+        }
+        if (authority == EditMergeAuthority::IncomingEdit || content_incoming_wins)
+            && merged.url != existing.url
+            && let Some(ref old_url) = existing.url
+        {
+            let old_norm = crate::db::normalize_identifier_value(existing.kind, "url", old_url);
+            if !old_norm.is_empty() {
+                sqlx::query(
+                    "DELETE FROM entry_identifiers
+                     WHERE entry_id = ? AND scheme = 'url' AND value = ?",
+                )
+                .bind(existing_id)
+                .bind(&old_norm)
+                .execute(&mut *tx)
+                .await?;
+                cache.record_deleted_identifier(existing_id, "url", &old_norm);
             }
+        }
+        if content_incoming_wins && incoming_omits_url {
+            Self::prune_repaired_podcast_identifiers_in_tx(
+                tx,
+                existing_id,
+                merged.kind,
+                work_idents,
+                cache,
+            )
+            .await?;
         }
 
         for ident in work_idents {
@@ -3133,6 +3263,18 @@ impl SyncRepo<'_> {
             if scheme.is_empty() || val.is_empty() {
                 continue;
             }
+            if !content_incoming_wins && existing_omits_url {
+                if scheme == "url" {
+                    all_clean = false;
+                    continue;
+                }
+                if scheme == roche_core::identity::SCHEME_FEED_GUID
+                    && !cache.is_identifier_known_present(existing_id, &scheme, &val)
+                {
+                    all_clean = false;
+                    continue;
+                }
+            }
             if cache.is_identifier_known_present(existing_id, &scheme, &val) {
                 continue;
             }
@@ -3147,6 +3289,80 @@ impl SyncRepo<'_> {
             }
         }
         Ok(all_clean)
+    }
+
+    async fn prune_repaired_podcast_identifiers_in_tx(
+        tx: &mut SqliteConnection,
+        existing_id: &str,
+        merged_kind: EntryKind,
+        work_idents: &[EntryIdentifier],
+        cache: &mut Pass1bCache,
+    ) -> Result<()> {
+        let existing_had_url = cache.entry_has_scheme(existing_id, "url");
+        if existing_had_url {
+            sqlx::query("DELETE FROM entry_identifiers WHERE entry_id = ? AND scheme = 'url'")
+                .bind(existing_id)
+                .execute(&mut *tx)
+                .await?;
+            cache.record_deleted_scheme(existing_id, "url");
+            sqlx::query(
+                "UPDATE entries SET url_match_key = NULL WHERE id = ? AND url_match_key IS NOT NULL",
+            )
+            .bind(existing_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let incoming_guids: HashSet<String> = work_idents
+            .iter()
+            .filter(|i| {
+                crate::db::normalize_identifier_scheme(&i.scheme)
+                    == roche_core::identity::SCHEME_FEED_GUID
+            })
+            .map(|i| {
+                crate::db::normalize_identifier_value(
+                    merged_kind,
+                    roche_core::identity::SCHEME_FEED_GUID,
+                    &i.value,
+                )
+            })
+            .filter(|v| !v.is_empty())
+            .collect();
+        let incoming_feed_prefixes: HashSet<String> = incoming_guids
+            .iter()
+            .filter_map(|g| g.split_once(':').map(|(fid, _)| format!("{fid}:")))
+            .collect();
+        let stale_guids: Vec<String> = cache
+            .owned_idents
+            .get(existing_id)
+            .and_then(|m| m.get(roche_core::identity::SCHEME_FEED_GUID))
+            .map_or_default(|existing_guids| {
+                existing_guids
+                    .iter()
+                    .filter(|g| {
+                        !incoming_guids.contains(g.as_str())
+                            && (existing_had_url
+                                || incoming_feed_prefixes.iter().any(|p| g.starts_with(p)))
+                    })
+                    .cloned()
+                    .collect()
+            });
+        for stale in stale_guids {
+            sqlx::query(
+                "DELETE FROM entry_identifiers
+                 WHERE entry_id = ? AND scheme = ? AND value = ?",
+            )
+            .bind(existing_id)
+            .bind(roche_core::identity::SCHEME_FEED_GUID)
+            .bind(&stale)
+            .execute(&mut *tx)
+            .await?;
+            cache.record_deleted_identifier(
+                existing_id,
+                roche_core::identity::SCHEME_FEED_GUID,
+                &stale,
+            );
+        }
+        Ok(())
     }
 }
 
@@ -3254,6 +3470,53 @@ fn podcast_settings_match_raw(
         && fs.min_duration_secs == sanitized.min_duration_secs
 }
 
+async fn mark_shared_podcast_url_tombstone_skips_in_tx(
+    conn: &mut SqliteConnection,
+    work_items: &mut [Pass1bItem<'_>],
+) -> Result<()> {
+    if !work_items.iter().any(|w| w.shared_url_policy == SharedUrlPolicy::OmittedUrlIdentity) {
+        return Ok(());
+    }
+    let mut shared_urls: HashSet<String> = HashSet::new();
+    let feed_rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT feed_url, site_url FROM feed_sources WHERE source_type = 'podcast'")
+            .fetch_all(&mut *conn)
+            .await?;
+    for (feed_url, site_url) in feed_rows {
+        let canon_feed = canonicalize_sync_url(&feed_url);
+        if !canon_feed.is_empty() {
+            shared_urls.insert(canon_feed);
+        }
+        if let Some(su) = site_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let canon_site = canonicalize_sync_url(su);
+            if !canon_site.is_empty() {
+                shared_urls.insert(canon_site);
+            }
+        }
+    }
+    let mut batch_url_counts: HashMap<&str, usize> = HashMap::new();
+    for item in
+        work_items.iter().filter(|w| w.shared_url_policy == SharedUrlPolicy::OmittedUrlIdentity)
+    {
+        if let Some(cu) = item.prep.canon_url.as_deref() {
+            *batch_url_counts.entry(cu).or_insert(0) += 1;
+        }
+    }
+    for (url, count) in batch_url_counts {
+        if count > 1 {
+            shared_urls.insert(url.to_owned());
+        }
+    }
+    for item in work_items.iter_mut() {
+        if item.shared_url_policy == SharedUrlPolicy::OmittedUrlIdentity
+            && item.prep.canon_url.as_deref().is_some_and(|u| shared_urls.contains(u))
+        {
+            item.shared_url_policy = SharedUrlPolicy::KnownSharedPodcastUrl;
+        }
+    }
+    Ok(())
+}
+
 fn metadata_json_matches_incoming(
     persisted_json: &str,
     incoming: Option<&serde_json::Value>,
@@ -3304,13 +3567,16 @@ fn normalize_new_entry_identifiers(
 ) -> Vec<EntryIdentifier> {
     let mut normalized_idents: Vec<EntryIdentifier> = Vec::with_capacity(idents.len() + 2);
     let mut seen_idents: HashSet<(String, String)> = HashSet::with_capacity(idents.len() + 2);
+    let preserve_omitted_url = entries_core::should_preserve_omitted_url_identity(kind, idents);
     if let Some(u) = clean_url {
-        let val = prep
-            .canon_url
-            .clone()
-            .unwrap_or_else(|| crate::db::normalize_identifier_value(kind, "url", u));
-        if !val.is_empty() && seen_idents.insert(("url".to_owned(), val.clone())) {
-            normalized_idents.push(EntryIdentifier { scheme: "url".to_owned(), value: val });
+        if !preserve_omitted_url {
+            let val = prep
+                .canon_url
+                .clone()
+                .unwrap_or_else(|| crate::db::normalize_identifier_value(kind, "url", u));
+            if !val.is_empty() && seen_idents.insert(("url".to_owned(), val.clone())) {
+                normalized_idents.push(EntryIdentifier { scheme: "url".to_owned(), value: val });
+            }
         }
         let derived_arxiv = prep.arxiv_id.clone().or_else(|| {
             if prep
@@ -3377,6 +3643,7 @@ fn build_inserted_item_candidate(
             duration: prep.clean_duration,
             podcast_meta: None,
             content_type: prep.resolved_content_type,
+            has_shared_url: false,
         },
     ))
 }
@@ -3517,7 +3784,8 @@ async fn build_work_identifiers_in_tx(
             }
         }
     }
-    if let Some(ref c_url) = prep.canon_url
+    if !entries_core::should_preserve_omitted_url_identity(prep.record.kind, &idents)
+        && let Some(ref c_url) = prep.canon_url
         && !idents.iter().any(|i| crate::db::normalize_identifier_scheme(&i.scheme) == "url")
     {
         idents.push(EntryIdentifier { scheme: "url".to_owned(), value: c_url.clone() });

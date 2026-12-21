@@ -66,13 +66,11 @@ async fn test_verify_and_heal_fts_index_recovers_after_external_vacuum() {
     // preserves `rowid` during in-process `VACUUM`, so if `min(rowid)` is still > 1 after
     // `VACUUM`, compact `rowid` directly to reproduce the exact trigger-bypassing desync.
     sqlx::query("VACUUM").execute(db.pool()).await.unwrap();
-    let fts_rowid_2 = sqlx::query_scalar!(
-        "SELECT rowid AS \"rowid!: i64\" FROM entries_fts WHERE entry_id = ?",
-        item2.id,
-    )
-    .fetch_one(db.pool())
-    .await
-    .unwrap();
+    let fts_rowid_2: i64 =
+        sqlx::query_scalar("SELECT rowid FROM entries_fts WHERE entries_fts MATCH 'Bravo'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
     let entry_rowid_2 =
         sqlx::query_scalar!("SELECT rowid AS \"rowid!: i64\" FROM entries WHERE id = ?", item2.id,)
             .fetch_one(db.pool())
@@ -530,47 +528,51 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
         sqlx::query_scalar("SELECT MAX(id) FROM activity_log").fetch_one(&pre_pool).await.unwrap();
     assert_eq!(next_activity_id, 78);
 
-    // Apply all remaining migrations (including 033 dropping activity_log & maintenance_runs)
-    // and verify FTS rowid alignment remains intact without needing a rebuild.
+    // Apply all remaining migrations (including 033 dropping activity_log & maintenance_runs and
+    // 039 recreating `entries_fts` as contentless + queueing live entries in `fts_pending`), then
+    // verify `verify_and_heal_fts_index` populates the contentless index cleanly and becomes a no-op.
     sqlx::migrate!("./migrations").run(&pre_pool).await.unwrap();
     assert!(
+        verify_and_heal_fts_index(&pre_pool).await.unwrap(),
+        "upgrading from pre-039 to contentless entries_fts must rebuild cleanly once"
+    );
+    assert!(
         !verify_and_heal_fts_index(&pre_pool).await.unwrap(),
-        "migrations through latest must preserve entries.rowid <-> entries_fts alignment without rebuild"
+        "contentless entries_fts must remain healthy on subsequent checks without rebuild"
     );
 
     pre_pool.close().await;
     drop(pre_pool);
 
-    // 2. Connect via Db::connect and verify (a) all 23 remaining regular tables end with STRICT
+    // 2. Connect via Db::connect and verify (a) all 24 remaining regular tables end with STRICT
     //    and activity_log / maintenance_runs were dropped by 033, (b) wrong storage class is
     //    rejected, and (c) FK check + FTS work end-to-end.
     let db = Db::connect(&db_path).await.unwrap();
 
-    let regular_tables = sqlx::query!(
-        "SELECT name AS \"name!: String\", sql AS \"sql!: String\"
+    let regular_tables: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, sql
              FROM sqlite_master
              WHERE type = 'table'
-               AND name NOT IN ('sqlite_sequence', '_sqlx_migrations')
+               AND name NOT LIKE 'sqlite_%'
+               AND name != '_sqlx_migrations'
                AND name NOT LIKE 'entries_fts%'
              ORDER BY name ASC",
     )
     .fetch_all(db.pool())
     .await
     .unwrap();
-    assert_eq!(regular_tables.len(), 23, "Expected all 23 regular tables in schema");
+    assert_eq!(regular_tables.len(), 24, "Expected all 24 regular tables in schema");
     assert!(
         !regular_tables
             .iter()
-            .any(|tbl| matches!(tbl.name.as_str(), "activity_log" | "maintenance_runs")),
+            .any(|(name, _)| matches!(name.as_str(), "activity_log" | "maintenance_runs")),
         "033 migration must drop activity_log and maintenance_runs"
     );
-    for tbl in &regular_tables {
-        let trimmed_ddl = tbl.sql.trim().trim_end_matches(';').trim_end();
+    for (name, sql) in &regular_tables {
+        let trimmed_ddl = sql.trim().trim_end_matches(';').trim_end();
         assert!(
             trimmed_ddl.ends_with("STRICT"),
-            "Table '{}' DDL must end with STRICT, got: {}",
-            tbl.name,
-            tbl.sql
+            "Table '{name}' DDL must end with STRICT, got: {sql}"
         );
     }
 
@@ -778,4 +780,705 @@ async fn test_utc_datetime_sqlite_encode_decode_legacy_formats_and_ordering() {
             "TEXT '{bad_text}' must fail decode"
         );
     }
+}
+
+#[tokio::test]
+async fn test_zstd_content_compression_fts_html_stripping_and_compact() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("storage_compaction.db");
+
+    // 1. Seed a legacy pre-039 database with uncompressed long HTML containing markup tokens.
+    let pre_pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&db_path).create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    let mut migrator_v38 = sqlx::migrate!("./migrations");
+    migrator_v38.migrations.to_mut().retain(|m| m.version <= 38);
+    migrator_v38.run(&pre_pool).await.unwrap();
+
+    let long_html = format!(
+        "<article><a href=\"https://tracker.example/x\" rel=\"noopener noreferrer\">UniqueZstdToken</a>{}</article>",
+        "<p>Repeated essay prose paragraph for compression testing.</p>".repeat(20)
+    );
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, url, summary)
+         VALUES ('zstd-e1', 'article', 'Zstd Essay', 'https://example.org/zstd-1', 'Summary')",
+    )
+    .execute(&pre_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_content (entry_id, content_html, content_type)
+         VALUES ('zstd-e1', ?, 'article')",
+    )
+    .bind(&long_html)
+    .execute(&pre_pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO entry_state (entry_id, inbox_state) VALUES ('zstd-e1', 'unread')")
+        .execute(&pre_pool)
+        .await
+        .unwrap();
+    let seq_before: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = 'zstd-e1'")
+        .fetch_one(&pre_pool)
+        .await
+        .unwrap();
+    pre_pool.close().await;
+
+    // 2. Open with Db::connect (runs migration 039 + startup upgrades + auto_vacuum = INCREMENTAL).
+    let db = Db::connect(&db_path).await.unwrap();
+    let stats = db.storage_stats(10).await.unwrap();
+    assert_eq!(stats.auto_vacuum, 2, "file DB must switch to auto_vacuum = INCREMENTAL (2)");
+
+    // Legacy row was compressed in-place without bumping sync_seq, and url_match_key backfilled.
+    let (plain_col, zstd_len, byte_len, seq_after, match_key): (
+        Option<String>,
+        Option<i64>,
+        i64,
+        i64,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT ec.content_html, OCTET_LENGTH(ec.content_html_zstd), ec.content_html_bytes,
+                e.sync_seq, e.url_match_key
+         FROM entry_content ec
+         JOIN entries e ON e.id = ec.entry_id
+         WHERE ec.entry_id = 'zstd-e1'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert!(plain_col.is_none(), "long HTML must move out of plain content_html");
+    assert!(
+        zstd_len.is_some_and(|n| n > 0 && n < byte_len / 2),
+        "zstd blob ({zstd_len:?}) must compress well below raw length ({byte_len})"
+    );
+    assert_eq!(byte_len, i64::try_from(long_html.len()).unwrap());
+    assert_eq!(seq_after, seq_before, "legacy compression upgrade must not bump entries.sync_seq");
+    assert!(match_key.is_some(), "missing url_match_key must be backfilled on startup");
+
+    // Transparent Item decode round-trips the exact HTML.
+    let item = db.items().get("zstd-e1").await.unwrap().expect("item must load");
+    assert_eq!(item.content_html.as_deref(), Some(long_html.as_str()));
+
+    // Contentless FTS5 indexes prose tokens and strips HTML markup (`href`/`noopener`/`noreferrer`).
+    let prose_hits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'UniqueZstdToken'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(prose_hits, 1);
+    let markup_hits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH 'noopener OR noreferrer OR href'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(markup_hits, 0);
+
+    // Contentless FTS5 has no `entries_fts_content` shadow table.
+    let fts_content_tbl: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'entries_fts_content'",
+    )
+    .fetch_optional(db.pool())
+    .await
+    .unwrap();
+    assert!(fts_content_tbl.is_none(), "contentless FTS5 must not create entries_fts_content");
+
+    // Explicit compact & periodic maintenance succeed cleanly without desyncing FTS.
+    let compact = db.compact().await.unwrap();
+    assert!(!compact.fts_rebuilt);
+    assert_eq!(compact.after_freelist_pages, 0);
+    let _ = db.run_periodic_maintenance().await.unwrap();
+    assert!(!verify_and_heal_fts_index(db.pool()).await.unwrap());
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines, clippy::similar_names)]
+async fn test_podcast_shared_url_dai_rotation_and_collision_repair() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_a_url = Url::parse("https://feeds.example.org/show-a.xml").unwrap();
+    let feed_b_url = Url::parse("https://feeds.example.org/show-b.xml").unwrap();
+    let feed_a =
+        db.feeds().create(FeedType::Podcast, &feed_a_url, Some("Show A"), None).await.unwrap();
+    let feed_b =
+        db.feeds().create(FeedType::Podcast, &feed_b_url, Some("Show B"), None).await.unwrap();
+
+    // 1. Live poll of two distinct episodes sharing the show homepage <link> (enclosure-less
+    //    or shared link) must keep both episodes separate with NULL url_match_key and no `url` ident.
+    let shared_home = Url::parse("https://show-a.example.org/").unwrap();
+    let batch = super::PollBatch {
+        site_url: Some(shared_home.to_string()),
+        items: vec![
+            super::PollItemCandidate {
+                title: "Episode One".to_owned(),
+                url: shared_home.clone(),
+                guid: Some("ep-guid-1".to_owned()),
+                creators: vec![],
+                published_at: None,
+                summary: "First".to_owned(),
+                content_html: None,
+                thumbnail_url: None,
+                audio_url: Some("https://cdn.example.org/ep1.mp3?tok=old".to_owned()),
+                video_url: None,
+                duration: Some(600),
+                podcast_meta: None,
+                content_type: ContentType::Audio,
+                has_shared_url: false,
+            },
+            super::PollItemCandidate {
+                title: "Episode Two".to_owned(),
+                url: shared_home.clone(),
+                guid: Some("ep-guid-2".to_owned()),
+                creators: vec![],
+                published_at: None,
+                summary: "Second".to_owned(),
+                content_html: None,
+                thumbnail_url: None,
+                audio_url: Some("https://cdn.example.org/ep2.mp3".to_owned()),
+                video_url: None,
+                duration: Some(700),
+                podcast_meta: None,
+                content_type: ContentType::Audio,
+                has_shared_url: false,
+            },
+        ],
+        ..Default::default()
+    };
+    let inserted = db.feeds().record_poll_batch(&feed_a.id, &batch).await.unwrap();
+    assert_eq!(inserted.len(), 2, "shared-URL episodes must stay distinct");
+    let url_ident_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM entry_identifiers WHERE scheme = 'url' AND entry_id IN (?, ?)",
+    )
+    .bind(&inserted[0].0)
+    .bind(&inserted[1].0)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        url_ident_count, 0,
+        "shared-URL episodes must not write colliding scheme='url' rows"
+    );
+
+    // 2. DAI enclosure URL rotation on an enclosure-URL episode must REPLACE rather than accumulate
+    //    `scheme = 'url'` rows.
+    let dai_ep_url_1 = Url::parse("https://cdn.example.org/dai-ep.mp3?token=v1").unwrap();
+    let dai_ep_url_2 = Url::parse("https://cdn.example.org/dai-ep.mp3?token=v2").unwrap();
+    let dai_batch_1 = super::PollBatch {
+        items: vec![super::PollItemCandidate {
+            title: "DAI Episode".to_owned(),
+            url: dai_ep_url_1.clone(),
+            guid: Some("dai-guid-1".to_owned()),
+            creators: vec![],
+            published_at: None,
+            summary: "DAI".to_owned(),
+            content_html: None,
+            thumbnail_url: None,
+            audio_url: Some(dai_ep_url_1.to_string()),
+            video_url: None,
+            duration: Some(900),
+            podcast_meta: None,
+            content_type: ContentType::Audio,
+            has_shared_url: false,
+        }],
+        ..Default::default()
+    };
+    let dai_ins = db.feeds().record_poll_batch(&feed_b.id, &dai_batch_1).await.unwrap();
+    assert_eq!(dai_ins.len(), 1);
+    let dai_id = &dai_ins[0].0;
+
+    let dai_batch_2 = super::PollBatch {
+        items: vec![super::PollItemCandidate {
+            url: dai_ep_url_2.clone(),
+            audio_url: Some(dai_ep_url_2.to_string()),
+            ..dai_batch_1.items[0].clone()
+        }],
+        ..Default::default()
+    };
+    let _ = db.feeds().record_poll_batch(&feed_b.id, &dai_batch_2).await.unwrap();
+    let dai_urls: Vec<String> = sqlx::query_scalar(
+        "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'url'",
+    )
+    .bind(dai_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(dai_urls.len(), 1, "DAI rotation must replace stale enclosure url identifier");
+    assert!(dai_urls[0].contains("token=v2"));
+
+    // 3. Simulate a historical mega-entry collision and verify `repair_podcast_collisions`.
+    let mega_id = &inserted[0].0;
+    sqlx::query(
+        "INSERT INTO entry_identifiers (scheme, value, entry_id)
+         VALUES ('feed_guid', ?, ?), ('url', 'https://show-a.example.org/', ?),
+                ('url', 'https://cdn.example.org/trapped-b.mp3', ?)",
+    )
+    .bind(format!("{}:trapped-b-guid", feed_b.id))
+    .bind(mega_id)
+    .bind(mega_id)
+    .bind(mega_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id, hlc) VALUES (?, ?, '000000000000001-0000-srv')",
+    )
+    .bind(&feed_b.id)
+    .bind(mega_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let dry = db.repair_podcast_collisions(true).await.unwrap();
+    assert_eq!(dry.affected_entries, 1);
+    assert_eq!(dry.removed_feed_guids, 1);
+    assert_eq!(dry.removed_url_identifiers, 2);
+    assert_eq!(dry.detached_cross_feed_links, 1);
+
+    let applied = db.repair_podcast_collisions(false).await.unwrap();
+    assert_eq!(applied.affected_entries, 1);
+    assert_eq!(applied.removed_feed_guids, 1);
+
+    let after_dry = db.repair_podcast_collisions(true).await.unwrap();
+    assert_eq!(after_dry.affected_entries, 0, "repair must be idempotent");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_sync_preserves_omitted_url_identity_and_propagates_dai_and_repair() {
+    use roche_core::identity::{
+        SCHEME_FEED_GUID, deterministic_feed_guid_item_id, feed_guid_identifier_value,
+    };
+
+    use crate::db::sync::{PeerSyncRequest, SyncEntryContent, SyncEntryRecord, SyncEntryState};
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://feeds.example.org/sync-pod.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Podcast, &feed_url, Some("Sync Pod"), None).await.unwrap();
+    let ep_id = deterministic_feed_guid_item_id(feed_url.as_str(), "ep-1");
+    let fg1 = feed_guid_identifier_value(&feed.id, "ep-1").unwrap();
+    let fg_trapped = feed_guid_identifier_value(&feed.id, "ep-trapped").unwrap();
+    let now = crate::util::clock::now_utc();
+    let hlc1 = "001795100000001-0000-peer-a".to_owned();
+    let hlc2 = "001795100000002-0000-peer-a".to_owned();
+    let hlc3 = "001795100000003-0000-peer-b".to_owned();
+
+    // 1. Insert shared-URL podcast episode via sync -> must keep url_match_key NULL & no `url` ident.
+    let base_rec = SyncEntryRecord {
+        id: ep_id.clone(),
+        kind: EntryKind::PodcastEpisode,
+        title: "Shared Link Ep 1".to_owned(),
+        creators: vec![],
+        url: Some("https://sync-pod.example.org/".to_owned()),
+        published_at: Some(now),
+        release_year: None,
+        summary: Some("Initial summary".to_owned()),
+        thumbnail_url: None,
+        metadata: None,
+        merged_into_id: None,
+        created_at: Some(now),
+        updated_at: Some(now),
+        hlc: hlc1.clone(),
+        identifiers: vec![EntryIdentifier {
+            scheme: SCHEME_FEED_GUID.to_owned(),
+            value: fg1.clone(),
+        }],
+        content: Some(SyncEntryContent {
+            content_type: ContentType::Audio,
+            content_html: None,
+            audio_url: Some("https://cdn.example.org/ep1.mp3?tok=1".to_owned()),
+            video_url: None,
+            duration: Some(600),
+        }),
+        state: Some(SyncEntryState {
+            inbox_state: InboxState::Unread,
+            read_at: None,
+            progress: 0.0,
+            interaction_updated_at: Some(now),
+            hlc: hlc1.clone(),
+        }),
+        feed_source: None,
+        collection_spec: None,
+    };
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            entries: vec![base_rec.clone()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // 2. Subsequent sync update to title/summary must STILL keep url_match_key NULL & no `url` ident.
+    let updated_rec = SyncEntryRecord {
+        title: "Shared Link Ep 1 Updated".to_owned(),
+        hlc: hlc2.clone(),
+        ..base_rec.clone()
+    };
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            entries: vec![updated_rec.clone()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let match_key: Option<String> =
+        sqlx::query_scalar("SELECT url_match_key FROM entries WHERE id = ?")
+            .bind(&ep_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(match_key.is_none(), "sync update must preserve NULL url_match_key");
+    let url_idents: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM entry_identifiers WHERE entry_id = ? AND scheme = 'url'",
+    )
+    .bind(&ep_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(url_idents, 0);
+
+    // 3. Stale lower-HLC peer carrying polluted `url` + extra `feed_guid` must NOT re-poison it.
+    let stale_polluted = SyncEntryRecord {
+        hlc: "001795000000001-0000-stale".to_owned(),
+        identifiers: vec![
+            EntryIdentifier { scheme: SCHEME_FEED_GUID.to_owned(), value: fg1.clone() },
+            EntryIdentifier { scheme: SCHEME_FEED_GUID.to_owned(), value: fg_trapped.clone() },
+            EntryIdentifier {
+                scheme: "url".to_owned(),
+                value: "https://sync-pod.example.org/".to_owned(),
+            },
+        ],
+        ..base_rec.clone()
+    };
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "stale".to_owned(),
+            entries: vec![stale_polluted],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let guids_after_stale: Vec<String> = sqlx::query_scalar(
+        "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'feed_guid'",
+    )
+    .bind(&ep_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(guids_after_stale, vec![fg1.clone()]);
+    let url_idents_after_stale: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM entry_identifiers WHERE entry_id = ? AND scheme = 'url'",
+    )
+    .bind(&ep_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(url_idents_after_stale, 0);
+
+    // 4. Higher-HLC repaired incoming record must prune local polluted `url` + same-feed `feed_guid`.
+    sqlx::query(
+        "INSERT INTO entry_identifiers (scheme, value, entry_id)
+         VALUES ('url', 'https://sync-pod.example.org/', ?), ('feed_guid', ?, ?)",
+    )
+    .bind(&ep_id)
+    .bind(&fg_trapped)
+    .bind(&ep_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE entries SET url_match_key = 'sync-pod.example.org/' WHERE id = ?")
+        .bind(&ep_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let repaired_incoming = SyncEntryRecord { hlc: hlc3.clone(), ..updated_rec };
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            entries: vec![repaired_incoming],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let guids_after_repair: Vec<String> = sqlx::query_scalar(
+        "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'feed_guid'",
+    )
+    .bind(&ep_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(guids_after_repair, vec![fg1]);
+    let url_idents_after_repair: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM entry_identifiers WHERE entry_id = ? AND scheme = 'url'",
+    )
+    .bind(&ep_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(url_idents_after_repair, 0);
+    let mk_after_repair: Option<String> =
+        sqlx::query_scalar("SELECT url_match_key FROM entries WHERE id = ?")
+            .bind(&ep_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(mk_after_repair.is_none());
+
+    // 5. DAI URL rotation via sync must replace superseded `scheme = 'url'` row.
+    let dai_id = deterministic_feed_guid_item_id(feed_url.as_str(), "dai-sync-1");
+    let dai_fg = feed_guid_identifier_value(&feed.id, "dai-sync-1").unwrap();
+    let dai_v1 = SyncEntryRecord {
+        id: dai_id.clone(),
+        url: Some("https://cdn.example.org/dai.mp3?tok=v1".to_owned()),
+        hlc: hlc1,
+        identifiers: vec![
+            EntryIdentifier { scheme: SCHEME_FEED_GUID.to_owned(), value: dai_fg.clone() },
+            EntryIdentifier {
+                scheme: "url".to_owned(),
+                value: "https://cdn.example.org/dai.mp3?tok=v1".to_owned(),
+            },
+        ],
+        ..base_rec.clone()
+    };
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            entries: vec![dai_v1.clone()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let dai_v2 = SyncEntryRecord {
+        url: Some("https://cdn.example.org/dai.mp3?tok=v2".to_owned()),
+        hlc: hlc2,
+        identifiers: vec![
+            EntryIdentifier { scheme: SCHEME_FEED_GUID.to_owned(), value: dai_fg },
+            EntryIdentifier {
+                scheme: "url".to_owned(),
+                value: "https://cdn.example.org/dai.mp3?tok=v2".to_owned(),
+            },
+        ],
+        ..dai_v1
+    };
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            entries: vec![dai_v2],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let dai_urls: Vec<String> = sqlx::query_scalar(
+        "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'url'",
+    )
+    .bind(&dai_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(dai_urls, vec!["https://cdn.example.org/dai.mp3?tok=v2".to_owned()]);
+}
+
+#[tokio::test]
+async fn test_whitespace_padded_html_backfill_and_read_only_cli_inspection() {
+    let temp_dir =
+        std::env::temp_dir().join(format!("roche-ro-inspect-test-{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir_all(&temp_dir).await.unwrap();
+    let db_path = temp_dir.join("roche.db");
+
+    {
+        let db = Db::connect(&db_path).await.unwrap();
+        let feed_url = Url::parse("https://pad.example.org/rss.xml").unwrap();
+        let feed = db.feeds().create(FeedType::Rss, &feed_url, Some("Pad"), None).await.unwrap();
+        let post_url = Url::parse("https://pad.example.org/p/1").unwrap();
+
+        // 150 bytes of leading whitespace + tiny body: raw > 96 bytes, trimmed == 11 bytes.
+        let padded_html = format!("{}<p>tiny</p>", "   ".repeat(50));
+        let batch1 = super::PollBatch {
+            items: vec![super::PollItemCandidate {
+                title: "Padded".to_owned(),
+                url: post_url.clone(),
+                guid: None,
+                creators: vec![],
+                published_at: None,
+                summary: String::new(),
+                content_html: Some(padded_html),
+                thumbnail_url: None,
+                audio_url: None,
+                video_url: None,
+                duration: None,
+                podcast_meta: None,
+                content_type: ContentType::Article,
+                has_shared_url: false,
+            }],
+            ..Default::default()
+        };
+        let inserted = db.feeds().record_poll_batch(&feed.id, &batch1).await.unwrap();
+        let item_id = &inserted[0].0;
+
+        // Incoming 40-byte body is shorter than 161 raw bytes but richer than 11 trimmed bytes!
+        let richer_html = "<p>Much richer real paragraph body!</p>";
+        let batch2 = super::PollBatch {
+            items: vec![super::PollItemCandidate {
+                content_html: Some(richer_html.to_owned()),
+                ..batch1.items[0].clone()
+            }],
+            ..Default::default()
+        };
+        let _ = db.feeds().record_poll_batch(&feed.id, &batch2).await.unwrap();
+        let item = db.items().get(item_id).await.unwrap().unwrap();
+        assert_eq!(item.content_html.as_deref(), Some(richer_html));
+    }
+
+    let meta_before = std::fs::metadata(&db_path).unwrap();
+    let stats = collect_storage_stats_read_only(&db_path, 5).await.unwrap();
+    assert!(stats.page_count > 0);
+    let dry = dry_run_podcast_collisions_read_only(&db_path).await.unwrap();
+    assert_eq!(dry.affected_entries, 0);
+    let meta_after = std::fs::metadata(&db_path).unwrap();
+    assert_eq!(meta_before.len(), meta_after.len());
+    assert_eq!(meta_before.modified().unwrap(), meta_after.modified().unwrap());
+
+    let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_shared_url_item_tombstone_does_not_suppress_peer_sync_episodes() {
+    use roche_core::identity::{
+        SCHEME_FEED_GUID, deterministic_feed_guid_item_id, feed_guid_identifier_value,
+        item_natural_key,
+    };
+
+    use crate::db::sync::{
+        PeerSyncRequest, SyncCollectionEntryRecord, SyncEntryContent, SyncEntryRecord,
+        SyncEntryState,
+    };
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://feeds.example.org/tomb-shared.xml").unwrap();
+    let show_home = "https://tomb-shared.example.org/";
+    let feed = db
+        .feeds()
+        .create_with_params(
+            FeedType::Podcast,
+            &feed_url,
+            CreateFeedParams {
+                title: Some("Tomb Shared Pod"),
+                site_url: Some(show_home),
+                poll_interval: 60,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // Seed a pre-fix URL-keyed `item` tombstone for the shared show homepage with a higher HLC.
+    let tomb_key = item_natural_key(Some(feed_url.as_str()), show_home);
+    let higher_tomb_hlc = "001795900000001-0000-legacy";
+    let now = crate::util::clock::now_utc();
+    sqlx::query(
+        "INSERT INTO sync_tombstones (entity_type, natural_key, deleted_at, hlc)
+         VALUES ('item', ?, ?, ?)",
+    )
+    .bind(&tomb_key)
+    .bind(now)
+    .bind(higher_tomb_hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let ep_id = deterministic_feed_guid_item_id(feed_url.as_str(), "ep-survivor-1");
+    let fg = feed_guid_identifier_value(&feed.id, "ep-survivor-1").unwrap();
+    let ep_hlc = "001795100000001-0000-peer-a".to_owned();
+    let rec = SyncEntryRecord {
+        id: ep_id.clone(),
+        kind: EntryKind::PodcastEpisode,
+        title: "Surviving Shared Ep".to_owned(),
+        creators: vec![],
+        url: Some(show_home.to_owned()),
+        published_at: Some(now),
+        release_year: None,
+        summary: Some("Should not be suppressed".to_owned()),
+        thumbnail_url: None,
+        metadata: None,
+        merged_into_id: None,
+        created_at: Some(now),
+        updated_at: Some(now),
+        hlc: ep_hlc.clone(),
+        identifiers: vec![EntryIdentifier { scheme: SCHEME_FEED_GUID.to_owned(), value: fg }],
+        content: Some(SyncEntryContent {
+            content_type: ContentType::Audio,
+            content_html: None,
+            audio_url: Some("https://cdn.example.org/survivor1.mp3".to_owned()),
+            video_url: None,
+            duration: Some(600),
+        }),
+        state: Some(SyncEntryState {
+            inbox_state: InboxState::Unread,
+            read_at: None,
+            progress: 0.0,
+            interaction_updated_at: Some(now),
+            hlc: ep_hlc.clone(),
+        }),
+        feed_source: None,
+        collection_spec: None,
+    };
+
+    let _ = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            entries: vec![rec],
+            collection_entries: vec![SyncCollectionEntryRecord {
+                collection_id: feed.id.clone(),
+                entry_id: ep_id.clone(),
+                position: None,
+                added_at: now,
+                hlc: ep_hlc,
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let item = db.items().get(&ep_id).await.unwrap();
+    assert!(
+        item.is_some(),
+        "pre-fix shared-URL item tombstone must not suppress feed_guid-only podcast episode"
+    );
+
+    // Deleting a shared-URL episode must record an `entry` tombstone, NOT a new shared-URL `item` tombstone.
+    assert!(db.items().delete(&ep_id).await.unwrap());
+    let entry_tomb: Option<String> = sqlx::query_scalar(
+        "SELECT natural_key FROM sync_tombstones WHERE entity_type = 'entry' AND natural_key = ?",
+    )
+    .bind(&ep_id)
+    .fetch_optional(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(entry_tomb.as_deref(), Some(ep_id.as_str()));
+    let tomb_hlc_after: String = sqlx::query_scalar(
+        "SELECT hlc FROM sync_tombstones WHERE entity_type = 'item' AND natural_key = ?",
+    )
+    .bind(&tomb_key)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        tomb_hlc_after, higher_tomb_hlc,
+        "delete must not emit/overwrite shared-URL item tombstone"
+    );
 }

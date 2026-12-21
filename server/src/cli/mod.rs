@@ -1,6 +1,7 @@
 mod args;
 mod backup;
 mod catalog;
+mod db;
 mod feeds;
 mod format;
 mod rank;
@@ -12,12 +13,13 @@ use std::path::PathBuf;
 use clap::Parser;
 
 pub use self::args::{
-    BackupCommand, BackupRunArgs, CatalogCommand, CliFeedType, CliOverrides, Command,
+    BackupCommand, BackupRunArgs, CatalogCommand, CliFeedType, CliOverrides, Command, DbCommand,
     DeviceCommand, DrawCommand, FeedCommand, MediaEntryArgs, RankArgs,
 };
 use self::{
     backup::run_backup_cmd,
     catalog::{run_catalog_cmd, run_diary_cmd, run_lists_cmd, run_log_entry_cmd, run_show_cmd},
+    db::run_db_cmd,
     feeds::run_feeds_cmd,
     rank::{run_draw_cmd, run_rank_cmd},
 };
@@ -181,6 +183,7 @@ impl Cli {
                 Ok(())
             }
             Some(Command::Backup { args, action }) => run_backup_cmd(&cfg, &args, action).await,
+            Some(Command::Db { action }) => run_db_cmd(&cfg, action).await,
             Some(Command::Lists { want, all }) => {
                 let db = crate::RocheServer::connect_db(&cfg).await?;
                 run_lists_cmd(&db, want || all, all).await

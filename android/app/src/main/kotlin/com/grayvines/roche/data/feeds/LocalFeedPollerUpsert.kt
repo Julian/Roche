@@ -4,6 +4,7 @@ import com.grayvines.roche.core.DEFAULT_SAVED_HOST
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_FEED_GUID
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.deterministicFeedGuidItemId
@@ -33,12 +34,18 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.upsertItems
 import com.grayvines.roche.model.ItemStatus
-import java.util.UUID
 
 private const val CONTENT_TYPE_AUDIO = "audio"
 private const val CONTENT_TYPE_VIDEO = "video"
 private const val INBOX_STATE_DISMISSED = "dismissed"
 private const val INBOX_STATE_UNREAD = "unread"
+private const val POLL_IDENT_PREFETCH_CHUNK = 450
+
+private data class PreparedPolledCandidate(
+    val candidate: ParsedFeedCandidateItem,
+    val cleanUrl: String,
+    val canonicalUrlKey: String,
+)
 
 private data class PolledFeedExtraLink(
     val entryId: String,
@@ -56,6 +63,7 @@ private class PolledFeedLookupIndex(existingItems: List<InboxItemRow>) {
     val byId = existingItems.associateBy { it.id }.toMutableMap()
     val byGuid = HashMap<String, InboxItemRow>()
     val guidsByEntryId = HashMap<String, MutableSet<String>>()
+    val preloadedGuidEntryIds = HashSet<String>(existingItems.size)
 
     fun findByGuid(guidValue: String?): InboxItemRow? = guidValue?.let { byGuid[it] }
 
@@ -74,12 +82,36 @@ private class PolledFeedLookupIndex(existingItems: List<InboxItemRow>) {
         recordGuid(guidValue, row)
     }
 
+    fun preloadGuidIdent(entryId: String, guidValue: String) {
+        val row = byId[entryId] ?: return
+        byGuid[guidValue] = row
+        guidsByEntryId.getOrPut(entryId) { HashSet() }.add(guidValue)
+    }
+
     private fun recordGuid(guidValue: String?, row: InboxItemRow) {
         if (guidValue != null) {
             byGuid[guidValue] = row
             guidsByEntryId.getOrPut(row.id) { HashSet() }.add(guidValue)
         }
     }
+}
+
+private suspend fun buildPreloadedPollLookup(
+    dao: RocheDao,
+    existingItems: List<InboxItemRow>,
+): PolledFeedLookupIndex {
+    val lookup = PolledFeedLookupIndex(existingItems)
+    if (existingItems.isEmpty()) return lookup
+    val existingIds = existingItems.map { it.id }
+    for (chunk in existingIds.chunked(POLL_IDENT_PREFETCH_CHUNK)) {
+        for (ident in dao.getIdentifiersForEntries(chunk)) {
+            if (ident.scheme.equals(SCHEME_FEED_GUID, ignoreCase = true)) {
+                lookup.preloadGuidIdent(ident.entryId, ident.value)
+            }
+        }
+    }
+    lookup.preloadedGuidEntryIds.addAll(existingIds)
+    return lookup
 }
 
 internal data class PolledUpsertResult(
@@ -108,6 +140,7 @@ private class PolledUpsertBatch(
     val insertedPodcastItems: MutableList<InboxItemRow> = ArrayList(),
     val extraLinks: MutableList<PolledFeedExtraLink> = ArrayList(),
     val guidIdentifiers: MutableList<EntryIdentifierEntity> = ArrayList(),
+    val skipUrlIdentityIds: MutableSet<String> = HashSet(),
 )
 
 internal suspend fun upsertPolledFeedItems(
@@ -140,39 +173,25 @@ internal suspend fun upsertPolledFeedBatch(
     isFirstPoll: Boolean = false,
 ): PolledUpsertResult {
     val existingItems = dao.getItemsForFeed(feedId = feed.id, feedUrl = feed.url)
-    val tombstones =
-        dao.getAllTombstones()
-            .filter { it.entityType.equals("item", ignoreCase = true) }
-            .mapTo(HashSet()) { it.naturalKey }
-    val batch = PolledUpsertBatch(PolledFeedLookupIndex(existingItems))
+    val itemTombstones = dao.getTombstoneNaturalKeysByType("item").toHashSet()
+    val entryTombstones = dao.getTombstoneNaturalKeysByType(TOMBSTONE_ENTITY_ENTRY).toHashSet()
+    val lookup = buildPreloadedPollLookup(dao, existingItems)
+    val prepared = preparePolledCandidates(feed, candidates)
+    val sharedBatchUrls = collectSharedBatchUrls(feed, existingItems, lookup, prepared)
+    val batch = PolledUpsertBatch(lookup)
     var newCount = 0
 
-    for (candidate in candidates) {
-        if (shouldSkipShortCandidate(feed, candidate)) continue
-        val cleanUrl = candidate.url.trim()
-        if (cleanUrl.isNotBlank() && itemNaturalKey(feed.url, cleanUrl) !in tombstones) {
+    for (entry in prepared) {
+        val hasSharedUrl = entry.candidate.hasSharedUrl || entry.canonicalUrlKey in sharedBatchUrls
+        val keys = buildPolledCandidateKeys(feed, entry, hasSharedUrl)
+        if (!isPolledCandidateTombstoned(feed.url, keys, itemTombstones, entryTombstones)) {
             val countedNew =
-                processSinglePolledCandidate(
-                    dao = dao,
-                    feed = feed,
-                    candidate = candidate,
-                    cleanUrl = cleanUrl,
-                    nowIso = nowIso,
-                    batch = batch,
-                )
+                processSinglePolledCandidate(dao, feed, entry.candidate, keys, nowIso, batch)
             if (countedNew) newCount++
         }
     }
     val autoQueued =
-        persistPolledBatchSideEffects(
-            dao = dao,
-            feed = feed,
-            batch = batch,
-            nowIso = nowIso,
-            markDirty = markDirty,
-            nodeId = nodeId,
-            isFirstPoll = isFirstPoll,
-        )
+        persistPolledBatchSideEffects(dao, feed, batch, nowIso, markDirty, nodeId, isFirstPoll)
     val mutated =
         batch.toUpsert.isNotEmpty() ||
             batch.extraLinks.isNotEmpty() ||
@@ -188,6 +207,30 @@ internal suspend fun upsertPolledFeedBatch(
     )
 }
 
+private fun preparePolledCandidates(
+    feed: FeedRow,
+    candidates: List<ParsedFeedCandidateItem>,
+): List<PreparedPolledCandidate> = candidates.mapNotNull { candidate ->
+    val cleanUrl = candidate.url.trim()
+    if (shouldSkipShortCandidate(feed, candidate) || cleanUrl.isBlank()) {
+        null
+    } else {
+        PreparedPolledCandidate(candidate, cleanUrl, canonicalizeSyncUrl(cleanUrl))
+    }
+}
+
+private fun isPolledCandidateTombstoned(
+    feedUrl: String,
+    keys: PolledCandidateKeys,
+    itemTombstones: Set<String>,
+    entryTombstones: Set<String>,
+): Boolean =
+    if (keys.hasSharedUrl) {
+        keys.detId in entryTombstones
+    } else {
+        itemNaturalKey(feedUrl, keys.cleanUrl) in itemTombstones
+    }
+
 private suspend fun persistPolledBatchSideEffects(
     dao: RocheDao,
     feed: FeedRow,
@@ -198,7 +241,12 @@ private suspend fun persistPolledBatchSideEffects(
     isFirstPoll: Boolean,
 ): Boolean {
     if (batch.toUpsert.isNotEmpty()) {
-        dao.upsertItems(batch.toUpsert, markDirty = markDirty, nodeId = nodeId)
+        dao.upsertItems(
+            batch.toUpsert,
+            markDirty = markDirty,
+            nodeId = nodeId,
+            skipUrlIdentityIds = batch.skipUrlIdentityIds,
+        )
     }
     if (batch.guidIdentifiers.isNotEmpty()) {
         persistBackfilledGuidIdents(
@@ -222,70 +270,164 @@ private suspend fun persistPolledBatchSideEffects(
     )
 }
 
+private data class PolledCandidateKeys(
+    val cleanUrl: String,
+    val canonicalUrlKey: String,
+    val arxivId: String?,
+    val matchKey: String?,
+    val detId: String,
+    val guidValue: String?,
+    val hasSharedUrl: Boolean,
+)
+
+private fun buildPolledCandidateKeys(
+    feed: FeedRow,
+    prepared: PreparedPolledCandidate,
+    hasSharedUrl: Boolean,
+): PolledCandidateKeys {
+    val candidate = prepared.candidate
+    val cleanUrl = prepared.cleanUrl
+    val rawGuid = candidate.guid?.trim()?.takeIf { it.isNotEmpty() }
+    val detId =
+        if (hasSharedUrl && rawGuid != null) {
+            deterministicFeedGuidItemId(feed.url, rawGuid)
+        } else {
+            deterministicItemId(feed.url, cleanUrl)
+        }
+    return PolledCandidateKeys(
+        cleanUrl = cleanUrl,
+        canonicalUrlKey = prepared.canonicalUrlKey,
+        arxivId = if (hasSharedUrl) null else extractArxivIdentifier(cleanUrl),
+        matchKey = if (hasSharedUrl) null else canonicalizeUrlMatchKey(cleanUrl),
+        detId = detId,
+        guidValue = feedGuidIdentifierValue(feed.id, candidate.guid),
+        hasSharedUrl = hasSharedUrl,
+    )
+}
+
+private class SharedUrlTally {
+    val counts = HashMap<String, Int>()
+    val guidEntryCounts = HashMap<String, Int>()
+    val distinctGuids = HashMap<String, MutableSet<String>>()
+
+    fun record(urlKey: String, guid: String?) {
+        if (urlKey.isEmpty()) return
+        counts[urlKey] = (counts[urlKey] ?: 0) + 1
+        if (!guid.isNullOrEmpty()) {
+            guidEntryCounts[urlKey] = (guidEntryCounts[urlKey] ?: 0) + 1
+            distinctGuids.getOrPut(urlKey) { HashSet() }.add(guid)
+        }
+    }
+}
+
+private fun collectSharedBatchUrls(
+    feed: FeedRow,
+    existingItems: List<InboxItemRow>,
+    lookup: PolledFeedLookupIndex,
+    prepared: List<PreparedPolledCandidate>,
+): Set<String> {
+    val shared = HashSet<String>()
+    val isPodcastOrMedia =
+        feed.feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true) ||
+            prepared.any {
+                !it.candidate.audioUrl.isNullOrBlank() || !it.candidate.videoUrl.isNullOrBlank()
+            }
+    if (isPodcastOrMedia) {
+        addCanonicalIfNotBlank(shared, feed.siteUrl)
+        addCanonicalIfNotBlank(shared, feed.url)
+    }
+    val tally = SharedUrlTally()
+    val candidateGuidsByUrl = recordPreparedSharedUrlStats(feed.id, prepared, tally)
+    recordExistingSharedUrlStats(
+        existingItems,
+        lookup,
+        candidateGuidsByUrl,
+        isPodcastOrMedia,
+        tally,
+        shared,
+    )
+    collectTalliedSharedUrlKeys(tally, isPodcastOrMedia, shared)
+    return shared
+}
+
+private fun recordPreparedSharedUrlStats(
+    feedId: String,
+    prepared: List<PreparedPolledCandidate>,
+    tally: SharedUrlTally,
+): Map<String, Set<String>> {
+    val candidateGuidsByUrl = HashMap<String, MutableSet<String>>()
+    for (entry in prepared) {
+        val guidVal = feedGuidIdentifierValue(feedId, entry.candidate.guid)
+        tally.record(entry.canonicalUrlKey, guidVal)
+        if (guidVal != null && entry.canonicalUrlKey.isNotEmpty()) {
+            candidateGuidsByUrl.getOrPut(entry.canonicalUrlKey) { HashSet() }.add(guidVal)
+        }
+    }
+    return candidateGuidsByUrl
+}
+
+private fun collectTalliedSharedUrlKeys(
+    tally: SharedUrlTally,
+    isPodcastOrMedia: Boolean,
+    shared: MutableSet<String>,
+) {
+    for ((urlKey, count) in tally.counts) {
+        val guidEntries = tally.guidEntryCounts[urlKey] ?: 0
+        val distinctGuidCount = tally.distinctGuids[urlKey]?.size ?: 0
+        val allSameGuid = guidEntries == count && distinctGuidCount == 1
+        val sharedAcrossMedia = isPodcastOrMedia && count > 1 && !allSameGuid
+        if (distinctGuidCount > 1 || sharedAcrossMedia) {
+            shared.add(urlKey)
+        }
+    }
+}
+
+private fun recordExistingSharedUrlStats(
+    existingItems: List<InboxItemRow>,
+    lookup: PolledFeedLookupIndex,
+    candidateGuidsByUrl: Map<String, Set<String>>,
+    isPodcastOrMedia: Boolean,
+    tally: SharedUrlTally,
+    shared: MutableSet<String>,
+) {
+    val existingCounts = HashMap<String, Int>()
+    for (item in existingItems) {
+        val key = canonicalizeSyncUrl(item.url)
+        if (key.isEmpty()) continue
+        existingCounts[key] = (existingCounts[key] ?: 0) + 1
+        val itemGuids = lookup.guidsByEntryId[item.id].orEmpty()
+        val seenInBatch = candidateGuidsByUrl[key].orEmpty()
+        if (itemGuids.isNotEmpty() && itemGuids.none { it in seenInBatch }) {
+            tally.record(key, itemGuids.first())
+        }
+    }
+    if (isPodcastOrMedia) {
+        for ((urlKey, count) in existingCounts) {
+            if (count > 1) shared.add(urlKey)
+        }
+    }
+}
+
+private fun addCanonicalIfNotBlank(target: MutableSet<String>, rawUrl: String?) {
+    val trimmed = rawUrl?.trim().orEmpty()
+    if (trimmed.isNotEmpty()) target.add(canonicalizeSyncUrl(trimmed))
+}
+
 private suspend fun processSinglePolledCandidate(
     dao: RocheDao,
     feed: FeedRow,
     candidate: ParsedFeedCandidateItem,
-    cleanUrl: String,
+    keys: PolledCandidateKeys,
     nowIso: String,
     batch: PolledUpsertBatch,
 ): Boolean {
-    val canonicalUrlKey = canonicalizeSyncUrl(cleanUrl)
-    val arxivId = extractArxivIdentifier(cleanUrl)
-    val matchKey = canonicalizeUrlMatchKey(cleanUrl)
-    val detId = deterministicItemId(feed.url, cleanUrl)
-    val guidValue = feedGuidIdentifierValue(feed.id, candidate.guid)
-    val (existingItem, catalogOnly) =
-        resolveExistingPolledTarget(
-            dao,
-            batch,
-            feed.id,
-            guidValue,
-            cleanUrl,
-            canonicalUrlKey,
-            detId,
-            matchKey,
-        )
+    val (existingItem, catalogOnly) = resolveExistingPolledTarget(dao, batch, feed.id, keys)
     return when {
         existingItem != null ->
-            updateExistingPolledItem(
-                dao,
-                existingItem,
-                feed,
-                candidate,
-                canonicalUrlKey,
-                arxivId,
-                matchKey,
-                guidValue,
-                batch,
-            )
+            updateExistingPolledItem(dao, existingItem, feed, candidate, keys, batch)
         catalogOnly != null ->
-            adoptCatalogOnlyEntry(
-                dao,
-                catalogOnly,
-                feed,
-                candidate,
-                cleanUrl,
-                canonicalUrlKey,
-                arxivId,
-                matchKey,
-                guidValue,
-                nowIso,
-                batch,
-            )
-        else ->
-            insertNewPolledItem(
-                dao,
-                detId,
-                feed,
-                candidate,
-                cleanUrl,
-                canonicalUrlKey,
-                matchKey,
-                guidValue,
-                nowIso,
-                batch,
-            )
+            adoptCatalogOnlyEntry(dao, catalogOnly, feed, candidate, keys, nowIso, batch)
+        else -> insertNewPolledItem(dao, feed, candidate, keys, nowIso, batch)
     }
 }
 
@@ -293,22 +435,57 @@ private suspend fun resolveExistingPolledTarget(
     dao: RocheDao,
     batch: PolledUpsertBatch,
     feedId: String,
-    guidValue: String?,
-    cleanUrl: String,
-    canonicalUrlKey: String,
-    detId: String,
-    matchKey: String?,
+    keys: PolledCandidateKeys,
 ): Pair<InboxItemRow?, EntryEntity?> {
-    val guidTarget = guidValue?.let { resolveGuidMatchedTarget(dao, batch, it) }
+    val guidTarget = keys.guidValue?.let { resolveGuidMatchedTarget(dao, batch, it) }
     if (guidTarget != null) return guidTarget
-    val localExisting = batch.lookup.findLocal(canonicalUrlKey, detId, matchKey)
-    val dedupId = if (localExisting == null) resolveDedupEntryIdInDao(dao, cleanUrl) else null
+    if (keys.hasSharedUrl) return resolveSharedUrlDetIdTarget(dao, batch, feedId, keys)
+    val localExisting = batch.lookup.findLocal(keys.canonicalUrlKey, keys.detId, keys.matchKey)
+    val dedupId = if (localExisting == null) resolveDedupEntryIdInDao(dao, keys.cleanUrl) else null
     val existingItem = localExisting ?: dedupId?.let { dao.getItemById(it) }
     val catalogOnly = if (existingItem == null) dedupId?.let { dao.getEntryById(it) } else null
+    return guardConflictingPolledTarget(
+        dao,
+        batch,
+        feedId,
+        keys.guidValue,
+        existingItem,
+        catalogOnly,
+    )
+}
+
+private suspend fun resolveSharedUrlDetIdTarget(
+    dao: RocheDao,
+    batch: PolledUpsertBatch,
+    feedId: String,
+    keys: PolledCandidateKeys,
+): Pair<InboxItemRow?, EntryEntity?> {
+    val localById = batch.lookup.byId[keys.detId]
+    val resolvedId = if (localById == null) followMergedIdInDao(dao, keys.detId) else null
+    val existingItem = localById ?: resolvedId?.let { batch.lookup.byId[it] ?: dao.getItemById(it) }
+    val catalogOnly = if (existingItem == null) resolvedId?.let { dao.getEntryById(it) } else null
+    return guardConflictingPolledTarget(
+        dao,
+        batch,
+        feedId,
+        keys.guidValue,
+        existingItem,
+        catalogOnly,
+    )
+}
+
+private suspend fun guardConflictingPolledTarget(
+    dao: RocheDao,
+    batch: PolledUpsertBatch,
+    feedId: String,
+    incomingFeedGuid: String?,
+    existingItem: InboxItemRow?,
+    catalogOnly: EntryEntity?,
+): Pair<InboxItemRow?, EntryEntity?> {
     val candidateId = existingItem?.id ?: catalogOnly?.id
     val conflicts =
         candidateId != null &&
-            hasConflictingPolledFeedGuid(dao, batch, candidateId, feedId, guidValue)
+            hasConflictingPolledFeedGuid(dao, batch, candidateId, feedId, incomingFeedGuid)
     return if (conflicts) null to null else existingItem to catalogOnly
 }
 
@@ -321,9 +498,11 @@ private suspend fun hasConflictingPolledFeedGuid(
 ): Boolean {
     val combined = HashSet<String>()
     batch.lookup.guidsByEntryId[entryId]?.let(combined::addAll)
-    dao.getIdentifiersForEntry(entryId)
-        .filter { it.scheme.equals(SCHEME_FEED_GUID, ignoreCase = true) }
-        .forEach { combined.add(it.value) }
+    if (entryId !in batch.lookup.preloadedGuidEntryIds) {
+        dao.getIdentifiersForEntry(entryId)
+            .filter { it.scheme.equals(SCHEME_FEED_GUID, ignoreCase = true) }
+            .forEach { combined.add(it.value) }
+    }
     return hasConflictingFeedGuid(combined, feedId, incomingFeedGuid)
 }
 
@@ -345,32 +524,38 @@ private suspend fun resolveGuidMatchedTarget(
 
 private suspend fun insertNewPolledItem(
     dao: RocheDao,
-    detId: String,
     feed: FeedRow,
     candidate: ParsedFeedCandidateItem,
-    cleanUrl: String,
-    canonicalUrlKey: String,
-    matchKey: String?,
-    guidValue: String?,
+    keys: PolledCandidateKeys,
     nowIso: String,
     batch: PolledUpsertBatch,
 ): Boolean {
     if (shouldSkipPodcastCandidate(feed, candidate)) return false
     val (targetId, usedGuidFallbackId) =
-        resolveNewPolledEntryId(dao, batch, detId, feed.url, candidate.guid)
-    val dismissedOnBoard = matchKey?.let { dao.isUrlMatchKeyDismissedOnActiveBoard(it) } == true
+        resolveNewPolledEntryId(dao, batch, keys.detId, feed.url, candidate.guid)
+    if (targetId == null) return false
+    val omitUrlIdentity = keys.hasSharedUrl || usedGuidFallbackId
+    val dismissedOnBoard =
+        if (omitUrlIdentity) {
+            false
+        } else {
+            keys.matchKey?.let { dao.isUrlMatchKeyDismissedOnActiveBoard(it) } == true
+        }
     val created =
         buildNewPolledItemEntity(
             detId = targetId,
             feed = feed,
             candidate = candidate,
-            cleanUrl = cleanUrl,
+            cleanUrl = keys.cleanUrl,
             nowIso = nowIso,
             dismissedOnBoard = dismissedOnBoard,
         )
     batch.toUpsert.add(created)
-    if (guidValue != null) {
-        batch.guidIdentifiers.add(EntryIdentifierEntity(SCHEME_FEED_GUID, guidValue, created.id))
+    if (omitUrlIdentity) batch.skipUrlIdentityIds.add(created.id)
+    if (keys.guidValue != null) {
+        batch.guidIdentifiers.add(
+            EntryIdentifierEntity(SCHEME_FEED_GUID, keys.guidValue, created.id)
+        )
     }
     if (created.duration.isNullOrBlank() && extractYoutubeVideoId(created.url) != null) {
         batch.insertedVideoItems.add(created)
@@ -381,11 +566,7 @@ private suspend fun insertNewPolledItem(
     if (!dismissedOnBoard && isPlayableNewPodcastRow(feed, created)) {
         batch.insertedPodcastItems.add(created)
     }
-    if (usedGuidFallbackId) {
-        batch.lookup.putGuidOnly(guidValue, created)
-    } else {
-        batch.lookup.put(canonicalUrlKey, matchKey, guidValue, created)
-    }
+    recordBatchLookupEntry(batch, keys, created, omitUrlIdentity)
     return !dismissedOnBoard
 }
 
@@ -395,7 +576,7 @@ private suspend fun resolveNewPolledEntryId(
     detId: String,
     feedUrl: String,
     rawGuid: String?,
-): Pair<String, Boolean> {
+): Pair<String?, Boolean> {
     val detTaken = detId in batch.lookup.byId || dao.getEntryById(detId) != null
     if (!detTaken) return detId to false
     val guidId =
@@ -407,7 +588,7 @@ private suspend fun resolveNewPolledEntryId(
         if (guidId != null && guidId !in batch.lookup.byId && dao.getEntryById(guidId) == null) {
             guidId
         } else {
-            UUID.randomUUID().toString()
+            null
         }
     return resolved to true
 }
@@ -417,27 +598,64 @@ private suspend fun updateExistingPolledItem(
     existingItem: InboxItemRow,
     feed: FeedRow,
     candidate: ParsedFeedCandidateItem,
-    canonicalUrlKey: String,
-    arxivId: String?,
-    matchKey: String?,
-    guidValue: String?,
+    keys: PolledCandidateKeys,
     batch: PolledUpsertBatch,
 ): Boolean {
     val hadNoEntryState = dao.getEntryStateById(existingItem.id) == null
-    val merged = mergeExistingPolledCandidate(dao, existingItem, feed, candidate, matchKey)
-    if (merged != existingItem || hadNoEntryState) batch.toUpsert.add(merged)
-    if (guidValue != null && dao.getEntryIdByIdentifier(SCHEME_FEED_GUID, guidValue) == null) {
+    val merged = mergeExistingPolledCandidate(dao, existingItem, feed, candidate, keys.matchKey)
+    if (merged != existingItem || hadNoEntryState) {
+        batch.toUpsert.add(merged)
+        if (keys.hasSharedUrl) batch.skipUrlIdentityIds.add(merged.id)
+    }
+    if (
+        keys.guidValue != null &&
+            batch.lookup.findByGuid(keys.guidValue) == null &&
+            dao.getEntryIdByIdentifier(SCHEME_FEED_GUID, keys.guidValue) == null
+    ) {
         batch.guidIdentifiers.add(
-            EntryIdentifierEntity(SCHEME_FEED_GUID, guidValue, existingItem.id)
+            EntryIdentifierEntity(SCHEME_FEED_GUID, keys.guidValue, existingItem.id)
         )
     }
-    val needsExtraLink =
-        existingItem.feedId != feed.id || canonicalizeSyncUrl(existingItem.url) != canonicalUrlKey
-    if (needsExtraLink) {
-        batch.extraLinks.add(PolledFeedExtraLink(existingItem.id, canonicalUrlKey, arxivId))
-    }
-    batch.lookup.put(canonicalUrlKey, matchKey, guidValue, merged)
+    recordExistingPolledExtraLink(existingItem, feed, keys, batch)
+    recordBatchLookupEntry(batch, keys, merged, keys.hasSharedUrl)
     return hadNoEntryState && merged.inboxState == INBOX_STATE_UNREAD
+}
+
+private fun recordExistingPolledExtraLink(
+    existingItem: InboxItemRow,
+    feed: FeedRow,
+    keys: PolledCandidateKeys,
+    batch: PolledUpsertBatch,
+) {
+    val isGuidIdentifiedPodcast =
+        feed.feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true) && keys.guidValue != null
+    val needsFeedMembership = existingItem.feedId != feed.id
+    val needsExtraUrlIdent =
+        !keys.hasSharedUrl &&
+            !isGuidIdentifiedPodcast &&
+            canonicalizeSyncUrl(existingItem.url) != keys.canonicalUrlKey
+    if (needsFeedMembership || needsExtraUrlIdent) {
+        batch.extraLinks.add(
+            PolledFeedExtraLink(
+                entryId = existingItem.id,
+                canonicalUrlKey = if (needsExtraUrlIdent) keys.canonicalUrlKey else "",
+                arxivId = if (needsExtraUrlIdent) keys.arxivId else null,
+            )
+        )
+    }
+}
+
+private fun recordBatchLookupEntry(
+    batch: PolledUpsertBatch,
+    keys: PolledCandidateKeys,
+    row: InboxItemRow,
+    guidOnly: Boolean,
+) {
+    if (guidOnly) {
+        batch.lookup.putGuidOnly(keys.guidValue, row)
+    } else {
+        batch.lookup.put(keys.canonicalUrlKey, keys.matchKey, keys.guidValue, row)
+    }
 }
 
 private suspend fun adoptCatalogOnlyEntry(
@@ -445,11 +663,7 @@ private suspend fun adoptCatalogOnlyEntry(
     existingEntry: EntryEntity,
     feed: FeedRow,
     candidate: ParsedFeedCandidateItem,
-    cleanUrl: String,
-    canonicalUrlKey: String,
-    arxivId: String?,
-    matchKey: String?,
-    guidValue: String?,
+    keys: PolledCandidateKeys,
     nowIso: String,
     batch: PolledUpsertBatch,
 ): Boolean {
@@ -457,7 +671,8 @@ private suspend fun adoptCatalogOnlyEntry(
         dao.getConsumptionLogsForEntry(existingEntry.id).any {
             it.status.equals("consumed", ignoreCase = true)
         }
-    val dismissedOnBoard = matchKey?.let { dao.isUrlMatchKeyDismissedOnActiveBoard(it) } == true
+    val dismissedOnBoard =
+        keys.matchKey?.let { dao.isUrlMatchKeyDismissedOnActiveBoard(it) } == true
     val shouldBeDismissed = isConsumed || dismissedOnBoard
     val isStarred = dao.hasCollectionMembership(STARRED_COLLECTION_ID, existingEntry.id) > 0
     val adopted =
@@ -465,15 +680,16 @@ private suspend fun adoptCatalogOnlyEntry(
             existingEntry = existingEntry,
             feed = feed,
             candidate = candidate,
-            cleanUrl = cleanUrl,
+            cleanUrl = keys.cleanUrl,
             nowIso = nowIso,
             shouldBeDismissed = shouldBeDismissed,
             isStarred = isStarred,
         )
     batch.toUpsert.add(adopted)
-    if (guidValue != null) {
+    if (keys.hasSharedUrl) batch.skipUrlIdentityIds.add(adopted.id)
+    if (keys.guidValue != null) {
         batch.guidIdentifiers.add(
-            EntryIdentifierEntity(SCHEME_FEED_GUID, guidValue, existingEntry.id)
+            EntryIdentifierEntity(SCHEME_FEED_GUID, keys.guidValue, existingEntry.id)
         )
     }
     if (adopted.duration.isNullOrBlank() && extractYoutubeVideoId(adopted.url) != null) {
@@ -482,8 +698,17 @@ private suspend fun adoptCatalogOnlyEntry(
     if (!shouldBeDismissed && adopted.contentType.equals("article", ignoreCase = true)) {
         batch.insertedArticleItems.add(adopted)
     }
-    batch.extraLinks.add(PolledFeedExtraLink(existingEntry.id, canonicalUrlKey, arxivId))
-    batch.lookup.put(canonicalUrlKey, matchKey, guidValue, adopted)
+    val isGuidIdentifiedPodcast =
+        feed.feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true) && keys.guidValue != null
+    val includeExtraUrl = !keys.hasSharedUrl && !isGuidIdentifiedPodcast
+    batch.extraLinks.add(
+        PolledFeedExtraLink(
+            entryId = existingEntry.id,
+            canonicalUrlKey = if (includeExtraUrl) keys.canonicalUrlKey else "",
+            arxivId = if (includeExtraUrl) keys.arxivId else null,
+        )
+    )
+    recordBatchLookupEntry(batch, keys, adopted, keys.hasSharedUrl)
     return !shouldBeDismissed
 }
 
@@ -546,7 +771,9 @@ internal suspend fun persistBackfilledGuidIdents(
         for (entryId in backfilledOnlyIds) {
             val existing = dao.getEntryById(entryId) ?: continue
             val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-            dao.upsertEntry(existing.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
+            dao.upsertEntryPreservingMatchKey(
+                existing.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
+            )
         }
     }
 }

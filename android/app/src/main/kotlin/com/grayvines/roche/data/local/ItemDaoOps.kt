@@ -6,6 +6,7 @@ import com.grayvines.roche.core.ENTRY_KIND_PAPER
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
 import com.grayvines.roche.core.ENTRY_KIND_VIDEO
 import com.grayvines.roche.core.HlcTimestamp
+import com.grayvines.roche.core.SCHEME_FEED_GUID
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
@@ -42,6 +43,14 @@ internal const val FEED_TYPE_PODCAST = "podcast"
 private const val INBOX_STATE_DISMISSED = "dismissed"
 private const val INBOX_STATE_UNREAD = "unread"
 private const val INBOX_STATE_NONE = "none"
+private const val IDENT_SCHEME_URL = "url"
+private const val IDENT_SCHEME_ARXIV = "arxiv"
+
+private class InboxBatchWriteCache {
+    val feedSources = HashMap<String, FeedSourceEntity?>()
+    val knownFeedEntryIds = HashMap<String, Boolean>()
+    var starredSpecEnsured = false
+}
 
 internal fun truncateInboxItemForStorage(item: InboxItemRow): InboxItemRow {
     val boundedSummary = item.summary?.take(MAX_SQLITE_SUMMARY_CHARS)
@@ -117,16 +126,20 @@ internal suspend fun RocheDao.upsertItems(
     items: List<InboxItemRow>,
     markDirty: Boolean = false,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+    skipUrlIdentityIds: Set<String> = emptySet(),
 ) {
     if (items.isEmpty()) return
     val deduped = items.associateBy { it.id }.values.map(::truncateInboxItemForStorage)
     executeInTransaction {
+        val batchCache = InboxBatchWriteCache()
         for (item in deduped) {
             writeSingleInboxItemInTx(
                 item,
                 markDirty = markDirty,
                 hlcOverride = null,
                 nodeId = nodeId,
+                skipUrlIdentity = item.id in skipUrlIdentityIds,
+                batchCache = batchCache,
             )
         }
     }
@@ -137,6 +150,8 @@ private suspend fun RocheDao.writeSingleInboxItemInTx(
     markDirty: Boolean,
     hlcOverride: String?,
     nodeId: String,
+    skipUrlIdentity: Boolean = false,
+    batchCache: InboxBatchWriteCache? = null,
 ) {
     val existingEntry = getEntryById(bounded.id)
     val existingState = getEntryStateById(bounded.id)
@@ -150,10 +165,10 @@ private suspend fun RocheDao.writeSingleInboxItemInTx(
             hlcOverride,
             nodeId,
         )
-    val feedSource = bounded.feedId?.let { getFeedSourceById(it) }
+    val feedSource = resolveCachedFeedSource(bounded.feedId, batchCache)
     val hasKnownFeed = feedSource != null
     val isPodcastFeed = feedSource?.sourceType.equals(FEED_TYPE_PODCAST, ignoreCase = true) == true
-    upsertEntry(
+    val entryToWrite =
         buildUpsertInboxEntry(
             bounded = bounded,
             existingEntry = existingEntry,
@@ -162,7 +177,16 @@ private suspend fun RocheDao.writeSingleInboxItemInTx(
             markDirty = markDirty,
             isPodcastFeed = isPodcastFeed,
         )
-    )
+    val preserveOmittedUrlIdentity =
+        skipUrlIdentity ||
+            existingEntry != null &&
+                existingEntry.urlMatchKey == null &&
+                !existingEntry.url.isNullOrBlank() &&
+                hasOmittedUrlIdentityIdentifiers(bounded.id)
+    upsertEntryForInboxItemInTx(entryToWrite, skipUrlIdentity = preserveOmittedUrlIdentity)
+    if (!preserveOmittedUrlIdentity && existingEntry != null && isPodcastFeed) {
+        deleteSupersededPodcastUrlIdentInTx(bounded.id, existingEntry.url, entryToWrite.url)
+    }
     upsertEntryContent(
         EntryContentEntity(
             entryId = bounded.id,
@@ -176,26 +200,95 @@ private suspend fun RocheDao.writeSingleInboxItemInTx(
             fallbackFeedTitle = if (hasKnownFeed) null else bounded.feedTitle,
         )
     )
+    upsertEntryState(
+        buildUpsertInboxEntryState(bounded, existingState, effectiveTs, hlc, markDirty)
+    )
+    syncInboxItemLinksInTx(
+        bounded = bounded,
+        effectiveTs = effectiveTs,
+        hlc = hlc,
+        markDirty = markDirty,
+        skipUrlIdentity = preserveOmittedUrlIdentity,
+        batchCache = batchCache,
+    )
+}
+
+private suspend fun RocheDao.resolveCachedFeedSource(
+    feedId: String?,
+    batchCache: InboxBatchWriteCache?,
+): FeedSourceEntity? {
+    if (feedId == null) return null
+    if (batchCache == null) return getFeedSourceById(feedId)
+    return if (feedId in batchCache.feedSources) {
+        batchCache.feedSources[feedId]
+    } else {
+        getFeedSourceById(feedId).also { batchCache.feedSources[feedId] = it }
+    }
+}
+
+private suspend fun RocheDao.hasKnownFeedEntry(
+    feedId: String,
+    batchCache: InboxBatchWriteCache?,
+): Boolean =
+    if (batchCache == null) {
+        getEntryById(feedId) != null
+    } else {
+        batchCache.knownFeedEntryIds.getOrPut(feedId) { getEntryById(feedId) != null }
+    }
+
+internal suspend fun RocheDao.hasOmittedUrlIdentityIdentifiers(entryId: String): Boolean {
+    val idents = getIdentifiersForEntry(entryId)
+    return idents.any { it.scheme == SCHEME_FEED_GUID } &&
+        idents.none { it.scheme == IDENT_SCHEME_URL }
+}
+
+private suspend fun RocheDao.deleteSupersededPodcastUrlIdentInTx(
+    entryId: String,
+    oldUrl: String?,
+    newUrl: String?,
+) {
+    val oldCanon = oldUrl?.let(::canonicalizeSyncUrl).orEmpty()
+    val newCanon = newUrl?.let(::canonicalizeSyncUrl).orEmpty()
+    if (oldCanon.isNotEmpty() && oldCanon != newCanon) {
+        deleteEntryIdentifier(entryId, IDENT_SCHEME_URL, oldCanon)
+    }
+}
+
+private suspend fun RocheDao.upsertEntryForInboxItemInTx(
+    entry: EntryEntity,
+    skipUrlIdentity: Boolean,
+) {
+    if (skipUrlIdentity) {
+        upsertEntryPreservingMatchKey(entry.copy(urlMatchKey = null))
+    } else {
+        upsertEntry(entry)
+    }
+}
+
+private fun buildUpsertInboxEntryState(
+    bounded: InboxItemRow,
+    existingState: EntryStateEntity?,
+    effectiveTs: String,
+    hlc: String,
+    markDirty: Boolean,
+): EntryStateEntity {
     val inboxState =
         when {
             bounded.inboxState.equals(INBOX_STATE_NONE, ignoreCase = true) -> INBOX_STATE_NONE
             bounded.status.equals("archived", ignoreCase = true) -> INBOX_STATE_DISMISSED
             else -> INBOX_STATE_UNREAD
         }
-    upsertEntryState(
-        EntryStateEntity(
-            entryId = bounded.id,
-            inboxState = inboxState,
-            readAt = bounded.readAt,
-            progress = bounded.readProgress,
-            interactionUpdatedAt = bounded.interactionUpdatedAt,
-            updatedAt = effectiveTs,
-            isCachedOffline = bounded.isCachedOffline,
-            hlc = hlc,
-            isLocalDirty = markDirty || existingState?.isLocalDirty == true,
-        )
+    return EntryStateEntity(
+        entryId = bounded.id,
+        inboxState = inboxState,
+        readAt = bounded.readAt,
+        progress = bounded.readProgress,
+        interactionUpdatedAt = bounded.interactionUpdatedAt,
+        updatedAt = effectiveTs,
+        isCachedOffline = bounded.isCachedOffline,
+        hlc = hlc,
+        isLocalDirty = markDirty || existingState?.isLocalDirty == true,
     )
-    syncInboxItemLinksInTx(bounded, effectiveTs, hlc, markDirty)
 }
 
 private suspend fun RocheDao.resolveInboxItemEffectiveHlc(
@@ -291,18 +384,26 @@ private suspend fun RocheDao.syncInboxItemLinksInTx(
     effectiveTs: String,
     hlc: String,
     markDirty: Boolean,
+    skipUrlIdentity: Boolean = false,
+    batchCache: InboxBatchWriteCache? = null,
 ) {
-    val canonUrl = canonicalizeSyncUrl(bounded.url)
-    if (canonUrl.isNotEmpty()) {
-        insertEntryIdentifierIgnore(EntryIdentifierEntity("url", canonUrl, bounded.id))
-    }
-    extractArxivIdentifier(bounded.url)?.let { arxiv ->
-        insertEntryIdentifierIgnore(EntryIdentifierEntity("arxiv", arxiv, bounded.id))
+    if (!skipUrlIdentity) {
+        val canonUrl = canonicalizeSyncUrl(bounded.url)
+        if (canonUrl.isNotEmpty()) {
+            insertEntryIdentifierIgnore(
+                EntryIdentifierEntity(IDENT_SCHEME_URL, canonUrl, bounded.id)
+            )
+        }
+        extractArxivIdentifier(bounded.url)?.let { arxiv ->
+            insertEntryIdentifierIgnore(
+                EntryIdentifierEntity(IDENT_SCHEME_ARXIV, arxiv, bounded.id)
+            )
+        }
     }
     val feedId = bounded.feedId?.trim()?.takeIf { it.isNotEmpty() }
     if (
         feedId != null &&
-            getEntryById(feedId) != null &&
+            hasKnownFeedEntry(feedId, batchCache) &&
             hasCollectionMembership(feedId, bounded.id) == 0
     ) {
         upsertCollectionEntry(
@@ -316,7 +417,10 @@ private suspend fun RocheDao.syncInboxItemLinksInTx(
             )
         )
     }
-    ensureStarredSpecExists()
+    if (batchCache == null || !batchCache.starredSpecEnsured) {
+        ensureStarredSpecExists()
+        batchCache?.starredSpecEnsured = true
+    }
     if (bounded.isFavorite) {
         if (hasCollectionMembership(STARRED_COLLECTION_ID, bounded.id) == 0) {
             upsertCollectionEntry(

@@ -486,6 +486,7 @@ async fn test_youtube_backfill_preserves_atom_state_skips_known_pages_and_handle
                     duration: None,
                     podcast_meta: None,
                     content_type: crate::domain::ContentType::Video,
+                    has_shared_url: false,
                 }],
             },
         )
@@ -830,6 +831,7 @@ async fn test_youtube_backfill_linked_skip_known_pages_channel_title_retention_a
                     duration: None,
                     podcast_meta: None,
                     content_type: crate::domain::ContentType::Video,
+                    has_shared_url: false,
                 }],
             },
         )

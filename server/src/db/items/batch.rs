@@ -7,7 +7,7 @@ use crate::{
     db::{
         DbResult as Result,
         entries_core::IS_UNREAD_INBOX_ENTRY_SQL,
-        query_util::{exec_chunked_by_ids, fetch_chunked_scalar_with_builder, push_bound_id_list},
+        query_util::{fetch_chunked_scalar_with_builder, push_bound_id_list},
     },
     domain::ArchiveBatchScope,
 };
@@ -117,15 +117,6 @@ impl ItemRepo<'_> {
                 qb
             })
             .await?;
-
-        exec_chunked_by_ids(tx.conn(), &archived_ids, |chunk| {
-            let mut qb = QueryBuilder::new("UPDATE entries SET updated_at = ");
-            qb.push_bind(now).push(" WHERE id IN (");
-            push_bound_id_list(&mut qb, chunk);
-            qb.push(")");
-            qb
-        })
-        .await?;
 
         let queued_archived_ids: Vec<String> =
             fetch_chunked_scalar_with_builder(tx.conn(), &archived_ids, |chunk| {

@@ -703,7 +703,9 @@ async fn test_antennapod_tombstone_clearing_sync_seq_backfill_dismissed_queue_an
         .unwrap();
 
     // Strip content_html and entry_media on backfill_id so AntennaPod import backfills them + feed_guid
-    sqlx::query("UPDATE entry_content SET content_html = NULL WHERE entry_id = ?")
+    sqlx::query(
+        "UPDATE entry_content SET content_html = NULL, content_html_zstd = NULL, content_html_bytes = 0 WHERE entry_id = ?",
+    )
         .bind(&backfill_id)
         .execute(db.pool())
         .await

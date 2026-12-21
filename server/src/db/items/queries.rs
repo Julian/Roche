@@ -80,7 +80,7 @@ impl ItemRepo<'_> {
         let suffix = if require_source_or_content {
             format!(
                 ") AND i.merged_into_id IS NULL AND {IS_LIVE_ITEM_SQL} \
-                 AND (i.url IS NOT NULL OR NULLIF(TRIM(ec.content_html), '') IS NOT NULL \
+                 AND (i.url IS NOT NULL OR ec.content_html_zstd IS NOT NULL OR NULLIF(TRIM(ec.content_html), '') IS NOT NULL \
                  OR EXISTS (SELECT 1 FROM entry_media em WHERE em.entry_id = i.id AND em.local_path IS NOT NULL))"
             )
         } else {
@@ -191,7 +191,7 @@ impl ItemRepo<'_> {
         }
         if let Some(fts_match) = &fts_query {
             qb.push(
-                " LEFT JOIN (SELECT rowid AS fts_rowid, bm25(entries_fts, 0.0, 10.0, 5.0, 2.0, 1.0) AS fts_rank FROM entries_fts WHERE entries_fts MATCH ",
+                " LEFT JOIN (SELECT rowid AS fts_rowid, bm25(entries_fts, 10.0, 5.0, 2.0, 1.0) AS fts_rank FROM entries_fts WHERE entries_fts MATCH ",
             )
             .push_bind(fts_match.clone())
             .push(") fts ON fts.fts_rowid = i.rowid");
@@ -402,9 +402,10 @@ impl ItemRepo<'_> {
         limit: usize,
     ) -> Result<Vec<(String, url::Url, Option<String>)>> {
         let cap = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-            "SELECT e.id, e.url, ec.content_html
-             FROM collection_entries ce
+        let rows: Vec<(String, String, crate::db::content_codec::DecodedContentHtml)> =
+            sqlx::query_as(
+                "SELECT e.id, e.url, COALESCE(ec.content_html_zstd, ec.content_html)
+                 FROM collection_entries ce
              JOIN entries e ON e.id = ce.entry_id
              JOIN entry_state es ON es.entry_id = e.id
              LEFT JOIN entry_content ec ON ec.entry_id = e.id
@@ -430,16 +431,16 @@ impl ItemRepo<'_> {
                  strftime('%Y-%m-%dT%H:%M:%fZ', e.created_at)
              ) DESC, e.id DESC
              LIMIT ?",
-        )
-        .bind(feed_id)
-        .bind(cap)
-        .fetch_all(self.pool)
-        .await?;
+            )
+            .bind(feed_id)
+            .bind(cap)
+            .fetch_all(self.pool)
+            .await?;
 
         let mut out = Vec::with_capacity(rows.len());
         for (id, raw_url, content_html) in rows {
             if let Ok(parsed) = url::Url::parse(&raw_url) {
-                out.push((id, parsed, content_html));
+                out.push((id, parsed, content_html.0));
             }
         }
         Ok(out)

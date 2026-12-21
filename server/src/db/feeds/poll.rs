@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use roche_core::UtcDateTime;
 use roche_core::{
     hrw::{MAX_CONSECUTIVE_FAILURES, SERVER_PEER_ID},
@@ -56,6 +58,7 @@ struct ExistingPollItemSnapshot {
     kind: EntryKind,
     content_type: Option<ContentType>,
     content_trimmed_bytes: Option<i64>,
+    omits_url_identity: bool,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -135,6 +138,7 @@ impl FeedPollMetaDiff {
 struct PollFeedContext<'a> {
     feed_id: &'a str,
     feed_url: Option<String>,
+    site_url: Option<String>,
     parent_feed_type: Option<FeedType>,
     is_first_poll: bool,
     new_episodes_action: NewEpisodesAction,
@@ -149,28 +153,83 @@ struct PollItemKeys {
     feed_guid_val: Option<String>,
     clean_duration: Option<i64>,
     enclosure_file_size: Option<i64>,
+    has_shared_url: bool,
 }
 
 impl PollItemKeys {
-    fn from_candidate(feed_id: &str, feed_url: Option<&str>, item: &PollItemCandidate) -> Self {
+    fn from_candidate(
+        feed_id: &str,
+        feed_url: Option<&str>,
+        item: &PollItemCandidate,
+        shared_batch_urls: &HashSet<String>,
+    ) -> Self {
         let item_url_str = item.url.as_str();
+        let canon_url = canonicalize_sync_url(item_url_str);
+        let has_shared_url = item.has_shared_url || shared_batch_urls.contains(&canon_url);
+        let feed_guid_val =
+            item.guid.as_deref().and_then(|g| feed_guid_identifier_value(feed_id, g));
+        let det_id = if has_shared_url
+            && let (Some(fu), Some(raw_guid)) = (feed_url, item.guid.as_deref())
+        {
+            deterministic_feed_guid_item_id(fu, raw_guid)
+        } else {
+            deterministic_item_id(feed_url, item_url_str)
+        };
         Self {
-            det_id: deterministic_item_id(feed_url, item_url_str),
-            canon_url: canonicalize_sync_url(item_url_str),
-            url_match_key: roche_core::identity::canonicalize_url_match_key(item_url_str),
-            arxiv_id: extract_arxiv_id(item_url_str),
-            feed_guid_val: item
-                .guid
-                .as_deref()
-                .and_then(|g| feed_guid_identifier_value(feed_id, g)),
+            det_id,
+            canon_url,
+            url_match_key: (!has_shared_url)
+                .then(|| roche_core::identity::canonicalize_url_match_key(item_url_str))
+                .flatten(),
+            arxiv_id: (!has_shared_url).then(|| extract_arxiv_id(item_url_str)).flatten(),
+            feed_guid_val,
             clean_duration: item.duration.filter(|&d| d > 0),
             enclosure_file_size: item
                 .podcast_meta
                 .as_ref()
                 .and_then(|m| m.enclosure_file_size)
                 .filter(|&s| s > 0),
+            has_shared_url,
         }
     }
+}
+
+fn collect_shared_poll_batch_urls(ctx: &PollFeedContext<'_>, batch: &PollBatch) -> HashSet<String> {
+    let mut shared = HashSet::new();
+    let is_podcast_or_media = ctx.parent_feed_type == Some(FeedType::Podcast)
+        || batch.items.iter().any(|i| i.audio_url.is_some() || i.video_url.is_some());
+    if is_podcast_or_media {
+        if let Some(ref su) = ctx.site_url {
+            shared.insert(canonicalize_sync_url(su));
+        }
+        if let Some(ref su) = batch.site_url {
+            shared.insert(canonicalize_sync_url(su));
+        }
+        if let Some(ref fu) = ctx.feed_url {
+            shared.insert(canonicalize_sync_url(fu));
+        }
+    }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut guid_counts: HashMap<String, usize> = HashMap::new();
+    let mut distinct_guids: HashMap<String, HashSet<&str>> = HashMap::new();
+    for item in &batch.items {
+        let key = canonicalize_sync_url(item.url.as_str());
+        *counts.entry(key.clone()).or_insert(0) += 1;
+        if let Some(guid) = item.guid.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+            *guid_counts.entry(key.clone()).or_insert(0) += 1;
+            distinct_guids.entry(key).or_default().insert(guid);
+        }
+    }
+    for (url_key, count) in counts {
+        let guid_entry_count = guid_counts.get(&url_key).copied().unwrap_or(0);
+        let distinct_guid_len = distinct_guids.get(&url_key).map_or(0, HashSet::len);
+        let has_distinct_guids = distinct_guid_len > 1;
+        let all_same_guid = guid_entry_count == count && distinct_guid_len == 1;
+        if has_distinct_guids || (is_podcast_or_media && count > 1 && !all_same_guid) {
+            shared.insert(url_key);
+        }
+    }
+    shared
 }
 
 impl FeedRepo<'_> {
@@ -235,9 +294,26 @@ impl FeedRepo<'_> {
             Self::has_any_item_tombstones_in_tx(tx.conn()).await?
         };
 
+        let shared_batch_urls = collect_shared_poll_batch_urls(&ctx, batch);
         let mut inserted = Vec::new();
         for item in &batch.items {
-            if has_item_tombstones
+            let keys = PollItemKeys::from_candidate(
+                feed_id,
+                ctx.feed_url.as_deref(),
+                item,
+                &shared_batch_urls,
+            );
+            if keys.has_shared_url {
+                let entry_tombstoned: Option<i64> = sqlx::query_scalar(
+                    "SELECT 1 FROM sync_tombstones WHERE entity_type = 'entry' AND natural_key = ? LIMIT 1",
+                )
+                .bind(&keys.det_id)
+                .fetch_optional(tx.conn())
+                .await?;
+                if entry_tombstoned.is_some() {
+                    continue;
+                }
+            } else if has_item_tombstones
                 && Self::is_poll_item_tombstoned_in_tx(
                     tx.conn(),
                     ctx.feed_url.as_deref(),
@@ -247,8 +323,6 @@ impl FeedRepo<'_> {
             {
                 continue;
             }
-
-            let keys = PollItemKeys::from_candidate(feed_id, ctx.feed_url.as_deref(), item);
             if let Some(existing_id) =
                 Self::resolve_poll_item_entry_id_in_tx(tx.conn(), feed_id, &keys).await?
             {
@@ -374,6 +448,10 @@ impl FeedRepo<'_> {
         }
 
         let feed_url = existing_meta.as_ref().map(|r| r.feed_url.clone());
+        let site_url = existing_meta
+            .as_ref()
+            .and_then(|r| r.site_url.clone())
+            .or_else(|| new_site_url.clone());
         let parent_feed_type = existing_meta.as_ref().map(|r| r.source_type);
         let is_first_poll = existing_meta.as_ref().is_none_or(|m| m.last_polled_at.is_none());
         let new_episodes_action =
@@ -388,6 +466,7 @@ impl FeedRepo<'_> {
         Ok(PollFeedContext {
             feed_id,
             feed_url,
+            site_url,
             parent_feed_type,
             is_first_poll,
             new_episodes_action,
@@ -433,6 +512,22 @@ impl FeedRepo<'_> {
             && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, &raw_id).await?
         {
             return Ok(Some(canon));
+        }
+        if keys.has_shared_url {
+            // Never collapse shared-URL episodes via `scheme='url'` or `url_match_key`.
+            if let Some(canon) =
+                CatalogRepo::follow_merged_id_in_tx(&mut *conn, &keys.det_id).await?
+                && !entries_core::entry_has_conflicting_feed_guid_in_tx(
+                    &mut *conn,
+                    &canon,
+                    feed_id,
+                    keys.feed_guid_val.as_deref(),
+                )
+                .await?
+            {
+                return Ok(Some(canon));
+            }
+            return Ok(None);
         }
         let Some(cand) = resolve_dedup_entry_id(
             &mut *conn,
@@ -495,14 +590,17 @@ impl FeedRepo<'_> {
         conn: &mut SqliteConnection,
         entry_id: &str,
         keys: &PollItemKeys,
+        omit_url_identity: bool,
     ) -> std::result::Result<(), sqlx::Error> {
-        entries_core::upsert_url_and_arxiv_identifiers_in_tx(
-            &mut *conn,
-            entry_id,
-            &keys.canon_url,
-            keys.arxiv_id.as_deref(),
-        )
-        .await?;
+        if !omit_url_identity {
+            entries_core::upsert_url_and_arxiv_identifiers_in_tx(
+                &mut *conn,
+                entry_id,
+                &keys.canon_url,
+                keys.arxiv_id.as_deref(),
+            )
+            .await?;
+        }
         if let Some(ref fg) = keys.feed_guid_val {
             entries_core::upsert_entry_identifier_in_tx(&mut *conn, entry_id, SCHEME_FEED_GUID, fg)
                 .await?;
@@ -567,7 +665,21 @@ impl FeedRepo<'_> {
                     (e.creators_json != '[]') AS has_creators,
                     e.kind AS kind,
                     ec.content_type AS content_type,
-                    length(CAST(trim(ec.content_html, ' ' || char(9, 10, 11, 12, 13, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) AS BLOB)) AS content_trimmed_bytes
+                    CASE
+                        WHEN ec.content_html_zstd IS NOT NULL THEN ec.content_html_bytes
+                        ELSE length(CAST(trim(ec.content_html, ' ' || char(9, 10, 11, 12, 13, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) AS BLOB))
+                    END AS content_trimmed_bytes,
+                    (
+                        e.url_match_key IS NULL
+                        AND EXISTS (
+                            SELECT 1 FROM entry_identifiers ei
+                            WHERE ei.entry_id = e.id AND ei.scheme = 'feed_guid'
+                        )
+                        AND NOT EXISTS (
+                            SELECT 1 FROM entry_identifiers ei
+                            WHERE ei.entry_id = e.id AND ei.scheme = 'url'
+                        )
+                    ) AS omits_url_identity
              FROM entries e
              LEFT JOIN entry_state es ON es.entry_id = e.id
              LEFT JOIN entry_content ec ON ec.entry_id = e.id
@@ -584,6 +696,7 @@ impl FeedRepo<'_> {
 
         let existing_state = snapshot.as_ref().and_then(|s| s.inbox_state);
         let is_consumed = snapshot.as_ref().is_some_and(|s| s.is_consumed);
+        let existing_omits_url = snapshot.as_ref().is_some_and(|s| s.omits_url_identity);
         match existing_state {
             None => {
                 Self::adopt_stateless_existing_poll_item_in_tx(
@@ -593,6 +706,7 @@ impl FeedRepo<'_> {
                     item,
                     keys,
                     is_consumed,
+                    existing_omits_url,
                     now,
                 )
                 .await
@@ -626,6 +740,7 @@ impl FeedRepo<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn adopt_stateless_existing_poll_item_in_tx(
         tx: &mut WriteTx<'_>,
         ctx: &PollFeedContext<'_>,
@@ -633,8 +748,12 @@ impl FeedRepo<'_> {
         item: &PollItemCandidate,
         keys: &PollItemKeys,
         is_consumed: bool,
+        existing_omits_url: bool,
         now: UtcDateTime,
     ) -> std::result::Result<bool, sqlx::Error> {
+        let omit_url_identity = keys.has_shared_url || existing_omits_url;
+        let effective_match_key =
+            (!omit_url_identity).then_some(keys.url_match_key.as_deref()).flatten();
         let item_url_str = item.url.as_str();
         let item_thumb = item.thumbnail_url.as_deref();
         let item_content_html = item.content_html.as_deref();
@@ -663,7 +782,7 @@ impl FeedRepo<'_> {
                AND json_extract(metadata_json, '$.edited_hlc') IS NULL",
         )
         .bind(item_url_str)
-        .bind(keys.url_match_key.as_deref())
+        .bind(effective_match_key)
         .bind(item.published_at)
         .bind(item_release_year)
         .bind(clean_summary)
@@ -678,27 +797,24 @@ impl FeedRepo<'_> {
         .execute(tx.conn())
         .await?;
 
-        sqlx::query!(
-            "INSERT INTO entry_content (entry_id, content_html, content_type)
-                         VALUES (?, ?, ?)
-                         ON CONFLICT(entry_id) DO UPDATE SET
-                             content_html = COALESCE(entry_content.content_html, excluded.content_html),
-                             content_type = excluded.content_type",
+        crate::db::content_codec::upsert_encoded_entry_content_if_empty_in_tx(
+            tx.conn(),
             existing_id,
             item_content_html,
-            item.content_type as _,
+            item.content_type,
+            true,
         )
-        .execute(tx.conn())
         .await?;
 
         let initial_inbox = Self::resolve_poll_initial_inbox_state_in_tx(
             tx.conn(),
             is_consumed,
-            keys.url_match_key.as_deref(),
+            effective_match_key,
         )
         .await?;
         entries_core::ensure_entry_state_in_tx(tx, existing_id, initial_inbox, now).await?;
-        Self::upsert_poll_item_identifiers_in_tx(tx.conn(), existing_id, keys).await?;
+        Self::upsert_poll_item_identifiers_in_tx(tx.conn(), existing_id, keys, omit_url_identity)
+            .await?;
         Self::upsert_poll_item_enclosures_in_tx(tx.conn(), existing_id, item, keys, now).await?;
         Self::backfill_existing_poll_item_in_tx(
             tx,
@@ -727,10 +843,12 @@ impl FeedRepo<'_> {
         // saved) now arrived in a subscribed feed: link it into Feed Inbox while preserving
         // finished/dismissed status and progress.
         let is_consumed = snapshot.is_some_and(|s| s.is_consumed);
+        let omit_url_identity =
+            keys.has_shared_url || snapshot.is_some_and(|s| s.omits_url_identity);
         let next_inbox = Self::resolve_poll_initial_inbox_state_in_tx(
             tx.conn(),
             is_consumed,
-            keys.url_match_key.as_deref(),
+            (!omit_url_identity).then_some(keys.url_match_key.as_deref()).flatten(),
         )
         .await?;
         let state_hlc = tx.next_hlc().await?;
@@ -749,8 +867,8 @@ impl FeedRepo<'_> {
         .bind(existing_id)
         .execute(tx.conn())
         .await?;
-        entries_core::touch_entry_sync_seq_in_tx(tx.conn(), existing_id, now).await?;
-        Self::upsert_poll_item_identifiers_in_tx(tx.conn(), existing_id, keys).await?;
+        Self::upsert_poll_item_identifiers_in_tx(tx.conn(), existing_id, keys, omit_url_identity)
+            .await?;
         Self::backfill_existing_poll_item_in_tx(
             tx,
             existing_id,
@@ -804,12 +922,13 @@ impl FeedRepo<'_> {
         let initial_meta_json = Self::build_initial_poll_metadata_json(item);
 
         let mut target_id = keys.det_id.clone();
-        let mut used_guid_fallback_id = false;
+        let mut used_guid_fallback_id = keys.has_shared_url;
         let mut inserted_entry = entries_core::insert_entry_row_or_ignore_in_tx(
             tx,
             &EntryInsertParams {
                 creators_json: &creators_json,
                 url: Some(item.url.as_str()),
+                skip_url_match_key: keys.has_shared_url,
                 published_at: item.published_at,
                 release_year: item.published_at.map(UtcDateTime::year),
                 summary: Some(item.summary.as_str()),
@@ -837,6 +956,7 @@ impl FeedRepo<'_> {
                 &EntryInsertParams {
                     creators_json: &creators_json,
                     url: Some(item.url.as_str()),
+                    skip_url_match_key: true,
                     published_at: item.published_at,
                     release_year: item.published_at.map(UtcDateTime::year),
                     summary: Some(item.summary.as_str()),
@@ -862,7 +982,7 @@ impl FeedRepo<'_> {
         let initial_inbox = Self::resolve_poll_initial_inbox_state_in_tx(
             tx.conn(),
             false,
-            keys.url_match_key.as_deref(),
+            (!used_guid_fallback_id).then_some(keys.url_match_key.as_deref()).flatten(),
         )
         .await?;
         entries_core::ensure_entry_state_in_tx(tx, &target_id, initial_inbox, now).await?;
@@ -877,7 +997,7 @@ impl FeedRepo<'_> {
                 .await?;
             }
         } else {
-            Self::upsert_poll_item_identifiers_in_tx(tx.conn(), &target_id, keys).await?;
+            Self::upsert_poll_item_identifiers_in_tx(tx.conn(), &target_id, keys, false).await?;
         }
         Self::link_entry_to_feed_in_tx(tx, ctx.feed_id, &target_id, now).await?;
         Self::upsert_poll_item_enclosures_in_tx(tx.conn(), &target_id, item, keys, now).await?;
@@ -1004,8 +1124,6 @@ impl FeedRepo<'_> {
                             now,
                         )
                         .await?;
-                        entries_core::touch_entry_sync_seq_in_tx(tx.conn(), &existing_id, now)
-                            .await?;
                     }
                 }
 
@@ -1133,25 +1251,38 @@ impl FeedRepo<'_> {
         old_enclosure_url: &str,
         new_enclosure_url: &str,
     ) -> std::result::Result<(), sqlx::Error> {
-        let current_url: Option<String> =
-            sqlx::query_scalar("SELECT url FROM entries WHERE id = ?")
+        let current: Option<(Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT url, url_match_key FROM entries WHERE id = ?")
                 .bind(entry_id)
                 .fetch_optional(&mut *conn)
-                .await?
-                .flatten();
-        if let Some(ref cur) = current_url
-            && canonicalize_sync_url(cur) == canonicalize_sync_url(old_enclosure_url)
+                .await?;
+        let old_canon = canonicalize_sync_url(old_enclosure_url);
+        if let Some((Some(ref cur), ref cur_match_key)) = current
+            && canonicalize_sync_url(cur) == old_canon
         {
-            let next_match_key =
-                roche_core::identity::canonicalize_url_match_key(new_enclosure_url);
+            let next_match_key = cur_match_key
+                .as_ref()
+                .and_then(|_| roche_core::identity::canonicalize_url_match_key(new_enclosure_url));
             sqlx::query("UPDATE entries SET url = ?, url_match_key = ? WHERE id = ?")
                 .bind(new_enclosure_url)
                 .bind(next_match_key.as_deref())
                 .bind(entry_id)
                 .execute(&mut *conn)
                 .await?;
-            let new_canon = canonicalize_sync_url(new_enclosure_url);
-            entries_core::upsert_entry_identifier_in_tx(conn, entry_id, "url", &new_canon).await?;
+            // Replace rather than accumulate rotated CDN enclosure `url` identifiers so
+            // DAI-rotating podcasts do not bloat `entry_identifiers` on every poll.
+            let deleted_old = sqlx::query(
+                "DELETE FROM entry_identifiers WHERE entry_id = ? AND scheme = 'url' AND value = ?",
+            )
+            .bind(entry_id)
+            .bind(&old_canon)
+            .execute(&mut *conn)
+            .await?;
+            if deleted_old.rows_affected() > 0 || next_match_key.is_some() {
+                let new_canon = canonicalize_sync_url(new_enclosure_url);
+                entries_core::upsert_entry_identifier_in_tx(conn, entry_id, "url", &new_canon)
+                    .await?;
+            }
         }
         Ok(())
     }
@@ -1363,26 +1494,20 @@ impl FeedRepo<'_> {
         incoming_html: &str,
         resolved_ct: ContentType,
     ) -> std::result::Result<bool, sqlx::Error> {
-        let existing_html: Option<String> =
-            sqlx::query_scalar("SELECT content_html FROM entry_content WHERE entry_id = ?")
-                .bind(existing_id)
-                .fetch_optional(&mut *conn)
-                .await?
-                .flatten();
+        let existing_html =
+            crate::db::content_codec::select_entry_content_html_in_tx(&mut *conn, existing_id)
+                .await?;
         let merged_html =
             roche_core::crdt::pick_richer_text(existing_html.as_deref(), Some(incoming_html));
         if merged_html == existing_html.as_deref() {
             return Ok(false);
         }
-        sqlx::query(
-            "INSERT INTO entry_content (entry_id, content_html, content_type)
-             VALUES (?, ?, ?)
-             ON CONFLICT(entry_id) DO UPDATE SET content_html = excluded.content_html",
+        crate::db::content_codec::upsert_encoded_entry_content_html_only_in_tx(
+            conn,
+            existing_id,
+            merged_html,
+            resolved_ct,
         )
-        .bind(existing_id)
-        .bind(merged_html)
-        .bind(resolved_ct)
-        .execute(conn)
         .await?;
         Ok(true)
     }
@@ -1540,9 +1665,6 @@ impl FeedRepo<'_> {
         .bind(id)
         .execute(tx.conn())
         .await?;
-        sqlx::query!("UPDATE entries SET updated_at = ? WHERE id = ?", now as _, id)
-            .execute(tx.conn())
-            .await?;
         tx.commit().await?;
         Ok(())
     }

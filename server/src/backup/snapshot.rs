@@ -298,7 +298,15 @@ async fn strip_derived_caches_from_snapshot(staging_db: &Path) -> Result<()> {
         if exists > 0 {
             let deleted = sqlx::query("DELETE FROM ep_component_cache").execute(&pool).await?;
             if deleted.rows_affected() > 0 {
-                sqlx::query("VACUUM").execute(&pool).await?;
+                // Under `auto_vacuum = INCREMENTAL (2)`, reclaim the few freed cache pages in
+                // milliseconds instead of rewriting the entire snapshot with a second `VACUUM`.
+                let auto_vacuum: i64 =
+                    sqlx::query_scalar("PRAGMA auto_vacuum").fetch_one(&pool).await?;
+                if auto_vacuum == 2 {
+                    sqlx::query("PRAGMA incremental_vacuum").execute(&pool).await?;
+                } else {
+                    sqlx::query("VACUUM").execute(&pool).await?;
+                }
             }
         }
         Ok(())

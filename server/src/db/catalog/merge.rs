@@ -319,25 +319,16 @@ impl CatalogRepo<'_> {
         .await?;
 
         // Merge reader content & state if present
-        let dup_content = sqlx::query!(
-            r#"SELECT content_html as "content_html?", content_type as "content_type!"
-               FROM entry_content WHERE entry_id = ?"#,
-            dup_resolved,
-        )
-        .fetch_optional(tx.conn())
-        .await?;
-        if let Some(dc) = dup_content {
-            let dup_html = dc.content_html.as_deref();
-            sqlx::query!(
-                "INSERT INTO entry_content (entry_id, content_html, content_type)
-                 VALUES (?, ?, ?)
-                 ON CONFLICT(entry_id) DO UPDATE SET
-                    content_html = COALESCE(entry_content.content_html, excluded.content_html)",
+        let dup_content =
+            crate::db::content_codec::select_entry_content_in_tx(tx.conn(), dup_resolved).await?;
+        if let Some((dup_html, dup_ct)) = dup_content {
+            crate::db::content_codec::upsert_encoded_entry_content_if_empty_in_tx(
+                tx.conn(),
                 canon_resolved,
-                dup_html,
-                &dc.content_type,
+                dup_html.as_deref(),
+                dup_ct,
+                false,
             )
-            .execute(tx.conn())
             .await?;
             sqlx::query!("DELETE FROM entry_content WHERE entry_id = ?", dup_resolved)
                 .execute(tx.conn())

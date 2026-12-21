@@ -46,6 +46,7 @@ import com.grayvines.roche.data.local.deleteEntryCascade
 import com.grayvines.roche.data.local.deleteFeedPreservingHistory
 import com.grayvines.roche.data.local.ensureStarredSpecExists
 import com.grayvines.roche.data.local.ensureUpNextSpecExists
+import com.grayvines.roche.data.local.hasOmittedUrlIdentityIdentifiers
 import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.data.remote.PeerSyncRequestDto
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
@@ -1071,6 +1072,7 @@ private suspend fun enforceMovedMemberTombstone(
     ctx: IncomingEntriesMergeCtx,
 ) {
     val entry = dao.getEntryById(entryId)?.takeIf { it.mergedIntoId.isNullOrBlank() } ?: return
+    if (entry.urlMatchKey == null && dao.hasOmittedUrlIdentityIdentifiers(entryId)) return
     val state = dao.getEntryStateById(entryId) ?: return
     val isLiveInbox =
         state.inboxState == INBOX_STATE_UNREAD || state.inboxState == INBOX_STATE_DISMISSED
@@ -1519,12 +1521,14 @@ private class WorkEntriesBatchState(
     val identsByEntryId: MutableMap<String, MutableList<EntryIdentifierEntity>>,
     val entryIdBySchemeValue: MutableMap<Pair<String, String>, String>,
     val prefetchedIdentOwnerIds: MutableSet<String>,
+    val sharedPodcastUrls: Set<String>,
 ) {
     val touchedEntryIds = LinkedHashSet<String>()
     val touchedContentIds = LinkedHashSet<String>()
     val touchedStateIds = LinkedHashSet<String>()
     val clearedSchemesByOwner = LinkedHashMap<String, MutableSet<String>>()
     val pendingIdentInserts = ArrayList<EntryIdentifierEntity>()
+    val skipUrlMatchKeyIds = HashSet<String>()
 }
 
 private suspend fun mergeWorkEntriesBatchInTx(
@@ -1575,6 +1579,7 @@ private suspend fun prefetchWorkEntriesBatch(
             entryIdBySchemeValue[ident.scheme to ident.value] = ident.entryId
         }
     }
+    val sharedPodcastUrls = collectSharedPodcastUrlsForWorkBatch(workEntries, ctx.txCtx)
     return WorkEntriesBatchState(
         specsById = specsById,
         originalEntriesById = originalEntriesById,
@@ -1586,7 +1591,37 @@ private suspend fun prefetchWorkEntriesBatch(
         identsByEntryId = identsByEntryId,
         entryIdBySchemeValue = entryIdBySchemeValue,
         prefetchedIdentOwnerIds = HashSet(originalEntriesById.keys),
+        sharedPodcastUrls = sharedPodcastUrls,
     )
+}
+
+private suspend fun collectSharedPodcastUrlsForWorkBatch(
+    workEntries: List<PreprocessedWorkEntry>,
+    txCtx: SyncTransactionContext,
+): Set<String> {
+    val omittedEntries = workEntries.filter {
+        omitsSharedUrlIdentityForPreprocessed(it.resolvedKind, it.normalizedIdents)
+    }
+    if (omittedEntries.isEmpty()) return emptySet()
+    val shared = HashSet<String>()
+    for (feed in txCtx.feedSources()) {
+        if (!feed.sourceType.equals("podcast", ignoreCase = true)) continue
+        txCtx.canonicalizeSyncUrlCached(feed.feedUrl).takeIf { it.isNotEmpty() }?.let(shared::add)
+        feed.siteUrl
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(txCtx::canonicalizeSyncUrlCached)
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(shared::add)
+    }
+    val batchCounts = HashMap<String, Int>()
+    for (pre in omittedEntries) {
+        val url = pre.canonUrl ?: continue
+        val next = (batchCounts[url] ?: 0) + 1
+        batchCounts[url] = next
+        if (next > 1) shared.add(url)
+    }
+    return shared
 }
 
 private fun collectWorkPrefetchKeys(
@@ -1621,7 +1656,9 @@ private fun collectWorkIdentPrefetchValues(
             valuesByScheme.getOrPut(ident.scheme) { HashSet() }.add(normalized)
         }
     }
-    pre.canonUrl?.let { valuesByScheme.getOrPut(IDENT_SCHEME_URL) { HashSet() }.add(it) }
+    if (!omitsSharedUrlIdentityForPreprocessed(pre.resolvedKind, pre.normalizedIdents)) {
+        pre.canonUrl?.let { valuesByScheme.getOrPut(IDENT_SCHEME_URL) { HashSet() }.add(it) }
+    }
     pre.arxivIdFromUrl?.let { valuesByScheme.getOrPut(SCHEME_ARXIV) { HashSet() }.add(it) }
 }
 
@@ -1658,7 +1695,7 @@ private suspend fun mergeWorkEntryInBatch(
     ctx: IncomingEntriesMergeCtx,
     batch: WorkEntriesBatchState,
 ) {
-    val itemAction = resolveEntrySuppression(pre, ctx)
+    val itemAction = resolveEntrySuppression(dao, pre, ctx, batch.sharedPodcastUrls)
     if (itemAction == ItemTombstoneAction.SUPPRESS_ENTRY) {
         pre.rawId.takeIf { it.isNotEmpty() }?.let(ctx.suppressedEntryIds::add)
     } else {
@@ -1690,6 +1727,12 @@ private suspend fun applyAcceptedWorkEntryInBatch(
     if (rawId.isNotEmpty() && rawId != targetId) {
         ctx.idRemap[rawId] = targetId
     }
+    val existingOmitsUrl =
+        existingEntry != null &&
+            shouldPreserveOmittedUrlIdentity(
+                EntryKind.fromWireValue(existingEntry.kind),
+                batch.identsByEntryId[targetId].orEmpty(),
+            )
     val outcome =
         buildMergedEntryOutcome(
             rec = pre.rec,
@@ -1699,19 +1742,25 @@ private suspend fun applyAcceptedWorkEntryInBatch(
             entryHlc = pre.entryHlc,
             existing = existingEntry,
             txCtx = ctx.txCtx,
+            existingOmitsUrlIdentity = existingOmitsUrl,
         )
     batch.workingEntriesById[targetId] = outcome.entity
     batch.touchedEntryIds.add(targetId)
+    if (outcome.omitUrlMatchKey) {
+        batch.skipUrlMatchKeyIds.add(targetId)
+    } else {
+        batch.skipUrlMatchKeyIds.remove(targetId)
+    }
     ctx.txCtx.onEntryUpserted(targetId)
     if (itemAction != ItemTombstoneAction.SUPPRESS_INBOX_ONLY) {
         applyWorkContentAndStateInBatch(ctx.txCtx, targetId, pre.rec, outcome, batch)
     }
     mergeWorkIdentifiersInBatch(
         dao = dao,
-        mergedEntry = outcome.entity,
+        outcome = outcome,
         pre = pre,
         existingEntry = existingEntry,
-        editAuthority = outcome.authority,
+        existingOmitsUrl = existingOmitsUrl,
         idRemap = ctx.idRemap,
         batch = batch,
     )
@@ -1754,25 +1803,28 @@ private fun applyWorkContentAndStateInBatch(
 
 private suspend fun mergeWorkIdentifiersInBatch(
     dao: RocheDao,
-    mergedEntry: EntryEntity,
+    outcome: MergedEntryOutcome,
     pre: PreprocessedWorkEntry,
     existingEntry: EntryEntity?,
-    editAuthority: EditMergeAuthority,
+    existingOmitsUrl: Boolean,
     idRemap: Map<String, String>,
     batch: WorkEntriesBatchState,
 ) {
+    val mergedEntry = outcome.entity
+    val editAuthority = outcome.authority
     val identOwner = resolveWorkIdentOwner(dao, mergedEntry, batch)
     val resolvedKind = EntryKind.fromWireValue(mergedEntry.kind)
-    if (editAuthority == EditMergeAuthority.INCOMING_EDIT) {
-        val existingKind = existingEntry?.let { EntryKind.fromWireValue(it.kind) } ?: resolvedKind
-        clearEditedIdentsInBatch(
-            owner = identOwner,
-            existingKind = existingKind,
-            existingUrl = existingEntry?.url,
-            mergedUrl = mergedEntry.url,
-            batch = batch,
-        )
-    }
+    val existingKind = existingEntry?.let { EntryKind.fromWireValue(it.kind) } ?: resolvedKind
+    reconcileWorkIdentRemovalsInBatch(
+        owner = identOwner,
+        outcome = outcome,
+        resolvedKind = resolvedKind,
+        existingKind = existingKind,
+        existingUrl = existingEntry?.url,
+        pre = pre,
+        idRemap = idRemap,
+        batch = batch,
+    )
     val rows =
         if (resolvedKind == pre.resolvedKind) {
             collectPreprocessedWorkIdentRows(
@@ -1792,9 +1844,90 @@ private suspend fun mergeWorkIdentifiersInBatch(
                 idRemap = idRemap,
             )
         }
+    val blockStalePodcastIdents = !outcome.contentIncomingWins && existingOmitsUrl
+    applyWorkIdentInsertsInBatch(identOwner, rows, blockStalePodcastIdents, batch)
+}
+
+private fun reconcileWorkIdentRemovalsInBatch(
+    owner: String,
+    outcome: MergedEntryOutcome,
+    resolvedKind: EntryKind,
+    existingKind: EntryKind,
+    existingUrl: String?,
+    pre: PreprocessedWorkEntry,
+    idRemap: Map<String, String>,
+    batch: WorkEntriesBatchState,
+) {
+    val ownerIdents = batch.identsByEntryId[owner]
+    if (outcome.authority == EditMergeAuthority.INCOMING_EDIT) {
+        for (scheme in EDITABLE_IDENT_SCHEMES) {
+            removeOwnerIdentsByScheme(owner, scheme, null, ownerIdents, batch)
+        }
+    }
+    val dropOldUrl =
+        (outcome.authority == EditMergeAuthority.INCOMING_EDIT || outcome.contentIncomingWins) &&
+            outcome.entity.url != existingUrl &&
+            !existingUrl.isNullOrBlank()
+    if (dropOldUrl) {
+        val oldNorm = normalizeIdentifierValue(existingKind, IDENT_SCHEME_URL, existingUrl)
+        if (oldNorm.isNotEmpty()) {
+            removeOwnerIdentsByScheme(owner, IDENT_SCHEME_URL, oldNorm, ownerIdents, batch)
+        }
+    }
+    val incomingOmitsUrl =
+        if (resolvedKind == pre.resolvedKind) {
+            omitsSharedUrlIdentityForPreprocessed(resolvedKind, pre.normalizedIdents)
+        } else {
+            omitsSharedUrlIdentityForDto(resolvedKind, pre.rec.identifiers)
+        }
+    if (outcome.contentIncomingWins && incomingOmitsUrl) {
+        pruneRepairedPodcastIdentsInBatch(owner, pre, idRemap, ownerIdents, batch)
+    }
+}
+
+private fun pruneRepairedPodcastIdentsInBatch(
+    owner: String,
+    pre: PreprocessedWorkEntry,
+    idRemap: Map<String, String>,
+    ownerIdents: MutableList<EntryIdentifierEntity>?,
+    batch: WorkEntriesBatchState,
+) {
+    val existingHadUrl = ownerIdents?.any { it.scheme == IDENT_SCHEME_URL } == true
+    if (existingHadUrl) {
+        removeOwnerIdentsByScheme(owner, IDENT_SCHEME_URL, null, ownerIdents, batch)
+    }
+    val incomingGuids = extractNormalizedIncomingFeedGuids(pre.normalizedIdents, idRemap)
+    val incomingPrefixes = incomingGuids.mapNotNull { g ->
+        g.indexOf(':').takeIf { it > 0 }?.let { g.substring(0, it + 1) }
+    }
+    val staleGuids =
+        ownerIdents
+            ?.filter { ident ->
+                ident.scheme == SCHEME_FEED_GUID &&
+                    ident.value !in incomingGuids &&
+                    (existingHadUrl || incomingPrefixes.any { ident.value.startsWith(it) })
+            }
+            ?.map { it.value }
+            .orEmpty()
+    for (stale in staleGuids) {
+        removeOwnerIdentsByScheme(owner, SCHEME_FEED_GUID, stale, ownerIdents, batch)
+    }
+}
+
+private fun applyWorkIdentInsertsInBatch(
+    owner: String,
+    rows: List<EntryIdentifierEntity>,
+    blockStalePodcastIdents: Boolean,
+    batch: WorkEntriesBatchState,
+) {
     for (row in rows.distinctBy { it.scheme to it.value }) {
         val key = row.scheme to row.value
-        if (key !in batch.entryIdBySchemeValue) {
+        val existingOwner = batch.entryIdBySchemeValue[key]
+        val skipStale =
+            blockStalePodcastIdents &&
+                (row.scheme == IDENT_SCHEME_URL ||
+                    row.scheme == SCHEME_FEED_GUID && existingOwner != owner)
+        if (!skipStale && existingOwner == null) {
             batch.entryIdBySchemeValue[key] = row.entryId
             batch.identsByEntryId.getOrPut(row.entryId) { ArrayList() }.add(row)
             batch.pendingIdentInserts.add(row)
@@ -1830,31 +1963,6 @@ private suspend fun loadDbOnlyOwnerIdents(
     return ownerId
 }
 
-private fun clearEditedIdentsInBatch(
-    owner: String,
-    existingKind: EntryKind,
-    existingUrl: String?,
-    mergedUrl: String?,
-    batch: WorkEntriesBatchState,
-) {
-    val ownerIdents = batch.identsByEntryId[owner]
-    for (scheme in EDITABLE_IDENT_SCHEMES) {
-        removeOwnerIdentsByScheme(owner, scheme, null, ownerIdents, batch)
-    }
-    if (mergedUrl != existingUrl && !existingUrl.isNullOrBlank()) {
-        val oldNorm = normalizeIdentifierValue(existingKind, IDENT_SCHEME_URL, existingUrl)
-        if (oldNorm.isNotEmpty()) {
-            removeOwnerIdentsByScheme(
-                owner = owner,
-                scheme = IDENT_SCHEME_URL,
-                onlyValue = oldNorm,
-                ownerIdents = ownerIdents,
-                batch = batch,
-            )
-        }
-    }
-}
-
 private fun removeOwnerIdentsByScheme(
     owner: String,
     scheme: String,
@@ -1887,7 +1995,7 @@ private suspend fun flushWorkEntriesBatch(
             batch.originalEntriesById,
             batch.workingEntriesById,
         )
-    flushEntriesBatch(dao, entriesToInsert, entriesToUpdate, txCtx)
+    flushEntriesBatch(dao, entriesToInsert, entriesToUpdate, txCtx, batch.skipUrlMatchKeyIds)
 
     val (contentsToInsert, contentsToUpdate) =
         partitionChangedRows(
@@ -2023,7 +2131,13 @@ private suspend fun applyMergeToExistingEntry(
                 hlc = maxHlc(entryHlc, existingDup.hlc),
                 isLocalDirty = false,
             )
-        upsertEntryDirect(dao, updated, existingDup, ctx.txCtx)
+        upsertEntryDirect(
+            dao = dao,
+            entity = updated,
+            existing = existingDup,
+            txCtx = ctx.txCtx,
+            preserveNullUrlMatchKey = existingDup.urlMatchKey == null,
+        )
         ctx.txCtx.onEntryUpserted(updated.id)
         mergeIncomingIdentifiersInDao(
             dao = dao,
@@ -2099,39 +2213,66 @@ private suspend fun insertNewRedirectStub(
 }
 
 private suspend fun resolveEntrySuppression(
+    dao: RocheDao,
     pre: PreprocessedWorkEntry,
     ctx: IncomingEntriesMergeCtx,
+    sharedPodcastUrls: Set<String>,
 ): ItemTombstoneAction =
     if (isSuppressedByTombstone(pre.rec, pre.entryHlc, ctx.txCtx)) {
         ItemTombstoneAction.SUPPRESS_ENTRY
     } else {
-        resolveItemTombstoneAction(pre, ctx)
+        resolveItemTombstoneAction(dao, pre, ctx, sharedPodcastUrls)
     }
 
 private suspend fun resolveItemTombstoneAction(
+    dao: RocheDao,
     pre: PreprocessedWorkEntry,
     ctx: IncomingEntriesMergeCtx,
+    sharedPodcastUrls: Set<String>,
 ): ItemTombstoneAction {
     val rec = pre.rec
+    val omitSharedUrl =
+        omitsSharedUrlIdentityForPreprocessed(pre.resolvedKind, pre.normalizedIdents)
+    val skipForSharedUrl = omitSharedUrl && pre.canonUrl in sharedPodcastUrls
     val isSpecialEntry = rec.feedSource != null || rec.collectionSpec != null
-    val hasInboxData = rec.state != null || rec.content != null
-    if (isSpecialEntry || !hasInboxData) return ItemTombstoneAction.ALLOW
-    val rawId = pre.rawId
-    val parentFeeds = ctx.parentFeedsByEntryId[rawId].orEmpty()
-    val inboxState = rec.state?.inboxState?.trim()?.lowercase(Locale.ROOT)
-    val hasActiveInbox = inboxState == INBOX_STATE_UNREAD || inboxState == INBOX_STATE_DISMISSED
-    val eligibleForCheck = parentFeeds.isEmpty() || hasActiveInbox || rec.content != null
+    val hasNoInboxData = rec.state == null && rec.content == null
+    if (isSpecialEntry || hasNoInboxData || skipForSharedUrl) return ItemTombstoneAction.ALLOW
+
+    val parentFeeds = ctx.parentFeedsByEntryId[pre.rawId].orEmpty()
     val matchingTombs =
-        if (eligibleForCheck) {
+        if (isEligibleForItemTombstoneCheck(rec, parentFeeds)) {
             findMatchingItemTombstones(pre, parentFeeds, ctx)
         } else {
             emptyList()
         }
-    return if (matchingTombs.isEmpty()) {
+    if (matchingTombs.isEmpty()) return ItemTombstoneAction.ALLOW
+    val action = applyItemTombstoneDecision(pre, matchingTombs, ctx)
+    return if (isSharedWithOtherLiveEntry(dao, pre, omitSharedUrl, action)) {
         ItemTombstoneAction.ALLOW
     } else {
-        applyItemTombstoneDecision(pre, matchingTombs, ctx)
+        action
     }
+}
+
+private fun isEligibleForItemTombstoneCheck(
+    rec: SyncEntryRecordDto,
+    parentFeeds: Set<String>,
+): Boolean {
+    val inboxState = rec.state?.inboxState?.trim()?.lowercase(Locale.ROOT)
+    val hasActiveInbox = inboxState == INBOX_STATE_UNREAD || inboxState == INBOX_STATE_DISMISSED
+    return parentFeeds.isEmpty() || hasActiveInbox || rec.content != null
+}
+
+private suspend fun isSharedWithOtherLiveEntry(
+    dao: RocheDao,
+    pre: PreprocessedWorkEntry,
+    omitSharedUrl: Boolean,
+    action: ItemTombstoneAction,
+): Boolean {
+    if (action == ItemTombstoneAction.ALLOW || !omitSharedUrl) return false
+    val cleanUrl = pre.cleanUrl ?: return false
+    val canonUrl = pre.canonUrl ?: return false
+    return dao.existsOtherLiveEntryWithUrl(pre.rawId, cleanUrl, canonUrl)
 }
 
 private suspend fun findMatchingItemTombstones(
@@ -2272,6 +2413,8 @@ private fun resolveTargetEntryIdInBatch(
             null
         }
     val incomingFeedGuids = extractNormalizedIncomingFeedGuids(pre.normalizedIdents, idRemap)
+    val omitSharedUrl =
+        omitsSharedUrlIdentityForPreprocessed(pre.resolvedKind, pre.normalizedIdents)
     return existingById
         ?: matchIdentOwnerInBatch(
             normalizedIdents = pre.normalizedIdents,
@@ -2280,7 +2423,11 @@ private fun resolveTargetEntryIdInBatch(
             incomingFeedGuids = incomingFeedGuids,
             batch = batch,
         )
-        ?: matchCanonUrlOwnerInBatch(pre.canonUrl, pre.resolvedKind, incomingFeedGuids, batch)
+        ?: if (omitSharedUrl) {
+            null
+        } else {
+            matchCanonUrlOwnerInBatch(pre.canonUrl, pre.resolvedKind, incomingFeedGuids, batch)
+        }
         ?: rawId.ifEmpty { checkNotNull(pre.deterministicFallbackId) }
 }
 

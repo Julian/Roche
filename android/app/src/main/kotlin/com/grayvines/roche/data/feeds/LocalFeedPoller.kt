@@ -84,6 +84,7 @@ internal data class ParsedFeedCandidateItem(
     val isShort: Boolean = false,
     val guid: String? = null,
     val podcastMetadata: PodcastEpisodeMetadataPatch? = null,
+    val hasSharedUrl: Boolean = false,
 )
 
 internal data class ParsedFeedBatch(
@@ -655,6 +656,7 @@ internal fun mapFfiFeedItem(
         isShort = item.isShort,
         guid = item.guid,
         podcastMetadata = buildPodcastMetadataPatch(item, effectiveVideoUrl),
+        hasSharedUrl = item.hasSharedUrl,
     )
 }
 

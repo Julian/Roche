@@ -135,7 +135,13 @@ interface InboxDao {
             "INNER JOIN entry_state es ON es.entryId = e.id " +
             "WHERE e.urlMatchKey IS NULL " +
             "AND e.url IS NOT NULL AND e.url != '' " +
-            "AND es.inboxState IN ('unread', 'dismissed', 'none')"
+            "AND es.inboxState IN ('unread', 'dismissed', 'none') " +
+            "AND NOT (" +
+            "EXISTS (SELECT 1 FROM entry_identifiers ei " +
+            "WHERE ei.entryId = e.id AND ei.scheme = 'feed_guid') " +
+            "AND NOT EXISTS (SELECT 1 FROM entry_identifiers ei " +
+            "WHERE ei.entryId = e.id AND ei.scheme = 'url')" +
+            ")"
     )
     suspend fun getInboxStateEntriesWithNullUrlMatchKey(): List<EntryEntity>
 

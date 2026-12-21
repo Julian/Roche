@@ -89,28 +89,18 @@ pub(super) fn parse_rss_feed_batch(
     .flatten()
     .find_map(|img| resolve_raw_thumbnail(img, feed_base_url.as_ref()));
 
-    let shared_podcast_links = is_podcast.then(|| {
-        let mut shared = HashSet::new();
-        if let Some(ref su) = site_url {
-            shared.insert(canonicalize_sync_url(su.as_str()));
-        }
-        if let Some(fu) = feed_url {
-            shared.insert(canonicalize_sync_url(fu.as_str()));
-        }
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for entry in &raw_feed.entries {
-            let entry_base = entry.xml_base.as_deref().or(feed_base_url.as_ref());
-            if let Some(pl) = select_preferred_link(&entry.links, entry_base) {
-                *counts.entry(canonicalize_sync_url(pl.as_str())).or_insert(0) += 1;
-            }
-        }
-        for (url_key, count) in counts {
-            if count > 1 {
-                shared.insert(url_key);
-            }
-        }
-        shared
+    let has_any_media_enclosure = raw_feed.entries.iter().any(|entry| {
+        let entry_base = entry.xml_base.as_deref().or(feed_base_url.as_ref());
+        let (audio, video) = extract_entry_media(entry, entry_base);
+        audio.is_some() || video.is_some()
     });
+    let shared_links = build_shared_entry_links(
+        &raw_feed.entries,
+        feed_base_url.as_ref(),
+        site_url.as_ref(),
+        feed_url,
+        is_podcast || has_any_media_enclosure,
+    );
 
     let items = raw_feed
         .entries
@@ -120,7 +110,7 @@ pub(super) fn parse_rss_feed_batch(
                 entry,
                 feed_base_url.as_ref(),
                 raw_feed.itunes_author.as_deref(),
-                shared_podcast_links.as_ref(),
+                (!shared_links.is_empty()).then_some(&shared_links),
             )
         })
         .collect();
@@ -164,7 +154,7 @@ fn build_rss_item(
         .then_some(entry.guid.as_deref())
         .flatten()
         .and_then(|g| parse_public_url(g).ok());
-    let url = select_item_link(
+    let (url, has_shared_url) = select_item_link(
         primary_link.as_ref(),
         guid_permalink,
         audio_url.as_ref(),
@@ -247,7 +237,50 @@ fn build_rss_item(
         doi: None,
         is_short,
         is_youtube_plain_description: false,
+        has_shared_url,
     }
+}
+
+fn build_shared_entry_links(
+    entries: &[RawXmlEntry],
+    feed_base_url: Option<&Url>,
+    site_url: Option<&Url>,
+    feed_url: Option<&Url>,
+    treat_channel_urls_as_shared: bool,
+) -> HashSet<String> {
+    let mut shared = HashSet::new();
+    if treat_channel_urls_as_shared {
+        if let Some(su) = site_url {
+            shared.insert(canonicalize_sync_url(su.as_str()));
+        }
+        if let Some(fu) = feed_url {
+            shared.insert(canonicalize_sync_url(fu.as_str()));
+        }
+    }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut guid_counts: HashMap<String, usize> = HashMap::new();
+    let mut distinct_guids: HashMap<String, HashSet<&str>> = HashMap::new();
+    for entry in entries {
+        let entry_base = entry.xml_base.as_deref().or(feed_base_url);
+        if let Some(pl) = select_preferred_link(&entry.links, entry_base) {
+            let key = canonicalize_sync_url(pl.as_str());
+            *counts.entry(key.clone()).or_insert(0) += 1;
+            if let Some(guid) = entry.guid.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+                *guid_counts.entry(key.clone()).or_insert(0) += 1;
+                distinct_guids.entry(key).or_default().insert(guid);
+            }
+        }
+    }
+    for (url_key, count) in counts {
+        let guid_entry_count = guid_counts.get(&url_key).copied().unwrap_or(0);
+        let distinct_guid_len = distinct_guids.get(&url_key).map_or(0, HashSet::len);
+        let has_distinct_guids = distinct_guid_len > 1;
+        let all_same_guid = guid_entry_count == count && distinct_guid_len == 1;
+        if has_distinct_guids || (treat_channel_urls_as_shared && count > 1 && !all_same_guid) {
+            shared.insert(url_key);
+        }
+    }
+    shared
 }
 
 fn format_entry_text_field(raw: Option<String>, is_plain_text: bool) -> Option<String> {
@@ -264,23 +297,28 @@ fn select_item_link(
     audio_url: Option<&Url>,
     video_url: Option<&Url>,
     shared_podcast_links: Option<&HashSet<String>>,
-) -> Option<Url> {
+) -> (Option<Url>, bool) {
     let is_shared = |u: &Url| {
         shared_podcast_links.is_some_and(|set| set.contains(&canonicalize_sync_url(u.as_str())))
     };
-    if primary_link.is_some_and(is_shared) {
+    let chosen = if primary_link.is_some_and(is_shared) {
         guid_permalink
+            .as_ref()
             .filter(|u| !is_shared(u))
+            .cloned()
             .or_else(|| audio_url.cloned())
             .or_else(|| video_url.cloned())
             .or_else(|| primary_link.cloned())
     } else {
         primary_link
             .cloned()
-            .or(guid_permalink)
+            .or_else(|| guid_permalink.as_ref().filter(|u| !is_shared(u)).cloned())
             .or_else(|| audio_url.cloned())
             .or_else(|| video_url.cloned())
-    }
+            .or(guid_permalink)
+    };
+    let has_shared = chosen.as_ref().is_some_and(is_shared);
+    (chosen, has_shared)
 }
 
 fn resolve_entry_authors(
@@ -1624,5 +1662,71 @@ mod tests {
             items[3].url.as_ref().map(Url::as_str),
             Some("https://show.example.com/all-episodes")
         );
+        assert!(!items[0].has_shared_url);
+        assert!(!items[1].has_shared_url);
+        assert!(!items[2].has_shared_url);
+        assert!(items[3].has_shared_url);
+    }
+
+    #[test]
+    fn test_shared_link_detection_handles_duplicate_same_guid_and_shared_guid_permalink() {
+        // 1. Two duplicate RSS items with identical GUID and identical link must NOT mark the link shared.
+        let dup_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0">
+          <channel>
+            <title>Dup Feed</title>
+            <link>https://dup.example.com/</link>
+            <item>
+              <title>Ep 1</title>
+              <guid isPermaLink="false">same-guid-1</guid>
+              <link>https://dup.example.com/ep/1</link>
+              <enclosure url="https://cdn.dup.example.com/ep1.mp3" length="1000" type="audio/mpeg"/>
+            </item>
+            <item>
+              <title>Ep 1 Duplicate</title>
+              <guid isPermaLink="false">same-guid-1</guid>
+              <link>https://dup.example.com/ep/1</link>
+              <enclosure url="https://cdn.dup.example.com/ep1.mp3" length="1000" type="audio/mpeg"/>
+            </item>
+          </channel>
+        </rss>"#;
+        let dup_feed_url = Url::parse("https://dup.example.com/feed.xml").unwrap();
+        let dup_items = parse_rss_feed_batch(dup_xml, Some(&dup_feed_url), true).unwrap().items;
+        assert_eq!(dup_items.len(), 2);
+        assert_eq!(
+            dup_items[0].url.as_ref().map(Url::as_str),
+            Some("https://dup.example.com/ep/1")
+        );
+        assert!(!dup_items[0].has_shared_url);
+
+        // 2. When `<link>` is absent and `<guid isPermaLink="true">` points at the shared channel
+        //    homepage, prefer the audio enclosure URL over the shared guid permalink.
+        let linkless_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0">
+          <channel>
+            <title>Shared Guid Permalink Show</title>
+            <link>https://perm.example.com/</link>
+            <item>
+              <title>Ep With Audio</title>
+              <guid isPermaLink="true">https://perm.example.com/</guid>
+              <enclosure url="https://cdn.perm.example.com/ep1.mp3" length="1000" type="audio/mpeg"/>
+            </item>
+            <item>
+              <title>Ep Without Audio</title>
+              <guid isPermaLink="true">https://perm.example.com/</guid>
+            </item>
+          </channel>
+        </rss>"#;
+        let perm_feed_url = Url::parse("https://perm.example.com/feed.xml").unwrap();
+        let perm_items =
+            parse_rss_feed_batch(linkless_xml, Some(&perm_feed_url), true).unwrap().items;
+        assert_eq!(perm_items.len(), 2);
+        assert_eq!(
+            perm_items[0].url.as_ref().map(Url::as_str),
+            Some("https://cdn.perm.example.com/ep1.mp3")
+        );
+        assert!(!perm_items[0].has_shared_url);
+        assert_eq!(perm_items[1].url.as_ref().map(Url::as_str), Some("https://perm.example.com/"));
+        assert!(perm_items[1].has_shared_url);
     }
 }

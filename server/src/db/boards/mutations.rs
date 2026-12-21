@@ -501,7 +501,6 @@ impl BoardRepo<'_> {
                     },
                 )
                 .await?;
-                entries_core::touch_entry_sync_seq_in_tx(tx.conn(), &linked.id, now).await?;
             }
         }
 
@@ -772,7 +771,7 @@ impl BoardRepo<'_> {
         let cur: ExistingPromoteEntry = sqlx::query_as(
             "SELECT e.creators_json,
                     e.metadata_json,
-                    (SELECT ec.content_html FROM entry_content ec WHERE ec.entry_id = e.id) AS existing_html
+                    (SELECT COALESCE(ec.content_html_zstd, ec.content_html) FROM entry_content ec WHERE ec.entry_id = e.id) AS existing_html
              FROM entries e
              WHERE e.id = ?",
         )
@@ -858,29 +857,14 @@ impl BoardRepo<'_> {
         content_html: Option<&str>,
         content_type: ContentType,
     ) -> std::result::Result<(), sqlx::Error> {
-        if let Some(html) = content_html {
-            sqlx::query(
-                "INSERT INTO entry_content (entry_id, content_html, content_type)
-                 VALUES (?, ?, ?)
-                 ON CONFLICT(entry_id) DO UPDATE SET
-                     content_html = COALESCE(NULLIF(TRIM(entry_content.content_html), ''), excluded.content_html)",
-            )
-            .bind(existing_id)
-            .bind(html)
-            .bind(content_type)
-            .execute(&mut *conn)
-            .await?;
-        } else {
-            sqlx::query(
-                "INSERT OR IGNORE INTO entry_content (entry_id, content_html, content_type)
-                 VALUES (?, NULL, ?)",
-            )
-            .bind(existing_id)
-            .bind(content_type)
-            .execute(&mut *conn)
-            .await?;
-        }
-        Ok(())
+        crate::db::content_codec::upsert_encoded_entry_content_if_empty_in_tx(
+            conn,
+            existing_id,
+            content_html,
+            content_type,
+            false,
+        )
+        .await
     }
 
     async fn apply_promote_action_in_tx(

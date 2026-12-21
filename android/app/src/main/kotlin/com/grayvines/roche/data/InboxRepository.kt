@@ -2,6 +2,7 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
 import com.grayvines.roche.core.LocalMutationNotifier
+import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
 import com.grayvines.roche.core.cleanSearchSnippetText
 import com.grayvines.roche.core.deterministicTagId
@@ -30,6 +31,7 @@ import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.buildSqlContainsPattern
 import com.grayvines.roche.data.local.deleteItemPreservingHistory
 import com.grayvines.roche.data.local.extractFtsTokenQueries
+import com.grayvines.roche.data.local.hasOmittedUrlIdentityIdentifiers
 import com.grayvines.roche.data.local.insertItemTag
 import com.grayvines.roche.data.local.removeItemTag
 import com.grayvines.roche.data.local.setItemFavorite
@@ -460,7 +462,9 @@ internal constructor(
                 val nodeId = localPeerIdProvider()
                 val title = database.inWriteTx {
                     val existing = dao.getItemById(itemId)
-                    if (existing != null && existing.url.isNotBlank()) {
+                    val omitsUrlIdentity =
+                        existing != null && dao.hasOmittedUrlIdentityIdentifiers(itemId)
+                    if (existing != null && existing.url.isNotBlank() && !omitsUrlIdentity) {
                         val feedUrl =
                             existing.feedUrl
                                 ?: existing.feedId?.let { fid -> dao.getFeedById(fid)?.url }
@@ -482,6 +486,19 @@ internal constructor(
                         recordTombstones = true,
                         nodeId = nodeId,
                     )
+                    if (omitsUrlIdentity && dao.getEntryById(itemId) == null) {
+                        val nowIso = nowUtcIso()
+                        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+                        dao.upsertTombstone(
+                            TombstoneEntity(
+                                entityType = TOMBSTONE_ENTITY_ENTRY,
+                                naturalKey = itemId,
+                                deletedAt = nowIso,
+                                hlc = hlc,
+                                isLocalDirty = isSyncableTombstone(TOMBSTONE_ENTITY_ENTRY, itemId),
+                            )
+                        )
+                    }
                     existing?.title ?: itemId
                 }
                 offlineCacheManager.evictCachedItemFiles(itemId)

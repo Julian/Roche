@@ -93,6 +93,7 @@ internal data class MergedEntryOutcome(
     val authority: EditMergeAuthority,
     val metadataIncomingWins: Boolean,
     val contentIncomingWins: Boolean,
+    val omitUrlMatchKey: Boolean = false,
 )
 
 internal fun isProtectedSystemCollectionId(id: String): Boolean =
@@ -203,6 +204,7 @@ internal fun buildMergedEntryOutcome(
     entryHlc: String,
     existing: EntryEntity?,
     txCtx: SyncTransactionContext,
+    existingOmitsUrlIdentity: Boolean = false,
 ): MergedEntryOutcome {
     val sanitizedIncomingMeta = sanitizePodcastMetadataObject(rec.metadata as? JsonObject)
     val incomingEditedHlc = extractEntryEditedHlc(sanitizedIncomingMeta)
@@ -212,6 +214,7 @@ internal fun buildMergedEntryOutcome(
             isFeedSource = rec.feedSource != null,
             isUserEdited = incomingEditedHlc != null,
         )
+    val incomingOmitsUrl = omitsSharedUrlIdentityForDto(resolvedKind, rec.identifiers)
     return if (existing == null) {
         buildNewEntryOutcome(
             rec = rec,
@@ -221,6 +224,7 @@ internal fun buildMergedEntryOutcome(
             entryHlc = entryHlc,
             sanitizedIncomingMeta = sanitizedIncomingMeta,
             incomingEditedHlc = incomingEditedHlc,
+            omitUrlMatchKey = incomingOmitsUrl,
             txCtx = txCtx,
         )
     } else {
@@ -232,6 +236,8 @@ internal fun buildMergedEntryOutcome(
             entryHlc = entryHlc,
             sanitizedIncomingMeta = sanitizedIncomingMeta,
             incomingEditedHlc = incomingEditedHlc,
+            incomingOmitsUrl = incomingOmitsUrl,
+            existingOmitsUrlIdentity = existingOmitsUrlIdentity,
             txCtx = txCtx,
         )
     }
@@ -269,6 +275,7 @@ private fun buildNewEntryOutcome(
     entryHlc: String,
     sanitizedIncomingMeta: JsonObject?,
     incomingEditedHlc: String?,
+    omitUrlMatchKey: Boolean,
     txCtx: SyncTransactionContext,
 ): MergedEntryOutcome {
     val authority = crdtResolveEditMergeAuthority(null, incomingEditedHlc)
@@ -306,13 +313,14 @@ private fun buildNewEntryOutcome(
             updatedAt = clampedUpdatedAt,
             hlc = entryHlc,
             isLocalDirty = false,
-            urlMatchKey = txCtx.urlMatchKey(cleanUrl),
+            urlMatchKey = if (omitUrlMatchKey) null else txCtx.urlMatchKey(cleanUrl),
         )
     return MergedEntryOutcome(
         entity = entity,
         authority = authority,
         metadataIncomingWins = true,
         contentIncomingWins = true,
+        omitUrlMatchKey = omitUrlMatchKey,
     )
 }
 
@@ -324,6 +332,8 @@ private fun mergeExistingEntryOutcome(
     entryHlc: String,
     sanitizedIncomingMeta: JsonObject?,
     incomingEditedHlc: String?,
+    incomingOmitsUrl: Boolean,
+    existingOmitsUrlIdentity: Boolean,
     txCtx: SyncTransactionContext,
 ): MergedEntryOutcome {
     val merged =
@@ -346,11 +356,22 @@ private fun mergeExistingEntryOutcome(
             incomingMeta = sanitizedIncomingMeta,
             incomingWins = merged.metadataIncomingWins,
         )
+    val omitUrlMatchKey =
+        if (merged.contentIncomingWins) incomingOmitsUrl else existingOmitsUrlIdentity
     return MergedEntryOutcome(
-        entity = assembleMergedEntryEntity(existing, rec, merged, metadataJson, txCtx),
+        entity =
+            assembleMergedEntryEntity(
+                existing = existing,
+                rec = rec,
+                merged = merged,
+                metadataJson = metadataJson,
+                omitUrlMatchKey = omitUrlMatchKey,
+                txCtx = txCtx,
+            ),
         authority = merged.authority,
         metadataIncomingWins = merged.metadataIncomingWins,
         contentIncomingWins = merged.contentIncomingWins,
+        omitUrlMatchKey = omitUrlMatchKey,
     )
 }
 
@@ -359,6 +380,7 @@ private fun assembleMergedEntryEntity(
     rec: SyncEntryRecordDto,
     merged: FfiMergedEntryFields,
     metadataJson: String,
+    omitUrlMatchKey: Boolean,
     txCtx: SyncTransactionContext,
 ): EntryEntity {
     val clampedUpdatedAt = hlcClampIncomingTimestampIso(rec.updatedAt, txCtx.nowMs)
@@ -395,10 +417,10 @@ private fun assembleMergedEntryEntity(
         hlc = merged.hlc,
         isLocalDirty = nextDirty,
         urlMatchKey =
-            if (merged.url == existing.url && existing.urlMatchKey != null) {
-                existing.urlMatchKey
-            } else {
-                txCtx.urlMatchKey(merged.url)
+            when {
+                omitUrlMatchKey -> null
+                merged.url == existing.url && existing.urlMatchKey != null -> existing.urlMatchKey
+                else -> txCtx.urlMatchKey(merged.url)
             },
     )
 }
@@ -809,13 +831,10 @@ internal suspend fun mergeIncomingIdentifiersInDao(
     val isPlainEntry = rec.feedSource == null && rec.collectionSpec == null
     if (editAuthority == EditMergeAuthority.INCOMING_EDIT && isPlainEntry) {
         val existingKind = existingEntry?.let { EntryKind.fromWireValue(it.kind) } ?: resolvedKind
-        clearEditedIdentifiersInDao(
-            dao = dao,
-            identOwner = identOwner,
-            existingKind = existingKind,
-            existingUrl = existingEntry?.url,
-            mergedUrl = mergedEntry.url,
-        )
+        clearEditableDocIdentsInDao(dao, identOwner)
+        if (mergedEntry.url != existingEntry?.url && !existingEntry?.url.isNullOrBlank()) {
+            deleteSingleUrlIdentifier(dao, identOwner, existingKind, existingEntry.url)
+        }
     }
     val rows =
         collectIncomingIdentRows(
@@ -832,19 +851,10 @@ internal suspend fun mergeIncomingIdentifiersInDao(
     }
 }
 
-private suspend fun clearEditedIdentifiersInDao(
-    dao: RocheDao,
-    identOwner: String,
-    existingKind: EntryKind,
-    existingUrl: String?,
-    mergedUrl: String?,
-) {
+private suspend fun clearEditableDocIdentsInDao(dao: RocheDao, identOwner: String) {
     dao.deleteEntryIdentifiersByScheme(SCHEME_DOI, identOwner)
     dao.deleteEntryIdentifiersByScheme(SCHEME_ISBN, identOwner)
     dao.deleteEntryIdentifiersByScheme(SCHEME_ARXIV, identOwner)
-    if (mergedUrl != existingUrl && !existingUrl.isNullOrBlank()) {
-        deleteSingleUrlIdentifier(dao, identOwner, existingKind, existingUrl)
-    }
 }
 
 private suspend fun deleteSingleUrlIdentifier(
@@ -855,15 +865,32 @@ private suspend fun deleteSingleUrlIdentifier(
 ) {
     val oldNorm = normalizeIdentifierValue(existingKind, IDENT_SCHEME_URL, existingUrl)
     if (oldNorm.isEmpty()) return
-    val remainingUrlIdents =
-        dao.getIdentifiersForEntry(identOwner).filter {
-            it.scheme == IDENT_SCHEME_URL && it.value != oldNorm
-        }
-    dao.deleteEntryIdentifiersByScheme(IDENT_SCHEME_URL, identOwner)
-    if (remainingUrlIdents.isNotEmpty()) {
-        dao.insertEntryIdentifiersIgnore(remainingUrlIdents)
-    }
+    dao.deleteEntryIdentifier(identOwner, IDENT_SCHEME_URL, oldNorm)
 }
+
+internal fun omitsSharedUrlIdentityForDto(
+    resolvedKind: EntryKind,
+    idents: List<EntryIdentifierDto>,
+): Boolean =
+    resolvedKind == EntryKind.PODCAST_EPISODE &&
+        idents.any { normalizeIdentifierScheme(it.scheme) == SCHEME_FEED_GUID } &&
+        idents.none { normalizeIdentifierScheme(it.scheme) == IDENT_SCHEME_URL }
+
+internal fun omitsSharedUrlIdentityForPreprocessed(
+    resolvedKind: EntryKind,
+    idents: List<PreNormalizedIdent>,
+): Boolean =
+    resolvedKind == EntryKind.PODCAST_EPISODE &&
+        idents.any { it.scheme == SCHEME_FEED_GUID } &&
+        idents.none { it.scheme == IDENT_SCHEME_URL }
+
+internal fun shouldPreserveOmittedUrlIdentity(
+    resolvedKind: EntryKind,
+    identRows: List<EntryIdentifierEntity>,
+): Boolean =
+    resolvedKind == EntryKind.PODCAST_EPISODE &&
+        identRows.any { it.scheme == SCHEME_FEED_GUID } &&
+        identRows.none { it.scheme == IDENT_SCHEME_URL }
 
 internal fun collectPreprocessedWorkIdentRows(
     identOwner: String,
@@ -879,6 +906,7 @@ internal fun collectPreprocessedWorkIdentRows(
         appendPreprocessedUrlIdents(
             identOwner = identOwner,
             pre = pre,
+            includeUrl = !shouldPreserveOmittedUrlIdentity(pre.resolvedKind, this),
             includeArxiv = editAuthority != EditMergeAuthority.INCOMING_EDIT,
             out = this,
         )
@@ -906,10 +934,13 @@ private fun toPreprocessedWorkIdentRow(
 private fun appendPreprocessedUrlIdents(
     identOwner: String,
     pre: PreprocessedWorkEntry,
+    includeUrl: Boolean,
     includeArxiv: Boolean,
     out: MutableList<EntryIdentifierEntity>,
 ) {
-    pre.canonUrl?.let { out.add(EntryIdentifierEntity(IDENT_SCHEME_URL, it, identOwner)) }
+    if (includeUrl) {
+        pre.canonUrl?.let { out.add(EntryIdentifierEntity(IDENT_SCHEME_URL, it, identOwner)) }
+    }
     if (includeArxiv) {
         pre.arxivIdFromUrl?.let { out.add(EntryIdentifierEntity(SCHEME_ARXIV, it, identOwner)) }
     }
@@ -932,6 +963,7 @@ internal fun collectIncomingIdentRows(
         appendUrlDerivedIdents(
             identOwner = identOwner,
             cleanUrl = cleanUrl,
+            includeUrl = !shouldPreserveOmittedUrlIdentity(resolvedKind, this),
             includeArxiv = editAuthority != EditMergeAuthority.INCOMING_EDIT,
             out = this,
         )
@@ -958,12 +990,15 @@ private fun toValidIncomingIdentRow(
 private fun appendUrlDerivedIdents(
     identOwner: String,
     cleanUrl: String,
+    includeUrl: Boolean,
     includeArxiv: Boolean,
     out: MutableList<EntryIdentifierEntity>,
 ) {
-    canonicalizeSyncUrl(cleanUrl)
-        .takeIf { it.isNotEmpty() }
-        ?.let { out.add(EntryIdentifierEntity(IDENT_SCHEME_URL, it, identOwner)) }
+    if (includeUrl) {
+        canonicalizeSyncUrl(cleanUrl)
+            .takeIf { it.isNotEmpty() }
+            ?.let { out.add(EntryIdentifierEntity(IDENT_SCHEME_URL, it, identOwner)) }
+    }
     if (includeArxiv) {
         extractArxivIdentifier(cleanUrl)?.let {
             out.add(EntryIdentifierEntity(SCHEME_ARXIV, it, identOwner))

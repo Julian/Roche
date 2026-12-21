@@ -278,6 +278,7 @@ async fn test_peer_sync_merges_without_duplication_and_respects_tombstones() {
                         duration: None,
                         podcast_meta: None,
                         content_type: ContentType::Article,
+                        has_shared_url: false,
                     },
                     PollItemCandidate {
                         title: "Post 2".to_string(),
@@ -293,6 +294,7 @@ async fn test_peer_sync_merges_without_duplication_and_respects_tombstones() {
                         duration: None,
                         podcast_meta: None,
                         content_type: ContentType::Article,
+                        has_shared_url: false,
                     },
                 ],
             },
@@ -642,6 +644,7 @@ async fn test_sync_seq_delta_and_multipage_content_html() {
             duration: None,
             podcast_meta: None,
             content_type: ContentType::Article,
+            has_shared_url: false,
         })
         .collect();
 
@@ -837,6 +840,7 @@ async fn test_sync_seq_pagination_and_pruned_cursor_reset() {
             duration: None,
             podcast_meta: None,
             content_type: ContentType::Article,
+            has_shared_url: false,
         })
         .collect();
     db.feeds()
@@ -10369,6 +10373,7 @@ async fn test_multi_page_full_resync_crosses_min_retained_seq_without_tombstone_
             duration: Some(1200),
             podcast_meta: None,
             content_type: ContentType::Audio,
+            has_shared_url: false,
         })
         .collect();
     db.feeds()
@@ -10539,6 +10544,7 @@ async fn test_pure_pull_read_only_fast_path_and_all_write_fallbacks() {
                         duration: None,
                         podcast_meta: None,
                         content_type: ContentType::Article,
+                        has_shared_url: false,
                     }],
                     ..PollBatch::default()
                 },
