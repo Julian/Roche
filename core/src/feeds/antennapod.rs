@@ -12,7 +12,7 @@ use crate::{
     domain::{
         ContentType, InboxState, NewEpisodesAction, PODCAST_FILTER_MAX_CHARS,
         PODCAST_MIN_DURATION_SECS_MAX, PODCAST_PLAYBACK_SPEED_MAX, PODCAST_PLAYBACK_SPEED_MIN,
-        PODCAST_SKIP_SECS_MAX, PodcastFeedSettings, round_playback_speed,
+        PODCAST_SKIP_SECS_MAX, PodcastFeedSettings, VolumeBoost, round_playback_speed,
     },
     html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
     identity::MAX_FEED_GUID_LEN,
@@ -49,6 +49,11 @@ const ANTENNAPOD_NEW_EPISODES_NOTHING: i64 = 2;
 const ANTENNAPOD_NEW_EPISODES_ADD_TO_QUEUE: i64 = 3;
 const ANTENNAPOD_SKIP_SILENCE_OFF: i64 = 0;
 const ANTENNAPOD_SKIP_SILENCE_AGGRESSIVE: i64 = 2;
+const ANTENNAPOD_VOLUME_LIGHT_REDUCTION: i64 = 1;
+const ANTENNAPOD_VOLUME_HEAVY_REDUCTION: i64 = 2;
+const ANTENNAPOD_VOLUME_LIGHT_BOOST: i64 = 3;
+const ANTENNAPOD_VOLUME_MEDIUM_BOOST: i64 = 4;
+const ANTENNAPOD_VOLUME_HEAVY_BOOST: i64 = 5;
 const ANTENNAPOD_READ_NEW: i64 = -1;
 const ANTENNAPOD_READ_PLAYED: i64 = 1;
 const MAX_MIME_TYPE_LEN: usize = 128;
@@ -147,6 +152,7 @@ pub struct RawAntennaPodFeed {
     pub feed_skip_ending: i64,
     pub new_episodes_action: i64,
     pub feed_skip_silence: Option<i64>,
+    pub feed_volume_adaption: Option<i64>,
     pub tags: Option<String>,
     pub state: i64,
     pub has_user_touched_episodes: bool,
@@ -292,6 +298,14 @@ pub fn map_antennapod_feed(raw: &RawAntennaPodFeed) -> MappedAntennaPodFeedOutco
         Some(ANTENNAPOD_SKIP_SILENCE_AGGRESSIVE) => Some(true),
         _ => None,
     };
+    let volume_boost = match raw.feed_volume_adaption {
+        Some(ANTENNAPOD_VOLUME_LIGHT_REDUCTION) => Some(VolumeBoost::LightReduction),
+        Some(ANTENNAPOD_VOLUME_HEAVY_REDUCTION) => Some(VolumeBoost::HeavyReduction),
+        Some(ANTENNAPOD_VOLUME_LIGHT_BOOST) => Some(VolumeBoost::LightBoost),
+        Some(ANTENNAPOD_VOLUME_MEDIUM_BOOST) => Some(VolumeBoost::MediumBoost),
+        Some(ANTENNAPOD_VOLUME_HEAVY_BOOST) => Some(VolumeBoost::HeavyBoost),
+        _ => None,
+    };
     let new_episodes_action = match raw.new_episodes_action {
         ANTENNAPOD_NEW_EPISODES_ADD_TO_QUEUE => NewEpisodesAction::QueueBottom,
         _ => NewEpisodesAction::Inbox,
@@ -315,6 +329,7 @@ pub fn map_antennapod_feed(raw: &RawAntennaPodFeed) -> MappedAntennaPodFeedOutco
         skip_intro_secs,
         skip_ending_secs,
         skip_silence,
+        volume_boost,
         new_episodes_action,
         include_filter,
         exclude_filter,
@@ -589,6 +604,7 @@ pub fn merge_antennapod_feed_settings(
             existing.skip_ending_secs
         },
         skip_silence: existing.skip_silence.or(imported.skip_silence),
+        volume_boost: existing.volume_boost.or(imported.volume_boost),
         new_episodes_action: if existing.new_episodes_action == NewEpisodesAction::Inbox {
             imported.new_episodes_action
         } else {
@@ -727,8 +743,9 @@ mod tests {
             feed_playback_speed: Some(f64::from(1.25_f32)),
             feed_skip_intro: 30,
             feed_skip_ending: 45,
-            new_episodes_action: 3,     // ADD_TO_QUEUE -> QueueBottom
-            feed_skip_silence: Some(2), // AGGRESSIVE -> Some(true)
+            new_episodes_action: 3,        // ADD_TO_QUEUE -> QueueBottom
+            feed_skip_silence: Some(2),    // AGGRESSIVE -> Some(true)
+            feed_volume_adaption: Some(4), // MEDIUM_BOOST -> Some(VolumeBoost::MediumBoost)
             tags: Some("@root\u{001e}Tech\u{001e}\u{001e}tech\u{001e}Favorites".to_owned()),
             state: 0,
             ..Default::default()
@@ -752,6 +769,7 @@ mod tests {
         assert_eq!(mapped.podcast_settings.skip_intro_secs, 30);
         assert_eq!(mapped.podcast_settings.skip_ending_secs, 45);
         assert_eq!(mapped.podcast_settings.skip_silence, Some(true));
+        assert_eq!(mapped.podcast_settings.volume_boost, Some(VolumeBoost::MediumBoost));
         assert_eq!(mapped.podcast_settings.new_episodes_action, NewEpisodesAction::QueueBottom);
         assert_eq!(mapped.podcast_settings.include_filter, "systems");
         assert_eq!(mapped.podcast_settings.exclude_filter, "trailer");
@@ -762,9 +780,10 @@ mod tests {
         let nothing_feed = RawAntennaPodFeed {
             new_episodes_action: 2,
             feed_skip_silence: Some(0),
+            feed_volume_adaption: Some(0),
             feed_playback_speed: Some(-1.0),
             minimal_duration_filter: Some(-1),
-            ..raw
+            ..raw.clone()
         };
         let MappedAntennaPodFeedOutcome::Import(m_nothing) = map_antennapod_feed(&nothing_feed)
         else {
@@ -773,8 +792,26 @@ mod tests {
         assert!(!m_nothing.show_in_inbox);
         assert_eq!(m_nothing.podcast_settings.new_episodes_action, NewEpisodesAction::Inbox);
         assert_eq!(m_nothing.podcast_settings.skip_silence, Some(false));
+        assert_eq!(m_nothing.podcast_settings.volume_boost, None);
         assert_eq!(m_nothing.podcast_settings.custom_playback_speed, None);
         assert_eq!(m_nothing.podcast_settings.min_duration_secs, None);
+
+        for (raw_code, expected) in [
+            (Some(0), None),
+            (Some(1), Some(VolumeBoost::LightReduction)),
+            (Some(2), Some(VolumeBoost::HeavyReduction)),
+            (Some(3), Some(VolumeBoost::LightBoost)),
+            (Some(4), Some(VolumeBoost::MediumBoost)),
+            (Some(5), Some(VolumeBoost::HeavyBoost)),
+            (Some(99), None),
+            (None, None),
+        ] {
+            let f = RawAntennaPodFeed { feed_volume_adaption: raw_code, ..raw.clone() };
+            let MappedAntennaPodFeedOutcome::Import(mapped_vb) = map_antennapod_feed(&f) else {
+                panic!("expected Import");
+            };
+            assert_eq!(mapped_vb.podcast_settings.volume_boost, expected);
+        }
     }
 
     #[test]
@@ -1006,6 +1043,7 @@ mod tests {
             skip_intro_secs: 0,
             skip_ending_secs: 20,
             skip_silence: None,
+            volume_boost: None,
             new_episodes_action: NewEpisodesAction::Inbox,
             include_filter: "rust".to_owned(),
             exclude_filter: String::new(),
@@ -1017,6 +1055,7 @@ mod tests {
             skip_intro_secs: 35,               // fills default 0
             skip_ending_secs: 60,              // must NOT overwrite existing 20
             skip_silence: Some(true),          // fills None
+            volume_boost: Some(VolumeBoost::LightBoost), // fills None
             new_episodes_action: NewEpisodesAction::QueueBottom, // fills Inbox
             include_filter: "systems".to_owned(), // must NOT overwrite existing "rust"
             exclude_filter: "trailer".to_owned(), // fills empty
@@ -1029,10 +1068,18 @@ mod tests {
         assert_eq!(merged.skip_intro_secs, 35);
         assert_eq!(merged.skip_ending_secs, 20);
         assert_eq!(merged.skip_silence, Some(true));
+        assert_eq!(merged.volume_boost, Some(VolumeBoost::LightBoost));
         assert_eq!(merged.new_episodes_action, NewEpisodesAction::QueueBottom);
         assert_eq!(merged.include_filter, "rust");
         assert_eq!(merged.exclude_filter, "trailer");
         assert_eq!(merged.min_duration_secs, Some(300));
+
+        // Existing user customization of volume_boost is never clobbered by import
+        let custom_vb =
+            PodcastFeedSettings { volume_boost: Some(VolumeBoost::Off), ..merged.clone() };
+        let (merged_custom, changed_custom) = merge_antennapod_feed_settings(&custom_vb, &imported);
+        assert!(!changed_custom);
+        assert_eq!(merged_custom.volume_boost, Some(VolumeBoost::Off));
 
         // Second merge is a no-op
         let (merged2, changed2) = merge_antennapod_feed_settings(&merged, &imported);

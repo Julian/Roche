@@ -9,6 +9,7 @@ import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.updateFeedPodcastSettingsGraph
 import com.grayvines.roche.model.NewEpisodesAction
 import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.model.VolumeBoost
 
 private fun FeedSourceEntity.toPodcastFeedSettings(): PodcastFeedSettings =
     PodcastFeedSettings(
@@ -17,6 +18,7 @@ private fun FeedSourceEntity.toPodcastFeedSettings(): PodcastFeedSettings =
         skipIntroSecs = skipIntroSecs,
         skipEndingSecs = skipEndingSecs,
         skipSilence = skipSilence,
+        volumeBoost = VolumeBoost.fromWireValueOrNull(volumeBoost),
         newEpisodesAction = NewEpisodesAction.fromWireValue(newEpisodesAction),
         includeFilter = includeFilter,
         excludeFilter = excludeFilter,

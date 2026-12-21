@@ -9,6 +9,7 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.enqueueAudioEntriesInTx
 import com.grayvines.roche.model.NewEpisodesAction
 import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.model.VolumeBoost
 
 internal const val MAX_AUTO_QUEUE_PER_POLL = 25
 
@@ -19,6 +20,7 @@ internal fun FeedRow.toPodcastFeedSettings(): PodcastFeedSettings =
         skipIntroSecs = skipIntroSecs,
         skipEndingSecs = skipEndingSecs,
         skipSilence = skipSilence,
+        volumeBoost = VolumeBoost.fromWireValueOrNull(volumeBoost),
         newEpisodesAction = NewEpisodesAction.fromWireValue(newEpisodesAction),
         includeFilter = includeFilter,
         excludeFilter = excludeFilter,

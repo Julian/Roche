@@ -25,7 +25,7 @@ use super::{
         SyncCollectionMembershipsSnapshot, SyncCollectionSpec, SyncComparisonRecord,
         SyncConsumptionLogRecord, SyncEntityCounts, SyncEntryContent, SyncEntryRecord,
         SyncEntryState, SyncFeedSource, SyncMembershipRepairRequest, SyncMembershipRepairResponse,
-        SyncResetReason,
+        SyncResetReason, format_sync_volume_boost,
     },
     tombstones::SyncTombstone,
 };
@@ -38,7 +38,7 @@ use crate::{
             fetch_chunked_with_builder, push_bound_id_list,
         },
     },
-    domain::{NewEpisodesAction, PodcastFeedSettings},
+    domain::{NewEpisodesAction, PodcastFeedSettings, VolumeBoost},
 };
 
 macro_rules! sync_entry_columns {
@@ -221,6 +221,7 @@ struct RawSyncFeedSourceRow {
     skip_intro_secs: i64,
     skip_ending_secs: i64,
     skip_silence: Option<bool>,
+    volume_boost: Option<VolumeBoost>,
     new_episodes_action: NewEpisodesAction,
     include_filter: String,
     exclude_filter: String,
@@ -2491,7 +2492,8 @@ async fn load_feed_source_map(
         "SELECT collection_id, feed_url, source_type, feed_title, site_url, language,
                 poll_interval, is_active, include_shorts, fetch_full_content, show_in_inbox,
                 auto_download_episodes, custom_playback_speed, skip_intro_secs, skip_ending_secs,
-                skip_silence, new_episodes_action, include_filter, exclude_filter, min_duration_secs,
+                skip_silence, volume_boost, new_episodes_action, include_filter, exclude_filter,
+                min_duration_secs,
                 last_polled_at, last_polled_by, last_error, last_error_by, consecutive_failures, hlc
          FROM feed_sources WHERE collection_id IN (",
         ")",
@@ -2525,6 +2527,7 @@ async fn load_feed_source_map(
             skip_intro_secs: row.skip_intro_secs,
             skip_ending_secs: row.skip_ending_secs,
             skip_silence: row.skip_silence,
+            volume_boost: row.volume_boost,
             new_episodes_action: row.new_episodes_action,
             include_filter: row.include_filter,
             exclude_filter: row.exclude_filter,
@@ -2557,6 +2560,7 @@ async fn load_feed_source_map(
                 skip_intro_secs: Some(podcast.skip_intro_secs),
                 skip_ending_secs: Some(podcast.skip_ending_secs),
                 skip_silence: podcast.skip_silence,
+                volume_boost: Some(format_sync_volume_boost(podcast.volume_boost).to_owned()),
                 new_episodes_action: Some(podcast.new_episodes_action),
                 include_filter: Some(podcast.include_filter),
                 exclude_filter: Some(podcast.exclude_filter),

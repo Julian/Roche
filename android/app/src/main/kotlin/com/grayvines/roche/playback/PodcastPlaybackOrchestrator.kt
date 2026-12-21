@@ -9,6 +9,7 @@ import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.model.VolumeBoost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -31,6 +32,7 @@ class PodcastPlaybackOrchestrator(
         fallbackQueueIds: List<String>? = null,
         fallbackSmartRewind: Boolean? = null,
         fallbackSkipSilence: Boolean? = null,
+        fallbackVolumeBoost: VolumeBoost? = null,
         preferFallbackEntries: Boolean = false,
     ) {
         synchronized(playerController.settingsSyncLock) {
@@ -62,6 +64,12 @@ class PodcastPlaybackOrchestrator(
                     resolveEffectiveSkipSilence(activeFeed?.skipSilence, globalSkipSilence)
                 )
             }
+            (latestSettings?.defaultVolumeBoost ?: fallbackVolumeBoost)?.let { globalVolumeBoost ->
+                playerController.updateGlobalVolumeBoost(globalVolumeBoost)
+                playerController.syncVolumeBoostFromSettings(
+                    resolveEffectiveVolumeBoost(activeFeed?.volumeBoost, globalVolumeBoost)
+                )
+            }
             if (activeFeed != null) {
                 playerController.updateSkipTrimSettings(
                     skipIntroSecs = activeFeed.skipIntroSecs,
@@ -88,12 +96,16 @@ class PodcastPlaybackOrchestrator(
         synchronized(playerController.settingsSyncLock) {
             playerController.setPlaybackSpeed(effectiveSpeed)
             playerController.updateGlobalSkipSilenceEnabled(latestSettings.skipSilenceEnabled)
+            playerController.updateGlobalVolumeBoost(latestSettings.defaultVolumeBoost)
             playerController.updateSkipTrimSettings(
                 skipIntroSecs = settings.skipIntroSecs,
                 skipEndingSecs = settings.skipEndingSecs,
             )
             playerController.syncSkipSilenceFromSettings(
                 resolveEffectiveSkipSilence(settings.skipSilence, latestSettings.skipSilenceEnabled)
+            )
+            playerController.syncVolumeBoostFromSettings(
+                resolveEffectiveVolumeBoost(settings.volumeBoost, latestSettings.defaultVolumeBoost)
             )
         }
     }
@@ -156,6 +168,8 @@ class PodcastPlaybackOrchestrator(
         val currentSettings = settingsRepository.latestSettings ?: latestSettings
         val effectiveSkipSilence =
             resolveEffectiveSkipSilence(feedTarget?.skipSilence, currentSettings.skipSilenceEnabled)
+        val effectiveVolumeBoost =
+            resolveEffectiveVolumeBoost(feedTarget?.volumeBoost, currentSettings.defaultVolumeBoost)
         val queueEntries = repository.inbox.loadInboxEntriesByIds(updatedQueue)
         val hasNextAudio = hasNextQueuedAudio(queueEntries, updatedQueue, excludeEntryId = entryId)
         playerController.playEntry(
@@ -170,6 +184,8 @@ class PodcastPlaybackOrchestrator(
             skipEndingSecs = feedTarget?.skipEndingSecs ?: 0,
             globalSkipSilenceEnabled = currentSettings.skipSilenceEnabled,
             announceIntroSkip = announceIntroSkip,
+            volumeBoost = effectiveVolumeBoost,
+            globalVolumeBoost = currentSettings.defaultVolumeBoost,
         )
         repository.inbox.recordEpisodePlaybackStarted(entryId)
         return true
@@ -186,6 +202,7 @@ class PodcastPlaybackOrchestrator(
             fallbackQueueIds = queueIds,
             fallbackSmartRewind = currentSettings.smartRewindEnabled,
             fallbackSkipSilence = currentSettings.skipSilenceEnabled,
+            fallbackVolumeBoost = currentSettings.defaultVolumeBoost,
             preferFallbackEntries = true,
         )
     }
@@ -214,22 +231,27 @@ class PodcastPlaybackOrchestrator(
                     audioSourceFlow,
                     settingsRepository.settings
                         .map { settings ->
-                            settings.smartRewindEnabled to settings.skipSilenceEnabled
+                            Triple(
+                                settings.smartRewindEnabled,
+                                settings.skipSilenceEnabled,
+                                settings.defaultVolumeBoost,
+                            )
                         }
                         .distinctUntilChanged(),
                     currentEntryIdFlow,
-                ) { snapshotTriple, settingsPair, currentEntryId ->
-                    Triple(snapshotTriple, settingsPair, currentEntryId)
+                ) { snapshotTriple, settingsTriple, currentEntryId ->
+                    Triple(snapshotTriple, settingsTriple, currentEntryId)
                 }
-                .collect { (snapshotTriple, settingsPair, currentEntryId) ->
+                .collect { (snapshotTriple, settingsTriple, currentEntryId) ->
                     val (entries, feeds, queueIds) = snapshotTriple
                     syncPlayerFromLatestSettings(
                         playerController = playerController,
                         fallbackEntries = entries,
                         fallbackFeeds = feeds,
                         fallbackQueueIds = queueIds,
-                        fallbackSmartRewind = settingsPair.first,
-                        fallbackSkipSilence = settingsPair.second,
+                        fallbackSmartRewind = settingsTriple.first,
+                        fallbackSkipSilence = settingsTriple.second,
+                        fallbackVolumeBoost = settingsTriple.third,
                         preferFallbackEntries = snapshotFlow == null,
                     )
                     if (currentEntryId != null) {

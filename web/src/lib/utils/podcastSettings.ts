@@ -3,6 +3,7 @@ import type {
   NewEpisodesAction,
   PodcastFeedSettings,
   PodcastFeedSettingsPatch,
+  VolumeBoost,
 } from '../api/types';
 import {
   clampPlaybackSpeed,
@@ -14,7 +15,21 @@ export const MAX_MIN_DURATION_SECS = 86400;
 export const MAX_PODCAST_FILTER_CHARS = 1024;
 
 export type SkipSilenceChoice = 'inherit' | 'off' | 'on';
+export type VolumeBoostChoice = 'default' | VolumeBoost;
 export type NumericDraftInput = string | number | null | undefined;
+
+export const VOLUME_BOOST_OPTIONS: ReadonlyArray<{
+  value: VolumeBoostChoice;
+  label: string;
+}> = [
+  { value: 'default', label: 'Default (High boost)' },
+  { value: 'off', label: 'Off' },
+  { value: 'light_reduction', label: 'Light reduction' },
+  { value: 'heavy_reduction', label: 'Heavy reduction' },
+  { value: 'light_boost', label: 'Light boost' },
+  { value: 'medium_boost', label: 'Medium boost' },
+  { value: 'heavy_boost', label: 'High boost' },
+];
 
 export interface PodcastSettingsDraft {
   auto_download_episodes: boolean;
@@ -22,6 +37,7 @@ export interface PodcastSettingsDraft {
   skip_intro_secs: string | number | null;
   skip_ending_secs: string | number | null;
   skip_silence: SkipSilenceChoice;
+  volume_boost: VolumeBoostChoice;
   new_episodes_action: NewEpisodesAction;
   include_filter: string;
   exclude_filter: string;
@@ -35,11 +51,71 @@ export function createDefaultPodcastSettingsDraft(): PodcastSettingsDraft {
     skip_intro_secs: '0',
     skip_ending_secs: '0',
     skip_silence: 'inherit',
+    volume_boost: 'default',
     new_episodes_action: 'inbox',
     include_filter: '',
     exclude_filter: '',
     min_duration_secs: '',
   };
+}
+
+export function normalizeVolumeBoost(value: unknown): VolumeBoost | null {
+  switch (value) {
+    case 'off':
+    case 'light_reduction':
+    case 'heavy_reduction':
+    case 'light_boost':
+    case 'medium_boost':
+    case 'heavy_boost':
+      return value;
+    default:
+      return null;
+  }
+}
+
+export function volumeBoostValueToChoice(
+  value: VolumeBoost | null | undefined,
+): VolumeBoostChoice {
+  return normalizeVolumeBoost(value) ?? 'default';
+}
+
+export function volumeBoostChoiceToValue(choice: VolumeBoostChoice): VolumeBoost | null {
+  return choice === 'default' ? null : normalizeVolumeBoost(choice);
+}
+
+export function volumeBoostLabel(value: VolumeBoost | null | undefined): string {
+  switch (normalizeVolumeBoost(value)) {
+    case 'off':
+      return 'Off';
+    case 'light_reduction':
+      return 'Light reduction';
+    case 'heavy_reduction':
+      return 'Heavy reduction';
+    case 'light_boost':
+      return 'Light boost';
+    case 'medium_boost':
+      return 'Medium boost';
+    case 'heavy_boost':
+      return 'High boost';
+    default:
+      return 'Default (High boost)';
+  }
+}
+
+/**
+ * Safely maps per-podcast volume boost to an `HTMLAudioElement.volume` multiplier in `[0, 1]`.
+ * Only applies attenuation (`< 1.0`) on Web without touching `createMediaElementSource`, which
+ * would silence cross-origin podcast streams; boost amplification applies on mobile devices.
+ */
+export function volumeBoostWebAudioVolume(value: VolumeBoost | null | undefined): number {
+  switch (normalizeVolumeBoost(value)) {
+    case 'light_reduction':
+      return 0.5;
+    case 'heavy_reduction':
+      return 0.2;
+    default:
+      return 1;
+  }
 }
 
 function skipSilenceValueToChoice(value: boolean | null | undefined): SkipSilenceChoice {
@@ -87,6 +163,7 @@ export function podcastSettingsDraftFromFeed(
     skip_intro_secs: skipIntro,
     skip_ending_secs: skipEnding,
     skip_silence: skipSilenceValueToChoice(feed.skip_silence),
+    volume_boost: volumeBoostValueToChoice(feed.volume_boost),
     new_episodes_action: normalizeNewEpisodesAction(feed.new_episodes_action),
     include_filter: (feed.include_filter ?? '').slice(0, MAX_PODCAST_FILTER_CHARS),
     exclude_filter: (feed.exclude_filter ?? '').slice(0, MAX_PODCAST_FILTER_CHARS),
@@ -123,7 +200,7 @@ function normalizePodcastFilterInput(raw: string | null | undefined): string {
 /**
  * Builds the `PATCH /api/v1/feeds/{id}` podcast settings slice.
  * Always emits explicit `null` for cleared nullable settings (`custom_playback_speed`,
- * `skip_silence`, `min_duration_secs`) so the server clears them back to defaults.
+ * `skip_silence`, `volume_boost`, `min_duration_secs`) so the server clears them back to defaults.
  */
 export function buildPodcastUpdatePayload(draft: PodcastSettingsDraft): PodcastFeedSettings {
   return {
@@ -132,6 +209,7 @@ export function buildPodcastUpdatePayload(draft: PodcastSettingsDraft): PodcastF
     skip_intro_secs: parseSkipSecondsInput(draft.skip_intro_secs),
     skip_ending_secs: parseSkipSecondsInput(draft.skip_ending_secs),
     skip_silence: skipSilenceChoiceToValue(draft.skip_silence),
+    volume_boost: volumeBoostChoiceToValue(draft.volume_boost),
     new_episodes_action: normalizeNewEpisodesAction(draft.new_episodes_action),
     include_filter: normalizePodcastFilterInput(draft.include_filter),
     exclude_filter: normalizePodcastFilterInput(draft.exclude_filter),
@@ -160,6 +238,9 @@ export function buildPodcastCreatePayload(draft: PodcastSettingsDraft): PodcastF
   }
   if (normalized.skip_silence !== null) {
     out.skip_silence = normalized.skip_silence;
+  }
+  if (normalized.volume_boost !== null) {
+    out.volume_boost = normalized.volume_boost;
   }
   if (normalized.new_episodes_action !== 'inbox') {
     out.new_episodes_action = normalized.new_episodes_action;
@@ -218,6 +299,13 @@ export function getPodcastFeedBadges(
     badges.push('Skip silence');
   } else if (feed.skip_silence === false) {
     badges.push('Skip silence: off');
+  }
+
+  const volumeBoost = normalizeVolumeBoost(feed.volume_boost);
+  if (volumeBoost === 'off') {
+    badges.push('Volume boost: off');
+  } else if (volumeBoost !== null) {
+    badges.push(volumeBoostLabel(volumeBoost));
   }
 
   if (feed.new_episodes_action === 'queue_top') {

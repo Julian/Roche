@@ -29,6 +29,7 @@ import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.resolveAndValidateFaviconUrl
 import com.grayvines.roche.model.NewEpisodesAction
 import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.model.normalized
 import com.grayvines.roche.model.sanitizePodcastFilter
 import com.grayvines.roche.model.sanitizePodcastMinDuration
@@ -199,6 +200,7 @@ private fun buildUpsertFeedSource(
         includeShorts = feed.includeShorts,
         fetchFullContent = feed.fetchFullContent,
         showInInbox = feed.showInInbox,
+        volumeBoost = VolumeBoost.fromWireValueOrNull(feed.volumeBoost)?.wireValue,
     )
 
 internal suspend fun RocheDao.upsertFeeds(
@@ -600,6 +602,7 @@ internal suspend fun RocheDao.updateFeedPodcastSettingsGraph(
             skipIntroSecs = clean.skipIntroSecs,
             skipEndingSecs = clean.skipEndingSecs,
             skipSilence = clean.skipSilence,
+            volumeBoost = clean.volumeBoost?.wireValue,
             newEpisodesAction = clean.newEpisodesAction.wireValue,
             includeFilter = clean.includeFilter,
             excludeFilter = clean.excludeFilter,

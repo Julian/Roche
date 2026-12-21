@@ -16,7 +16,9 @@ use super::{
     SyncRepo, WriteLock, WriteTx, entries_core, query_util::push_bound_id_list,
 };
 use crate::{
-    domain::{NewEpisodesAction, OpmlOutline, PodcastFeedSettings, PodcastFeedSettingsPatch},
+    domain::{
+        NewEpisodesAction, OpmlOutline, PodcastFeedSettings, PodcastFeedSettingsPatch, VolumeBoost,
+    },
     feeds::{PodcastEpisodeMeta, is_placeholder_feed_title, is_url_placeholder_feed_title},
     util::{clock::now_utc, media_urls::extract_youtube_channel_id},
 };
@@ -96,6 +98,7 @@ macro_rules! feed_select_sql {
        fs.skip_intro_secs,
        fs.skip_ending_secs,
        fs.skip_silence,
+       fs.volume_boost,
        fs.new_episodes_action,
        fs.include_filter,
        fs.exclude_filter,
@@ -221,6 +224,7 @@ struct RawFeedRow {
     skip_intro_secs: i64,
     skip_ending_secs: i64,
     skip_silence: Option<bool>,
+    volume_boost: Option<VolumeBoost>,
     new_episodes_action: NewEpisodesAction,
     include_filter: String,
     exclude_filter: String,
@@ -267,6 +271,7 @@ impl TryFrom<RawFeedRow> for Feed {
                 skip_intro_secs: raw.skip_intro_secs,
                 skip_ending_secs: raw.skip_ending_secs,
                 skip_silence: raw.skip_silence,
+                volume_boost: raw.volume_boost,
                 new_episodes_action: raw.new_episodes_action,
                 include_filter: raw.include_filter,
                 exclude_filter: raw.exclude_filter,
@@ -472,6 +477,7 @@ impl<'a> FeedRepo<'a> {
         let (speed_set, speed_val) =
             patch.custom_playback_speed.map_or((false, None), |v| (true, v));
         let (silence_set, silence_val) = patch.skip_silence.map_or((false, None), |v| (true, v));
+        let (boost_set, boost_val) = patch.volume_boost.map_or((false, None), |v| (true, v));
         let (min_dur_set, min_dur_val) =
             patch.min_duration_secs.map_or((false, None), |v| (true, v));
         sqlx::query(
@@ -481,6 +487,7 @@ impl<'a> FeedRepo<'a> {
                  skip_intro_secs = COALESCE(?, skip_intro_secs),
                  skip_ending_secs = COALESCE(?, skip_ending_secs),
                  skip_silence = CASE WHEN ? THEN ? ELSE skip_silence END,
+                 volume_boost = CASE WHEN ? THEN ? ELSE volume_boost END,
                  new_episodes_action = COALESCE(?, new_episodes_action),
                  include_filter = COALESCE(?, include_filter),
                  exclude_filter = COALESCE(?, exclude_filter),
@@ -495,6 +502,8 @@ impl<'a> FeedRepo<'a> {
         .bind(patch.skip_ending_secs)
         .bind(silence_set)
         .bind(silence_val)
+        .bind(boost_set)
+        .bind(boost_val)
         .bind(patch.new_episodes_action)
         .bind(patch.include_filter.as_deref())
         .bind(patch.exclude_filter.as_deref())
@@ -913,9 +922,10 @@ impl<'a> FeedRepo<'a> {
              (collection_id, feed_url, site_url, source_type, feed_title, language, poll_interval,
               is_active, include_shorts, fetch_full_content, show_in_inbox,
               auto_download_episodes, custom_playback_speed, skip_intro_secs, skip_ending_secs,
-              skip_silence, new_episodes_action, include_filter, exclude_filter, min_duration_secs,
-              last_polled_at, last_polled_by, last_error, last_error_by, consecutive_failures, hlc)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              skip_silence, volume_boost, new_episodes_action, include_filter, exclude_filter,
+              min_duration_secs, last_polled_at, last_polled_by, last_error, last_error_by,
+              consecutive_failures, hlc)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(row.id)
         .bind(row.feed_url)
@@ -933,6 +943,7 @@ impl<'a> FeedRepo<'a> {
         .bind(row.podcast_settings.skip_intro_secs)
         .bind(row.podcast_settings.skip_ending_secs)
         .bind(row.podcast_settings.skip_silence)
+        .bind(row.podcast_settings.volume_boost)
         .bind(row.podcast_settings.new_episodes_action)
         .bind(&row.podcast_settings.include_filter)
         .bind(&row.podcast_settings.exclude_filter)

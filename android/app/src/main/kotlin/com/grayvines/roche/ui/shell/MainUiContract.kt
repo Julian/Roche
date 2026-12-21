@@ -26,6 +26,7 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.model.ThemeMode
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.SleepTimerMode
 import com.grayvines.roche.ui.boards.BoardStreamFilter
@@ -273,6 +274,8 @@ sealed interface MainAction {
     ) : PlaybackMutation
 
     data class SetSkipSilence(val enabled: Boolean) : PlaybackMutation
+
+    data class SetDefaultVolumeBoost(val volumeBoost: VolumeBoost) : PlaybackMutation
 
     data class SetSmartRewind(val enabled: Boolean) : PlaybackMutation
 

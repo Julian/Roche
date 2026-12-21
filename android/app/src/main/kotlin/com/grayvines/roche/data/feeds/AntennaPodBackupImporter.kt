@@ -27,6 +27,7 @@ import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.NewEpisodesAction
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.model.toCore
 import com.grayvines.roche.model.toDomain
 import java.io.File
@@ -429,6 +430,7 @@ private suspend fun insertNewFeedInTx(
                 skipIntroSecs = s.skipIntroSecs.toInt(),
                 skipEndingSecs = s.skipEndingSecs.toInt(),
                 skipSilence = s.skipSilence,
+                volumeBoost = s.volumeBoost?.toDomain()?.wireValue,
                 newEpisodesAction = s.newEpisodesAction.toDomain().wireValue,
                 includeFilter = s.includeFilter,
                 excludeFilter = s.excludeFilter,
@@ -461,6 +463,7 @@ private suspend fun updateExistingFeedInTx(
             skipIntroSecs = mergedSettings.skipIntroSecs.toInt(),
             skipEndingSecs = mergedSettings.skipEndingSecs.toInt(),
             skipSilence = mergedSettings.skipSilence,
+            volumeBoost = mergedSettings.volumeBoost?.toDomain()?.wireValue,
             newEpisodesAction = mergedSettings.newEpisodesAction.toDomain().wireValue,
             includeFilter = mergedSettings.includeFilter,
             excludeFilter = mergedSettings.excludeFilter,
@@ -504,6 +507,7 @@ private fun FeedSourceEntity.toFfiPodcastSettings(): CorePodcastFeedSettings =
         skipIntroSecs = skipIntroSecs.toLong(),
         skipEndingSecs = skipEndingSecs.toLong(),
         skipSilence = skipSilence,
+        volumeBoost = VolumeBoost.fromWireValueOrNull(volumeBoost)?.toCore(),
         newEpisodesAction = NewEpisodesAction.fromWireValue(newEpisodesAction).toCore(),
         includeFilter = includeFilter,
         excludeFilter = excludeFilter,

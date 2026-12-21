@@ -12,6 +12,13 @@
     PLAYBACK_SPEED_STEP,
     PLAYER_SPEED_PRESETS,
   } from '../lib/utils/playbackTrim';
+  import {
+    VOLUME_BOOST_OPTIONS,
+    volumeBoostChoiceToValue,
+    volumeBoostLabel,
+    volumeBoostValueToChoice,
+    type VolumeBoostChoice,
+  } from '../lib/utils/podcastSettings';
 
   interface Props {
     onClose: () => void;
@@ -76,6 +83,33 @@
     return hints.length > 0 ? hints.join(' ') : null;
   });
   let hasTrim = $derived(player.activeSkipIntroSecs > 0 || player.activeSkipEndingSecs > 0);
+  let volumeBoostChoice = $derived(volumeBoostValueToChoice(player.activeVolumeBoost));
+
+  async function handleVolumeBoostChange(e: Event): Promise<void> {
+    const select = e.currentTarget as HTMLSelectElement;
+    if (!feedId || savingPref) {
+      select.value = volumeBoostChoice;
+      return;
+    }
+    const nextChoice = select.value as VolumeBoostChoice;
+    const nextValue = volumeBoostChoiceToValue(nextChoice);
+    const prevValue = player.activeVolumeBoost;
+    savingPref = true;
+    player.syncVolumeBoostSetting(feedId, nextValue);
+    try {
+      const updated = await feedPrefs.updatePodcastPlaybackPrefs(feedId, {
+        volume_boost: nextValue,
+      });
+      if (updated) {
+        toast.show(`Volume boost: ${volumeBoostLabel(updated.volume_boost)}`);
+      } else {
+        player.syncVolumeBoostSetting(feedId, prevValue);
+      }
+    } finally {
+      savingPref = false;
+      select.value = volumeBoostValueToChoice(player.activeVolumeBoost);
+    }
+  }
 
   async function handleRememberChange(e: Event): Promise<void> {
     const input = e.currentTarget as HTMLInputElement;
@@ -277,6 +311,32 @@
         <p class="ps-trim-hint">{disabledTrimHint}</p>
       {/if}
     </div>
+
+    <div class="ps-section ps-trim-section">
+      <div class="ps-trim-head">
+        <h4 class="ps-subheading">Volume Boost</h4>
+        <span class="ps-trim-readout">
+          {volumeBoostLabel(player.activeVolumeBoost)}
+        </span>
+      </div>
+
+      <div class="field ps-boost-field">
+        <label class="sr-only" for="roche-player-volume-boost">Volume boost preset</label>
+        <select
+          id="roche-player-volume-boost"
+          value={volumeBoostChoice}
+          disabled={savingPref}
+          onchange={(e) => void handleVolumeBoostChange(e)}
+        >
+          {#each VOLUME_BOOST_OPTIONS as opt (opt.value)}
+            <option value={opt.value}>{opt.label}</option>
+          {/each}
+        </select>
+      </div>
+      <p class="ps-trim-hint">
+        Synced per podcast. Boost amplification applies on mobile devices; reduction also lowers volume here.
+      </p>
+    </div>
   {/if}
 
   {#if player.track}
@@ -429,6 +489,14 @@
     font-size: 0.74rem;
     line-height: 1.35;
     color: var(--ink-faint);
+  }
+
+  .ps-boost-field {
+    margin: 0;
+  }
+
+  .ps-boost-field select {
+    width: 100%;
   }
 
   .ps-footer {

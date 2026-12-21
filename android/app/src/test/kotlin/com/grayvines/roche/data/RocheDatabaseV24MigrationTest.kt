@@ -9,6 +9,7 @@ import com.grayvines.roche.data.local.ConfiguredBundledSQLiteDriver
 import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.MIGRATION_23_24
+import com.grayvines.roche.data.local.MIGRATION_24_25
 import com.grayvines.roche.data.local.RocheDatabase
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -43,7 +44,7 @@ class RocheDatabaseV24MigrationTest {
                 Room.databaseBuilder<RocheDatabase>(name = dbFile.absolutePath)
                     .setDriver(ConfiguredBundledSQLiteDriver())
                     .setQueryCoroutineContext(roomScope.coroutineContext)
-                    .addMigrations(MIGRATION_23_24)
+                    .addMigrations(MIGRATION_23_24, MIGRATION_24_25)
                     .addCallback(RocheDatabase.schemaCallback())
                     .build()
             try {

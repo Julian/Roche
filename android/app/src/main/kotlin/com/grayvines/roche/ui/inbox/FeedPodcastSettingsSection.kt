@@ -45,6 +45,7 @@ import com.grayvines.roche.model.MAX_PODCAST_MIN_DURATION_SECONDS
 import com.grayvines.roche.model.MAX_PODCAST_SKIP_SECONDS
 import com.grayvines.roche.model.NewEpisodesAction
 import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.model.podcastSettings
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -55,6 +56,7 @@ import com.grayvines.roche.ui.components.RocheSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SettingToggleRow
+import com.grayvines.roche.ui.components.VolumeBoostStrip
 import com.grayvines.roche.ui.components.digitsOnlyInputTransformation
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -68,6 +70,7 @@ private const val MAX_MIN_DURATION_DIGITS = 5
 internal fun FeedPodcastSettingsSection(
     feed: FeedItem,
     onAction: (MainAction) -> Unit,
+    defaultVolumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
 ) {
     val colors = LocalRocheColors.current
     val currentSettings = feed.podcastSettings
@@ -87,6 +90,7 @@ internal fun FeedPodcastSettingsSection(
     FeedPodcastPlaybackControls(
         feed = feed,
         currentSettings = currentSettings,
+        defaultVolumeBoost = defaultVolumeBoost,
         onAction = onAction,
         onUpdateSettings = { updated -> updateSettings(updated, null) },
     )
@@ -115,6 +119,7 @@ internal fun FeedPodcastSettingsSection(
 private fun FeedPodcastPlaybackControls(
     feed: FeedItem,
     currentSettings: PodcastFeedSettings,
+    defaultVolumeBoost: VolumeBoost,
     onAction: (MainAction) -> Unit,
     onUpdateSettings: (PodcastFeedSettings) -> Unit,
 ) {
@@ -131,6 +136,11 @@ private fun FeedPodcastPlaybackControls(
     PodcastSkipSilenceControl(
         selected = currentSettings.skipSilence,
         onSelect = { next -> onUpdateSettings(currentSettings.copy(skipSilence = next)) },
+    )
+    PodcastVolumeBoostControl(
+        selected = currentSettings.volumeBoost,
+        defaultVolumeBoost = defaultVolumeBoost,
+        onSelect = { next -> onUpdateSettings(currentSettings.copy(volumeBoost = next)) },
     )
     PodcastSkipSecondsRow(
         feedId = feed.id,
@@ -219,6 +229,44 @@ private fun PodcastSkipSilenceControl(
                 modifier = Modifier.weight(1f).testTag("podcast_skip_silence_on"),
             )
         }
+    }
+}
+
+@Composable
+private fun PodcastVolumeBoostControl(
+    selected: VolumeBoost?,
+    defaultVolumeBoost: VolumeBoost,
+    onSelect: (VolumeBoost?) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val valueLabel = selected?.label ?: "Default (${defaultVolumeBoost.label})"
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "VOLUME BOOST",
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+            )
+            Text(
+                text = valueLabel,
+                color = if (selected != null) colors.accentBlue else colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                modifier = Modifier.testTag("podcast_volume_boost_value_label"),
+            )
+        }
+        VolumeBoostStrip(
+            selectedBoost = selected,
+            defaultChipLabel = "Default (${defaultVolumeBoost.label})",
+            onSelectDefault = { onSelect(null) },
+            onSelectBoost = { preset -> onSelect(preset) },
+            chipTestTagPrefix = "podcast_volume_boost_",
+        )
     }
 }
 

@@ -46,6 +46,7 @@ import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.NewEpisodesAction
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.model.sanitizePodcastFilter
 import com.grayvines.roche.model.sanitizePodcastMinDuration
 import com.grayvines.roche.model.sanitizePodcastPlaybackSpeed
@@ -1915,6 +1916,8 @@ private fun toSyncFeedSourceDto(source: FeedSourceEntity): SyncFeedSourceDto {
         minDurationSecs = sanitizePodcastMinDuration(source.minDurationSecs),
         siteUrl = source.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl),
         showInInbox = source.showInInbox,
+        volumeBoost =
+            VolumeBoost.toSyncWireValue(VolumeBoost.fromWireValueOrNull(source.volumeBoost)),
     )
 }
 

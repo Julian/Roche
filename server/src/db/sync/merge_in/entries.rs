@@ -31,7 +31,7 @@ use super::super::{
     SyncRepo,
     models::{
         InsertedItemCandidate, PreparedSyncEntry, SyncCollectionEntryRecord, SyncCollectionSpec,
-        SyncEntryRecord, SyncEntryState, SyncFeedSource,
+        SyncEntryRecord, SyncEntryState, SyncFeedSource, format_sync_volume_boost,
     },
 };
 use super::{IndexedTag, MergeContext};
@@ -1593,6 +1593,7 @@ impl SyncRepo<'_> {
             existing.show_in_inbox
         };
         let apply_podcast_settings = config_newer && fs.has_podcast_settings();
+        let apply_volume_boost = config_newer && fs.has_volume_boost();
         let incoming_podcast_settings = fs.sanitized_podcast_settings();
 
         // Advance HLC when healing/guarding a placeholder title out-of-LWW-order so every peer
@@ -1630,6 +1631,7 @@ impl SyncRepo<'_> {
                  skip_intro_secs = CASE WHEN ? THEN ? ELSE skip_intro_secs END,
                  skip_ending_secs = CASE WHEN ? THEN ? ELSE skip_ending_secs END,
                  skip_silence = CASE WHEN ? THEN ? ELSE skip_silence END,
+                 volume_boost = CASE WHEN ? THEN ? ELSE volume_boost END,
                  new_episodes_action = CASE WHEN ? THEN ? ELSE new_episodes_action END,
                  include_filter = CASE WHEN ? THEN ? ELSE include_filter END,
                  exclude_filter = CASE WHEN ? THEN ? ELSE exclude_filter END,
@@ -1665,6 +1667,8 @@ impl SyncRepo<'_> {
         .bind(incoming_podcast_settings.skip_ending_secs)
         .bind(apply_podcast_settings)
         .bind(incoming_podcast_settings.skip_silence)
+        .bind(apply_volume_boost)
+        .bind(incoming_podcast_settings.volume_boost)
         .bind(apply_podcast_settings)
         .bind(incoming_podcast_settings.new_episodes_action)
         .bind(apply_podcast_settings)
@@ -1806,6 +1810,7 @@ impl SyncRepo<'_> {
             && fields.interval == fs.poll_interval
             && fs.show_in_inbox.is_some()
             && apply_podcast_settings
+            && apply_volume_boost
             && podcast_settings_match_raw(fs, &incoming_podcast_settings)
             && metadata_json_matches_incoming(&merged_metadata_json, fields.metadata)
             && yt_channel_id.is_none()
@@ -3501,6 +3506,7 @@ fn podcast_settings_match_raw(
         && fs.skip_intro_secs.unwrap_or(0) == sanitized.skip_intro_secs
         && fs.skip_ending_secs.unwrap_or(0) == sanitized.skip_ending_secs
         && fs.skip_silence == sanitized.skip_silence
+        && fs.volume_boost.as_deref() == Some(format_sync_volume_boost(sanitized.volume_boost))
         && fs.new_episodes_action.unwrap_or_default() == sanitized.new_episodes_action
         && fs.include_filter.as_deref().unwrap_or("") == sanitized.include_filter
         && fs.exclude_filter.as_deref().unwrap_or("") == sanitized.exclude_filter

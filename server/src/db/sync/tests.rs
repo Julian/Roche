@@ -7648,28 +7648,31 @@ async fn test_collection_memberships_snapshot_filters_and_binary_ordering() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
-    use crate::domain::{NewEpisodesAction, PodcastFeedSettingsPatch};
+    use crate::domain::{NewEpisodesAction, PodcastFeedSettingsPatch, VolumeBoost};
 
-    // 1. Legacy wire compatibility: JSON omitting all 9 podcast settings deserializes as None
-    //    with `has_podcast_settings() == false` so legacy pre-M1 peers never clobber settings.
+    // 1. Legacy wire compatibility: JSON omitting all podcast settings deserializes as None
+    //    with `has_podcast_settings() == false` and `has_volume_boost() == false`.
     let legacy_json = r#"{"feed_url":"https://pod.example.com/rss.xml","source_type":"podcast","poll_interval":30,"is_active":true,"hlc":"0000000000001-0000-p1"}"#;
     let legacy: SyncFeedSource = serde_json::from_str(legacy_json).unwrap();
     assert!(!legacy.has_podcast_settings());
+    assert!(!legacy.has_volume_boost());
     assert_eq!(legacy.auto_download_episodes, None);
     assert_eq!(legacy.custom_playback_speed, None);
     assert_eq!(legacy.skip_intro_secs, None);
     assert_eq!(legacy.skip_ending_secs, None);
     assert_eq!(legacy.skip_silence, None);
+    assert_eq!(legacy.volume_boost, None);
     assert_eq!(legacy.new_episodes_action, None);
     assert_eq!(legacy.include_filter, None);
     assert_eq!(legacy.exclude_filter, None);
     assert_eq!(legacy.min_duration_secs, None);
 
-    // 2. Local update triggers sync_seq bump via migration 032 trigger + outbound emission
+    // 2. Local update triggers sync_seq bump via migration 032/040 trigger + outbound emission
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let feed_url = Url::parse("https://pod.example.com/rss.xml").unwrap();
     let feed =
         db.feeds().create(FeedType::Podcast, &feed_url, Some("Sync Pod"), None).await.unwrap();
+    assert_eq!(feed.podcast_settings.volume_boost, None);
     let (sync1, _) = db
         .sync()
         .merge_peer_state(&PeerSyncRequest {
@@ -7680,6 +7683,9 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
         .await
         .unwrap();
     let seq1 = sync1.sync_seq;
+    let initial_emitted =
+        sync1.entries.iter().find(|e| e.id == feed.id).unwrap().feed_source.as_ref().unwrap();
+    assert_eq!(initial_emitted.volume_boost.as_deref(), Some("default"));
 
     let patch = PodcastFeedSettingsPatch {
         auto_download_episodes: Some(true),
@@ -7687,6 +7693,7 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
         skip_intro_secs: Some(45),
         skip_ending_secs: Some(60),
         skip_silence: Some(Some(true)),
+        volume_boost: Some(Some(VolumeBoost::LightBoost)),
         new_episodes_action: Some(NewEpisodesAction::QueueTop),
         include_filter: Some("interview".to_owned()),
         exclude_filter: Some("bonus".to_owned()),
@@ -7720,22 +7727,24 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
         })
         .await
         .unwrap();
-    assert!(sync2.sync_seq > seq1, "migration 032 trigger must bump sync_seq");
+    assert!(sync2.sync_seq > seq1, "migration 032/040 trigger must bump sync_seq");
     let emitted =
         sync2.entries.iter().find(|e| e.id == feed.id).unwrap().feed_source.as_ref().unwrap();
     assert!(emitted.has_podcast_settings());
+    assert!(emitted.has_volume_boost());
     assert_eq!(emitted.auto_download_episodes, Some(true));
     assert_eq!(emitted.custom_playback_speed, Some(1.75));
     assert_eq!(emitted.skip_intro_secs, Some(45));
     assert_eq!(emitted.skip_ending_secs, Some(60));
     assert_eq!(emitted.skip_silence, Some(true));
+    assert_eq!(emitted.volume_boost.as_deref(), Some("light_boost"));
     assert_eq!(emitted.new_episodes_action, Some(NewEpisodesAction::QueueTop));
     assert_eq!(emitted.include_filter.as_deref(), Some("interview"));
     assert_eq!(emitted.exclude_filter.as_deref(), Some("bonus"));
     assert_eq!(emitted.min_duration_secs, Some(900));
 
     // 2b. Legacy pre-M1 peer sending a newer HLC with omitted podcast settings updates poll_interval
-    //     WITHOUT clobbering any of the 9 existing podcast settings!
+    //     WITHOUT clobbering any existing podcast settings or volume_boost!
     let legacy_newer_hlc = HlcTimestamp::from_datetime(
         UtcDateTime::now() + SignedDuration::from_secs(15),
         "legacy-peer",
@@ -7754,6 +7763,7 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
     );
     legacy_newer.feed_source.as_mut().unwrap().poll_interval = 90;
     assert!(!legacy_newer.feed_source.as_ref().unwrap().has_podcast_settings());
+    assert!(!legacy_newer.feed_source.as_ref().unwrap().has_volume_boost());
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
             peer_id: "legacy-peer".to_owned(),
@@ -7770,12 +7780,57 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
     assert_eq!(after_legacy.podcast_settings.skip_intro_secs, 45);
     assert_eq!(after_legacy.podcast_settings.skip_ending_secs, 60);
     assert_eq!(after_legacy.podcast_settings.skip_silence, Some(true));
+    assert_eq!(after_legacy.podcast_settings.volume_boost, Some(VolumeBoost::LightBoost));
     assert_eq!(after_legacy.podcast_settings.new_episodes_action, NewEpisodesAction::QueueTop);
     assert_eq!(after_legacy.podcast_settings.include_filter, "interview");
     assert_eq!(after_legacy.podcast_settings.exclude_filter, "bonus");
     assert_eq!(after_legacy.podcast_settings.min_duration_secs, Some(900));
 
-    // 3. Incoming newer HLC from M1+ peer wins via LWW (and out-of-range values are sanitized cleanly)
+    // 2c. Pre-volume_boost peer that sends the 9 older podcast fields but omits `volume_boost`
+    //     updates those 9 fields WITHOUT clobbering existing `volume_boost`!
+    let pre_vb_hlc = HlcTimestamp::from_datetime(
+        UtcDateTime::now() + SignedDuration::from_secs(20),
+        "pre-vb-peer",
+    )
+    .encode();
+    let mut pre_vb_entry = make_feed_sync_entry(
+        &feed.id,
+        feed_url.as_str(),
+        FeedType::Podcast,
+        Some("Sync Pod"),
+        None,
+        true,
+        None,
+        None,
+        &pre_vb_hlc,
+    );
+    let pre_vb_fs = pre_vb_entry.feed_source.as_mut().unwrap();
+    pre_vb_fs.auto_download_episodes = Some(true);
+    pre_vb_fs.skip_intro_secs = Some(22);
+    pre_vb_fs.skip_ending_secs = Some(60);
+    pre_vb_fs.skip_silence = Some(true);
+    pre_vb_fs.volume_boost = None; // omitted by pre-volume_boost peer
+    pre_vb_fs.new_episodes_action = Some(NewEpisodesAction::QueueTop);
+    pre_vb_fs.include_filter = Some("interview".to_owned());
+    pre_vb_fs.exclude_filter = Some("bonus".to_owned());
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "pre-vb-peer".to_owned(),
+            since_seq: sync2.sync_seq,
+            entries: vec![pre_vb_entry],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let after_pre_vb = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(after_pre_vb.podcast_settings.skip_intro_secs, 22);
+    assert_eq!(
+        after_pre_vb.podcast_settings.volume_boost,
+        Some(VolumeBoost::LightBoost),
+        "pre-volume_boost peer omitting volume_boost must preserve existing value"
+    );
+
+    // 3. Incoming newer HLC from modern peer wins via LWW (including explicit volume_boost preset)
     let newer_hlc = HlcTimestamp::from_datetime(
         UtcDateTime::now() + SignedDuration::from_secs(30),
         "android-pod",
@@ -7798,6 +7853,7 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
     fs.skip_intro_secs = Some(12);
     fs.skip_ending_secs = Some(0);
     fs.skip_silence = Some(false);
+    fs.volume_boost = Some("off".to_owned());
     fs.new_episodes_action = Some(NewEpisodesAction::QueueBottom);
     fs.include_filter = Some(" deep ".to_owned());
     fs.exclude_filter = Some(String::new());
@@ -7817,9 +7873,81 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
     assert_eq!(after_newer.podcast_settings.custom_playback_speed, Some(3.5));
     assert_eq!(after_newer.podcast_settings.skip_intro_secs, 12);
     assert_eq!(after_newer.podcast_settings.skip_silence, Some(false));
+    assert_eq!(after_newer.podcast_settings.volume_boost, Some(VolumeBoost::Off));
     assert_eq!(after_newer.podcast_settings.new_episodes_action, NewEpisodesAction::QueueBottom);
     assert_eq!(after_newer.podcast_settings.include_filter, "deep");
     assert_eq!(after_newer.podcast_settings.min_duration_secs, None);
+
+    // 3b. Modern peer explicitly sending volume_boost = "default" clears it back to None,
+    //     and unknown future strings sanitize safely to None without failing SQLite CHECK.
+    let reset_hlc = HlcTimestamp::from_datetime(
+        UtcDateTime::now() + SignedDuration::from_secs(40),
+        "android-pod",
+    )
+    .encode();
+    let mut reset_entry = make_feed_sync_entry(
+        &feed.id,
+        feed_url.as_str(),
+        FeedType::Podcast,
+        Some("Sync Pod"),
+        None,
+        true,
+        None,
+        None,
+        &reset_hlc,
+    );
+    let rfs = reset_entry.feed_source.as_mut().unwrap();
+    rfs.auto_download_episodes = Some(false);
+    rfs.skip_intro_secs = Some(12);
+    rfs.skip_ending_secs = Some(0);
+    rfs.skip_silence = Some(false);
+    rfs.volume_boost = Some("default".to_owned());
+    rfs.new_episodes_action = Some(NewEpisodesAction::QueueBottom);
+    rfs.include_filter = Some("deep".to_owned());
+    rfs.exclude_filter = Some(String::new());
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-pod".to_owned(),
+            since_seq: sync2.sync_seq,
+            entries: vec![reset_entry],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let after_reset = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(after_reset.podcast_settings.volume_boost, None);
+
+    let unknown_hlc = HlcTimestamp::from_datetime(
+        UtcDateTime::now() + SignedDuration::from_secs(50),
+        "future-peer",
+    )
+    .encode();
+    let mut unknown_entry = make_feed_sync_entry(
+        &feed.id,
+        feed_url.as_str(),
+        FeedType::Podcast,
+        Some("Sync Pod"),
+        None,
+        true,
+        None,
+        None,
+        &unknown_hlc,
+    );
+    let ufs = unknown_entry.feed_source.as_mut().unwrap();
+    ufs.volume_boost = Some("ultra_future_boost".to_owned());
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "future-peer".to_owned(),
+            since_seq: sync2.sync_seq,
+            entries: vec![unknown_entry],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        db.feeds().get(&feed.id).await.unwrap().unwrap().podcast_settings.volume_boost,
+        None
+    );
 
     // 4. Older HLC trying to overwrite podcast settings loses via LWW
     let older_hlc = HlcTimestamp::from_datetime(
@@ -10169,6 +10297,7 @@ async fn test_peer_sync_preserves_distinct_shared_url_podcast_episodes_by_feed_g
             skip_intro_secs: None,
             skip_ending_secs: None,
             skip_silence: None,
+            volume_boost: None,
             new_episodes_action: None,
             include_filter: None,
             exclude_filter: None,

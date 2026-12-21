@@ -34,6 +34,7 @@ function makePodcastFeed(id: string, overrides: Partial<Feed> = {}): Feed {
     skip_intro_secs: 0,
     skip_ending_secs: 0,
     skip_silence: null,
+    volume_boost: null,
     new_episodes_action: 'inbox',
     include_filter: '',
     exclude_filter: '',
@@ -74,6 +75,7 @@ describe('FeedPrefsStore', () => {
           skip_intro_secs: 30,
           skip_ending_secs: 15,
           skip_silence: true,
+          volume_boost: 'medium_boost',
         }),
       ],
     });
@@ -88,6 +90,7 @@ describe('FeedPrefsStore', () => {
       skip_intro_secs: 30,
       skip_ending_secs: 15,
       skip_silence: true,
+      volume_boost: 'medium_boost',
     });
     expect(feedPrefs.get('missing')).toBeNull();
   });
@@ -152,6 +155,26 @@ describe('FeedPrefsStore', () => {
     expect(failed).toBeNull();
     expect(feedPrefs.get('pod-1')?.skip_ending_secs).toBe(10);
     expect(toast.items.at(-1)?.isError).toBe(true);
+  });
+
+  it('updates volume_boost optimistically and clears back to null explicitly', async () => {
+    feedPrefs.syncFromFeeds([makePodcastFeed('pod-vb', { volume_boost: null })]);
+    const patchSpy = vi
+      .spyOn(api, 'patch')
+      .mockResolvedValueOnce(makePodcastFeed('pod-vb', { volume_boost: 'light_reduction' }))
+      .mockResolvedValueOnce(makePodcastFeed('pod-vb', { volume_boost: null }));
+
+    await feedPrefs.updatePodcastPlaybackPrefs('pod-vb', { volume_boost: 'light_reduction' });
+    expect(patchSpy).toHaveBeenNthCalledWith(1, '/api/v1/feeds/pod-vb', {
+      volume_boost: 'light_reduction',
+    });
+    expect(feedPrefs.get('pod-vb')?.volume_boost).toBe('light_reduction');
+
+    await feedPrefs.updatePodcastPlaybackPrefs('pod-vb', { volume_boost: null });
+    expect(patchSpy).toHaveBeenNthCalledWith(2, '/api/v1/feeds/pod-vb', {
+      volume_boost: null,
+    });
+    expect(feedPrefs.get('pod-vb')?.volume_boost).toBeNull();
   });
 
   it('completes cold-start load() even when syncSingleFeed and updatePodcastPlaybackPrefs run mid-flight', async () => {

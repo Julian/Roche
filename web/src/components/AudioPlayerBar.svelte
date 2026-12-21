@@ -175,6 +175,7 @@
         onpause={() => player.handlePause()}
         onseeked={() => player.handleSeeked()}
         ontimeupdate={() => player.handleTimeUpdate()}
+        onvolumechange={() => player.handleVolumeChange()}
         onended={() => player.handleEnded()}
         onerror={() => player.handleError()}
       ></audio>

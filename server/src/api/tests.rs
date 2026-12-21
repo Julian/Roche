@@ -3611,6 +3611,7 @@ async fn test_api_podcast_feed_settings_create_patch_clear_validation_and_reader
                         "skip_intro_secs": 20,
                         "skip_ending_secs": 35,
                         "skip_silence": true,
+                        "volume_boost": "medium_boost",
                         "new_episodes_action": "queue_top",
                         "include_filter": "  rust  ",
                         "exclude_filter": "  teaser  ",
@@ -3632,6 +3633,7 @@ async fn test_api_podcast_feed_settings_create_patch_clear_validation_and_reader
     assert_eq!(created["skip_intro_secs"], 20);
     assert_eq!(created["skip_ending_secs"], 35);
     assert_eq!(created["skip_silence"], true);
+    assert_eq!(created["volume_boost"], "medium_boost");
     assert_eq!(created["new_episodes_action"], "queue_top");
     assert_eq!(created["include_filter"], "rust");
     assert_eq!(created["exclude_filter"], "teaser");
@@ -3650,6 +3652,7 @@ async fn test_api_podcast_feed_settings_create_patch_clear_validation_and_reader
                     serde_json::json!({
                         "custom_playback_speed": null,
                         "skip_silence": null,
+                        "volume_boost": null,
                         "min_duration_secs": null,
                         "new_episodes_action": "queue_bottom"
                     })
@@ -3665,6 +3668,7 @@ async fn test_api_podcast_feed_settings_create_patch_clear_validation_and_reader
             .unwrap();
     assert!(patched["custom_playback_speed"].is_null());
     assert!(patched["skip_silence"].is_null());
+    assert!(patched["volume_boost"].is_null());
     assert!(patched["min_duration_secs"].is_null());
     assert_eq!(patched["new_episodes_action"], "queue_bottom");
     // Omitted fields must remain intact
@@ -3682,6 +3686,7 @@ async fn test_api_podcast_feed_settings_create_patch_clear_validation_and_reader
         serde_json::json!({"min_duration_secs": -10}),
         serde_json::json!({"min_duration_secs": 86401}),
         serde_json::json!({"include_filter": "x".repeat(1025)}),
+        serde_json::json!({"volume_boost": "invalid_preset"}),
     ] {
         let bad_resp = app
             .clone()

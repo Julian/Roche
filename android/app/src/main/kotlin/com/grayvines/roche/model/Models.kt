@@ -198,6 +198,7 @@ data class FeedItem(
     val skipIntroSecs: Int = 0,
     val skipEndingSecs: Int = 0,
     val skipSilence: Boolean? = null,
+    val volumeBoost: VolumeBoost? = null,
     val newEpisodesAction: NewEpisodesAction = NewEpisodesAction.INBOX,
     val includeFilter: String = "",
     val excludeFilter: String = "",

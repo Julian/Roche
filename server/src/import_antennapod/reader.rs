@@ -371,7 +371,7 @@ async fn read_backup_tables(
                 {language}, {author}, {image_url}, {username}, {password},
                 {auto_download}, {include_filter}, {exclude_filter}, {min_dur},
                 {keep_updated}, {speed}, {skip_intro}, {skip_ending},
-                {new_ep_action}, {skip_silence}, {tags}, {state}
+                {new_ep_action}, {skip_silence}, {volume_adaption}, {tags}, {state}
          FROM Feeds
          {feed_order}
          LIMIT {limit}",
@@ -396,6 +396,7 @@ async fn read_backup_tables(
         skip_ending = default_int_col(&feed_cols, "feed_skip_ending", 0),
         new_ep_action = default_int_col(&feed_cols, "new_episodes_action", 0),
         skip_silence = opt_col(&feed_cols, "feed_skip_silence"),
+        volume_adaption = opt_col(&feed_cols, "feed_volume_adaption"),
         tags = opt_col(&feed_cols, "tags"),
         state = default_int_col(&feed_cols, "state", 0),
         limit = MAX_ANTENNAPOD_FEEDS + 1,
@@ -434,6 +435,7 @@ async fn read_backup_tables(
                 feed_skip_ending: get_opt_i64(&row, "feed_skip_ending").unwrap_or(0),
                 new_episodes_action: get_opt_i64(&row, "new_episodes_action").unwrap_or(0),
                 feed_skip_silence: get_opt_i64(&row, "feed_skip_silence"),
+                feed_volume_adaption: get_opt_i64(&row, "feed_volume_adaption"),
                 tags: get_opt_string(&row, "tags"),
                 state: get_opt_i64(&row, "state").unwrap_or(0),
                 has_user_touched_episodes: touched_feed_ids.contains(&feed_id),

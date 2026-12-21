@@ -18,7 +18,7 @@ use crate::{
         CollectionRole, ConsumptionStatus, ContentType, EntryIdentifier, EntryKind, FeedType,
         InboxState, PollItemCandidate,
     },
-    domain::{NewEpisodesAction, PodcastFeedSettings},
+    domain::{NewEpisodesAction, PodcastFeedSettings, VolumeBoost},
     util::default_true,
 };
 
@@ -28,6 +28,31 @@ pub const MAX_PEER_SYNC_PAGE_CHANGES: usize = 2_000;
 pub const MAX_PEER_SYNC_PAGE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_REPAIR_PAIRS: usize = 500;
 pub const MAX_REPAIR_GENERATORS: usize = 200;
+/// Explicit wire sentinel on [`SyncFeedSource::volume_boost`] distinguishing a modern peer that
+/// explicitly reset a podcast back to Default (`NULL` in DB) from a legacy peer that omits the field.
+pub const SYNC_VOLUME_BOOST_DEFAULT: &str = "default";
+
+/// Tolerantly parses a peer-sync `volume_boost` wire string into an optional [`VolumeBoost`].
+///
+/// Both `"default"` and any unknown string normalize safely to `None` (inheriting the podcast default)
+/// so unknown/future values can never violate SQLite `CHECK` constraints.
+#[must_use]
+pub fn parse_sync_volume_boost(raw: Option<&str>) -> Option<VolumeBoost> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(SYNC_VOLUME_BOOST_DEFAULT) {
+        return None;
+    }
+    trimmed.parse::<VolumeBoost>().ok()
+}
+
+/// Formats a DB `Option<VolumeBoost>` into the explicit peer-sync wire string (`"default"` for `None`).
+#[must_use]
+pub const fn format_sync_volume_boost(value: Option<VolumeBoost>) -> &'static str {
+    match value {
+        Some(boost) => boost.as_str(),
+        None => SYNC_VOLUME_BOOST_DEFAULT,
+    }
+}
 
 pub type InsertedItemCandidate = (String, PollItemCandidate);
 
@@ -118,6 +143,8 @@ pub struct SyncFeedSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_silence: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_boost: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_episodes_action: Option<NewEpisodesAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_filter: Option<String>,
@@ -157,6 +184,7 @@ impl Default for SyncFeedSource {
             skip_intro_secs: None,
             skip_ending_secs: None,
             skip_silence: None,
+            volume_boost: None,
             new_episodes_action: None,
             include_filter: None,
             exclude_filter: None,
@@ -187,6 +215,18 @@ impl SyncFeedSource {
             || self.min_duration_secs.is_some()
     }
 
+    /// Returns `true` if the peer explicitly sent a `volume_boost` wire value (`"default"` or a preset),
+    /// distinguishing modern peers from legacy peers that omit `volume_boost`.
+    #[must_use]
+    pub const fn has_volume_boost(&self) -> bool {
+        self.volume_boost.is_some()
+    }
+
+    #[must_use]
+    pub fn sanitized_volume_boost(&self) -> Option<VolumeBoost> {
+        parse_sync_volume_boost(self.volume_boost.as_deref())
+    }
+
     #[must_use]
     pub fn sanitized_podcast_settings(&self) -> PodcastFeedSettings {
         PodcastFeedSettings {
@@ -195,6 +235,7 @@ impl SyncFeedSource {
             skip_intro_secs: self.skip_intro_secs.unwrap_or(0),
             skip_ending_secs: self.skip_ending_secs.unwrap_or(0),
             skip_silence: self.skip_silence,
+            volume_boost: self.sanitized_volume_boost(),
             new_episodes_action: self.new_episodes_action.unwrap_or_default(),
             include_filter: self.include_filter.clone().unwrap_or_default(),
             exclude_filter: self.exclude_filter.clone().unwrap_or_default(),

@@ -54,6 +54,7 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.model.podcastSettings
 import com.grayvines.roche.ui.boards.visibleExternalDiscussions
 import com.grayvines.roche.ui.components.CompactStarAndArchiveButtons
@@ -568,6 +569,7 @@ fun FeedContextBottomSheet(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     availableTags: List<String> = emptyList(),
+    defaultVolumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
     isBackfilling: Boolean = false,
     hasMoreBackfill: Boolean = true,
     isBackfillEnabled: Boolean = !isBackfilling && hasMoreBackfill,
@@ -589,7 +591,11 @@ fun FeedContextBottomSheet(
             FeedUrlEditorSection(feed = feed, onAction = onAction)
             FeedTypeSelectorSection(feed = feed, onAction = onAction)
             FeedInboxVisibilitySection(feed = feed, onAction = onAction)
-            FeedPodcastSettingsSection(feed = feed, onAction = onAction)
+            FeedPodcastSettingsSection(
+                feed = feed,
+                onAction = onAction,
+                defaultVolumeBoost = defaultVolumeBoost,
+            )
             FeedRssSettingsSection(feed = feed, onAction = onAction)
             FeedYoutubeSettingsSection(feed = feed, onAction = onAction)
             FeedBulkTagRow(feed = feed, availableTags = availableTags, onAction = onAction)

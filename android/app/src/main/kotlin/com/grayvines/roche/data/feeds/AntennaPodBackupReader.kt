@@ -511,7 +511,8 @@ private fun readFeeds(
             "${defaultIntCol(feedCols, "new_episodes_action", 0)}, " +
             "${optCol(feedCols, "feed_skip_silence")}, " +
             "${optCol(feedCols, "tags")}, " +
-            "${defaultIntCol(feedCols, "state", 0)} " +
+            "${defaultIntCol(feedCols, "state", 0)}, " +
+            "${optCol(feedCols, "feed_volume_adaption")} " +
             "FROM Feeds $orderClause LIMIT ${MAX_ANTENNAPOD_FEEDS + 1}"
     val feeds = ArrayList<ParsedAntennaPodFeedRow>()
     var totalRows = 0
@@ -559,6 +560,7 @@ private fun extractFeedRow(
                 feedSkipEnding = getOptLong(stmt, 18) ?: 0L,
                 newEpisodesAction = getOptLong(stmt, 19) ?: 0L,
                 feedSkipSilence = getOptLong(stmt, 20),
+                feedVolumeAdaption = getOptLong(stmt, 23),
                 tags = getOptText(stmt, 21),
                 state = getOptLong(stmt, 22) ?: 0L,
                 hasUserTouchedEpisodes = feedId in touchedFeedIds,

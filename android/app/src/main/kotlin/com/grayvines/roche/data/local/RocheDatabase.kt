@@ -34,7 +34,7 @@ import kotlin.coroutines.CoroutineContext
             BoardItemEntity::class,
             BoardItemStateEntity::class,
         ],
-    version = 24,
+    version = 25,
     exportSchema = true,
 )
 abstract class RocheDatabase : RoomDatabase() {
@@ -96,7 +96,7 @@ abstract class RocheDatabase : RoomDatabase() {
             Room.databaseBuilder<RocheDatabase>(context.applicationContext, DATABASE_NAME)
                 .setDriver(ConfiguredBundledSQLiteDriver())
                 .addCallback(schemaCallback())
-                .addMigrations(MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24)
+                .addMigrations(MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
     }

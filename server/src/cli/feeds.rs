@@ -9,7 +9,7 @@ use super::args::FeedCommand;
 use crate::{
     config::{Config, NetworkMode},
     db::Feed,
-    domain::{FeedType, NewEpisodesAction, PodcastFeedSettingsPatch},
+    domain::{FeedType, NewEpisodesAction, PodcastFeedSettingsPatch, VolumeBoost},
     service::{
         AppError, FeedAvatarRefreshOutcome, FeedAvatarRefreshReport, FeedBackfillOptions,
         FeedService, RocheService,
@@ -179,6 +179,7 @@ async fn run_feeds_action_checked(
             skip_intro,
             skip_ending,
             skip_silence,
+            volume_boost,
             new_episodes_action,
             include_filter,
             exclude_filter,
@@ -207,6 +208,7 @@ async fn run_feeds_action_checked(
                 skip_intro_secs: skip_intro,
                 skip_ending_secs: skip_ending,
                 skip_silence: skip_silence.map(Option::<bool>::from),
+                volume_boost: volume_boost.map(Option::<VolumeBoost>::from),
                 new_episodes_action: new_episodes_action.map(NewEpisodesAction::from),
                 include_filter,
                 exclude_filter,
@@ -638,6 +640,9 @@ pub(super) fn format_podcast_settings_summary(
     }
     if let Some(silence) = settings.skip_silence {
         parts.push(if silence { "silence=on".to_owned() } else { "silence=off".to_owned() });
+    }
+    if let Some(boost) = settings.volume_boost {
+        parts.push(format!("boost={}", boost.as_str()));
     }
     if settings.new_episodes_action != NewEpisodesAction::Inbox {
         parts.push(format!("new={}", settings.new_episodes_action.as_str()));

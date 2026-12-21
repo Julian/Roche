@@ -802,7 +802,8 @@ internal const val FEED_ROW_SELECT =
         "fs.includeShorts AS includeShorts, " +
         "fs.fetchFullContent AS fetchFullContent, " +
         "fs.showInInbox AS showInInbox, " +
-        "e.thumbnailUrl AS thumbnailUrl " +
+        "e.thumbnailUrl AS thumbnailUrl, " +
+        "fs.volumeBoost AS volumeBoost " +
         "FROM feed_sources fs " +
         "INNER JOIN entries e ON e.id = fs.collectionId " +
         "WHERE e.mergedIntoId IS NULL"

@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.data.settings.PLAYBACK_SPEED_PRESETS
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -271,6 +272,52 @@ internal fun PodcastSpeedStrip(
                 label = label,
                 selected = isSelected,
                 onClick = { onSelectSpeed(preset) },
+                modifier = chipMod,
+                role = Role.RadioButton,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun VolumeBoostStrip(
+    selectedBoost: VolumeBoost?,
+    onSelectBoost: (VolumeBoost) -> Unit,
+    modifier: Modifier = Modifier,
+    defaultChipLabel: String? = null,
+    onSelectDefault: (() -> Unit)? = null,
+    chipTestTagPrefix: String? = null,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (defaultChipLabel != null && onSelectDefault != null) {
+            val defaultMod =
+                if (chipTestTagPrefix != null) {
+                    Modifier.testTag("${chipTestTagPrefix}default")
+                } else {
+                    Modifier
+                }
+            FilterChipPill(
+                label = defaultChipLabel,
+                selected = selectedBoost == null,
+                onClick = onSelectDefault,
+                modifier = defaultMod,
+                role = Role.RadioButton,
+            )
+        }
+        VolumeBoost.entries.forEach { preset ->
+            val chipMod =
+                if (chipTestTagPrefix != null) {
+                    Modifier.testTag("$chipTestTagPrefix${preset.wireValue}")
+                } else {
+                    Modifier
+                }
+            FilterChipPill(
+                label = preset.label,
+                selected = selectedBoost == preset,
+                onClick = { onSelectBoost(preset) },
                 modifier = chipMod,
                 role = Role.RadioButton,
             )

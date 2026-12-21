@@ -48,6 +48,8 @@ export type BoardOrderMode = "ranked" | "chronological";
 
 export type NewEpisodesAction = "inbox" | "queue_top" | "queue_bottom";
 
+export type VolumeBoost = "off" | "light_reduction" | "heavy_reduction" | "light_boost" | "medium_boost" | "heavy_boost";
+
 export type AudioQueuePlacement = "top" | "next" | "end";
 
 export type WebLinkIcon = "wikipedia" | "spotify" | "film" | "book" | "paper" | "game" | "rss" | "discussion" | "external";
@@ -70,9 +72,9 @@ export type PodcastEpisodeMeta = { chapters?: Array<PodcastChapter>, podcastinde
 
 export type ArticleFetchError = { kind: ArticleFetchErrorKind, message: string, status?: number | null, provider?: string | null, at?: string | null, };
 
-export type PodcastFeedSettings = { auto_download_episodes: boolean, custom_playback_speed: number | null, skip_intro_secs: number, skip_ending_secs: number, skip_silence: boolean | null, new_episodes_action: NewEpisodesAction, include_filter: string, exclude_filter: string, min_duration_secs: number | null, };
+export type PodcastFeedSettings = { auto_download_episodes: boolean, custom_playback_speed: number | null, skip_intro_secs: number, skip_ending_secs: number, skip_silence: boolean | null, volume_boost: VolumeBoost | null, new_episodes_action: NewEpisodesAction, include_filter: string, exclude_filter: string, min_duration_secs: number | null, };
 
-export type PodcastFeedSettingsPatch = { auto_download_episodes?: boolean, custom_playback_speed?: number | null, skip_intro_secs?: number, skip_ending_secs?: number, skip_silence?: boolean | null, new_episodes_action?: NewEpisodesAction, include_filter?: string, exclude_filter?: string, min_duration_secs?: number | null, };
+export type PodcastFeedSettingsPatch = { auto_download_episodes?: boolean, custom_playback_speed?: number | null, skip_intro_secs?: number, skip_ending_secs?: number, skip_silence?: boolean | null, volume_boost?: VolumeBoost | null, new_episodes_action?: NewEpisodesAction, include_filter?: string, exclude_filter?: string, min_duration_secs?: number | null, };
 
 export type WebExternalLink = { label: string, href: string, icon: WebLinkIcon, };
 
@@ -98,13 +100,13 @@ export type TagsListResponse = { tags: Array<Tag>, };
 
 export type MediaAsset = { id: string, item_id: string, media_type: MediaType, file_size: number | null, duration: number | null, };
 
-export type Feed = { id: string, feed_type: FeedType, url: string, site_url: string | null, title: string | null, description: string | null, thumbnail_url: string | null, language: string | null, poll_interval: number, last_polled: string | null, last_polled_by: string | null, last_error: string | null, last_error_by: string | null, consecutive_failures: number, is_active: boolean, include_shorts: boolean, fetch_full_content: boolean, show_in_inbox: boolean, created_at: string, unread_count: number, consumed_count: number, entry_count: number, latest_entry_at: string | null, auto_download_episodes: boolean, custom_playback_speed: number | null, skip_intro_secs: number, skip_ending_secs: number, skip_silence: boolean | null, new_episodes_action: NewEpisodesAction, include_filter: string, exclude_filter: string, min_duration_secs: number | null, };
+export type Feed = { id: string, feed_type: FeedType, url: string, site_url: string | null, title: string | null, description: string | null, thumbnail_url: string | null, language: string | null, poll_interval: number, last_polled: string | null, last_polled_by: string | null, last_error: string | null, last_error_by: string | null, consecutive_failures: number, is_active: boolean, include_shorts: boolean, fetch_full_content: boolean, show_in_inbox: boolean, created_at: string, unread_count: number, consumed_count: number, entry_count: number, latest_entry_at: string | null, auto_download_episodes: boolean, custom_playback_speed: number | null, skip_intro_secs: number, skip_ending_secs: number, skip_silence: boolean | null, volume_boost: VolumeBoost | null, new_episodes_action: NewEpisodesAction, include_filter: string, exclude_filter: string, min_duration_secs: number | null, };
 
 export type FeedsListResponse = { feeds: Array<Feed>, title_plain: { [key in string]: string }, favicon_candidates: { [key in string]: Array<string> }, };
 
-export type CreateFeedRequest = { url: string, feed_type?: FeedType, title?: string | null, description?: string | null, include_shorts?: boolean | null, fetch_full_content?: boolean | null, show_in_inbox?: boolean | null, auto_download_episodes?: boolean, custom_playback_speed?: number | null, skip_intro_secs?: number, skip_ending_secs?: number, skip_silence?: boolean | null, new_episodes_action?: NewEpisodesAction, include_filter?: string, exclude_filter?: string, min_duration_secs?: number | null, };
+export type CreateFeedRequest = { url: string, feed_type?: FeedType, title?: string | null, description?: string | null, include_shorts?: boolean | null, fetch_full_content?: boolean | null, show_in_inbox?: boolean | null, auto_download_episodes?: boolean, custom_playback_speed?: number | null, skip_intro_secs?: number, skip_ending_secs?: number, skip_silence?: boolean | null, volume_boost?: VolumeBoost | null, new_episodes_action?: NewEpisodesAction, include_filter?: string, exclude_filter?: string, min_duration_secs?: number | null, };
 
-export type UpdateFeedRequest = { url?: string, title?: string, poll_interval?: number, is_active?: boolean, feed_type?: FeedType, include_shorts?: boolean, fetch_full_content?: boolean, show_in_inbox?: boolean, auto_download_episodes?: boolean, custom_playback_speed?: number | null, skip_intro_secs?: number, skip_ending_secs?: number, skip_silence?: boolean | null, new_episodes_action?: NewEpisodesAction, include_filter?: string, exclude_filter?: string, min_duration_secs?: number | null, };
+export type UpdateFeedRequest = { url?: string, title?: string, poll_interval?: number, is_active?: boolean, feed_type?: FeedType, include_shorts?: boolean, fetch_full_content?: boolean, show_in_inbox?: boolean, auto_download_episodes?: boolean, custom_playback_speed?: number | null, skip_intro_secs?: number, skip_ending_secs?: number, skip_silence?: boolean | null, volume_boost?: VolumeBoost | null, new_episodes_action?: NewEpisodesAction, include_filter?: string, exclude_filter?: string, min_duration_secs?: number | null, };
 
 export type OpmlImportResponse = { imported_count: number, feeds: Array<Feed>, };
 

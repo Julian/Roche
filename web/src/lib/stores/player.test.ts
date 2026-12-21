@@ -37,6 +37,7 @@ function makePodcastFeed(id: string, overrides: Partial<Feed> = {}): Feed {
     skip_intro_secs: 0,
     skip_ending_secs: 0,
     skip_silence: null,
+    volume_boost: null,
     new_episodes_action: 'inbox',
     include_filter: '',
     exclude_filter: '',
@@ -96,6 +97,7 @@ interface MockAudio {
   duration: number;
   paused: boolean;
   playbackRate: number;
+  volume: number;
   readyState: number;
   play: ReturnType<typeof vi.fn<() => Promise<void>>>;
   pause: ReturnType<typeof vi.fn<() => void>>;
@@ -116,6 +118,7 @@ function createMockAudio(duration = 1800, readyState = 0): MockAudio {
     duration,
     paused: true,
     playbackRate: 1,
+    volume: 1,
     readyState,
     play: vi.fn(() => {
       mock.paused = false;
@@ -917,5 +920,79 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     expect(audio.paused).toBe(false);
     expect(player.track?.itemId).toBe('ep-solo-outro');
     expect(toast.items.some((t) => t.message.includes('Skipped 30s outro'))).toBe(false);
+  });
+
+  it('preserves user audio volume while scaling attenuation and restoring base volume on boost/default/close', () => {
+    feedPrefs.syncFromFeeds([
+      makePodcastFeed('feed-normal', { volume_boost: null }),
+      makePodcastFeed('feed-reduce', { volume_boost: 'light_reduction' }),
+      makePodcastFeed('feed-heavy-boost', { volume_boost: 'heavy_boost' }),
+    ]);
+
+    const audio = createMockAudio(1000, 1);
+    audio.volume = 0.4;
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+
+    // Normal and boosted tracks must NOT clobber the user's 0.4 volume back to 1.0
+    player.playOrToggle({
+      itemId: 'ep-normal',
+      feedId: 'feed-normal',
+      title: 'Normal Podcast Ep',
+      durationSeconds: 1000,
+      skipAutoEnqueue: true,
+    });
+    expect(audio.volume).toBeCloseTo(0.4);
+    expect(player.activeVolumeBoost).toBeNull();
+
+    player.playOrToggle({
+      itemId: 'ep-boost',
+      feedId: 'feed-heavy-boost',
+      title: 'Quiet Podcast Ep',
+      durationSeconds: 1000,
+      skipAutoEnqueue: true,
+    });
+    expect(audio.volume).toBeCloseTo(0.4);
+    expect(player.activeVolumeBoost).toBe('heavy_boost');
+    expect(player.hasActivePodcastOverrides).toBe(true);
+
+    // Reduction scales relative to user's 0.4 base volume (0.4 * 0.5 = 0.2, 0.4 * 0.2 = 0.08)
+    player.playOrToggle({
+      itemId: 'ep-reduce',
+      feedId: 'feed-reduce',
+      title: 'Loud Podcast Ep',
+      durationSeconds: 1000,
+      skipAutoEnqueue: true,
+    });
+    expect(audio.volume).toBeCloseTo(0.2);
+    // Programmatic volumechange echo must not overwrite base volume
+    player.handleVolumeChange();
+
+    player.syncVolumeBoostSetting('feed-reduce', 'heavy_reduction');
+    expect(audio.volume).toBeCloseTo(0.08);
+    player.handleVolumeChange();
+
+    // Switching back to boost/default restores user's 0.4 base volume (not 1.0)
+    player.syncVolumeBoostSetting('feed-reduce', 'heavy_boost');
+    expect(audio.volume).toBeCloseTo(0.4);
+    player.handleVolumeChange();
+
+    // User adjusts volume slider while normal -> preserved across tracks and scaled on reduction
+    audio.volume = 0.6;
+    player.handleVolumeChange();
+    player.playOrToggle({
+      itemId: 'ep-normal-2',
+      feedId: 'feed-normal',
+      title: 'Another Normal Ep',
+      durationSeconds: 1000,
+      skipAutoEnqueue: true,
+    });
+    expect(audio.volume).toBeCloseTo(0.6);
+
+    player.syncVolumeBoostSetting('feed-normal', 'light_reduction');
+    expect(audio.volume).toBeCloseTo(0.3);
+
+    // Closing restores user's 0.6 base volume (not hardcoded 1.0)
+    player.close();
+    expect(audio.volume).toBeCloseTo(0.6);
   });
 });

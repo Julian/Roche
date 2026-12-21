@@ -5,6 +5,7 @@ package com.grayvines.roche.playback
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
 import kotlin.math.roundToLong
 
@@ -44,6 +45,11 @@ internal fun resolveEffectiveSkipSilence(
     feedSkipSilence: Boolean?,
     globalSkipSilence: Boolean,
 ): Boolean = feedSkipSilence ?: globalSkipSilence
+
+internal fun resolveEffectiveVolumeBoost(
+    feedVolumeBoost: VolumeBoost?,
+    globalVolumeBoost: VolumeBoost,
+): VolumeBoost = feedVolumeBoost ?: globalVolumeBoost
 
 internal fun resolveInitialPlaybackBounds(
     entry: InboxEntry,
@@ -264,6 +270,8 @@ internal fun buildPlayEntryState(
     hasNextQueuedAudio: Boolean,
     smartRewindEnabled: Boolean,
     parsedChapters: List<PodcastChapter>,
+    volumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
+    globalVolumeBoost: VolumeBoost = volumeBoost,
 ): PodcastPlayerState =
     current.copy(
         currentEntryId = entry.id,
@@ -278,6 +286,8 @@ internal fun buildPlayEntryState(
         playbackSpeed = clampedSpeed,
         skipSilenceEnabled = skipSilenceEnabled,
         globalSkipSilenceEnabled = globalSkipSilenceEnabled,
+        volumeBoost = volumeBoost,
+        globalVolumeBoost = globalVolumeBoost,
         smartRewindEnabled = smartRewindEnabled,
         chapters = parsedChapters,
     )
@@ -296,6 +306,7 @@ internal fun buildPlaybackLoadRequest(
     speed: Float,
     skipSilenceEnabled: Boolean,
     hasNextQueuedAudio: Boolean,
+    volumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
 ): AudioLoadRequest =
     AudioLoadRequest(
         source = source,
@@ -303,6 +314,7 @@ internal fun buildPlaybackLoadRequest(
         fallbackDurationMs = durationMs,
         speed = speed,
         skipSilenceEnabled = skipSilenceEnabled,
+        volumeBoost = volumeBoost,
         hasNextQueuedAudio = hasNextQueuedAudio,
         metadata =
             AudioPlaybackMetadata(
@@ -337,6 +349,7 @@ internal fun buildRetryLoadRequest(
         speed = state.playbackSpeed,
         skipSilenceEnabled = state.skipSilenceEnabled,
         hasNextQueuedAudio = state.hasNextQueuedAudio,
+        volumeBoost = state.volumeBoost,
     )
 
 internal fun shouldEmitTickState(
@@ -348,6 +361,81 @@ internal fun shouldEmitTickState(
     nextPos / MS_PER_SECOND != current.positionMs / MS_PER_SECOND ||
         updatedDuration != current.durationMs ||
         nextSleep != current.sleepTimerRemainingSec
+
+internal enum class TickEarlyStopAction {
+    NONE,
+    SLEEP_COUNTDOWN,
+    SLEEP_END_OF_CHAPTER,
+    SKIP_ENDING,
+}
+
+internal fun evaluateTickEarlyStop(
+    state: PodcastPlayerState,
+    nextPos: Long,
+    updatedDuration: Long,
+    nextSleep: Int?,
+    armedChapterIndex: Int?,
+    activeSkipEndingMs: Long,
+    skipEndingBypassed: Boolean,
+): TickEarlyStopAction {
+    val hitEndOfChapter =
+        shouldPauseForEndOfChapter(
+            state.sleepTimerMode,
+            armedChapterIndex,
+            state.chapters,
+            nextPos,
+        )
+    return when {
+        hitEndOfChapter -> TickEarlyStopAction.SLEEP_END_OF_CHAPTER
+        nextSleep == 0 -> TickEarlyStopAction.SLEEP_COUNTDOWN
+        shouldTriggerSkipEnding(
+            nextPos,
+            updatedDuration,
+            activeSkipEndingMs,
+            skipEndingBypassed,
+        ) -> TickEarlyStopAction.SKIP_ENDING
+        else -> TickEarlyStopAction.NONE
+    }
+}
+
+internal fun applyTickAdvanceState(
+    current: PodcastPlayerState,
+    nextPos: Long,
+    updatedDuration: Long,
+    nextSleep: Int?,
+): PodcastPlayerState =
+    current.copy(
+        positionMs = nextPos,
+        durationMs = updatedDuration,
+        sleepTimerMode = nextSleep?.let(SleepTimerMode::Countdown) ?: current.sleepTimerMode,
+        sleepTimerRemainingSec = nextSleep,
+    )
+
+internal fun buildSleepTimerStoppedState(
+    current: PodcastPlayerState,
+    positionMs: Long,
+    durationMs: Long,
+): PodcastPlayerState =
+    current.copy(
+        positionMs = positionMs,
+        durationMs = durationMs,
+        isPlaying = false,
+        sleepTimerMode = SleepTimerMode.Off,
+        sleepTimerRemainingSec = null,
+    )
+
+internal fun resolveChaptersFromNotes(notesCandidates: Array<out String?>): List<PodcastChapter> =
+    notesCandidates
+        .filterNotNull()
+        .firstNotNullOfOrNull { notes ->
+            parseChaptersFromEpisodeNotes(notes).takeIf { it.isNotEmpty() }
+        }
+        .orEmpty()
+
+internal fun resolveChapterIndexAtPosition(
+    chapters: List<PodcastChapter>,
+    positionMs: Long,
+): Int? = chapters.lastOrNull { it.startMs <= positionMs }?.index
 
 internal data class BackendPlayStateTransition(
     val nextState: PodcastPlayerState,

@@ -5,6 +5,7 @@ package com.grayvines.roche.playback
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.abs
@@ -42,6 +43,7 @@ data class AudioLoadRequest(
     val fallbackDurationMs: Long,
     val speed: Float,
     val skipSilenceEnabled: Boolean = false,
+    val volumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
     val hasNextQueuedAudio: Boolean = false,
     val metadata: AudioPlaybackMetadata? = null,
     val playWhenReady: Boolean = true,
@@ -81,6 +83,8 @@ data class PodcastPlayerState(
     val playbackSpeed: Float = Settings.DEFAULT_PLAYBACK_SPEED,
     val skipSilenceEnabled: Boolean = false,
     val globalSkipSilenceEnabled: Boolean = false,
+    val volumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
+    val globalVolumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
     val smartRewindEnabled: Boolean = true,
     val sleepTimerMode: SleepTimerMode = SleepTimerMode.Off,
     val sleepTimerRemainingSec: Int? = null,
@@ -145,6 +149,8 @@ interface AudioPlayerBackend {
 
     fun setSkipSilence(enabled: Boolean) = Unit
 
+    fun setVolumeBoost(boost: VolumeBoost) = Unit
+
     fun updateHasNextQueuedAudio(hasNext: Boolean) = Unit
 
     fun updateMetadata(metadata: AudioPlaybackMetadata?) = Unit
@@ -191,6 +197,7 @@ class PodcastPlayerController(
     @Volatile private var tickerJob: Job? = null
     private val runtime = PlaybackSessionRuntime()
     @Volatile private var skipSilenceSyncedOnce: Boolean = false
+    @Volatile private var volumeBoostSyncedOnce: Boolean = false
     @Volatile internal var hasBackgroundObserver: Boolean = false
     internal val settingsSyncLock: Any = Any()
     private val uiErrorListeners = CopyOnWriteArraySet<(String) -> Unit>()
@@ -282,6 +289,8 @@ class PodcastPlayerController(
         skipEndingSecs: Int = 0,
         globalSkipSilenceEnabled: Boolean = skipSilenceEnabled,
         announceIntroSkip: Boolean = true,
+        volumeBoost: VolumeBoost = _state.value.volumeBoost,
+        globalVolumeBoost: VolumeBoost = _state.value.globalVolumeBoost,
     ) {
         tickerJob?.cancel()
         val clampedSpeed = clampPlaybackSpeed(speed)
@@ -300,6 +309,7 @@ class PodcastPlayerController(
             publicArtworkUrl = publicArtworkUrl,
             announceIntroSkip = announceIntroSkip,
         )
+        var nextState = _state.value
         _state.update { current ->
             buildPlayEntryState(
                 current = current,
@@ -312,25 +322,20 @@ class PodcastPlayerController(
                 hasNextQueuedAudio = hasNextQueuedAudio,
                 smartRewindEnabled = smartRewindEnabled,
                 parsedChapters = parsedChapters,
-            )
+                volumeBoost = volumeBoost,
+                globalVolumeBoost = globalVolumeBoost,
+            ).also { nextState = it }
         }
         if (announceIntroSkip && bounds.initialPositionMs > 0L && entry.readProgress < 0.01) {
             emitUiMessage(formatSkippedIntroMessage((bounds.initialPositionMs / 1_000L).toInt()))
         }
         backend.loadAndPlay(
-            buildPlaybackLoadRequest(
+            buildRetryLoadRequest(
+                state = nextState,
                 entryId = entry.id,
-                episodeTitle = entry.title,
-                podcastTitle = entry.feedTitle,
-                artworkUrl = resolvedArtworkUrl,
-                publicArtworkUrl = publicArtworkUrl,
                 source = sourceUriOrPath,
                 remoteAudioUrl = remoteAudioUrl,
-                initialPositionMs = bounds.initialPositionMs,
-                durationMs = bounds.estimatedDurationMs,
-                speed = clampedSpeed,
-                skipSilenceEnabled = skipSilenceEnabled,
-                hasNextQueuedAudio = hasNextQueuedAudio,
+                publicArtworkUrl = publicArtworkUrl,
             )
         )
     }
@@ -432,6 +437,12 @@ class PodcastPlayerController(
         }
     }
 
+    fun updateGlobalVolumeBoost(boost: VolumeBoost) {
+        if (_state.value.globalVolumeBoost != boost) {
+            _state.update { it.copy(globalVolumeBoost = boost) }
+        }
+    }
+
     fun refreshChaptersFromEntry(entry: InboxEntry) {
         if (_state.value.currentEntryId != entry.id) return
         val updated = extractBestChaptersFromEntry(entry)
@@ -442,13 +453,7 @@ class PodcastPlayerController(
 
     fun refreshChaptersFromNotes(entryId: String, vararg notesCandidates: String?) {
         if (_state.value.currentEntryId != entryId) return
-        val updated =
-            notesCandidates
-                .filterNotNull()
-                .firstNotNullOfOrNull { notes ->
-                    parseChaptersFromEpisodeNotes(notes).takeIf { it.isNotEmpty() }
-                }
-                .orEmpty()
+        val updated = resolveChaptersFromNotes(notesCandidates)
         if (updated.isNotEmpty() && updated != _state.value.chapters) {
             _state.update { it.copy(chapters = updated) }
         }
@@ -576,6 +581,18 @@ class PodcastPlayerController(
         }
     }
 
+    fun setVolumeBoost(boost: VolumeBoost) {
+        volumeBoostSyncedOnce = true
+        backend.setVolumeBoost(boost)
+        _state.update { it.copy(volumeBoost = boost) }
+    }
+
+    internal fun syncVolumeBoostFromSettings(boost: VolumeBoost) {
+        if (!volumeBoostSyncedOnce || _state.value.volumeBoost != boost) {
+            setVolumeBoost(boost)
+        }
+    }
+
     fun setSleepTimerMode(mode: SleepTimerMode) {
         val (normalized, remainingSec) = normalizeSleepTimerMode(mode)
         runtime.sleepTimerChapterIndex =
@@ -591,8 +608,7 @@ class PodcastPlayerController(
 
     private fun syncSleepTimerChapterForPosition(state: PodcastPlayerState, posMs: Long) {
         if (state.sleepTimerMode == SleepTimerMode.EndOfChapter) {
-            runtime.sleepTimerChapterIndex =
-                state.chapters.lastOrNull { it.startMs <= posMs }?.index
+            runtime.sleepTimerChapterIndex = resolveChapterIndexAtPosition(state.chapters, posMs)
         }
     }
 
@@ -631,6 +647,7 @@ class PodcastPlayerController(
     fun releaseController() {
         stopAndClear()
         skipSilenceSyncedOnce = false
+        volumeBoostSyncedOnce = false
         backend.bindListener(null)
     }
 
@@ -668,15 +685,7 @@ class PodcastPlayerController(
         runtime.sleepTimerChapterIndex = null
         runtime.pauseAfterCompletion = true
         backend.pause()
-        _state.update {
-            it.copy(
-                isPlaying = false,
-                positionMs = durationMs,
-                durationMs = durationMs,
-                sleepTimerMode = SleepTimerMode.Off,
-                sleepTimerRemainingSec = null,
-            )
-        }
+        _state.update { buildSleepTimerStoppedState(it, durationMs, durationMs) }
         onEpisodeCompleted(this, completedId)
         if (!hasBackgroundObserver) {
             persistCurrentProgress(ProgressSaveReason.FINISH)
@@ -724,18 +733,10 @@ class PodcastPlayerController(
         val updatedDuration = maxOf(s.durationMs, nextPos)
         val nextSleep = s.sleepTimerRemainingSec?.let { (it - 1).coerceAtLeast(0) }
         if (handleTickEarlyStop(s, nextPos, updatedDuration, nextSleep)) return false
-        val positionChanged = nextPos != s.positionMs
         if (shouldEmitTickState(s, nextPos, updatedDuration, nextSleep)) {
-            _state.update {
-                it.copy(
-                    positionMs = nextPos,
-                    durationMs = updatedDuration,
-                    sleepTimerMode = nextSleep?.let(SleepTimerMode::Countdown) ?: it.sleepTimerMode,
-                    sleepTimerRemainingSec = nextSleep,
-                )
-            }
+            _state.update { applyTickAdvanceState(it, nextPos, updatedDuration, nextSleep) }
         }
-        if (positionChanged && tickCount % PERIODIC_CHECKPOINT_TICKS == 0) {
+        if (nextPos != s.positionMs && tickCount % PERIODIC_CHECKPOINT_TICKS == 0) {
             persistCurrentProgress(ProgressSaveReason.PERIODIC_TICK)
         }
         return true
@@ -747,41 +748,38 @@ class PodcastPlayerController(
         updatedDuration: Long,
         nextSleep: Int?,
     ): Boolean {
-        if (
+        val needsChapterArm =
             s.sleepTimerMode == SleepTimerMode.EndOfChapter &&
                 runtime.sleepTimerChapterIndex == null
-        ) {
+        if (needsChapterArm) {
             syncSleepTimerChapterForPosition(s, nextPos)
         }
-        val hitEndOfChapter =
-            shouldPauseForEndOfChapter(
-                s.sleepTimerMode,
-                runtime.sleepTimerChapterIndex,
-                s.chapters,
-                nextPos,
-            )
-        val hitSkipEnding =
-            shouldTriggerSkipEnding(
+        val action =
+            evaluateTickEarlyStop(
+                s,
                 nextPos,
                 updatedDuration,
+                nextSleep,
+                runtime.sleepTimerChapterIndex,
                 runtime.activeSkipEndingMs,
                 runtime.skipEndingBypassed,
             )
-        return when {
-            nextSleep == 0 || hitEndOfChapter -> {
+        return when (action) {
+            TickEarlyStopAction.NONE -> false
+            TickEarlyStopAction.SLEEP_COUNTDOWN,
+            TickEarlyStopAction.SLEEP_END_OF_CHAPTER -> {
                 stopForSleepTimer(nextPos, updatedDuration)
-                if (hitEndOfChapter) emitUiMessage("Sleep timer: paused at end of chapter")
+                if (action == TickEarlyStopAction.SLEEP_END_OF_CHAPTER) {
+                    emitUiMessage("Sleep timer: paused at end of chapter")
+                }
                 true
             }
-            hitSkipEnding -> {
+            TickEarlyStopAction.SKIP_ENDING -> {
                 val outroSecs = (runtime.activeSkipEndingMs / 1_000L).toInt()
                 runtime.lastSkippedOutroSecs = outroSecs
                 if (!hasBackgroundObserver) emitUiMessage(formatSkippedOutroMessage(outroSecs))
                 handleActiveEpisodeFinished()
                 true
-            }
-            else -> {
-                false
             }
         }
     }
@@ -789,15 +787,7 @@ class PodcastPlayerController(
     private fun stopForSleepTimer(nextPos: Long, updatedDuration: Long) {
         runtime.sleepTimerChapterIndex = null
         runtime.pausedAtEpochMs = System.currentTimeMillis()
-        _state.update {
-            it.copy(
-                positionMs = nextPos,
-                durationMs = updatedDuration,
-                isPlaying = false,
-                sleepTimerMode = SleepTimerMode.Off,
-                sleepTimerRemainingSec = null,
-            )
-        }
+        _state.update { buildSleepTimerStoppedState(it, nextPos, updatedDuration) }
         backend.pause()
         persistCurrentProgress(ProgressSaveReason.PAUSE)
     }

@@ -249,6 +249,12 @@ fun PlaybackSpeedAndPodcastSheet(
                 onAction = onAction,
             )
 
+            PlayerVolumeBoostSection(
+                feed = feed,
+                playerState = playerState,
+                onAction = onAction,
+            )
+
             SettingToggleRow(
                 title = "Smart Rewind",
                 subtitle = "Rewind a few seconds automatically after pausing",
