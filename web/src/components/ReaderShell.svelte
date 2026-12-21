@@ -91,4 +91,23 @@
   progress.reader-progress-bar::-moz-progress-bar {
     background: var(--accent);
   }
+
+  .reader-layout[data-pdf-mode="pdf"] article.reader-article {
+    max-width: none;
+  }
+
+  .reader-layout[data-pdf-mode="split"] {
+    grid-template-columns: minmax(0, 1fr) clamp(11rem, 15vw, 14rem);
+    gap: clamp(1.25rem, 2vw, 2rem);
+  }
+
+  .reader-layout[data-pdf-mode="split"] article.reader-article {
+    max-width: none;
+  }
+
+  @media (max-width: 1020px) {
+    .reader-layout[data-pdf-mode="split"] {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
 </style>
