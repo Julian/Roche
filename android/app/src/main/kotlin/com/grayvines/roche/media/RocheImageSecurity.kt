@@ -3,6 +3,7 @@ package com.grayvines.roche.media
 import com.grayvines.roche.core.EXTERNAL_BROWSER_USER_AGENT
 import com.grayvines.roche.core.isHttpsUrl
 import com.grayvines.roche.data.remote.PublicHttpClientConfig
+import com.grayvines.roche.data.remote.PublicUrlRedirectInterceptor
 import com.grayvines.roche.data.remote.createPublicOkHttpClient
 import com.grayvines.roche.data.remote.isAllowedImageContentType
 import com.grayvines.roche.data.remote.looksLikeMarkupPayload
@@ -50,13 +51,33 @@ internal fun createPublicImageOkHttpClient(
     config: PublicHttpClientConfig = PublicHttpClientConfig(),
 ): OkHttpClient {
     val hardenedPublic = createPublicOkHttpClient(baseClient = baseClient, config = config)
-    val downstreamInterceptors =
-        hardenedPublic.interceptors.filterNot { it is ImageSecurityInterceptor }
+    val remainingInterceptors =
+        hardenedPublic.interceptors.filterNot {
+            it is ImageSecurityInterceptor || it is HttpsOnlyHopInterceptor
+        }
+    val redirectIndex = remainingInterceptors.indexOfFirst { it is PublicUrlRedirectInterceptor }
     val builder = hardenedPublic.newBuilder()
     builder.interceptors().clear()
     builder.addInterceptor(ImageSecurityInterceptor(maxBytes = maxBytes))
-    downstreamInterceptors.forEach(builder::addInterceptor)
+    if (redirectIndex >= 0) {
+        remainingInterceptors.take(redirectIndex + 1).forEach(builder::addInterceptor)
+        builder.addInterceptor(HttpsOnlyHopInterceptor())
+        remainingInterceptors.drop(redirectIndex + 1).forEach(builder::addInterceptor)
+    } else {
+        builder.addInterceptor(HttpsOnlyHopInterceptor())
+        remainingInterceptors.forEach(builder::addInterceptor)
+    }
     return builder.build()
+}
+
+private class HttpsOnlyHopInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        if (!isHttpsUrl(request.url.toString())) {
+            throw IOException("Blocked non-HTTPS external image hop: ${request.url.scheme}")
+        }
+        return chain.proceed(request)
+    }
 }
 
 internal class ImageSecurityInterceptor(private val maxBytes: Long = MAX_IMAGE_BYTES) :
@@ -125,8 +146,11 @@ private class BoundedImageResponseBody(
     override fun source(): BufferedSource = boundedSource
 
     override fun close() {
-        boundedSource.close()
-        delegate.close()
+        try {
+            boundedSource.close()
+        } finally {
+            delegate.close()
+        }
     }
 }
 

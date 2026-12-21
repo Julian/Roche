@@ -507,7 +507,7 @@ class UiReviewFixesTest {
                     val err =
                         fetchResult.exceptionOrNull()
                             ?: if (!decoded) IOException("Corrupt image bytes") else null
-                    pipeline.recordOutcome(model, decoded, err, diskCache)
+                    pipeline.recordOutcome(model, decoded, err) { diskCache }
                     return decoded
                 }
 
@@ -571,7 +571,7 @@ class UiReviewFixesTest {
                     model = model,
                     succeeded = false,
                     throwable = IOException("Corrupt decode"),
-                    diskCache = diskCache,
+                    diskCacheProvider = { diskCache },
                 )
                 assertEquals(1, decodeCalls)
                 assertNull(diskCache.openSnapshot(model.diskCacheKey))

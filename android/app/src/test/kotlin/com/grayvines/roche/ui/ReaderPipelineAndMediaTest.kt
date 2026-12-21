@@ -366,7 +366,7 @@ internal class ReaderPipelineAndMediaTest {
                     model = model,
                     succeeded = res.isSuccess,
                     throwable = res.exceptionOrNull(),
-                    diskCache = null,
+                    diskCacheProvider = { null },
                 )
                 return res.isSuccess
             }

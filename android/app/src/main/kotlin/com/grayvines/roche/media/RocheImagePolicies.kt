@@ -1,7 +1,6 @@
 package com.grayvines.roche.media
 
 import androidx.collection.LruCache
-import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isHttpsUrl
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -17,6 +16,7 @@ internal const val COIL_DISK_CACHE_MAX_BYTES = 64L * 1024L * 1024L
 internal const val COIL_DISK_CACHE_SUBDIR = "coil_image_cache"
 private const val MAX_FAILED_KEYS = 256
 private const val MAX_FAVICON_WINNERS = 1_024
+private const val SAFE_SERVER_MEDIA_PUNCTUATION = "-_."
 
 /**
  * Strongly typed image request models enforced across Roche's Coil 3 pipeline.
@@ -33,6 +33,7 @@ sealed interface RocheImageModel {
     data class PublicImage(
         val url: String,
         override val offlineItemId: String? = null,
+        val retryAttempt: Int = 0,
     ) : RocheImageModel {
         override val diskCacheKey: String
             get() = "$PUBLIC_DISK_KEY_PREFIX$url"
@@ -50,6 +51,10 @@ sealed interface RocheImageModel {
 
         override val cooldownKey: String
             get() = mediaId
+
+        init {
+            require(isSafeServerMediaId(mediaId)) { "Invalid server media ID" }
+        }
     }
 
     private companion object {
@@ -62,40 +67,59 @@ internal fun resolveImageModel(
     rawKey: String?,
     allowServerMedia: Boolean,
     offlineItemId: String? = null,
+    retryAttempt: Int = 0,
 ): RocheImageModel? {
     val clean = rawKey?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val normalizedOfflineId = offlineItemId?.trim()?.takeIf { it.isNotEmpty() }
     return when {
         isHttpsUrl(clean) ->
-            RocheImageModel.PublicImage(url = clean, offlineItemId = normalizedOfflineId)
+            RocheImageModel.PublicImage(
+                url = clean,
+                offlineItemId = normalizedOfflineId,
+                retryAttempt = retryAttempt,
+            )
         allowServerMedia && isSafeServerMediaId(clean) ->
             RocheImageModel.ServerMediaImage(mediaId = clean, offlineItemId = normalizedOfflineId)
         else -> null
     }
 }
 
-internal fun buildImageModels(
-    keys: List<String?>,
-    allowServerMedia: Boolean,
+internal fun buildEntryImageModels(
+    leadingPublicUrls: List<String?> = emptyList(),
+    serverMediaId: String? = null,
+    fallbackPublicUrls: List<String?> = emptyList(),
+    offlineItemId: String? = null,
+): List<RocheImageModel> = buildList {
+    leadingPublicUrls.forEach { url ->
+        resolveImageModel(url, allowServerMedia = false, offlineItemId = offlineItemId)?.let(::add)
+    }
+    resolveImageModel(serverMediaId, allowServerMedia = true, offlineItemId = offlineItemId)
+        ?.let(::add)
+    fallbackPublicUrls.forEach { url ->
+        resolveImageModel(url, allowServerMedia = false, offlineItemId = offlineItemId)?.let(::add)
+    }
+}
+    .distinct()
+
+internal fun buildPublicImageModels(
+    urls: List<String?>,
     offlineItemId: String? = null,
 ): List<RocheImageModel> =
-    keys
-        .mapNotNull { key ->
-            resolveImageModel(
-                rawKey = key,
-                allowServerMedia = allowServerMedia,
-                offlineItemId = offlineItemId,
-            )
-        }
-        .distinct()
+    buildEntryImageModels(leadingPublicUrls = urls, offlineItemId = offlineItemId)
 
 internal fun normalizeFaviconCandidates(candidates: List<String>): List<String> =
     candidates.mapNotNull { it.trim().takeIf(::isHttpsUrl) }.distinct()
 
-private fun isSafeServerMediaId(candidate: String): Boolean =
-    !isHttpOrHttpsUrl(candidate) &&
-        !candidate.contains("://") &&
-        !candidate.startsWith("data:", ignoreCase = true)
+internal fun isSafeServerMediaId(candidate: String): Boolean {
+    if (candidate.isEmpty() || candidate == "." || candidate.contains("..")) return false
+    return candidate.all(::isSafeServerMediaIdChar)
+}
+
+private fun isSafeServerMediaIdChar(ch: Char): Boolean =
+    ch.isAsciiLetterOrDigit() || ch in SAFE_SERVER_MEDIA_PUNCTUATION
+
+private fun Char.isAsciiLetterOrDigit(): Boolean =
+    this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9'
 
 internal class ImageCooldownException(key: String) :
     IOException("Image load in retry cooldown: $key")

@@ -47,7 +47,7 @@ import com.grayvines.roche.core.formatAudioDurationEstimate
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
-import com.grayvines.roche.media.buildImageModels
+import com.grayvines.roche.media.buildEntryImageModels
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PodcastPlayerState
@@ -124,9 +124,9 @@ private fun VideoHeroThumbnailSurface(
     val highResUrl = resolveVideoHeroThumbnailUrl(entry)
     val heroModels =
         remember(highResUrl, entry.thumbnailMediaId, entry.id) {
-            buildImageModels(
-                keys = listOf(highResUrl, entry.thumbnailMediaId),
-                allowServerMedia = true,
+            buildEntryImageModels(
+                leadingPublicUrls = listOf(highResUrl),
+                serverMediaId = entry.thumbnailMediaId,
                 offlineItemId = entry.id,
             )
         }

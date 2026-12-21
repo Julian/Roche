@@ -373,7 +373,7 @@ internal fun CatalogCoverThumbnail(
 ) {
     val colors = LocalRocheColors.current
     val shape = RoundedCornerShape(cornerRadius)
-    val painter = rememberEntryThumbnailPainter(primaryKey = null, fallbackKey = thumbnailUrl)
+    val painter = rememberEntryThumbnailPainter(thumbnailUrl = thumbnailUrl)
     Box(
         contentAlignment = Alignment.Center,
         modifier =
