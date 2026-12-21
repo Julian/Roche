@@ -12,6 +12,7 @@
     entryKindLabel,
     isDynamicCollection,
   } from '../lib/utils/format';
+  import { compareTitlesIgnoringArticles } from '../lib/utils/sort';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import Icons from '../components/Icons.svelte';
@@ -49,7 +50,7 @@
         (a, b) =>
           b.comparison_count - a.comparison_count ||
           b.member_count - a.member_count ||
-          a.title.localeCompare(b.title),
+          compareTitlesIgnoringArticles(a.title, b.title),
       );
   });
 
@@ -61,7 +62,7 @@
         (a, b) =>
           b.comparison_count - a.comparison_count ||
           b.member_count - a.member_count ||
-          a.title.localeCompare(b.title),
+          compareTitlesIgnoringArticles(a.title, b.title),
       );
   });
 
@@ -69,7 +70,7 @@
     if (!data) return [];
     return data.collections
       .filter((c) => isDynamicCollection(c, dynamicIds) && c.member_count === 0)
-      .sort((a, b) => a.title.localeCompare(b.title));
+      .sort((a, b) => compareTitlesIgnoringArticles(a.title, b.title));
   });
 
   let totalActiveLists = $derived(

@@ -6,6 +6,7 @@ import type {
   TierLetter,
 } from '../api/types';
 import { releaseTypeLabel, releaseTypeSortRank } from './format';
+import { compareTitlesIgnoringArticles } from './sort';
 
 export interface UnifiedDiscogItem {
   key: string;
@@ -73,7 +74,7 @@ export function buildUnifiedDiscography(
     const ra = releaseTypeSortRank(a.release_type);
     const rb = releaseTypeSortRank(b.release_type);
     if (ra !== rb) return ra - rb;
-    return a.displayTitle.toLowerCase().localeCompare(b.displayTitle.toLowerCase());
+    return compareTitlesIgnoringArticles(a.displayTitle, b.displayTitle);
   });
   return items;
 }

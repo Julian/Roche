@@ -41,7 +41,7 @@ struct RawGeneratorStateRow {
 }
 
 macro_rules! list_generators_sql {
-    ($extra_where:literal, $order_by:literal) => {
+    ($extra_where:literal, $order_prefix:literal) => {
         concat!(
             "SELECT cg.collection_id, cs.slug AS collection_slug, e.title AS collection_title,
                     cg.enabled, cg.current_entry_id, cg.drawn_at, cg.updated_at,
@@ -75,16 +75,16 @@ macro_rules! list_generators_sql {
                AND cs.collection_role = 'list'
                AND cg.collection_id != ? ",
             $extra_where,
-            " ",
-            $order_by
+            " ORDER BY ",
+            $order_prefix,
+            crate::db::sql_order_by_title!("e.title", "ASC"),
+            ", cg.collection_id ASC"
         )
     };
 }
 
-const LIST_ENABLED_GENERATORS_SQL: &str =
-    list_generators_sql!("AND cg.enabled = 1", "ORDER BY LOWER(e.title) ASC, cg.collection_id ASC");
-const LIST_ALL_GENERATORS_SQL: &str =
-    list_generators_sql!("", "ORDER BY cg.enabled DESC, LOWER(e.title) ASC, cg.collection_id ASC");
+const LIST_ENABLED_GENERATORS_SQL: &str = list_generators_sql!("AND cg.enabled = 1", "");
+const LIST_ALL_GENERATORS_SQL: &str = list_generators_sql!("", "cg.enabled DESC, ");
 
 impl CatalogRepo<'_> {
     pub async fn list_collection_generators(

@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.ArtistLibraryAlbum
@@ -207,7 +208,7 @@ private fun ArtistDiscographySection(
                 .sortedWith(
                     compareByDescending<DiscographyTile> { it.sortYear ?: Int.MIN_VALUE }
                         .thenBy { releaseTypeSortRank(it.sortReleaseType) }
-                        .thenBy { it.sortTitle.lowercase(Locale.ROOT) }
+                        .thenBy(SORT_TITLE_COMPARATOR) { it.sortTitle }
                 )
         }
     val note =

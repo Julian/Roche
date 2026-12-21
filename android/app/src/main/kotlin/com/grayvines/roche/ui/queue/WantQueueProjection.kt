@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.queue
 
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
@@ -49,9 +50,7 @@ internal fun sortWantQueueEntries(
             entries.sortedWith(
                 compareBy<RankedCatalogEntry> { it.rank }
                     .thenByDescending { it.scoreOutOfTen }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) {
-                        stripInlineMathDelimiters(it.entry.title)
-                    }
+                    .thenBy(SORT_TITLE_COMPARATOR) { stripInlineMathDelimiters(it.entry.title) }
                     .thenBy { it.entry.id }
             )
         WantQueueSort.NEWEST_PUBLISHED ->
@@ -61,13 +60,11 @@ internal fun sortWantQueueEntries(
                     }
                     .thenByDescending { wantPublishedSortKey(it.entry) }
                     .thenByDescending { it.addedAt.orEmpty() }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) {
-                        stripInlineMathDelimiters(it.entry.title)
-                    }
+                    .thenBy(SORT_TITLE_COMPARATOR) { stripInlineMathDelimiters(it.entry.title) }
             )
         WantQueueSort.TITLE_ASC ->
             entries.sortedWith(
-                compareBy<RankedCatalogEntry, String>(String.CASE_INSENSITIVE_ORDER) {
+                compareBy<RankedCatalogEntry, String>(SORT_TITLE_COMPARATOR) {
                         stripInlineMathDelimiters(it.entry.title)
                     }
                     .thenBy { it.entry.id }

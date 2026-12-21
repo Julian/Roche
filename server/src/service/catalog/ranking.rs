@@ -985,7 +985,6 @@ impl CatalogService<'_> {
 
         let mut seen_col_ids: HashSet<String> = HashSet::new();
         let mut out = Vec::new();
-        let target_ascii_lower = detail.entry.title.to_ascii_lowercase();
 
         for key in candidate_keys {
             // Only show genuine global Lists (`List` / `System`), never `Want`, `Tag`, or `Feed`.
@@ -1073,7 +1072,7 @@ impl CatalogService<'_> {
                         false,
                         meta.default_status_filter,
                         engaged_ids,
-                        &target_ascii_lower,
+                        &detail.entry.title,
                         &detail.entry.id,
                     )
                     .await
@@ -1083,9 +1082,8 @@ impl CatalogService<'_> {
                     .iter()
                     .chain(bands.below.iter())
                     .filter(|e| {
-                        let lo = e.title.to_ascii_lowercase();
-                        lo < target_ascii_lower
-                            || (lo == target_ascii_lower && e.id < detail.entry.id)
+                        cmp_title_id_ascii(&e.title, &e.id, &detail.entry.title, &detail.entry.id)
+                            .is_lt()
                     })
                     .count();
                 bands.above.len() + all_before.saturating_sub(non_zero_before) + 1

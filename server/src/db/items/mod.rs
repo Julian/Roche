@@ -135,7 +135,11 @@ pub fn push_item_select_projection(
                WHERE ce_t.entry_id = i.id
                  AND cs_t.collection_role = 'tag'
                  AND e_t.merged_into_id IS NULL
-               ORDER BY e_t.title ASC
+               ORDER BY ",
+    )
+    .push(crate::db::sql_order_by_title!("e_t.title", "ASC"))
+    .push(
+        ", e_t.id ASC
            )
        ), '[]') AS tag_names,
        json_object(

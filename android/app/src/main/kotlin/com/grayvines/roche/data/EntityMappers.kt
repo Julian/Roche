@@ -1,5 +1,6 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.extractDiscussionsForEntry
 import com.grayvines.roche.core.normalizeConsecutiveFailures
@@ -31,9 +32,7 @@ internal fun groupSortedTagNamesByItemId(
         .mapValues { (_, names) ->
             names
                 .filterNotNull()
-                .sortedWith(
-                    compareBy<String, String>(String.CASE_INSENSITIVE_ORDER) { it }.thenBy { it }
-                )
+                .sortedWith(compareBy<String, String>(SORT_TITLE_COMPARATOR) { it }.thenBy { it })
         }
 }
 
@@ -130,8 +129,7 @@ internal fun buildSnapshot(
                 )
             }
             .sortedWith(
-                compareBy<FeedItem, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
-                    .thenBy { it.title }
+                compareBy<FeedItem, String>(SORT_TITLE_COMPARATOR) { it.title }.thenBy { it.title }
             )
 
     val domainTags =
@@ -144,8 +142,7 @@ internal fun buildSnapshot(
                 )
             }
             .sortedWith(
-                compareBy<TagItem, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
-                    .thenBy { it.name }
+                compareBy<TagItem, String>(SORT_TITLE_COMPARATOR) { it.name }.thenBy { it.name }
             )
 
     return RepositorySnapshot(

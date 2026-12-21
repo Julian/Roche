@@ -84,9 +84,11 @@ impl<'a> TagRepo<'a> {
     }
 
     pub(crate) async fn list_in_tx(conn: &mut SqliteConnection) -> Result<Vec<Tag>> {
-        let mut qb = build_tag_select_query(
-            "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL ORDER BY e.title",
-        );
+        let mut qb = build_tag_select_query(concat!(
+            "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL ORDER BY ",
+            crate::db::sql_order_by_title!("e.title", "ASC"),
+            ", e.id ASC"
+        ));
         Ok(qb.build_query_as::<Tag>().fetch_all(conn).await?)
     }
 
@@ -273,7 +275,11 @@ impl<'a> TagRepo<'a> {
            WHERE ce_item.collection_id = e.id AND ce_item.entry_id = ",
         );
         qb.push_bind(item_id);
-        qb.push(") ORDER BY e.title");
+        qb.push(concat!(
+            ") ORDER BY ",
+            crate::db::sql_order_by_title!("e.title", "ASC"),
+            ", e.id ASC"
+        ));
         Ok(qb.build_query_as::<Tag>().fetch_all(self.pool).await?)
     }
 }

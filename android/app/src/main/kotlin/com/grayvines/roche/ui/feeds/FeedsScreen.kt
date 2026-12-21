@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
@@ -772,7 +773,7 @@ private fun FeedItem.matchesFeedSearch(normalizedQuery: String): Boolean {
 
 private fun sortFeeds(feeds: List<FeedItem>, sortOrder: FeedSortOrder): List<FeedItem> {
     val alphaComparator =
-        compareBy<FeedItem, String>(String.CASE_INSENSITIVE_ORDER) { it.title }.thenBy { it.title }
+        compareBy<FeedItem, String>(SORT_TITLE_COMPARATOR) { it.title }.thenBy { it.title }
     return when (sortOrder) {
         FeedSortOrder.ALPHABETICAL -> feeds.sortedWith(alphaComparator)
         FeedSortOrder.UNREAD_FIRST ->

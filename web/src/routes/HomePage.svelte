@@ -16,6 +16,7 @@
     formatDayGroupHeading,
     safeHttpHref,
   } from '../lib/utils/format';
+  import { compareTitlesIgnoringArticles } from '../lib/utils/sort';
   import {
     advancePaginationState,
     computeNextInboxPage,
@@ -139,11 +140,14 @@
       .filter((f) => f.is_active)
       .sort(
         (a, b) =>
-          b.unread_count - a.unread_count || displayFeedLabel(a).localeCompare(displayFeedLabel(b)),
+          b.unread_count - a.unread_count ||
+          compareTitlesIgnoringArticles(displayFeedLabel(a), displayFeedLabel(b)),
       ),
   );
 
-  let sortedTags = $derived([...tags].sort((a, b) => a.name.localeCompare(b.name)));
+  let sortedTags = $derived(
+    [...tags].sort((a, b) => compareTitlesIgnoringArticles(a.name, b.name)),
+  );
 
   let hasNarrowingFilters = $derived(Boolean(kindParam || tagParam || qParam));
   let activeMobileFilterCount = $derived(

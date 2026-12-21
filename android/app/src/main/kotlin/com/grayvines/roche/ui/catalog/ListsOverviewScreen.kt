@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
@@ -75,7 +76,6 @@ import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
-import java.util.Locale
 
 @Composable
 fun MediaCompanionScreen(
@@ -282,7 +282,7 @@ private fun ListsOverviewPane(
                 .sortedWith(
                     compareByDescending<CatalogListSummary> { it.generatorEnabled }
                         .thenByDescending { it.entryCount }
-                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+                        .thenBy(SORT_TITLE_COMPARATOR) { it.title }
                 )
         }
     val activeDynamic =
@@ -291,14 +291,14 @@ private fun ListsOverviewPane(
                 .filter { it.isDynamic && it.entryCount > 0 }
                 .sortedWith(
                     compareByDescending<CatalogListSummary> { it.entryCount }
-                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+                        .thenBy(SORT_TITLE_COMPARATOR) { it.title }
                 )
         }
     val emptyDynamic =
         remember(lists) {
             lists
                 .filter { it.isDynamic && it.entryCount == 0 }
-                .sortedBy { it.title.lowercase(Locale.US) }
+                .sortedWith(compareBy(SORT_TITLE_COMPARATOR) { it.title })
         }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {

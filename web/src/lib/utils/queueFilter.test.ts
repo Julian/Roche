@@ -222,6 +222,49 @@ describe('sortQueueRows', () => {
       'ascii-z',
       'accent',
     ]);
+
+    const articles = [
+      makeRow('the-blood', { entry: { title: 'There Will Be Blood' } }),
+      makeRow('the-beatles', { entry: { title: 'The Beatles' } }),
+      makeRow('beatles', { entry: { title: 'Beatles' } }),
+      makeRow('clockwork', { entry: { title: 'A Clockwork Orange' } }),
+      makeRow('american', { entry: { title: 'An American Tail' } }),
+      makeRow('the-bare', { entry: { title: 'The' } }),
+      makeRow('strokes', { entry: { title: '  The   Strokes ' } }),
+    ];
+    expect(sortQueueRows(articles, 'title_asc').map((r) => r.entry.id)).toEqual([
+      'american',
+      'beatles',
+      'the-beatles',
+      'clockwork',
+      'strokes',
+      'the-bare',
+      'the-blood',
+    ]);
+    expect(sortQueueRows(articles, 'priority').map((r) => r.entry.id)).toEqual([
+      'american',
+      'beatles',
+      'the-beatles',
+      'clockwork',
+      'strokes',
+      'the-bare',
+      'the-blood',
+    ]);
+
+    // ASCII-only parity with SQLite LOWER()/TRIM() & Rust cmp_title_id_ascii:
+    // non-ASCII 'É' stays uppercase (U+00C9 < U+00E9) and leading '\t' is not trimmed.
+    const asciiParity = [
+      makeRow('a', { entry: { title: 'The éclair' } }),
+      makeRow('z', { entry: { title: 'The Éclair' } }),
+      makeRow('tab', { entry: { title: '\tThe Beatles' } }),
+      makeRow('plain', { entry: { title: 'The Beatles' } }),
+    ];
+    expect(sortQueueRows(asciiParity, 'title_asc').map((r) => r.entry.id)).toEqual([
+      'tab',
+      'plain',
+      'z',
+      'a',
+    ]);
   });
 });
 

@@ -190,7 +190,9 @@ pub(in crate::api) async fn queues_get(
         .into_iter()
         .filter(|c| c.role == CollectionRole::Want && c.member_count > 0)
         .collect();
-    want_cols.sort_by_key(|c| c.title.to_lowercase());
+    want_cols.sort_by(|a, b| {
+        roche_core::sort::cmp_title_id_ignoring_articles(&a.title, &a.id, &b.title, &b.id)
+    });
 
     let in_progress_ids: Vec<String> =
         in_progress.iter().map(|row| row.entry_id().to_owned()).collect();

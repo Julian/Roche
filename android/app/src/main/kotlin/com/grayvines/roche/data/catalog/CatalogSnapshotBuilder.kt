@@ -1,6 +1,7 @@
 package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.SCHEME_SPOTIFY
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.buildYoutubeMusicAlbumUrl
 import com.grayvines.roche.core.coreJson
@@ -34,7 +35,7 @@ internal fun resolveSpecTitle(
 internal fun sortListSummaries(summaries: List<CatalogListSummary>): List<CatalogListSummary> =
     summaries.sortedWith(
         compareByDescending<CatalogListSummary> { it.entryCount > 0 || it.generatorEnabled }
-            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+            .thenBy(SORT_TITLE_COMPARATOR) { it.title }
     )
 
 internal fun sortWantSummaries(summaries: List<CatalogListSummary>): List<CatalogListSummary> =
@@ -44,7 +45,7 @@ internal fun sortWantSummaries(summaries: List<CatalogListSummary>): List<Catalo
             }
             .thenByDescending { it.entryCount }
             .thenByDescending { it.collectionId == WANT_TO_READ_COLLECTION_ID }
-            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+            .thenBy(SORT_TITLE_COMPARATOR) { it.title }
     )
 
 internal fun collectSummaryBucket(

@@ -24,6 +24,7 @@
     formatRelativeAge,
     normalizeUrlInput,
   } from '../lib/utils/format';
+  import { compareTitlesIgnoringArticles } from '../lib/utils/sort';
   import { isYouTubeChannelInput } from '../lib/utils/video';
   import {
     computeBackfillUnreadDelta,
@@ -117,7 +118,10 @@
     return [...feeds]
       .sort((a, b) => {
         const rank = (f: Feed) => (f.is_active && f.last_error ? 0 : f.is_active ? 1 : 2);
-        return rank(a) - rank(b) || displayFeedLabel(a).localeCompare(displayFeedLabel(b));
+        return (
+          rank(a) - rank(b) ||
+          compareTitlesIgnoringArticles(displayFeedLabel(a), displayFeedLabel(b))
+        );
       })
       .filter((f) => {
         if (statusFilter === 'active' && !f.is_active) return false;

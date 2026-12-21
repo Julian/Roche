@@ -1,5 +1,6 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.mergeDiscussionLinkLists
 import com.grayvines.roche.data.boards.findLiveBoardDiscussions
@@ -201,8 +202,7 @@ internal suspend fun loadFeedContextModalDataFromDao(
         dao.getAllTags()
             .map { TagItem(id = it.id, name = it.name, unreadCount = 0) }
             .sortedWith(
-                compareBy<TagItem, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
-                    .thenBy { it.name }
+                compareBy<TagItem, String>(SORT_TITLE_COMPARATOR) { it.name }.thenBy { it.name }
             )
     FeedContextModalData(feed = feed, tags = tags)
 }

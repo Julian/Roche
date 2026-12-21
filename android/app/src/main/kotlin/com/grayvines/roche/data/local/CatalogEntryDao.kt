@@ -57,7 +57,7 @@ interface CatalogEntryDao {
         "SELECT * FROM entries e " +
             "WHERE e.kind = :kind AND (e.mergedIntoId IS NULL OR e.mergedIntoId = '') " +
             "AND $CONSUMED_LOG_EXISTS_EXPR " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC"
     )
     suspend fun getActiveConsumedEntriesByKind(kind: String): List<EntryEntity>
 
@@ -87,7 +87,7 @@ interface CatalogEntryDao {
             "AND $ACTIVE_ENTRY_WHERE " +
             "AND e.kind IN $CATALOG_SEARCH_KINDS_IN " +
             "ORDER BY CASE WHEN LOWER(e.title) LIKE :prefixPattern ESCAPE '\\' THEN 0 ELSE 1 END, " +
-            "LOWER(e.title) ASC, e.id ASC LIMIT :limit"
+            "$ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit"
     )
     suspend fun searchCatalogEntriesByFts(
         tokenMatchQuery: String,
@@ -116,7 +116,7 @@ interface CatalogEntryDao {
               OR e.kind LIKE :likePattern ESCAPE '\'
           )
         ORDER BY CASE WHEN LOWER(e.title) LIKE :prefixPattern ESCAPE '\' THEN 0 ELSE 1 END,
-                 LOWER(e.title) ASC, e.id ASC
+                 $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC
         LIMIT :limit
         """
     )
@@ -146,7 +146,7 @@ interface CatalogEntryDao {
             "WHERE $ACTIVE_ENTRY_WHERE " +
             "AND e.kind IN $CATALOG_SEARCH_KINDS_IN " +
             "AND e.releaseYear = :year " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT :limit"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit"
     )
     suspend fun searchCatalogEntriesByYear(year: Int, limit: Int): List<EntryEntity>
 
@@ -162,7 +162,7 @@ interface CatalogEntryDao {
         "SELECT e.* FROM entries e " +
             "WHERE $ACTIVE_ENTRY_WHERE " +
             "AND e.kind IN (:kinds) " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT :limit"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit"
     )
     suspend fun searchCatalogEntriesByKinds(kinds: List<String>, limit: Int): List<EntryEntity>
 
@@ -173,7 +173,7 @@ interface CatalogEntryDao {
         "SELECT e.* FROM entries e " +
             "WHERE $ACTIVE_ENTRY_WHERE " +
             "AND e.kind IN $CATALOG_SEARCH_KINDS_IN " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT :limit OFFSET :offset"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit OFFSET :offset"
     )
     suspend fun getBrowseCatalogEntriesPage(limit: Int, offset: Int): List<EntryEntity>
 

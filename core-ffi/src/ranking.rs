@@ -449,5 +449,13 @@ mod tests {
         assert_eq!(split.above, vec![1]);
         assert_eq!(split.zero_compared, vec![0, 2]);
         assert_eq!(split.below, Vec::<u32>::new());
+
+        let article_refs = vec![
+            RankableItemRef { id: s("tb"), title: s("The Beatles"), mean: 0.0 },
+            RankableItemRef { id: s("b"), title: s("Beatles"), mean: 0.0 },
+            RankableItemRef { id: s("ac"), title: s("<i>A Clockwork Orange</i>"), mean: 0.0 },
+            RankableItemRef { id: s("aa"), title: s("An American Tail"), mean: 0.0 },
+        ];
+        assert_eq!(ranking_sort_item_indices_by_score_and_title(article_refs), vec![3, 1, 0, 2]);
     }
 }

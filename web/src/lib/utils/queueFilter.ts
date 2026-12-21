@@ -1,5 +1,6 @@
 import type { InProgressRow, RankedEntryRow } from '../api/types';
 import { entryKindLabel, extractDisplayHost, formatRelativeAge } from './format';
+import { compareCodePoints, compareTitleIdAsciiIgnoringArticles } from './sort';
 
 export type QueueSortOption = 'added_desc' | 'priority' | 'published_desc' | 'title_asc';
 
@@ -38,28 +39,9 @@ function effectiveReleaseYear(row: RankedEntryRow): number | null {
 /** Must match `core/src/ranking/mod.rs::MEAN_TIE_EPSILON`. */
 const MEAN_TIE_EPSILON = 1e-5;
 
-function compareCodePoints(a: string, b: string): number {
-  let i = 0;
-  let j = 0;
-  while (i < a.length && j < b.length) {
-    const ca = a.codePointAt(i)!;
-    const cb = b.codePointAt(j)!;
-    if (ca !== cb) return ca < cb ? -1 : 1;
-    i += ca > 0xffff ? 2 : 1;
-    j += cb > 0xffff ? 2 : 1;
-  }
-  return a.length - b.length;
-}
-
-function toAsciiLower(raw: string): string {
-  return raw.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
-}
-
-/** Matches Rust `core/src/ranking/bands.rs::cmp_title_id_ascii`. */
+/** Matches Rust `core/src/ranking/bands.rs::cmp_title_id_ascii` (article-ignoring). */
 function compareTitleIdAscii(a: RankedEntryRow, b: RankedEntryRow): number {
-  const titleCmp = compareCodePoints(toAsciiLower(a.entry.title), toAsciiLower(b.entry.title));
-  if (titleCmp !== 0) return titleCmp;
-  return compareCodePoints(a.entry.id, b.entry.id);
+  return compareTitleIdAsciiIgnoringArticles(a.entry.title, a.entry.id, b.entry.title, b.entry.id);
 }
 
 function compareIdsDesc(aId: string, bId: string): number {

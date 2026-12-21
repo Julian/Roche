@@ -87,11 +87,75 @@ internal const val UNENGAGED_ENTRY_PREDICATE =
 internal const val CATALOG_SEARCH_KINDS_IN =
     "('album', 'artist', 'movie', 'tv', 'book', 'game', 'song')"
 
+internal const val ENTRY_SORT_TITLE_EXPR =
+    "CASE " +
+        "WHEN SUBSTR(LOWER(TRIM(e.title)), 1, 4) = 'the ' " +
+        "AND LENGTH(LTRIM(SUBSTR(TRIM(e.title), 5))) > 0 " +
+        "THEN LOWER(LTRIM(SUBSTR(TRIM(e.title), 5))) " +
+        "WHEN SUBSTR(LOWER(TRIM(e.title)), 1, 3) = 'an ' " +
+        "AND LENGTH(LTRIM(SUBSTR(TRIM(e.title), 4))) > 0 " +
+        "THEN LOWER(LTRIM(SUBSTR(TRIM(e.title), 4))) " +
+        "WHEN SUBSTR(LOWER(TRIM(e.title)), 1, 2) = 'a ' " +
+        "AND LENGTH(LTRIM(SUBSTR(TRIM(e.title), 3))) > 0 " +
+        "THEN LOWER(LTRIM(SUBSTR(TRIM(e.title), 3))) " +
+        "ELSE LOWER(TRIM(e.title)) END"
+
+private const val PARAM_SORT_TITLE_EXPR =
+    "CASE " +
+        "WHEN SUBSTR(LOWER(TRIM(:title)), 1, 4) = 'the ' " +
+        "AND LENGTH(LTRIM(SUBSTR(TRIM(:title), 5))) > 0 " +
+        "THEN LOWER(LTRIM(SUBSTR(TRIM(:title), 5))) " +
+        "WHEN SUBSTR(LOWER(TRIM(:title)), 1, 3) = 'an ' " +
+        "AND LENGTH(LTRIM(SUBSTR(TRIM(:title), 4))) > 0 " +
+        "THEN LOWER(LTRIM(SUBSTR(TRIM(:title), 4))) " +
+        "WHEN SUBSTR(LOWER(TRIM(:title)), 1, 2) = 'a ' " +
+        "AND LENGTH(LTRIM(SUBSTR(TRIM(:title), 3))) > 0 " +
+        "THEN LOWER(LTRIM(SUBSTR(TRIM(:title), 3))) " +
+        "ELSE LOWER(TRIM(:title)) END"
+
+internal const val BOARD_SORT_TITLE_EXPR =
+    "CASE " +
+        "WHEN SUBSTR(LOWER(TRIM(title)), 1, 4) = 'the ' " +
+        "AND LENGTH(LTRIM(SUBSTR(TRIM(title), 5))) > 0 " +
+        "THEN LOWER(LTRIM(SUBSTR(TRIM(title), 5))) " +
+        "WHEN SUBSTR(LOWER(TRIM(title)), 1, 3) = 'an ' " +
+        "AND LENGTH(LTRIM(SUBSTR(TRIM(title), 4))) > 0 " +
+        "THEN LOWER(LTRIM(SUBSTR(TRIM(title), 4))) " +
+        "WHEN SUBSTR(LOWER(TRIM(title)), 1, 2) = 'a ' " +
+        "AND LENGTH(LTRIM(SUBSTR(TRIM(title), 3))) > 0 " +
+        "THEN LOWER(LTRIM(SUBSTR(TRIM(title), 3))) " +
+        "ELSE LOWER(TRIM(title)) END"
+
+internal const val ENTRY_ORDER_BY_TITLE_ASC = "$ENTRY_SORT_TITLE_EXPR ASC, LOWER(e.title) ASC"
+
+internal const val ENTRY_ORDER_BY_TITLE_DESC = "$ENTRY_SORT_TITLE_EXPR DESC, LOWER(e.title) DESC"
+
+internal const val BOARD_ORDER_BY_TITLE_ASC = "$BOARD_SORT_TITLE_EXPR ASC, LOWER(title) ASC"
+
+internal fun sqlSortTitleExpr(col: String): String =
+    "CASE " +
+        "WHEN SUBSTR(LOWER(TRIM($col)), 1, 4) = 'the ' " +
+        "AND LENGTH(LTRIM(SUBSTR(TRIM($col), 5))) > 0 " +
+        "THEN LOWER(LTRIM(SUBSTR(TRIM($col), 5))) " +
+        "WHEN SUBSTR(LOWER(TRIM($col)), 1, 3) = 'an ' " +
+        "AND LENGTH(LTRIM(SUBSTR(TRIM($col), 4))) > 0 " +
+        "THEN LOWER(LTRIM(SUBSTR(TRIM($col), 4))) " +
+        "WHEN SUBSTR(LOWER(TRIM($col)), 1, 2) = 'a ' " +
+        "AND LENGTH(LTRIM(SUBSTR(TRIM($col), 3))) > 0 " +
+        "THEN LOWER(LTRIM(SUBSTR(TRIM($col), 3))) " +
+        "ELSE LOWER(TRIM($col)) END"
+
 internal const val TITLE_ID_BEFORE_PREDICATE =
-    "(LOWER(e.title) < LOWER(:title) OR (LOWER(e.title) = LOWER(:title) AND e.id < :id))"
+    "($ENTRY_SORT_TITLE_EXPR < $PARAM_SORT_TITLE_EXPR " +
+        "OR ($ENTRY_SORT_TITLE_EXPR = $PARAM_SORT_TITLE_EXPR " +
+        "AND (LOWER(e.title) < LOWER(:title) " +
+        "OR (LOWER(e.title) = LOWER(:title) AND e.id < :id))))"
 
 internal const val TITLE_ID_AFTER_PREDICATE =
-    "(LOWER(e.title) > LOWER(:title) OR (LOWER(e.title) = LOWER(:title) AND e.id > :id))"
+    "($ENTRY_SORT_TITLE_EXPR > $PARAM_SORT_TITLE_EXPR " +
+        "OR ($ENTRY_SORT_TITLE_EXPR = $PARAM_SORT_TITLE_EXPR " +
+        "AND (LOWER(e.title) > LOWER(:title) " +
+        "OR (LOWER(e.title) = LOWER(:title) AND e.id > :id))))"
 
 internal const val EXCLUDED_ENTRY_IDS_PREDICATE =
     "(:excludedJson IS NULL OR e.id NOT IN (SELECT value FROM json_each(:excludedJson)))"
