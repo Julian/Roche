@@ -6,6 +6,7 @@ import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_DOI
 import com.grayvines.roche.core.SCHEME_ISBN
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.clearEntryFetchError
 import com.grayvines.roche.core.decodeCreatorsJson
 import com.grayvines.roche.core.encodeCreatorsJson
 import com.grayvines.roche.core.extractArxivIdentifier
@@ -49,7 +50,9 @@ internal suspend fun updateEntryInDao(
     ensureNoIdentifierConflicts(dao, resolvedId, nextKind, identPatches)
 
     val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-    val nextMetadataJson = stampEntryEditedHlc(existing.metadataJson, hlc)
+    val stampedMeta = stampEntryEditedHlc(existing.metadataJson, hlc)
+    val nextMetadataJson =
+        if (nextUrl == existing.url) stampedMeta else clearEntryFetchError(stampedMeta)
     val isSyncable = nextUrl?.let(::isSyncableItemUrl) != false
     val updatedEntity =
         existing.copy(

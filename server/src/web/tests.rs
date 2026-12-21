@@ -2727,3 +2727,97 @@ async fn test_reader_fetch_full_content_endpoint_and_feed_setting_patch() {
     let patch_json = read_body_json(patch_resp).await;
     assert_eq!(patch_json["fetch_full_content"], true);
 }
+
+#[tokio::test]
+async fn test_reader_payload_surfaces_bot_challenge_fetch_error_and_clears_on_recovery() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct ToggleChallengeFetcher(Arc<AtomicBool>);
+    impl crate::ingest::FeedFetcher for ToggleChallengeFetcher {
+        fn fetch_feed(
+            &self,
+            _url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> {
+            std::future::ready(Err(anyhow::anyhow!("unused")))
+        }
+
+        fn fetch_html(
+            &self,
+            _url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> {
+            let ok = self.0.load(Ordering::SeqCst);
+            std::future::ready(if ok {
+                Ok(Some(
+                    "<html><head><title>Recovered</title></head><body><article><p>Recovered article body text.</p></article></body></html>"
+                        .to_owned(),
+                ))
+            } else {
+                Err(crate::content::HttpFetchError::BotChallenge {
+                    status: reqwest::StatusCode::FORBIDDEN,
+                    provider: Some("Cloudflare".to_owned()),
+                }
+                .into())
+            })
+        }
+    }
+
+    let allow_ok = Arc::new(AtomicBool::new(false));
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let service = RocheService::new(
+        db.clone(),
+        ToggleChallengeFetcher(Arc::clone(&allow_ok)),
+        Config::default(),
+    );
+    let app = crate::api::ApiRoutes::router_with_service(service.clone());
+    let (cookie, csrf) = login_browser(&db, &app).await;
+
+    let article_url =
+        Url::parse("https://www.science.org/content/blog-post/was-it-picasso-s-work-it-yours")
+            .unwrap();
+    let saved = service.items().save(&article_url, None, &[]).await.unwrap();
+    assert!(service.shutdown_background_tasks(std::time::Duration::from_secs(5)).await);
+
+    let reader_req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/items/{}/reader", saved.item.id))
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let reader_resp = app.clone().oneshot(reader_req).await.unwrap();
+    assert_eq!(reader_resp.status(), StatusCode::OK);
+    let reader_json = read_body_json(reader_resp).await;
+    assert_eq!(reader_json["fetch_error"]["kind"], "bot_challenge");
+    assert_eq!(reader_json["fetch_error"]["status"], 403);
+    assert_eq!(reader_json["fetch_error"]["provider"], "Cloudflare");
+
+    // Manual fetch still fails with 502 and clear Cloudflare challenge detail.
+    let fail_resp = post_json_authed(
+        &app,
+        &format!("/api/v1/items/{}/fetch-full-content", saved.item.id),
+        &cookie,
+        Some(&csrf),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(fail_resp.status(), StatusCode::BAD_GATEWAY);
+    let fail_json = read_body_json(fail_resp).await;
+    assert!(fail_json["detail"].as_str().unwrap_or("").contains("Cloudflare anti-bot challenge"));
+
+    // Once upstream succeeds, fetch_error is cleared from the reader payload.
+    allow_ok.store(true, Ordering::SeqCst);
+    let ok_resp = post_json_authed(
+        &app,
+        &format!("/api/v1/items/{}/fetch-full-content", saved.item.id),
+        &cookie,
+        Some(&csrf),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let ok_json = read_body_json(ok_resp).await;
+    assert!(ok_json["content_html"].as_str().unwrap_or("").contains("Recovered article body"));
+    assert!(ok_json.get("fetch_error").is_none());
+}

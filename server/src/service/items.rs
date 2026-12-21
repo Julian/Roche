@@ -3,13 +3,17 @@ use url::Url;
 
 use super::{
     ActiveRefreshGuard, AppError, ArticleSnapshotError, RocheService,
-    enrich::{HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, enrich_saved_item_in_background},
+    enrich::{
+        HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, classify_snapshot_error_for_entry,
+        enrich_saved_item_in_background,
+    },
 };
 use crate::{
     content::{classify_url, document::fetch_arxiv_html5},
     db::{ConsumptionLogView, Item, ItemFilter, ItemPage, ManualItemInput, Media, Tag},
     domain::{ArchiveBatchScope, ContentType, ItemStatus, ProgressSource, ReadAtPatch},
     util::{
+        clock::now_utc,
         media_urls::{extract_arxiv_id, is_valid_arxiv_id, youtube_thumbnail_url},
         url_guard::{parse_public_url, sanitize_upstream_error, validate_public_url},
     },
@@ -118,26 +122,20 @@ impl ItemService<'_> {
             ));
         }
 
-        let snap = self.service.fetch_and_extract_article_snapshot(&parsed).await.map_err(
-            |err| match err {
-                ArticleSnapshotError::Pdf => {
-                    AppError::bad_request("This link points to a PDF rather than a web article")
+        let snap = match self.service.fetch_and_extract_article_snapshot(&parsed).await {
+            Ok(snap) => snap,
+            Err(err) => {
+                if let Some(fetch_err) = classify_snapshot_error_for_entry(&err, now_utc()) {
+                    let _ = self
+                        .service
+                        .db
+                        .items()
+                        .record_fetch_error(&detail.item.id, &fetch_err)
+                        .await;
                 }
-                ArticleSnapshotError::Binary => AppError::bad_request(
-                    "This link points to a binary file or PDF rather than a web article",
-                ),
-                ArticleSnapshotError::Unextractable => AppError::bad_gateway(
-                    "Could not extract readable article content from the original page",
-                ),
-                ArticleSnapshotError::Timeout => {
-                    AppError::bad_gateway("Timed out fetching original article")
-                }
-                ArticleSnapshotError::FetchFailed(e) => {
-                    let safe_msg = sanitize_upstream_error(&e);
-                    AppError::bad_gateway(format!("Failed to fetch original article: {safe_msg}"))
-                }
-            },
-        )?;
+                return Err(Self::map_article_snapshot_error(err));
+            }
+        };
 
         let doc_meta = roche_core::document_meta::ExtractedDocumentMetadata {
             title: snap.title,
@@ -167,6 +165,32 @@ impl ItemService<'_> {
         .await?;
 
         self.get(id).await
+    }
+
+    fn map_article_snapshot_error(err: ArticleSnapshotError) -> AppError {
+        match err {
+            ArticleSnapshotError::Pdf => {
+                AppError::bad_request("This link points to a PDF rather than a web article")
+            }
+            ArticleSnapshotError::Binary => AppError::bad_request(
+                "This link points to a binary file or PDF rather than a web article",
+            ),
+            ArticleSnapshotError::Unextractable => AppError::bad_gateway(
+                "Could not extract readable article content from the original page",
+            ),
+            ArticleSnapshotError::Timeout => {
+                AppError::bad_gateway("Timed out fetching original article")
+            }
+            ArticleSnapshotError::BotChallenge { provider, .. } => {
+                let safe_msg =
+                    roche_core::fetch_error::format_bot_challenge_message(provider.as_deref());
+                AppError::bad_gateway(format!("Failed to fetch original article: {safe_msg}"))
+            }
+            ArticleSnapshotError::FetchFailed(e) => {
+                let safe_msg = sanitize_upstream_error(&e);
+                AppError::bad_gateway(format!("Failed to fetch original article: {safe_msg}"))
+            }
+        }
     }
 
     async fn reset_teaser_progress_after_full_fetch(

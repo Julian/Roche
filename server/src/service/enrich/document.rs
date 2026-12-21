@@ -4,15 +4,17 @@ use std::{
 };
 
 use roche_core::{
+    UtcDateTime,
     document_meta::{ExtractedDocumentMetadata, is_placeholder_entry_title, normalize_doi},
     feeds::{format_strict_plain_text_description_html, parse_youtube_watch_metadata},
+    fetch_error::{ArticleFetchError, ArticleFetchErrorKind, format_bot_challenge_message},
     html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
 };
 use url::Url;
 
 use crate::{
     content::{
-        TextFetcher,
+        HttpFetchError, TextFetcher,
         document::{
             discover_pdf_metadata_from_bytes, fetch_arxiv_atom_record, fetch_arxiv_html5,
             lookup_external_document_metadata, seed_identifiers_from_url, truncate_doc_summary,
@@ -22,10 +24,11 @@ use crate::{
     db::EntryDetailView,
     domain::{ContentType, EntryKind, MediaType},
     ingest::{FeedFetcher, FeedIngester},
-    service::RocheService,
+    service::{ArticleSnapshotError, RocheService},
     util::{
+        clock::now_utc,
         media_urls::{canonical_youtube_watch_url, extract_arxiv_id, extract_youtube_video_id},
-        url_guard::validate_public_url,
+        url_guard::{sanitize_upstream_error, validate_public_url},
     },
 };
 
@@ -193,6 +196,129 @@ async fn apply_general_html_enrichment(
             false,
         )
         .await;
+    if spec.html_policy == HtmlEnrichPolicy::FullSnapshot
+        && body_html.is_none()
+        && doc_meta.summary.is_none()
+    {
+        let unextractable = ArticleFetchError {
+            kind: ArticleFetchErrorKind::Unextractable,
+            message: "Could not extract readable article content from the original page".to_owned(),
+            status: None,
+            provider: None,
+            at: Some(now_utc().to_rfc3339_secs()),
+        };
+        let _ = service.db.items().record_fetch_error(spec.item_id, &unextractable).await;
+    }
+}
+
+/// Classifies an upstream HTML fetch error into a sanitized [`ArticleFetchError`] suitable for
+/// persisting on an entry. Returns `None` for non-article responses (PDF/binary) or intentional
+/// offline-mode blocks.
+#[must_use]
+pub fn classify_html_fetch_error(
+    err: &anyhow::Error,
+    now: UtcDateTime,
+) -> Option<ArticleFetchError> {
+    let at = Some(now.to_rfc3339_secs());
+    for cause in err.chain() {
+        if let Some(fetch_err) = cause.downcast_ref::<HttpFetchError>() {
+            match fetch_err {
+                HttpFetchError::OfflineModeBlocked { .. }
+                | HttpFetchError::BinaryHtmlResponse { .. } => return None,
+                HttpFetchError::DisallowedContentType { .. } if fetch_err.is_pdf_content_type() => {
+                    return None;
+                }
+                HttpFetchError::BotChallenge { status, provider } => {
+                    return Some(ArticleFetchError {
+                        kind: ArticleFetchErrorKind::BotChallenge,
+                        message: format_bot_challenge_message(provider.as_deref()),
+                        status: Some(status.as_u16()),
+                        provider: provider.clone(),
+                        at,
+                    });
+                }
+                HttpFetchError::HttpStatus { status } => {
+                    return Some(ArticleFetchError {
+                        kind: ArticleFetchErrorKind::HttpStatus,
+                        message: format!("Upstream server returned HTTP {}", status.as_u16()),
+                        status: Some(status.as_u16()),
+                        provider: None,
+                        at,
+                    });
+                }
+                HttpFetchError::Transport(req_err) => {
+                    if req_err.is_timeout() {
+                        return Some(ArticleFetchError {
+                            kind: ArticleFetchErrorKind::Timeout,
+                            message: "Upstream request timed out".to_owned(),
+                            status: None,
+                            provider: None,
+                            at,
+                        });
+                    }
+                    if let Some(status) = req_err.status() {
+                        return Some(ArticleFetchError {
+                            kind: ArticleFetchErrorKind::HttpStatus,
+                            message: format!("Upstream server returned HTTP {}", status.as_u16()),
+                            status: Some(status.as_u16()),
+                            provider: None,
+                            at,
+                        });
+                    }
+                }
+                HttpFetchError::BlockedUrl(_)
+                | HttpFetchError::DisallowedContentType { .. }
+                | HttpFetchError::ContentLengthExceeded { .. }
+                | HttpFetchError::BodyLimitExceeded { .. }
+                | HttpFetchError::InvalidPdfMagic { .. }
+                | HttpFetchError::InvalidHeader { .. }
+                | HttpFetchError::UnsupportedContentEncoding { .. }
+                | HttpFetchError::DecompressionFailed { .. } => {}
+            }
+        }
+    }
+    Some(ArticleFetchError {
+        kind: ArticleFetchErrorKind::Network,
+        message: sanitize_upstream_error(err),
+        status: None,
+        provider: None,
+        at,
+    })
+}
+
+/// Classifies an [`ArticleSnapshotError`] from full-article extraction into a sanitized
+/// [`ArticleFetchError`] suitable for persisting on an empty entry.
+#[must_use]
+pub fn classify_snapshot_error_for_entry(
+    err: &ArticleSnapshotError,
+    now: UtcDateTime,
+) -> Option<ArticleFetchError> {
+    let at = Some(now.to_rfc3339_secs());
+    match err {
+        ArticleSnapshotError::Pdf | ArticleSnapshotError::Binary => None,
+        ArticleSnapshotError::BotChallenge { status, provider } => Some(ArticleFetchError {
+            kind: ArticleFetchErrorKind::BotChallenge,
+            message: format_bot_challenge_message(provider.as_deref()),
+            status: Some(*status),
+            provider: provider.clone(),
+            at,
+        }),
+        ArticleSnapshotError::Timeout => Some(ArticleFetchError {
+            kind: ArticleFetchErrorKind::Timeout,
+            message: "Timed out fetching original article".to_owned(),
+            status: None,
+            provider: None,
+            at,
+        }),
+        ArticleSnapshotError::Unextractable => Some(ArticleFetchError {
+            kind: ArticleFetchErrorKind::Unextractable,
+            message: "Could not extract readable article content from the original page".to_owned(),
+            status: None,
+            provider: None,
+            at,
+        }),
+        ArticleSnapshotError::FetchFailed(inner) => classify_html_fetch_error(inner, now),
+    }
 }
 
 /// Shared background enrichment workflow for manually saved items and board-promoted items:
@@ -257,9 +383,24 @@ pub async fn enrich_saved_item_in_background(
             Ok(Ok(None)) => {}
             Ok(Err(e)) => {
                 tracing::warn!(url = %fetch_url, error = %e, "Failed to fetch HTML snapshot in background");
+                if spec.html_policy == HtmlEnrichPolicy::FullSnapshot
+                    && let Some(fetch_err) = classify_html_fetch_error(&e, now_utc())
+                {
+                    let _ = service.db.items().record_fetch_error(spec.item_id, &fetch_err).await;
+                }
             }
             Err(_) => {
                 tracing::warn!(url = %fetch_url, "Timed out fetching HTML snapshot in background");
+                if spec.html_policy == HtmlEnrichPolicy::FullSnapshot {
+                    let timeout_err = ArticleFetchError {
+                        kind: ArticleFetchErrorKind::Timeout,
+                        message: "Timed out fetching original article".to_owned(),
+                        status: None,
+                        provider: None,
+                        at: Some(now_utc().to_rfc3339_secs()),
+                    };
+                    let _ = service.db.items().record_fetch_error(spec.item_id, &timeout_err).await;
+                }
             }
         }
     }
@@ -640,6 +781,112 @@ mod tests {
         assert!(
             reloaded_full.content_html.as_deref().unwrap_or("").contains("Feedback loops govern"),
             "FullSnapshot must persist sanitized article body HTML"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_background_bot_challenge_persists_fetch_error_and_clears_on_success() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        struct ChallengeThenOkFetcher(Arc<AtomicBool>);
+
+        impl FeedFetcher for ChallengeThenOkFetcher {
+            fn fetch_feed(
+                &self,
+                _url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                std::future::ready(Ok(String::new()))
+            }
+
+            fn fetch_html(
+                &self,
+                _url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                let res = if self.0.load(Ordering::SeqCst) {
+                    Ok(Some(
+                        "<html><head><title>Picasso Post</title></head><body><article><p>Recovered full article body text.</p></article></body></html>"
+                            .to_owned(),
+                    ))
+                } else {
+                    Err(HttpFetchError::BotChallenge {
+                        status: reqwest::StatusCode::FORBIDDEN,
+                        provider: Some("Cloudflare".to_owned()),
+                    }
+                    .into())
+                };
+                std::future::ready(res)
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let allow_ok = Arc::new(AtomicBool::new(false));
+        let service = RocheService::new(
+            db.clone(),
+            ChallengeThenOkFetcher(Arc::clone(&allow_ok)),
+            Config::default(),
+        );
+        let url =
+            Url::parse("https://www.science.org/content/blog-post/was-it-picasso-s-work-it-yours")
+                .unwrap();
+        let (item, _) = db
+            .items()
+            .save_manual_input_with_tags(&ManualItemInput {
+                url: &url,
+                title: url.as_str(),
+                summary: None,
+                content_html: None,
+                thumbnail_url: None,
+                audio_url: None,
+                duration: None,
+                content_type: ContentType::Article,
+                tags: &[],
+            })
+            .await
+            .unwrap();
+
+        enrich_saved_item_in_background(
+            &service,
+            SavedItemBackgroundEnrichSpec {
+                item_id: &item.id,
+                item_url: &url,
+                content_type: ContentType::Article,
+                arxiv_id: None,
+                html_policy: HtmlEnrichPolicy::FullSnapshot,
+                lookup_doi_via_enricher: false,
+                run_media_ingest: false,
+            },
+        )
+        .await;
+
+        let meta_after_fail = db.items().get_metadata(&item.id).await.unwrap();
+        let stored_err =
+            roche_core::fetch_error::extract_fetch_error_from_value(meta_after_fail.as_ref())
+                .expect("expected persisted fetch_error after Cloudflare 403");
+        assert_eq!(stored_err.kind, ArticleFetchErrorKind::BotChallenge);
+        assert_eq!(stored_err.status, Some(403));
+        assert_eq!(stored_err.provider.as_deref(), Some("Cloudflare"));
+        assert!(stored_err.message.contains("Cloudflare anti-bot challenge"));
+
+        let manual_err = service.items().fetch_full_content(&item.id).await.unwrap_err();
+        assert!(
+            manual_err.to_string().contains("Cloudflare anti-bot challenge"),
+            "unexpected error: {manual_err}"
+        );
+
+        allow_ok.store(true, Ordering::SeqCst);
+        let refreshed = service.items().fetch_full_content(&item.id).await.unwrap();
+        assert!(
+            refreshed.item.content_html.as_deref().unwrap_or("").contains("Recovered full article")
+        );
+        let meta_after_ok = db.items().get_metadata(&item.id).await.unwrap();
+        assert!(
+            roche_core::fetch_error::extract_fetch_error_from_value(meta_after_ok.as_ref())
+                .is_none(),
+            "fetch_error must clear once article HTML is saved"
         );
     }
 }

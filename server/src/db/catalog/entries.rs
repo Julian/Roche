@@ -746,10 +746,13 @@ impl CatalogRepo<'_> {
         }
 
         let edit_hlc = tx.next_hlc().await?;
-        let next_metadata_json =
-            roche_core::crdt::stamp_entry_edited_hlc(&raw.metadata_json, &edit_hlc);
-
         let preserve_existing_url_match_key = input.url.is_unchanged() || target_url == raw.url;
+        let stamped_meta = roche_core::crdt::stamp_entry_edited_hlc(&raw.metadata_json, &edit_hlc);
+        let next_metadata_json = if preserve_existing_url_match_key {
+            stamped_meta
+        } else {
+            roche_core::fetch_error::clear_fetch_error_in_metadata_json(&stamped_meta).0
+        };
         let target_url_match_key = (!preserve_existing_url_match_key)
             .then(|| {
                 target_url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key)

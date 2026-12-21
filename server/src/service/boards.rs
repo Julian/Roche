@@ -123,6 +123,7 @@ pub enum BoardReaderFallbackReason {
     Pdf,
     Video,
     Paper,
+    BotChallenge,
     FetchFailed,
     Unextractable,
 }
@@ -739,6 +740,9 @@ impl BoardService<'_> {
                 ArticleSnapshotError::Binary | ArticleSnapshotError::Unextractable => {
                     BoardReaderFallbackReason::Unextractable
                 }
+                ArticleSnapshotError::BotChallenge { .. } => {
+                    BoardReaderFallbackReason::BotChallenge
+                }
                 ArticleSnapshotError::Timeout | ArticleSnapshotError::FetchFailed(_) => {
                     BoardReaderFallbackReason::FetchFailed
                 }
@@ -1103,7 +1107,7 @@ mod tests {
                 let arxiv_calls = Arc::clone(&self.arxiv_calls);
                 async move {
                     if s == HackerNewsSection::Ask.api_stories_url() {
-                        Ok("[501, 502, 503, 504, 505, 506]".to_owned())
+                        Ok("[501, 502, 503, 504, 505, 506, 507]".to_owned())
                     } else if s.ends_with("/item/501.json") {
                         // Body-less Ask HN self-post (no url, no text)
                         Ok(r#"{"id":501,"type":"story","title":"Ask HN: Best books of 2026?","by":"alice","score":88,"descendants":40,"time":1732300000}"#.to_owned())
@@ -1122,6 +1126,9 @@ mod tests {
                     } else if s.ends_with("/item/506.json") {
                         // Article whose HTML extracts empty
                         Ok(r#"{"id":506,"type":"story","title":"Blank Page","url":"https://example.com/blank-page","by":"frank","score":30,"descendants":2,"time":1732300500}"#.to_owned())
+                    } else if s.ends_with("/item/507.json") {
+                        // Article blocked by a Cloudflare anti-bot challenge
+                        Ok(r#"{"id":507,"type":"story","title":"Challenge Page","url":"https://example.com/cf-challenge","by":"grace","score":25,"descendants":1,"time":1732300600}"#.to_owned())
                     } else if s == "https://export.arxiv.org/api/query?id_list=2401.12345" {
                         arxiv_calls.fetch_add(1, Ordering::SeqCst);
                         Ok(r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1156,6 +1163,12 @@ Second paragraph of the abstract.</summary>
                     calls.fetch_add(1, Ordering::SeqCst);
                     if s == "https://example.com/error-500" {
                         Err(anyhow::anyhow!("Upstream server returned HTTP 500"))
+                    } else if s == "https://example.com/cf-challenge" {
+                        Err(crate::content::HttpFetchError::BotChallenge {
+                            status: reqwest::StatusCode::FORBIDDEN,
+                            provider: Some("Cloudflare".to_owned()),
+                        }
+                        .into())
                     } else if s == "https://example.com/blank-page" {
                         Ok(Some(
                             "<html><body><script>onlyScript()</script></body></html>".to_owned(),
@@ -1181,7 +1194,7 @@ Second paragraph of the abstract.</summary>
             })
             .await
             .unwrap();
-        assert_eq!(board.item_count, 6);
+        assert_eq!(board.item_count, 7);
 
         // 1. Body-less Ask HN must return SelfPostEmpty with ZERO HTTP calls to news.ycombinator.com.
         let bodyless = service.boards().open_reader(&board.id, "501").await.unwrap();
@@ -1231,6 +1244,11 @@ Second paragraph of the abstract.</summary>
         let blank_retry = service.boards().open_reader(&board.id, "506").await.unwrap();
         assert!(!blank_retry.from_cache);
         assert_eq!(html_calls.load(Ordering::SeqCst), 4);
+
+        let challenged = service.boards().open_reader(&board.id, "507").await.unwrap();
+        assert!(challenged.content_html.is_none());
+        assert_eq!(challenged.fallback_reason, Some(BoardReaderFallbackReason::BotChallenge));
+        assert_eq!(html_calls.load(Ordering::SeqCst), 5);
 
         // 4. Promote(Finish) followed by unfinish_board_entry clears consumed log & read_at
         //    WITHOUT adding the board entry to Want to Read Queue.

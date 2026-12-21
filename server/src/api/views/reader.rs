@@ -83,6 +83,9 @@ pub(in crate::api) struct ItemReaderPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional = nullable, type = "ItemMetadata | null"))]
     metadata: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    fetch_error: Option<roche_core::fetch_error::ArticleFetchError>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(as = "Option<_>", optional))]
     chapters: Vec<PodcastChapter>,
@@ -272,6 +275,9 @@ async fn build_item_reader_payload(
 
     let feed_title_plain =
         feed.as_ref().and_then(|f| f.title.as_deref()).map(strip_inline_math_delimiters);
+    let fetch_error = (content_html.is_none() && summary_html.is_none())
+        .then(|| roche_core::fetch_error::extract_fetch_error_from_value(metadata.as_ref()))
+        .flatten();
 
     Ok(ItemReaderPayload {
         detail,
@@ -294,6 +300,7 @@ async fn build_item_reader_payload(
         audio_media_id,
         video_url,
         metadata,
+        fetch_error,
         chapters,
         pdf_mode,
         pdf_unextracted,

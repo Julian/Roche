@@ -1,6 +1,7 @@
 package com.grayvines.roche.media
 
 import com.grayvines.roche.core.RocheLog
+import com.grayvines.roche.core.extractEntryFetchError
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.isServerUnreachableFailure
@@ -218,7 +219,8 @@ internal class OfflineCacheManager(
                 }
         }
         val afterServer = dao.getItemById(itemId)
-        if (afterServer != null && afterServer.contentHtml.isNullOrBlank()) {
+        val hasRecordedError = afterServer?.let { extractEntryFetchError(it.metadataJson) } != null
+        if (afterServer != null && afterServer.contentHtml.isNullOrBlank() && !hasRecordedError) {
             hydrateArticleHtmlOnDevice(
                 dao = dao,
                 writeLock = writeLock,
@@ -243,6 +245,7 @@ internal class OfflineCacheManager(
             onlyIfRicher = false,
             markDirty = isSyncableItemUrl(current.url),
             nodeId = nodeId,
+            throwOnFetchFailure = true,
             afterPersistInTx = afterPersistInTx,
         )
     }

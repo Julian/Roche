@@ -2,6 +2,7 @@ package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.MAX_CONSECUTIVE_FAILURES
+import com.grayvines.roche.core.formatBotChallengeError
 import com.grayvines.roche.core.formatUtcMillisIso
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.normalizeConsecutiveFailures
@@ -12,6 +13,7 @@ import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
 import com.grayvines.roche.data.local.MAX_SQLITE_SUMMARY_CHARS
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.remote.BotChallengeException
 import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
@@ -180,6 +182,9 @@ internal object LocalBoardPoller {
 
     private fun sanitizeBoardFetchError(error: Throwable): String =
         when (error) {
+            is BotChallengeException -> {
+                formatBotChallengeError(error)
+            }
             is HttpStatusException -> {
                 "HTTP ${error.statusCode}"
             }

@@ -683,6 +683,74 @@ pub async fn backfill_entry_metadata_in_tx(
     Ok(true)
 }
 
+/// Removes `fetch_error` from `entries.metadata_json` without touching `hlc` (for callers that
+/// already advance the entry's HLC in the same transaction). Returns `true` when modified.
+pub async fn clear_entry_fetch_error_in_tx(
+    conn: &mut SqliteConnection,
+    id: &str,
+) -> std::result::Result<bool, sqlx::Error> {
+    let Some(cur_meta): Option<String> = sqlx::query_scalar(
+        "SELECT metadata_json FROM entries WHERE id = ? AND merged_into_id IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let (next_meta, changed) =
+        roche_core::fetch_error::clear_fetch_error_in_metadata_json(&cur_meta);
+    if !changed {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE entries SET metadata_json = ? WHERE id = ?")
+        .bind(&next_meta)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(true)
+}
+
+/// Persists or clears `entries.metadata_json.fetch_error` and advances the entry's `hlc` and
+/// `updated_at` without touching `edited_hlc` or unrelated metadata keys. Returns `true` when
+/// modified.
+pub async fn set_entry_fetch_error_in_tx(
+    tx: &mut WriteTx<'_>,
+    id: &str,
+    error: Option<&roche_core::fetch_error::ArticleFetchError>,
+    now: UtcDateTime,
+) -> std::result::Result<bool, sqlx::Error> {
+    let Some(cur_meta): Option<String> = sqlx::query_scalar(
+        "SELECT metadata_json FROM entries WHERE id = ? AND merged_into_id IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(tx.conn())
+    .await?
+    else {
+        return Ok(false);
+    };
+    let (next_meta, changed) = error.map_or_else(
+        || roche_core::fetch_error::clear_fetch_error_in_metadata_json(&cur_meta),
+        |err| {
+            let next = roche_core::fetch_error::set_fetch_error_in_metadata_json(&cur_meta, err);
+            let changed = next != cur_meta;
+            (next, changed)
+        },
+    );
+    if !changed {
+        return Ok(false);
+    }
+    let entry_hlc = tx.next_hlc().await?;
+    sqlx::query("UPDATE entries SET metadata_json = ?, updated_at = ?, hlc = ? WHERE id = ?")
+        .bind(&next_meta)
+        .bind(now)
+        .bind(&entry_hlc)
+        .bind(id)
+        .execute(tx.conn())
+        .await?;
+    Ok(true)
+}
+
 async fn execute_entry_insert_in_tx(
     tx: &mut WriteTx<'_>,
     sql: &'static str,

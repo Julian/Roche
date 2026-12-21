@@ -19,8 +19,8 @@ use url::Url;
 
 pub use self::document::{
     HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, can_refresh_document_metadata,
-    enrich_document_detail_with_fetcher, enrich_saved_item_in_background,
-    extract_paper_reader_html, should_auto_enrich_document,
+    classify_snapshot_error_for_entry, enrich_document_detail_with_fetcher,
+    enrich_saved_item_in_background, extract_paper_reader_html, should_auto_enrich_document,
 };
 pub use self::itunes::{
     AlbumTrack, DiscographyAlbum, extract_album_tracks, extract_artist_discography,

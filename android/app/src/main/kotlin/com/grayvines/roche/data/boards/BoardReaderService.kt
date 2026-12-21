@@ -6,6 +6,7 @@ import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.externalIdentifierLabel
 import com.grayvines.roche.core.extractDiscussionsForEntry
 import com.grayvines.roche.core.extractHackerNewsItemId
+import com.grayvines.roche.core.formatBotChallengeError
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.mergeDiscussionLinkLists
@@ -16,6 +17,7 @@ import com.grayvines.roche.data.feeds.extractWebPageSnapshot
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.remote.BotChallengeException
 import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
@@ -268,6 +270,9 @@ private suspend fun fetchAndExtractBoardHtml(
 
 private fun formatBoardReaderFetchError(error: Throwable): String =
     when (error) {
+        is BotChallengeException -> {
+            formatBotChallengeError(error)
+        }
         is HttpStatusException -> {
             "HTTP ${error.statusCode}"
         }

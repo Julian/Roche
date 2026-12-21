@@ -1053,7 +1053,7 @@ pub fn canonicalize_comparison_ordering<S: std::hash::BuildHasher>(
 }
 
 /// Metadata keys produced purely by feed/inbox ingestion or media playback (not catalog curation).
-const INBOX_ONLY_METADATA_KEYS: [&str; 9] = [
+const INBOX_ONLY_METADATA_KEYS: [&str; 10] = [
     "chapters",
     "podcastindex_chapter_url",
     "podcastindex_transcript_url",
@@ -1063,6 +1063,7 @@ const INBOX_ONLY_METADATA_KEYS: [&str; 9] = [
     "video_url",
     "played_duration_ms",
     "discussions",
+    crate::fetch_error::ENTRY_FETCH_ERROR_META_KEY,
 ];
 
 /// Returns `true` when `scheme` is a sync-reserved structural identifier scheme (`"slug"`,
@@ -1283,12 +1284,23 @@ pub fn merge_entry_metadata_json(
                 }
                 continue;
             }
+            if k == crate::fetch_error::ENTRY_FETCH_ERROR_META_KEY {
+                if inc_newer {
+                    if v.is_null() {
+                        cur_obj.remove(k);
+                    } else {
+                        cur_obj.insert(k.clone(), v.clone());
+                    }
+                }
+                continue;
+            }
             if inc_newer || !cur_obj.contains_key(k) {
                 cur_obj.insert(k.clone(), v.clone());
             }
         }
         let mut merged = serde_json::Value::Object(cur_obj);
         crate::feeds::sanitize_entry_metadata_podcast_fields(&mut merged);
+        crate::fetch_error::sanitize_entry_metadata_fetch_error(&mut merged);
         merged.to_string()
     } else {
         existing_json.to_owned()
@@ -1439,6 +1451,53 @@ mod tests {
         assert_eq!(discs[0]["url"], "https://news.ycombinator.com/item?id=101");
         assert_eq!(discs[0]["label"], "Hacker News");
         assert_eq!(discs[1]["url"], "https://news.ycombinator.com/item?id=202");
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_fetch_error_crdt_lww_no_revival_and_pure_inbox_record() {
+        assert!(is_pure_inbox_record(EntryKind::Article, None, &["fetch_error"], &["url"],));
+        assert!(!is_pure_inbox_record(
+            EntryKind::Article,
+            None,
+            &["fetch_error", "want_notes"],
+            &["url"],
+        ));
+
+        let incoming_err = serde_json::json!({
+            "fetch_error": {
+                "kind": "bot_challenge",
+                "message": "Blocked by Cloudflare anti-bot challenge.",
+                "status": 403,
+                "provider": "Cloudflare"
+            }
+        });
+        // Older peer (inc_newer = false) must NOT revive fetch_error on an entry without one.
+        let no_revive =
+            merge_entry_metadata_json(r#"{"want_notes":"keep"}"#, Some(&incoming_err), false);
+        let no_revive_val: serde_json::Value = serde_json::from_str(&no_revive).unwrap();
+        assert!(no_revive_val.get("fetch_error").is_none());
+        assert_eq!(no_revive_val["want_notes"], "keep");
+
+        // Newer peer (inc_newer = true) writes fetch_error.
+        let applied =
+            merge_entry_metadata_json(r#"{"want_notes":"keep"}"#, Some(&incoming_err), true);
+        let applied_val: serde_json::Value = serde_json::from_str(&applied).unwrap();
+        assert_eq!(applied_val["fetch_error"]["kind"], "bot_challenge");
+
+        // Explicit null with inc_newer = true clears fetch_error; with inc_newer = false preserves it.
+        let clear_val = serde_json::json!({ "fetch_error": null });
+        let preserved = merge_entry_metadata_json(&applied, Some(&clear_val), false);
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&preserved)
+                .unwrap()
+                .get("fetch_error")
+                .is_some()
+        );
+        let cleared = merge_entry_metadata_json(&applied, Some(&clear_val), true);
+        let cleared_val: serde_json::Value = serde_json::from_str(&cleared).unwrap();
+        assert!(cleared_val.get("fetch_error").is_none());
+        assert_eq!(cleared_val["want_notes"], "keep");
     }
 
     #[test]

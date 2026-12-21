@@ -92,6 +92,7 @@ pub enum ArticleSnapshotError {
     Binary,
     Unextractable,
     Timeout,
+    BotChallenge { status: u16, provider: Option<String> },
     FetchFailed(anyhow::Error),
 }
 
@@ -651,6 +652,16 @@ impl RocheService {
                 Ok(Ok(Some(html))) => html,
                 Ok(Ok(None)) => return Err(ArticleSnapshotError::Unextractable),
                 Ok(Err(err)) => {
+                    if let Some((status, provider)) =
+                        err.chain().find_map(|cause| match cause.downcast_ref::<HttpFetchError>() {
+                            Some(HttpFetchError::BotChallenge { status, provider }) => {
+                                Some((status.as_u16(), provider.clone()))
+                            }
+                            _ => None,
+                        })
+                    {
+                        return Err(ArticleSnapshotError::BotChallenge { status, provider });
+                    }
                     if err.chain().any(|cause| {
                         cause
                             .downcast_ref::<HttpFetchError>()

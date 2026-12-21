@@ -1,7 +1,16 @@
 // UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
 #![allow(clippy::needless_pass_by_value)]
 
-use roche_core::http_body::{HttpBodyError, decode_http_text_body_owned, decode_xml_or_text_owned};
+use roche_core::{
+    fetch_error::{detect_bot_challenge_provider, format_bot_challenge_message},
+    http_body::{HttpBodyError, decode_http_text_body_owned, decode_xml_or_text_owned},
+};
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiHttpHeader {
+    pub name: String,
+    pub value: String,
+}
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FfiHttpBodyError {
@@ -56,6 +65,30 @@ pub fn http_decode_text_body(
         clamp_max_bytes(max_bytes),
     )
     .map_err(FfiHttpBodyError::from)
+}
+
+/// Detects whether a non-2xx HTTP response carries an explicit anti-bot challenge header.
+///
+/// Recognizes Cloudflare (`cf-mitigated: challenge`), AWS WAF (`x-amzn-waf-action`), and
+/// `DataDome` (`x-datadome: protected`), returning the normalized provider name if matched.
+#[uniffi::export]
+#[must_use]
+pub fn http_detect_bot_challenge_provider(
+    status_code: u16,
+    headers: Vec<FfiHttpHeader>,
+) -> Option<String> {
+    detect_bot_challenge_provider(
+        status_code,
+        headers.iter().map(|h| (h.name.as_str(), h.value.as_str())),
+    )
+    .map(str::to_owned)
+}
+
+/// Formats a concise, user-actionable explanation for an upstream anti-bot challenge response.
+#[uniffi::export]
+#[must_use]
+pub fn http_format_bot_challenge_message(provider: Option<String>) -> String {
+    format_bot_challenge_message(provider.as_deref())
 }
 
 #[cfg(test)]
@@ -166,5 +199,28 @@ mod tests {
                 http_decode_text_body(Vec::new(), Some(coding.to_owned()), None, 1024).unwrap_err();
             assert!(matches!(empty, FfiHttpBodyError::InvalidCompressedStream { .. }));
         }
+    }
+
+    #[test]
+    fn ffi_http_bot_challenge_detection_and_message() {
+        let provider = http_detect_bot_challenge_provider(
+            403,
+            vec![
+                FfiHttpHeader { name: "server".to_owned(), value: "cloudflare".to_owned() },
+                FfiHttpHeader { name: "cf-mitigated".to_owned(), value: "challenge".to_owned() },
+            ],
+        );
+        assert_eq!(provider.as_deref(), Some("Cloudflare"));
+        assert_eq!(
+            http_format_bot_challenge_message(provider),
+            "Blocked by Cloudflare anti-bot challenge. Open in browser or subscribe via RSS."
+        );
+        assert_eq!(
+            http_detect_bot_challenge_provider(
+                403,
+                vec![FfiHttpHeader { name: "server".to_owned(), value: "cloudflare".to_owned() }],
+            ),
+            None
+        );
     }
 }

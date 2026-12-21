@@ -35,6 +35,7 @@
   import { clampPlaybackSpeed } from '../lib/utils/playbackTrim';
   import { ProgressReporter } from '../lib/utils/progressReporter';
   import { createReaderDwell } from '../lib/utils/readerDwell.svelte';
+  import { resolveReaderFetchErrorNotice } from '../lib/utils/readerFetchError';
   import { computeScrollProgress, READER_SHORT_PAGE_MAX_SCROLL } from '../lib/utils/readerProgress';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
@@ -344,6 +345,7 @@
   });
 
   let contentHtml = $derived(data?.content_html ?? null);
+  let fetchErrorNotice = $derived(resolveReaderFetchErrorNotice(data?.fetch_error));
   let hasVisibleToc = $derived(reader.tocItems.length > 0 && pdfMode !== 'pdf');
 
   $effect(() =>
@@ -486,6 +488,27 @@
           // is not auto-finished behind the error toast.
           if (data?.detail.id === itemId) {
             toast.show(msg, { isError: true });
+            if (!data.content_html && !data.summary_html) {
+              const snapGen = fetchGen;
+              void endpoints.items
+                .reader(itemId)
+                .then((refreshed) => {
+                  if (
+                    fetchGen === snapGen &&
+                    !readerFetch.destroyed &&
+                    data?.detail.id === itemId &&
+                    !data.content_html &&
+                    !data.summary_html
+                  ) {
+                    data = {
+                      ...data,
+                      fetch_error: refreshed.fetch_error,
+                      metadata: refreshed.metadata,
+                    };
+                  }
+                })
+                .catch(() => {});
+            }
           }
           return false;
         },
@@ -1220,11 +1243,41 @@
           {@html data.summary_html}
         </div>
       {:else if !data.pdf_media_id && !videoSrc}
-        <p class="empty">
-          {isVideo
-            ? 'No video description available.'
-            : 'No extracted text available. Open the original link above to read.'}
-        </p>
+        {#if !isVideo && fetchErrorNotice}
+          <section class="reader-fetch-fallback" aria-label="Article fetch error">
+            <div class="fallback-kicker">{fetchErrorNotice.kicker}</div>
+            <p class="fallback-msg">{fetchErrorNotice.message}</p>
+            <div class="flex-row">
+              {#if itemHref}
+                <a
+                  class="btn btn-primary"
+                  href={itemHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open Original ↗<span class="sr-only"> (opens in new tab)</span>
+                </a>
+              {/if}
+              {#if canFetchFullArticle}
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  disabled={fetchingFull || triageBusy}
+                  aria-busy={fetchingFull}
+                  onclick={() => void handleFetchFullArticle()}
+                >
+                  {fetchingFull ? 'Fetching…' : 'Retry Fetch'}
+                </button>
+              {/if}
+            </div>
+          </section>
+        {:else}
+          <p class="empty">
+            {isVideo
+              ? 'No video description available.'
+              : 'No extracted text available. Open the original link above to read.'}
+          </p>
+        {/if}
       {/if}
 
       {#if data.pdf_media_id}
@@ -1382,6 +1435,30 @@
 
   .reader-pdf-box {
     padding: 0.65rem 0.75rem;
+  }
+
+  .reader-fetch-fallback {
+    background: var(--paper-deep);
+    border: 1px solid var(--rule);
+    border-left: 3px solid var(--accent);
+    border-radius: 2px;
+    padding: 1.15rem 1.25rem;
+    margin: 0 0 1.5rem;
+  }
+
+  .fallback-kicker {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 0.4rem;
+  }
+
+  .fallback-msg {
+    margin: 0 0 0.85rem;
+    color: var(--ink-soft);
+    font-size: 0.94rem;
   }
 
   .reader-pdf-frame {

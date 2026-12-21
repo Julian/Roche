@@ -345,7 +345,7 @@ impl ItemRepo<'_> {
         .execute(tx.conn())
         .await?;
 
-        if input.content_html.is_some_and(|h| !h.is_empty()) {
+        if input.content_html.is_some_and(|h| !h.trim().is_empty()) {
             crate::db::content_codec::upsert_encoded_entry_content_html_only_in_tx(
                 tx.conn(),
                 existing_id,
@@ -353,6 +353,9 @@ impl ItemRepo<'_> {
                 input.content_type,
             )
             .await?;
+            if entries_core::clear_entry_fetch_error_in_tx(tx.conn(), existing_id).await? {
+                entries_core::touch_entry_with_hlc_in_tx(tx, existing_id, now).await?;
+            }
         } else {
             crate::db::content_codec::upsert_encoded_entry_content_if_empty_in_tx(
                 tx.conn(),
@@ -1247,7 +1250,8 @@ impl ItemRepo<'_> {
             return Ok(());
         }
 
-        let _ = entries_core::backfill_entry_metadata_in_tx(&mut tx, id, &backfill, now).await?;
+        let meta_changed =
+            entries_core::backfill_entry_metadata_in_tx(&mut tx, id, &backfill, now).await?;
 
         if let Some(html) = clean_html {
             let _ = crate::db::content_codec::update_encoded_entry_content_if_empty_in_tx(
@@ -1256,6 +1260,9 @@ impl ItemRepo<'_> {
                 html,
             )
             .await?;
+            if entries_core::clear_entry_fetch_error_in_tx(tx.conn(), id).await? && !meta_changed {
+                entries_core::touch_entry_with_hlc_in_tx(&mut tx, id, now).await?;
+            }
         }
 
         tx.commit().await?;
@@ -1428,8 +1435,8 @@ impl ItemRepo<'_> {
             mutated = true;
         }
 
-        if let Some(html) = clean_html
-            && Self::upsert_entry_content_with_hlc_in_tx(
+        if let Some(html) = clean_html {
+            if Self::upsert_entry_content_with_hlc_in_tx(
                 &mut tx,
                 &canon_id,
                 entry_kind,
@@ -1438,12 +1445,48 @@ impl ItemRepo<'_> {
                 now,
             )
             .await?
-        {
-            mutated = true;
+            {
+                mutated = true;
+            }
+            if entries_core::clear_entry_fetch_error_in_tx(tx.conn(), &canon_id).await? {
+                if !mutated {
+                    entries_core::touch_entry_with_hlc_in_tx(&mut tx, &canon_id, now).await?;
+                }
+                mutated = true;
+            }
         }
 
         tx.commit().await?;
         Ok(mutated)
+    }
+
+    /// Records a sanitized upstream fetch/extraction error inside `entries.metadata_json.fetch_error`
+    /// for a live non-collection entry when `entry_content` does not already contain body HTML.
+    pub async fn record_fetch_error(
+        &self,
+        id: &str,
+        error: &roche_core::fetch_error::ArticleFetchError,
+    ) -> Result<bool> {
+        let Some(clean) = error.normalized() else {
+            return Ok(false);
+        };
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let Some((canon_id, _)) =
+            Self::resolve_live_canonical_entry_kind_in_tx(tx.conn(), id, true).await?
+        else {
+            return Ok(false);
+        };
+        let existing_html =
+            crate::db::content_codec::select_entry_content_html_in_tx(tx.conn(), &canon_id).await?;
+        if existing_html.as_deref().is_some_and(|h| !h.trim().is_empty()) {
+            return Ok(false);
+        }
+        let changed =
+            entries_core::set_entry_fetch_error_in_tx(&mut tx, &canon_id, Some(&clean), now)
+                .await?;
+        tx.commit().await?;
+        Ok(changed)
     }
 
     /// Saves lazily extracted reader HTML (e.g. reflowed PDF prose + `MathML`) when `entry_content`
@@ -1462,6 +1505,9 @@ impl ItemRepo<'_> {
         let saved =
             Self::upsert_entry_content_with_hlc_in_tx(&mut tx, &canon_id, kind, html, false, now)
                 .await?;
+        if saved {
+            let _ = entries_core::clear_entry_fetch_error_in_tx(tx.conn(), &canon_id).await?;
+        }
         tx.commit().await?;
         Ok(saved)
     }

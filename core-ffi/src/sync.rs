@@ -25,6 +25,10 @@ use roche_core::{
         stamp_entry_edited_hlc, tombstone_beats_record,
     },
     domain::{EntryKind, InboxState},
+    fetch_error::{
+        ArticleFetchError, clear_fetch_error_in_metadata_json,
+        extract_fetch_error_from_metadata_json, set_fetch_error_in_metadata_json,
+    },
     hlc::{
         HlcClock, HlcTimestamp, clamp_incoming_timestamp, clamp_incoming_upper_timestamp,
         compare_hlc, max_hlc, resolve_or_synthesize_hlc_ms, sanitize_hlc_node_id,
@@ -598,6 +602,26 @@ pub fn metadata_is_user_edited(metadata_json: String) -> bool {
 pub fn metadata_stamp_edited_hlc(metadata_json: Option<String>, hlc: String) -> String {
     let base = metadata_json.as_deref().unwrap_or("{}");
     stamp_entry_edited_hlc(base, &hlc)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn metadata_extract_fetch_error(metadata_json: String) -> Option<ArticleFetchError> {
+    extract_fetch_error_from_metadata_json(&metadata_json)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn metadata_set_fetch_error(metadata_json: Option<String>, error: ArticleFetchError) -> String {
+    let base = metadata_json.as_deref().unwrap_or("{}");
+    set_fetch_error_in_metadata_json(base, &error)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn metadata_clear_fetch_error(metadata_json: Option<String>) -> String {
+    let base = metadata_json.as_deref().unwrap_or("{}");
+    clear_fetch_error_in_metadata_json(base).0
 }
 
 #[uniffi::export]

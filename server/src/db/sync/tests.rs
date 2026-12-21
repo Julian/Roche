@@ -12105,3 +12105,212 @@ async fn test_remaining_counts_excludes_system_entries_and_dynamic_collections_a
     assert_eq!(counts.boards, 0);
     assert_eq!(counts.board_item_states, 0);
 }
+
+#[tokio::test]
+async fn test_fetch_error_sync_lww_clearing_html_protection_and_tombstone_skip() {
+    use roche_core::fetch_error::{
+        ArticleFetchError, ArticleFetchErrorKind, extract_fetch_error_from_value,
+    };
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    // 1. Metadata-only sync batch (`content: None`) carrying `fetch_error` must NOT persist
+    //    `fetch_error` onto an entry that already has `entry_content.content_html`.
+    let html_url = Url::parse("https://example.com/has-html").unwrap();
+    let (with_html, _) = db
+        .items()
+        .save_manual_input_with_tags(&ManualItemInput {
+            url: &html_url,
+            title: "Already Extracted",
+            summary: None,
+            content_html: Some("<p>Readable article body</p>"),
+            thumbnail_url: None,
+            audio_url: None,
+            duration: None,
+            content_type: ContentType::Article,
+            tags: &[],
+        })
+        .await
+        .unwrap();
+
+    let cf_meta = serde_json::json!({
+        "fetch_error": {
+            "kind": "bot_challenge",
+            "message": "Blocked by Cloudflare anti-bot challenge.",
+            "status": 403,
+            "provider": "Cloudflare"
+        }
+    });
+    let high_hlc = "009999999999999-0000-peer-remote";
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-remote".to_owned(),
+            entries: vec![SyncEntryRecord {
+                id: with_html.id.clone(),
+                kind: EntryKind::Article,
+                title: "Already Extracted".to_owned(),
+                creators: Vec::new(),
+                url: Some(html_url.as_str().to_owned()),
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: Some(cf_meta.clone()),
+                identifiers: Vec::new(),
+                merged_into_id: None,
+                created_at: None,
+                updated_at: None,
+                hlc: high_hlc.to_owned(),
+                content: None,
+                state: None,
+                collection_spec: None,
+                feed_source: None,
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let after_meta_only = db.catalog().get_entry(&with_html.id).await.unwrap().unwrap();
+    assert!(
+        extract_fetch_error_from_value(Some(&after_meta_only.metadata)).is_none(),
+        "metadata-only batch must not persist fetch_error when entry already has HTML"
+    );
+
+    // 2. Entry without HTML: newer peer omitting `fetch_error` clears it; older peer must not revive it.
+    let err_url = Url::parse("https://example.com/blocked-then-cleared").unwrap();
+    let (blocked_item, _) =
+        db.items().save_manual_with_tags(&err_url, "Blocked Post", &[]).await.unwrap();
+    let recorded = ArticleFetchError {
+        kind: ArticleFetchErrorKind::BotChallenge,
+        message: "Blocked by Cloudflare anti-bot challenge.".to_owned(),
+        status: Some(403),
+        provider: Some("Cloudflare".to_owned()),
+        at: None,
+    };
+    assert!(db.items().record_fetch_error(&blocked_item.id, &recorded).await.unwrap());
+    let before_clear = db.catalog().get_entry(&blocked_item.id).await.unwrap().unwrap();
+    assert!(extract_fetch_error_from_value(Some(&before_clear.metadata)).is_some());
+
+    let clear_hlc = "009999999999998-0000-peer-clear";
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-clear".to_owned(),
+            entries: vec![SyncEntryRecord {
+                id: blocked_item.id.clone(),
+                kind: EntryKind::Article,
+                title: "Blocked Post".to_owned(),
+                creators: Vec::new(),
+                url: Some(err_url.as_str().to_owned()),
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: None,
+                identifiers: Vec::new(),
+                merged_into_id: None,
+                created_at: None,
+                updated_at: None,
+                hlc: clear_hlc.to_owned(),
+                content: None,
+                state: None,
+                collection_spec: None,
+                feed_source: None,
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let after_clear = db.catalog().get_entry(&blocked_item.id).await.unwrap().unwrap();
+    assert!(
+        extract_fetch_error_from_value(Some(&after_clear.metadata)).is_none(),
+        "newer peer omitting fetch_error must clear it"
+    );
+
+    // Older peer re-sending the stale `fetch_error` must NOT revive it.
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-stale".to_owned(),
+            entries: vec![SyncEntryRecord {
+                id: blocked_item.id.clone(),
+                kind: EntryKind::Article,
+                title: "Blocked Post".to_owned(),
+                creators: Vec::new(),
+                url: Some(err_url.as_str().to_owned()),
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: Some(cf_meta.clone()),
+                identifiers: Vec::new(),
+                merged_into_id: None,
+                created_at: None,
+                updated_at: None,
+                hlc: "000000000000001-0000-peer-stale".to_owned(),
+                content: None,
+                state: None,
+                collection_spec: None,
+                feed_source: None,
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let after_stale = db.catalog().get_entry(&blocked_item.id).await.unwrap().unwrap();
+    assert!(
+        extract_fetch_error_from_value(Some(&after_stale.metadata)).is_none(),
+        "older peer must not revive cleared fetch_error"
+    );
+
+    // 3. Tombstoned pure-inbox article carrying `fetch_error` must stay skipped (no catalog zombie).
+    let dead_url = Url::parse("https://example.com/deleted-blocked-post").unwrap();
+    let (dead_item, _) =
+        db.items().save_manual_with_tags(&dead_url, "Deleted Blocked Post", &[]).await.unwrap();
+    assert!(db.items().record_fetch_error(&dead_item.id, &recorded).await.unwrap());
+    assert!(db.items().delete(&dead_item.id).await.unwrap());
+    assert!(db.catalog().get_entry(&dead_item.id).await.unwrap().is_none());
+
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-stale-delete".to_owned(),
+            entries: vec![SyncEntryRecord {
+                id: dead_item.id.clone(),
+                kind: EntryKind::Article,
+                title: "Deleted Blocked Post".to_owned(),
+                creators: Vec::new(),
+                url: Some(dead_url.as_str().to_owned()),
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: Some(cf_meta),
+                identifiers: Vec::new(),
+                merged_into_id: None,
+                created_at: None,
+                updated_at: None,
+                hlc: "000000000000001-0000-peer-stale-delete".to_owned(),
+                content: Some(SyncEntryContent {
+                    content_type: ContentType::Article,
+                    content_html: None,
+                    audio_url: None,
+                    video_url: None,
+                    duration: None,
+                }),
+                state: Some(SyncEntryState {
+                    inbox_state: InboxState::Unread,
+                    read_at: None,
+                    progress: 0.0,
+                    interaction_updated_at: None,
+                    hlc: "000000000000001-0000-peer-stale-delete".to_owned(),
+                }),
+                collection_spec: None,
+                feed_source: None,
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        db.catalog().get_entry(&dead_item.id).await.unwrap().is_none(),
+        "tombstoned pure-inbox article with fetch_error must not resurrect as a catalog entry"
+    );
+}

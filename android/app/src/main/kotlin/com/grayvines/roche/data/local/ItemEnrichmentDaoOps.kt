@@ -5,6 +5,7 @@ import com.grayvines.roche.core.ENTRY_KIND_COLLECTION
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_DOI
 import com.grayvines.roche.core.SCHEME_ISBN
+import com.grayvines.roche.core.clearEntryFetchError
 import com.grayvines.roche.core.encodeCreatorsJson
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractYearPrefix
@@ -15,9 +16,11 @@ import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.normalizeIsbn
 import com.grayvines.roche.core.nowUtcIso
+import com.grayvines.roche.core.setEntryFetchError
 import com.grayvines.roche.core.stampEntryEditedHlc
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
+import uniffi.roche_core.ArticleFetchError as CoreArticleFetchError
 
 internal data class DocumentEnrichmentPatch(
     val entryId: String,
@@ -62,17 +65,59 @@ private suspend fun RocheDao.applyDocumentEnrichmentInTx(
     val entryChanged = hasEnrichedEntryChanges(existingEntry, candidate)
     val attachedIdents = attachEnrichedIdentsInTx(existingEntry.id, patch)
     val contentChanged = applyEnrichedContentInTx(existingEntry.id, patch, candidate.summary)
-    if (!entryChanged && !attachedIdents && !contentChanged) return false
+    val clearedMeta =
+        if (!patch.contentHtml.isNullOrBlank()) {
+            clearEntryFetchError(existingEntry.metadataJson)
+        } else {
+            existingEntry.metadataJson
+        }
+    val fetchErrorCleared = clearedMeta != existingEntry.metadataJson
+    val dataChanged = entryChanged || attachedIdents || contentChanged
+    if (!dataChanged && !fetchErrorCleared) return false
 
     val hlc = if (markDirty) PersistedHlcClock.tickInTx(this, patch.nodeId) else existingEntry.hlc
     val nextMeta =
         if (userEdited && patch.forceRefresh && markDirty) {
-            stampEntryEditedHlc(existingEntry.metadataJson, hlc)
+            stampEntryEditedHlc(clearedMeta, hlc)
         } else {
-            existingEntry.metadataJson
+            clearedMeta
         }
     upsertEntryPreservingMatchKey(
         candidate.copy(
+            metadataJson = nextMeta,
+            updatedAt = if (markDirty) nowIso else existingEntry.updatedAt,
+            hlc = hlc,
+            isLocalDirty = markDirty || existingEntry.isLocalDirty,
+        )
+    )
+    return true
+}
+
+internal suspend fun RocheDao.recordEntryFetchError(
+    entryId: String,
+    error: CoreArticleFetchError,
+    markDirty: Boolean,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+): Boolean = executeInTransaction {
+    recordEntryFetchErrorInTx(entryId, error, markDirty, nodeId)
+}
+
+private suspend fun RocheDao.recordEntryFetchErrorInTx(
+    entryId: String,
+    error: CoreArticleFetchError,
+    markDirty: Boolean,
+    nodeId: String,
+): Boolean {
+    val existingEntry = getEntryById(entryId) ?: return false
+    val isCollection = existingEntry.kind.equals(ENTRY_KIND_COLLECTION, ignoreCase = true)
+    val hasExistingHtml = !getEntryContentById(entryId)?.contentHtml.isNullOrBlank()
+    if (isCollection || hasExistingHtml) return false
+    val nextMeta = setEntryFetchError(existingEntry.metadataJson, error)
+    if (nextMeta == existingEntry.metadataJson) return false
+    val nowIso = nowUtcIso()
+    val hlc = if (markDirty) PersistedHlcClock.tickInTx(this, nodeId) else existingEntry.hlc
+    upsertEntryPreservingMatchKey(
+        existingEntry.copy(
             metadataJson = nextMeta,
             updatedAt = if (markDirty) nowIso else existingEntry.updatedAt,
             hlc = hlc,
@@ -120,8 +165,10 @@ internal suspend fun RocheDao.saveFetchedArticleInTx(
             backfillBlankEntryFields(existingEntry, title, author, summary, thumbnailUrl)
         }
     val hlc = if (markDirty) PersistedHlcClock.tickInTx(this, nodeId) else existingEntry.hlc
+    val clearedMeta = clearEntryFetchError(updatedEntry.metadataJson)
     upsertEntryPreservingMatchKey(
         updatedEntry.copy(
+            metadataJson = clearedMeta,
             updatedAt = if (markDirty) nowIso else existingEntry.updatedAt,
             hlc = hlc,
             isLocalDirty = markDirty || existingEntry.isLocalDirty,

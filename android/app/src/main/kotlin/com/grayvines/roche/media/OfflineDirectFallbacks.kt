@@ -3,8 +3,11 @@ package com.grayvines.roche.media
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.RocheLog
+import com.grayvines.roche.core.classifyArticleFetchError
+import com.grayvines.roche.core.createUnextractableFetchError
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractPlainTextFromHtml
+import com.grayvines.roche.core.formatArticleFetchFailureMessage
 import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.isDirectAudioUrl
 import com.grayvines.roche.core.isLocalPdfUrl
@@ -20,13 +23,16 @@ import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.MAX_SQLITE_TEXT_CHARS
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.recordEntryFetchError
 import com.grayvines.roche.data.local.saveFetchedArticleInTx
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import uniffi.roche_core.ArticleFetchError as CoreArticleFetchError
 
 internal fun isExtractableArticleUrl(rawUrl: String, contentType: String): Boolean {
     val url = rawUrl.trim()
@@ -71,13 +77,40 @@ internal suspend fun fetchFullArticleOnDevice(
     onlyIfRicher: Boolean = false,
     markDirty: Boolean = false,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+    throwOnFetchFailure: Boolean = false,
     shouldPersist: () -> Boolean = { true },
     afterPersistInTx: (suspend (RocheDao, InboxItemRow) -> Unit)? = null,
 ): InboxItemRow? {
     if (!isExtractableArticleForReader(item)) return null
     val url = item.url.trim()
-    val html = publicWebFetcher.fetchHtml(url).getOrNull() ?: return null
+    val html =
+        publicWebFetcher.fetchHtml(url).getOrElse { failure ->
+            handleDirectArticleFetchFailure(
+                dao = dao,
+                writeLock = writeLock,
+                item = item,
+                failure = failure,
+                onlyIfBlank = onlyIfBlank,
+                markDirty = markDirty,
+                nodeId = nodeId,
+                throwOnFetchFailure = throwOnFetchFailure,
+                shouldPersist = shouldPersist,
+            )
+            return null
+        }
     val extracted = extractArticleBodyOnDevice(html = html, url = url, itemId = item.id)
+    val shouldRecordUnextractable =
+        extracted == null && throwOnFetchFailure && item.contentHtml.isNullOrBlank()
+    if (shouldRecordUnextractable && shouldPersist()) {
+        recordDirectArticleFetchError(
+            dao = dao,
+            writeLock = writeLock,
+            itemId = item.id,
+            error = createUnextractableFetchError(),
+            markDirty = markDirty,
+            nodeId = nodeId,
+        )
+    }
     val existingPlainLen =
         if (onlyIfRicher && extracted != null) {
             withContext(Dispatchers.Default) { measurePlainTextLen(item.contentHtml) }
@@ -101,6 +134,53 @@ internal suspend fun fetchFullArticleOnDevice(
         )
     } else {
         null
+    }
+}
+
+private suspend fun handleDirectArticleFetchFailure(
+    dao: RocheDao,
+    writeLock: DbWriteLock,
+    item: InboxItemRow,
+    failure: Throwable,
+    onlyIfBlank: Boolean,
+    markDirty: Boolean,
+    nodeId: String,
+    throwOnFetchFailure: Boolean,
+    shouldPersist: () -> Boolean,
+) {
+    if ((onlyIfBlank || item.contentHtml.isNullOrBlank()) && shouldPersist()) {
+        recordDirectArticleFetchError(
+            dao = dao,
+            writeLock = writeLock,
+            itemId = item.id,
+            error = classifyArticleFetchError(failure),
+            markDirty = markDirty,
+            nodeId = nodeId,
+        )
+    }
+    if (throwOnFetchFailure) {
+        throw IOException(formatArticleFetchFailureMessage(failure), failure)
+    }
+}
+
+private suspend fun recordDirectArticleFetchError(
+    dao: RocheDao,
+    writeLock: DbWriteLock,
+    itemId: String,
+    error: CoreArticleFetchError?,
+    markDirty: Boolean,
+    nodeId: String,
+) {
+    if (error == null) return
+    runSuspendCatching {
+        writeLock.withLock {
+            dao.recordEntryFetchError(
+                entryId = itemId,
+                error = error,
+                markDirty = markDirty,
+                nodeId = nodeId,
+            )
+        }
     }
 }
 

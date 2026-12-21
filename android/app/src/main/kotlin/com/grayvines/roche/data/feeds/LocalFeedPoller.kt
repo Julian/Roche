@@ -10,6 +10,7 @@ import com.grayvines.roche.core.decodeHtmlEntities
 import com.grayvines.roche.core.extractYoutubeChannelId
 import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.extractYoutubeVideoId
+import com.grayvines.roche.core.formatBotChallengeError
 import com.grayvines.roche.core.formatDurationSecondsLabel
 import com.grayvines.roche.core.formatUtcMillisIso
 import com.grayvines.roche.core.inferFeedTypeWireValue
@@ -38,6 +39,7 @@ import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.applyDocumentEnrichment
 import com.grayvines.roche.data.local.upsertFeed
+import com.grayvines.roche.data.remote.BotChallengeException
 import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
@@ -438,6 +440,9 @@ internal object LocalFeedPoller {
 
     internal fun sanitizeFeedFetchError(error: Throwable): String =
         when (error) {
+            is BotChallengeException -> {
+                formatBotChallengeError(error)
+            }
             is HttpStatusException -> {
                 "HTTP ${error.statusCode}"
             }
