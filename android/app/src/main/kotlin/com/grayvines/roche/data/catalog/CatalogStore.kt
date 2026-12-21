@@ -1583,8 +1583,12 @@ internal constructor(
     internal suspend fun prewarmEpInBackgroundIfNeeded(): Boolean {
         ensureSystemSeeded()
         val globalWarmed = epScoreCache.prewarmGlobalFromDao(dao)
-        val wantWarmed = epScoreCache.prewarmLocalFromDao(dao, WANT_TO_READ_COLLECTION_ID)
+        var wantWarmed = epScoreCache.prewarmLocalFromDao(dao, WANT_TO_READ_COLLECTION_ID)
         val stamp = dao.getCatalogStamp()
+        if (peekCachedLocalEp(WANT_TO_READ_COLLECTION_ID, stamp) == null) {
+            wantWarmed =
+                epScoreCache.prewarmLocalFromDao(dao, WANT_TO_READ_COLLECTION_ID) || wantWarmed
+        }
         val tiersUpdated =
             if (peekCachedGlobalTiers(stamp) == null) {
                 resolveAndCacheGlobalTiers(stamp)
