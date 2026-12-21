@@ -60,8 +60,8 @@ import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.ui.components.CommentBubbleIcon
-import com.grayvines.roche.ui.components.DismissIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
@@ -113,6 +113,7 @@ private data class BoardReaderCallbacks(
     val onUnfinish: () -> Unit,
     val onToggleQueue: () -> Unit,
     val onToggleStar: () -> Unit,
+    val onOpenMore: () -> Unit,
     val onDismiss: () -> Unit,
     val onRetry: () -> Unit,
     val onShare: () -> Unit,
@@ -265,22 +266,36 @@ private fun buildBoardReaderCallbacks(
         onToggleStar = {
             dispatchBoardReaderPromote(bundle, item, BoardPromoteKind.STAR, onAction)
         },
+        onOpenMore = { openBoardStoryContextSheet(bundle, item, onAction) },
         onDismiss = {
             dispatchBoardReaderPromote(bundle, item, BoardPromoteKind.DISMISS, onAction)
         },
         onRetry = {
             onAction(MainAction.RetryLoadBoardReader(bundle.boardId, bundle.externalId, item))
         },
-        onShare = {
-            item?.let { target ->
-                val shareUrl = target.url.ifBlank { target.discussionUrl.orEmpty() }
-                if (shareUrl.isNotBlank()) {
-                    onShareLink(stripInlineMathDelimiters(target.title), shareUrl)
-                }
-            }
-        },
+        onShare = { shareBoardReaderItem(item, onShareLink) },
         onOpenExternalUrl = onOpenExternalUrl,
     )
+
+private fun openBoardStoryContextSheet(
+    bundle: BoardReaderBundle,
+    item: BoardItemView?,
+    onAction: (MainAction) -> Unit,
+) {
+    val target = item ?: return
+    onAction(MainAction.OpenBoardStoryContextSheet(bundle.boardId, bundle.externalId, target))
+}
+
+private fun shareBoardReaderItem(
+    item: BoardItemView?,
+    onShareLink: (String, String) -> Unit,
+) {
+    val target = item ?: return
+    val shareUrl = target.url.ifBlank { target.discussionUrl.orEmpty() }
+    if (shareUrl.isNotBlank()) {
+        onShareLink(stripInlineMathDelimiters(target.title), shareUrl)
+    }
+}
 
 private enum class BoardPromoteKind {
     AUTO_FINISH,
@@ -394,7 +409,7 @@ private fun BoardReaderScaffold(
                         item = item,
                         onToggleQueue = callbacks.onToggleQueue,
                         onToggleStar = callbacks.onToggleStar,
-                        onDismiss = callbacks.onDismiss,
+                        onOpenMore = callbacks.onOpenMore,
                     )
                 }
             }
@@ -499,7 +514,7 @@ private fun BoardReaderItemToolbarActions(
     item: BoardItemView,
     onToggleQueue: () -> Unit,
     onToggleStar: () -> Unit,
-    onDismiss: () -> Unit,
+    onOpenMore: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     BoardReaderTopQueuePill(isInQueue = item.isInQueue, onClick = onToggleQueue)
@@ -516,16 +531,12 @@ private fun BoardReaderItemToolbarActions(
         )
     }
     RocheIconActionButton(
-        contentDescription = if (item.isDismissed) "Restore story" else "Dismiss story",
+        contentDescription = "More story actions",
         outlined = false,
-        onClick = onDismiss,
-        modifier = Modifier.testTag("board_reader_dismiss_btn"),
+        onClick = onOpenMore,
+        modifier = Modifier.testTag("board_reader_more_btn"),
     ) {
-        DismissIcon(
-            tint = if (item.isDismissed) colors.accentBlue else colors.textSecondary,
-            isDismissed = item.isDismissed,
-            size = 16.dp,
-        )
+        MoreDotsIcon(tint = colors.textSecondary, size = 17.dp)
     }
 }
 

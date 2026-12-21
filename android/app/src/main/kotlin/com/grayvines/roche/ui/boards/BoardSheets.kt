@@ -737,7 +737,7 @@ private fun BoardStoryContextDismissCard(
                             externalId = item.externalId,
                             title = item.title,
                             itemUrl = item.url,
-                            closeReaderIfOpen = false,
+                            closeReaderIfOpen = true,
                         )
                     )
                 },

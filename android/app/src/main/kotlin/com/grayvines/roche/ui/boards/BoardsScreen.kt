@@ -72,7 +72,6 @@ import com.grayvines.roche.data.boards.HackerNewsSection
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
-import com.grayvines.roche.ui.components.BottomTabIcon
 import com.grayvines.roche.ui.components.CommentBubbleIcon
 import com.grayvines.roche.ui.components.DismissIcon
 import com.grayvines.roche.ui.components.FilterChipPill
@@ -247,7 +246,7 @@ private fun BoardsTopHeaderBar(
                 onClick = onOpenBoardSettings,
                 modifier = Modifier.testTag("board_settings_btn"),
             ) {
-                BottomTabIcon(tab = AppTab.SETTINGS, tint = colors.textSecondary, size = 17.dp)
+                MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
             }
         }
     }

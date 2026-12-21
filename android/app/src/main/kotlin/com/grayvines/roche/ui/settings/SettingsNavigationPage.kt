@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -60,7 +62,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.ui.components.BottomTabIcon
-import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.MoreDotsIcon
+import com.grayvines.roche.ui.components.RocheAlertDialog
+import com.grayvines.roche.ui.components.RocheDropdownMenu
+import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.dashedRoundBorder
@@ -121,10 +126,8 @@ internal fun SettingsNavigationBarPage(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             SettingsSubPageHeader(title = "Navigation Bar", onBack = onBack) {
-                HeaderActionButton(
-                    label = "Reset",
-                    onClick = { onAction(MainAction.ResetBottomNavTabs) },
-                    modifier = Modifier.testTag("reset_bottom_nav_btn"),
+                NavSettingsOverflowMenuAction(
+                    onConfirmReset = { onAction(MainAction.ResetBottomNavTabs) }
                 )
             }
             Column(
@@ -153,6 +156,74 @@ internal fun SettingsNavigationBarPage(
             FloatingNavDragPill(drag = drag, containerOrigin = containerOrigin)
         }
     }
+}
+
+@Composable
+private fun NavSettingsOverflowMenuAction(onConfirmReset: () -> Unit) {
+    val colors = LocalRocheColors.current
+    var menuExpanded by rememberSaveable { mutableStateOf(false) }
+    var confirmReset by rememberSaveable { mutableStateOf(false) }
+    Box {
+        RocheIconActionButton(
+            contentDescription = "More navigation options",
+            outlined = false,
+            onClick = { menuExpanded = true },
+            modifier = Modifier.testTag("nav_settings_more_btn"),
+        ) {
+            MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
+        }
+        RocheDropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text("Reset to defaults", color = colors.accentIndianRed) },
+                onClick = {
+                    menuExpanded = false
+                    confirmReset = true
+                },
+                modifier = Modifier.testTag("reset_bottom_nav_btn"),
+            )
+        }
+    }
+    if (confirmReset) {
+        ResetBottomNavConfirmDialog(
+            onDismiss = { confirmReset = false },
+            onConfirm = {
+                confirmReset = false
+                onConfirmReset()
+            },
+        )
+    }
+}
+
+@Composable
+private fun ResetBottomNavConfirmDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    RocheAlertDialog(
+        title = "Reset navigation bar?",
+        onDismissRequest = onDismiss,
+        text = {
+            Text(
+                text = "Restore the bottom navigation bar to Roche's default 5 destinations?",
+                color = colors.textSecondary,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("confirm_reset_bottom_nav_btn"),
+            ) {
+                Text("Reset", color = colors.accentIndianRed)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = colors.textSecondary) }
+        },
+    )
 }
 
 @Composable

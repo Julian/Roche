@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,7 +43,10 @@ import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheAlertDialog
+import com.grayvines.roche.ui.components.RocheDropdownMenu
+import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheTabLoadingState
@@ -247,10 +251,37 @@ private fun OfflineTopHeaderBar(
             },
     ) {
         if (playedCount > 0) {
-            HeaderActionButton(
-                label = "Remove Played ($playedCount)",
-                horizontalPadding = 10.dp,
-                onClick = onRemovePlayed,
+            OfflineOverflowMenuButton(playedCount = playedCount, onRemovePlayed = onRemovePlayed)
+        }
+    }
+}
+
+@Composable
+private fun OfflineOverflowMenuButton(
+    playedCount: Int,
+    onRemovePlayed: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    var menuExpanded by rememberSaveable { mutableStateOf(false) }
+    Box {
+        RocheIconActionButton(
+            contentDescription = "More offline actions",
+            outlined = false,
+            onClick = { menuExpanded = true },
+            modifier = Modifier.testTag("offline_more_btn"),
+        ) {
+            MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
+        }
+        RocheDropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text("Remove Played ($playedCount)", color = colors.accentIndianRed) },
+                onClick = {
+                    menuExpanded = false
+                    onRemovePlayed()
+                },
                 modifier = Modifier.testTag("offline_remove_played_btn"),
             )
         }
