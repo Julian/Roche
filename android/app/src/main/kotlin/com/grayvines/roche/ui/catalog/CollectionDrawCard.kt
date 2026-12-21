@@ -68,7 +68,7 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SkipDrawIcon
 import com.grayvines.roche.ui.components.WikipediaIcon
 import com.grayvines.roche.ui.components.formatIntegerCount
-import com.grayvines.roche.ui.components.rememberHighResImageBitmap
+import com.grayvines.roche.ui.components.rememberHighResImagePainter
 import com.grayvines.roche.ui.shell.DrawNoteDialogMode
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -658,10 +658,11 @@ private fun CollectionDrawCompactCover(
 ) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Small
-    val bitmap =
-        rememberHighResImageBitmap(
+    val painter =
+        rememberHighResImagePainter(
             primaryKey = draw.imageUrl,
             fallbackKey = draw.thumbnailUrl,
+            filterQuality = FilterQuality.Medium,
         )
     val cleanTitle = remember(draw.title) { stripInlineMathDelimiters(draw.title) }
     val cleanCreator = remember(draw.creator) { stripInlineMathDelimiters(draw.creator) }
@@ -683,12 +684,11 @@ private fun CollectionDrawCompactCover(
                 }
                 .testTag("collection_draw_cover")
     ) {
-        if (bitmap != null) {
+        if (painter != null) {
             Image(
-                bitmap = bitmap,
+                painter = painter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                filterQuality = FilterQuality.Medium,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {

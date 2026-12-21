@@ -7,21 +7,22 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 internal const val ITEMS_SUBDIR = "items"
-internal const val THUMBNAILS_SUBDIR = "thumbnails"
+internal const val ITEM_IMAGES_SUBDIR = "images"
+internal const val LEGACY_THUMBNAILS_SUBDIR = "thumbnails"
 internal const val AUDIO_ENCLOSURE_FILE_NAME = "audio_enclosure"
 internal const val SHARED_PDF_FILENAME = "shared_document.pdf"
 internal const val MEDIA_TMP_SUFFIX = ".tmp"
 
 /**
  * Single source of truth for Roche's on-disk offline media layout (`items/<id>/...` and
- * `thumbnails/<key>`), enforcing safe child resolution against path traversal everywhere.
+ * `items/<id>/images/<key>`), enforcing safe child resolution against path traversal everywhere.
  */
 class MediaStorageLayout(val rootDir: File?) {
     val itemsDir: File?
         get() = rootDir?.let { File(it, ITEMS_SUBDIR) }
 
-    val thumbnailsDir: File?
-        get() = rootDir?.let { File(it, THUMBNAILS_SUBDIR) }
+    internal val legacyThumbnailsDir: File?
+        get() = rootDir?.let { File(it, LEGACY_THUMBNAILS_SUBDIR) }
 
     fun allowedAudioDirs(): List<File> = listOfNotNull(itemsDir)
 
@@ -58,6 +59,36 @@ class MediaStorageLayout(val rootDir: File?) {
     }
         .getOrNull()
 
+    internal fun itemImagesDir(itemId: String, create: Boolean = false): File? = runCatching {
+        val dir = itemDir(itemId, create = create) ?: return null
+        val imagesDir = File(dir, ITEM_IMAGES_SUBDIR)
+        if (create) {
+            imagesDir.mkdirs()
+        } else if (!imagesDir.exists()) {
+            return null
+        }
+        imagesDir
+    }
+        .getOrNull()
+
+    internal fun itemImageFile(
+        itemId: String,
+        fileKey: String,
+        createParent: Boolean = false,
+    ): File? = runCatching {
+        val dir = itemImagesDir(itemId, create = createParent) ?: return null
+        resolveSafeChildFile(dir, fileKey)
+    }
+        .getOrNull()
+
+    internal fun stagingItemImageFile(itemId: String, fileKey: String): File? {
+        val targetFile = itemImageFile(itemId, fileKey, createParent = true) ?: return null
+        return File(
+            targetFile.parentFile,
+            "${targetFile.name}.${System.nanoTime()}$MEDIA_TMP_SUFFIX",
+        )
+    }
+
     internal fun audioEnclosureFile(itemId: String, createParent: Boolean = false): File? =
         itemMediaFile(
             itemId = itemId,
@@ -74,28 +105,16 @@ class MediaStorageLayout(val rootDir: File?) {
         target
     }
         .getOrNull()
+}
 
-    internal fun resolveOrCreateThumbnailsDir(): File? = thumbnailsDir?.apply { mkdirs() }
-
-    internal fun thumbnailFile(fileKey: String, createParent: Boolean = false): File? =
-        runCatching {
-            val dir =
-                if (createParent) {
-                    resolveOrCreateThumbnailsDir()
-                } else {
-                    thumbnailsDir?.takeIf { it.exists() }
-                } ?: return null
-            resolveSafeChildFile(dir, fileKey)
-        }
-        .getOrNull()
-
-    internal fun stagingThumbnailFile(fileKey: String): File? {
-        val targetFile = thumbnailFile(fileKey, createParent = true) ?: return null
-        return File(
-            targetFile.parentFile,
-            "${targetFile.name}.${System.nanoTime()}$MEDIA_TMP_SUFFIX",
-        )
-    }
+/**
+ * Deletes the legacy pre-Coil custom thumbnail disk cache directory (`offline_media/thumbnails/`)
+ * so upgrading users do not retain orphaned disk files while preserving `offline_media/items/`.
+ */
+internal fun cleanupLegacyThumbnailCacheDir(offlineCacheRoot: File?): Boolean {
+    val legacyDir = MediaStorageLayout(offlineCacheRoot).legacyThumbnailsDir ?: return false
+    if (!legacyDir.exists()) return false
+    return runCatching { legacyDir.deleteRecursively() }.getOrDefault(false)
 }
 
 /** Reference-counted per-key coroutine mutex map that evicts idle entries automatically. */

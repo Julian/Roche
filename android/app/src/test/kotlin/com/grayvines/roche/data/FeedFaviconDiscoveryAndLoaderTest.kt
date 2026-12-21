@@ -1,5 +1,9 @@
 package com.grayvines.roche.data
 
+import coil3.decode.DataSource
+import coil3.decode.ImageSource
+import coil3.disk.DiskCache
+import coil3.fetch.SourceFetchResult
 import com.grayvines.roche.core.stampEntryEditedHlc
 import com.grayvines.roche.data.feeds.FeedFaviconDiscoveryCooldown
 import com.grayvines.roche.data.feeds.LocalFeedPoller
@@ -9,12 +13,17 @@ import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
-import com.grayvines.roche.media.BitmapLoader
-import com.grayvines.roche.media.ImageDecoders
-import com.grayvines.roche.media.ThumbnailLoader
+import com.grayvines.roche.media.FAILED_RETRY_COOLDOWN_MS
+import com.grayvines.roche.media.FaviconWinnerCache
+import com.grayvines.roche.media.ImageFailureTracker
+import com.grayvines.roche.media.MediaStorageLayout
+import com.grayvines.roche.media.RocheImageModel
+import com.grayvines.roche.media.RocheImageSourcePipeline
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.test.runTest
+import okio.Path.Companion.toOkioPath
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -302,7 +311,7 @@ class FeedFaviconDiscoveryAndLoaderTest {
         }
 
     @Test
-    fun `BitmapLoader walks multi-candidate favicons and prevents 404 retry storms once cached`() =
+    fun `FaviconWinnerCache walks multi-candidate favicons and prevents 404 retry storms once cached`() =
         runTest {
             val env = TestRocheEnv(tempDir, "favicon_loader.preferences_pb")
             var nowMs = 1_000_000L
@@ -314,69 +323,87 @@ class FeedFaviconDiscoveryAndLoaderTest {
             val ddgUrl = "https://icons.duckduckgo.com/ip3/blog.example.com.ico"
             val upgradedUrl = "https://blog.example.com/icon-180.png"
             val fakeImageBytes = byteArrayOf(0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10)
+            val diskCache =
+                DiskCache.Builder()
+                    .directory(File(tempDir, "favicon_coil_cache").toOkioPath())
+                    .maxSizeBytes(1024L * 1024L)
+                    .build()
+            val failureTracker = ImageFailureTracker(clockMs = { nowMs })
+            val winnerCache = FaviconWinnerCache()
+            val pipeline =
+                RocheImageSourcePipeline(
+                    mediaStorageLayout = MediaStorageLayout(null),
+                    serverApi = RocheServerApi { HttpResponse(404, "") },
+                    settings = env.settings,
+                    failureTracker = failureTracker,
+                )
 
-            val fetcher = PublicWebFetcher { req ->
-                when (req.url) {
-                    badUrl -> {
-                        badHits.incrementAndGet()
-                        HttpResponse(404, "")
-                    }
-                    goodUrl -> {
-                        goodHits.incrementAndGet()
-                        HttpResponse(
-                            statusCode = 200,
-                            body = "",
-                            headers = mapOf("Content-Type" to "image/png"),
-                            bodyBytes = fakeImageBytes,
+            suspend fun loadFaviconCandidate(url: String): String? {
+                val model = RocheImageModel.PublicImage(url)
+                val result = runCatching {
+                    pipeline.fetchPublicImage(model, diskCache) { diskKey ->
+                        val payload =
+                            when (url) {
+                                badUrl -> {
+                                    badHits.incrementAndGet()
+                                    null
+                                }
+                                goodUrl -> {
+                                    goodHits.incrementAndGet()
+                                    fakeImageBytes
+                                }
+                                upgradedUrl -> {
+                                    upgradedHits.incrementAndGet()
+                                    fakeImageBytes
+                                }
+                                else -> {
+                                    null
+                                }
+                            } ?: throw IOException("HTTP 404")
+                        val editor = checkNotNull(diskCache.openEditor(diskKey))
+                        diskCache.fileSystem.write(editor.data) { write(payload) }
+                        val snapshot = checkNotNull(editor.commitAndOpenSnapshot())
+                        SourceFetchResult(
+                            source =
+                                ImageSource(
+                                    file = snapshot.data,
+                                    fileSystem = diskCache.fileSystem,
+                                    diskCacheKey = diskKey,
+                                    closeable = snapshot,
+                                ),
+                            mimeType = "image/png",
+                            dataSource = DataSource.NETWORK,
                         )
-                    }
-                    upgradedUrl -> {
-                        upgradedHits.incrementAndGet()
-                        HttpResponse(
-                            statusCode = 200,
-                            body = "",
-                            headers = mapOf("Content-Type" to "image/png"),
-                            bodyBytes = fakeImageBytes,
-                        )
-                    }
-                    else -> {
-                        HttpResponse(404, "")
                     }
                 }
+                pipeline.recordOutcome(model, result.isSuccess, result.exceptionOrNull(), diskCache)
+                val src = (result.getOrNull() as? SourceFetchResult)?.source ?: return null
+                return src.use { "bmp:${it.source().readByteArray().size}" }
             }
-            try {
-                val loader =
-                    BitmapLoader(
-                        serverApi = RocheServerApi(transport = fetcher.transport),
-                        settings = env.settings,
-                        decoders =
-                            ImageDecoders(
-                                decodeBytes = { bytes ->
-                                    bytes.takeIf { it.isNotEmpty() }?.let { "bmp:${it.size}" }
-                                },
-                                sizeOfKiB = { 1 },
-                            ),
-                        clockMs = { nowMs },
-                        publicWebFetcher = fetcher,
-                    )
 
+            try {
                 val candidates = listOf(badUrl, goodUrl, ddgUrl)
-                val first = loader.loadFavicon(candidates)
+                val first = winnerCache.resolveFirstWorking(candidates, ::loadFaviconCandidate)
                 assertNotNull(first)
                 assertEquals(1, badHits.get())
                 assertEquals(1, goodHits.get())
+                assertEquals(goodUrl, winnerCache.getWinner(candidates))
 
-                // Immediate RAM cache hit
-                assertEquals(first, loader.getCachedFavicon(candidates))
-                assertEquals(first, loader.loadFavicon(candidates))
+                // Immediate cache hit reloads winner without re-probing 404
+                assertEquals(
+                    first,
+                    winnerCache.resolveFirstWorking(candidates, ::loadFaviconCandidate),
+                )
                 assertEquals(1, badHits.get())
                 assertEquals(1, goodHits.get())
 
-                // Even after FAILED_RETRY_COOLDOWN_MS elapses, winner stays cached -> ZERO 404
+                // Even after FAILED_RETRY_COOLDOWN_MS elapses, winner stays memorized -> ZERO 404
                 // retry storm
-                nowMs += ThumbnailLoader.FAILED_RETRY_COOLDOWN_MS + 10_000L
-                assertEquals(first, loader.getCachedFavicon(candidates))
-                assertEquals(first, loader.loadFavicon(candidates))
+                nowMs += FAILED_RETRY_COOLDOWN_MS + 10_000L
+                assertEquals(
+                    first,
+                    winnerCache.resolveFirstWorking(candidates, ::loadFaviconCandidate),
+                )
                 assertEquals(
                     1,
                     badHits.get(),
@@ -386,10 +413,14 @@ class FeedFaviconDiscoveryAndLoaderTest {
 
                 // Prepending a newly discovered stored icon tries it once without re-hitting badUrl
                 val upgradedCandidates = listOf(upgradedUrl, badUrl, goodUrl, ddgUrl)
-                assertNotNull(loader.loadFavicon(upgradedCandidates))
+                assertNotNull(
+                    winnerCache.resolveFirstWorking(upgradedCandidates, ::loadFaviconCandidate)
+                )
                 assertEquals(1, upgradedHits.get())
                 assertEquals(1, badHits.get())
+                assertEquals(upgradedUrl, winnerCache.getWinner(upgradedCandidates))
             } finally {
+                diskCache.shutdown()
                 env.close()
             }
         }

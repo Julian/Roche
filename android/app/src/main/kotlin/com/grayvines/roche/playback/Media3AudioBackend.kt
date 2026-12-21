@@ -171,7 +171,8 @@ internal constructor(
     private val appContext: Context?,
     private val allowedLocalDirs: List<File>,
     parentScope: CoroutineScope? = null,
-    private val artworkBitmapLoader: (suspend (String) -> Bitmap?)? = null,
+    private val artworkBitmapLoader: (suspend (entryId: String?, artworkUrl: String) -> Bitmap?)? =
+        null,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val uriResolver: (String) -> Uri? = ::defaultPlaybackUri,
     private val customClientConnector:
@@ -276,7 +277,7 @@ internal constructor(
                 File(context.applicationContext.filesDir, "offline_media")
             ),
         parentScope: CoroutineScope? = null,
-        artworkBitmapLoader: (suspend (String) -> Bitmap?)? = null,
+        artworkBitmapLoader: (suspend (entryId: String?, artworkUrl: String) -> Bitmap?)? = null,
     ) : this(
         appContext = context.applicationContext,
         allowedLocalDirs = allowedLocalDirs,
@@ -693,7 +694,7 @@ internal constructor(
         }
         val artworkBytes = resolveCachedArtworkBytes(metadata.artworkUrl)
         if (artworkBytes == null) {
-            requestArtworkLoadOnMain(metadata.artworkUrl)
+            requestArtworkLoadOnMain(entryId = metadata.entryId, artworkUrl = metadata.artworkUrl)
         }
         val key = metadata.toMetadataKey(hasArtworkBytes = artworkBytes != null)
         if (key != lastMetadataKey) {
@@ -729,7 +730,7 @@ internal constructor(
         return if (cleanUrl == cachedArtworkUrl) cachedArtworkBytes else null
     }
 
-    private fun requestArtworkLoadOnMain(artworkUrl: String?) {
+    private fun requestArtworkLoadOnMain(entryId: String?, artworkUrl: String?) {
         val loader = artworkBitmapLoader ?: return
         val cleanUrl = artworkUrl?.trim()?.takeIf { it.isNotBlank() }
         if (cleanUrl == null) {
@@ -743,7 +744,7 @@ internal constructor(
         loadingArtworkUrl = cleanUrl
         artworkLoadJob = artworkScope.launch {
             val bytes = runCatching {
-                loader(cleanUrl)?.let(::compressArtworkBytes)
+                loader(entryId, cleanUrl)?.let(::compressArtworkBytes)
             }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()

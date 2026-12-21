@@ -146,11 +146,12 @@ class OfflineCacheEdgeCasesTest {
             }
             val dao = env.database.dao()
             val cacheDir = File(tempDir, "thumb_commit_fail")
+            val layout = MediaStorageLayout(cacheDir)
             val brokenThumbUrl = "https://cdn.example.com/broken-commit.png"
-            // Force ThumbnailDiskCache.commitStagedFile to fail with IOException by placing a
-            // non-empty directory at the exact target file key!
-            val thumbsDir = File(cacheDir, THUMBNAILS_SUBDIR).apply { mkdirs() }
-            val blockingDir = File(thumbsDir, diskCacheKey(brokenThumbUrl)).apply { mkdirs() }
+            // Force atomic offline image commit to fail with IOException by placing a non-empty
+            // directory at the exact target file key!
+            val imagesDir = checkNotNull(layout.itemImagesDir("doc-best-effort", create = true))
+            val blockingDir = File(imagesDir, diskCacheKey(brokenThumbUrl)).apply { mkdirs() }
             File(blockingDir, "blocker").writeText("prevent overwrite")
 
             dao.upsertItem(
@@ -199,12 +200,9 @@ class OfflineCacheEdgeCasesTest {
                 )
 
             assertTrue(manager.setOfflineCacheState("doc-best-effort", enabled = true))
-            val primaryFile =
-                checkNotNull(
-                    MediaStorageLayout(cacheDir).itemMediaFile("doc-best-effort", "primary-pdf-1")
-                )
+            val primaryFile = checkNotNull(layout.itemMediaFile("doc-best-effort", "primary-pdf-1"))
             assertTrue(primaryFile.isFile)
-            assertTrue(thumbsDir.listFiles().orEmpty().none { it.name.endsWith(MEDIA_TMP_SUFFIX) })
+            assertTrue(imagesDir.listFiles().orEmpty().none { it.name.endsWith(MEDIA_TMP_SUFFIX) })
         }
 
     @Test

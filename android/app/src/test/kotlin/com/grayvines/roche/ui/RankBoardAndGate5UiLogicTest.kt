@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui
 
 import androidx.lifecycle.viewModelScope
+import coil3.disk.DiskCache
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.collectInBackground
@@ -15,12 +16,11 @@ import com.grayvines.roche.data.mockRepository
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.tailnetServerApi
-import com.grayvines.roche.media.BitmapLoader
-import com.grayvines.roche.media.ImageDecoders
-import com.grayvines.roche.media.THUMBNAILS_SUBDIR
-import com.grayvines.roche.media.ThumbnailDiskCache
-import com.grayvines.roche.media.ThumbnailLoader
-import com.grayvines.roche.media.computeProportionalTargetSize
+import com.grayvines.roche.media.MAX_BITMAP_DIMENSION_PX
+import com.grayvines.roche.media.MAX_CONCURRENT_IMAGE_LOADS
+import com.grayvines.roche.media.MediaStorageLayout
+import com.grayvines.roche.media.RocheImageModel
+import com.grayvines.roche.media.RocheImageSourcePipeline
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
@@ -61,9 +61,11 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import okio.Path.Companion.toOkioPath
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -172,14 +174,14 @@ class RankBoardAndGate5UiLogicTest {
     }
 
     @Test
-    fun `ThumbnailLoader caps concurrent network streams at MAX_CONCURRENT_LOADS and cleans tmp files`() =
+    fun `RocheImageSourcePipeline caps concurrent server streams on bounded dispatcher and commits Coil DiskCache cleanly`() =
         runBlocking {
             settings.update {
                 it.copy(serverUrl = "https://roche.tailnet.ts.net", bearerToken = "secret-token")
             }
             val activeStreams = AtomicInteger(0)
             val peakStreams = AtomicInteger(0)
-            val barrier = CountDownLatch(ThumbnailLoader.MAX_CONCURRENT_LOADS)
+            val barrier = CountDownLatch(MAX_CONCURRENT_IMAGE_LOADS)
             val releaseGate = CountDownLatch(1)
 
             val streamingClient = tailnetServerApi { _ ->
@@ -198,31 +200,45 @@ class RankBoardAndGate5UiLogicTest {
                 }
             }
 
-            val cacheRoot = File(tempDir, "thumb_cache").apply { mkdirs() }
-            val loader =
-                BitmapLoader(
+            val cacheRoot = File(tempDir, "coil_server_cache")
+            val diskCache =
+                DiskCache.Builder()
+                    .directory(cacheRoot.toOkioPath())
+                    .maxSizeBytes(4L * 1024L * 1024L)
+                    .build()
+            val boundedDispatcher = Dispatchers.IO.limitedParallelism(MAX_CONCURRENT_IMAGE_LOADS)
+            val pipeline =
+                RocheImageSourcePipeline(
+                    mediaStorageLayout = MediaStorageLayout(null),
                     serverApi = streamingClient,
                     settings = settings,
-                    decoders = ImageDecoders(decodeBytes = { FakeImage() }, sizeOfKiB = { 16 }),
-                    diskCache = ThumbnailDiskCache(cacheRoot),
                 )
+            try {
+                val jobs =
+                    (1..10).map { idx ->
+                        async(boundedDispatcher) {
+                            val res =
+                                pipeline.fetchServerMedia(
+                                    RocheImageModel.ServerMediaImage("media-$idx"),
+                                    diskCache,
+                                )
+                            res.source.use { it.source().readByteArray().size }
+                        }
+                    }
+                assertTrue(barrier.await(3, TimeUnit.SECONDS))
+                assertTrue(peakStreams.get() <= MAX_CONCURRENT_IMAGE_LOADS)
+                releaseGate.countDown()
 
-            val jobs =
-                (1..10).map { idx ->
-                    async(Dispatchers.IO) { loader.loadThumbnail("media-$idx") }
+                val loaded = jobs.awaitAll()
+                assertEquals(10, loaded.count { it == 32 })
+                assertTrue(peakStreams.get() <= MAX_CONCURRENT_IMAGE_LOADS)
+                for (idx in 1..10) {
+                    val key = RocheImageModel.ServerMediaImage("media-$idx").diskCacheKey
+                    diskCache.openSnapshot(key).use { assertNotNull(it) }
                 }
-            assertTrue(barrier.await(3, TimeUnit.SECONDS))
-            assertTrue(peakStreams.get() <= ThumbnailLoader.MAX_CONCURRENT_LOADS)
-            releaseGate.countDown()
-
-            val loaded = jobs.awaitAll()
-            assertEquals(10, loaded.count { it != null })
-            assertTrue(peakStreams.get() <= ThumbnailLoader.MAX_CONCURRENT_LOADS)
-
-            val thumbsDir = File(cacheRoot, THUMBNAILS_SUBDIR)
-            val cachedFiles = thumbsDir.listFiles().orEmpty()
-            assertEquals(10, cachedFiles.size)
-            assertTrue(cachedFiles.none { it.name.endsWith(".tmp") })
+            } finally {
+                diskCache.shutdown()
+            }
         }
 
     @Test
@@ -522,17 +538,8 @@ class RankBoardAndGate5UiLogicTest {
         }
 
     @Test
-    fun `computeProportionalTargetSize preserves aspect ratio and caps at MAX_BITMAP_DIMENSION_PX`() {
-        assertNull(computeProportionalTargetSize(rawWidth = 128, rawHeight = 96, targetPx = 256))
-        assertNull(computeProportionalTargetSize(rawWidth = 0, rawHeight = 100, targetPx = 256))
-        assertEquals(
-            256 to 128,
-            computeProportionalTargetSize(rawWidth = 4000, rawHeight = 2000, targetPx = 256),
-        )
-        assertEquals(
-            1024 to 2048,
-            computeProportionalTargetSize(rawWidth = 2000, rawHeight = 4000, targetPx = 4096),
-        )
+    fun `Coil bitmap dimension guard stays bounded at 2048px`() {
+        assertEquals(2_048, MAX_BITMAP_DIMENSION_PX)
     }
 
     @Test
@@ -874,8 +881,6 @@ class RankBoardAndGate5UiLogicTest {
                     )
             )
     }
-
-    private class FakeImage
 
     private fun sampleItem(id: String, title: String, feedId: String = "f-1") =
         InboxItemRow(

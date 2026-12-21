@@ -22,8 +22,9 @@ import com.grayvines.roche.data.sync.PeerSyncScheduler
 import com.grayvines.roche.data.sync.ServerConnectivityState
 import com.grayvines.roche.media.MediaStorageLayout
 import com.grayvines.roche.media.PdfDocumentStore
-import com.grayvines.roche.media.ThumbnailDiskCache
-import com.grayvines.roche.media.ThumbnailLoader
+import com.grayvines.roche.media.RocheImageEngine
+import com.grayvines.roche.media.cleanupLegacyThumbnailCacheDir
+import com.grayvines.roche.media.createRocheImageEngine
 import com.grayvines.roche.playback.Media3AudioBackend
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
@@ -90,10 +91,6 @@ class AppGraph(context: Context) : AutoCloseable {
 
     val articleBlockCache: ArticleBlockCache by lazy { ArticleBlockCache() }
 
-    val thumbnailDiskCache: ThumbnailDiskCache by lazy {
-        ThumbnailDiskCache(cacheDir = offlineCacheDir)
-    }
-
     internal val serverConnectivity: ServerConnectivityState by lazy {
         ServerConnectivityState(isVpnActive = networkTierProvider::isVpnTransportActive)
     }
@@ -107,22 +104,23 @@ class AppGraph(context: Context) : AutoCloseable {
             networkTierProvider = networkTierProvider,
             backgroundScope = appScope,
             albumStreamingResolver = AlbumStreamingResolver(transport = publicWebFetcher.transport),
-            thumbnailDiskCache = thumbnailDiskCache,
             publicWebFetcher = publicWebFetcher,
             serverConnectivity = serverConnectivity,
         )
     }
 
-    val thumbnailLoader: ThumbnailLoader by lazy {
-        ThumbnailLoader(
+    private val imageEngineDelegate = lazy {
+        createRocheImageEngine(
+            appContext = appContext,
+            publicHttpClientProvider = { publicHttpClient },
             serverApi = serverApi,
-            publicWebFetcher = publicWebFetcher,
             settings = settings,
-            cacheDir = offlineCacheDir,
-            diskCache = thumbnailDiskCache,
+            mediaStorageLayout = mediaStorageLayout,
             isServerReachable = serverConnectivity::isServerEndpointReachable,
         )
     }
+
+    val imageEngine: RocheImageEngine by imageEngineDelegate
 
     val allowedLocalAudioDirs: List<File> by lazy { mediaStorageLayout.allowedAudioDirs() }
 
@@ -131,7 +129,9 @@ class AppGraph(context: Context) : AutoCloseable {
             context = appContext,
             allowedLocalDirs = allowedLocalAudioDirs,
             parentScope = appScope,
-            artworkBitmapLoader = thumbnailLoader::loadBitmap,
+            artworkBitmapLoader = { entryId, artworkUrl ->
+                imageEngine.loadArtworkBitmap(artworkUrl, offlineItemId = entryId)
+            },
         )
     }
 
@@ -193,6 +193,7 @@ class AppGraph(context: Context) : AutoCloseable {
         appScope.launch(Dispatchers.IO) {
             networkTierProvider.isVpnTransportActive()
             settings.prewarm()
+            cleanupLegacyThumbnailCacheDir(offlineCacheDir)
             PeerSyncScheduler.schedulePeriodicSync(appContext)
         }
         appScope.launch {
@@ -209,6 +210,9 @@ class AppGraph(context: Context) : AutoCloseable {
         }
         if (audioPlayerBackendDelegate.isInitialized()) {
             runCatchingIgnoring { audioPlayerBackend.shutdownBackend() }
+        }
+        if (imageEngineDelegate.isInitialized()) {
+            imageEngineDelegate.value.shutdown()
         }
         appScope.cancel()
         if (httpTransportDelegate.isInitialized()) {

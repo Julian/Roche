@@ -1,5 +1,6 @@
 package com.grayvines.roche.data
 
+import coil3.disk.DiskCache
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_FEED
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.deterministicFeedId
@@ -22,11 +23,14 @@ import com.grayvines.roche.data.remote.VpnTransportCheck
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.media.MediaStorageLayout
 import com.grayvines.roche.media.PdfDocumentStore
-import com.grayvines.roche.media.ThumbnailLoader
+import com.grayvines.roche.media.RocheImageModel
+import com.grayvines.roche.media.RocheImageSourcePipeline
+import com.grayvines.roche.media.ServerMediaUnavailableException
 import com.grayvines.roche.model.FeedType
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.test.runTest
+import okio.Path.Companion.toOkioPath
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -569,7 +573,7 @@ class LocalOpmlImportAndHydrationTest {
         }
 
     @Test
-    internal fun `ThumbnailLoader skips server media requests when isServerReachable returns false`() =
+    internal fun `RocheImageSourcePipeline skips server media requests when isServerReachable returns false`() =
         runTest {
             pairSettings(env)
             var reachable = false
@@ -579,40 +583,50 @@ class LocalOpmlImportAndHydrationTest {
                 HttpResponse(statusCode = HTTP_OK, body = "", bodyBytes = FAKE_IMAGE_BYTES)
             }
             val serverApi = tailnetServerApi(transport)
-            val publicFetcher = PublicWebFetcher(transport)
-            val memLoader =
-                ThumbnailLoader(
+            val pipeline =
+                RocheImageSourcePipeline(
+                    mediaStorageLayout = MediaStorageLayout(null),
                     serverApi = serverApi,
                     settings = env.settings,
-                    cacheDir = null,
-                    decoder = { null },
-                    publicWebFetcher = publicFetcher,
                     isServerReachable = { reachable },
                 )
-            val diskLoader =
-                ThumbnailLoader(
-                    serverApi = serverApi,
-                    settings = env.settings,
-                    cacheDir = File(tempDir, "thumb_unreachable_cache"),
-                    decoder = { null },
-                    publicWebFetcher = publicFetcher,
-                    isServerReachable = { reachable },
+            val diskCache =
+                DiskCache.Builder()
+                    .directory(File(tempDir, "coil_unreachable_cache").toOkioPath())
+                    .maxSizeBytes(1024L * 1024L)
+                    .build()
+            try {
+                val memModel = RocheImageModel.ServerMediaImage("media-thumb-mem")
+                val diskModel = RocheImageModel.ServerMediaImage("media-thumb-disk")
+
+                val memErr = runCatching {
+                    pipeline.fetchServerMedia(memModel, diskCache = null)
+                }
+                    .exceptionOrNull()
+                val diskErr = runCatching {
+                    pipeline.fetchServerMedia(diskModel, diskCache = diskCache)
+                }
+                    .exceptionOrNull()
+                assertInstanceOf(ServerMediaUnavailableException::class.java, memErr)
+                assertInstanceOf(ServerMediaUnavailableException::class.java, diskErr)
+                pipeline.recordOutcome(memModel, false, memErr, null)
+                pipeline.recordOutcome(diskModel, false, diskErr, diskCache)
+                assertTrue(requestedUrls.isEmpty())
+
+                // Reachability returning true must succeed immediately with zero cooldown penalty
+                reachable = true
+                pipeline.fetchServerMedia(memModel, diskCache = null).source.close()
+                pipeline.fetchServerMedia(diskModel, diskCache = diskCache).source.close()
+                assertEquals(
+                    listOf(
+                        "$TAILNET_SERVER_URL/api/v1/media/media-thumb-mem",
+                        "$TAILNET_SERVER_URL/api/v1/media/media-thumb-disk",
+                    ),
+                    requestedUrls,
                 )
-
-            assertNull(memLoader.loadThumbnail("media-thumb-mem"))
-            assertNull(diskLoader.loadThumbnail("media-thumb-disk"))
-            assertTrue(requestedUrls.isEmpty())
-
-            reachable = true
-            memLoader.loadThumbnail("media-thumb-mem")
-            diskLoader.loadThumbnail("media-thumb-disk")
-            assertEquals(
-                listOf(
-                    "$TAILNET_SERVER_URL/api/v1/media/media-thumb-mem",
-                    "$TAILNET_SERVER_URL/api/v1/media/media-thumb-disk",
-                ),
-                requestedUrls,
-            )
+            } finally {
+                diskCache.shutdown()
+            }
         }
 }
 

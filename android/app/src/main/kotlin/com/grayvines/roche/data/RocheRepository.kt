@@ -24,7 +24,6 @@ import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.sync.ServerConnectivityState
 import com.grayvines.roche.media.DEFAULT_MAX_OFFLINE_CACHE_BYTES
 import com.grayvines.roche.media.OfflineCacheManager
-import com.grayvines.roche.media.ThumbnailDiskCache
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
@@ -160,7 +159,6 @@ internal constructor(
         val networkTierProvider: NetworkTierProvider,
         val backgroundScope: CoroutineScope?,
         val albumStreamingResolver: AlbumStreamingResolver?,
-        val thumbnailDiskCache: ThumbnailDiskCache,
         val publicWebFetcher: PublicWebFetcher,
         val maxOfflineCacheBytes: Long,
         val clockMs: () -> Long,
@@ -189,7 +187,6 @@ internal constructor(
             networkTierProvider: NetworkTierProvider = NetworkTierProvider { NetworkTier.WIFI },
             backgroundScope: CoroutineScope? = null,
             albumStreamingResolver: AlbumStreamingResolver? = null,
-            thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache(cacheDir),
             publicWebFetcher: PublicWebFetcher = PublicWebFetcher(),
             maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
             clockMs: () -> Long = System::currentTimeMillis,
@@ -209,7 +206,6 @@ internal constructor(
                     networkTierProvider = networkTierProvider,
                     backgroundScope = backgroundScope,
                     albumStreamingResolver = albumStreamingResolver,
-                    thumbnailDiskCache = thumbnailDiskCache,
                     publicWebFetcher = publicWebFetcher,
                     maxOfflineCacheBytes = maxOfflineCacheBytes,
                     clockMs = clockMs,
@@ -230,7 +226,6 @@ internal constructor(
                     publicWebFetcher = inputs.publicWebFetcher,
                     settings = inputs.settings,
                     cacheDir = inputs.cacheDir,
-                    thumbnailDiskCache = inputs.thumbnailDiskCache,
                     maxOfflineCacheBytes = inputs.maxOfflineCacheBytes,
                     writeLock = db.writeLock,
                     isServerReachable = inputs.serverConnectivity::isServerEndpointReachable,

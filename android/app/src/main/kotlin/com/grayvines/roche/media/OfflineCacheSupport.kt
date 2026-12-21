@@ -10,6 +10,7 @@ import com.grayvines.roche.core.isDirectAudioUrl
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isNonThumbnailUrl
+import com.grayvines.roche.core.moveFileAtomically
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
@@ -240,22 +241,25 @@ internal suspend fun attachNonTombstonedTags(
     }
 }
 
-internal suspend fun cacheExternalThumbnailBestEffort(
-    thumbnailDiskCache: ThumbnailDiskCache,
+internal suspend fun cacheOfflineItemImageBestEffort(
+    layout: MediaStorageLayout,
+    imageLocks: KeyedMutexMap,
     publicWebFetcher: PublicWebFetcher,
-    thumbnailUrl: String,
+    itemId: String,
+    imageUrl: String,
     isFlightActive: () -> Boolean,
 ) {
-    if (!isFlightActive() || thumbnailDiskCache.cacheDir == null) return
+    if (!isFlightActive() || layout.rootDir == null) return
     runSuspendCatching {
-        if (!touchCachedThumbnailIfPresent(thumbnailDiskCache, thumbnailUrl)) {
-            val fileKey = diskCacheKey(thumbnailUrl)
-            thumbnailDiskCache.withKeyLock(fileKey) {
+        val fileKey = diskCacheKey(imageUrl)
+        if (!hasValidOfflineItemImage(layout, itemId, fileKey)) {
+            imageLocks.withKeyLock("$itemId:$fileKey") {
                 if (isFlightActive()) {
-                    cacheExternalThumbnailUnderKeyLock(
-                        thumbnailDiskCache = thumbnailDiskCache,
+                    cacheOfflineItemImageUnderLock(
+                        layout = layout,
                         publicWebFetcher = publicWebFetcher,
-                        thumbnailUrl = thumbnailUrl,
+                        itemId = itemId,
+                        imageUrl = imageUrl,
                         fileKey = fileKey,
                         isFlightActive = isFlightActive,
                     )
@@ -265,45 +269,43 @@ internal suspend fun cacheExternalThumbnailBestEffort(
     }
 }
 
-private suspend fun touchCachedThumbnailIfPresent(
-    thumbnailDiskCache: ThumbnailDiskCache,
-    thumbnailUrl: String,
+private suspend fun hasValidOfflineItemImage(
+    layout: MediaStorageLayout,
+    itemId: String,
+    fileKey: String,
 ): Boolean =
     withContext(Dispatchers.IO) {
-        val existing = thumbnailDiskCache.findCachedFile(thumbnailUrl)
-        if (existing != null) {
-            thumbnailDiskCache.touchFile(existing)
-            true
-        } else {
-            false
-        }
+        val existing = layout.itemImageFile(itemId, fileKey)
+        existing != null && existing.isFile && existing.length() in 1L..MAX_OFFLINE_THUMBNAIL_BYTES
     }
 
-private suspend fun cacheExternalThumbnailUnderKeyLock(
-    thumbnailDiskCache: ThumbnailDiskCache,
+private suspend fun cacheOfflineItemImageUnderLock(
+    layout: MediaStorageLayout,
     publicWebFetcher: PublicWebFetcher,
-    thumbnailUrl: String,
+    itemId: String,
+    imageUrl: String,
     fileKey: String,
     isFlightActive: () -> Boolean,
 ) {
-    if (touchCachedThumbnailIfPresent(thumbnailDiskCache, thumbnailUrl)) return
-    val stagingFile = withContext(Dispatchers.IO) { thumbnailDiskCache.createStagingFile(fileKey) }
-    if (stagingFile != null) {
-        streamThumbnailToStagingAndCommit(
-            thumbnailDiskCache = thumbnailDiskCache,
-            publicWebFetcher = publicWebFetcher,
-            thumbnailUrl = thumbnailUrl,
-            fileKey = fileKey,
-            stagingFile = stagingFile,
-            isFlightActive = isFlightActive,
-        )
-    }
+    if (hasValidOfflineItemImage(layout, itemId, fileKey)) return
+    val stagingFile =
+        withContext(Dispatchers.IO) { layout.stagingItemImageFile(itemId, fileKey) } ?: return
+    streamOfflineItemImageAndCommit(
+        layout = layout,
+        publicWebFetcher = publicWebFetcher,
+        itemId = itemId,
+        imageUrl = imageUrl,
+        fileKey = fileKey,
+        stagingFile = stagingFile,
+        isFlightActive = isFlightActive,
+    )
 }
 
-private suspend fun streamThumbnailToStagingAndCommit(
-    thumbnailDiskCache: ThumbnailDiskCache,
+private suspend fun streamOfflineItemImageAndCommit(
+    layout: MediaStorageLayout,
     publicWebFetcher: PublicWebFetcher,
-    thumbnailUrl: String,
+    itemId: String,
+    imageUrl: String,
     fileKey: String,
     stagingFile: File,
     isFlightActive: () -> Boolean,
@@ -312,13 +314,13 @@ private suspend fun streamThumbnailToStagingAndCommit(
         runSuspendCatching {
             val streamed =
                 publicWebFetcher.streamImageToFile(
-                    imageUrl = thumbnailUrl,
+                    imageUrl = imageUrl,
                     targetFile = stagingFile,
                     maxBytes = MAX_OFFLINE_THUMBNAIL_BYTES,
                 )
             if (streamed && isFlightActive()) {
                 withContext(Dispatchers.IO) {
-                    thumbnailDiskCache.commitStagedFile(fileKey, stagingFile)
+                    commitStagedItemImage(layout, itemId, fileKey, stagingFile)
                 }
             }
         }
@@ -328,6 +330,19 @@ private suspend fun streamThumbnailToStagingAndCommit(
                 runCatchingIgnoring { stagingFile.delete() }
             }
         }
+    }
+}
+
+private fun commitStagedItemImage(
+    layout: MediaStorageLayout,
+    itemId: String,
+    fileKey: String,
+    stagingFile: File,
+) {
+    val target = layout.itemImageFile(itemId, fileKey, createParent = true) ?: return
+    if (stagingFile.isFile && stagingFile.length() in 1L..MAX_OFFLINE_THUMBNAIL_BYTES) {
+        runCatching { moveFileAtomically(stagingFile, target) }
+            .onFailure { stagingFile.copyTo(target, overwrite = true) }
     }
 }
 

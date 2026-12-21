@@ -50,8 +50,8 @@ import com.grayvines.roche.data.catalog.releaseTypeSortRank
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.TierBadgePill
-import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
-import com.grayvines.roche.ui.components.rememberHighResImageBitmap
+import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
+import com.grayvines.roche.ui.components.rememberHighResImagePainter
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -152,7 +152,7 @@ private fun ArtistDetailHero(
 private fun ArtistPortraitAvatar(entryTitle: String, portraitUrl: String?) {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
-    val bitmap = rememberHighResImageBitmap(primaryKey = portraitUrl, fallbackKey = null)
+    val painter = rememberHighResImagePainter(primaryKey = portraitUrl, fallbackKey = null)
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -161,9 +161,9 @@ private fun ArtistPortraitAvatar(entryTitle: String, portraitUrl: String?) {
                 .background(colors.surfaceElevated)
                 .border(1.dp, colors.border, CircleShape),
     ) {
-        if (bitmap != null) {
+        if (painter != null) {
             Image(
-                bitmap = bitmap,
+                painter = painter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -321,7 +321,7 @@ private fun ArtistDiscographyGrid(
 private fun DiscographyLibraryArt(thumbnailUrl: String?) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Card
-    val bitmap = rememberEntryThumbnailBitmap(null, thumbnailUrl)
+    val painter = rememberEntryThumbnailPainter(null, thumbnailUrl)
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -331,8 +331,13 @@ private fun DiscographyLibraryArt(thumbnailUrl: String?) {
                 .background(colors.background)
                 .border(1.dp, colors.border, shape),
     ) {
-        if (bitmap != null) {
-            Image(bitmap, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        if (painter != null) {
+            Image(
+                painter = painter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         } else {
             Text(text = "♪", color = colors.textMuted, fontSize = 18.sp)
         }
@@ -391,7 +396,7 @@ private fun DiscographyExternalArt(thumbnailUrl: String?) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Card
     val pillShape = RocheShapes.Control
-    val bitmap = rememberEntryThumbnailBitmap(null, thumbnailUrl)
+    val painter = rememberEntryThumbnailPainter(null, thumbnailUrl)
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -401,10 +406,10 @@ private fun DiscographyExternalArt(thumbnailUrl: String?) {
                 .background(colors.background)
                 .border(1.dp, colors.border, shape),
     ) {
-        if (bitmap != null) {
+        if (painter != null) {
             Image(
-                bitmap,
-                null,
+                painter = painter,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().alpha(0.45f),
             )

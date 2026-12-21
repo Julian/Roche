@@ -40,6 +40,7 @@ import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.media.buildImageModels
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -270,9 +271,6 @@ internal fun PodcastArtworkBox(
     val colors = LocalRocheColors.current
     val shape = RoundedCornerShape(cornerRadius)
     val safeOverrideUrl = sanitizePublicHttpUrl(artworkOverrideUrl)
-    val overrideBitmap = safeOverrideUrl?.let {
-        rememberEntryThumbnailBitmap(primaryKey = null, fallbackKey = it)
-    }
     val episodeFallbackUrl =
         remember(
             entry.thumbnailUrl,
@@ -283,12 +281,15 @@ internal fun PodcastArtworkBox(
         ) {
             resolvePodcastArtworkFallbackUrl(entry)
         }
-    val episodeBitmap =
-        rememberEntryThumbnailBitmap(
-            primaryKey = entry.thumbnailMediaId,
-            fallbackKey = episodeFallbackUrl,
-        )
-    val bitmap = overrideBitmap ?: episodeBitmap
+    val artworkModels =
+        remember(safeOverrideUrl, entry.thumbnailMediaId, episodeFallbackUrl, entry.id) {
+            buildImageModels(
+                keys = listOf(safeOverrideUrl, entry.thumbnailMediaId, episodeFallbackUrl),
+                allowServerMedia = true,
+                offlineItemId = entry.id,
+            )
+        }
+    val painter = rememberFallbackImagePainter(models = artworkModels)
     Box(
         modifier =
             modifier
@@ -297,9 +298,9 @@ internal fun PodcastArtworkBox(
                 .background(PodcastArtworkFallbackBg)
                 .border(width = 1.dp, color = colors.border, shape = shape)
     ) {
-        if (bitmap != null) {
+        if (painter != null) {
             Image(
-                bitmap = bitmap,
+                painter = painter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
@@ -326,10 +327,11 @@ internal fun EntryLandscapeThumbnail(
     val shape = if (cornerRadius > 0.dp) RoundedCornerShape(cornerRadius) else RectangleShape
     val fallbackThumbnailUrl =
         remember(entry.thumbnailUrl, entry.contentHtml, entry.url) { entry.effectiveThumbnailUrl }
-    val bitmap =
-        rememberEntryThumbnailBitmap(
+    val painter =
+        rememberEntryThumbnailPainter(
             primaryKey = entry.thumbnailMediaId,
             fallbackKey = fallbackThumbnailUrl,
+            offlineItemId = entry.id,
         )
     val sizeModifier =
         if (height != null) {
@@ -347,9 +349,9 @@ internal fun EntryLandscapeThumbnail(
                 .background(colors.surfaceElevated)
                 .then(borderModifier)
     ) {
-        if (bitmap != null) {
+        if (painter != null) {
             Image(
-                bitmap = bitmap,
+                painter = painter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),

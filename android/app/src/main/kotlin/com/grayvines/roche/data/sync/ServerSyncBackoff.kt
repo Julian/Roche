@@ -56,7 +56,7 @@ internal class ServerSyncBackoff(private val clockMs: () -> Long = System::curre
 
 /**
  * Leaf connectivity state shared across [com.grayvines.roche.data.SyncManager],
- * [com.grayvines.roche.media.OfflineCacheManager], and [com.grayvines.roche.media.ThumbnailLoader]
+ * [com.grayvines.roche.media.OfflineCacheManager], and [com.grayvines.roche.media.RocheImageEngine]
  * without circular references.
  */
 internal class ServerConnectivityState(

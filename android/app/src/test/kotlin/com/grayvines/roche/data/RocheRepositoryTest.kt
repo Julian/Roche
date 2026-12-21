@@ -1,5 +1,7 @@
 package com.grayvines.roche.data
 
+import coil3.decode.DataSource
+import coil3.fetch.SourceFetchResult
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
@@ -37,16 +39,14 @@ import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PublicWebFetcher
-import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.PeerSyncScheduler
 import com.grayvines.roche.data.sync.isActiveVpnTunnelInterface
 import com.grayvines.roche.data.sync.resolveActiveNetworkTier
-import com.grayvines.roche.media.BitmapLoader
-import com.grayvines.roche.media.ImageDecoders
+import com.grayvines.roche.media.MediaStorageLayout
 import com.grayvines.roche.media.OfflineCacheManager
-import com.grayvines.roche.media.THUMBNAILS_SUBDIR
-import com.grayvines.roche.media.ThumbnailDiskCache
+import com.grayvines.roche.media.RocheImageModel
+import com.grayvines.roche.media.RocheImageSourcePipeline
 import com.grayvines.roche.media.diskCacheKey
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
@@ -628,10 +628,8 @@ class RocheRepositoryTest {
 
             val cachedPdf = File(File(File(cacheDir, "items"), "item-5"), "pdf-item-5")
             val cachedThumb = File(File(File(cacheDir, "items"), "item-5"), "thumb-item-5")
-            val sharedThumb = File(File(cacheDir, "thumbnails"), "thumb-item-5")
             assertTrue(cachedPdf.isFile)
             assertTrue(cachedThumb.isFile)
-            assertTrue(sharedThumb.isFile)
             org.junit.jupiter.api.Assertions.assertArrayEquals(pdfBytes, cachedPdf.readBytes())
             org.junit.jupiter.api.Assertions.assertArrayEquals(thumbBytes, cachedThumb.readBytes())
 
@@ -657,11 +655,6 @@ class RocheRepositoryTest {
             org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
                 sanitizeCacheFileName(".")
             }
-            assertEquals(
-                256 to 192,
-                com.grayvines.roche.media.computeProportionalTargetSize(4000, 3000, 256),
-            )
-            assertNull(com.grayvines.roche.media.computeProportionalTargetSize(200, 150, 256))
         }
 
     @Test
@@ -1451,19 +1444,12 @@ class RocheRepositoryTest {
     }
 
     @Test
-    internal fun `OfflineCacheManager and ThumbnailLoader share ThumbnailDiskCache safely under concurrency and pruning`() =
+    internal fun `OfflineCacheManager caches per-item offline images cleanly and RocheImageSourcePipeline serves them without network`() =
         runTest {
             val sharedUrl = "https://cdn.example.com/shared-hero.jpg"
             val payload = ByteArray(64) { idx -> (idx + 1).toByte() }
-            val sharedCacheDir = File(tempDir, "shared_thumb_cache")
-            var nowMs = 10_000_000L
-            val sharedDiskCache =
-                ThumbnailDiskCache(
-                    cacheDir = sharedCacheDir,
-                    clockMs = { nowMs },
-                    maxFiles = 4,
-                    maxBytes = 1024L * 1024L,
-                )
+            val sharedCacheDir = File(tempDir, "shared_offline_images")
+            val layout = MediaStorageLayout(sharedCacheDir)
             val payloadTransport = HttpTransport {
                 HttpResponse(statusCode = 200, body = "", bodyBytes = payload)
             }
@@ -1503,92 +1489,43 @@ class RocheRepositoryTest {
                     settings = settings,
                     writeLock = database.writeLock,
                     cacheDir = sharedCacheDir,
-                    thumbnailDiskCache = sharedDiskCache,
                 )
-            val fakeBitmap = TestImage()
-            val decoders =
-                ImageDecoders(
-                    decodeBytes = { bytes ->
-                        if (bytes.contentEquals(payload)) fakeBitmap else null
-                    },
-                    sizeOfKiB = { 16 },
-                )
-            val loader =
-                BitmapLoader(
-                    serverApi = serverApi,
-                    publicWebFetcher = publicWebFetcher,
-                    settings = settings,
-                    decoders = decoders,
-                    clockMs = { nowMs },
-                    diskCache = sharedDiskCache,
-                )
-
-            runConcurrentSharedThumbWrites(
-                cacheManager = cacheManager,
-                serverApi = serverApi,
-                publicWebFetcher = publicWebFetcher,
-                sharedDiskCache = sharedDiskCache,
-                decoders = decoders,
-                clockMs = { nowMs },
-                sharedUrl = sharedUrl,
-            )
-
-            val thumbsDir = File(sharedCacheDir, THUMBNAILS_SUBDIR)
-            val targetFile = File(thumbsDir, diskCacheKey(sharedUrl))
-            assertTrue(targetFile.isFile)
-            assertArrayEquals(payload, targetFile.readBytes())
-            assertTrue(thumbsDir.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
-
-            // Mixed writes from OfflineCacheManager and ThumbnailLoader respect shared LRU cap (4)
-            for (idx in 1..6) {
-                nowMs += 1_000L
-                val url = "https://cdn.example.com/pruned-$idx.jpg"
-                val written =
-                    if (idx % 2 == 0) {
-                        sharedDiskCache.writeBytes(url, payload)
-                    } else {
-                        loader.loadThumbnail(url)
+            val offlineJobs =
+                (1..4).map { idx ->
+                    async(Dispatchers.IO) {
+                        cacheManager.setOfflineCacheState("item-shared-thumb-$idx", enabled = true)
                     }
-                assertNotNull(written)
-            }
-            val remaining = thumbsDir.listFiles().orEmpty()
-            assertTrue(remaining.none { it.name.endsWith(".tmp") })
-            assertEquals(4, remaining.size)
-            assertFalse(targetFile.exists())
-        }
+                }
+            assertTrue(offlineJobs.awaitAll().all { it })
 
-    private suspend fun runConcurrentSharedThumbWrites(
-        cacheManager: OfflineCacheManager,
-        serverApi: RocheServerApi,
-        publicWebFetcher: PublicWebFetcher,
-        sharedDiskCache: ThumbnailDiskCache,
-        decoders: ImageDecoders<TestImage>,
-        clockMs: () -> Long,
-        sharedUrl: String,
-    ) = coroutineScope {
-        val offlineJobs =
-            (1..4).map { idx ->
-                async(Dispatchers.IO) {
-                    cacheManager.setOfflineCacheState("item-shared-thumb-$idx", enabled = true)
-                }
+            val pipeline =
+                RocheImageSourcePipeline(
+                    mediaStorageLayout = layout,
+                    serverApi = serverApi,
+                    settings = settings,
+                )
+            for (idx in 1..4) {
+                val itemId = "item-shared-thumb-$idx"
+                val imagesDir = checkNotNull(layout.itemImagesDir(itemId))
+                assertTrue(imagesDir.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
+                val targetFile = checkNotNull(layout.itemImageFile(itemId, diskCacheKey(sharedUrl)))
+                assertTrue(targetFile.isFile)
+                assertArrayEquals(payload, targetFile.readBytes())
+
+                // Reading through RocheImageSourcePipeline serves the local offline file with ZERO
+                // network calls
+                val fetchResult =
+                    pipeline.fetchPublicImage(
+                        model = RocheImageModel.PublicImage(sharedUrl, offlineItemId = itemId),
+                        diskCache = null,
+                    ) {
+                        error("must load directly from offline local file without network")
+                    } as SourceFetchResult
+                assertEquals(DataSource.DISK, fetchResult.dataSource)
+                val loadedBytes = fetchResult.source.use { it.source().readByteArray() }
+                assertArrayEquals(payload, loadedBytes)
             }
-        val loaderJobs =
-            (1..4).map {
-                async(Dispatchers.IO) {
-                    BitmapLoader(
-                            serverApi = serverApi,
-                            publicWebFetcher = publicWebFetcher,
-                            settings = settings,
-                            decoders = decoders,
-                            clockMs = clockMs,
-                            diskCache = sharedDiskCache,
-                        )
-                        .loadThumbnail(sharedUrl)
-                }
-            }
-        assertTrue(offlineJobs.awaitAll().all { it })
-        assertTrue(loaderJobs.awaitAll().all { it != null })
-    }
+        }
 
     @Test
     internal fun `guarded RocheRepository mutators serialize concurrent item and want mutations without deadlock`() =
@@ -1645,8 +1582,6 @@ class RocheRepositoryTest {
             assertEquals("Concurrent Want", savedWant?.title)
         }
 }
-
-private class TestImage
 
 private const val TEST_OVERFLOW_TOKEN_COUNT = 20
 

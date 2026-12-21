@@ -20,11 +20,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -44,21 +46,39 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.Extras
+import coil3.compose.AsyncImagePainter
+import coil3.compose.LocalPlatformContext
+import coil3.compose.rememberAsyncImagePainter
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
+import coil3.toBitmap
 import com.grayvines.roche.core.isYoutubeUrl
+import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
+import com.grayvines.roche.media.resolveImageModel
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.ui.components.LocalOnOpenVideo
-import com.grayvines.roche.ui.components.LocalThumbnailLoader
+import com.grayvines.roche.ui.components.LocalRocheImageEngine
 import com.grayvines.roche.ui.components.drawArticleImagePlaceholder
 import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
+internal val LocalOfflineEntryId = staticCompositionLocalOf<String?> { null }
+
 internal sealed interface InlineImageLoadState {
     data object Loading : InlineImageLoadState
 
-    data class Success(val bitmap: ImageBitmap) : InlineImageLoadState
+    data class Success(
+        val painter: Painter,
+        val widthPx: Int,
+        val heightPx: Int,
+        val extractBitmap: () -> ImageBitmap,
+    ) : InlineImageLoadState
 
     data object Suppressed : InlineImageLoadState
 
@@ -76,12 +96,13 @@ internal fun RenderImageBlock(
     onOpenUrl: ((String) -> Unit)? = null,
     onZoomImage: ((ImageBitmap, ArticleBlock.ImageBlock) -> Unit)? = null,
 ) {
-    val loader = LocalThumbnailLoader.current
+    val imageEngine = LocalRocheImageEngine.current
+    val offlineEntryId = LocalOfflineEntryId.current
     var retryAttempt by remember(block.url) { mutableIntStateOf(0) }
-    when (val state = rememberInlineImageState(block.url, retryAttempt)) {
+    when (val state = rememberInlineImageState(block.url, offlineEntryId, retryAttempt)) {
         is InlineImageLoadState.Success ->
             RenderLoadedInlineImage(
-                bitmap = state.bitmap,
+                state = state,
                 block = block,
                 linkStyles = linkStyles,
                 baseUrl = baseUrl,
@@ -103,7 +124,7 @@ internal fun RenderImageBlock(
                 baseUrl = baseUrl,
                 onOpenUrl = onOpenUrl,
                 onRetry = {
-                    loader?.clearFailedKey(block.url)
+                    imageEngine?.clearFailedKey(block.url)
                     retryAttempt++
                 },
             )
@@ -112,7 +133,7 @@ internal fun RenderImageBlock(
 
 @Composable
 private fun RenderLoadedInlineImage(
-    bitmap: ImageBitmap,
+    state: InlineImageLoadState.Success,
     block: ArticleBlock.ImageBlock,
     linkStyles: TextLinkStyles,
     baseUrl: String?,
@@ -124,7 +145,7 @@ private fun RenderLoadedInlineImage(
     val shape = RocheShapes.Card
     val videoLinkUrl = block.linkUrl?.takeIf { block.isVideoEmbed }
     val aspectRatio =
-        (bitmap.width.toFloat() / bitmap.height.toFloat().coerceAtLeast(1f)).coerceIn(
+        (state.widthPx.toFloat() / state.heightPx.toFloat().coerceAtLeast(1f)).coerceIn(
             MIN_INLINE_ASPECT_RATIO,
             MAX_INLINE_ASPECT_RATIO,
         )
@@ -146,7 +167,7 @@ private fun RenderLoadedInlineImage(
                     .background(colors.surfaceElevated)
                     .border(width = 1.dp, color = colors.border, shape = shape)
                     .articleImageInteraction(
-                        bitmap = bitmap,
+                        extractBitmap = state.extractBitmap,
                         block = block,
                         videoLinkUrl = videoLinkUrl,
                         onOpenVideo = onOpenVideo,
@@ -155,7 +176,7 @@ private fun RenderLoadedInlineImage(
                     ),
         ) {
             Image(
-                bitmap = bitmap,
+                painter = state.painter,
                 contentDescription =
                     if (videoLinkUrl != null || onZoomImage != null) null else block.alt,
                 contentScale = ContentScale.Fit,
@@ -178,7 +199,7 @@ private fun RenderLoadedInlineImage(
 }
 
 private fun Modifier.articleImageInteraction(
-    bitmap: ImageBitmap,
+    extractBitmap: () -> ImageBitmap,
     block: ArticleBlock.ImageBlock,
     videoLinkUrl: String?,
     onOpenVideo: ((SmartTubeVideoRequest) -> Unit)?,
@@ -211,7 +232,7 @@ private fun Modifier.articleImageInteraction(
             val desc =
                 block.alt?.takeIf { it.isNotBlank() }?.let { "$it. Tap to zoom" }
                     ?: "Article image. Tap to zoom"
-            clickable { onZoomImage(bitmap, block) }
+            clickable { onZoomImage(extractBitmap(), block) }
                 .semantics {
                     role = Role.Button
                     contentDescription = desc
@@ -388,42 +409,84 @@ private fun RenderImageCaption(
 @Composable
 private fun rememberInlineImageState(
     imageUrl: String,
+    offlineItemId: String?,
     retryAttempt: Int = 0,
 ): InlineImageLoadState {
-    val cleanUrl = imageUrl.trim()
-    val loader = LocalThumbnailLoader.current ?: return InlineImageLoadState.Error
-    val initialState =
-        remember(cleanUrl, loader, retryAttempt) {
-            loader.getCachedInlineImage(cleanUrl)?.let { bitmap ->
-                if (isTrackingPixelSize(bitmap.width, bitmap.height)) {
-                    InlineImageLoadState.Suppressed
-                } else {
-                    InlineImageLoadState.Success(bitmap.asImageBitmap())
-                }
-            } ?: InlineImageLoadState.Loading
-        }
-    val state by
-        produceState<InlineImageLoadState>(
-            initialValue = initialState,
-            key1 = cleanUrl,
-            key2 = loader,
-            key3 = retryAttempt,
-        ) {
-            value = initialState
-            if (value is InlineImageLoadState.Loading) {
-                val loaded = loader.loadInlineImage(cleanUrl)
-                value =
-                    when {
-                        loaded == null -> InlineImageLoadState.Error
-                        isTrackingPixelSize(loaded.width, loaded.height) ->
-                            InlineImageLoadState.Suppressed
-                        else -> InlineImageLoadState.Success(loaded.asImageBitmap())
+    val imageEngine = LocalRocheImageEngine.current ?: return InlineImageLoadState.Error
+    val model =
+        remember(imageUrl, offlineItemId) {
+            resolveImageModel(
+                rawKey = imageUrl,
+                allowServerMedia = false,
+                offlineItemId = offlineItemId,
+            )
+        } ?: return InlineImageLoadState.Error
+    val context = LocalPlatformContext.current
+    val request =
+        remember(context, model, retryAttempt) {
+            ImageRequest.Builder(context)
+                .data(model)
+                .size(TARGET_INLINE_IMAGE_PX)
+                .scale(Scale.FIT)
+                .precision(Precision.INEXACT)
+                .apply {
+                    extras[INLINE_RETRY_ATTEMPT_KEY] = retryAttempt
+                    if (retryAttempt > 0) {
+                        memoryCachePolicy(CachePolicy.WRITE_ONLY)
                     }
-            }
+                }
+                .build()
         }
-    return state
+    val painter =
+        rememberAsyncImagePainter(
+            model = request,
+            imageLoader = imageEngine.imageLoader,
+            contentScale = ContentScale.Fit,
+        )
+    val painterState by painter.state.collectAsState()
+    return remember(painterState, model, retryAttempt) {
+        mapInlinePainterState(painterState, painter, model, retryAttempt)
+    }
 }
 
+private fun mapInlinePainterState(
+    painterState: AsyncImagePainter.State,
+    painter: Painter,
+    model: Any,
+    retryAttempt: Int,
+): InlineImageLoadState =
+    when (painterState) {
+        is AsyncImagePainter.State.Success -> {
+            val req = painterState.result.request
+            val image = painterState.result.image
+            when {
+                req.data != model || req.extras[INLINE_RETRY_ATTEMPT_KEY] != retryAttempt ->
+                    InlineImageLoadState.Loading
+                isTrackingPixelSize(image.width, image.height) -> InlineImageLoadState.Suppressed
+                else ->
+                    InlineImageLoadState.Success(
+                        painter = painter,
+                        widthPx = image.width,
+                        heightPx = image.height,
+                        extractBitmap = { image.toBitmap().asImageBitmap() },
+                    )
+            }
+        }
+        is AsyncImagePainter.State.Error -> {
+            val req = painterState.result.request
+            if (req.data == model && req.extras[INLINE_RETRY_ATTEMPT_KEY] == retryAttempt) {
+                InlineImageLoadState.Error
+            } else {
+                InlineImageLoadState.Loading
+            }
+        }
+        is AsyncImagePainter.State.Loading,
+        is AsyncImagePainter.State.Empty -> {
+            InlineImageLoadState.Loading
+        }
+    }
+
+private val INLINE_RETRY_ATTEMPT_KEY = Extras.Key(default = 0)
 private const val MIN_TRACKING_PIXEL_DIMENSION_PX = 16
 private const val MIN_INLINE_ASPECT_RATIO = 0.25f
 private const val MAX_INLINE_ASPECT_RATIO = 5.0f

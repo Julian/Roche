@@ -2,20 +2,25 @@ package com.grayvines.roche.ui
 
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import coil3.decode.DataSource
+import coil3.decode.ImageSource
+import coil3.disk.DiskCache
+import coil3.fetch.SourceFetchResult
 import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.remote.PublicPinnedDns
-import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.tailnetServerApi
-import com.grayvines.roche.media.BitmapLoader
-import com.grayvines.roche.media.ImageDecoders
-import com.grayvines.roche.media.THUMBNAILS_SUBDIR
-import com.grayvines.roche.media.ThumbnailDiskCache
-import com.grayvines.roche.media.ThumbnailLoader
-import com.grayvines.roche.media.diskCacheKey
+import com.grayvines.roche.media.FAILED_RETRY_COOLDOWN_MS
+import com.grayvines.roche.media.ImageCooldownException
+import com.grayvines.roche.media.ImageFailureTracker
+import com.grayvines.roche.media.MediaStorageLayout
+import com.grayvines.roche.media.RocheImageModel
+import com.grayvines.roche.media.RocheImageSourcePipeline
+import com.grayvines.roche.media.normalizeFaviconCandidates
 import com.grayvines.roche.media.openSessionCancellably
+import com.grayvines.roche.media.resolveImageModel
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
@@ -70,6 +75,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody
 import okio.Buffer
 import okio.BufferedSource
+import okio.Path.Companion.toOkioPath
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -411,137 +417,175 @@ class UiReviewFixesTest {
     }
 
     @Test
-    fun `ThumbnailLoader enforces HTTPS for external images and blocks non-HTTP inline fallthrough`() =
-        runTest {
-            val env = TestRocheEnv(tempDir, "thumb_https_test.preferences_pb")
-            try {
-                val requestedUrls = mutableListOf<String>()
-                val transport = HttpTransport { req ->
-                    requestedUrls += req.url
-                    HttpResponse(statusCode = 200, body = "img", bodyBytes = byteArrayOf(1, 2, 3))
-                }
-                env.settings.update {
-                    it.copy(
-                        serverUrl = "https://roche.internal:8080",
-                        bearerToken = "secret-token",
-                    )
-                }
-                val loader =
-                    ThumbnailLoader(
-                        serverApi = tailnetServerApi(transport),
-                        publicWebFetcher = PublicWebFetcher(transport),
-                        settings = env.settings,
-                        decoder = { null },
-                    )
-
-                assertNull(loader.loadInlineImage("http://example.com/cleartext.png"))
-                assertNull(loader.loadInlineImage("media-id-should-not-hit-server"))
-                assertNull(loader.loadFavicon("http://example.com/favicon.ico"))
-                assertNull(loader.loadFavicon("not-a-url"))
-                assertNull(loader.loadThumbnail("http://example.com/cleartext-thumb.jpg"))
-                assertTrue(requestedUrls.isEmpty())
-            } finally {
-                env.close()
-            }
-        }
+    fun `resolveImageModel enforces HTTPS for external images and blocks non-HTTP inline fallthrough`() {
+        assertNull(resolveImageModel("http://example.com/cleartext.png", allowServerMedia = false))
+        assertNull(resolveImageModel("media-id-should-not-hit-server", allowServerMedia = false))
+        assertTrue(normalizeFaviconCandidates(listOf("http://example.com/favicon.ico")).isEmpty())
+        assertTrue(normalizeFaviconCandidates(listOf("not-a-url")).isEmpty())
+        assertNull(
+            resolveImageModel("http://example.com/cleartext-thumb.jpg", allowServerMedia = true)
+        )
+        assertNull(resolveImageModel("file:///etc/passwd", allowServerMedia = true))
+        assertEquals(
+            RocheImageModel.PublicImage("https://example.com/ok.png"),
+            resolveImageModel("https://example.com/ok.png", allowServerMedia = false),
+        )
+        assertEquals(
+            RocheImageModel.ServerMediaImage("media-123"),
+            resolveImageModel("media-123", allowServerMedia = true),
+        )
+    }
 
     @Test
-    fun `ThumbnailLoader deletes corrupt streamed files enforces cooldown and recovers after cooldown`() =
+    fun `RocheImageSourcePipeline evicts corrupt cached files enforces cooldown and recovers after cooldown`() =
         runTest {
             val env = TestRocheEnv(tempDir, "thumb_corrupt_test.preferences_pb")
+            val diskCache =
+                DiskCache.Builder()
+                    .directory(File(tempDir, "coil_corrupt_cache").toOkioPath())
+                    .maxSizeBytes(1024L * 1024L)
+                    .build()
             try {
-                val cacheRoot = File(tempDir, "thumb_cache")
                 val imageUrl = "https://cdn.example.com/corrupt-then-ok.png"
+                val model = RocheImageModel.PublicImage(imageUrl)
                 var nowMs = 1_000_000L
                 var networkCalls = 0
                 var decodeCalls = 0
                 var serveValid = false
 
-                val transport = HttpTransport {
-                    networkCalls++
-                    val payload =
-                        if (serveValid) {
-                            "VALID_IMG".encodeToByteArray()
-                        } else {
-                            byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0)
-                        }
-                    HttpResponse(statusCode = 200, body = "", bodyBytes = payload)
-                }
-                val loader =
-                    BitmapLoader(
-                        serverApi = tailnetServerApi(transport),
-                        publicWebFetcher = PublicWebFetcher(transport),
+                val failureTracker = ImageFailureTracker(clockMs = { nowMs })
+                val pipeline =
+                    RocheImageSourcePipeline(
+                        mediaStorageLayout = MediaStorageLayout(null),
+                        serverApi = tailnetServerApi(HttpTransport { HttpResponse(500, "") }),
                         settings = env.settings,
-                        decoders =
-                            ImageDecoders(
-                                decodeBytes = { bytes ->
-                                    decodeCalls++
-                                    if (bytes.decodeToString() == "VALID_IMG") FakeImage() else null
-                                },
-                                sizeOfKiB = { 16 },
-                            ),
-                        clockMs = { nowMs },
-                        diskCache = ThumbnailDiskCache(cacheRoot, clockMs = { nowMs }),
+                        failureTracker = failureTracker,
                     )
-                val expectedCacheFile =
-                    File(File(cacheRoot, THUMBNAILS_SUBDIR), diskCacheKey(imageUrl))
 
-                assertNull(loader.loadThumbnail(imageUrl))
+                suspend fun runAttempt(): Boolean {
+                    val fetchResult = runCatching {
+                        pipeline.fetchPublicImage(model, diskCache) { diskKey ->
+                            networkCalls++
+                            val payload =
+                                if (serveValid) {
+                                    "VALID_IMG".encodeToByteArray()
+                                } else {
+                                    byteArrayOf(
+                                        0x89.toByte(),
+                                        0x50,
+                                        0x4E,
+                                        0x47,
+                                        0x0D,
+                                        0x0A,
+                                        0x1A,
+                                        0x0A,
+                                        0,
+                                    )
+                                }
+                            val editor = checkNotNull(diskCache.openEditor(diskKey))
+                            diskCache.fileSystem.write(editor.data) { write(payload) }
+                            val snapshot = checkNotNull(editor.commitAndOpenSnapshot())
+                            SourceFetchResult(
+                                source =
+                                    ImageSource(
+                                        file = snapshot.data,
+                                        fileSystem = diskCache.fileSystem,
+                                        diskCacheKey = diskKey,
+                                        closeable = snapshot,
+                                    ),
+                                mimeType = "image/png",
+                                dataSource = DataSource.NETWORK,
+                            )
+                        }
+                    }
+                    val sourceResult = fetchResult.getOrNull() as? SourceFetchResult
+                    val decoded =
+                        sourceResult?.source?.use { src ->
+                            decodeCalls++
+                            src.source().readByteArray().decodeToString() == "VALID_IMG"
+                        } == true
+                    val err =
+                        fetchResult.exceptionOrNull()
+                            ?: if (!decoded) IOException("Corrupt image bytes") else null
+                    pipeline.recordOutcome(model, decoded, err, diskCache)
+                    return decoded
+                }
+
+                assertFalse(runAttempt())
                 assertEquals(1, networkCalls)
                 assertEquals(1, decodeCalls)
-                assertFalse(expectedCacheFile.exists())
-                assertTrue(loader.isRecentlyFailed(imageUrl))
+                assertNull(diskCache.openSnapshot(model.diskCacheKey))
+                assertTrue(failureTracker.isRecentlyFailed(imageUrl))
 
-                assertNull(loader.loadThumbnail(imageUrl))
+                assertFalse(runAttempt())
                 assertEquals(1, networkCalls)
                 assertEquals(1, decodeCalls)
 
                 serveValid = true
-                nowMs += ThumbnailLoader.FAILED_RETRY_COOLDOWN_MS + 1L
-                assertNotNull(loader.loadThumbnail(imageUrl))
+                nowMs += FAILED_RETRY_COOLDOWN_MS + 1L
+                assertTrue(runAttempt())
                 assertEquals(2, networkCalls)
                 assertEquals(2, decodeCalls)
-                assertTrue(expectedCacheFile.isFile)
-                assertFalse(loader.isRecentlyFailed(imageUrl))
+                diskCache.openSnapshot(model.diskCacheKey).use { assertNotNull(it) }
+                assertFalse(failureTracker.isRecentlyFailed(imageUrl))
             } finally {
+                diskCache.shutdown()
                 env.close()
             }
         }
 
     @Test
-    fun `ThumbnailLoader deletes pre-existing corrupt disk file so cooldown suppresses retries`() =
+    fun `RocheImageSourcePipeline evicts pre-existing corrupt DiskCache entry so cooldown suppresses retries`() =
         runTest {
             val env = TestRocheEnv(tempDir, "thumb_precorrupt_test.preferences_pb")
+            val diskCache =
+                DiskCache.Builder()
+                    .directory(File(tempDir, "coil_precorrupt_cache").toOkioPath())
+                    .maxSizeBytes(1024L * 1024L)
+                    .build()
             try {
-                val cacheRoot = File(tempDir, "thumb_precorrupt_cache")
                 val preCorruptUrl = "https://cdn.example.com/preexisting-corrupt.png"
-                val preCorruptFile =
-                    File(File(cacheRoot, THUMBNAILS_SUBDIR), diskCacheKey(preCorruptUrl)).apply {
-                        parentFile?.mkdirs()
-                        writeBytes("CORRUPT".encodeToByteArray())
-                    }
+                val model = RocheImageModel.PublicImage(preCorruptUrl)
+                checkNotNull(diskCache.openEditor(model.diskCacheKey)).let { editor ->
+                    diskCache.fileSystem.write(editor.data) { write("CORRUPT".encodeToByteArray()) }
+                    editor.commit()
+                }
                 var decodeCalls = 0
-                val failTransport = HttpTransport { HttpResponse(statusCode = 500, body = "") }
-                val loader =
-                    ThumbnailLoader(
-                        serverApi = tailnetServerApi(failTransport),
-                        publicWebFetcher = PublicWebFetcher(failTransport),
+                val failureTracker = ImageFailureTracker(clockMs = { 5_000_000L })
+                val pipeline =
+                    RocheImageSourcePipeline(
+                        mediaStorageLayout = MediaStorageLayout(null),
+                        serverApi = tailnetServerApi(HttpTransport { HttpResponse(500, "") }),
                         settings = env.settings,
-                        cacheDir = cacheRoot,
-                        decoder = {
-                            decodeCalls++
-                            null
-                        },
-                        clockMs = { 5_000_000L },
+                        failureTracker = failureTracker,
                     )
 
-                assertNull(loader.loadThumbnail(preCorruptUrl))
+                // First fetch hits pre-existing corrupt disk entry; decode fails -> evicted +
+                // cooldown recorded
+                val first =
+                    pipeline.fetchPublicImage(model, diskCache) {
+                        error("should hit disk cache first")
+                    } as SourceFetchResult
+                first.source.use { decodeCalls++ }
+                pipeline.recordOutcome(
+                    model = model,
+                    succeeded = false,
+                    throwable = IOException("Corrupt decode"),
+                    diskCache = diskCache,
+                )
                 assertEquals(1, decodeCalls)
-                assertFalse(preCorruptFile.exists())
-                assertTrue(loader.isRecentlyFailed(preCorruptUrl))
-                assertNull(loader.loadThumbnail(preCorruptUrl))
+                assertNull(diskCache.openSnapshot(model.diskCacheKey))
+                assertTrue(failureTracker.isRecentlyFailed(preCorruptUrl))
+
+                // Second attempt is immediately suppressed by cooldown without network or decode
+                val blocked = runCatching {
+                    pipeline.fetchPublicImage(model, diskCache) { error("no network") }
+                }
+                    .exceptionOrNull()
+                assertTrue(blocked is ImageCooldownException)
                 assertEquals(1, decodeCalls)
             } finally {
+                diskCache.shutdown()
                 env.close()
             }
         }
@@ -620,8 +664,6 @@ class UiReviewFixesTest {
             env.close()
         }
     }
-
-    private class FakeImage
 
     private class QueuedTestDispatcher : CoroutineDispatcher() {
         private val queue = ConcurrentLinkedQueue<Runnable>()

@@ -23,6 +23,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
@@ -281,21 +282,23 @@ fun ReaderView(
         onAction = onAction,
     )
 
-    ReaderViewScaffold(
-        entry = entry,
-        backLabel = backLabel,
-        settings = settings,
-        content = content,
-        callbacks = callbacks,
-        isDownloadingOffline = isDownloadingOffline,
-        catalogReleaseYear = catalogReleaseYear,
-        playerStateFlow = playerStateFlow,
-        showTypographyDrawer = showTypographyDrawer,
-        listState = listState,
-        onToggleTypography = { showTypographyDrawer = !showTypographyDrawer },
-        onDismissTypography = { showTypographyDrawer = false },
-        onAction = onAction,
-    )
+    CompositionLocalProvider(LocalOfflineEntryId provides entry.id) {
+        ReaderViewScaffold(
+            entry = entry,
+            backLabel = backLabel,
+            settings = settings,
+            content = content,
+            callbacks = callbacks,
+            isDownloadingOffline = isDownloadingOffline,
+            catalogReleaseYear = catalogReleaseYear,
+            playerStateFlow = playerStateFlow,
+            showTypographyDrawer = showTypographyDrawer,
+            listState = listState,
+            onToggleTypography = { showTypographyDrawer = !showTypographyDrawer },
+            onDismissTypography = { showTypographyDrawer = false },
+            onAction = onAction,
+        )
+    }
 
     ReaderActiveLightbox(
         target = activeLightboxTarget,
@@ -1179,25 +1182,27 @@ internal fun ReaderBodyContent(
         )
     var activeImageTarget by
         remember(entry.id) { mutableStateOf<ReaderLightboxTarget.InlineImage?>(null) }
-    SelectionContainer {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            if (parsedState.blocks.isNotEmpty()) {
-                StructuredHtmlArticleContent(
-                    blocks = parsedState.blocks,
-                    baseUrl = entry.url,
-                    onOpenUrl = onOpenExternalUrl,
-                    onZoomImage = { bitmap, block ->
-                        activeImageTarget = buildInlineImageLightboxTarget(bitmap, block)
-                    },
-                )
-            } else if (parsedState.isParsing) {
-                Text(
-                    text = "Loading notes…",
-                    color = LocalRocheColors.current.textMuted,
-                    fontSize = 14.sp,
-                )
-            } else {
-                ReaderPlainTextParagraphs(entry = entry)
+    CompositionLocalProvider(LocalOfflineEntryId provides entry.id) {
+        SelectionContainer {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (parsedState.blocks.isNotEmpty()) {
+                    StructuredHtmlArticleContent(
+                        blocks = parsedState.blocks,
+                        baseUrl = entry.url,
+                        onOpenUrl = onOpenExternalUrl,
+                        onZoomImage = { bitmap, block ->
+                            activeImageTarget = buildInlineImageLightboxTarget(bitmap, block)
+                        },
+                    )
+                } else if (parsedState.isParsing) {
+                    Text(
+                        text = "Loading notes…",
+                        color = LocalRocheColors.current.textMuted,
+                        fontSize = 14.sp,
+                    )
+                } else {
+                    ReaderPlainTextParagraphs(entry = entry)
+                }
             }
         }
     }

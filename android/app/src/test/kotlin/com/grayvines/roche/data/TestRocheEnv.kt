@@ -23,7 +23,6 @@ import com.grayvines.roche.data.remote.VpnTransportCheck
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.media.DEFAULT_MAX_OFFLINE_CACHE_BYTES
-import com.grayvines.roche.media.ThumbnailDiskCache
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +60,6 @@ fun mockRepository(
     networkTierProvider: NetworkTierProvider = tailnetNetworkTierProvider(),
     backgroundScope: CoroutineScope? = null,
     albumStreamingResolver: AlbumStreamingResolver? = null,
-    thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache(cacheDir),
     maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
     beforeSnapshotLoad: (suspend () -> Unit)? = null,
 ): RocheRepository =
@@ -74,7 +72,6 @@ fun mockRepository(
         networkTierProvider = networkTierProvider,
         backgroundScope = backgroundScope,
         albumStreamingResolver = albumStreamingResolver,
-        thumbnailDiskCache = thumbnailDiskCache,
         maxOfflineCacheBytes = maxOfflineCacheBytes,
         beforeSnapshotLoad = beforeSnapshotLoad,
     )

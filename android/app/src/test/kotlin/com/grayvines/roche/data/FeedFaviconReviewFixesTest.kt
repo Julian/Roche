@@ -1,5 +1,9 @@
 package com.grayvines.roche.data
 
+import coil3.decode.DataSource
+import coil3.decode.ImageSource
+import coil3.disk.DiskCache
+import coil3.fetch.SourceFetchResult
 import com.grayvines.roche.core.stampEntryEditedHlc
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.discoverBestRasterFaviconOnDevice
@@ -16,9 +20,10 @@ import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.remote.drainStreamPrefix
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
-import com.grayvines.roche.media.BitmapLoader
-import com.grayvines.roche.media.ImageDecoders
-import com.grayvines.roche.media.ThumbnailDiskCache
+import com.grayvines.roche.media.FaviconWinnerCache
+import com.grayvines.roche.media.MediaStorageLayout
+import com.grayvines.roche.media.RocheImageModel
+import com.grayvines.roche.media.RocheImageSourcePipeline
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
@@ -26,8 +31,10 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.components.resolvePodcastArtworkFallbackUrl
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.test.runTest
+import okio.Path.Companion.toOkioPath
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -472,81 +479,82 @@ class FeedFaviconReviewFixesTest {
     }
 
     @Test
-    fun `BitmapLoader reloads winning favicon from disk after RAM eviction without re-probing 404`() =
+    fun `FaviconWinnerCache reloads winning favicon from Coil DiskCache after RAM eviction without re-probing 404`() =
         runTest {
             val env = TestRocheEnv(tempDir, "favicon_disk_reload.preferences_pb")
-            val cacheDir = File(tempDir, "favicon-disk-cache").apply { mkdirs() }
+            val cacheDir = File(tempDir, "favicon-coil-disk-cache")
+            val diskCache =
+                DiskCache.Builder()
+                    .directory(cacheDir.toOkioPath())
+                    .maxSizeBytes(1024L * 1024L)
+                    .build()
             val badHits = AtomicInteger(0)
             val goodHits = AtomicInteger(0)
             val badUrl = "https://disksite.example.com/favicon.ico"
             val goodUrl = "https://disksite.example.com/apple-touch-icon.png"
-            val fillerA = "https://other-a.example.com/icon.png"
-            val fillerB = "https://other-b.example.com/icon.png"
             val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
-            val fetcher = PublicWebFetcher { req ->
-                when (req.url) {
-                    badUrl -> {
-                        badHits.incrementAndGet()
-                        HttpResponse(404, "")
-                    }
-                    goodUrl -> {
-                        goodHits.incrementAndGet()
-                        HttpResponse(
-                            statusCode = 200,
-                            body = "",
-                            headers = mapOf("Content-Type" to "image/png"),
-                            bodyBytes = pngBytes,
+            val winnerCache = FaviconWinnerCache()
+            val pipeline =
+                RocheImageSourcePipeline(
+                    mediaStorageLayout = MediaStorageLayout(null),
+                    serverApi = RocheServerApi { HttpResponse(404, "") },
+                    settings = env.settings,
+                )
+
+            suspend fun loadFromDiskOrNetwork(url: String): String? {
+                val model = RocheImageModel.PublicImage(url)
+                val res = runCatching {
+                    pipeline.fetchPublicImage(model, diskCache) { diskKey ->
+                        val bytes =
+                            when (url) {
+                                badUrl -> {
+                                    badHits.incrementAndGet()
+                                    null
+                                }
+                                goodUrl -> {
+                                    goodHits.incrementAndGet()
+                                    pngBytes
+                                }
+                                else -> {
+                                    null
+                                }
+                            } ?: throw IOException("HTTP 404")
+                        val editor = checkNotNull(diskCache.openEditor(diskKey))
+                        diskCache.fileSystem.write(editor.data) { write(bytes) }
+                        val snapshot = checkNotNull(editor.commitAndOpenSnapshot())
+                        SourceFetchResult(
+                            source =
+                                ImageSource(
+                                    file = snapshot.data,
+                                    fileSystem = diskCache.fileSystem,
+                                    diskCacheKey = diskKey,
+                                    closeable = snapshot,
+                                ),
+                            mimeType = "image/png",
+                            dataSource = DataSource.NETWORK,
                         )
-                    }
-                    fillerA,
-                    fillerB -> {
-                        HttpResponse(
-                            statusCode = 200,
-                            body = "",
-                            headers = mapOf("Content-Type" to "image/png"),
-                            bodyBytes = pngBytes,
-                        )
-                    }
-                    else -> {
-                        HttpResponse(404, "")
                     }
                 }
+                pipeline.recordOutcome(model, res.isSuccess, res.exceptionOrNull(), diskCache)
+                val source = (res.getOrNull() as? SourceFetchResult)?.source ?: return null
+                return source.use { "bmp:${it.source().readByteArray().size}" }
             }
-            try {
-                // Each decoded entry reports 2,500 KiB so the 4,096 KiB RAM cache holds only 1 icon
-                val loader =
-                    BitmapLoader(
-                        serverApi = RocheServerApi(transport = fetcher.transport),
-                        settings = env.settings,
-                        decoders =
-                            ImageDecoders(
-                                decodeBytes = { bytes ->
-                                    bytes.takeIf { it.isNotEmpty() }?.let { "bmp:${it.size}" }
-                                },
-                                sizeOfKiB = { 2_500 },
-                            ),
-                        diskCache = ThumbnailDiskCache(cacheDir),
-                        publicWebFetcher = fetcher,
-                    )
 
+            try {
                 val candidates = listOf(badUrl, goodUrl)
-                val first = loader.loadFavicon(candidates)
+                val first = winnerCache.resolveFirstWorking(candidates, ::loadFromDiskOrNetwork)
                 assertNotNull(first)
                 assertEquals(1, badHits.get())
                 assertEquals(1, goodHits.get())
 
-                // Evict goodUrl from RAM LRU while keeping its committed file on disk
-                assertNotNull(loader.loadFavicon(fillerA))
-                assertNotNull(loader.loadFavicon(fillerB))
-                assertNull(loader.getCachedFavicon(goodUrl))
-
-                // Reloading candidates must hit goodUrl on disk with ZERO network calls to badUrl
-                // or goodUrl
-                val reloaded = loader.loadFavicon(candidates)
+                // Simulating RAM eviction: reloading candidates hits goodUrl directly from Coil's
+                // DiskCache with ZERO network calls to badUrl or goodUrl
+                val reloaded = winnerCache.resolveFirstWorking(candidates, ::loadFromDiskOrNetwork)
                 assertEquals(first, reloaded)
                 assertEquals(1, badHits.get())
                 assertEquals(1, goodHits.get())
             } finally {
+                diskCache.shutdown()
                 env.close()
             }
         }

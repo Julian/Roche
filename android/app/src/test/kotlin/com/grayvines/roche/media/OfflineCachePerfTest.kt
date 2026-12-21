@@ -24,7 +24,6 @@ import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -183,7 +182,7 @@ class OfflineCachePerfTest {
             val imgPeak = AtomicInteger(0)
             val fourImgActive = CompletableDeferred<Unit>()
             val imgCacheDir = File(tempDir, "conc_images")
-            val thumbCache = ThumbnailDiskCache(imgCacheDir)
+            val layout = MediaStorageLayout(imgCacheDir)
             val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
             val imgTransport =
                 barrierStreamTransport(
@@ -201,15 +200,19 @@ class OfflineCachePerfTest {
                     writeLock = env.database.writeLock,
                     publicWebFetcher = PublicWebFetcher(imgTransport),
                     cacheDir = imgCacheDir,
-                    thumbnailDiskCache = thumbCache,
                 )
             assertTrue(imgManager.setOfflineCacheState("art-gallery", enabled = true))
             assertEquals(4, imgPeak.get())
             for (idx in 1..8) {
-                assertNotNull(thumbCache.findCachedFile("https://cdn.example.com/gallery-$idx.png"))
+                val imgFile =
+                    layout.itemImageFile(
+                        "art-gallery",
+                        diskCacheKey("https://cdn.example.com/gallery-$idx.png"),
+                    )
+                assertTrue(imgFile != null && imgFile.isFile)
             }
-            val thumbsDir = File(imgCacheDir, THUMBNAILS_SUBDIR)
-            assertTrue(thumbsDir.listFiles().orEmpty().none { it.name.endsWith(MEDIA_TMP_SUFFIX) })
+            val imagesDir = checkNotNull(layout.itemImagesDir("art-gallery"))
+            assertTrue(imagesDir.listFiles().orEmpty().none { it.name.endsWith(MEDIA_TMP_SUFFIX) })
         }
 
     @Test
@@ -220,11 +223,18 @@ class OfflineCachePerfTest {
             }
             val dao = env.database.dao()
             val cacheDir = File(tempDir, "skip_hits_cache")
-            val thumbCache = ThumbnailDiskCache(cacheDir)
+            val layout = MediaStorageLayout(cacheDir)
             val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x01, 0x02, 0x03, 0x04)
             val cachedImgUrl = "https://cdn.example.com/already-cached.png"
             val missedImgUrl = "https://cdn.example.com/needs-download.png"
-            thumbCache.writeBytes(cachedImgUrl, pngBytes)
+            checkNotNull(
+                    layout.itemImageFile(
+                        "art-hydrated",
+                        diskCacheKey(cachedImgUrl),
+                        createParent = true,
+                    )
+                )
+                .writeBytes(pngBytes)
 
             // Pre-seed immutable server media file on disk for art-hydrated
             val existingMediaFile =
@@ -293,7 +303,6 @@ class OfflineCachePerfTest {
                     writeLock = env.database.writeLock,
                     publicWebFetcher = PublicWebFetcher(transport),
                     cacheDir = cacheDir,
-                    thumbnailDiskCache = thumbCache,
                 )
 
             assertTrue(manager.setOfflineCacheState("art-hydrated", enabled = true))
@@ -303,7 +312,8 @@ class OfflineCachePerfTest {
             // 1. Pre-cached external image was NEVER fetched; missed image WAS streamed and cached.
             assertFalse(cachedImgUrl in requestedUrls)
             assertTrue(missedImgUrl in requestedUrls)
-            assertNotNull(thumbCache.findCachedFile(missedImgUrl))
+            val missedFile = layout.itemImageFile("art-hydrated", diskCacheKey(missedImgUrl))
+            assertTrue(missedFile != null && missedFile.isFile)
 
             // 2. Existing non-empty immutable server media file was NEVER re-downloaded.
             assertTrue(requestedUrls.none { it.endsWith("/api/v1/media/media-immutable-1") })
