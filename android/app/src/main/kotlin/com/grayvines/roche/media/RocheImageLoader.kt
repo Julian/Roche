@@ -36,6 +36,7 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -135,7 +136,7 @@ internal class RocheImageSourcePipeline(
         model: RocheImageModel,
         succeeded: Boolean,
         throwable: Throwable?,
-        diskCache: DiskCache?,
+        diskCacheProvider: () -> DiskCache?,
     ) {
         if (succeeded) {
             failureTracker.clear(model.cooldownKey)
@@ -147,7 +148,7 @@ internal class RocheImageSourcePipeline(
                 throwable !is ServerMediaUnavailableException
         if (shouldRecordFailure) {
             withContext(Dispatchers.IO) {
-                runCatchingIgnoring { diskCache?.remove(model.diskCacheKey) }
+                runCatchingIgnoring { diskCacheProvider()?.remove(model.diskCacheKey) }
             }
             failureTracker.recordFailure(model.cooldownKey)
         }
@@ -180,6 +181,8 @@ internal class RocheImageSourcePipeline(
             withContext(Dispatchers.IO) { diskCache.openEditor(model.diskCacheKey) }
                 ?: return fetchServerMediaInMemory(serverUrl, token, model.mediaId)
         var committed = false
+        var openedSnapshot: DiskCache.Snapshot? = null
+        var returned = false
         return try {
             val targetFile = editor.data.toFile()
             val streamed =
@@ -196,26 +199,49 @@ internal class RocheImageSourcePipeline(
                 throw IOException("Failed to fetch valid server media: ${model.mediaId}")
             }
             val snapshot =
-                withContext(Dispatchers.IO) { editor.commitAndOpenSnapshot() }
-                    ?: throw IOException("Failed to commit server media cache: ${model.mediaId}")
-            committed = true
-            SourceFetchResult(
-                source =
-                    ImageSource(
-                        file = snapshot.data,
-                        fileSystem = diskCache.fileSystem,
-                        diskCacheKey = model.diskCacheKey,
-                        closeable = snapshot,
-                    ),
-                mimeType = null,
-                dataSource = DataSource.NETWORK,
-            )
+                withContext(Dispatchers.IO) {
+                    editor.commitAndOpenSnapshot()?.also {
+                        committed = true
+                        openedSnapshot = it
+                    }
+                } ?: throw IOException("Failed to commit server media cache: ${model.mediaId}")
+            snapshotToFetchResult(snapshot, diskCache, model.diskCacheKey, DataSource.NETWORK)
+                .also { returned = true }
         } finally {
-            if (!committed) {
-                withContext(Dispatchers.IO) { runCatchingIgnoring { editor.abort() } }
-            }
+            cleanupServerMediaEditor(editor, committed, returned, openedSnapshot)
         }
     }
+
+    private suspend fun cleanupServerMediaEditor(
+        editor: DiskCache.Editor,
+        committed: Boolean,
+        returned: Boolean,
+        openedSnapshot: DiskCache.Snapshot?,
+    ) {
+        if (!committed) {
+            withContext(NonCancellable + Dispatchers.IO) { runCatchingIgnoring { editor.abort() } }
+        } else if (!returned) {
+            runCatchingIgnoring { openedSnapshot?.close() }
+        }
+    }
+
+    private fun snapshotToFetchResult(
+        snapshot: DiskCache.Snapshot,
+        diskCache: DiskCache,
+        diskKey: String,
+        dataSource: DataSource,
+    ): SourceFetchResult =
+        SourceFetchResult(
+            source =
+                ImageSource(
+                    file = snapshot.data,
+                    fileSystem = diskCache.fileSystem,
+                    diskCacheKey = diskKey,
+                    closeable = snapshot,
+                ),
+            mimeType = null,
+            dataSource = dataSource,
+        )
 
     private suspend fun fetchServerMediaInMemory(
         serverUrl: String,
@@ -284,21 +310,30 @@ internal class RocheImageFetcher(
     }
 }
 
+internal fun validateRocheImageRequestData(data: Any): RocheImageModel =
+    data as? RocheImageModel
+        ?: throw IllegalArgumentException(
+            "Unsupported Coil image request data: ${data::class.simpleName}"
+        )
+
 internal class RocheImageOutcomeInterceptor(
     private val pipeline: RocheImageSourcePipeline,
     private val diskCacheProvider: () -> DiskCache?,
 ) : Interceptor {
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
-        val result = chain.proceed()
-        val model = chain.request.data as? RocheImageModel
-        if (model != null) {
-            pipeline.recordOutcome(
-                model = model,
-                succeeded = result is SuccessResult,
-                throwable = (result as? ErrorResult)?.throwable,
-                diskCache = diskCacheProvider(),
-            )
+        val model = runCatching {
+            validateRocheImageRequestData(chain.request.data)
         }
+            .getOrElse { err ->
+                return ErrorResult(image = null, request = chain.request, throwable = err)
+            }
+        val result = chain.proceed()
+        pipeline.recordOutcome(
+            model = model,
+            succeeded = result is SuccessResult,
+            throwable = (result as? ErrorResult)?.throwable,
+            diskCacheProvider = diskCacheProvider,
+        )
         return result
     }
 }

@@ -425,7 +425,7 @@ private fun PlayerChapterRow(
     val colors = LocalRocheColors.current
     val safeImageUrl = remember(chapter.imageUrl) { sanitizePublicHttpUrl(chapter.imageUrl) }
     val safeLink = remember(chapter.link) { sanitizePublicHttpUrl(chapter.link) }
-    val chapterThumb = rememberEntryThumbnailPainter(primaryKey = null, fallbackKey = safeImageUrl)
+    val chapterThumb = rememberEntryThumbnailPainter(thumbnailUrl = safeImageUrl)
     Row(
         modifier =
             Modifier.fillMaxWidth()

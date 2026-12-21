@@ -609,8 +609,8 @@ class LocalOpmlImportAndHydrationTest {
                     .exceptionOrNull()
                 assertInstanceOf(ServerMediaUnavailableException::class.java, memErr)
                 assertInstanceOf(ServerMediaUnavailableException::class.java, diskErr)
-                pipeline.recordOutcome(memModel, false, memErr, null)
-                pipeline.recordOutcome(diskModel, false, diskErr, diskCache)
+                pipeline.recordOutcome(memModel, false, memErr) { null }
+                pipeline.recordOutcome(diskModel, false, diskErr) { diskCache }
                 assertTrue(requestedUrls.isEmpty())
 
                 // Reachability returning true must succeed immediately with zero cooldown penalty

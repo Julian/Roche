@@ -376,7 +376,9 @@ class FeedFaviconDiscoveryAndLoaderTest {
                         )
                     }
                 }
-                pipeline.recordOutcome(model, result.isSuccess, result.exceptionOrNull(), diskCache)
+                pipeline.recordOutcome(model, result.isSuccess, result.exceptionOrNull()) {
+                    diskCache
+                }
                 val src = (result.getOrNull() as? SourceFetchResult)?.source ?: return null
                 return src.use { "bmp:${it.source().readByteArray().size}" }
             }

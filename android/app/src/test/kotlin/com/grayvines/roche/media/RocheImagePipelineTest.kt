@@ -1,12 +1,14 @@
 package com.grayvines.roche.media
 
 import coil3.decode.DataSource
+import coil3.decode.ImageSource
 import coil3.disk.DiskCache
 import coil3.fetch.SourceFetchResult
 import coil3.network.NetworkRequest
 import coil3.network.okhttp.asNetworkClient
 import com.grayvines.roche.core.EXTERNAL_BROWSER_USER_AGENT
 import com.grayvines.roche.data.TestRocheEnv
+import com.grayvines.roche.data.remote.HttpRequest
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.remote.PublicHttpClientConfig
@@ -15,7 +17,14 @@ import com.grayvines.roche.data.tailnetServerApi
 import java.io.File
 import java.io.IOException
 import java.net.Proxy
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import okhttp3.CookieJar
 import okhttp3.Interceptor
@@ -36,6 +45,8 @@ import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -48,6 +59,7 @@ class RocheImagePipelineTest {
     @Test
     fun `createPublicImageOkHttpClient enforces HTTPS SSRF redirects headers and strips credentials`() {
         val downstreamHits = AtomicInteger(0)
+        val seenDownstreamUrls = mutableListOf<String>()
         var capturedRequest: Request? = null
         val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2)
 
@@ -56,6 +68,7 @@ class RocheImagePipelineTest {
                 .addInterceptor { chain ->
                     downstreamHits.incrementAndGet()
                     val req = chain.request()
+                    seenDownstreamUrls += req.url.toString()
                     capturedRequest = req
                     when (req.url.toString()) {
                         "https://cdn.example.com/redirect-private" ->
@@ -74,6 +87,24 @@ class RocheImagePipelineTest {
                                 .code(302)
                                 .message("Found")
                                 .header("Location", "http://cdn.example.com/downgraded.png")
+                                .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
+                                .build()
+                        "https://cdn.example.com/redirect-http-bounce" ->
+                            Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(302)
+                                .message("Found")
+                                .header("Location", "http://cdn.example.com/bounce-hop")
+                                .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
+                                .build()
+                        "http://cdn.example.com/bounce-hop" ->
+                            Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(302)
+                                .message("Found")
+                                .header("Location", "https://cdn.example.com/final.png")
                                 .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
                                 .build()
                         else ->
@@ -117,7 +148,8 @@ class RocheImagePipelineTest {
             }
         assertEquals(0, downstreamHits.get())
 
-        // Redirects to private IP or cleartext HTTP downgrade are blocked
+        // Redirects to private IP, cleartext HTTP downgrade, and https->http->https bounce are
+        // blocked BEFORE any http:// hop reaches downstream transport
         assertThrows(IOException::class.java) {
             imageClient
                 .newCall(Request.Builder().url("https://cdn.example.com/redirect-private").build())
@@ -132,6 +164,18 @@ class RocheImagePipelineTest {
                 .execute()
                 .close()
         }
+        assertThrows(IOException::class.java) {
+            imageClient
+                .newCall(
+                    Request.Builder().url("https://cdn.example.com/redirect-http-bounce").build()
+                )
+                .execute()
+                .close()
+        }
+        assertTrue(
+            seenDownstreamUrls.none { it.startsWith("http://", ignoreCase = true) },
+            "cleartext HTTP redirect hop must never reach downstream transport: $seenDownstreamUrls",
+        )
 
         // Valid HTTPS request strips Authorization/Cookie and forces identity encoding + browser UA
         val reqWithSecrets =
@@ -322,12 +366,12 @@ class RocheImagePipelineTest {
                     )
 
                 // 1. Authenticated ServerMediaImage fetch writes into Coil DiskCache
-                val mediaModel = RocheImageModel.ServerMediaImage("media/id 1")
+                val mediaModel = RocheImageModel.ServerMediaImage("media-id_1")
                 val fetched = pipeline.fetchServerMedia(mediaModel, diskCache)
                 assertEquals(DataSource.NETWORK, fetched.dataSource)
                 assertArrayEquals(serverBytes, fetched.source.use { it.source().readByteArray() })
                 assertEquals(
-                    listOf("https://roche.tail5678.ts.net/api/v1/media/media%2Fid%201"),
+                    listOf("https://roche.tail5678.ts.net/api/v1/media/media-id_1"),
                     seenUrls,
                 )
                 assertEquals(listOf("Bearer tok-server-img"), seenAuthHeaders)
@@ -493,6 +537,303 @@ class RocheImagePipelineTest {
         assertFalse(cleanupLegacyThumbnailCacheDir(offlineRoot))
         assertFalse(cleanupLegacyThumbnailCacheDir(null))
     }
+
+    @Test
+    fun `cancelling fetchServerMedia mid-stream aborts DiskCache editor cleanly so retry commits`() =
+        runTest {
+            val env = TestRocheEnv(tempDir, "cancel_editor_abort.preferences_pb")
+            val diskCache =
+                DiskCache.Builder()
+                    .directory(File(tempDir, "coil_cancel_abort").toOkioPath())
+                    .maxSizeBytes(1024L * 1024L)
+                    .build()
+            val serverBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 1, 2, 3, 4)
+            val blockFirstStream = AtomicBoolean(true)
+            val streamStarted = CompletableDeferred<Unit>()
+            val streamCalls = AtomicInteger(0)
+
+            val transport =
+                object : HttpTransport {
+                    override suspend fun execute(request: HttpRequest): HttpResponse =
+                        HttpResponse(statusCode = 200, body = "", bodyBytes = serverBytes)
+
+                    override suspend fun streamToFile(
+                        request: HttpRequest,
+                        targetFile: File,
+                        maxBytes: Long,
+                    ): Boolean {
+                        streamCalls.incrementAndGet()
+                        if (blockFirstStream.compareAndSet(true, false)) {
+                            streamStarted.complete(Unit)
+                            awaitCancellation()
+                        }
+                        targetFile.parentFile?.mkdirs()
+                        targetFile.writeBytes(serverBytes)
+                        return true
+                    }
+                }
+            try {
+                env.settings.update {
+                    it.copy(
+                        serverUrl = "https://roche.tail5678.ts.net",
+                        bearerToken = "tok-cancel-test",
+                    )
+                }
+                val pipeline =
+                    RocheImageSourcePipeline(
+                        mediaStorageLayout = MediaStorageLayout(null),
+                        serverApi = tailnetServerApi(transport),
+                        settings = env.settings,
+                    )
+                val model = RocheImageModel.ServerMediaImage("media-cancel-1")
+
+                val cancelledJob =
+                    launch(Dispatchers.IO) { pipeline.fetchServerMedia(model, diskCache) }
+                streamStarted.await()
+                cancelledJob.cancelAndJoin()
+                assertNull(diskCache.openSnapshot(model.diskCacheKey))
+
+                // Subsequent fetch must cleanly acquire editor and commit (proving no leaked lock)
+                val recovered = pipeline.fetchServerMedia(model, diskCache)
+                assertEquals(DataSource.NETWORK, recovered.dataSource)
+                assertArrayEquals(serverBytes, recovered.source.use { it.source().readByteArray() })
+                diskCache.openSnapshot(model.diskCacheKey).use { assertNotNull(it) }
+
+                // Third fetch hits DiskCache with zero extra network streams
+                val cached = pipeline.fetchServerMedia(model, diskCache)
+                assertEquals(DataSource.DISK, cached.dataSource)
+                assertEquals(2, streamCalls.get())
+            } finally {
+                diskCache.shutdown()
+                env.close()
+            }
+        }
+
+    @Test
+    fun `inline retryAttempt creates distinct request models sharing cache keys and restarts pipeline`() =
+        runTest {
+            val env = TestRocheEnv(tempDir, "inline_retry_equality.preferences_pb")
+            val diskCache =
+                DiskCache.Builder()
+                    .directory(File(tempDir, "coil_inline_retry").toOkioPath())
+                    .maxSizeBytes(1024L * 1024L)
+                    .build()
+            val url = "https://cdn.example.com/inline-diagram.png"
+            val m0 =
+                checkNotNull(
+                    resolveImageModel(
+                        rawKey = url,
+                        allowServerMedia = false,
+                        offlineItemId = "entry-1",
+                        retryAttempt = 0,
+                    )
+                )
+            val m1 =
+                checkNotNull(
+                    resolveImageModel(
+                        rawKey = url,
+                        allowServerMedia = false,
+                        offlineItemId = "entry-1",
+                        retryAttempt = 1,
+                    )
+                )
+            val m2 =
+                checkNotNull(
+                    resolveImageModel(
+                        rawKey = url,
+                        allowServerMedia = false,
+                        offlineItemId = "entry-1",
+                        retryAttempt = 2,
+                    )
+                )
+            // Distinct data models guarantee Coil's AsyncImageModelEqualityDelegate.Default sees
+            // each retryAttempt as a new request, while sharing identical disk/memory cache keys
+            assertNotEquals(m0, m1)
+            assertNotEquals(m1, m2)
+            assertEquals(m0.diskCacheKey, m1.diskCacheKey)
+            assertEquals(m0.cooldownKey, m1.cooldownKey)
+
+            try {
+                val failureTracker = ImageFailureTracker(clockMs = { 50_000L })
+                val pipeline =
+                    RocheImageSourcePipeline(
+                        mediaStorageLayout = MediaStorageLayout(null),
+                        serverApi = tailnetServerApi(HttpTransport { HttpResponse(500, "") }),
+                        settings = env.settings,
+                        failureTracker = failureTracker,
+                    )
+                val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 9, 8, 7)
+
+                // Initial attempt fails -> enters cooldown
+                val firstErr = runCatching {
+                    pipeline.fetchPublicImage(
+                        m0 as RocheImageModel.PublicImage,
+                        diskCache,
+                    ) {
+                        throw IOException("503")
+                    }
+                }
+                    .exceptionOrNull()
+                pipeline.recordOutcome(m0, false, firstErr) { diskCache }
+                assertTrue(failureTracker.isRecentlyFailed(url))
+
+                // Tap-to-retry clears cooldown and loads m1 into shared DiskCache
+                failureTracker.clear(url)
+                val retried =
+                    pipeline.fetchPublicImage(m1 as RocheImageModel.PublicImage, diskCache) { key ->
+                        val editor = checkNotNull(diskCache.openEditor(key))
+                        diskCache.fileSystem.write(editor.data) { write(pngBytes) }
+                        val snapshot = checkNotNull(editor.commitAndOpenSnapshot())
+                        SourceFetchResult(
+                            source =
+                                ImageSource(
+                                    file = snapshot.data,
+                                    fileSystem = diskCache.fileSystem,
+                                    diskCacheKey = key,
+                                    closeable = snapshot,
+                                ),
+                            mimeType = "image/png",
+                            dataSource = DataSource.NETWORK,
+                        )
+                    } as SourceFetchResult
+                assertArrayEquals(pngBytes, retried.source.use { it.source().readByteArray() })
+                pipeline.recordOutcome(m1, true, null) { diskCache }
+
+                // Subsequent composition with retryAttempt = 0 hits shared DiskCache directly
+                val cached =
+                    pipeline.fetchPublicImage(m0 as RocheImageModel.PublicImage, diskCache) {
+                        error("should hit shared DiskCache entry written by retry")
+                    } as SourceFetchResult
+                assertEquals(DataSource.DISK, cached.dataSource)
+                assertArrayEquals(pngBytes, cached.source.use { it.source().readByteArray() })
+            } finally {
+                diskCache.shutdown()
+                env.close()
+            }
+        }
+
+    @Test
+    fun `validateRocheImageRequestData rejects raw URIs and isSafeServerMediaId blocks path traversal`() =
+        runTest {
+            val env = TestRocheEnv(tempDir, "defense_in_depth.preferences_pb")
+            // Raw non-RocheImageModel payloads must be rejected fail-closed before any Coil fetcher
+            listOf<Any>(
+                    "file:///etc/passwd",
+                    "content://com.android.contacts/data/1",
+                    "data:image/png;base64,iVBORw0KGgo=",
+                    "https://cdn.example.com/raw-string.png",
+                    File("/etc/passwd"),
+                )
+                .forEach { rawData ->
+                    assertThrows(IllegalArgumentException::class.java) {
+                        validateRocheImageRequestData(rawData)
+                    }
+                }
+            val validPublic = RocheImageModel.PublicImage("https://cdn.example.com/ok.png")
+            val validServer = RocheImageModel.ServerMediaImage("media-123_abc.png")
+            assertEquals(validPublic, validateRocheImageRequestData(validPublic))
+            assertEquals(validServer, validateRocheImageRequestData(validServer))
+
+            // Relative paths, traversal, schemes, colons, slashes, and whitespace are rejected as
+            // ServerMediaImage even when allowServerMedia = true
+            listOf(
+                    "/cover.jpg",
+                    "../secret",
+                    "a/b",
+                    "a\\b",
+                    "foo:bar",
+                    "media id",
+                    ".",
+                    "..",
+                    "media..1",
+                    "file:///etc/passwd",
+                    "content://provider/item",
+                    "data:image/png;base64,AA==",
+                )
+                .forEach { badId ->
+                    assertFalse(isSafeServerMediaId(badId), "must reject unsafe media id: $badId")
+                    assertNull(resolveImageModel(badId, allowServerMedia = true))
+                    assertNull(resolveImageModel(badId, allowServerMedia = false))
+                }
+            // Valid server media ID is still rejected when allowServerMedia = false (thumbnailUrl)
+            assertNull(resolveImageModel("media-123", allowServerMedia = false))
+            assertEquals(
+                RocheImageModel.ServerMediaImage("media-123"),
+                resolveImageModel("media-123", allowServerMedia = true),
+            )
+            // buildEntryImageModels never promotes relative or opaque external URLs to server media
+            val entryModels =
+                buildEntryImageModels(
+                    leadingPublicUrls = listOf("/cover.jpg", "../secret", "media-sneaky"),
+                    serverMediaId = "media-123",
+                    fallbackPublicUrls =
+                        listOf("media-fallback", "https://cdn.example.com/fallback.png"),
+                    offlineItemId = "entry-7",
+                )
+            assertEquals(
+                listOf(
+                    RocheImageModel.ServerMediaImage("media-123", offlineItemId = "entry-7"),
+                    RocheImageModel.PublicImage(
+                        "https://cdn.example.com/fallback.png",
+                        offlineItemId = "entry-7",
+                    ),
+                ),
+                entryModels,
+            )
+
+            // recordOutcome must NOT evaluate diskCacheProvider on success or non-failure outcomes
+            try {
+                val diskCacheLookups = AtomicInteger(0)
+                val pipeline =
+                    RocheImageSourcePipeline(
+                        mediaStorageLayout = MediaStorageLayout(null),
+                        serverApi = tailnetServerApi(HttpTransport { HttpResponse(500, "") }),
+                        settings = env.settings,
+                    )
+                pipeline.recordOutcome(validPublic, succeeded = true, throwable = null) {
+                    diskCacheLookups.incrementAndGet()
+                    null
+                }
+                pipeline.recordOutcome(
+                    validPublic,
+                    succeeded = false,
+                    throwable = ImageCooldownException(validPublic.url),
+                ) {
+                    diskCacheLookups.incrementAndGet()
+                    null
+                }
+                pipeline.recordOutcome(
+                    validServer,
+                    succeeded = false,
+                    throwable = ServerMediaUnavailableException(validServer.mediaId),
+                ) {
+                    diskCacheLookups.incrementAndGet()
+                    null
+                }
+                pipeline.recordOutcome(
+                    validPublic,
+                    succeeded = false,
+                    throwable = CancellationException("cancelled"),
+                ) {
+                    diskCacheLookups.incrementAndGet()
+                    null
+                }
+                assertEquals(0, diskCacheLookups.get())
+
+                // Only a genuine load/decode failure touches diskCacheProvider (on IO)
+                pipeline.recordOutcome(
+                    validPublic,
+                    succeeded = false,
+                    throwable = IOException("decode failed"),
+                ) {
+                    diskCacheLookups.incrementAndGet()
+                    null
+                }
+                assertEquals(1, diskCacheLookups.get())
+            } finally {
+                env.close()
+            }
+        }
 
     private class ChunkedResponseBody(private val chunks: List<ByteArray>) : ResponseBody() {
         override fun contentType() = "image/png".toMediaType()

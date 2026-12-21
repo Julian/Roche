@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,7 +47,6 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.Extras
 import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
@@ -56,6 +56,7 @@ import coil3.size.Precision
 import coil3.size.Scale
 import coil3.toBitmap
 import com.grayvines.roche.core.isYoutubeUrl
+import com.grayvines.roche.media.RocheImageModel
 import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
 import com.grayvines.roche.media.resolveImageModel
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
@@ -98,7 +99,7 @@ internal fun RenderImageBlock(
 ) {
     val imageEngine = LocalRocheImageEngine.current
     val offlineEntryId = LocalOfflineEntryId.current
-    var retryAttempt by remember(block.url) { mutableIntStateOf(0) }
+    var retryAttempt by remember(block.url, offlineEntryId) { mutableIntStateOf(0) }
     when (val state = rememberInlineImageState(block.url, offlineEntryId, retryAttempt)) {
         is InlineImageLoadState.Success ->
             RenderLoadedInlineImage(
@@ -414,23 +415,23 @@ private fun rememberInlineImageState(
 ): InlineImageLoadState {
     val imageEngine = LocalRocheImageEngine.current ?: return InlineImageLoadState.Error
     val model =
-        remember(imageUrl, offlineItemId) {
+        remember(imageUrl, offlineItemId, retryAttempt) {
             resolveImageModel(
                 rawKey = imageUrl,
                 allowServerMedia = false,
                 offlineItemId = offlineItemId,
+                retryAttempt = retryAttempt,
             )
         } ?: return InlineImageLoadState.Error
     val context = LocalPlatformContext.current
     val request =
-        remember(context, model, retryAttempt) {
+        remember(context, model) {
             ImageRequest.Builder(context)
                 .data(model)
                 .size(TARGET_INLINE_IMAGE_PX)
                 .scale(Scale.FIT)
                 .precision(Precision.INEXACT)
                 .apply {
-                    extras[INLINE_RETRY_ATTEMPT_KEY] = retryAttempt
                     if (retryAttempt > 0) {
                         memoryCachePolicy(CachePolicy.WRITE_ONLY)
                     }
@@ -438,30 +439,27 @@ private fun rememberInlineImageState(
                 .build()
         }
     val painter =
-        rememberAsyncImagePainter(
-            model = request,
-            imageLoader = imageEngine.imageLoader,
-            contentScale = ContentScale.Fit,
-        )
+        key(retryAttempt) {
+            rememberAsyncImagePainter(
+                model = request,
+                imageLoader = imageEngine.imageLoader,
+                contentScale = ContentScale.Fit,
+            )
+        }
     val painterState by painter.state.collectAsState()
-    return remember(painterState, model, retryAttempt) {
-        mapInlinePainterState(painterState, painter, model, retryAttempt)
-    }
+    return remember(painterState, model) { mapInlinePainterState(painterState, painter, model) }
 }
 
 private fun mapInlinePainterState(
     painterState: AsyncImagePainter.State,
     painter: Painter,
-    model: Any,
-    retryAttempt: Int,
+    model: RocheImageModel,
 ): InlineImageLoadState =
     when (painterState) {
         is AsyncImagePainter.State.Success -> {
-            val req = painterState.result.request
             val image = painterState.result.image
             when {
-                req.data != model || req.extras[INLINE_RETRY_ATTEMPT_KEY] != retryAttempt ->
-                    InlineImageLoadState.Loading
+                painterState.result.request.data != model -> InlineImageLoadState.Loading
                 isTrackingPixelSize(image.width, image.height) -> InlineImageLoadState.Suppressed
                 else ->
                     InlineImageLoadState.Success(
@@ -473,8 +471,7 @@ private fun mapInlinePainterState(
             }
         }
         is AsyncImagePainter.State.Error -> {
-            val req = painterState.result.request
-            if (req.data == model && req.extras[INLINE_RETRY_ATTEMPT_KEY] == retryAttempt) {
+            if (painterState.result.request.data == model) {
                 InlineImageLoadState.Error
             } else {
                 InlineImageLoadState.Loading
@@ -486,7 +483,6 @@ private fun mapInlinePainterState(
         }
     }
 
-private val INLINE_RETRY_ATTEMPT_KEY = Extras.Key(default = 0)
 private const val MIN_TRACKING_PIXEL_DIMENSION_PX = 16
 private const val MIN_INLINE_ASPECT_RATIO = 0.25f
 private const val MAX_INLINE_ASPECT_RATIO = 5.0f

@@ -40,7 +40,7 @@ import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
-import com.grayvines.roche.media.buildImageModels
+import com.grayvines.roche.media.buildEntryImageModels
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -283,9 +283,10 @@ internal fun PodcastArtworkBox(
         }
     val artworkModels =
         remember(safeOverrideUrl, entry.thumbnailMediaId, episodeFallbackUrl, entry.id) {
-            buildImageModels(
-                keys = listOf(safeOverrideUrl, entry.thumbnailMediaId, episodeFallbackUrl),
-                allowServerMedia = true,
+            buildEntryImageModels(
+                leadingPublicUrls = listOf(safeOverrideUrl),
+                serverMediaId = entry.thumbnailMediaId,
+                fallbackPublicUrls = listOf(episodeFallbackUrl),
                 offlineItemId = entry.id,
             )
         }
@@ -329,8 +330,8 @@ internal fun EntryLandscapeThumbnail(
         remember(entry.thumbnailUrl, entry.contentHtml, entry.url) { entry.effectiveThumbnailUrl }
     val painter =
         rememberEntryThumbnailPainter(
-            primaryKey = entry.thumbnailMediaId,
-            fallbackKey = fallbackThumbnailUrl,
+            serverMediaId = entry.thumbnailMediaId,
+            thumbnailUrl = fallbackThumbnailUrl,
             offlineItemId = entry.id,
         )
     val sizeModifier =

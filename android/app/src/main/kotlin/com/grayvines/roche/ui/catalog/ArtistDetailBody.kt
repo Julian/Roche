@@ -321,7 +321,7 @@ private fun ArtistDiscographyGrid(
 private fun DiscographyLibraryArt(thumbnailUrl: String?) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Card
-    val painter = rememberEntryThumbnailPainter(null, thumbnailUrl)
+    val painter = rememberEntryThumbnailPainter(thumbnailUrl = thumbnailUrl)
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -396,7 +396,7 @@ private fun DiscographyExternalArt(thumbnailUrl: String?) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Card
     val pillShape = RocheShapes.Control
-    val painter = rememberEntryThumbnailPainter(null, thumbnailUrl)
+    val painter = rememberEntryThumbnailPainter(thumbnailUrl = thumbnailUrl)
     Box(
         contentAlignment = Alignment.Center,
         modifier =

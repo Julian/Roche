@@ -537,7 +537,7 @@ internal fun RankCoverThumb(
 ) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Small
-    val painter = rememberEntryThumbnailPainter(primaryKey = null, fallbackKey = thumbnailUrl)
+    val painter = rememberEntryThumbnailPainter(thumbnailUrl = thumbnailUrl)
     Box(
         contentAlignment = Alignment.Center,
         modifier =

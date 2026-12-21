@@ -48,7 +48,8 @@ import com.grayvines.roche.media.RocheImageModel
 import com.grayvines.roche.media.TARGET_FAVICON_PX
 import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
 import com.grayvines.roche.media.TARGET_THUMBNAIL_PX
-import com.grayvines.roche.media.buildImageModels
+import com.grayvines.roche.media.buildEntryImageModels
+import com.grayvines.roche.media.buildPublicImageModels
 import com.grayvines.roche.media.normalizeFaviconCandidates
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -366,17 +367,17 @@ internal fun rememberFaviconPainter(candidates: List<String>): AsyncImagePainter
 
 @Composable
 internal fun rememberEntryThumbnailPainter(
-    primaryKey: String?,
-    fallbackKey: String? = null,
+    serverMediaId: String? = null,
+    thumbnailUrl: String? = null,
     offlineItemId: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
     filterQuality: FilterQuality = FilterQuality.Low,
 ): AsyncImagePainter? {
     val models =
-        remember(primaryKey, fallbackKey, offlineItemId) {
-            buildImageModels(
-                keys = listOf(primaryKey, fallbackKey),
-                allowServerMedia = true,
+        remember(serverMediaId, thumbnailUrl, offlineItemId) {
+            buildEntryImageModels(
+                serverMediaId = serverMediaId,
+                fallbackPublicUrls = listOf(thumbnailUrl),
                 offlineItemId = offlineItemId,
             )
         }
@@ -398,9 +399,8 @@ internal fun rememberHighResImagePainter(
 ): AsyncImagePainter? {
     val models =
         remember(primaryKey, fallbackKey, offlineItemId) {
-            buildImageModels(
-                keys = listOf(primaryKey, fallbackKey),
-                allowServerMedia = false,
+            buildPublicImageModels(
+                urls = listOf(primaryKey, fallbackKey),
                 offlineItemId = offlineItemId,
             )
         }
