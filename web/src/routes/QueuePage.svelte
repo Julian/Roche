@@ -76,6 +76,7 @@
   }
 
   let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
+  let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
   let inProgressBadgeById = $derived.by(() => {
     const map: Record<string, string> = {};
     for (const row of data?.in_progress ?? []) {
@@ -631,6 +632,7 @@
                     titlePlain={data.title_plain[row.entry.id]}
                     artistLinks={data.artist_links}
                     isReader={readerIds.has(row.entry.id)}
+                    isSubscribedFeed={subscribedFeedIds.has(row.entry.id)}
                     returnTo={router.fullPath}
                     queueMode
                     finishedRankTarget={finishedRows[row.entry.id] ?? null}
@@ -690,6 +692,7 @@
                   faviconCandidates={data.favicon_candidates[row.entry.id] ?? []}
                   artistLinks={data.artist_links}
                   isReader={readerIds.has(row.entry.id)}
+                  isSubscribedFeed={subscribedFeedIds.has(row.entry.id)}
                   returnTo={router.fullPath}
                   durationSeconds={data.entry_durations?.[row.entry.id] ?? null}
                   inProgressFraction={inProgressFractionById[row.entry.id] ?? 0}

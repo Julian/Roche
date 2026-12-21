@@ -104,7 +104,8 @@ internal fun EntryKind.prefersCatalogDetailSheet(): Boolean =
         EntryKind.TV,
         EntryKind.BOOK,
         EntryKind.GAME,
-        EntryKind.SONG -> true
+        EntryKind.SONG,
+        EntryKind.PODCAST -> true
         else -> false
     }
 
@@ -152,6 +153,8 @@ internal fun resolveCatalogEntryOpenAction(
     readProgress: Double = 0.0,
     durationSeconds: Long? = null,
     onOpenVideo: ((SmartTubeVideoRequest) -> Unit)? = null,
+    subscribedFeedIds: Set<String> = emptySet(),
+    onOpenFeed: ((String) -> Unit)? = null,
 ): (() -> Unit)? {
     val cleanUrl = externalUrl?.takeIf { it.isNotBlank() }
     if (shouldLaunchVideoExternally(entryKind, cleanUrl)) {
@@ -167,6 +170,9 @@ internal fun resolveCatalogEntryOpenAction(
         )
     }
     return when {
+        onOpenFeed != null && isSubscribedPodcastFeed(entryKind, entryId, subscribedFeedIds) -> {
+            { onOpenFeed(entryId) }
+        }
         entryId in readableIds -> {
             { onOpenReader(entryId) }
         }
@@ -182,6 +188,12 @@ internal fun resolveCatalogEntryOpenAction(
         else -> onFallback
     }
 }
+
+private fun isSubscribedPodcastFeed(
+    entryKind: EntryKind?,
+    entryId: String,
+    subscribedFeedIds: Set<String>,
+): Boolean = entryKind == EntryKind.PODCAST && entryId in subscribedFeedIds
 
 private fun buildCatalogVideoOpenCallback(
     entryId: String,

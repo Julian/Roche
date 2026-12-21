@@ -46,6 +46,7 @@ pub(in crate::api) struct ListsOverviewPayload {
     search_entries: Option<Vec<CatalogEntry>>,
     search_truncated: bool,
     invalid_kind: Option<String>,
+    subscribed_feed_ids: HashSet<String>,
     artist_links: HashMap<String, String>,
     title_html: HashMap<String, String>,
     title_plain: HashMap<String, String>,
@@ -160,6 +161,7 @@ pub(in crate::api) async fn lists_overview_get(
         search_entries,
         search_truncated,
         invalid_kind,
+        subscribed_feed_ids: meta.subscribed_feed_ids,
         artist_links: meta.artist_links,
         title_html: meta.title_html,
         title_plain: meta.title_plain,
@@ -201,6 +203,7 @@ pub(in crate::api) struct ListDetailPayload {
     page_num: usize,
     total_pages: usize,
     reader_item_ids: HashSet<String>,
+    subscribed_feed_ids: HashSet<String>,
     artist_links: HashMap<String, String>,
     generator: Option<CollectionGeneratorState>,
     generator_external_links: Vec<WebExternalLink>,
@@ -292,6 +295,7 @@ pub(in crate::api) async fn list_detail_get(
         page_num: page.page_num,
         total_pages: page.total_pages,
         reader_item_ids: meta.reader_item_ids,
+        subscribed_feed_ids: meta.subscribed_feed_ids,
         artist_links: meta.artist_links,
         generator,
         generator_external_links,
@@ -432,5 +436,86 @@ mod tests {
             .expect("first preview tuple");
         assert_eq!(preview[0], "Bounds for O(n log n) & α ≤ β");
         assert_eq!(preview[1], raw_thumb);
+    }
+
+    async fn get_subscribed_feed_ids(app: axum::Router, auth: &str, uri: &str) -> Vec<String> {
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, auth)
+                    .body(Body::empty())
+                    .expect("build req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let json: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.expect("body"))
+                .expect("parse json");
+        json["subscribed_feed_ids"]
+            .as_array()
+            .expect("subscribed_feed_ids array")
+            .iter()
+            .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn list_detail_overview_and_search_expose_subscribed_podcast_feed_ids() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "podcast-nav-lists-test", 32).await.expect("token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, DummyListsFetcher);
+
+        let feed_url = url::Url::parse("https://pod.example.com/rss.xml").expect("url");
+        let subscribed_feed = db
+            .feeds()
+            .create(crate::domain::FeedType::Podcast, &feed_url, Some("Subscribed Pod"), None)
+            .await
+            .expect("create podcast feed");
+
+        let manual_pod = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                id: Some("manual-pod-1".to_owned()),
+                kind: Some(EntryKind::Podcast),
+                title: "Manual Pod".to_owned(),
+                creators: vec!["Host".to_owned()],
+                url: Some("https://manual-pod.example.com".to_owned()),
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: None,
+                identifiers: Vec::new(),
+                parent_collection_id: None,
+                parent_position: None,
+            })
+            .await
+            .expect("upsert manual podcast");
+
+        let expected = vec![subscribed_feed.id.clone()];
+        let detail_ids = get_subscribed_feed_ids(
+            app.clone(),
+            &auth,
+            "/api/v1/catalog/lists/podcasts?status=all",
+        )
+        .await;
+        assert_eq!(detail_ids, expected);
+        assert!(!detail_ids.contains(&manual_pod.id));
+
+        let overview_ids = get_subscribed_feed_ids(
+            app.clone(),
+            &auth,
+            "/api/v1/catalog/lists/overview?kind=podcast",
+        )
+        .await;
+        assert_eq!(overview_ids, expected);
+
+        let search_ids = get_subscribed_feed_ids(app, &auth, "/api/v1/search/rich?q=Pod").await;
+        assert_eq!(search_ids, expected);
     }
 }

@@ -450,6 +450,7 @@ private fun DiaryDaysList(
                 DiaryFlatLogRow(
                     diary = diary,
                     readableEntryIds = state.readableEntryIds,
+                    subscribedFeedIds = state.subscribedFeedIds,
                     onAction = onAction,
                     onEditLog = onEditLog,
                     onOpenExternalUrl = onOpenExternalUrl,
@@ -468,6 +469,7 @@ private fun DiaryDaysList(
 private fun DiaryFlatLogRow(
     diary: DiaryEntryItem,
     readableEntryIds: Set<String>,
+    subscribedFeedIds: Set<String>,
     onAction: (MainAction) -> Unit,
     onEditLog: (DiaryEntryItem) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -486,6 +488,8 @@ private fun DiaryFlatLogRow(
             title = stripInlineMathDelimiters(diary.title),
             channel = diary.creators.firstOrNull(),
             onOpenVideo = onOpenVideo,
+            subscribedFeedIds = subscribedFeedIds,
+            onOpenFeed = { onAction(MainAction.FilterByFeed(it)) },
         )
     Column(modifier = Modifier.fillMaxWidth()) {
         DiaryLogRow(diary = diary, onOpen = onOpen, onEdit = { onEditLog(diary) })

@@ -49,12 +49,22 @@ internal class ListsDestinationController(
             )
             .distinctUntilChanged()
 
-    val state: StateFlow<ListsUiState> =
+    private val catalogAndFeedsFlow =
         combine(
                 env.domainStreams.catalogOverview
                     .map<CatalogSnapshot, CatalogSnapshot?> { it }
                     .onStart { emit(env.domainStreams.latestCatalogOverview) }
                     .distinctUntilChanged(),
+                env.domainStreams.subscribedFeedIds
+                    .onStart { emit(env.domainStreams.latestSubscribedFeedIds) }
+                    .distinctUntilChanged(),
+                ::Pair,
+            )
+            .distinctUntilChanged()
+
+    val state: StateFlow<ListsUiState> =
+        combine(
+                catalogAndFeedsFlow,
                 env.redactedSettingsForUi,
                 env.transientState.map { it.selectedCatalogCollectionId }.distinctUntilChanged(),
                 activeCollectionWithReadableFlow,
@@ -64,7 +74,9 @@ internal class ListsDestinationController(
             .distinctUntilChanged()
             .stateInDestination(env) {
                 assembleState(
-                    catalog = env.domainStreams.latestCatalogOverview,
+                    catalogAndFeeds =
+                        env.domainStreams.latestCatalogOverview to
+                            env.domainStreams.latestSubscribedFeedIds,
                     settings = env.currentRedactedSettings(),
                     selectedCollectionId = env.transientState.value.selectedCatalogCollectionId,
                     collectionAndReadable =
@@ -76,20 +88,23 @@ internal class ListsDestinationController(
             }
 
     private fun assembleState(
-        catalog: CatalogSnapshot?,
+        catalogAndFeeds: Pair<CatalogSnapshot?, Set<String>>,
         settings: Settings,
         selectedCollectionId: String?,
         collectionAndReadable: Pair<CatalogCollectionUiState, Set<String>>,
         flags: Pair<String?, Boolean>,
-    ): ListsUiState =
-        ListsUiState(
+    ): ListsUiState {
+        val (catalog, subscribedFeedIds) = catalogAndFeeds
+        return ListsUiState(
             isInitialLoading = catalog == null,
             catalog = catalog ?: CatalogSnapshot(),
             selectedCatalogCollectionId = selectedCollectionId,
             activeCollection = collectionAndReadable.first,
             readableEntryIds = collectionAndReadable.second,
+            subscribedFeedIds = subscribedFeedIds,
             resolvingMusicEntryId = flags.first,
             isManualRefreshing = flags.second,
             settings = settings,
         )
+    }
 }

@@ -175,6 +175,8 @@ private data class ShellSettingsKey(
 private data class ShellTransientKey(
     val activeFilter: InboxFilter,
     val activeFormatFilter: InboxFormatFilter,
+    val scopedFeedFilter: InboxFilter?,
+    val scopedFeedFormatFilter: InboxFormatFilter?,
     val selectedCatalogCollectionId: String?,
     val selectedWantCollectionId: String?,
     val isSyncing: Boolean,
@@ -250,6 +252,8 @@ private fun TransientUiState.toShellKey(): ShellTransientKey =
     ShellTransientKey(
         activeFilter = activeFilter,
         activeFormatFilter = activeFormatFilter,
+        scopedFeedFilter = scopedFeedFilter,
+        scopedFeedFormatFilter = scopedFeedFormatFilter,
         selectedCatalogCollectionId = selectedCatalogCollectionId,
         selectedWantCollectionId = selectedWantCollectionId,
         isSyncing = isSyncing,
@@ -278,8 +282,18 @@ private fun assembleShellUiState(
 ): ShellUiState =
     ShellUiState(
         activeTab = nav.activeTab,
-        activeFilter = local.activeFilter,
-        activeFormatFilter = local.activeFormatFilter,
+        activeFilter =
+            resolveEffectiveInboxFilter(
+                activeFilter = local.activeFilter,
+                scopedFeedFilter = local.scopedFeedFilter,
+                selectedFeedId = nav.selectedFeedId,
+            ),
+        activeFormatFilter =
+            resolveEffectiveInboxFormatFilter(
+                activeFormatFilter = local.activeFormatFilter,
+                scopedFeedFormatFilter = local.scopedFeedFormatFilter,
+                selectedFeedId = nav.selectedFeedId,
+            ),
         selectedTag = nav.selectedTag,
         selectedFeedId = nav.selectedFeedId,
         scopeOriginTab = nav.scopeOriginTab,

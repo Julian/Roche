@@ -77,21 +77,25 @@ use crate::{
 
 pub(super) const LIST_PAGE_SIZE: usize = 200;
 
-/// Hydrated per-view presentation metadata (`artist_links`, `reader_item_ids`, `title_html`,
-/// `title_plain`) shared across dashboard, search, list, queue, diary, and ranking view assemblers.
+/// Hydrated per-view presentation metadata (`artist_links`, `reader_item_ids`,
+/// `subscribed_feed_ids`, `title_html`, `title_plain`) shared across dashboard, search, list,
+/// queue, diary, and ranking view assemblers.
 pub(super) struct HydratedViewMeta {
     pub(super) artist_links: HashMap<String, String>,
     pub(super) reader_item_ids: HashSet<String>,
+    pub(super) subscribed_feed_ids: HashSet<String>,
     pub(super) title_html: HashMap<String, String>,
     pub(super) title_plain: HashMap<String, String>,
 }
 
-/// Accumulates creators, reader-openable entry candidates, and `(id, title)` pairs across a view
-/// payload and hydrates them concurrently in a single shared pass.
+/// Accumulates creators, reader-openable entry candidates, podcast feed candidates, and
+/// `(id, title)` pairs across a view payload and hydrates them concurrently in a single shared
+/// pass.
 #[derive(Default)]
 pub(super) struct ViewHydrationInput<'a> {
     creators: Vec<String>,
     reader_entries: Vec<&'a CatalogEntry>,
+    podcast_ids: Vec<String>,
     title_pairs: Vec<(&'a str, &'a str)>,
 }
 
@@ -101,6 +105,9 @@ impl<'a> ViewHydrationInput<'a> {
         if check_reader {
             self.reader_entries.push(entry);
         }
+        if entry.kind == EntryKind::Podcast {
+            self.podcast_ids.push(entry.id.clone());
+        }
         self.title_pairs.push((&entry.id, &entry.title));
     }
 
@@ -108,6 +115,9 @@ impl<'a> ViewHydrationInput<'a> {
         self.creators.extend(row.creators().iter().cloned());
         if let InProgressRow::Catalog { entry, .. } = row {
             self.reader_entries.push(entry);
+            if entry.kind == EntryKind::Podcast {
+                self.podcast_ids.push(entry.id.clone());
+            }
         }
         self.title_pairs.push((row.entry_id(), row.title()));
     }
@@ -117,12 +127,19 @@ impl<'a> ViewHydrationInput<'a> {
     }
 
     pub(super) async fn hydrate(self, service: &RocheService) -> HydratedViewMeta {
-        let (artist_links, reader_item_ids) = tokio::join!(
+        let (artist_links, reader_item_ids, subscribed_feed_ids) = tokio::join!(
             load_artist_id_by_lower_name(service, &self.creators),
             load_existing_reader_item_ids(service, self.reader_entries),
+            load_subscribed_feed_ids(service, &self.podcast_ids),
         );
         let (title_html, title_plain) = render_title_maps(self.title_pairs);
-        HydratedViewMeta { artist_links, reader_item_ids, title_html, title_plain }
+        HydratedViewMeta {
+            artist_links,
+            reader_item_ids,
+            subscribed_feed_ids,
+            title_html,
+            title_plain,
+        }
     }
 }
 
@@ -376,6 +393,13 @@ where
         return HashSet::new();
     }
     service.db().items().reader_openable_ids(&candidate_ids).await.unwrap_or_default()
+}
+
+async fn load_subscribed_feed_ids(service: &RocheService, ids: &[String]) -> HashSet<String> {
+    if ids.is_empty() {
+        return HashSet::new();
+    }
+    service.db().feeds().subscribed_ids_in(ids).await.unwrap_or_default()
 }
 
 /// Shared reader-view lookup resolving an entry's consumption status, ranking eligibility,

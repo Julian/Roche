@@ -4,6 +4,7 @@ import type {
   EntryDetailRichPayload,
   EntryKind,
   TierLetter,
+  WebExternalLink,
 } from '../api/types';
 import { releaseTypeLabel, releaseTypeSortRank } from './format';
 import { compareTitlesIgnoringArticles } from './sort';
@@ -113,4 +114,60 @@ export function trackSpotifyUrl(uri: string | null): string | null {
 export function buildEntryReturnHref(entryId: string, returnPathname: string): string {
   const base = `/entries/${encodeURIComponent(entryId)}`;
   return returnPathname ? `${base}?return_to=${encodeURIComponent(returnPathname)}` : base;
+}
+
+export function podcastEpisodesHref(entryId: string): string {
+  return `/?status=all&feed=${encodeURIComponent(entryId)}`;
+}
+
+export function isSubscribedPodcast(
+  entry: Pick<CatalogEntry, 'id' | 'kind'>,
+  subscribedFeedIds?: ReadonlySet<string>,
+): boolean {
+  return entry.kind === 'podcast' && Boolean(subscribedFeedIds?.has(entry.id));
+}
+
+export function resolveCatalogEntryHref(
+  entry: Pick<CatalogEntry, 'id' | 'kind'>,
+  opts?: {
+    subscribedFeedIds?: ReadonlySet<string>;
+    readerItemIds?: ReadonlySet<string>;
+    returnTo?: string;
+  },
+): string {
+  if (isSubscribedPodcast(entry, opts?.subscribedFeedIds)) {
+    return podcastEpisodesHref(entry.id);
+  }
+  const encodedId = encodeURIComponent(entry.id);
+  const base = opts?.readerItemIds?.has(entry.id)
+    ? `/reader/${encodedId}`
+    : `/entries/${encodedId}`;
+  return opts?.returnTo ? `${base}?return_to=${encodeURIComponent(opts.returnTo)}` : base;
+}
+
+export function resolveEntryChildHref(
+  child: Pick<CatalogEntry, 'id' | 'kind'>,
+  opts?: {
+    childReaderItemIds?: ReadonlySet<string>;
+    returnPathname?: string;
+  },
+): string {
+  if (opts?.childReaderItemIds?.has(child.id)) {
+    const base = `/reader/${encodeURIComponent(child.id)}`;
+    return opts.returnPathname
+      ? `${base}?return_to=${encodeURIComponent(opts.returnPathname)}`
+      : base;
+  }
+  return buildEntryReturnHref(child.id, opts?.returnPathname ?? '');
+}
+
+export function buildEntryActionExternalLinks(
+  links: readonly WebExternalLink[],
+  opts: { isSubscribedFeed: boolean; entryHref: string | null },
+): WebExternalLink[] {
+  const base = links.filter((l) => !['Web', 'DOI', 'arXiv'].includes(l.label));
+  if (opts.isSubscribedFeed && opts.entryHref && !base.some((l) => l.href === opts.entryHref)) {
+    return [{ label: 'Website', href: opts.entryHref, icon: 'external' }, ...base];
+  }
+  return base;
 }

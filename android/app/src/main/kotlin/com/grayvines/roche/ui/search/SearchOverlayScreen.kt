@@ -72,11 +72,13 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.SearchScopeFilter
+import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.extractSearchMatchSnippet
 import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
@@ -436,7 +438,9 @@ private fun SearchResultsList(
                 totalCount = catalogTotalCount,
                 surfaceColor = colors.surface,
                 borderColor = colors.border,
-                onOpenEntry = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+                onOpenEntry = {
+                    onAction(resolveSearchCatalogOpenAction(it.entry, state.subscribedFeedIds))
+                },
                 onLongPressEntry = { onAction(searchCatalogContextAction(it)) },
             )
         }
@@ -600,11 +604,13 @@ private fun SearchDiaryMatchesSection(
                 SearchDiaryMatchRow(
                     log = log,
                     onClick = {
-                        if (log.entryId in state.readableEntryIds) {
-                            onAction(MainAction.OpenReader(log.entryId))
-                        } else {
-                            onAction(MainAction.OpenCatalogDetailSheet(log.entryId))
-                        }
+                        onAction(
+                            resolveSearchDiaryOpenAction(
+                                log = log,
+                                readableEntryIds = state.readableEntryIds,
+                                subscribedFeedIds = state.subscribedFeedIds,
+                            )
+                        )
                     },
                 )
             }
@@ -737,7 +743,7 @@ private fun LazyListScope.searchCatalogMatchItems(
     totalCount: Int,
     surfaceColor: androidx.compose.ui.graphics.Color,
     borderColor: androidx.compose.ui.graphics.Color,
-    onOpenEntry: (String) -> Unit,
+    onOpenEntry: (CatalogSearchEntryMatch) -> Unit,
     onLongPressEntry: (CatalogSearchEntryMatch) -> Unit,
 ) {
     val isTruncated = totalCount > matches.size
@@ -775,7 +781,7 @@ private fun LazyListScope.searchCatalogMatchItems(
             }
             SearchCatalogMatchRow(
                 match = match,
-                onClick = { onOpenEntry(match.entry.id) },
+                onClick = { onOpenEntry(match) },
                 onLongClick = { onLongPressEntry(match) },
             )
         }
@@ -1075,6 +1081,34 @@ private fun SearchQuickTagChip(
         }
     }
 }
+
+internal fun resolveSearchCatalogOpenAction(
+    entry: CatalogEntryItem,
+    subscribedFeedIds: Set<String>,
+): MainAction = resolveSearchCatalogOpenAction(entry.id, entry.kind, subscribedFeedIds)
+
+internal fun resolveSearchCatalogOpenAction(
+    entryId: String,
+    entryKind: EntryKind,
+    subscribedFeedIds: Set<String>,
+): MainAction =
+    if (entryKind == EntryKind.PODCAST && entryId in subscribedFeedIds) {
+        MainAction.FilterByFeed(entryId)
+    } else {
+        MainAction.OpenCatalogDetailSheet(entryId)
+    }
+
+internal fun resolveSearchDiaryOpenAction(
+    log: DiaryEntryItem,
+    readableEntryIds: Set<String>,
+    subscribedFeedIds: Set<String>,
+): MainAction =
+    when {
+        log.kind == EntryKind.PODCAST && log.entryId in subscribedFeedIds ->
+            MainAction.FilterByFeed(log.entryId)
+        log.entryId in readableEntryIds -> MainAction.OpenReader(log.entryId)
+        else -> MainAction.OpenCatalogDetailSheet(log.entryId)
+    }
 
 private fun searchCatalogContextAction(
     match: CatalogSearchEntryMatch

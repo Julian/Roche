@@ -1117,6 +1117,54 @@ impl<'a> FeedRepo<'a> {
         Ok(usize::try_from(count).unwrap_or(0))
     }
 
+    /// Returns the subset of `ids` that currently exist as non-merged rows in `feed_sources`.
+    pub async fn subscribed_ids_in(&self, ids: &[String]) -> Result<HashSet<String>> {
+        if ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut unique_ids: Vec<&str> = Vec::with_capacity(ids.len());
+        let mut seen = HashSet::with_capacity(ids.len());
+        for id in ids {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed) {
+                unique_ids.push(trimmed);
+            }
+        }
+        if unique_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut conn = self.pool.acquire().await?;
+        let found: Vec<String> = crate::db::query_util::fetch_chunked_scalar_by_ids(
+            &mut conn,
+            &unique_ids,
+            "SELECT fs.collection_id
+             FROM feed_sources fs
+             JOIN entries e ON e.id = fs.collection_id
+             WHERE e.merged_into_id IS NULL AND fs.collection_id IN (",
+            ")",
+        )
+        .await?;
+        Ok(found.into_iter().collect())
+    }
+
+    /// Returns true if `id` exists as a non-merged subscribed feed in `feed_sources`.
+    pub async fn is_subscribed_feed(&self, id: &str) -> Result<bool> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM feed_sources fs
+             JOIN entries e ON e.id = fs.collection_id
+             WHERE fs.collection_id = ? AND e.merged_into_id IS NULL
+             LIMIT 1",
+        )
+        .bind(trimmed)
+        .fetch_optional(self.pool)
+        .await?;
+        Ok(found.is_some())
+    }
+
     pub async fn list(&self) -> Result<Vec<Feed>> {
         let mut conn = self.pool.acquire().await?;
         Self::list_in_tx(&mut conn).await

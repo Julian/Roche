@@ -72,6 +72,7 @@ data class HomeUiState(
     val allEntries: List<InboxEntry> = emptyList(),
     val entryById: Map<String, InboxEntry> = allEntries.associateBy { it.id },
     val readableEntryIds: Set<String> = entryById.keys,
+    val subscribedFeedIds: Set<String> = emptySet(),
     val catalog: CatalogSnapshot = CatalogSnapshot(),
     val inProgressItems: List<InProgressItem> =
         computeInProgressItems(allEntries, catalog.activeStartedEntries),
@@ -127,6 +128,7 @@ data class ListsUiState(
     val selectedCatalogCollectionId: String? = null,
     val activeCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
     val readableEntryIds: Set<String> = emptySet(),
+    val subscribedFeedIds: Set<String> = emptySet(),
     val resolvingMusicEntryId: String? = null,
     val isManualRefreshing: Boolean = false,
     val settings: Settings = Settings(),
@@ -137,6 +139,7 @@ data class DiaryScreenUiState(
     val diary: DiaryUiState = DiaryUiState(),
     val catalog: CatalogSnapshot = CatalogSnapshot(),
     val readableEntryIds: Set<String> = emptySet(),
+    val subscribedFeedIds: Set<String> = emptySet(),
     val isManualRefreshing: Boolean = false,
     val settings: Settings = Settings(),
 )
@@ -153,6 +156,7 @@ data class QueueUiState(
     val selectedWantCollectionId: String? = null,
     val activeWantQueue: CatalogCollectionUiState = CatalogCollectionUiState(),
     val readableEntryIds: Set<String> = entryById.keys,
+    val subscribedFeedIds: Set<String> = emptySet(),
     val isManualRefreshing: Boolean = false,
     val settings: Settings = Settings(),
 )
@@ -165,6 +169,7 @@ data class StarredUiState(
     val starredCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
     val catalog: CatalogSnapshot = CatalogSnapshot(),
     val readableEntryIds: Set<String> = entryById.keys,
+    val subscribedFeedIds: Set<String> = emptySet(),
     val inFlightOfflineEntryIds: Set<String> = emptySet(),
     val isManualRefreshing: Boolean = false,
     val settings: Settings = Settings(),
@@ -205,6 +210,7 @@ data class ModalUiState(
     val activeTab: AppTab = AppTab.HOME,
     val tags: List<TagItem> = emptyList(),
     val feeds: List<FeedItem> = emptyList(),
+    val subscribedFeedIds: Set<String> = feeds.mapTo(HashSet()) { it.id },
     val boards: List<BoardSummary> = emptyList(),
     val boardItemsByBoardId: Map<String, List<BoardItemView>> = emptyMap(),
     val boardPaginationByBoardId: Map<String, BoardPaginationState> = emptyMap(),

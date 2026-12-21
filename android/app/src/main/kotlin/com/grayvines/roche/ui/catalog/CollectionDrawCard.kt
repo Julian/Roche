@@ -59,6 +59,7 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
@@ -85,6 +86,7 @@ internal fun HomeCollectionDrawWidget(
     modifier: Modifier = Modifier,
     resolvingMusicEntryId: String? = null,
     isCompactColumn: Boolean = false,
+    subscribedFeedIds: Set<String> = emptySet(),
 ) {
     val draw = generator.currentDraw
     val openCollectionList = { onAction(MainAction.OpenCatalogCollection(generator.collectionId)) }
@@ -107,6 +109,7 @@ internal fun HomeCollectionDrawWidget(
                         resolvingMusicEntryId != null &&
                             resolvingMusicEntryId == draw.musicResolveKey(),
                     isCompactColumn = isCompactColumn,
+                    subscribedFeedIds = subscribedFeedIds,
                     onAction = onAction,
                     onOpenExternalUrl = onOpenExternalUrl,
                     onOpenCollectionDraw = onOpenCollectionDraw,
@@ -129,16 +132,19 @@ private fun CollectionDrawCardBody(
     draw: CollectionDrawSnapshot,
     isResolvingMusic: Boolean,
     isCompactColumn: Boolean,
+    subscribedFeedIds: Set<String>,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val openDrawDetail = {
-        if (draw.entryId.isNotBlank()) {
-            onAction(MainAction.OpenCatalogDetailSheet(draw.entryId))
-        } else {
-            onOpenCollectionDraw(draw)
+        when {
+            draw.kind == EntryKind.PODCAST && draw.entryId in subscribedFeedIds ->
+                onAction(MainAction.FilterByFeed(draw.entryId))
+            draw.entryId.isNotBlank() ->
+                onAction(MainAction.OpenCatalogDetailSheet(draw.entryId))
+            else -> onOpenCollectionDraw(draw)
         }
     }
     Column(

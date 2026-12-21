@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { CatalogEntry, DiscographyAlbum, EntryDetailRichPayload } from '../api/types';
 import {
+  buildEntryActionExternalLinks,
   buildEntryReturnHref,
   buildUnifiedDiscography,
   computeDiscogTypeCounts,
   externalAlbumKey,
   formatDiscogSummaryCount,
   formatReleaseMeta,
+  isSubscribedPodcast,
+  podcastEpisodesHref,
+  resolveCatalogEntryHref,
+  resolveEntryChildHref,
   trackSpotifyUrl,
 } from './entryDetail';
 
@@ -125,5 +130,74 @@ describe('entryDetail utilities', () => {
     );
     expect(trackSpotifyUrl('spotify:track:bad/uri')).toBeNull();
     expect(trackSpotifyUrl(null)).toBeNull();
+  });
+
+  it('routes subscribed podcasts to their episode list while keeping unsubscribed podcasts on entry detail', () => {
+    const subscribed = new Set(['pod-sub']);
+    const readable = new Set(['ep-1', 'pod-sub']);
+
+    expect(podcastEpisodesHref('pod sub/1')).toBe('/?status=all&feed=pod%20sub%2F1');
+    expect(isSubscribedPodcast({ id: 'pod-sub', kind: 'podcast' }, subscribed)).toBe(true);
+    expect(isSubscribedPodcast({ id: 'pod-manual', kind: 'podcast' }, subscribed)).toBe(false);
+    expect(isSubscribedPodcast({ id: 'pod-sub', kind: 'publication' }, subscribed)).toBe(false);
+
+    // Subscribed podcast wins even if also present in readerItemIds
+    expect(
+      resolveCatalogEntryHref(
+        { id: 'pod-sub', kind: 'podcast' },
+        { subscribedFeedIds: subscribed, readerItemIds: readable, returnTo: '/queue' },
+      ),
+    ).toBe('/?status=all&feed=pod-sub');
+
+    // Unsubscribed podcast stays on entry detail
+    expect(
+      resolveCatalogEntryHref(
+        { id: 'pod-manual', kind: 'podcast' },
+        { subscribedFeedIds: subscribed, returnTo: '/diary' },
+      ),
+    ).toBe('/entries/pod-manual?return_to=%2Fdiary');
+
+    // Readable non-podcast entry opens reader
+    expect(
+      resolveCatalogEntryHref(
+        { id: 'ep-1', kind: 'podcast_episode' },
+        { subscribedFeedIds: subscribed, readerItemIds: readable, returnTo: '/search?q=test' },
+      ),
+    ).toBe('/reader/ep-1?return_to=%2Fsearch%3Fq%3Dtest');
+
+    // Child entries in Contains route to /reader when reader-openable, otherwise /entries
+    expect(
+      resolveEntryChildHref(
+        { id: 'ep-1', kind: 'podcast_episode' },
+        { childReaderItemIds: new Set(['ep-1']), returnPathname: '/entries/pod-sub' },
+      ),
+    ).toBe('/reader/ep-1?return_to=%2Fentries%2Fpod-sub');
+    expect(
+      resolveEntryChildHref(
+        { id: 'alb-1', kind: 'album' },
+        { childReaderItemIds: new Set(['ep-1']), returnPathname: '/entries/artist-1' },
+      ),
+    ).toBe('/entries/alb-1?return_to=%2Fentries%2Fartist-1');
+
+    // Subscribed feed entry detail keeps site URL as a secondary Website link
+    expect(
+      buildEntryActionExternalLinks(
+        [
+          { label: 'Web', href: 'https://pod.example.com', icon: 'external' },
+          { label: 'RSS', href: 'https://pod.example.com/feed.xml', icon: 'rss' },
+        ],
+        { isSubscribedFeed: true, entryHref: 'https://pod.example.com' },
+      ),
+    ).toEqual([
+      { label: 'Website', href: 'https://pod.example.com', icon: 'external' },
+      { label: 'RSS', href: 'https://pod.example.com/feed.xml', icon: 'rss' },
+    ]);
+
+    expect(
+      buildEntryActionExternalLinks(
+        [{ label: 'Web', href: 'https://pod.example.com', icon: 'external' }],
+        { isSubscribedFeed: false, entryHref: 'https://pod.example.com' },
+      ),
+    ).toEqual([]);
   });
 });

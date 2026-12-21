@@ -40,6 +40,7 @@ private data class ModalDataPayload(
     val activeTab: AppTab = AppTab.HOME,
     val tags: List<TagItem> = emptyList(),
     val feeds: List<FeedItem> = emptyList(),
+    val subscribedFeedIds: Set<String> = emptySet(),
     val boards: List<BoardSummary> = emptyList(),
     val boardItems: Map<String, List<BoardItemView>> = emptyMap(),
     val boardPagination: Map<String, BoardPaginationState> = emptyMap(),
@@ -225,23 +226,31 @@ internal class ShellModalController(
     private fun buildCatalogOverlayFlow(modal: ActiveModalSheet): Flow<ModalDataPayload> {
         val revFlow = env.domainStreams.catalogRevisionStamp
         val readableTargetId = modal.catalogEntryContextEntryId ?: modal.catalogDetailEntryId
-        val targetEntryFlow: Flow<Map<String, InboxEntry>> =
+        val targetEntryFlow: Flow<Pair<Map<String, InboxEntry>, Set<String>>> =
             if (readableTargetId != null) {
                 env.domainStreams.modalTargetEntryStamp.conflate().map {
-                    env.repository.inbox
-                        .loadInboxEntry(readableTargetId)
-                        ?.let { mapOf(it.id to it) }
-                        .orEmpty()
+                    val entries =
+                        env.repository.inbox
+                            .loadInboxEntry(readableTargetId)
+                            ?.let { mapOf(it.id to it) }
+                            .orEmpty()
+                    val feedIds =
+                        if (env.domainStreams.dao.feedExists(readableTargetId)) {
+                            setOf(readableTargetId)
+                        } else {
+                            emptySet()
+                        }
+                    entries to feedIds
                 }
             } else {
-                flowOf(emptyMap())
+                flowOf(emptyMap<String, InboxEntry>() to emptySet())
             }
         return combine(
             env.domainStreams.catalogOverview,
             buildCatalogModalBundleFlow(modal, revFlow),
             combineCatalogFallbackFlow(),
             targetEntryFlow,
-        ) { catalog, bundle, fallback, targetEntries ->
+        ) { catalog, bundle, fallback, (targetEntries, subscribedFeedIds) ->
             ModalDataPayload(
                 loadedDetail = bundle.detail,
                 detailLogs = bundle.logs,
@@ -249,6 +258,7 @@ internal class ShellModalController(
                 contextMembership = bundle.membership,
                 catalog = catalog,
                 entryById = targetEntries,
+                subscribedFeedIds = subscribedFeedIds,
                 fallback = fallback,
             )
         }
@@ -355,6 +365,8 @@ internal class ShellModalController(
             activeTab = payload.activeTab,
             tags = payload.tags,
             feeds = payload.feeds,
+            subscribedFeedIds =
+                payload.subscribedFeedIds.ifEmpty { payload.feeds.mapTo(HashSet()) { it.id } },
             boards = payload.boards,
             boardItemsByBoardId = payload.boardItems,
             boardPaginationByBoardId = payload.boardPagination,

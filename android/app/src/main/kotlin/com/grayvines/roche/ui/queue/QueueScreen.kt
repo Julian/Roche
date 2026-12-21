@@ -51,6 +51,7 @@ import com.grayvines.roche.data.catalog.inferForCollection
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.FilterFunnelIcon
@@ -607,6 +608,7 @@ private fun LazyListScope.unifiedQueueBodyItems(
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
             colors = colors,
+            subscribedFeedIds = state.subscribedFeedIds,
         )
     }
     if (queues.size > 1) {
@@ -637,6 +639,7 @@ private fun LazyListScope.unifiedQueueBodyItems(
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
             colors = colors,
+            subscribedFeedIds = state.subscribedFeedIds,
         )
     }
 }
@@ -649,6 +652,7 @@ private fun LazyListScope.inProgressQueueItems(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     colors: com.grayvines.roche.ui.theme.RocheColors,
+    subscribedFeedIds: Set<String> = emptySet(),
 ) {
     item(key = "queue_in_progress_head") {
         InProgressSectionHeader(count = inProgress.size)
@@ -675,6 +679,7 @@ private fun LazyListScope.inProgressQueueItems(
                 onOpenExternalUrl = onOpenExternalUrl,
                 testTagPrefix = "queue_in_progress",
                 entryById = entryById,
+                subscribedFeedIds = subscribedFeedIds,
             )
         }
     }
@@ -698,6 +703,7 @@ private fun LazyListScope.activeWantQueueItems(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     colors: com.grayvines.roche.ui.theme.RocheColors,
+    subscribedFeedIds: Set<String> = emptySet(),
 ) {
     item(key = "want_head_${activeQueue.collectionId}") {
         WantQueueSectionHeader(
@@ -735,6 +741,7 @@ private fun LazyListScope.activeWantQueueItems(
         onAction = onAction,
         onOpenExternalUrl = onOpenExternalUrl,
         colors = colors,
+        subscribedFeedIds = subscribedFeedIds,
     )
 }
 
@@ -753,6 +760,7 @@ private fun LazyListScope.activeWantQueueBody(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     colors: com.grayvines.roche.ui.theme.RocheColors,
+    subscribedFeedIds: Set<String> = emptySet(),
 ) {
     when {
         totalLoadedCount == 0 ->
@@ -790,6 +798,7 @@ private fun LazyListScope.activeWantQueueBody(
                     onAction = onAction,
                     onOpenExternalUrl = onOpenExternalUrl,
                     colors = colors,
+                    subscribedFeedIds = subscribedFeedIds,
                 )
             }
     }
@@ -969,21 +978,18 @@ private fun WantQueueLazyRowItem(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     colors: com.grayvines.roche.ui.theme.RocheColors,
+    subscribedFeedIds: Set<String> = emptySet(),
 ) {
     val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     val onOpen =
-        resolveCatalogEntryOpenAction(
-            entryId = item.entry.id,
-            externalUrl = item.entry.url,
+        resolveWantQueueRowOpenAction(
+            item = item,
             readableIds = readableIds,
-            onOpenReader = { onAction(MainAction.OpenReader(it)) },
-            onOpenExternalUrl = onOpenExternalUrl,
-            entryKind = item.entry.kind,
-            onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
-            title = item.entry.title,
-            channel = item.entry.creators.firstOrNull(),
-            durationSeconds = parseDurationToSecondsLong(duration),
+            subscribedFeedIds = subscribedFeedIds,
+            duration = duration,
             readProgress = readProgress,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
             onOpenVideo = onOpenVideo,
         )
     val openFullContextSheet = {
@@ -1028,6 +1034,33 @@ private fun WantQueueLazyRowItem(
         )
     }
 }
+
+private fun resolveWantQueueRowOpenAction(
+    item: RankedCatalogEntry,
+    readableIds: Set<String>,
+    subscribedFeedIds: Set<String>,
+    duration: String?,
+    readProgress: Double,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
+): (() -> Unit)? =
+    resolveCatalogEntryOpenAction(
+        entryId = item.entry.id,
+        externalUrl = item.entry.url,
+        readableIds = readableIds,
+        onOpenReader = { onAction(MainAction.OpenReader(it)) },
+        onOpenExternalUrl = onOpenExternalUrl,
+        entryKind = item.entry.kind,
+        onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+        title = item.entry.title,
+        channel = item.entry.creators.firstOrNull(),
+        durationSeconds = parseDurationToSecondsLong(duration),
+        readProgress = readProgress,
+        onOpenVideo = onOpenVideo,
+        subscribedFeedIds = subscribedFeedIds,
+        onOpenFeed = { onAction(MainAction.FilterByFeed(it)) },
+    )
 
 @Composable
 private fun WantQueueSectionHeader(

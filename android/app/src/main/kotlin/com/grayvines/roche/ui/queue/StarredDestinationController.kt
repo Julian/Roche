@@ -99,6 +99,7 @@ internal class StarredDestinationController(
             starredCollection = starredCollection,
             catalog = CatalogSnapshot(starredEntryIds = starredIds),
             readableEntryIds = byId.keys,
+            subscribedFeedIds = data.subscribedFeedIds,
             inFlightOfflineEntryIds = inFlightOfflineEntryIds,
             isManualRefreshing = isManualRefreshing,
             settings = settings,

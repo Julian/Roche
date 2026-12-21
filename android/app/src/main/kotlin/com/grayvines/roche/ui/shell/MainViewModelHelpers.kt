@@ -2,11 +2,17 @@ package com.grayvines.roche.ui.shell
 
 import android.os.Bundle
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import androidx.savedstate.serialization.decodeFromSavedState
 import com.grayvines.roche.data.DomainStreams
 import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.RocheRepository
+import com.grayvines.roche.data.toSqlFormatMode
+import com.grayvines.roche.data.toSqlStatusMode
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.playback.cast.CastSessionManager
 import com.grayvines.roche.playback.smarttube.SmartTubeController
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
@@ -22,6 +28,7 @@ import com.grayvines.roche.ui.settings.AntennaPodImportCoordinator
 import com.grayvines.roche.ui.settings.SettingsFeatureModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -30,6 +37,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 internal fun restoreSavedNavigationState(
     savedStateHandle: SavedStateHandle
@@ -416,4 +425,109 @@ internal suspend fun cleanupRemovedEntriesForHost(host: MainViewModel, removedId
     host.updateActiveModal { modal ->
         modal.clearForRemovedEntries(removedIds, clearingActivePlayer)
     }
+}
+
+internal fun shouldCancelFeedScopeFilterFallback(action: MainAction.Ui): Boolean =
+    when (action) {
+        is MainAction.SelectTab,
+        is MainAction.OpenSettingsSubpage,
+        is MainAction.SelectFilter,
+        is MainAction.FilterByFeed,
+        is MainAction.FilterByTag,
+        MainAction.NavigateBackFromScope,
+        is MainAction.OpenCatalogCollection,
+        is MainAction.OpenWantQueue -> true
+        else -> false
+    }
+
+private fun shouldApplyFeedScopeAllFallback(host: MainViewModel, feedId: String): Boolean {
+    if (host.navController.current().selectedFeedId != feedId) return false
+    val state = host.transientState.value
+    return state.scopedFeedFilter == null &&
+        state.effectiveInboxFilter(feedId) == InboxFilter.UNREAD
+}
+
+internal fun launchFeedScopeFilterFallbackForHost(host: MainViewModel, feedId: String): Job? {
+    val current = host.transientState.value
+    if (
+        current.scopedFeedFilter != null ||
+            current.effectiveInboxFilter(feedId) != InboxFilter.UNREAD
+    ) {
+        return null
+    }
+    return host.viewModelScope.launch {
+        val hasUnread =
+            host.repository.domainStreams.dao
+                .getFeedScopedInboxIds(
+                    feedId = feedId,
+                    statusMode = InboxFilter.UNREAD.toSqlStatusMode(),
+                    formatMode = InboxFormatFilter.ALL.toSqlFormatMode(),
+                    limit = 1,
+                )
+                .isNotEmpty()
+        if (!hasUnread && shouldApplyFeedScopeAllFallback(host, feedId)) {
+            host.transientState.update { it.copy(scopedFeedFilter = InboxFilter.ALL) }
+        }
+    }
+}
+
+private val READABLE_DRAW_KINDS =
+    setOf(
+        EntryKind.ARTICLE,
+        EntryKind.PAPER,
+        EntryKind.VIDEO,
+        EntryKind.PODCAST_EPISODE,
+    )
+
+internal fun launchCollectionDrawForHost(
+    host: MainViewModel,
+    action: MainAction.LaunchCollectionDraw,
+) {
+    val draw = action.draw
+    val cachedReadable = draw.entryId.isNotBlank() && host.peekCachedEntry(draw.entryId) != null
+    when {
+        draw.kind == EntryKind.PODCAST && draw.entryId.isNotBlank() ->
+            host.viewModelScope.launch {
+                val isSubscribed = host.repository.domainStreams.dao.feedExists(draw.entryId)
+                dispatchCollectionDrawLaunch(
+                    host = host,
+                    action = action,
+                    readableIds = emptySet(),
+                    subscribedFeedIds = if (isSubscribed) setOf(draw.entryId) else emptySet(),
+                )
+            }
+        cachedReadable || draw.kind !in READABLE_DRAW_KINDS ->
+            dispatchCollectionDrawLaunch(
+                host = host,
+                action = action,
+                readableIds = if (cachedReadable) setOf(draw.entryId) else emptySet(),
+                subscribedFeedIds = emptySet(),
+            )
+        else ->
+            host.viewModelScope.launch {
+                val isReadable = host.repository.inbox.isLiveReaderEntry(draw.entryId)
+                dispatchCollectionDrawLaunch(
+                    host = host,
+                    action = action,
+                    readableIds = if (isReadable) setOf(draw.entryId) else emptySet(),
+                    subscribedFeedIds = emptySet(),
+                )
+            }
+    }
+}
+
+private fun dispatchCollectionDrawLaunch(
+    host: MainViewModel,
+    action: MainAction.LaunchCollectionDraw,
+    readableIds: Set<String>,
+    subscribedFeedIds: Set<String>,
+) {
+    host.drawLauncherFeature.launchCollectionDraw(
+        draw = action.draw,
+        readableEntryIds = readableIds,
+        onOpenReader = { entryId -> host.dispatch(MainAction.OpenReader(entryId)) },
+        onOpenList = { colId -> host.dispatch(MainAction.OpenCatalogCollection(colId)) },
+        subscribedFeedIds = subscribedFeedIds,
+        onOpenFeed = { feedId -> host.dispatch(MainAction.FilterByFeed(feedId)) },
+    )
 }

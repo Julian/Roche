@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import type { EntryDetailRichPayload, WebExternalLink } from '../../lib/api/types';
   import { formatAlbumTotalDuration, formatShortDate } from '../../lib/utils/dates';
+  import { podcastEpisodesHref } from '../../lib/utils/entryDetail';
   import {
     entryKindLabel,
     faviconInitial,
@@ -73,6 +74,7 @@
   }
 
   let entry = $derived(data.detail.entry);
+  let episodesHref = $derived(data.is_subscribed_feed ? podcastEpisodesHref(entry.id) : null);
   let doiVal = $derived(entry.identifiers.find((i) => i.scheme === 'doi')?.value);
   let arxivVal = $derived(entry.identifiers.find((i) => i.scheme === 'arxiv')?.value);
   let isbnVal = $derived(entry.identifiers.find((i) => i.scheme === 'isbn')?.value);
@@ -215,7 +217,11 @@
         />
       {/if}
       <span class="entry-title-text">
-        {#if entryHref}
+        {#if episodesHref}
+          <a class="entry-title-link" href={episodesHref}>
+            <MathTitle html={data.title_html} text={data.title_plain} />
+          </a>
+        {:else if entryHref}
           <a
             class="entry-title-link"
             href={entryHref}
@@ -294,6 +300,11 @@
       {/if}
 
       <div class="entry-actions">
+        {#if episodesHref}
+          <a class="btn btn-primary btn-small" href={episodesHref}>
+            {entry.kind === 'podcast' ? 'View episodes →' : 'View feed →'}
+          </a>
+        {/if}
         {#if data.has_reader_item}
           <a class="btn btn-primary btn-small" href={`/reader/${encodeURIComponent(entry.id)}`}>
             Open in Reader →

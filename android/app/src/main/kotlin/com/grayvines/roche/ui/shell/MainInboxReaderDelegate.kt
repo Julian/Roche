@@ -353,11 +353,13 @@ internal class MainInboxReaderDelegate(
         val nav = host.navController.current()
         val selectedTag = nav.selectedTag
         val selectedFeedId = nav.selectedFeedId
+        val effectiveFilter = local.effectiveInboxFilter(selectedFeedId)
+        val effectiveFormatFilter = local.effectiveInboxFormatFilter(selectedFeedId)
         val searchQuery = searchFeature.state.value.searchQuery
         val newIds =
             host.repository.inbox.findMatchingUnreadIds(
-                filter = local.activeFilter,
-                formatFilter = local.activeFormatFilter,
+                filter = effectiveFilter,
+                formatFilter = effectiveFormatFilter,
                 selectedFeedId = selectedFeedId,
                 selectedTag = selectedTag,
                 searchQuery = searchQuery,
@@ -372,8 +374,8 @@ internal class MainInboxReaderDelegate(
                     selectedFeedId == null &&
                         selectedTag == null &&
                         searchQuery.isBlank() &&
-                        local.activeFilter == InboxFilter.UNREAD &&
-                        local.activeFormatFilter == InboxFormatFilter.ALL,
+                        effectiveFilter == InboxFilter.UNREAD &&
+                        effectiveFormatFilter == InboxFormatFilter.ALL,
             )
         if (snapshots.isEmpty()) return
         val dismissedIds = snapshots.map { it.itemId }.toSet()

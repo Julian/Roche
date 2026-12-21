@@ -40,6 +40,9 @@ internal class DiaryDestinationController(
     val state: StateFlow<DiaryScreenUiState> =
         combine(
                 diaryWithReadableFlow,
+                env.domainStreams.subscribedFeedIds
+                    .onStart { emit(env.domainStreams.latestSubscribedFeedIds) }
+                    .distinctUntilChanged(),
                 env.redactedSettingsForUi,
                 env.inboxFeedsFeature.isManualRefreshing,
                 ::assembleState,
@@ -48,6 +51,7 @@ internal class DiaryDestinationController(
             .stateInDestination(env) {
                 assembleState(
                     diaryAndReadable = diaryFeature.diaryState.value to emptySet(),
+                    subscribedFeedIds = env.domainStreams.latestSubscribedFeedIds,
                     settings = env.currentRedactedSettings(),
                     isManualRefreshing = env.inboxFeedsFeature.isManualRefreshing.value,
                 )
@@ -55,6 +59,7 @@ internal class DiaryDestinationController(
 
     private fun assembleState(
         diaryAndReadable: Pair<DiaryUiState, Set<String>>,
+        subscribedFeedIds: Set<String>,
         settings: Settings,
         isManualRefreshing: Boolean,
     ): DiaryScreenUiState {
@@ -64,6 +69,7 @@ internal class DiaryDestinationController(
             diary = diary,
             catalog = CatalogSnapshot(),
             readableEntryIds = readableIds,
+            subscribedFeedIds = subscribedFeedIds,
             isManualRefreshing = isManualRefreshing,
             settings = settings,
         )

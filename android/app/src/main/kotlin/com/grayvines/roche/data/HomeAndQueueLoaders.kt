@@ -45,6 +45,7 @@ internal data class HomeDomainData(
     val inboxUnreadCount: Int = 0,
     val offlineEntryCount: Int = 0,
     val catalog: CatalogSnapshot = CatalogSnapshot(),
+    val subscribedFeedIds: Set<String> = emptySet(),
 )
 
 internal data class QueueDomainData(
@@ -53,6 +54,7 @@ internal data class QueueDomainData(
     val queueEntries: List<InboxEntry> = emptyList(),
     val inProgressReaderEntries: List<InboxEntry> = emptyList(),
     val catalog: CatalogSnapshot = CatalogSnapshot(),
+    val subscribedFeedIds: Set<String> = emptySet(),
 )
 
 internal data class SettingsDomainData(
@@ -119,6 +121,7 @@ internal suspend fun loadHomeDomainData(
         } else {
             emptySet()
         }
+    val subscribedFeedIds = dao.getAllSubscribedFeedIds().toHashSet()
     HomeDomainData(
         entries = hydratedEntries,
         inboxUnreadCount = unreadCount,
@@ -132,6 +135,7 @@ internal suspend fun loadHomeDomainData(
                 wantToReadEntryIds = wantPreviewIds.toHashSet(),
                 wantEntryIds = wantEntryIds,
             ),
+        subscribedFeedIds = subscribedFeedIds,
     )
 }
 
@@ -170,6 +174,7 @@ internal suspend fun loadQueueDomainData(
         byId[id]?.takeIf { !it.isArchived && !it.isFinished && it.isPlayableAudio }
     }
     val inProgressReaderEntries = inProgressIds.mapNotNull { byId[it] }
+    val subscribedFeedIds = dao.getAllSubscribedFeedIds().toHashSet()
     QueueDomainData(
         entryById = byId,
         audioQueueEntryIds = audioQueueIds,
@@ -182,6 +187,7 @@ internal suspend fun loadQueueDomainData(
                 wantToReadEntryIds = wantToReadIds,
                 wantEntryIds = wantEntryIds,
             ),
+        subscribedFeedIds = subscribedFeedIds,
     )
 }
 

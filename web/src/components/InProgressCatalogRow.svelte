@@ -5,6 +5,7 @@
   import { router } from '../lib/router.svelte';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { podcastEpisodesHref } from '../lib/utils/entryDetail';
   import { entryKindLabel, formatShortDate } from '../lib/utils/format';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
   import { extractYouTubeVideoId, isVideoItem, videoExternalHref } from '../lib/utils/video';
@@ -20,6 +21,7 @@
     titlePlain?: string;
     artistLinks?: Record<string, string>;
     isReader?: boolean;
+    isSubscribedFeed?: boolean;
     returnTo?: string;
     queueMode?: boolean;
     finishedRankTarget?: FinishedRowTarget | null;
@@ -36,6 +38,7 @@
     titlePlain,
     artistLinks = {},
     isReader = false,
+    isSubscribedFeed = false,
     returnTo = '/queue',
     queueMode = false,
     finishedRankTarget = null,
@@ -46,8 +49,9 @@
 
   let busy = $state(false);
 
+  let isPodcastFeed = $derived(isSubscribedFeed && entry.kind === 'podcast');
   let detailsHref = $derived(
-    isReader
+    isReader && !isPodcastFeed
       ? returnTo
         ? `/reader/${encodeURIComponent(entry.id)}?return_to=${encodeURIComponent(returnTo)}`
         : `/reader/${encodeURIComponent(entry.id)}`
@@ -68,7 +72,9 @@
         : null,
   );
   let opensExternally = $derived(Boolean(externalVideoHref));
-  let href = $derived(externalVideoHref ?? detailsHref);
+  let href = $derived(
+    isPodcastFeed ? podcastEpisodesHref(entry.id) : (externalVideoHref ?? detailsHref),
+  );
 
   function handleVideoPrimaryClick(e: MouseEvent): void {
     smartTube.handleYouTubeLinkClick(e, {
@@ -185,7 +191,7 @@
         <span class="byline-item">{entry.release_year}</span>
       {/if}
       <span class="byline-item">Started {formatShortDate(ts)}</span>
-      {#if opensExternally}
+      {#if opensExternally || isPodcastFeed}
         <a
           class="catalog-meta-link"
           href={detailsHref}

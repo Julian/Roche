@@ -1,15 +1,18 @@
 package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.ui.boards.BoardStoryContextTarget
 
 internal fun reduceUiAction(
     state: TransientUiState,
     action: MainAction.Ui,
     currentTab: AppTab = AppTab.HOME,
+    isFeedScoped: Boolean = false,
 ): TransientUiState =
     when (action) {
-        is MainAction.NavigationUi -> reduceNavigationUiAction(state, action, currentTab)
+        is MainAction.NavigationUi ->
+            reduceNavigationUiAction(state, action, currentTab, isFeedScoped)
         is MainAction.OverlayUi -> reduceOverlayUiAction(state, action)
         is MainAction.PlayerChromeUi -> reducePlayerChromeUiAction(state, action)
         is MainAction.CatalogUi -> reduceCatalogUiAction(state, action)
@@ -20,6 +23,7 @@ private fun reduceNavigationUiAction(
     state: TransientUiState,
     action: MainAction.NavigationUi,
     currentTab: AppTab,
+    isFeedScoped: Boolean,
 ): TransientUiState =
     when (action) {
         is MainAction.SelectTab ->
@@ -31,17 +35,44 @@ private fun reduceNavigationUiAction(
                         state.selectedCatalogCollectionId
                     },
                 activeModal = null,
+                scopedFeedFilter = null,
+                scopedFeedFormatFilter = null,
             )
-        is MainAction.OpenSettingsSubpage -> state.copy(activeModal = null)
+        is MainAction.OpenSettingsSubpage ->
+            state.copy(
+                activeModal = null,
+                scopedFeedFilter = null,
+                scopedFeedFormatFilter = null,
+            )
         MainAction.CloseSettingsSubpage,
         MainAction.ResetSettingsToHub,
         MainAction.LoadMoreInbox -> state
-        is MainAction.SelectFilter -> state.copy(activeFilter = action.filter)
+        is MainAction.SelectFilter ->
+            if (isFeedScoped) {
+                state.copy(scopedFeedFilter = action.filter)
+            } else {
+                state.copy(activeFilter = action.filter)
+            }
         is MainAction.SelectInboxFormatFilter ->
-            state.copy(activeFormatFilter = action.formatFilter)
+            if (isFeedScoped) {
+                state.copy(scopedFeedFormatFilter = action.formatFilter)
+            } else {
+                state.copy(activeFormatFilter = action.formatFilter)
+            }
+        is MainAction.FilterByFeed ->
+            state.copy(
+                activeModal = null,
+                scopedFeedFilter = null,
+                scopedFeedFormatFilter =
+                    if (action.feedId != null) InboxFormatFilter.ALL else null,
+            )
         is MainAction.FilterByTag,
-        is MainAction.FilterByFeed,
-        MainAction.NavigateBackFromScope -> state.copy(activeModal = null)
+        MainAction.NavigateBackFromScope ->
+            state.copy(
+                activeModal = null,
+                scopedFeedFilter = null,
+                scopedFeedFormatFilter = null,
+            )
     }
 
 private fun reduceOverlayUiAction(
@@ -121,11 +152,15 @@ private fun reduceCatalogUiAction(
             state.copy(
                 selectedCatalogCollectionId = action.collectionId,
                 activeModal = null,
+                scopedFeedFilter = null,
+                scopedFeedFormatFilter = null,
             )
         is MainAction.OpenWantQueue ->
             state.copy(
                 selectedWantCollectionId = action.collectionId ?: state.selectedWantCollectionId,
                 activeModal = null,
+                scopedFeedFilter = null,
+                scopedFeedFormatFilter = null,
             )
         is MainAction.SelectCatalogCollection ->
             state.copy(selectedCatalogCollectionId = action.collectionId)

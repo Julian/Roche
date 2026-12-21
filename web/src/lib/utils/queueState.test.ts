@@ -132,6 +132,7 @@ function makePayload(
     total_items: total,
     artist_links: {},
     reader_item_ids: [],
+    subscribed_feed_ids: [],
     title_html: {},
     title_plain: {},
     favicon_candidates: {},

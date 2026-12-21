@@ -98,6 +98,7 @@
     return String(data.full_total);
   });
   let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
+  let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
 
   let displayedRows = $derived.by(() => {
     if (!data) return [];
@@ -435,6 +436,7 @@
           {rankedMode}
           artistLinks={data.artist_links}
           readerItemIds={readerIds}
+          {subscribedFeedIds}
           titleHtml={data.title_html}
           titlePlain={data.title_plain}
           showRemove={isEditableManual}
@@ -458,6 +460,7 @@
           externalLinks={data.generator_external_links}
           tags={data.generator_tags}
           artistLinks={data.artist_links}
+          {subscribedFeedIds}
           titleHtml={data.title_html}
           titlePlain={data.title_plain}
           onUpdated={loadDetail}

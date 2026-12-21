@@ -7,6 +7,7 @@
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
   import {
     ALL_SEARCHABLE_KINDS,
     entryKindLabel,
@@ -41,6 +42,7 @@
   let qParam = $derived(router.route.query.get('q') ?? '');
   let kindParam = $derived(router.route.query.get('kind') ?? '');
   let dynamicIds = $derived(new Set(data?.dynamic_collection_ids ?? []));
+  let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
 
   let manualLists = $derived.by(() => {
     if (!data) return [];
@@ -264,7 +266,7 @@
           <ul class="catalog-search-list">
             {#each data.search_entries as entry (entry.id)}
               <li>
-                <a class="entry-link" href={`/entries/${encodeURIComponent(entry.id)}`}>
+                <a class="entry-link" href={resolveCatalogEntryHref(entry, { subscribedFeedIds })}>
                   <MathTitle
                     html={data.title_html[entry.id]}
                     text={data.title_plain[entry.id] ?? entry.title}

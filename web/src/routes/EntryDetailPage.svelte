@@ -15,6 +15,7 @@
   import { modals } from '../lib/stores/modals.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
+    buildEntryActionExternalLinks,
     buildEntryReturnHref,
     buildUnifiedDiscography,
     formatDiscogSummaryCount,
@@ -96,7 +97,10 @@
     albumTracks.reduce((sum, t) => sum + (t.duration_ms ?? 0), 0),
   );
   let actionExternalLinks = $derived(
-    (data?.external_links ?? []).filter((l) => !['Web', 'DOI', 'arXiv'].includes(l.label)),
+    buildEntryActionExternalLinks(data?.external_links ?? [], {
+      isSubscribedFeed: Boolean(data?.is_subscribed_feed),
+      entryHref,
+    }),
   );
 
   let artistMusicChildren = $derived.by(() => {

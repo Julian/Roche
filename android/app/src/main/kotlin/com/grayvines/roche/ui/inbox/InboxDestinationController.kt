@@ -15,6 +15,8 @@ import com.grayvines.roche.ui.shell.InboxUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.applyOptimisticFavorites
+import com.grayvines.roche.ui.shell.resolveEffectiveInboxFilter
+import com.grayvines.roche.ui.shell.resolveEffectiveInboxFormatFilter
 import com.grayvines.roche.ui.shell.scopeOriginTab
 import com.grayvines.roche.ui.shell.selectedFeedId
 import com.grayvines.roche.ui.shell.selectedTag
@@ -62,6 +64,23 @@ private data class InboxWindowSnapshot(
 )
 
 private const val MAX_RETAINED_SCOPES = 4
+
+private data class InboxFilterSelection(
+    val activeFilter: InboxFilter,
+    val activeFormatFilter: InboxFormatFilter,
+    val scopedFeedFilter: InboxFilter?,
+    val scopedFeedFormatFilter: InboxFormatFilter?,
+) {
+    fun effectiveFilter(selectedFeedId: String?): InboxFilter =
+        resolveEffectiveInboxFilter(activeFilter, scopedFeedFilter, selectedFeedId)
+
+    fun effectiveFormatFilter(selectedFeedId: String?): InboxFormatFilter =
+        resolveEffectiveInboxFormatFilter(
+            activeFormatFilter,
+            scopedFeedFormatFilter,
+            selectedFeedId,
+        )
+}
 
 private data class InboxFilterKey(
     val filter: InboxFilter,
@@ -168,16 +187,25 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
     private val queryFlow =
         combine(
                 env.transientState
-                    .map { it.activeFilter to it.activeFormatFilter }
+                    .map {
+                        InboxFilterSelection(
+                            activeFilter = it.activeFilter,
+                            activeFormatFilter = it.activeFormatFilter,
+                            scopedFeedFilter = it.scopedFeedFilter,
+                            scopedFeedFormatFilter = it.scopedFeedFormatFilter,
+                        )
+                    }
                     .distinctUntilChanged(),
                 env.navBackStack.map { it.selectedFeedId to it.selectedTag }.distinctUntilChanged(),
                 pagination,
-            ) { (filter, format), (feedId, tag), pag ->
-                val key = InboxPaginationKey(filter, format, feedId, tag)
+            ) { filters, (feedId, tag), pag ->
+                val effectiveFilter = filters.effectiveFilter(feedId)
+                val effectiveFormat = filters.effectiveFormatFilter(feedId)
+                val key = InboxPaginationKey(effectiveFilter, effectiveFormat, feedId, tag)
                 val effectiveLimit = if (pag.key == key) pag.limit else DEFAULT_INBOX_PAGE_SIZE
                 InboxWindowQuery(
-                    filter = filter,
-                    formatFilter = format,
+                    filter = effectiveFilter,
+                    formatFilter = effectiveFormat,
                     selectedFeedId = feedId,
                     selectedTag = tag,
                     limit = effectiveLimit,
@@ -277,10 +305,11 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
     private fun currentPaginationKey(): InboxPaginationKey {
         val local = env.transientState.value
         val nav = env.navBackStack.value
+        val feedId = nav.selectedFeedId
         return InboxPaginationKey(
-            filter = local.activeFilter,
-            formatFilter = local.activeFormatFilter,
-            selectedFeedId = nav.selectedFeedId,
+            filter = local.effectiveInboxFilter(feedId),
+            formatFilter = local.effectiveInboxFormatFilter(feedId),
+            selectedFeedId = feedId,
             selectedTag = nav.selectedTag,
         )
     }

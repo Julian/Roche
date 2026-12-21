@@ -44,6 +44,7 @@ internal data class StarredDomainData(
     val allStarredEntryIds: Set<String> = emptySet(),
     val entryById: Map<String, InboxEntry> = emptyMap(),
     val audioQueueEntryIds: List<String> = emptyList(),
+    val subscribedFeedIds: Set<String> = emptySet(),
 )
 
 internal data class OfflineDomainData(
@@ -65,6 +66,7 @@ internal data class SearchDomainData(
     val tags: List<TagItem> = emptyList(),
     val audioQueueEntryIds: List<String> = emptyList(),
     val catalog: CatalogSnapshot = CatalogSnapshot(),
+    val subscribedFeedIds: Set<String> = emptySet(),
     val totalLiveEntryCount: Int = 0,
 )
 
@@ -119,6 +121,10 @@ internal constructor(
 
     @Volatile
     internal var latestFeeds: FeedsDomainData? = null
+        private set
+
+    @Volatile
+    internal var latestSubscribedFeedIds: Set<String> = emptySet()
         private set
 
     @Volatile
@@ -224,6 +230,16 @@ internal constructor(
                 feedsLoadCount.incrementAndGet()
                 dao.executeInReadTransaction { loadFeedsAndTagsDomainData(dao) }
                     .also { latestFeeds = it }
+            }
+            .flowOn(Dispatchers.Default)
+
+    internal val subscribedFeedIds: Flow<Set<String>> =
+        throttledStampFlow
+            .map { it.feedsStamp to it.entriesStamp }
+            .distinctUntilChanged()
+            .conflate()
+            .map {
+                dao.getAllSubscribedFeedIds().toHashSet().also { latestSubscribedFeedIds = it }
             }
             .flowOn(Dispatchers.Default)
 

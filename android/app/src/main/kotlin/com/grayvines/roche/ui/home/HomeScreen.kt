@@ -165,6 +165,7 @@ internal fun HomeScrollableGrid(
                 onAction = onAction,
                 onOpenExternalUrl = onOpenExternalUrl,
                 entryById = state.entryById,
+                subscribedFeedIds = state.subscribedFeedIds,
             )
         }
         HomeInboxWidget(
@@ -220,6 +221,7 @@ private fun HomeBottomWidgetsSection(
                 generator = gen,
                 resolvingMusicEntryId = state.resolvingMusicEntryId,
                 isCompactColumn = bottomLayout.isCompactColumn,
+                subscribedFeedIds = state.subscribedFeedIds,
                 onAction = onAction,
                 onOpenExternalUrl = onOpenExternalUrl,
                 onOpenCollectionDraw = onOpenCollectionDraw,
@@ -256,6 +258,7 @@ internal fun HomeContinueWidget(
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
     entryById: Map<String, InboxEntry> = emptyMap(),
+    subscribedFeedIds: Set<String> = emptySet(),
 ) {
     val colors = LocalRocheColors.current
     Column(
@@ -283,6 +286,7 @@ internal fun HomeContinueWidget(
                     onOpenExternalUrl = onOpenExternalUrl,
                     testTagPrefix = "home_continue_item",
                     entryById = entryById,
+                    subscribedFeedIds = subscribedFeedIds,
                 )
             }
         }
@@ -826,6 +830,8 @@ private fun resolveHomeWantItemClick(
         readProgress = inboxMatch?.readProgress ?: 0.0,
         durationSeconds = parseDurationToSecondsLong(inboxMatch?.duration),
         onOpenVideo = onOpenVideo,
+        subscribedFeedIds = state.subscribedFeedIds,
+        onOpenFeed = { onAction(MainAction.FilterByFeed(it)) },
     ) ?: { onAction(MainAction.OpenWantQueue()) }
 }
 
