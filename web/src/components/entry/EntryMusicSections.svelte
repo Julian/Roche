@@ -12,6 +12,7 @@
     buildEntryReturnHref,
     computeDiscogTypeCounts,
     formatReleaseMeta,
+    resolveEntryChildHref,
     trackSpotifyUrl,
     type UnifiedDiscogItem,
   } from '../../lib/utils/entryDetail';
@@ -66,6 +67,7 @@
   }
 
   let entry = $derived(data.detail.entry);
+  let childReaderIds = $derived(new Set(data.child_reader_item_ids ?? []));
   let hasMultiDisc = $derived(new Set(albumTracks.map((t) => t.disc)).size > 1);
   let discogTypeCounts = $derived(computeDiscogTypeCounts(unifiedDiscography));
   let visibleDiscography = $derived(
@@ -119,11 +121,12 @@
   releaseType: string,
   tier: TierLetter | undefined,
   includeDataAttr = false,
+  customHref?: string,
 )}
   <li class="disco-card">
     <a
       class="disco-link"
-      href={buildEntryReturnHref(child.id, returnPathname)}
+      href={customHref ?? buildEntryReturnHref(child.id, returnPathname)}
       data-disco-entry-id={includeDataAttr ? child.id : undefined}
     >
       {@render discoArt(child.thumbnail_url, data.child_title_plain[child.id] ?? child.title)}
@@ -305,7 +308,16 @@
     </div>
     <ul class="discography-grid">
       {#each data.detail.children.slice(0, 100) as child (child.id)}
-        {@render libraryDiscoCard(child, child.kind, data.child_tiers[child.id])}
+        {@render libraryDiscoCard(
+          child,
+          child.kind,
+          data.child_tiers[child.id],
+          false,
+          resolveEntryChildHref(child, {
+            childReaderItemIds: childReaderIds,
+            returnPathname,
+          }),
+        )}
       {/each}
     </ul>
     {#if data.detail.children.length > 100}

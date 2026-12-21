@@ -132,6 +132,7 @@ internal class QueueDestinationController(
             selectedWantCollectionId = selectedWantCollectionId,
             activeWantQueue = activeWantQueue,
             readableEntryIds = readableIds,
+            subscribedFeedIds = data.subscribedFeedIds,
             isManualRefreshing = isManualRefreshing,
             settings = settings,
         )

@@ -74,6 +74,7 @@ internal fun InProgressRowDispatcher(
     onOpenExternalUrl: (String) -> Unit,
     testTagPrefix: String,
     entryById: Map<String, InboxEntry> = emptyMap(),
+    subscribedFeedIds: Set<String> = emptySet(),
 ) {
     when (item) {
         is InProgressItem.ReaderItem ->
@@ -92,6 +93,7 @@ internal fun InProgressRowDispatcher(
                 onAction = onAction,
                 onOpenExternalUrl = onOpenExternalUrl,
                 testTagPrefix = testTagPrefix,
+                subscribedFeedIds = subscribedFeedIds,
             )
     }
 }
@@ -142,6 +144,7 @@ private fun InProgressStartedRowForItem(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     testTagPrefix: String,
+    subscribedFeedIds: Set<String> = emptySet(),
 ) {
     val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     val onOpen =
@@ -158,6 +161,8 @@ private fun InProgressStartedRowForItem(
             durationSeconds = parseDurationToSecondsLong(matchedEntry?.duration),
             readProgress = matchedEntry?.readProgress ?: 0.0,
             onOpenVideo = onOpenVideo,
+            subscribedFeedIds = subscribedFeedIds,
+            onOpenFeed = { onAction(MainAction.FilterByFeed(it)) },
         ) ?: { onAction(MainAction.OpenCatalogDetailSheet(item.entryId)) }
     val openContextSheet = {
         onAction(

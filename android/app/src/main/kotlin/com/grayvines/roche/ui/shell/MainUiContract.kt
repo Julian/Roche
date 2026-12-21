@@ -789,6 +789,8 @@ sealed interface MainAction {
 internal data class TransientUiState(
     val activeFilter: InboxFilter = InboxFilter.UNREAD,
     val activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
+    val scopedFeedFilter: InboxFilter? = null,
+    val scopedFeedFormatFilter: InboxFormatFilter? = null,
     val optimisticFavorites: Map<String, Boolean> = emptyMap(),
     val refreshingFeedIds: Set<String> = emptySet(),
     val backfillingFeedId: String? = null,
@@ -814,7 +816,40 @@ internal data class TransientUiState(
 
     val catalogEntryContextEntryId: String?
         get() = activeModal.catalogEntryContextEntryId
+
+    fun effectiveInboxFilter(selectedFeedId: String?): InboxFilter =
+        resolveEffectiveInboxFilter(activeFilter, scopedFeedFilter, selectedFeedId)
+
+    fun effectiveInboxFormatFilter(selectedFeedId: String?): InboxFormatFilter =
+        resolveEffectiveInboxFormatFilter(
+            activeFormatFilter,
+            scopedFeedFormatFilter,
+            selectedFeedId,
+        )
 }
+
+internal fun resolveEffectiveInboxFilter(
+    activeFilter: InboxFilter,
+    scopedFeedFilter: InboxFilter?,
+    selectedFeedId: String?,
+): InboxFilter =
+    when {
+        selectedFeedId == null -> activeFilter
+        scopedFeedFilter != null -> scopedFeedFilter
+        activeFilter == InboxFilter.ALL -> InboxFilter.ALL
+        else -> InboxFilter.UNREAD
+    }
+
+internal fun resolveEffectiveInboxFormatFilter(
+    activeFormatFilter: InboxFormatFilter,
+    scopedFeedFormatFilter: InboxFormatFilter?,
+    selectedFeedId: String?,
+): InboxFormatFilter =
+    if (selectedFeedId != null) {
+        scopedFeedFormatFilter ?: InboxFormatFilter.ALL
+    } else {
+        activeFormatFilter
+    }
 
 internal fun applyOptimisticFavorites(
     entries: List<InboxEntry>,

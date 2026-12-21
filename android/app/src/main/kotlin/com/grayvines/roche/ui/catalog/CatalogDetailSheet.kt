@@ -143,6 +143,7 @@ private fun rememberCatalogDetailModel(entryId: String, state: ModalUiState): Ca
         state.starredCollection.entries,
         state.searchCatalogMatches,
         state.browseCatalogMatches,
+        state.subscribedFeedIds,
     ) {
         buildCatalogDetailModel(entryId, state)
     }
@@ -320,15 +321,13 @@ internal fun CatalogDetailActionStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (playMusicAction != null) {
-            FilterChipPill(
-                label = "▶ Play",
-                selected = false,
-                onClick = { onAction(playMusicAction) },
-                role = Role.Button,
-                modifier = Modifier.testTag("catalog_detail_play_music_btn"),
-            )
-        }
+        DetailPrimaryActionChips(
+            entryId = entry.id,
+            entryKind = entry.kind,
+            isSubscribedFeed = model.isSubscribedFeed,
+            playMusicAction = playMusicAction,
+            onAction = onAction,
+        )
         FilterChipPill(
             label = if (model.isStarred) "★ Starred" else "☆ Star",
             selected = model.isStarred,
@@ -357,6 +356,34 @@ internal fun CatalogDetailActionStrip(
             refreshState = refreshState,
             accentColor = colors.accentBlue,
             onAction = onAction,
+        )
+    }
+}
+
+@Composable
+private fun DetailPrimaryActionChips(
+    entryId: String,
+    entryKind: EntryKind,
+    isSubscribedFeed: Boolean,
+    playMusicAction: MainAction?,
+    onAction: (MainAction) -> Unit,
+) {
+    if (isSubscribedFeed) {
+        FilterChipPill(
+            label = if (entryKind == EntryKind.PODCAST) "Open Episodes" else "Open Feed",
+            selected = true,
+            onClick = { onAction(MainAction.FilterByFeed(entryId)) },
+            role = Role.Button,
+            modifier = Modifier.testTag("catalog_detail_open_episodes_btn"),
+        )
+    }
+    if (playMusicAction != null) {
+        FilterChipPill(
+            label = "▶ Play",
+            selected = false,
+            onClick = { onAction(playMusicAction) },
+            role = Role.Button,
+            modifier = Modifier.testTag("catalog_detail_play_music_btn"),
         )
     }
 }

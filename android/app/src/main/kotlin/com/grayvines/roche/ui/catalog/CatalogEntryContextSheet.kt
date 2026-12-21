@@ -64,6 +64,7 @@ internal data class CatalogEntryContextState(
     val rank: Int?,
     val tier: Char?,
     val isReadable: Boolean,
+    val isSubscribedFeed: Boolean = false,
     val isStarred: Boolean,
     val isInWantQueue: Boolean,
     val isEnriching: Boolean,
@@ -127,6 +128,7 @@ private fun rememberEntryContextState(
         state.catalog,
         state.entryById,
         state.readableEntryIds,
+        state.subscribedFeedIds,
         state.enrichingCatalogEntryIds,
         state.hasBearerToken,
         state.catalogEntryContextMembership,
@@ -178,6 +180,7 @@ internal fun buildEntryContextState(
         rank = liveRank,
         tier = liveTier,
         isReadable = entry.id in state.readableEntryIds,
+        isSubscribedFeed = entry.id in state.subscribedFeedIds,
         isStarred = readableEntry?.isFavorite ?: (entry.id in state.catalog.starredEntryIds),
         isInWantQueue = entry.id in state.catalog.wantEntryIds,
         isEnriching = entry.id in state.enrichingCatalogEntryIds,
@@ -362,24 +365,13 @@ private fun buildPrimaryContextActions(
 ): List<RocheSheetActionSpec> = buildList {
     val entry = presentation.entry
     val playMusicAction = resolveEntryMusicLaunchAction(entry)
-    if (playMusicAction != null) {
-        add(
-            RocheSheetActionSpec(
-                label = "▶ Play in Music App",
-                textColor = accentBlue,
-                onClick = {
-                    onAction(MainAction.CloseCatalogEntryContextSheet)
-                    onAction(playMusicAction)
-                },
-                modifier = Modifier.testTag("catalog_ctx_play_music_btn"),
-            )
-        )
-    }
+    val hasPrimaryBeforeReader = presentation.isSubscribedFeed || playMusicAction != null
+    addPrimaryLaunchActions(presentation, playMusicAction, accentBlue, onAction)
     if (presentation.isReadable) {
         add(
             RocheSheetActionSpec(
                 label = "Open in Reader",
-                textColor = if (playMusicAction == null) accentBlue else null,
+                textColor = if (hasPrimaryBeforeReader) null else accentBlue,
                 onClick = { onAction(MainAction.OpenReader(entry.id)) },
                 modifier = Modifier.testTag("catalog_ctx_open_reader_btn"),
             )
@@ -389,11 +381,50 @@ private fun buildPrimaryContextActions(
         RocheSheetActionSpec(
             label = "View Details",
             textColor =
-                if (presentation.isReadable || playMusicAction != null) null else accentBlue,
+                if (presentation.isReadable || hasPrimaryBeforeReader) null else accentBlue,
             onClick = { onAction(MainAction.OpenCatalogDetailSheet(entry.id)) },
             modifier = Modifier.testTag("catalog_ctx_view_details_btn"),
         )
     )
+    addPrimaryRankAction(presentation, onAction)
+}
+
+private fun MutableList<RocheSheetActionSpec>.addPrimaryLaunchActions(
+    presentation: CatalogEntryContextState,
+    playMusicAction: MainAction?,
+    accentBlue: Color,
+    onAction: (MainAction) -> Unit,
+) {
+    val entry = presentation.entry
+    if (presentation.isSubscribedFeed) {
+        add(
+            RocheSheetActionSpec(
+                label = if (entry.kind == EntryKind.PODCAST) "Open Episodes" else "Open Feed",
+                textColor = accentBlue,
+                onClick = { onAction(MainAction.FilterByFeed(entry.id)) },
+                modifier = Modifier.testTag("catalog_ctx_open_episodes_btn"),
+            )
+        )
+    }
+    if (playMusicAction != null) {
+        add(
+            RocheSheetActionSpec(
+                label = "▶ Play in Music App",
+                textColor = if (presentation.isSubscribedFeed) null else accentBlue,
+                onClick = {
+                    onAction(MainAction.CloseCatalogEntryContextSheet)
+                    onAction(playMusicAction)
+                },
+                modifier = Modifier.testTag("catalog_ctx_play_music_btn"),
+            )
+        )
+    }
+}
+
+private fun MutableList<RocheSheetActionSpec>.addPrimaryRankAction(
+    presentation: CatalogEntryContextState,
+    onAction: (MainAction) -> Unit,
+) {
     val sourceId = presentation.sourceCollectionId
     if (presentation.canRankInSourceList && sourceId != null) {
         val listLabel = presentation.sourceCollectionTitle?.takeIf { it.isNotBlank() } ?: "List"
@@ -402,7 +433,7 @@ private fun buildPrimaryContextActions(
                 label = "Rank in $listLabel",
                 onClick = {
                     onAction(MainAction.CloseCatalogEntryContextSheet)
-                    onAction(MainAction.StartRankingSession(sourceId, entry.id))
+                    onAction(MainAction.StartRankingSession(sourceId, presentation.entry.id))
                 },
                 modifier = Modifier.testTag("catalog_ctx_rank_btn"),
             )

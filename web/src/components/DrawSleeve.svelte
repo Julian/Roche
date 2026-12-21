@@ -4,6 +4,7 @@
   import type { CollectionGeneratorState, WebExternalLink } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
   import { entryKindLabel } from '../lib/utils/format';
   import CreatorLinks from './CreatorLinks.svelte';
   import Icons from './Icons.svelte';
@@ -14,6 +15,7 @@
     externalLinks?: WebExternalLink[];
     tags?: string[];
     artistLinks?: Record<string, string>;
+    subscribedFeedIds?: ReadonlySet<string>;
     titleHtml?: Record<string, string>;
     titlePlain?: Record<string, string>;
     onUpdated?: () => void | Promise<void>;
@@ -24,6 +26,7 @@
     externalLinks = [],
     tags = [],
     artistLinks = {},
+    subscribedFeedIds = new Set(),
     titleHtml = {},
     titlePlain = {},
     onUpdated,
@@ -37,6 +40,9 @@
   let listSlug = $derived(generator.collection_slug ?? generator.collection_id);
   let collectionTitle = $derived(generator.collection_title);
   let drawn = $derived(generator.current_entry);
+  let drawnHref = $derived(
+    drawn ? resolveCatalogEntryHref(drawn, { subscribedFeedIds }) : '',
+  );
   let drawnPlainTitle = $derived(drawn ? (titlePlain[drawn.id] ?? drawn.title) : '');
   let completedCount = $derived(generator.consumed_count + generator.abandoned_count);
   let progressPct = $derived(
@@ -116,7 +122,7 @@
 
       <div class="sleeve-body">
         <a
-          href={`/entries/${encodeURIComponent(drawn.id)}`}
+          href={drawnHref}
           class="sleeve-art-link"
           aria-label={drawnPlainTitle}
         >
@@ -137,7 +143,7 @@
 
         <div class="sleeve-info">
           <h3 class="album-title">
-            <a href={`/entries/${encodeURIComponent(drawn.id)}`}>
+            <a href={drawnHref}>
               <MathTitle html={titleHtml[drawn.id]} text={drawnPlainTitle} />
             </a>
           </h3>

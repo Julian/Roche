@@ -120,6 +120,7 @@ internal class SearchDestinationController(
             allEntries = recentEntries,
             entryById = entryById,
             readableEntryIds = entryById.keys,
+            subscribedFeedIds = domain?.subscribedFeedIds.orEmpty(),
             tags = domain?.tags.orEmpty(),
             audioQueueEntryIds = domain?.audioQueueEntryIds.orEmpty(),
             inFlightOfflineEntryIds = inFlightOfflineEntryIds,

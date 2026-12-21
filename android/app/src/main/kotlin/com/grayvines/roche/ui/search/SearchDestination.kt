@@ -28,6 +28,7 @@ data class SearchUiState(
     val allEntries: List<InboxEntry> = emptyList(),
     val entryById: Map<String, InboxEntry> = allEntries.associateBy { it.id },
     val readableEntryIds: Set<String> = entryById.keys,
+    val subscribedFeedIds: Set<String> = emptySet(),
     val tags: List<TagItem> = emptyList(),
     val audioQueueEntryIds: List<String> = emptyList(),
     val inFlightOfflineEntryIds: Set<String> = emptySet(),

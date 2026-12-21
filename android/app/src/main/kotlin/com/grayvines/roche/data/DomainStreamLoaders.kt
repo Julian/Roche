@@ -20,6 +20,7 @@ internal suspend fun loadStarredDomainDataFromDao(
     val starredIds = dao.getStarredLiveEntryIds()
     val allStarredIds = dao.getActiveCollectionEntryIds(STARRED_COLLECTION_ID).toHashSet()
     val audioQueueIds = dao.getAudioQueueEntryIds()
+    val subscribedFeedIds = dao.getAllSubscribedFeedIds().toHashSet()
     val idsToHydrate = (starredIds + audioQueueIds).distinct()
     val hydrated =
         hydratePreviewEntriesByIds(
@@ -34,6 +35,7 @@ internal suspend fun loadStarredDomainDataFromDao(
         allStarredEntryIds = allStarredIds,
         entryById = byId,
         audioQueueEntryIds = audioQueueIds,
+        subscribedFeedIds = subscribedFeedIds,
     )
 }
 
@@ -123,6 +125,7 @@ internal suspend fun loadSearchDomainDataFromDao(
             )
         val byId = hydrated.associateBy { it.id }
         val feedsAndTags = loadFeedsAndTagsDomainData(dao)
+        val subscribedFeedIds = feedsAndTags.feeds.mapTo(HashSet()) { it.id }
         val totalLive = dao.countItems()
         SearchDomainData(
             recentEntries = recentIds.mapNotNull { byId[it] },
@@ -130,6 +133,7 @@ internal suspend fun loadSearchDomainDataFromDao(
             tags = feedsAndTags.tags,
             audioQueueEntryIds = audioQueueIds,
             catalog = catalogSnap.copy(recentDiaryEntries = recentDiary),
+            subscribedFeedIds = subscribedFeedIds,
             totalLiveEntryCount = totalLive,
         )
     }

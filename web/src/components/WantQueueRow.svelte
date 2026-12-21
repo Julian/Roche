@@ -2,6 +2,7 @@
   import type { RankedEntryRow } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { router } from '../lib/router.svelte';
+  import { podcastEpisodesHref } from '../lib/utils/entryDetail';
   import {
     entryKindLabel,
     extractDisplayHost,
@@ -26,6 +27,7 @@
     faviconCandidates?: readonly string[];
     artistLinks: Record<string, string>;
     isReader: boolean;
+    isSubscribedFeed?: boolean;
     returnTo: string;
     durationSeconds: number | null;
     inProgressFraction: number;
@@ -46,6 +48,7 @@
     faviconCandidates = [],
     artistLinks,
     isReader,
+    isSubscribedFeed = false,
     returnTo,
     durationSeconds,
     inProgressFraction,
@@ -58,8 +61,9 @@
 
   let plainTitle = $derived(titlePlain ?? row.entry.title);
   let encodedReturn = $derived(encodeURIComponent(returnTo));
+  let isPodcastFeed = $derived(isSubscribedFeed && row.entry.kind === 'podcast');
   let detailsHref = $derived(
-    isReader
+    isReader && !isPodcastFeed
       ? `/reader/${encodeURIComponent(row.entry.id)}?return_to=${encodedReturn}`
       : `/entries/${encodeURIComponent(row.entry.id)}?return_to=${encodedReturn}`,
   );
@@ -67,7 +71,9 @@
   let ytVideoId = $derived(extractYouTubeVideoId(row.entry.url));
   let canCastTv = $derived(Boolean(smartTube.activeDevice && ytVideoId));
   let opensExternally = $derived(Boolean(extVideoHref));
-  let titleHref = $derived(extVideoHref ?? detailsHref);
+  let titleHref = $derived(
+    isPodcastFeed ? podcastEpisodesHref(row.entry.id) : (extVideoHref ?? detailsHref),
+  );
   let effectiveDurationSeconds = $derived(
     durationSeconds ??
       (typeof row.entry.metadata?.duration === 'number'
@@ -179,7 +185,7 @@
         {:else if inProgressBadge}
           <span class="badge badge-started">{inProgressBadge}</span>
         {/if}
-        {#if opensExternally}
+        {#if opensExternally || isPodcastFeed}
           <a
             class="queue-meta-link"
             href={detailsHref}

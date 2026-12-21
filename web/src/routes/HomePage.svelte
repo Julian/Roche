@@ -158,6 +158,7 @@
   );
 
   let readerIds = $derived(new Set(homeData?.reader_item_ids ?? []));
+  let subscribedFeedIds = $derived(new Set(homeData?.subscribed_feed_ids ?? []));
   let inProgressRows = $derived(homeData?.in_progress ?? []);
   let showInProgress = $derived(isDefaultView && inProgressRows.length > 0);
   let hasInProgressVideo = $derived(
@@ -1018,6 +1019,7 @@
               titlePlain={homeData.title_plain[row.entry.id]}
               artistLinks={homeData.artist_links}
               isReader={readerIds.has(row.entry.id)}
+              isSubscribedFeed={subscribedFeedIds.has(row.entry.id)}
               returnTo={router.fullPath}
               onResolved={loadHomeWidgets}
             />

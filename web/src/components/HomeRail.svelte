@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { HomePayload } from '../lib/api/types';
+  import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
   import {
     consumptionStatusLabel,
     formatMonthDay,
@@ -33,6 +34,7 @@
   }: Props = $props();
 
   let readerIds = $derived(new Set(data.reader_item_ids ?? []));
+  let subscribedFeedIds = $derived(new Set(data.subscribed_feed_ids ?? []));
 </script>
 
 <div id="home-rail" class="home-rail">
@@ -42,6 +44,7 @@
       externalLinks={gen.current_entry ? (data.generator_external_links[gen.current_entry.id] ?? []) : []}
       tags={gen.current_entry ? (data.generator_tags[gen.current_entry.id] ?? []) : []}
       artistLinks={data.artist_links}
+      {subscribedFeedIds}
       titleHtml={data.title_html}
       titlePlain={data.title_plain}
       onUpdated={onWidgetsChanged}
@@ -131,7 +134,10 @@
                   <MathTitle html={data.title_html[log.entry.id]} text={plainTitle} /><span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
                 </a>
               {:else}
-                <a class="home-diary-title" href={`/entries/${encodeURIComponent(log.entry.id)}`}>
+                <a
+                  class="home-diary-title"
+                  href={resolveCatalogEntryHref(log.entry, { subscribedFeedIds })}
+                >
                   <MathTitle html={data.title_html[log.entry.id]} text={plainTitle} />
                 </a>
               {/if}

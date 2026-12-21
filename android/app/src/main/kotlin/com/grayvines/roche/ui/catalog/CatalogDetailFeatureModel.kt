@@ -83,6 +83,7 @@ internal data class CatalogDetailModel(
     val artistExternalDiscography: List<DiscographyAlbumItem>,
     val isStarred: Boolean,
     val isInWantQueue: Boolean,
+    val isSubscribedFeed: Boolean = false,
     val addableManualLists: List<CatalogListSummary>,
 )
 
@@ -317,6 +318,7 @@ internal fun buildCatalogDetailModel(entryId: String, state: ModalUiState): Cata
         artistExternalDiscography = parsedMeta.externalDiscography,
         isStarred = isStarred,
         isInWantQueue = isInWantQueue,
+        isSubscribedFeed = entry.id in state.subscribedFeedIds,
         addableManualLists = addableManualLists,
     )
 }

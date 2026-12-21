@@ -4,6 +4,7 @@ import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
+import com.grayvines.roche.model.EntryKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
@@ -54,6 +55,8 @@ internal class CollectionDrawLauncherFeatureModel(
         readableEntryIds: Set<String>,
         onOpenReader: (String) -> Unit,
         onOpenList: (String) -> Unit,
+        subscribedFeedIds: Set<String> = emptySet(),
+        onOpenFeed: ((String) -> Unit)? = null,
     ) {
         val activeResolveKey = _resolvingMusicEntryId.value
         if (draw.isMusicKind && activeResolveKey == draw.musicResolveKey()) return
@@ -64,6 +67,9 @@ internal class CollectionDrawLauncherFeatureModel(
         }
         val extUrl = draw.primaryExternalUrl
         when {
+            onOpenFeed != null &&
+                draw.kind == EntryKind.PODCAST &&
+                draw.entryId in subscribedFeedIds -> onOpenFeed(draw.entryId)
             draw.entryId in readableEntryIds -> onOpenReader(draw.entryId)
             !extUrl.isNullOrBlank() ->
                 _musicLaunchEffects.tryEmit(MusicLaunchEffect.OpenExternalUrl(extUrl))

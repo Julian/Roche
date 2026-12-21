@@ -65,6 +65,13 @@ interface FeedDao {
     )
     suspend fun feedExists(id: String): Boolean
 
+    @Query(
+        "SELECT fs.collectionId FROM feed_sources fs " +
+            "INNER JOIN entries e ON e.id = fs.collectionId " +
+            "WHERE e.mergedIntoId IS NULL"
+    )
+    suspend fun getAllSubscribedFeedIds(): List<String>
+
     @Query(FEED_STATS_SQL) suspend fun getFeedStats(): List<FeedStatsRow>
 
     @Query(TAG_UNREAD_COUNTS_SQL) suspend fun getTagUnreadCounts(): List<IdUnreadCountRow>

@@ -12,7 +12,6 @@ import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
-import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.playback.AudioPlayerBackend
@@ -56,6 +55,7 @@ import com.grayvines.roche.ui.search.SearchFeatureState
 import com.grayvines.roche.ui.search.SearchUiState
 import com.grayvines.roche.ui.settings.SettingsDestinationController
 import com.grayvines.roche.ui.settings.SettingsUiState
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -145,11 +145,12 @@ internal constructor(
             initialState =
                 restoredNavState?.toInitialReaderState(restoredBackStack) ?: ReaderFeatureState(),
         )
-    private val drawLauncherFeature =
+    internal val drawLauncherFeature =
         CollectionDrawLauncherFeatureModel(
             scope = viewModelScope,
             resolveStreaming = repository::resolveCollectionDrawStreaming,
         )
+    private var feedScopeFilterJob: Job? = null
     internal val diaryFeature =
         DiaryFeatureModel(
             catalog = repository.catalog,
@@ -360,6 +361,7 @@ internal constructor(
         antennaPodImport.cleanupStagedFile()
         searchFeature.cancelSearch()
         drawLauncherFeature.cancelPendingResolve()
+        feedScopeFilterJob?.cancel()
         boardsFeature.cancelBoardReaderLoad()
         playerController.clearUiErrorListener(uiErrorListener)
         if (ownsPlayerController) {
@@ -413,9 +415,21 @@ internal constructor(
             }
         }
         val previousTab = navController.current().activeTab
+        val wasFeedScoped = navController.current().selectedFeedId != null
+        if (shouldCancelFeedScopeFilterFallback(action)) {
+            feedScopeFilterJob?.cancel()
+            feedScopeFilterJob = null
+        }
         applyFeatureUiTransitions(action)
         val prevModal = transientState.value.activeModal
-        transientState.update { reduceUiAction(it, action, currentTab = previousTab) }
+        transientState.update {
+            reduceUiAction(
+                state = it,
+                action = action,
+                currentTab = previousTab,
+                isFeedScoped = wasFeedScoped,
+            )
+        }
         dispatchNavigationTransition(
             action = action,
             navController = navController,
@@ -456,45 +470,16 @@ internal constructor(
         }
         when (action) {
             is MainAction.OpenReader -> launchReaderOpenSideEffects(action.entryId)
+            is MainAction.FilterByFeed ->
+                action.feedId?.let { feedId ->
+                    feedScopeFilterJob = launchFeedScopeFilterFallbackForHost(this, feedId)
+                }
             MainAction.LoadMoreCatalogSearch -> loadMoreCatalogSearch()
-            is MainAction.LaunchCollectionDraw -> launchCollectionDrawAsync(action)
+            is MainAction.LaunchCollectionDraw -> launchCollectionDrawForHost(this, action)
             is MainAction.EnrichAndLaunchMusicDraw ->
                 drawLauncherFeature.enrichAndLaunchMusicDraw(action.draw)
             is MainAction.PlayMusicTrack -> drawLauncherFeature.launchMusicTrack(action.track)
             else -> Unit
-        }
-    }
-
-    private fun launchCollectionDrawAsync(action: MainAction.LaunchCollectionDraw) {
-        val draw = action.draw
-        val cachedReadable = draw.entryId.isNotBlank() && peekCachedEntry(draw.entryId) != null
-        val mayBeReadable =
-            draw.kind in
-                setOf(
-                    EntryKind.ARTICLE,
-                    EntryKind.PAPER,
-                    EntryKind.VIDEO,
-                    EntryKind.PODCAST_EPISODE,
-                )
-        if (cachedReadable || !mayBeReadable) {
-            val readableSet = if (cachedReadable) setOf(draw.entryId) else emptySet()
-            drawLauncherFeature.launchCollectionDraw(
-                draw = draw,
-                readableEntryIds = readableSet,
-                onOpenReader = { entryId -> dispatch(MainAction.OpenReader(entryId)) },
-                onOpenList = { colId -> dispatch(MainAction.OpenCatalogCollection(colId)) },
-            )
-            return
-        }
-        viewModelScope.launch {
-            val isReadable = repository.inbox.isLiveReaderEntry(draw.entryId)
-            val readableSet = if (isReadable) setOf(draw.entryId) else emptySet()
-            drawLauncherFeature.launchCollectionDraw(
-                draw = draw,
-                readableEntryIds = readableSet,
-                onOpenReader = { entryId -> dispatch(MainAction.OpenReader(entryId)) },
-                onOpenList = { colId -> dispatch(MainAction.OpenCatalogCollection(colId)) },
-            )
         }
     }
 

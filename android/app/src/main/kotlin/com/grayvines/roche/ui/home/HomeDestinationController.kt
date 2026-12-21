@@ -67,6 +67,7 @@ internal class HomeDestinationController(
             allEntries = effectiveEntries,
             entryById = entryById,
             readableEntryIds = entryById.keys,
+            subscribedFeedIds = data.subscribedFeedIds,
             catalog = data.catalog,
             inProgressItems = inProgress,
             offlineEntryCount = data.offlineEntryCount,

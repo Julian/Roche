@@ -11,6 +11,7 @@
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
   import {
     consumptionStatusLabel,
     entryKindLabel,
@@ -45,6 +46,7 @@
   });
   let kindParam = $derived(router.route.query.get('kind') ?? '');
   let pageParam = $derived(Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1));
+  let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
   let hasActiveFilters = $derived(
     Boolean(yearParam || kindParam || localFilter.trim() || statusParam !== 'consumed'),
   );
@@ -289,7 +291,10 @@
                   <div class="diary-title-line">
                     <a
                       class="diary-title"
-                      href={`/entries/${encodeURIComponent(log.entry.id)}?return_to=${encodeURIComponent(router.fullPath)}`}
+                      href={resolveCatalogEntryHref(log.entry, {
+                        subscribedFeedIds,
+                        returnTo: router.fullPath,
+                      })}
                     >
                       <MathTitle html={data.title_html[log.entry.id]} text={plainTitle} />
                     </a>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { RankedEntryRow } from '../lib/api/types';
+  import { isSubscribedPodcast, podcastEpisodesHref } from '../lib/utils/entryDetail';
   import { entryKindLabel } from '../lib/utils/format';
   import CreatorLinks from './CreatorLinks.svelte';
   import MathTitle from './MathTitle.svelte';
@@ -10,6 +11,7 @@
     rankedMode: boolean;
     artistLinks?: Record<string, string>;
     readerItemIds?: Set<string>;
+    subscribedFeedIds?: ReadonlySet<string>;
     titleHtml?: Record<string, string>;
     titlePlain?: Record<string, string>;
     showRemove?: boolean;
@@ -21,6 +23,7 @@
     rankedMode,
     artistLinks = {},
     readerItemIds = new Set(),
+    subscribedFeedIds = new Set(),
     titleHtml = {},
     titlePlain = {},
     showRemove = false,
@@ -48,7 +51,10 @@
     {#each rows as row, idx (row.entry.id)}
       {@const prevTier = idx > 0 ? rows[idx - 1]?.tier : row.tier}
       {@const isTierBreak = rankedMode && idx > 0 && row.tier !== prevTier}
-      {@const hasReader = readerItemIds.has(row.entry.id)}
+      {@const isPodcastFeed = isSubscribedPodcast(row.entry, subscribedFeedIds)}
+      {@const hasReader = !isPodcastFeed && readerItemIds.has(row.entry.id)}
+      {@const entryHref = `/entries/${encodeURIComponent(row.entry.id)}`}
+      {@const primaryHref = isPodcastFeed ? podcastEpisodesHref(row.entry.id) : entryHref}
       {@const plainTitle = titlePlain[row.entry.id] ?? row.entry.title}
       <tr class:tier-break={isTierBreak}>
         <td class="rank-col">
@@ -80,10 +86,18 @@
             {/if}
             <div class="work-info">
               <div class="work-title-row">
-                <a class="work-title" href={`/entries/${encodeURIComponent(row.entry.id)}`}>
+                <a class="work-title" href={primaryHref}>
                   <MathTitle html={titleHtml[row.entry.id]} text={plainTitle} />
                 </a>
-                {#if hasReader}
+                {#if isPodcastFeed}
+                  <a
+                    class="badge"
+                    href={entryHref}
+                    aria-label={`Details for ${plainTitle}`}
+                  >
+                    Details
+                  </a>
+                {:else if hasReader}
                   <a
                     class="badge"
                     href={`/reader/${encodeURIComponent(row.entry.id)}`}

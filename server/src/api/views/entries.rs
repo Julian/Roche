@@ -52,6 +52,7 @@ pub(in crate::api) struct EntryParentListLink {
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
+#[allow(clippy::struct_excessive_bools)]
 pub(in crate::api) struct EntryDetailRichPayload {
     detail: EntryDetailView,
     needs_enrich: bool,
@@ -62,6 +63,8 @@ pub(in crate::api) struct EntryDetailRichPayload {
     child_release_types: HashMap<String, String>,
     artist_subtitle: Option<String>,
     has_reader_item: bool,
+    is_subscribed_feed: bool,
+    child_reader_item_ids: HashSet<String>,
     artist_links: HashMap<String, String>,
     external_links: Vec<WebExternalLink>,
     tags: Vec<String>,
@@ -109,11 +112,27 @@ pub(in crate::api) async fn entry_detail_rich_get(
     relevant_creators.extend(detail.parents.iter().flat_map(|p| p.creators.iter().cloned()));
 
     let items_repo = service.db().items();
-    let (artist_links, mut appearances, collections_res, reader_ids_res, child_tiers) = tokio::join!(
+    let feeds_repo = service.db().feeds();
+    let mut reader_check_ids = Vec::with_capacity(detail.children.len() + 1);
+    reader_check_ids.push(detail.entry.id.clone());
+    for child in &detail.children {
+        if child.kind.is_reader_openable() || child.kind == EntryKind::Book {
+            reader_check_ids.push(child.id.clone());
+        }
+    }
+    let (
+        artist_links,
+        mut appearances,
+        collections_res,
+        reader_ids_res,
+        is_subscribed_feed_res,
+        child_tiers,
+    ) = tokio::join!(
         load_artist_id_by_lower_name(&service, &relevant_creators),
         catalog.load_entry_ranked_appearances(&detail),
         catalog.list_collections(true, false),
-        items_repo.reader_openable_ids(std::slice::from_ref(&detail.entry.id)),
+        items_repo.reader_openable_ids(&reader_check_ids),
+        feeds_repo.is_subscribed_feed(&detail.entry.id),
         catalog.load_tiers_for_entries(&detail.children),
     );
     let all_lists = collections_res.unwrap_or_default();
@@ -187,7 +206,15 @@ pub(in crate::api) async fn entry_detail_rich_get(
         (None, None)
     };
 
-    let has_reader_item = reader_ids_res.is_ok_and(|ids| ids.contains(&detail.entry.id));
+    let reader_ids = reader_ids_res.unwrap_or_default();
+    let has_reader_item = reader_ids.contains(&detail.entry.id);
+    let is_subscribed_feed = is_subscribed_feed_res.unwrap_or(false);
+    let child_reader_item_ids: HashSet<String> = detail
+        .children
+        .iter()
+        .filter(|c| reader_ids.contains(&c.id))
+        .map(|c| c.id.clone())
+        .collect();
     let mut tracks =
         if detail.entry.kind == EntryKind::Album { extract_album_tracks(&detail) } else { vec![] };
     let external_links = collect_web_external_links(&detail.entry, None);
@@ -306,6 +333,8 @@ pub(in crate::api) async fn entry_detail_rich_get(
         child_release_types,
         artist_subtitle,
         has_reader_item,
+        is_subscribed_feed,
+        child_reader_item_ids,
         artist_links,
         external_links,
         tags,
@@ -554,5 +583,92 @@ mod tests {
         assert_eq!(json["detail"]["entry"]["title"], "$uicideboy$");
         assert_eq!(json["external_discography"][0]["title"], "<i>Live</i> $O(n)$ &amp; Tape");
         assert_eq!(json["external_discography_title_plain"][0], "Live O(n) & Tape");
+    }
+
+    async fn fetch_detail_json(app: axum::Router, auth: &str, entry_id: &str) -> Value {
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/catalog/entries/{entry_id}/detail"))
+                    .header(header::AUTHORIZATION, auth)
+                    .body(Body::empty())
+                    .expect("build detail req"),
+            )
+            .await
+            .expect("detail oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.expect("detail body"))
+            .expect("parse detail json")
+    }
+
+    #[tokio::test]
+    async fn entry_detail_exposes_is_subscribed_feed_and_child_reader_item_ids() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "entry-podcast-detail-test", 32).await.expect("token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, DummyEntryFetcher);
+
+        let pod_url = url::Url::parse("https://show.example.com/feed.xml").expect("url");
+        let pod_feed = db
+            .feeds()
+            .create(crate::domain::FeedType::Podcast, &pod_url, Some("Show Notes Pod"), None)
+            .await
+            .expect("create podcast feed");
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+        <channel>
+            <title>Show Notes Pod</title>
+            <item>
+                <title>Episode One</title>
+                <guid>ep-one-1</guid>
+                <link>https://show.example.com/ep/1</link>
+                <enclosure url="https://cdn.show.example.com/ep1.mp3" length="1200000" type="audio/mpeg"/>
+                <itunes:duration>10:00</itunes:duration>
+            </item>
+        </channel>
+        </rss>"#;
+        let batch =
+            crate::ingest::FeedIngester::parse_feed_content(crate::domain::FeedType::Podcast, xml)
+                .expect("parse podcast xml");
+        let ep_id =
+            db.feeds().record_poll_batch(&pod_feed.id, &batch).await.expect("record poll batch")[0]
+                .0
+                .clone();
+
+        let sub_json = fetch_detail_json(app.clone(), &auth, &pod_feed.id).await;
+        assert_eq!(sub_json["is_subscribed_feed"].as_bool(), Some(true));
+        let child_reader_ids: Vec<&str> = sub_json["child_reader_item_ids"]
+            .as_array()
+            .expect("child_reader_item_ids array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(child_reader_ids, vec![ep_id.as_str()]);
+
+        let manual_pod = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                id: Some("unsub-pod-1".to_owned()),
+                kind: Some(EntryKind::Podcast),
+                title: "Unsubscribed Podcast".to_owned(),
+                creators: vec!["Host".to_owned()],
+                url: Some("https://unsub.example.com".to_owned()),
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: None,
+                identifiers: Vec::new(),
+                parent_collection_id: None,
+                parent_position: None,
+            })
+            .await
+            .expect("upsert unsub pod");
+
+        let unsub_json = fetch_detail_json(app, &auth, &manual_pod.id).await;
+        assert_eq!(unsub_json["is_subscribed_feed"].as_bool(), Some(false));
+        assert!(unsub_json["child_reader_item_ids"].as_array().expect("empty array").is_empty());
     }
 }

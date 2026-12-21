@@ -5,6 +5,7 @@
   import { router } from '../lib/router.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
+  import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
   import {
     consumptionStatusLabel,
     entryKindLabel,
@@ -38,6 +39,7 @@
   });
 
   let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
+  let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
 
   $effect(() => {
     void refresh.dataRevision;
@@ -133,7 +135,7 @@
         <ul class="search-results-list">
           {#each r.catalog_entries as entry (entry.id)}
             <li>
-              <a class="result-title" href={`/entries/${encodeURIComponent(entry.id)}`}>
+              <a class="result-title" href={resolveCatalogEntryHref(entry, { subscribedFeedIds })}>
                 <MathTitle
                   html={data.title_html[entry.id]}
                   text={data.title_plain[entry.id] ?? entry.title}
@@ -181,9 +183,11 @@
         <h3>Queue ({r.want_entries.length})</h3>
         <ul class="search-results-list">
           {#each r.want_entries as item (`${item.queue_id}-${item.entry.id}`)}
-            {@const href = readerIds.has(item.entry.id)
-              ? `/reader/${encodeURIComponent(item.entry.id)}?return_to=${encodeURIComponent(router.fullPath)}`
-              : `/entries/${encodeURIComponent(item.entry.id)}`}
+            {@const href = resolveCatalogEntryHref(item.entry, {
+              subscribedFeedIds,
+              readerItemIds: readerIds,
+              returnTo: router.fullPath,
+            })}
             <li>
               <a class="result-title" {href}>
                 <MathTitle
@@ -249,7 +253,7 @@
         <ul class="search-results-list">
           {#each r.diary_logs as log (log.id)}
             <li>
-              <a class="result-title" href={`/entries/${encodeURIComponent(log.entry.id)}`}>
+              <a class="result-title" href={resolveCatalogEntryHref(log.entry, { subscribedFeedIds })}>
                 <MathTitle
                   html={data.title_html[log.entry.id]}
                   text={data.title_plain[log.entry.id] ?? log.entry.title}
