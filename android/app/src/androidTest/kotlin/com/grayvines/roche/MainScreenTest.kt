@@ -237,7 +237,11 @@ class MainScreenTest {
         composeRule.onNodeWithText("Navigation Bar").assertExists()
         composeRule.onNodeWithTag("dock_slot_1").performClick()
         composeRule.onNodeWithTag("dock_candidate_offline").performClick()
+        composeRule.onNodeWithTag("reset_bottom_nav_btn").assertDoesNotExist()
+        composeRule.onNodeWithTag("nav_settings_more_btn").performClick()
         composeRule.onNodeWithTag("reset_bottom_nav_btn").performClick()
+        org.junit.Assert.assertFalse(dispatched.contains(MainAction.ResetBottomNavTabs))
+        composeRule.onNodeWithTag("confirm_reset_bottom_nav_btn").performClick()
         org.junit.Assert.assertTrue(
             dispatched.contains(MainAction.SetBottomNavSlot(1, AppTab.OFFLINE))
         )

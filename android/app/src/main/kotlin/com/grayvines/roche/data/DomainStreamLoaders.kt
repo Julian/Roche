@@ -194,7 +194,9 @@ internal suspend fun loadFeedContextModalDataFromDao(
     dao: RocheDao,
     feedId: String,
 ): FeedContextModalData = dao.executeInReadTransaction {
-    val feed = dao.getFeedById(feedId)?.toDomainFeedItem(unreadCount = 0)
+    val feedRow = dao.getFeedById(feedId)
+    val unreadCount = if (feedRow != null) dao.getUnarchivedItemIdsForFeed(feedId).size else 0
+    val feed = feedRow?.toDomainFeedItem(unreadCount = unreadCount)
     val tags =
         dao.getAllTags()
             .map { TagItem(id = it.id, name = it.name, unreadCount = 0) }

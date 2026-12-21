@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -85,6 +86,7 @@ import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.PredictiveBackDrawerContainer
 import com.grayvines.roche.ui.components.RocheAlertDialog
+import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
@@ -869,6 +871,27 @@ private fun resolveSelectedFeedTitle(state: InboxUiState, selectedFeedId: String
     return rawTitle?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() } ?: "Feed"
 }
 
+internal enum class InboxHeaderActionSlot {
+    TAG_FILTER,
+    FEED_SETTINGS,
+    OVERFLOW_MENU,
+}
+
+internal fun resolveInboxHeaderActionSlots(
+    hasTags: Boolean,
+    hasScopedFeedSettings: Boolean,
+    unarchivedCount: Int,
+): List<InboxHeaderActionSlot> = buildList {
+    if (hasTags) {
+        add(InboxHeaderActionSlot.TAG_FILTER)
+    }
+    if (hasScopedFeedSettings) {
+        add(InboxHeaderActionSlot.FEED_SETTINGS)
+    } else if (unarchivedCount > 0) {
+        add(InboxHeaderActionSlot.OVERFLOW_MENU)
+    }
+}
+
 @Composable
 internal fun InboxHeaderActions(
     state: InboxUiState,
@@ -880,41 +903,81 @@ internal fun InboxHeaderActions(
     onOpenFeedSettings: (() -> Unit)? = null,
     onShowArchiveConfirm: () -> Unit,
 ) {
+    val slots =
+        resolveInboxHeaderActionSlots(
+            hasTags = state.tags.isNotEmpty(),
+            hasScopedFeedSettings = selectedFeedId != null && onOpenFeedSettings != null,
+            unarchivedCount = unarchivedCount,
+        )
+    slots.forEach { slot ->
+        when (slot) {
+            InboxHeaderActionSlot.TAG_FILTER ->
+                InboxTagFilterHeaderButton(
+                    active = showTagFilterDrawer || selectedTag != null,
+                    onClick = onToggleTagDrawer,
+                )
+            InboxHeaderActionSlot.FEED_SETTINGS ->
+                InboxScopedFeedSettingsButton(onClick = requireNotNull(onOpenFeedSettings))
+            InboxHeaderActionSlot.OVERFLOW_MENU ->
+                InboxOverflowMenuButton(onShowArchiveConfirm = onShowArchiveConfirm)
+        }
+    }
+}
+
+@Composable
+private fun InboxTagFilterHeaderButton(active: Boolean, onClick: () -> Unit) {
     val colors = LocalRocheColors.current
-    if (selectedFeedId != null && onOpenFeedSettings != null) {
+    RocheIconActionButton(
+        contentDescription = "Filter by Tag",
+        outlined = false,
+        onClick = onClick,
+        modifier = Modifier.testTag("inbox_tag_filter_btn"),
+    ) {
+        FilterFunnelIcon(
+            tint = if (active) colors.accentBlue else colors.textSecondary,
+            size = 17.dp,
+        )
+    }
+}
+
+@Composable
+private fun InboxScopedFeedSettingsButton(onClick: () -> Unit) {
+    val colors = LocalRocheColors.current
+    RocheIconActionButton(
+        contentDescription = "Feed settings",
+        outlined = false,
+        onClick = onClick,
+        modifier = Modifier.testTag("inbox_scoped_feed_settings_btn"),
+    ) {
+        MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
+    }
+}
+
+@Composable
+private fun InboxOverflowMenuButton(onShowArchiveConfirm: () -> Unit) {
+    val colors = LocalRocheColors.current
+    var menuExpanded by rememberSaveable { mutableStateOf(false) }
+    Box {
         RocheIconActionButton(
-            contentDescription = "Feed settings",
+            contentDescription = "More inbox actions",
             outlined = false,
-            onClick = onOpenFeedSettings,
-            modifier = Modifier.testTag("inbox_scoped_feed_settings_btn"),
+            onClick = { menuExpanded = true },
+            modifier = Modifier.testTag("inbox_more_btn"),
         ) {
             MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
         }
-    }
-    if (state.tags.isNotEmpty()) {
-        val filterTint =
-            if (showTagFilterDrawer || selectedTag != null) {
-                colors.accentBlue
-            } else {
-                colors.textSecondary
-            }
-        RocheIconActionButton(
-            contentDescription = "Filter by Tag",
-            outlined = false,
-            onClick = onToggleTagDrawer,
-            modifier = Modifier.testTag("inbox_tag_filter_btn"),
+        RocheDropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
         ) {
-            FilterFunnelIcon(tint = filterTint, size = 17.dp)
-        }
-    }
-    if (unarchivedCount > 0) {
-        RocheIconActionButton(
-            contentDescription = "Dismiss All",
-            outlined = false,
-            onClick = onShowArchiveConfirm,
-            modifier = Modifier.testTag("archive_all_btn"),
-        ) {
-            DismissIcon(tint = colors.textSecondary, isDismissed = false, size = 17.dp)
+            DropdownMenuItem(
+                text = { Text("Dismiss All", color = colors.accentIndianRed) },
+                onClick = {
+                    menuExpanded = false
+                    onShowArchiveConfirm()
+                },
+                modifier = Modifier.testTag("archive_all_btn"),
+            )
         }
     }
 }
@@ -989,7 +1052,7 @@ private fun ArchiveAllConfirmDialog(
                 onClick = onConfirm,
                 modifier = Modifier.testTag("confirm_archive_all_btn"),
             ) {
-                Text("Dismiss All", color = colors.accentVerdigris)
+                Text("Dismiss All", color = colors.accentIndianRed)
             }
         },
         dismissButton = {
