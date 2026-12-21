@@ -115,18 +115,30 @@ class DomainStreamsReviewFixesTest {
 
                 val updatedHome =
                     vm.homeState.first {
-                        it.catalog.wantToReadPreview.firstOrNull()?.entry?.id == wtr2
+                        it.catalog.wantToReadPreview.firstOrNull()?.entry?.id == wtr2 &&
+                            it.catalog.wantToReadPreview.firstOrNull()?.rank == 1
                     }
                 val updatedQueue =
-                    vm.queueState.first {
-                        it.activeWantQueue.entries.firstOrNull()?.entry?.id == wtr2
+                    vm.queueState.first { state ->
+                        state.activeWantQueue.entries.firstOrNull { it.entry.id == wtr2 }?.rank ==
+                            1 &&
+                            state.activeWantQueue.entries
+                                .firstOrNull { it.entry.id == wtr1 }
+                                ?.rank == 2
                     }
                 val updatedDiary =
                     vm.diaryState.first { st ->
                         st.diary.entries.firstOrNull { it.entryId == bookIds[0] }?.tier != null
                     }
                 assertEquals(wtr2, updatedHome.catalog.wantToReadPreview.first().entry.id)
-                assertEquals(wtr2, updatedQueue.activeWantQueue.entries.first().entry.id)
+                assertEquals(
+                    1,
+                    updatedQueue.activeWantQueue.entries.first { it.entry.id == wtr2 }.rank,
+                )
+                assertEquals(
+                    2,
+                    updatedQueue.activeWantQueue.entries.first { it.entry.id == wtr1 }.rank,
+                )
                 assertNotNull(updatedDiary.diary.entries.first { it.entryId == bookIds[0] }.tier)
                 assertEquals(0, env.repository.domainStreams.catalogOverviewLoadCount.get())
 

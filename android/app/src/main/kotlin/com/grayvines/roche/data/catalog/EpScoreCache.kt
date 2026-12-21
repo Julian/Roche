@@ -184,6 +184,16 @@ internal class EpScopeCacheSlot {
             }
             return cur.result to true
         }
+        val curScope = scope
+        if (cur == null && curScope != null && curScope.key == key) {
+            if (curScope.canAdvanceStamp(stamp, key)) {
+                scope = curScope.copy(stamp = stamp, mergeKeys = key.merges)
+            }
+            entry = CachedEpEntry(key, computed)
+            emptyStamp = null
+            emptyMergeKeys = emptyList()
+            return computed to false
+        }
         if (stamp == null || isStampAtLeast(stamp, currentStamp())) {
             scope = CachedScopeSnapshot(stamp, key.merges, key, snapshot)
             entry = CachedEpEntry(key, computed)
