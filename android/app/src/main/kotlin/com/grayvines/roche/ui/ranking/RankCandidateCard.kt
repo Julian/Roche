@@ -51,7 +51,7 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.ranking.RankClusterCandidate
 import com.grayvines.roche.ui.components.drawLeftAccentBar
-import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
+import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -537,7 +537,7 @@ internal fun RankCoverThumb(
 ) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Small
-    val bitmap = rememberEntryThumbnailBitmap(primaryKey = null, fallbackKey = thumbnailUrl)
+    val painter = rememberEntryThumbnailPainter(primaryKey = null, fallbackKey = thumbnailUrl)
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -546,9 +546,9 @@ internal fun RankCoverThumb(
                 .background(colors.surfaceElevated)
                 .border(1.dp, colors.border, shape),
     ) {
-        if (bitmap != null) {
+        if (painter != null) {
             Image(
-                bitmap = bitmap,
+                painter = painter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

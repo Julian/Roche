@@ -3,6 +3,7 @@ package com.grayvines.roche.ui
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
+import coil3.disk.DiskCache
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.resolveFaviconCandidates
 import com.grayvines.roche.data.RocheRepository
@@ -22,17 +23,14 @@ import com.grayvines.roche.data.mockRepository
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.remote.NetworkTier
-import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.tailnetServerApi
-import com.grayvines.roche.media.BitmapLoader
-import com.grayvines.roche.media.ImageDecoders
-import com.grayvines.roche.media.MAX_BITMAP_DIMENSION_PX
-import com.grayvines.roche.media.ThumbnailDiskCache
-import com.grayvines.roche.media.ThumbnailLoader
-import com.grayvines.roche.media.computeProportionalTargetSize
-import com.grayvines.roche.media.pruneThumbnailDiskCache
+import com.grayvines.roche.media.FAILED_RETRY_COOLDOWN_MS
+import com.grayvines.roche.media.ImageFailureTracker
+import com.grayvines.roche.media.MediaStorageLayout
+import com.grayvines.roche.media.RocheImageModel
+import com.grayvines.roche.media.RocheImageSourcePipeline
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
@@ -89,6 +87,8 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import okio.Path.Companion.toOkioPath
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -1120,7 +1120,7 @@ class MainViewModelTest {
         }
 
     @Test
-    internal fun `HTML anchor sanitizer resolves relative links and ThumbnailLoader enforces bounds and cooldown`() =
+    internal fun `HTML anchor sanitizer resolves relative links and ImageFailureTracker enforces retry cooldown`() =
         runTest {
             assertEquals(
                 "https://blog.example.com/2026/other-post",
@@ -1148,54 +1148,20 @@ class MainViewModelTest {
             assertFalse("javascript:" in paragraphHtml)
             assertTrue("bad link" in paragraphHtml)
 
-            // Tall 1200x12000 image is downsampled proportionally so neither dimension exceeds
-            // MAX_BITMAP_DIMENSION_PX
-            val tallTarget = computeProportionalTargetSize(1200, 12_000, 1440)
-            assertNotNull(tallTarget)
-            assertEquals(144 to 1440, tallTarget)
-            val clampedTarget = computeProportionalTargetSize(1200, 12_000, 4096)
-            assertNotNull(clampedTarget)
-            assertTrue(clampedTarget!!.first <= MAX_BITMAP_DIMENSION_PX)
-            assertTrue(clampedTarget.second <= MAX_BITMAP_DIMENSION_PX)
-
-            // ThumbnailLoader retries transient failures after FAILED_RETRY_COOLDOWN_MS
+            // ImageFailureTracker retries transient failures after FAILED_RETRY_COOLDOWN_MS
             var nowMs = 1_000L
-            var networkSucceeds = false
-            var fetchCalls = 0
-            val flakyTransport = HttpTransport {
-                fetchCalls++
-                if (networkSucceeds) {
-                    HttpResponse(statusCode = 200, body = "img", bodyBytes = byteArrayOf(1, 2, 3))
-                } else {
-                    HttpResponse(statusCode = 503, body = "")
-                }
-            }
-            val loader =
-                BitmapLoader(
-                    serverApi = tailnetServerApi(flakyTransport),
-                    publicWebFetcher = PublicWebFetcher(flakyTransport),
-                    settings = settings,
-                    decoders =
-                        ImageDecoders(
-                            decodeBytes = { FakeImage(width = 64, height = 64) },
-                            sizeOfKiB = { 16 },
-                        ),
-                    clockMs = { nowMs },
-                )
-            assertNull(loader.loadThumbnail("https://example.com/thumb.jpg"))
-            assertEquals(1, fetchCalls)
+            val tracker = ImageFailureTracker(clockMs = { nowMs })
+            val imageUrl = "https://example.com/thumb.jpg"
+            assertFalse(tracker.isRecentlyFailed(imageUrl))
+            tracker.recordFailure(imageUrl)
 
             // Within 60s cooldown, avoids hammering failed URL
-            networkSucceeds = true
             nowMs += 10_000L
-            assertNull(loader.loadThumbnail("https://example.com/thumb.jpg"))
-            assertEquals(1, fetchCalls)
+            assertTrue(tracker.isRecentlyFailed(imageUrl))
 
-            // After 60s cooldown expires, retries and caches decoded bitmap
-            nowMs += ThumbnailLoader.FAILED_RETRY_COOLDOWN_MS
-            val recovered = loader.loadThumbnail("https://example.com/thumb.jpg")
-            assertEquals(64, recovered?.width)
-            assertEquals(2, fetchCalls)
+            // After 60s cooldown expires, allows retry
+            nowMs += FAILED_RETRY_COOLDOWN_MS
+            assertFalse(tracker.isRecentlyFailed(imageUrl))
         }
 
     @Test
@@ -1711,122 +1677,92 @@ class MainViewModelTest {
         }
 
     @Test
-    internal fun `ThumbnailLoader coalesces concurrent requests and prunes disk cache over cap`() =
+    internal fun `RocheImageSourcePipeline coalesces concurrent server media requests and Coil DiskCache enforces byte cap`() =
         runTest {
-            val fetchCount = AtomicInteger(0)
-            val decodeCount = AtomicInteger(0)
-            val enteredTransport = CompletableDeferred<Unit>()
-            val releaseTransport = CompletableDeferred<Unit>()
-            val readyCount = AtomicInteger(0)
-            val allCallersReady = CompletableDeferred<Unit>()
-            val coalescingCacheDir = File(tempDir, "coalesce_cache")
-
-            val coalescingTransport = HttpTransport { request ->
-                if (request.url == "https://cdn.example.com/shared-cover.png") {
-                    fetchCount.incrementAndGet()
-                    enteredTransport.complete(Unit)
-                    releaseTransport.await()
-                }
-                HttpResponse(
-                    statusCode = 200,
-                    body = "img",
-                    bodyBytes = byteArrayOf(10, 20, 30, 40),
-                )
-            }
-            var nowMs = 1_000_000L
-            val loader =
-                BitmapLoader(
-                    serverApi = tailnetServerApi(coalescingTransport),
-                    publicWebFetcher = PublicWebFetcher(coalescingTransport),
-                    settings = settings,
-                    decoders =
-                        ImageDecoders(
-                            decodeBytes = {
-                                decodeCount.incrementAndGet()
-                                FakeImage(width = 128, height = 128)
-                            },
-                            sizeOfKiB = { 64 },
-                        ),
-                    clockMs = { nowMs },
-                    diskCache = ThumbnailDiskCache(coalescingCacheDir, clockMs = { nowMs }),
-                )
-
-            val jobs =
-                (1..8).map {
-                    async(Dispatchers.Default) {
-                        if (readyCount.incrementAndGet() == 8) {
-                            allCallersReady.complete(Unit)
-                        }
-                        allCallersReady.await()
-                        loader.loadThumbnail("https://cdn.example.com/shared-cover.png")
-                    }
-                }
-            enteredTransport.await()
-            releaseTransport.complete(Unit)
-            val bitmaps = jobs.awaitAll()
-
-            assertEquals(1, fetchCount.get())
-            assertEquals(1, decodeCount.get())
-            val firstBitmap = bitmaps.first()
-            assertNotNull(firstBitmap)
-            bitmaps.forEach { bitmap -> assertSame(firstBitmap, bitmap) }
-
-            // Disk cache pruning: writing 516 thumbnails caps thumbnails/ at 512 and evicts 4
-            // oldest
-            val pruneCacheDir = File(tempDir, "prune_cache")
             settings.update {
                 it.copy(
                     serverUrl = "https://100.64.0.12:8080",
                     bearerToken = "tok-thumbs",
                 )
             }
-            val pruneTransport = HttpTransport {
+            val fetchCount = AtomicInteger(0)
+            val enteredTransport = CompletableDeferred<Unit>()
+            val releaseTransport = CompletableDeferred<Unit>()
+            val readyCount = AtomicInteger(0)
+            val allCallersReady = CompletableDeferred<Unit>()
+            val coalescingCache =
+                DiskCache.Builder()
+                    .directory(File(tempDir, "coil_coalesce_cache").toOkioPath())
+                    .maxSizeBytes(1024L * 1024L)
+                    .build()
+
+            val coalescingTransport = HttpTransport { request ->
+                if (request.url.endsWith("/api/v1/media/shared-cover")) {
+                    fetchCount.incrementAndGet()
+                    enteredTransport.complete(Unit)
+                    releaseTransport.await()
+                }
                 HttpResponse(
                     statusCode = 200,
-                    body = "img",
-                    bodyBytes = byteArrayOf(1, 2, 3, 4),
+                    body = "",
+                    bodyBytes = byteArrayOf(10, 20, 30, 40),
                 )
             }
-            val pruneLoader =
-                BitmapLoader(
-                    serverApi = tailnetServerApi(pruneTransport),
-                    publicWebFetcher = PublicWebFetcher(pruneTransport),
+            val pipeline =
+                RocheImageSourcePipeline(
+                    mediaStorageLayout = MediaStorageLayout(null),
+                    serverApi = tailnetServerApi(coalescingTransport),
                     settings = settings,
-                    decoders =
-                        ImageDecoders(
-                            decodeBytes = { FakeImage(width = 32, height = 32) },
-                            sizeOfKiB = { 4 },
-                        ),
-                    clockMs = { nowMs },
-                    diskCache = ThumbnailDiskCache(pruneCacheDir, clockMs = { nowMs }),
                 )
-            val totalWritten = ThumbnailLoader.MAX_DISK_CACHED_FILES + 4
-            for (idx in 1..totalWritten) {
-                nowMs = 2_000_000L + idx * 1_000L
-                assertNotNull(pruneLoader.loadThumbnail("media-id-$idx"))
+            val model = RocheImageModel.ServerMediaImage("shared-cover")
+            try {
+                val jobs =
+                    (1..8).map {
+                        async(Dispatchers.Default) {
+                            if (readyCount.incrementAndGet() == 8) {
+                                allCallersReady.complete(Unit)
+                            }
+                            allCallersReady.await()
+                            pipeline.fetchServerMedia(model, coalescingCache).source.use {
+                                it.source().readByteArray().size
+                            }
+                        }
+                    }
+                enteredTransport.await()
+                releaseTransport.complete(Unit)
+                val sizes = jobs.awaitAll()
+                assertEquals(1, fetchCount.get())
+                assertTrue(sizes.all { it == 4 })
+            } finally {
+                coalescingCache.shutdown()
             }
-            val thumbsDir = File(pruneCacheDir, "thumbnails")
-            val cachedFiles = thumbsDir.listFiles().orEmpty().filter { it.isFile }
-            assertEquals(ThumbnailLoader.MAX_DISK_CACHED_FILES, cachedFiles.size)
-            for (evictedIdx in 1..4) {
-                assertFalse(File(thumbsDir, "media-id-$evictedIdx").exists())
-            }
-            assertTrue(File(thumbsDir, "media-id-5").exists())
-            assertTrue(File(thumbsDir, "media-id-$totalWritten").exists())
 
-            // Byte-cap pruning also evicts oldest files until total bytes <= maxBytes
-            val bytePruneDir = File(tempDir, "byte_prune_thumbs").apply { mkdirs() }
-            for (idx in 1..5) {
-                File(bytePruneDir, "chunk-$idx").apply {
-                    writeBytes(ByteArray(100) { idx.toByte() })
-                    setLastModified(3_000_000L + idx * 1_000L)
+            // Coil DiskCache byte cap evicts older entries asynchronously after commit()
+            val boundedCache =
+                DiskCache.Builder()
+                    .directory(File(tempDir, "coil_bounded_cache").toOkioPath())
+                    .maxSizeBytes(400L)
+                    .build()
+            try {
+                for (idx in 1..10) {
+                    val editor = checkNotNull(boundedCache.openEditor("key-$idx"))
+                    boundedCache.fileSystem.write(editor.data) {
+                        write(ByteArray(100) { idx.toByte() })
+                    }
+                    editor.commit()
                 }
+                withContext(Dispatchers.IO) {
+                    val deadlineNs = System.nanoTime() + 2_000_000_000L
+                    while (boundedCache.size > 400L && System.nanoTime() < deadlineNs) {
+                        Thread.sleep(5)
+                    }
+                }
+                assertTrue(boundedCache.size <= 400L)
+                assertNull(boundedCache.openSnapshot("key-1"))
+                boundedCache.openSnapshot("key-10").use { assertNotNull(it) }
+            } finally {
+                boundedCache.shutdown()
             }
-            pruneThumbnailDiskCache(thumbsDir = bytePruneDir, maxFiles = 100, maxBytes = 300L)
-            assertEquals(
-                listOf("chunk-3", "chunk-4", "chunk-5"),
-                bytePruneDir.listFiles().orEmpty().map { it.name }.sorted(),
-            )
         }
 
     @Test
@@ -2385,8 +2321,6 @@ class MainViewModelTest {
             playing = false
         }
     }
-
-    private class FakeImage(val width: Int, val height: Int)
 
     @Test
     fun `SaveUrlOrFeed closes add sheet immediately while slow network runs and separates Want to Read from Feed Inbox`() =

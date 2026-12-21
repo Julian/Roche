@@ -6,6 +6,9 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
 import com.grayvines.roche.data.sync.PeerSyncHost
 import com.grayvines.roche.playback.PodcastPlaybackHost
 import com.grayvines.roche.playback.PodcastPlaybackService
@@ -13,7 +16,7 @@ import com.grayvines.roche.playback.PodcastPlayerController
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 
-class RocheApp : Application(), PeerSyncHost, PodcastPlaybackHost {
+class RocheApp : Application(), PeerSyncHost, PodcastPlaybackHost, SingletonImageLoader.Factory {
     val graph: AppGraph by lazy { AppGraph(this) }
 
     override val peerSyncScope: CoroutineScope
@@ -24,6 +27,9 @@ class RocheApp : Application(), PeerSyncHost, PodcastPlaybackHost {
 
     override val playbackController: PodcastPlayerController
         get() = graph.playerController
+
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        graph.imageEngine.imageLoader
 
     override suspend fun runBackgroundPeerSyncAndPoll() {
         graph.repository.sync.runBackgroundPeerSyncAndPoll()

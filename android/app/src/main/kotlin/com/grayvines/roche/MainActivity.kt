@@ -38,7 +38,7 @@ import com.grayvines.roche.platform.resolveEnrichedAlbumLaunch
 import com.grayvines.roche.platform.resolveInitialAlbumLaunchPlan
 import com.grayvines.roche.playback.PodcastPlaybackService
 import com.grayvines.roche.ui.catalog.MusicLaunchEffect
-import com.grayvines.roche.ui.components.LocalThumbnailLoader
+import com.grayvines.roche.ui.components.LocalRocheImageEngine
 import com.grayvines.roche.ui.player.VideoLaunchEffect
 import com.grayvines.roche.ui.reader.LocalArticleBlockCache
 import com.grayvines.roche.ui.reader.LocalOfflineCacheDir
@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
             viewModel.triggerStartupSyncIfConfigured()
         }
         val appGraph = (application as RocheApp).graph
-        val thumbnailLoader = appGraph.thumbnailLoader
+        val imageEngine = appGraph.imageEngine
         val offlineCacheDir = appGraph.offlineCacheDir
         val pdfDocumentStore = appGraph.pdfDocumentStore
         val articleBlockCache = appGraph.articleBlockCache
@@ -124,7 +124,7 @@ class MainActivity : ComponentActivity() {
                 onScheduleSync = { PeerSyncScheduler.schedulePeriodicSync(this@MainActivity) },
             )
             CompositionLocalProvider(
-                LocalThumbnailLoader provides thumbnailLoader,
+                LocalRocheImageEngine provides imageEngine,
                 LocalOfflineCacheDir provides offlineCacheDir,
                 LocalPdfDocumentStore provides pdfDocumentStore,
                 LocalArticleBlockCache provides articleBlockCache,

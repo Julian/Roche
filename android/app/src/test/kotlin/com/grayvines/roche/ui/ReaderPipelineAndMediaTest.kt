@@ -6,6 +6,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import coil3.decode.DataSource
+import coil3.decode.ImageSource
+import coil3.fetch.SourceFetchResult
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.extractAllImageUrlsFromHtml
 import com.grayvines.roche.core.extractFirstImageUrlFromHtml
@@ -13,21 +16,22 @@ import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
 import com.grayvines.roche.data.remote.HttpResponse
-import com.grayvines.roche.data.remote.HttpTransport
-import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.remote.VpnTransportCheck
 import com.grayvines.roche.data.settings.SettingsRepository
-import com.grayvines.roche.media.BitmapLoader
 import com.grayvines.roche.media.ITEMS_SUBDIR
-import com.grayvines.roche.media.ImageDecoders
+import com.grayvines.roche.media.ImageCooldownException
+import com.grayvines.roche.media.ImageFailureTracker
 import com.grayvines.roche.media.MAX_PDF_PAGES
 import com.grayvines.roche.media.MAX_RENDER_WIDTH_PX
 import com.grayvines.roche.media.MAX_ZOOM_RENDER_WIDTH_PX
+import com.grayvines.roche.media.MediaStorageLayout
 import com.grayvines.roche.media.PdfDocumentSession
 import com.grayvines.roche.media.PdfDocumentStore
 import com.grayvines.roche.media.PdfPageBackend
 import com.grayvines.roche.media.RenderedPage
+import com.grayvines.roche.media.RocheImageModel
+import com.grayvines.roche.media.RocheImageSourcePipeline
 import com.grayvines.roche.media.SHARED_PDF_FILENAME
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
@@ -49,6 +53,7 @@ import com.grayvines.roche.ui.reader.resolveReaderHorizontalPadding
 import com.grayvines.roche.ui.reader.toggleLightboxDoubleTapZoom
 import com.grayvines.roche.ui.reader.youtubeFallbackThumbnailUrl
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -58,6 +63,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
+import okio.Buffer
+import okio.FileSystem
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -311,18 +318,10 @@ internal class ReaderPipelineAndMediaTest {
     }
 
     @Test
-    fun `BitmapLoader clearFailedKey bypasses cooldown for manual inline image retry`() = runTest {
+    fun `ImageFailureTracker clear bypasses cooldown for manual inline image retry`() = runTest {
         var shouldSucceed = false
         var calls = 0
-        val transport = HttpTransport {
-            calls++
-            if (shouldSucceed) {
-                HttpResponse(statusCode = 200, body = "ok", bodyBytes = byteArrayOf(1, 2, 3))
-            } else {
-                HttpResponse(statusCode = 502, body = "")
-            }
-        }
-        val tempDir = Files.createTempDirectory("roche-bitmap-retry-test").toFile()
+        val tempDir = Files.createTempDirectory("roche-coil-retry-test").toFile()
         val dataStoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val settingsRepo =
@@ -332,27 +331,61 @@ internal class ReaderPipelineAndMediaTest {
                         produceFile = { File(tempDir, "retry_settings.preferences_pb") },
                     )
                 )
-            val loader =
-                BitmapLoader(
-                    serverApi = RocheServerApi(VpnTransportCheck { false }, transport),
-                    publicWebFetcher = PublicWebFetcher(transport),
+            val failureTracker = ImageFailureTracker(clockMs = { 10_000L })
+            val pipeline =
+                RocheImageSourcePipeline(
+                    mediaStorageLayout = MediaStorageLayout(null),
+                    serverApi =
+                        RocheServerApi(VpnTransportCheck { false }) { HttpResponse(500, "") },
                     settings = settingsRepo,
-                    decoders = ImageDecoders(decodeBytes = { "decoded-img" }, sizeOfKiB = { 8 }),
-                    clockMs = { 10_000L },
+                    failureTracker = failureTracker,
                 )
 
             val url = "https://example.com/diagram.png"
-            assertNull(loader.loadInlineImage(url))
+            val model = RocheImageModel.PublicImage(url)
+            suspend fun attemptLoad(): Boolean {
+                val res = runCatching {
+                    pipeline.fetchPublicImage(model, diskCache = null) {
+                        calls++
+                        if (shouldSucceed) {
+                            SourceFetchResult(
+                                source =
+                                    ImageSource(
+                                        Buffer().write(byteArrayOf(1, 2, 3)),
+                                        FileSystem.SYSTEM,
+                                    ),
+                                mimeType = "image/png",
+                                dataSource = DataSource.NETWORK,
+                            )
+                        } else {
+                            throw IOException("HTTP 502")
+                        }
+                    }
+                }
+                pipeline.recordOutcome(
+                    model = model,
+                    succeeded = res.isSuccess,
+                    throwable = res.exceptionOrNull(),
+                    diskCache = null,
+                )
+                return res.isSuccess
+            }
+
+            assertFalse(attemptLoad())
             assertEquals(1, calls)
 
             // Cooldown prevents automatic retry
             shouldSucceed = true
-            assertNull(loader.loadInlineImage(url))
+            val blocked = runCatching {
+                pipeline.fetchPublicImage(model, diskCache = null) { error("no") }
+            }
+                .exceptionOrNull()
+            assertTrue(blocked is ImageCooldownException)
             assertEquals(1, calls)
 
             // Tap-to-retry clears failed key and fetches immediately
-            loader.clearFailedKey(url)
-            assertEquals("decoded-img", loader.loadInlineImage(url))
+            failureTracker.clear(url)
+            assertTrue(attemptLoad())
             assertEquals(2, calls)
         } finally {
             dataStoreScope.coroutineContext[Job]?.cancelAndJoin()

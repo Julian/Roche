@@ -22,11 +22,12 @@ internal class OfflineMediaDownloader(
     private val serverApi: RocheServerApi,
     private val publicWebFetcher: PublicWebFetcher,
     private val layout: MediaStorageLayout,
-    private val thumbnailDiskCache: ThumbnailDiskCache,
     private val isServerReachable: (String) -> Boolean,
     private val onServerTransportFailure: () -> Unit,
     private val evictItemFiles: suspend (String) -> Unit,
 ) {
+    private val imageLocks = KeyedMutexMap()
+
     private fun canUseServer(serverUrl: String, token: String): Boolean =
         serverUrl.isNotBlank() && token.isNotBlank() && isServerReachable(serverUrl)
 
@@ -98,10 +99,12 @@ internal class OfflineMediaDownloader(
             for (imageUrl in externalImageUrls) {
                 launch {
                     semaphore.withPermit {
-                        cacheExternalThumbnailBestEffort(
-                            thumbnailDiskCache = thumbnailDiskCache,
+                        cacheOfflineItemImageBestEffort(
+                            layout = layout,
+                            imageLocks = imageLocks,
                             publicWebFetcher = publicWebFetcher,
-                            thumbnailUrl = imageUrl,
+                            itemId = itemId,
+                            imageUrl = imageUrl,
                             isFlightActive = isFlightActive,
                         )
                     }
@@ -157,7 +160,6 @@ internal class OfflineMediaDownloader(
                 token = token,
                 itemId = itemId,
                 mediaId = mediaId,
-                isThumbnail = isThumbnail,
                 isFlightActive = isFlightActive,
                 shouldEvictOnCancel = shouldEvictOnCancel,
             )
@@ -169,7 +171,6 @@ internal class OfflineMediaDownloader(
         token: String,
         itemId: String,
         mediaId: String,
-        isThumbnail: Boolean,
         isFlightActive: () -> Boolean,
         shouldEvictOnCancel: () -> Boolean,
     ): Boolean {
@@ -184,9 +185,6 @@ internal class OfflineMediaDownloader(
             }
         if (targetFile == null) return false
         return if (alreadyCached) {
-            if (isThumbnail) {
-                copyMediaThumbnailIfMissing(mediaId, targetFile)
-            }
             isFlightActive()
         } else {
             streamServerMediaToTarget(
@@ -195,7 +193,6 @@ internal class OfflineMediaDownloader(
                 itemId = itemId,
                 mediaId = mediaId,
                 targetFile = targetFile,
-                isThumbnail = isThumbnail,
                 isFlightActive = isFlightActive,
                 shouldEvictOnCancel = shouldEvictOnCancel,
             )
@@ -208,7 +205,6 @@ internal class OfflineMediaDownloader(
         itemId: String,
         mediaId: String,
         targetFile: File,
-        isThumbnail: Boolean,
         isFlightActive: () -> Boolean,
         shouldEvictOnCancel: () -> Boolean,
     ): Boolean {
@@ -223,18 +219,8 @@ internal class OfflineMediaDownloader(
         val stillActive = isFlightActive()
         if (!stillActive && shouldEvictOnCancel()) {
             evictItemFiles(itemId)
-        } else if (stillActive && streamed && isThumbnail) {
-            copyMediaThumbnailIfMissing(mediaId, targetFile)
         }
         return streamed && stillActive
-    }
-
-    private suspend fun copyMediaThumbnailIfMissing(mediaId: String, targetFile: File) {
-        val alreadyInThumbCache =
-            withContext(Dispatchers.IO) { thumbnailDiskCache.findCachedFile(mediaId) != null }
-        if (!alreadyInThumbCache) {
-            runSuspendCatching { thumbnailDiskCache.copyFromFile(mediaId, targetFile) }
-        }
     }
 }
 

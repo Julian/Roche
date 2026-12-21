@@ -2,7 +2,6 @@
 
 package com.grayvines.roche.ui.components
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -13,9 +12,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -26,10 +25,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
@@ -39,18 +37,30 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.grayvines.roche.media.ThumbnailLoader
+import coil3.compose.AsyncImagePainter
+import coil3.compose.LocalPlatformContext
+import coil3.compose.rememberAsyncImagePainter
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
+import com.grayvines.roche.media.RocheImageEngine
+import com.grayvines.roche.media.RocheImageModel
+import com.grayvines.roche.media.TARGET_FAVICON_PX
+import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
+import com.grayvines.roche.media.TARGET_THUMBNAIL_PX
+import com.grayvines.roche.media.buildImageModels
+import com.grayvines.roche.media.normalizeFaviconCandidates
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 
-val LocalThumbnailLoader = staticCompositionLocalOf<ThumbnailLoader?> { null }
+val LocalRocheImageEngine = staticCompositionLocalOf<RocheImageEngine?> { null }
 
 /**
  * Renders a rounded site favicon badge (`28.dp` on Feeds rows, `14.dp` inline in Inbox meta).
- * Attempts to load and cache the site's favicon via [rememberFaviconBitmap] across ordered
- * [faviconCandidates], falling back to a crisp brand/domain emblem only when no bitmap is loaded.
+ * Attempts to load and cache the site's favicon via [rememberFaviconPainter] across ordered
+ * [faviconCandidates], falling back to a crisp brand/domain emblem only when no image is loaded.
  */
 @Composable
 fun SiteFaviconBadge(
@@ -63,13 +73,13 @@ fun SiteFaviconBadge(
 ) {
     val colors = LocalRocheColors.current
     val shape = if (size >= 22.dp) RocheShapes.Small else RocheShapes.Pill
-    val bitmap = rememberFaviconBitmap(faviconCandidates)
+    val painter = rememberFaviconPainter(faviconCandidates)
     val brandStyle =
         remember(domain, title, feedType) {
             resolveFaviconBrandStyle(domain = domain, title = title, feedType = feedType)
         }
     val containerBg =
-        if (bitmap != null) {
+        if (painter != null) {
             if (colors.isDark) DARK_FAVICON_LOADED_PLATE else Color.Transparent
         } else {
             brandStyle.backgroundColor
@@ -84,9 +94,9 @@ fun SiteFaviconBadge(
                 .background(containerBg)
                 .border(width = 0.75.dp, color = colors.border, shape = shape),
     ) {
-        if (bitmap != null) {
+        if (painter != null) {
             Image(
-                bitmap = bitmap,
+                painter = painter,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
@@ -311,90 +321,136 @@ internal fun DrawScope.drawArticleImagePlaceholder(
 }
 
 @Composable
-internal fun rememberFaviconBitmap(candidates: List<String>): ImageBitmap? {
-    val cleanCandidates =
-        remember(candidates) {
-            candidates.mapNotNull { it.trim().takeIf(String::isNotBlank) }.distinct()
-        }
+internal fun rememberFaviconPainter(candidates: List<String>): AsyncImagePainter? {
+    val cleanCandidates = remember(candidates) { normalizeFaviconCandidates(candidates) }
     if (cleanCandidates.isEmpty()) return null
-    val loader = LocalThumbnailLoader.current ?: return null
-    val initialCached = loader.getCachedFavicon(cleanCandidates)
-    var bitmap by remember(cleanCandidates, loader) { mutableStateOf(initialCached) }
-    LaunchedEffect(cleanCandidates, loader) {
-        if (bitmap == null) {
-            bitmap = loader.loadFavicon(cleanCandidates)
+    val engine = LocalRocheImageEngine.current ?: return null
+    val orderedCandidates =
+        remember(cleanCandidates, engine) { engine.orderedFaviconCandidates(cleanCandidates) }
+    var candidateIndex by remember(cleanCandidates, engine) { mutableIntStateOf(0) }
+    val currentUrl = orderedCandidates[candidateIndex.coerceIn(0, orderedCandidates.lastIndex)]
+    val currentModel = remember(currentUrl) { RocheImageModel.PublicImage(currentUrl) }
+    val context = LocalPlatformContext.current
+    val request =
+        remember(context, currentModel) {
+            ImageRequest.Builder(context)
+                .data(currentModel)
+                .size(TARGET_FAVICON_PX)
+                .scale(Scale.FIT)
+                .precision(Precision.INEXACT)
+                .build()
         }
-    }
-    return remember(bitmap) { bitmap?.asImageBitmap() }
-}
-
-@Composable
-internal fun rememberFaviconBitmap(
-    primaryKey: String?,
-    fallbackKey: String? = null,
-): ImageBitmap? {
-    val candidates = remember(primaryKey, fallbackKey) { listOfNotNull(primaryKey, fallbackKey) }
-    return rememberFaviconBitmap(candidates)
-}
-
-@Composable
-internal fun rememberEntryThumbnailBitmap(
-    primaryKey: String?,
-    fallbackKey: String? = null,
-): ImageBitmap? =
-    rememberCachedOrLoadedBitmap(
-        primaryKey = primaryKey,
-        fallbackKey = fallbackKey,
-        getCached = ThumbnailLoader::getCached,
-        loadRemote = { key -> loadThumbnail(key) },
-    )
-
-@Composable
-internal fun rememberHighResImageBitmap(
-    primaryKey: String?,
-    fallbackKey: String? = null,
-): ImageBitmap? =
-    rememberCachedOrLoadedBitmap(
-        primaryKey = primaryKey,
-        fallbackKey = fallbackKey,
-        getCached = ThumbnailLoader::getCachedInlineImage,
-        loadRemote = { key -> loadInlineImage(key) },
-    )
-
-@Composable
-private fun rememberCachedOrLoadedBitmap(
-    primaryKey: String?,
-    fallbackKey: String?,
-    getCached: ThumbnailLoader.(String) -> Bitmap?,
-    loadRemote: suspend ThumbnailLoader.(String) -> Bitmap?,
-): ImageBitmap? {
-    val cleanPrimary = primaryKey?.trim()?.takeIf { it.isNotBlank() }
-    val cleanFallback = fallbackKey?.trim()?.takeIf { it.isNotBlank() && it != cleanPrimary }
-    val effectivePrimary = cleanPrimary ?: cleanFallback ?: return null
-    val loader = LocalThumbnailLoader.current ?: return null
-    val primaryCached = loader.getCached(effectivePrimary)
-    val fallbackCached = cleanFallback?.let { loader.getCached(it) }
-    val initialCached = primaryCached ?: fallbackCached
-    val bitmap by
-        produceState<Bitmap?>(
-            initialValue = initialCached,
-            key1 = effectivePrimary,
-            key2 = cleanFallback,
-            key3 = loader,
-        ) {
-            value = initialCached
-            if (primaryCached == null) {
-                val loadedPrimary = loader.loadRemote(effectivePrimary)
-                if (loadedPrimary != null) {
-                    value = loadedPrimary
-                } else if (
-                    value == null && cleanFallback != null && cleanFallback != effectivePrimary
-                ) {
-                    value = loader.loadRemote(cleanFallback)
-                }
+    val painter =
+        rememberAsyncImagePainter(
+            model = request,
+            imageLoader = engine.imageLoader,
+            contentScale = ContentScale.Fit,
+        )
+    val state by painter.state.collectAsState()
+    val matchedSuccess =
+        (state as? AsyncImagePainter.State.Success)?.result?.request?.data == currentModel
+    val matchedError =
+        (state as? AsyncImagePainter.State.Error)?.result?.request?.data == currentModel
+    LaunchedEffect(matchedSuccess, matchedError, cleanCandidates, currentUrl, engine) {
+        if (matchedSuccess) {
+            engine.faviconWinners.rememberWinner(cleanCandidates, currentUrl)
+        } else if (matchedError) {
+            engine.faviconWinners.clearIfMatches(cleanCandidates, currentUrl)
+            if (candidateIndex < orderedCandidates.lastIndex) {
+                candidateIndex++
             }
         }
-    return remember(bitmap) { bitmap?.asImageBitmap() }
+    }
+    return if (matchedSuccess) painter else null
+}
+
+@Composable
+internal fun rememberEntryThumbnailPainter(
+    primaryKey: String?,
+    fallbackKey: String? = null,
+    offlineItemId: String? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+    filterQuality: FilterQuality = FilterQuality.Low,
+): AsyncImagePainter? {
+    val models =
+        remember(primaryKey, fallbackKey, offlineItemId) {
+            buildImageModels(
+                keys = listOf(primaryKey, fallbackKey),
+                allowServerMedia = true,
+                offlineItemId = offlineItemId,
+            )
+        }
+    return rememberFallbackImagePainter(
+        models = models,
+        targetSizePx = TARGET_THUMBNAIL_PX,
+        contentScale = contentScale,
+        filterQuality = filterQuality,
+    )
+}
+
+@Composable
+internal fun rememberHighResImagePainter(
+    primaryKey: String?,
+    fallbackKey: String? = null,
+    offlineItemId: String? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+    filterQuality: FilterQuality = FilterQuality.Low,
+): AsyncImagePainter? {
+    val models =
+        remember(primaryKey, fallbackKey, offlineItemId) {
+            buildImageModels(
+                keys = listOf(primaryKey, fallbackKey),
+                allowServerMedia = false,
+                offlineItemId = offlineItemId,
+            )
+        }
+    return rememberFallbackImagePainter(
+        models = models,
+        targetSizePx = TARGET_INLINE_IMAGE_PX,
+        contentScale = contentScale,
+        filterQuality = filterQuality,
+    )
+}
+
+@Composable
+internal fun rememberFallbackImagePainter(
+    models: List<RocheImageModel>,
+    targetSizePx: Int = TARGET_THUMBNAIL_PX,
+    contentScale: ContentScale = ContentScale.Crop,
+    filterQuality: FilterQuality = FilterQuality.Low,
+): AsyncImagePainter? {
+    if (models.isEmpty()) return null
+    val engine = LocalRocheImageEngine.current ?: return null
+    var modelIndex by remember(models, engine) { mutableIntStateOf(0) }
+    val currentModel = models[modelIndex.coerceIn(0, models.lastIndex)]
+    val context = LocalPlatformContext.current
+    val request =
+        remember(context, currentModel, targetSizePx) {
+            ImageRequest.Builder(context)
+                .data(currentModel)
+                .size(targetSizePx)
+                .scale(Scale.FIT)
+                .precision(Precision.INEXACT)
+                .build()
+        }
+    val painter =
+        rememberAsyncImagePainter(
+            model = request,
+            imageLoader = engine.imageLoader,
+            contentScale = contentScale,
+            filterQuality = filterQuality,
+        )
+    val state by painter.state.collectAsState()
+    val matchedSuccess =
+        (state as? AsyncImagePainter.State.Success)?.result?.request?.data == currentModel
+    val matchedError =
+        (state as? AsyncImagePainter.State.Error)?.result?.request?.data == currentModel
+    LaunchedEffect(matchedError, modelIndex, models) {
+        if (matchedError && modelIndex < models.lastIndex) {
+            modelIndex++
+        }
+    }
+    return if (matchedSuccess) painter else null
 }
 
 private const val ARTICLE_SUN_ALPHA = 0.35f

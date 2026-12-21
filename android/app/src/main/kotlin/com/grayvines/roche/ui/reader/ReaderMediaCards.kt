@@ -46,6 +46,8 @@ import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.formatAudioDurationEstimate
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
+import com.grayvines.roche.media.buildImageModels
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PodcastPlayerState
@@ -53,8 +55,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheSurfaceCard
-import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
-import com.grayvines.roche.ui.components.rememberHighResImageBitmap
+import com.grayvines.roche.ui.components.rememberFallbackImagePainter
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 
@@ -121,12 +122,16 @@ private fun VideoHeroThumbnailSurface(
 ) {
     val colors = LocalRocheColors.current
     val highResUrl = resolveVideoHeroThumbnailUrl(entry)
-    val heroBitmap =
-        rememberHighResImageBitmap(primaryKey = highResUrl)
-            ?: rememberEntryThumbnailBitmap(
-                primaryKey = entry.thumbnailMediaId,
-                fallbackKey = highResUrl,
+    val heroModels =
+        remember(highResUrl, entry.thumbnailMediaId, entry.id) {
+            buildImageModels(
+                keys = listOf(highResUrl, entry.thumbnailMediaId),
+                allowServerMedia = true,
+                offlineItemId = entry.id,
             )
+        }
+    val heroPainter =
+        rememberFallbackImagePainter(models = heroModels, targetSizePx = TARGET_INLINE_IMAGE_PX)
     val shape = RocheShapes.Artwork
     val clickModifier =
         if (externalUrl != null) {
@@ -155,9 +160,9 @@ private fun VideoHeroThumbnailSurface(
                 .border(1.dp, colors.border, shape)
                 .then(clickModifier),
     ) {
-        if (heroBitmap != null) {
+        if (heroPainter != null) {
             Image(
-                bitmap = heroBitmap,
+                painter = heroPainter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

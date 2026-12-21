@@ -373,7 +373,7 @@ internal fun CatalogCoverThumbnail(
 ) {
     val colors = LocalRocheColors.current
     val shape = RoundedCornerShape(cornerRadius)
-    val bitmap = rememberEntryThumbnailBitmap(primaryKey = null, fallbackKey = thumbnailUrl)
+    val painter = rememberEntryThumbnailPainter(primaryKey = null, fallbackKey = thumbnailUrl)
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -383,9 +383,9 @@ internal fun CatalogCoverThumbnail(
                 .background(colors.surfaceElevated)
                 .border(1.dp, colors.border, shape),
     ) {
-        if (bitmap != null) {
+        if (painter != null) {
             Image(
-                bitmap = bitmap,
+                painter = painter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

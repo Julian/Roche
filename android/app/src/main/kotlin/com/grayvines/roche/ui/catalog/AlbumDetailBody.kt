@@ -46,7 +46,7 @@ import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
 import com.grayvines.roche.ui.components.RocheSurfaceCard
-import com.grayvines.roche.ui.components.rememberHighResImageBitmap
+import com.grayvines.roche.ui.components.rememberHighResImagePainter
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RochePalette
@@ -186,7 +186,12 @@ internal fun AlbumHeroCoverButton(
 ) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Artwork
-    val bitmap = rememberHighResImageBitmap(primaryKey = entry.thumbnailUrl, fallbackKey = null)
+    val painter =
+        rememberHighResImagePainter(
+            primaryKey = entry.thumbnailUrl,
+            fallbackKey = null,
+            filterQuality = FilterQuality.Medium,
+        )
     val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
     Box(
         modifier =
@@ -201,12 +206,11 @@ internal fun AlbumHeroCoverButton(
                 }
                 .testTag("catalog_detail_album_cover")
     ) {
-        if (bitmap != null) {
+        if (painter != null) {
             Image(
-                bitmap = bitmap,
+                painter = painter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                filterQuality = FilterQuality.Medium,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
