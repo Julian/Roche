@@ -19,6 +19,7 @@ brotli-decompressor = "6"
 encoding_rs = "0.8"
 flate2 = "1"
 hayro-syntax = { version = "0.10", default-features = false, features = ["std"] }
+html-escape = { version = "0.3", default-features = false }
 html5ever = "0.40"
 jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 memchr = "2"

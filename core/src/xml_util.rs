@@ -66,30 +66,29 @@ pub fn find_non_empty_attr(tag: &BytesStart<'_>, name: &str) -> Option<String> {
     })
 }
 
-/// Decodes an XML/HTML text event using full XML + common HTML + strict numeric entity decoding,
-/// leaving unrecognized entities and NUL character references untouched.
+/// Decodes an XML/HTML text event using full XML + WHATWG HTML5 named + strict numeric entity
+/// decoding, leaving unrecognized entities and NUL character references untouched.
 #[must_use]
 pub fn decode_text(text: &BytesText<'_>) -> String {
     decode_html_entities(text.as_ref())
 }
 
-/// Decodes an XML/HTML general entity reference (`&...;`) using full XML + common HTML + strict
-/// numeric entity resolution, falling back to the raw `&name;` string when unrecognized.
+/// Decodes an XML/HTML general entity reference (`&...;`) using full XML + WHATWG HTML5 named +
+/// strict numeric entity resolution, falling back to the raw `&name;` string when unrecognized.
 #[must_use]
 pub fn decode_entity(entity: &BytesRef<'_>) -> String {
     let name = entity.as_ref();
     resolve_entity_name(name).map_or_else(|| format!("&{name};"), Cow::into_owned)
 }
 
-/// Resolves XML built-in entities, common HTML named entities, and strict decimal/hex numeric
+/// Resolves XML built-in entities, WHATWG HTML5 named entities, and strict decimal/hex numeric
 /// character references (`&#...;`, `&#x...;`, `&#X...;`), rejecting NUL (`&#0;`), leading signs
 /// (`&#+65;`), surrogates, and out-of-range scalar values.
 ///
-/// Uses an O(1) static lookup table instead of `html5ever::tokenizer` because `html5ever` keeps
-/// its WHATWG named-entity table private; instantiating a `Tokenizer` per unknown entity would
-/// incur heavy allocation overhead (a `DoS` vector on entity-dense text) and decode HTML5 legacy
-/// semicolon-less prefixes (e.g. `&notreal;` -> `¬real;`). Full HTML documents already decode
-/// the full WHATWG entity set via `crate::html::dom::parse_html_document`.
+/// Uses a fast-path XML lookup plus binary search over `::html_escape::NAMED_ENTITIES` (the
+/// sorted WHATWG HTML5 semicolon-terminated named-entity table) instead of `html5ever::tokenizer`
+/// so named entity resolution stays allocation-free and never decodes legacy semicolon-less
+/// prefixes (e.g. `&notreal;` -> `¬real;`).
 ///
 /// Never expands custom DTD entities (safe against Billion Laughs / XXE).
 #[must_use]
@@ -97,8 +96,11 @@ pub(crate) fn resolve_entity_name(name: &str) -> Option<Cow<'static, str>> {
     if let Some(xml) = quick_xml::escape::resolve_xml_entity(name) {
         return Some(Cow::Borrowed(xml));
     }
-    if let Some(html) = resolve_common_html_entity(name) {
-        return Some(Cow::Borrowed(html));
+    if let Ok(idx) =
+        ::html_escape::NAMED_ENTITIES.binary_search_by(|&(k, _)| k.cmp(name.as_bytes()))
+        && let Some(&(_, value)) = ::html_escape::NAMED_ENTITIES.get(idx)
+    {
+        return Some(Cow::Borrowed(value));
     }
     if let Some(num_body) = name.strip_prefix('#') {
         let code =
@@ -127,8 +129,10 @@ pub(crate) fn resolve_entity_name(name: &str) -> Option<Cow<'static, str>> {
     None
 }
 
-/// Performs a single linear-time pass of XML/HTML entity decoding, leaving unrecognized entities,
-/// NUL character references (`&#0;`), and malformed numeric references (`&#+65;`) untouched.
+/// Performs a single linear-time pass of XML/HTML entity decoding.
+///
+/// Leaves unrecognized entities, unterminated entities, NUL character references (`&#0;`), and
+/// malformed numeric references (`&#+65;`) untouched.
 #[must_use]
 pub fn decode_html_entities(input: &str) -> String {
     if !input.contains('&') {
@@ -141,292 +145,28 @@ pub fn decode_html_entities(input: &str) -> String {
         let amp = cursor + rel_amp;
         out.push_str(&input[cursor..amp]);
         let after_amp = amp + 1;
-        let search_end = (after_amp + 16).min(bytes.len());
-        if let Some(rel_semi) = memchr::memchr(b';', &bytes[after_amp..search_end])
-            && rel_semi > 0
-        {
-            let entity_name = &input[after_amp..after_amp + rel_semi];
-            if let Some(decoded) = resolve_entity_name(entity_name) {
+        let Some(rel_delim) = memchr::memchr2(b'&', b';', &bytes[after_amp..]) else {
+            out.push_str(&input[amp..]);
+            return out;
+        };
+        let delim = after_amp + rel_delim;
+        if bytes[delim] == b';' {
+            if rel_delim > 0
+                && let Some(decoded) = resolve_entity_name(&input[after_amp..delim])
+            {
                 out.push_str(&decoded);
-                cursor = after_amp + rel_semi + 1;
-                continue;
+            } else {
+                out.push_str(&input[amp..=delim]);
             }
+            cursor = delim + 1;
+        } else {
+            // Encountered another `&` before `;`: emit literal text up to the next `&`.
+            out.push_str(&input[amp..delim]);
+            cursor = delim;
         }
-        out.push('&');
-        cursor = after_amp;
     }
     out.push_str(&input[cursor..]);
     out
-}
-
-#[allow(clippy::too_many_lines)]
-fn resolve_common_html_entity(name: &str) -> Option<&'static str> {
-    Some(match name {
-        // Uppercase XML / HTML aliases
-        "AMP" => "&",
-        "LT" => "<",
-        "GT" => ">",
-        "QUOT" => "\"",
-        // Spacing & directional marks
-        "nbsp" => "\u{00A0}",
-        "ensp" => "\u{2002}",
-        "emsp" => "\u{2003}",
-        "thinsp" => "\u{2009}",
-        "hairsp" => "\u{200A}",
-        "shy" => "\u{00AD}",
-        "zwnj" => "\u{200C}",
-        "zwj" => "\u{200D}",
-        "lrm" => "\u{200E}",
-        "rlm" => "\u{200F}",
-        // Punctuation, dashes, quotes & typographic marks
-        "mdash" => "\u{2014}",
-        "ndash" => "\u{2013}",
-        "hellip" => "\u{2026}",
-        "lsquo" => "\u{2018}",
-        "rsquo" => "\u{2019}",
-        "ldquo" => "\u{201C}",
-        "rdquo" => "\u{201D}",
-        "sbquo" => "\u{201A}",
-        "bdquo" => "\u{201E}",
-        "laquo" => "\u{00AB}",
-        "raquo" => "\u{00BB}",
-        "lsaquo" => "\u{2039}",
-        "rsaquo" => "\u{203A}",
-        "bull" => "\u{2022}",
-        "middot" => "\u{00B7}",
-        "dagger" => "\u{2020}",
-        "Dagger" => "\u{2021}",
-        "permil" => "\u{2030}",
-        "frasl" => "\u{2044}",
-        "copy" | "COPY" => "\u{00A9}",
-        "reg" | "REG" => "\u{00AE}",
-        "trade" => "\u{2122}",
-        "sect" => "\u{00A7}",
-        "para" => "\u{00B6}",
-        "iexcl" => "\u{00A1}",
-        "iquest" => "\u{00BF}",
-        "brvbar" => "\u{00A6}",
-        "ordf" => "\u{00AA}",
-        "ordm" => "\u{00BA}",
-        "macr" => "\u{00AF}",
-        "acute" => "\u{00B4}",
-        "cedil" => "\u{00B8}",
-        "uml" => "\u{00A8}",
-        "oline" => "\u{203E}",
-        "circ" => "\u{02C6}",
-        "tilde" => "\u{02DC}",
-        // Currency
-        "euro" => "\u{20AC}",
-        "pound" => "\u{00A3}",
-        "yen" => "\u{00A5}",
-        "cent" => "\u{00A2}",
-        "curren" => "\u{00A4}",
-        // Arrows
-        "larr" => "\u{2190}",
-        "uarr" => "\u{2191}",
-        "rarr" => "\u{2192}",
-        "darr" => "\u{2193}",
-        "harr" => "\u{2194}",
-        "crarr" => "\u{21B5}",
-        "lArr" => "\u{21D0}",
-        "uArr" => "\u{21D1}",
-        "rArr" => "\u{21D2}",
-        "dArr" => "\u{21D3}",
-        "hArr" => "\u{21D4}",
-        // Scientific, fractions, superscripts & mathematical operators
-        "deg" => "\u{00B0}",
-        "plusmn" => "\u{00B1}",
-        "sup1" => "\u{00B9}",
-        "sup2" => "\u{00B2}",
-        "sup3" => "\u{00B3}",
-        "micro" => "\u{00B5}",
-        "times" => "\u{00D7}",
-        "divide" => "\u{00F7}",
-        "frac12" => "\u{00BD}",
-        "frac14" => "\u{00BC}",
-        "frac34" => "\u{00BE}",
-        "prime" => "\u{2032}",
-        "Prime" => "\u{2033}",
-        "minus" => "\u{2212}",
-        "le" => "\u{2264}",
-        "ge" => "\u{2265}",
-        "ne" => "\u{2260}",
-        "approx" | "asymp" => "\u{2248}",
-        "equiv" => "\u{2261}",
-        "infin" => "\u{221E}",
-        "sum" => "\u{2211}",
-        "prod" => "\u{220F}",
-        "radic" => "\u{221A}",
-        "int" => "\u{222B}",
-        "part" => "\u{2202}",
-        "nabla" => "\u{2207}",
-        "forall" => "\u{2200}",
-        "exist" => "\u{2203}",
-        "empty" => "\u{2205}",
-        "isin" => "\u{2208}",
-        "notin" => "\u{2209}",
-        "ni" => "\u{220B}",
-        "cap" => "\u{2229}",
-        "cup" => "\u{222A}",
-        "sub" => "\u{2282}",
-        "sup" => "\u{2283}",
-        "nsub" => "\u{2284}",
-        "sube" => "\u{2286}",
-        "supe" => "\u{2287}",
-        "oplus" => "\u{2295}",
-        "otimes" => "\u{2297}",
-        "perp" => "\u{22A5}",
-        "sdot" => "\u{22C5}",
-        "lowast" => "\u{2217}",
-        "and" => "\u{2227}",
-        "or" => "\u{2228}",
-        "not" => "\u{00AC}",
-        "sim" => "\u{223C}",
-        "cong" => "\u{2245}",
-        "prop" => "\u{221D}",
-        "ang" => "\u{2220}",
-        "there4" => "\u{2234}",
-        "alefsym" => "\u{2135}",
-        "weierp" => "\u{2118}",
-        "image" => "\u{2111}",
-        "real" => "\u{211C}",
-        "lceil" => "\u{2308}",
-        "rceil" => "\u{2309}",
-        "lfloor" => "\u{230A}",
-        "rfloor" => "\u{230B}",
-        "lang" => "\u{27E8}",
-        "rang" => "\u{27E9}",
-        "loz" => "\u{25CA}",
-        "spades" => "\u{2660}",
-        "clubs" => "\u{2663}",
-        "hearts" => "\u{2665}",
-        "diams" => "\u{2666}",
-        // Greek uppercase
-        "Alpha" => "\u{0391}",
-        "Beta" => "\u{0392}",
-        "Gamma" => "\u{0393}",
-        "Delta" => "\u{0394}",
-        "Epsilon" => "\u{0395}",
-        "Zeta" => "\u{0396}",
-        "Eta" => "\u{0397}",
-        "Theta" => "\u{0398}",
-        "Iota" => "\u{0399}",
-        "Kappa" => "\u{039A}",
-        "Lambda" => "\u{039B}",
-        "Mu" => "\u{039C}",
-        "Nu" => "\u{039D}",
-        "Xi" => "\u{039E}",
-        "Omicron" => "\u{039F}",
-        "Pi" => "\u{03A0}",
-        "Rho" => "\u{03A1}",
-        "Sigma" => "\u{03A3}",
-        "Tau" => "\u{03A4}",
-        "Upsilon" => "\u{03A5}",
-        "Phi" => "\u{03A6}",
-        "Chi" => "\u{03A7}",
-        "Psi" => "\u{03A8}",
-        "Omega" => "\u{03A9}",
-        // Greek lowercase & variants
-        "alpha" => "\u{03B1}",
-        "beta" => "\u{03B2}",
-        "gamma" => "\u{03B3}",
-        "delta" => "\u{03B4}",
-        "epsilon" => "\u{03B5}",
-        "zeta" => "\u{03B6}",
-        "eta" => "\u{03B7}",
-        "theta" => "\u{03B8}",
-        "iota" => "\u{03B9}",
-        "kappa" => "\u{03BA}",
-        "lambda" => "\u{03BB}",
-        "mu" => "\u{03BC}",
-        "nu" => "\u{03BD}",
-        "xi" => "\u{03BE}",
-        "omicron" => "\u{03BF}",
-        "pi" => "\u{03C0}",
-        "rho" => "\u{03C1}",
-        "sigmaf" => "\u{03C2}",
-        "sigma" => "\u{03C3}",
-        "tau" => "\u{03C4}",
-        "upsilon" => "\u{03C5}",
-        "phi" => "\u{03C6}",
-        "chi" => "\u{03C7}",
-        "psi" => "\u{03C8}",
-        "omega" => "\u{03C9}",
-        "thetasym" => "\u{03D1}",
-        "upsih" => "\u{03D2}",
-        "piv" => "\u{03D6}",
-        // Latin-1 & Latin-Extended uppercase
-        "Agrave" => "\u{00C0}",
-        "Aacute" => "\u{00C1}",
-        "Acirc" => "\u{00C2}",
-        "Atilde" => "\u{00C3}",
-        "Auml" => "\u{00C4}",
-        "Aring" => "\u{00C5}",
-        "AElig" => "\u{00C6}",
-        "Ccedil" => "\u{00C7}",
-        "Egrave" => "\u{00C8}",
-        "Eacute" => "\u{00C9}",
-        "Ecirc" => "\u{00CA}",
-        "Euml" => "\u{00CB}",
-        "Igrave" => "\u{00CC}",
-        "Iacute" => "\u{00CD}",
-        "Icirc" => "\u{00CE}",
-        "Iuml" => "\u{00CF}",
-        "ETH" => "\u{00D0}",
-        "Ntilde" => "\u{00D1}",
-        "Ograve" => "\u{00D2}",
-        "Oacute" => "\u{00D3}",
-        "Ocirc" => "\u{00D4}",
-        "Otilde" => "\u{00D5}",
-        "Ouml" => "\u{00D6}",
-        "Oslash" => "\u{00D8}",
-        "Ugrave" => "\u{00D9}",
-        "Uacute" => "\u{00DA}",
-        "Ucirc" => "\u{00DB}",
-        "Uuml" => "\u{00DC}",
-        "Yacute" => "\u{00DD}",
-        "THORN" => "\u{00DE}",
-        "OElig" => "\u{0152}",
-        "Scaron" => "\u{0160}",
-        "Yuml" => "\u{0178}",
-        // Latin-1 & Latin-Extended lowercase
-        "szlig" => "\u{00DF}",
-        "agrave" => "\u{00E0}",
-        "aacute" => "\u{00E1}",
-        "acirc" => "\u{00E2}",
-        "atilde" => "\u{00E3}",
-        "auml" => "\u{00E4}",
-        "aring" => "\u{00E5}",
-        "aelig" => "\u{00E6}",
-        "ccedil" => "\u{00E7}",
-        "egrave" => "\u{00E8}",
-        "eacute" => "\u{00E9}",
-        "ecirc" => "\u{00EA}",
-        "euml" => "\u{00EB}",
-        "igrave" => "\u{00EC}",
-        "iacute" => "\u{00ED}",
-        "icirc" => "\u{00EE}",
-        "iuml" => "\u{00EF}",
-        "eth" => "\u{00F0}",
-        "ntilde" => "\u{00F1}",
-        "ograve" => "\u{00F2}",
-        "oacute" => "\u{00F3}",
-        "ocirc" => "\u{00F4}",
-        "otilde" => "\u{00F5}",
-        "ouml" => "\u{00F6}",
-        "oslash" => "\u{00F8}",
-        "ugrave" => "\u{00F9}",
-        "uacute" => "\u{00FA}",
-        "ucirc" => "\u{00FB}",
-        "uuml" => "\u{00FC}",
-        "yacute" => "\u{00FD}",
-        "thorn" => "\u{00FE}",
-        "yuml" => "\u{00FF}",
-        "oelig" => "\u{0153}",
-        "scaron" => "\u{0161}",
-        "fnof" => "\u{0192}",
-        _ => return None,
-    })
 }
 
 const fn is_xml_name_char(b: u8) -> bool {
@@ -672,6 +412,53 @@ mod tests {
         assert_eq!(
             decode_html_entities("&#0000000065; &#x00000042; &#000; &#x00;"),
             "A B &#000; &#x00;"
+        );
+    }
+
+    #[test]
+    fn test_decode_html_entities_extended_whatwg_and_invariants() {
+        // Extended WHATWG HTML5 named entities beyond the old hand-maintained subset:
+        // math/symbols, long entity names (>16 chars), multi-codepoint entities, Latin-Ext/Cyrillic.
+        assert_eq!(decode_html_entities("&nexists; &therefore; &clubs;"), "∄ ∴ ♣");
+        assert_eq!(
+            decode_html_entities(
+                "&CounterClockwiseContourIntegral; &DoubleLongLeftRightArrow; &NegativeVeryThinSpace;"
+            ),
+            "\u{2233} \u{27FA} \u{200B}"
+        );
+        assert_eq!(
+            decode_html_entities("&NotEqualTilde; &acE;"),
+            "\u{2242}\u{0338} \u{223E}\u{0333}"
+        );
+        assert_eq!(
+            decode_html_entities("&Amacr;&amacr;&Ccaron;&Dstrok;&Lstrok;&Acy;&YAcy;"),
+            "\u{0100}\u{0101}\u{010C}\u{0110}\u{0141}\u{0410}\u{042F}"
+        );
+        assert_eq!(decode_entity(&BytesRef::new("nexists")), "∄");
+        assert_eq!(decode_entity(&BytesRef::new("CounterClockwiseContourIntegral")), "\u{2233}");
+
+        // Single-pass invariant: never double-decode.
+        assert_eq!(
+            decode_html_entities("&amp;lt; &amp;amp; &amp;#39; &amp;eacute;"),
+            "&lt; &amp; &#39; &eacute;"
+        );
+
+        // Semicolon-terminated only: query strings, dangling `&`, empty `&;`, adjacent `&`.
+        assert_eq!(decode_html_entities("?a=1&copy=2&reg=3"), "?a=1&copy=2&reg=3");
+        assert_eq!(decode_html_entities("& &; &&amp; &foo&amp;"), "& &; && &foo&");
+
+        // Reject NUL, surrogates, out-of-range, overflow, and signed numeric refs.
+        assert_eq!(
+            decode_html_entities("&#0; &#x0; &#x0000; &#000; &#xD800; &#x110000; &#99999999;"),
+            "&#0; &#x0; &#x0000; &#000; &#xD800; &#x110000; &#99999999;"
+        );
+
+        // Multibyte UTF-8 inside/around entity-like spans must never panic.
+        assert_eq!(
+            decode_html_entities(
+                "A &0123456789\u{2014}end &日本語; &amp; &quot;Bj\u{00f6}rk&quot; &日本語テスト文字列"
+            ),
+            "A &0123456789\u{2014}end &日本語; & \"Bj\u{00f6}rk\" &日本語テスト文字列"
         );
     }
 }
