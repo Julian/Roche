@@ -183,13 +183,19 @@ class FeedShowInInboxTest {
 
                 model.dispatch(MainAction.SetFeedShowInInbox(FEED_HIDDEN_ID, showInInbox = true))
                 advanceUntilIdle()
-                val updatedShell = model.shellState.first { it.inboxUnreadCount == 3 }
+                val updatedShell =
+                    model.shellState.first {
+                        it.inboxUnreadCount == 3 && it.statusBanner == "Showing feed in Inbox"
+                    }
                 assertEquals(3, updatedShell.inboxUnreadCount)
                 assertEquals("Showing feed in Inbox", updatedShell.statusBanner)
 
                 model.dispatch(MainAction.SetFeedShowInInbox(FEED_HIDDEN_ID, showInInbox = false))
                 advanceUntilIdle()
-                val hiddenShell = model.shellState.first { it.inboxUnreadCount == 2 }
+                val hiddenShell =
+                    model.shellState.first {
+                        it.inboxUnreadCount == 2 && it.statusBanner == "Hidden from Inbox"
+                    }
                 assertEquals(2, hiddenShell.inboxUnreadCount)
                 assertEquals("Hidden from Inbox", hiddenShell.statusBanner)
                 shellJob.cancel()

@@ -871,6 +871,7 @@ class MainViewModelTest {
 
             // Audio Up Next accepts playable audio only; non-audio articles go to synced want:read
             viewModel.dispatch(MainAction.AddToQueue("ep-1"))
+            viewModel.queueState.first { it.queueEntries.map { e -> e.id } == listOf("ep-1") }
             viewModel.dispatch(MainAction.AddToQueue("art-mid"))
             viewModel.dispatch(MainAction.AddToQueue("ep-2"))
             val queuedState = viewModel.queueState.first { it.queueEntries.size == 2 }

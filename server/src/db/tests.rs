@@ -1340,6 +1340,9 @@ async fn test_whitespace_padded_html_backfill_and_read_only_cli_inspection() {
         let _ = db.feeds().record_poll_batch(&feed.id, &batch2).await.unwrap();
         let item = db.items().get(item_id).await.unwrap().unwrap();
         assert_eq!(item.content_html.as_deref(), Some(richer_html));
+        // Explicitly close the pool so SQLite completes its WAL checkpoint before recording
+        // `meta_before`; dropping `SqlitePool` without `.close().await` checkpoints asynchronously.
+        db.pool.close().await;
     }
 
     let meta_before = std::fs::metadata(&db_path).unwrap();

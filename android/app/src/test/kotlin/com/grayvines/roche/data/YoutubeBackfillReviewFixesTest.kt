@@ -222,7 +222,10 @@ class YoutubeBackfillReviewFixesTest {
                 viewModel.inboxState.first { it.backfillingFeedId == feedId }
 
                 viewModel.dispatch(MainAction.DeleteFeed(feedId))
-                viewModel.inboxState.first { state -> state.feeds.none { it.id == feedId } }
+                viewModel.inboxState.first { state ->
+                    state.feeds.none { it.id == feedId } &&
+                        state.feedBackfillCursors[feedId] == null
+                }
 
                 gate.complete(Unit)
                 viewModel.inboxState.first { it.backfillingFeedId == null }
