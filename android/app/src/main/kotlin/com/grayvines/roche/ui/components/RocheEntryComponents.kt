@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -40,6 +41,7 @@ import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.media.TARGET_THUMBNAIL_PX
 import com.grayvines.roche.media.buildEntryImageModels
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -266,11 +268,38 @@ internal fun PodcastArtworkBox(
     cornerRadius: Dp,
     modifier: Modifier = Modifier,
     artworkOverrideUrl: String? = null,
+    targetSizePx: Int = TARGET_THUMBNAIL_PX,
+    filterQuality: FilterQuality = FilterQuality.Low,
+    showBorder: Boolean = true,
+    content: @Composable BoxScope.() -> Unit = {},
+) {
+    PodcastArtworkBox(
+        entry = entry,
+        modifier = modifier.size(size),
+        cornerRadius = cornerRadius,
+        artworkOverrideUrl = artworkOverrideUrl,
+        targetSizePx = targetSizePx,
+        filterQuality = filterQuality,
+        showBorder = showBorder,
+        content = content,
+    )
+}
+
+@Composable
+internal fun PodcastArtworkBox(
+    entry: InboxEntry,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 0.dp,
+    artworkOverrideUrl: String? = null,
+    targetSizePx: Int = TARGET_THUMBNAIL_PX,
+    filterQuality: FilterQuality = FilterQuality.Low,
+    showBorder: Boolean = true,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(cornerRadius)
-    val safeOverrideUrl = sanitizePublicHttpUrl(artworkOverrideUrl)
+    val shape = if (cornerRadius > 0.dp) RoundedCornerShape(cornerRadius) else RectangleShape
+    val safeOverrideUrl =
+        remember(artworkOverrideUrl) { sanitizePublicHttpUrl(artworkOverrideUrl) }
     val episodeFallbackUrl =
         remember(
             entry.thumbnailUrl,
@@ -290,14 +319,16 @@ internal fun PodcastArtworkBox(
                 offlineItemId = entry.id,
             )
         }
-    val painter = rememberFallbackImagePainter(models = artworkModels)
+    val painter =
+        rememberFallbackImagePainter(
+            models = artworkModels,
+            targetSizePx = targetSizePx,
+            filterQuality = filterQuality,
+        )
+    val borderModifier = if (showBorder) Modifier.border(1.dp, colors.border, shape) else Modifier
     Box(
         modifier =
-            modifier
-                .size(size)
-                .clip(shape)
-                .background(PodcastArtworkFallbackBg)
-                .border(width = 1.dp, color = colors.border, shape = shape)
+            modifier.clip(shape).background(PodcastArtworkFallbackBg).then(borderModifier)
     ) {
         if (painter != null) {
             Image(
