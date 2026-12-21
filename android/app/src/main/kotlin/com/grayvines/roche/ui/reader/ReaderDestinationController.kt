@@ -167,7 +167,8 @@ internal class ReaderDestinationController(
             selectedReaderEntryId = selectedId,
             activeReaderEntry = activeEntry,
             entryById = entryMapWithActive,
-            readerContent = reader.readerContent,
+            readerContent =
+                reader.readerContent?.takeIf { selectedId != null && it.itemId == selectedId },
             activePlayerNotesContent = reader.activePlayerNotesContent,
             feeds = data.feeds,
             audioQueueEntryIds = data.audioQueueEntryIds,

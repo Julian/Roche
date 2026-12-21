@@ -299,6 +299,7 @@ internal class MainSyncFeedDelegate(
     }
 
     private suspend fun performDeleteFeed(feedId: String) {
+        invalidateBackfillFeed(feedId)
         val feedEntryIds = host.repository.inbox.loadLiveEntryIdsForFeed(feedId).toSet()
         host.repository.feeds
             .deleteFeed(feedId)
