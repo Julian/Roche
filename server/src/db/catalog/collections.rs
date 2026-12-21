@@ -48,7 +48,11 @@ impl CatalogRepo<'_> {
         if !include_system {
             qb.push(" AND cs.collection_role IN ('list', 'want')");
         }
-        qb.push(" ORDER BY cs.collection_role ASC, LOWER(e.title) ASC");
+        qb.push(concat!(
+            " ORDER BY cs.collection_role ASC, ",
+            crate::db::sql_order_by_title!("e.title", "ASC"),
+            ", e.id ASC"
+        ));
         let rows: Vec<RawCollectionRow> = qb.build_query_as().fetch_all(tx.conn()).await?;
         if rows.is_empty() {
             tx.commit().await?;
@@ -938,7 +942,11 @@ impl CatalogRepo<'_> {
             );
             append_dynamic_rule_sql_filters(&mut qb, &rule);
             append_list_status_filter_sql(&mut qb, default_status, &compared_ids);
-            qb.push(" ORDER BY LOWER(e.title) ASC, e.id ASC");
+            qb.push(concat!(
+                " ORDER BY ",
+                crate::db::sql_order_by_title!("e.title", "ASC"),
+                ", e.id ASC"
+            ));
             Ok(qb.build_query_scalar().fetch_all(&mut *conn).await?)
         } else {
             let mut qb = QueryBuilder::<Sqlite>::new(
@@ -979,7 +987,11 @@ impl CatalogRepo<'_> {
             ));
             append_dynamic_rule_sql_filters(&mut qb, &rule);
             append_list_status_filter_sql(&mut qb, default_status, &compared_ids);
-            qb.push(" ORDER BY LOWER(e.title) ASC, e.id ASC");
+            qb.push(concat!(
+                " ORDER BY ",
+                crate::db::sql_order_by_title!("e.title", "ASC"),
+                ", e.id ASC"
+            ));
             qb.build_query_as().fetch_all(&mut *conn).await?
         } else {
             let mut qb = QueryBuilder::<Sqlite>::new(concat!(
@@ -1034,12 +1046,16 @@ impl CatalogRepo<'_> {
                       AND TRIM(e.thumbnail_url) != ''",
                 );
                 if col.has_generator {
-                    qb.push(" AND ").push(crate::db::entries_core::IS_ENGAGED_ENTRY_SQL).push(
-                        " ORDER BY COALESCE((
+                    qb.push(" AND ")
+                        .push(crate::db::entries_core::IS_ENGAGED_ENTRY_SQL)
+                        .push(
+                            " ORDER BY COALESCE((
                                 SELECT MAX(cl.ts) FROM consumption_log cl
                                 WHERE cl.entry_id = e.id AND cl.status IN ('consumed', 'started')
-                              ), e.updated_at) DESC, e.title ASC LIMIT ",
-                    );
+                              ), e.updated_at) DESC, ",
+                        )
+                        .push(crate::db::sql_order_by_title!("e.title", "ASC"))
+                        .push(", e.id ASC LIMIT ");
                 } else {
                     qb.push(
                         " ORDER BY ce.position ASC NULLS LAST, ce.added_at DESC, e.id ASC LIMIT ",
@@ -1099,8 +1115,10 @@ impl CatalogRepo<'_> {
             " ORDER BY COALESCE(
                 (SELECT MAX(cl.ts) FROM consumption_log cl WHERE cl.entry_id = e.id),
                 e.updated_at
-              ) DESC, e.title ASC LIMIT ",
+              ) DESC, ",
         )
+        .push(crate::db::sql_order_by_title!("e.title", "ASC"))
+        .push(", e.id ASC LIMIT ")
         .push_bind(limit_i64);
         Ok(qb.build_query_as().fetch_all(&mut *conn).await?)
     }
@@ -1564,7 +1582,7 @@ impl CatalogRepo<'_> {
         let notes_pattern = format!("%{}%", crate::db::escape_like_literal(&bounded_q));
 
         let mut tx = crate::db::begin_read(self.pool).await?;
-        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(concat!(
             "SELECT qc.id, COALESCE(cs.slug, qc.id), qc.title, e.id
              FROM collection_specs cs
              JOIN entries qc ON qc.id = cs.collection_id
@@ -1577,9 +1595,11 @@ impl CatalogRepo<'_> {
                    e.rowid IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?)
                    OR COALESCE(json_extract(e.metadata_json, '$.want_notes'), '') LIKE ? ESCAPE '\\'
                )
-             ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', ce.added_at) DESC, LOWER(e.title) ASC
-             LIMIT ?",
-        )
+             ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', ce.added_at) DESC, ",
+            crate::db::sql_order_by_title!("e.title", "ASC"),
+            ", e.id ASC
+             LIMIT ?"
+        ))
         .bind(&fts_query)
         .bind(&notes_pattern)
         .bind(cap)

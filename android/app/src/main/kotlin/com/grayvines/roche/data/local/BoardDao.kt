@@ -12,7 +12,7 @@ import java.time.temporal.ChronoUnit
 
 @Dao
 interface BoardDao {
-    @Query("SELECT * FROM boards ORDER BY title COLLATE NOCASE ASC, id ASC")
+    @Query("SELECT * FROM boards ORDER BY $BOARD_ORDER_BY_TITLE_ASC, id ASC")
     suspend fun getAllBoards(): List<BoardEntity>
 
     @Query("SELECT EXISTS(SELECT 1 FROM boards WHERE isActive = 1 LIMIT 1)")
@@ -24,7 +24,7 @@ interface BoardDao {
     @Query("SELECT boardId AS id, COUNT(*) AS unreadCount FROM board_items GROUP BY boardId")
     suspend fun getBoardItemCounts(): List<IdUnreadCountRow>
 
-    @Query("SELECT * FROM boards WHERE isActive = 1 ORDER BY title COLLATE NOCASE ASC, id ASC")
+    @Query("SELECT * FROM boards WHERE isActive = 1 ORDER BY $BOARD_ORDER_BY_TITLE_ASC, id ASC")
     suspend fun getActiveBoards(): List<BoardEntity>
 
     @Query("SELECT * FROM boards WHERE id = :id LIMIT 1")

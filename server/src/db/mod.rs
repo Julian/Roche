@@ -96,6 +96,53 @@ pub use tags::{Tag, TagRepo};
 pub use tv_devices::{TvDeviceRepo, TvDeviceRow, TvDeviceSummary};
 pub use tx::{ReadTx, WriteLock, WriteTx};
 
+/// Builds the deterministic SQLite expression computing the article-ignoring ASCII-lowercased
+/// primary sort key for a title column, matching [`roche_core::sort::sort_title_key_sqlite`].
+macro_rules! sql_sort_title_expr {
+    ($col:literal) => {
+        concat!(
+            "CASE ",
+            "WHEN SUBSTR(LOWER(TRIM(",
+            $col,
+            ")), 1, 4) = 'the ' AND LENGTH(LTRIM(SUBSTR(TRIM(",
+            $col,
+            "), 5))) > 0 ",
+            "THEN LOWER(LTRIM(SUBSTR(TRIM(",
+            $col,
+            "), 5))) ",
+            "WHEN SUBSTR(LOWER(TRIM(",
+            $col,
+            ")), 1, 3) = 'an ' AND LENGTH(LTRIM(SUBSTR(TRIM(",
+            $col,
+            "), 4))) > 0 ",
+            "THEN LOWER(LTRIM(SUBSTR(TRIM(",
+            $col,
+            "), 4))) ",
+            "WHEN SUBSTR(LOWER(TRIM(",
+            $col,
+            ")), 1, 2) = 'a ' AND LENGTH(LTRIM(SUBSTR(TRIM(",
+            $col,
+            "), 3))) > 0 ",
+            "THEN LOWER(LTRIM(SUBSTR(TRIM(",
+            $col,
+            "), 3))) ",
+            "ELSE LOWER(TRIM(",
+            $col,
+            ")) END"
+        )
+    };
+}
+pub(crate) use sql_sort_title_expr;
+
+/// Builds the deterministic SQLite `ORDER BY` terms for article-ignoring title sorting with
+/// full lowercased title tie-breaking (`<sort_key> <dir>, LOWER(<col>) <dir>`).
+macro_rules! sql_order_by_title {
+    ($col:literal, $dir:literal) => {
+        concat!(crate::db::sql_sort_title_expr!($col), " ", $dir, ", LOWER(", $col, ") ", $dir)
+    };
+}
+pub(crate) use sql_order_by_title;
+
 /// Escapes SQLite `LIKE` wildcard characters (`\`, `%`, `_`) for use with `ESCAPE '\'`.
 pub fn escape_like_literal(value: &str) -> String {
     let mut out = String::with_capacity(value.len());

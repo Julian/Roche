@@ -14,7 +14,7 @@ use crate::{
     domain::{ListStatusFilter, default_list_status_filter},
     ranking::{
         ClusterRng, MAX_K_DEFAULT, MIN_K, N_QUANTILES, RANDOM_SEED_EVERY, Score, SelectedCluster,
-        rescale_to_quantiles_with_uncompared, select_cluster_prioritized,
+        cmp_title_id_ascii, rescale_to_quantiles_with_uncompared, select_cluster_prioritized,
         split_compared_bands_around_zero_by, tier_label,
     },
     service::AppError,
@@ -283,7 +283,6 @@ impl CatalogService<'_> {
         } else if let Some(idx) = bands.below.iter().position(|(id, _)| id == focus_id) {
             bands.above.len() + zero_band_total + idx + 1
         } else {
-            let target_ascii_lower = focus_entry.title.to_ascii_lowercase();
             let all_before = self
                 .repo
                 .count_collection_entries_alpha_before(
@@ -291,7 +290,7 @@ impl CatalogService<'_> {
                     want,
                     default_status,
                     engaged_compared_ids,
-                    &target_ascii_lower,
+                    &focus_entry.title,
                     focus_id,
                 )
                 .await?;
@@ -300,8 +299,7 @@ impl CatalogService<'_> {
                 .iter()
                 .chain(bands.below.iter())
                 .filter(|(id, title)| {
-                    let lo = title.to_ascii_lowercase();
-                    lo < target_ascii_lower || (lo == target_ascii_lower && id.as_str() < focus_id)
+                    cmp_title_id_ascii(title, id, &focus_entry.title, focus_id).is_lt()
                 })
                 .count();
             (bands.above.len() + all_before.saturating_sub(non_zero_before) + 1)

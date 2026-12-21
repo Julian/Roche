@@ -114,7 +114,9 @@ impl CatalogRepo<'_> {
              WHERE ce.entry_id = ?
                AND e.merged_into_id IS NULL
                AND (cs.collection_role IS NULL OR cs.collection_role NOT IN ('system', 'tag'))
-             ORDER BY LOWER(e.title) ASC"
+             ORDER BY ",
+            crate::db::sql_order_by_title!("e.title", "ASC"),
+            ", e.id ASC"
         ))
         .bind(&entry.id)
         .fetch_all(tx.conn())
@@ -175,8 +177,9 @@ impl CatalogRepo<'_> {
                  JOIN entries e ON e.id = ce.entry_id
                  WHERE ce.collection_id = ? AND e.merged_into_id IS NULL AND e.kind != 'song'
                  ORDER BY ce.position ASC NULLS LAST,
-                          COALESCE(e.release_year, 0) DESC,
-                          LOWER(e.title) ASC"
+                          COALESCE(e.release_year, 0) DESC, ",
+                crate::db::sql_order_by_title!("e.title", "ASC"),
+                ", e.id ASC"
             ))
             .bind(&entry.id)
             .fetch_all(&mut *conn)
@@ -188,8 +191,9 @@ impl CatalogRepo<'_> {
                  JOIN entries e ON e.id = ce.entry_id
                  WHERE ce.collection_id = ? AND e.merged_into_id IS NULL AND e.kind = 'song'
                  ORDER BY ce.position ASC NULLS LAST,
-                          COALESCE(e.release_year, 0) DESC,
-                          LOWER(e.title) ASC
+                          COALESCE(e.release_year, 0) DESC, ",
+                crate::db::sql_order_by_title!("e.title", "ASC"),
+                ", e.id ASC
                  LIMIT ?"
             ))
             .bind(&entry.id)
@@ -205,7 +209,9 @@ impl CatalogRepo<'_> {
                 " FROM collection_entries ce
                  JOIN entries e ON e.id = ce.entry_id
                  WHERE ce.collection_id = ? AND e.merged_into_id IS NULL
-                 ORDER BY ce.position ASC NULLS LAST, COALESCE(e.release_year, 0) DESC, LOWER(e.title) ASC"
+                 ORDER BY ce.position ASC NULLS LAST, COALESCE(e.release_year, 0) DESC, ",
+                crate::db::sql_order_by_title!("e.title", "ASC"),
+                ", e.id ASC"
             ))
             .bind(&entry.id)
             .fetch_all(&mut *conn)
@@ -251,8 +257,12 @@ impl CatalogRepo<'_> {
                 .push_bind(ident_pattern)
                 .push(" ESCAPE '\\'))");
         }
-        qb.push(" ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', e.updated_at) DESC, LOWER(e.title) ASC LIMIT ")
-            .push_bind(cap);
+        qb.push(concat!(
+            " ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', e.updated_at) DESC, ",
+            crate::db::sql_order_by_title!("e.title", "ASC"),
+            ", e.id ASC LIMIT "
+        ))
+        .push_bind(cap);
         let mut tx = crate::db::begin_read(self.pool).await?;
         let rows: Vec<RawEntryRow> = qb.build_query_as().fetch_all(tx.conn()).await?;
         let entries = Self::hydrate_entries_in_tx(tx.conn(), rows).await?;

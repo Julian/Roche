@@ -102,7 +102,7 @@ interface FeedDao {
             "INNER JOIN collection_specs cs ON cs.collectionId = ce.collectionId " +
             "INNER JOIN entries e ON e.id = cs.collectionId " +
             "WHERE ce.entryId = :itemId AND cs.role = 'tag' AND e.mergedIntoId IS NULL " +
-            "ORDER BY e.title COLLATE NOCASE ASC, e.title ASC"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.title ASC"
     )
     suspend fun getTagNamesForItem(itemId: String): List<String>
 
@@ -111,7 +111,7 @@ interface FeedDao {
             "INNER JOIN collection_specs cs ON cs.collectionId = ce.collectionId " +
             "INNER JOIN entries e ON e.id = cs.collectionId " +
             "WHERE ce.entryId IN (:itemIds) AND cs.role = 'tag' AND e.mergedIntoId IS NULL " +
-            "ORDER BY ce.entryId ASC, e.title COLLATE NOCASE ASC, e.title ASC"
+            "ORDER BY ce.entryId ASC, $ENTRY_ORDER_BY_TITLE_ASC, e.title ASC"
     )
     suspend fun getTagNamesForItems(itemIds: List<String>): List<ItemTagNameRow>
 }

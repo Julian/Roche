@@ -328,10 +328,30 @@ impl ItemRepo<'_> {
                 " ORDER BY CASE WHEN fts.fts_rank IS NULL THEN 1 ELSE 0 END ASC, fts.fts_rank {rank_dir}, COALESCE(i.published_at, i.created_at) DESC, i.id DESC"
             ));
         } else {
-            let sort_col =
-                item_sort_sql_expr(filter.sort.unwrap_or_default(), filter.collection_id.is_some());
-            let sort_dir = sort_order_sql(filter.order.unwrap_or_default());
-            qb.push(format_args!(" ORDER BY {sort_col} {sort_dir}, i.id DESC"));
+            let sort_field = filter.sort.unwrap_or_default();
+            let sort_order = filter.order.unwrap_or_default();
+            if sort_field == ItemSortField::Title {
+                match sort_order {
+                    SortOrder::Asc => {
+                        qb.push(concat!(
+                            " ORDER BY ",
+                            crate::db::sql_order_by_title!("i.title", "ASC"),
+                            ", i.id ASC"
+                        ));
+                    }
+                    SortOrder::Desc => {
+                        qb.push(concat!(
+                            " ORDER BY ",
+                            crate::db::sql_order_by_title!("i.title", "DESC"),
+                            ", i.id DESC"
+                        ));
+                    }
+                }
+            } else {
+                let sort_col = item_sort_sql_expr(sort_field, filter.collection_id.is_some());
+                let sort_dir = sort_order_sql(sort_order);
+                qb.push(format_args!(" ORDER BY {sort_col} {sort_dir}, i.id DESC"));
+            }
         }
 
         let per_page = filter.per_page.unwrap_or(50).clamp(1, 200);
@@ -460,7 +480,7 @@ const fn item_sort_sql_expr(field: ItemSortField, has_collection_join: bool) -> 
                 "strftime('%Y-%m-%dT%H:%M:%fZ', i.created_at)"
             }
         }
-        ItemSortField::Title => "i.title COLLATE NOCASE",
+        ItemSortField::Title => crate::db::sql_sort_title_expr!("i.title"),
     }
 }
 

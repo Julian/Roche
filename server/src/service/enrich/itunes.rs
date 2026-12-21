@@ -539,7 +539,7 @@ fn parse_itunes_artist_discography_bundle_checked(
                 release_type_sort_rank(&a.release_type)
                     .cmp(&release_type_sort_rank(&b.release_type))
             })
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            .then_with(|| roche_core::sort::cmp_title_ignoring_articles(&a.title, &b.title))
     };
     non_singles.sort_by(sort_discog);
     singles.sort_by(sort_discog);

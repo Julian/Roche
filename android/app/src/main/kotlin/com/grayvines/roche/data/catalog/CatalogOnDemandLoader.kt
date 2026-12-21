@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.catalog
 
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
@@ -821,7 +822,7 @@ private suspend fun loadAppearancesForEntry(
         }
         .sortedWith(
             compareByDescending<CatalogListAppearance> { it.isDynamic }
-                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+                .thenBy(SORT_TITLE_COMPARATOR) { it.title }
         )
 
 private suspend fun resolveAppearanceForSpec(
@@ -906,7 +907,7 @@ private suspend fun loadArtistLibraryAlbumsFromDao(
     return hydrated
         .sortedWith(
             compareByDescending<CatalogEntryItem> { it.releaseYear ?: Int.MIN_VALUE }
-                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+                .thenBy(SORT_TITLE_COMPARATOR) { it.title }
         )
         .map { album ->
             val tier =
@@ -1062,7 +1063,7 @@ private suspend fun hydrateCatalogSearchMatches(
                 cleanQuery.isNotEmpty() && it.title.startsWith(cleanQuery, ignoreCase = true)
             }
             .thenByDescending { it.id in tierById }
-            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+            .thenBy(SORT_TITLE_COMPARATOR) { it.title }
     return domainEntries.sortedWith(comparator).take(limit).map { entry ->
         CatalogSearchEntryMatch(entry = entry, tier = tierById[entry.id])
     }

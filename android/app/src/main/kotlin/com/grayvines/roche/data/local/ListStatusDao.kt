@@ -54,7 +54,7 @@ interface ListStatusDao {
         "SELECT e.* FROM entries e " +
             "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
             "AND $LIST_STATUS_FILTER_PREDICATE " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC"
     )
     suspend fun getKindEntriesByStatus(
         kind: String,
@@ -78,7 +78,7 @@ interface ListStatusDao {
             "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
             "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $LIST_STATUS_FILTER_PREDICATE " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT :limit OFFSET :offset"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit OFFSET :offset"
     )
     suspend fun getKindEntriesPageByStatus(
         kind: String,
@@ -111,7 +111,7 @@ interface ListStatusDao {
             "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $TITLE_ID_BEFORE_PREDICATE " +
             "AND $LIST_STATUS_FILTER_PREDICATE " +
-            "ORDER BY LOWER(e.title) DESC, e.id DESC LIMIT 1"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_DESC, e.id DESC LIMIT 1"
     )
     suspend fun getKindPrevByStatus(
         kind: String,
@@ -128,7 +128,7 @@ interface ListStatusDao {
             "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $TITLE_ID_AFTER_PREDICATE " +
             "AND $LIST_STATUS_FILTER_PREDICATE " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT 1"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT 1"
     )
     suspend fun getKindNextByStatus(
         kind: String,
@@ -163,7 +163,7 @@ interface ListStatusDao {
         "SELECT e.* FROM entries e " +
             "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
             "AND $UNENGAGED_ENTRY_PREDICATE " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT :limit OFFSET :offset"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit OFFSET :offset"
     )
     suspend fun getUnengagedKindEntriesPage(
         kind: String,
@@ -315,7 +315,7 @@ interface ListStatusDao {
             "AND $ACTIVE_ENTRY_WHERE " +
             "AND (:kindsJson IS NULL OR e.kind IN (SELECT value FROM json_each(:kindsJson))) " +
             "AND $LIST_STATUS_FILTER_PREDICATE " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT :limit OFFSET :offset"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit OFFSET :offset"
     )
     suspend fun getColPageByStatus(
         collectionId: String,
@@ -353,7 +353,7 @@ interface ListStatusDao {
             "AND $ACTIVE_ENTRY_WHERE " +
             "AND $LIST_STATUS_FILTER_PREDICATE " +
             "AND $TITLE_ID_BEFORE_PREDICATE " +
-            "ORDER BY LOWER(e.title) DESC, e.id DESC LIMIT 1"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_DESC, e.id DESC LIMIT 1"
     )
     suspend fun getColPrevByStatus(
         collectionId: String,
@@ -372,7 +372,7 @@ interface ListStatusDao {
             "AND $ACTIVE_ENTRY_WHERE " +
             "AND $LIST_STATUS_FILTER_PREDICATE " +
             "AND $TITLE_ID_AFTER_PREDICATE " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT 1"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT 1"
     )
     suspend fun getColNextByStatus(
         collectionId: String,
@@ -419,7 +419,7 @@ interface ListStatusDao {
             "AND $ACTIVE_ENTRY_WHERE " +
             "AND (:kindsJson IS NULL OR e.kind IN (SELECT value FROM json_each(:kindsJson))) " +
             "AND $UNENGAGED_ENTRY_PREDICATE " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT :limit OFFSET :offset"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit OFFSET :offset"
     )
     suspend fun getUnengagedColPage(
         collectionId: String,

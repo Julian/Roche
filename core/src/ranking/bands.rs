@@ -1,7 +1,10 @@
 use std::{cmp::Ordering, collections::HashMap, hash::BuildHasher};
 
 use super::{MEAN_TIE_EPSILON, Score};
-use crate::math::strip_inline_math_delimiters;
+use crate::{
+    math::strip_inline_math_delimiters,
+    sort::{sort_title_key, strip_leading_sort_article_sqlite},
+};
 
 /// Strategy for resolving which side of `mean = 0.0` claims tie-band boundary items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,30 +59,42 @@ struct IndexedKeyedItem<'a> {
     index: u32,
     id: &'a str,
     title_key: String,
+    full_title_key: String,
     mean: f64,
 }
 
-/// Allocation-free ASCII case-insensitive title tie-breaker matching `SQLite`.
-#[must_use]
-pub fn cmp_title_id_ascii(title_a: &str, id_a: &str, title_b: &str, id_b: &str) -> Ordering {
-    title_a
-        .as_bytes()
+fn cmp_ascii_lowercase(a: &str, b: &str) -> Ordering {
+    a.as_bytes()
         .iter()
         .map(u8::to_ascii_lowercase)
-        .cmp(title_b.as_bytes().iter().map(u8::to_ascii_lowercase))
-        .then_with(|| id_a.cmp(id_b))
+        .cmp(b.as_bytes().iter().map(u8::to_ascii_lowercase))
 }
 
-/// Normalizes a display title by stripping inline math/HTML delimiters and lowercasing.
+/// Allocation-free ASCII case-insensitive, article-ignoring title tie-breaker matching `SQLite`.
 #[must_use]
-fn normalize_plain_title_sort_key(title: &str) -> String {
-    strip_inline_math_delimiters(title).to_lowercase()
+pub fn cmp_title_id_ascii(title_a: &str, id_a: &str, title_b: &str, id_b: &str) -> Ordering {
+    cmp_ascii_lowercase(
+        strip_leading_sort_article_sqlite(title_a),
+        strip_leading_sort_article_sqlite(title_b),
+    )
+    .then_with(|| cmp_ascii_lowercase(title_a, title_b))
+    .then_with(|| id_a.cmp(id_b))
+}
+
+/// Normalizes a display title by stripping inline math/HTML delimiters and computing
+/// `(article_stripped_sort_key, full_lowercased_title)`.
+#[must_use]
+fn normalize_plain_title_sort_key(title: &str) -> (String, String) {
+    let plain = strip_inline_math_delimiters(title);
+    let sort_key = sort_title_key(&plain);
+    let full_key = plain.to_lowercase();
+    (sort_key, full_key)
 }
 
 /// Partitions compared items into above, zero-tied, and below bands around `mean = 0.0`.
 ///
-/// Uses [`ZeroBandAnchor::DescendingScore`] and ASCII raw title tie-breaking to match
-/// `SQLite`'s `ORDER BY LOWER(title), id`.
+/// Uses [`ZeroBandAnchor::DescendingScore`] and ASCII article-ignoring title tie-breaking to match
+/// `SQLite`'s `ORDER BY <sort_key>, LOWER(title), id`.
 #[must_use]
 pub fn split_compared_bands_around_zero_by<T, S, IdFn, TitleFn>(
     compared: Vec<T>,
@@ -150,17 +165,25 @@ fn build_indexed_keyed_items(items: &[RankableItemRef]) -> Vec<IndexedKeyedItem<
     items
         .iter()
         .enumerate()
-        .map(|(idx, item)| IndexedKeyedItem {
-            index: u32::try_from(idx).unwrap_or(u32::MAX),
-            id: item.id.as_str(),
-            title_key: normalize_plain_title_sort_key(&item.title),
-            mean: item.mean,
+        .map(|(idx, item)| {
+            let (title_key, full_title_key) = normalize_plain_title_sort_key(&item.title);
+            IndexedKeyedItem {
+                index: u32::try_from(idx).unwrap_or(u32::MAX),
+                id: item.id.as_str(),
+                title_key,
+                full_title_key,
+                mean: item.mean,
+            }
         })
         .collect()
 }
 
 fn cmp_indexed_keyed_item(a: &IndexedKeyedItem<'_>, b: &IndexedKeyedItem<'_>) -> Ordering {
-    a.title_key.cmp(&b.title_key).then_with(|| a.id.cmp(b.id)).then_with(|| a.index.cmp(&b.index))
+    a.title_key
+        .cmp(&b.title_key)
+        .then_with(|| a.full_title_key.cmp(&b.full_title_key))
+        .then_with(|| a.id.cmp(b.id))
+        .then_with(|| a.index.cmp(&b.index))
 }
 
 fn sort_slice_by_mean_with_ties<T>(
@@ -501,6 +524,55 @@ mod tests {
         ];
         let ordered = sort_item_indices_by_score_and_title(&items);
         assert_eq!(map_ids(&items, &ordered), vec!["a", "b", "w", "h", "z"]);
+    }
+
+    #[test]
+    fn article_ignoring_tiebreak_orders_articles_and_breaks_ties_deterministically() {
+        let items = [
+            item("t-blood", "There Will Be Blood", 1.0),
+            item("t-the", "The", 1.0),
+            item("t-strokes", "<i>The Strokes</i>", 1.0),
+            item("t-clockwork", "A Clockwork Orange", 1.0),
+            item("t-the-beatles", "The Beatles", 1.0),
+            item("t-beatles", "Beatles", 1.0),
+            item("t-american", "<i>An American Tail</i>", 1.0),
+            item("t-aha", "A-ha", 1.0),
+        ];
+        let ordered = sort_item_indices_by_score_and_title(&items);
+        assert_eq!(
+            map_ids(&items, &ordered),
+            [
+                "t-aha",
+                "t-american",
+                "t-beatles",
+                "t-the-beatles",
+                "t-clockwork",
+                "t-strokes",
+                "t-the",
+                "t-blood",
+            ]
+        );
+
+        let scores = HashMap::new();
+        let ascii_entries = vec![
+            ("tb", "The Beatles"),
+            ("b", "Beatles"),
+            ("aw", "An Awesome Wave"),
+            ("tc", "A Tribe Called Quest"),
+            ("th", "The"),
+            ("tw", "There Will Be Blood"),
+        ];
+        let bands = split_compared_bands_around_zero_by(
+            ascii_entries,
+            &scores,
+            true,
+            |&(id, _)| id,
+            |&(_, title)| title,
+        );
+        assert_eq!(
+            bands.zero_compared.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
+            ["aw", "b", "tb", "th", "tw", "tc"]
+        );
     }
 
     #[test]

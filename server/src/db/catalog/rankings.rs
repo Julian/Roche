@@ -848,24 +848,28 @@ impl CatalogRepo<'_> {
         Ok(rows.into_iter().collect())
     }
 
-    /// Counts members in `slug_or_id` sorting strictly before `(target_ascii_lower_title, target_id)`
-    /// by `(LOWER(e.title), e.id)` so entry rank appearances stay O(log N) without loading all rows.
+    /// Counts members in `slug_or_id` sorting strictly before `(target_title, target_id)` under
+    /// article-ignoring alphabetical order `(<sort_key>, LOWER(e.title), e.id)` so entry rank
+    /// appearances stay O(log N) without loading all rows.
     pub async fn count_collection_entries_alpha_before(
         &self,
         slug_or_id: &str,
         want: bool,
         status: ListStatusFilter,
         engaged_compared_ids: &[String],
-        target_ascii_lower_title: &str,
+        target_title: &str,
         target_id: &str,
     ) -> DbResult<usize> {
+        let target_sort_key = roche_core::sort::sort_title_key_sqlite(target_title);
+        let target_ascii_lower_title = target_title.to_ascii_lowercase();
         self.count_collection_band_filtered(
             slug_or_id,
             want,
             &CollectionBandQuery::AlphaBefore {
                 status,
                 engaged_compared_ids,
-                target_ascii_lower_title,
+                target_sort_key: &target_sort_key,
+                target_ascii_lower_title: &target_ascii_lower_title,
                 target_id,
             },
         )
@@ -911,10 +915,14 @@ impl CatalogRepo<'_> {
         };
 
         let mut qb = build_filtered_collection_qb(&raw_col, &target, SelectMode::Entries, filter);
-        qb.push(" ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT ")
-            .push_bind(i64::try_from(limit).unwrap_or(200))
-            .push(" OFFSET ")
-            .push_bind(i64::try_from(offset).unwrap_or(0));
+        qb.push(concat!(
+            " ORDER BY ",
+            crate::db::sql_order_by_title!("e.title", "ASC"),
+            ", e.id ASC LIMIT "
+        ))
+        .push_bind(i64::try_from(limit).unwrap_or(200))
+        .push(" OFFSET ")
+        .push_bind(i64::try_from(offset).unwrap_or(0));
         let page_raw: Vec<RawEntryRow> = qb.build_query_as().fetch_all(tx.conn()).await?;
         let hydrated = Self::hydrate_entries_in_tx(tx.conn(), page_raw).await?;
         let added_at_by_id = if raw_col.is_dynamic() || hydrated.is_empty() {
@@ -1023,7 +1031,9 @@ impl CatalogRepo<'_> {
                 "strftime('%Y-%m-%dT%H:%M:%fZ', ce.added_at) DESC, \
                  strftime('%Y-%m-%dT%H:%M:%fZ', e.created_at) DESC, e.id DESC"
             }
-            WantQueueSort::Priority | WantQueueSort::TitleAsc => "LOWER(e.title) ASC, e.id ASC",
+            WantQueueSort::Priority | WantQueueSort::TitleAsc => {
+                concat!(crate::db::sql_order_by_title!("e.title", "ASC"), ", e.id ASC")
+            }
             WantQueueSort::PublishedDesc => {
                 "CASE WHEN e.published_at IS NOT NULL OR e.release_year IS NOT NULL THEN 0 ELSE 1 END ASC, \
                  COALESCE(e.release_year, CAST(strftime('%Y', e.published_at) AS INTEGER)) DESC, \
@@ -1428,6 +1438,7 @@ enum CollectionBandQuery<'a> {
     AlphaBefore {
         status: ListStatusFilter,
         engaged_compared_ids: &'a [String],
+        target_sort_key: &'a str,
         target_ascii_lower_title: &'a str,
         target_id: &'a str,
     },
@@ -1514,6 +1525,7 @@ fn build_filtered_collection_qb(
         CollectionBandQuery::AlphaBefore {
             status,
             engaged_compared_ids,
+            target_sort_key,
             target_ascii_lower_title,
             target_id,
         } => {
@@ -1525,13 +1537,22 @@ fn build_filtered_collection_qb(
                 *status,
                 engaged_compared_ids,
             );
-            qb.push(" AND (LOWER(e.title) < ")
+            let sort_expr = crate::db::sql_sort_title_expr!("e.title");
+            qb.push(" AND (")
+                .push(sort_expr)
+                .push(" < ")
+                .push_bind(*target_sort_key)
+                .push(" OR (")
+                .push(sort_expr)
+                .push(" = ")
+                .push_bind(*target_sort_key)
+                .push(" AND (LOWER(e.title) < ")
                 .push_bind(*target_ascii_lower_title)
                 .push(" OR (LOWER(e.title) = ")
                 .push_bind(*target_ascii_lower_title)
                 .push(" AND e.id < ")
                 .push_bind(*target_id)
-                .push("))");
+                .push("))))");
             qb
         }
     }

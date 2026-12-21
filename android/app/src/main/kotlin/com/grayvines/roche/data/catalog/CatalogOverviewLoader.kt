@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.catalog
 
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
@@ -19,7 +20,6 @@ import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.ranking.EpRankingEngine
-import java.util.Locale
 
 internal const val OVERVIEW_PREVIEW_THUMBNAIL_LIMIT = 4
 internal const val HOME_WANT_TO_READ_PREVIEW_LIMIT = 10
@@ -541,9 +541,7 @@ private suspend fun buildOverviewGeneratorStates(
                 isGeneratorEligible(spec) && spec.collectionId in ctx.generatorsByCollection
             }
             .sortedWith(
-                compareBy(String.CASE_INSENSITIVE_ORDER) {
-                    resolveSpecTitle(it, ctx.titlesByEntryId)
-                }
+                compareBy(SORT_TITLE_COMPARATOR) { resolveSpecTitle(it, ctx.titlesByEntryId) }
             )
     if (eligibleSpecs.isEmpty()) return emptyList()
     return eligibleSpecs.map { spec ->
@@ -690,8 +688,8 @@ internal suspend fun loadCustomDynamicEntries(
                 )
             }
             .sortedWith(
-                compareBy<EntryEntity> {
-                        stripInlineMathDelimiters(it.title).lowercase(Locale.ROOT)
+                compareBy<EntryEntity, String>(SORT_TITLE_COMPARATOR) {
+                        stripInlineMathDelimiters(it.title)
                     }
                     .thenBy { it.id }
             )

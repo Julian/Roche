@@ -2646,3 +2646,214 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
         .unwrap();
     assert_eq!(consumed_started.total_matching, 0);
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_article_ignoring_sort_banded_pagination_and_alpha_before_parity() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let titles = [
+        "There Will Be Blood",
+        "The Beatles",
+        "Beatles",
+        "A Tribe Called Quest",
+        "An Awesome Wave",
+        "The",
+        "The   Strokes",
+        "Top Compared",
+        "Bottom Compared",
+    ];
+    let mut by_title: HashMap<&str, String> = HashMap::new();
+    for title in titles {
+        let entry = svc
+            .repo()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Artist),
+                title: title.to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc.repo()
+            .log_consumption(&entry.id, ConsumptionStatus::Consumed, None, None)
+            .await
+            .unwrap();
+        by_title.insert(title, entry.id);
+    }
+    // Exercise untrimmed leading/trailing spaces directly in SQLite (as synced/legacy rows can hold).
+    sqlx::query("UPDATE entries SET title = '  The   Strokes ' WHERE id = ?")
+        .bind(&by_title["The   Strokes"])
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // Place "Top Compared" strictly above 0.0 and "Bottom Compared" strictly below 0.0;
+    // leave all article-test artists in the zero-band so SQLite ORDER BY and AlphaBefore run.
+    let top_id = by_title["Top Compared"].clone();
+    let bottom_id = by_title["Bottom Compared"].clone();
+    svc.append_comparison(None, &[vec![top_id], vec![bottom_id]], None).await.unwrap();
+
+    let expected_order = [
+        "Top Compared",
+        "An Awesome Wave",
+        "Beatles",
+        "The Beatles",
+        "  The   Strokes ",
+        "The",
+        "There Will Be Blood",
+        "A Tribe Called Quest",
+        "Bottom Compared",
+    ];
+
+    // 1. Full in-memory ranking (`sort_by_score_with_ties` + `cmp_title_id_ascii`).
+    let full = svc.get_ranked_collection("artists", false).await.unwrap();
+    let full_titles: Vec<&str> = full.rows.iter().map(|r| r.entry.title.as_str()).collect();
+    assert_eq!(full_titles, expected_order);
+
+    // 2. Banded SQL pagination (page_size = 2) must match full order & ranks identically.
+    let mut paged_titles = Vec::new();
+    let mut paged_ranks = Vec::new();
+    for page_num in 1..=5 {
+        let page = svc
+            .get_ranked_collection_page(
+                "artists",
+                false,
+                &RankedCollectionFilter::default(),
+                page_num,
+                2,
+                false,
+            )
+            .await
+            .unwrap();
+        for row in page.view.rows {
+            paged_titles.push(row.entry.title);
+            paged_ranks.push(row.rank);
+        }
+    }
+    assert_eq!(paged_titles, expected_order);
+    assert_eq!(paged_ranks, (1..=expected_order.len()).collect::<Vec<_>>());
+
+    // 3. `load_entry_ranked_appearances` (`AlphaBefore` SQLite + `non_zero_before` Rust)
+    //    must match every entry's exact rank in `full`!
+    for row in &full.rows {
+        let detail = svc.repo().get_entry_detail(&row.entry.id).await.unwrap().unwrap();
+        let appearances = svc.load_entry_ranked_appearances(&detail).await;
+        let artist_app = appearances
+            .iter()
+            .find(|a| a.slug == "artists")
+            .unwrap_or_else(|| panic!("missing artists appearance for '{}'", row.entry.title));
+        assert_eq!(
+            artist_app.rank,
+            Some(row.rank),
+            "AlphaBefore rank drift for '{}'",
+            row.entry.title
+        );
+        assert_eq!(artist_app.total, full.rows.len());
+    }
+
+    // 4. Want queue overview (`TitleAsc` and `Priority`) SQLite + Rust parity.
+    let read_q = svc.repo().get_or_create_want_collection("read").await.unwrap();
+    for title in ["The Beatles", "Beatles", "A Clockwork Orange", "An American Tail", "The"] {
+        let e = svc
+            .repo()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: title.to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc.repo().add_collection_entry(&read_q.id, &e.id, None).await.unwrap();
+    }
+    let want_cols: Vec<CollectionSummary> = svc
+        .repo()
+        .list_collections(true, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.role == CollectionRole::Want)
+        .collect();
+    let (title_asc, _) =
+        svc.load_want_queues_overview(&want_cols, 20, WantQueueSort::TitleAsc).await.unwrap();
+    let want_titles: Vec<&str> = title_asc[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    assert_eq!(
+        want_titles,
+        ["An American Tail", "Beatles", "The Beatles", "A Clockwork Orange", "The"]
+    );
+    let (title_asc_top2, _) =
+        svc.load_want_queues_overview(&want_cols, 2, WantQueueSort::TitleAsc).await.unwrap();
+    let want_top2: Vec<&str> =
+        title_asc_top2[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    assert_eq!(want_top2, ["An American Tail", "Beatles"]);
+
+    // 5. `list_collections` and `ItemRepo::list_filtered_page` (`ItemSortField::Title`).
+    svc.repo()
+        .create_manual_collection("The Classics", None, CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    svc.repo()
+        .create_manual_collection("Classics", None, CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    svc.repo()
+        .create_manual_collection("A Brief History", None, CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    let manual_titles: Vec<String> = svc
+        .repo()
+        .list_collections(false, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|c| !c.is_dynamic() && c.id != roche_core::identity::STARRED_COLLECTION_ID)
+        .map(|c| c.title)
+        .collect();
+    assert_eq!(manual_titles, ["A Brief History", "Classics", "The Classics"]);
+
+    for (slug, title) in [
+        ("the-strokes", "The Strokes"),
+        ("beatles", "Beatles"),
+        ("the-beatles", "The Beatles"),
+        ("an-american", "An American Tail"),
+    ] {
+        let url = url::Url::parse(&format!("https://example.com/{slug}")).unwrap();
+        db.items()
+            .save_manual_input_with_tags(&crate::db::ManualItemInput {
+                url: &url,
+                title,
+                summary: None,
+                content_html: Some("<p>Body</p>"),
+                thumbnail_url: None,
+                audio_url: None,
+                duration: None,
+                content_type: crate::db::ContentType::Article,
+                tags: &[],
+            })
+            .await
+            .unwrap();
+    }
+    let items_asc = db
+        .items()
+        .list_filtered_page(&crate::db::ItemFilter {
+            sort: Some(crate::db::ItemSortField::Title),
+            order: Some(crate::db::SortOrder::Asc),
+            ..crate::db::ItemFilter::default()
+        })
+        .await
+        .unwrap();
+    let asc_titles: Vec<&str> = items_asc.items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(asc_titles, ["An American Tail", "Beatles", "The Beatles", "The Strokes"]);
+
+    let items_desc = db
+        .items()
+        .list_filtered_page(&crate::db::ItemFilter {
+            sort: Some(crate::db::ItemSortField::Title),
+            order: Some(crate::db::SortOrder::Desc),
+            ..crate::db::ItemFilter::default()
+        })
+        .await
+        .unwrap();
+    let desc_titles: Vec<&str> = items_desc.items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(desc_titles, ["The Strokes", "The Beatles", "Beatles", "An American Tail"]);
+}

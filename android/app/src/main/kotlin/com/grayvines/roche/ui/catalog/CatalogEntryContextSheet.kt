@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLocalPdfUrl
@@ -157,7 +158,7 @@ internal fun buildEntryContextState(
             .filter(::isManualMutableUserList)
             .sortedWith(
                 compareByDescending<CatalogListSummary> { it.entryCount }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+                    .thenBy(SORT_TITLE_COMPARATOR) { it.title }
             )
     val moveTargets = mutableLists.filter { it.collectionId != sourceId }
     val addTargets = moveTargets.filter { it.collectionId !in memberIds }

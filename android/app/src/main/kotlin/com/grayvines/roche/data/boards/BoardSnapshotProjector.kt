@@ -2,6 +2,7 @@ package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_HACKER_NEWS
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.canonicalizeUrlMatchKeysBatch
@@ -643,8 +644,7 @@ internal suspend fun projectBoardsSnapshot(
     val summaries = ArrayList<BoardSummary>(boardTables.boards.size)
     val sortedBoards =
         boardTables.boards.sortedWith(
-            compareBy<BoardEntity, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
-                .thenBy { it.id }
+            compareBy<BoardEntity, String>(SORT_TITLE_COMPARATOR) { it.title }.thenBy { it.id }
         )
     for (board in sortedBoards) {
         val rawItems = itemsByBoardId[board.id].orEmpty().sortedBy { it.rank }

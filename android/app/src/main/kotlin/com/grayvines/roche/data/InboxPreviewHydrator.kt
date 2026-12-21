@@ -1,5 +1,6 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.data.local.EntryHackerNewsIdRow
 import com.grayvines.roche.data.local.FeedEntryLinkRow
@@ -76,8 +77,7 @@ internal suspend fun loadFeedsAndTagsDomainData(dao: RocheDao): FeedsDomainData 
         feeds
             .map { feed -> feed.toDomainFeedItem(unreadCount = feedUnreadById[feed.id] ?: 0) }
             .sortedWith(
-                compareBy<FeedItem, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
-                    .thenBy { it.title }
+                compareBy<FeedItem, String>(SORT_TITLE_COMPARATOR) { it.title }.thenBy { it.title }
             )
     val domainTags =
         tags
@@ -85,8 +85,7 @@ internal suspend fun loadFeedsAndTagsDomainData(dao: RocheDao): FeedsDomainData 
                 TagItem(id = tag.id, name = tag.name, unreadCount = tagUnreadById[tag.id] ?: 0)
             }
             .sortedWith(
-                compareBy<TagItem, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
-                    .thenBy { it.name }
+                compareBy<TagItem, String>(SORT_TITLE_COMPARATOR) { it.name }.thenBy { it.name }
             )
     return FeedsDomainData(feeds = domainFeeds, tags = domainTags)
 }

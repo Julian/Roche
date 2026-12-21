@@ -91,7 +91,7 @@ interface CollectionDao {
             "WHERE e.mergedIntoId IS NULL AND cs.role IN ('list', 'want', 'system') " +
             "AND (e.title LIKE :likePattern ESCAPE '\\' " +
             "OR COALESCE(cs.slug, '') LIKE :likePattern ESCAPE '\\') " +
-            "ORDER BY e.title COLLATE NOCASE ASC LIMIT :limit"
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit"
     )
     suspend fun searchCollectionIdsByTitle(
         likePattern: String,

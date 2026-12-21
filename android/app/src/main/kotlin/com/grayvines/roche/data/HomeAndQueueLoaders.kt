@@ -1,5 +1,6 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.data.boards.BoardSummary
@@ -265,9 +266,7 @@ internal suspend fun loadEnabledGeneratorStates(dao: RocheDao): List<CollectionG
     val mergeRedirects = MergeRedirectIndex.load(dao)
     return eligiblePairs
         .sortedWith(
-            compareBy(String.CASE_INSENSITIVE_ORDER) { (spec, _) ->
-                resolveSpecTitle(spec, titlesById)
-            }
+            compareBy(SORT_TITLE_COMPARATOR) { (spec, _) -> resolveSpecTitle(spec, titlesById) }
         )
         .map { (spec, gen) ->
             buildEnabledGeneratorState(dao, spec, gen, titlesById, aggById, mergeRedirects)

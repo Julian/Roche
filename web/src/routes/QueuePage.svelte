@@ -9,6 +9,7 @@
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { entryKindLabel } from '../lib/utils/format';
+  import { compareTitlesIgnoringArticles } from '../lib/utils/sort';
   import { computeQueueUnreadDelta } from '../lib/utils/inboxUnread';
   import {
     QUEUE_SORT_OPTIONS,
@@ -128,7 +129,7 @@
     }
     return Array.from(counts.entries())
       .map(([kind, count]) => ({ kind, label: entryKindLabel(kind), count }))
-      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+      .sort((a, b) => b.count - a.count || compareTitlesIgnoringArticles(a.label, b.label));
   });
 
   let hasActiveFilters = $derived(
