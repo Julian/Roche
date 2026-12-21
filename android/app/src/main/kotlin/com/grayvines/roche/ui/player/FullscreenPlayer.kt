@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -63,6 +65,7 @@ import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PlayerDrawerTab
+import com.grayvines.roche.playback.PodcastChapter
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.SleepTimerMode
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
@@ -320,7 +323,7 @@ fun FullscreenPodcastPlayer(
             modifier
                 .fillMaxSize()
                 .background(colors.background)
-                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .padding(vertical = FULLSCREEN_PLAYER_VERTICAL_PADDING)
                 .testTag("fullscreen_podcast_player"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -335,42 +338,74 @@ fun FullscreenPodcastPlayer(
             onRequestArchiveDeleteDownload = { pendingDownloadConfirm = CONFIRM_ARCHIVE_DOWNLOAD },
             onShareEntry = onShareEntry,
             onOpenExternalUrl = onOpenExternalUrl,
+            modifier = Modifier.padding(horizontal = FULLSCREEN_PLAYER_HORIZONTAL_PADDING),
         )
         if (!castDeviceName.isNullOrBlank()) {
             FullscreenCastBanner(
                 deviceName = castDeviceName,
                 onClick = { onAction(MainAction.OpenCastPicker) },
+                modifier = Modifier.padding(horizontal = FULLSCREEN_PLAYER_HORIZONTAL_PADDING),
             )
         }
 
-        Column(
+        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val artworkSpec = computePlayerArtworkSpec(maxWidth = maxWidth, maxHeight = maxHeight)
+            Column(
+                modifier =
+                    Modifier.fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            top = FULLSCREEN_PLAYER_BODY_TOP_PADDING,
+                            bottom = FULLSCREEN_PLAYER_BODY_BOTTOM_PADDING,
+                        ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                FullscreenPlayerArtwork(
+                    entry = entry,
+                    isPlaying = playerState.isPlaying,
+                    chapterArtworkUrl =
+                        playerState.currentChapter?.imageUrl?.takeIf { it.isNotBlank() },
+                    artworkSpec = artworkSpec,
+                    onAction = onAction,
+                )
+                Spacer(modifier = Modifier.height(FULLSCREEN_PLAYER_ARTWORK_META_GAP))
+                Column(
+                    modifier =
+                        Modifier.padding(horizontal = FULLSCREEN_PLAYER_HORIZONTAL_PADDING)
+                            .widthIn(max = FULLSCREEN_PLAYER_CONTROLS_MAX_WIDTH)
+                            .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(FULLSCREEN_PLAYER_CONTROLS_SPACING),
+                ) {
+                    FullscreenPlayerMetadata(
+                        entry = entry,
+                        currentChapter = playerState.currentChapter,
+                        onAction = onAction,
+                    )
+                    PlayerScrubberSection(
+                        playerState = playerState,
+                        onAction = onAction,
+                    )
+                    FullscreenPlayerTransportRow(
+                        feed = feed,
+                        playerState = playerState,
+                        hasNextQueuedAudio = upNextAudioEntries.isNotEmpty(),
+                        onAction = onAction,
+                    )
+                }
+            }
+        }
+
+        Box(
             modifier =
-                Modifier.weight(1f)
-                    .widthIn(max = 420.dp)
+                Modifier.padding(
+                        start = FULLSCREEN_PLAYER_HORIZONTAL_PADDING,
+                        end = FULLSCREEN_PLAYER_HORIZONTAL_PADDING,
+                        top = FULLSCREEN_PLAYER_DRAWER_TOP_PADDING,
+                    )
+                    .widthIn(max = FULLSCREEN_PLAYER_CONTROLS_MAX_WIDTH)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
         ) {
-            FullscreenPlayerArtworkAndMeta(
-                entry = entry,
-                playerState = playerState,
-                onAction = onAction,
-            )
-            PlayerScrubberSection(
-                playerState = playerState,
-                onAction = onAction,
-            )
-            FullscreenPlayerTransportRow(
-                feed = feed,
-                playerState = playerState,
-                hasNextQueuedAudio = upNextAudioEntries.isNotEmpty(),
-                onAction = onAction,
-            )
-        }
-
-        Box(modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(top = 6.dp)) {
             FullscreenPlayerDrawerBar(
                 playerState = playerState,
                 upNextCount = upNextAudioEntries.size,
@@ -469,13 +504,14 @@ private fun FullscreenPlayerTopBar(
     onRequestArchiveDeleteDownload: () -> Unit,
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
     val starTint = if (entry.isFavorite) colors.accentEcru else colors.textSecondary
     val isCasting = !castDeviceName.isNullOrBlank()
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -539,12 +575,14 @@ private fun FullscreenPlayerTopBar(
 private fun FullscreenCastBanner(
     deviceName: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
     Box(
         contentAlignment = Alignment.Center,
         modifier =
-            Modifier.minimumInteractiveComponentSize()
+            modifier
+                .minimumInteractiveComponentSize()
                 .clip(RocheShapes.Pill)
                 .clickable(onClick = onClick)
                 .semantics { role = Role.Button }
@@ -834,57 +872,74 @@ private fun PlayerOverflowMenuButton(
 }
 
 @Composable
-private fun FullscreenPlayerArtworkAndMeta(
+private fun FullscreenPlayerArtwork(
     entry: InboxEntry,
-    playerState: PodcastPlayerState,
+    isPlaying: Boolean,
+    chapterArtworkUrl: String?,
+    artworkSpec: PlayerArtworkSpec,
+    onAction: (MainAction) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val sizeModifier =
+        if (artworkSpec.isFullBleed) {
+            Modifier.fillMaxWidth().aspectRatio(1f)
+        } else {
+            Modifier.size(artworkSpec.size)
+        }
+
+    PodcastArtworkBox(
+        entry = entry,
+        modifier =
+            sizeModifier
+                .clickable { onAction(MainAction.TogglePlayPause) }
+                .semantics {
+                    role = Role.Button
+                    contentDescription =
+                        if (isPlaying) {
+                            "Album artwork (Tap to pause)"
+                        } else {
+                            "Album artwork (Tap to play)"
+                        }
+                }
+                .testTag("player_album_artwork"),
+        cornerRadius = 0.dp,
+        artworkOverrideUrl = chapterArtworkUrl,
+        targetSizePx = FULLSCREEN_ARTWORK_TARGET_PX,
+        filterQuality = FilterQuality.High,
+        showBorder = false,
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier.align(Alignment.BottomEnd)
+                    .padding(FULLSCREEN_ARTWORK_BADGE_PADDING)
+                    .size(FULLSCREEN_ARTWORK_BADGE_SIZE)
+                    .clip(CircleShape)
+                    .background(FULLSCREEN_ARTWORK_BADGE_SCRIM)
+                    .border(1.dp, colors.border, CircleShape),
+        ) {
+            PlayPauseIcon(
+                isPlaying = isPlaying,
+                tint = Color.White,
+                size = FULLSCREEN_ARTWORK_BADGE_ICON_SIZE,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FullscreenPlayerMetadata(
+    entry: InboxEntry,
+    currentChapter: PodcastChapter?,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
-    val currentChapter = playerState.currentChapter
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        PodcastArtworkBox(
-            entry = entry,
-            size = 240.dp,
-            cornerRadius = RocheCornerRadius.Artwork,
-            artworkOverrideUrl = currentChapter?.imageUrl?.takeIf { it.isNotBlank() },
-            modifier =
-                Modifier.clickable { onAction(MainAction.TogglePlayPause) }
-                    .semantics {
-                        role = Role.Button
-                        contentDescription =
-                            if (playerState.isPlaying) {
-                                "Album artwork (Tap to pause)"
-                            } else {
-                                "Album artwork (Tap to play)"
-                            }
-                    }
-                    .testTag("player_album_artwork"),
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier =
-                    Modifier.align(Alignment.BottomEnd)
-                        .padding(10.dp)
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xB8101418))
-                        .border(1.dp, colors.border, CircleShape),
-            ) {
-                PlayPauseIcon(
-                    isPlaying = playerState.isPlaying,
-                    tint = Color.White,
-                    size = 14.dp,
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
         Box(
             contentAlignment = Alignment.Center,
             modifier =
