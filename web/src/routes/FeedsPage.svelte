@@ -302,6 +302,7 @@
       const updated = await endpoints.feeds.update(feed.id, payload, { background: true });
       feedPrefs.syncSingleFeed(updated);
       player.syncSkipEndingSetting(updated.id, updated.skip_ending_secs ?? 0);
+      player.syncVolumeBoostSetting(updated.id, updated.volume_boost ?? null);
       if (
         feed.url !== updated.url ||
         Boolean(feed.include_shorts) !== Boolean(updated.include_shorts)

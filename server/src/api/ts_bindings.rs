@@ -12,7 +12,7 @@ use roche_core::{
         AudioQueuePlacement, CollectionRole, ConsumptionStatus, ContentType, EntryIdentifier,
         EntryKind, EntryTriageState, FeedType, HexColor, InboxState, ItemSortField, ItemStatus,
         ItemStatusFilter, ListStatusFilter, MediaType, NewEpisodesAction, PodcastFeedSettings,
-        PodcastFeedSettingsPatch, ProgressSource, SortOrder,
+        PodcastFeedSettingsPatch, ProgressSource, SortOrder, VolumeBoost,
     },
     feeds::{AntennaPodImportReport, PodcastChapter, PodcastEpisodeMeta},
     fetch_error::{ArticleFetchError, ArticleFetchErrorKind},
@@ -148,6 +148,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<BoardType>(&cfg, &mut bundle);
     push_decl::<BoardOrderMode>(&cfg, &mut bundle);
     push_decl::<NewEpisodesAction>(&cfg, &mut bundle);
+    push_decl::<VolumeBoost>(&cfg, &mut bundle);
     push_decl::<AudioQueuePlacement>(&cfg, &mut bundle);
     push_decl::<WebLinkIcon>(&cfg, &mut bundle);
     push_decl::<PdfMode>(&cfg, &mut bundle);

@@ -64,6 +64,7 @@ data class SyncFeedSourceDto(
     @SerialName("min_duration_secs") val minDurationSecs: Int? = null,
     @SerialName("site_url") val siteUrl: String? = null,
     @SerialName("show_in_inbox") val showInInbox: Boolean? = null,
+    @SerialName("volume_boost") val volumeBoost: String? = null,
 )
 
 internal fun SyncFeedSourceDto.hasPodcastSettings(): Boolean =
@@ -76,6 +77,8 @@ internal fun SyncFeedSourceDto.hasPodcastSettings(): Boolean =
         includeFilter != null ||
         excludeFilter != null ||
         minDurationSecs != null
+
+internal fun SyncFeedSourceDto.hasVolumeBoost(): Boolean = volumeBoost != null
 
 @Serializable
 data class SyncEntryRecordDto(

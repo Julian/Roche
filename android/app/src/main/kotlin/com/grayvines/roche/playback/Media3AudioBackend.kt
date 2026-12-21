@@ -22,6 +22,7 @@ import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.media.MediaStorageLayout
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
 import com.grayvines.roche.playback.cast.EXTRA_CAST_PUBLIC_ARTWORK_URL
 import com.grayvines.roche.playback.cast.EXTRA_CAST_REMOTE_AUDIO_URL
@@ -75,6 +76,8 @@ internal interface Media3SessionClient {
 
     fun sendSkipSilence(enabled: Boolean)
 
+    fun sendVolumeBoost(boost: VolumeBoost) = Unit
+
     fun sendHasNextQueued(hasNext: Boolean)
 
     fun sendStopAndRelease()
@@ -93,6 +96,14 @@ private class RealMediaControllerClient(
         val args = Bundle().apply { putBoolean(PodcastPlaybackService.EXTRA_SKIP_SILENCE, enabled) }
         runCatchingIgnoring {
             controller.sendCustomCommand(PodcastPlaybackService.COMMAND_SET_SKIP_SILENCE, args)
+        }
+    }
+
+    override fun sendVolumeBoost(boost: VolumeBoost) {
+        val args =
+            Bundle().apply { putString(PodcastPlaybackService.EXTRA_VOLUME_BOOST, boost.wireValue) }
+        runCatchingIgnoring {
+            controller.sendCustomCommand(PodcastPlaybackService.COMMAND_SET_VOLUME_BOOST, args)
         }
     }
 
@@ -155,6 +166,8 @@ internal class NoOpAudioPlayerBackend : AudioPlayerBackend {
 
     override fun setSkipSilence(enabled: Boolean) = Unit
 
+    override fun setVolumeBoost(boost: VolumeBoost) = Unit
+
     override fun currentPositionMs(): Long = positionMs
 
     override fun durationMs(): Long = durationMs
@@ -199,6 +212,7 @@ internal constructor(
     internal var lastMetadataKey: SessionMetadataKey? = null
     internal var lastHasNextQueuedAudio: Boolean = false
     internal var lastSkipSilenceEnabled: Boolean = false
+    internal var lastVolumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST
     internal var lastLoadRequest: AudioLoadRequest? = null
     internal var desiredPlayWhenReady: Boolean = false
     internal var cachedArtworkUrl: String? = null
@@ -209,66 +223,9 @@ internal constructor(
     @Volatile internal var cachedPositionMs: Long = 0L
     @Volatile internal var cachedDurationMs: Long = DEFAULT_FALLBACK_DURATION_MS
     @Volatile internal var cachedIsPlaying: Boolean = false
-    @Volatile private var listener: AudioBackendListener? = null
+    @Volatile internal var listener: AudioBackendListener? = null
 
-    private val playerListener =
-        object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                val player = connectedClient?.player ?: return
-                if (isStaleMediaItemCallback(player, activeEntryId)) return
-                if (playbackState == Player.STATE_ENDED) {
-                    handlePlayerEnded()
-                    return
-                }
-                syncVolatileStateFromPlayer(player)
-                if (playbackState == Player.STATE_READY) {
-                    handlePlayerReady(player)
-                }
-                emitPlayState(player)
-            }
-
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                val player = connectedClient?.player ?: return
-                if (isStaleMediaItemCallback(player, activeEntryId)) return
-                syncVolatileStateFromPlayer(player)
-                emitPlayState(player)
-            }
-
-            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
-                val player = connectedClient?.player ?: return
-                if (isStaleMediaItemCallback(player, activeEntryId)) return
-                syncVolatileStateFromPlayer(player)
-                emitPlayState(player)
-            }
-
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int,
-            ) {
-                val player = connectedClient?.player ?: return
-                if (isStaleMediaItemCallback(player, activeEntryId)) return
-                syncVolatileStateFromPlayer(player)
-                if (reason == Player.DISCONTINUITY_REASON_SEEK && activeLoadId != 0L) {
-                    listener?.onPositionSeeked(cachedPositionMs)
-                }
-            }
-
-            override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
-                val player = connectedClient?.player
-                if (player != null && isStaleMediaItemCallback(player, activeEntryId)) return
-                if (activeLoadId != 0L && playbackParameters.speed > 0f) {
-                    listener?.onSpeedChanged(playbackParameters.speed)
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                cachedIsPlaying = false
-                activeLoadId = 0L
-                notifiedReadyLoadId = -1L
-                listener?.onError()
-            }
-        }
+    private val playerListener: Player.Listener = Media3BackendPlayerListener(this)
 
     constructor(
         context: Context,
@@ -364,6 +321,7 @@ internal constructor(
         lastLoadRequest = pending
         desiredPlayWhenReady = pending.playWhenReady
         lastSkipSilenceEnabled = pending.skipSilenceEnabled
+        lastVolumeBoost = pending.volumeBoost
         lastHasNextQueuedAudio = pending.hasNextQueuedAudio
         updateMetadataCacheOnMain(pending.metadata)
         val client = runCatching {
@@ -405,29 +363,16 @@ internal constructor(
         notifiedReadyLoadId = -1L
         cachedDurationMs = effective.fallbackDurationMs
         cachedPositionMs = effective.initialPositionMs
-        val uri = uriResolver(effective.source)
-        val castExtras =
-            buildCastExtrasOrNull(
+        val mediaItem =
+            buildPlaybackMediaItem(
+                entryId = activeEntryId,
+                uri = uriResolver(effective.source),
+                baseMetadata = latestMedia3Metadata,
                 remoteAudioUrl = effective.remoteAudioUrl,
                 publicArtworkUrl = effective.publicArtworkUrl,
             )
-        val effectiveMetadata = withCastExtras(latestMedia3Metadata, castExtras)
-        val mediaItem =
-            MediaItem.Builder()
-                .apply {
-                    activeEntryId?.let(::setMediaId)
-                    if (uri != null) {
-                        setUri(uri)
-                        val reqBuilder = MediaItem.RequestMetadata.Builder().setMediaUri(uri)
-                        if (castExtras != null) {
-                            reqBuilder.setExtras(castExtras)
-                        }
-                        setRequestMetadata(reqBuilder.build())
-                    }
-                }
-                .setMediaMetadata(effectiveMetadata)
-                .build()
         client.sendSkipSilence(lastSkipSilenceEnabled)
+        client.sendVolumeBoost(lastVolumeBoost)
         client.sendHasNextQueued(lastHasNextQueuedAudio)
         val player = client.player
         player.playbackParameters = PlaybackParameters(clampPlaybackSpeed(effective.speed))
@@ -514,6 +459,14 @@ internal constructor(
             lastSkipSilenceEnabled = enabled
             lastLoadRequest = lastLoadRequest?.copy(skipSilenceEnabled = enabled)
             connectedClient?.sendSkipSilence(enabled)
+        }
+    }
+
+    override fun setVolumeBoost(boost: VolumeBoost) {
+        activeBackendScope().launch {
+            lastVolumeBoost = boost
+            lastLoadRequest = lastLoadRequest?.copy(volumeBoost = boost)
+            connectedClient?.sendVolumeBoost(boost)
         }
     }
 
@@ -807,6 +760,90 @@ internal constructor(
             player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
             player.playbackState != Player.STATE_IDLE &&
             player.playbackState != Player.STATE_ENDED
+}
+
+private class Media3BackendPlayerListener(private val backend: Media3AudioBackend) :
+    Player.Listener {
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        val player = backend.connectedClient?.player ?: return
+        if (isStaleMediaItemCallback(player, backend.activeEntryId)) return
+        if (playbackState == Player.STATE_ENDED) {
+            backend.handlePlayerEnded()
+            return
+        }
+        backend.syncVolatileStateFromPlayer(player)
+        if (playbackState == Player.STATE_READY) {
+            backend.handlePlayerReady(player)
+        }
+        backend.emitPlayState(player)
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        val player = backend.connectedClient?.player ?: return
+        if (isStaleMediaItemCallback(player, backend.activeEntryId)) return
+        backend.syncVolatileStateFromPlayer(player)
+        backend.emitPlayState(player)
+    }
+
+    override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+        val player = backend.connectedClient?.player ?: return
+        if (isStaleMediaItemCallback(player, backend.activeEntryId)) return
+        backend.syncVolatileStateFromPlayer(player)
+        backend.emitPlayState(player)
+    }
+
+    override fun onPositionDiscontinuity(
+        oldPosition: Player.PositionInfo,
+        newPosition: Player.PositionInfo,
+        reason: Int,
+    ) {
+        val player = backend.connectedClient?.player ?: return
+        if (isStaleMediaItemCallback(player, backend.activeEntryId)) return
+        backend.syncVolatileStateFromPlayer(player)
+        if (reason == Player.DISCONTINUITY_REASON_SEEK && backend.activeLoadId != 0L) {
+            backend.listener?.onPositionSeeked(backend.cachedPositionMs)
+        }
+    }
+
+    override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+        val player = backend.connectedClient?.player
+        if (player != null && isStaleMediaItemCallback(player, backend.activeEntryId)) return
+        if (backend.activeLoadId != 0L && playbackParameters.speed > 0f) {
+            backend.listener?.onSpeedChanged(playbackParameters.speed)
+        }
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        backend.cachedIsPlaying = false
+        backend.activeLoadId = 0L
+        backend.notifiedReadyLoadId = -1L
+        backend.listener?.onError()
+    }
+}
+
+private fun buildPlaybackMediaItem(
+    entryId: String?,
+    uri: Uri?,
+    baseMetadata: MediaMetadata,
+    remoteAudioUrl: String?,
+    publicArtworkUrl: String?,
+): MediaItem {
+    val castExtras = buildCastExtrasOrNull(remoteAudioUrl, publicArtworkUrl)
+    val effectiveMetadata = withCastExtras(baseMetadata, castExtras)
+    return MediaItem.Builder()
+        .apply {
+            entryId?.let(::setMediaId)
+            if (uri != null) {
+                setUri(uri)
+                val reqBuilder = MediaItem.RequestMetadata.Builder().setMediaUri(uri)
+                if (castExtras != null) {
+                    reqBuilder.setExtras(castExtras)
+                }
+                setRequestMetadata(reqBuilder.build())
+            }
+        }
+        .setMediaMetadata(effectiveMetadata)
+        .build()
 }
 
 private class AdaptingControllerFuture(private val delegate: ListenableFuture<MediaController>) :

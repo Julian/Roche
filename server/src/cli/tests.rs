@@ -452,6 +452,7 @@ fn test_cli_parses_feeds_subcommands_and_aliases() {
                 skip_intro: None,
                 skip_ending: None,
                 skip_silence: None,
+                volume_boost: None,
                 new_episodes_action: None,
                 include_filter: None,
                 exclude_filter: None,
@@ -628,6 +629,7 @@ async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
             skip_intro: None,
             skip_ending: None,
             skip_silence: None,
+            volume_boost: None,
             new_episodes_action: None,
             include_filter: None,
             exclude_filter: None,
@@ -1197,6 +1199,7 @@ async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
             skip_intro: None,
             skip_ending: None,
             skip_silence: None,
+            volume_boost: None,
             new_episodes_action: None,
             include_filter: None,
             exclude_filter: None,
@@ -1234,6 +1237,7 @@ async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
             skip_intro: None,
             skip_ending: None,
             skip_silence: None,
+            volume_boost: None,
             new_episodes_action: None,
             include_filter: None,
             exclude_filter: None,
@@ -1252,9 +1256,9 @@ async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
 #[allow(clippy::too_many_lines)]
 async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
     use crate::{
-        cli::args::{CliNewEpisodesAction, CliSkipSilence},
+        cli::args::{CliNewEpisodesAction, CliSkipSilence, CliVolumeBoost},
         config::NetworkMode,
-        domain::{FeedType, NewEpisodesAction},
+        domain::{FeedType, NewEpisodesAction, VolumeBoost},
         ingest::OfflineFeedFetcher,
         service::RocheService,
     };
@@ -1274,6 +1278,8 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
         "30",
         "--skip-silence",
         "on",
+        "--volume-boost",
+        "medium-boost",
         "--new-episodes-action",
         "queue_top",
         "--include-filter",
@@ -1308,6 +1314,7 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
                 skip_intro: Some(15),
                 skip_ending: Some(30),
                 skip_silence: Some(CliSkipSilence::On),
+                volume_boost: Some(CliVolumeBoost::MediumBoost),
                 new_episodes_action: Some(CliNewEpisodesAction::QueueTop),
                 include_filter: Some("systems".to_owned()),
                 exclude_filter: Some("trailer".to_owned()),
@@ -1378,6 +1385,7 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
         skip_intro,
         skip_ending,
         skip_silence,
+        volume_boost,
         new_episodes_action,
         include_filter,
         exclude_filter,
@@ -1411,6 +1419,7 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
             skip_intro,
             skip_ending,
             skip_silence,
+            volume_boost,
             new_episodes_action,
             include_filter,
             exclude_filter,
@@ -1429,13 +1438,14 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
     assert_eq!(after_set.podcast_settings.skip_intro_secs, 15);
     assert_eq!(after_set.podcast_settings.skip_ending_secs, 30);
     assert_eq!(after_set.podcast_settings.skip_silence, Some(true));
+    assert_eq!(after_set.podcast_settings.volume_boost, Some(VolumeBoost::MediumBoost));
     assert_eq!(after_set.podcast_settings.new_episodes_action, NewEpisodesAction::QueueTop);
     assert_eq!(after_set.podcast_settings.include_filter, "systems");
     assert_eq!(after_set.podcast_settings.exclude_filter, "trailer");
     assert_eq!(after_set.podcast_settings.min_duration_secs, Some(600));
     assert_eq!(
         feeds::format_podcast_settings_summary(&after_set.podcast_settings),
-        "speed=1.5x, auto_dl=on, skip=15s/30s, silence=on, new=queue_top, min=600s, filtered"
+        "speed=1.5x, auto_dl=on, skip=15s/30s, silence=on, boost=medium_boost, new=queue_top, min=600s, filtered"
     );
 
     // Clear nullable fields & disable auto_download
@@ -1463,6 +1473,7 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
             skip_intro: None,
             skip_ending: None,
             skip_silence: Some(CliSkipSilence::Inherit),
+            volume_boost: Some(CliVolumeBoost::Default),
             new_episodes_action: None,
             include_filter: None,
             exclude_filter: None,
@@ -1479,16 +1490,38 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
     assert!(!after_clear.podcast_settings.auto_download_episodes);
     assert_eq!(after_clear.podcast_settings.custom_playback_speed, None);
     assert_eq!(after_clear.podcast_settings.skip_silence, None);
+    assert_eq!(after_clear.podcast_settings.volume_boost, None);
     assert_eq!(after_clear.podcast_settings.min_duration_secs, None);
     assert_eq!(after_clear.podcast_settings.skip_intro_secs, 15);
 
-    // --skip-silence default alias and --min-duration 0 clear cleanly
+    // --volume-boost preset and default alias parse and persist cleanly
+    let parsed_boost = Cli::try_parse_from([
+        "roche",
+        "feeds",
+        "update",
+        &feed.id,
+        "--volume-boost",
+        "light-reduction",
+    ])
+    .unwrap();
+    let Some(Command::Feeds { action: Some(boost_cmd) }) = parsed_boost.command else {
+        panic!("expected Feeds Update command");
+    };
+    feeds::run_feeds_action_with_service(&service, NetworkMode::Offline, boost_cmd).await.unwrap();
+    assert_eq!(
+        db.feeds().get(&feed.id).await.unwrap().unwrap().podcast_settings.volume_boost,
+        Some(VolumeBoost::LightReduction)
+    );
+
+    // --skip-silence default alias, --volume-boost default, and --min-duration 0 clear cleanly
     let parsed_alias = Cli::try_parse_from([
         "roche",
         "feeds",
         "update",
         &feed.id,
         "--skip-silence",
+        "default",
+        "--volume-boost",
         "default",
         "--min-duration",
         "0",
@@ -1500,6 +1533,7 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
     feeds::run_feeds_action_with_service(&service, NetworkMode::Offline, alias_cmd).await.unwrap();
     let after_zero = db.feeds().get(&feed.id).await.unwrap().unwrap();
     assert_eq!(after_zero.podcast_settings.skip_silence, None);
+    assert_eq!(after_zero.podcast_settings.volume_boost, None);
     assert_eq!(after_zero.podcast_settings.min_duration_secs, None);
 }
 
@@ -1623,6 +1657,7 @@ async fn test_cli_feeds_add_and_update_persist_show_in_inbox() {
             skip_intro: None,
             skip_ending: None,
             skip_silence: None,
+            volume_boost: None,
             new_episodes_action: None,
             include_filter: None,
             exclude_filter: None,
@@ -1660,6 +1695,7 @@ async fn test_cli_feeds_add_and_update_persist_show_in_inbox() {
             skip_intro: None,
             skip_ending: None,
             skip_silence: None,
+            volume_boost: None,
             new_episodes_action: None,
             include_filter: None,
             exclude_filter: None,

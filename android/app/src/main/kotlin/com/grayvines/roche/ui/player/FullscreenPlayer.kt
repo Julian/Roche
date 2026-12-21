@@ -1081,7 +1081,8 @@ private fun FullscreenPlayerTransportRow(
             (feed.customPlaybackSpeed != null ||
                 feed.skipIntroSecs > 0 ||
                 feed.skipEndingSecs > 0 ||
-                feed.skipSilence != null)
+                feed.skipSilence != null ||
+                feed.volumeBoost != null)
     val speedBorderColor =
         if (hasPodcastOverride) colors.accentBlue.copy(alpha = 0.65f) else colors.border
 

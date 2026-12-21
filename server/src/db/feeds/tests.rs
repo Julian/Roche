@@ -2264,6 +2264,7 @@ async fn test_podcast_poll_shared_homepage_links_and_text_only_guids_never_colli
     assert_eq!(db.items().list(None, Some(&feed.id), None).await.unwrap().len(), 4);
 }
 
+<<<<<<< HEAD
 async fn create_feed_test_item(
     db: &Db,
     feed_id: &str,
@@ -2594,4 +2595,96 @@ async fn test_feed_latest_entry_at_ignores_empty_blank_and_malformed_published_a
     let by_list = listed.iter().find(|f| f.id == feed.id).unwrap();
     assert_eq!(by_list.entry_count, 3);
     assert_eq!(by_list.latest_entry_at, Some(fallback_created));
+}
+
+#[tokio::test]
+async fn test_podcast_volume_boost_crud_check_constraint_and_sync_seq_trigger() {
+    use roche_core::domain::{PodcastFeedSettingsPatch, VolumeBoost};
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://boost-pod.example.com/rss.xml").unwrap();
+    let created = db
+        .feeds()
+        .create_with_params(
+            FeedType::Podcast,
+            &feed_url,
+            CreateFeedParams {
+                title: Some("Boost Pod"),
+                poll_interval: 30,
+                podcast_settings: Some(&PodcastFeedSettingsPatch {
+                    volume_boost: Some(Some(VolumeBoost::LightReduction)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.podcast_settings.volume_boost, Some(VolumeBoost::LightReduction));
+    assert_eq!(
+        db.feeds().get(&created.id).await.unwrap().unwrap().podcast_settings.volume_boost,
+        Some(VolumeBoost::LightReduction)
+    );
+
+    let read_seq = || {
+        let pool = db.pool();
+        let feed_id = created.id.as_str();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT sync_seq FROM entries WHERE id = ?")
+                .bind(feed_id)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+        }
+    };
+    let apply_boost = |boost: Option<VolumeBoost>| {
+        let db = &db;
+        let feed_id = created.id.as_str();
+        async move {
+            let patch =
+                PodcastFeedSettingsPatch { volume_boost: Some(boost), ..Default::default() };
+            db.feeds()
+                .update_with_options(
+                    feed_id,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(&patch),
+                )
+                .await
+                .unwrap()
+        }
+    };
+
+    // Updating only volume_boost fires migration 040 trigger and advances entries.sync_seq
+    let seq_before = read_seq().await;
+    assert!(apply_boost(Some(VolumeBoost::Off)).await);
+    let seq_after_off = read_seq().await;
+    assert!(seq_after_off > seq_before);
+    assert_eq!(
+        db.feeds().get(&created.id).await.unwrap().unwrap().podcast_settings.volume_boost,
+        Some(VolumeBoost::Off)
+    );
+
+    // Explicit null clears back to default (None) and advances sync_seq
+    assert!(apply_boost(None).await);
+    assert!(read_seq().await > seq_after_off);
+    assert_eq!(
+        db.feeds().get(&created.id).await.unwrap().unwrap().podcast_settings.volume_boost,
+        None
+    );
+
+    // SQLite CHECK constraint rejects invalid wire values
+    let invalid_res =
+        sqlx::query("UPDATE feed_sources SET volume_boost = 'bogus' WHERE collection_id = ?")
+            .bind(&created.id)
+            .execute(db.pool())
+            .await;
+    assert!(invalid_res.is_err(), "CHECK constraint must reject unknown volume_boost");
 }

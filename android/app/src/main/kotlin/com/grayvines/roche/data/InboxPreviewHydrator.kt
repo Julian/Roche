@@ -12,6 +12,7 @@ import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.NewEpisodesAction
 import com.grayvines.roche.model.TagItem
+import com.grayvines.roche.model.VolumeBoost
 
 private const val HYDRATE_ID_CHUNK_SIZE = 450
 private const val MAX_RECENT_ENTRY_CACHE_SIZE = 256
@@ -122,6 +123,7 @@ internal fun FeedRow.toDomainFeedItem(
         skipIntroSecs = skipIntroSecs,
         skipEndingSecs = skipEndingSecs,
         skipSilence = skipSilence,
+        volumeBoost = VolumeBoost.fromWireValueOrNull(volumeBoost),
         newEpisodesAction = NewEpisodesAction.fromWireValue(newEpisodesAction),
         includeFilter = includeFilter,
         excludeFilter = excludeFilter,

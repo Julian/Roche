@@ -8,7 +8,7 @@ use figment::{
 
 use crate::{
     db::UpsertEntryInput,
-    domain::{EntryKind, FeedType, NewEpisodesAction},
+    domain::{EntryKind, FeedType, NewEpisodesAction, VolumeBoost},
     service::CatalogService,
 };
 
@@ -495,6 +495,38 @@ impl From<CliSkipSilence> for Option<bool> {
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+#[value(rename_all = "kebab-case")]
+pub enum CliVolumeBoost {
+    #[value(alias = "inherit")]
+    Default,
+    Off,
+    #[value(alias = "light_reduction")]
+    LightReduction,
+    #[value(alias = "heavy_reduction")]
+    HeavyReduction,
+    #[value(alias = "light_boost")]
+    LightBoost,
+    #[value(alias = "medium_boost")]
+    MediumBoost,
+    #[value(alias = "heavy_boost", alias = "high-boost", alias = "high_boost")]
+    HeavyBoost,
+}
+
+impl From<CliVolumeBoost> for Option<VolumeBoost> {
+    fn from(value: CliVolumeBoost) -> Self {
+        match value {
+            CliVolumeBoost::Default => None,
+            CliVolumeBoost::Off => Some(VolumeBoost::Off),
+            CliVolumeBoost::LightReduction => Some(VolumeBoost::LightReduction),
+            CliVolumeBoost::HeavyReduction => Some(VolumeBoost::HeavyReduction),
+            CliVolumeBoost::LightBoost => Some(VolumeBoost::LightBoost),
+            CliVolumeBoost::MediumBoost => Some(VolumeBoost::MediumBoost),
+            CliVolumeBoost::HeavyBoost => Some(VolumeBoost::HeavyBoost),
+        }
+    }
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 #[value(rename_all = "snake_case")]
 pub enum CliNewEpisodesAction {
     Inbox,
@@ -624,6 +656,9 @@ pub enum FeedCommand {
         /// Per-podcast skip silence override (`inherit`, `on`, `off`)
         #[arg(long, value_enum)]
         skip_silence: Option<CliSkipSilence>,
+        /// Per-podcast volume boost preset (`default`, `off`, `light-reduction`, `heavy-reduction`, `light-boost`, `medium-boost`, `heavy-boost`)
+        #[arg(long, value_enum)]
+        volume_boost: Option<CliVolumeBoost>,
         /// Action for newly published episodes (`inbox`, `queue_top`, `queue_bottom`)
         #[arg(long, value_enum)]
         new_episodes_action: Option<CliNewEpisodesAction>,

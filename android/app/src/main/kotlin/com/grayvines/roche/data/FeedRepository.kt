@@ -36,6 +36,7 @@ import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.model.normalized
 import java.io.File
 import java.io.InputStream
@@ -51,6 +52,7 @@ internal data class FeedPlaybackTarget(
     val feedId: String,
     val customPlaybackSpeed: Float?,
     val skipSilence: Boolean? = null,
+    val volumeBoost: VolumeBoost? = null,
     val skipIntroSecs: Int = 0,
     val skipEndingSecs: Int = 0,
 )
@@ -169,6 +171,7 @@ internal constructor(
                 feedId = feed.id,
                 customPlaybackSpeed = feed.customPlaybackSpeed,
                 skipSilence = feed.skipSilence,
+                volumeBoost = VolumeBoost.fromWireValueOrNull(feed.volumeBoost),
                 skipIntroSecs = feed.skipIntroSecs,
                 skipEndingSecs = feed.skipEndingSecs,
             )

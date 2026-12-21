@@ -1,7 +1,8 @@
 import { ApiError } from '../api/client';
 import { endpoints } from '../api/endpoints';
-import type { Feed, FeedType, UpdateFeedRequest } from '../api/types';
+import type { Feed, FeedType, UpdateFeedRequest, VolumeBoost } from '../api/types';
 import { clampPlaybackSpeed, clampTrimSeconds } from '../utils/playbackTrim';
+import { normalizeVolumeBoost } from '../utils/podcastSettings';
 import { toast } from './toast.svelte';
 
 export interface FeedPlaybackPref {
@@ -12,12 +13,14 @@ export interface FeedPlaybackPref {
   skip_intro_secs: number;
   skip_ending_secs: number;
   skip_silence: boolean | null;
+  volume_boost: VolumeBoost | null;
 }
 
 export interface UpdatePodcastPlaybackPrefsPatch {
   custom_playback_speed?: number | null;
   skip_intro_secs?: number;
   skip_ending_secs?: number;
+  volume_boost?: VolumeBoost | null;
 }
 
 function toFeedPlaybackPref(feed: Feed): FeedPlaybackPref {
@@ -33,6 +36,7 @@ function toFeedPlaybackPref(feed: Feed): FeedPlaybackPref {
     skip_intro_secs: clampTrimSeconds(feed.skip_intro_secs ?? 0),
     skip_ending_secs: clampTrimSeconds(feed.skip_ending_secs ?? 0),
     skip_silence: typeof feed.skip_silence === 'boolean' ? feed.skip_silence : null,
+    volume_boost: normalizeVolumeBoost(feed.volume_boost),
   };
 }
 
@@ -131,6 +135,10 @@ class FeedPrefsStore {
     if (patch.skip_ending_secs !== undefined) {
       payload.skip_ending_secs = clampTrimSeconds(patch.skip_ending_secs);
     }
+    if (patch.volume_boost !== undefined) {
+      payload.volume_boost =
+        patch.volume_boost === null ? null : normalizeVolumeBoost(patch.volume_boost);
+    }
 
     const prevEntry = this.byId[feedId];
     const myFeedGen = (this.#feedPatchGen.get(feedId) ?? 0) + 1;
@@ -151,6 +159,7 @@ class FeedPrefsStore {
           ...(payload.skip_ending_secs !== undefined
             ? { skip_ending_secs: payload.skip_ending_secs }
             : {}),
+          ...(payload.volume_boost !== undefined ? { volume_boost: payload.volume_boost } : {}),
         },
       };
     }

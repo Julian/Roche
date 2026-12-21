@@ -1,7 +1,7 @@
 use roche_core::{
     domain::{
         AudioQueuePlacement, ConsumptionStatus, ContentType, EntryKind, FeedType, InboxState,
-        NewEpisodesAction, PodcastFeedSettingsPatch, ProgressSource,
+        NewEpisodesAction, PodcastFeedSettingsPatch, ProgressSource, VolumeBoost,
     },
     feeds::{ANTENNAPOD_SQLITE_MAGIC, AntennaPodImportReport},
 };
@@ -136,12 +136,12 @@ async fn create_full_antennapod_fixture() -> NamedTempFile {
     sqlx::query(
         "INSERT INTO Feeds (id, title, custom_title, download_url, link, description, language,
             author, image_url, auto_download, include_filter, exclude_filter, minimal_duration_filter,
-            keep_updated, feed_playback_speed, feed_skip_intro, feed_skip_ending, new_episodes_action,
-            feed_skip_silence, tags, state)
+            keep_updated, feed_playback_speed, feed_volume_adaption, feed_skip_intro,
+            feed_skip_ending, new_episodes_action, feed_skip_silence, tags, state)
          VALUES (1, 'Systems Show', 'Systems Custom', 'https://pod.example.com/systems.xml',
             'https://pod.example.com/', '<p>Systems podcast</p>', 'en', 'Alice',
             'https://cdn.example.com/systems.jpg', 1, 'kernel', 'trailer', 600,
-            1, 1.5, 25, 40, 3, 2, '@root\u{001e}Tech', 0)",
+            1, 1.5, 4, 25, 40, 3, 2, '@root\u{001e}Tech', 0)",
     )
     .execute(&pool)
     .await
@@ -149,8 +149,9 @@ async fn create_full_antennapod_fixture() -> NamedTempFile {
 
     // Feed 2: Active subscribed feed with new_episodes_action = 2 (NOTHING -> show_in_inbox = false)
     sqlx::query(
-        "INSERT INTO Feeds (id, title, download_url, keep_updated, new_episodes_action, feed_skip_silence, state)
-         VALUES (2, 'Muted Feed', 'https://pod.example.com/muted.xml', 1, 2, 0, 0)",
+        "INSERT INTO Feeds (id, title, download_url, keep_updated, new_episodes_action,
+            feed_skip_silence, feed_volume_adaption, state)
+         VALUES (2, 'Muted Feed', 'https://pod.example.com/muted.xml', 1, 2, 0, 0, 0)",
     )
     .execute(&pool)
     .await
@@ -412,6 +413,7 @@ async fn test_antennapod_dry_run_commit_idempotency_and_monotonic_reimport() {
     assert_eq!(f1.podcast_settings.skip_intro_secs, 25);
     assert_eq!(f1.podcast_settings.skip_ending_secs, 40);
     assert_eq!(f1.podcast_settings.skip_silence, Some(true));
+    assert_eq!(f1.podcast_settings.volume_boost, Some(VolumeBoost::MediumBoost));
     assert_eq!(f1.podcast_settings.new_episodes_action, NewEpisodesAction::QueueBottom);
     assert_eq!(f1.podcast_settings.include_filter, "kernel");
     assert_eq!(f1.podcast_settings.exclude_filter, "trailer");
@@ -425,6 +427,7 @@ async fn test_antennapod_dry_run_commit_idempotency_and_monotonic_reimport() {
     assert!(f2.is_active);
     assert!(!f2.show_in_inbox);
     assert_eq!(f2.podcast_settings.skip_silence, Some(false));
+    assert_eq!(f2.podcast_settings.volume_boost, None);
 
     let f3 =
         feeds.iter().find(|f| f.url.as_str() == "https://pod.example.com/archived.xml").unwrap();
@@ -505,8 +508,11 @@ async fn test_antennapod_dry_run_commit_idempotency_and_monotonic_reimport() {
     assert_eq!(queue_after_rerun, queue_ids);
 
     // 4. Monotonic protection: Roche user customizations & forward progress are never clobbered
-    let custom_patch =
-        PodcastFeedSettingsPatch { custom_playback_speed: Some(Some(2.25)), ..Default::default() };
+    let custom_patch = PodcastFeedSettingsPatch {
+        custom_playback_speed: Some(Some(2.25)),
+        volume_boost: Some(Some(VolumeBoost::Off)),
+        ..Default::default()
+    };
     db.feeds()
         .update_with_options(
             &f1.id,
@@ -541,6 +547,10 @@ async fn test_antennapod_dry_run_commit_idempotency_and_monotonic_reimport() {
     assert_eq!(
         db.feeds().get(&f1.id).await.unwrap().unwrap().podcast_settings.custom_playback_speed,
         Some(2.25)
+    );
+    assert_eq!(
+        db.feeds().get(&f1.id).await.unwrap().unwrap().podcast_settings.volume_boost,
+        Some(VolumeBoost::Off)
     );
     let ep101_after = db.items().get(&ep101.id).await.unwrap().unwrap();
     assert!((ep101_after.read_progress - 0.65).abs() < 1e-6);

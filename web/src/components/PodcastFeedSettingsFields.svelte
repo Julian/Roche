@@ -15,6 +15,7 @@
     parseMinDurationSecsInput,
     parsePlaybackSpeedInput,
     parseSkipSecondsInput,
+    VOLUME_BOOST_OPTIONS,
     type PodcastSettingsDraft,
   } from '../lib/utils/podcastSettings';
 
@@ -131,6 +132,17 @@
         <option value="queue_bottom">Add to bottom of Up Next</option>
       </select>
     </div>
+  </div>
+
+  <div class="field">
+    <label for={`${idPrefix}-volume-boost`}>
+      Volume Boost <span class="podcast-inline-note">(boost amplification applies on mobile devices)</span>
+    </label>
+    <select id={`${idPrefix}-volume-boost`} bind:value={draft.volume_boost}>
+      {#each VOLUME_BOOST_OPTIONS as opt (opt.value)}
+        <option value={opt.value}>{opt.label}</option>
+      {/each}
+    </select>
   </div>
 
   <div class="form-grid podcast-skip-grid">

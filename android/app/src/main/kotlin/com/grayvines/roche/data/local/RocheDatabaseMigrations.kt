@@ -10,6 +10,7 @@ private const val SCHEMA_VERSION_21 = 21
 private const val SCHEMA_VERSION_22 = 22
 private const val SCHEMA_VERSION_23 = 23
 private const val SCHEMA_VERSION_24 = 24
+private const val SCHEMA_VERSION_25 = 25
 private const val COL_IS_LOCAL_DIRTY = "isLocalDirty"
 private const val COL_HLC = "hlc"
 
@@ -88,6 +89,14 @@ internal val MIGRATION_23_24: Migration =
             connection.execSQL(
                 "INSERT INTO `entry_content_fts`(`entry_content_fts`) VALUES('rebuild')"
             )
+            reinstallSchemaTriggers(connection)
+        }
+    }
+
+internal val MIGRATION_24_25: Migration =
+    object : Migration(SCHEMA_VERSION_24, SCHEMA_VERSION_25) {
+        override suspend fun migrate(connection: SQLiteConnection) {
+            connection.execSQL("ALTER TABLE `feed_sources` ADD COLUMN `volumeBoost` TEXT")
             reinstallSchemaTriggers(connection)
         }
     }

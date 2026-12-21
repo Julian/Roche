@@ -17,6 +17,7 @@ import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
+import com.grayvines.roche.model.VolumeBoost
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -159,6 +160,7 @@ internal constructor(
             prefs[KEY_LAST_PEER_SYNC_CURSOR] = updated.lastPeerSyncCursor
             prefs[KEY_DEFAULT_PLAYBACK_SPEED] = updated.defaultPlaybackSpeed
             prefs[KEY_SKIP_SILENCE_ENABLED] = updated.skipSilenceEnabled
+            prefs[KEY_DEFAULT_VOLUME_BOOST] = updated.defaultVolumeBoost.wireValue
             prefs[KEY_SMART_REWIND_ENABLED] = updated.smartRewindEnabled
             prefs[KEY_SHOW_COLLECTION_DRAWS_ON_HOME] = updated.showCollectionDrawsOnHome
             prefs[KEY_RANK_CLUSTER_SIZE] = updated.rankClusterSize
@@ -253,6 +255,8 @@ internal constructor(
                 defaultPlaybackSpeed =
                     this[KEY_DEFAULT_PLAYBACK_SPEED] ?: Settings.DEFAULT_PLAYBACK_SPEED,
                 skipSilenceEnabled = this[KEY_SKIP_SILENCE_ENABLED] ?: false,
+                defaultVolumeBoost =
+                    VolumeBoost.fromWireValueOrDefault(this[KEY_DEFAULT_VOLUME_BOOST]),
                 smartRewindEnabled = this[KEY_SMART_REWIND_ENABLED] ?: true,
                 showCollectionDrawsOnHome = this[KEY_SHOW_COLLECTION_DRAWS_ON_HOME] ?: true,
                 rankClusterSize = this[KEY_RANK_CLUSTER_SIZE] ?: Settings.DEFAULT_RANK_CLUSTER_SIZE,
@@ -276,6 +280,7 @@ internal constructor(
         internal val KEY_LAST_PEER_SYNC_CURSOR = stringPreferencesKey("last_peer_sync_cursor")
         internal val KEY_DEFAULT_PLAYBACK_SPEED = floatPreferencesKey("default_playback_speed")
         internal val KEY_SKIP_SILENCE_ENABLED = booleanPreferencesKey("skip_silence_enabled")
+        internal val KEY_DEFAULT_VOLUME_BOOST = stringPreferencesKey("default_volume_boost")
         internal val KEY_SMART_REWIND_ENABLED = booleanPreferencesKey("smart_rewind_enabled")
         internal val KEY_SHOW_COLLECTION_DRAWS_ON_HOME =
             booleanPreferencesKey("show_collection_draws_on_home")

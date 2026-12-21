@@ -65,6 +65,7 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.ServerRackIcon
 import com.grayvines.roche.ui.components.SettingToggleRow
+import com.grayvines.roche.ui.components.VolumeBoostStrip
 import com.grayvines.roche.ui.player.CastDevicesPanel
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.SettingsNavKey
@@ -740,6 +741,47 @@ private fun PodcastPlaybackSettingsContent(
             checked = state.settings.skipSilenceEnabled,
             onCheckedChange = { onAction(MainAction.SetSkipSilence(it)) },
             modifier = Modifier.testTag("settings_skip_silence_toggle"),
+        )
+    }
+    HorizontalDivider(color = colors.border, thickness = 1.dp)
+    DefaultVolumeBoostSettingsBlock(state = state, onAction = onAction)
+}
+
+@Composable
+private fun DefaultVolumeBoostSettingsBlock(
+    state: SettingsUiState,
+    onAction: (MainAction) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val currentBoost = state.settings.defaultVolumeBoost
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "Default Volume Boost", color = colors.textPrimary, fontSize = 14.sp)
+            Text(
+                text = currentBoost.label,
+                color = colors.textMuted,
+                fontSize = 11.5.sp,
+                modifier = Modifier.testTag("settings_volume_boost_value"),
+            )
+        }
+        Text(
+            text =
+                "Boost voice clarity and level quiet podcast audio " +
+                    "(can be overridden per podcast)",
+            color = colors.textMuted,
+            fontSize = 12.sp,
+        )
+        VolumeBoostStrip(
+            selectedBoost = currentBoost,
+            onSelectBoost = { preset -> onAction(MainAction.SetDefaultVolumeBoost(preset)) },
+            chipTestTagPrefix = "settings_volume_boost_",
         )
     }
 }

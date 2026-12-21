@@ -509,7 +509,7 @@ pub fn antennapod_count_queue_changes(imported_ids: Vec<String>, existing_ids: V
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use roche_core::domain::NewEpisodesAction;
+    use roche_core::domain::{NewEpisodesAction, VolumeBoost};
 
     use super::*;
 
@@ -690,11 +690,13 @@ mod tests {
             keep_updated: 1,
             new_episodes_action: 3,
             feed_skip_silence: Some(2),
+            feed_volume_adaption: Some(3),
             ..Default::default()
         });
         let feed = mapped_feed.feed.unwrap();
         assert_eq!(feed.podcast_settings.new_episodes_action, NewEpisodesAction::QueueBottom);
         assert_eq!(feed.podcast_settings.skip_silence, Some(true));
+        assert_eq!(feed.podcast_settings.volume_boost, Some(VolumeBoost::LightBoost));
 
         let mapped_ep = antennapod_map_episode(RawAntennaPodEpisode {
             title: Some("Ep 1".to_owned()),
@@ -730,6 +732,7 @@ mod tests {
                 skip_intro_secs: 0,
                 skip_ending_secs: 0,
                 skip_silence: None,
+                volume_boost: None,
                 new_episodes_action: NewEpisodesAction::Inbox,
                 include_filter: String::new(),
                 exclude_filter: String::new(),
@@ -739,6 +742,7 @@ mod tests {
         );
         assert!(merged.changed);
         assert_eq!(merged.settings.custom_playback_speed, Some(1.5));
+        assert_eq!(merged.settings.volume_boost, Some(VolumeBoost::LightBoost));
         assert_eq!(merged.settings.new_episodes_action, NewEpisodesAction::QueueBottom);
 
         assert_eq!(

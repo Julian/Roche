@@ -10,6 +10,8 @@ import {
   parsePlaybackSpeedInput,
   parseSkipSecondsInput,
   podcastSettingsDraftFromFeed,
+  volumeBoostLabel,
+  volumeBoostWebAudioVolume,
 } from './podcastSettings';
 
 describe('podcast feed settings utilities', () => {
@@ -89,6 +91,7 @@ describe('podcast feed settings utilities', () => {
       skip_intro_secs: 45,
       skip_ending_secs: 20,
       skip_silence: true,
+      volume_boost: 'light_boost',
       new_episodes_action: 'queue_top',
       include_filter: 'interview',
       exclude_filter: 'trailer',
@@ -101,6 +104,7 @@ describe('podcast feed settings utilities', () => {
       skip_intro_secs: '45',
       skip_ending_secs: '20',
       skip_silence: 'on',
+      volume_boost: 'light_boost',
       new_episodes_action: 'queue_top',
       include_filter: 'interview',
       exclude_filter: 'trailer',
@@ -111,6 +115,7 @@ describe('podcast feed settings utilities', () => {
     // Clear nullable settings back to default -> PATCH payload MUST include explicit nulls
     draft.custom_playback_speed = '';
     draft.skip_silence = 'inherit';
+    draft.volume_boost = 'default';
     draft.min_duration_secs = '';
     draft.include_filter = '  ';
     draft.exclude_filter = '  ';
@@ -122,6 +127,7 @@ describe('podcast feed settings utilities', () => {
       skip_intro_secs: 45,
       skip_ending_secs: 20,
       skip_silence: null,
+      volume_boost: null,
       new_episodes_action: 'queue_top',
       include_filter: '',
       exclude_filter: '',
@@ -131,10 +137,11 @@ describe('podcast feed settings utilities', () => {
     const serialized = JSON.parse(JSON.stringify(patchPayload)) as Record<string, unknown>;
     expect(serialized).toHaveProperty('custom_playback_speed', null);
     expect(serialized).toHaveProperty('skip_silence', null);
+    expect(serialized).toHaveProperty('volume_boost', null);
     expect(serialized).toHaveProperty('min_duration_secs', null);
   });
 
-  it('maps skip_silence off to false on PATCH and omits defaults on Create', () => {
+  it('maps skip_silence off and volume_boost presets on Create and omits defaults', () => {
     const defaults = createDefaultPodcastSettingsDraft();
     expect(buildPodcastCreatePayload(defaults)).toEqual({});
 
@@ -143,6 +150,7 @@ describe('podcast feed settings utilities', () => {
     custom.custom_playback_speed = '1.5';
     custom.skip_intro_secs = '30';
     custom.skip_silence = 'off';
+    custom.volume_boost = 'medium_boost';
     custom.new_episodes_action = 'queue_bottom';
     custom.exclude_filter = ' bonus, teaser ';
     custom.min_duration_secs = '120';
@@ -152,10 +160,24 @@ describe('podcast feed settings utilities', () => {
       custom_playback_speed: 1.5,
       skip_intro_secs: 30,
       skip_silence: false,
+      volume_boost: 'medium_boost',
       new_episodes_action: 'queue_bottom',
       exclude_filter: 'bonus, teaser',
       min_duration_secs: 120,
     });
+  });
+
+  it('maps web audio element volume safely without boosting above 1.0', () => {
+    expect(volumeBoostWebAudioVolume(null)).toBe(1);
+    expect(volumeBoostWebAudioVolume('off')).toBe(1);
+    expect(volumeBoostWebAudioVolume('light_reduction')).toBe(0.5);
+    expect(volumeBoostWebAudioVolume('heavy_reduction')).toBe(0.2);
+    expect(volumeBoostWebAudioVolume('light_boost')).toBe(1);
+    expect(volumeBoostWebAudioVolume('medium_boost')).toBe(1);
+    expect(volumeBoostWebAudioVolume('heavy_boost')).toBe(1);
+    expect(volumeBoostLabel(null)).toBe('Default (High boost)');
+    expect(volumeBoostLabel('heavy_boost')).toBe('High boost');
+    expect(volumeBoostLabel('off')).toBe('Off');
   });
 
   it('computes concise feed badges only for non-default podcast settings', () => {
@@ -184,6 +206,7 @@ describe('podcast feed settings utilities', () => {
         skip_intro_secs: 0,
         skip_ending_secs: 0,
         skip_silence: null,
+        volume_boost: null,
         new_episodes_action: 'inbox',
         include_filter: '',
         exclude_filter: '',
@@ -200,19 +223,35 @@ describe('podcast feed settings utilities', () => {
         skip_intro_secs: 30,
         skip_ending_secs: 15,
         skip_silence: true,
+        volume_boost: 'light_boost',
         new_episodes_action: 'queue_top',
         exclude_filter: 'trailer',
       }),
-    ).toEqual(['1.5x', 'Auto-DL', 'Skip 30s/15s', 'Skip silence', 'Queue top', 'Filtered']);
+    ).toEqual([
+      '1.5x',
+      'Auto-DL',
+      'Skip 30s/15s',
+      'Skip silence',
+      'Light boost',
+      'Queue top',
+      'Filtered',
+    ]);
 
     expect(
       getPodcastFeedBadges({
         feed_type: 'podcast',
         skip_intro_secs: 20,
         skip_silence: false,
+        volume_boost: 'off',
         new_episodes_action: 'queue_bottom',
         min_duration_secs: 300,
       }),
-    ).toEqual(['Skip 20s intro', 'Skip silence: off', 'Queue bottom', 'Filtered']);
+    ).toEqual([
+      'Skip 20s intro',
+      'Skip silence: off',
+      'Volume boost: off',
+      'Queue bottom',
+      'Filtered',
+    ]);
   });
 });

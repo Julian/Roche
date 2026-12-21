@@ -138,6 +138,73 @@ impl FromStr for NewEpisodesAction {
     }
 }
 
+/// AntennaPod-compatible per-podcast volume boost / reduction preset.
+///
+/// When stored as `None` (SQL `NULL`) on a podcast feed, Roche defaults to [`Self::HeavyBoost`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "snake_case"))]
+pub enum VolumeBoost {
+    Off,
+    LightReduction,
+    HeavyReduction,
+    LightBoost,
+    MediumBoost,
+    #[default]
+    HeavyBoost,
+}
+
+impl VolumeBoost {
+    /// Default volume boost preset applied to podcast feeds when no per-podcast override is set.
+    pub const DEFAULT_FOR_PODCAST: Self = Self::HeavyBoost;
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::LightReduction => "light_reduction",
+            Self::HeavyReduction => "heavy_reduction",
+            Self::LightBoost => "light_boost",
+            Self::MediumBoost => "medium_boost",
+            Self::HeavyBoost => "heavy_boost",
+        }
+    }
+
+    /// AntennaPod-compatible linear amplitude adaption factor.
+    #[must_use]
+    pub const fn adaption_factor(self) -> f64 {
+        match self {
+            Self::Off => 1.0,
+            Self::LightReduction => 0.5,
+            Self::HeavyReduction => 0.2,
+            Self::LightBoost => 1.6,
+            Self::MediumBoost => 2.4,
+            Self::HeavyBoost => 3.6,
+        }
+    }
+}
+
+impl FromStr for VolumeBoost {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "off" => Ok(Self::Off),
+            "light_reduction" => Ok(Self::LightReduction),
+            "heavy_reduction" => Ok(Self::HeavyReduction),
+            "light_boost" => Ok(Self::LightBoost),
+            "medium_boost" => Ok(Self::MediumBoost),
+            "heavy_boost" => Ok(Self::HeavyBoost),
+            other => anyhow::bail!(
+                "Invalid volume_boost '{other}': expected 'off', 'light_reduction', 'heavy_reduction', 'light_boost', 'medium_boost', or 'heavy_boost'"
+            ),
+        }
+    }
+}
+
 /// Deserializes a JSON field into `Option<Option<T>>` so callers can distinguish:
 /// - field omitted (`None`)
 /// - field explicitly set to `null` (`Some(None)`)
@@ -221,6 +288,8 @@ pub struct PodcastFeedSettings {
     #[serde(default)]
     pub skip_silence: Option<bool>,
     #[serde(default)]
+    pub volume_boost: Option<VolumeBoost>,
+    #[serde(default)]
     pub new_episodes_action: NewEpisodesAction,
     #[serde(default)]
     pub include_filter: String,
@@ -245,6 +314,7 @@ impl PodcastFeedSettings {
             skip_intro_secs: self.skip_intro_secs.clamp(0, PODCAST_SKIP_SECS_MAX),
             skip_ending_secs: self.skip_ending_secs.clamp(0, PODCAST_SKIP_SECS_MAX),
             skip_silence: self.skip_silence,
+            volume_boost: self.volume_boost,
             new_episodes_action: self.new_episodes_action,
             include_filter: sanitize_podcast_filter_for_sync(&self.include_filter),
             exclude_filter: sanitize_podcast_filter_for_sync(&self.exclude_filter),
@@ -257,7 +327,7 @@ impl PodcastFeedSettings {
 }
 
 /// Partial update patch for [`PodcastFeedSettings`] supporting explicit `null` clears on nullable
-/// fields (`custom_playback_speed`, `skip_silence`, `min_duration_secs`).
+/// fields (`custom_playback_speed`, `skip_silence`, `volume_boost`, `min_duration_secs`).
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PodcastFeedSettingsPatch {
@@ -276,6 +346,9 @@ pub struct PodcastFeedSettingsPatch {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     #[cfg_attr(feature = "ts", ts(optional = nullable, as = "Option<bool>"))]
     pub skip_silence: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable, as = "Option<VolumeBoost>"))]
+    pub volume_boost: Option<Option<VolumeBoost>>,
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub new_episodes_action: Option<NewEpisodesAction>,
@@ -298,6 +371,7 @@ impl PodcastFeedSettingsPatch {
             && self.skip_intro_secs.is_none()
             && self.skip_ending_secs.is_none()
             && self.skip_silence.is_none()
+            && self.volume_boost.is_none()
             && self.new_episodes_action.is_none()
             && self.include_filter.is_none()
             && self.exclude_filter.is_none()
@@ -328,6 +402,7 @@ impl PodcastFeedSettingsPatch {
                 .map(|v| validate_podcast_skip_secs(v, "skip_ending_secs"))
                 .transpose()?,
             skip_silence: self.skip_silence,
+            volume_boost: self.volume_boost,
             new_episodes_action: self.new_episodes_action,
             include_filter: self
                 .include_filter
@@ -360,6 +435,9 @@ impl PodcastFeedSettingsPatch {
         }
         if let Some(v) = self.skip_silence {
             base.skip_silence = v;
+        }
+        if let Some(v) = self.volume_boost {
+            base.volume_boost = v;
         }
         if let Some(v) = self.new_episodes_action {
             base.new_episodes_action = v;
@@ -1365,20 +1443,42 @@ mod tests {
         );
         assert!("bogus".parse::<NewEpisodesAction>().is_err());
 
+        assert_eq!(VolumeBoost::default(), VolumeBoost::HeavyBoost);
+        assert_eq!(VolumeBoost::DEFAULT_FOR_PODCAST, VolumeBoost::HeavyBoost);
+        for (raw, expected, factor) in [
+            ("off", VolumeBoost::Off, 1.0),
+            ("light_reduction", VolumeBoost::LightReduction, 0.5),
+            ("heavy-reduction", VolumeBoost::HeavyReduction, 0.2),
+            ("light_boost", VolumeBoost::LightBoost, 1.6),
+            ("medium-boost", VolumeBoost::MediumBoost, 2.4),
+            ("heavy_boost", VolumeBoost::HeavyBoost, 3.6),
+        ] {
+            let parsed: VolumeBoost = raw.parse().unwrap();
+            assert_eq!(parsed, expected);
+            assert!((parsed.adaption_factor() - factor).abs() < 1e-9);
+            assert_eq!(parsed.as_str().parse::<VolumeBoost>().unwrap(), expected);
+            let serialized = serde_json::to_string(&expected).unwrap();
+            assert_eq!(serialized, format!("\"{}\"", expected.as_str()));
+            assert_eq!(serde_json::from_str::<VolumeBoost>(&serialized).unwrap(), expected);
+        }
+        assert!("invalid_boost".parse::<VolumeBoost>().is_err());
+
         // Double-option deserialization distinguishes omitted vs null vs value
         let omitted: PodcastFeedSettingsPatch = serde_json::from_str("{}").unwrap();
         assert!(omitted.is_empty());
         assert_eq!(omitted.custom_playback_speed, None);
         assert_eq!(omitted.skip_silence, None);
+        assert_eq!(omitted.volume_boost, None);
         assert_eq!(omitted.min_duration_secs, None);
 
         let cleared: PodcastFeedSettingsPatch = serde_json::from_str(
-            r#"{"custom_playback_speed": null, "skip_silence": null, "min_duration_secs": null}"#,
+            r#"{"custom_playback_speed": null, "skip_silence": null, "volume_boost": null, "min_duration_secs": null}"#,
         )
         .unwrap();
         assert!(!cleared.is_empty());
         assert_eq!(cleared.custom_playback_speed, Some(None));
         assert_eq!(cleared.skip_silence, Some(None));
+        assert_eq!(cleared.volume_boost, Some(None));
         assert_eq!(cleared.min_duration_secs, Some(None));
 
         let set = serde_json::from_str::<PodcastFeedSettingsPatch>(
@@ -1388,6 +1488,7 @@ mod tests {
                 "skip_intro_secs": 30,
                 "skip_ending_secs": 45,
                 "skip_silence": true,
+                "volume_boost": "medium_boost",
                 "new_episodes_action": "queue_top",
                 "include_filter": "  interview  ",
                 "exclude_filter": "  trailer  ",
@@ -1403,6 +1504,7 @@ mod tests {
         assert_eq!(applied.skip_intro_secs, 30);
         assert_eq!(applied.skip_ending_secs, 45);
         assert_eq!(applied.skip_silence, Some(true));
+        assert_eq!(applied.volume_boost, Some(VolumeBoost::MediumBoost));
         assert_eq!(applied.new_episodes_action, NewEpisodesAction::QueueTop);
         assert_eq!(applied.include_filter, "interview");
         assert_eq!(applied.exclude_filter, "trailer");
@@ -1412,6 +1514,7 @@ mod tests {
         let after_clear = cleared.apply_to(applied);
         assert_eq!(after_clear.custom_playback_speed, None);
         assert_eq!(after_clear.skip_silence, None);
+        assert_eq!(after_clear.volume_boost, None);
         assert_eq!(after_clear.min_duration_secs, None);
 
         // Out-of-range values rejected
@@ -1489,6 +1592,7 @@ mod tests {
             skip_intro_secs: -10,
             skip_ending_secs: 9999,
             skip_silence: Some(false),
+            volume_boost: Some(VolumeBoost::LightBoost),
             new_episodes_action: NewEpisodesAction::QueueBottom,
             include_filter: format!("  {}  ", "x".repeat(PODCAST_FILTER_MAX_CHARS + 50)),
             exclude_filter: " bonus ".to_owned(),
@@ -1498,6 +1602,7 @@ mod tests {
         assert_eq!(sanitized.custom_playback_speed, Some(1.1));
         assert_eq!(sanitized.skip_intro_secs, 0);
         assert_eq!(sanitized.skip_ending_secs, PODCAST_SKIP_SECS_MAX);
+        assert_eq!(sanitized.volume_boost, Some(VolumeBoost::LightBoost));
         assert_eq!(sanitized.include_filter.chars().count(), PODCAST_FILTER_MAX_CHARS);
         assert_eq!(sanitized.exclude_filter, "bonus");
         assert_eq!(sanitized.min_duration_secs, None);

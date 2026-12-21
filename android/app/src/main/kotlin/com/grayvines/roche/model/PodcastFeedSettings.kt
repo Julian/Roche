@@ -1,12 +1,21 @@
 package com.grayvines.roche.model
 
+import java.util.Locale
 import uniffi.roche_core.NewEpisodesAction as CoreNewEpisodesAction
 import uniffi.roche_core.PodcastFeedSettings as CorePodcastFeedSettings
+import uniffi.roche_core.VolumeBoost as CoreVolumeBoost
 import uniffi.roche_core_ffi.podcastSanitizeFeedSettings
 
 internal const val MAX_PODCAST_SKIP_SECONDS = 3_600
 internal const val MAX_PODCAST_FILTER_LENGTH = 1_024
 internal const val MAX_PODCAST_MIN_DURATION_SECONDS = 86_400
+
+private const val VOLUME_FACTOR_OFF = 1.0f
+private const val VOLUME_FACTOR_LIGHT_REDUCTION = 0.5f
+private const val VOLUME_FACTOR_HEAVY_REDUCTION = 0.2f
+private const val VOLUME_FACTOR_LIGHT_BOOST = 1.6f
+private const val VOLUME_FACTOR_MEDIUM_BOOST = 2.4f
+private const val VOLUME_FACTOR_HEAVY_BOOST = 3.6f
 
 enum class NewEpisodesAction(val wireValue: String, val label: String) {
     INBOX("inbox", "Inbox only"),
@@ -19,12 +28,46 @@ enum class NewEpisodesAction(val wireValue: String, val label: String) {
     }
 }
 
+enum class VolumeBoost(
+    val wireValue: String,
+    val label: String,
+    val adaptionFactor: Float,
+) {
+    OFF("off", "Off", VOLUME_FACTOR_OFF),
+    LIGHT_REDUCTION("light_reduction", "Light reduction", VOLUME_FACTOR_LIGHT_REDUCTION),
+    HEAVY_REDUCTION("heavy_reduction", "Heavy reduction", VOLUME_FACTOR_HEAVY_REDUCTION),
+    LIGHT_BOOST("light_boost", "Light boost", VOLUME_FACTOR_LIGHT_BOOST),
+    MEDIUM_BOOST("medium_boost", "Medium boost", VOLUME_FACTOR_MEDIUM_BOOST),
+    HEAVY_BOOST("heavy_boost", "High boost", VOLUME_FACTOR_HEAVY_BOOST);
+
+    val isBoost: Boolean
+        get() = adaptionFactor > VOLUME_FACTOR_OFF
+
+    companion object {
+        val DEFAULT_FOR_PODCAST: VolumeBoost = HEAVY_BOOST
+        const val WIRE_DEFAULT: String = "default"
+
+        fun fromWireValueOrNull(raw: String?): VolumeBoost? =
+            raw?.trim()
+                ?.lowercase(Locale.ROOT)
+                ?.replace('-', '_')
+                ?.takeIf { it.isNotEmpty() && it != WIRE_DEFAULT }
+                ?.let { normalized -> entries.firstOrNull { it.wireValue == normalized } }
+
+        fun fromWireValueOrDefault(raw: String?): VolumeBoost =
+            fromWireValueOrNull(raw) ?: DEFAULT_FOR_PODCAST
+
+        fun toSyncWireValue(boost: VolumeBoost?): String = boost?.wireValue ?: WIRE_DEFAULT
+    }
+}
+
 data class PodcastFeedSettings(
     val autoDownloadEpisodes: Boolean = false,
     val customPlaybackSpeed: Float? = null,
     val skipIntroSecs: Int = 0,
     val skipEndingSecs: Int = 0,
     val skipSilence: Boolean? = null,
+    val volumeBoost: VolumeBoost? = null,
     val newEpisodesAction: NewEpisodesAction = NewEpisodesAction.INBOX,
     val includeFilter: String = "",
     val excludeFilter: String = "",
@@ -37,6 +80,7 @@ data class PodcastFeedSettings(
                 skipIntroSecs > 0 ||
                 skipEndingSecs > 0 ||
                 skipSilence != null ||
+                volumeBoost != null ||
                 newEpisodesAction != NewEpisodesAction.INBOX ||
                 includeFilter.isNotBlank() ||
                 excludeFilter.isNotBlank() ||
@@ -57,6 +101,26 @@ internal fun CoreNewEpisodesAction.toDomain(): NewEpisodesAction =
         CoreNewEpisodesAction.QUEUE_BOTTOM -> NewEpisodesAction.QUEUE_BOTTOM
     }
 
+internal fun VolumeBoost.toCore(): CoreVolumeBoost =
+    when (this) {
+        VolumeBoost.OFF -> CoreVolumeBoost.OFF
+        VolumeBoost.LIGHT_REDUCTION -> CoreVolumeBoost.LIGHT_REDUCTION
+        VolumeBoost.HEAVY_REDUCTION -> CoreVolumeBoost.HEAVY_REDUCTION
+        VolumeBoost.LIGHT_BOOST -> CoreVolumeBoost.LIGHT_BOOST
+        VolumeBoost.MEDIUM_BOOST -> CoreVolumeBoost.MEDIUM_BOOST
+        VolumeBoost.HEAVY_BOOST -> CoreVolumeBoost.HEAVY_BOOST
+    }
+
+internal fun CoreVolumeBoost.toDomain(): VolumeBoost =
+    when (this) {
+        CoreVolumeBoost.OFF -> VolumeBoost.OFF
+        CoreVolumeBoost.LIGHT_REDUCTION -> VolumeBoost.LIGHT_REDUCTION
+        CoreVolumeBoost.HEAVY_REDUCTION -> VolumeBoost.HEAVY_REDUCTION
+        CoreVolumeBoost.LIGHT_BOOST -> VolumeBoost.LIGHT_BOOST
+        CoreVolumeBoost.MEDIUM_BOOST -> VolumeBoost.MEDIUM_BOOST
+        CoreVolumeBoost.HEAVY_BOOST -> VolumeBoost.HEAVY_BOOST
+    }
+
 internal fun PodcastFeedSettings.toCore(): CorePodcastFeedSettings =
     CorePodcastFeedSettings(
         autoDownloadEpisodes = autoDownloadEpisodes,
@@ -64,6 +128,7 @@ internal fun PodcastFeedSettings.toCore(): CorePodcastFeedSettings =
         skipIntroSecs = skipIntroSecs.toLong(),
         skipEndingSecs = skipEndingSecs.toLong(),
         skipSilence = skipSilence,
+        volumeBoost = volumeBoost?.toCore(),
         newEpisodesAction = newEpisodesAction.toCore(),
         includeFilter = includeFilter,
         excludeFilter = excludeFilter,
@@ -77,6 +142,7 @@ internal fun CorePodcastFeedSettings.toDomain(): PodcastFeedSettings =
         skipIntroSecs = skipIntroSecs.toInt(),
         skipEndingSecs = skipEndingSecs.toInt(),
         skipSilence = skipSilence,
+        volumeBoost = volumeBoost?.toDomain(),
         newEpisodesAction = newEpisodesAction.toDomain(),
         includeFilter = includeFilter,
         excludeFilter = excludeFilter,
@@ -106,6 +172,7 @@ val FeedItem.podcastSettings: PodcastFeedSettings
             skipIntroSecs = skipIntroSecs,
             skipEndingSecs = skipEndingSecs,
             skipSilence = skipSilence,
+            volumeBoost = volumeBoost,
             newEpisodesAction = newEpisodesAction,
             includeFilter = includeFilter,
             excludeFilter = excludeFilter,

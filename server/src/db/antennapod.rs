@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use roche_core::UtcDateTime;
 use roche_core::{
-    domain::{EntryKind, FeedType, InboxState, NewEpisodesAction, PodcastFeedSettings},
+    domain::{
+        EntryKind, FeedType, InboxState, NewEpisodesAction, PodcastFeedSettings, VolumeBoost,
+    },
     feeds::{
         AntennaPodImportReport, MAX_ANTENNAPOD_QUEUE_ITEMS, MappedAntennaPodEpisode,
         MappedAntennaPodFeed, backfill_podcast_metadata_json_with_progress,
@@ -53,6 +55,7 @@ struct ExistingFeedRow {
     skip_intro_secs: i64,
     skip_ending_secs: i64,
     skip_silence: Option<bool>,
+    volume_boost: Option<VolumeBoost>,
     new_episodes_action: NewEpisodesAction,
     include_filter: String,
     exclude_filter: String,
@@ -67,6 +70,7 @@ impl ExistingFeedRow {
             skip_intro_secs: self.skip_intro_secs,
             skip_ending_secs: self.skip_ending_secs,
             skip_silence: self.skip_silence,
+            volume_boost: self.volume_boost,
             new_episodes_action: self.new_episodes_action,
             include_filter: self.include_filter.clone(),
             exclude_filter: self.exclude_filter.clone(),
@@ -221,7 +225,7 @@ async fn find_existing_feed_in_conn(
         "SELECT fs.collection_id, fs.feed_title, fs.site_url, fs.language,
                 e.summary, e.thumbnail_url,
                 fs.auto_download_episodes, fs.custom_playback_speed,
-                fs.skip_intro_secs, fs.skip_ending_secs, fs.skip_silence,
+                fs.skip_intro_secs, fs.skip_ending_secs, fs.skip_silence, fs.volume_boost,
                 fs.new_episodes_action, fs.include_filter, fs.exclude_filter,
                 fs.min_duration_secs
          FROM feed_sources fs
@@ -410,6 +414,7 @@ async fn update_existing_feed_in_tx(
              skip_intro_secs = ?,
              skip_ending_secs = ?,
              skip_silence = ?,
+             volume_boost = ?,
              new_episodes_action = ?,
              include_filter = ?,
              exclude_filter = ?,
@@ -425,6 +430,7 @@ async fn update_existing_feed_in_tx(
     .bind(merged_settings.skip_intro_secs)
     .bind(merged_settings.skip_ending_secs)
     .bind(merged_settings.skip_silence)
+    .bind(merged_settings.volume_boost)
     .bind(merged_settings.new_episodes_action)
     .bind(&merged_settings.include_filter)
     .bind(&merged_settings.exclude_filter)

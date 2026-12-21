@@ -28,6 +28,7 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
 import com.grayvines.roche.playback.cast.CastPlaybackBridge
 import java.io.ByteArrayOutputStream
@@ -288,6 +289,8 @@ internal fun resolveControllerPlayerCmds(isTrustedCaller: Boolean): Player.Comma
 class PodcastPlaybackService : MediaSessionService() {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var exoPlayer: ExoPlayer? = null
+    private var volumeBoostEngine: VolumeBoostEngine? = null
+    private var audioSessionListener: Player.Listener? = null
     private var castBridge: CastPlaybackBridge? = null
     private var forwardingPlayer: RocheSessionForwardingPlayer? = null
     private var mediaSession: MediaSession? = null
@@ -308,6 +311,7 @@ class PodcastPlaybackService : MediaSessionService() {
     private fun createSessionForHost(host: PodcastPlaybackHost): MediaSession {
         val player = buildExoPlayer(host)
         exoPlayer = player
+        attachVolumeBoostEngine(player, host.playbackController.state.value.volumeBoost)
         hasNextQueuedAudio = host.playbackController.state.value.hasNextQueuedAudio
         val onStop = {
             host.playbackController.flushCurrentProgressIfNeeded()
@@ -365,6 +369,22 @@ class PodcastPlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
+    private fun attachVolumeBoostEngine(player: ExoPlayer, initialBoost: VolumeBoost) {
+        val engine = VolumeBoostEngine(setPlayerVolume = { volume -> player.volume = volume })
+        val listener =
+            object : Player.Listener {
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    engine.onAudioSessionIdChanged(audioSessionId)
+                }
+            }
+        player.addListener(listener)
+        volumeBoostEngine = engine
+        audioSessionListener = listener
+        engine.setVolumeBoost(initialBoost)
+        engine.onAudioSessionIdChanged(player.audioSessionId)
+    }
+
+    @OptIn(UnstableApi::class)
     private fun buildExoPlayer(host: PodcastPlaybackHost): ExoPlayer {
         val audioDataSourceFactory = host.createAudioDataSourceFactory()
         return ExoPlayer.Builder(this)
@@ -398,6 +418,7 @@ class PodcastPlaybackService : MediaSessionService() {
                 if (isTrusted) {
                     commandsBuilder
                         .add(COMMAND_SET_SKIP_SILENCE)
+                        .add(COMMAND_SET_VOLUME_BOOST)
                         .add(COMMAND_SET_HAS_NEXT)
                         .add(COMMAND_STOP_AND_RELEASE)
                 }
@@ -460,6 +481,10 @@ class PodcastPlaybackService : MediaSessionService() {
             ACTION_SET_SKIP_SILENCE -> {
                 exoPlayer?.skipSilenceEnabled = args.getBoolean(EXTRA_SKIP_SILENCE, false)
             }
+            ACTION_SET_VOLUME_BOOST -> {
+                val boost = VolumeBoost.fromWireValueOrDefault(args.getString(EXTRA_VOLUME_BOOST))
+                volumeBoostEngine?.setVolumeBoost(boost)
+            }
             ACTION_SET_HAS_NEXT -> {
                 val hasNext = args.getBoolean(EXTRA_HAS_NEXT, false)
                 if (hasNextQueuedAudio != hasNext) {
@@ -499,6 +524,10 @@ class PodcastPlaybackService : MediaSessionService() {
         forwardingPlayer = null
         castBridge?.release()
         castBridge = null
+        audioSessionListener?.let { listener -> exoPlayer?.removeListener(listener) }
+        audioSessionListener = null
+        volumeBoostEngine?.release()
+        volumeBoostEngine = null
         exoPlayer?.let { player ->
             player.stop()
             player.clearMediaItems()
@@ -537,13 +566,17 @@ class PodcastPlaybackService : MediaSessionService() {
         const val EXTRA_OPEN_FULLSCREEN_PLAYER = "extra_open_fullscreen_player"
 
         internal const val ACTION_SET_SKIP_SILENCE = "com.grayvines.roche.session.SET_SKIP_SILENCE"
+        internal const val ACTION_SET_VOLUME_BOOST = "com.grayvines.roche.session.SET_VOLUME_BOOST"
         internal const val ACTION_SET_HAS_NEXT = "com.grayvines.roche.session.SET_HAS_NEXT"
         internal const val ACTION_STOP_AND_RELEASE = "com.grayvines.roche.session.STOP_AND_RELEASE"
         internal const val EXTRA_SKIP_SILENCE = "extra_skip_silence"
+        internal const val EXTRA_VOLUME_BOOST = "extra_volume_boost"
         internal const val EXTRA_HAS_NEXT = "extra_has_next"
 
         internal val COMMAND_SET_SKIP_SILENCE =
             SessionCommand(ACTION_SET_SKIP_SILENCE, Bundle.EMPTY)
+        internal val COMMAND_SET_VOLUME_BOOST =
+            SessionCommand(ACTION_SET_VOLUME_BOOST, Bundle.EMPTY)
         internal val COMMAND_SET_HAS_NEXT = SessionCommand(ACTION_SET_HAS_NEXT, Bundle.EMPTY)
         internal val COMMAND_STOP_AND_RELEASE =
             SessionCommand(ACTION_STOP_AND_RELEASE, Bundle.EMPTY)

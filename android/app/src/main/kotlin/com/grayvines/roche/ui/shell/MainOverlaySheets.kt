@@ -114,6 +114,7 @@ private fun FeedContextSheetSlot(
     FeedContextBottomSheet(
         feed = contextFeed,
         availableTags = state.tags.map { it.name },
+        defaultVolumeBoost = state.settings.defaultVolumeBoost,
         isBackfilling = state.backfillingFeedId == contextFeed.id,
         hasMoreBackfill = hasMoreBackfill,
         isBackfillEnabled = state.backfillingFeedId == null && hasMoreBackfill,

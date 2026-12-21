@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.MAX_PODCAST_SKIP_SECONDS
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.model.podcastSettings
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.formatPlaybackClock
@@ -38,6 +39,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.components.SettingToggleRow
+import com.grayvines.roche.ui.components.VolumeBoostStrip
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -174,6 +176,91 @@ private fun PlayerSkipSilenceSegmentedTrack(
             modifier = Modifier.weight(1f).testTag("player_skip_silence_on"),
         )
     }
+}
+
+@Composable
+internal fun PlayerVolumeBoostSection(
+    feed: FeedItem?,
+    playerState: PodcastPlayerState,
+    onAction: (MainAction) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val globalBoost = playerState.globalVolumeBoost
+    val scopeSubtitle =
+        when {
+            feed == null -> "Global default · ${playerState.volumeBoost.label}"
+            feed.volumeBoost == null -> "Using global default (${globalBoost.label})"
+            else -> "Podcast override · ${feed.volumeBoost.label}"
+        }
+    val hasOverride = feed?.volumeBoost != null
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("player_volume_boost_section"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "VOLUME BOOST",
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = scopeSubtitle,
+                color = if (hasOverride) colors.accentBlue else colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                modifier = Modifier.testTag("player_volume_boost_override_label"),
+            )
+        }
+        if (feed == null) {
+            VolumeBoostStrip(
+                selectedBoost = playerState.volumeBoost,
+                onSelectBoost = { preset -> onAction(MainAction.SetDefaultVolumeBoost(preset)) },
+                chipTestTagPrefix = "player_volume_boost_",
+            )
+        } else {
+            PlayerFeedVolumeBoostStrip(
+                feed = feed,
+                globalBoost = globalBoost,
+                onAction = onAction,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerFeedVolumeBoostStrip(
+    feed: FeedItem,
+    globalBoost: VolumeBoost,
+    onAction: (MainAction) -> Unit,
+) {
+    val cleanFeedTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
+    val applyChoice: (VolumeBoost?, String) -> Unit = { value, msg ->
+        onAction(
+            MainAction.UpdatePodcastFeedSettings(
+                feedId = feed.id,
+                settings = feed.podcastSettings.copy(volumeBoost = value),
+                statusMessage = msg,
+            )
+        )
+    }
+    VolumeBoostStrip(
+        selectedBoost = feed.volumeBoost,
+        defaultChipLabel = "Default (${globalBoost.label})",
+        onSelectDefault = {
+            applyChoice(null, "Using default volume boost for $cleanFeedTitle")
+        },
+        onSelectBoost = { preset ->
+            applyChoice(preset, "Volume boost: ${preset.label} for $cleanFeedTitle")
+        },
+        chipTestTagPrefix = "player_volume_boost_",
+    )
 }
 
 @Composable

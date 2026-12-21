@@ -9,6 +9,7 @@ import com.grayvines.roche.core.isTailscaleCgnatIpv4
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.ranking.EpRankingEngine
 import java.net.URI
 
@@ -26,6 +27,7 @@ data class Settings(
     val lastPeerSyncCursor: String = "",
     val defaultPlaybackSpeed: Float = DEFAULT_PLAYBACK_SPEED,
     val skipSilenceEnabled: Boolean = false,
+    val defaultVolumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
     val smartRewindEnabled: Boolean = true,
     val showCollectionDrawsOnHome: Boolean = true,
     val rankClusterSize: Int = DEFAULT_RANK_CLUSTER_SIZE,
@@ -39,7 +41,7 @@ data class Settings(
             "readerFontScale=$readerFontScale, bottomNavTabs=$bottomNavTabs, " +
             "lastPeerSyncCursor=$lastPeerSyncCursor, " +
             "defaultPlaybackSpeed=$defaultPlaybackSpeed, skipSilenceEnabled=$skipSilenceEnabled, " +
-            "smartRewindEnabled=$smartRewindEnabled, " +
+            "defaultVolumeBoost=$defaultVolumeBoost, smartRewindEnabled=$smartRewindEnabled, " +
             "showCollectionDrawsOnHome=$showCollectionDrawsOnHome, " +
             "rankClusterSize=$rankClusterSize, " +
             "hasUndecryptableToken=$hasUndecryptableToken)"

@@ -2,6 +2,7 @@ package com.grayvines.roche.ui.player
 
 import com.grayvines.roche.data.FeedRepository
 import com.grayvines.roche.data.settings.SettingsRepository
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.playback.SleepTimerMode
@@ -44,6 +45,7 @@ internal class PlaybackFeatureController(
             is MainAction.SetRememberPodcastSpeed ->
                 performSetRememberPodcastSpeed(action.feedId, action.enabled)
             is MainAction.SetSkipSilence -> performSetSkipSilence(action.enabled)
+            is MainAction.SetDefaultVolumeBoost -> performSetDefaultVolumeBoost(action.volumeBoost)
             is MainAction.SetSmartRewind -> performSetSmartRewind(action.enabled)
             is MainAction.SetSleepTimerMode -> performSetSleepTimerMode(action.mode)
         }
@@ -94,6 +96,14 @@ internal class PlaybackFeatureController(
         playbackOrchestrator.syncPlayerFromLatestSettings(
             playerController = playerController,
             fallbackSkipSilence = enabled,
+        )
+    }
+
+    private suspend fun performSetDefaultVolumeBoost(volumeBoost: VolumeBoost) {
+        settingsRepository.update { it.copy(defaultVolumeBoost = volumeBoost) }
+        playbackOrchestrator.syncPlayerFromLatestSettings(
+            playerController = playerController,
+            fallbackVolumeBoost = volumeBoost,
         )
     }
 

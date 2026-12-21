@@ -24,6 +24,7 @@ import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedSourceEntity
 import com.grayvines.roche.data.local.MIGRATION_22_23
 import com.grayvines.roche.data.local.MIGRATION_23_24
+import com.grayvines.roche.data.local.MIGRATION_24_25
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.TombstoneEntity
@@ -89,7 +90,7 @@ class RocheDatabaseV23AndReaderTxTest {
                 Room.databaseBuilder<RocheDatabase>(name = dbFile.absolutePath)
                     .setDriver(ConfiguredBundledSQLiteDriver())
                     .setQueryCoroutineContext(roomScope.coroutineContext)
-                    .addMigrations(MIGRATION_22_23, MIGRATION_23_24)
+                    .addMigrations(MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25)
                     .addCallback(RocheDatabase.schemaCallback())
                     .build()
             try {

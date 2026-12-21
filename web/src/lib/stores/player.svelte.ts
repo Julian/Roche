@@ -1,5 +1,5 @@
 import { endpoints } from '../api/endpoints';
-import { READER_AUTO_READ_THRESHOLD, type Item } from '../api/types';
+import { READER_AUTO_READ_THRESHOLD, type Item, type VolumeBoost } from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
 import { clampExcerpt } from '../utils/format';
 import {
@@ -7,6 +7,7 @@ import {
   formatSpeedDisplay,
   isInsideSkipEndingZone,
 } from '../utils/playbackTrim';
+import { volumeBoostWebAudioVolume } from '../utils/podcastSettings';
 import { computePlaybackFraction, ProgressReporter } from '../utils/progressReporter';
 import { safeHttpHref } from '../utils/urlSecurity';
 import { audioQueue } from './audioQueue.svelte';
@@ -55,10 +56,12 @@ class AudioPlayerStore {
   hasPodcastSpeedOverride = $derived(this.activeFeedPref?.custom_playback_speed != null);
   activeSkipIntroSecs = $derived(this.activeFeedPref?.skip_intro_secs ?? 0);
   activeSkipEndingSecs = $derived(this.activeFeedPref?.skip_ending_secs ?? 0);
+  activeVolumeBoost = $derived(this.activeFeedPref?.volume_boost ?? null);
   hasActivePodcastOverrides = $derived(
     this.hasPodcastSpeedOverride ||
       this.activeSkipIntroSecs > 0 ||
-      this.activeSkipEndingSecs > 0,
+      this.activeSkipEndingSecs > 0 ||
+      this.activeVolumeBoost !== null,
   );
 
   #audioEl: HTMLAudioElement | null = null;
@@ -76,6 +79,10 @@ class AudioPlayerStore {
   #finishListeners = new Set<FinishListener>();
   #closing = false;
   #suppressLocalPause = false;
+  #userBaseVolume = 1;
+  #appliedVolumeFactor = 1;
+  #lastProgrammaticVolume: number | null = null;
+  #applyingProgrammaticVolume = false;
 
   readonly #mediaSessionActions: MediaSessionPlayerActions = {
     onPlay: () => this.resume(),
@@ -149,6 +156,7 @@ class AudioPlayerStore {
     );
     if (this.#audioEl) {
       syncAudioElementSource(this.#audioEl, restored, this.rate);
+      this.applyWebAudioVolume(restoredPref?.volume_boost ?? null);
     }
     if (restored.feedId && !feedPrefs.loaded && typeof fetch === 'function') {
       void this.hydrateRestoredOutroBypass(restored.itemId, restored.feedId);
@@ -158,8 +166,14 @@ class AudioPlayerStore {
 
   bindAudioElement(el: HTMLAudioElement | null): void {
     this.#audioEl = el;
-    if (el && this.track) {
-      syncAudioElementSource(el, this.track, this.rate);
+    this.#appliedVolumeFactor = 1;
+    this.#lastProgrammaticVolume = null;
+    if (el) {
+      this.#userBaseVolume = clampUnitVolume(el.volume);
+      if (this.track) {
+        syncAudioElementSource(el, this.track, this.rate);
+        this.applyWebAudioVolume(this.activeFeedPref?.volume_boost ?? null);
+      }
     }
   }
 
@@ -296,6 +310,7 @@ class AudioPlayerStore {
       if (this.#audioEl) {
         this.#audioEl.src = src;
         this.#audioEl.playbackRate = this.rate;
+        this.applyWebAudioVolume(pref?.volume_boost ?? null);
       }
       if (castImmediateIntroSkip !== null) {
         this.notifyIntroSkipped(opts.itemId, castImmediateIntroSkip);
@@ -312,6 +327,7 @@ class AudioPlayerStore {
     if (this.#audioEl) {
       this.#audioEl.src = src;
       this.#audioEl.playbackRate = this.rate;
+      this.applyWebAudioVolume(pref?.volume_boost ?? null);
       this.#audioEl.play().catch(() => {
         this.errorMessage = 'Tap Play on the audio controls to start listening.';
       });
@@ -385,6 +401,11 @@ class AudioPlayerStore {
       currentTimeSecs: ct,
       durationSecs: dur,
     });
+  }
+
+  syncVolumeBoostSetting(feedId: string, nextVolumeBoost: VolumeBoost | null): void {
+    if (!this.track || this.track.feedId !== feedId) return;
+    this.applyWebAudioVolume(nextVolumeBoost);
   }
 
   setSpeed(speed: number, opts?: { rememberForPodcast?: boolean }): void {
@@ -482,6 +503,7 @@ class AudioPlayerStore {
     this.#seek.resetAll();
     if (this.#audioEl) {
       this.#audioEl.pause();
+      this.applyWebAudioVolume(null);
       this.#audioEl.removeAttribute('src');
       this.#audioEl.load();
     }
@@ -550,6 +572,23 @@ class AudioPlayerStore {
     this.recordPlaybackProgress(this.#audioEl.currentTime, this.#audioEl.duration);
   }
 
+  handleVolumeChange(): void {
+    if (!this.#audioEl || this.#applyingProgrammaticVolume) return;
+    const current = clampUnitVolume(this.#audioEl.volume);
+    if (
+      this.#lastProgrammaticVolume !== null &&
+      Math.abs(current - this.#lastProgrammaticVolume) < 1e-6
+    ) {
+      this.#lastProgrammaticVolume = null;
+      return;
+    }
+    this.#lastProgrammaticVolume = null;
+    this.#userBaseVolume =
+      this.#appliedVolumeFactor > 0
+        ? clampUnitVolume(current / this.#appliedVolumeFactor)
+        : current;
+  }
+
   handleEnded(): void {
     if (chromecast.isConnected) return;
     this.isPlaying = false;
@@ -610,7 +649,9 @@ class AudioPlayerStore {
     await feedPrefs.ensureLoaded();
     if (this.track?.itemId !== expectedItemId) return;
     const pref = feedPrefs.get(feedId);
-    if (!pref || pref.skip_ending_secs <= 0) return;
+    if (!pref) return;
+    this.applyWebAudioVolume(pref.volume_boost);
+    if (pref.skip_ending_secs <= 0) return;
     const dur =
       this.#audioEl && Number.isFinite(this.#audioEl.duration) && this.#audioEl.duration > 0
         ? this.#audioEl.duration
@@ -728,6 +769,7 @@ class AudioPlayerStore {
     if (pref.custom_playback_speed != null && !this.#userAdjustedRateForTrack) {
       this.applyRateLocally(pref.custom_playback_speed);
     }
+    this.applyWebAudioVolume(pref.volume_boost);
 
     const currentPos = chromecast.isConnected
       ? this.track.currentTime
@@ -803,6 +845,30 @@ class AudioPlayerStore {
     this.#suppressLocalPause = true;
     this.#audioEl.pause();
     this.#suppressLocalPause = false;
+  }
+
+  private applyWebAudioVolume(boost: VolumeBoost | null | undefined): void {
+    if (!this.#audioEl) return;
+    const current = clampUnitVolume(this.#audioEl.volume);
+    const expectedCurrent = clampUnitVolume(this.#userBaseVolume * this.#appliedVolumeFactor);
+    if (Math.abs(current - expectedCurrent) > 1e-6) {
+      this.#userBaseVolume =
+        this.#appliedVolumeFactor > 0
+          ? clampUnitVolume(current / this.#appliedVolumeFactor)
+          : current;
+      this.#lastProgrammaticVolume = null;
+    }
+    const nextFactor = volumeBoostWebAudioVolume(boost);
+    if (nextFactor === this.#appliedVolumeFactor) return;
+    const nextVolume = clampUnitVolume(this.#userBaseVolume * nextFactor);
+    this.#appliedVolumeFactor = nextFactor;
+    this.#lastProgrammaticVolume = nextVolume;
+    this.#applyingProgrammaticVolume = true;
+    try {
+      this.#audioEl.volume = nextVolume;
+    } finally {
+      this.#applyingProgrammaticVolume = false;
+    }
   }
 
   private applyRateLocally(next: number): void {
@@ -1046,6 +1112,10 @@ class AudioPlayerStore {
   private syncMediaSessionPositionState(): void {
     this.#mediaSession.syncPositionState(this.currentMediaPositionInput());
   }
+}
+
+function clampUnitVolume(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 1;
 }
 
 export const player = new AudioPlayerStore();

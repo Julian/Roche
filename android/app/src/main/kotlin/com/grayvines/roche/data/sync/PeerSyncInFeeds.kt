@@ -20,9 +20,11 @@ import com.grayvines.roche.data.local.replaceEntryIdentifier
 import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.remote.hasPodcastSettings
+import com.grayvines.roche.data.remote.hasVolumeBoost
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.NewEpisodesAction
 import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.model.sanitizePodcastFilter
 import com.grayvines.roche.model.sanitizePodcastMinDuration
 import com.grayvines.roche.model.sanitizePodcastPlaybackSpeed
@@ -361,6 +363,7 @@ private fun buildNewFeedSourceEntity(
         includeShorts = fsDto.includeShorts,
         fetchFullContent = fsDto.fetchFullContent,
         showInInbox = fsDto.showInInbox ?: true,
+        volumeBoost = VolumeBoost.fromWireValueOrNull(fsDto.volumeBoost)?.wireValue,
     )
 }
 
@@ -414,6 +417,7 @@ private fun assembleMergedFeedSource(
         fetchFullContent = if (configWins) fsDto.fetchFullContent else existing.fetchFullContent,
         showInInbox =
             if (configWins) fsDto.showInInbox ?: existing.showInInbox else existing.showInInbox,
+        volumeBoost = podcastSettings.volumeBoost?.wireValue,
     )
 }
 
@@ -508,14 +512,21 @@ private fun resolveMergedPodcastSettings(
     existing: FeedSourceEntity,
     fsDto: SyncFeedSourceDto,
     configWins: Boolean,
-): PodcastFeedSettings =
-    if (configWins && fsDto.hasPodcastSettings()) {
+): PodcastFeedSettings {
+    val mergedVolumeBoost =
+        if (configWins && fsDto.hasVolumeBoost()) {
+            VolumeBoost.fromWireValueOrNull(fsDto.volumeBoost)
+        } else {
+            VolumeBoost.fromWireValueOrNull(existing.volumeBoost)
+        }
+    return if (configWins && fsDto.hasPodcastSettings()) {
         PodcastFeedSettings(
             autoDownloadEpisodes = fsDto.autoDownloadEpisodes ?: false,
             customPlaybackSpeed = sanitizePodcastPlaybackSpeed(fsDto.customPlaybackSpeed),
             skipIntroSecs = sanitizePodcastSkipSeconds(fsDto.skipIntroSecs ?: 0),
             skipEndingSecs = sanitizePodcastSkipSeconds(fsDto.skipEndingSecs ?: 0),
             skipSilence = fsDto.skipSilence,
+            volumeBoost = mergedVolumeBoost,
             newEpisodesAction = NewEpisodesAction.fromWireValue(fsDto.newEpisodesAction),
             includeFilter = sanitizePodcastFilter(fsDto.includeFilter),
             excludeFilter = sanitizePodcastFilter(fsDto.excludeFilter),
@@ -528,12 +539,14 @@ private fun resolveMergedPodcastSettings(
             skipIntroSecs = existing.skipIntroSecs,
             skipEndingSecs = existing.skipEndingSecs,
             skipSilence = existing.skipSilence,
+            volumeBoost = mergedVolumeBoost,
             newEpisodesAction = NewEpisodesAction.fromWireValue(existing.newEpisodesAction),
             includeFilter = existing.includeFilter,
             excludeFilter = existing.excludeFilter,
             minDurationSecs = existing.minDurationSecs,
         )
     }
+}
 
 private fun resolveMergedFeedSourceType(
     existing: FeedSourceEntity?,
