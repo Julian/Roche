@@ -1733,6 +1733,7 @@ private suspend fun applyAcceptedWorkEntryInBatch(
                 EntryKind.fromWireValue(existingEntry.kind),
                 batch.identsByEntryId[targetId].orEmpty(),
             )
+    val existingHasHtml = !batch.workingContentsById[targetId]?.contentHtml.isNullOrBlank()
     val outcome =
         buildMergedEntryOutcome(
             rec = pre.rec,
@@ -1743,6 +1744,7 @@ private suspend fun applyAcceptedWorkEntryInBatch(
             existing = existingEntry,
             txCtx = ctx.txCtx,
             existingOmitsUrlIdentity = existingOmitsUrl,
+            existingHasHtml = existingHasHtml,
         )
     batch.workingEntriesById[targetId] = outcome.entity
     batch.touchedEntryIds.add(targetId)

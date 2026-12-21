@@ -10,6 +10,7 @@ pub mod document_meta;
 pub mod domain;
 pub mod external_links;
 pub mod feeds;
+pub mod fetch_error;
 pub mod hlc;
 pub mod hrw;
 pub mod html;

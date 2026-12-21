@@ -2382,3 +2382,72 @@ async fn test_get_entry_reader_meta_fields_tie_breaking_parents_and_merges() {
     assert!(catalog.get_entry_reader_meta(&dup.id).await.unwrap().is_none());
     assert!(catalog.get_entry_reader_meta(&paper.id).await.unwrap().is_some());
 }
+
+#[tokio::test]
+async fn test_merge_entries_and_url_update_clear_stale_fetch_error() {
+    use roche_core::fetch_error::{
+        ArticleFetchError, ArticleFetchErrorKind, extract_fetch_error_from_value,
+    };
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let catalog = db.catalog();
+    let items = db.items();
+
+    let err = ArticleFetchError {
+        kind: ArticleFetchErrorKind::BotChallenge,
+        message: "Blocked by Cloudflare anti-bot challenge.".to_owned(),
+        status: Some(403),
+        provider: Some("Cloudflare".to_owned()),
+        at: None,
+    };
+
+    // 1. Merging a duplicate that has HTML into a canonical entry with `fetch_error` clears it.
+    let canon_url = Url::parse("https://example.com/canon-article").unwrap();
+    let (canon, _) = items.save_manual_with_tags(&canon_url, "Canon Article", &[]).await.unwrap();
+    assert!(items.record_fetch_error(&canon.id, &err).await.unwrap());
+
+    let dup_url = Url::parse("https://example.com/dup-article").unwrap();
+    let (dup, _) = items
+        .save_manual_input_with_tags(&crate::db::ManualItemInput {
+            url: &dup_url,
+            title: "Duplicate With Body",
+            summary: None,
+            content_html: Some("<p>Duplicate brings readable article body.</p>"),
+            thumbnail_url: None,
+            audio_url: None,
+            duration: None,
+            content_type: crate::db::ContentType::Article,
+            tags: &[],
+        })
+        .await
+        .unwrap();
+
+    let merged = catalog.merge_entries(&dup.id, &canon.id).await.unwrap();
+    assert!(
+        extract_fetch_error_from_value(Some(&merged.metadata)).is_none(),
+        "merging duplicate HTML onto canonical entry must clear canonical fetch_error"
+    );
+
+    // 2. Updating an entry's URL clears a stale `fetch_error` tied to the old URL.
+    let old_url = Url::parse("https://example.com/old-blocked-url").unwrap();
+    let (editable, _) =
+        items.save_manual_with_tags(&old_url, "Editable Article", &[]).await.unwrap();
+    assert!(items.record_fetch_error(&editable.id, &err).await.unwrap());
+    let before_edit = catalog.get_entry(&editable.id).await.unwrap().unwrap();
+    assert!(extract_fetch_error_from_value(Some(&before_edit.metadata)).is_some());
+
+    let updated = catalog
+        .update_entry(
+            &editable.id,
+            &UpdateEntryInput {
+                url: crate::util::Patch::Set("https://example.com/new-canonical-url".to_owned()),
+                ..UpdateEntryInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        extract_fetch_error_from_value(Some(&updated.entry.metadata)).is_none(),
+        "changing an entry's URL must clear stale fetch_error"
+    );
+}

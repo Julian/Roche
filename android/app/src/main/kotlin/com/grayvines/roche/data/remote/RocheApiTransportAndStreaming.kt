@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.remote
 
+import com.grayvines.roche.core.detectBotChallengeProvider
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.writeBytesAtomicallyToFile
@@ -233,6 +234,13 @@ internal fun ensureSuccess(response: HttpResponse) {
 
 internal fun ensureExternalSuccess(response: HttpResponse) {
     if (response.statusCode !in HTTP_OK_START..HTTP_OK_END) {
+        val challengeProvider = detectBotChallengeProvider(response.statusCode, response.headers)
+        if (challengeProvider != null) {
+            throw BotChallengeException(
+                statusCode = response.statusCode,
+                provider = challengeProvider,
+            )
+        }
         throw HttpStatusException(response.statusCode)
     }
 }

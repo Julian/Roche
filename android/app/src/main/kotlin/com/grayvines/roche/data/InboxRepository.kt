@@ -275,7 +275,8 @@ internal constructor(
         itemId: String,
         onLocalLoaded: (ReaderItemContent) -> Unit = {},
     ): ReaderItemContent? {
-        dao.getItemById(itemId)?.let { local ->
+        val localBefore = dao.getItemById(itemId)
+        localBefore?.let { local ->
             onLocalLoaded(
                 ReaderItemContent(
                     itemId = local.id,
@@ -302,20 +303,23 @@ internal constructor(
         val nodeId = localPeerIdProvider()
         var didUndoAutoFinish = false
         val updated =
-            offlineCacheManager.fetchFullArticleForReader(
-                itemId = itemId,
-                nodeId = nodeId,
-                afterPersistInTx = { txDao, persisted ->
-                    didUndoAutoFinish =
-                        resetTeaserProgressInTx(
-                            dao = txDao,
-                            itemId = persisted.id,
-                            undoAutoFinish = shouldUndoAutoFinish(),
-                            nodeId = nodeId,
-                        )
-                },
-            ) ?: error("Could not extract readable article content from the original page")
-        mutationNotifier.notifyLocalMutation()
+            try {
+                offlineCacheManager.fetchFullArticleForReader(
+                    itemId = itemId,
+                    nodeId = nodeId,
+                    afterPersistInTx = { txDao, persisted ->
+                        didUndoAutoFinish =
+                            resetTeaserProgressInTx(
+                                dao = txDao,
+                                itemId = persisted.id,
+                                undoAutoFinish = shouldUndoAutoFinish(),
+                                nodeId = nodeId,
+                            )
+                    },
+                )
+            } finally {
+                mutationNotifier.notifyLocalMutation()
+            } ?: error("Could not extract readable article content from the original page")
         ReaderItemContent(
             itemId = updated.id,
             contentHtml = updated.contentHtml,

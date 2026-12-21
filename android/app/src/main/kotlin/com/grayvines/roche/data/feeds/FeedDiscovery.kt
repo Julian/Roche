@@ -10,6 +10,8 @@ import com.grayvines.roche.core.buildYoutubeChannelUrl
 import com.grayvines.roche.core.buildYoutubePlaylistFeedUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
+import com.grayvines.roche.core.classifyArticleFetchError
+import com.grayvines.roche.core.createUnextractableFetchError
 import com.grayvines.roche.core.encodeQueryValue
 import com.grayvines.roche.core.extractArxivIdFromText
 import com.grayvines.roche.core.extractArxivIdentifier
@@ -26,6 +28,7 @@ import com.grayvines.roche.core.isEmpty
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isPlaceholderFeedTitle
+import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isValidArxivId
 import com.grayvines.roche.core.isYoutubeChannelId
@@ -41,6 +44,7 @@ import com.grayvines.roche.data.local.DocumentEnrichmentPatch
 import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.applyDocumentEnrichment
+import com.grayvines.roche.data.local.recordEntryFetchError
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.media.findCachedPdfFileForEntry
 import com.grayvines.roche.model.ContentType
@@ -51,6 +55,7 @@ import java.io.File
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import uniffi.roche_core.ArticleFetchError as CoreArticleFetchError
 import uniffi.roche_core.DiscoveredFeedMetadata
 import uniffi.roche_core_ffi.feedDiscoverMetadata
 import uniffi.roche_core_ffi.htmlExtractSnapshot
@@ -529,23 +534,21 @@ private suspend fun enrichHtmlItemOnDevice(
     writeLock: DbWriteLock,
     forceRefresh: Boolean,
 ): Boolean {
-    val html = publicWebFetcher.fetchHtml(url).getOrNull() ?: return false
+    val html =
+        publicWebFetcher.fetchHtml(url).getOrElse { failure ->
+            recordHtmlEnrichmentFetchError(
+                dao = dao,
+                writeLock = writeLock,
+                itemId = itemId,
+                url = url,
+                error = classifyArticleFetchError(failure),
+                nodeId = nodeId,
+            )
+            return false
+        }
     val snapshot = withContext(Dispatchers.Default) { extractWebPageSnapshot(html, url) }
-    var docMeta =
-        ExtractedDocumentMetadata(
-            title = snapshot.title,
-            authors = snapshot.authors,
-            publishedAt = snapshot.publishedAt,
-            releaseYear = snapshot.releaseYear,
-            summary = snapshot.summary,
-            doi = snapshot.doi,
-            arxivId = extractArxivIdentifier(url) ?: extractArxivIdFromText(url),
-            isbn = snapshot.isbn,
-        )
-    if (docMeta.doi != null || docMeta.arxivId != null) {
-        docMeta = lookupExternalDocumentMetadata(docMeta, publicWebFetcher)
-    }
-    return writeLock.withLock {
+    val docMeta = resolveEnrichedHtmlDocMeta(snapshot, url, publicWebFetcher)
+    val enriched = writeLock.withLock {
         dao.applyDocumentEnrichment(
             DocumentEnrichmentPatch(
                 entryId = itemId,
@@ -563,6 +566,59 @@ private suspend fun enrichHtmlItemOnDevice(
                 forceRefresh = forceRefresh,
                 nodeId = nodeId,
             )
+        )
+    }
+    if (snapshot.contentHtml.isNullOrBlank() && docMeta.summary.isNullOrBlank()) {
+        recordHtmlEnrichmentFetchError(
+            dao = dao,
+            writeLock = writeLock,
+            itemId = itemId,
+            url = url,
+            error = createUnextractableFetchError(),
+            nodeId = nodeId,
+        )
+    }
+    return enriched
+}
+
+private suspend fun resolveEnrichedHtmlDocMeta(
+    snapshot: ExtractedWebPageSnapshot,
+    url: String,
+    publicWebFetcher: PublicWebFetcher,
+): ExtractedDocumentMetadata {
+    val initial =
+        ExtractedDocumentMetadata(
+            title = snapshot.title,
+            authors = snapshot.authors,
+            publishedAt = snapshot.publishedAt,
+            releaseYear = snapshot.releaseYear,
+            summary = snapshot.summary,
+            doi = snapshot.doi,
+            arxivId = extractArxivIdentifier(url) ?: extractArxivIdFromText(url),
+            isbn = snapshot.isbn,
+        )
+    return if (initial.doi != null || initial.arxivId != null) {
+        lookupExternalDocumentMetadata(initial, publicWebFetcher)
+    } else {
+        initial
+    }
+}
+
+private suspend fun recordHtmlEnrichmentFetchError(
+    dao: RocheDao,
+    writeLock: DbWriteLock,
+    itemId: String,
+    url: String,
+    error: CoreArticleFetchError?,
+    nodeId: String,
+) {
+    if (error == null) return
+    writeLock.withLock {
+        dao.recordEntryFetchError(
+            entryId = itemId,
+            error = error,
+            markDirty = isSyncableItemUrl(url),
+            nodeId = nodeId,
         )
     }
 }

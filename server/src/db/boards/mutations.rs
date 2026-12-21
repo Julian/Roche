@@ -799,7 +799,7 @@ impl BoardRepo<'_> {
             promote_article_to_kind: None,
             respect_user_edits: true,
         };
-        let _ =
+        let backfill_changed =
             entries_core::backfill_entry_metadata_in_tx(tx, existing_id, &backfill, now).await?;
 
         Self::upsert_promoted_entry_content_in_tx(
@@ -809,6 +809,12 @@ impl BoardRepo<'_> {
             prepared.content_type,
         )
         .await?;
+        if prepared.effective_html.is_some_and(|h| !h.trim().is_empty())
+            && entries_core::clear_entry_fetch_error_in_tx(tx.conn(), existing_id).await?
+            && !backfill_changed
+        {
+            entries_core::touch_entry_with_hlc_in_tx(tx, existing_id, now).await?;
+        }
 
         entries_core::ensure_entry_state_in_tx(tx, existing_id, InboxState::None, now).await?;
         let existing_has_html = cur.existing_html.as_deref().is_some_and(|h| !h.trim().is_empty());

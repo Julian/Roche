@@ -703,8 +703,19 @@ internal fun extractRedirectLocation(response: Response): String? =
 
 internal fun flattenOkHttpHeaders(headers: Headers): Map<String, String> {
     val result = LinkedHashMap<String, String>(headers.size)
+    val canonicalKeyByLower = HashMap<String, String>(headers.size)
     for (i in 0 until headers.size) {
-        result[headers.name(i)] = headers.value(i)
+        val rawName = headers.name(i)
+        val rawValue = headers.value(i)
+        val lower = rawName.lowercase(Locale.ROOT)
+        val existingKey = canonicalKeyByLower[lower]
+        if (existingKey == null) {
+            canonicalKeyByLower[lower] = rawName
+            result[rawName] = rawValue
+        } else {
+            val prev = result[existingKey]
+            result[existingKey] = if (prev.isNullOrEmpty()) rawValue else "$prev, $rawValue"
+        }
     }
     return result
 }

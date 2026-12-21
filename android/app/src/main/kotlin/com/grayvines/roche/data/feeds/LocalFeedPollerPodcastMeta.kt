@@ -1,6 +1,7 @@
 package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.clearEntryFetchError
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.playback.PodcastEpisodeMetadataPatch
 import com.grayvines.roche.playback.backfillPodcastMetadataJson
@@ -20,10 +21,14 @@ internal fun mergePolledMetadataJson(
             resolvedVideoUrl != null -> PodcastEpisodeMetadataPatch(videoUrl = resolvedVideoUrl)
             else -> null
         }
-    return patch
-        ?.takeUnless { it.isEmpty }
-        ?.let { backfillPodcastMetadataJson(existingJson, it, replaceVideoUrl = replaceVideoUrl) }
-        ?: existingJson
+    val updated =
+        patch
+            ?.takeUnless { it.isEmpty }
+            ?.let {
+                backfillPodcastMetadataJson(existingJson, it, replaceVideoUrl = replaceVideoUrl)
+            }
+    val merged = updated ?: existingJson
+    return if (!candidate.contentHtml.isNullOrBlank()) clearEntryFetchError(merged) else merged
 }
 
 internal fun resolveMergedPolledUrl(

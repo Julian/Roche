@@ -2625,7 +2625,8 @@ impl SyncRepo<'_> {
             cache,
             ctx,
         ) {
-            let id = Self::direct_insert_new_work_in_tx(tx, &direct_params, cache).await?;
+            let (id, persisted_meta_json) =
+                Self::direct_insert_new_work_in_tx(tx, &direct_params, cache).await?;
             let effective_release_year =
                 rec.release_year.or_else(|| clamped_published.map(UtcDateTime::year));
             let no_auto_derived_arxiv = !normalized_idents.iter().any(|ni| {
@@ -2639,7 +2640,8 @@ impl SyncRepo<'_> {
                 && rec.updated_at.is_none_or(|u| clamped_updated == u)
                 && clamped_published == rec.published_at
                 && effective_release_year == rec.release_year
-                && no_auto_derived_arxiv;
+                && no_auto_derived_arxiv
+                && metadata_json_matches_incoming(&persisted_meta_json, rec.metadata.as_ref());
             return Ok((id, true, direct_clean));
         }
         let (id, db_created) = Self::fallback_upsert_new_work_in_tx(
@@ -2663,6 +2665,13 @@ impl SyncRepo<'_> {
         ctx: &mut MergeContext<'_>,
     ) -> Result<(String, bool)> {
         let rec = &params.prep.record;
+        let normalized_meta = normalize_new_work_metadata_json(
+            rec.metadata.as_ref(),
+            params.prep.clean_html.as_deref().is_some_and(|h| !h.trim().is_empty()),
+        );
+        let sanitized_metadata = (normalized_meta != "{}")
+            .then(|| serde_json::from_str::<serde_json::Value>(&normalized_meta).ok())
+            .flatten();
         let upsert_input = UpsertEntryInput {
             id: preferred_id,
             kind: Some(params.target.target_kind),
@@ -2673,7 +2682,7 @@ impl SyncRepo<'_> {
             release_year: rec.release_year,
             summary: params.prep.clean_summary.clone(),
             thumbnail_url: params.prep.clean_thumb.clone(),
-            metadata: rec.metadata.clone(),
+            metadata: sanitized_metadata,
             identifiers: work_idents.to_vec(),
             parent_collection_id: None,
             parent_position: None,
@@ -2721,17 +2730,13 @@ impl SyncRepo<'_> {
         tx: &mut WriteTx<'_>,
         params: &DirectInsertWorkParams<'_>,
         cache: &mut Pass1bCache,
-    ) -> Result<String> {
+    ) -> Result<(String, String)> {
         let creators_json =
             serde_json::to_string(params.clean_creators).unwrap_or_else(|_| "[]".to_owned());
-        let metadata_json = params
-            .prep
-            .record
-            .metadata
-            .as_ref()
-            .filter(|v| v.is_object())
-            .and_then(|v| serde_json::to_string(v).ok())
-            .unwrap_or_else(|| "{}".to_owned());
+        let metadata_json = normalize_new_work_metadata_json(
+            params.prep.record.metadata.as_ref(),
+            params.prep.clean_html.as_deref().is_some_and(|h| !h.trim().is_empty()),
+        );
         let clean_summary =
             params.prep.clean_summary.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let clean_thumb =
@@ -2794,14 +2799,14 @@ impl SyncRepo<'_> {
                 release_year: effective_release_year,
                 summary: clean_summary.map(str::to_owned),
                 thumbnail_url: clean_thumb.map(str::to_owned),
-                metadata_json,
+                metadata_json: metadata_json.clone(),
                 hlc: params.target.entry_hlc.to_owned(),
                 sync_seq: params.cached_sync_seq,
             },
             params.normalized_idents,
             inserted_match_key.as_deref(),
         );
-        Ok(params.det_id.to_owned())
+        Ok((params.det_id.to_owned(), metadata_json))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -3099,6 +3104,30 @@ impl SyncRepo<'_> {
         Ok(None)
     }
 
+    async fn existing_entry_has_html_for_fetch_error_in_tx(
+        tx: &mut SqliteConnection,
+        existing_id: &str,
+        existing_metadata_json: &str,
+        incoming_metadata: Option<&serde_json::Value>,
+        cache: &mut Pass1bCache,
+    ) -> Result<bool> {
+        let involves_fetch_error = existing_metadata_json
+            .contains(roche_core::fetch_error::ENTRY_FETCH_ERROR_META_KEY)
+            || incoming_metadata_has_fetch_error(incoming_metadata);
+        if involves_fetch_error {
+            Ok(cache
+                .get_existing_content_in_tx(tx, existing_id)
+                .await?
+                .is_some_and(|c| c.content_html.as_deref().is_some_and(|h| !h.trim().is_empty())))
+        } else {
+            Ok(cache
+                .existing_contents
+                .get(existing_id)
+                .and_then(|c| c.content_html.as_deref())
+                .is_some_and(|h| !h.trim().is_empty()))
+        }
+    }
+
     async fn merge_into_existing_entry_row_in_tx(
         tx: &mut SqliteConnection,
         existing_id: &str,
@@ -3112,8 +3141,16 @@ impl SyncRepo<'_> {
         };
         cache.ensure_owned_idents_loaded_in_tx(tx, existing_id).await?;
 
+        let existing_has_html = Self::existing_entry_has_html_for_fetch_error_in_tx(
+            tx,
+            existing_id,
+            &existing.metadata_json,
+            item.prep.record.metadata.as_ref(),
+            cache,
+        )
+        .await?;
         let (mut merged, changed, authority, content_incoming_wins) =
-            compute_merged_entry_row(&existing, item.prep, target);
+            compute_merged_entry_row(&existing, item.prep, target, existing_has_html);
         let incoming_omits_url =
             entries_core::should_preserve_omitted_url_identity(merged.kind, &item.work_idents);
         let existing_omits_url = cache.entry_omits_url_identity(existing.kind, existing_id);
@@ -3648,10 +3685,25 @@ fn build_inserted_item_candidate(
     ))
 }
 
+fn incoming_metadata_has_fetch_error(meta: Option<&serde_json::Value>) -> bool {
+    meta.and_then(serde_json::Value::as_object)
+        .and_then(|obj| obj.get(roche_core::fetch_error::ENTRY_FETCH_ERROR_META_KEY))
+        .is_some_and(|v| !v.is_null())
+}
+
+fn normalize_new_work_metadata_json(meta: Option<&serde_json::Value>, has_html: bool) -> String {
+    let mut json = merge_entry_metadata_json("{}", meta, true);
+    if has_html {
+        json = roche_core::fetch_error::clear_fetch_error_in_metadata_json(&json).0;
+    }
+    json
+}
+
 fn compute_merged_entry_row(
     existing: &ExistingEntryRow,
     prep: &PreparedSyncEntry,
     target: &WorkMergeTarget<'_>,
+    existing_has_html: bool,
 ) -> (ExistingEntryRow, bool, EditMergeAuthority, bool) {
     let rec = &prep.record;
     let ex_creators: Vec<String> =
@@ -3682,11 +3734,19 @@ fn compute_merged_entry_row(
     };
     let merged = resolve_merged_entry_fields(&ex_snap, &inc_snap, target.now, true);
     let creators_json = serde_json::to_string(&merged.creators).unwrap_or_else(|_| "[]".to_owned());
-    let metadata_json = merge_entry_metadata_json(
+    let mut metadata_json = merge_entry_metadata_json(
         &existing.metadata_json,
         rec.metadata.as_ref(),
         merged.metadata_incoming_wins,
     );
+    let incoming_omits_fetch_error = !incoming_metadata_has_fetch_error(rec.metadata.as_ref());
+    if existing_has_html
+        || prep.clean_html.as_deref().is_some_and(|h| !h.trim().is_empty())
+        || (merged.metadata_incoming_wins && incoming_omits_fetch_error)
+    {
+        metadata_json =
+            roche_core::fetch_error::clear_fetch_error_in_metadata_json(&metadata_json).0;
+    }
 
     let changed = merged.kind != existing.kind
         || merged.title != existing.title

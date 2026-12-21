@@ -103,6 +103,13 @@
           message: 'This post has no body text — the conversation lives in the comments.',
           primaryLabel: 'Open Post',
         };
+      case 'bot_challenge':
+        return {
+          kicker: 'Blocked by anti-bot challenge',
+          message:
+            'This site blocked automated fetching with an anti-bot challenge. Open the original link in your browser to read, or subscribe via RSS if the site offers a feed.',
+          primaryLabel: 'Open Original',
+        };
       case 'fetch_failed':
         return {
           kicker: 'Could not fetch page',

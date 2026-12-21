@@ -15,6 +15,7 @@ use roche_core::{
         PodcastFeedSettingsPatch, ProgressSource, SortOrder,
     },
     feeds::{AntennaPodImportReport, PodcastChapter, PodcastEpisodeMeta},
+    fetch_error::{ArticleFetchError, ArticleFetchErrorKind},
     ranking::Score,
 };
 use ts_rs::{Config, TS};
@@ -103,7 +104,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
              // Do not edit manually. Regenerate with:\n\
              //   ROCHE_UPDATE_TS_BINDINGS=1 SQLX_OFFLINE=true cargo test -p roche-server web_ts_bindings_are_up_to_date\n\n\
              export type TierLetter = \"S\" | \"A\" | \"B\" | \"C\" | \"D\";\n\n\
-             export type ItemMetadata = PodcastEpisodeMeta & Record<string, unknown>;\n\n",
+             export type ItemMetadata = PodcastEpisodeMeta & { fetch_error?: ArticleFetchError | null } & Record<string, unknown>;\n\n",
         ),
         declared_names: HashSet::from(["TierLetter".to_owned(), "ItemMetadata".to_owned()]),
         referenced_names: BTreeSet::new(),
@@ -151,6 +152,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<WebLinkIcon>(&cfg, &mut bundle);
     push_decl::<PdfMode>(&cfg, &mut bundle);
     push_decl::<BoardReaderFallbackReason>(&cfg, &mut bundle);
+    push_decl::<ArticleFetchErrorKind>(&cfg, &mut bundle);
     push_decl::<TvPlaybackStatus>(&cfg, &mut bundle);
     push_decl::<TvControlAction>(&cfg, &mut bundle);
 
@@ -158,6 +160,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<HexColor>(&cfg, &mut bundle);
     push_decl::<PodcastChapter>(&cfg, &mut bundle);
     push_decl::<PodcastEpisodeMeta>(&cfg, &mut bundle);
+    push_decl::<ArticleFetchError>(&cfg, &mut bundle);
     push_decl::<PodcastFeedSettings>(&cfg, &mut bundle);
     push_decl::<PodcastFeedSettingsPatch>(&cfg, &mut bundle);
     push_decl::<WebExternalLink>(&cfg, &mut bundle);

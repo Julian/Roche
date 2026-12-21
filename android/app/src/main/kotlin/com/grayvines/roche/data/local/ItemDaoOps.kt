@@ -12,6 +12,7 @@ import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.clearEntryFetchError
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.encodeCreatorsJson
 import com.grayvines.roche.core.extractArxivIdentifier
@@ -320,6 +321,17 @@ private fun buildUpsertInboxEntry(
         bounded.author?.trim()?.takeIf { it.isNotEmpty() }?.let { encodeCreatorsJson(listOf(it)) }
             ?: existingEntry?.creatorsJson
             ?: "[]"
+    val resolvedMeta =
+        resolveUpsertInboxMetadataJson(
+            existingJson = existingEntry?.metadataJson,
+            incomingJson = bounded.metadataJson,
+        )
+    val finalMetadataJson =
+        if (!bounded.contentHtml.isNullOrBlank()) {
+            clearEntryFetchError(resolvedMeta)
+        } else {
+            resolvedMeta
+        }
     return EntryEntity(
         id = bounded.id,
         kind = resolveUpsertInboxEntryKind(bounded, existingEntry, isPodcastFeed),
@@ -330,11 +342,7 @@ private fun buildUpsertInboxEntry(
         releaseYear = existingEntry?.releaseYear ?: extractYearPrefix(bounded.publishedAt),
         summary = bounded.summary,
         thumbnailUrl = bounded.thumbnailUrl ?: existingEntry?.thumbnailUrl,
-        metadataJson =
-            resolveUpsertInboxMetadataJson(
-                existingJson = existingEntry?.metadataJson,
-                incomingJson = bounded.metadataJson,
-            ),
+        metadataJson = finalMetadataJson,
         mergedIntoId = existingEntry?.mergedIntoId,
         createdAt = existingEntry?.createdAt ?: bounded.createdAt,
         updatedAt = if (markDirty) nowUtcIso() else existingEntry?.updatedAt ?: effectiveTs,

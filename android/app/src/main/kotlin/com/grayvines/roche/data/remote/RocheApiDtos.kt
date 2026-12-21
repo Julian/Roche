@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.remote
 
+import com.grayvines.roche.core.formatBotChallengeMessage
 import java.io.IOException
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -71,8 +72,14 @@ class ProblemDetailsException(
 
 class ApiProtocolException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
-class HttpStatusException(val statusCode: Int, message: String = "HTTP $statusCode") :
+open class HttpStatusException(val statusCode: Int, message: String = "HTTP $statusCode") :
     IOException(message)
+
+class BotChallengeException(
+    statusCode: Int,
+    val provider: String? = null,
+    message: String = formatBotChallengeMessage(provider),
+) : HttpStatusException(statusCode, message)
 
 class ResponseTooLargeException(
     val maxBytes: Long,

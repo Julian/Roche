@@ -42,6 +42,9 @@ pub enum HttpFetchError {
     #[error("Upstream server returned HTTP {status}")]
     HttpStatus { status: reqwest::StatusCode },
 
+    #[error("{}", roche_core::fetch_error::format_bot_challenge_message(provider.as_deref()))]
+    BotChallenge { status: reqwest::StatusCode, provider: Option<String> },
+
     #[error("Disallowed HTML Content-Type '{mime}' from {url}")]
     DisallowedContentType { url: String, mime: String },
 
@@ -128,6 +131,7 @@ impl HttpFetchError {
                 true
             }
             Self::BlockedUrl(_)
+            | Self::BotChallenge { .. }
             | Self::DisallowedContentType { .. }
             | Self::ContentLengthExceeded { .. }
             | Self::BodyLimitExceeded { .. }
@@ -300,6 +304,7 @@ struct FetchedResponseBody {
 
 const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (compatible; Roche/0.1)";
 const DEFAULT_ACCEPT: &str = "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, application/xhtml+xml, */*;q=0.8";
+const HTML_ACCEPT: &str = "text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8";
 const DEFAULT_ACCEPT_ENCODING: &str = "gzip, deflate, br";
 
 fn is_tls_certificate_error_message(lower: &str) -> bool {
@@ -911,6 +916,12 @@ impl SafeHttpClient {
                 reqwest::header::HeaderValue::from_static(YOUTUBE_CONSENT_COOKIE),
             );
         }
+        if validation == FetchValidation::HtmlText {
+            req = req.header(
+                reqwest::header::ACCEPT,
+                reqwest::header::HeaderValue::from_static(HTML_ACCEPT),
+            );
+        }
         if validation == FetchValidation::PdfMagic {
             req = req.header(
                 reqwest::header::ACCEPT_ENCODING,
@@ -945,6 +956,18 @@ impl SafeHttpClient {
     ) -> Result<FetchedResponseBody, HttpFetchError> {
         let response_status = response.status();
         if !response_status.is_success() {
+            if let Some(provider) = roche_core::fetch_error::detect_bot_challenge_provider(
+                response_status.as_u16(),
+                response
+                    .headers()
+                    .iter()
+                    .filter_map(|(k, v)| v.to_str().ok().map(|val| (k.as_str(), val))),
+            ) {
+                return Err(HttpFetchError::BotChallenge {
+                    status: response_status,
+                    provider: Some(provider.to_owned()),
+                });
+            }
             return Err(HttpFetchError::HttpStatus { status: response_status });
         }
         let content_type = extract_content_type(response.headers());
@@ -2372,6 +2395,98 @@ mod tests {
         assert!(
             should_retry_with_legacy_tls(&start_http_eof_url, &redirected_eof_err),
             "expected legacy TLS retry when HTTP redirected to HTTPS ClientHello drop, got err={redirected_eof_err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_html_accept_header_and_bot_challenge_classification() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        use crate::util::url_guard::sanitize_upstream_error;
+
+        let safe = SafeHttpClient::new(Duration::from_secs(2)).unwrap();
+        let target = Url::parse("https://example.org/article").unwrap();
+        let html_req = safe
+            .build_public_get_request(&safe.client, &target, FetchValidation::HtmlText)
+            .build()
+            .unwrap();
+        assert_eq!(
+            html_req.headers().get(reqwest::header::ACCEPT).and_then(|v| v.to_str().ok()),
+            Some(HTML_ACCEPT),
+            "HTML fetches must send HTML-first Accept header"
+        );
+        let raw_req = safe
+            .build_public_get_request(&safe.client, &target, FetchValidation::Raw)
+            .build()
+            .unwrap();
+        assert!(
+            raw_req.headers().get(reqwest::header::ACCEPT).is_none(),
+            "Raw fetches inherit the default feed-friendly Accept header from the client"
+        );
+
+        let spawn_static = |response_raw: &'static str| async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let _ = stream.write_all(response_raw.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+            (addr, handle)
+        };
+
+        let raw_client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let (cf_addr, cf_task) = spawn_static(
+            "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\ncf-mitigated: challenge\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Length: 9\r\nConnection: close\r\n\r\nchallenge",
+        )
+        .await;
+        let cf_url = Url::parse(&format!("http://{cf_addr}/blog")).unwrap();
+        let cf_resp = raw_client.get(cf_url.clone()).send().await.unwrap();
+        let cf_err = SafeHttpClient::read_validated_response_bytes(
+            &cf_url,
+            cf_resp,
+            1024,
+            FetchValidation::HtmlText,
+        )
+        .await
+        .unwrap_err();
+        let _ = cf_task.await;
+        assert!(
+            matches!(
+                cf_err,
+                HttpFetchError::BotChallenge { status: StatusCode::FORBIDDEN, ref provider }
+                if provider.as_deref() == Some("Cloudflare")
+            ),
+            "expected BotChallenge(Cloudflare), got: {cf_err:?}"
+        );
+        assert!(!cf_err.is_retryable());
+        assert_eq!(
+            sanitize_upstream_error(&anyhow::Error::from(cf_err)),
+            "Blocked by Cloudflare anti-bot challenge. Open in browser or subscribe via RSS."
+        );
+
+        let (plain_addr, plain_task) = spawn_static(
+            "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\nContent-Type: text/html\r\nContent-Length: 9\r\nConnection: close\r\n\r\nforbidden",
+        )
+        .await;
+        let plain_url = Url::parse(&format!("http://{plain_addr}/blog")).unwrap();
+        let plain_resp = raw_client.get(plain_url.clone()).send().await.unwrap();
+        let plain_err = SafeHttpClient::read_validated_response_bytes(
+            &plain_url,
+            plain_resp,
+            1024,
+            FetchValidation::HtmlText,
+        )
+        .await
+        .unwrap_err();
+        let _ = plain_task.await;
+        assert!(
+            matches!(plain_err, HttpFetchError::HttpStatus { status: StatusCode::FORBIDDEN }),
+            "plain 403 without challenge header must stay HttpStatus(403), got: {plain_err:?}"
         );
     }
 }

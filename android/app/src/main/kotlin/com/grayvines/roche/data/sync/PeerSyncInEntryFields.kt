@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.sync
 
+import com.grayvines.roche.core.METADATA_KEY_FETCH_ERROR
 import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_DOI
@@ -11,6 +12,7 @@ import com.grayvines.roche.core.UP_NEXT_SLUG
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.clearEntryFetchError
 import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.decodeCreatorsJson
 import com.grayvines.roche.core.deriveCollectionIdentity
@@ -56,6 +58,7 @@ import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.playback.sanitizePodcastMetadataObject
 import java.util.Locale
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import uniffi.roche_core.EditMergeAuthority
 import uniffi.roche_core_ffi.FfiEntryBibliographicSnapshot
@@ -205,6 +208,7 @@ internal fun buildMergedEntryOutcome(
     existing: EntryEntity?,
     txCtx: SyncTransactionContext,
     existingOmitsUrlIdentity: Boolean = false,
+    existingHasHtml: Boolean = false,
 ): MergedEntryOutcome {
     val sanitizedIncomingMeta = sanitizePodcastMetadataObject(rec.metadata as? JsonObject)
     val incomingEditedHlc = extractEntryEditedHlc(sanitizedIncomingMeta)
@@ -238,6 +242,7 @@ internal fun buildMergedEntryOutcome(
             incomingEditedHlc = incomingEditedHlc,
             incomingOmitsUrl = incomingOmitsUrl,
             existingOmitsUrlIdentity = existingOmitsUrlIdentity,
+            existingHasHtml = existingHasHtml,
             txCtx = txCtx,
         )
     }
@@ -291,6 +296,14 @@ private fun buildNewEntryOutcome(
             } else {
                 null
             }
+    val rawMeta =
+        mergeEntryMetadataJson(
+            EMPTY_JSON_OBJECT,
+            sanitizedIncomingMeta,
+            incomingWins = true,
+        )
+    val resolvedMeta =
+        if (!rec.content?.contentHtml.isNullOrBlank()) clearEntryFetchError(rawMeta) else rawMeta
     val entity =
         EntryEntity(
             id = targetId,
@@ -302,12 +315,7 @@ private fun buildNewEntryOutcome(
             releaseYear = effectiveYear,
             summary = normalizeIncomingSyncSummary(rec.summary),
             thumbnailUrl = sanitizeIncomingSyncThumbnailUrl(rec),
-            metadataJson =
-                mergeEntryMetadataJson(
-                    EMPTY_JSON_OBJECT,
-                    sanitizedIncomingMeta,
-                    incomingWins = true,
-                ),
+            metadataJson = resolvedMeta,
             mergedIntoId = null,
             createdAt = clampedCreatedAt,
             updatedAt = clampedUpdatedAt,
@@ -334,6 +342,7 @@ private fun mergeExistingEntryOutcome(
     incomingEditedHlc: String?,
     incomingOmitsUrl: Boolean,
     existingOmitsUrlIdentity: Boolean,
+    existingHasHtml: Boolean,
     txCtx: SyncTransactionContext,
 ): MergedEntryOutcome {
     val merged =
@@ -350,12 +359,19 @@ private fun mergeExistingEntryOutcome(
             nowMs = txCtx.nowMs,
             localDirty = existing.isLocalDirty,
         )
-    val metadataJson =
+    val rawMergedMeta =
         mergeEntryMetadataJson(
             existingJson = existing.metadataJson,
             incomingMeta = sanitizedIncomingMeta,
             incomingWins = merged.metadataIncomingWins,
         )
+    val incomingHasFetchError =
+        sanitizedIncomingMeta?.get(METADATA_KEY_FETCH_ERROR).let { it != null && it !is JsonNull }
+    val incomingClearsFetchError = merged.metadataIncomingWins && !incomingHasFetchError
+    val shouldClearFetchError =
+        existingHasHtml || !rec.content?.contentHtml.isNullOrBlank() || incomingClearsFetchError
+    val metadataJson =
+        if (shouldClearFetchError) clearEntryFetchError(rawMergedMeta) else rawMergedMeta
     val omitUrlMatchKey =
         if (merged.contentIncomingWins) incomingOmitsUrl else existingOmitsUrlIdentity
     return MergedEntryOutcome(

@@ -51,11 +51,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grayvines.roche.core.containsReaderHtmlMarkup
+import com.grayvines.roche.core.extractEntryFetchError
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.media.PdfRendererSession
+import com.grayvines.roche.media.isExtractableArticleUrl
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
@@ -80,6 +82,7 @@ import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import uniffi.roche_core.ArticleFetchError as CoreArticleFetchError
 
 private data class ReaderLayoutMetrics(
     val isLocalPdf: Boolean,
@@ -144,6 +147,7 @@ private data class ReaderArticleCallbacks(
     val onToggleAudioUpNext: () -> Unit,
     val onShare: () -> Unit,
     val onEditDetails: () -> Unit,
+    val onFetchFullArticle: () -> Unit,
     val onOpenExternalUrl: (String) -> Unit,
     val onWatchVideo: (String) -> Unit,
     val isSmartTubeConnected: Boolean,
@@ -157,6 +161,7 @@ private data class ReaderContentBundle(
     val parsedState: ParsedArticleBlocksState,
     val plainParagraphs: List<String>,
     val pdfSession: PdfRendererSession?,
+    val fetchError: CoreArticleFetchError?,
     val awaitingBlankHydration: Boolean,
     val awaitingContent: Boolean,
     val metrics: ReaderLayoutMetrics,
@@ -182,6 +187,10 @@ private fun rememberReaderContentBundle(
             isDownloadingOffline = isDownloadingOffline,
         )
     val plainParagraphs = rememberReaderPlainParagraphs(entry)
+    val fetchError =
+        remember(entry.isVideo, entry.metadataJson) {
+            if (entry.isVideo) null else extractEntryFetchError(entry.metadataJson)
+        }
     val awaitingBlankHydration = isHydrating && entry.contentHtml.isNullOrBlank()
     val awaitingContent = isHydrating || parsedState.isParsing
     val metrics =
@@ -196,6 +205,7 @@ private fun rememberReaderContentBundle(
         parsedState = parsedState,
         plainParagraphs = plainParagraphs,
         pdfSession = pdfSession,
+        fetchError = fetchError,
         awaitingBlankHydration = awaitingBlankHydration,
         awaitingContent = awaitingContent,
         metrics = metrics,
@@ -362,6 +372,7 @@ private fun buildReaderArticleCallbacks(
         onToggleAudioUpNext = { onAction(MainAction.ToggleQueueMembership(entry.id)) },
         onShare = { onShareEntry(entry) },
         onEditDetails = { onAction(MainAction.OpenEditEntrySheet(entry.id)) },
+        onFetchFullArticle = { onAction(MainAction.FetchFullArticle(entry.id)) },
         onOpenExternalUrl = onOpenExternalUrl,
         onWatchVideo = { onOpenVideo(entry.toSmartTubeVideoRequest()) },
         isSmartTubeConnected = isSmartTubeConnected,
@@ -507,11 +518,7 @@ private fun LazyListScope.readerViewBodyItems(
     )
     readerArticleBodyContentItems(
         entry = entry,
-        parsedState = content.parsedState,
-        hasPdfPages = content.metrics.hasPdfPages,
-        isHydrating = content.awaitingBlankHydration,
-        showUncachedPdfCard = content.metrics.showUncachedPdfCard,
-        plainParagraphs = content.plainParagraphs,
+        content = content,
         proseModifier = proseModifier,
         mutedColor = mutedColor,
         linkStyles = linkStyles,
@@ -679,16 +686,14 @@ private fun Modifier.readerProsePadding(hasPdfPages: Boolean, maxWidth: Dp): Mod
 
 private fun LazyListScope.readerArticleBodyContentItems(
     entry: InboxEntry,
-    parsedState: ParsedArticleBlocksState,
-    hasPdfPages: Boolean,
-    isHydrating: Boolean,
-    showUncachedPdfCard: Boolean,
-    plainParagraphs: List<String>,
+    content: ReaderContentBundle,
     proseModifier: Modifier,
     mutedColor: Color,
     linkStyles: TextLinkStyles,
     callbacks: ReaderArticleCallbacks,
 ) {
+    val parsedState = content.parsedState
+    val hasPdfPages = content.metrics.hasPdfPages
     if (parsedState.blocks.isNotEmpty()) {
         readerHtmlBlockItems(
             blocks = parsedState.blocks,
@@ -699,13 +704,13 @@ private fun LazyListScope.readerArticleBodyContentItems(
             onZoomImage = callbacks.onZoomInlineImage,
             itemModifier = proseModifier,
         )
-    } else if (plainParagraphs.isNotEmpty()) {
+    } else if (content.plainParagraphs.isNotEmpty()) {
         readerPlainParagraphItems(
-            paragraphs = plainParagraphs,
+            paragraphs = content.plainParagraphs,
             keyPrefix = "plain",
             itemModifier = proseModifier,
         )
-    } else if (!hasPdfPages && (parsedState.isParsing || isHydrating)) {
+    } else if (!hasPdfPages && (parsedState.isParsing || content.awaitingBlankHydration)) {
         item(key = "reader_loading") {
             Text(
                 text = "Loading full article…",
@@ -714,7 +719,38 @@ private fun LazyListScope.readerArticleBodyContentItems(
                 modifier = proseModifier,
             )
         }
-    } else if (!hasPdfPages && !showUncachedPdfCard) {
+    } else if (!hasPdfPages && !content.metrics.showUncachedPdfCard) {
+        readerEmptyBodyItem(
+            entry = entry,
+            fetchError = content.fetchError,
+            proseModifier = proseModifier,
+            mutedColor = mutedColor,
+            callbacks = callbacks,
+        )
+    }
+}
+
+private fun LazyListScope.readerEmptyBodyItem(
+    entry: InboxEntry,
+    fetchError: CoreArticleFetchError?,
+    proseModifier: Modifier,
+    mutedColor: Color,
+    callbacks: ReaderArticleCallbacks,
+) {
+    if (fetchError != null) {
+        val externalUrl = entry.url.takeIf { !isLocalPdfUrl(it) && it.isNotBlank() }
+        val canRetryFetch = isExtractableArticleUrl(entry.url, entry.contentType.wireValue)
+        item(key = "reader_fetch_error") {
+            ReaderFetchErrorCard(
+                error = fetchError,
+                externalUrl = externalUrl,
+                canRetryFetch = canRetryFetch,
+                onOpenExternalUrl = callbacks.onOpenExternalUrl,
+                onRetryFetch = callbacks.onFetchFullArticle,
+                modifier = proseModifier,
+            )
+        }
+    } else {
         val emptyMsg =
             if (entry.isVideo) {
                 "No video description available."

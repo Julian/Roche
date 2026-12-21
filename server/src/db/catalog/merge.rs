@@ -330,6 +330,14 @@ impl CatalogRepo<'_> {
                 false,
             )
             .await?;
+            if dup_html.as_deref().is_some_and(|h| !h.trim().is_empty())
+                && crate::db::entries_core::clear_entry_fetch_error_in_tx(tx.conn(), canon_resolved)
+                    .await?
+                && !meta_changed
+            {
+                crate::db::entries_core::touch_entry_with_hlc_in_tx(tx, canon_resolved, now)
+                    .await?;
+            }
             sqlx::query!("DELETE FROM entry_content WHERE entry_id = ?", dup_resolved)
                 .execute(tx.conn())
                 .await?;

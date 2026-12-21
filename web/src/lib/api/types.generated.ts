@@ -4,7 +4,7 @@
 
 export type TierLetter = "S" | "A" | "B" | "C" | "D";
 
-export type ItemMetadata = PodcastEpisodeMeta & Record<string, unknown>;
+export type ItemMetadata = PodcastEpisodeMeta & { fetch_error?: ArticleFetchError | null } & Record<string, unknown>;
 
 export const WANT_TO_READ_COLLECTION_ID = "2ef71101-a716-5331-9515-cb7b5ce8b3c3";
 export const WANT_TO_READ_SLUG = "want:read";
@@ -54,7 +54,9 @@ export type WebLinkIcon = "wikipedia" | "spotify" | "film" | "book" | "paper" | 
 
 export type PdfMode = "extracted" | "pdf" | "split";
 
-export type BoardReaderFallbackReason = "self_post_empty" | "pdf" | "video" | "paper" | "fetch_failed" | "unextractable";
+export type BoardReaderFallbackReason = "self_post_empty" | "pdf" | "video" | "paper" | "bot_challenge" | "fetch_failed" | "unextractable";
+
+export type ArticleFetchErrorKind = "bot_challenge" | "http_status" | "timeout" | "network" | "unextractable";
 
 export type TvPlaybackStatus = "playing" | "paused" | "buffering" | "idle";
 
@@ -65,6 +67,8 @@ export type HexColor = string;
 export type PodcastChapter = { title: string, start_ms: number, link?: string | null, image_url?: string | null, };
 
 export type PodcastEpisodeMeta = { chapters?: Array<PodcastChapter>, podcastindex_chapter_url?: string, podcastindex_transcript_url?: string, podcastindex_transcript_type?: string, enclosure_mime_type?: string, enclosure_file_size?: number, video_url?: string, };
+
+export type ArticleFetchError = { kind: ArticleFetchErrorKind, message: string, status?: number | null, provider?: string | null, at?: string | null, };
 
 export type PodcastFeedSettings = { auto_download_episodes: boolean, custom_playback_speed: number | null, skip_intro_secs: number, skip_ending_secs: number, skip_silence: boolean | null, new_episodes_action: NewEpisodesAction, include_filter: string, exclude_filter: string, min_duration_secs: number | null, };
 
@@ -253,7 +257,7 @@ export type RichSearchPayload = { results: WorkspaceSearchResults, artist_links:
 
 export type ReaderDiscussionLink = { label: string, url: string, };
 
-export type ItemReaderPayload = { detail: ItemDetail, feed: Feed | null, feed_title_plain: string | null, title_html: string, title_plain: string, favicon_candidates: Array<string>, summary_html: string | null, content_html: string | null, reading_minutes: number | null, triage_state: EntryTriageState, is_consumed: boolean, can_rank: boolean, rank_slug: string | null, entry_release_year: number | null, entry_arxiv_id: string | null, pdf_media_id: string | null, video_media_id: string | null, audio_media_id: string | null, video_url?: string | null, metadata?: ItemMetadata | null, chapters?: Array<PodcastChapter>, pdf_mode: PdfMode | null, pdf_unextracted: boolean, discussions: Array<ReaderDiscussionLink>, };
+export type ItemReaderPayload = { detail: ItemDetail, feed: Feed | null, feed_title_plain: string | null, title_html: string, title_plain: string, favicon_candidates: Array<string>, summary_html: string | null, content_html: string | null, reading_minutes: number | null, triage_state: EntryTriageState, is_consumed: boolean, can_rank: boolean, rank_slug: string | null, entry_release_year: number | null, entry_arxiv_id: string | null, pdf_media_id: string | null, video_media_id: string | null, audio_media_id: string | null, video_url?: string | null, metadata?: ItemMetadata | null, fetch_error?: ArticleFetchError | null, chapters?: Array<PodcastChapter>, pdf_mode: PdfMode | null, pdf_unextracted: boolean, discussions: Array<ReaderDiscussionLink>, };
 
 export type FetchFullContentRequest = { undo_auto_finish?: boolean, requeue_non_feed?: boolean, };
 

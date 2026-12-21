@@ -39,12 +39,23 @@ pub fn sanitize_upstream_error(err: &anyhow::Error) -> String {
                 crate::content::HttpFetchError::DecompressionFailed { .. } => {
                     return "Upstream response decompression or decoding failed".to_owned();
                 }
+                crate::content::HttpFetchError::BotChallenge { provider, .. } => {
+                    return roche_core::fetch_error::format_bot_challenge_message(
+                        provider.as_deref(),
+                    );
+                }
+                crate::content::HttpFetchError::HttpStatus { status } => {
+                    return format!("Upstream server returned HTTP {}", status.as_u16());
+                }
+                crate::content::HttpFetchError::ContentLengthExceeded { .. }
+                | crate::content::HttpFetchError::BodyLimitExceeded { .. } => {
+                    return "Upstream response exceeded maximum allowed size".to_owned();
+                }
+                crate::content::HttpFetchError::InvalidHeader { .. } => {
+                    return "Invalid outbound HTTP request header".to_owned();
+                }
                 crate::content::HttpFetchError::BlockedUrl(_)
-                | crate::content::HttpFetchError::Transport(_)
-                | crate::content::HttpFetchError::HttpStatus { .. }
-                | crate::content::HttpFetchError::ContentLengthExceeded { .. }
-                | crate::content::HttpFetchError::BodyLimitExceeded { .. }
-                | crate::content::HttpFetchError::InvalidHeader { .. } => {}
+                | crate::content::HttpFetchError::Transport(_) => {}
             }
         }
         if let Some(ssrf) = cause.downcast_ref::<SsrfBlockedError>() {
@@ -144,5 +155,21 @@ mod tests {
         let safe_decomp = sanitize_upstream_error(&anyhow::Error::from(decomp_failed));
         assert_eq!(safe_decomp, "Upstream response decompression or decoding failed");
         assert!(!safe_decomp.contains("byte 42"));
+
+        let wrapped_status = anyhow::Error::from(crate::content::HttpFetchError::HttpStatus {
+            status: reqwest::StatusCode::FORBIDDEN,
+        })
+        .context(format!("GET {secret_url}"));
+        let safe_status = sanitize_upstream_error(&wrapped_status);
+        assert_eq!(safe_status, "Upstream server returned HTTP 403");
+        assert!(!safe_status.contains("SECRET_TOKEN_123"));
+
+        let wrapped_size = anyhow::Error::from(crate::content::HttpFetchError::BodyLimitExceeded {
+            max_bytes: 1024,
+        })
+        .context(format!("GET {secret_url}"));
+        let safe_size = sanitize_upstream_error(&wrapped_size);
+        assert_eq!(safe_size, "Upstream response exceeded maximum allowed size");
+        assert!(!safe_size.contains("SECRET_TOKEN_123"));
     }
 }

@@ -1468,3 +1468,47 @@ async fn test_feed_show_in_inbox_filtering_counts_batch_dismiss_and_multi_feed()
     assert_eq!(after_toggle.len(), 1);
     assert_eq!(after_toggle[0].id, b2.id);
 }
+
+#[tokio::test]
+async fn test_manual_resave_with_content_html_clears_fetch_error() {
+    use roche_core::fetch_error::{
+        ArticleFetchError, ArticleFetchErrorKind, extract_fetch_error_from_value,
+    };
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let url = Url::parse("https://example.com/resave-clears-error").unwrap();
+    let (saved, _) = db.items().save_manual_with_tags(&url, "Initial Save", &[]).await.unwrap();
+    let err = ArticleFetchError {
+        kind: ArticleFetchErrorKind::BotChallenge,
+        message: "Blocked by Cloudflare anti-bot challenge.".to_owned(),
+        status: Some(403),
+        provider: Some("Cloudflare".to_owned()),
+        at: None,
+    };
+    assert!(db.items().record_fetch_error(&saved.id, &err).await.unwrap());
+    let before = db.catalog().get_entry(&saved.id).await.unwrap().unwrap();
+    assert!(extract_fetch_error_from_value(Some(&before.metadata)).is_some());
+
+    let (resaved, _) = db
+        .items()
+        .save_manual_input_with_tags(&ManualItemInput {
+            url: &url,
+            title: "Recovered Article",
+            summary: Some("Now with body"),
+            content_html: Some("<p>Full article HTML arrived.</p>"),
+            thumbnail_url: None,
+            audio_url: None,
+            duration: None,
+            content_type: ContentType::Article,
+            tags: &[],
+        })
+        .await
+        .unwrap();
+    assert_eq!(resaved.id, saved.id);
+
+    let after = db.catalog().get_entry(&saved.id).await.unwrap().unwrap();
+    assert!(
+        extract_fetch_error_from_value(Some(&after.metadata)).is_none(),
+        "re-saving manual item with content_html must clear fetch_error"
+    );
+}

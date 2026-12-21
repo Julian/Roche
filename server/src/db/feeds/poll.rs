@@ -1477,6 +1477,10 @@ impl FeedRepo<'_> {
                     resolved_ct,
                 )
                 .await?;
+                if html_updated {
+                    let _ =
+                        entries_core::clear_entry_fetch_error_in_tx(tx.conn(), existing_id).await?;
+                }
                 changed |= html_updated;
             }
         }
