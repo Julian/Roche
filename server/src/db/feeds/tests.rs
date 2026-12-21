@@ -1,9 +1,10 @@
+use roche_core::UtcDateTime;
 use url::Url;
 
 use crate::{
     db::{
-        ContentType, CreateFeedParams, Db, EntryKind, FeedType, NewItem, PollBatch,
-        PollItemCandidate,
+        ConsumptionStatus, ContentType, CreateFeedParams, Db, EntryKind, FeedType, NewItem,
+        PollBatch, PollItemCandidate,
     },
     domain::OpmlOutline,
 };
@@ -2261,4 +2262,336 @@ async fn test_podcast_poll_shared_homepage_links_and_text_only_guids_never_colli
     let repolled = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
     assert_eq!(repolled.len(), 0);
     assert_eq!(db.items().list(None, Some(&feed.id), None).await.unwrap().len(), 4);
+}
+
+async fn create_feed_test_item(
+    db: &Db,
+    feed_id: &str,
+    title: &str,
+    url_str: &str,
+    published_at: Option<UtcDateTime>,
+) -> crate::db::Item {
+    let item_url = Url::parse(url_str).unwrap();
+    db.items()
+        .create(&NewItem {
+            feed_id: Some(feed_id),
+            title,
+            url: &item_url,
+            author: None,
+            published_at,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap()
+}
+
+async fn seed_feed_with_consumed_items(
+    db: &Db,
+    feed_id: &str,
+    total: usize,
+    consumed: usize,
+    slug: &str,
+) {
+    for idx in 0..total {
+        let item = create_feed_test_item(
+            db,
+            feed_id,
+            &format!("Item {idx}"),
+            &format!("https://{slug}.example.com/p/{idx}"),
+            None,
+        )
+        .await;
+        if idx < consumed {
+            db.catalog()
+                .log_consumption(&item.id, ConsumptionStatus::Consumed, None, None)
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_feed_metrics_consumed_entry_count_and_latest_entry_at() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://metrics.example.com/rss.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &feed_url, Some("Metrics Feed"), None).await.unwrap();
+
+    // Fresh empty feed reports zeros and NULL latest_entry_at across create, get, and list.
+    assert_eq!(feed.unread_count, 0);
+    assert_eq!(feed.consumed_count, 0);
+    assert_eq!(feed.entry_count, 0);
+    assert_eq!(feed.latest_entry_at, None);
+    let empty_fetched = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(empty_fetched.consumed_count, 0);
+    assert_eq!(empty_fetched.entry_count, 0);
+    assert_eq!(empty_fetched.latest_entry_at, None);
+
+    let t1 = UtcDateTime::parse_rfc3339("2026-03-01T10:00:00Z").unwrap();
+    let t2 = UtcDateTime::parse_rfc3339("2026-03-05T12:30:00Z").unwrap();
+    let t3 = UtcDateTime::parse_rfc3339("2026-03-10T08:15:00Z").unwrap();
+    let t4 = UtcDateTime::parse_rfc3339("2026-03-20T00:00:00Z").unwrap();
+    let t5 = UtcDateTime::parse_rfc3339("2026-03-25T00:00:00Z").unwrap();
+
+    let consumed_twice = create_feed_test_item(
+        &db,
+        &feed.id,
+        "Consumed Twice",
+        "https://metrics.example.com/1",
+        Some(t1),
+    )
+    .await;
+    let dismissed_only = create_feed_test_item(
+        &db,
+        &feed.id,
+        "Dismissed Only",
+        "https://metrics.example.com/2",
+        Some(t2),
+    )
+    .await;
+    let started_only = create_feed_test_item(
+        &db,
+        &feed.id,
+        "Started Only",
+        "https://metrics.example.com/3",
+        Some(t3),
+    )
+    .await;
+    let deleted_consumed = create_feed_test_item(
+        &db,
+        &feed.id,
+        "Deleted Consumed",
+        "https://metrics.example.com/4",
+        Some(t4),
+    )
+    .await;
+    let hard_deleted = create_feed_test_item(
+        &db,
+        &feed.id,
+        "Hard Deleted",
+        "https://metrics.example.com/4b",
+        Some(t4),
+    )
+    .await;
+    let merged_dup = create_feed_test_item(
+        &db,
+        &feed.id,
+        "Merged Duplicate",
+        "https://metrics.example.com/5",
+        Some(t5),
+    )
+    .await;
+
+    // Log consumed twice on the same entry: must count only ONCE.
+    db.catalog()
+        .log_consumption(&consumed_twice.id, ConsumptionStatus::Consumed, None, Some(t1))
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(&consumed_twice.id, ConsumptionStatus::Consumed, Some("re-read"), Some(t2))
+        .await
+        .unwrap();
+
+    // Dismiss without consuming: must NOT count as consumed, DOES count in entry_count.
+    assert!(db.items().archive(&dismissed_only.id).await.unwrap());
+
+    // Log started (not consumed): remains unread, NOT counted as consumed.
+    db.catalog()
+        .log_consumption(&started_only.id, ConsumptionStatus::Started, None, Some(t3))
+        .await
+        .unwrap();
+
+    // Consume and then delete from inbox (preserves catalog history shell with inbox_state='none'
+    // and no entry_content), plus hard-delete an unconsumed item: both must be excluded.
+    db.catalog()
+        .log_consumption(&deleted_consumed.id, ConsumptionStatus::Consumed, None, Some(t4))
+        .await
+        .unwrap();
+    assert!(db.items().delete(&deleted_consumed.id).await.unwrap());
+    assert!(db.items().delete(&hard_deleted.id).await.unwrap());
+
+    // Simulate a merged duplicate still linked in collection_entries: must be excluded.
+    sqlx::query("UPDATE entries SET merged_into_id = ? WHERE id = ?")
+        .bind(&consumed_twice.id)
+        .bind(&merged_dup.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // Verify both `get` and `list` agree: 3 live entries (consumed_twice, dismissed_only, started_only),
+    // 1 unread (started_only), 1 consumed (consumed_twice), latest_entry_at = t3.
+    let by_get = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(by_get.unread_count, 1);
+    assert_eq!(by_get.consumed_count, 1);
+    assert_eq!(by_get.entry_count, 3);
+    assert_eq!(by_get.latest_entry_at, Some(t3));
+
+    let by_list = db.feeds().list().await.unwrap();
+    let listed = by_list.iter().find(|f| f.id == feed.id).unwrap();
+    assert_eq!(listed.unread_count, by_get.unread_count);
+    assert_eq!(listed.consumed_count, by_get.consumed_count);
+    assert_eq!(listed.entry_count, by_get.entry_count);
+    assert_eq!(listed.latest_entry_at, by_get.latest_entry_at);
+
+    // Feed whose only item has `published_at = None` falls back to `created_at`.
+    let fallback_url = Url::parse("https://fallback.example.com/rss.xml").unwrap();
+    let fallback_feed =
+        db.feeds().create(FeedType::Rss, &fallback_url, Some("Fallback Feed"), None).await.unwrap();
+    let no_pub_item = create_feed_test_item(
+        &db,
+        &fallback_feed.id,
+        "No Published Date",
+        "https://fallback.example.com/1",
+        None,
+    )
+    .await;
+    let fetched_fallback = db.feeds().get(&fallback_feed.id).await.unwrap().unwrap();
+    assert_eq!(fetched_fallback.entry_count, 1);
+    assert_eq!(fetched_fallback.consumed_count, 0);
+    assert_eq!(fetched_fallback.latest_entry_at, Some(no_pub_item.created_at));
+}
+
+#[tokio::test]
+async fn test_feeds_list_default_order_consumed_desc_entries_desc_title_asc() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    let f_zero = db
+        .feeds()
+        .create(
+            FeedType::Rss,
+            &Url::parse("https://zero.example.com/rss.xml").unwrap(),
+            Some("alpha zero"),
+            None,
+        )
+        .await
+        .unwrap();
+    let f_mid_few = db
+        .feeds()
+        .create(
+            FeedType::Rss,
+            &Url::parse("https://few.example.com/rss.xml").unwrap(),
+            Some("mid few"),
+            None,
+        )
+        .await
+        .unwrap();
+    let f_tie_b = db
+        .feeds()
+        .create(
+            FeedType::Rss,
+            &Url::parse("https://tie-b.example.com/rss.xml").unwrap(),
+            Some("beta tie"),
+            None,
+        )
+        .await
+        .unwrap();
+    let f_tie_a = db
+        .feeds()
+        .create(
+            FeedType::Rss,
+            &Url::parse("https://tie-a.example.com/rss.xml").unwrap(),
+            Some("Alpha Tie"),
+            None,
+        )
+        .await
+        .unwrap();
+    let f_top = db
+        .feeds()
+        .create(
+            FeedType::Rss,
+            &Url::parse("https://top.example.com/rss.xml").unwrap(),
+            Some("Zebra Top"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    seed_feed_with_consumed_items(&db, &f_top.id, 2, 2, "top").await;
+    seed_feed_with_consumed_items(&db, &f_tie_b.id, 3, 1, "tie-b").await;
+    seed_feed_with_consumed_items(&db, &f_tie_a.id, 3, 1, "tie-a").await;
+    seed_feed_with_consumed_items(&db, &f_mid_few.id, 1, 1, "few").await;
+
+    let listed = db.feeds().list().await.unwrap();
+    let ids: Vec<&str> = listed.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            f_top.id.as_str(),
+            f_tie_a.id.as_str(),
+            f_tie_b.id.as_str(),
+            f_mid_few.id.as_str(),
+            f_zero.id.as_str(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_feed_latest_entry_at_ignores_empty_blank_and_malformed_published_at() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://malformed-dates.example.com/rss.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &feed_url, Some("Malformed Dates"), None).await.unwrap();
+
+    let valid_pub = UtcDateTime::parse_rfc3339("2026-03-10T08:00:00Z").unwrap();
+    let fallback_created = UtcDateTime::parse_rfc3339("2026-03-12T09:30:00Z").unwrap();
+    let older_created = UtcDateTime::parse_rfc3339("2026-03-01T00:00:00Z").unwrap();
+
+    let valid_item = create_feed_test_item(
+        &db,
+        &feed.id,
+        "Valid Published",
+        "https://malformed-dates.example.com/1",
+        Some(valid_pub),
+    )
+    .await;
+    let empty_pub_item = create_feed_test_item(
+        &db,
+        &feed.id,
+        "Empty Published",
+        "https://malformed-dates.example.com/2",
+        None,
+    )
+    .await;
+    let malformed_pub_item = create_feed_test_item(
+        &db,
+        &feed.id,
+        "Malformed Published",
+        "https://malformed-dates.example.com/3",
+        None,
+    )
+    .await;
+
+    // Seed raw empty, blank, and malformed published_at values directly in SQLite (simulating
+    // legacy/corrupt rows where `'not-a-date'` > `'2026-...'` in ASCII MAX).
+    sqlx::query("UPDATE entries SET created_at = ? WHERE id = ?")
+        .bind(older_created)
+        .bind(&valid_item.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET published_at = '', created_at = ? WHERE id = ?")
+        .bind(older_created)
+        .bind(&empty_pub_item.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET published_at = 'not-a-date', created_at = ? WHERE id = ?")
+        .bind(fallback_created)
+        .bind(&malformed_pub_item.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // Both `get` and `list` must decode cleanly (no UtcDateTime decode error) and pick
+    // `fallback_created` (2026-03-12) over `valid_pub` (2026-03-10) without being poisoned.
+    let by_get = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(by_get.entry_count, 3);
+    assert_eq!(by_get.latest_entry_at, Some(fallback_created));
+
+    let listed = db.feeds().list().await.unwrap();
+    let by_list = listed.iter().find(|f| f.id == feed.id).unwrap();
+    assert_eq!(by_list.entry_count, 3);
+    assert_eq!(by_list.latest_entry_at, Some(fallback_created));
 }

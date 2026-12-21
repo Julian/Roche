@@ -1,0 +1,214 @@
+import { describe, expect, it } from 'vitest';
+import type { Feed } from '../api/types';
+import {
+  DEFAULT_FEED_SORT,
+  FEED_SORT_OPTIONS,
+  formatFeedStatsLabel,
+  parseFeedSortKey,
+  sortFeeds,
+} from './feedSort';
+
+function makeFeed(id: string, title: string, overrides: Partial<Feed> = {}): Feed {
+  return {
+    id,
+    feed_type: 'rss',
+    url: `https://example.org/${id}.xml`,
+    site_url: 'https://example.org',
+    title,
+    description: null,
+    thumbnail_url: null,
+    language: null,
+    poll_interval: 60,
+    last_polled: null,
+    last_polled_by: null,
+    last_error: null,
+    last_error_by: null,
+    consecutive_failures: 0,
+    is_active: true,
+    include_shorts: false,
+    fetch_full_content: false,
+    show_in_inbox: true,
+    created_at: '2026-01-01T00:00:00Z',
+    unread_count: 0,
+    consumed_count: 0,
+    entry_count: 0,
+    latest_entry_at: null,
+    auto_download_episodes: false,
+    custom_playback_speed: null,
+    skip_intro_secs: 0,
+    skip_ending_secs: 0,
+    skip_silence: null,
+    new_episodes_action: 'inbox',
+    include_filter: '',
+    exclude_filter: '',
+    min_duration_secs: null,
+    ...overrides,
+  };
+}
+
+const labelFn = (f: Feed): string => (f.title ?? f.url).trim();
+
+describe('feedSort', () => {
+  it('defaults to consumed and parses valid/invalid URL sort keys', () => {
+    expect(DEFAULT_FEED_SORT).toBe('consumed');
+    expect(FEED_SORT_OPTIONS.map((o) => o.key)).toEqual([
+      'consumed',
+      'entries',
+      'updated',
+      'alphabetical',
+      'unread',
+    ]);
+    expect(parseFeedSortKey(null)).toBe('consumed');
+    expect(parseFeedSortKey(undefined)).toBe('consumed');
+    expect(parseFeedSortKey('')).toBe('consumed');
+    expect(parseFeedSortKey('bogus')).toBe('consumed');
+    expect(parseFeedSortKey('entries')).toBe('entries');
+    expect(parseFeedSortKey('updated')).toBe('updated');
+    expect(parseFeedSortKey('alphabetical')).toBe('alphabetical');
+    expect(parseFeedSortKey('unread')).toBe('unread');
+  });
+
+  it('sorts by consumed_count DESC with entry_count DESC and case-insensitive alphabetical tie-breakers', () => {
+    const input = [
+      makeFeed('zero', 'alpha zero', { consumed_count: 0, entry_count: 0 }),
+      makeFeed('tie-b', 'beta tie', { consumed_count: 3, entry_count: 10 }),
+      makeFeed('tie-a', 'Alpha Tie', { consumed_count: 3, entry_count: 10 }),
+      makeFeed('few', 'Aardvark Few', { consumed_count: 3, entry_count: 4 }),
+      makeFeed('top', 'Zebra Top', { consumed_count: 9, entry_count: 9 }),
+    ];
+    const snapshot = input.map((f) => f.id);
+
+    const sorted = sortFeeds(input, 'consumed', labelFn);
+    expect(sorted.map((f) => f.id)).toEqual(['top', 'tie-a', 'tie-b', 'few', 'zero']);
+    // Does not mutate input array
+    expect(input.map((f) => f.id)).toEqual(snapshot);
+  });
+
+  it('sorts by entry_count DESC with consumed_count DESC and alphabetical tie-breakers', () => {
+    const input = [
+      makeFeed('a', 'Alpha', { entry_count: 20, consumed_count: 1 }),
+      makeFeed('b', 'Beta', { entry_count: 20, consumed_count: 5 }),
+      makeFeed('c', 'Charlie', { entry_count: 50, consumed_count: 0 }),
+      makeFeed('d', 'delta', { entry_count: 20, consumed_count: 5 }),
+    ];
+
+    const sorted = sortFeeds(input, 'entries', labelFn);
+    expect(sorted.map((f) => f.id)).toEqual(['c', 'b', 'd', 'a']);
+  });
+
+  it('sorts by latest_entry_at DESC (null/invalid last), then last_polled DESC, then alphabetical', () => {
+    const input = [
+      makeFeed('none-b', 'Beta Never', { latest_entry_at: null, last_polled: null }),
+      makeFeed('none-a', 'Alpha Never', { latest_entry_at: null, last_polled: null }),
+      makeFeed('polled-only', 'Polled Only', {
+        latest_entry_at: null,
+        last_polled: '2026-05-01T12:00:00Z',
+      }),
+      makeFeed('malformed', 'Malformed Date', {
+        latest_entry_at: 'not-a-date',
+        last_polled: '2026-04-01T12:00:00Z',
+      }),
+      makeFeed('older-offset', 'Older Offset', {
+        // 2026-05-02T11:30:00Z
+        latest_entry_at: '2026-05-02T13:30:00+02:00',
+      }),
+      makeFeed('newer-utc', 'Newer UTC', {
+        latest_entry_at: '2026-05-02T12:00:00Z',
+      }),
+      makeFeed('same-ts-poll-old', 'Same TS Old Poll', {
+        latest_entry_at: '2026-05-02T12:00:00Z',
+        last_polled: '2026-05-02T12:05:00Z',
+      }),
+      makeFeed('same-ts-poll-new', 'Same TS New Poll', {
+        latest_entry_at: '2026-05-02T12:00:00Z',
+        last_polled: '2026-05-02T12:30:00Z',
+      }),
+    ];
+
+    const sorted = sortFeeds(input, 'updated', labelFn);
+    expect(sorted.map((f) => f.id)).toEqual([
+      'same-ts-poll-new',
+      'same-ts-poll-old',
+      'newer-utc',
+      'older-offset',
+      'polled-only',
+      'malformed',
+      'none-a',
+      'none-b',
+    ]);
+  });
+
+  it('sorts alphabetically case-insensitively and by unread_count DESC with consumed tie-breaker', () => {
+    const input = [
+      makeFeed('hn', 'Hacker News', { unread_count: 5, consumed_count: 1 }),
+      makeFeed('arx', 'arXiv cs.LG', { unread_count: 5, consumed_count: 8 }),
+      makeFeed('ars', 'Ars Technica', { unread_count: 10, consumed_count: 0 }),
+      makeFeed('dan', 'danluu.com', { unread_count: 0, consumed_count: 20 }),
+    ];
+
+    expect(sortFeeds(input, 'alphabetical', labelFn).map((f) => f.id)).toEqual([
+      'ars',
+      'arx',
+      'dan',
+      'hn',
+    ]);
+    expect(sortFeeds(input, 'unread', labelFn).map((f) => f.id)).toEqual([
+      'ars',
+      'arx',
+      'hn',
+      'dan',
+    ]);
+  });
+
+  it('always keeps active feeds above paused feeds and applies sort within each group', () => {
+    const input = [
+      makeFeed('paused-high', 'Paused High', {
+        is_active: false,
+        consumed_count: 100,
+        entry_count: 200,
+      }),
+      makeFeed('active-low', 'Active Low', {
+        is_active: true,
+        consumed_count: 1,
+        entry_count: 5,
+      }),
+      makeFeed('paused-low', 'Paused Low', {
+        is_active: false,
+        consumed_count: 2,
+        entry_count: 10,
+      }),
+      makeFeed('active-high', 'Active High', {
+        is_active: true,
+        consumed_count: 15,
+        entry_count: 30,
+      }),
+      makeFeed('active-err', 'Active Error', {
+        is_active: true,
+        last_error: 'HTTP 500',
+        consumed_count: 5,
+        entry_count: 12,
+      }),
+    ];
+
+    expect(sortFeeds(input, 'consumed', labelFn).map((f) => f.id)).toEqual([
+      'active-high',
+      'active-err',
+      'active-low',
+      'paused-high',
+      'paused-low',
+    ]);
+  });
+
+  it('formats concise stats labels cleanly and omits zero values', () => {
+    expect(formatFeedStatsLabel({ consumed_count: 0, entry_count: 0 })).toBeNull();
+    expect(formatFeedStatsLabel({ consumed_count: 0, entry_count: 1 })).toBe('1 entry');
+    expect(formatFeedStatsLabel({ consumed_count: 0, entry_count: 42 })).toBe('42 entries');
+    expect(formatFeedStatsLabel({ consumed_count: 7, entry_count: 0 })).toBe('7 consumed');
+    expect(formatFeedStatsLabel({ consumed_count: 1, entry_count: 1 })).toBe(
+      '1 consumed · 1 entry',
+    );
+    expect(formatFeedStatsLabel({ consumed_count: 1250, entry_count: 3400 })).toBe(
+      '1,250 consumed · 3,400 entries',
+    );
+  });
+});

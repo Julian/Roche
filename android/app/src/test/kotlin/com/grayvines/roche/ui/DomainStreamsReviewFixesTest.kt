@@ -396,9 +396,11 @@ class DomainStreamsReviewFixesTest {
                 )
             )
 
-            val counts = dao.getFeedUnreadCounts().associate { it.id to it.unreadCount }
-            assertEquals(1, counts["feed-a"])
-            assertEquals(null, counts["feed-b"])
+            val statsByFeed = dao.getFeedStats().associateBy { it.id }
+            assertEquals(1, statsByFeed["feed-a"]?.unreadCount)
+            assertEquals(1, statsByFeed["feed-a"]?.entryCount)
+            assertEquals(0, statsByFeed["feed-a"]?.consumedCount)
+            assertEquals(null, statsByFeed["feed-b"])
             assertEquals(listOf("ec-only-1"), dao.getUnarchivedItemIdsForFeed("feed-a"))
             assertTrue(dao.getUnarchivedItemIdsForFeed("feed-b").isEmpty())
         }

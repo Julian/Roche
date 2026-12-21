@@ -206,6 +206,9 @@ data class FeedItem(
     val fetchFullContent: Boolean = false,
     val showInInbox: Boolean = true,
     val thumbnailUrl: String? = null,
+    val consumedCount: Int = 0,
+    val entryCount: Int = 0,
+    val latestEntryAt: String? = null,
 ) {
     val isPaused: Boolean = !isActive
     val isArchived: Boolean = !isActive
