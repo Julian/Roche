@@ -167,6 +167,9 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
             podcast_settings: crate::domain::PodcastFeedSettings::default(),
             created_at: now,
             unread_count: 0,
+            consumed_count: 0,
+            entry_count: 0,
+            latest_entry_at: None,
         };
         let s_polls = should_peer_poll_feed("server", &peers, &feed, now);
         let a_polls = should_peer_poll_feed("android-1", &peers, &feed, now);
@@ -208,6 +211,9 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
             podcast_settings: crate::domain::PodcastFeedSettings::default(),
             created_at: now,
             unread_count: 0,
+            consumed_count: 0,
+            entry_count: 0,
+            latest_entry_at: None,
         };
         if should_peer_poll_feed("server", &peers, &feed, now) {
             fast_wins += 1;
@@ -241,6 +247,9 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
         podcast_settings: crate::domain::PodcastFeedSettings::default(),
         created_at: now,
         unread_count: 0,
+        consumed_count: 0,
+        entry_count: 0,
+        latest_entry_at: None,
     };
     assert!(!should_peer_poll_feed("server", &peers, &blocked_feed, now));
     assert!(should_peer_poll_feed("android-1", &peers, &blocked_feed, now));
@@ -3000,6 +3009,9 @@ fn test_exponential_backoff_cap_and_cross_peer_rescue_prevents_ping_pong() {
         podcast_settings: crate::domain::PodcastFeedSettings::default(),
         created_at: last_polled,
         unread_count: 0,
+        consumed_count: 0,
+        entry_count: 0,
+        latest_entry_at: None,
     };
     assert!(!should_peer_poll_feed("server", &peers, &fail1, now));
     assert!(should_peer_poll_feed("android-1", &peers, &fail1, now));

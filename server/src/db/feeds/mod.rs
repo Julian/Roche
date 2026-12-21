@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 use roche_core::UtcDateTime;
 use roche_core::{
@@ -61,10 +62,16 @@ pub struct Feed {
     pub podcast_settings: PodcastFeedSettings,
     pub created_at: UtcDateTime,
     pub unread_count: i64,
+    #[serde(default)]
+    pub consumed_count: i64,
+    #[serde(default)]
+    pub entry_count: i64,
+    #[serde(default)]
+    pub latest_entry_at: Option<UtcDateTime>,
 }
 
 macro_rules! feed_select_sql {
-    ($unread_expr:literal, $tail:literal) => {
+    ($stats_cols:literal, $tail:literal) => {
         concat!(
             "SELECT fs.collection_id AS id,
        fs.source_type AS feed_type,
@@ -95,8 +102,8 @@ macro_rules! feed_select_sql {
        fs.min_duration_secs,
        e.created_at,
        ",
-            $unread_expr,
-            " AS unread_count
+            $stats_cols,
+            "
 FROM feed_sources fs
 JOIN entries e ON e.id = fs.collection_id
 ",
@@ -105,42 +112,88 @@ JOIN entries e ON e.id = fs.collection_id
     };
 }
 
-const FEED_SELECT_BY_ID_SQL: &str = feed_select_sql!(
-    "(SELECT COUNT(*)
-        FROM collection_entries ce
-        JOIN entry_state es ON es.entry_id = ce.entry_id
-        JOIN entries ie ON ie.id = ce.entry_id
-        WHERE ce.collection_id = fs.collection_id
-          AND ie.merged_into_id IS NULL
-          AND es.inbox_state = 'unread'
-          AND NOT EXISTS (
-              SELECT 1 FROM consumption_log cl_f
-              WHERE cl_f.entry_id = ie.id AND cl_f.status = 'consumed'
-          ))",
-    "WHERE fs.collection_id = ?"
+const FEED_SELECT_STATS_PREFIX: &str = feed_select_sql!(
+    "COALESCE(stats.unread_count, 0) AS unread_count,
+       COALESCE(stats.consumed_count, 0) AS consumed_count,
+       COALESCE(stats.entry_count, 0) AS entry_count,
+       stats.latest_entry_at",
+    ""
 );
 
-const FEED_SELECT_ALL_SQL: &str = feed_select_sql!(
-    "COALESCE(uc.unread_count, 0)",
-    "LEFT JOIN (
-    SELECT ce.collection_id, COUNT(*) AS unread_count
-    FROM entry_state es
-    JOIN entries ie ON ie.id = es.entry_id
-    JOIN collection_entries ce ON ce.entry_id = es.entry_id
-    JOIN feed_sources fs_u ON fs_u.collection_id = ce.collection_id
-    WHERE es.inbox_state = 'unread'
-      AND ie.merged_into_id IS NULL
-      AND NOT EXISTS (
-          SELECT 1 FROM consumption_log cl_f
-          WHERE cl_f.entry_id = ie.id AND cl_f.status = 'consumed'
-      )
+fn build_feed_select_with_stats_sql(
+    stats_from: &str,
+    stats_extra_where: &str,
+    outer_tail: &str,
+) -> String {
+    let live_item_sql = entries_core::IS_LIVE_ITEM_SQL;
+    format!(
+        "{FEED_SELECT_STATS_PREFIX}LEFT JOIN (
+    SELECT ce.collection_id,
+           SUM(CASE
+               WHEN es.inbox_state = 'unread'
+                AND NOT EXISTS (
+                    SELECT 1 FROM consumption_log cl_f
+                    WHERE cl_f.entry_id = i.id AND cl_f.status = 'consumed'
+                )
+               THEN 1 ELSE 0
+           END) AS unread_count,
+           SUM(CASE
+               WHEN EXISTS (
+                   SELECT 1 FROM consumption_log cl_f
+                   WHERE cl_f.entry_id = i.id AND cl_f.status = 'consumed'
+               )
+               THEN 1 ELSE 0
+           END) AS consumed_count,
+           COUNT(*) AS entry_count,
+           MAX(COALESCE(
+               strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.published_at), '')),
+               strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.created_at), ''))
+           )) AS latest_entry_at
+    {stats_from}
+    JOIN entries i ON i.id = ce.entry_id
+    LEFT JOIN entry_state es ON es.entry_id = i.id
+    LEFT JOIN entry_content ec ON ec.entry_id = i.id
+    WHERE i.merged_into_id IS NULL
+      AND {live_item_sql}{stats_extra_where}
     GROUP BY ce.collection_id
-) uc ON uc.collection_id = fs.collection_id
-ORDER BY e.created_at DESC"
-);
+) stats ON stats.collection_id = fs.collection_id
+{outer_tail}"
+    )
+}
 
-pub(super) const FEED_SELECT_ACTIVE_POLL_SQL: &str =
-    feed_select_sql!("0", "WHERE fs.is_active = 1");
+static FEED_SELECT_BY_ID_SQL: LazyLock<String> = LazyLock::new(|| {
+    build_feed_select_with_stats_sql(
+        "FROM collection_entries ce",
+        "\n      AND ce.collection_id = ?",
+        "WHERE fs.collection_id = ?",
+    )
+});
+
+static FEED_SELECT_ALL_SQL: LazyLock<String> = LazyLock::new(|| {
+    build_feed_select_with_stats_sql(
+        "FROM feed_sources fs_s
+    JOIN collection_entries ce ON ce.collection_id = fs_s.collection_id",
+        "",
+        concat!(
+            "ORDER BY COALESCE(stats.consumed_count, 0) DESC,\n",
+            "         COALESCE(stats.entry_count, 0) DESC,\n",
+            "         ",
+            crate::db::sql_order_by_title!(
+                "COALESCE(NULLIF(TRIM(fs.feed_title), ''), NULLIF(TRIM(e.title), ''), fs.feed_url)",
+                "ASC"
+            ),
+            ",\n         fs.collection_id ASC",
+        ),
+    )
+});
+
+pub(super) const FEED_SELECT_ACTIVE_POLL_SQL: &str = feed_select_sql!(
+    "0 AS unread_count,
+       0 AS consumed_count,
+       0 AS entry_count,
+       NULL AS latest_entry_at",
+    "WHERE fs.is_active = 1"
+);
 
 #[derive(sqlx::FromRow)]
 #[allow(clippy::struct_excessive_bools)]
@@ -174,6 +227,9 @@ struct RawFeedRow {
     min_duration_secs: Option<i64>,
     created_at: UtcDateTime,
     unread_count: i64,
+    consumed_count: i64,
+    entry_count: i64,
+    latest_entry_at: Option<UtcDateTime>,
 }
 
 impl TryFrom<RawFeedRow> for Feed {
@@ -218,6 +274,9 @@ impl TryFrom<RawFeedRow> for Feed {
             },
             created_at: raw.created_at,
             unread_count: raw.unread_count,
+            consumed_count: raw.consumed_count,
+            entry_count: raw.entry_count,
+            latest_entry_at: raw.latest_entry_at,
         })
     }
 }
@@ -776,6 +835,9 @@ impl<'a> FeedRepo<'a> {
             podcast_settings: resolved_podcast_settings,
             created_at: now,
             unread_count: 0,
+            consumed_count: 0,
+            entry_count: 0,
+            latest_entry_at: None,
         })
     }
 
@@ -958,7 +1020,8 @@ impl<'a> FeedRepo<'a> {
         .await?
         {
             SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &existing_id).await?;
-            let raw = sqlx::query_as::<_, RawFeedRow>(FEED_SELECT_BY_ID_SQL)
+            let raw = sqlx::query_as::<_, RawFeedRow>(&FEED_SELECT_BY_ID_SQL)
+                .bind(&existing_id)
                 .bind(&existing_id)
                 .fetch_optional(tx.conn())
                 .await?;
@@ -1033,11 +1096,15 @@ impl<'a> FeedRepo<'a> {
             podcast_settings: PodcastFeedSettings::default(),
             created_at: now,
             unread_count: 0,
+            consumed_count: 0,
+            entry_count: 0,
+            latest_entry_at: None,
         }))
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<Feed>> {
-        let raw = sqlx::query_as::<_, RawFeedRow>(FEED_SELECT_BY_ID_SQL)
+        let raw = sqlx::query_as::<_, RawFeedRow>(&FEED_SELECT_BY_ID_SQL)
+            .bind(id)
             .bind(id)
             .fetch_optional(self.pool)
             .await?;
@@ -1056,7 +1123,7 @@ impl<'a> FeedRepo<'a> {
     }
 
     pub(crate) async fn list_in_tx(conn: &mut SqliteConnection) -> Result<Vec<Feed>> {
-        let rows = sqlx::query_as::<_, RawFeedRow>(FEED_SELECT_ALL_SQL).fetch_all(conn).await?;
+        let rows = sqlx::query_as::<_, RawFeedRow>(&FEED_SELECT_ALL_SQL).fetch_all(conn).await?;
         Ok(rows.into_iter().map(Feed::try_from).collect::<std::result::Result<Vec<_>, _>>()?)
     }
 

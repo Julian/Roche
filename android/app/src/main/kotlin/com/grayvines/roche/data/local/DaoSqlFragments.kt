@@ -549,33 +549,23 @@ internal const val STARRED_LIVE_ENTRY_IDS_SQL =
         "AND $IS_LIVE_ITEM_WHERE " +
         INBOX_ORDER_BY_DESC
 
-internal const val FEED_UNREAD_COUNTS_SQL =
-    "WITH candidate_unread_ids(id) AS (" +
-        "SELECT entryId FROM entry_state WHERE inboxState = 'unread' " +
-        "UNION " +
-        "SELECT entryId FROM entry_state WHERE inboxState = 'none' AND readAt IS NULL " +
-        "UNION " +
-        "SELECT ec0.entryId FROM entry_content ec0 " +
-        "LEFT JOIN entry_state es0 ON es0.entryId = ec0.entryId " +
-        "WHERE es0.entryId IS NULL " +
-        "UNION " +
-        "SELECT ce_w.entryId FROM collection_entries ce_w " +
-        "LEFT JOIN collection_specs cs_w ON cs_w.collectionId = ce_w.collectionId " +
-        "WHERE ce_w.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
-        "OR LOWER(COALESCE(cs_w.role, '')) = 'want'" +
-        ") " +
-        "SELECT ce.collectionId AS id, COUNT(DISTINCT e.id) AS unreadCount " +
-        "FROM candidate_unread_ids c " +
-        "CROSS JOIN entries e ON e.id = c.id " +
+internal const val FEED_STATS_SQL =
+    "SELECT ce.collectionId AS id, " +
+        "COALESCE(SUM(CASE WHEN NOT $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR " +
+        "THEN 1 ELSE 0 END), 0) AS unreadCount, " +
+        "COALESCE(SUM(CASE WHEN $IS_FINISHED_EXPR THEN 1 ELSE 0 END), 0) AS consumedCount, " +
+        "COUNT(*) AS entryCount, " +
+        "MAX(COALESCE(" +
+        "strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(e.publishedAt), '')), " +
+        "strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(e.createdAt), '')))) AS latestEntryAt " +
+        "FROM feed_sources fs " +
+        "INNER JOIN entries fe ON fe.id = fs.collectionId " +
+        "INNER JOIN collection_entries ce ON ce.collectionId = fs.collectionId " +
+        "INNER JOIN entries e ON e.id = ce.entryId " +
         "LEFT JOIN entry_state es ON es.entryId = e.id " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
-        "INNER JOIN collection_entries ce ON ce.entryId = e.id " +
-        "INNER JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
-        "INNER JOIN entries fe ON fe.id = fs.collectionId " +
         "WHERE fe.mergedIntoId IS NULL " +
         "AND $IS_LIVE_ITEM_WHERE " +
-        "AND NOT $IS_ARCHIVED_ES_EXPR " +
-        "AND NOT $IS_FINISHED_EXPR " +
         "AND ce.collectionId = $FEED_ID_SUBQUERY " +
         "GROUP BY ce.collectionId"
 

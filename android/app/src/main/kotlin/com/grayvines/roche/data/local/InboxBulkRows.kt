@@ -42,3 +42,11 @@ data class IdUnreadCountRow(
     val id: String,
     val unreadCount: Int,
 )
+
+data class FeedStatsRow(
+    val id: String,
+    val unreadCount: Int,
+    val consumedCount: Int,
+    val entryCount: Int,
+    val latestEntryAt: String?,
+)

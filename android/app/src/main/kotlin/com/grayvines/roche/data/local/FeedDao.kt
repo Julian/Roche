@@ -65,7 +65,7 @@ interface FeedDao {
     )
     suspend fun feedExists(id: String): Boolean
 
-    @Query(FEED_UNREAD_COUNTS_SQL) suspend fun getFeedUnreadCounts(): List<IdUnreadCountRow>
+    @Query(FEED_STATS_SQL) suspend fun getFeedStats(): List<FeedStatsRow>
 
     @Query(TAG_UNREAD_COUNTS_SQL) suspend fun getTagUnreadCounts(): List<IdUnreadCountRow>
 

@@ -50,7 +50,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
@@ -145,7 +144,7 @@ fun FeedsAndTagsTabContent(
     scrollState: ScrollState = rememberScrollState(),
 ) {
     var showFilterDrawer by rememberSaveable { mutableStateOf(false) }
-    var sortOrder by rememberSaveable { mutableStateOf(FeedSortOrder.ALPHABETICAL) }
+    var sortOrder by rememberSaveable { mutableStateOf(FeedSortOrder.MOST_CONSUMED) }
     var statusFilter by rememberSaveable { mutableStateOf(FeedStatusFilter.ALL) }
     var typeFilter by rememberSaveable { mutableStateOf(FeedTypeFilter.ALL) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -437,11 +436,11 @@ private fun FeedsSortMenuButton(
 ) {
     val colors = LocalRocheColors.current
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val active = expanded || sortOrder != FeedSortOrder.ALPHABETICAL
+    val active = expanded || sortOrder != FeedSortOrder.MOST_CONSUMED
 
     Box {
         FeedsBarToolButton(
-            contentDescription = "Sort Feeds",
+            contentDescription = "Sort Feeds (${sortOrder.label})",
             active = active,
             onClick = { expanded = true },
             modifier = Modifier.testTag("feeds_sort_btn"),
@@ -455,26 +454,18 @@ private fun FeedsSortMenuButton(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
-            RocheSelectMenuItem(
-                label = "A–Z",
-                selected = sortOrder == FeedSortOrder.ALPHABETICAL,
-                fontSize = 13.sp,
-                onClick = {
-                    expanded = false
-                    onSelectSortOrder(FeedSortOrder.ALPHABETICAL)
-                },
-                modifier = Modifier.testTag("feeds_sort_alpha"),
-            )
-            RocheSelectMenuItem(
-                label = "New first",
-                selected = sortOrder == FeedSortOrder.UNREAD_FIRST,
-                fontSize = 13.sp,
-                onClick = {
-                    expanded = false
-                    onSelectSortOrder(FeedSortOrder.UNREAD_FIRST)
-                },
-                modifier = Modifier.testTag("feeds_sort_unread"),
-            )
+            FeedSortOrder.entries.forEach { option ->
+                RocheSelectMenuItem(
+                    label = option.label,
+                    selected = sortOrder == option,
+                    fontSize = 13.sp,
+                    onClick = {
+                        expanded = false
+                        onSelectSortOrder(option)
+                    },
+                    modifier = Modifier.testTag(option.menuTag),
+                )
+            }
         }
     }
 }
@@ -676,109 +667,6 @@ internal fun resolveFeedTypeFilters(feeds: List<FeedItem>): List<FeedTypeFilter>
     if (FeedType.PODCAST in types) add(FeedTypeFilter.PODCAST)
     if (FeedType.YOUTUBE in types) add(FeedTypeFilter.YOUTUBE)
     if (FeedType.ARXIV in types) add(FeedTypeFilter.ARXIV)
-}
-
-internal fun filterAndSortFeeds(
-    activeFeeds: List<FeedItem>,
-    archivedFeeds: List<FeedItem>,
-    filter: FeedListFilter,
-    sortOrder: FeedSortOrder,
-    showArchived: Boolean,
-): List<FeedItem> {
-    val status =
-        when (filter) {
-            FeedListFilter.UNREAD -> FeedStatusFilter.UNREAD
-            FeedListFilter.ERRORS -> FeedStatusFilter.ERRORS
-            else -> FeedStatusFilter.ALL
-        }
-    val type =
-        when (filter) {
-            FeedListFilter.RSS -> FeedTypeFilter.RSS
-            FeedListFilter.PODCAST -> FeedTypeFilter.PODCAST
-            FeedListFilter.YOUTUBE -> FeedTypeFilter.YOUTUBE
-            FeedListFilter.ARXIV -> FeedTypeFilter.ARXIV
-            else -> FeedTypeFilter.ALL
-        }
-    return filterAndSortFeeds(
-        activeFeeds = activeFeeds,
-        archivedFeeds = archivedFeeds,
-        statusFilter = status,
-        typeFilter = type,
-        searchQuery = "",
-        sortOrder = sortOrder,
-        showArchived = showArchived,
-    )
-}
-
-internal fun filterAndSortFeeds(
-    activeFeeds: List<FeedItem>,
-    archivedFeeds: List<FeedItem>,
-    statusFilter: FeedStatusFilter,
-    typeFilter: FeedTypeFilter,
-    searchQuery: String = "",
-    sortOrder: FeedSortOrder = FeedSortOrder.ALPHABETICAL,
-    showArchived: Boolean = false,
-): List<FeedItem> {
-    val normalizedQuery = searchQuery.trim()
-    val filteredActive =
-        sortFeeds(
-            activeFeeds.filter {
-                it.matchesComposableFilters(statusFilter, typeFilter, normalizedQuery)
-            },
-            sortOrder,
-        )
-    if (!showArchived) return filteredActive
-    val filteredArchived =
-        sortFeeds(
-            archivedFeeds.filter {
-                it.matchesComposableFilters(statusFilter, typeFilter, normalizedQuery)
-            },
-            sortOrder,
-        )
-    return filteredActive + filteredArchived
-}
-
-private fun FeedItem.matchesComposableFilters(
-    statusFilter: FeedStatusFilter,
-    typeFilter: FeedTypeFilter,
-    normalizedQuery: String,
-): Boolean =
-    matchesFeedStatus(statusFilter) &&
-        matchesFeedType(typeFilter) &&
-        matchesFeedSearch(normalizedQuery)
-
-private fun FeedItem.matchesFeedStatus(statusFilter: FeedStatusFilter): Boolean =
-    when (statusFilter) {
-        FeedStatusFilter.ALL -> true
-        FeedStatusFilter.UNREAD -> unreadCount > 0
-        FeedStatusFilter.ERRORS -> isActive && hasPollError
-    }
-
-private fun FeedItem.matchesFeedType(typeFilter: FeedTypeFilter): Boolean =
-    when (typeFilter) {
-        FeedTypeFilter.ALL -> true
-        FeedTypeFilter.RSS -> feedType == FeedType.RSS
-        FeedTypeFilter.PODCAST -> feedType == FeedType.PODCAST
-        FeedTypeFilter.YOUTUBE -> feedType == FeedType.YOUTUBE
-        FeedTypeFilter.ARXIV -> feedType == FeedType.ARXIV
-    }
-
-private fun FeedItem.matchesFeedSearch(normalizedQuery: String): Boolean {
-    if (normalizedQuery.isEmpty()) return true
-    return title.contains(normalizedQuery, ignoreCase = true) ||
-        url.contains(normalizedQuery, ignoreCase = true) ||
-        siteUrl?.contains(normalizedQuery, ignoreCase = true) == true ||
-        displayDomain.contains(normalizedQuery, ignoreCase = true)
-}
-
-private fun sortFeeds(feeds: List<FeedItem>, sortOrder: FeedSortOrder): List<FeedItem> {
-    val alphaComparator =
-        compareBy<FeedItem, String>(SORT_TITLE_COMPARATOR) { it.title }.thenBy { it.title }
-    return when (sortOrder) {
-        FeedSortOrder.ALPHABETICAL -> feeds.sortedWith(alphaComparator)
-        FeedSortOrder.UNREAD_FIRST ->
-            feeds.sortedWith(compareByDescending<FeedItem> { it.unreadCount }.then(alphaComparator))
-    }
 }
 
 @Composable
@@ -1002,12 +890,7 @@ private fun ArchivedFeedRow(
     onUnarchive: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val subtitle =
-        if (feed.unreadCount > 0) {
-            "${feed.displayDomain} · ${feed.unreadCount} new"
-        } else {
-            feed.displayDomain
-        }
+    val subtitle = formatFeedRowSubtitle(feed = feed, includeUnread = true)
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -1075,7 +958,7 @@ private fun SubscribedFeedRow(
         FeedRowIdentityBlock(
             feed = feed,
             titleColor = colors.textPrimary,
-            subtitle = feed.displayDomain,
+            subtitle = formatFeedRowSubtitle(feed = feed, includeUnread = false),
             errorText = feed.lastError?.takeIf { feed.hasPollError },
             isArchived = false,
             modifier = Modifier.weight(1f).padding(end = 8.dp),

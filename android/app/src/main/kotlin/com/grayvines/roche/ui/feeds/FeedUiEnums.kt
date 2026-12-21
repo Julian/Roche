@@ -1,8 +1,11 @@
 package com.grayvines.roche.ui.feeds
 
-enum class FeedSortOrder(val label: String) {
-    ALPHABETICAL("Sort: A–Z"),
-    UNREAD_FIRST("Sort: New First"),
+enum class FeedSortOrder(val label: String, val menuTag: String) {
+    MOST_CONSUMED("Most consumed", "feeds_sort_consumed"),
+    MOST_ENTRIES("Most entries", "feeds_sort_entries"),
+    RECENTLY_UPDATED("Recently updated", "feeds_sort_updated"),
+    ALPHABETICAL("A–Z", "feeds_sort_alpha"),
+    UNREAD_FIRST("New first", "feeds_sort_unread"),
 }
 
 enum class FeedStatusFilter(val label: String) {

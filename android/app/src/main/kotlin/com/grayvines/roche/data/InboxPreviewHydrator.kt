@@ -63,19 +63,27 @@ internal data class FeedsDomainData(
 )
 
 /**
- * Loads all subscribed feeds and tags with exact unread counts via indexed SQL `GROUP BY` queries
- * (~100 rows total), completely decoupled from entries, boards, catalog overview, and EP scores.
+ * Loads all subscribed feeds and tags with exact feed stats and unread counts via indexed SQL
+ * `GROUP BY` queries (~100 rows total), completely decoupled from entries, boards, catalog
+ * overview, and EP scores.
  */
 internal suspend fun loadFeedsAndTagsDomainData(dao: RocheDao): FeedsDomainData {
     val feeds = dao.getAllFeeds()
     val tags = dao.getAllTags()
-    val feedUnreadById =
-        dao.getFeedUnreadCounts().associateTo(HashMap(feeds.size)) { it.id to it.unreadCount }
+    val feedStatsById = dao.getFeedStats().associateByTo(HashMap(feeds.size)) { it.id }
     val tagUnreadById =
         dao.getTagUnreadCounts().associateTo(HashMap(tags.size)) { it.id to it.unreadCount }
     val domainFeeds =
         feeds
-            .map { feed -> feed.toDomainFeedItem(unreadCount = feedUnreadById[feed.id] ?: 0) }
+            .map { feed ->
+                val stats = feedStatsById[feed.id]
+                feed.toDomainFeedItem(
+                    unreadCount = stats?.unreadCount ?: 0,
+                    consumedCount = stats?.consumedCount ?: 0,
+                    entryCount = stats?.entryCount ?: 0,
+                    latestEntryAt = stats?.latestEntryAt,
+                )
+            }
             .sortedWith(
                 compareBy<FeedItem, String>(SORT_TITLE_COMPARATOR) { it.title }.thenBy { it.title }
             )
@@ -90,7 +98,12 @@ internal suspend fun loadFeedsAndTagsDomainData(dao: RocheDao): FeedsDomainData 
     return FeedsDomainData(feeds = domainFeeds, tags = domainTags)
 }
 
-internal fun FeedRow.toDomainFeedItem(unreadCount: Int): FeedItem =
+internal fun FeedRow.toDomainFeedItem(
+    unreadCount: Int,
+    consumedCount: Int = 0,
+    entryCount: Int = 0,
+    latestEntryAt: String? = null,
+): FeedItem =
     FeedItem(
         id = id,
         title = title,
@@ -117,6 +130,9 @@ internal fun FeedRow.toDomainFeedItem(unreadCount: Int): FeedItem =
         fetchFullContent = fetchFullContent,
         showInInbox = showInInbox,
         thumbnailUrl = thumbnailUrl,
+        consumedCount = consumedCount,
+        entryCount = entryCount,
+        latestEntryAt = latestEntryAt,
     )
 
 /**

@@ -24,7 +24,14 @@
     formatRelativeAge,
     normalizeUrlInput,
   } from '../lib/utils/format';
-  import { compareTitlesIgnoringArticles } from '../lib/utils/sort';
+  import {
+    DEFAULT_FEED_SORT,
+    FEED_SORT_OPTIONS,
+    formatFeedStatsLabel,
+    parseFeedSortKey,
+    sortFeeds,
+    type FeedSortKey,
+  } from '../lib/utils/feedSort';
   import { isYouTubeChannelInput } from '../lib/utils/video';
   import {
     computeBackfillUnreadDelta,
@@ -55,9 +62,10 @@
   let loading = $derived(feedsFetch.loading);
   let errorMsg = $derived(feedsFetch.error);
 
-  // Filters synced with URL
+  // Filters and sort synced with URL
   let statusFilter = $state<'all' | 'active' | 'errors' | 'paused'>('all');
   let kindFilter = $state<'all' | FeedType>('all');
+  let sortOrder = $state<FeedSortKey>(DEFAULT_FEED_SORT);
   let searchQuery = $state('');
 
   // Subscribe form
@@ -115,30 +123,23 @@
 
   let filteredFeeds = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
-    return [...feeds]
-      .sort((a, b) => {
-        const rank = (f: Feed) => (f.is_active && f.last_error ? 0 : f.is_active ? 1 : 2);
-        return (
-          rank(a) - rank(b) ||
-          compareTitlesIgnoringArticles(displayFeedLabel(a), displayFeedLabel(b))
-        );
-      })
-      .filter((f) => {
-        if (statusFilter === 'active' && !f.is_active) return false;
-        if (statusFilter === 'paused' && f.is_active) return false;
-        if (statusFilter === 'errors' && (!f.is_active || !f.last_error)) return false;
-        if (kindFilter !== 'all' && f.feed_type !== kindFilter) return false;
-        if (q && !`${displayFeedLabel(f)} ${f.title ?? ''} ${f.url}`.toLowerCase().includes(q)) {
-          return false;
-        }
-        return true;
-      });
+    return sortFeeds(feeds, sortOrder, displayFeedLabel).filter((f) => {
+      if (statusFilter === 'active' && !f.is_active) return false;
+      if (statusFilter === 'paused' && f.is_active) return false;
+      if (statusFilter === 'errors' && (!f.is_active || !f.last_error)) return false;
+      if (kindFilter !== 'all' && f.feed_type !== kindFilter) return false;
+      if (q && !`${displayFeedLabel(f)} ${f.title ?? ''} ${f.url}`.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
   });
 
   function syncUrl(): void {
     const sp = new URLSearchParams();
     if (statusFilter !== 'all') sp.set('status', statusFilter);
     if (kindFilter !== 'all') sp.set('kind', kindFilter);
+    if (sortOrder !== DEFAULT_FEED_SORT) sp.set('sort', sortOrder);
     if (searchQuery.trim()) sp.set('q', searchQuery.trim());
     router.replaceSearch(sp);
   }
@@ -199,6 +200,7 @@
     const kd = q.get('kind');
     kindFilter =
       kd === 'rss' || kd === 'podcast' || kd === 'youtube' || kd === 'arxiv' ? kd : 'all';
+    sortOrder = parseFeedSortKey(q.get('sort'));
     const nextQ = q.get('q') ?? '';
     if (untrack(() => searchQuery).trim() !== nextQ) {
       searchQuery = nextQ;
@@ -506,6 +508,17 @@
       </div>
 
       <div class="feeds-toolbar-right">
+        <label for="roche-feeds-sort" class="sr-only">Sort feeds</label>
+        <select
+          id="roche-feeds-sort"
+          bind:value={sortOrder}
+          onchange={syncUrl}
+        >
+          {#each FEED_SORT_OPTIONS as opt (opt.key)}
+            <option value={opt.key}>{opt.label}</option>
+          {/each}
+        </select>
+
         <label for="roche-feeds-kind" class="sr-only">Filter by feed type</label>
         <select
           id="roche-feeds-kind"
@@ -563,6 +576,8 @@
           {@const backfilling = ytBackfill.isBusy(feed.id)}
           {@const backfillCursor = ytBackfill.cursorFor(feed.id)}
           {@const title = displayFeedLabel(feed)}
+          {@const statsLabel = formatFeedStatsLabel(feed)}
+          {@const latestAge = feed.latest_entry_at ? formatRelativeAge(feed.latest_entry_at) : ''}
           <li class="feed-card" class:is-paused={!feed.is_active}>
             <div class="feed-card-top">
               <FeedFavicon
@@ -600,6 +615,12 @@
                 </div>
                 <div class="feed-meta">
                   <span>{extractDisplayHost(feed.url) ?? feed.url}</span>
+                  {#if statsLabel}
+                    <span>· {statsLabel}</span>
+                  {/if}
+                  {#if latestAge}
+                    <span>· Latest {latestAge}</span>
+                  {/if}
                   {#if feed.last_polled}
                     <span>· Polled {formatRelativeAge(feed.last_polled)}</span>
                   {/if}
