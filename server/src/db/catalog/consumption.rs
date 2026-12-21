@@ -762,13 +762,7 @@ impl CatalogRepo<'_> {
                 .push_bind(format!("{:04}-01-01T00:00:00.000Z", y + 1));
         }
         if let Some(st) = status {
-            // When driving from `entries` with a year range, prevent SQLite (without ANALYZE)
-            // from choosing `idx_consumption_log_status_ts_iso` in the inner loop.
-            if drive_from_entries && year.is_some() {
-                qb.push(" AND +cl.status = ").push_bind(st);
-            } else {
-                qb.push(" AND cl.status = ").push_bind(st);
-            }
+            append_diary_status_filter_sql(&mut qb, st, drive_from_entries);
         }
         qb.push(" ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts) DESC, cl.id DESC LIMIT ")
             .push_bind(cap)
@@ -822,7 +816,8 @@ impl CatalogRepo<'_> {
                         ) AS rn
                  FROM consumption_log cl
                  JOIN entries e ON e.id = cl.entry_id
-                 WHERE cl.status = 'started'
+                 WHERE cl.status != 'consumed'
+                   AND cl.status = 'started'
                    AND e.merged_into_id IS NULL
                    AND e.kind NOT IN ('artist', 'podcast', 'publication', 'channel')
              )
@@ -1015,14 +1010,7 @@ impl CatalogRepo<'_> {
         };
         append_diary_kind_filter_sql(&mut qb, kind_filter);
         if let Some(st) = status {
-            // Almost all rows are `consumed`; sequential table scan avoids 200k random index-to-
-            // table bounces through `idx_consumption_log_status_ts_iso`, while sparse `started`/
-            // `abandoned` filters still use the index.
-            if !drive_from_entries && st == ConsumptionStatus::Consumed {
-                qb.push(" AND +cl.status = ").push_bind(st);
-            } else {
-                qb.push(" AND cl.status = ").push_bind(st);
-            }
+            append_diary_status_filter_sql(&mut qb, st, drive_from_entries);
         }
         qb.push(" GROUP BY yr ORDER BY yr DESC");
         let rows: Vec<(i32, i64)> = qb.build_query_as().fetch_all(self.pool).await?;
@@ -1052,11 +1040,7 @@ impl CatalogRepo<'_> {
                 .push_bind(format!("{:04}-01-01T00:00:00.000Z", y + 1));
         }
         if let Some(st) = status {
-            if year.is_some() {
-                qb.push(" AND +cl.status = ").push_bind(st);
-            } else {
-                qb.push(" AND cl.status = ").push_bind(st);
-            }
+            append_diary_status_filter_sql(&mut qb, st, true);
         }
         qb.push(" GROUP BY e.kind ORDER BY cnt DESC, e.kind ASC");
         let rows: Vec<(EntryKind, i64)> = qb.build_query_as().fetch_all(self.pool).await?;
@@ -1091,7 +1075,7 @@ impl CatalogRepo<'_> {
                 .push_bind(format!("{:04}-01-01T00:00:00.000Z", y + 1));
         }
         if let Some(st) = status {
-            sqb.push(" AND cl.status = ").push_bind(st);
+            append_diary_status_filter_sql(&mut sqb, st, false);
         }
         sqb.push(")");
         let has_songs: i64 = sqb.build_query_scalar().fetch_one(self.pool).await?;
@@ -1278,15 +1262,7 @@ impl CatalogRepo<'_> {
             .push_bind(format!("{:04}-01-01T00:00:00.000Z", year + 1));
         append_diary_kind_filter_sql(&mut qb, kind_filter);
         if let Some(st) = status {
-            // Matching `list_diary_page_with_kind` with a year range: when driving from `entries`,
-            // suppress `idx_consumption_log_status_ts_iso` in the inner loop so SQLite probes
-            // `consumption_log` by `entry_id`; when driving from `consumption_log`, keep `cl.status`
-            // sargable so the composite `(status, ts_iso)` index range-seeks the target year.
-            if drive_from_entries {
-                qb.push(" AND +cl.status = ").push_bind(st);
-            } else {
-                qb.push(" AND cl.status = ").push_bind(st);
-            }
+            append_diary_status_filter_sql(&mut qb, st, drive_from_entries);
         }
         qb.push(" AND strftime('%m', cl.ts) IS NOT NULL GROUP BY mo ORDER BY mo ASC");
         let rows: Vec<(i64, i64)> = qb.build_query_as().fetch_all(self.pool).await?;
@@ -1297,6 +1273,20 @@ impl CatalogRepo<'_> {
                 (1..=12).contains(&m).then(|| (m, usize::try_from(cnt).unwrap_or(0)))
             })
             .collect())
+    }
+}
+
+fn append_diary_status_filter_sql(
+    qb: &mut QueryBuilder<Sqlite>,
+    status: ConsumptionStatus,
+    drive_from_entries: bool,
+) {
+    if !drive_from_entries && status != ConsumptionStatus::Consumed {
+        // Explicit `!= 'consumed'` enables SQLite's partial-index matcher for
+        // `idx_consumption_log_status_ts_iso WHERE status != 'consumed'`.
+        qb.push(" AND cl.status != 'consumed' AND cl.status = ").push_bind(status);
+    } else {
+        qb.push(" AND cl.status = ").push_bind(status);
     }
 }
 

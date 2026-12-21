@@ -251,6 +251,7 @@ async fn test_poll_batch_with_audio_enclosure_keeps_rss_feed_type() {
                 duration: None,
                 podcast_meta: None,
                 content_type: ContentType::Article,
+                has_shared_url: false,
             },
             PollItemCandidate {
                 title: "Audio Discussion".to_owned(),
@@ -266,6 +267,7 @@ async fn test_poll_batch_with_audio_enclosure_keeps_rss_feed_type() {
                 duration: Some(900),
                 podcast_meta: None,
                 content_type: ContentType::Article,
+                has_shared_url: false,
             },
         ],
     };
@@ -312,6 +314,7 @@ async fn test_toggle_feed_type_rss_podcast_reclassifies_audio_items_only() {
                 duration: None,
                 podcast_meta: None,
                 content_type: ContentType::Article,
+                has_shared_url: false,
             },
             PollItemCandidate {
                 title: "Narrated Essay".to_owned(),
@@ -327,6 +330,7 @@ async fn test_toggle_feed_type_rss_podcast_reclassifies_audio_items_only() {
                 duration: Some(1200),
                 podcast_meta: None,
                 content_type: ContentType::Article,
+                has_shared_url: false,
             },
             PollItemCandidate {
                 title: "Video With Audio Track".to_owned(),
@@ -342,6 +346,7 @@ async fn test_toggle_feed_type_rss_podcast_reclassifies_audio_items_only() {
                 duration: Some(600),
                 podcast_meta: None,
                 content_type: ContentType::Video,
+                has_shared_url: false,
             },
         ],
     };
@@ -417,6 +422,7 @@ async fn test_backfill_rss_audio_enclosure_bumps_entry_hlc() {
             duration: None,
             podcast_meta: None,
             content_type: ContentType::Article,
+            has_shared_url: false,
         }],
     };
     let inserted = db.feeds().record_poll_batch(&feed.id, &initial_batch).await.unwrap();
@@ -447,6 +453,7 @@ async fn test_backfill_rss_audio_enclosure_bumps_entry_hlc() {
             duration: Some(1500),
             podcast_meta: None,
             content_type: ContentType::Article,
+            has_shared_url: false,
         }],
     };
     let reinserted = db.feeds().record_poll_batch(&feed.id, &backfill_batch).await.unwrap();
@@ -500,6 +507,7 @@ async fn test_update_feed_url_preserves_id_dedups_items_migrates_tombstones_and_
                 duration: None,
                 podcast_meta: None,
                 content_type: ContentType::Article,
+                has_shared_url: false,
             },
             PollItemCandidate {
                 title: "Post 2".to_owned(),
@@ -515,6 +523,7 @@ async fn test_update_feed_url_preserves_id_dedups_items_migrates_tombstones_and_
                 duration: None,
                 podcast_meta: None,
                 content_type: ContentType::Article,
+                has_shared_url: false,
             },
         ],
     };
@@ -616,6 +625,7 @@ async fn test_poll_html_backfill_treats_unicode_whitespace_only_content_as_empty
             duration: None,
             podcast_meta: None,
             content_type: ContentType::Article,
+            has_shared_url: false,
         }],
     };
     let inserted = db.feeds().record_poll_batch(&feed.id, &ws_batch).await.unwrap();
@@ -642,6 +652,7 @@ async fn test_poll_html_backfill_treats_unicode_whitespace_only_content_as_empty
             duration: None,
             podcast_meta: None,
             content_type: ContentType::Article,
+            has_shared_url: false,
         }],
     };
     let reinserted = db.feeds().record_poll_batch(&feed.id, &richer_batch).await.unwrap();
@@ -747,6 +758,7 @@ async fn test_reverse_order_board_finish_and_dismiss_dedup_when_feed_polls_later
                 duration: None,
                 podcast_meta: None,
                 content_type: ContentType::Article,
+                has_shared_url: false,
             },
             PollItemCandidate {
                 title: "Dismissed On HN".to_owned(),
@@ -763,6 +775,7 @@ async fn test_reverse_order_board_finish_and_dismiss_dedup_when_feed_polls_later
                 duration: None,
                 podcast_meta: None,
                 content_type: ContentType::Article,
+                has_shared_url: false,
             },
         ],
     };
@@ -840,6 +853,7 @@ async fn test_reverse_order_board_finish_and_dismiss_dedup_when_feed_polls_later
             duration: None,
             podcast_meta: None,
             content_type: ContentType::Article,
+            has_shared_url: false,
         }],
     };
     let _ = db.feeds().record_poll_batch(&feed.id, &manual_batch).await.unwrap();
@@ -1271,6 +1285,7 @@ async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosu
                 duration: Some(1800),
                 podcast_meta: None,
                 content_type: ContentType::Audio,
+                has_shared_url: false,
             },
             PollItemCandidate {
                 title: "Episode 43 Linkless".to_owned(),
@@ -1286,6 +1301,7 @@ async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosu
                 duration: Some(900),
                 podcast_meta: None,
                 content_type: ContentType::Audio,
+                has_shared_url: false,
             },
         ],
     };
@@ -1362,6 +1378,7 @@ async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosu
                     ..Default::default()
                 }),
                 content_type: ContentType::Audio,
+                has_shared_url: false,
             },
             PollItemCandidate {
                 title: "Episode 43 Linkless".to_owned(),
@@ -1377,6 +1394,7 @@ async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosu
                 duration: Some(900),
                 podcast_meta: None,
                 content_type: ContentType::Audio,
+                has_shared_url: false,
             },
         ],
     };
@@ -1503,6 +1521,7 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
         duration: dur,
         podcast_meta: None,
         content_type: ContentType::Audio,
+        has_shared_url: false,
     };
 
     // 1. First poll: enforces include/exclude/min_duration AND obeys first-poll guard (no auto-queue)
@@ -1717,6 +1736,7 @@ async fn test_repoll_heals_unnormalized_titles_and_respects_user_edits() {
         duration: None,
         podcast_meta: None,
         content_type: ContentType::Article,
+        has_shared_url: false,
     };
 
     let initial_batch = PollBatch {

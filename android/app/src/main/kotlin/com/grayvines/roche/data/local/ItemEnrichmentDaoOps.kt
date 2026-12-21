@@ -71,7 +71,7 @@ private suspend fun RocheDao.applyDocumentEnrichmentInTx(
         } else {
             existingEntry.metadataJson
         }
-    upsertEntry(
+    upsertEntryPreservingMatchKey(
         candidate.copy(
             metadataJson = nextMeta,
             updatedAt = if (markDirty) nowIso else existingEntry.updatedAt,
@@ -120,7 +120,7 @@ internal suspend fun RocheDao.saveFetchedArticleInTx(
             backfillBlankEntryFields(existingEntry, title, author, summary, thumbnailUrl)
         }
     val hlc = if (markDirty) PersistedHlcClock.tickInTx(this, nodeId) else existingEntry.hlc
-    upsertEntry(
+    upsertEntryPreservingMatchKey(
         updatedEntry.copy(
             updatedAt = if (markDirty) nowIso else existingEntry.updatedAt,
             hlc = hlc,

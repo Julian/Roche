@@ -65,7 +65,11 @@ internal suspend fun updateEntryInDao(
             hlc = hlc,
             isLocalDirty = isSyncable || existing.isLocalDirty,
         )
-    dao.upsertEntry(updatedEntity)
+    if (nextUrl == existing.url) {
+        dao.upsertEntryPreservingMatchKey(updatedEntity)
+    } else {
+        dao.upsertEntry(updatedEntity)
+    }
     applyEditedIdentifiersInTx(dao, resolvedId, existing.url, nextUrl, identPatches)
     syncContentTypeAfterKindEdit(dao, resolvedId, nextKind)
     if ((nextKind == EntryKind.ALBUM || nextKind == EntryKind.SONG) && nextCreators.isNotEmpty()) {

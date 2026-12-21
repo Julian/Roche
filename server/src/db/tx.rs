@@ -139,8 +139,16 @@ impl<'a> WriteTx<'a> {
         Ok(())
     }
 
-    /// Persists `sync_clock.last_hlc` (if advanced during this transaction) and commits atomically.
+    /// Persists `sync_clock.last_hlc` (if advanced during this transaction), flushes any queued
+    /// `fts_pending` rows into `entries_fts`, and commits atomically.
     pub(crate) async fn commit(mut self) -> std::result::Result<(), sqlx::Error> {
+        crate::db::maintenance::flush_fts_pending_in_tx(&mut self.tx).await?;
+        self.commit_without_fts_flush().await
+    }
+
+    /// Persists `sync_clock.last_hlc` and commits without flushing `fts_pending` (only used when
+    /// running maintenance against a pre-v039 schema during migration tests).
+    pub(crate) async fn commit_without_fts_flush(mut self) -> std::result::Result<(), sqlx::Error> {
         if self.clock_dirty
             && let Some(last_hlc) =
                 self.clock.as_ref().and_then(HlcClock::current).map(HlcTimestamp::encode)

@@ -20,7 +20,9 @@ pub use super::entries_core::{
 };
 use super::{
     ContentType, EntryKind, EntryTriageState, InboxState, ItemSortField, ItemStatus,
-    ItemStatusFilter, SortOrder, WriteLock, entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL,
+    ItemStatusFilter, SortOrder, WriteLock,
+    content_codec::{CONTENT_HTML_BYTES_SQL, CONTENT_HTML_VALUE_SQL, DecodedContentHtml},
+    entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL,
 };
 
 pub use mutations::{set_collection_flag_membership_in_tx, set_favorite_membership_in_tx};
@@ -39,11 +41,11 @@ pub fn push_item_select_projection(
     from_clause: &str,
 ) {
     let content_html_expr = match proj {
-        ItemContentProjection::Full => "ec.content_html",
-        ItemContentProjection::List => {
-            "CASE WHEN length(ec.content_html) <= 65536 THEN ec.content_html ELSE NULL END"
-        }
-        ItemContentProjection::MetadataOnly => "NULL",
+        ItemContentProjection::Full => CONTENT_HTML_VALUE_SQL.to_owned(),
+        ItemContentProjection::List => format!(
+            "CASE WHEN {CONTENT_HTML_BYTES_SQL} <= 65536 THEN {CONTENT_HTML_VALUE_SQL} ELSE NULL END"
+        ),
+        ItemContentProjection::MetadataOnly => "NULL".to_owned(),
     };
 
     qb.push(
@@ -237,6 +239,7 @@ pub struct Item {
     pub published_at: Option<UtcDateTime>,
     pub created_at: UtcDateTime,
     pub summary: Option<String>,
+    #[sqlx(try_from = "DecodedContentHtml")]
     pub content_html: Option<String>,
     pub thumbnail_url: Option<String>,
     #[serde(default)]

@@ -290,7 +290,7 @@ private suspend fun preserveDeletedSyncItemHistory(
     historyLookup: BulkCatalogHistoryLookup?,
 ) {
     val nowIso = nowUtcIso()
-    dao.upsertEntry(entry.copy(updatedAt = nowIso))
+    dao.upsertEntryPreservingMatchKey(entry.copy(updatedAt = nowIso))
     val interactionUpdatedAt = deletedAtIso?.trim()?.takeIf { it.isNotEmpty() } ?: nowIso
     dao.upsertEntryState(
         EntryStateEntity(

@@ -2,6 +2,7 @@ package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.HlcTimestamp
+import com.grayvines.roche.core.SCHEME_FEED_GUID
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_CONSUMPTION_LOG
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
@@ -10,6 +11,7 @@ import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.decodeCreatorsJson
 import com.grayvines.roche.core.deterministicAutoLogId
@@ -98,7 +100,9 @@ private suspend fun attachIdentifiersInTx(
     val attached = dao.getIdentifiersForEntry(resolvedId).size > existingPairs.size
     if (attached) {
         val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-        dao.upsertEntry(entry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
+        dao.upsertEntryPreservingMatchKey(
+            entry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
+        )
     }
     return attached
 }
@@ -113,7 +117,9 @@ internal suspend fun logFeedItemConsumedInDao(
     val itemEntry = dao.getEntryById(resolvedId)
     if (itemEntry != null && !isSyncablePublicUrl(itemEntry.url.orEmpty())) {
         val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-        dao.upsertEntry(itemEntry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
+        dao.upsertEntryPreservingMatchKey(
+            itemEntry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
+        )
     }
     ensureConsumedOnceInDao(dao, resolvedId, nowIso, nodeId)
 
@@ -129,7 +135,7 @@ internal suspend fun logFeedItemConsumedInDao(
             val feedUrl = feedSourcesById[parentId]?.feedUrl.orEmpty()
             if (!isSyncablePublicUrl(feedUrl)) {
                 val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                dao.upsertEntry(
+                dao.upsertEntryPreservingMatchKey(
                     parentEntry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
                 )
             }
@@ -241,7 +247,7 @@ internal suspend fun upsertEntryInDao(
     require(cleanTitle.isNotEmpty()) { "Entry title cannot be empty" }
     val normalizedTitle =
         if (input.kind == EntryKind.ALBUM) stripAlbumEditionSuffix(cleanTitle) else cleanTitle
-    val cleanIdentifiers = normalizeEntryIdentifiers(input)
+    val (cleanIdentifiers, omitSharedUrl) = normalizeEntryIdentifiers(input)
     val resolvedId = resolveEntryIdInDao(dao, input, normalizedTitle, cleanIdentifiers)
     val existing = dao.getEntryById(resolvedId)
     val hlc =
@@ -257,11 +263,12 @@ internal suspend fun upsertEntryInDao(
             normalizedTitle = normalizedTitle,
             input = input,
             existing = existing,
+            omitSharedUrl = omitSharedUrl,
             nowIso = nowIso,
             hlc = hlc,
             markDirty = markDirty,
         )
-    dao.upsertEntry(entity)
+    dao.upsertEntryPreservingMatchKey(entity)
     if (cleanIdentifiers.isNotEmpty()) {
         dao.insertEntryIdentifiersIgnore(
             cleanIdentifiers.map { EntryIdentifierEntity(it.scheme, it.value, resolvedId) }
@@ -677,14 +684,24 @@ internal fun wouldIntroduceCycleInGraph(
     return hasCycle
 }
 
-private fun normalizeEntryIdentifiers(input: UpsertCatalogEntryInput): List<EntryIdentifierDto> {
+private fun normalizeEntryIdentifiers(
+    input: UpsertCatalogEntryInput
+): Pair<List<EntryIdentifierDto>, Boolean> {
     val explicit = input.identifiers.mapNotNull { cleanSingleIdentifier(input.kind, it) }
+    val omitSharedUrl =
+        input.kind == EntryKind.PODCAST_EPISODE &&
+            explicit.any { it.scheme == SCHEME_FEED_GUID } &&
+            explicit.none { it.scheme == "url" }
     val trimmedUrl = input.url?.trim()?.takeIf { it.isNotEmpty() }
     val urlIdent =
-        trimmedUrl
-            ?.let(::canonicalizeSyncUrl)
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { EntryIdentifierDto("url", it) }
+        if (omitSharedUrl) {
+            null
+        } else {
+            trimmedUrl
+                ?.let(::canonicalizeSyncUrl)
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { EntryIdentifierDto("url", it) }
+        }
     val arxivIdent =
         trimmedUrl
             ?.takeIf {
@@ -693,7 +710,7 @@ private fun normalizeEntryIdentifiers(input: UpsertCatalogEntryInput): List<Entr
             }
             ?.let(::extractArxivIdentifier)
             ?.let { EntryIdentifierDto("arxiv", it) }
-    return (explicit + listOfNotNull(arxivIdent, urlIdent)).distinct()
+    return (explicit + listOfNotNull(arxivIdent, urlIdent)).distinct() to omitSharedUrl
 }
 
 private fun cleanSingleIdentifier(
@@ -714,6 +731,7 @@ private fun mergeEntryEntity(
     normalizedTitle: String,
     input: UpsertCatalogEntryInput,
     existing: EntryEntity?,
+    omitSharedUrl: Boolean,
     nowIso: String,
     hlc: String,
     markDirty: Boolean,
@@ -730,6 +748,7 @@ private fun mergeEntryEntity(
         } else {
             existing?.metadataJson ?: "{}"
         }
+    val nextUrl = nonBlankOrKeep(input.url, existing?.url)
     val nextPublishedAt = nonBlankOrKeep(input.publishedAt, existing?.publishedAt)
     val nextReleaseYear =
         input.releaseYear ?: existing?.releaseYear ?: extractYearPrefix(nextPublishedAt)
@@ -738,7 +757,7 @@ private fun mergeEntryEntity(
         kind = existing?.kind ?: input.kind.wireValue,
         title = nonBlankOrKeep(normalizedTitle, existing?.title) ?: normalizedTitle,
         creatorsJson = mergedCreators,
-        url = nonBlankOrKeep(input.url, existing?.url),
+        url = nextUrl,
         publishedAt = nextPublishedAt,
         releaseYear = nextReleaseYear,
         summary = nonBlankOrKeep(input.summary, existing?.summary),
@@ -749,8 +768,20 @@ private fun mergeEntryEntity(
         updatedAt = nowIso,
         hlc = hlc,
         isLocalDirty = markDirty || existing?.isLocalDirty == true,
+        urlMatchKey = resolveMergedUrlMatchKey(omitSharedUrl, existing, nextUrl),
     )
 }
+
+private fun resolveMergedUrlMatchKey(
+    omitSharedUrl: Boolean,
+    existing: EntryEntity?,
+    nextUrl: String?,
+): String? =
+    when {
+        omitSharedUrl -> null
+        existing != null && nextUrl == existing.url -> existing.urlMatchKey
+        else -> nextUrl?.let(::canonicalizeUrlMatchKey)
+    }
 
 private fun nonBlankOrKeep(candidate: String?, fallback: String?): String? =
     candidate?.trim()?.takeIf { it.isNotEmpty() } ?: fallback

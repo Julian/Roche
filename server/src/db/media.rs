@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
-use super::{DbResult as Result, MediaType, WriteLock, entries_core};
+use super::{DbResult as Result, MediaType, WriteLock};
 use crate::util::clock::now_utc;
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -368,7 +368,6 @@ impl<'a> MediaRepo<'a> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         Self::upsert_video_metadata_in_tx(tx.conn(), entry_id, source_url, duration, now).await?;
-        entries_core::touch_entry_sync_seq_in_tx(tx.conn(), entry_id, now).await?;
         tx.commit().await?;
         Ok(())
     }

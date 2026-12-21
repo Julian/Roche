@@ -478,15 +478,20 @@ async fn assert_expected_entries_and_states(
                 .await
                 .unwrap();
         assert_eq!(summary, exp_meta.summary, "{name}: summary for {}", exp_meta.entry_id);
-        let content_html: Option<String> =
-            sqlx::query_scalar("SELECT content_html FROM entry_content WHERE entry_id = ?")
-                .bind(&exp_meta.entry_id)
-                .fetch_optional(db.pool())
-                .await
-                .unwrap()
-                .flatten();
+        let content_html: Option<crate::db::content_codec::DecodedContentHtml> =
+            sqlx::query_scalar(
+                "SELECT COALESCE(content_html_zstd, content_html) FROM entry_content WHERE entry_id = ?",
+            )
+            .bind(&exp_meta.entry_id)
+            .fetch_optional(db.pool())
+            .await
+            .unwrap()
+            .flatten();
         assert_eq!(
-            content_html.as_deref().is_some_and(|h| !h.trim().is_empty()),
+            content_html
+                .and_then(|decoded| decoded.0)
+                .as_deref()
+                .is_some_and(|h| !h.trim().is_empty()),
             exp_meta.content_html_present,
             "{name}: content_html_present for {}",
             exp_meta.entry_id

@@ -10,6 +10,7 @@ mod audio_queue;
 mod auth;
 mod boards;
 mod catalog;
+pub mod content_codec;
 pub mod entries_core;
 mod error;
 mod feeds;
@@ -71,9 +72,13 @@ pub use items::NewItem;
 pub use items::{
     Item, ItemFilter, ItemPage, ItemRepo, ManualItemInput, set_favorite_membership_in_tx,
 };
+pub use maintenance::{
+    DbCompactReport, PeriodicMaintenanceReport, PodcastCollisionRepairReport,
+    collect_storage_stats_read_only, dry_run_podcast_collisions_read_only,
+    verify_foreign_key_integrity,
+};
 #[cfg(test)]
-pub use maintenance::verify_and_heal_fts_index;
-pub use maintenance::verify_foreign_key_integrity;
+pub use maintenance::{DbStorageStats, flush_fts_pending, verify_and_heal_fts_index};
 pub use media::{Media, MediaRepo, NewMediaSpec};
 #[cfg(test)]
 pub use sync::{
@@ -144,6 +149,20 @@ impl Db {
 
     /// Connects to the SQLite database at `database_path` and runs all embedded migrations.
     pub async fn connect(database_path: impl AsRef<Path>) -> Result<Self> {
+        Self::connect_with_options(database_path, true).await
+    }
+
+    /// Connects and runs migrations + data upgrades without running the automatic startup `VACUUM`,
+    /// intended for `roche db compact` so compaction runs one single `VACUUM` with accurate before
+    /// and after metrics.
+    pub async fn connect_without_auto_vacuum(database_path: impl AsRef<Path>) -> Result<Self> {
+        Self::connect_with_options(database_path, false).await
+    }
+
+    async fn connect_with_options(
+        database_path: impl AsRef<Path>,
+        run_auto_vacuum_upgrade: bool,
+    ) -> Result<Self> {
         let path = database_path.as_ref();
         let is_in_memory =
             path.to_str().is_some_and(|s| s.contains(":memory:") || s.contains("mode=memory"));
@@ -202,7 +221,13 @@ impl Db {
             write_lock: WriteLock::new(),
             memberships_digest_cache: sync::MembershipDigestCache::default(),
         };
-        maintenance::verify_and_heal_fts_index_with_lock(&db.pool, &db.write_lock).await?;
+        maintenance::run_startup_maintenance(
+            &db.pool,
+            &db.write_lock,
+            is_in_memory,
+            run_auto_vacuum_upgrade,
+        )
+        .await?;
 
         Ok(db)
     }
@@ -218,6 +243,40 @@ impl Db {
     /// `dest` must not already exist; on Unix its permissions are tightened to `0600`.
     pub async fn vacuum_into(&self, dest: &Path) -> Result<()> {
         vacuum_into_pool(&self.pool, dest).await
+    }
+
+    /// Runs bounded hourly background SQLite maintenance (`incremental_vacuum`, FTS5 `'merge'`,
+    /// and `PRAGMA optimize`).
+    pub async fn run_periodic_maintenance(&self) -> Result<PeriodicMaintenanceReport> {
+        maintenance::run_periodic_maintenance_with_lock(&self.pool, &self.write_lock).await
+    }
+
+    /// Runs bounded `PRAGMA optimize(0x10002)` under `write_lock` to refresh planner statistics
+    /// before shutdown.
+    pub async fn run_pragma_optimize(&self) -> Result<()> {
+        maintenance::run_pragma_optimize_with_lock(&self.pool, &self.write_lock).await
+    }
+
+    /// Collects live SQLite storage and per-object `dbstat` size metrics.
+    #[cfg(test)]
+    pub async fn storage_stats(&self, top_limit: usize) -> Result<DbStorageStats> {
+        maintenance::collect_storage_stats(&self.pool, top_limit).await
+    }
+
+    /// Performs a full explicit database compaction (`FTS5 'optimize'`, incremental `auto_vacuum`,
+    /// full `VACUUM`, WAL checkpoint truncation, FTS verification, and `PRAGMA optimize`).
+    pub async fn compact(&self) -> Result<DbCompactReport> {
+        maintenance::compact_database_with_lock(&self.pool, &self.write_lock).await
+    }
+
+    /// Inspects or repairs historical `podcast_episode` rows that accumulated multiple `feed_guid`
+    /// identifiers via shared homepage URL collisions.
+    pub async fn repair_podcast_collisions(
+        &self,
+        dry_run: bool,
+    ) -> Result<PodcastCollisionRepairReport> {
+        maintenance::repair_podcast_collisions_with_lock(&self.pool, &self.write_lock, dry_run)
+            .await
     }
 
     #[must_use]

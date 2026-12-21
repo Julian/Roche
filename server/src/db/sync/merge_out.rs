@@ -146,6 +146,7 @@ struct RawSyncIdentifierRow {
 #[derive(sqlx::FromRow)]
 struct RawSyncContentRow {
     entry_id: String,
+    #[sqlx(try_from = "crate::db::content_codec::DecodedContentHtml")]
     content_html: Option<String>,
     content_type: ContentType,
 }
@@ -2272,7 +2273,11 @@ async fn load_budgeted_content_rows(
     let meta_rows: Vec<(String, ContentType, i64)> = fetch_chunked_by_ids(
         conn,
         ordered_ids,
-        "SELECT entry_id, content_type, COALESCE(OCTET_LENGTH(content_html), -1)
+        "SELECT entry_id, content_type,
+                CASE
+                    WHEN content_html IS NULL AND content_html_zstd IS NULL THEN -1
+                    ELSE COALESCE(NULLIF(content_html_bytes, 0), OCTET_LENGTH(content_html), 0)
+                END
          FROM entry_content
          WHERE entry_id IN (",
         ")",
@@ -2305,16 +2310,17 @@ async fn load_budgeted_content_rows(
     let mut html_by_id: HashMap<String, Option<String>> = if html_fetch_ids.is_empty() {
         HashMap::new()
     } else {
-        let fetched: Vec<(String, Option<String>)> = fetch_chunked_by_ids(
-            conn,
-            &html_fetch_ids,
-            "SELECT entry_id, content_html
-             FROM entry_content
-             WHERE entry_id IN (",
-            ")",
-        )
-        .await?;
-        fetched.into_iter().collect()
+        let fetched: Vec<(String, crate::db::content_codec::DecodedContentHtml)> =
+            fetch_chunked_by_ids(
+                conn,
+                &html_fetch_ids,
+                "SELECT entry_id, COALESCE(content_html_zstd, content_html)
+                 FROM entry_content
+                 WHERE entry_id IN (",
+                ")",
+            )
+            .await?;
+        fetched.into_iter().map(|(id, html)| (id, html.0)).collect()
     };
 
     Ok(ordered_meta
@@ -2341,7 +2347,7 @@ async fn load_entry_content_map(
         fetch_chunked_by_ids(
             conn,
             ids,
-            "SELECT entry_id, content_html, content_type
+            "SELECT entry_id, COALESCE(content_html_zstd, content_html) AS content_html, content_type
              FROM entry_content
              WHERE entry_id IN (",
             ")",
@@ -2629,7 +2635,10 @@ pub(super) const PROBE_OUTGOING_CANDIDATES_SQL: &str = concat!(
                 256 + OCTET_LENGTH(title) + COALESCE(OCTET_LENGTH(summary), 0)
                     + CASE WHEN ? = 0 OR content_sync_seq > ? THEN
                           COALESCE((
-                              SELECT MIN(OCTET_LENGTH(ec.content_html), 512000)
+                              SELECT MIN(
+                                  COALESCE(NULLIF(ec.content_html_bytes, 0), OCTET_LENGTH(ec.content_html), 0),
+                                  512000
+                              )
                               FROM entry_content ec WHERE ec.entry_id = entries.id
                           ), 0)
                       ELSE 0 END AS est_bytes

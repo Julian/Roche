@@ -244,6 +244,9 @@ impl RocheServer {
             }
         })
         .await;
+        if let Err(e) = db.run_pragma_optimize().await {
+            tracing::warn!(error = %e, "PRAGMA optimize during shutdown failed");
+        }
         serve_res?;
         Ok(())
     }

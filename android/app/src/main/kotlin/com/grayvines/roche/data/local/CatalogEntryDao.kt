@@ -30,7 +30,7 @@ interface CatalogEntryDao {
     @Query("SELECT * FROM entries WHERE isLocalDirty = 1 ORDER BY updatedAt DESC LIMIT :limit")
     suspend fun getDirtyEntriesPage(limit: Int): List<EntryEntity>
 
-    @Query("SELECT * FROM entries WHERE +isLocalDirty = 0 ORDER BY updatedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM entries WHERE isLocalDirty = 0 ORDER BY updatedAt DESC LIMIT :limit")
     suspend fun getCleanEntriesByUpdatedPage(limit: Int): List<EntryEntity>
 
     @Query("SELECT id, mergedIntoId FROM entries WHERE mergedIntoId > ''")
@@ -201,6 +201,19 @@ interface CatalogEntryDao {
     @Query("SELECT * FROM entries WHERE id = :id LIMIT 1")
     suspend fun getEntryById(id: String): EntryEntity?
 
+    @Query(
+        "SELECT EXISTS(" +
+            "SELECT 1 FROM entries " +
+            "WHERE mergedIntoId IS NULL AND id != :excludeId " +
+            "AND (url = :rawUrl OR url = :canonUrl)" +
+            ")"
+    )
+    suspend fun existsOtherLiveEntryWithUrl(
+        excludeId: String,
+        rawUrl: String,
+        canonUrl: String,
+    ): Boolean
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEntryIgnore(entry: EntryEntity): Long
 
@@ -219,6 +232,13 @@ interface CatalogEntryDao {
         val normalized = entry.copy(urlMatchKey = entry.url?.let(::canonicalizeUrlMatchKey))
         if (insertEntryIgnore(normalized) == -1L) {
             updateEntry(normalized)
+        }
+    }
+
+    @Transaction
+    suspend fun upsertEntryPreservingMatchKey(entry: EntryEntity) {
+        if (insertEntryIgnore(entry) == -1L) {
+            updateEntry(entry)
         }
     }
 
@@ -287,6 +307,12 @@ interface CatalogEntryDao {
 
     @Query("DELETE FROM entry_identifiers WHERE scheme = :scheme AND entryId = :entryId")
     suspend fun deleteEntryIdentifiersByScheme(scheme: String, entryId: String)
+
+    @Query(
+        "DELETE FROM entry_identifiers " +
+            "WHERE entryId = :entryId AND scheme = :scheme AND value = :value"
+    )
+    suspend fun deleteEntryIdentifier(entryId: String, scheme: String, value: String)
 
     @Query("UPDATE entry_identifiers SET entryId = :newEntryId WHERE entryId = :oldEntryId")
     suspend fun repointIdentifiersToEntry(oldEntryId: String, newEntryId: String)

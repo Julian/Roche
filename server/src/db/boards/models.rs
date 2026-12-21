@@ -294,6 +294,7 @@ pub(super) struct RawLiveDiscussionRow {
 pub(super) struct ExistingPromoteEntry {
     pub(super) creators_json: String,
     pub(super) metadata_json: String,
+    #[sqlx(try_from = "crate::db::content_codec::DecodedContentHtml")]
     pub(super) existing_html: Option<String>,
 }
 

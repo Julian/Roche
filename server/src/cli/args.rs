@@ -114,6 +114,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<BackupCommand>,
     },
+    /// Inspect SQLite storage usage and compact/optimize the database
+    Db {
+        #[command(subcommand)]
+        action: DbCommand,
+    },
     /// List ranked collections and want queues
     Lists {
         /// Include want queues
@@ -190,6 +195,24 @@ pub enum Command {
     Catalog {
         #[command(subcommand)]
         action: CatalogCommand,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum DbCommand {
+    /// Print SQLite file size, freelist, `auto_vacuum` mode, and top tables/indexes via dbstat
+    Stats {
+        /// Number of largest tables/indexes to list
+        #[arg(short = 'n', long, default_value_t = 25)]
+        top: usize,
+    },
+    /// Optimize FTS5 segments, enable incremental `auto_vacuum`, VACUUM, and truncate the WAL
+    Compact,
+    /// Detach trapped `feed_guid` / `url` collisions on podcast episodes that shared a homepage `<link>`
+    RepairPodcastCollisions {
+        /// Report affected entries and counts without modifying the database
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 

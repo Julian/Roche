@@ -749,15 +749,19 @@ impl CatalogRepo<'_> {
         let next_metadata_json =
             roche_core::crdt::stamp_entry_edited_hlc(&raw.metadata_json, &edit_hlc);
 
-        let target_url_match_key =
-            target_url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
+        let preserve_existing_url_match_key = input.url.is_unchanged() || target_url == raw.url;
+        let target_url_match_key = (!preserve_existing_url_match_key)
+            .then(|| {
+                target_url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key)
+            })
+            .flatten();
         sqlx::query(
             "UPDATE entries
              SET kind = ?,
                  title = ?,
                  creators_json = ?,
                  url = ?,
-                 url_match_key = ?,
+                 url_match_key = CASE WHEN ? THEN url_match_key ELSE ? END,
                  published_at = ?,
                  release_year = ?,
                  summary = ?,
@@ -771,6 +775,7 @@ impl CatalogRepo<'_> {
         .bind(&target_title)
         .bind(&target_creators_json)
         .bind(target_url.as_deref())
+        .bind(preserve_existing_url_match_key)
         .bind(target_url_match_key.as_deref())
         .bind(target_published_at)
         .bind(target_release_year)
@@ -1020,12 +1025,17 @@ impl CatalogRepo<'_> {
         let clean_url =
             input.url.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
 
+        let omit_shared_url_ident =
+            entries_core::should_preserve_omitted_url_identity(kind, &input.identifiers);
         let mut normalized_idents: Vec<EntryIdentifier> = Vec::new();
         let mut seen_idents: HashSet<(String, String)> = HashSet::new();
         if let Some(u) = &clean_url {
-            let val = normalize_identifier_value(kind, "url", u);
-            if !val.is_empty() && seen_idents.insert(("url".to_owned(), val.clone())) {
-                normalized_idents.push(EntryIdentifier { scheme: "url".to_owned(), value: val });
+            if !omit_shared_url_ident {
+                let val = normalize_identifier_value(kind, "url", u);
+                if !val.is_empty() && seen_idents.insert(("url".to_owned(), val.clone())) {
+                    normalized_idents
+                        .push(EntryIdentifier { scheme: "url".to_owned(), value: val });
+                }
             }
             if let Some(arxiv_id) = crate::util::media_urls::extract_arxiv_id(u) {
                 let norm_arxiv = normalize_identifier_value(kind, "arxiv", &arxiv_id);
@@ -1303,8 +1313,9 @@ impl CatalogRepo<'_> {
                 _ => tx.next_hlc().await?,
             };
             let use_max_hlc = explicit_hlc.is_some_and(|h| !h.is_empty());
-            let clean_url_match_key =
-                clean_url_ref.and_then(roche_core::identity::canonicalize_url_match_key);
+            let clean_url_match_key = (!omit_shared_url_ident)
+                .then(|| clean_url_ref.and_then(roche_core::identity::canonicalize_url_match_key))
+                .flatten();
             sqlx::query(
                 "UPDATE entries
                  SET title = COALESCE(?, title),
@@ -1427,6 +1438,7 @@ impl CatalogRepo<'_> {
                     &EntryInsertParams {
                         creators_json: &creators_json,
                         url: clean_url_ref,
+                        skip_url_match_key: omit_shared_url_ident,
                         published_at: input.published_at,
                         release_year: effective_release_year,
                         summary: clean_summary,

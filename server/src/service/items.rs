@@ -822,6 +822,7 @@ mod tests {
                     duration: None,
                     podcast_meta: None,
                     content_type: ContentType::Article,
+                    has_shared_url: false,
                 },
                 crate::db::PollItemCandidate {
                     title: "Empty Target".to_owned(),
@@ -837,6 +838,7 @@ mod tests {
                     duration: None,
                     podcast_meta: None,
                     content_type: ContentType::Article,
+                    has_shared_url: false,
                 },
                 crate::db::PollItemCandidate {
                     title: "Video Item".to_owned(),
@@ -852,6 +854,7 @@ mod tests {
                     duration: Some(60),
                     podcast_meta: None,
                     content_type: ContentType::Video,
+                    has_shared_url: false,
                 },
             ],
         };

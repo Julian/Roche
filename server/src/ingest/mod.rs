@@ -1418,6 +1418,7 @@ impl FeedIngester {
                     duration,
                     podcast_meta,
                     content_type,
+                    has_shared_url: item.has_shared_url,
                 })
             })
             .take(MAX_ITEMS_PER_POLL)
@@ -1483,6 +1484,7 @@ impl FeedIngester {
                     podcast_meta: None,
                     summary,
                     content_type: ContentType::Video,
+                    has_shared_url: false,
                 })
             })
             .take(MAX_ITEMS_PER_POLL)
@@ -1523,6 +1525,7 @@ impl FeedIngester {
                     podcast_meta: None,
                     summary,
                     content_type: ContentType::Paper,
+                    has_shared_url: false,
                 })
             })
             .take(MAX_ITEMS_PER_POLL)
@@ -1742,6 +1745,7 @@ mod tests {
                 duration: None,
                 podcast_meta: None,
                 content_type: ContentType::Pdf,
+                has_shared_url: false,
             })
             .collect();
         let inserted = db

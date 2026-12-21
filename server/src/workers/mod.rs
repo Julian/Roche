@@ -82,6 +82,10 @@ impl WorkerManager {
             self.run_session_pruner(),
             self.run_board_state_pruner(),
         );
+        // Run bounded SQLite maintenance (incremental_vacuum, FTS5 incremental merge, PRAGMA
+        // optimize) after pruners and before periodic backup so snapshots capture compact state.
+        let db_maint_res =
+            if cancel.is_cancelled() { Ok(()) } else { self.run_db_maintenance().await };
         // Run periodic backup after maintenance pruners finish so backups snapshot clean
         // post-prune state and never race `run_media_cleaner` over media files.
         let backup_res =
@@ -93,6 +97,7 @@ impl WorkerManager {
             ("media_cleaner", media_res),
             ("session_pruner", session_res),
             ("board_state_pruner", board_state_res),
+            ("db_maintenance", db_maint_res),
             ("periodic_backup", backup_res),
         ] {
             if let Err(e) = res {
@@ -104,6 +109,18 @@ impl WorkerManager {
         }
         if let Some(err) = first_err {
             return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn run_db_maintenance(&self) -> Result<()> {
+        let report = self.db.run_periodic_maintenance().await?;
+        if report.freed_pages > 0 {
+            tracing::debug!(
+                freed_pages = report.freed_pages,
+                fts_merged = report.fts_merged,
+                "Completed periodic SQLite incremental maintenance"
+            );
         }
         Ok(())
     }

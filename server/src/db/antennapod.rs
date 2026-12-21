@@ -81,6 +81,7 @@ struct ExistingEpisodeSnapshot {
     thumbnail_url: Option<String>,
     published_at: Option<UtcDateTime>,
     metadata_json: String,
+    #[sqlx(try_from = "crate::db::content_codec::DecodedContentHtml")]
     content_html: Option<String>,
     inbox_state: Option<InboxState>,
     read_at: Option<UtcDateTime>,
@@ -331,24 +332,28 @@ async fn choose_new_episode_id_in_conn(
     conn: &mut SqliteConnection,
     feed_url: &str,
     mapped: &MappedAntennaPodEpisode,
-) -> Result<String, sqlx::Error> {
-    let mut candidates = Vec::with_capacity(2);
+) -> Result<(String, bool), sqlx::Error> {
     if !mapped.has_shared_url {
-        candidates.push(deterministic_item_id(Some(feed_url), &mapped.url));
-    }
-    if let Some(guid) = mapped.guid.as_deref() {
-        candidates.push(deterministic_feed_guid_item_id(feed_url, guid));
-    }
-    for cand in candidates {
+        let cand = deterministic_item_id(Some(feed_url), &mapped.url);
         let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM entries WHERE id = ? LIMIT 1")
             .bind(&cand)
             .fetch_optional(&mut *conn)
             .await?;
         if exists.is_none() {
-            return Ok(cand);
+            return Ok((cand, false));
         }
     }
-    Ok(uuid::Uuid::new_v4().to_string())
+    if let Some(guid) = mapped.guid.as_deref() {
+        let cand = deterministic_feed_guid_item_id(feed_url, guid);
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM entries WHERE id = ? LIMIT 1")
+            .bind(&cand)
+            .fetch_optional(&mut *conn)
+            .await?;
+        if exists.is_none() {
+            return Ok((cand, true));
+        }
+    }
+    Ok((uuid::Uuid::new_v4().to_string(), true))
 }
 
 async fn load_existing_episode_snapshot_in_conn(
@@ -358,7 +363,7 @@ async fn load_existing_episode_snapshot_in_conn(
 ) -> Result<Option<ExistingEpisodeSnapshot>, sqlx::Error> {
     sqlx::query_as(
         "SELECT e.summary, e.thumbnail_url, e.published_at, e.metadata_json,
-                ec.content_html,
+                COALESCE(ec.content_html_zstd, ec.content_html) AS content_html,
                 es.inbox_state, es.read_at, es.progress, es.interaction_updated_at,
                 EXISTS (
                     SELECT 1 FROM consumption_log cl
@@ -553,16 +558,13 @@ async fn upsert_episode_in_tx(
         }
 
         if snap.content_html.is_none() && mapped.content_html.is_some() {
-            sqlx::query(
-                "INSERT INTO entry_content (entry_id, content_html, content_type)
-                 VALUES (?, ?, ?)
-                 ON CONFLICT(entry_id) DO UPDATE SET
-                     content_html = COALESCE(entry_content.content_html, excluded.content_html)",
+            crate::db::content_codec::upsert_encoded_entry_content_if_empty_in_tx(
+                tx.conn(),
+                &existing_id,
+                mapped.content_html.as_deref(),
+                mapped.content_type,
+                false,
             )
-            .bind(&existing_id)
-            .bind(mapped.content_html.as_deref())
-            .bind(mapped.content_type)
-            .execute(tx.conn())
             .await?;
             changed = true;
             owned_subtable_changed = true;
@@ -588,9 +590,6 @@ async fn upsert_episode_in_tx(
                 },
             )
             .await?;
-            if !owned_subtable_changed && !entry_hlc_touched {
-                entries_core::touch_entry_sync_seq_in_tx(tx.conn(), &existing_id, now).await?;
-            }
             changed = true;
         }
 
@@ -621,8 +620,9 @@ async fn upsert_episode_in_tx(
     }
 
     // Brand-new episode
-    let det_id = choose_new_episode_id_in_conn(tx.conn(), feed_url, mapped).await?;
-    if !mapped.has_shared_url {
+    let (det_id, omit_url_identity) =
+        choose_new_episode_id_in_conn(tx.conn(), feed_url, mapped).await?;
+    if !omit_url_identity {
         let scoped_key = item_natural_key(Some(feed_url), &mapped.url);
         let unscoped_key = item_natural_key(None, &mapped.url);
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Item, &scoped_key).await?;
@@ -638,6 +638,7 @@ async fn upsert_episode_in_tx(
         &EntryInsertParams {
             creators_json: &creators_json,
             url: Some(&mapped.url),
+            skip_url_match_key: omit_url_identity,
             published_at,
             release_year: published_at.map(UtcDateTime::year),
             summary: mapped.summary.as_deref(),
@@ -681,7 +682,7 @@ async fn upsert_episode_in_tx(
         )
         .await?;
 
-        if !mapped.has_shared_url {
+        if !omit_url_identity {
             entries_core::upsert_url_and_arxiv_identifiers_in_tx(
                 tx.conn(),
                 &det_id,

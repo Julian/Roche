@@ -89,6 +89,7 @@ fn finalize_entry(entry: RawXmlEntry) -> Option<ParsedFeedItem> {
         doi: None,
         is_short,
         is_youtube_plain_description,
+        has_shared_url: false,
     })
 }
 

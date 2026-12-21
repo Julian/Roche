@@ -78,6 +78,7 @@ pub(super) fn parse_arxiv_feed_batch(
                 doi,
                 is_short: false,
                 is_youtube_plain_description: false,
+                has_shared_url: false,
             }
         })
         .collect();

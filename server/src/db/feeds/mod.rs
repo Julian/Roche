@@ -237,6 +237,7 @@ pub struct PollItemCandidate {
     pub duration: Option<i64>,
     pub podcast_meta: Option<PodcastEpisodeMeta>,
     pub content_type: ContentType,
+    pub has_shared_url: bool,
 }
 
 #[derive(Debug, Default, Clone)]
