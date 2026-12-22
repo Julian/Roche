@@ -43,12 +43,11 @@ import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.generatorFor
-import com.grayvines.roche.data.catalog.inferForCollection
+import com.grayvines.roche.data.catalog.inferQuickLogKindForCollection
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ListStatusFilter
-import com.grayvines.roche.model.listViewModeScopeKey
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -136,7 +135,7 @@ private fun RankedListFilterStrips(
     val showTierStrip = tierCounts.isNotEmpty() || collectionState.selectedTier != null
     val showKindStrip = collectionState.kindCounts.size >= 2 || collectionState.selectedKind != null
     val viewModeAction: @Composable () -> Unit = {
-        ListViewModeButton(activeList.collectionId, presentation, onAction)
+        ListViewModeButton(presentation, onAction)
     }
 
     if (showStatusStrip) {
@@ -180,7 +179,6 @@ private fun RankedListFilterStrips(
 
 @Composable
 private fun ListViewModeButton(
-    collectionId: String,
     presentation: CatalogListViewPresentation,
     onAction: (MainAction) -> Unit,
 ) {
@@ -189,7 +187,7 @@ private fun ListViewModeButton(
         defaultMode = presentation.defaultMode,
         hasOverride = presentation.hasOverride,
         onSelectMode = { mode ->
-            onAction(MainAction.SetViewModeOverride(listViewModeScopeKey(collectionId), mode))
+            onAction(MainAction.SetViewModeOverride(presentation.scopeKey, mode))
         },
         testTagPrefix = "lists_view_mode",
     )
@@ -311,7 +309,7 @@ private fun ManualListOverflowItems(
                     defaultToWant = false,
                     targetCollectionId = list.collectionId,
                     targetCollectionTitle = list.title,
-                    prefillKind = EntryKind.inferForCollection(list),
+                    prefillKind = EntryKind.inferQuickLogKindForCollection(list),
                 )
             )
         },
@@ -654,7 +652,7 @@ private fun RankedDetailEmptyCard(
                     defaultToWant = false,
                     targetCollectionId = activeList.collectionId.takeIf { canEditManualList },
                     targetCollectionTitle = activeList.title.takeIf { canEditManualList },
-                    prefillKind = EntryKind.inferForCollection(activeList),
+                    prefillKind = EntryKind.inferQuickLogKindForCollection(activeList),
                 )
             )
         },

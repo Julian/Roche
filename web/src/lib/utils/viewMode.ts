@@ -1,10 +1,20 @@
-import type { EntryKind, Feed, FeedType, TierLetter } from '../api/types';
-import { isIconAssetUrl, safeHttpHref } from './urlSecurity';
+import {
+  WANT_TO_READ_SLUG,
+  type CollectionSummary,
+  type EntryKind,
+  type Feed,
+  type FeedType,
+  type TierLetter,
+} from '../api/types';
+import { shouldIgnoreGlobalShortcut } from './keyboard';
+import { isUsableArtworkUrl, safeUsableArtworkUrl } from './urlSecurity';
 
 export type ViewMode = 'list' | 'grid' | 'gallery';
 export type ArtworkAspect = 'square' | 'portrait' | 'landscape';
+export type GalleryDensity = 'compact' | 'standard' | 'large';
 
 export const VIEW_MODE_STORAGE_PREFIX = 'roche_view_mode_v1:';
+export const GALLERY_DENSITY_STORAGE_KEY = 'roche_gallery_density_v1';
 
 const ENTRY_KIND_SET: ReadonlySet<EntryKind> = new Set<EntryKind>([
   'article',
@@ -81,8 +91,26 @@ export function parseViewMode(raw: string | null | undefined): ViewMode | null {
   return null;
 }
 
-export function listViewScopeKey(collectionId: string): string {
-  return `list:${collectionId}`;
+export function nextViewMode(current: ViewMode): ViewMode {
+  switch (current) {
+    case 'list':
+      return 'grid';
+    case 'grid':
+      return 'gallery';
+    case 'gallery':
+      return 'list';
+  }
+}
+
+export function parseGalleryDensity(raw: string | null | undefined): GalleryDensity | null {
+  if (!raw) return null;
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'compact' || norm === 'standard' || norm === 'large') return norm;
+  return null;
+}
+
+export function listViewScopeKey(collectionId: string, kind?: EntryKind | null): string {
+  return kind ? `list:${collectionId}:${kind}` : `list:${collectionId}`;
 }
 
 export function feedsViewScopeKey(kindFilter: 'all' | FeedType): string {
@@ -97,6 +125,16 @@ export function inboxViewScopeKey(opts: {
   if (cleanFeedId) return `inbox:feed:${cleanFeedId}`;
   if (opts.kindParam?.trim().toLowerCase() === 'video') return 'inbox:kind:video';
   return null;
+}
+
+export function wantQueueViewScopeKey(collectionId: string): string {
+  return `queue:${collectionId}`;
+}
+
+export function diaryViewScopeKey(kindParam?: string | null): string {
+  const clean = kindParam?.trim().toLowerCase();
+  if (clean === 'all') return 'diary:all';
+  return `diary:${parseEntryKind(clean) ?? 'default'}`;
 }
 
 function defaultStorage(): Storage | null {
@@ -142,6 +180,66 @@ export function clearSavedViewMode(
   } catch {
     // Ignore storage failures
   }
+}
+
+export function readGalleryDensity(
+  storage: Pick<Storage, 'getItem'> | null = defaultStorage(),
+): GalleryDensity {
+  if (!storage) return 'standard';
+  try {
+    return parseGalleryDensity(storage.getItem(GALLERY_DENSITY_STORAGE_KEY)) ?? 'standard';
+  } catch {
+    return 'standard';
+  }
+}
+
+export function writeGalleryDensity(
+  density: GalleryDensity,
+  storage: Pick<Storage, 'setItem'> | null = defaultStorage(),
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(GALLERY_DENSITY_STORAGE_KEY, density);
+  } catch {
+    // Ignore storage quota/privacy mode failures
+  }
+}
+
+export interface KeydownTarget {
+  addEventListener(type: 'keydown', listener: (event: Event) => void): void;
+  removeEventListener(type: 'keydown', listener: (event: Event) => void): void;
+}
+
+export interface ViewModeShortcutOptions {
+  getCurrentMode: () => ViewMode;
+  onCycle: (next: ViewMode) => void;
+  isEnabled?: () => boolean;
+  isModalOpen?: () => boolean;
+  target?: KeydownTarget | null;
+}
+
+/**
+ * Attaches the `v` keyboard shortcut to cycle List -> Grid -> Gallery -> List,
+ * guarding against editable inputs, open modals/popovers, and modifier keys.
+ */
+export function registerViewModeShortcut(opts: ViewModeShortcutOptions): () => void {
+  const target: KeydownTarget | null =
+    opts.target !== undefined ? opts.target : typeof window !== 'undefined' ? window : null;
+  if (!target) return () => {};
+
+  const onKeyDown = (event: Event): void => {
+    const e = event as KeyboardEvent;
+    if (e.key !== 'v' || e.shiftKey || e.repeat) return;
+    if (shouldIgnoreGlobalShortcut(e, opts.isModalOpen?.() ?? false)) return;
+    if (opts.isEnabled && !opts.isEnabled()) return;
+    e.preventDefault();
+    opts.onCycle(nextViewMode(opts.getCurrentMode()));
+  };
+
+  target.addEventListener('keydown', onKeyDown);
+  return () => {
+    target.removeEventListener('keydown', onKeyDown);
+  };
 }
 
 export function resolveViewMode(opts: {
@@ -294,17 +392,17 @@ export function resolveDominantListKind(opts: {
   return inferKindForCollectionMeta(opts.slug, opts.title);
 }
 
-/** Returns a safe non-icon HTTP(S) artwork URL, or `null` if missing/unsafe/icon-only. */
+/** Returns a safe, public `https://` cover artwork URL, or `null` for non-HTTPS/private/icon/emoji/tracker URLs. */
 export function safeArtworkUrl(url: string | null | undefined): string | null {
-  const safe = safeHttpHref(url);
-  if (!safe || isIconAssetUrl(safe)) return null;
-  return safe;
+  return safeUsableArtworkUrl(url);
 }
 
-/** Returns true when a thumbnail URL is a safe non-icon HTTP(S) artwork URL. */
+/** Returns true when a thumbnail URL satisfies the cross-stack usable cover-artwork contract. */
 export function hasUsableArtworkUrl(url: string | null | undefined): boolean {
-  return safeArtworkUrl(url) !== null;
+  return isUsableArtworkUrl(url);
 }
+
+export { isUsableArtworkUrl };
 
 /** Computes fraction `[0, 1]` of rows carrying usable artwork URLs. */
 export function computeArtworkCoverage(
@@ -318,6 +416,17 @@ export function computeArtworkCoverage(
     }
   }
   return withArt / rows.length;
+}
+
+/** Tallies `EntryKind` counts across entry rows for dominant-kind and aspect helpers. */
+export function countRowKinds(
+  rows: ReadonlyArray<{ entry: { kind: EntryKind } }>,
+): Array<[EntryKind, number]> {
+  const counts = new Map<EntryKind, number>();
+  for (const row of rows) {
+    counts.set(row.entry.kind, (counts.get(row.entry.kind) ?? 0) + 1);
+  }
+  return [...counts.entries()];
 }
 
 /** Default Web view mode for a Catalog List by dominant kind and baseline artwork coverage. */
@@ -347,6 +456,27 @@ export function defaultListViewMode(
     case 'collection':
       return 'list';
   }
+}
+
+/** Default Web view mode for a Want Queue section using baseline unfiltered rows & coverage. */
+export function defaultWantQueueViewMode(
+  collection: Pick<CollectionSummary, 'slug' | 'title' | 'rule_json'>,
+  rows: ReadonlyArray<{ entry: { kind: EntryKind } }>,
+  baselineCoverage: number,
+): ViewMode {
+  if (collection.slug?.trim().toLowerCase() === WANT_TO_READ_SLUG) {
+    return 'list';
+  }
+  const dominantKind = resolveDominantListKind({
+    ruleJson: collection.rule_json,
+    kindCounts: countRowKinds(rows),
+    slug: collection.slug,
+    title: collection.title,
+  });
+  if (dominantKind === 'article' || dominantKind === 'paper') {
+    return 'list';
+  }
+  return defaultListViewMode(dominantKind, baselineCoverage);
 }
 
 /** Default Web view mode for the Feeds Directory by active `kindFilter`. */

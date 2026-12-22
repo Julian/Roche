@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   extractDisplayHost,
   isIconAssetUrl,
+  isNonThumbnailUrl,
   isSvgFaviconUrl,
+  isUsableArtworkUrl,
   isYouTubeChannelId,
   isYouTubeHandle,
   normalizeUrlInput,
   safeHttpHref,
+  safeUsableArtworkUrl,
 } from './urlSecurity';
 
 describe('urlSecurity utilities', () => {
@@ -65,11 +68,31 @@ describe('urlSecurity utilities', () => {
     expect(isIconAssetUrl('https://t2.gstatic.com/faviconV2?client=SOCIAL&url=https://example.com')).toBe(true);
     expect(isIconAssetUrl('https://example.com/assets/logo.svg#mark')).toBe(true);
     expect(isIconAssetUrl('https://example.com/assets/logo.svgz')).toBe(true);
+    expect(isIconAssetUrl('https://example.com/apple-touch-icon.png')).toBe(true);
+    expect(isIconAssetUrl('https://example.com/safari-pinned-tab.svg')).toBe(true);
+    expect(isIconAssetUrl('https://example.com/mstile-150x150.png')).toBe(true);
     expect(isIconAssetUrl('https://example.com/posts/why-favicons-matter/hero.jpg')).toBe(false);
     expect(isIconAssetUrl('https://example.svg')).toBe(false);
     expect(isIconAssetUrl('https://example.ico')).toBe(false);
     expect(isIconAssetUrl('https://cdn.example.com/podcast-cover.jpg')).toBe(false);
     expect(isIconAssetUrl('https://yt3.googleusercontent.com/ytc/avatar=s900')).toBe(false);
     expect(isIconAssetUrl(null)).toBe(false);
+
+    expect(isNonThumbnailUrl('https://s.w.org/images/core/emoji/14.0.0/72x72/1f600.png')).toBe(true);
+    expect(isNonThumbnailUrl('https://twemoji.maxcdn.com/v/latest/72x72/1f600.png')).toBe(true);
+    expect(isNonThumbnailUrl('https://cdn.example.com/spacer.gif')).toBe(true);
+    expect(isNonThumbnailUrl('https://cdn.example.com/1x1.png')).toBe(true);
+    expect(isNonThumbnailUrl('https://pixel.example.com/track.png')).toBe(true);
+    expect(isNonThumbnailUrl('https://cdn.example.com/pixel-art-album.jpg')).toBe(false);
+
+    expect(safeUsableArtworkUrl('https://cdn.example.com/cover.jpg')).toBe(
+      'https://cdn.example.com/cover.jpg',
+    );
+    expect(isUsableArtworkUrl('https://cdn.example.com/cover.jpg')).toBe(true);
+    expect(isUsableArtworkUrl('http://cdn.example.com/cover.jpg')).toBe(false);
+    expect(isUsableArtworkUrl('https://127.0.0.1/cover.jpg')).toBe(false);
+    expect(isUsableArtworkUrl('https://localhost/cover.jpg')).toBe(false);
+    expect(isUsableArtworkUrl('https://[::1]/cover.jpg')).toBe(false);
+    expect(isUsableArtworkUrl('https://192.168.1.5/cover.jpg')).toBe(false);
   });
 });

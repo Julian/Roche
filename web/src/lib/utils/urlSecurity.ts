@@ -75,11 +75,143 @@ export function isSvgFaviconUrl(rawUrl: string | null | undefined): boolean {
 }
 
 const FAVICON_FILENAME_RE =
-  /(?:^|\/)favicon(?:[._-][^/]*)?\.(?:png|jpe?g|webp|gif|bmp|avif|ico|svgz?)$/i;
+  /(?:^|\/)(?:(?:favicon|apple-touch-icon|safari-pinned-tab)(?:[._-][^/]*)?|mstile-[^/]+)\.(?:png|jpe?g|webp|gif|bmp|avif|ico|svgz?)$/i;
+
+// Mirrors `core/src/media_urls.rs::EMOJI_IMAGE_URL_MARKERS` and `TRACKING_IMAGE_URL_MARKERS`.
+const EMOJI_IMAGE_URL_MARKERS: ReadonlyArray<string> = [
+  '/images/core/emoji/',
+  '/wp-includes/images/smilies/',
+  '/wpcom-smileys/',
+  'twemoji.maxcdn.com/',
+  '/twemoji/',
+];
+
+const TRACKING_IMAGE_URL_MARKERS: ReadonlyArray<string> = [
+  'feeds.feedburner.com/~',
+  '/spacer.gif',
+  '/blank.gif',
+  '/1x1.gif',
+  '/pixel.gif',
+  '/1x1.',
+  '/pixel.',
+];
+
+const ARTWORK_REJECTED_PATH_MARKERS: ReadonlyArray<string> = [
+  'favicon',
+  'apple-touch-icon',
+  'safari-pinned-tab',
+  'mstile-',
+];
+
+function isPrivateOrLocalIpV4(host: string): boolean {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    const n = Number.parseInt(part, 10);
+    if (n < 0 || n > 255) return false;
+    nums.push(n);
+  }
+  const [a, b] = nums as [number, number, number, number];
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+/**
+ * Returns `true` when `rawHost` is empty, synthetic (`roche.local`), loopback, link-local,
+ * RFC1918/CGNAT private IP, IPv6 non-public literal, or single-label hostname.
+ */
+export function isNonPublicHost(rawHost: string): boolean {
+  const host = rawHost.trim().toLowerCase().replace(/\.$/, '');
+  if (!host) return true;
+  if (
+    host === 'roche.local' ||
+    host.endsWith('.roche.local') ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  // Bracketed IPv6 literal from `URL.hostname` (e.g. `[::1]`, `[fe80::1]`, `[fd00::1]`)
+  if (host.startsWith('[') && host.endsWith(']')) {
+    const inner = host.slice(1, -1);
+    if (
+      inner === '::1' ||
+      inner === '::' ||
+      inner.startsWith('fe8') ||
+      inner.startsWith('fe9') ||
+      inner.startsWith('fea') ||
+      inner.startsWith('feb') ||
+      inner.startsWith('fc') ||
+      inner.startsWith('fd') ||
+      inner.startsWith('::ffff:')
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (isPrivateOrLocalIpV4(host)) return true;
+  return !host.includes('.');
+}
+
+function isFaviconProxyHost(lowerHost: string, lowerPath: string): boolean {
+  if (lowerHost === 'icons.duckduckgo.com') return true;
+  if (
+    (lowerHost === 'google.com' || lowerHost === 'www.google.com') &&
+    lowerPath.startsWith('/s2/favicons')
+  ) {
+    return true;
+  }
+  return lowerHost.endsWith('.gstatic.com') && lowerPath.startsWith('/faviconv2');
+}
+
+function safeDecodePath(rawPath: string): string {
+  try {
+    return decodeURIComponent(rawPath);
+  } catch {
+    return rawPath;
+  }
+}
+
+/**
+ * Mirrors `core/src/media_urls.rs::is_non_thumbnail_url`: returns `true` for `.svg`/`.svgz`/`.ico`
+ * assets, WordPress/Twemoji inline emojis, and 1x1/spacer/pixel tracking beacons.
+ */
+export function isNonThumbnailUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  let host = '';
+  let pathPart: string;
+  try {
+    const parsed = new URL(trimmed);
+    host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    pathPart = parsed.pathname;
+  } catch {
+    pathPart = trimmed.split('#', 1)[0]?.split('?', 1)[0] ?? '';
+  }
+  const lowerPath = safeDecodePath(pathPart).toLowerCase();
+  if (lowerPath.endsWith('.svg') || lowerPath.endsWith('.svgz') || lowerPath.endsWith('.ico')) {
+    return true;
+  }
+  const fullLower = trimmed.toLowerCase();
+  if (EMOJI_IMAGE_URL_MARKERS.some((m) => fullLower.includes(m))) return true;
+  if (TRACKING_IMAGE_URL_MARKERS.some((m) => fullLower.includes(m))) return true;
+  if (host.startsWith('pixel.')) return true;
+  return false;
+}
 
 /**
  * Returns true when a URL points to a small favicon/vector icon asset (`.ico`, `.svg`, `.svgz`,
- * favicon proxy services such as DuckDuckGo/Google favicons, or `/favicon*.png` icon files).
+ * favicon proxy services such as DuckDuckGo/Google favicons, or `/favicon*`, `/apple-touch-icon*`,
+ * `/safari-pinned-tab*`, `/mstile-*` icon files).
  */
 export function isIconAssetUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false;
@@ -95,17 +227,42 @@ export function isIconAssetUrl(rawUrl: string | null | undefined): boolean {
   } catch {
     pathPart = trimmed.split('#', 1)[0]?.split('?', 1)[0] ?? '';
   }
-  const lowerPath = pathPart.toLowerCase();
+  const decodedPath = safeDecodePath(pathPart);
+  const lowerPath = decodedPath.toLowerCase();
   if (lowerPath.endsWith('.ico')) return true;
-  if (host === 'icons.duckduckgo.com') return true;
-  if (
-    (host === 'google.com' || host === 'www.google.com') &&
-    lowerPath.startsWith('/s2/favicons')
-  ) {
-    return true;
+  if (isFaviconProxyHost(host, lowerPath)) return true;
+  return FAVICON_FILENAME_RE.test(decodedPath);
+}
+
+/**
+ * Cross-stack usable cover-artwork URL validator mirroring Rust `is_usable_media_art_url` and
+ * Android `ViewMode.kt`: requires `https://`, non-credentialed public host (blocking `roche.local`,
+ * loopback, private IPs), and rejects favicons, touch/pinned/ms-tile icons, favicon proxy services,
+ * `.svg`/`.ico`, inline emojis, and tracking pixels.
+ */
+export function safeUsableArtworkUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
   }
-  if (host.endsWith('.gstatic.com') && lowerPath.startsWith('/faviconv2')) {
-    return true;
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  const lowerHost = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (isNonPublicHost(lowerHost)) return null;
+  if (isNonThumbnailUrl(parsed.href)) return null;
+  const lowerPath = safeDecodePath(parsed.pathname).toLowerCase();
+  if (isFaviconProxyHost(lowerHost, lowerPath)) return null;
+  if (ARTWORK_REJECTED_PATH_MARKERS.some((marker) => lowerPath.includes(marker))) {
+    return null;
   }
-  return FAVICON_FILENAME_RE.test(pathPart);
+  return parsed.href;
+}
+
+export function isUsableArtworkUrl(rawUrl: string | null | undefined): boolean {
+  return safeUsableArtworkUrl(rawUrl) !== null;
 }

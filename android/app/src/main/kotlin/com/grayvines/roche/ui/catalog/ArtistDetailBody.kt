@@ -1,19 +1,18 @@
 package com.grayvines.roche.ui.catalog
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -25,12 +24,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -46,13 +43,17 @@ import com.grayvines.roche.data.catalog.ArtistLibraryAlbum
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListAppearance
 import com.grayvines.roche.data.catalog.DiscographyAlbumItem
+import com.grayvines.roche.data.catalog.extractArtistSubtitle
 import com.grayvines.roche.data.catalog.extractReleaseType
 import com.grayvines.roche.data.catalog.releaseTypeSortRank
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.ui.components.CoverArtworkFrame
+import com.grayvines.roche.ui.components.FilterChipPill
+import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
+import com.grayvines.roche.ui.components.PORTRAIT_FOCAL_ALIGNMENT
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.TierBadgePill
-import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
-import com.grayvines.roche.ui.components.rememberHighResImagePainter
+import com.grayvines.roche.ui.components.rememberGridCoverPainter
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -86,6 +87,7 @@ internal fun ArtistDetailSheetBody(
         ArtistBioCard(entryId = model.entry.id, bio = bio)
     }
     ArtistDiscographySection(
+        artistId = model.entry.id,
         artistName = model.entry.title,
         inLibraryAlbums = model.artistLibraryAlbums,
         externalAlbums = model.artistExternalDiscography,
@@ -100,6 +102,9 @@ internal fun ArtistDetailSheetBody(
                     prefillTitle = ext.title,
                     prefillCreators = model.entry.title,
                     prefillReleaseYear = ext.releaseYear,
+                    prefillThumbnailUrl = ext.thumbnailUrl,
+                    prefillAppleMusicId = ext.appleMusicId,
+                    prefillReleaseType = ext.releaseType,
                 )
             )
         },
@@ -119,6 +124,10 @@ private fun ArtistDetailHero(
     val headlineFamily = currentHeadlineFontFamily()
     val countLabel =
         if (inLibraryCount == 1) "1 release in library" else "$inLibraryCount releases in library"
+    val artistSubtitle =
+        remember(entry.metadataJson) {
+            extractArtistSubtitle(entry.metadataJson)?.let(::stripInlineMathDelimiters)
+        }
     val formattedTitle = remember(entry.title) { formatInlineMathAnnotated(entry.title) }
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -143,7 +152,17 @@ private fun ArtistDetailHero(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(text = countLabel, color = colors.textSecondary, fontSize = 12.sp)
+            if (!artistSubtitle.isNullOrBlank()) {
+                Text(
+                    text = artistSubtitle,
+                    color = colors.textSecondary,
+                    fontSize = 12.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("artist_detail_subtitle"),
+                )
+            }
+            Text(text = countLabel, color = colors.textMuted, fontSize = 11.5.sp)
         }
         HeroCompactRankBadge(appearance = primaryAppearance, onClick = onRank)
     }
@@ -151,36 +170,19 @@ private fun ArtistDetailHero(
 
 @Composable
 private fun ArtistPortraitAvatar(entryTitle: String, portraitUrl: String?) {
-    val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
-    val painter = rememberHighResImagePainter(primaryKey = portraitUrl, fallbackKey = null)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.size(70.dp)
-                .clip(CircleShape)
-                .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, CircleShape),
-    ) {
-        if (painter != null) {
-            Image(
-                painter = painter,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            val cleanMonogram =
-                remember(entryTitle) { stripInlineMathDelimiters(entryTitle).take(1).uppercase() }
-            Text(
-                text = cleanMonogram,
-                color = colors.textMuted,
-                fontFamily = headlineFamily,
-                fontSize = 24.sp,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
-        }
-    }
+    val painter =
+        rememberGridCoverPainter(thumbnailUrl = portraitUrl, contentScale = ContentScale.Crop)
+    CoverArtworkFrame(
+        aspectRatio = 1f,
+        painter = painter,
+        shape = CircleShape,
+        contentScale = ContentScale.Crop,
+        alignment = PORTRAIT_FOCAL_ALIGNMENT,
+        modifier = Modifier.size(70.dp).testTag("artist_detail_portrait_avatar"),
+        fallbackContent = {
+            GridMonogramArtworkFallback(title = entryTitle, kind = EntryKind.ARTIST)
+        },
+    )
 }
 
 private sealed interface DiscographyTile {
@@ -189,8 +191,31 @@ private sealed interface DiscographyTile {
     data class External(val item: DiscographyAlbumItem) : DiscographyTile
 }
 
+private fun buildSortedDiscographyTiles(
+    inLibraryAlbums: List<ArtistLibraryAlbum>,
+    externalAlbums: List<DiscographyAlbumItem>,
+): List<DiscographyTile> =
+    (inLibraryAlbums.map(DiscographyTile::InLibrary) +
+            externalAlbums.map(DiscographyTile::External))
+        .sortedWith(
+            compareByDescending<DiscographyTile> { it.sortYear ?: Int.MIN_VALUE }
+                .thenBy { releaseTypeSortRank(it.sortReleaseType) }
+                .thenBy(SORT_TITLE_COMPARATOR) { it.sortTitle }
+        )
+
+private fun computeDiscographyReleaseTypeCounts(
+    tiles: List<DiscographyTile>
+): List<Pair<String, Int>> =
+    tiles
+        .groupingBy { it.sortReleaseType.lowercase(Locale.ROOT) }
+        .eachCount()
+        .entries
+        .sortedBy { releaseTypeSortRank(it.key) }
+        .map { it.key to it.value }
+
 @Composable
 private fun ArtistDiscographySection(
+    artistId: String,
     artistName: String,
     inLibraryAlbums: List<ArtistLibraryAlbum>,
     externalAlbums: List<DiscographyAlbumItem>,
@@ -203,13 +228,20 @@ private fun ArtistDiscographySection(
     val colors = LocalRocheColors.current
     val tiles =
         remember(inLibraryAlbums, externalAlbums) {
-            (inLibraryAlbums.map(DiscographyTile::InLibrary) +
-                    externalAlbums.map(DiscographyTile::External))
-                .sortedWith(
-                    compareByDescending<DiscographyTile> { it.sortYear ?: Int.MIN_VALUE }
-                        .thenBy { releaseTypeSortRank(it.sortReleaseType) }
-                        .thenBy(SORT_TITLE_COMPARATOR) { it.sortTitle }
-                )
+            buildSortedDiscographyTiles(inLibraryAlbums, externalAlbums)
+        }
+    val releaseTypeCounts = remember(tiles) { computeDiscographyReleaseTypeCounts(tiles) }
+    var selectedReleaseType by rememberSaveable(artistId) { mutableStateOf<String?>(null) }
+    val activeReleaseType = selectedReleaseType?.takeIf { sel ->
+        releaseTypeCounts.any { it.first == sel }
+    }
+    val filteredTiles =
+        remember(tiles, activeReleaseType) {
+            if (activeReleaseType == null) {
+                tiles
+            } else {
+                tiles.filter { it.sortReleaseType.equals(activeReleaseType, ignoreCase = true) }
+            }
         }
     val note =
         if (externalAlbums.isNotEmpty()) {
@@ -219,12 +251,16 @@ private fun ArtistDiscographySection(
         }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        ArtistDiscographyHeader(
-            note = note,
-            wikiUrl = wikiUrl,
-            onOpenExternalUrl = onOpenExternalUrl,
-        )
-        if (tiles.isEmpty()) {
+        ArtistDiscographyHeader(note, wikiUrl, onOpenExternalUrl)
+        if (releaseTypeCounts.size >= 2) {
+            ArtistDiscographyReleaseFilterStrip(
+                totalCount = tiles.size,
+                releaseTypeCounts = releaseTypeCounts,
+                selectedReleaseType = activeReleaseType,
+                onSelectReleaseType = { selectedReleaseType = it },
+            )
+        }
+        if (filteredTiles.isEmpty()) {
             val cleanArtistName = remember(artistName) { stripInlineMathDelimiters(artistName) }
             RocheSurfaceCard {
                 Text(
@@ -235,11 +271,35 @@ private fun ArtistDiscographySection(
                 )
             }
         } else {
-            ArtistDiscographyGrid(
-                tiles = tiles,
-                columns = columns,
-                onOpenAlbum = onOpenAlbum,
-                onAddExternalAlbum = onAddExternalAlbum,
+            ArtistDiscographyGrid(filteredTiles, columns, onOpenAlbum, onAddExternalAlbum)
+        }
+    }
+}
+
+@Composable
+private fun ArtistDiscographyReleaseFilterStrip(
+    totalCount: Int,
+    releaseTypeCounts: List<Pair<String, Int>>,
+    selectedReleaseType: String?,
+    onSelectReleaseType: (String?) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilterChipPill(
+            label = "All ($totalCount)",
+            selected = selectedReleaseType == null,
+            onClick = { onSelectReleaseType(null) },
+            modifier = Modifier.testTag("artist_discog_filter_all"),
+        )
+        releaseTypeCounts.forEach { (releaseType, count) ->
+            FilterChipPill(
+                label = "${formatDiscogFilterLabel(releaseType)} ($count)",
+                selected = selectedReleaseType == releaseType,
+                onClick = { onSelectReleaseType(releaseType) },
+                modifier = Modifier.testTag("artist_discog_filter_$releaseType"),
             )
         }
     }
@@ -319,30 +379,16 @@ private fun ArtistDiscographyGrid(
 }
 
 @Composable
-private fun DiscographyLibraryArt(thumbnailUrl: String?) {
-    val colors = LocalRocheColors.current
-    val shape = RocheShapes.Card
-    val painter = rememberEntryThumbnailPainter(thumbnailUrl = thumbnailUrl)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(shape)
-                .background(colors.background)
-                .border(1.dp, colors.border, shape),
-    ) {
-        if (painter != null) {
-            Image(
-                painter = painter,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Text(text = "♪", color = colors.textMuted, fontSize = 18.sp)
-        }
-    }
+private fun DiscographyLibraryArt(title: String, thumbnailUrl: String?) {
+    val painter =
+        rememberGridCoverPainter(thumbnailUrl = thumbnailUrl, contentScale = ContentScale.Crop)
+    CoverArtworkFrame(
+        aspectRatio = 1f,
+        painter = painter,
+        shape = RocheShapes.Card,
+        contentScale = ContentScale.Crop,
+        fallbackContent = { GridMonogramArtworkFallback(title = title, kind = EntryKind.ALBUM) },
+    )
 }
 
 @Composable
@@ -364,13 +410,14 @@ private fun DiscographyLibraryCard(album: ArtistLibraryAlbum, onClick: () -> Uni
     ) {
         val formattedAlbumTitle =
             remember(album.entry.title) { formatInlineMathAnnotated(album.entry.title) }
-        DiscographyLibraryArt(thumbnailUrl = album.entry.thumbnailUrl)
+        DiscographyLibraryArt(title = album.entry.title, thumbnailUrl = album.entry.thumbnailUrl)
         Text(
             text = formattedAlbumTitle,
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 13.5.sp,
-            maxLines = 1,
+            lineHeight = 17.5.sp,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         Row(
@@ -393,43 +440,35 @@ private fun DiscographyLibraryCard(album: ArtistLibraryAlbum, onClick: () -> Uni
 }
 
 @Composable
-private fun DiscographyExternalArt(thumbnailUrl: String?) {
+private fun DiscographyExternalArt(title: String, thumbnailUrl: String?) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Card
     val pillShape = RocheShapes.Control
-    val painter = rememberEntryThumbnailPainter(thumbnailUrl = thumbnailUrl)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(shape)
-                .background(colors.background)
-                .border(1.dp, colors.border, shape),
-    ) {
-        if (painter != null) {
-            Image(
-                painter = painter,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().alpha(0.45f),
-            )
-        }
-        Box(
-            modifier =
-                Modifier.clip(pillShape)
-                    .background(colors.surface.copy(alpha = 0.88f))
-                    .border(1.dp, colors.border, pillShape)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-        ) {
-            Text(
-                "+ Add",
-                color = colors.accentBlue,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-    }
+    val painter =
+        rememberGridCoverPainter(thumbnailUrl = thumbnailUrl, contentScale = ContentScale.Crop)
+    CoverArtworkFrame(
+        aspectRatio = 1f,
+        painter = painter,
+        shape = RocheShapes.Card,
+        contentScale = ContentScale.Crop,
+        artworkAlpha = 0.45f,
+        fallbackContent = { GridMonogramArtworkFallback(title = title, kind = EntryKind.ALBUM) },
+        overlayContent = {
+            Box(
+                modifier =
+                    Modifier.clip(pillShape)
+                        .background(colors.surface.copy(alpha = 0.88f))
+                        .border(1.dp, colors.border, pillShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    "+ Add",
+                    color = colors.accentBlue,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        },
+    )
 }
 
 @Composable
@@ -444,13 +483,14 @@ private fun DiscographyExternalCard(album: DiscographyAlbumItem, onClick: () -> 
     ) {
         val formattedExternalTitle =
             remember(album.title) { formatInlineMathAnnotated(album.title) }
-        DiscographyExternalArt(thumbnailUrl = album.thumbnailUrl)
+        DiscographyExternalArt(title = album.title, thumbnailUrl = album.thumbnailUrl)
         Text(
             text = formattedExternalTitle,
             color = colors.textSecondary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 13.5.sp,
-            maxLines = 1,
+            lineHeight = 17.5.sp,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
@@ -525,6 +565,15 @@ private val DiscographyTile.sortTitle: String
             is DiscographyTile.InLibrary -> stripInlineMathDelimiters(item.entry.title)
             is DiscographyTile.External -> stripInlineMathDelimiters(item.title)
         }
+
+private fun formatDiscogFilterLabel(releaseType: String): String =
+    when (releaseType.lowercase(Locale.ROOT)) {
+        "ep" -> "EPs"
+        "single" -> "Singles"
+        "live" -> "Live"
+        "compilation" -> "Compilations"
+        else -> "Albums"
+    }
 
 private fun formatDiscogMeta(releaseType: String, year: Int?): String {
     val label =

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { RankedEntryRow, TierLetter } from '../lib/api/types';
+  import { galleryDensity } from '../lib/stores/galleryDensity.svelte';
   import { isSubscribedPodcast, podcastEpisodesHref } from '../lib/utils/entryDetail';
   import { entryKindLabel } from '../lib/utils/format';
   import {
@@ -65,8 +66,9 @@
 
 {#snippet tileList(listRows: RankedEntryRow[], withViewAttr: boolean)}
   <ul
-    class={`catalog-visual-grid is-${mode} is-aspect-${aspect}`}
+    class={`visual-grid-list catalog-visual-grid is-${mode} is-aspect-${aspect}`}
     data-catalog-view={withViewAttr ? mode : undefined}
+    data-gallery-density={withViewAttr && mode === 'gallery' ? galleryDensity.value : undefined}
   >
     {#each listRows as row (row.entry.id)}
       {@const isPodcastFeed = isSubscribedPodcast(row.entry, subscribedFeedIds)}
@@ -124,8 +126,8 @@
               {/if}
             </div>
 
-            <div class="catalog-meta-row">
-              <span class="catalog-meta-text">
+            <div class="visual-grid-meta catalog-meta-row">
+              <span class="visual-grid-meta-text catalog-meta-text">
                 {#if row.entry.creators.length > 0}<CreatorLinks
                     creators={row.entry.creators}
                     {artistLinks}
@@ -246,7 +248,11 @@
 {/snippet}
 
 {#if tierGroups}
-  <div class="catalog-tier-sections" data-catalog-view={mode}>
+  <div
+    class="catalog-tier-sections"
+    data-catalog-view={mode}
+    data-gallery-density={mode === 'gallery' ? galleryDensity.value : undefined}
+  >
     {#each tierGroups as group (group.key)}
       {@const headingId = `catalog-tier-heading-${group.key}`}
       {@const displayCount =
@@ -273,47 +279,6 @@
 {/if}
 
 <style>
-  ul.catalog-visual-grid {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    display: grid;
-  }
-
-  /* Grid mode: generous archival bookplate spacing */
-  ul.catalog-visual-grid.is-grid {
-    gap: 1.05rem 0.95rem;
-  }
-
-  ul.catalog-visual-grid.is-grid.is-aspect-square {
-    grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
-  }
-
-  ul.catalog-visual-grid.is-grid.is-aspect-portrait {
-    grid-template-columns: repeat(auto-fill, minmax(8.75rem, 1fr));
-  }
-
-  ul.catalog-visual-grid.is-grid.is-aspect-landscape {
-    grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
-  }
-
-  /* Gallery mode: borderless tight hairline artwork mosaic */
-  ul.catalog-visual-grid.is-gallery {
-    gap: 3px;
-  }
-
-  ul.catalog-visual-grid.is-gallery.is-aspect-square {
-    grid-template-columns: repeat(auto-fill, minmax(9.25rem, 1fr));
-  }
-
-  ul.catalog-visual-grid.is-gallery.is-aspect-portrait {
-    grid-template-columns: repeat(auto-fill, minmax(8.25rem, 1fr));
-  }
-
-  ul.catalog-visual-grid.is-gallery.is-aspect-landscape {
-    grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr));
-  }
-
   .catalog-tile {
     min-width: 0;
   }
@@ -352,45 +317,8 @@
     margin-top: -0.05rem;
   }
 
-  .catalog-meta-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.16rem 0.32rem;
-    min-width: 0;
-    max-width: 100%;
-    overflow: hidden;
-    font-size: 0.76rem;
-    line-height: 1.3;
-    color: var(--ink-faint);
-  }
-
   .catalog-tile.is-circular-artist .catalog-meta-row {
     justify-content: center;
-  }
-
-  .catalog-meta-text {
-    flex: 1 1 auto;
-    min-width: 0;
-    max-width: 100%;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .catalog-meta-text :global(a) {
-    display: inline-block;
-    min-height: 24px;
-    min-width: 24px;
-    line-height: 24px;
-    vertical-align: middle;
-    color: inherit;
-    text-decoration: none;
-  }
-
-  .catalog-meta-text :global(a:hover) {
-    color: var(--accent);
-    text-decoration: underline;
   }
 
   .catalog-rank-pill {
@@ -459,40 +387,9 @@
       min-width: 44px;
       min-height: 44px;
     }
-  }
 
-  @media (max-width: 600px) {
-    ul.catalog-visual-grid.is-grid {
-      gap: 0.85rem 0.72rem;
-    }
-
-    ul.catalog-visual-grid.is-grid.is-aspect-square,
-    ul.catalog-visual-grid.is-grid.is-aspect-portrait {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    ul.catalog-visual-grid.is-grid.is-aspect-landscape {
-      grid-template-columns: repeat(1, minmax(0, 1fr));
-    }
-
-    ul.catalog-visual-grid.is-gallery.is-aspect-square,
-    ul.catalog-visual-grid.is-gallery.is-aspect-portrait {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-
-    ul.catalog-visual-grid.is-gallery.is-aspect-landscape {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
-  @media (max-width: 360px) {
-    ul.catalog-visual-grid.is-gallery.is-aspect-square,
-    ul.catalog-visual-grid.is-gallery.is-aspect-portrait {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    ul.catalog-visual-grid.is-gallery.is-aspect-landscape {
-      grid-template-columns: repeat(1, minmax(0, 1fr));
+    .catalog-aux-link {
+      min-height: 44px;
     }
   }
 </style>

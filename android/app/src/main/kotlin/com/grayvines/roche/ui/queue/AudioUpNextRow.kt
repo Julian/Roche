@@ -120,7 +120,7 @@ internal fun AudioUpNextEpisodeRow(
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     isDragging: Boolean,
-    dragState: QueueDragReorderState,
+    dragState: QueueDragReorderState?,
     rowTestTag: String,
     moreTestTag: String,
     onPlay: () -> Unit,
@@ -163,17 +163,22 @@ internal fun AudioUpNextEpisodeRow(
         AudioUpNextPositionBadge(position, isActive, isAudioPlaying)
         PodcastArtworkBox(entry = entry, size = 40.dp, cornerRadius = RocheCornerRadius.Small)
         AudioUpNextTitleColumn(entry.title, subtitle, isActive, Modifier.weight(1f))
-        if (canReorder) QueueDragGripHandle(entry.id, isDragging, dragState)
+        if (canReorder && dragState != null) {
+            QueueDragGripHandle(entry.id, isDragging, dragState)
+        }
         AudioUpNextRowOverflowMenu(
-            entry.id,
-            entry.title,
-            moreTestTag,
-            canMoveUp,
-            canMoveDown,
-            onPlay,
-            onMoveToTop,
-            onMoveToEnd,
-            onRemove,
+            entryId = entry.id,
+            entryTitle = entry.title,
+            moreTestTag = moreTestTag,
+            canMoveUp = canMoveUp,
+            canMoveDown = canMoveDown,
+            showStepMoves = canReorder && dragState == null,
+            onPlay = onPlay,
+            onMoveUp = onMoveUp,
+            onMoveDown = onMoveDown,
+            onMoveToTop = onMoveToTop,
+            onMoveToEnd = onMoveToEnd,
+            onRemove = onRemove,
         )
     }
 }
@@ -184,18 +189,24 @@ private fun Modifier.audioUpNextRowModifier(
     isAudioPlaying: Boolean,
     canReorder: Boolean,
     isDragging: Boolean,
-    dragState: QueueDragReorderState,
+    dragState: QueueDragReorderState?,
     dragBg: Color,
     a11yActions: List<CustomAccessibilityAction>,
     rowTestTag: String,
     onPlay: () -> Unit,
 ): Modifier {
     val activeStateDesc = if (isAudioPlaying) "Currently playing" else "Paused in player"
+    val dragMod =
+        if (canReorder && dragState != null) {
+            Modifier.queueLongPressDrag(enabled = true, entryId = entryId, dragState = dragState)
+        } else {
+            Modifier
+        }
     return heightIn(min = ROW_MIN_HEIGHT)
         .clip(RocheShapes.Control)
         .background(if (isDragging) dragBg else Color.Transparent)
         .clickable(onClick = onPlay)
-        .queueLongPressDrag(enabled = canReorder, entryId = entryId, dragState = dragState)
+        .then(dragMod)
         .semantics {
             role = Role.Button
             if (isActive) {
@@ -275,7 +286,10 @@ private fun AudioUpNextRowOverflowMenu(
     moreTestTag: String,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
+    showStepMoves: Boolean,
     onPlay: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onMoveToTop: () -> Unit,
     onMoveToEnd: () -> Unit,
     onRemove: () -> Unit,
@@ -300,24 +314,16 @@ private fun AudioUpNextRowOverflowMenu(
                     onPlay()
                 },
             )
-            if (canMoveUp) {
-                DropdownMenuItem(
-                    text = { Text("Move to Top") },
-                    onClick = {
-                        showMenu = false
-                        onMoveToTop()
-                    },
-                )
-            }
-            if (canMoveDown) {
-                DropdownMenuItem(
-                    text = { Text("Move to End") },
-                    onClick = {
-                        showMenu = false
-                        onMoveToEnd()
-                    },
-                )
-            }
+            AudioUpNextMoveMenuItems(
+                canMoveUp = canMoveUp,
+                canMoveDown = canMoveDown,
+                showStepMoves = showStepMoves,
+                onDismiss = { showMenu = false },
+                onMoveUp = onMoveUp,
+                onMoveDown = onMoveDown,
+                onMoveToTop = onMoveToTop,
+                onMoveToEnd = onMoveToEnd,
+            )
             DropdownMenuItem(
                 text = { Text("Remove from Up Next", color = colors.accentIndianRed) },
                 onClick = {
@@ -326,6 +332,55 @@ private fun AudioUpNextRowOverflowMenu(
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun AudioUpNextMoveMenuItems(
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    showStepMoves: Boolean,
+    onDismiss: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onMoveToTop: () -> Unit,
+    onMoveToEnd: () -> Unit,
+) {
+    if (showStepMoves && canMoveUp) {
+        DropdownMenuItem(
+            text = { Text("Move Up") },
+            onClick = {
+                onDismiss()
+                onMoveUp()
+            },
+        )
+    }
+    if (showStepMoves && canMoveDown) {
+        DropdownMenuItem(
+            text = { Text("Move Down") },
+            onClick = {
+                onDismiss()
+                onMoveDown()
+            },
+        )
+    }
+    if (canMoveUp) {
+        DropdownMenuItem(
+            text = { Text("Move to Top") },
+            onClick = {
+                onDismiss()
+                onMoveToTop()
+            },
+        )
+    }
+    if (canMoveDown) {
+        DropdownMenuItem(
+            text = { Text("Move to End") },
+            onClick = {
+                onDismiss()
+                onMoveToEnd()
+            },
+        )
     }
 }
 

@@ -12,6 +12,7 @@
     fit?: 'cover' | 'contain';
     focalTop?: boolean;
     circular?: boolean;
+    hasTopOverlay?: boolean;
     hasBottomOverlay?: boolean;
     title: string;
     titleHtml?: string;
@@ -19,6 +20,7 @@
     subtitle?: string;
     fallback?: Snippet;
     overlay?: Snippet;
+    onError?: () => void;
     class?: string;
   }
 
@@ -30,6 +32,7 @@
     fit = 'cover',
     focalTop = false,
     circular = false,
+    hasTopOverlay = false,
     hasBottomOverlay = false,
     title,
     titleHtml,
@@ -37,6 +40,7 @@
     subtitle = '',
     fallback,
     overlay,
+    onError,
     class: className = '',
   }: Props = $props();
 
@@ -72,6 +76,7 @@
         onerror={() => {
           if (safeSrc === expectedSrc) {
             failedSrc = expectedSrc;
+            onError?.();
           }
         }}
       />
@@ -81,6 +86,7 @@
   {:else if mode === 'gallery'}
     <div
       class="art-sleeve"
+      class:has-top-overlay={hasTopOverlay}
       class:has-bottom-overlay={hasBottomOverlay}
       aria-hidden="true"
     >
@@ -196,6 +202,10 @@
     color: var(--ink);
     text-align: left;
     overflow: hidden;
+  }
+
+  .art-sleeve.has-top-overlay {
+    padding-top: 1.85rem;
   }
 
   .art-sleeve.has-bottom-overlay {

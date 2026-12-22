@@ -105,6 +105,8 @@ internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) 
 
     private var lastActiveCacheKey: ActiveCollectionCacheKey? = null
     private var lastStarredCacheKey: StarredCacheKey? = null
+    private val activeBaselineCoverageByScope = HashMap<Pair<String, EntryKind?>, Float>()
+    private val starredBaselineCoverageByFilterKey = HashMap<String, Float>()
 
     private val _activeCollectionState = MutableStateFlow(CatalogCollectionUiState())
     val activeCollectionState: StateFlow<CatalogCollectionUiState> =
@@ -409,6 +411,13 @@ internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) 
             } else {
                 loaded.entries
             }
+        val baselineCoverage =
+            resolveNextStarredBaselineCoverage(
+                filterKey = params.filterKey,
+                prev = prev,
+                canAppend = canAppend,
+                mergedEntries = mergedEntries,
+            )
         lastStarredCacheKey = cacheKey
         _starredCollectionState.value =
             CatalogCollectionUiState(
@@ -425,11 +434,26 @@ internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) 
                 hasMore = loaded.hasMore,
                 isLoadingMore = false,
                 isLoaded = true,
+                baselineArtworkCoverage = baselineCoverage,
             )
         if (vanishedDynamicKind && starredFilterOverride.value.filterKey == params.filterKey) {
             setStarredKindFilter(kind = null, filterKey = DEFAULT_STARRED_FILTER_KEY)
         }
     }
+
+    private fun resolveNextStarredBaselineCoverage(
+        filterKey: String,
+        prev: CatalogCollectionUiState,
+        canAppend: Boolean,
+        mergedEntries: List<RankedCatalogEntry>,
+    ): Float? =
+        resolveNextStarredBaselineCoverageCore(
+            filterKey = filterKey,
+            prev = prev,
+            canAppend = canAppend,
+            mergedEntries = mergedEntries,
+            cachedByFilterKey = starredBaselineCoverageByFilterKey,
+        )
 
     private suspend fun refreshStaticCollection(
         collectionIdOrSlug: String,
@@ -443,6 +467,12 @@ internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) 
             )
         }
         val loaded = result.getOrNull() ?: return
+        val baselineCoverage =
+            if (loaded.entries.isNotEmpty()) {
+                computeArtworkCoverage(loaded.entries.map { it.entry.thumbnailUrl })
+            } else {
+                null
+            }
         targetFlow.value =
             CatalogCollectionUiState(
                 collectionId = loaded.collectionId,
@@ -453,6 +483,7 @@ internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) 
                 kindCounts = loaded.kindCounts,
                 hasMore = loaded.hasMore,
                 isLoaded = true,
+                baselineArtworkCoverage = baselineCoverage,
             )
     }
 
@@ -586,6 +617,7 @@ internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) 
                     tierFilter = params.tierFilter,
                     kindFilter = params.kindFilter,
                     isAppend = isAppend,
+                    cachedByScope = activeBaselineCoverageByScope,
                 ),
         )
 
@@ -604,19 +636,77 @@ internal fun resolveNextBaselineArtworkCoverage(
     tierFilter: Char?,
     kindFilter: EntryKind?,
     isAppend: Boolean = false,
+    cachedByScope: MutableMap<Pair<String, EntryKind?>, Float> = HashMap(),
 ): Float? {
-    val sameCollection = prev.collectionId == loadedCollectionId
-    val isDefaultUnfiltered =
-        tierFilter == null && kindFilter == null && loadedStatus == defaultStatus
+    val scope = loadedCollectionId to kindFilter
+    val sameScope = prev.collectionId == loadedCollectionId && prev.selectedKind == kindFilter
+    val isScopeDefaultUnfiltered = tierFilter == null && loadedStatus == defaultStatus
+    val preserved = resolvePreservedScopeBaseline(prev, scope, sameScope, cachedByScope)
+    val shouldFreezeAppend = isAppend && sameScope && preserved != null
+    val shouldRecompute = isScopeDefaultUnfiltered || preserved == null
     return when {
-        isAppend && sameCollection && prev.baselineArtworkCoverage != null ->
-            prev.baselineArtworkCoverage
-        isDefaultUnfiltered && mergedEntries.isNotEmpty() ->
-            computeArtworkCoverage(mergedEntries.map { it.entry.thumbnailUrl })
-        sameCollection && prev.baselineArtworkCoverage != null -> prev.baselineArtworkCoverage
-        mergedEntries.isNotEmpty() ->
-            computeArtworkCoverage(mergedEntries.map { it.entry.thumbnailUrl })
-        else -> null
+        shouldFreezeAppend -> {
+            preserved
+        }
+        shouldRecompute && mergedEntries.isNotEmpty() -> {
+            recordScopeBaselineCoverage(scope, mergedEntries, cachedByScope)
+        }
+        isScopeDefaultUnfiltered && !isAppend -> {
+            cachedByScope.remove(scope)
+            null
+        }
+        else -> {
+            preserved
+        }
+    }
+}
+
+private fun resolvePreservedScopeBaseline(
+    prev: CatalogCollectionUiState,
+    scope: Pair<String, EntryKind?>,
+    sameScope: Boolean,
+    cachedByScope: Map<Pair<String, EntryKind?>, Float>,
+): Float? =
+    if (sameScope) prev.baselineArtworkCoverage ?: cachedByScope[scope] else cachedByScope[scope]
+
+private fun recordScopeBaselineCoverage(
+    scope: Pair<String, EntryKind?>,
+    entries: List<RankedCatalogEntry>,
+    cachedByScope: MutableMap<Pair<String, EntryKind?>, Float>,
+): Float =
+    computeArtworkCoverage(entries.map { it.entry.thumbnailUrl }).also { cov ->
+        cachedByScope[scope] = cov
+    }
+
+internal fun resolveNextStarredBaselineCoverageCore(
+    filterKey: String,
+    prev: CatalogCollectionUiState,
+    canAppend: Boolean,
+    mergedEntries: List<RankedCatalogEntry>,
+    cachedByFilterKey: MutableMap<String, Float>,
+): Float? {
+    val preserved =
+        if (canAppend && prev.selectedFilterKey == filterKey) {
+            prev.baselineArtworkCoverage ?: cachedByFilterKey[filterKey]
+        } else {
+            null
+        }
+    return when {
+        preserved != null -> {
+            preserved
+        }
+        mergedEntries.isNotEmpty() -> {
+            computeArtworkCoverage(mergedEntries.map { it.entry.thumbnailUrl }).also { cov ->
+                cachedByFilterKey[filterKey] = cov
+            }
+        }
+        !canAppend -> {
+            cachedByFilterKey.remove(filterKey)
+            null
+        }
+        else -> {
+            cachedByFilterKey[filterKey]
+        }
     }
 }
 

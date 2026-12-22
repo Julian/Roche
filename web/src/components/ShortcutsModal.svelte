@@ -17,6 +17,7 @@
       <dl class="shortcuts-dl">
         <div><dt><kbd>/</kbd></dt><dd>Focus search (except Rank)</dd></div>
         <div><dt><kbd>c</kbd></dt><dd>Quick Log / Save URL (except Rank)</dd></div>
+        <div><dt><kbd>v</kbd></dt><dd>Cycle List / Grid / Gallery view (visual views)</dd></div>
         <div><dt><kbd>?</kbd></dt><dd>Toggle this help</dd></div>
         <div><dt><kbd>Esc</kbd></dt><dd>Close modal, clear selection, or leave Reader</dd></div>
       </dl>

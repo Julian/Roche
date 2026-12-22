@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.queue
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -24,7 +27,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,10 +52,12 @@ import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.WantQueueSort
 import com.grayvines.roche.data.catalog.computeRankedKindCounts
-import com.grayvines.roche.data.catalog.inferForCollection
+import com.grayvines.roche.data.catalog.inferQuickLogKindForCollection
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.computeArtworkCoverage
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
@@ -61,6 +68,7 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
+import com.grayvines.roche.ui.components.RocheFilterStripRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
@@ -83,11 +91,33 @@ import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import java.util.Locale
 
+private data class QueuePaneModel(
+    val state: QueueUiState,
+    val queues: List<CatalogListSummary>,
+    val activeQueue: CatalogListSummary?,
+    val pickerScrollState: ScrollState,
+    val totalLoadedCount: Int,
+    val visibleEntries: List<RankedCatalogEntry>,
+    val kindCounts: List<Pair<EntryKind, Int>>,
+    val viewPresentation: WantQueueViewPresentation?,
+    val selectedKind: EntryKind?,
+    val selectedSort: WantQueueSort,
+    val filterQuery: String,
+    val activeAudioEntryId: String?,
+    val isAudioPlaying: Boolean,
+    val onSelectKind: (EntryKind?) -> Unit,
+    val onClearFilters: () -> Unit,
+    val onSelectViewMode: (DisplayViewMode?) -> Unit,
+    val onAction: (MainAction) -> Unit,
+    val onOpenExternalUrl: (String) -> Unit,
+)
+
 @Composable
 fun QueueTabContent(
     state: QueueUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
+    gridState: LazyGridState = rememberLazyGridState(),
     activeAudioEntryId: String? = null,
     isAudioPlaying: Boolean = false,
     onOpenExternalUrl: (String) -> Unit = {},
@@ -97,39 +127,36 @@ fun QueueTabContent(
         remember(queues, state.selectedWantCollectionId) {
             resolveActiveWantQueue(queues, state.selectedWantCollectionId)
         }
-    val entries = resolveLoadedWantQueueEntries(activeQueue, state.activeWantQueue)
+    val pickerScrollState = rememberScrollState()
     var selectedSort by rememberSaveable { mutableStateOf(WantQueueSort.RECENTLY_ADDED) }
     var isFilterBarOpen by rememberSaveable { mutableStateOf(false) }
     var filterQuery by rememberSaveable { mutableStateOf("") }
     var selectedKindWire by
         rememberSaveable(activeQueue?.collectionId) { mutableStateOf<String?>(null) }
-    val kindCounts =
-        remember(activeQueue, state.activeWantQueue, entries) {
-            resolveWantQueueKindCounts(activeQueue, state.activeWantQueue, entries)
-        }
-    val effectiveKind =
-        remember(selectedKindWire, kindCounts) {
-            resolveEffectiveWantKind(selectedKindWire, kindCounts)
-        }
-    val visibleEntries =
-        remember(entries, selectedSort, filterQuery, effectiveKind) {
-            filterAndSortWantQueueEntries(entries, selectedSort, filterQuery, effectiveKind)
-        }
-
+    val pane =
+        rememberQueuePaneModel(
+            state = state,
+            queues = queues,
+            activeQueue = activeQueue,
+            pickerScrollState = pickerScrollState,
+            selectedSort = selectedSort,
+            filterQuery = filterQuery,
+            selectedKindWire = selectedKindWire,
+            activeAudioEntryId = activeAudioEntryId,
+            isAudioPlaying = isAudioPlaying,
+            onSelectKind = { selectedKindWire = it?.wireValue },
+            onClearFilters = {
+                filterQuery = ""
+                selectedKindWire = null
+            },
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
     QueueTabScaffold(
-        state = state,
-        queues = queues,
-        activeQueue = activeQueue,
-        entries = entries,
-        visibleEntries = visibleEntries,
-        kindCounts = kindCounts,
-        selectedSort = selectedSort,
+        pane = pane,
         isFilterBarOpen = isFilterBarOpen,
-        filterQuery = filterQuery,
-        effectiveKind = effectiveKind,
         listState = listState,
-        activeAudioEntryId = activeAudioEntryId,
-        isAudioPlaying = isAudioPlaying,
+        gridState = gridState,
         onSelectSort = { selectedSort = it },
         onToggleFilter = {
             if (isFilterBarOpen) {
@@ -140,14 +167,107 @@ fun QueueTabContent(
             }
         },
         onFilterQueryChange = { filterQuery = it },
-        onSelectKind = { selectedKindWire = it?.wireValue },
-        onClearFilters = {
-            filterQuery = ""
-            selectedKindWire = null
+    )
+}
+
+@Composable
+private fun rememberQueuePaneModel(
+    state: QueueUiState,
+    queues: List<CatalogListSummary>,
+    activeQueue: CatalogListSummary?,
+    pickerScrollState: ScrollState,
+    selectedSort: WantQueueSort,
+    filterQuery: String,
+    selectedKindWire: String?,
+    activeAudioEntryId: String?,
+    isAudioPlaying: Boolean,
+    onSelectKind: (EntryKind?) -> Unit,
+    onClearFilters: () -> Unit,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+): QueuePaneModel {
+    val entries = resolveLoadedWantQueueEntries(activeQueue, state.activeWantQueue)
+    val kindCounts =
+        remember(activeQueue, state.activeWantQueue, entries) {
+            resolveWantQueueKindCounts(activeQueue, state.activeWantQueue, entries)
+        }
+    val effectiveKind =
+        remember(selectedKindWire, kindCounts) {
+            resolveEffectiveWantKind(selectedKindWire, kindCounts)
+        }
+    val unfilteredCoverage =
+        rememberStableWantQueueArtworkCoverage(activeQueue, state.activeWantQueue, entries)
+    val viewPresentation =
+        remember(
+            activeQueue,
+            kindCounts,
+            unfilteredCoverage,
+            effectiveKind,
+            state.settings.viewModeOverrides,
+        ) {
+            resolveWantQueueViewPresentation(
+                queue = activeQueue,
+                kindCounts = kindCounts,
+                unfilteredArtworkCoverage = unfilteredCoverage,
+                overrides = state.settings.viewModeOverrides,
+                selectedKind = effectiveKind,
+            )
+        }
+    val visibleEntries =
+        remember(entries, selectedSort, filterQuery, effectiveKind) {
+            filterAndSortWantQueueEntries(entries, selectedSort, filterQuery, effectiveKind)
+        }
+    return QueuePaneModel(
+        state = state,
+        queues = queues,
+        activeQueue = activeQueue,
+        pickerScrollState = pickerScrollState,
+        totalLoadedCount = entries.size,
+        visibleEntries = visibleEntries,
+        kindCounts = kindCounts,
+        viewPresentation = viewPresentation,
+        selectedKind = effectiveKind,
+        selectedSort = selectedSort,
+        filterQuery = filterQuery,
+        activeAudioEntryId = activeAudioEntryId,
+        isAudioPlaying = isAudioPlaying,
+        onSelectKind = onSelectKind,
+        onClearFilters = onClearFilters,
+        onSelectViewMode = { nextMode ->
+            viewPresentation?.let { vp ->
+                onAction(MainAction.SetViewModeOverride(vp.scopeKey, nextMode))
+            }
         },
         onAction = onAction,
         onOpenExternalUrl = onOpenExternalUrl,
     )
+}
+
+@Composable
+private fun rememberStableWantQueueArtworkCoverage(
+    activeQueue: CatalogListSummary?,
+    wantState: CatalogCollectionUiState,
+    entries: List<RankedCatalogEntry>,
+): Float {
+    val coverageByQueueId = remember { mutableStateMapOf<String, Float>() }
+    val activeId = activeQueue?.collectionId
+    val loadedCoverage =
+        remember(activeId, wantState.collectionId, wantState.baselineArtworkCoverage, entries) {
+            when {
+                activeId == null -> null
+                wantState.collectionId == activeId && wantState.baselineArtworkCoverage != null ->
+                    wantState.baselineArtworkCoverage
+                entries.isNotEmpty() ->
+                    computeArtworkCoverage(entries.map { it.entry.thumbnailUrl })
+                else -> null
+            }
+        }
+    LaunchedEffect(activeId, loadedCoverage) {
+        if (activeId != null && loadedCoverage != null) {
+            coverageByQueueId[activeId] = loadedCoverage
+        }
+    }
+    return loadedCoverage ?: activeId?.let { coverageByQueueId[it] } ?: 0f
 }
 
 private fun resolveEffectiveWantKind(
@@ -173,7 +293,7 @@ private fun resolveWantQueueKindCounts(
         computeRankedKindCounts(entries)
     }
 
-private fun resolvePrioritizeCollectionId(
+internal fun resolvePrioritizeCollectionId(
     activeQueue: CatalogListSummary?,
     entriesCount: Int,
     isLoadingQueue: Boolean,
@@ -197,34 +317,22 @@ internal fun computeQueueCountBadge(state: QueueUiState): Int {
 
 @Composable
 private fun QueueTabScaffold(
-    state: QueueUiState,
-    queues: List<CatalogListSummary>,
-    activeQueue: CatalogListSummary?,
-    entries: List<RankedCatalogEntry>,
-    visibleEntries: List<RankedCatalogEntry>,
-    kindCounts: List<Pair<EntryKind, Int>>,
-    selectedSort: WantQueueSort,
+    pane: QueuePaneModel,
     isFilterBarOpen: Boolean,
-    filterQuery: String,
-    effectiveKind: EntryKind?,
     listState: LazyListState,
-    activeAudioEntryId: String?,
-    isAudioPlaying: Boolean,
+    gridState: LazyGridState,
     onSelectSort: (WantQueueSort) -> Unit,
     onToggleFilter: () -> Unit,
     onFilterQueryChange: (String) -> Unit,
-    onSelectKind: (EntryKind?) -> Unit,
-    onClearFilters: () -> Unit,
-    onAction: (MainAction) -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
 ) {
+    val activeQueue = pane.activeQueue
     val hasFilterableEntries =
-        entries.isNotEmpty() || activeQueue != null && activeQueue.entryCount > 0
-    val isFilterActive = isFilterBarOpen || filterQuery.isNotBlank()
+        pane.totalLoadedCount > 0 || activeQueue != null && activeQueue.entryCount > 0
+    val isFilterActive = isFilterBarOpen || pane.filterQuery.isNotBlank()
     val filterSubHeader: (@Composable () -> Unit)? =
         if (isFilterActive && hasFilterableEntries) {
             {
-                WantQueueInlineFilterBar(filterQuery, onFilterQueryChange) {
+                WantQueueInlineFilterBar(pane.filterQuery, onFilterQueryChange) {
                     onFilterQueryChange("")
                 }
             }
@@ -232,43 +340,30 @@ private fun QueueTabScaffold(
             null
         }
     RocheRefreshableTabScaffold(
-        isRefreshing = state.isManualRefreshing,
-        onRefresh = { onAction(MainAction.ManualRefresh) },
+        isRefreshing = pane.state.isManualRefreshing,
+        onRefresh = { pane.onAction(MainAction.ManualRefresh) },
         pullToRefreshTestTag = "queue_pull_to_refresh",
         header = {
-            val badgeCount = computeQueueCountBadge(state)
+            val badgeCount = computeQueueCountBadge(pane.state)
             QueueHeaderBar(
                 countBadgeText =
-                    if (state.isInitialLoading && badgeCount == 0) null else badgeCount.toString(),
-                showBackToHome = state.settings.isUnpinnedDestination(AppTab.QUEUE),
+                    if (pane.state.isInitialLoading && badgeCount == 0) {
+                        null
+                    } else {
+                        badgeCount.toString()
+                    },
+                showBackToHome = pane.state.settings.isUnpinnedDestination(AppTab.QUEUE),
                 hasFilterableEntries = hasFilterableEntries,
-                selectedSort = selectedSort,
+                selectedSort = pane.selectedSort,
                 isFilterActive = isFilterActive,
-                onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
+                onBackToHome = { pane.onAction(MainAction.SelectTab(AppTab.HOME)) },
                 onSelectSort = onSelectSort,
                 onToggleFilter = onToggleFilter,
             )
         },
         subHeader = filterSubHeader,
     ) {
-        UnifiedQueuePane(
-            state = state,
-            queues = queues,
-            activeQueue = activeQueue,
-            totalLoadedCount = entries.size,
-            visibleEntries = visibleEntries,
-            kindCounts = kindCounts,
-            selectedKind = effectiveKind,
-            selectedSort = selectedSort,
-            filterQuery = filterQuery,
-            listState = listState,
-            activeAudioEntryId = activeAudioEntryId,
-            isAudioPlaying = isAudioPlaying,
-            onSelectKind = onSelectKind,
-            onClearFilters = onClearFilters,
-            onAction = onAction,
-            onOpenExternalUrl = onOpenExternalUrl,
-        )
+        UnifiedQueuePane(pane = pane, listState = listState, gridState = gridState)
     }
 }
 
@@ -370,44 +465,57 @@ private fun WantQueueInlineFilterBar(
 
 @Composable
 private fun UnifiedQueuePane(
-    state: QueueUiState,
-    queues: List<CatalogListSummary>,
-    activeQueue: CatalogListSummary?,
-    totalLoadedCount: Int,
-    visibleEntries: List<RankedCatalogEntry>,
-    kindCounts: List<Pair<EntryKind, Int>>,
-    selectedKind: EntryKind?,
-    selectedSort: WantQueueSort,
-    filterQuery: String,
+    pane: QueuePaneModel,
     listState: LazyListState,
-    activeAudioEntryId: String?,
-    isAudioPlaying: Boolean,
-    onSelectKind: (EntryKind?) -> Unit,
-    onClearFilters: () -> Unit,
-    onAction: (MainAction) -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
+    gridState: LazyGridState,
 ) {
-    val inProgress = state.inProgressItems
-    val audioUpNext = state.queueEntries
+    val inProgress = pane.state.inProgressItems
     val isCompletelyEmpty =
-        audioUpNext.isEmpty() && inProgress.isEmpty() && queues.all { it.entryCount == 0 }
+        pane.state.queueEntries.isEmpty() &&
+            inProgress.isEmpty() &&
+            pane.queues.all { it.entryCount == 0 }
     if (isCompletelyEmpty) {
-        if (state.isInitialLoading) {
+        if (pane.state.isInitialLoading) {
             RocheTabLoadingState(label = "Loading queue…", testTag = "queue_loading_state")
         } else {
-            UnifiedQueueEmptyState(onAction = onAction)
+            UnifiedQueueEmptyState(onAction = pane.onAction)
         }
         return
     }
-    val isLoadingQueue = isWantQueueLoading(activeQueue, state.activeWantQueue)
+    val isLoadingQueue = isWantQueueLoading(pane.activeQueue, pane.state.activeWantQueue)
     val inProgressBadges = remember(inProgress) { buildInProgressBadgeMap(inProgress) }
+    val activeQueue = pane.activeQueue
+    val presentation = pane.viewPresentation
+    if (
+        activeQueue != null && presentation != null && presentation.viewMode != DisplayViewMode.LIST
+    ) {
+        UnifiedQueueCoverGrid(
+            params = pane.toGridParams(activeQueue, presentation, isLoadingQueue, inProgressBadges),
+            gridState = gridState,
+        )
+    } else {
+        UnifiedQueueLazyList(
+            pane = pane,
+            listState = listState,
+            inProgress = inProgress,
+            isLoadingQueue = isLoadingQueue,
+            inProgressBadges = inProgressBadges,
+        )
+    }
+}
 
-    UnifiedQueueLazyList(
+private fun QueuePaneModel.toGridParams(
+    activeQueue: CatalogListSummary,
+    presentation: WantQueueViewPresentation,
+    isLoadingQueue: Boolean,
+    inProgressBadges: Map<String, String>,
+): WantQueueGridParams =
+    WantQueueGridParams(
         state = state,
-        listState = listState,
-        inProgress = inProgress,
         queues = queues,
         activeQueue = activeQueue,
+        presentation = presentation,
+        pickerScrollState = pickerScrollState,
         totalLoadedCount = totalLoadedCount,
         visibleEntries = visibleEntries,
         kindCounts = kindCounts,
@@ -420,10 +528,10 @@ private fun UnifiedQueuePane(
         isAudioPlaying = isAudioPlaying,
         onSelectKind = onSelectKind,
         onClearFilters = onClearFilters,
+        onSelectViewMode = onSelectViewMode,
         onAction = onAction,
         onOpenExternalUrl = onOpenExternalUrl,
     )
-}
 
 @Composable
 private fun UnifiedQueueEmptyState(onAction: (MainAction) -> Unit) {
@@ -499,35 +607,21 @@ private fun buildInProgressBadgeMap(inProgress: List<InProgressItem>): Map<Strin
 
 @Composable
 private fun UnifiedQueueLazyList(
-    state: QueueUiState,
+    pane: QueuePaneModel,
     listState: LazyListState,
     inProgress: List<InProgressItem>,
-    queues: List<CatalogListSummary>,
-    activeQueue: CatalogListSummary?,
-    totalLoadedCount: Int,
-    visibleEntries: List<RankedCatalogEntry>,
-    kindCounts: List<Pair<EntryKind, Int>>,
-    selectedKind: EntryKind?,
-    selectedSort: WantQueueSort,
-    filterQuery: String,
     isLoadingQueue: Boolean,
     inProgressBadges: Map<String, String>,
-    activeAudioEntryId: String?,
-    isAudioPlaying: Boolean,
-    onSelectKind: (EntryKind?) -> Unit,
-    onClearFilters: () -> Unit,
-    onAction: (MainAction) -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val audioUpNext = state.queueEntries
+    val audioUpNext = pane.state.queueEntries
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
     val audioDragState =
         rememberQueueDragReorderState(
             listState = listState,
             entries = audioUpNext,
             keyForEntry = ::audioUpNextItemKey,
-            onCommitReorder = { onAction(MainAction.ReorderQueue(it)) },
+            onCommitReorder = { pane.onAction(MainAction.ReorderQueue(it)) },
         )
     if (showClearDialog && audioUpNext.isNotEmpty()) {
         AudioUpNextClearConfirmDialog(
@@ -535,7 +629,7 @@ private fun UnifiedQueueLazyList(
             onDismiss = { showClearDialog = false },
             onConfirm = {
                 showClearDialog = false
-                onAction(MainAction.ClearAudioQueue)
+                pane.onAction(MainAction.ClearAudioQueue)
             },
         )
     }
@@ -548,100 +642,64 @@ private fun UnifiedQueueLazyList(
         if (audioUpNext.isNotEmpty()) {
             audioUpNextSectionItems(
                 entries = audioUpNext,
-                activeAudioEntryId = activeAudioEntryId,
-                isAudioPlaying = isAudioPlaying,
+                activeAudioEntryId = pane.activeAudioEntryId,
+                isAudioPlaying = pane.isAudioPlaying,
                 dragState = audioDragState,
-                onAction = onAction,
+                onAction = pane.onAction,
                 onRequestClear = { showClearDialog = true },
                 colors = colors,
             )
         }
         unifiedQueueBodyItems(
-            state,
-            inProgress,
-            queues,
-            activeQueue,
-            totalLoadedCount,
-            visibleEntries,
-            kindCounts,
-            selectedKind,
-            selectedSort,
-            filterQuery,
-            isLoadingQueue,
-            inProgressBadges,
-            activeAudioEntryId,
-            onSelectKind,
-            onClearFilters,
-            onAction,
-            onOpenExternalUrl,
-            colors,
+            pane = pane,
+            inProgress = inProgress,
+            isLoadingQueue = isLoadingQueue,
+            inProgressBadges = inProgressBadges,
+            colors = colors,
         )
     }
 }
 
 private fun LazyListScope.unifiedQueueBodyItems(
-    state: QueueUiState,
+    pane: QueuePaneModel,
     inProgress: List<InProgressItem>,
-    queues: List<CatalogListSummary>,
-    activeQueue: CatalogListSummary?,
-    totalLoadedCount: Int,
-    visibleEntries: List<RankedCatalogEntry>,
-    kindCounts: List<Pair<EntryKind, Int>>,
-    selectedKind: EntryKind?,
-    selectedSort: WantQueueSort,
-    filterQuery: String,
     isLoadingQueue: Boolean,
     inProgressBadges: Map<String, String>,
-    activeAudioEntryId: String?,
-    onSelectKind: (EntryKind?) -> Unit,
-    onClearFilters: () -> Unit,
-    onAction: (MainAction) -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
     colors: com.grayvines.roche.ui.theme.RocheColors,
 ) {
     if (inProgress.isNotEmpty()) {
         inProgressQueueItems(
             inProgress = inProgress,
-            readableIds = state.readableEntryIds,
-            entryById = state.entryById,
-            activeAudioEntryId = activeAudioEntryId,
-            onAction = onAction,
-            onOpenExternalUrl = onOpenExternalUrl,
+            readableIds = pane.state.readableEntryIds,
+            entryById = pane.state.entryById,
+            activeAudioEntryId = pane.activeAudioEntryId,
+            onAction = pane.onAction,
+            onOpenExternalUrl = pane.onOpenExternalUrl,
             colors = colors,
-            subscribedFeedIds = state.subscribedFeedIds,
+            subscribedFeedIds = pane.state.subscribedFeedIds,
         )
     }
-    if (queues.size > 1) {
+    if (pane.queues.size > 1) {
         item(key = "want_queue_picker") {
             WantQueuePickerRow(
-                queues = queues,
-                activeCollectionId = activeQueue?.collectionId,
-                onSelect = { onAction(MainAction.SelectWantCollection(it)) },
+                queues = pane.queues,
+                activeCollectionId = pane.activeQueue?.collectionId,
+                viewPresentation = pane.viewPresentation,
+                scrollState = pane.pickerScrollState,
+                onSelect = { pane.onAction(MainAction.SelectWantCollection(it)) },
+                onSelectViewMode = pane.onSelectViewMode,
             )
             Spacer(modifier = Modifier.height(10.dp))
         }
     }
-    if (activeQueue != null) {
-        activeWantQueueItems(
-            activeQueue = activeQueue,
-            totalLoadedCount = totalLoadedCount,
-            visibleEntries = visibleEntries,
-            kindCounts = kindCounts,
-            selectedKind = selectedKind,
-            selectedSort = selectedSort,
-            filterQuery = filterQuery,
-            isLoadingQueue = isLoadingQueue,
-            readableIds = state.readableEntryIds,
-            entryById = state.entryById,
-            inProgressBadges = inProgressBadges,
-            onSelectKind = onSelectKind,
-            onClearFilters = onClearFilters,
-            onAction = onAction,
-            onOpenExternalUrl = onOpenExternalUrl,
-            colors = colors,
-            subscribedFeedIds = state.subscribedFeedIds,
-        )
-    }
+    val activeQueue = pane.activeQueue ?: return
+    activeWantQueueItems(
+        pane = pane,
+        activeQueue = activeQueue,
+        isLoadingQueue = isLoadingQueue,
+        inProgressBadges = inProgressBadges,
+        colors = colors,
+    )
 }
 
 private fun LazyListScope.inProgressQueueItems(
@@ -687,61 +745,52 @@ private fun LazyListScope.inProgressQueueItems(
 }
 
 private fun LazyListScope.activeWantQueueItems(
+    pane: QueuePaneModel,
     activeQueue: CatalogListSummary,
-    totalLoadedCount: Int,
-    visibleEntries: List<RankedCatalogEntry>,
-    kindCounts: List<Pair<EntryKind, Int>>,
-    selectedKind: EntryKind?,
-    selectedSort: WantQueueSort,
-    filterQuery: String,
     isLoadingQueue: Boolean,
-    readableIds: Set<String>,
-    entryById: Map<String, InboxEntry>,
     inProgressBadges: Map<String, String>,
-    onSelectKind: (EntryKind?) -> Unit,
-    onClearFilters: () -> Unit,
-    onAction: (MainAction) -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
     colors: com.grayvines.roche.ui.theme.RocheColors,
-    subscribedFeedIds: Set<String> = emptySet(),
 ) {
     item(key = "want_head_${activeQueue.collectionId}") {
         WantQueueSectionHeader(
             queue = activeQueue,
-            hasEntries = totalLoadedCount > 0,
+            hasEntries = pane.totalLoadedCount > 0,
             prioritizeCollectionId =
-                resolvePrioritizeCollectionId(activeQueue, totalLoadedCount, isLoadingQueue),
-            onAction = onAction,
+                resolvePrioritizeCollectionId(activeQueue, pane.totalLoadedCount, isLoadingQueue),
+            viewPresentation = pane.viewPresentation,
+            showViewModeButton = pane.queues.size <= 1,
+            onAction = pane.onAction,
+            onSelectViewMode = pane.onSelectViewMode,
         )
         Spacer(modifier = Modifier.height(8.dp))
     }
-    if (kindCounts.size >= MIN_KIND_FILTER_TABS) {
+    if (pane.kindCounts.size >= MIN_KIND_FILTER_TABS) {
         item(key = "want_kinds_${activeQueue.collectionId}") {
             WantQueueKindFilterStrip(
-                totalCount = totalLoadedCount,
-                kindCounts = kindCounts,
-                selectedKind = selectedKind,
-                onSelectKind = onSelectKind,
+                totalCount = pane.totalLoadedCount,
+                kindCounts = pane.kindCounts,
+                selectedKind = pane.selectedKind,
+                onSelectKind = pane.onSelectKind,
             )
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
     activeWantQueueBody(
         activeQueue = activeQueue,
-        totalLoadedCount = totalLoadedCount,
-        visibleEntries = visibleEntries,
-        selectedKind = selectedKind,
-        selectedSort = selectedSort,
-        filterQuery = filterQuery,
+        totalLoadedCount = pane.totalLoadedCount,
+        visibleEntries = pane.visibleEntries,
+        selectedKind = pane.selectedKind,
+        selectedSort = pane.selectedSort,
+        filterQuery = pane.filterQuery,
         isLoadingQueue = isLoadingQueue,
-        readableIds = readableIds,
-        entryById = entryById,
+        readableIds = pane.state.readableEntryIds,
+        entryById = pane.state.entryById,
         inProgressBadges = inProgressBadges,
-        onClearFilters = onClearFilters,
-        onAction = onAction,
-        onOpenExternalUrl = onOpenExternalUrl,
+        onClearFilters = pane.onClearFilters,
+        onAction = pane.onAction,
+        onOpenExternalUrl = pane.onOpenExternalUrl,
         colors = colors,
-        subscribedFeedIds = subscribedFeedIds,
+        subscribedFeedIds = pane.state.subscribedFeedIds,
     )
 }
 
@@ -789,6 +838,7 @@ private fun LazyListScope.activeWantQueueBody(
                     displayRank = item.rank,
                     showRankNumber = shouldShowWantQueueRankNumber(selectedSort),
                     activeQueue = activeQueue,
+                    totalLoadedCount = totalLoadedCount,
                     readableIds = readableIds,
                     inProgressBadge = inProgressBadges[item.entry.id],
                     duration = videoDuration,
@@ -805,7 +855,7 @@ private fun LazyListScope.activeWantQueueBody(
 }
 
 @Composable
-private fun InProgressSectionHeader(count: Int) {
+internal fun InProgressSectionHeader(count: Int) {
     val colors = LocalRocheColors.current
     Row(
         modifier =
@@ -839,19 +889,24 @@ internal fun resolveActiveWantQueue(
         ?: queues.firstOrNull()
 
 @Composable
-private fun WantQueuePickerRow(
+internal fun WantQueuePickerRow(
     queues: List<CatalogListSummary>,
     activeCollectionId: String?,
+    viewPresentation: WantQueueViewPresentation?,
+    scrollState: ScrollState,
     onSelect: (String) -> Unit,
+    onSelectViewMode: (DisplayViewMode?) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        RocheFilterStripRow(
+            startPadding = 0.dp,
+            endPadding = 0.dp,
+            scrollState = scrollState,
+            trailingAction =
+                viewPresentation?.let { presentation ->
+                    { WantQueueViewModeButton(presentation, onSelectViewMode) }
+                },
         ) {
             queues.forEach { queue ->
                 val cleanQueueTitle =
@@ -869,7 +924,7 @@ private fun WantQueuePickerRow(
 }
 
 @Composable
-private fun WantQueueKindFilterStrip(
+internal fun WantQueueKindFilterStrip(
     totalCount: Int,
     kindCounts: List<Pair<EntryKind, Int>>,
     selectedKind: EntryKind?,
@@ -904,7 +959,7 @@ private fun WantQueueKindFilterStrip(
 }
 
 @Composable
-private fun WantQueueFilteredEmptySection(
+internal fun WantQueueFilteredEmptySection(
     filterQuery: String,
     selectedKind: EntryKind?,
     onClearFilters: () -> Unit,
@@ -928,7 +983,7 @@ private fun WantQueueFilteredEmptySection(
 }
 
 @Composable
-private fun WantQueueEmptySection(
+internal fun WantQueueEmptySection(
     activeQueue: CatalogListSummary?,
     onAction: (MainAction) -> Unit,
 ) {
@@ -955,7 +1010,7 @@ private fun WantQueueEmptySection(
                 onAction(
                     MainAction.OpenQuickLogSheet(
                         defaultToWant = true,
-                        prefillKind = EntryKind.inferForCollection(activeQueue),
+                        prefillKind = EntryKind.inferQuickLogKindForCollection(activeQueue),
                     )
                 )
             }
@@ -969,6 +1024,7 @@ private fun WantQueueLazyRowItem(
     displayRank: Int,
     showRankNumber: Boolean,
     activeQueue: CatalogListSummary?,
+    totalLoadedCount: Int,
     readableIds: Set<String>,
     inProgressBadge: String?,
     duration: String?,
@@ -993,7 +1049,7 @@ private fun WantQueueLazyRowItem(
             onOpenVideo = onOpenVideo,
         )
     val openFullContextSheet = {
-        openWantQueueContextSheet(item, activeQueue, readableIds, onAction)
+        openWantQueueContextSheet(item, activeQueue, totalLoadedCount, readableIds, onAction)
     }
     Column(
         modifier =
@@ -1035,7 +1091,7 @@ private fun WantQueueLazyRowItem(
     }
 }
 
-private fun resolveWantQueueRowOpenAction(
+internal fun resolveWantQueueRowOpenAction(
     item: RankedCatalogEntry,
     readableIds: Set<String>,
     subscribedFeedIds: Set<String>,
@@ -1063,16 +1119,19 @@ private fun resolveWantQueueRowOpenAction(
     )
 
 @Composable
-private fun WantQueueSectionHeader(
+internal fun WantQueueSectionHeader(
     queue: CatalogListSummary,
     hasEntries: Boolean,
     prioritizeCollectionId: String?,
+    viewPresentation: WantQueueViewPresentation?,
+    showViewModeButton: Boolean,
     onAction: (MainAction) -> Unit,
+    onSelectViewMode: (DisplayViewMode?) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val cleanQueueTitle = remember(queue.title) { stripInlineMathDelimiters(queue.title) }
@@ -1084,10 +1143,11 @@ private fun WantQueueSectionHeader(
             letterSpacing = 0.8.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false).semantics { heading() },
+            modifier =
+                Modifier.weight(1f).semantics { heading() }.testTag("want_queue_section_title"),
         )
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (prioritizeCollectionId != null) {
@@ -1101,6 +1161,9 @@ private fun WantQueueSectionHeader(
             }
             if (hasEntries) {
                 WantQueueAddButton(queue = queue, onAction = onAction)
+            }
+            if (showViewModeButton && viewPresentation != null) {
+                WantQueueViewModeButton(viewPresentation, onSelectViewMode)
             }
         }
     }
@@ -1123,7 +1186,7 @@ private fun WantQueueAddButton(queue: CatalogListSummary, onAction: (MainAction)
                 onAction(
                     MainAction.OpenQuickLogSheet(
                         defaultToWant = true,
-                        prefillKind = EntryKind.inferForCollection(queue),
+                        prefillKind = EntryKind.inferQuickLogKindForCollection(queue),
                     )
                 )
             },
@@ -1288,9 +1351,10 @@ private fun WantQueueRowOverflowMenu(
 internal fun shouldShowWantQueueRankNumber(sort: WantQueueSort): Boolean =
     sort == WantQueueSort.PRIORITY
 
-private fun openWantQueueContextSheet(
+internal fun openWantQueueContextSheet(
     item: RankedCatalogEntry,
     activeQueue: CatalogListSummary?,
+    totalLoadedCount: Int,
     readableIds: Set<String>,
     onAction: (MainAction) -> Unit,
 ) {
@@ -1304,6 +1368,9 @@ private fun openWantQueueContextSheet(
                     sourceCollectionId = activeQueue?.collectionId,
                     sourceCollectionTitle = activeQueue?.title,
                     canModifySourceList = activeQueue != null,
+                    canRankInSourceList = totalLoadedCount >= MIN_RANKABLE_QUEUE_SIZE,
+                    isWantQueueSource = true,
+                    rank = item.rank,
                 )
             )
         )
@@ -1311,4 +1378,4 @@ private fun openWantQueueContextSheet(
 }
 
 private const val MIN_RANKABLE_QUEUE_SIZE = 2
-private const val MIN_KIND_FILTER_TABS = 2
+internal const val MIN_KIND_FILTER_TABS = 2

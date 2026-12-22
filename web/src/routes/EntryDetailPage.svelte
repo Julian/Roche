@@ -44,6 +44,7 @@
   let loading = $derived(entryFetch.loading);
   let errorMsg = $derived(entryFetch.error);
   let enrichingEntryId = $state<string | null>(null);
+  let enrichingGeneration = 0;
   let refreshing = $state(false);
   let editOpen = $state(false);
   let pendingEnrichReload = $state(false);
@@ -173,20 +174,20 @@
   }
 
   async function runBackgroundEnrich(entryId: string): Promise<void> {
+    const gen = ++enrichingGeneration;
     enrichingEntryId = entryId;
     try {
       await endpoints.catalog.enrichEntry(entryId);
-      if (!entryFetch.destroyed && id === entryId) {
-        if (editOpen) {
-          pendingEnrichReload = true;
-        } else {
-          await loadEntry(false);
-        }
+      if (entryFetch.destroyed || id !== entryId || enrichingGeneration !== gen) return;
+      if (editOpen) {
+        pendingEnrichReload = true;
+      } else {
+        await loadEntry(false);
       }
     } catch {
       // Silent best-effort enrichment
     } finally {
-      if (enrichingEntryId === entryId) {
+      if (enrichingGeneration === gen && enrichingEntryId === entryId) {
         enrichingEntryId = null;
       }
     }
@@ -195,6 +196,10 @@
   $effect(() => {
     void id;
     void mergePreviewParam;
+    enrichingGeneration += 1;
+    enrichingEntryId = null;
+    refreshing = false;
+    pendingEnrichReload = false;
     editOpen = false;
     failedImages = {};
     untrack(() => {
@@ -316,19 +321,27 @@
   }
 
   async function handleRefreshMetadata(): Promise<void> {
-    if (!data || refreshing) return;
+    if (!data || refreshing || enriching) return;
+    const gen = ++enrichingGeneration;
+    enrichingEntryId = null;
     refreshing = true;
     failedImages = {};
     try {
       await endpoints.catalog.refreshEntryMetadata(data.detail.entry.id);
+      if (entryFetch.destroyed || enrichingGeneration !== gen) return;
       await loadEntry(false);
+      if (entryFetch.destroyed || enrichingGeneration !== gen) return;
       toast.show('Metadata refreshed');
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to refresh metadata.', {
-        isError: true,
-      });
+      if (!entryFetch.destroyed && enrichingGeneration === gen) {
+        toast.show(err instanceof ApiError ? err.message : 'Unable to refresh metadata.', {
+          isError: true,
+        });
+      }
     } finally {
-      refreshing = false;
+      if (enrichingGeneration === gen) {
+        refreshing = false;
+      }
     }
   }
 

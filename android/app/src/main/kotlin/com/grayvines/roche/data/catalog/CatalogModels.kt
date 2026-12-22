@@ -19,6 +19,11 @@ fun EntryKind.Companion.inferForCollection(summary: CatalogListSummary?): EntryK
         inferForCollectionMeta(it.slug, it.title)
     }
 
+fun EntryKind.Companion.inferQuickLogKindForCollection(summary: CatalogListSummary?): EntryKind? =
+    summary?.let {
+        inferQuickLogKindForCollectionMeta(it.slug, it.title)
+    }
+
 @Serializable
 internal data class DynamicCollectionRuleDto(
     val kind: String? = null,

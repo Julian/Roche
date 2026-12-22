@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { FeedType, Item } from '../lib/api/types';
+  import { galleryDensity } from '../lib/stores/galleryDensity.svelte';
   import type { ArtworkAspect } from '../lib/utils/viewMode';
   import StreamCard from './StreamCard.svelte';
 
@@ -45,6 +46,7 @@
 <ul
   class={`home-stream-list stream-visual-grid is-${mode} is-aspect-${aspect}`}
   data-stream-view={mode}
+  data-gallery-density={mode === 'gallery' ? galleryDensity.value : undefined}
 >
   {#each items as item (item.id)}
     <StreamCard
@@ -96,15 +98,15 @@
   }
 
   ul.stream-visual-grid.is-gallery.is-aspect-landscape {
-    grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-min-landscape, 14.5rem), 100%), 1fr));
   }
 
   ul.stream-visual-grid.is-gallery.is-aspect-square {
-    grid-template-columns: repeat(auto-fill, minmax(9.25rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-min-square, 10.5rem), 100%), 1fr));
   }
 
   ul.stream-visual-grid.is-gallery.is-aspect-portrait {
-    grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-min-portrait, 10rem), 100%), 1fr));
   }
 
   @media (max-width: 600px) {

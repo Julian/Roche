@@ -42,7 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
-import com.grayvines.roche.data.catalog.inferForCollection
+import com.grayvines.roche.data.catalog.inferQuickLogKindForCollection
 import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
@@ -530,7 +530,7 @@ private fun resolveListsFabAction(state: ListsUiState): MainAction {
         defaultToWant = false,
         targetCollectionId = activeList?.collectionId?.takeIf { editable },
         targetCollectionTitle = activeList?.title?.takeIf { editable },
-        prefillKind = EntryKind.inferForCollection(activeList),
+        prefillKind = EntryKind.inferQuickLogKindForCollection(activeList),
     )
 }
 
@@ -543,7 +543,7 @@ private fun resolveQueueFabAction(state: QueueUiState): MainAction {
     return if (activeQueue != null && activeQueue.collectionId != WANT_TO_READ_COLLECTION_ID) {
         MainAction.OpenQuickLogSheet(
             defaultToWant = true,
-            prefillKind = EntryKind.inferForCollection(activeQueue),
+            prefillKind = EntryKind.inferQuickLogKindForCollection(activeQueue),
         )
     } else {
         MainAction.OpenAddSheet()

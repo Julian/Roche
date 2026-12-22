@@ -6,6 +6,7 @@ import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.catalog.inferForCollection
+import com.grayvines.roche.data.catalog.inferQuickLogKindForCollection
 import com.grayvines.roche.data.matchesScope
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.CollectionRole
@@ -160,7 +161,13 @@ class ReaderInboxRankUxTest {
             EntryKind.MOVIE,
             EntryKind.inferForCollection(sampleList("c2b", "custom-slug", "Want: Movies")),
         )
-        assertNull(EntryKind.inferForCollection(sampleList("c2c", "podcasts", "Podcasts")))
+        assertEquals(
+            EntryKind.PODCAST,
+            EntryKind.inferForCollection(sampleList("c2c", "podcasts", "Podcasts")),
+        )
+        assertNull(
+            EntryKind.inferQuickLogKindForCollection(sampleList("c2c", "podcasts", "Podcasts"))
+        )
         assertNull(EntryKind.inferForCollection(sampleList("c6", "favorites-2026", "My Favorites")))
     }
 

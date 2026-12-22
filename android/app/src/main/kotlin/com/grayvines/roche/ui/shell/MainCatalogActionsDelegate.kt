@@ -7,24 +7,34 @@ import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
+import com.grayvines.roche.data.catalog.buildReleaseTypeMetadataJson
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.ui.catalog.shouldAutoEnrichCatalogEntry
 import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 private const val DEFAULT_QUEUE_LABEL = "Queue"
+private const val MAX_AUTO_ENRICH_SESSION_ATTEMPTS = 200
 
 internal class MainCatalogActionsDelegate(
     private val host: MainViewModel,
     private val rankSessionFeature: RankSessionFeatureModel,
     private val catalogActionMutex: Mutex = Mutex(),
 ) {
+    private val autoEnrichAttemptedIds = LinkedHashSet<String>()
 
     internal suspend fun execute(action: MainAction.CatalogMutation) {
         if (action is MainAction.RefreshCatalogEntryMetadata) {
-            performRefreshCatalogMetadata(action.entryId)
+            refreshCatalogMetadataWithHost(
+                host = host,
+                attemptedIds = autoEnrichAttemptedIds,
+                entryId = action.entryId,
+                forceRefresh = action.forceRefresh,
+            )
             return
         }
         catalogActionMutex.withLock {
@@ -339,36 +349,6 @@ internal class MainCatalogActionsDelegate(
             }
     }
 
-    private suspend fun performRefreshCatalogMetadata(entryId: String) {
-        val cleanId = entryId.trim()
-        if (cleanId.isEmpty() || cleanId in host.currentTransientState().enrichingCatalogEntryIds) {
-            return
-        }
-        host.updateTransient {
-            it.copy(enrichingCatalogEntryIds = it.enrichingCatalogEntryIds + cleanId)
-        }
-        try {
-            host.repository.feeds
-                .enrichCatalogEntryOnline(cleanId)
-                .onSuccess { enriched ->
-                    val msg =
-                        if (enriched) {
-                            "Refreshed metadata"
-                        } else {
-                            "No additional metadata found"
-                        }
-                    host.showStatusMessage(msg)
-                }
-                .onFailure { err ->
-                    host.showStatusMessage("Refresh failed (${err.message ?: "error"})")
-                }
-        } finally {
-            host.updateTransient {
-                it.copy(enrichingCatalogEntryIds = it.enrichingCatalogEntryIds - cleanId)
-            }
-        }
-    }
-
     private suspend fun performMarkFeedEntryFinished(
         entryId: String,
         rankImmediately: Boolean,
@@ -428,17 +408,7 @@ internal class MainCatalogActionsDelegate(
         cleanTitle: String,
         targetListId: String?,
     ): String {
-        val creators = action.creatorsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-        val input =
-            UpsertCatalogEntryInput(
-                id = action.existingEntryId?.trim()?.takeIf { it.isNotEmpty() },
-                kind = action.kind,
-                title = cleanTitle,
-                creators = creators,
-                releaseYear = action.releaseYear,
-                thumbnailUrl = action.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
-                identifiers = action.identifiers,
-            )
+        val input = buildQuickLogUpsertInput(action, cleanTitle)
         val savedId =
             when {
                 action.addToListOnly -> host.repository.catalog.upsertEntry(input)
@@ -602,6 +572,131 @@ internal class MainCatalogActionsDelegate(
                 host.showStatusMessage("Could not remove (${err.message ?: "error"})")
             }
     }
+}
+
+internal fun buildQuickLogUpsertInput(
+    action: MainAction.SubmitQuickLog,
+    cleanTitle: String = action.title.trim(),
+): UpsertCatalogEntryInput {
+    val creators = action.creatorsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    val metadataJson =
+        if (action.kind == EntryKind.ALBUM) {
+            buildReleaseTypeMetadataJson(action.releaseType)
+        } else {
+            "{}"
+        }
+    return UpsertCatalogEntryInput(
+        id = action.existingEntryId?.trim()?.takeIf { it.isNotEmpty() },
+        kind = action.kind,
+        title = cleanTitle,
+        creators = creators,
+        releaseYear = action.releaseYear,
+        thumbnailUrl = action.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
+        metadataJson = metadataJson,
+        identifiers = action.identifiers,
+    )
+}
+
+internal suspend fun refreshCatalogMetadataWithHost(
+    host: MainViewModel,
+    attemptedIds: LinkedHashSet<String>,
+    entryId: String,
+    forceRefresh: Boolean,
+) {
+    val cleanId = entryId.trim()
+    if (cleanId.isEmpty() || cleanId in host.currentTransientState().enrichingCatalogEntryIds) {
+        return
+    }
+    if (!forceRefresh && !claimAutoEnrichAttemptWithHost(host, attemptedIds, cleanId)) {
+        return
+    }
+    host.updateTransient {
+        it.copy(
+            enrichingCatalogEntryIds = it.enrichingCatalogEntryIds + cleanId,
+            manualRefreshingCatalogEntryIds =
+                if (forceRefresh) {
+                    it.manualRefreshingCatalogEntryIds + cleanId
+                } else {
+                    it.manualRefreshingCatalogEntryIds
+                },
+        )
+    }
+    try {
+        val result =
+            host.repository.feeds.enrichCatalogEntryDetailed(
+                entryId = cleanId,
+                forceRefresh = forceRefresh,
+            )
+        val shouldReleaseAutoAttempt =
+            !forceRefresh && (result.isFailure || result.getOrNull()?.shouldRetryAutoEnrich == true)
+        if (shouldReleaseAutoAttempt) {
+            releaseAutoEnrichAttempt(attemptedIds, cleanId)
+        }
+        if (forceRefresh) {
+            reportManualRefreshOutcome(host, result.map { it.enriched })
+        }
+    } finally {
+        host.updateTransient {
+            it.copy(
+                enrichingCatalogEntryIds = it.enrichingCatalogEntryIds - cleanId,
+                manualRefreshingCatalogEntryIds = it.manualRefreshingCatalogEntryIds - cleanId,
+            )
+        }
+    }
+}
+
+private suspend fun claimAutoEnrichAttemptWithHost(
+    host: MainViewModel,
+    attemptedIds: LinkedHashSet<String>,
+    cleanId: String,
+): Boolean {
+    if (synchronized(attemptedIds) { cleanId in attemptedIds }) return false
+    val currentSettings = host.settingsRepository.settings.first()
+    val hasBearerToken = currentSettings.bearerToken.isNotBlank()
+    val canReachServer =
+        hasBearerToken && host.repository.sync.canAttemptServerAutoRequest(currentSettings)
+    val local = if (canReachServer) host.repository.catalog.loadCatalogEntry(cleanId) else null
+    val eligible =
+        local != null && shouldAutoEnrichCatalogEntry(local, hasBearerToken = hasBearerToken)
+    return eligible && recordAutoEnrichAttempt(attemptedIds, cleanId)
+}
+
+private fun releaseAutoEnrichAttempt(
+    attemptedIds: LinkedHashSet<String>,
+    cleanId: String,
+) {
+    synchronized(attemptedIds) {
+        if (cleanId in attemptedIds) {
+            attemptedIds.remove(cleanId)
+        }
+    }
+}
+
+private fun recordAutoEnrichAttempt(
+    attemptedIds: LinkedHashSet<String>,
+    cleanId: String,
+): Boolean =
+    synchronized(attemptedIds) {
+        if (!attemptedIds.add(cleanId)) {
+            false
+        } else {
+            while (attemptedIds.size > MAX_AUTO_ENRICH_SESSION_ATTEMPTS) {
+                val oldest = attemptedIds.iterator().next()
+                attemptedIds.remove(oldest)
+            }
+            true
+        }
+    }
+
+private fun reportManualRefreshOutcome(host: MainViewModel, result: Result<Boolean>) {
+    result
+        .onSuccess { enriched ->
+            val msg = if (enriched) "Refreshed metadata" else "No additional metadata found"
+            host.showStatusMessage(msg)
+        }
+        .onFailure { err ->
+            host.showStatusMessage("Refresh failed (${err.message ?: "error"})")
+        }
 }
 
 internal suspend fun toggleCatalogStarWithHost(

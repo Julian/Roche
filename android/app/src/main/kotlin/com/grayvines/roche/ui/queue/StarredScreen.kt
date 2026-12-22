@@ -1,16 +1,16 @@
 package com.grayvines.roche.ui.queue
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +19,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,14 +30,17 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.data.catalog.DEFAULT_COLLECTION_PAGE_SIZE
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
+import com.grayvines.roche.ui.components.RocheFilterStripRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheMetaPill
@@ -47,6 +51,7 @@ import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
@@ -105,15 +110,110 @@ private fun rememberStarredTabPresentation(state: StarredUiState): StarredTabPre
     return StarredTabPresentation(totalCount, filterChips, activeChip, visibleRows)
 }
 
+internal fun computeStarredPageOneBaseline(
+    visibleRows: List<StarredDisplayRow>,
+    collectionBaseline: Float?,
+): Float? =
+    when {
+        visibleRows.isNotEmpty() -> computeStarredRowsArtworkCoverage(visibleRows)
+        collectionBaseline != null -> collectionBaseline
+        else -> null
+    }
+
+@Composable
+private fun rememberEffectiveStarredBaseline(
+    state: StarredUiState,
+    activeChipKey: String,
+    visibleRows: List<StarredDisplayRow>,
+): Float? {
+    val baselineCoverageByChip = remember { mutableStateMapOf<String, Float>() }
+    val loadedKey = state.starredCollection.selectedFilterKey ?: StarredFilterTab.ALL.key
+    val isFilterSettled = state.starredCollection.isLoaded && loadedKey == activeChipKey
+    val collectionBaseline =
+        if (isFilterSettled) state.starredCollection.baselineArtworkCoverage else null
+    val isPageOneSettled =
+        isFilterSettled &&
+            state.starredCollection.entries.size <= DEFAULT_COLLECTION_PAGE_SIZE &&
+            !state.starredCollection.isLoadingMore
+    val livePageOneBaseline =
+        remember(isPageOneSettled, visibleRows, collectionBaseline) {
+            if (isPageOneSettled) {
+                computeStarredPageOneBaseline(visibleRows, collectionBaseline)
+            } else {
+                null
+            }
+        }
+    LaunchedEffect(activeChipKey, isPageOneSettled, livePageOneBaseline) {
+        if (isPageOneSettled) {
+            if (livePageOneBaseline != null) {
+                baselineCoverageByChip[activeChipKey] = livePageOneBaseline
+            } else {
+                baselineCoverageByChip.remove(activeChipKey)
+            }
+        }
+    }
+    return if (isPageOneSettled) {
+        livePageOneBaseline
+    } else {
+        baselineCoverageByChip[activeChipKey] ?: collectionBaseline
+    }
+}
+
 @Composable
 fun StarredTabContent(
     state: StarredUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
+    gridState: LazyGridState = rememberLazyGridState(),
     activeAudioEntryId: String? = null,
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
     val presentation = rememberStarredTabPresentation(state)
+    val effectiveBaseline =
+        rememberEffectiveStarredBaseline(
+            state = state,
+            activeChipKey = presentation.activeChip.key,
+            visibleRows = presentation.visibleRows,
+        )
+    val viewPresentation =
+        remember(
+            presentation.activeChip,
+            presentation.visibleRows,
+            state.starredCollection.kindCounts,
+            effectiveBaseline,
+            state.settings.viewModeOverrides,
+        ) {
+            resolveStarredViewPresentation(
+                activeChip = presentation.activeChip,
+                visibleRows = presentation.visibleRows,
+                overrides = state.settings.viewModeOverrides,
+                collectionKindCounts = state.starredCollection.kindCounts,
+                baselineArtworkCoverage = effectiveBaseline,
+            )
+        }
+    StarredTabScaffold(
+        presentation = presentation,
+        viewPresentation = viewPresentation,
+        state = state,
+        listState = listState,
+        gridState = gridState,
+        activeAudioEntryId = activeAudioEntryId,
+        onAction = onAction,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
+
+@Composable
+private fun StarredTabScaffold(
+    presentation: StarredTabPresentation,
+    viewPresentation: StarredViewPresentation,
+    state: StarredUiState,
+    listState: LazyListState,
+    gridState: LazyGridState,
+    activeAudioEntryId: String?,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
     RocheRefreshableTabScaffold(
         isRefreshing = state.isManualRefreshing,
         onRefresh = { onAction(MainAction.ManualRefresh) },
@@ -128,7 +228,11 @@ fun StarredTabContent(
             StarredTypeFilterStrip(
                 chips = presentation.filterChips,
                 selectedKey = presentation.activeChip.key,
+                viewPresentation = viewPresentation,
                 onSelectChip = { dispatchStarredChipAction(it, onAction) },
+                onSelectViewMode = { nextMode ->
+                    onAction(MainAction.SetViewModeOverride(viewPresentation.scopeKey, nextMode))
+                },
             )
         },
     ) {
@@ -136,11 +240,13 @@ fun StarredTabContent(
             visibleRows = presentation.visibleRows,
             activeChip = presentation.activeChip,
             canRankInStars = presentation.totalCount >= 2,
+            viewPresentation = viewPresentation,
             state = state,
             activeAudioEntryId = activeAudioEntryId,
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
             listState = listState,
+            gridState = gridState,
         )
     }
 }
@@ -160,45 +266,69 @@ private fun StarredTabBody(
     visibleRows: List<StarredDisplayRow>,
     activeChip: StarredFilterChipSpec,
     canRankInStars: Boolean,
+    viewPresentation: StarredViewPresentation,
     state: StarredUiState,
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     listState: LazyListState,
+    gridState: LazyGridState,
+) {
+    if (visibleRows.isEmpty()) {
+        StarredEmptyOrLoadingBody(activeChip = activeChip, state = state, onAction = onAction)
+        return
+    }
+    if (viewPresentation.viewMode == DisplayViewMode.LIST) {
+        StarredEntriesList(
+            rows = visibleRows,
+            canRankInStars = canRankInStars,
+            state = state,
+            activeAudioEntryId = activeAudioEntryId,
+            hasMore = state.starredCollection.hasMore,
+            isLoadingMore = state.starredCollection.isLoadingMore,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+            listState = listState,
+        )
+    } else {
+        StarredCoverGrid(
+            rows = visibleRows,
+            canRankInStars = canRankInStars,
+            state = state,
+            presentation = viewPresentation,
+            activeAudioEntryId = activeAudioEntryId,
+            gridState = gridState,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
+    }
+}
+
+@Composable
+private fun StarredEmptyOrLoadingBody(
+    activeChip: StarredFilterChipSpec,
+    state: StarredUiState,
+    onAction: (MainAction) -> Unit,
 ) {
     val loadedKey = state.starredCollection.selectedFilterKey ?: StarredFilterTab.ALL.key
     val isFilterSettled = state.starredCollection.isLoaded && loadedKey == activeChip.key
-    if (visibleRows.isEmpty()) {
-        if (state.isInitialLoading) {
-            RocheTabLoadingState(label = "Loading starred…", testTag = "starred_loading_state")
-        } else if (isFilterSettled && state.starredCollection.hasMore) {
-            LaunchedEffect(state.starredCollection.entries.size) {
-                if (!state.starredCollection.isLoadingMore) {
-                    onAction(MainAction.LoadMoreStarredCollection)
-                }
+    if (state.isInitialLoading) {
+        RocheTabLoadingState(label = "Loading starred…", testTag = "starred_loading_state")
+    } else if (isFilterSettled && state.starredCollection.hasMore) {
+        LaunchedEffect(state.starredCollection.entries.size) {
+            if (!state.starredCollection.isLoadingMore) {
+                onAction(MainAction.LoadMoreStarredCollection)
             }
-            Box(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                RocheLoadingMoreFooter(isLoadingMore = true, topSpacerHeight = 0.dp)
-            }
-        } else if (isFilterSettled || state.catalog.starredEntryIds.isEmpty()) {
-            StarredEmptyPlaceholder(activeChip = activeChip)
         }
-        return
+        Box(
+            modifier = Modifier.fillMaxSize().padding(32.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            RocheLoadingMoreFooter(isLoadingMore = true, topSpacerHeight = 0.dp)
+        }
+    } else if (isFilterSettled || state.catalog.starredEntryIds.isEmpty()) {
+        StarredEmptyPlaceholder(activeChip = activeChip)
     }
-    StarredEntriesList(
-        rows = visibleRows,
-        canRankInStars = canRankInStars,
-        state = state,
-        activeAudioEntryId = activeAudioEntryId,
-        hasMore = state.starredCollection.hasMore,
-        isLoadingMore = state.starredCollection.isLoadingMore,
-        onAction = onAction,
-        onOpenExternalUrl = onOpenExternalUrl,
-        listState = listState,
-    )
 }
 
 @Composable
@@ -251,15 +381,20 @@ private fun StarredListHeaderBar(
 private fun StarredTypeFilterStrip(
     chips: List<StarredFilterChipSpec>,
     selectedKey: String,
+    viewPresentation: StarredViewPresentation,
     onSelectChip: (StarredFilterChipSpec) -> Unit,
+    onSelectViewMode: (DisplayViewMode?) -> Unit,
 ) {
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    RocheFilterStripRow(
+        trailingAction = {
+            ViewModeMenuButton(
+                currentMode = viewPresentation.viewMode,
+                defaultMode = viewPresentation.defaultMode,
+                hasOverride = viewPresentation.hasOverride,
+                onSelectMode = onSelectViewMode,
+                testTagPrefix = "starred_view_mode",
+            )
+        }
     ) {
         chips.forEach { chip ->
             RocheStripTab(

@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { ListDetailPayload, ListStatusFilter, TierLetter } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -14,12 +15,15 @@
   } from '../lib/utils/format';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import {
+    aspectForEntryKind,
     clearSavedViewMode,
     computeArtworkCoverage,
     defaultListViewMode,
     listViewScopeKey,
+    parseEntryKind,
     parseViewMode,
     readSavedViewMode,
+    registerViewModeShortcut,
     resolveCollectionAspect,
     resolveDominantListKind,
     resolveEmittedViewParam,
@@ -29,6 +33,7 @@
   } from '../lib/utils/viewMode';
   import CatalogVisualGrid from '../components/CatalogVisualGrid.svelte';
   import DrawSleeve from '../components/DrawSleeve.svelte';
+  import GalleryDensitySwitch from '../components/GalleryDensitySwitch.svelte';
   import Pagination from '../components/Pagination.svelte';
   import RankedTable from '../components/RankedTable.svelte';
   import ViewModeSwitch from '../components/ViewModeSwitch.svelte';
@@ -119,6 +124,7 @@
   let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
   let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
 
+  let parsedKind = $derived(parseEntryKind(kindParam));
   let dominantKind = $derived.by(() => {
     if (!data) return null;
     const col = data.view.collection;
@@ -129,18 +135,27 @@
       title: col.title,
     });
   });
+  let effectiveDominantKind = $derived(parsedKind ?? dominantKind);
 
   let collectionArtworkCoverage = $derived.by(() => {
     if (!data) return 0;
     const colId = data.view.collection.id;
-    if (colId in baselineArtworkCoverage) {
-      return baselineArtworkCoverage[colId] ?? 0;
+    const coverageKey = parsedKind ? `${colId}:${parsedKind}` : colId;
+    if (coverageKey in baselineArtworkCoverage) {
+      return baselineArtworkCoverage[coverageKey] ?? 0;
     }
-    return computeArtworkCoverage(data.view.rows);
+    const matchingRows = parsedKind
+      ? data.view.rows.filter((r) => r.entry.kind === parsedKind)
+      : data.view.rows;
+    return computeArtworkCoverage(matchingRows);
   });
 
-  let defaultViewMode = $derived(defaultListViewMode(dominantKind, collectionArtworkCoverage));
-  let viewScopeKey = $derived(data ? listViewScopeKey(data.view.collection.id) : null);
+  let defaultViewMode = $derived(
+    defaultListViewMode(effectiveDominantKind, collectionArtworkCoverage),
+  );
+  let viewScopeKey = $derived(
+    data ? listViewScopeKey(data.view.collection.id, parsedKind) : null,
+  );
   let savedViewMode = $derived.by(() => {
     if (!viewScopeKey) return null;
     if (viewScopeKey in savedViewOverrides) {
@@ -166,8 +181,14 @@
     );
   });
 
-  let collectionAspect = $derived(resolveCollectionAspect(dominantKind, data?.kind_counts));
-  let circularArtistGrid = $derived(dominantKind === 'artist' && activeViewMode === 'grid');
+  let collectionAspect = $derived(
+    parsedKind
+      ? aspectForEntryKind(parsedKind)
+      : resolveCollectionAspect(dominantKind, data?.kind_counts),
+  );
+  let circularArtistGrid = $derived(
+    effectiveDominantKind === 'artist' && activeViewMode === 'grid',
+  );
   let groupByTier = $derived(
     Boolean(
       data &&
@@ -200,16 +221,24 @@
     const emittedStatus =
       nextStatus && nextStatus !== defaultStatus ? nextStatus : undefined;
     const nextTier = overrides.tier !== undefined ? overrides.tier : tierParam;
-    const nextKind = overrides.kind !== undefined ? overrides.kind : kindParam;
+    const nextKind =
+      overrides.kind !== undefined
+        ? (parseEntryKind(overrides.kind) ?? overrides.kind)
+        : (parsedKind ?? kindParam);
+    const kindChanged =
+      parseEntryKind(nextKind) !== parsedKind ||
+      (nextKind || '').trim().toLowerCase() !== kindParam.trim().toLowerCase();
     const nextQ = overrides.q !== undefined ? overrides.q : qParam;
-    const nextView = overrides.view !== undefined ? overrides.view : activeViewMode;
-    const emittedView = nextView
-      ? resolveEmittedViewParam({
-          mode: nextView,
-          defaultMode: defaultViewMode,
-          savedMode: savedViewMode,
-        })
-      : undefined;
+    const emittedView =
+      overrides.view !== undefined
+        ? overrides.view || undefined
+        : kindChanged
+          ? undefined
+          : resolveEmittedViewParam({
+              mode: activeViewMode,
+              defaultMode: defaultViewMode,
+              savedMode: savedViewMode,
+            });
     const qs = buildQuery({
       page: nextPage && nextPage > 1 ? nextPage : undefined,
       status: emittedStatus,
@@ -245,7 +274,8 @@
   }
 
   async function loadDetail(): Promise<void> {
-    const reqHasNarrowingFilters = Boolean(tierParam || kindParam || qParam);
+    const reqParsedKind = parseEntryKind(kindParam);
+    const reqHasNarrowingFilters = Boolean(tierParam || qParam || (kindParam && !reqParsedKind));
     const reqPageOne = pageParam === 1;
     await detailFetch.run(
       (signal) =>
@@ -263,6 +293,7 @@
       {
         onSuccess: (payload) => {
           const colId = payload.view.collection.id;
+          const coverageKey = reqParsedKind ? `${colId}:${reqParsedKind}` : colId;
           const isUnfiltered =
             !reqHasNarrowingFilters &&
             reqPageOne &&
@@ -275,7 +306,7 @@
           if ((isUnfiltered || isFallbackAllBaseline) && payload.view.rows.length > 0) {
             baselineArtworkCoverage = {
               ...baselineArtworkCoverage,
-              [colId]: computeArtworkCoverage(payload.view.rows),
+              [coverageKey]: computeArtworkCoverage(payload.view.rows),
             };
           }
           data = payload;
@@ -302,6 +333,15 @@
     });
     return () => detailFetch.abort();
   });
+
+  onMount(() =>
+    registerViewModeShortcut({
+      getCurrentMode: () => activeViewMode,
+      onCycle: handleViewModeChange,
+      isEnabled: () => Boolean(data && viewScopeKey),
+      isModalOpen: () => modals.anyOpen,
+    }),
+  );
 
   async function handleAddWork(e: SubmitEvent): Promise<void> {
     e.preventDefault();
@@ -396,11 +436,16 @@
         </div>
 
         <div class="list-detail-head-actions">
-          <ViewModeSwitch
-            mode={activeViewMode}
-            onChange={handleViewModeChange}
-            ariaLabel="List view mode"
-          />
+          <div class="view-mode-controls">
+            {#if activeViewMode === 'gallery'}
+              <GalleryDensitySwitch />
+            {/if}
+            <ViewModeSwitch
+              mode={activeViewMode}
+              onChange={handleViewModeChange}
+              ariaLabel="List view mode"
+            />
+          </div>
           {#if data.full_total >= 2}
             <a
               class="btn btn-primary btn-small"
@@ -508,9 +553,9 @@
           {#each data.kind_counts as [kind, count] (kind)}
             <a
               class="pill"
-              class:is-active={kindParam === kind}
-              aria-current={kindParam === kind ? 'true' : undefined}
-              href={buildListHref({ kind: kindParam === kind ? null : kind, page: 1 })}
+              class:is-active={parsedKind === kind}
+              aria-current={parsedKind === kind ? 'true' : undefined}
+              href={buildListHref({ kind: parsedKind === kind ? null : kind, page: 1 })}
             >
               {entryKindLabel(kind)} ({count})
             </a>

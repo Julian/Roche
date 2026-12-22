@@ -240,6 +240,7 @@
 }
 
 button:disabled,
+button[aria-disabled="true"],
 .btn:disabled,
 .btn[aria-disabled="true"] {
   opacity: 0.6;
@@ -444,6 +445,7 @@ details.editorial-panel[open] > summary {
   text-decoration: none;
   background: transparent;
   cursor: pointer;
+  transition: none;
 }
 
 .pill:hover {
@@ -950,7 +952,145 @@ li.board-row:focus-within .inbox-controls-subtle {
   color: var(--ink);
 }
 
-/* Shared Visual Grid & Gallery Primitives (Catalog, Feeds, Stream) */
+/* Shared Visual Grid & Gallery Primitives (Catalog, Feeds, Stream, Queue, Diary) */
+[data-gallery-density="compact"] {
+  --gallery-min-square: 8rem;
+  --gallery-min-portrait: 7.75rem;
+  --gallery-min-landscape: 11.5rem;
+}
+
+[data-gallery-density="standard"] {
+  --gallery-min-square: 10.5rem;
+  --gallery-min-portrait: 10rem;
+  --gallery-min-landscape: 14.5rem;
+}
+
+[data-gallery-density="large"] {
+  --gallery-min-square: 14rem;
+  --gallery-min-portrait: 13.5rem;
+  --gallery-min-landscape: 18.5rem;
+}
+
+.view-mode-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+/* Shared Visual Grid & Gallery Container Tracks & Caption Metadata */
+ul.visual-grid-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+}
+
+ul.visual-grid-list.is-grid {
+  gap: 1.05rem 0.95rem;
+}
+
+ul.visual-grid-list.is-grid.is-aspect-square {
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+}
+
+ul.visual-grid-list.is-grid.is-aspect-portrait {
+  grid-template-columns: repeat(auto-fill, minmax(8.75rem, 1fr));
+}
+
+ul.visual-grid-list.is-grid.is-aspect-landscape {
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+}
+
+ul.visual-grid-list.is-gallery {
+  gap: 3px;
+}
+
+ul.visual-grid-list.is-gallery.is-aspect-square {
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-min-square, 10.5rem), 100%), 1fr));
+}
+
+ul.visual-grid-list.is-gallery.is-aspect-portrait {
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-min-portrait, 10rem), 100%), 1fr));
+}
+
+ul.visual-grid-list.is-gallery.is-aspect-landscape {
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-min-landscape, 14.5rem), 100%), 1fr));
+}
+
+.visual-grid-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.16rem 0.34rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 0.76rem;
+  line-height: 1.3;
+  color: var(--ink-faint);
+}
+
+.visual-grid-meta-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.visual-grid-meta-text a {
+  display: inline-block;
+  min-height: 24px;
+  min-width: 24px;
+  line-height: 24px;
+  vertical-align: middle;
+  color: inherit;
+  text-decoration: none;
+}
+
+.visual-grid-meta-text a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+@media (max-width: 600px) {
+  ul.visual-grid-list.is-grid {
+    gap: 0.85rem 0.72rem;
+  }
+
+  ul.visual-grid-list.is-grid.is-aspect-square,
+  ul.visual-grid-list.is-grid.is-aspect-portrait {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  ul.visual-grid-list.is-grid.is-aspect-landscape {
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+  }
+
+  ul.visual-grid-list.is-gallery.is-aspect-square,
+  ul.visual-grid-list.is-gallery.is-aspect-portrait {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  ul.visual-grid-list.is-gallery.is-aspect-landscape {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 360px) {
+  ul.visual-grid-list.is-gallery.is-aspect-square,
+  ul.visual-grid-list.is-gallery.is-aspect-portrait {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  ul.visual-grid-list.is-gallery.is-aspect-landscape {
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+  }
+}
+
 .tier-divider-head,
 h3.tier-divider-head {
   display: flex;
@@ -1119,6 +1259,24 @@ h3.tier-divider-head {
 .on-dark-tier-B { color: #78abd8; border-color: #78abd8; }
 .on-dark-tier-C { color: #d4b483; border-color: #d4b483; }
 .on-dark-tier-D { color: #e57f82; border-color: #e57f82; }
+
+.on-dark-status-finished {
+  color: #5cc0bd;
+  border-color: #5cc0bd;
+  background: transparent;
+}
+
+.on-dark-status-started {
+  color: #78abd8;
+  border-color: #78abd8;
+  background: transparent;
+}
+
+.on-dark-status-abandoned {
+  color: #ddd4c5;
+  border-color: #a19684;
+  background: transparent;
+}
 
 .tier-pill-compact {
   min-width: 1.2rem;

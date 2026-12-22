@@ -461,6 +461,19 @@ internal constructor(
         )
     }
 
+    internal suspend fun refreshCatalogEntryMetadata(
+        serverUrl: String,
+        token: String,
+        entryId: String,
+    ) {
+        serverJson(
+            serverUrl = serverUrl,
+            method = METHOD_POST,
+            path = "/api/v1/catalog/entries/${encodePathSegment(entryId)}/refresh-metadata",
+            token = token,
+        )
+    }
+
     internal suspend fun importOpml(
         serverUrl: String,
         token: String,

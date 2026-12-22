@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -43,6 +45,7 @@ import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.DiaryKindFilter
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
@@ -52,6 +55,7 @@ import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
+import com.grayvines.roche.ui.components.RocheFilterStripRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
@@ -62,6 +66,7 @@ import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.shell.DiaryScreenUiState
@@ -77,6 +82,7 @@ fun DiaryScreen(
     state: DiaryScreenUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
+    gridState: LazyGridState = rememberLazyGridState(),
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
     val diary = state.diary
@@ -85,7 +91,20 @@ fun DiaryScreen(
         remember(editingLogId, diary.entries) {
             editingLogId?.let { id -> diary.entries.firstOrNull { it.id == id } }
         }
-
+    val viewPresentation =
+        remember(
+            diary.entries,
+            diary.kindFilter,
+            diary.nonSongKindCounts,
+            state.settings.viewModeOverrides,
+        ) {
+            resolveDiaryViewPresentation(
+                entries = diary.entries,
+                kindFilter = diary.kindFilter,
+                overrides = state.settings.viewModeOverrides,
+                nonSongKindCounts = diary.nonSongKindCounts,
+            )
+        }
     val isDiaryLoading = (state.isInitialLoading || !diary.isLoaded) && diary.entries.isEmpty()
 
     RocheRefreshableTabScaffold(
@@ -96,32 +115,24 @@ fun DiaryScreen(
         header = {
             DiaryHeaderSection(
                 diary = diary,
+                viewPresentation = viewPresentation,
                 hideEmptyBadge = isDiaryLoading,
                 showBackToHome = state.settings.isUnpinnedDestination(AppTab.DIARY),
                 onAction = onAction,
             )
         },
     ) {
-        if (isDiaryLoading) {
-            RocheTabLoadingState(label = "Loading diary…", testTag = "diary_loading_state")
-        } else if (diary.entries.isEmpty()) {
-            DiaryEmptyBody(
-                hasAnyEntries = diary.hasAnyEntries,
-                onClearFilters = { clearDiaryFilters(diary, onAction) },
-                onQuickLog = { onAction(MainAction.OpenQuickLogSheet(false)) },
-            )
-        } else {
-            DiaryDaysList(
-                state = state,
-                diaryEntries = diary.entries,
-                hasMore = diary.hasMore,
-                isLoadingMore = diary.isLoadingMore,
-                listState = listState,
-                onAction = onAction,
-                onEditLog = { editingLogId = it.id },
-                onOpenExternalUrl = onOpenExternalUrl,
-            )
-        }
+        DiaryScreenBody(
+            state = state,
+            diary = diary,
+            viewPresentation = viewPresentation,
+            isDiaryLoading = isDiaryLoading,
+            listState = listState,
+            gridState = gridState,
+            onAction = onAction,
+            onEditLog = { editingLogId = it.id },
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
     }
     if (editingLog != null) {
         DiaryEditLogDialogHost(
@@ -129,6 +140,53 @@ fun DiaryScreen(
             onDismiss = { editingLogId = null },
             onAction = onAction,
         )
+    }
+}
+
+@Composable
+private fun DiaryScreenBody(
+    state: DiaryScreenUiState,
+    diary: DiaryUiState,
+    viewPresentation: DiaryViewPresentation,
+    isDiaryLoading: Boolean,
+    listState: LazyListState,
+    gridState: LazyGridState,
+    onAction: (MainAction) -> Unit,
+    onEditLog: (DiaryEntryItem) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    when {
+        isDiaryLoading ->
+            RocheTabLoadingState(label = "Loading diary…", testTag = "diary_loading_state")
+        diary.entries.isEmpty() ->
+            DiaryEmptyBody(
+                hasAnyEntries = diary.hasAnyEntries,
+                onClearFilters = { clearDiaryFilters(diary, onAction) },
+                onQuickLog = { onAction(MainAction.OpenQuickLogSheet(false)) },
+            )
+        viewPresentation.viewMode == DisplayViewMode.LIST ->
+            DiaryDaysList(
+                state = state,
+                diaryEntries = diary.entries,
+                hasMore = diary.hasMore,
+                isLoadingMore = diary.isLoadingMore,
+                listState = listState,
+                onAction = onAction,
+                onEditLog = onEditLog,
+                onOpenExternalUrl = onOpenExternalUrl,
+            )
+        else ->
+            DiaryCoverGrid(
+                state = state,
+                diaryEntries = diary.entries,
+                presentation = viewPresentation,
+                hasMore = diary.hasMore,
+                isLoadingMore = diary.isLoadingMore,
+                gridState = gridState,
+                onAction = onAction,
+                onEditLog = onEditLog,
+                onOpenExternalUrl = onOpenExternalUrl,
+            )
     }
 }
 
@@ -175,6 +233,7 @@ internal fun DiaryEditLogDialogHost(
 @Composable
 private fun DiaryHeaderSection(
     diary: DiaryUiState,
+    viewPresentation: DiaryViewPresentation,
     hideEmptyBadge: Boolean,
     showBackToHome: Boolean,
     onAction: (MainAction) -> Unit,
@@ -194,6 +253,10 @@ private fun DiaryHeaderSection(
         nonSongKindCounts = diary.nonSongKindCounts,
         hasSongLogs = diary.hasSongLogs,
         onSelectKindFilter = { onAction(MainAction.SetDiaryKindFilter(it)) },
+        viewPresentation = viewPresentation,
+        onSelectViewMode = { nextMode ->
+            onAction(MainAction.SetViewModeOverride(viewPresentation.scopeKey, nextMode))
+        },
     )
 }
 
@@ -273,14 +336,19 @@ private fun DiaryStatusFilterStrip(
     nonSongKindCounts: List<Pair<EntryKind, Int>>,
     hasSongLogs: Boolean,
     onSelectKindFilter: (DiaryKindFilter) -> Unit,
+    viewPresentation: DiaryViewPresentation,
+    onSelectViewMode: (DisplayViewMode?) -> Unit,
 ) {
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    RocheFilterStripRow(
+        trailingAction = {
+            ViewModeMenuButton(
+                currentMode = viewPresentation.viewMode,
+                defaultMode = viewPresentation.defaultMode,
+                hasOverride = viewPresentation.hasOverride,
+                onSelectMode = onSelectViewMode,
+                testTagPrefix = "diary_view_mode",
+            )
+        }
     ) {
         RocheStripTab(
             label = "Finished",
@@ -750,7 +818,7 @@ private fun parseIsoDateOrNull(raw: String): LocalDate? = runCatching {
     .getOrNull()
 
 @Composable
-private fun DiaryTrailingBadge(diary: DiaryEntryItem) {
+internal fun DiaryTrailingBadge(diary: DiaryEntryItem) {
     val colors = LocalRocheColors.current
     if (diary.status == ConsumptionStatus.CONSUMED && diary.tier != null) {
         TierBadgePill(tier = diary.tier)

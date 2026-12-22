@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type {
@@ -8,6 +8,7 @@
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
+  import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -20,12 +21,27 @@
     statusBadgeClass,
   } from '../lib/utils/format';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
+  import {
+    clearSavedViewMode,
+    countRowKinds,
+    diaryViewScopeKey,
+    parseViewMode,
+    readSavedViewMode,
+    registerViewModeShortcut,
+    resolveEmittedViewParam,
+    resolveViewMode,
+    writeSavedViewMode,
+    type ViewMode,
+  } from '../lib/utils/viewMode';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import DiaryLogEditForm from '../components/DiaryLogEditForm.svelte';
+  import DiaryVisualGrid from '../components/DiaryVisualGrid.svelte';
+  import GalleryDensitySwitch from '../components/GalleryDensitySwitch.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import Pagination from '../components/Pagination.svelte';
   import QuickLogForm from '../components/QuickLogForm.svelte';
   import RowThumbnail from '../components/RowThumbnail.svelte';
+  import ViewModeSwitch from '../components/ViewModeSwitch.svelte';
 
   const diaryFetch = createRouteFetch({
     initialLoading: true,
@@ -37,6 +53,7 @@
   let errorMsg = $derived(diaryFetch.error);
   let localFilter = $state('');
   let busy = $state(false);
+  let savedViewOverrides = $state<Record<string, ViewMode | null>>({});
 
   let yearParam = $derived(router.route.query.get('year') ?? '');
   let statusParam = $derived.by(() => {
@@ -46,16 +63,35 @@
     return 'consumed';
   });
   let kindParam = $derived(router.route.query.get('kind') ?? '');
+  let normalizedKindParam = $derived(kindParam.trim().toLowerCase());
   let pageParam = $derived(Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1));
+  let viewParam = $derived(parseViewMode(router.route.query.get('view')));
+
+  const defaultViewMode: ViewMode = 'list';
+  let viewScopeKey = $derived(diaryViewScopeKey(normalizedKindParam));
+  let savedViewMode = $derived.by(() => {
+    if (viewScopeKey in savedViewOverrides) {
+      return savedViewOverrides[viewScopeKey] ?? null;
+    }
+    return readSavedViewMode(viewScopeKey);
+  });
+  let activeViewMode = $derived(
+    resolveViewMode({
+      urlParam: viewParam,
+      savedMode: savedViewMode,
+      defaultMode: defaultViewMode,
+    }),
+  );
+
   let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
   let hasActiveFilters = $derived(
-    Boolean(yearParam || kindParam || localFilter.trim() || statusParam !== 'consumed'),
+    Boolean(yearParam || normalizedKindParam || localFilter.trim() || statusParam !== 'consumed'),
   );
 
   function clearFilters(): void {
     localFilter = '';
-    if (yearParam || kindParam || statusParam !== 'consumed' || pageParam > 1) {
-      router.navigate('/diary');
+    if (yearParam || normalizedKindParam || statusParam !== 'consumed' || pageParam > 1) {
+      router.navigate(buildDiaryHref({ year: null, status: 'consumed', kind: null, page: 1 }));
     }
   }
 
@@ -91,18 +127,56 @@
     status?: string | null;
     kind?: string | null;
     page?: number | null;
+    view?: ViewMode | null;
   }): string {
     const nextYear = overrides.year !== undefined ? overrides.year : yearParam;
     const nextStatus = overrides.status !== undefined ? overrides.status : statusParam;
-    const nextKind = overrides.kind !== undefined ? overrides.kind : kindParam;
+    const nextKind =
+      overrides.kind !== undefined
+        ? (overrides.kind?.trim().toLowerCase() ?? '')
+        : normalizedKindParam;
     const nextPage = overrides.page !== undefined ? overrides.page : 1;
+    const kindChanged = nextKind !== normalizedKindParam;
+    const emittedView =
+      overrides.view !== undefined
+        ? overrides.view || undefined
+        : kindChanged
+          ? undefined
+          : resolveEmittedViewParam({
+              mode: activeViewMode,
+              defaultMode: defaultViewMode,
+              savedMode: savedViewMode,
+            });
     const qs = buildQuery({
       year: nextYear || undefined,
       status: nextStatus && nextStatus !== 'consumed' ? nextStatus : undefined,
       kind: nextKind || undefined,
       page: nextPage && nextPage > 1 ? nextPage : undefined,
+      view: emittedView,
     });
     return `/diary${qs}`;
+  }
+
+  function handleViewModeChange(nextMode: ViewMode): void {
+    if (nextMode === defaultViewMode) {
+      clearSavedViewMode(viewScopeKey);
+      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: null };
+    } else {
+      writeSavedViewMode(viewScopeKey, nextMode);
+      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: nextMode };
+    }
+    const sp = new URLSearchParams(router.route.query);
+    const emitted = resolveEmittedViewParam({
+      mode: nextMode,
+      defaultMode: defaultViewMode,
+      savedMode: nextMode === defaultViewMode ? null : nextMode,
+    });
+    if (emitted) {
+      sp.set('view', emitted);
+    } else {
+      sp.delete('view');
+    }
+    router.replaceSearch(sp);
   }
 
   async function loadDiary(): Promise<void> {
@@ -113,7 +187,7 @@
           {
             year: parsedYear,
             status: statusParam || undefined,
-            kind: kindParam || undefined,
+            kind: normalizedKindParam || undefined,
             page: pageParam,
           },
           signal,
@@ -130,7 +204,7 @@
   $effect(() => {
     void yearParam;
     void statusParam;
-    void kindParam;
+    void normalizedKindParam;
     void pageParam;
     void refresh.dataRevision;
     untrack(() => {
@@ -138,6 +212,15 @@
     });
     return () => diaryFetch.abort();
   });
+
+  onMount(() =>
+    registerViewModeShortcut({
+      getCurrentMode: () => activeViewMode,
+      onCycle: handleViewModeChange,
+      isEnabled: () => Boolean(data),
+      isModalOpen: () => modals.anyOpen,
+    }),
+  );
 
   async function handleDeleteLog(logId: string, title: string): Promise<void> {
     if (busy) return;
@@ -169,6 +252,17 @@
         {#if data}
           <span class="list-count-badge">{data.total_for_filter}</span>
         {/if}
+      </div>
+
+      <div class="view-mode-controls">
+        {#if activeViewMode === 'gallery'}
+          <GalleryDensitySwitch />
+        {/if}
+        <ViewModeSwitch
+          mode={activeViewMode}
+          onChange={handleViewModeChange}
+          ariaLabel="Diary view mode"
+        />
       </div>
     </div>
 
@@ -209,7 +303,7 @@
       <div class="pill-bar" aria-label="Filter by media type">
         <a
           class="pill"
-          class:is-active={!kindParam}
+          class:is-active={!normalizedKindParam}
           href={buildDiaryHref({ kind: null, page: 1 })}
         >
           Diary{data.has_songs ? ' (excl. songs)' : ''}
@@ -217,8 +311,8 @@
         {#each data.non_song_kind_counts as [kind, count] (kind)}
           <a
             class="pill"
-            class:is-active={kindParam === kind}
-            href={buildDiaryHref({ kind: kindParam === kind ? null : kind, page: 1 })}
+            class:is-active={normalizedKindParam === kind}
+            href={buildDiaryHref({ kind: normalizedKindParam === kind ? null : kind, page: 1 })}
           >
             {entryKindLabel(kind)} ({count})
           </a>
@@ -226,14 +320,14 @@
         {#if data.has_songs}
           <a
             class="pill"
-            class:is-active={kindParam === 'song'}
+            class:is-active={normalizedKindParam === 'song'}
             href={buildDiaryHref({ kind: 'song', page: 1 })}
           >
             Songs
           </a>
           <a
             class="pill"
-            class:is-active={kindParam === 'all'}
+            class:is-active={normalizedKindParam === 'all'}
             href={buildDiaryHref({ kind: 'all', page: 1 })}
           >
             All (incl. songs)
@@ -268,7 +362,7 @@
             </button>
           {/if}
         </div>
-      {:else}
+      {:else if activeViewMode === 'list'}
         {#each monthGroups as group, idx (`${idx}-${group.label}`)}
           <h3>{group.label}</h3>
           <ul class="diary-list">
@@ -337,6 +431,20 @@
             {/each}
           </ul>
         {/each}
+      {:else}
+        <DiaryVisualGrid
+          {monthGroups}
+          mode={activeViewMode}
+          kindParam={normalizedKindParam}
+          circularArtist={normalizedKindParam === 'artist' && activeViewMode === 'grid'}
+          pageKindCounts={countRowKinds(data.entries)}
+          diaryTiers={data.diary_tiers}
+          artistLinks={data.artist_links}
+          {subscribedFeedIds}
+          titleHtml={data.title_html}
+          titlePlain={data.title_plain}
+          returnTo={router.fullPath}
+        />
       {/if}
 
       <Pagination

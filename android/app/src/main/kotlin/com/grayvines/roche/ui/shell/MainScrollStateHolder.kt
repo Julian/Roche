@@ -11,9 +11,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.savedstate.serialization.decodeFromSavedState
 import androidx.savedstate.serialization.encodeToSavedState
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.boards.BoardsUiState
 import com.grayvines.roche.ui.boards.boardScrollKey
 import com.grayvines.roche.ui.feeds.FeedTypeFilter
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -21,6 +23,12 @@ import kotlinx.serialization.Serializable
 internal const val SEARCH_SCROLL_STATE_KEY = "search"
 private const val FEEDS_SCROLL_KEY = "feeds"
 private const val FEEDS_GRID_KEY_PREFIX = "feeds:"
+private const val QUEUE_SCROLL_KEY = "queue"
+private const val QUEUE_GRID_KEY_PREFIX = "queue:"
+private const val STARRED_SCROLL_KEY = "starred"
+private const val STARRED_GRID_KEY_PREFIX = "starred:"
+private const val DIARY_SCROLL_KEY = "diary"
+private const val DIARY_GRID_KEY_PREFIX = "diary:"
 
 @Composable
 internal fun rememberMainScrollStates(): MainScrollStateHolder =
@@ -33,14 +41,39 @@ internal fun scopedInboxScrollKey(key: RocheNavKey.ScopedInbox): String =
         else -> "inbox:scoped"
     }
 
-internal fun listsDetailScrollKey(selectedCatalogCollectionId: String?): String =
-    "lists:${selectedCatalogCollectionId ?: "default"}"
+internal fun listsDetailScrollKey(
+    selectedCatalogCollectionId: String?,
+    selectedKind: EntryKind? = null,
+): String {
+    val base = "lists:${selectedCatalogCollectionId ?: "default"}"
+    return if (selectedKind != null) "$base:${selectedKind.wireValue}" else base
+}
 
-internal fun listsDetailScrollKey(state: ListsUiState): String =
-    listsDetailScrollKey(state.selectedCatalogCollectionId)
+internal fun listsDetailScrollKey(state: ListsUiState): String {
+    val activeKind =
+        state.activeCollection
+            .takeIf { it.collectionId == state.selectedCatalogCollectionId }
+            ?.selectedKind
+    return listsDetailScrollKey(state.selectedCatalogCollectionId, activeKind)
+}
 
 internal fun feedsGridScrollKey(typeFilter: FeedTypeFilter): String =
     "$FEEDS_GRID_KEY_PREFIX${typeFilter.name}"
+
+internal fun wantQueueGridScrollKey(collectionId: String?): String =
+    "$QUEUE_GRID_KEY_PREFIX${collectionId ?: "default"}"
+
+internal fun starredGridScrollKey(filterKey: String?): String =
+    "$STARRED_GRID_KEY_PREFIX${filterKey?.trim()?.ifEmpty { "all" } ?: "all"}"
+
+internal fun diaryGridScrollKey(scopeKey: String?): String {
+    val clean = scopeKey?.trim().orEmpty()
+    return when {
+        clean.startsWith(DIARY_GRID_KEY_PREFIX) -> clean
+        clean.isNotEmpty() -> "$DIARY_GRID_KEY_PREFIX$clean"
+        else -> "${DIARY_GRID_KEY_PREFIX}default"
+    }
+}
 
 @Serializable
 internal data class SavedLazyListPosition(
@@ -92,14 +125,14 @@ internal class MainScrollStateHolder(
         when (tab) {
             AppTab.HOME -> scrollScrollStateToTopSafely(scrollStates["home"])
             AppTab.INBOX -> scrollInboxToTop(shellState)
-            AppTab.QUEUE -> scrollLazyListToTopSafely(lazyStates["queue"])
-            AppTab.STARRED -> scrollLazyListToTopSafely(lazyStates["starred"])
+            AppTab.QUEUE -> scrollQueueToTop()
+            AppTab.STARRED -> scrollStarredToTop()
             AppTab.FEEDS -> scrollFeedsToTop()
             AppTab.BOARDS ->
                 scrollLazyListToTopSafely(lazyStates[boardScrollKey(boardsStateProvider())])
             AppTab.OFFLINE -> scrollLazyListToTopSafely(lazyStates["offline"])
             AppTab.LISTS -> scrollListsToTop(shellState.selectedCatalogCollectionId)
-            AppTab.DIARY -> scrollLazyListToTopSafely(lazyStates["diary"])
+            AppTab.DIARY -> scrollDiaryToTop()
             AppTab.SETTINGS -> Unit
         }
     }
@@ -110,22 +143,74 @@ internal class MainScrollStateHolder(
         scrollLazyPairToTop(key)
     }
 
-    private suspend fun scrollFeedsToTop() {
-        coroutineScope {
-            launch { scrollScrollStateToTopSafely(scrollStates[FEEDS_SCROLL_KEY]) }
-            lazyGridStates.entries
-                .filter { (key, _) ->
-                    key == FEEDS_SCROLL_KEY || key.startsWith(FEEDS_GRID_KEY_PREFIX)
-                }
-                .forEach { (_, state) -> launch { scrollLazyGridToTopSafely(state) } }
+    private suspend fun scrollQueueToTop() {
+        coroutineScope<Unit> {
+            launch { scrollLazyListToTopSafely(lazyStates[QUEUE_SCROLL_KEY]) }
+            scrollMatchingGridStatesToTop(
+                prefix = QUEUE_GRID_KEY_PREFIX,
+                legacyKey = QUEUE_SCROLL_KEY,
+            )
         }
+    }
+
+    private suspend fun scrollStarredToTop() {
+        coroutineScope<Unit> {
+            launch { scrollLazyListToTopSafely(lazyStates[STARRED_SCROLL_KEY]) }
+            scrollMatchingGridStatesToTop(
+                prefix = STARRED_GRID_KEY_PREFIX,
+                legacyKey = STARRED_SCROLL_KEY,
+            )
+        }
+    }
+
+    private suspend fun scrollFeedsToTop() {
+        coroutineScope<Unit> {
+            launch { scrollScrollStateToTopSafely(scrollStates[FEEDS_SCROLL_KEY]) }
+            scrollMatchingGridStatesToTop(
+                prefix = FEEDS_GRID_KEY_PREFIX,
+                legacyKey = FEEDS_SCROLL_KEY,
+            )
+        }
+    }
+
+    private suspend fun scrollDiaryToTop() {
+        coroutineScope<Unit> {
+            launch { scrollLazyListToTopSafely(lazyStates[DIARY_SCROLL_KEY]) }
+            scrollMatchingGridStatesToTop(
+                prefix = DIARY_GRID_KEY_PREFIX,
+                legacyKey = DIARY_SCROLL_KEY,
+            )
+        }
+    }
+
+    private fun CoroutineScope.scrollMatchingGridStatesToTop(
+        prefix: String,
+        legacyKey: String,
+    ) {
+        lazyGridStates.entries
+            .toList()
+            .filter { (key, _) -> key == legacyKey || key.startsWith(prefix) }
+            .forEach { (_, state) ->
+                if (state.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+                    launch { scrollLazyGridToTopSafely(state) }
+                } else if (state.isScrolledFromTop()) {
+                    state.requestScrollToItem(0)
+                }
+            }
     }
 
     private suspend fun scrollListsToTop(selectedCatalogCollectionId: String?) {
         if (selectedCatalogCollectionId == null) {
             scrollScrollStateToTopSafely(scrollStates["lists:overview"])
         } else {
-            scrollLazyPairToTop(listsDetailScrollKey(selectedCatalogCollectionId))
+            val baseKey = listsDetailScrollKey(selectedCatalogCollectionId)
+            coroutineScope<Unit> {
+                launch { scrollLazyListToTopSafely(lazyStates[baseKey]) }
+                scrollMatchingGridStatesToTop(
+                    prefix = "$baseKey:",
+                    legacyKey = baseKey,
+                )
+            }
         }
     }
 

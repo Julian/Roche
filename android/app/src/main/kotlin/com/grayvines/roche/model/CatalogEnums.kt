@@ -96,6 +96,9 @@ enum class EntryKind(
         fun inferForCollectionMeta(slug: String?, title: String?): EntryKind? =
             listOfNotNull(slug, title).firstNotNullOfOrNull(::inferKindFromCollectionToken)
 
+        fun inferQuickLogKindForCollectionMeta(slug: String?, title: String?): EntryKind? =
+            inferForCollectionMeta(slug, title)?.takeIf { it in quickLogKinds }
+
         private fun inferKindFromCollectionToken(raw: String): EntryKind? {
             val normalized = raw.trim().lowercase(Locale.ROOT).replace('-', '_').replace(' ', '_')
             val stripped =
@@ -105,20 +108,18 @@ enum class EntryKind(
                     .removePrefix("want_to_")
                     .removePrefix("want_")
                     .trim('_', ' ')
-            val mapped =
-                when (stripped) {
-                    "watch",
-                    "to_watch" -> MOVIE
-                    "listen",
-                    "to_listen" -> ALBUM
-                    "play",
-                    "to_play" -> GAME
-                    "read_books" -> BOOK
-                    "read",
-                    "to_read" -> ARTICLE
-                    else -> fromFlexibleAlias(stripped) ?: fromFlexibleAlias(normalized)
-                }
-            return mapped?.takeIf { it in quickLogKinds }
+            return when (stripped) {
+                "watch",
+                "to_watch" -> MOVIE
+                "listen",
+                "to_listen" -> ALBUM
+                "play",
+                "to_play" -> GAME
+                "read_books" -> BOOK
+                "read",
+                "to_read" -> ARTICLE
+                else -> fromFlexibleAlias(stripped) ?: fromFlexibleAlias(normalized)
+            }
         }
     }
 }
