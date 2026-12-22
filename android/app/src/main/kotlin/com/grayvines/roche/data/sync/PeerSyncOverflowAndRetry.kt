@@ -208,6 +208,8 @@ private fun PeerSyncResponseDto.hasNoDeltaRecords(): Boolean =
             tombstones,
             boards,
             boardItemStates,
+            feedLinks,
+            entryLinks,
         )
         .all { it.isEmpty() }
 
@@ -569,6 +571,8 @@ private data class RetriedKeptKeys(
     val compIds: Set<String>,
     val tombKeys: Set<Pair<String, String>>,
     val boardStateKeys: Set<Pair<String, String>>,
+    val feedLinkKeys: Set<Pair<String, String>>,
+    val entryLinkKeys: Set<Pair<String, String>>,
 )
 
 private fun extractRetriedKeptKeys(req: PeerSyncRequestDto): RetriedKeptKeys =
@@ -585,6 +589,8 @@ private fun extractRetriedKeptKeys(req: PeerSyncRequestDto): RetriedKeptKeys =
         compIds = req.comparisons.mapTo(HashSet()) { it.id },
         tombKeys = req.tombstones.mapTo(HashSet()) { it.entityType to it.naturalKey },
         boardStateKeys = req.boardItemStates.mapTo(HashSet()) { it.boardId to it.externalId },
+        feedLinkKeys = req.feedLinks.mapTo(HashSet()) { it.feedAId to it.feedBId },
+        entryLinkKeys = req.entryLinks.mapTo(HashSet()) { it.entryAId to it.entryBId },
     )
 
 internal fun buildRetriedTrackedRequest(
@@ -610,6 +616,9 @@ internal fun buildRetriedTrackedRequest(
             tracked.sentBoardSnapshotHlcById.filterKeys { it in kept.boardSnapshotIds },
         sentBoardItemStateHlcByKey =
             tracked.sentBoardItemStateHlcByKey.filterKeys { it in kept.boardStateKeys },
+        sentFeedLinkHlcByKey = tracked.sentFeedLinkHlcByKey.filterKeys { it in kept.feedLinkKeys },
+        sentEntryLinkHlcByKey =
+            tracked.sentEntryLinkHlcByKey.filterKeys { it in kept.entryLinkKeys },
         byteOverflowEntryIds = droppedEntryIds + tracked.byteOverflowEntryIds,
         skippedLocalOnly =
             tracked.skippedLocalOnly.copy(
@@ -639,6 +648,10 @@ private fun mergeRetriedDeferredOverflow(
     val droppedBoardStateKeys =
         req.boardItemStates.mapTo(LinkedHashSet()) { it.boardId to it.externalId } -
             kept.boardStateKeys
+    val droppedFeedLinkKeys =
+        req.feedLinks.mapTo(LinkedHashSet()) { it.feedAId to it.feedBId } - kept.feedLinkKeys
+    val droppedEntryLinkKeys =
+        req.entryLinks.mapTo(LinkedHashSet()) { it.entryAId to it.entryBId } - kept.entryLinkKeys
     return tracked.deferredOverflow.copy(
         membershipKeys = tracked.deferredOverflow.membershipKeys + droppedMemKeys,
         generatorIds = tracked.deferredOverflow.generatorIds + droppedGenIds,
@@ -648,6 +661,8 @@ private fun mergeRetriedDeferredOverflow(
         boardIds = tracked.deferredOverflow.boardIds + droppedBoardIds,
         boardSnapshotIds = tracked.deferredOverflow.boardSnapshotIds + droppedBoardSnapshotIds,
         boardItemStateKeys = tracked.deferredOverflow.boardItemStateKeys + droppedBoardStateKeys,
+        feedLinkKeys = tracked.deferredOverflow.feedLinkKeys + droppedFeedLinkKeys,
+        entryLinkKeys = tracked.deferredOverflow.entryLinkKeys + droppedEntryLinkKeys,
     )
 }
 
@@ -670,6 +685,14 @@ internal fun stripEntriesFor413Retry(request: PeerSyncRequestDto): PeerSyncReque
                     comp.ordering.flatten().none { it in droppedEntryIds }
             },
         boards = request.boards.map { it.copy(snapshotItems = null) },
+        feedLinks =
+            request.feedLinks.filter {
+                it.feedAId !in droppedEntryIds && it.feedBId !in droppedEntryIds
+            },
+        entryLinks =
+            request.entryLinks.filter {
+                it.entryAId !in droppedEntryIds && it.entryBId !in droppedEntryIds
+            },
     )
 }
 

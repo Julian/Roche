@@ -80,30 +80,60 @@ internal suspend fun findMatchingUnreadIdsInDao(
     optimisticFavorites: Map<String, Boolean>,
 ): List<String> {
     if (filter == InboxFilter.ARCHIVED || filter == InboxFilter.FINISHED) return emptyList()
-    val unreadIds =
-        queryInboxIdsForScope(
-            dao = dao,
-            query =
-                InboxWindowQuery(
-                    filter = InboxFilter.UNREAD,
-                    formatFilter = formatFilter,
-                    selectedFeedId = selectedFeedId,
-                    selectedTag = selectedTag,
-                ),
-            limit = MAX_DISMISS_BATCH_IDS,
-        )
-    if (unreadIds.isEmpty()) return emptyList()
     val afterStarFilter =
-        if (filter == InboxFilter.STARRED) {
-            filterIdsByEffectiveStar(dao, unreadIds, optimisticFavorites)
+        if (filter == InboxFilter.STARRED && selectedFeedId == null && selectedTag == null) {
+            findGlobalStarredUnreadIdsInDao(dao, formatFilter, optimisticFavorites)
         } else {
-            unreadIds
+            val unreadIds =
+                queryInboxIdsForScope(
+                    dao = dao,
+                    query =
+                        InboxWindowQuery(
+                            filter = InboxFilter.UNREAD,
+                            formatFilter = formatFilter,
+                            selectedFeedId = selectedFeedId,
+                            selectedTag = selectedTag,
+                        ),
+                    limit = MAX_DISMISS_BATCH_IDS,
+                )
+            if (unreadIds.isEmpty()) {
+                emptyList()
+            } else if (filter == InboxFilter.STARRED) {
+                filterIdsByEffectiveStar(dao, unreadIds, optimisticFavorites)
+            } else {
+                unreadIds
+            }
         }
     val cleanQuery = searchQuery.trim().lowercase()
     if (cleanQuery.isEmpty() || afterStarFilter.isEmpty()) return afterStarFilter
     return hydratePreviewEntriesByIds(dao, afterStarFilter)
         .filter { matchesSearchQuery(it, cleanQuery) }
         .map { it.id }
+}
+
+private suspend fun findGlobalStarredUnreadIdsInDao(
+    dao: RocheDao,
+    formatFilter: InboxFormatFilter,
+    optimisticFavorites: Map<String, Boolean>,
+): List<String> {
+    val persistedStarredUnread =
+        dao.getVisibleStarredUnreadInboxIds(
+                formatMode = formatFilter.toSqlFormatMode(),
+                limit = MAX_DISMISS_BATCH_IDS,
+            )
+            .filterTo(LinkedHashSet()) { id -> optimisticFavorites[id] != false }
+    if (optimisticFavorites.values.none { it }) return persistedStarredUnread.toList()
+    val unreadIds =
+        dao.getVisibleUnreadInboxIds(
+            formatMode = formatFilter.toSqlFormatMode(),
+            limit = MAX_DISMISS_BATCH_IDS,
+        )
+    for (id in unreadIds) {
+        if (optimisticFavorites[id] == true) {
+            persistedStarredUnread.add(id)
+        }
+    }
+    return persistedStarredUnread.toList()
 }
 
 private suspend fun filterIdsByEffectiveStar(

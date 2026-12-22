@@ -33,8 +33,10 @@ import kotlin.coroutines.CoroutineContext
             BoardEntity::class,
             BoardItemEntity::class,
             BoardItemStateEntity::class,
+            FeedLinkEntity::class,
+            EntryLinkEntity::class,
         ],
-    version = 25,
+    version = 26,
     exportSchema = true,
 )
 abstract class RocheDatabase : RoomDatabase() {
@@ -59,6 +61,8 @@ abstract class RocheDatabase : RoomDatabase() {
     abstract fun boardDao(): BoardDao
 
     abstract fun listStatusDao(): ListStatusDao
+
+    abstract fun simulcastDao(): SimulcastDao
 
     internal suspend fun <T> inWriteTx(block: suspend () -> T): T =
         writeLock.withWriteTx(syncDao(), block)
@@ -96,7 +100,13 @@ abstract class RocheDatabase : RoomDatabase() {
             Room.databaseBuilder<RocheDatabase>(context.applicationContext, DATABASE_NAME)
                 .setDriver(ConfiguredBundledSQLiteDriver())
                 .addCallback(schemaCallback())
-                .addMigrations(MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25)
+                .addMigrations(
+                    MIGRATION_21_22,
+                    MIGRATION_22_23,
+                    MIGRATION_23_24,
+                    MIGRATION_24_25,
+                    MIGRATION_25_26,
+                )
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
     }
@@ -104,6 +114,7 @@ abstract class RocheDatabase : RoomDatabase() {
 
 private const val TABLE_ENTRIES = "entries"
 private const val COL_IS_LOCAL_DIRTY = "isLocalDirty"
+private const val COL_IS_LOCAL_DIRTY_SNAKE = "is_local_dirty"
 private const val COL_IS_SNAPSHOT_DIRTY = "isSnapshotDirty"
 private const val COL_HAS_DISCUSSIONS = "hasDiscussions"
 private const val TABLE_INFO_NAME_COL = 1
@@ -124,14 +135,20 @@ private class CompositeRocheDao(private val db: RocheDatabase) :
     DiaryDao by db.diaryDao(),
     SyncDao by db.syncDao(),
     BoardDao by db.boardDao(),
-    ListStatusDao by db.listStatusDao() {
+    ListStatusDao by db.listStatusDao(),
+    SimulcastDao by db.simulcastDao() {
     override suspend fun <T> executeInReadTransaction(block: suspend () -> T): T =
         db.inReadTx(block)
 }
 
 private object RocheSchemaCallback : RoomDatabase.Callback() {
     private val EXCLUDED_REV_UPDATE_COLUMNS: Set<String> =
-        setOf(COL_IS_LOCAL_DIRTY, COL_IS_SNAPSHOT_DIRTY, COL_HAS_DISCUSSIONS)
+        setOf(
+            COL_IS_LOCAL_DIRTY,
+            COL_IS_LOCAL_DIRTY_SNAKE,
+            COL_IS_SNAPSHOT_DIRTY,
+            COL_HAS_DISCUSSIONS,
+        )
 
     private val REVISION_TRACKED_TABLES: List<String> =
         listOf(
@@ -148,6 +165,8 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
             "boards",
             "board_items",
             "board_item_states",
+            "feed_links",
+            "entry_links",
         )
 
     override suspend fun onCreate(connection: SQLiteConnection) {

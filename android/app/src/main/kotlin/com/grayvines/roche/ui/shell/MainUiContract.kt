@@ -219,6 +219,12 @@ sealed interface MainAction {
 
     data object CloseContextSheet : OverlayUi
 
+    data class OpenLinkEntrySheet(val entryId: String) : OverlayUi
+
+    data object CloseLinkEntrySheet : OverlayUi
+
+    data class UpdateLinkEntryQuery(val query: String) : OverlayUi
+
     data class OpenFeedContextSheet(val feedId: String) : OverlayUi
 
     data object CloseFeedContextSheet : OverlayUi
@@ -398,6 +404,12 @@ sealed interface MainAction {
 
     data class DeleteEntry(val entryId: String) : EntryMutation
 
+    data class LinkEntries(val entryId: String, val targetEntryId: String) : EntryMutation
+
+    data class UnlinkEntryPair(val entryId: String, val targetEntryId: String) : EntryMutation
+
+    data class SplitEntryFromGroup(val entryId: String) : EntryMutation
+
     data object SyncNow : SyncTriggerAction
 
     data object ManualRefresh : SyncTriggerAction
@@ -508,6 +520,9 @@ sealed interface MainAction {
         val prefillCreators: String = "",
         val prefillReleaseYear: Int? = null,
         val existingEntryId: String? = null,
+        val prefillThumbnailUrl: String? = null,
+        val prefillAppleMusicId: String? = null,
+        val prefillReleaseType: String? = null,
     ) : CatalogUi
 
     data object CloseQuickLogSheet : CatalogUi
@@ -574,7 +589,10 @@ sealed interface MainAction {
         val moveFromCollectionId: String? = null,
     ) : CatalogMutation
 
-    data class RefreshCatalogEntryMetadata(val entryId: String) : CatalogMutation
+    data class RefreshCatalogEntryMetadata(
+        val entryId: String,
+        val forceRefresh: Boolean = true,
+    ) : CatalogMutation
 
     data class UpdateCatalogEntry(
         val entryId: String,
@@ -602,6 +620,7 @@ sealed interface MainAction {
         val existingEntryId: String? = null,
         val thumbnailUrl: String? = null,
         val identifiers: List<EntryIdentifierDto> = emptyList(),
+        val releaseType: String? = null,
     ) : CatalogMutation
 
     data class CreateCustomCatalogList(val title: String) : CatalogMutation
@@ -807,6 +826,7 @@ internal data class TransientUiState(
     val backfillingFeedId: String? = null,
     val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),
     val enrichingCatalogEntryIds: Set<String> = emptySet(),
+    val manualRefreshingCatalogEntryIds: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
     val selectedCatalogCollectionId: String? = null,
     val selectedWantCollectionId: String? = null,

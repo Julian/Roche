@@ -51,6 +51,8 @@ interface SyncDao {
             "OR EXISTS (SELECT 1 FROM boards WHERE isLocalDirty = 1) " +
             "OR EXISTS (SELECT 1 FROM boards WHERE isSnapshotDirty = 1) " +
             "OR EXISTS (SELECT 1 FROM board_item_states WHERE isLocalDirty = 1) " +
+            "OR EXISTS (SELECT 1 FROM feed_links WHERE is_local_dirty = 1) " +
+            "OR EXISTS (SELECT 1 FROM entry_links WHERE is_local_dirty = 1) " +
             "THEN 1 ELSE 0 END"
     )
     suspend fun hasAnyLocalDirtyRowsRaw(): Int

@@ -129,22 +129,19 @@ fn build_feed_select_with_stats_sql(
     outer_tail: &str,
 ) -> String {
     let live_item_sql = entries_core::IS_LIVE_ITEM_SQL;
+    let group_consumed_sql = entries_core::IS_GROUP_CONSUMED_SQL_I;
+    let group_dismissed_sql = entries_core::IS_GROUP_DISMISSED_SQL_I;
     format!(
         "{FEED_SELECT_STATS_PREFIX}LEFT JOIN (
     SELECT ce.collection_id,
            SUM(CASE
                WHEN es.inbox_state = 'unread'
-                AND NOT EXISTS (
-                    SELECT 1 FROM consumption_log cl_f
-                    WHERE cl_f.entry_id = i.id AND cl_f.status = 'consumed'
-                )
+                AND NOT {group_dismissed_sql}
+                AND NOT {group_consumed_sql}
                THEN 1 ELSE 0
            END) AS unread_count,
            SUM(CASE
-               WHEN EXISTS (
-                   SELECT 1 FROM consumption_log cl_f
-                   WHERE cl_f.entry_id = i.id AND cl_f.status = 'consumed'
-               )
+               WHEN {group_consumed_sql}
                THEN 1 ELSE 0
            END) AS consumed_count,
            COUNT(*) AS entry_count,

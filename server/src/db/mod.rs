@@ -18,6 +18,7 @@ mod items;
 mod maintenance;
 mod media;
 pub mod query_util;
+mod simulcast;
 mod sync;
 mod tags;
 #[cfg(test)]
@@ -80,11 +81,16 @@ pub use maintenance::{
 #[cfg(test)]
 pub use maintenance::{DbStorageStats, flush_fts_pending, verify_and_heal_fts_index};
 pub use media::{Media, MediaRepo, NewMediaSpec};
+pub use simulcast::{
+    FeedLinkView, LinkCandidateRow, LinkEntriesOutcome, LinkedEntrySummary, SimulcastRepo,
+    SplitEntryOutcome, compute_group_progress,
+};
 #[cfg(test)]
 pub use sync::{
     MAX_REPAIR_GENERATORS, MAX_REPAIR_PAIRS, SyncCollectionEntryRecord,
     SyncCollectionGeneratorRecord, SyncCollectionSpec, SyncComparisonRecord,
-    SyncConsumptionLogRecord, SyncEntryContent, SyncMembershipRepairPair, SyncTombstone,
+    SyncConsumptionLogRecord, SyncEntryContent, SyncEntryLinkRecord, SyncFeedLinkRecord,
+    SyncMembershipRepairPair, SyncTombstone,
 };
 pub use sync::{
     PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,
@@ -374,6 +380,11 @@ impl Db {
     #[must_use]
     pub const fn tv_devices(&self) -> TvDeviceRepo<'_> {
         TvDeviceRepo::new(&self.pool, &self.write_lock)
+    }
+
+    #[must_use]
+    pub const fn simulcast(&self) -> SimulcastRepo<'_> {
+        SimulcastRepo::new(&self.pool, &self.write_lock)
     }
 }
 

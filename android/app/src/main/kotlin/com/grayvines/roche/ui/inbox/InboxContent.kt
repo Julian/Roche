@@ -1647,6 +1647,8 @@ private fun InboxEntryTextColumn(
             when {
                 entry.isFinished -> "✓ Finished" to colors.accentVerdigris
                 entry.isDismissed -> "✕ Dismissed" to colors.textMuted
+                entry.hasDualAudioVideoFormat -> "Audio + Video" to colors.accentBlue
+                entry.linkedCount > 0 -> "Linked (${entry.linkedCount + 1})" to colors.textSecondary
                 entry.contentType != ContentType.AUDIO && entry.isPlayableAudio ->
                     "AUDIO" to colors.accentBlue
                 else -> null to colors.accentBlue

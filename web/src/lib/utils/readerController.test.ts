@@ -6,7 +6,9 @@ import { router } from '../router.svelte';
 import { audioQueue } from '../stores/audioQueue.svelte';
 import { confirmDialog } from '../stores/confirm.svelte';
 import { feedPrefs } from '../stores/feedPrefs.svelte';
+import { player } from '../stores/player.svelte';
 import { refresh } from '../stores/refresh.svelte';
+import { smartTube } from '../cast/smarttube.svelte';
 import { toast } from '../stores/toast.svelte';
 import { ReaderController } from './readerController.svelte';
 
@@ -82,6 +84,9 @@ function makeDetail(overrides: Partial<ItemDetail> = {}): ItemDetail {
     duration: null,
     tag_names: [],
     discussions: [],
+    linked_count: 0,
+    has_linked_audio: false,
+    has_linked_video: false,
     tags: [],
     media: [],
     metadata: null,
@@ -116,6 +121,10 @@ function makePayload(overrides: Partial<ItemReaderPayload> = {}): ItemReaderPayl
     pdf_mode: null,
     pdf_unextracted: false,
     discussions: [],
+    linked_sources: [],
+    audio_source: null,
+    video_source: null,
+    group_progress: 0,
     ...overrides,
   };
 }
@@ -509,5 +518,336 @@ describe('ReaderController', () => {
     await ctrl.toggleDismiss();
     expect(ctrl.data.triage_state).toBe('new');
     expect(ctrl.suppressAutoFinish).toBe(true);
+  });
+
+  it('targets linked audio_source entry for Up Next queue and auto-finish notifications', async () => {
+    const ctrl = new ReaderController();
+    ctrl.data = makePayload({
+      detail: makeDetail({
+        id: 'yt-1',
+        entry_kind: 'video',
+        content_type: 'video',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      }),
+      audio_source: {
+        entry_id: 'pod-1',
+        feed_id: 'pod-feed',
+        feed_title: 'Podcast Feed',
+        audio_url: 'https://cdn.example/ep1.mp3',
+        audio_media_id: null,
+        artwork_url: null,
+        duration: 1800,
+        read_progress: 0.25,
+        in_audio_queue: false,
+      },
+      group_progress: 0.25,
+    });
+
+    const addSpy = vi.spyOn(audioQueue, 'add').mockResolvedValue(true);
+    const removeSpy = vi.spyOn(audioQueue, 'remove').mockResolvedValue(true);
+    const hasSpy = vi.spyOn(audioQueue, 'has').mockReturnValue(false);
+
+    await ctrl.handlePlayNextInQueue();
+    expect(addSpy).toHaveBeenCalledWith('pod-1', 'next', null);
+
+    await ctrl.handleToggleAudioQueue();
+    expect(addSpy).toHaveBeenCalledWith('pod-1', 'end', null);
+
+    hasSpy.mockReturnValue(true);
+    await ctrl.handleToggleAudioQueue();
+    expect(removeSpy).toHaveBeenCalledWith('pod-1');
+
+    // Audio auto-finish for linked podcast entry marks the currently open YouTube reader finished
+    ctrl.data = {
+      ...ctrl.data,
+      detail: { ...ctrl.data.detail, in_want_to_read: true, read_progress: 0.25 },
+      linked_sources: [
+        {
+          entry_id: 'yt-1',
+          feed_id: 'yt-feed',
+          feed_title: 'YouTube',
+          feed_type: 'youtube',
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          title: 'Ep 1 Video',
+          entry_kind: 'video',
+          content_type: 'video',
+          duration: 1800,
+          is_current: true,
+          link_origin: null,
+        },
+        {
+          entry_id: 'pod-1',
+          feed_id: 'pod-feed',
+          feed_title: 'Podcast Feed',
+          feed_type: 'podcast',
+          url: 'https://pod.example/ep1',
+          title: 'Ep 1',
+          entry_kind: 'podcast_episode',
+          content_type: 'audio',
+          duration: 1800,
+          is_current: false,
+          link_origin: 'manual',
+        },
+        {
+          entry_id: 'pod-2',
+          feed_id: 'pod-feed-2',
+          feed_title: 'Bonus Audio',
+          feed_type: 'podcast',
+          url: 'https://pod2.example/ep1',
+          title: 'Ep 1 Alt',
+          entry_kind: 'podcast_episode',
+          content_type: 'audio',
+          duration: 1800,
+          is_current: false,
+          link_origin: 'manual',
+        },
+      ],
+    };
+    ctrl.handleAudioAutoFinished('pod-2');
+    expect(ctrl.data.triage_state).toBe('finished');
+    expect(ctrl.data.is_consumed).toBe(true);
+    expect(ctrl.data.group_progress).toBe(1);
+    expect(ctrl.data.detail.is_finished).toBe(true);
+    expect(ctrl.data.detail.in_want_to_read).toBe(false);
+    expect(ctrl.data.detail.read_progress).toBe(1);
+  });
+
+  it('prunes all linked sources from audioQueue, syncs queue, and focuses rank_entry_id on finish', async () => {
+    const ctrl = new ReaderController();
+    ctrl.data = makePayload({
+      detail: makeDetail({ id: 'yt-1', linked_count: 1, has_linked_audio: true }),
+      linked_sources: [
+        {
+          entry_id: 'yt-1',
+          feed_id: 'yt-feed',
+          feed_title: 'YT',
+          feed_type: 'youtube',
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          title: 'Video',
+          entry_kind: 'video',
+          content_type: 'video',
+          duration: 1800,
+          is_current: true,
+          link_origin: null,
+        },
+        {
+          entry_id: 'pod-1',
+          feed_id: 'pod-feed',
+          feed_title: 'Pod',
+          feed_type: 'podcast',
+          url: 'https://pod.example/1',
+          title: 'Pod Ep',
+          entry_kind: 'podcast_episode',
+          content_type: 'audio',
+          duration: 1800,
+          is_current: false,
+          link_origin: 'manual',
+        },
+      ],
+    });
+
+    const pruneSpy = vi.spyOn(audioQueue, 'pruneLocal').mockImplementation(() => {});
+    const queueLoadSpy = vi.spyOn(audioQueue, 'load').mockResolvedValue(undefined);
+    const navSpy = vi.spyOn(router, 'navigate').mockImplementation(() => {});
+    vi.spyOn(toast, 'show').mockReturnValue(1);
+    vi.spyOn(endpoints.items, 'finish').mockResolvedValueOnce({
+      item: makeDetail({ id: 'yt-1', is_finished: true }),
+      has_feed: true,
+      rank_slug: 'podcast_episodes',
+      rank_entry_id: 'pod-1',
+    });
+
+    await ctrl.handleFinishToggle(true);
+    expect(pruneSpy).toHaveBeenCalledWith('yt-1');
+    expect(pruneSpy).toHaveBeenCalledWith('pod-1');
+    expect(queueLoadSpy).toHaveBeenCalledWith(true);
+    expect(ctrl.data.group_progress).toBe(1);
+    expect(ctrl.data.rank_entry_id).toBe('pod-1');
+    expect(navSpy).toHaveBeenCalledWith('/rank/podcast_episodes?focus=pod-1');
+  });
+
+  it('links, unlinks, and splits simulcast counterparts with inline link errors, unread sync, and 3-way undo', async () => {
+    const ctrl = new ReaderController({ afterUpdate: async () => {} });
+    const unlinkedPayload = makePayload({ detail: makeDetail({ id: 'pod-1' }) });
+    const twoWaySources = [
+      {
+        entry_id: 'pod-1',
+        feed_id: 'feed-1',
+        feed_title: 'Podcast',
+        feed_type: 'podcast' as const,
+        url: 'https://pod.example/1',
+        title: 'Ep 1',
+        entry_kind: 'podcast_episode' as const,
+        content_type: 'audio' as const,
+        duration: 1800,
+        is_current: true,
+        link_origin: null,
+      },
+      {
+        entry_id: 'yt-1',
+        feed_id: 'yt-feed',
+        feed_title: 'YouTube',
+        feed_type: 'youtube' as const,
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        title: 'Ep 1 Video',
+        entry_kind: 'video' as const,
+        content_type: 'video' as const,
+        duration: 1800,
+        is_current: false,
+        link_origin: 'manual' as const,
+      },
+    ];
+    const threeWaySources = [
+      ...twoWaySources,
+      {
+        entry_id: 'web-1',
+        feed_id: 'web-feed',
+        feed_title: 'Blog',
+        feed_type: 'rss' as const,
+        url: 'https://blog.example/1',
+        title: 'Ep 1 Notes',
+        entry_kind: 'article' as const,
+        content_type: 'article' as const,
+        duration: null,
+        is_current: false,
+        link_origin: 'manual' as const,
+      },
+    ];
+    const twoWayPayload = makePayload({
+      detail: makeDetail({ id: 'pod-1', linked_count: 1, has_linked_video: true }),
+      linked_sources: twoWaySources,
+    });
+    const threeWayPayload = makePayload({
+      detail: makeDetail({ id: 'pod-1', linked_count: 2, has_linked_video: true }),
+      linked_sources: threeWaySources,
+    });
+    ctrl.data = twoWayPayload;
+
+    const syncUnreadSpy = vi.spyOn(refresh, 'syncUnread').mockResolvedValue(null);
+    const invalidateSpy = vi.spyOn(refresh, 'invalidateData').mockImplementation(() => {});
+    const toastSpy = vi.spyOn(toast, 'show').mockImplementation((_msg, opts) => {
+      if (opts?.onUndo) lastUndo = opts.onUndo;
+      return 1;
+    });
+    let lastUndo: (() => void | Promise<void>) | undefined;
+    vi.spyOn(router, 'setTitle').mockImplementation(() => {});
+
+    // 1. Link failure returns inline error WITHOUT firing suppressed error toast
+    const linkSpy = vi
+      .spyOn(endpoints.simulcast, 'linkEntries')
+      .mockRejectedValueOnce(new ApiError({ status: 400, message: 'Group limit reached' }));
+    expect(await ctrl.linkCounterpart('web-1', 'Ep 1 Notes')).toEqual({
+      ok: false,
+      error: 'Group limit reached',
+    });
+    expect(toastSpy).not.toHaveBeenCalled();
+
+    // 2. Link 3rd entry -> syncs unread, reloads, and Undo removes newly added entry
+    linkSpy.mockResolvedValue({ entry_id: 'pod-1', linked_sources: threeWaySources });
+    const unlinkSpy = vi
+      .spyOn(endpoints.simulcast, 'unlinkEntryPair')
+      .mockResolvedValue({ entry_id: 'pod-1', linked_sources: twoWaySources });
+    const splitSpy = vi
+      .spyOn(endpoints.simulcast, 'splitEntry')
+      .mockResolvedValue({ entry_id: 'pod-1', linked_sources: [] });
+    const readerSpy = vi
+      .spyOn(endpoints.items, 'reader')
+      .mockResolvedValueOnce(threeWayPayload)
+      .mockResolvedValueOnce(twoWayPayload)
+      .mockResolvedValueOnce(unlinkedPayload)
+      .mockResolvedValueOnce(twoWayPayload)
+      .mockResolvedValueOnce(unlinkedPayload);
+
+    expect(await ctrl.linkCounterpart('web-1', 'Ep 1 Notes')).toEqual({ ok: true });
+    expect(linkSpy).toHaveBeenCalledWith('pod-1', 'web-1');
+    expect(syncUnreadSpy).toHaveBeenCalledTimes(1);
+    expect(ctrl.data.linked_sources).toHaveLength(3);
+    expect(lastUndo).toBeDefined();
+
+    await lastUndo!();
+    expect(unlinkSpy).toHaveBeenCalledWith('pod-1', 'web-1');
+    expect(unlinkSpy).toHaveBeenCalledWith('yt-1', 'web-1');
+    expect(unlinkSpy).not.toHaveBeenCalledWith('pod-1', 'yt-1');
+    expect(unlinkSpy).not.toHaveBeenCalledWith('yt-1', 'pod-1');
+    expect(syncUnreadSpy).toHaveBeenCalledTimes(2);
+    expect(ctrl.data.linked_sources).toHaveLength(2);
+
+    // 3. Unlink single source -> reloads & undo restores
+    await ctrl.unlinkSource('yt-1', 'YouTube');
+    expect(unlinkSpy).toHaveBeenCalledWith('pod-1', 'yt-1');
+    expect(ctrl.data.linked_sources).toHaveLength(0);
+    await lastUndo!();
+    expect(linkSpy).toHaveBeenLastCalledWith('pod-1', 'yt-1');
+    expect(ctrl.data.linked_sources).toHaveLength(2);
+
+    // 4. Split entry, then destroy controller before Undo -> calls refresh.invalidateData()
+    await ctrl.splitCurrentEntry();
+    expect(splitSpy).toHaveBeenCalledWith('pod-1');
+    expect(ctrl.data.linked_sources).toHaveLength(0);
+    ctrl.destroy();
+    await lastUndo!();
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(readerSpy).toHaveBeenCalledTimes(5);
+  });
+
+  it('pauses active local audio for the same linked group when casting video to SmartTube', () => {
+    const ctrl = new ReaderController();
+    ctrl.data = makePayload({
+      detail: makeDetail({ id: 'pod-1', content_type: 'audio', entry_kind: 'podcast_episode' }),
+      audio_source: {
+        entry_id: 'pod-1',
+        feed_id: 'pod-feed',
+        feed_title: 'Podcast',
+        audio_url: 'https://cdn.example/ep.mp3',
+        audio_media_id: null,
+        artwork_url: null,
+        duration: 1800,
+        read_progress: 0.3,
+        in_audio_queue: false,
+      },
+      video_source: {
+        entry_id: 'yt-1',
+        feed_id: 'yt-feed',
+        feed_title: 'YouTube',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        youtube_video_id: 'dQw4w9WgXcQ',
+        direct_video_url: null,
+        video_media_id: null,
+        thumbnail_url: null,
+        duration: 1800,
+        is_static_video: false,
+      },
+    });
+
+    const pauseSpy = vi.spyOn(player, 'pause').mockImplementation(() => {});
+    const tryPlaySpy = vi.spyOn(smartTube, 'tryPlayUrl').mockReturnValue(true);
+
+    // Unrelated track keeps playing
+    player.track = {
+      itemId: 'other-episode',
+      feedId: 'other-feed',
+      title: 'Other',
+      titleHtml: null,
+      feed: 'Other',
+      src: '/api/v1/items/other-episode/audio',
+      audioUrl: null,
+      artworkUrl: null,
+      currentTime: 10,
+      duration: 600,
+      rate: 1,
+    };
+    player.isPlaying = true;
+    ctrl.castCurrentVideo();
+    expect(tryPlaySpy).toHaveBeenCalledTimes(1);
+    expect(pauseSpy).not.toHaveBeenCalled();
+
+    // Same linked group audio pauses when casting starts
+    player.track = { ...player.track, itemId: 'pod-1' };
+    ctrl.castCurrentVideo();
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+
+    // Clean up player singleton state
+    player.track = null;
+    player.isPlaying = false;
   });
 });

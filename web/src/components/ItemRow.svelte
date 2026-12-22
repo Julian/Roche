@@ -32,6 +32,7 @@
     isVideoItem,
     videoExternalHref,
   } from '../lib/utils/video';
+  import { linkedFormatBadgeLabel } from '../lib/utils/simulcast';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
@@ -108,6 +109,7 @@
   let primaryHref = $derived(externalVideoHref ?? readerHref);
   let hasAudio = $derived(isPlayableAudioItem(item));
   let kindBadge = $derived(contentTypeBadge(item.content_type, hasAudio, item.entry_kind));
+  let linkedBadge = $derived(linkedFormatBadgeLabel(item, { hasAudio, isVideo }));
   let durationText = $derived(
     isVideo ? formatClockDuration(item.duration) : formatDuration(item.duration),
   );
@@ -412,6 +414,16 @@
       {/if}
       {#if kindBadge}
         <span class="badge badge-kind">{kindBadge}</span>
+      {/if}
+      {#if linkedBadge}
+        <span
+          class="badge badge-linked"
+          title={item.linked_count > 0
+            ? `Linked across ${item.linked_count + 1} sources`
+            : undefined}
+        >
+          {linkedBadge}
+        </span>
       {/if}
     </div>
 
@@ -770,6 +782,12 @@
   .inbox-title-line .badge {
     margin-left: 0.35rem;
     vertical-align: middle;
+  }
+
+  .badge-linked {
+    color: var(--ink-soft);
+    border-color: var(--control-border);
+    background: var(--badge-bg);
   }
 
   .inbox-title {

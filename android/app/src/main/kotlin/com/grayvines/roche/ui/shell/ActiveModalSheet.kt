@@ -16,6 +16,8 @@ import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 sealed interface ActiveModalSheet {
     data class EntryContext(val entryId: String) : ActiveModalSheet
 
+    data class LinkEntry(val entryId: String, val query: String = "") : ActiveModalSheet
+
     data class FeedContext(val feedId: String) : ActiveModalSheet
 
     data class AddUrlOrFeed(
@@ -53,6 +55,9 @@ sealed interface ActiveModalSheet {
         val prefillCreators: String = "",
         val prefillReleaseYear: Int? = null,
         val existingEntryId: String? = null,
+        val prefillThumbnailUrl: String? = null,
+        val prefillAppleMusicId: String? = null,
+        val prefillReleaseType: String? = null,
     ) : ActiveModalSheet
 
     data object PlayerSpeed : ActiveModalSheet
@@ -75,6 +80,9 @@ sealed interface ActiveModalSheet {
 
 internal val ActiveModalSheet?.entryContextId: String?
     get() = (this as? ActiveModalSheet.EntryContext)?.entryId
+
+internal val ActiveModalSheet?.linkEntry: ActiveModalSheet.LinkEntry?
+    get() = this as? ActiveModalSheet.LinkEntry
 
 internal val ActiveModalSheet?.feedContextId: String?
     get() = (this as? ActiveModalSheet.FeedContext)?.feedId
@@ -187,6 +195,7 @@ internal fun ActiveModalSheet?.clearForRemovedEntries(
 ): ActiveModalSheet? =
     when (this) {
         is ActiveModalSheet.EntryContext -> takeUnless { it.entryId in removedIds }
+        is ActiveModalSheet.LinkEntry -> takeUnless { it.entryId in removedIds }
         is ActiveModalSheet.CatalogEntryContext -> takeUnless { it.target.entry.id in removedIds }
         is ActiveModalSheet.EditCatalogEntry -> takeUnless { it.entryId in removedIds }
         is ActiveModalSheet.CatalogDetail ->
@@ -222,6 +231,9 @@ internal fun ActiveModalSheet?.clearFeedContextIfMatching(feedId: String): Activ
 
 internal fun ActiveModalSheet?.clearEntryContext(): ActiveModalSheet? =
     if (this is ActiveModalSheet.EntryContext) null else this
+
+internal fun ActiveModalSheet?.clearLinkEntry(): ActiveModalSheet? =
+    if (this is ActiveModalSheet.LinkEntry) null else this
 
 internal fun ActiveModalSheet?.clearFeedContext(): ActiveModalSheet? =
     if (this is ActiveModalSheet.FeedContext) null else this

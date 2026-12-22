@@ -87,6 +87,9 @@ function makeInProgressItem(id: string): InProgressRow {
     tag_names: [],
     in_want_to_read: false,
     discussions: [],
+    linked_count: 0,
+    has_linked_audio: false,
+    has_linked_video: false,
   };
   return { source: 'item', item, activity_at: '2026-01-02T00:00:00Z' };
 }

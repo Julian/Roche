@@ -1,0 +1,204 @@
+@file:Suppress("MagicNumber")
+
+package com.grayvines.roche.ui.reader
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.FeedType
+import com.grayvines.roche.model.LinkCandidate
+import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheOutlinedTextField
+import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun LinkEntryBottomSheet(
+    sourceEntryTitle: String,
+    query: String,
+    candidates: List<LinkCandidate>,
+    onQueryChange: (String) -> Unit,
+    onLinkTarget: (String) -> Unit,
+    onDismiss: () -> Unit,
+    isLoading: Boolean = false,
+    errorMessage: String? = null,
+) {
+    val colors = LocalRocheColors.current
+    val cleanSourceTitle =
+        remember(sourceEntryTitle) { stripInlineMathDelimiters(sourceEntryTitle) }
+    RocheModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                    .testTag("link_entry_bottom_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Link counterpart",
+                color = colors.textPrimary,
+                fontFamily = currentHeadlineFontFamily(),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Normal,
+            )
+            if (cleanSourceTitle.isNotBlank()) {
+                Text(
+                    text = cleanSourceTitle,
+                    color = colors.textMuted,
+                    fontSize = 12.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            RocheOutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = { Text("Search podcasts, videos, or articles…", fontSize = 13.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("link_entry_search_input"),
+            )
+            LinkEntryCandidatesContent(
+                candidates = candidates,
+                isLoading = isLoading,
+                errorMessage = errorMessage,
+                onLinkTarget = onLinkTarget,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun LinkEntryCandidatesContent(
+    candidates: List<LinkCandidate>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onLinkTarget: (String) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    when {
+        isLoading && candidates.isEmpty() ->
+            Text(
+                text = "Searching…",
+                color = colors.textMuted,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(vertical = 8.dp).testTag("link_entry_loading"),
+            )
+        errorMessage != null ->
+            Text(
+                text = errorMessage,
+                color = colors.accentIndianRed,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(vertical = 8.dp).testTag("link_entry_error"),
+            )
+        candidates.isEmpty() ->
+            Text(
+                text = "No matching entries found.",
+                color = colors.textMuted,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+        else ->
+            candidates.forEach { candidate ->
+                LinkCandidateRow(
+                    candidate = candidate,
+                    onLink = { onLinkTarget(candidate.entryId) },
+                )
+            }
+    }
+}
+
+@Composable
+private fun LinkCandidateRow(
+    candidate: LinkCandidate,
+    onLink: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val cleanTitle = remember(candidate.title) { stripInlineMathDelimiters(candidate.title) }
+    val meta =
+        remember(candidate) {
+            listOfNotNull(
+                    candidate.feedTitle
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let(::stripInlineMathDelimiters),
+                    candidateKindLabel(candidate),
+                    candidate.duration?.takeIf { it.isNotBlank() },
+                )
+                .joinToString(" · ")
+        }
+    RocheSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = cleanTitle,
+                    color = colors.textPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (meta.isNotBlank()) {
+                    Text(
+                        text = meta,
+                        color = colors.textMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            HeaderActionButton(
+                label = "Link",
+                contentDescription = "Link $cleanTitle",
+                style = RocheButtonStyle.PRIMARY,
+                onClick = onLink,
+                modifier = Modifier.testTag("link_candidate_btn_${candidate.entryId}"),
+            )
+        }
+    }
+}
+
+private fun candidateKindLabel(candidate: LinkCandidate): String =
+    when {
+        candidate.feedType == FeedType.YOUTUBE || candidate.entryKind == EntryKind.VIDEO ->
+            "YouTube"
+        candidate.feedType == FeedType.PODCAST ||
+            candidate.entryKind == EntryKind.PODCAST_EPISODE -> "Podcast"
+        candidate.entryKind == EntryKind.PAPER -> "Paper"
+        else -> "Article"
+    }

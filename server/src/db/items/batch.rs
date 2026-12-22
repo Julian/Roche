@@ -6,7 +6,7 @@ use super::ItemRepo;
 use crate::{
     db::{
         DbResult as Result,
-        entries_core::IS_UNREAD_INBOX_ENTRY_SQL,
+        entries_core::{IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E, IS_UNREAD_INBOX_ENTRY_SQL},
         query_util::{fetch_chunked_scalar_with_builder, push_bound_id_list},
     },
     domain::ArchiveBatchScope,
@@ -79,6 +79,8 @@ impl ItemRepo<'_> {
                      WHERE e.merged_into_id IS NULL AND ",
                 );
                 qb.push(IS_UNREAD_INBOX_ENTRY_SQL)
+                    .push(" AND NOT ")
+                    .push(IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E)
                     .push(
                         " AND EXISTS (
                             SELECT 1 FROM collection_entries ce

@@ -261,7 +261,12 @@ internal class MainSyncFeedDelegate(
                 allUnread = false,
             )
         if (snapshots.isEmpty()) return
-        val dismissedIds = snapshots.map { it.itemId }.toSet()
+        val dismissedIds = buildSet {
+            for (snap in snapshots) {
+                add(snap.itemId)
+                addAll(host.repository.simulcast.getLiveLinkedSiblingIds(snap.itemId))
+            }
+        }
         host.cleanupRemovedEntries(dismissedIds)
         val count = snapshots.size
         val noun = entryCountNoun(count)

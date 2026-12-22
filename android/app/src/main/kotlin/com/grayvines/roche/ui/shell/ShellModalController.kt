@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.shell
 
+import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.catalog.CatalogEntryItem
@@ -13,6 +14,7 @@ import com.grayvines.roche.data.settings.redactedForUi
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.LinkCandidate
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.ui.boards.BoardPaginationState
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
@@ -26,6 +28,7 @@ import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
 import com.grayvines.roche.ui.diary.DiaryFeatureModel
 import com.grayvines.roche.ui.search.SearchFeatureModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -35,6 +38,9 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.transformLatest
+
+private const val LINK_ENTRY_SEARCH_DEBOUNCE_MS = 200L
 
 private data class ModalDataPayload(
     val activeTab: AppTab = AppTab.HOME,
@@ -53,6 +59,9 @@ private data class ModalDataPayload(
     val editingEntry: CatalogEntryItem? = null,
     val catalog: CatalogSnapshot = CatalogSnapshot(),
     val entryById: Map<String, InboxEntry> = emptyMap(),
+    val linkEntryCandidates: List<LinkCandidate> = emptyList(),
+    val isLinkEntrySearching: Boolean = false,
+    val linkEntryErrorMessage: String? = null,
     val fallback: ModalCatalogFallback = ModalCatalogFallback(),
 )
 
@@ -67,6 +76,7 @@ private data class ModalCatalogFallback(
 
 private data class ModalSignals(
     val enrichingCatalogEntryIds: Set<String>,
+    val manualRefreshingCatalogEntryIds: Set<String>,
     val refreshingBoardIds: Set<String>,
     val inFlightOfflineEntryIds: Set<String>,
 )
@@ -90,6 +100,9 @@ internal class ShellModalController(
     private val signalsFlow: Flow<ModalSignals> =
         combine(
                 env.transientState.map { it.enrichingCatalogEntryIds }.distinctUntilChanged(),
+                env.transientState
+                    .map { it.manualRefreshingCatalogEntryIds }
+                    .distinctUntilChanged(),
                 boardsFeature.state.map { it.refreshingBoardIds }.distinctUntilChanged(),
                 env.inboxFeedsFeature.inFlightOfflineEntryIds,
                 ::ModalSignals,
@@ -121,6 +134,8 @@ internal class ShellModalController(
                         ModalSignals(
                             enrichingCatalogEntryIds =
                                 env.transientState.value.enrichingCatalogEntryIds,
+                            manualRefreshingCatalogEntryIds =
+                                env.transientState.value.manualRefreshingCatalogEntryIds,
                             refreshingBoardIds = boardsFeature.state.value.refreshingBoardIds,
                             inFlightOfflineEntryIds =
                                 env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
@@ -140,6 +155,7 @@ internal class ShellModalController(
             is ActiveModalSheet.AddUrlOrFeed ->
                 flowOf(ModalDataPayload(activeTab = env.navBackStack.value.activeTab))
             is ActiveModalSheet.EntryContext -> buildEntryContextFlow(modal.entryId)
+            is ActiveModalSheet.LinkEntry -> buildLinkEntryFlow(modal.entryId, modal.query)
             is ActiveModalSheet.FeedContext -> buildFeedContextFlow(modal.feedId)
             is ActiveModalSheet.AddBoard,
             is ActiveModalSheet.EditBoard -> buildBoardsOnlyModalFlow()
@@ -169,6 +185,39 @@ internal class ShellModalController(
                         wantEntryIds = if (data.isInWantQueue) setOf(entryId) else emptySet()
                     ),
                 entryById = effectiveEntry?.let { mapOf(it.id to it) }.orEmpty(),
+            )
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun buildLinkEntryFlow(entryId: String, query: String): Flow<ModalDataPayload> =
+        env.domainStreams.modalTargetEntryStamp.conflate().transformLatest {
+            val cachedEntry = env.domainStreams.recentEntries.get(entryId)
+            val baseEntries = cachedEntry?.let { mapOf(it.id to it) }.orEmpty()
+            emit(ModalDataPayload(entryById = baseEntries, isLinkEntrySearching = true))
+            if (query.isNotBlank()) {
+                delay(LINK_ENTRY_SEARCH_DEBOUNCE_MS)
+            }
+            emit(loadLinkEntryModalPayload(entryId, query, baseEntries))
+        }
+
+    private suspend fun loadLinkEntryModalPayload(
+        entryId: String,
+        query: String,
+        fallbackEntries: Map<String, InboxEntry>,
+    ): ModalDataPayload = runSuspendCatching {
+        val sourceEntry = env.repository.inbox.loadInboxEntry(entryId)
+        val candidates = env.repository.simulcast.searchLinkCandidates(entryId, query)
+        ModalDataPayload(
+            entryById = sourceEntry?.let { mapOf(it.id to it) } ?: fallbackEntries,
+            linkEntryCandidates = candidates,
+            isLinkEntrySearching = false,
+        )
+    }
+        .getOrElse { err ->
+            ModalDataPayload(
+                entryById = fallbackEntries,
+                isLinkEntrySearching = false,
+                linkEntryErrorMessage = err.message ?: "Could not search link candidates",
             )
         }
 
@@ -361,6 +410,7 @@ internal class ShellModalController(
             catalogDetailLogs = payload.detailLogs?.takeIf { it.entryId == detailId },
             editingCatalogEntry = payload.editingEntry?.takeIf { it.id == editId },
             enrichingCatalogEntryIds = signals.enrichingCatalogEntryIds,
+            manualRefreshingCatalogEntryIds = signals.manualRefreshingCatalogEntryIds,
             hasBearerToken = rawSettings.bearerToken.isNotBlank(),
             activeTab = payload.activeTab,
             tags = payload.tags,
@@ -383,6 +433,9 @@ internal class ShellModalController(
             browseCatalogMatches = payload.fallback.browseCatalogMatches,
             catalog = payload.catalog,
             entryById = payload.entryById,
+            linkEntryCandidates = payload.linkEntryCandidates,
+            isLinkEntrySearching = payload.isLinkEntrySearching,
+            linkEntryErrorMessage = payload.linkEntryErrorMessage,
             settings = rawSettings.redactedForUi(),
         )
     }

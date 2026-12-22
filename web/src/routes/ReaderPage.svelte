@@ -18,6 +18,7 @@
   import EpisodeChapters from '../components/EpisodeChapters.svelte';
   import ReaderShell from '../components/ReaderShell.svelte';
   import ReaderVideoPlayer from '../components/ReaderVideoPlayer.svelte';
+  import LinkEntryModal from '../components/reader/LinkEntryModal.svelte';
   import ReaderArticleWorkspace from '../components/reader/ReaderArticleWorkspace.svelte';
   import ReaderFeedPrefsControls from '../components/reader/ReaderFeedPrefsControls.svelte';
   import ReaderFooterActions from '../components/reader/ReaderFooterActions.svelte';
@@ -34,6 +35,8 @@
 
   let proseEl = $state<HTMLElement | null>(null);
   let videoPlayerRef = $state<ReturnType<typeof ReaderVideoPlayer> | null>(null);
+  let linkModalOpen = $state(false);
+  let linkModalTriggerEl = $state<HTMLElement | null>(null);
 
   const ctrl = createReaderController({
     onBeforeLoad: () => reader.clearShortDwell(),
@@ -59,9 +62,15 @@
       globalRate: player.globalRate,
     }),
   );
-  let inAudioQueue = $derived(data ? audioQueue.has(data.detail.id) : false);
-  let isAudioLoaded = $derived(data ? player.isItemLoaded(data.detail.id) : false);
-  let isPlayingAudio = $derived(data ? player.isItemPlaying(data.detail.id) : false);
+  let audioTargetId = $derived(meta.audioEntryId ?? data?.detail.id ?? null);
+  let inAudioQueue = $derived(
+    audioTargetId
+      ? audioQueue.has(audioTargetId) ||
+          (!audioQueue.loaded && Boolean(data?.audio_source?.in_audio_queue))
+      : false,
+  );
+  let isAudioLoaded = $derived(audioTargetId ? player.isItemLoaded(audioTargetId) : false);
+  let isPlayingAudio = $derived(audioTargetId ? player.isItemPlaying(audioTargetId) : false);
   let activeChapterIndex = $derived(
     resolveActiveChapterIndex({
       hasData: Boolean(data),
@@ -101,6 +110,8 @@
 
   $effect(() => {
     const currentId = id;
+    linkModalOpen = false;
+    linkModalTriggerEl = null;
     ctrl.resetForNavigation();
     const initialView = untrack(() => router.route.query.get('view'));
     untrack(() => {
@@ -116,6 +127,11 @@
   });
 
   onMount(() => player.onAudioAutoFinished(ctrl.handleAudioAutoFinished));
+
+  function openLinkModal(triggerEl: HTMLElement | null): void {
+    linkModalTriggerEl = triggerEl;
+    linkModalOpen = true;
+  }
 
   function playCurrentAudio(triggerEl: HTMLElement, startTimeSeconds?: number): void {
     if (!data) return;
@@ -149,7 +165,17 @@
   }
 </script>
 
-{#snippet railLinksFeedPrefs()}
+{#snippet railLinksExtra()}
+  {#if meta.canLinkMoreSources}
+    <button
+      type="button"
+      class="reader-rail-link reader-rail-link-btn"
+      disabled={ctrl.linkBusy}
+      onclick={(e) => openLinkModal(e.currentTarget as HTMLElement)}
+    >
+      {meta.hasLinkedSources ? 'Link another source…' : 'Link counterpart…'}
+    </button>
+  {/if}
   {#if data?.feed}
     <ReaderFeedPrefsControls
       feed={data.feed}
@@ -192,6 +218,7 @@
       fetchingFull={ctrl.fetchingFull}
       triageBusy={ctrl.triageBusy}
       feedPrefBusy={ctrl.feedPrefBusy}
+      linkBusy={ctrl.linkBusy}
       onAdjustFont={reader.adjustFont}
       onToggleStar={ctrl.toggleStar}
       onToggleQueue={ctrl.toggleQueue}
@@ -203,6 +230,9 @@
       onFetchFullArticle={ctrl.handleFetchFullArticle}
       onToggleFeedAutoFetch={ctrl.toggleFeedAutoFetch}
       onToggleFeedShowInInbox={ctrl.toggleFeedShowInInbox}
+      onOpenLinkModal={openLinkModal}
+      onUnlinkSource={ctrl.unlinkSource}
+      onSplitEntry={ctrl.splitCurrentEntry}
     />
 
     {#if data.pdf_media_id}
@@ -218,11 +248,11 @@
         bind:this={videoPlayerRef}
         bind:currentTime={ctrl.videoCurrentTime}
         bind:playing={ctrl.videoPlaying}
-        itemId={data.detail.id}
+        itemId={meta.videoEntryId ?? data.detail.id}
         src={meta.videoSrc}
         fallbackHref={meta.directVideoUrl ?? meta.videoSrc}
         poster={meta.videoPoster}
-        readProgress={data.detail.read_progress}
+        readProgress={meta.effectiveProgress}
         isVideoPodcast={meta.isVideoPodcast}
         playbackRate={videoPlayback.playbackRate}
         skipIntroSecs={videoPlayback.skipIntroSecs}
@@ -230,13 +260,14 @@
         resetKey={ctrl.videoResetKey}
         onPodcastFinished={ctrl.handlePodcastVideoFinished}
       />
-    {:else if meta.isVideo}
+    {:else if meta.hasVideoHero}
       <ReaderVideoHero
-        thumbnailUrl={data.detail.thumbnail_url}
-        itemHref={meta.itemHref}
+        thumbnailUrl={meta.videoThumbnailUrl}
+        itemHref={meta.videoHref}
         channelName={meta.videoHeroChannelName}
-        durationDisplay={meta.durationDisplay}
+        durationDisplay={meta.videoDurationDisplay}
         isYouTubeVideo={meta.isYouTubeVideo}
+        isStaticVideo={meta.isStaticVideo}
         {canCastYouTube}
         {activeTvDeviceName}
         onVideoLinkClick={ctrl.handleVideoLinkClick}
@@ -247,7 +278,7 @@
 
     {#if meta.chapters.length > 0 && ctrl.pdfMode !== 'pdf'}
       <EpisodeChapters
-        itemId={data.detail.id}
+        itemId={meta.audioEntryId ?? meta.videoEntryId ?? data.detail.id}
         chapters={meta.chapters}
         activeIndex={activeChapterIndex}
         isPlaying={isChapterMediaPlaying}
@@ -289,6 +320,18 @@
       tagInputId="reader-add-tag"
       onTagsUpdated={ctrl.updateTags}
     />
+
+    <LinkEntryModal
+      open={linkModalOpen}
+      entryId={data.detail.id}
+      entryTitle={data.title_plain}
+      busy={ctrl.linkBusy}
+      returnFocusEl={linkModalTriggerEl}
+      onLink={ctrl.linkCounterpart}
+      onClose={() => {
+        linkModalOpen = false;
+      }}
+    />
   {/if}
 
   {#snippet rail()}
@@ -308,7 +351,7 @@
         historyHref={`/entries/${encodeURIComponent(data.detail.id)}`}
         isFinished={meta.isFinished}
         compareHref={meta.compareHref}
-        railLinksExtra={data.feed ? railLinksFeedPrefs : undefined}
+        railLinksExtra={data.feed || meta.canLinkMoreSources ? railLinksExtra : undefined}
       />
     {/if}
   {/snippet}

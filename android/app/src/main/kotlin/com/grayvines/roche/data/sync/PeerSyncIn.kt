@@ -195,6 +195,12 @@ private suspend fun reconcilePeerSyncInTx(
             deferred = deferred,
         )
     txCtx.flushPendingTombstones()
+    mergeIncomingSimulcastLinksInTx(
+        txCtx = txCtx,
+        feedLinks = response.feedLinks,
+        entryLinks = response.entryLinks,
+        redirects = mergedEntries.redirects,
+    )
     mergeIncomingGraphEdgesInTx(
         txCtx = txCtx,
         catalogStore = catalogStore,
@@ -967,6 +973,8 @@ private suspend fun mergeIncomingEntriesInTx(
                     response.comparisons,
                     response.collectionGenerators,
                     response.tombstones,
+                    response.feedLinks,
+                    response.entryLinks,
                 )
                 .any { it.isNotEmpty() }
         val mergeRedirects =

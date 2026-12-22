@@ -297,18 +297,26 @@ impl CatalogRepo<'_> {
         now: UtcDateTime,
         synced_hlc: Option<&str>,
     ) -> std::result::Result<(), sqlx::Error> {
+        let sibling_ids =
+            crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(tx.conn(), entry_id).await?;
+        let all_ids = std::iter::once(entry_id).chain(sibling_ids.iter().map(String::as_str));
         if let Some(clean_hlc) = synced_hlc.map(str::trim).filter(|s| !s.is_empty()) {
-            let _ =
-                prune_entry_from_want_queues_if_older_in_tx(tx.conn(), entry_id, clean_hlc).await?;
-            let _ = crate::db::prune_entry_from_audio_queue_if_older_in_tx(
-                tx.conn(),
-                entry_id,
-                clean_hlc,
-            )
-            .await?;
+            for target_id in all_ids {
+                let _ =
+                    prune_entry_from_want_queues_if_older_in_tx(tx.conn(), target_id, clean_hlc)
+                        .await?;
+                let _ = crate::db::prune_entry_from_audio_queue_if_older_in_tx(
+                    tx.conn(),
+                    target_id,
+                    clean_hlc,
+                )
+                .await?;
+            }
         } else {
-            remove_from_want_queues_in_tx(tx, entry_id, now).await?;
-            let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, entry_id, now).await?;
+            for target_id in all_ids {
+                remove_from_want_queues_in_tx(tx, target_id, now).await?;
+                let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, target_id, now).await?;
+            }
         }
         Ok(())
     }
@@ -1127,9 +1135,13 @@ impl CatalogRepo<'_> {
         .execute(tx.conn())
         .await?;
         if next_status == ConsumptionStatus::Consumed && row.status != ConsumptionStatus::Consumed {
-            remove_from_want_queues_in_tx(&mut tx, &row.entry_id, now).await?;
-            let _ =
-                crate::db::remove_entry_from_audio_queue_in_tx(&mut tx, &row.entry_id, now).await?;
+            Self::detach_want_and_audio_queues_for_consumed_in_tx(
+                &mut tx,
+                &row.entry_id,
+                now,
+                None,
+            )
+            .await?;
             Self::engage_consumed_parents_in_tx(&mut tx, &row.entry_id, next_ts, now).await?;
         }
         tx.commit().await?;

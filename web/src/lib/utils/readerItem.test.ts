@@ -85,6 +85,9 @@ function makeDetail(overrides: Partial<ItemDetail> = {}): ItemDetail {
     duration: null,
     tag_names: [],
     discussions: [],
+    linked_count: 0,
+    has_linked_audio: false,
+    has_linked_video: false,
     tags: [],
     media: [],
     metadata: null,
@@ -119,6 +122,10 @@ function makePayload(overrides: Partial<ItemReaderPayload> = {}): ItemReaderPayl
     pdf_mode: null,
     pdf_unextracted: false,
     discussions: [],
+    linked_sources: [],
+    audio_source: null,
+    video_source: null,
+    group_progress: 0,
     ...overrides,
   };
 }
@@ -257,12 +264,13 @@ describe('readerItem payload and media helpers', () => {
     const finished = markReaderPayloadFinished(current);
     expect(finished.triage_state).toBe('finished');
     expect(finished.is_consumed).toBe(true);
+    expect(finished.group_progress).toBe(1);
     expect(finished.detail.read_progress).toBe(1);
     expect(finished.detail.in_want_to_read).toBe(false);
 
     const sparseUpdated = makeDetail({
       is_finished: false,
-      read_progress: 0,
+      read_progress: 0.2,
       video_url: null,
       metadata: null,
       author: null,
@@ -277,6 +285,7 @@ describe('readerItem payload and media helpers', () => {
     const unfinished = markReaderPayloadUnfinished(finished, sparseUpdated);
     expect(unfinished.triage_state).toBe('new');
     expect(unfinished.is_consumed).toBe(false);
+    expect(unfinished.group_progress).toBe(0.2);
     expect(unfinished.detail.author).toBe('Original Author');
   });
 
@@ -437,5 +446,389 @@ describe('readerItem payload and media helpers', () => {
     expect(audioPayload.feed).toBe('Editorial Essays');
     expect(audioPayload.startTimeSeconds).toBe(90);
     expect(audioPayload.triggerEl).toBe(triggerEl);
+  });
+});
+
+describe('simulcast unified reader metadata and payloads', () => {
+  it('resolves podcast entry with linked YouTube video_source, static flag, and SmartTube resume from group_progress', () => {
+    const podcastWithYouTube = makePayload({
+      detail: makeDetail({
+        id: 'pod-1',
+        entry_kind: 'podcast_episode',
+        content_type: 'audio',
+        feed_id: 'pod-feed',
+        feed_title: 'Mindscape Podcast',
+        url: 'https://mindscape.example/ep300',
+        audio_url: 'https://cdn.mindscape.example/ep300.mp3',
+        duration: 3900,
+        read_progress: 0.45,
+      }),
+      feed: makeFeed({ id: 'pod-feed', feed_type: 'podcast', title: 'Mindscape Podcast' }),
+      feed_title_plain: 'Mindscape Podcast',
+      linked_sources: [
+        {
+          entry_id: 'pod-1',
+          feed_id: 'pod-feed',
+          feed_title: 'Mindscape Podcast',
+          feed_type: 'podcast',
+          url: 'https://mindscape.example/ep300',
+          title: 'Ep 300: Quantum Gravity',
+          entry_kind: 'podcast_episode',
+          content_type: 'audio',
+          duration: 3900,
+          is_current: true,
+          link_origin: null,
+        },
+        {
+          entry_id: 'yt-1',
+          feed_id: 'yt-feed',
+          feed_title: 'Mindscape YouTube',
+          feed_type: 'youtube',
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          title: 'Ep 300: Quantum Gravity (Video)',
+          entry_kind: 'video',
+          content_type: 'video',
+          duration: 4200,
+          is_current: false,
+          link_origin: 'manual',
+        },
+      ],
+      audio_source: {
+        entry_id: 'pod-1',
+        feed_id: 'pod-feed',
+        feed_title: 'Mindscape Podcast',
+        audio_url: 'https://cdn.mindscape.example/ep300.mp3',
+        audio_media_id: null,
+        artwork_url: 'https://cdn.mindscape.example/cover.jpg',
+        duration: 3900,
+        read_progress: 0.45,
+        in_audio_queue: true,
+      },
+      video_source: {
+        entry_id: 'yt-1',
+        feed_id: 'yt-feed',
+        feed_title: 'Mindscape YouTube',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        youtube_video_id: 'dQw4w9WgXcQ',
+        direct_video_url: null,
+        video_media_id: null,
+        thumbnail_url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+        duration: 4200,
+        is_static_video: false,
+      },
+      group_progress: 0.45,
+    });
+
+    const meta = deriveReaderItemMeta(podcastWithYouTube);
+    expect(meta.hasAudio).toBe(true);
+    expect(meta.isPlayableAudio).toBe(true);
+    expect(meta.audioEntryId).toBe('pod-1');
+    expect(meta.audioFeedId).toBe('pod-feed');
+    expect(meta.isVideo).toBe(false);
+    expect(meta.isPrimaryTitleYouTube).toBe(false);
+    expect(meta.hasVideoHero).toBe(true);
+    expect(meta.isStaticVideo).toBe(false);
+    expect(meta.isYouTubeVideo).toBe(true);
+    expect(meta.youtubeVideoId).toBe('dQw4w9WgXcQ');
+    expect(meta.videoEntryId).toBe('yt-1');
+    expect(meta.videoFeedId).toBe('yt-feed');
+    expect(meta.videoHref).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    expect(meta.videoThumbnailUrl).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+    expect(meta.videoHeroChannelName).toBe('Mindscape YouTube');
+    expect(meta.videoDurationDisplay).toBe('1:10:00');
+    expect(meta.durationDisplay).toBe('1h 5m');
+    expect(meta.hasLinkedSources).toBe(true);
+    expect(meta.canLinkMoreSources).toBe(true);
+    expect(meta.effectiveProgress).toBe(0.45);
+
+    expect(buildSmartTubeVideoTarget(podcastWithYouTube, meta.videoChannelName)).toEqual({
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      itemId: 'yt-1',
+      title: 'On Clean Architecture',
+      channel: 'Mindscape YouTube',
+      readProgress: 0.45,
+      duration: 4200,
+    });
+
+    // Pure audio+video episode never auto-tracks scroll progress on show notes
+    expect(
+      canAutoTrackReaderScroll({
+        data: podcastWithYouTube,
+        fetchingFull: false,
+        directVideoUrl: meta.directVideoUrl,
+        pdfMode: null,
+        isAudioPlaying: false,
+      }),
+    ).toBe(false);
+
+    // Static-image YouTube upload exposes isStaticVideo cleanly
+    const staticVideoPayload = makePayload({
+      ...podcastWithYouTube,
+      video_source: {
+        ...podcastWithYouTube.video_source!,
+        is_static_video: true,
+      },
+    });
+    const staticMeta = deriveReaderItemMeta(staticVideoPayload);
+    expect(staticMeta.isStaticVideo).toBe(true);
+    expect(staticMeta.hasVideoHero).toBe(true);
+    expect(staticMeta.youtubeVideoId).toBe('dQw4w9WgXcQ');
+  });
+
+  it('targets linked podcast audio_source entry_id and feed_id when opened from a YouTube entry', () => {
+    const ytWithPodcast = makePayload({
+      detail: makeDetail({
+        id: 'yt-1',
+        entry_kind: 'video',
+        content_type: 'video',
+        feed_id: 'yt-feed',
+        feed_title: 'Mindscape YouTube',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        audio_url: null,
+        duration: 4200,
+        read_progress: 0.1,
+      }),
+      feed: makeFeed({ id: 'yt-feed', feed_type: 'youtube', title: 'Mindscape YouTube' }),
+      feed_title_plain: 'Mindscape YouTube',
+      title_plain: 'Ep 300: Quantum Gravity',
+      title_html: 'Ep 300: Quantum Gravity',
+      linked_sources: [
+        {
+          entry_id: 'pod-1',
+          feed_id: 'pod-feed',
+          feed_title: 'Mindscape Podcast',
+          feed_type: 'podcast',
+          url: 'https://mindscape.example/ep300',
+          title: 'Ep 300: Quantum Gravity',
+          entry_kind: 'podcast_episode',
+          content_type: 'audio',
+          duration: 3900,
+          is_current: false,
+          link_origin: 'auto_match',
+        },
+        {
+          entry_id: 'yt-1',
+          feed_id: 'yt-feed',
+          feed_title: 'Mindscape YouTube',
+          feed_type: 'youtube',
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          title: 'Ep 300: Quantum Gravity (Video)',
+          entry_kind: 'video',
+          content_type: 'video',
+          duration: 4200,
+          is_current: true,
+          link_origin: null,
+        },
+      ],
+      audio_source: {
+        entry_id: 'pod-1',
+        feed_id: 'pod-feed',
+        feed_title: 'Mindscape Podcast',
+        audio_url: 'https://cdn.mindscape.example/ep300.mp3',
+        audio_media_id: null,
+        artwork_url: 'https://cdn.mindscape.example/cover.jpg',
+        duration: 3900,
+        read_progress: 0.45,
+        in_audio_queue: true,
+      },
+      video_source: {
+        entry_id: 'yt-1',
+        feed_id: 'yt-feed',
+        feed_title: 'Mindscape YouTube',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        youtube_video_id: 'dQw4w9WgXcQ',
+        direct_video_url: null,
+        video_media_id: null,
+        thumbnail_url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+        duration: 4200,
+        is_static_video: false,
+      },
+      group_progress: 0.45,
+    });
+
+    const meta = deriveReaderItemMeta(ytWithPodcast);
+    expect(meta.isVideo).toBe(true);
+    expect(meta.isPrimaryTitleYouTube).toBe(true);
+    expect(meta.hasVideoHero).toBe(true);
+    expect(meta.hasAudio).toBe(true);
+    expect(meta.isPlayableAudio).toBe(true);
+    expect(meta.audioEntryId).toBe('pod-1');
+    expect(meta.audioFeedId).toBe('pod-feed');
+    expect(meta.effectiveProgress).toBe(0.45);
+
+    const triggerEl = {} as HTMLElement;
+    const playPayload = buildAudioPlayPayload({
+      data: ytWithPodcast,
+      meta,
+      triggerEl,
+    });
+    expect(playPayload.itemId).toBe('pod-1');
+    expect(playPayload.feedId).toBe('pod-feed');
+    expect(playPayload.feed).toBe('Mindscape Podcast');
+    expect(playPayload.audioUrl).toBe('https://cdn.mindscape.example/ep300.mp3');
+    expect(playPayload.artworkUrl).toBe('https://cdn.mindscape.example/cover.jpg');
+    expect(playPayload.durationSeconds).toBe(3900);
+    expect(playPayload.progress).toBe(0.45);
+  });
+
+  it('supports linked direct video podcast source and guards article scroll tracking cleanly', () => {
+    const articleWithLinkedMedia = makePayload({
+      detail: makeDetail({
+        id: 'web-1',
+        entry_kind: 'article',
+        content_type: 'article',
+        url: 'https://blog.example/ep300',
+        audio_url: null,
+      }),
+      linked_sources: [
+        {
+          entry_id: 'web-1',
+          feed_id: 'feed-1',
+          feed_title: 'Editorial Essays',
+          feed_type: 'rss',
+          url: 'https://blog.example/ep300',
+          title: 'Full Transcript',
+          entry_kind: 'article',
+          content_type: 'article',
+          duration: null,
+          is_current: true,
+          link_origin: null,
+        },
+        {
+          entry_id: 'pod-vid-1',
+          feed_id: 'pod-feed',
+          feed_title: 'Video Podcast',
+          feed_type: 'podcast',
+          url: 'https://pod.example/ep300',
+          title: 'Ep 300',
+          entry_kind: 'podcast_episode',
+          content_type: 'video',
+          duration: 1800,
+          is_current: false,
+          link_origin: 'manual',
+        },
+      ],
+      audio_source: {
+        entry_id: 'pod-vid-1',
+        feed_id: 'pod-feed',
+        feed_title: 'Video Podcast',
+        audio_url: 'https://cdn.example/ep300.mp3',
+        audio_media_id: null,
+        artwork_url: null,
+        duration: 1800,
+        read_progress: 0.2,
+        in_audio_queue: false,
+      },
+      video_source: {
+        entry_id: 'pod-vid-1',
+        feed_id: 'pod-feed',
+        feed_title: 'Video Podcast',
+        url: 'https://pod.example/ep300',
+        youtube_video_id: null,
+        direct_video_url: 'https://cdn.example/ep300.mp4',
+        video_media_id: 'vid-media-9',
+        thumbnail_url: 'https://cdn.example/poster.jpg',
+        duration: 1800,
+        is_static_video: false,
+      },
+      group_progress: 0.2,
+    });
+
+    const meta = deriveReaderItemMeta(articleWithLinkedMedia);
+    expect(meta.videoSrc).toBe('/api/v1/media/vid-media-9');
+    expect(meta.directVideoUrl).toBe('https://cdn.example/ep300.mp4');
+    expect(meta.hasVideoHero).toBe(false);
+    expect(meta.videoEntryId).toBe('pod-vid-1');
+    expect(meta.videoFeedId).toBe('pod-feed');
+    expect(meta.isVideoPodcast).toBe(true);
+    expect(meta.hasAudio).toBe(true);
+    // RSS article linked to a direct-MP4 video podcast keeps "Fetch Full Article"
+    expect(meta.canFetchFullArticle).toBe(true);
+
+    // Article linked to a video-only podcast (no audio_url/audio_media_id) suppresses redundant Listen button
+    const articleWithVideoOnlyPodcast = makePayload({
+      ...articleWithLinkedMedia,
+      audio_source: {
+        ...articleWithLinkedMedia.audio_source!,
+        audio_url: null,
+        audio_media_id: null,
+      },
+    });
+    const videoOnlyLinkedMeta = deriveReaderItemMeta(articleWithVideoOnlyPodcast);
+    expect(videoOnlyLinkedMeta.isPlayableAudio).toBe(true);
+    expect(videoOnlyLinkedMeta.hasAudio).toBe(false);
+    expect(videoOnlyLinkedMeta.videoSrc).toBe('/api/v1/media/vid-media-9');
+
+    // compareHref prefers rank_entry_id over detail.id when a sibling holds the consumed log
+    const siblingRankedMeta = deriveReaderItemMeta(
+      makePayload({
+        rank_slug: 'podcast_episodes',
+        rank_entry_id: 'pod-vid-1',
+      }),
+    );
+    expect(siblingRankedMeta.compareHref).toBe('/rank/podcast_episodes?focus=pod-vid-1');
+
+    // isPrimaryTitleYouTube requires an extractable video ID (not merely a youtube.com host)
+    const ytChannelUrlMeta = deriveReaderItemMeta(
+      makePayload({
+        detail: makeDetail({
+          content_type: 'video',
+          entry_kind: 'video',
+          url: 'https://www.youtube.com/@3Blue1Brown',
+        }),
+      }),
+    );
+    expect(ytChannelUrlMeta.isPrimaryTitleYouTube).toBe(false);
+
+    // Direct video source blocks automatic scroll finish
+    expect(
+      canAutoTrackReaderScroll({
+        data: articleWithLinkedMedia,
+        fetchingFull: false,
+        directVideoUrl: meta.directVideoUrl,
+        pdfMode: null,
+        isAudioPlaying: false,
+      }),
+    ).toBe(false);
+
+    // Article linked only with YouTube (no direct video) tracks scroll when idle, pauses when audio/video plays
+    const articleWithYouTube = makePayload({
+      ...articleWithLinkedMedia,
+      video_source: {
+        entry_id: 'yt-1',
+        feed_id: 'yt-feed',
+        feed_title: 'YouTube Channel',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        youtube_video_id: 'dQw4w9WgXcQ',
+        direct_video_url: null,
+        video_media_id: null,
+        thumbnail_url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+        duration: 1800,
+        is_static_video: false,
+      },
+    });
+    const ytArticleMeta = deriveReaderItemMeta(articleWithYouTube);
+    expect(ytArticleMeta.canFetchFullArticle).toBe(true);
+    expect(ytArticleMeta.hasVideoHero).toBe(true);
+    expect(
+      canAutoTrackReaderScroll({
+        data: articleWithYouTube,
+        fetchingFull: false,
+        directVideoUrl: null,
+        pdfMode: null,
+        isAudioPlaying: false,
+        isVideoPlaying: false,
+      }),
+    ).toBe(true);
+    expect(
+      canAutoTrackReaderScroll({
+        data: articleWithYouTube,
+        fetchingFull: false,
+        directVideoUrl: null,
+        pdfMode: null,
+        isAudioPlaying: true,
+        isVideoPlaying: false,
+      }),
+    ).toBe(false);
   });
 });

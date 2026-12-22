@@ -25,6 +25,7 @@ import com.grayvines.roche.data.local.FeedSourceEntity
 import com.grayvines.roche.data.local.MIGRATION_22_23
 import com.grayvines.roche.data.local.MIGRATION_23_24
 import com.grayvines.roche.data.local.MIGRATION_24_25
+import com.grayvines.roche.data.local.MIGRATION_25_26
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.TombstoneEntity
@@ -90,7 +91,12 @@ class RocheDatabaseV23AndReaderTxTest {
                 Room.databaseBuilder<RocheDatabase>(name = dbFile.absolutePath)
                     .setDriver(ConfiguredBundledSQLiteDriver())
                     .setQueryCoroutineContext(roomScope.coroutineContext)
-                    .addMigrations(MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25)
+                    .addMigrations(
+                        MIGRATION_22_23,
+                        MIGRATION_23_24,
+                        MIGRATION_24_25,
+                        MIGRATION_25_26,
+                    )
                     .addCallback(RocheDatabase.schemaCallback())
                     .build()
             try {
@@ -424,8 +430,9 @@ class RocheDatabaseV23AndReaderTxTest {
                     updateTriggers[stmt.getText(0)] = stmt.getText(1)
                 }
             }
-        assertEquals(ALL_TRACKED_TABLES.size, updateTriggers.size)
-        for (table in ALL_TRACKED_TABLES) {
+        val currentTrackedTables = ALL_TRACKED_TABLES + listOf("feed_links", "entry_links")
+        assertEquals(currentTrackedTables.size, updateTriggers.size)
+        for (table in currentTrackedTables) {
             val sql = updateTriggers["tr_rev_${table}_au"]
             assertNotNull(sql, "Missing update trigger for $table")
             assertTrue(
@@ -433,8 +440,8 @@ class RocheDatabaseV23AndReaderTxTest {
                 "Trigger for $table should use AFTER UPDATE OF: $sql",
             )
             assertFalse(
-                sql.contains("`isLocalDirty`"),
-                "Trigger for $table must exclude isLocalDirty: $sql",
+                sql.contains("`isLocalDirty`") || sql.contains("`is_local_dirty`"),
+                "Trigger for $table must exclude dirty flag: $sql",
             )
             assertFalse(
                 sql.contains("`isSnapshotDirty`"),

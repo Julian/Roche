@@ -38,9 +38,11 @@ import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.buildSqlContainsPattern
+import com.grayvines.roche.data.local.getLiveLinkedComponentSiblingIds
 import com.grayvines.roche.data.local.hasOmittedUrlIdentityIdentifiers
 import com.grayvines.roche.data.local.isArchivedOrFinishedInTx
 import com.grayvines.roche.data.local.isDynamic
+import com.grayvines.roche.data.local.rewriteLinksForMergedEntry
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.SyncCollectionEntryDto
 import com.grayvines.roche.data.remote.SyncCollectionGeneratorDto
@@ -857,21 +859,35 @@ private class IncomingLogsAcc(
         )
 }
 
-private suspend fun prunePromotedWantMemberships(
+internal suspend fun prunePromotedWantMemberships(
     txCtx: SyncTransactionContext,
     maxConsumedHlcByEntry: Map<String, String>,
 ) {
+    val expandedHlcByEntry = expandConsumedHlcAcrossLinkedSiblings(txCtx.dao, maxConsumedHlcByEntry)
     val wantIds = buildWantAndQueueCollectionIds(txCtx.specsById().values)
     val toRemove = ArrayList<Pair<String, String>>()
-    for (chunk in maxConsumedHlcByEntry.keys.chunked(SYNC_BIND_CHUNK_SIZE)) {
+    for (chunk in expandedHlcByEntry.keys.chunked(SYNC_BIND_CHUNK_SIZE)) {
         txCtx.dao
             .getMembershipsByEntryIds(chunk)
-            .filter { shouldPruneMembershipForConsumption(it, wantIds, maxConsumedHlcByEntry) }
+            .filter { shouldPruneMembershipForConsumption(it, wantIds, expandedHlcByEntry) }
             .mapTo(toRemove) { it.collectionId to it.entryId }
     }
     for ((colId, entryId) in toRemove) {
         txCtx.dao.deleteCollectionEntry(colId, entryId)
     }
+}
+
+private suspend fun expandConsumedHlcAcrossLinkedSiblings(
+    dao: RocheDao,
+    maxConsumedHlcByEntry: Map<String, String>,
+): Map<String, String> {
+    val expanded = HashMap(maxConsumedHlcByEntry)
+    for ((entryId, hlc) in maxConsumedHlcByEntry) {
+        for (sibId in dao.getLiveLinkedComponentSiblingIds(entryId)) {
+            expanded[sibId] = maxHlc(expanded[sibId], hlc)
+        }
+    }
+    return expanded
 }
 
 private fun buildWantAndQueueCollectionIds(specs: Collection<CollectionSpecEntity>): Set<String> =
@@ -1248,6 +1264,7 @@ internal suspend fun foldMergedDuplicateInDao(
     migrateFoldedConsumptionLogsInDao(dao = dao, dupId = dupId, canonId = canonId, nowIso = nowIso)
     repointMergedMembershipsInDao(dao, dupId, canonId, nowIso, collectionEntryTombstones)
     repointMergedComparisonsInDao(dao, dupId, canonId)
+    dao.rewriteLinksForMergedEntry(dupId = dupId, canonId = canonId, nowIso = nowIso)
     migrateFoldedGeneratorsInDao(
         dao = dao,
         dupId = dupId,

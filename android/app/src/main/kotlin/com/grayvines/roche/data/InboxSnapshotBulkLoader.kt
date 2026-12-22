@@ -3,6 +3,7 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.data.local.EntrySimulcastProjectionRow
 import com.grayvines.roche.data.local.FeedEntryLinkRow
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
@@ -61,6 +62,7 @@ internal class BulkPreviewLookups(
     val wantIds: Set<String>,
     val consumedIds: Set<String>,
     val hackerNewsByEntryId: Map<String, String>,
+    val simulcastByEntryId: Map<String, EntrySimulcastProjectionRow> = emptyMap(),
 )
 
 /**
@@ -93,7 +95,20 @@ private suspend fun loadBulkPreviewLookups(
         wantIds = dao.getAllWantEntryIds().toHashSet(),
         consumedIds = dao.getAllConsumedEntryIds().toHashSet(),
         hackerNewsByEntryId = loadHackerNewsMap(dao),
+        simulcastByEntryId = loadSimulcastProjectionMap(dao),
     )
+}
+
+private suspend fun loadSimulcastProjectionMap(
+    dao: RocheDao
+): Map<String, EntrySimulcastProjectionRow> {
+    val rows = dao.getAllEntrySimulcastProjections()
+    if (rows.isEmpty()) return emptyMap()
+    val map = HashMap<String, EntrySimulcastProjectionRow>(hashCollectionCapacity(rows.size))
+    for (row in rows) {
+        map[row.entryId] = row
+    }
+    return map
 }
 
 private fun convertRawRowsToPreviewItems(
@@ -261,27 +276,42 @@ private fun resolveCanonicalFeedId(
     return feedsById[rawId]?.id ?: rawId
 }
 
+private data class ResolvedPreviewFeedMeta(
+    val feed: FeedRow?,
+    val feedId: String?,
+    val feedTitle: String,
+    val showsInInbox: Boolean,
+)
+
+private fun resolvePreviewFeedMeta(
+    raw: RawInboxPreviewRow,
+    feedIndex: FeedMembershipIndex,
+): ResolvedPreviewFeedMeta {
+    val feed = feedIndex.primaryFeedByEntryId[raw.id]
+    val overrides = feedIndex.feedIdOverridesByEntryId
+    val feedId = if (overrides.isNotEmpty() && raw.id in overrides) overrides[raw.id] else feed?.id
+    val feedTitle =
+        feed?.title ?: raw.fallbackFeedTitle?.takeIf { it.isNotEmpty() } ?: DEFAULT_SAVED_LINK_TITLE
+    return ResolvedPreviewFeedMeta(
+        feed = feed,
+        feedId = feedId,
+        feedTitle = feedTitle,
+        showsInInbox = raw.id in feedIndex.feedShowsInInboxIds,
+    )
+}
+
 internal fun assemblePreviewRow(
     raw: RawInboxPreviewRow,
     lookups: BulkPreviewLookups,
     authorPool: HashMap<String, String>,
 ): InboxItemRow {
-    val feedIndex = lookups.feedIndex
-    val feed = feedIndex.primaryFeedByEntryId[raw.id]
-    val overrides = feedIndex.feedIdOverridesByEntryId
-    val feedId =
-        if (overrides.isNotEmpty() && raw.id in overrides) {
-            overrides[raw.id]
-        } else {
-            feed?.id
-        }
-    val feedTitle =
-        feed?.title ?: raw.fallbackFeedTitle?.takeIf { it.isNotEmpty() } ?: DEFAULT_SAVED_LINK_TITLE
-    val status = resolvePreviewStatus(raw, lookups.wantIds)
+    val feedMeta = resolvePreviewFeedMeta(raw, lookups.feedIndex)
+    val simulcast = lookups.simulcastByEntryId[raw.id]
+    val status = resolvePreviewStatus(raw, lookups.wantIds, simulcast?.hasLinkedDismissed == true)
     return InboxItemRow(
         id = raw.id,
-        feedId = feedId,
-        feedTitle = feedTitle,
+        feedId = feedMeta.feedId,
+        feedTitle = feedMeta.feedTitle,
         title = raw.title,
         url = raw.url,
         author = internAuthor(formatCreatorsAuthorFast(raw.creatorsJson), authorPool),
@@ -299,20 +329,27 @@ internal fun assemblePreviewRow(
         duration = raw.duration,
         readAt = raw.readAt,
         thumbnailUrl = raw.thumbnailUrl,
-        feedUrl = feed?.url,
+        feedUrl = feedMeta.feed?.url,
         interactionUpdatedAt = raw.interactionUpdatedAt,
         audioUrl = raw.audioUrl,
         videoUrl = raw.videoUrl,
         inboxState = CANONICAL_INBOX_STATES[raw.inboxState] ?: raw.inboxState,
         entryKind = CANONICAL_ENTRY_KINDS[raw.entryKind] ?: raw.entryKind,
-        isFinished = raw.id in lookups.consumedIds,
+        isFinished = raw.id in lookups.consumedIds || simulcast?.hasLinkedConsumed == true,
         metadataJson =
             if (raw.metadataJson == EMPTY_METADATA_JSON) EMPTY_METADATA_JSON else raw.metadataJson,
         hackerNewsId = lookups.hackerNewsByEntryId[raw.id],
         releaseYear = raw.releaseYear,
-        feedThumbnailUrl = feed?.thumbnailUrl?.takeIf { it.isNotEmpty() },
-        feedSiteUrl = feed?.siteUrl?.takeIf { it.isNotEmpty() },
-        feedShowsInInbox = raw.id in feedIndex.feedShowsInInboxIds,
+        feedThumbnailUrl = feedMeta.feed?.thumbnailUrl?.takeIf { it.isNotEmpty() },
+        feedSiteUrl = feedMeta.feed?.siteUrl?.takeIf { it.isNotEmpty() },
+        feedShowsInInbox = feedMeta.showsInInbox,
+        linkedCount = simulcast?.linkedCount ?: 0,
+        hasLinkedAudio = simulcast?.hasLinkedAudio == true,
+        hasLinkedVideo = simulcast?.hasLinkedVideo == true,
+        hasLinkedPodcast = simulcast?.hasLinkedPodcast == true,
+        hasLinkedArticle = simulcast?.hasLinkedArticle == true,
+        hasLinkedPaper = simulcast?.hasLinkedPaper == true,
+        isShadowedInGlobalInbox = simulcast?.isShadowedInGlobalInbox == true,
     )
 }
 
@@ -335,10 +372,14 @@ internal fun hashCollectionCapacity(expectedSize: Int): Int =
             .toInt()
     }
 
-private fun resolvePreviewStatus(raw: RawInboxPreviewRow, wantIds: Set<String>): String {
+private fun resolvePreviewStatus(
+    raw: RawInboxPreviewRow,
+    wantIds: Set<String>,
+    hasLinkedDismissed: Boolean = false,
+): String {
     val isReadOutsideWant =
         raw.inboxState == INBOX_STATE_NONE && raw.readAt != null && raw.id !in wantIds
-    return if (raw.inboxState == INBOX_STATE_DISMISSED || isReadOutsideWant) {
+    return if (raw.inboxState == INBOX_STATE_DISMISSED || hasLinkedDismissed || isReadOutsideWant) {
         STATUS_ARCHIVED
     } else {
         STATUS_UNREAD

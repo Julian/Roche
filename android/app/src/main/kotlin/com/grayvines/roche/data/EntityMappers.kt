@@ -217,6 +217,13 @@ internal fun toInboxEntry(entity: InboxItemRow, tags: List<String>): InboxEntry 
         feedUrl = entity.feedUrl,
         feedSiteUrl = entity.feedSiteUrl,
         feedShowsInInbox = entity.feedShowsInInbox,
+        linkedCount = entity.linkedCount,
+        hasLinkedAudio = entity.hasLinkedAudio,
+        hasLinkedVideo = entity.hasLinkedVideo,
+        hasLinkedPodcast = entity.hasLinkedPodcast,
+        hasLinkedArticle = entity.hasLinkedArticle,
+        hasLinkedPaper = entity.hasLinkedPaper,
+        isShadowedInGlobalInbox = entity.isShadowedInGlobalInbox,
     )
 
 internal fun createSavedItemEntity(

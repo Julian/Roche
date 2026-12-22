@@ -23,7 +23,9 @@ import com.grayvines.roche.data.local.ComparisonEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryContentSyncMetaRow
 import com.grayvines.roche.data.local.EntryEntity
+import com.grayvines.roche.data.local.EntryLinkEntity
 import com.grayvines.roche.data.local.EntryStateEntity
+import com.grayvines.roche.data.local.FeedLinkEntity
 import com.grayvines.roche.data.local.FeedSourceEntity
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
@@ -107,6 +109,8 @@ internal data class TrackedOutgoingSyncBatch(
     val sentBoardVersionById: Map<String, SentBoardVersion> = emptyMap(),
     val sentBoardSnapshotHlcById: Map<String, String> = emptyMap(),
     val sentBoardItemStateHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
+    val sentFeedLinkHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
+    val sentEntryLinkHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
     val byteOverflowEntryIds: Set<String> = emptySet(),
     val countOverflowEntryIds: Set<String> = emptySet(),
     val quarantineDeferredEntryIds: Set<String> = emptySet(),
@@ -149,6 +153,8 @@ private data class OutgoingGraphSnapshot(
     val unsyncedBoardIds: Set<String> = emptySet(),
     val boardItemsByBoardId: Map<String, List<BoardItemEntity>> = emptyMap(),
     val boardItemStates: List<BoardItemStateEntity> = emptyList(),
+    val feedLinks: List<FeedLinkEntity> = emptyList(),
+    val entryLinks: List<EntryLinkEntity> = emptyList(),
     val unloadedInitialOverflow: UnloadedInitialOverflow = UnloadedInitialOverflow(),
     val hasTruncatedDirtyPages: Boolean = false,
     val clientHlc: String?,
@@ -178,6 +184,8 @@ private data class PreparedOutgoingSlices(
     val sentComparisons: List<ComparisonEntity>,
     val sentGenerators: List<CollectionGeneratorEntity>,
     val sentTombstones: List<TombstoneEntity>,
+    val sentFeedLinks: List<FeedLinkEntity> = emptyList(),
+    val sentEntryLinks: List<EntryLinkEntity> = emptyList(),
     val eligibleEntries: List<EntryEntity>,
     val intentionallySkippedEntryIds: Set<String>,
     val skippedLocalOnly: SkippedLocalOnlyDirtyRows,
@@ -189,6 +197,8 @@ private data class FilteredOutgoingSlices(
     val generators: List<CollectionGeneratorEntity>,
     val logs: List<ConsumptionLogEntity>,
     val comparisons: List<ComparisonEntity>,
+    val feedLinks: List<FeedLinkEntity> = emptyList(),
+    val entryLinks: List<EntryLinkEntity> = emptyList(),
     val deferredByOverflow: DeferredOverflowRows,
 )
 
@@ -482,10 +492,20 @@ private fun estimateFixedNonEntrySliceBytes(
         boardItemStates
             .count { it.boardId !in unsyncedBoardIds }
             .coerceAtMost(MAX_SYNC_BOARD_ITEM_STATES)
+    val fixedFeedLinks =
+        slices.sentFeedLinks.count {
+            it.feedAId !in eligibleEntryIds && it.feedBId !in eligibleEntryIds
+        }
+    val fixedEntryLinks =
+        slices.sentEntryLinks.count {
+            it.entryAId !in eligibleEntryIds && it.entryBId !in eligibleEntryIds
+        }
     var total =
         fixedMemberships.toLong() * MEMBERSHIP_JSON_EST_BYTES +
             fixedGenerators.toLong() * GENERATOR_JSON_EST_BYTES +
-            syncableBoardStates.toLong() * BOARD_ITEM_STATE_JSON_EST_BYTES
+            syncableBoardStates.toLong() * BOARD_ITEM_STATE_JSON_EST_BYTES +
+            fixedFeedLinks.toLong() * FEED_LINK_JSON_EST_BYTES +
+            fixedEntryLinks.toLong() * ENTRY_LINK_JSON_EST_BYTES
     total += estimateFixedLogsAndComparisonsBytes(slices, eligibleEntryIds, caches)
     for (tomb in slices.sentTombstones) {
         total +=
@@ -531,6 +551,8 @@ private fun filterNonOverflowSlices(
             generators = slices.sentGenerators,
             logs = slices.sentLogs,
             comparisons = slices.sentComparisons,
+            feedLinks = slices.sentFeedLinks,
+            entryLinks = slices.sentEntryLinks,
             deferredByOverflow = DeferredOverflowRows(),
         )
     }
@@ -555,17 +577,28 @@ private fun filterNonOverflowSlices(
             quarantineOverflowIds,
             caches,
         )
+    val filteredSimulcast =
+        filterSimulcastLinksByOverflow(
+            feedLinks = slices.sentFeedLinks,
+            entryLinks = slices.sentEntryLinks,
+            nonQuarantineOverflowIds = nonQuarantineOverflowIds,
+            quarantineOverflowIds = quarantineOverflowIds,
+        )
     return FilteredOutgoingSlices(
         memberships = keptMemberships,
         generators = keptGenerators,
         logs = keptLogs,
         comparisons = keptComps,
+        feedLinks = filteredSimulcast.feedLinks,
+        entryLinks = filteredSimulcast.entryLinks,
         deferredByOverflow =
             DeferredOverflowRows(
                 membershipKeys = deferredMemKeys,
                 generatorIds = deferredGenIds,
                 logIds = deferredLogIds,
                 comparisonIds = deferredCompIds,
+                feedLinkKeys = filteredSimulcast.deferredFeedLinkKeys,
+                entryLinkKeys = filteredSimulcast.deferredEntryLinkKeys,
             ),
     )
 }
@@ -678,15 +711,19 @@ private fun prepareOutgoingSlices(
     val genSel =
         selectOutgoingGenerators(snap, excludedGraphRefIds, isInitial, limits.maxGenerators.toInt())
     val tombSel = selectOutgoingTombstones(snap.tombstones, isInitial)
+    val feedLinkSel = selectOutgoingFeedLinks(snap.feedLinks, unsyncedFeedIds, isInitial)
+    val entryLinkSel = selectOutgoingEntryLinks(snap.entryLinks, excludedGraphRefIds, isInitial)
 
     val outgoingChildRefs =
         resolveOutgoingChildRefs(
-            isInitial,
-            memSel.sent,
-            genSel.sent,
-            logSel.sent,
-            compSel.sent,
-            caches,
+            isInitial = isInitial,
+            sentMemberships = memSel.sent,
+            sentGenerators = genSel.sent,
+            sentLogs = logSel.sent,
+            sentComparisons = compSel.sent,
+            sentFeedLinks = feedLinkSel.sent,
+            sentEntryLinks = entryLinkSel.sent,
+            caches = caches,
         )
     val entrySelection =
         selectEligibleOutgoingEntries(
@@ -702,6 +739,8 @@ private fun prepareOutgoingSlices(
         compSel,
         genSel,
         tombSel,
+        feedLinkSel,
+        entryLinkSel,
         entrySelection,
     )
 }
@@ -713,6 +752,8 @@ private fun buildPreparedOutgoingSlices(
     compSel: SliceSelection<ComparisonEntity, String>,
     genSel: SliceSelection<CollectionGeneratorEntity, String>,
     tombSel: SliceSelection<TombstoneEntity, Pair<String, String>>,
+    feedLinkSel: SimulcastLinkSliceSelection<FeedLinkEntity>,
+    entryLinkSel: SimulcastLinkSliceSelection<EntryLinkEntity>,
     entrySelection: EntrySelectionResult,
 ): PreparedOutgoingSlices =
     PreparedOutgoingSlices(
@@ -722,6 +763,8 @@ private fun buildPreparedOutgoingSlices(
         sentComparisons = compSel.sent,
         sentGenerators = genSel.sent,
         sentTombstones = tombSel.sent,
+        sentFeedLinks = feedLinkSel.sent,
+        sentEntryLinks = entryLinkSel.sent,
         eligibleEntries = entrySelection.eligibleEntries,
         intentionallySkippedEntryIds = entrySelection.intentionallySkippedEntryIds,
         skippedLocalOnly =
@@ -732,6 +775,8 @@ private fun buildPreparedOutgoingSlices(
                 logHlcById = logSel.skippedDirtyHlcByKey,
                 comparisonHlcById = compSel.skippedDirtyHlcByKey,
                 tombstoneHlcByKey = tombSel.skippedDirtyHlcByKey,
+                feedLinkHlcByKey = feedLinkSel.skippedDirtyHlcByKey,
+                entryLinkHlcByKey = entryLinkSel.skippedDirtyHlcByKey,
             ),
         deferredFromCaps =
             DeferredOverflowRows(
@@ -740,6 +785,8 @@ private fun buildPreparedOutgoingSlices(
                 logIds = logSel.deferredKeys,
                 comparisonIds = compSel.deferredKeys,
                 tombstoneKeys = tombSel.deferredKeys,
+                feedLinkKeys = feedLinkSel.deferredKeys,
+                entryLinkKeys = entryLinkSel.deferredKeys,
             ),
     )
 
@@ -752,6 +799,8 @@ private fun resolveOutgoingChildRefs(
     sentGenerators: List<CollectionGeneratorEntity>,
     sentLogs: List<ConsumptionLogEntity>,
     sentComparisons: List<ComparisonEntity>,
+    sentFeedLinks: List<FeedLinkEntity>,
+    sentEntryLinks: List<EntryLinkEntity>,
     caches: OutgoingBatchCaches,
 ): Set<String> {
     val refs =
@@ -761,7 +810,7 @@ private fun resolveOutgoingChildRefs(
             sentLogs,
             sentComparisons,
             caches,
-        )
+        ) + collectSimulcastLinkRefIds(sentFeedLinks, sentEntryLinks)
     return if (isInitial) refs else refs - PROTECTED_SYSTEM_COLLECTION_IDS
 }
 
@@ -922,7 +971,7 @@ private suspend fun loadFullOutgoingSnapshot(
             logs = loadFullCleanLogs(dao, dirtySlice.logs, loadedIds),
             comparisons = loadFullCleanComparisons(dao, dirtySlice.comparisons, loadedIds, caches),
         )
-    val unloadedOverflow =
+    val unloadedOverflowBase =
         loadInitialUnloadedOverflow(
             dao,
             loadedIds,
@@ -932,6 +981,7 @@ private suspend fun loadFullOutgoingSnapshot(
             cleanLoads,
             caches,
         )
+    val initialLinks = loadInitialSimulcastLinksForSnapshot(dao, loadedIds, unloadedOverflowBase)
     val allBoards = dao.getAllBoards()
     return OutgoingGraphSnapshot(
         entries = entries,
@@ -959,7 +1009,9 @@ private suspend fun loadFullOutgoingSnapshot(
         unsyncedBoardIds = collectUnsyncedBoardIds(allBoards),
         boardItemsByBoardId = dao.getAllBoardItems().groupBy { it.boardId },
         boardItemStates = dao.getAllBoardItemStates(),
-        unloadedInitialOverflow = unloadedOverflow,
+        feedLinks = initialLinks.feedLinks,
+        entryLinks = initialLinks.entryLinks,
+        unloadedInitialOverflow = initialLinks.overflow,
         hasTruncatedDirtyPages = dirtySlice.hasTruncatedDirtyPages,
         clientHlc = resolveOutgoingClientHlc(dao, config.peerId),
     )
@@ -972,6 +1024,8 @@ private data class DirtyGraphSlice(
     val generators: List<CollectionGeneratorEntity>,
     val logs: List<ConsumptionLogEntity>,
     val comparisons: List<ComparisonEntity>,
+    val feedLinks: List<FeedLinkEntity> = emptyList(),
+    val entryLinks: List<EntryLinkEntity> = emptyList(),
     val childRefIds: Set<String>,
     val hasTruncatedDirtyPages: Boolean = false,
 )
@@ -995,8 +1049,11 @@ private suspend fun loadDirtyGraphSlice(
         }
     val dirtyGenerators =
         if (loadAllGenerators) generators.filter { it.isLocalDirty } else generators
+    val dirtyFeedLinks = dao.getDirtyFeedLinks()
+    val dirtyEntryLinks = dao.getDirtyEntryLinks()
     val childRefIds =
-        collectReferencedIdsFromSlices(memberships, dirtyGenerators, logs, comparisons, caches)
+        collectReferencedIdsFromSlices(memberships, dirtyGenerators, logs, comparisons, caches) +
+            collectSimulcastLinkRefIds(dirtyFeedLinks, dirtyEntryLinks)
     val hasTruncatedDirtyPages =
         memberships.size >= memLimit || logs.size >= logLimit || comparisons.size >= compLimit
     return DirtyGraphSlice(
@@ -1006,6 +1063,8 @@ private suspend fun loadDirtyGraphSlice(
         generators = generators,
         logs = logs,
         comparisons = comparisons,
+        feedLinks = dirtyFeedLinks,
+        entryLinks = dirtyEntryLinks,
         childRefIds = childRefIds,
         hasTruncatedDirtyPages = hasTruncatedDirtyPages,
     )
@@ -1248,6 +1307,8 @@ private suspend fun loadDeltaOutgoingSnapshot(
         unsyncedBoardIds = unsyncedBoardIds,
         boardItemsByBoardId = loadDeltaBoardItemsByBoardId(dao, dirtyBoards),
         boardItemStates = dao.getDirtyBoardItemStates(),
+        feedLinks = dirtySlice.feedLinks,
+        entryLinks = dirtySlice.entryLinks,
         hasTruncatedDirtyPages =
             dirtyEntries.size >= dirtyEntryLimit || dirtySlice.hasTruncatedDirtyPages,
         clientHlc = resolveOutgoingClientHlc(dao, config.peerId),
@@ -2311,6 +2372,14 @@ private fun assembleTrackedBatch(
         sentBoardVersionById = boardSlice.sentBoardVersionById,
         sentBoardSnapshotHlcById = boardSlice.sentBoardSnapshotHlcById,
         sentBoardItemStateHlcByKey = boardSlice.sentBoardItemStateHlcByKey,
+        sentFeedLinkHlcByKey =
+            filtered.feedLinks
+                .filter { it.isLocalDirty }
+                .associate { Pair(it.feedAId, it.feedBId) to it.hlc },
+        sentEntryLinkHlcByKey =
+            filtered.entryLinks
+                .filter { it.isLocalDirty }
+                .associate { Pair(it.entryAId, it.entryBId) to it.hlc },
         byteOverflowEntryIds = part.byteOverflowIds,
         countOverflowEntryIds = allCountOverflowIds,
         quarantineDeferredEntryIds = part.quarantineDeferredIds,
@@ -2374,6 +2443,8 @@ private fun buildPeerSyncRequestDto(
         tombstones = toWireTombstoneDtos(slices.sentTombstones),
         boards = boardSlice.wireBoards,
         boardItemStates = boardSlice.wireBoardItemStates,
+        feedLinks = toWireFeedLinkDtos(filtered.feedLinks),
+        entryLinks = toWireEntryLinkDtos(filtered.entryLinks),
         omitUnchangedEcho = sinceSeq > 0L && !config.isResetRetry,
     )
 }
@@ -2432,6 +2503,14 @@ private fun mergeDeferredOverflowRows(
         boardIds = boardSlice.deferredBoardIds,
         boardSnapshotIds = boardSlice.deferredBoardSnapshotIds,
         boardItemStateKeys = boardSlice.deferredBoardItemStateKeys,
+        feedLinkKeys =
+            slices.deferredFromCaps.feedLinkKeys +
+                filtered.deferredByOverflow.feedLinkKeys +
+                snap.unloadedInitialOverflow.feedLinkKeys,
+        entryLinkKeys =
+            slices.deferredFromCaps.entryLinkKeys +
+                filtered.deferredByOverflow.entryLinkKeys +
+                snap.unloadedInitialOverflow.entryLinkKeys,
         hasTruncatedDirtyPages = snap.hasTruncatedDirtyPages,
     )
 

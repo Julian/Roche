@@ -1,0 +1,402 @@
+@file:Suppress("MagicNumber")
+
+package com.grayvines.roche.ui.reader
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.extractYoutubeVideoId
+import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.FeedType
+import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ReaderLinkedSource
+import com.grayvines.roche.model.ReaderSimulcastBundle
+import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
+import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ReaderLinkedSourcesStrip(
+    bundle: ReaderSimulcastBundle,
+    onOpenLinkedSheet: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.fillMaxWidth().testTag("reader_linked_sources_strip"),
+    ) {
+        bundle.linkedSources.forEach { source ->
+            LinkedSourceBadgePill(
+                source = source,
+                onOpenExternalUrl = onOpenExternalUrl,
+            )
+        }
+        val manageShape = RocheShapes.Small
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier.minimumInteractiveComponentSize()
+                    .clip(manageShape)
+                    .clickable(onClick = onOpenLinkedSheet)
+                    .semantics { role = Role.Button }
+                    .testTag("reader_linked_sources_btn"),
+        ) {
+            Text(
+                text = "Linked (${bundle.linkedSources.size}) · Split",
+                color = colors.accentBlue,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier =
+                    Modifier.clip(manageShape)
+                        .background(colors.accentBlue.copy(alpha = 0.12f))
+                        .border(1.dp, colors.accentBlue.copy(alpha = 0.35f), manageShape)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LinkedSourceBadgePill(
+    source: ReaderLinkedSource,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val shape = RocheShapes.Small
+    val cleanFeed = remember(source.feedTitle) { stripInlineMathDelimiters(source.feedTitle) }
+    val kindLabel = linkedSourceKindLabel(source)
+    val label =
+        if (cleanFeed.isNotBlank()) {
+            "$cleanFeed · $kindLabel"
+        } else {
+            kindLabel
+        }
+    val hasUrl = source.url.isNotBlank()
+    val clickMod =
+        if (hasUrl) {
+            Modifier.minimumInteractiveComponentSize()
+                .clip(shape)
+                .clickable { onOpenExternalUrl(source.url) }
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "Open $label"
+                }
+        } else {
+            Modifier
+        }
+    Box(contentAlignment = Alignment.Center, modifier = clickMod) {
+        Text(
+            text = if (hasUrl) "$label ↗" else label,
+            color = if (source.isCurrent) colors.textPrimary else colors.textSecondary,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier =
+                Modifier.clip(shape)
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.border, shape)
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+internal fun ReaderStaticVideoStrip(
+    videoEntry: InboxEntry,
+    isSmartTubeConnected: Boolean,
+    onWatchExternal: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    onQueueOnSmartTube: (() -> Unit)? = null,
+) {
+    val externalUrl = videoEntry.url.takeIf { it.isNotBlank() }
+    val canCastYoutube =
+        isSmartTubeConnected && externalUrl != null && extractYoutubeVideoId(externalUrl) != null
+    val subtitle = rememberStaticVideoSubtitle(videoEntry)
+    RocheSurfaceCard(modifier = modifier.fillMaxWidth().testTag("reader_static_video_strip")) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ReaderStaticVideoLabelColumn(subtitle = subtitle, modifier = Modifier.weight(1f))
+            if (externalUrl != null) {
+                val cleanTitle =
+                    remember(videoEntry.title) { stripInlineMathDelimiters(videoEntry.title) }
+                ReaderStaticVideoActionButtons(
+                    title = cleanTitle,
+                    externalUrl = externalUrl,
+                    canCastYoutube = canCastYoutube,
+                    onWatchExternal = onWatchExternal,
+                    onQueueOnSmartTube = onQueueOnSmartTube,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberStaticVideoSubtitle(videoEntry: InboxEntry): String =
+    remember(videoEntry.feedTitle, videoEntry.duration) {
+        listOfNotNull(
+                videoEntry.feedTitle.takeIf { it.isNotBlank() }?.let(::stripInlineMathDelimiters),
+                videoEntry.duration?.takeIf { it.isNotBlank() },
+            )
+            .joinToString(" · ")
+    }
+
+@Composable
+private fun ReaderStaticVideoLabelColumn(
+    subtitle: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = "YouTube upload · static image",
+            color = colors.textPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotBlank()) {
+            Text(
+                text = subtitle,
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReaderStaticVideoActionButtons(
+    title: String,
+    externalUrl: String,
+    canCastYoutube: Boolean,
+    onWatchExternal: (String) -> Unit,
+    onQueueOnSmartTube: (() -> Unit)?,
+) {
+    HeaderActionButton(
+        label = if (canCastYoutube) "Cast to TV" else "Watch ↗",
+        contentDescription = if (canCastYoutube) "Cast $title to TV" else "Watch $title",
+        style = RocheButtonStyle.SECONDARY,
+        onClick = { onWatchExternal(externalUrl) },
+        modifier = Modifier.testTag("reader_static_video_watch_btn"),
+    )
+    if (canCastYoutube && onQueueOnSmartTube != null) {
+        HeaderActionButton(
+            label = "Queue on TV",
+            contentDescription = "Queue $title on TV",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = onQueueOnSmartTube,
+            modifier = Modifier.testTag("reader_static_video_queue_btn"),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ReaderLinkedSourcesBottomSheet(
+    currentEntryId: String,
+    bundle: ReaderSimulcastBundle,
+    onDismiss: () -> Unit,
+    onUnlinkPair: (String, String) -> Unit,
+    onSplitGroup: () -> Unit,
+    onOpenLinkCounterpart: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    RocheModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                    .testTag("reader_linked_sources_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Linked Sources (${bundle.linkedSources.size})",
+                color = colors.textPrimary,
+                fontFamily = currentHeadlineFontFamily(),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Normal,
+            )
+            Text(
+                text = "Non-destructive cross-feed group. Splitting restores each feed's entry.",
+                color = colors.textMuted,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+            )
+            bundle.linkedSources.forEach { source ->
+                LinkedSourceSheetRow(
+                    source = source,
+                    onOpenExternalUrl = onOpenExternalUrl,
+                    onUnlink =
+                        if (!source.isCurrent) {
+                            { onUnlinkPair(currentEntryId, source.entryId) }
+                        } else {
+                            null
+                        },
+                )
+            }
+            HorizontalDivider(color = colors.border, thickness = 1.dp)
+            LinkedSourcesSheetFooterActions(
+                onOpenLinkCounterpart = {
+                    onDismiss()
+                    onOpenLinkCounterpart()
+                },
+                onSplitGroup = {
+                    onDismiss()
+                    onSplitGroup()
+                },
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun LinkedSourceSheetRow(
+    source: ReaderLinkedSource,
+    onOpenExternalUrl: (String) -> Unit,
+    onUnlink: (() -> Unit)?,
+) {
+    val colors = LocalRocheColors.current
+    val cleanTitle = remember(source.title) { stripInlineMathDelimiters(source.title) }
+    val cleanFeed = remember(source.feedTitle) { stripInlineMathDelimiters(source.feedTitle) }
+    val meta =
+        listOfNotNull(
+                cleanFeed.takeIf { it.isNotBlank() },
+                linkedSourceKindLabel(source),
+                source.duration?.takeIf { it.isNotBlank() },
+            )
+            .joinToString(" · ")
+    RocheSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = cleanTitle,
+                    color = colors.textPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = meta,
+                    color = colors.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (source.url.isNotBlank()) {
+                HeaderActionButton(
+                    label = "Open ↗",
+                    contentDescription = "Open $cleanTitle",
+                    style = RocheButtonStyle.SECONDARY,
+                    onClick = { onOpenExternalUrl(source.url) },
+                )
+            }
+            if (onUnlink != null) {
+                HeaderActionButton(
+                    label = "Unlink",
+                    contentDescription = "Unlink $cleanTitle",
+                    style = RocheButtonStyle.SECONDARY,
+                    onClick = onUnlink,
+                    modifier = Modifier.testTag("unlink_source_btn_${source.entryId}"),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LinkedSourcesSheetFooterActions(
+    onOpenLinkCounterpart: () -> Unit,
+    onSplitGroup: () -> Unit,
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HeaderActionButton(
+            label = "Link counterpart…",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = onOpenLinkCounterpart,
+            modifier = Modifier.testTag("linked_sources_add_btn"),
+        )
+        HeaderActionButton(
+            label = "Split from group",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = onSplitGroup,
+            modifier = Modifier.testTag("linked_sources_split_btn"),
+        )
+    }
+}
+
+private fun linkedSourceKindLabel(source: ReaderLinkedSource): String =
+    when {
+        source.feedType == FeedType.YOUTUBE || source.entryKind == EntryKind.VIDEO -> "YouTube"
+        source.feedType == FeedType.PODCAST || source.entryKind == EntryKind.PODCAST_EPISODE ->
+            "Podcast"
+        source.entryKind == EntryKind.PAPER -> "Paper"
+        else -> "Article"
+    }

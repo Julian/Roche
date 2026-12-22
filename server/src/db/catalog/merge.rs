@@ -645,6 +645,15 @@ impl CatalogRepo<'_> {
             }
         }
 
+        // Rewrite non-destructive simulcast links (`entry_links` and `feed_links`) onto canonical
+        crate::db::SimulcastRepo::rewrite_links_for_merged_entry_in_tx(
+            tx,
+            dup_resolved,
+            canon_resolved,
+            now,
+        )
+        .await?;
+
         // Mark duplicate as merged tombstone (`entries_fts_au` removes it from FTS automatically)
         let dup_tomb_hlc = tx.next_hlc().await?;
         sqlx::query("UPDATE entries SET merged_into_id = ?, updated_at = ?, hlc = ? WHERE id = ?")

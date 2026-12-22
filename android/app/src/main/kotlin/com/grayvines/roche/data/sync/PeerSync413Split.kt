@@ -36,6 +36,8 @@ internal fun has413SplittablePayload(request: PeerSyncRequestDto): Boolean =
             request.tombstones,
             request.boards,
             request.boardItemStates,
+            request.feedLinks,
+            request.entryLinks,
         )
         .any { it.isNotEmpty() }
 
@@ -67,6 +69,8 @@ private enum class NonEntrySliceKind {
     TOMBSTONES,
     BOARDS,
     BOARD_ITEM_STATES,
+    FEED_LINKS,
+    ENTRY_LINKS,
 }
 
 private fun nonEntrySliceSize(request: PeerSyncRequestDto, kind: NonEntrySliceKind): Int =
@@ -78,6 +82,8 @@ private fun nonEntrySliceSize(request: PeerSyncRequestDto, kind: NonEntrySliceKi
         NonEntrySliceKind.TOMBSTONES -> request.tombstones.size
         NonEntrySliceKind.BOARDS -> request.boards.size
         NonEntrySliceKind.BOARD_ITEM_STATES -> request.boardItemStates.size
+        NonEntrySliceKind.FEED_LINKS -> request.feedLinks.size
+        NonEntrySliceKind.ENTRY_LINKS -> request.entryLinks.size
     }
 
 private fun estimateNonEntrySliceKindBytes(
@@ -115,6 +121,9 @@ private fun estimateNonEntrySliceKindBytes(
             }
         NonEntrySliceKind.BOARD_ITEM_STATES ->
             request.boardItemStates.size.toLong() * WIRE_BOARD_ITEM_STATE_EST_BYTES
+        NonEntrySliceKind.FEED_LINKS -> request.feedLinks.size.toLong() * FEED_LINK_JSON_EST_BYTES
+        NonEntrySliceKind.ENTRY_LINKS ->
+            request.entryLinks.size.toLong() * ENTRY_LINK_JSON_EST_BYTES
     }
 
 internal fun estimateNonEntrySlicesBytes(request: PeerSyncRequestDto): Int =
@@ -207,6 +216,8 @@ private fun shrinkNonEntrySlices(
         tombstones = shrinkListIfPlural(request.tombstones, ratio),
         boards = nextBoards,
         boardItemStates = shrinkListIfPlural(filteredBoardStates, ratio),
+        feedLinks = shrinkListIfPlural(request.feedLinks, ratio),
+        entryLinks = shrinkListIfPlural(request.entryLinks, ratio),
     )
 }
 
@@ -222,6 +233,8 @@ private fun dropSingleNonEntrySlice(
         NonEntrySliceKind.TOMBSTONES -> request.copy(tombstones = emptyList())
         NonEntrySliceKind.BOARDS -> dropBoardsAndTheirStates(request)
         NonEntrySliceKind.BOARD_ITEM_STATES -> request.copy(boardItemStates = emptyList())
+        NonEntrySliceKind.FEED_LINKS -> request.copy(feedLinks = emptyList())
+        NonEntrySliceKind.ENTRY_LINKS -> request.copy(entryLinks = emptyList())
     }
 
 private fun dropBoardsAndTheirStates(request: PeerSyncRequestDto): PeerSyncRequestDto {
@@ -244,6 +257,8 @@ private fun stripNonEntrySlicesKeepEntries(request: PeerSyncRequestDto): PeerSyn
         tombstones = emptyList(),
         boards = emptyList(),
         boardItemStates = emptyList(),
+        feedLinks = emptyList(),
+        entryLinks = emptyList(),
     )
 
 private fun <T> shrinkListIfPlural(list: List<T>, ratio: Double): List<T> {
@@ -342,6 +357,14 @@ private fun buildSubsetEntryRequest(
                     comp.ordering.flatten().none { it in droppedEntryIds }
             },
         boards = request.boards.map { it.copy(snapshotItems = null) },
+        feedLinks =
+            request.feedLinks.filter {
+                it.feedAId !in droppedEntryIds && it.feedBId !in droppedEntryIds
+            },
+        entryLinks =
+            request.entryLinks.filter {
+                it.entryAId !in droppedEntryIds && it.entryBId !in droppedEntryIds
+            },
     )
 }
 

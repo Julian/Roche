@@ -357,6 +357,11 @@ internal fun createCastControllerForHost(
         smartTubeController = smartTubeController,
         showStatusMessage = host::showStatusMessage,
         onCloseContextSheet = { host.updateActiveModal { it.clearEntryContext() } },
+        onPauseLocalAudio = {
+            if (host.playerController.state.value.isPlaying) {
+                host.playerController.togglePlayPause(smartRewindEnabled = false)
+            }
+        },
     )
 
 internal fun hasRestoredSelection(

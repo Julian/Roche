@@ -19,6 +19,7 @@ use roche_core::{
         deterministic_auto_consumption_log_id, deterministic_comparison_id,
         deterministic_system_collection_id, is_protected_system_collection_id,
     },
+    simulcast::opt_f64_bits_eq,
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
@@ -68,14 +69,6 @@ struct PrefetchedMembershipRow {
     added_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
-}
-
-const fn opt_f64_bits_eq(a: Option<f64>, b: Option<f64>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(x), Some(y)) => x.to_bits() == y.to_bits(),
-        _ => false,
-    }
 }
 
 struct PreparedComparison<'a> {

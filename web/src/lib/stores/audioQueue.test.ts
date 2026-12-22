@@ -36,6 +36,9 @@ function makeEpisode(id: string, title: string, duration = 1800, readProgress = 
     thumbnail_media_id: null,
     tag_names: [],
     discussions: [],
+    linked_count: 0,
+    has_linked_audio: false,
+    has_linked_video: false,
     created_at: '2026-05-01T10:00:00Z',
   };
 }

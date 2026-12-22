@@ -8,6 +8,7 @@ mod feeds;
 mod items;
 mod media;
 mod refresh;
+mod simulcast;
 pub mod smarttube;
 mod sync;
 
@@ -68,6 +69,7 @@ use self::{
     enrich::{ArtistEnricher, EnrichService},
     items::ItemService,
     media::MediaService,
+    simulcast::SimulcastService,
     sync::SyncService,
 };
 use crate::{
@@ -400,6 +402,11 @@ impl RocheService {
     #[must_use]
     pub const fn sync(&self) -> SyncService<'_> {
         SyncService { service: self }
+    }
+
+    #[must_use]
+    pub const fn simulcast(&self) -> SimulcastService<'_> {
+        SimulcastService { service: self }
     }
 
     #[must_use]

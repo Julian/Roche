@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.local
 
+import androidx.room3.ColumnInfo
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Fts5
@@ -485,6 +486,87 @@ data class BoardItemStateEntity(
     val isLocalDirty: Boolean = false,
 )
 
+@Entity(
+    tableName = "feed_links",
+    primaryKeys = ["feed_a_id", "feed_b_id"],
+    foreignKeys =
+        [
+            ForeignKey(
+                entity = FeedSourceEntity::class,
+                parentColumns = ["collectionId"],
+                childColumns = ["feed_a_id"],
+                onDelete = ForeignKey.CASCADE,
+            ),
+            ForeignKey(
+                entity = FeedSourceEntity::class,
+                parentColumns = ["collectionId"],
+                childColumns = ["feed_b_id"],
+                onDelete = ForeignKey.CASCADE,
+            ),
+            ForeignKey(
+                entity = FeedSourceEntity::class,
+                parentColumns = ["collectionId"],
+                childColumns = ["static_video_feed_id"],
+                onDelete = ForeignKey.SET_NULL,
+            ),
+        ],
+    indices =
+        [
+            Index(value = ["feed_a_id"]),
+            Index(value = ["feed_b_id"]),
+            Index(value = ["static_video_feed_id"]),
+            Index(value = ["is_local_dirty"]),
+        ],
+)
+data class FeedLinkEntity(
+    @ColumnInfo(name = "feed_a_id") val feedAId: String,
+    @ColumnInfo(name = "feed_b_id") val feedBId: String,
+    @ColumnInfo(defaultValue = "'linked'") val status: String = "linked",
+    @ColumnInfo(defaultValue = "'manual'") val origin: String = "manual",
+    @ColumnInfo(name = "static_video_feed_id") val staticVideoFeedId: String? = null,
+    @ColumnInfo(name = "created_at") val createdAt: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: String,
+    @ColumnInfo(defaultValue = "''") val hlc: String = "",
+    @ColumnInfo(name = "is_local_dirty", defaultValue = "0") val isLocalDirty: Boolean = false,
+)
+
+@Entity(
+    tableName = "entry_links",
+    primaryKeys = ["entry_a_id", "entry_b_id"],
+    foreignKeys =
+        [
+            ForeignKey(
+                entity = EntryEntity::class,
+                parentColumns = ["id"],
+                childColumns = ["entry_a_id"],
+                onDelete = ForeignKey.CASCADE,
+            ),
+            ForeignKey(
+                entity = EntryEntity::class,
+                parentColumns = ["id"],
+                childColumns = ["entry_b_id"],
+                onDelete = ForeignKey.CASCADE,
+            ),
+        ],
+    indices =
+        [
+            Index(value = ["entry_a_id"]),
+            Index(value = ["entry_b_id"]),
+            Index(value = ["is_local_dirty"]),
+        ],
+)
+data class EntryLinkEntity(
+    @ColumnInfo(name = "entry_a_id") val entryAId: String,
+    @ColumnInfo(name = "entry_b_id") val entryBId: String,
+    @ColumnInfo(defaultValue = "'linked'") val status: String = "linked",
+    @ColumnInfo(defaultValue = "'manual'") val origin: String = "manual",
+    val confidence: Double? = null,
+    @ColumnInfo(name = "created_at") val createdAt: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: String,
+    @ColumnInfo(defaultValue = "''") val hlc: String = "",
+    @ColumnInfo(name = "is_local_dirty", defaultValue = "0") val isLocalDirty: Boolean = false,
+)
+
 data class FeedRow(
     val id: String,
     val title: String,
@@ -552,6 +634,13 @@ data class InboxItemRow(
     val feedThumbnailUrl: String? = null,
     val feedSiteUrl: String? = null,
     val feedShowsInInbox: Boolean = false,
+    val linkedCount: Int = 0,
+    val hasLinkedAudio: Boolean = false,
+    val hasLinkedVideo: Boolean = false,
+    val hasLinkedPodcast: Boolean = false,
+    val hasLinkedArticle: Boolean = false,
+    val hasLinkedPaper: Boolean = false,
+    val isShadowedInGlobalInbox: Boolean = false,
 )
 
 data class ItemStateRow(
@@ -702,6 +791,8 @@ data class RepositoryStampRow(
     val boardsStamp: Long = 0L,
     val boardItemsStamp: Long = 0L,
     val boardItemStatesStamp: Long = 0L,
+    val feedLinksStamp: Long = 0L,
+    val entryLinksStamp: Long = 0L,
 )
 
 internal fun RepositoryStampRow.toCatalogStamp(): CatalogStampRow =

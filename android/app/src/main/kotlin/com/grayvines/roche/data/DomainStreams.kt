@@ -11,6 +11,7 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.toCatalogStamp
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.model.TagItem
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -58,6 +59,7 @@ internal data class ReaderDomainData(
     val audioQueueEntryIds: List<String> = emptyList(),
     val queueEntries: List<InboxEntry> = emptyList(),
     val selectedFeedTitle: String? = null,
+    val simulcastBundlesByEntryId: Map<String, ReaderSimulcastBundle> = emptyMap(),
 )
 
 internal data class SearchDomainData(

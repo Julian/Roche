@@ -3,6 +3,7 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.data.local.EntryHackerNewsIdRow
+import com.grayvines.roche.data.local.EntrySimulcastProjectionRow
 import com.grayvines.roche.data.local.FeedEntryLinkRow
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.RawInboxPreviewRow
@@ -195,6 +196,7 @@ private suspend fun loadScopedPreviewLookups(
     val wantIds = HashSet<String>()
     val consumedIds = HashSet<String>()
     val hnRows = ArrayList<EntryHackerNewsIdRow>()
+    val simulcastRows = ArrayList<EntrySimulcastProjectionRow>()
     for (chunk in ids.chunked(HYDRATE_ID_CHUNK_SIZE)) {
         sourceLinks.addAll(dao.getFeedSourceLinksForEntries(chunk))
         legacyLinks.addAll(dao.getLegacyFeedLinksForEntries(chunk))
@@ -202,11 +204,17 @@ private suspend fun loadScopedPreviewLookups(
         wantIds.addAll(dao.getWantEntryIdsIn(chunk))
         consumedIds.addAll(dao.getConsumedEntryIdsIn(chunk))
         hnRows.addAll(dao.getHackerNewsIdsForEntries(chunk))
+        simulcastRows.addAll(dao.getEntrySimulcastProjections(chunk))
     }
     val feedsById = resolveReferencedFeeds(dao, sourceLinks, legacyLinks, knownFeedsById)
     val hnMap = HashMap<String, String>(hashCollectionCapacity(hnRows.size))
     for (row in hnRows) {
         hnMap[row.entryId] = row.hackerNewsId
+    }
+    val simulcastMap =
+        HashMap<String, EntrySimulcastProjectionRow>(hashCollectionCapacity(simulcastRows.size))
+    for (row in simulcastRows) {
+        simulcastMap[row.entryId] = row
     }
     return BulkPreviewLookups(
         feedIndex = buildFeedMembershipIndexFromLinks(sourceLinks, legacyLinks, feedsById),
@@ -214,6 +222,7 @@ private suspend fun loadScopedPreviewLookups(
         wantIds = wantIds,
         consumedIds = consumedIds,
         hackerNewsByEntryId = hnMap,
+        simulcastByEntryId = simulcastMap,
     )
 }
 

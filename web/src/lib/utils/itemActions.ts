@@ -78,7 +78,7 @@ export async function toggleItemQueue(
 }
 
 export async function dismissItem(
-  item: Pick<Item, 'id' | 'title'>,
+  item: Pick<Item, 'id' | 'title'> & Partial<Pick<Item, 'linked_count' | 'has_linked_audio'>>,
   callbacks: {
     titlePlain?: string;
     onRemoved?: () => void;
@@ -89,6 +89,9 @@ export async function dismissItem(
     const shortTitle = clampExcerpt(callbacks.titlePlain ?? item.title, 48);
     await endpoints.items.dismiss(item.id);
     audioQueue.pruneLocal(item.id);
+    if ((item.linked_count ?? 0) > 0 || item.has_linked_audio) {
+      void audioQueue.load(true);
+    }
     callbacks.onRemoved?.();
     toast.show(`Dismissed '${shortTitle}'`, {
       onUndo: async () => {
@@ -139,9 +142,15 @@ export async function finishItem(
     const shortTitle = clampExcerpt(callbacks.titlePlain ?? item.title, 48);
     const res = await endpoints.items.finish(item.id, {});
     audioQueue.pruneLocal(item.id);
+    if (item.linked_count > 0 || item.has_linked_audio) {
+      void audioQueue.load(true);
+    }
     callbacks.onFinished?.();
     if (callbacks.queueMode && res.rank_slug) {
-      callbacks.onFinishedRankTarget?.({ rankSlug: res.rank_slug, focusId: item.id });
+      callbacks.onFinishedRankTarget?.({
+        rankSlug: res.rank_slug,
+        focusId: res.rank_entry_id ?? item.id,
+      });
     } else {
       callbacks.onRemoved?.();
     }

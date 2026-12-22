@@ -183,6 +183,7 @@ internal class ReaderDestinationController(
                 data.selectedFeedTitle
                     ?: data.feeds.firstOrNull { it.id == nav.selectedFeedId }?.title,
             selectedTag = nav.selectedTag,
+            simulcastBundlesByEntryId = data.simulcastBundlesByEntryId,
             settings = settings,
         )
     }

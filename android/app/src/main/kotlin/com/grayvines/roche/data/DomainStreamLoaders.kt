@@ -8,6 +8,7 @@ import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.getAudioQueueEntryIds
+import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.model.TagItem
 
 internal const val SEARCH_BLANK_RECENT_PREVIEW_LIMIT = 100
@@ -76,16 +77,25 @@ internal suspend fun loadReaderDomainDataFromDao(
             recentCache = recentEntries,
         )
     val byId = hydrated.associateByTo(HashMap(hydrated.size)) { it.id }
+    val simulcastBundles = HashMap<String, ReaderSimulcastBundle>()
     for (targetId in targetEntryIds) {
         val base = byId[targetId] ?: continue
         val liveDiscussions = findLiveBoardDiscussions(dao, base.id, base.url)
-        if (liveDiscussions.isNotEmpty()) {
-            byId[targetId] =
+        val enriched =
+            if (liveDiscussions.isNotEmpty()) {
                 base.copy(discussions = mergeDiscussionLinkLists(liveDiscussions, base.discussions))
+            } else {
+                base
+            }
+        byId[targetId] = enriched
+        loadReaderSimulcastBundleFromDao(dao, targetId, enriched)?.let { bundle ->
+            simulcastBundles[targetId] = bundle
+            bundle.audioEntry?.let { byId.putIfAbsent(it.id, it) }
+            bundle.videoEntry?.let { byId.putIfAbsent(it.id, it) }
         }
     }
     val referencedFeedIds =
-        (hydrated.mapNotNull { it.feedId } + listOfNotNull(selectedFeedId)).distinct()
+        (byId.values.mapNotNull { it.feedId } + listOfNotNull(selectedFeedId)).distinct()
     val feeds =
         if (referencedFeedIds.isEmpty()) {
             emptyList()
@@ -101,6 +111,7 @@ internal suspend fun loadReaderDomainDataFromDao(
         audioQueueEntryIds = audioQueueIds,
         queueEntries = queueEntries,
         selectedFeedTitle = selectedFeedId?.let { id -> feeds.firstOrNull { it.id == id }?.title },
+        simulcastBundlesByEntryId = simulcastBundles,
     )
 }
 

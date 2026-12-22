@@ -87,6 +87,7 @@ export class ReaderController {
   triageBusy = $state(false);
   audioQueueBusy = $state(false);
   feedPrefBusy = $state(false);
+  linkBusy = $state(false);
 
   readonly #readerFetch = new RouteFetch({
     initialLoading: true,
@@ -180,12 +181,14 @@ export class ReaderController {
   }
 
   canAutoTrackScroll = (): boolean => {
+    const audioId = this.meta.audioEntryId ?? this.data?.detail.id ?? null;
     return canAutoTrackReaderScroll({
       data: this.data,
       fetchingFull: this.fetchingFull,
       directVideoUrl: this.meta.directVideoUrl,
       pdfMode: this.pdfMode,
-      isAudioPlaying: this.data ? player.isItemPlaying(this.data.detail.id) : false,
+      isAudioPlaying: audioId ? player.isItemPlaying(audioId) : false,
+      isVideoPlaying: this.videoPlaying,
     });
   };
 
@@ -258,7 +261,16 @@ export class ReaderController {
           this.data = payload;
           if (payload.feed) {
             feedPrefs.syncSingleFeed(payload.feed);
-          } else if (payload.detail.feed_id && !feedPrefs.loaded) {
+          }
+          const needsOtherFeedPrefs = Boolean(
+            !feedPrefs.loaded &&
+              ((!payload.feed && payload.detail.feed_id) ||
+                (payload.audio_source?.feed_id &&
+                  payload.audio_source.feed_id !== payload.feed?.id) ||
+                (payload.video_source?.feed_id &&
+                  payload.video_source.feed_id !== payload.feed?.id)),
+          );
+          if (needsOtherFeedPrefs) {
             void feedPrefs.ensureLoaded();
           }
           this.videoCurrentTime = -1;
@@ -536,18 +548,21 @@ export class ReaderController {
       } else {
         const isVideo = this.meta.isVideo;
         const res = await endpoints.items.finish(targetItemId, {});
-        audioQueue.pruneLocal(targetItemId);
+        this.#pruneAudioQueueForGroup(targetItemId);
         if (this.#readerFetch.destroyed || !this.data || this.data.detail.id !== targetItemId) {
           return;
         }
         this.#autoFinishTriggered = false;
         this.#autoFinishedFromQueue = false;
+        const rankFocusId = res.rank_entry_id ?? targetItemId;
         this.data = {
           ...this.data,
           detail: mergeReaderDetail(this.data, res.item),
           triage_state: 'finished',
           is_consumed: true,
+          group_progress: 1,
           rank_slug: res.rank_slug ?? this.data.rank_slug,
+          rank_entry_id: res.rank_entry_id ?? this.data.rank_entry_id ?? targetItemId,
         };
         const msg = isVideo
           ? 'Marked watched & logged to Diary'
@@ -555,7 +570,7 @@ export class ReaderController {
         toast.show(msg);
         if (rankAfter && res.rank_slug) {
           router.navigate(
-            `/rank/${encodeURIComponent(res.rank_slug)}?focus=${encodeURIComponent(targetItemId)}`,
+            `/rank/${encodeURIComponent(res.rank_slug)}?focus=${encodeURIComponent(rankFocusId)}`,
           );
         }
       }
@@ -594,7 +609,7 @@ export class ReaderController {
         this.#autoFinishedFromQueue = false;
         const snapReturnTo = this.returnTo;
         await endpoints.items.dismiss(targetItemId);
-        audioQueue.pruneLocal(targetItemId);
+        this.#pruneAudioQueueForGroup(targetItemId);
         if (!this.#readerFetch.destroyed && this.data?.detail.id === targetItemId) {
           router.navigate(snapReturnTo);
         }
@@ -617,11 +632,43 @@ export class ReaderController {
     }
   };
 
+  #pruneAudioQueueForGroup(primaryId: string): void {
+    const ids = new Set<string>([primaryId]);
+    if (this.meta.audioEntryId) ids.add(this.meta.audioEntryId);
+    if (this.meta.videoEntryId) ids.add(this.meta.videoEntryId);
+    for (const src of this.meta.linkedSources) {
+      if (src.entry_id) ids.add(src.entry_id);
+    }
+    for (const id of ids) {
+      audioQueue.pruneLocal(id);
+    }
+    if (
+      this.meta.hasLinkedSources ||
+      Boolean(this.data?.detail.linked_count) ||
+      Boolean(this.data?.detail.has_linked_audio)
+    ) {
+      void audioQueue.load(true);
+    }
+  }
+
+  #pauseActiveGroupAudio(): void {
+    if (!this.data || !player.isPlaying || !player.track) return;
+    const playingId = player.track.itemId;
+    const isGroupTrack =
+      playingId === this.data.detail.id ||
+      playingId === this.meta.audioEntryId ||
+      this.data.linked_sources.some((s) => s.entry_id === playingId);
+    if (isGroupTrack) {
+      player.pause();
+    }
+  }
+
   handlePlayNextInQueue = async (): Promise<void> => {
     if (!this.data || this.audioQueueBusy) return;
+    const targetId = this.meta.audioEntryId ?? this.data.detail.id;
     this.audioQueueBusy = true;
     try {
-      await audioQueue.add(this.data.detail.id, 'next', player.track?.itemId ?? null);
+      await audioQueue.add(targetId, 'next', player.track?.itemId ?? null);
     } finally {
       this.audioQueueBusy = false;
     }
@@ -629,15 +676,197 @@ export class ReaderController {
 
   handleToggleAudioQueue = async (): Promise<void> => {
     if (!this.data || this.audioQueueBusy) return;
+    const targetId = this.meta.audioEntryId ?? this.data.detail.id;
+    const isQueued =
+      audioQueue.has(targetId) ||
+      (!audioQueue.loaded && Boolean(this.data.audio_source?.in_audio_queue));
     this.audioQueueBusy = true;
     try {
-      if (audioQueue.has(this.data.detail.id)) {
-        await audioQueue.remove(this.data.detail.id);
+      if (isQueued) {
+        await audioQueue.remove(targetId);
       } else {
-        await audioQueue.add(this.data.detail.id, 'end', player.track?.itemId ?? null);
+        await audioQueue.add(targetId, 'end', player.track?.itemId ?? null);
       }
     } finally {
       this.audioQueueBusy = false;
+    }
+  };
+
+  linkCounterpart = async (
+    targetEntryId: string,
+    candidateTitle?: string,
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (!this.data || this.linkBusy) {
+      return { ok: false, error: 'A link update is already in progress.' };
+    }
+    const currentId = this.data.detail.id;
+    const prevGroupIds = new Set<string>([
+      currentId,
+      ...this.data.linked_sources.map((s) => s.entry_id),
+    ]);
+    this.linkBusy = true;
+    try {
+      const res = await endpoints.simulcast.linkEntries(currentId, targetEntryId);
+      void refresh.syncUnread();
+      const newlyAddedIds = res.linked_sources
+        .map((s) => s.entry_id)
+        .filter((id) => !prevGroupIds.has(id));
+      const undoIds = newlyAddedIds.length > 0 ? newlyAddedIds : [targetEntryId];
+      if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
+        await this.loadReader(currentId, this.pdfMode);
+      } else {
+        refresh.invalidateData();
+        return { ok: true };
+      }
+      const label = candidateTitle?.trim();
+      const shortLabel = label && label.length > 48 ? `${label.slice(0, 47).trimEnd()}…` : label;
+      toast.show(shortLabel ? `Linked with “${shortLabel}”` : 'Linked counterpart', {
+        onUndo: async () => {
+          if (this.linkBusy) return;
+          this.linkBusy = true;
+          let undoneCount = 0;
+          try {
+            for (const prevId of prevGroupIds) {
+              for (const addedId of undoIds) {
+                await endpoints.simulcast.unlinkEntryPair(prevId, addedId);
+                undoneCount += 1;
+              }
+            }
+            toast.show('Unlinked counterpart');
+          } catch (err) {
+            toast.show(err instanceof ApiError ? err.message : 'Unable to undo link.', {
+              isError: true,
+            });
+          } finally {
+            this.linkBusy = false;
+            if (undoneCount > 0) {
+              void refresh.syncUnread();
+              if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
+                await this.loadReader(currentId, this.pdfMode);
+              } else {
+                refresh.invalidateData();
+              }
+            }
+          }
+        },
+      });
+      return { ok: true };
+    } catch (err) {
+      const error = err instanceof ApiError ? err.message : 'Unable to link counterpart.';
+      return { ok: false, error };
+    } finally {
+      this.linkBusy = false;
+    }
+  };
+
+  unlinkSource = async (targetEntryId: string, sourceLabel?: string): Promise<void> => {
+    if (!this.data || this.linkBusy) return;
+    const currentId = this.data.detail.id;
+    this.linkBusy = true;
+    try {
+      await endpoints.simulcast.unlinkEntryPair(currentId, targetEntryId);
+      void refresh.syncUnread();
+      if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
+        await this.loadReader(currentId, this.pdfMode);
+      } else {
+        refresh.invalidateData();
+        return;
+      }
+      const label = sourceLabel?.trim();
+      toast.show(label ? `Unlinked ${label}` : 'Unlinked source', {
+        onUndo: async () => {
+          if (this.linkBusy) return;
+          this.linkBusy = true;
+          let restored = false;
+          try {
+            await endpoints.simulcast.linkEntries(currentId, targetEntryId);
+            restored = true;
+            toast.show('Restored link');
+          } catch (err) {
+            toast.show(err instanceof ApiError ? err.message : 'Unable to restore link.', {
+              isError: true,
+            });
+          } finally {
+            this.linkBusy = false;
+            if (restored) {
+              void refresh.syncUnread();
+              if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
+                await this.loadReader(currentId, this.pdfMode);
+              } else {
+                refresh.invalidateData();
+              }
+            }
+          }
+        },
+      });
+    } catch (err) {
+      if (!this.#readerFetch.destroyed) {
+        toast.show(err instanceof ApiError ? err.message : 'Unable to unlink source.', {
+          isError: true,
+        });
+      }
+    } finally {
+      this.linkBusy = false;
+    }
+  };
+
+  splitCurrentEntry = async (): Promise<void> => {
+    if (!this.data || this.linkBusy) return;
+    const currentId = this.data.detail.id;
+    const prevSiblingIds = this.data.linked_sources
+      .filter((s) => !s.is_current)
+      .map((s) => s.entry_id);
+    this.linkBusy = true;
+    try {
+      await endpoints.simulcast.splitEntry(currentId);
+      void refresh.syncUnread();
+      if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
+        await this.loadReader(currentId, this.pdfMode);
+      } else {
+        refresh.invalidateData();
+        return;
+      }
+      toast.show('Split entry from linked sources', {
+        ...(prevSiblingIds.length > 0
+          ? {
+              onUndo: async () => {
+                if (this.linkBusy) return;
+                this.linkBusy = true;
+                let restoredCount = 0;
+                try {
+                  for (const siblingId of prevSiblingIds) {
+                    await endpoints.simulcast.linkEntries(currentId, siblingId);
+                    restoredCount += 1;
+                  }
+                  toast.show('Restored linked sources');
+                } catch (err) {
+                  toast.show(
+                    err instanceof ApiError ? err.message : 'Unable to restore linked sources.',
+                    { isError: true },
+                  );
+                } finally {
+                  this.linkBusy = false;
+                  if (restoredCount > 0) {
+                    void refresh.syncUnread();
+                    if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
+                      await this.loadReader(currentId, this.pdfMode);
+                    } else {
+                      refresh.invalidateData();
+                    }
+                  }
+                }
+              },
+            }
+          : {}),
+      });
+    } catch (err) {
+      if (!this.#readerFetch.destroyed) {
+        toast.show(err instanceof ApiError ? err.message : 'Unable to split entry.', {
+          isError: true,
+        });
+      }
+    } finally {
+      this.linkBusy = false;
     }
   };
 
@@ -660,14 +889,16 @@ export class ReaderController {
 
   castCurrentVideo = (): void => {
     if (!this.data) return;
-    smartTube.tryPlayUrl(buildSmartTubeVideoTarget(this.data, this.meta.videoChannelName));
+    if (smartTube.tryPlayUrl(buildSmartTubeVideoTarget(this.data, this.meta.videoChannelName))) {
+      this.#pauseActiveGroupAudio();
+    }
   };
 
   queueCurrentVideoOnTv = (): void => {
     if (!this.data || !this.meta.youtubeVideoId) return;
     void smartTube.queueVideo({
       videoId: this.meta.youtubeVideoId,
-      itemId: this.data.detail.id,
+      itemId: this.meta.videoEntryId ?? this.data.detail.id,
       title: this.data.title_plain,
       channel: this.meta.videoChannelName,
     });
@@ -679,11 +910,19 @@ export class ReaderController {
       e,
       buildSmartTubeVideoTarget(this.data, this.meta.videoChannelName),
     );
+    if (e.defaultPrevented) {
+      this.#pauseActiveGroupAudio();
+    }
   };
 
   handleAudioAutoFinished = (finishedId: string): void => {
-    if (this.data && this.data.detail.id === finishedId) {
-      this.data = { ...this.data, triage_state: 'finished', is_consumed: true };
+    if (!this.data) return;
+    const matchesCurrentGroup =
+      this.data.detail.id === finishedId ||
+      this.meta.audioEntryId === finishedId ||
+      this.data.linked_sources.some((s) => s.entry_id === finishedId);
+    if (matchesCurrentGroup) {
+      this.data = markReaderPayloadFinished(this.data);
     }
   };
 
@@ -692,27 +931,42 @@ export class ReaderController {
     onUndoSuccess: () => void;
   }): void => {
     if (!this.data) return;
-    const itemId = this.data.detail.id;
-    const wasQueued = audioQueue.has(itemId);
+    const currentId = this.data.detail.id;
+    const videoItemId = this.meta.videoEntryId ?? currentId;
+    const wasQueued = audioQueue.has(videoItemId);
     const snapGen = this.#fetchGen;
-    audioQueue.pruneLocal(itemId);
+    this.#pruneAudioQueueForGroup(currentId);
     this.data = markReaderPayloadFinished(this.data);
     if (opts.skippedOutroSecs) {
       showOutroSkippedToast({
         skipEndingSecs: opts.skippedOutroSecs,
         onUndo: async () => {
           await undoAutoFinishedPodcastEpisode({
-            itemId,
+            itemId: videoItemId,
             wasQueued,
             onUnfinished: (updated) => {
               if (
                 !this.#readerFetch.destroyed &&
                 this.#fetchGen === snapGen &&
                 this.data &&
-                this.data.detail.id === itemId
+                this.data.detail.id === currentId
               ) {
                 opts.onUndoSuccess();
-                this.data = markReaderPayloadUnfinished(this.data, updated);
+                if (videoItemId === currentId) {
+                  this.data = markReaderPayloadUnfinished(this.data, updated);
+                } else {
+                  this.data = {
+                    ...this.data,
+                    triage_state: 'new',
+                    is_consumed: false,
+                    group_progress: 0,
+                    detail: {
+                      ...this.data.detail,
+                      is_finished: false,
+                      read_progress: 0,
+                    },
+                  };
+                }
               }
             },
           });

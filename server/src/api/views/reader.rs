@@ -9,8 +9,10 @@ use axum::{
 use roche_core::{
     identity::canonicalize_sync_url,
     math::{render_inline_math_html, strip_inline_math_delimiters},
+    simulcast::{EntryLinkOrigin, simulcast_primary_rank},
 };
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use super::{
     links::{discussion_link_label, sanitize_non_local_href},
@@ -24,12 +26,13 @@ use crate::{
         http_media,
     },
     content::{estimate_html_reading_minutes, render_summary_paragraphs_html},
-    db::{Feed, Item, LiveBoardDiscussion},
-    domain::{ContentType, EntryKind, EntryTriageState, MediaType},
+    db::{Feed, Item, LinkedEntrySummary, LiveBoardDiscussion, compute_group_progress},
+    domain::{ContentType, EntryKind, EntryTriageState, FeedType, MediaType},
     feeds::{
         PodcastChapter, extract_podcast_metadata_from_value, parse_chapters_from_episode_notes,
     },
     service::{ItemDetail, RocheService},
+    util::media_urls::extract_youtube_video_id,
 };
 
 #[derive(Debug, Default, Deserialize)]
@@ -56,6 +59,51 @@ pub(in crate::api) enum PdfMode {
     Split,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(in crate::api) struct ReaderLinkedSource {
+    pub(in crate::api) entry_id: String,
+    pub(in crate::api) feed_id: Option<String>,
+    pub(in crate::api) feed_title: Option<String>,
+    pub(in crate::api) feed_type: Option<FeedType>,
+    pub(in crate::api) url: Option<String>,
+    pub(in crate::api) title: String,
+    pub(in crate::api) entry_kind: EntryKind,
+    pub(in crate::api) content_type: ContentType,
+    pub(in crate::api) duration: Option<i64>,
+    pub(in crate::api) is_current: bool,
+    pub(in crate::api) link_origin: Option<EntryLinkOrigin>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(in crate::api) struct ReaderAudioSource {
+    pub(in crate::api) entry_id: String,
+    pub(in crate::api) feed_id: Option<String>,
+    pub(in crate::api) feed_title: Option<String>,
+    pub(in crate::api) audio_url: Option<String>,
+    pub(in crate::api) audio_media_id: Option<String>,
+    pub(in crate::api) artwork_url: Option<String>,
+    pub(in crate::api) duration: Option<i64>,
+    pub(in crate::api) read_progress: f64,
+    pub(in crate::api) in_audio_queue: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(in crate::api) struct ReaderVideoSource {
+    pub(in crate::api) entry_id: String,
+    pub(in crate::api) feed_id: Option<String>,
+    pub(in crate::api) feed_title: Option<String>,
+    pub(in crate::api) url: Option<String>,
+    pub(in crate::api) youtube_video_id: Option<String>,
+    pub(in crate::api) direct_video_url: Option<String>,
+    pub(in crate::api) video_media_id: Option<String>,
+    pub(in crate::api) thumbnail_url: Option<String>,
+    pub(in crate::api) duration: Option<i64>,
+    pub(in crate::api) is_static_video: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct ItemReaderPayload {
@@ -72,6 +120,9 @@ pub(in crate::api) struct ItemReaderPayload {
     is_consumed: bool,
     can_rank: bool,
     rank_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    rank_entry_id: Option<String>,
     entry_release_year: Option<i32>,
     entry_arxiv_id: Option<String>,
     pdf_media_id: Option<String>,
@@ -92,6 +143,374 @@ pub(in crate::api) struct ItemReaderPayload {
     pdf_mode: Option<PdfMode>,
     pdf_unextracted: bool,
     discussions: Vec<ReaderDiscussionLink>,
+    linked_sources: Vec<ReaderLinkedSource>,
+    audio_source: Option<ReaderAudioSource>,
+    video_source: Option<ReaderVideoSource>,
+    group_progress: f64,
+}
+
+const SPARSE_HTML_PLAIN_CHARS: usize = 300;
+
+const fn prose_kind_priority(kind: EntryKind) -> u8 {
+    match kind {
+        EntryKind::Article => 0,
+        EntryKind::Paper => 1,
+        EntryKind::PodcastEpisode => 2,
+        EntryKind::Video => 3,
+        _ => 4,
+    }
+}
+
+/// Counts visible plain-text characters in HTML without an excerpt cap so long transcripts
+/// accurately outrank shorter show notes during prose selection.
+fn plain_html_char_len(html: Option<&str>) -> usize {
+    let Some(raw) = html.map(str::trim).filter(|s| !s.is_empty()) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    let mut in_tag = false;
+    let mut prev_ws = true;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                prev_ws = true;
+            }
+            _ if in_tag => {}
+            c if c.is_whitespace() => {
+                if !prev_ws {
+                    count += 1;
+                    prev_ws = true;
+                }
+            }
+            _ => {
+                count += 1;
+                prev_ws = false;
+            }
+        }
+    }
+    if prev_ws && count > 0 { count - 1 } else { count }
+}
+
+fn sanitize_opt_href(raw: Option<&str>) -> Option<String> {
+    raw.and_then(sanitize_non_local_href).map(str::to_owned)
+}
+
+fn extract_youtube_id_from_str(raw: Option<&str>) -> Option<String> {
+    let safe = raw.and_then(sanitize_non_local_href)?;
+    let parsed = Url::parse(safe).ok()?;
+    extract_youtube_video_id(&parsed)
+}
+
+fn extract_direct_video_url(raw: Option<&str>) -> Option<String> {
+    let safe = raw.and_then(sanitize_non_local_href)?;
+    let is_yt =
+        Url::parse(safe).is_ok_and(|u| roche_core::media_urls::is_youtube_any_host(u.host_str()));
+    (!is_yt).then(|| safe.to_owned())
+}
+
+fn sanitize_opt_plain_title(raw: Option<&str>) -> Option<String> {
+    raw.map(strip_inline_math_delimiters).filter(|s| !s.trim().is_empty())
+}
+
+/// Builds the sanitized, deterministically ordered `linked_sources` list for an entry and its
+/// live 1-hop `'linked'` siblings (empty when the entry has no linked siblings).
+pub(in crate::api) fn build_reader_linked_sources(
+    item: &Item,
+    feed: Option<&Feed>,
+    linked_siblings: &[LinkedEntrySummary],
+) -> Vec<ReaderLinkedSource> {
+    if linked_siblings.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(linked_siblings.len() + 1);
+    out.push(ReaderLinkedSource {
+        entry_id: item.id.clone(),
+        feed_id: item.feed_id.clone(),
+        feed_title: sanitize_opt_plain_title(
+            feed.and_then(|f| f.title.as_deref()).or(item.feed_title.as_deref()),
+        ),
+        feed_type: feed.map(|f| f.feed_type),
+        url: sanitize_opt_href(Some(item.url.as_str())),
+        title: strip_inline_math_delimiters(&item.title),
+        entry_kind: item.entry_kind,
+        content_type: item.content_type,
+        duration: item.duration,
+        is_current: true,
+        link_origin: None,
+    });
+    for sib in linked_siblings {
+        out.push(ReaderLinkedSource {
+            entry_id: sib.entry_id.clone(),
+            feed_id: sib.feed_id.clone(),
+            feed_title: sanitize_opt_plain_title(sib.feed_title.as_deref()),
+            feed_type: sib.feed_type,
+            url: sanitize_opt_href(sib.url.as_deref()),
+            title: strip_inline_math_delimiters(&sib.title),
+            entry_kind: sib.entry_kind,
+            content_type: sib.content_type,
+            duration: sib.duration,
+            is_current: false,
+            link_origin: Some(sib.link_origin),
+        });
+    }
+    out.sort_by(|a, b| {
+        simulcast_primary_rank(a.entry_kind)
+            .cmp(&simulcast_primary_rank(b.entry_kind))
+            .then_with(|| a.entry_id.as_bytes().cmp(b.entry_id.as_bytes()))
+    });
+    out
+}
+
+fn select_richer_prose_html(
+    self_kind: EntryKind,
+    self_html: Option<String>,
+    self_url: &Url,
+    linked_siblings: &[LinkedEntrySummary],
+) -> (Option<String>, Option<Url>) {
+    let self_len = plain_html_char_len(self_html.as_deref());
+    let self_rank = prose_kind_priority(self_kind);
+
+    let best_sibling = linked_siblings
+        .iter()
+        .filter_map(|sib| {
+            let html = sib.content_html.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+            let len = plain_html_char_len(Some(html));
+            (len > 0).then_some((prose_kind_priority(sib.entry_kind), len, sib, html))
+        })
+        .min_by(|(ra, la, sa, _), (rb, lb, sb, _)| {
+            ra.cmp(rb)
+                .then_with(|| lb.cmp(la))
+                .then_with(|| sa.entry_id.as_bytes().cmp(sb.entry_id.as_bytes()))
+        });
+
+    if let Some((sib_rank, sib_len, sib, sib_html)) = best_sibling {
+        let should_use_sibling = if self_len == 0 {
+            true
+        } else if self_len < SPARSE_HTML_PLAIN_CHARS {
+            sib_rank < self_rank || sib_len > self_len.saturating_mul(2)
+        } else {
+            sib_rank < self_rank
+                && sib_len > self_len.saturating_mul(2).max(SPARSE_HTML_PLAIN_CHARS)
+        };
+        if should_use_sibling {
+            let sib_base_url = sib
+                .url
+                .as_deref()
+                .and_then(sanitize_non_local_href)
+                .and_then(|u| Url::parse(u).ok())
+                .or_else(|| Some(self_url.clone()));
+            return (Some(sib_html.to_owned()), sib_base_url);
+        }
+    }
+
+    (self_html, Some(self_url.clone()))
+}
+
+fn resolve_audio_source(
+    item: &Item,
+    feed: Option<&Feed>,
+    self_audio_media_id: Option<&str>,
+    self_video_media_id: Option<&str>,
+    self_video_url: Option<&str>,
+    self_in_audio_queue: bool,
+    linked_siblings: &[LinkedEntrySummary],
+) -> Option<ReaderAudioSource> {
+    let self_audio_url = sanitize_opt_href(item.audio_url.as_deref());
+    let self_direct_vid = extract_direct_video_url(self_video_url);
+    let self_is_playable = self_audio_url.is_some()
+        || self_audio_media_id.is_some()
+        || (item.entry_kind == EntryKind::PodcastEpisode
+            && (self_direct_vid.is_some() || self_video_media_id.is_some()));
+
+    if self_is_playable {
+        return Some(ReaderAudioSource {
+            entry_id: item.id.clone(),
+            feed_id: item.feed_id.clone(),
+            feed_title: sanitize_opt_plain_title(
+                feed.and_then(|f| f.title.as_deref()).or(item.feed_title.as_deref()),
+            ),
+            audio_url: self_audio_url,
+            audio_media_id: self_audio_media_id.map(str::to_owned),
+            artwork_url: sanitize_opt_href(item.thumbnail_url.as_deref()).or_else(|| {
+                sanitize_opt_href(
+                    feed.and_then(|f| f.thumbnail_url.as_deref())
+                        .or(item.feed_thumbnail_url.as_deref()),
+                )
+            }),
+            duration: item.duration,
+            read_progress: item.read_progress,
+            in_audio_queue: self_in_audio_queue,
+        });
+    }
+
+    linked_siblings
+        .iter()
+        .filter_map(|sib| {
+            let audio_url = sanitize_opt_href(sib.audio_url.as_deref());
+            let direct_vid = extract_direct_video_url(sib.video_url.as_deref());
+            let is_playable = audio_url.is_some()
+                || sib.audio_media_id.is_some()
+                || (sib.entry_kind == EntryKind::PodcastEpisode
+                    && (direct_vid.is_some() || sib.video_media_id.is_some()));
+            if !is_playable {
+                return None;
+            }
+            let priority = (
+                u8::from(sib.entry_kind != EntryKind::PodcastEpisode),
+                u8::from(sib.audio_media_id.is_none()),
+                simulcast_primary_rank(sib.entry_kind),
+            );
+            Some((priority, sib, audio_url))
+        })
+        .min_by(|(pa, sa, _), (pb, sb, _)| {
+            pa.cmp(pb).then_with(|| sa.entry_id.as_bytes().cmp(sb.entry_id.as_bytes()))
+        })
+        .map(|(_, sib, audio_url)| ReaderAudioSource {
+            entry_id: sib.entry_id.clone(),
+            feed_id: sib.feed_id.clone(),
+            feed_title: sanitize_opt_plain_title(sib.feed_title.as_deref()),
+            audio_url,
+            audio_media_id: sib.audio_media_id.clone(),
+            artwork_url: sanitize_opt_href(sib.thumbnail_url.as_deref())
+                .or_else(|| sanitize_opt_href(sib.feed_thumbnail_url.as_deref())),
+            duration: sib.duration,
+            read_progress: sib.read_progress,
+            in_audio_queue: sib.in_audio_queue,
+        })
+}
+
+fn resolve_video_source_candidate(
+    item: &Item,
+    feed: Option<&Feed>,
+    self_video_media_id: Option<&str>,
+    self_video_url: Option<&str>,
+    linked_siblings: &[LinkedEntrySummary],
+) -> Option<ReaderVideoSource> {
+    let self_url = sanitize_opt_href(Some(item.url.as_str()));
+    let self_yt_id = extract_youtube_id_from_str(self_url.as_deref())
+        .or_else(|| extract_youtube_id_from_str(self_video_url));
+    let self_direct_vid = extract_direct_video_url(self_video_url);
+    let self_has_source = self_yt_id.is_some()
+        || self_direct_vid.is_some()
+        || self_video_media_id.is_some()
+        || self_url.is_some();
+    let self_is_video = self_has_source
+        && (item.entry_kind == EntryKind::Video
+            || item.content_type == ContentType::Video
+            || self_yt_id.is_some()
+            || self_direct_vid.is_some()
+            || self_video_media_id.is_some());
+
+    if self_is_video {
+        let thumb = sanitize_opt_href(item.thumbnail_url.as_deref()).or_else(|| {
+            self_yt_id.as_deref().map(|vid| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"))
+        });
+        return Some(ReaderVideoSource {
+            entry_id: item.id.clone(),
+            feed_id: item.feed_id.clone(),
+            feed_title: sanitize_opt_plain_title(
+                feed.and_then(|f| f.title.as_deref()).or(item.feed_title.as_deref()),
+            ),
+            url: self_url,
+            youtube_video_id: self_yt_id,
+            direct_video_url: self_direct_vid,
+            video_media_id: self_video_media_id.map(str::to_owned),
+            thumbnail_url: thumb,
+            duration: item.duration,
+            is_static_video: false,
+        });
+    }
+
+    linked_siblings
+        .iter()
+        .filter_map(|sib| {
+            let url = sanitize_opt_href(sib.url.as_deref());
+            let yt_id = extract_youtube_id_from_str(url.as_deref())
+                .or_else(|| extract_youtube_id_from_str(sib.video_url.as_deref()));
+            let direct_vid = extract_direct_video_url(sib.video_url.as_deref());
+            let has_source = yt_id.is_some()
+                || direct_vid.is_some()
+                || sib.video_media_id.is_some()
+                || url.is_some();
+            let is_video = has_source
+                && (sib.entry_kind == EntryKind::Video
+                    || sib.content_type == ContentType::Video
+                    || yt_id.is_some()
+                    || direct_vid.is_some()
+                    || sib.video_media_id.is_some());
+            if !is_video {
+                return None;
+            }
+            let priority = (
+                u8::from(yt_id.is_none() && sib.entry_kind != EntryKind::Video),
+                u8::from(direct_vid.is_none() && sib.video_media_id.is_none()),
+            );
+            Some((priority, sib, url, yt_id, direct_vid))
+        })
+        .min_by(|(pa, sa, _, _, _), (pb, sb, _, _, _)| {
+            pa.cmp(pb).then_with(|| sa.entry_id.as_bytes().cmp(sb.entry_id.as_bytes()))
+        })
+        .map(|(_, sib, url, yt_id, direct_vid)| {
+            let thumb = sanitize_opt_href(sib.thumbnail_url.as_deref()).or_else(|| {
+                yt_id.as_deref().map(|vid| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"))
+            });
+            ReaderVideoSource {
+                entry_id: sib.entry_id.clone(),
+                feed_id: sib.feed_id.clone(),
+                feed_title: sanitize_opt_plain_title(sib.feed_title.as_deref()),
+                url,
+                youtube_video_id: yt_id,
+                direct_video_url: direct_vid,
+                video_media_id: sib.video_media_id.clone(),
+                thumbnail_url: thumb,
+                duration: sib.duration,
+                is_static_video: false,
+            }
+        })
+}
+
+fn resolve_linked_chapters_fallback(
+    linked_siblings: &[LinkedEntrySummary],
+    preferred_audio_entry_id: Option<&str>,
+) -> Vec<PodcastChapter> {
+    let mut ordered: Vec<&LinkedEntrySummary> = linked_siblings.iter().collect();
+    ordered.sort_by(|a, b| {
+        let first_pref = u8::from(preferred_audio_entry_id != Some(a.entry_id.as_str()));
+        let second_pref = u8::from(preferred_audio_entry_id != Some(b.entry_id.as_str()));
+        first_pref
+            .cmp(&second_pref)
+            .then_with(|| {
+                simulcast_primary_rank(a.entry_kind).cmp(&simulcast_primary_rank(b.entry_kind))
+            })
+            .then_with(|| a.entry_id.as_bytes().cmp(b.entry_id.as_bytes()))
+    });
+
+    for sib in ordered {
+        let mut parsed_meta = serde_json::from_str::<serde_json::Value>(&sib.metadata_json).ok();
+        if let Some(ref mut meta) = parsed_meta {
+            roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
+        }
+        let pod_meta = extract_podcast_metadata_from_value(parsed_meta.as_ref());
+        if !pod_meta.chapters.is_empty() {
+            return pod_meta.chapters;
+        }
+        let is_playable = sib.entry_kind == EntryKind::PodcastEpisode
+            || sib.content_type == ContentType::Audio
+            || sib.audio_url.as_deref().is_some_and(|u| !u.trim().is_empty())
+            || sib.audio_media_id.is_some();
+        if is_playable {
+            for notes in [sib.content_html.as_deref(), sib.summary.as_deref()].into_iter().flatten()
+            {
+                let parsed = parse_chapters_from_episode_notes(notes);
+                if !parsed.is_empty() {
+                    return parsed;
+                }
+            }
+        }
+    }
+    Vec::new()
 }
 
 fn format_live_board_discussion_label(disc: &LiveBoardDiscussion) -> String {
@@ -157,10 +576,16 @@ async fn build_item_reader_payload(
             .await
             .unwrap_or_default()
     };
-    let (feed, rank_info, live_discussions) = tokio::join!(
+    let linked_siblings_fut =
+        async { service.simulcast().list_linked_entries(id).await.unwrap_or_default() };
+    let self_in_audio_queue_fut =
+        async { service.db().audio_queue().is_entry_in_audio_queue(id).await.unwrap_or(false) };
+    let (feed, rank_info, live_discussions, linked_siblings, self_in_audio_queue) = tokio::join!(
         feed_fut,
         resolve_entry_reader_rank_info(service, &detail.item, false),
         live_discussions_fut,
+        linked_siblings_fut,
+        self_in_audio_queue_fut,
     );
 
     let triage_state = detail.item.triage_state();
@@ -188,7 +613,14 @@ async fn build_item_reader_payload(
         raw_content_html = Some(extracted);
     }
 
-    let reading_minutes = raw_content_html
+    let (selected_raw_html, prose_base_url) = select_richer_prose_html(
+        detail.item.entry_kind,
+        raw_content_html,
+        &detail.item.url,
+        &linked_siblings,
+    );
+
+    let reading_minutes = selected_raw_html
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| detail.item.content_html.as_deref().filter(|s| !s.trim().is_empty()))
@@ -196,8 +628,8 @@ async fn build_item_reader_payload(
         .and_then(estimate_html_reading_minutes);
 
     let content_html = render_reader_content_html(
-        raw_content_html,
-        Some(detail.item.url.clone()),
+        selected_raw_html,
+        prose_base_url,
         detail.item.title.clone(),
         "Reader HTML render task failed",
     )
@@ -236,11 +668,55 @@ async fn build_item_reader_payload(
     );
     let summary_html = detail.item.summary.as_deref().and_then(render_summary_paragraphs_html);
     let discussions = merge_item_discussions(&detail.item, &live_discussions);
+    let linked_sources = build_reader_linked_sources(&detail.item, feed.as_ref(), &linked_siblings);
+    let group_progress = compute_group_progress(&detail.item, &linked_siblings);
 
     sanitize_item_detail_for_web(&mut detail);
     let metadata = detail.metadata.clone();
     let podcast_meta = extract_podcast_metadata_from_value(metadata.as_ref());
     let video_url = detail.item.video_url.clone().or(podcast_meta.video_url);
+    let audio_source = resolve_audio_source(
+        &detail.item,
+        feed.as_ref(),
+        audio_media_id.as_deref(),
+        video_media_id.as_deref(),
+        video_url.as_deref(),
+        self_in_audio_queue,
+        &linked_siblings,
+    );
+    let mut video_source = resolve_video_source_candidate(
+        &detail.item,
+        feed.as_ref(),
+        video_media_id.as_deref(),
+        video_url.as_deref(),
+        &linked_siblings,
+    );
+    if let Some(ref mut vs) = video_source
+        && let Some(ref vid_feed_id) = vs.feed_id
+        && !linked_siblings.is_empty()
+    {
+        let mut other_feed_ids: Vec<String> = Vec::new();
+        if let Some(ref sfid) = detail.item.feed_id
+            && sfid != vid_feed_id
+        {
+            other_feed_ids.push(sfid.clone());
+        }
+        for sib in &linked_siblings {
+            if let Some(ref sfid) = sib.feed_id
+                && sfid != vid_feed_id
+            {
+                other_feed_ids.push(sfid.clone());
+            }
+        }
+        if !other_feed_ids.is_empty() {
+            vs.is_static_video = service
+                .simulcast()
+                .is_feed_marked_static_video_for_group(vid_feed_id, &other_feed_ids)
+                .await
+                .unwrap_or(false);
+        }
+    }
+
     let has_direct_video_url = video_url.as_deref().is_some_and(|raw| {
         !url::Url::parse(raw)
             .is_ok_and(|u| roche_core::media_urls::is_youtube_any_host(u.host_str()))
@@ -269,6 +745,12 @@ async fn build_item_reader_payload(
     } else {
         Vec::new()
     };
+    if chapters.is_empty() && !linked_siblings.is_empty() {
+        chapters = resolve_linked_chapters_fallback(
+            &linked_siblings,
+            audio_source.as_ref().map(|a| a.entry_id.as_str()),
+        );
+    }
     for chapter in &mut chapters {
         chapter.title = strip_inline_math_delimiters(&chapter.title);
     }
@@ -293,6 +775,7 @@ async fn build_item_reader_payload(
         is_consumed: rank_info.is_consumed,
         can_rank: rank_info.can_rank,
         rank_slug: rank_info.rank_slug,
+        rank_entry_id: rank_info.rank_entry_id,
         entry_release_year: rank_info.release_year,
         entry_arxiv_id: rank_info.arxiv_id,
         pdf_media_id,
@@ -305,6 +788,10 @@ async fn build_item_reader_payload(
         pdf_mode,
         pdf_unextracted,
         discussions,
+        linked_sources,
+        audio_source,
+        video_source,
+        group_progress,
     })
 }
 
@@ -351,38 +838,92 @@ fn see_other_no_referrer(url: &str) -> Option<Response> {
     Some(resp)
 }
 
+async fn try_serve_entry_audio(
+    service: &RocheService,
+    headers: &HeaderMap,
+    entry_kind: EntryKind,
+    local_audio_media_id: Option<&str>,
+    remote_audio_url: Option<&str>,
+    local_enclosure_video_media_id: Option<&str>,
+    remote_video_url: Option<&str>,
+) -> Option<Response> {
+    if let Some(mid) = local_audio_media_id
+        && let Ok(resp) = http_media::serve_media_stream(service, mid, headers).await
+    {
+        return Some(resp);
+    }
+    if let Some(ext_audio) = remote_audio_url.and_then(sanitize_non_local_href)
+        && let Some(resp) = see_other_no_referrer(ext_audio)
+    {
+        return Some(resp);
+    }
+    if entry_kind == EntryKind::PodcastEpisode {
+        if let Some(mid) = local_enclosure_video_media_id
+            && let Ok(resp) = http_media::serve_media_stream(service, mid, headers).await
+        {
+            return Some(resp);
+        }
+        if let Some(ext_video) = remote_video_url.and_then(sanitize_non_local_href)
+            && let Some(resp) = see_other_no_referrer(ext_video)
+        {
+            return Some(resp);
+        }
+    }
+    None
+}
+
 pub(in crate::api) async fn item_audio_get(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let detail = service.items().get(&id).await?;
-    if let Some(local_audio) = detail.media.iter().find(|m| m.media_type == MediaType::Audio)
-        && let Ok(resp) = http_media::serve_media_stream(&service, &local_audio.id, &headers).await
+    let self_local_audio =
+        detail.media.iter().find(|m| m.media_type == MediaType::Audio).map(|m| m.id.as_str());
+    let self_local_enclosure_video = detail
+        .media
+        .iter()
+        .find(|m| m.media_type == MediaType::Video && m.id.starts_with("enclosure:"))
+        .map(|m| m.id.as_str());
+    if let Some(resp) = try_serve_entry_audio(
+        &service,
+        &headers,
+        detail.item.entry_kind,
+        self_local_audio,
+        detail.item.audio_url.as_deref(),
+        self_local_enclosure_video,
+        detail.item.video_url.as_deref(),
+    )
+    .await
     {
         return Ok(resp);
     }
-    if let Some(ext_audio) = detail.item.audio_url.as_deref().and_then(sanitize_non_local_href)
-        && let Some(resp) = see_other_no_referrer(ext_audio)
+
+    // Fall back to the resolved linked audio sibling when called with a linked YouTube/Article ID.
+    let linked_siblings =
+        service.simulcast().list_linked_entries(&detail.item.id).await.unwrap_or_default();
+    if let Some(audio_src) =
+        resolve_audio_source(&detail.item, None, None, None, None, false, &linked_siblings)
+        && let Some(sib) = linked_siblings.iter().find(|s| s.entry_id == audio_src.entry_id)
     {
-        return Ok(resp);
-    }
-    if detail.item.entry_kind == EntryKind::PodcastEpisode {
-        if let Some(local_video) = detail
-            .media
-            .iter()
-            .find(|m| m.media_type == MediaType::Video && m.id.starts_with("enclosure:"))
-            && let Ok(resp) =
-                http_media::serve_media_stream(&service, &local_video.id, &headers).await
+        let sib_enclosure_video =
+            sib.video_media_id.as_deref().filter(|mid| mid.starts_with("enclosure:"));
+        let sib_direct_video = extract_direct_video_url(sib.video_url.as_deref());
+        if let Some(resp) = try_serve_entry_audio(
+            &service,
+            &headers,
+            sib.entry_kind,
+            sib.audio_media_id.as_deref(),
+            sib.audio_url.as_deref(),
+            sib_enclosure_video,
+            sib_direct_video.as_deref(),
+        )
+        .await
         {
             return Ok(resp);
         }
-        if let Some(ext_video) = detail.item.video_url.as_deref().and_then(sanitize_non_local_href)
-            && let Some(resp) = see_other_no_referrer(ext_video)
-        {
-            return Ok(resp);
-        }
     }
+
     Err(ApiError::not_found("Audio stream not found for this item"))
 }
 
@@ -400,6 +941,9 @@ pub(in crate::api) struct FinishItemResponse {
     item: ItemDetail,
     has_feed: bool,
     rank_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    rank_entry_id: Option<String>,
 }
 
 pub(in crate::api) async fn item_finish_post(
@@ -414,9 +958,10 @@ pub(in crate::api) async fn item_finish_post(
         .await
         .ok()
         .flatten();
+    let rank_entry_id = rank_slug.as_ref().map(|_| finished.logged.entry.id.clone());
     let mut item = service.items().get(&id).await?;
     sanitize_item_detail_for_web(&mut item);
-    Ok(Json(FinishItemResponse { item, has_feed: finished.has_feed, rank_slug }))
+    Ok(Json(FinishItemResponse { item, has_feed: finished.has_feed, rank_slug, rank_entry_id }))
 }
 
 #[derive(Debug, Deserialize)]

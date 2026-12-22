@@ -16,7 +16,6 @@ import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.boards.findLiveBoardDiscussions
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.deleteConsumedLogsInDao
 import com.grayvines.roche.data.catalog.deleteRecentAutoLogInDao
 import com.grayvines.roche.data.catalog.logFeedItemConsumedInDao
 import com.grayvines.roche.data.catalog.toDiaryEntryItem
@@ -31,6 +30,7 @@ import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.buildSqlContainsPattern
 import com.grayvines.roche.data.local.deleteItemPreservingHistory
 import com.grayvines.roche.data.local.extractFtsTokenQueries
+import com.grayvines.roche.data.local.getLiveLinkedComponentSiblingIds
 import com.grayvines.roche.data.local.hasOmittedUrlIdentityIdentifiers
 import com.grayvines.roche.data.local.insertItemTag
 import com.grayvines.roche.data.local.removeItemTag
@@ -565,7 +565,14 @@ internal constructor(
                         nodeId,
                     )
                     clearDirtyStateIfLocalOnlyInTx(dao, itemId)
-                    val completedId = catalog.logFeedItemCompletionInTx(itemId, nowIso, nodeId)
+                    val completedId =
+                        logGroupAwareCompletionInTx(
+                            dao = dao,
+                            catalog = catalog,
+                            itemId = itemId,
+                            nowIso = nowIso,
+                            nodeId = nodeId,
+                        )
                     completedId to (state.isCachedOffline && isAudioItemState(state))
                 }
             }
@@ -584,9 +591,10 @@ internal constructor(
                 false
             } else {
                 val nowIso = nowUtcIso()
-                deleteConsumedLogsInDao(dao, itemId, nowIso, nodeId)
+                val (_, clearedSiblings) = clearGroupConsumedLogsInTx(dao, itemId, nowIso, nodeId)
                 dao.setItemStatusAndReadAt(itemId, ItemStatus.UNREAD.wireValue, null, nodeId)
                 dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
+                restoreDismissedLinkedSiblingsInTx(dao, itemId, clearedSiblings, nowIso, nodeId)
                 clearDirtyStateIfLocalOnlyInTx(dao, itemId)
                 true
             }
@@ -613,7 +621,7 @@ internal constructor(
     ): Pair<ArchiveStateSnapshot?, Boolean> {
         val current = dao.getItemStateById(itemId) ?: return null to false
         val nowIso = nowUtcIso()
-        val deletedLogs = deleteConsumedLogsInDao(dao, itemId, nowIso, nodeId)
+        val (deletedLogs, clearedSiblings) = clearGroupConsumedLogsInTx(dao, itemId, nowIso, nodeId)
         val wasFinished = current.isFinished || deletedLogs > 0
         val transition = buildArchiveTransition(current, archived, wasFinished)
         dao.setItemStatusAndReadAt(
@@ -624,6 +632,9 @@ internal constructor(
         )
         if (wasFinished) {
             dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
+        }
+        if (!archived) {
+            restoreDismissedLinkedSiblingsInTx(dao, itemId, clearedSiblings, nowIso, nodeId)
         }
         clearDirtyStateIfLocalOnlyInTx(dao, itemId)
         return transition.snapshot to transition.shouldEvictAudio
@@ -646,7 +657,14 @@ internal constructor(
             finishTs,
             nodeId,
         )
-        return catalog.logCompletionIfUnloggedInTx(itemId, nowIso, nodeId) != null
+        return logGroupAwareCompletionInTx(
+            dao = dao,
+            catalog = catalog,
+            itemId = itemId,
+            nowIso = nowIso,
+            nodeId = nodeId,
+            skipIfDirectTerminalLog = true,
+        ) != null
     }
 }
 
@@ -721,7 +739,12 @@ internal suspend fun restoreStatusInTx(
         }
     dao.setItemStatusAndReadAt(itemId, status.wireValue, targetReadAt, nodeId)
     if (wasFinished) {
-        logFeedItemConsumedInDao(dao, itemId, nowIso, nodeId)
+        val groupAlreadyConsumed =
+            dao.hasConsumedLogForEntry(itemId) ||
+                dao.getLiveLinkedComponentSiblingIds(itemId).any { dao.hasConsumedLogForEntry(it) }
+        if (!groupAlreadyConsumed) {
+            logFeedItemConsumedInDao(dao, itemId, nowIso, nodeId)
+        }
         dao.setItemReadProgress(
             itemId,
             previousProgress.coerceIn(MIN_READ_PROGRESS, MAX_READ_PROGRESS),

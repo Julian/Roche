@@ -8,6 +8,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.findNextQueuedAudioEntry
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
@@ -40,6 +41,7 @@ data class ReaderUiState(
     val selectedFeedId: String? = null,
     val selectedFeedTitle: String? = feeds.firstOrNull { it.id == selectedFeedId }?.title,
     val selectedTag: String? = null,
+    val simulcastBundlesByEntryId: Map<String, ReaderSimulcastBundle> = emptyMap(),
     val settings: Settings = Settings(),
 )
 
@@ -57,14 +59,18 @@ internal fun ReaderDestination(
     val state by readerStateFlow.collectAsStateWithLifecycle()
     val targetEntry =
         state.activeReaderEntry?.takeIf { it.id == entryId } ?: state.entryById[entryId] ?: return
+    val simulcastBundle = state.simulcastBundlesByEntryId[targetEntry.id]
+    val audioTargetId = simulcastBundle?.audioEntry?.id ?: targetEntry.id
     ReaderView(
         entry = targetEntry,
         settings = state.settings,
         isHydrating = state.isReaderHydrating,
         contentResetSeq = state.readerContentResetSeq,
         isDownloadingOffline = targetEntry.id in state.inFlightOfflineEntryIds,
-        isInAudioUpNext = state.isEntryInAudioUpNext(targetEntry.id),
+        isAudioDownloadingOffline = audioTargetId in state.inFlightOfflineEntryIds,
+        isInAudioUpNext = state.isEntryInAudioUpNext(audioTargetId),
         catalogReleaseYear = targetEntry.releaseYear,
+        simulcastBundle = simulcastBundle,
         playerStateFlow = playerStateFlow,
         isSmartTubeConnected = isSmartTubeConnected,
         onOpenVideo = onOpenVideo,

@@ -39,6 +39,8 @@ const MAX_SYNC_COLLECTION_ENTRIES: usize = 25_000;
 const MAX_SYNC_CONSUMPTION_LOG: usize = 25_000;
 const MAX_SYNC_COMPARISONS: usize = 25_000;
 const MAX_SYNC_BOARD_ITEM_STATES: usize = 25_000;
+const MAX_SYNC_FEED_LINKS: usize = 2_000;
+const MAX_SYNC_ENTRY_LINKS: usize = 25_000;
 const OFFLOAD_TOMBSTONE_SANITIZE_THRESHOLD: usize = 64;
 
 struct SanitizedEntryUrls {
@@ -153,6 +155,8 @@ fn validate_peer_sync_limits(req: &PeerSyncRequest) -> Result<(), AppError> {
         ("comparisons", req.comparisons.len(), MAX_SYNC_COMPARISONS),
         ("boards", req.boards.len(), MAX_SYNC_BOARDS),
         ("board_item_states", req.board_item_states.len(), MAX_SYNC_BOARD_ITEM_STATES),
+        ("feed_links", req.feed_links.len(), MAX_SYNC_FEED_LINKS),
+        ("entry_links", req.entry_links.len(), MAX_SYNC_ENTRY_LINKS),
     ] {
         if len > limit {
             return Err(AppError::payload_too_large(format!(
@@ -254,13 +258,28 @@ fn sanitize_peer_sync_request_entries(
             }
         }
         req.collection_entries.retain(|ce| !skipped_feed_ids.contains(ce.collection_id.trim()));
+        req.feed_links.retain(|fl| {
+            !skipped_feed_ids.contains(fl.feed_a_id.trim())
+                && !skipped_feed_ids.contains(fl.feed_b_id.trim())
+        });
+        req.entry_links.retain(|el| {
+            !skipped_feed_ids.contains(el.entry_a_id.trim())
+                && !skipped_feed_ids.contains(el.entry_b_id.trim())
+        });
         if !orphaned_feed_items.is_empty() {
             let still_linked: HashSet<&str> =
                 req.collection_entries.iter().map(|ce| ce.entry_id.trim()).collect();
-            kept_entries.retain(|(e, _)| {
-                let id = e.id.trim();
-                !orphaned_feed_items.contains(id) || still_linked.contains(id)
-            });
+            let dropped_orphans: HashSet<String> = orphaned_feed_items
+                .into_iter()
+                .filter(|id| !still_linked.contains(id.as_str()))
+                .collect();
+            if !dropped_orphans.is_empty() {
+                kept_entries.retain(|(e, _)| !dropped_orphans.contains(e.id.trim()));
+                req.entry_links.retain(|el| {
+                    !dropped_orphans.contains(el.entry_a_id.trim())
+                        && !dropped_orphans.contains(el.entry_b_id.trim())
+                });
+            }
         }
     }
 
@@ -929,11 +948,25 @@ mod tests {
                 added_at: UtcDateTime::now(),
                 hlc: String::new(),
             }],
+            entry_links: vec![crate::db::SyncEntryLinkRecord {
+                entry_a_id: "item-orphan".to_owned(),
+                entry_b_id: "item-public".to_owned(),
+                status: roche_core::simulcast::LinkStatus::Linked,
+                origin: roche_core::simulcast::EntryLinkOrigin::Manual,
+                confidence: None,
+                created_at: UtcDateTime::now(),
+                updated_at: UtcDateTime::now(),
+                hlc: String::new(),
+            }],
             ..PeerSyncRequest::default()
         };
         sanitize_peer_sync_request(&mut req);
         assert!(req.entries.is_empty());
         assert!(req.collection_entries.is_empty());
+        assert!(
+            req.entry_links.is_empty(),
+            "entry_links referencing orphaned private-feed items must be stripped"
+        );
 
         // Valid public feed URL is accepted and canonicalized.
         let mut valid_feed = sample_sync_entry("feed-good");

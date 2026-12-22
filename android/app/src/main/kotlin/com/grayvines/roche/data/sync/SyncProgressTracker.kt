@@ -24,7 +24,10 @@ internal fun countOutgoingRequestEntities(request: PeerSyncRequestDto): Map<Sync
     countSyncRecordBuckets(
         entries = request.entries,
         membershipsCount =
-            safeAddInt(request.collectionEntries.size, request.collectionGenerators.size),
+            safeAddInt(
+                safeAddInt(request.collectionEntries.size, request.collectionGenerators.size),
+                safeAddInt(request.feedLinks.size, request.entryLinks.size),
+            ),
         diaryCount = request.consumptionLog.size,
         rankingsCount = request.comparisons.size,
         boardsCount = safeAddInt(request.boards.size, request.boardItemStates.size),
@@ -37,7 +40,10 @@ internal fun countIncomingResponseEntities(
     countSyncRecordBuckets(
         entries = response.entries,
         membershipsCount =
-            safeAddInt(response.collectionEntries.size, response.collectionGenerators.size),
+            safeAddInt(
+                safeAddInt(response.collectionEntries.size, response.collectionGenerators.size),
+                safeAddInt(response.feedLinks.size, response.entryLinks.size),
+            ),
         diaryCount = response.consumptionLog.size,
         rankingsCount = response.comparisons.size,
         boardsCount = safeAddInt(response.boards.size, response.boardItemStates.size),
@@ -50,7 +56,10 @@ internal fun mapRemainingCounts(counts: SyncEntityCountsDto): Map<SyncEntityKind
     result[SyncEntityKind.COLLECTIONS] = clampLongToInt(counts.collections)
     result[SyncEntityKind.ITEMS] = clampLongToInt(counts.items)
     result[SyncEntityKind.MEMBERSHIPS] =
-        safeSumLongCounts(counts.collectionEntries, counts.collectionGenerators)
+        safeAddInt(
+            safeSumLongCounts(counts.collectionEntries, counts.collectionGenerators),
+            safeSumLongCounts(counts.feedLinks, counts.entryLinks),
+        )
     result[SyncEntityKind.DIARY] = clampLongToInt(counts.consumptionLog)
     result[SyncEntityKind.RANKINGS] = clampLongToInt(counts.comparisons)
     result[SyncEntityKind.BOARDS] = safeSumLongCounts(counts.boards, counts.boardItemStates)
@@ -66,7 +75,9 @@ internal fun hasOutgoingSyncPayload(request: PeerSyncRequestDto): Boolean =
         request.comparisons.isNotEmpty() ||
         request.tombstones.isNotEmpty() ||
         request.boards.isNotEmpty() ||
-        request.boardItemStates.isNotEmpty()
+        request.boardItemStates.isNotEmpty() ||
+        request.feedLinks.isNotEmpty() ||
+        request.entryLinks.isNotEmpty()
 
 internal fun hasIncomingSyncRecords(response: PeerSyncResponseDto): Boolean =
     response.entries.isNotEmpty() ||
@@ -76,7 +87,9 @@ internal fun hasIncomingSyncRecords(response: PeerSyncResponseDto): Boolean =
         response.comparisons.isNotEmpty() ||
         response.tombstones.isNotEmpty() ||
         response.boards.isNotEmpty() ||
-        response.boardItemStates.isNotEmpty()
+        response.boardItemStates.isNotEmpty() ||
+        response.feedLinks.isNotEmpty() ||
+        response.entryLinks.isNotEmpty()
 
 internal class SyncProgressTracker(
     private val onUpdate: (SyncProgressState) -> Unit,
