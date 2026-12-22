@@ -286,4 +286,34 @@ echo hi</code></pre>
         );
         assert_eq!(render_summary_paragraphs_html("<script>evil()</script>"), None);
     }
+
+    #[test]
+    fn sanitize_and_harden_reflows_legacy_pre_wrapped_plaintext_article() {
+        let legacy_pre_article = r"<pre><tt>
+<h2>STARING INTO THE SINGULARITY</h2>
+
+<i>If computing  power doubles  every two  years, what  happens when  computers are
+doing the research?
+
+Computing power doubles every two years.</i>
+
+<h3>The End of History</h3>
+
+It began four billion years ago in a  pool of muck, when a molecule made a  copy
+of itself and so became the ultimate ancestor of all earthly life.
+</tt></pre>";
+        let out = sanitize_and_harden_reader_html(legacy_pre_article, None, None);
+        assert!(!out.contains("<pre"), "legacy prose pre was not reflowed: {out}");
+        assert!(!out.contains("<tt"), "legacy tt wrapper survived: {out}");
+        assert!(out.contains("<h3>STARING INTO THE SINGULARITY</h3>"), "got: {out}");
+        assert!(out.contains("<h4>The End of History</h4>"), "got: {out}");
+        assert!(
+            out.contains("<p><i>If computing power doubles every two years, what happens when computers are doing the research?</i></p>"),
+            "got: {out}"
+        );
+        assert!(
+            out.contains("<p>It began four billion years ago in a pool of muck, when a molecule made a copy of itself and so became the ultimate ancestor of all earthly life.</p>"),
+            "got: {out}"
+        );
+    }
 }
