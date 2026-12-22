@@ -25,6 +25,10 @@
     | 'clock'
     | 'compact_view'
     | 'previews_view'
+    | 'list_view'
+    | 'grid_view'
+    | 'gallery_view'
+    | 'more_dots'
     | 'cast'
     | 'tv'
     | 'eye_off';
@@ -159,6 +163,38 @@
     <rect x="9" y="2.5" width="5" height="5" rx="0.8" />
     <rect x="2" y="9" width="5" height="4.5" rx="0.8" />
     <rect x="9" y="9" width="5" height="4.5" rx="0.8" />
+  </svg>
+{:else if name === 'list_view'}
+  <svg class={className} width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+    <path d="M5 4h8.5M5 8h8.5M5 12h8.5" />
+    <circle cx="2.5" cy="4" r="0.85" fill="currentColor" stroke="none" />
+    <circle cx="2.5" cy="8" r="0.85" fill="currentColor" stroke="none" />
+    <circle cx="2.5" cy="12" r="0.85" fill="currentColor" stroke="none" />
+  </svg>
+{:else if name === 'grid_view'}
+  <svg class={className} width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true">
+    <rect x="2" y="2" width="4.75" height="4.75" rx="0.7" />
+    <rect x="9.25" y="2" width="4.75" height="4.75" rx="0.7" />
+    <rect x="2" y="9.25" width="4.75" height="4.75" rx="0.7" />
+    <rect x="9.25" y="9.25" width="4.75" height="4.75" rx="0.7" />
+  </svg>
+{:else if name === 'gallery_view'}
+  <svg class={className} width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+    <rect x="1.75" y="1.75" width="3.5" height="3.5" rx="0.45" />
+    <rect x="6.25" y="1.75" width="3.5" height="3.5" rx="0.45" />
+    <rect x="10.75" y="1.75" width="3.5" height="3.5" rx="0.45" />
+    <rect x="1.75" y="6.25" width="3.5" height="3.5" rx="0.45" />
+    <rect x="6.25" y="6.25" width="3.5" height="3.5" rx="0.45" />
+    <rect x="10.75" y="6.25" width="3.5" height="3.5" rx="0.45" />
+    <rect x="1.75" y="10.75" width="3.5" height="3.5" rx="0.45" />
+    <rect x="6.25" y="10.75" width="3.5" height="3.5" rx="0.45" />
+    <rect x="10.75" y="10.75" width="3.5" height="3.5" rx="0.45" />
+  </svg>
+{:else if name === 'more_dots'}
+  <svg class={className} width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+    <circle cx="3.25" cy="8" r="1.25" />
+    <circle cx="8" cy="8" r="1.25" />
+    <circle cx="12.75" cy="8" r="1.25" />
   </svg>
 {:else if name === 'cast'}
   <svg class={className} width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

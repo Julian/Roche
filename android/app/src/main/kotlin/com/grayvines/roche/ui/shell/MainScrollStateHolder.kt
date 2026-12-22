@@ -3,6 +3,7 @@ package com.grayvines.roche.ui.shell
 import android.os.Bundle
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.saveable.Saver
@@ -12,9 +13,14 @@ import androidx.savedstate.serialization.encodeToSavedState
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.ui.boards.BoardsUiState
 import com.grayvines.roche.ui.boards.boardScrollKey
+import com.grayvines.roche.ui.feeds.FeedTypeFilter
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 internal const val SEARCH_SCROLL_STATE_KEY = "search"
+private const val FEEDS_SCROLL_KEY = "feeds"
+private const val FEEDS_GRID_KEY_PREFIX = "feeds:"
 
 @Composable
 internal fun rememberMainScrollStates(): MainScrollStateHolder =
@@ -33,6 +39,9 @@ internal fun listsDetailScrollKey(selectedCatalogCollectionId: String?): String 
 internal fun listsDetailScrollKey(state: ListsUiState): String =
     listsDetailScrollKey(state.selectedCatalogCollectionId)
 
+internal fun feedsGridScrollKey(typeFilter: FeedTypeFilter): String =
+    "$FEEDS_GRID_KEY_PREFIX${typeFilter.name}"
+
 @Serializable
 internal data class SavedLazyListPosition(
     val firstVisibleItemIndex: Int = 0,
@@ -42,18 +51,26 @@ internal data class SavedLazyListPosition(
 @Serializable
 internal data class SavedScrollStateSnapshot(
     val lazyPositions: Map<String, SavedLazyListPosition> = emptyMap(),
+    val gridPositions: Map<String, SavedLazyListPosition> = emptyMap(),
     val scrollOffsets: Map<String, Int> = emptyMap(),
 )
 
 @Stable
 internal class MainScrollStateHolder(
     initialLazyPositions: Map<String, Pair<Int, Int>> = emptyMap(),
+    initialGridPositions: Map<String, Pair<Int, Int>> = emptyMap(),
     initialScrollOffsets: Map<String, Int> = emptyMap(),
 ) {
     internal val lazyStates =
         mutableMapOf<String, LazyListState>().apply {
             initialLazyPositions.forEach { (key, pos) ->
                 put(key, LazyListState(pos.first, pos.second))
+            }
+        }
+    internal val lazyGridStates =
+        mutableMapOf<String, LazyGridState>().apply {
+            initialGridPositions.forEach { (key, pos) ->
+                put(key, LazyGridState(pos.first, pos.second))
             }
         }
     internal val scrollStates =
@@ -63,6 +80,8 @@ internal class MainScrollStateHolder(
 
     fun lazyListState(key: String): LazyListState = lazyStates.getOrPut(key) { LazyListState() }
 
+    fun lazyGridState(key: String): LazyGridState = lazyGridStates.getOrPut(key) { LazyGridState() }
+
     fun scrollState(key: String): ScrollState = scrollStates.getOrPut(key) { ScrollState(0) }
 
     suspend fun scrollToTop(
@@ -71,31 +90,82 @@ internal class MainScrollStateHolder(
         boardsStateProvider: () -> BoardsUiState = { BoardsUiState() },
     ) {
         when (tab) {
-            AppTab.HOME -> scrollState("home").animateScrollTo(0)
-            AppTab.INBOX ->
-                lazyListState(
-                        "inbox:filter:${shellState.activeFilter.name}:${shellState.activeFormatFilter.name}"
-                    )
-                    .animateScrollToItem(0)
-            AppTab.QUEUE -> lazyListState("queue").animateScrollToItem(0)
-            AppTab.STARRED -> lazyListState("starred").animateScrollToItem(0)
-            AppTab.FEEDS -> scrollState("feeds").animateScrollTo(0)
+            AppTab.HOME -> scrollScrollStateToTopSafely(scrollStates["home"])
+            AppTab.INBOX -> scrollInboxToTop(shellState)
+            AppTab.QUEUE -> scrollLazyListToTopSafely(lazyStates["queue"])
+            AppTab.STARRED -> scrollLazyListToTopSafely(lazyStates["starred"])
+            AppTab.FEEDS -> scrollFeedsToTop()
             AppTab.BOARDS ->
-                lazyListState(boardScrollKey(boardsStateProvider())).animateScrollToItem(0)
-            AppTab.OFFLINE -> lazyListState("offline").animateScrollToItem(0)
+                scrollLazyListToTopSafely(lazyStates[boardScrollKey(boardsStateProvider())])
+            AppTab.OFFLINE -> scrollLazyListToTopSafely(lazyStates["offline"])
             AppTab.LISTS -> scrollListsToTop(shellState.selectedCatalogCollectionId)
-            AppTab.DIARY -> lazyListState("diary").animateScrollToItem(0)
+            AppTab.DIARY -> scrollLazyListToTopSafely(lazyStates["diary"])
             AppTab.SETTINGS -> Unit
+        }
+    }
+
+    private suspend fun scrollInboxToTop(shellState: ShellUiState) {
+        val key =
+            "inbox:filter:${shellState.activeFilter.name}:${shellState.activeFormatFilter.name}"
+        scrollLazyPairToTop(key)
+    }
+
+    private suspend fun scrollFeedsToTop() {
+        coroutineScope {
+            launch { scrollScrollStateToTopSafely(scrollStates[FEEDS_SCROLL_KEY]) }
+            lazyGridStates.entries
+                .filter { (key, _) ->
+                    key == FEEDS_SCROLL_KEY || key.startsWith(FEEDS_GRID_KEY_PREFIX)
+                }
+                .forEach { (_, state) -> launch { scrollLazyGridToTopSafely(state) } }
         }
     }
 
     private suspend fun scrollListsToTop(selectedCatalogCollectionId: String?) {
         if (selectedCatalogCollectionId == null) {
-            scrollState("lists:overview").animateScrollTo(0)
+            scrollScrollStateToTopSafely(scrollStates["lists:overview"])
         } else {
-            lazyListState(listsDetailScrollKey(selectedCatalogCollectionId)).animateScrollToItem(0)
+            scrollLazyPairToTop(listsDetailScrollKey(selectedCatalogCollectionId))
         }
     }
+
+    private suspend fun scrollLazyPairToTop(key: String) {
+        coroutineScope<Unit> {
+            launch { scrollLazyListToTopSafely(lazyStates[key]) }
+            launch { scrollLazyGridToTopSafely(lazyGridStates[key]) }
+        }
+    }
+
+    private suspend fun scrollScrollStateToTopSafely(state: ScrollState?) {
+        if (state == null || state.value <= 0) return
+        if (state.maxValue != Int.MAX_VALUE) {
+            state.animateScrollTo(0)
+        }
+    }
+
+    private suspend fun scrollLazyListToTopSafely(state: LazyListState?) {
+        if (state == null || !state.isScrolledFromTop()) return
+        if (state.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+            state.animateScrollToItem(0)
+        } else {
+            state.requestScrollToItem(0)
+        }
+    }
+
+    private suspend fun scrollLazyGridToTopSafely(state: LazyGridState?) {
+        if (state == null || !state.isScrolledFromTop()) return
+        if (state.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+            state.animateScrollToItem(0)
+        } else {
+            state.requestScrollToItem(0)
+        }
+    }
+
+    private fun LazyListState.isScrolledFromTop(): Boolean =
+        firstVisibleItemIndex > 0 || firstVisibleItemScrollOffset > 0
+
+    private fun LazyGridState.isScrolledFromTop(): Boolean =
+        firstVisibleItemIndex > 0 || firstVisibleItemScrollOffset > 0
 
     internal fun toSavedSnapshot(): SavedScrollStateSnapshot =
         SavedScrollStateSnapshot(
@@ -111,6 +181,13 @@ internal class MainScrollStateHolder(
                             firstVisibleItemScrollOffset = state.firstVisibleItemScrollOffset,
                         )
                     },
+            gridPositions =
+                lazyGridStates.mapValues { (_, state) ->
+                    SavedLazyListPosition(
+                        firstVisibleItemIndex = state.firstVisibleItemIndex,
+                        firstVisibleItemScrollOffset = state.firstVisibleItemScrollOffset,
+                    )
+                },
             scrollOffsets = scrollStates.mapValues { (_, state) -> state.value },
         )
 
@@ -134,6 +211,10 @@ internal class MainScrollStateHolder(
             MainScrollStateHolder(
                 initialLazyPositions =
                     snapshot.lazyPositions.mapValues { (_, pos) ->
+                        pos.firstVisibleItemIndex to pos.firstVisibleItemScrollOffset
+                    },
+                initialGridPositions =
+                    snapshot.gridPositions.mapValues { (_, pos) ->
                         pos.firstVisibleItemIndex to pos.firstVisibleItemScrollOffset
                     },
                 initialScrollOffsets = snapshot.scrollOffsets,

@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
-  import type { ListDetailPayload, ListStatusFilter } from '../lib/api/types';
+  import type { ListDetailPayload, ListStatusFilter, TierLetter } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
@@ -13,9 +13,25 @@
     parseCsvList,
   } from '../lib/utils/format';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
+  import {
+    clearSavedViewMode,
+    computeArtworkCoverage,
+    defaultListViewMode,
+    listViewScopeKey,
+    parseViewMode,
+    readSavedViewMode,
+    resolveCollectionAspect,
+    resolveDominantListKind,
+    resolveEmittedViewParam,
+    resolveViewMode,
+    writeSavedViewMode,
+    type ViewMode,
+  } from '../lib/utils/viewMode';
+  import CatalogVisualGrid from '../components/CatalogVisualGrid.svelte';
   import DrawSleeve from '../components/DrawSleeve.svelte';
   import Pagination from '../components/Pagination.svelte';
   import RankedTable from '../components/RankedTable.svelte';
+  import ViewModeSwitch from '../components/ViewModeSwitch.svelte';
 
   interface Props {
     slug: string;
@@ -39,6 +55,8 @@
   let data = $state<ListDetailPayload | null>(null);
   let loading = $derived(detailFetch.loading);
   let errorMsg = $derived(detailFetch.error);
+  let baselineArtworkCoverage = $state<Record<string, number>>({});
+  let savedViewOverrides = $state<Record<string, ViewMode | null>>({});
 
   let localFilter = $state('');
   let addTitle = $state('');
@@ -61,6 +79,7 @@
   let tierParam = $derived((router.route.query.get('tier') ?? '').toUpperCase());
   let kindParam = $derived(router.route.query.get('kind') ?? '');
   let qParam = $derived(router.route.query.get('q') ?? '');
+  let viewParam = $derived(parseViewMode(router.route.query.get('view')));
 
   let isManualList = $derived(
     Boolean(data && !data.is_dynamic && data.view.collection.role === 'list'),
@@ -100,6 +119,42 @@
   let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
   let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
 
+  let dominantKind = $derived.by(() => {
+    if (!data) return null;
+    const col = data.view.collection;
+    return resolveDominantListKind({
+      ruleJson: col.rule_json,
+      kindCounts: data.kind_counts,
+      slug: col.slug,
+      title: col.title,
+    });
+  });
+
+  let collectionArtworkCoverage = $derived.by(() => {
+    if (!data) return 0;
+    const colId = data.view.collection.id;
+    if (colId in baselineArtworkCoverage) {
+      return baselineArtworkCoverage[colId] ?? 0;
+    }
+    return computeArtworkCoverage(data.view.rows);
+  });
+
+  let defaultViewMode = $derived(defaultListViewMode(dominantKind, collectionArtworkCoverage));
+  let viewScopeKey = $derived(data ? listViewScopeKey(data.view.collection.id) : null);
+  let savedViewMode = $derived.by(() => {
+    if (!viewScopeKey) return null;
+    if (viewScopeKey in savedViewOverrides) {
+      return savedViewOverrides[viewScopeKey] ?? null;
+    }
+    return readSavedViewMode(viewScopeKey);
+  });
+  let activeViewMode = $derived(
+    resolveViewMode({
+      urlParam: viewParam,
+      savedMode: savedViewMode,
+      defaultMode: defaultViewMode,
+    }),
+  );
   let displayedRows = $derived.by(() => {
     if (!data) return [];
     const q = localFilter.trim().toLowerCase();
@@ -111,12 +166,32 @@
     );
   });
 
+  let collectionAspect = $derived(resolveCollectionAspect(dominantKind, data?.kind_counts));
+  let circularArtistGrid = $derived(dominantKind === 'artist' && activeViewMode === 'grid');
+  let groupByTier = $derived(
+    Boolean(
+      data &&
+        !data.view.is_priority_scope &&
+        rankedMode &&
+        !tierParam &&
+        (data.full_tier_counts.some((c) => c > 0) ||
+          displayedRows.some((r) => !r.is_unranked && r.tier !== null)),
+    ),
+  );
+  let tierCountsForDisplay = $derived.by<Partial<Record<TierLetter, number>> | undefined>(() => {
+    if (!data || kindParam || qParam || localFilter.trim().length > 0) return undefined;
+    if (data.status_filter !== data.default_status_filter) return undefined;
+    const [s, a, b, c, d] = data.full_tier_counts;
+    return { S: s, A: a, B: b, C: c, D: d };
+  });
+
   function buildListHref(overrides: {
     page?: number | null;
     status?: ListStatusFilter | null;
     tier?: string | null;
     kind?: string | null;
     q?: string | null;
+    view?: ViewMode | null;
   }): string {
     const canonSlug = data?.view.collection.slug ?? slug;
     const nextPage = overrides.page !== undefined ? overrides.page : pageParam;
@@ -127,17 +202,51 @@
     const nextTier = overrides.tier !== undefined ? overrides.tier : tierParam;
     const nextKind = overrides.kind !== undefined ? overrides.kind : kindParam;
     const nextQ = overrides.q !== undefined ? overrides.q : qParam;
+    const nextView = overrides.view !== undefined ? overrides.view : activeViewMode;
+    const emittedView = nextView
+      ? resolveEmittedViewParam({
+          mode: nextView,
+          defaultMode: defaultViewMode,
+          savedMode: savedViewMode,
+        })
+      : undefined;
     const qs = buildQuery({
       page: nextPage && nextPage > 1 ? nextPage : undefined,
       status: emittedStatus,
       tier: nextTier || undefined,
       kind: nextKind || undefined,
       q: nextQ || undefined,
+      view: emittedView,
     });
     return `/lists/${encodeURIComponent(canonSlug)}${qs}`;
   }
 
+  function handleViewModeChange(nextMode: ViewMode): void {
+    if (!viewScopeKey) return;
+    if (nextMode === defaultViewMode) {
+      clearSavedViewMode(viewScopeKey);
+      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: null };
+    } else {
+      writeSavedViewMode(viewScopeKey, nextMode);
+      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: nextMode };
+    }
+    const sp = new URLSearchParams(router.route.query);
+    const emitted = resolveEmittedViewParam({
+      mode: nextMode,
+      defaultMode: defaultViewMode,
+      savedMode: nextMode === defaultViewMode ? null : nextMode,
+    });
+    if (emitted) {
+      sp.set('view', emitted);
+    } else {
+      sp.delete('view');
+    }
+    router.replaceSearch(sp);
+  }
+
   async function loadDetail(): Promise<void> {
+    const reqHasNarrowingFilters = Boolean(tierParam || kindParam || qParam);
+    const reqPageOne = pageParam === 1;
     await detailFetch.run(
       (signal) =>
         endpoints.catalog.listDetail(
@@ -153,6 +262,22 @@
         ),
       {
         onSuccess: (payload) => {
+          const colId = payload.view.collection.id;
+          const isUnfiltered =
+            !reqHasNarrowingFilters &&
+            reqPageOne &&
+            payload.status_filter === payload.default_status_filter;
+          const isFallbackAllBaseline =
+            !reqHasNarrowingFilters &&
+            reqPageOne &&
+            payload.status_filter === 'all' &&
+            payload.full_total === 0;
+          if ((isUnfiltered || isFallbackAllBaseline) && payload.view.rows.length > 0) {
+            baselineArtworkCoverage = {
+              ...baselineArtworkCoverage,
+              [colId]: computeArtworkCoverage(payload.view.rows),
+            };
+          }
           data = payload;
           router.setTitle(payload.view.collection.title);
         },
@@ -270,14 +395,21 @@
           </span>
         </div>
 
-        {#if data.full_total >= 2}
-          <a
-            class="btn btn-primary btn-small"
-            href={`/rank/${encodeURIComponent(canonicalSlug)}${col.role === 'want' ? '?want=true' : ''}`}
-          >
-            Rank
-          </a>
-        {/if}
+        <div class="list-detail-head-actions">
+          <ViewModeSwitch
+            mode={activeViewMode}
+            onChange={handleViewModeChange}
+            ariaLabel="List view mode"
+          />
+          {#if data.full_total >= 2}
+            <a
+              class="btn btn-primary btn-small"
+              href={`/rank/${encodeURIComponent(canonicalSlug)}${col.role === 'want' ? '?want=true' : ''}`}
+            >
+              Rank
+            </a>
+          {/if}
+        </div>
       </div>
 
       {#if col.summary || data.view.comparison_count > 0}
@@ -430,10 +562,27 @@
             {/if}
           </div>
         {/if}
-      {:else}
+      {:else if activeViewMode === 'list'}
         <RankedTable
           rows={displayedRows}
           {rankedMode}
+          artistLinks={data.artist_links}
+          readerItemIds={readerIds}
+          {subscribedFeedIds}
+          titleHtml={data.title_html}
+          titlePlain={data.title_plain}
+          showRemove={isEditableManual}
+          onRemove={handleRemoveEntry}
+        />
+      {:else}
+        <CatalogVisualGrid
+          rows={displayedRows}
+          mode={activeViewMode}
+          {rankedMode}
+          {groupByTier}
+          tierCounts={tierCountsForDisplay}
+          aspect={collectionAspect}
+          circularPortrait={circularArtistGrid}
           artistLinks={data.artist_links}
           readerItemIds={readerIds}
           {subscribedFeedIds}
@@ -595,6 +744,13 @@
 {/if}
 
 <style>
+  .list-detail-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
   .list-toolbar {
     display: flex;
     flex-wrap: wrap;

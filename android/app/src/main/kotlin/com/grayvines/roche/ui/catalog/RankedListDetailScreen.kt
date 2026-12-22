@@ -1,7 +1,6 @@
 package com.grayvines.roche.ui.catalog
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,8 +16,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -45,8 +45,10 @@ import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.generatorFor
 import com.grayvines.roche.data.catalog.inferForCollection
 import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ListStatusFilter
+import com.grayvines.roche.model.listViewModeScopeKey
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -55,11 +57,13 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
+import com.grayvines.roche.ui.components.RocheFilterStripRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
@@ -76,7 +80,9 @@ internal fun RankedListDetailPane(
     state: ListsUiState,
     activeList: CatalogListSummary,
     collectionState: CatalogCollectionUiState,
+    presentation: CatalogListViewPresentation,
     listState: LazyListState,
+    gridState: LazyGridState = rememberLazyGridState(),
     onAction: (MainAction) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -97,6 +103,7 @@ internal fun RankedListDetailPane(
             activeList = activeList,
             collectionState = collectionState,
             tierCounts = tierCounts,
+            presentation = presentation,
             onAction = onAction,
         )
         RankedDetailBody(
@@ -105,9 +112,11 @@ internal fun RankedListDetailPane(
             canEditManualList = canEditManualList,
             canRankInList = effectiveTotalCount >= 2,
             collectionState = collectionState,
+            presentation = presentation,
             readableIds = state.readableEntryIds,
             subscribedFeedIds = state.subscribedFeedIds,
             listState = listState,
+            gridState = gridState,
             onAction = onAction,
             onOpenCollectionDraw = onOpenCollectionDraw,
             onOpenExternalUrl = onOpenExternalUrl,
@@ -120,41 +129,83 @@ private fun RankedListFilterStrips(
     activeList: CatalogListSummary,
     collectionState: CatalogCollectionUiState,
     tierCounts: List<Pair<Char, Int>>,
+    presentation: CatalogListViewPresentation,
     onAction: (MainAction) -> Unit,
 ) {
-    if (!activeList.isPriorityScoped && collectionState.isLoaded) {
+    val showStatusStrip = !activeList.isPriorityScoped && collectionState.isLoaded
+    val showTierStrip = tierCounts.isNotEmpty() || collectionState.selectedTier != null
+    val showKindStrip = collectionState.kindCounts.size >= 2 || collectionState.selectedKind != null
+    val viewModeAction: @Composable () -> Unit = {
+        ListViewModeButton(activeList.collectionId, presentation, onAction)
+    }
+
+    if (showStatusStrip) {
         ListStatusFilterStrip(
             selectedStatus = collectionState.selectedStatus,
             defaultStatus = collectionState.defaultStatus,
             engagedCount = collectionState.totalCount,
             allCount = collectionState.allTotalCount,
-            onSelectStatus = { status ->
-                onAction(
-                    MainAction.SetCatalogCollectionStatusFilter(activeList.collectionId, status)
-                )
+            onSelectStatus = {
+                onAction(MainAction.SetCatalogCollectionStatusFilter(activeList.collectionId, it))
             },
+            content = viewModeAction,
         )
     }
-    if (tierCounts.isNotEmpty() || collectionState.selectedTier != null) {
+    if (showTierStrip) {
         ListTierFilterStrip(
             totalCount = tierCounts.sumOf { it.second },
             tierCounts = tierCounts,
             selectedTier = collectionState.selectedTier,
-            onSelectTier = { tier ->
-                onAction(MainAction.SetCatalogCollectionTierFilter(activeList.collectionId, tier))
+            onSelectTier = {
+                onAction(MainAction.SetCatalogCollectionTierFilter(activeList.collectionId, it))
             },
+            content = viewModeAction.takeUnless { showStatusStrip },
         )
     }
-    if (collectionState.kindCounts.size >= 2 || collectionState.selectedKind != null) {
+    if (showKindStrip) {
         ListKindFilterStrip(
             totalCount = collectionState.kindCounts.sumOf { it.second },
             kindCounts = collectionState.kindCounts,
             selectedKind = collectionState.selectedKind,
-            onSelectKind = { kind ->
-                onAction(MainAction.SetCatalogCollectionKindFilter(activeList.collectionId, kind))
+            onSelectKind = {
+                onAction(MainAction.SetCatalogCollectionKindFilter(activeList.collectionId, it))
             },
+            content = viewModeAction.takeUnless { showStatusStrip || showTierStrip },
         )
     }
+    if (!showStatusStrip && !showTierStrip && !showKindStrip) {
+        ListViewModeOnlyBar(content = viewModeAction)
+    }
+}
+
+@Composable
+private fun ListViewModeButton(
+    collectionId: String,
+    presentation: CatalogListViewPresentation,
+    onAction: (MainAction) -> Unit,
+) {
+    ViewModeMenuButton(
+        currentMode = presentation.viewMode,
+        defaultMode = presentation.defaultMode,
+        hasOverride = presentation.hasOverride,
+        onSelectMode = { mode ->
+            onAction(MainAction.SetViewModeOverride(listViewModeScopeKey(collectionId), mode))
+        },
+        testTagPrefix = "lists_view_mode",
+    )
+}
+
+@Composable
+private fun ListViewModeOnlyBar(content: @Composable () -> Unit) {
+    val colors = LocalRocheColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        content()
+    }
+    HorizontalDivider(color = colors.border, thickness = 1.dp)
 }
 
 @Composable
@@ -292,16 +343,10 @@ private fun ListStatusFilterStrip(
     engagedCount: Int,
     allCount: Int,
     onSelectStatus: (ListStatusFilter) -> Unit,
+    content: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    RocheFilterStripRow(trailingAction = content) {
         ListStatusFilter.entries.forEach { status ->
             val label =
                 when {
@@ -329,16 +374,10 @@ private fun ListTierFilterStrip(
     tierCounts: List<Pair<Char, Int>>,
     selectedTier: Char?,
     onSelectTier: (Char?) -> Unit,
+    content: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    RocheFilterStripRow(trailingAction = content) {
         RocheStripTab(
             label = "All (${formatIntegerCount(totalCount)})",
             selected = selectedTier == null,
@@ -371,16 +410,10 @@ private fun ListKindFilterStrip(
     kindCounts: List<Pair<EntryKind, Int>>,
     selectedKind: EntryKind?,
     onSelectKind: (EntryKind?) -> Unit,
+    content: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    RocheFilterStripRow(trailingAction = content) {
         RocheStripTab(
             label = "All Types (${formatIntegerCount(totalCount)})",
             selected = selectedKind == null,
@@ -414,9 +447,11 @@ private fun RankedDetailBody(
     canEditManualList: Boolean,
     canRankInList: Boolean,
     collectionState: CatalogCollectionUiState,
+    presentation: CatalogListViewPresentation,
     readableIds: Set<String>,
     subscribedFeedIds: Set<String>,
     listState: LazyListState,
+    gridState: LazyGridState,
     onAction: (MainAction) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -429,16 +464,32 @@ private fun RankedDetailBody(
         }
         return
     }
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        RankedDetailLazyColumn(
+    if (presentation.viewMode == DisplayViewMode.LIST) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            RankedDetailLazyColumn(
+                activeList = activeList,
+                activeDraw = activeDraw,
+                canRankInList = canRankInList,
+                collectionState = collectionState,
+                readableIds = readableIds,
+                subscribedFeedIds = subscribedFeedIds,
+                isWide = maxWidth >= SCORE_MARK_WIDE_BREAKPOINT,
+                listState = listState,
+                onAction = onAction,
+                onOpenCollectionDraw = onOpenCollectionDraw,
+                onOpenExternalUrl = onOpenExternalUrl,
+            )
+        }
+    } else {
+        RankedDetailCoverGrid(
             activeList = activeList,
             activeDraw = activeDraw,
             canRankInList = canRankInList,
             collectionState = collectionState,
+            presentation = presentation,
             readableIds = readableIds,
             subscribedFeedIds = subscribedFeedIds,
-            isWide = maxWidth >= SCORE_MARK_WIDE_BREAKPOINT,
-            listState = listState,
+            gridState = gridState,
             onAction = onAction,
             onOpenCollectionDraw = onOpenCollectionDraw,
             onOpenExternalUrl = onOpenExternalUrl,
@@ -573,7 +624,7 @@ private fun RankedDetailLazyColumn(
     }
 }
 
-private fun resolveRowCanRank(
+internal fun resolveRowCanRank(
     item: RankedCatalogEntry,
     collectionState: CatalogCollectionUiState,
     activeList: CatalogListSummary,
@@ -611,21 +662,22 @@ private fun RankedDetailEmptyCard(
     )
 }
 
+internal data class RankedEntryItemActions(
+    val onOpen: (() -> Unit)?,
+    val onOpenContextSheet: () -> Unit,
+    val onRemoveFromList: (() -> Unit)?,
+)
+
 @Composable
-private fun RankedLazyCardRowItem(
+internal fun resolveRankedEntryItemActions(
     item: RankedCatalogEntry,
     activeList: CatalogListSummary,
     canRankInList: Boolean,
     readableIds: Set<String>,
     subscribedFeedIds: Set<String>,
-    isWide: Boolean,
-    isFirst: Boolean,
-    isLast: Boolean,
-    isTierBreak: Boolean,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
-    colors: com.grayvines.roche.ui.theme.RocheColors,
-) {
+): RankedEntryItemActions {
     val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     val onOpen =
         resolveCatalogEntryOpenAction(
@@ -656,6 +708,34 @@ private fun RankedLazyCardRowItem(
             )
         )
     }
+    return RankedEntryItemActions(onOpen, openContextSheet, removeAction)
+}
+
+@Composable
+private fun RankedLazyCardRowItem(
+    item: RankedCatalogEntry,
+    activeList: CatalogListSummary,
+    canRankInList: Boolean,
+    readableIds: Set<String>,
+    subscribedFeedIds: Set<String>,
+    isWide: Boolean,
+    isFirst: Boolean,
+    isLast: Boolean,
+    isTierBreak: Boolean,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    colors: com.grayvines.roche.ui.theme.RocheColors,
+) {
+    val actions =
+        resolveRankedEntryItemActions(
+            item = item,
+            activeList = activeList,
+            canRankInList = canRankInList,
+            readableIds = readableIds,
+            subscribedFeedIds = subscribedFeedIds,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -676,14 +756,14 @@ private fun RankedLazyCardRowItem(
             item = item,
             isWide = isWide,
             showQualityMeta = !activeList.isPriorityScoped,
-            onOpen = onOpen,
-            onOpenContextSheet = openContextSheet,
-            onRemoveFromList = removeAction,
+            onOpen = actions.onOpen,
+            onOpenContextSheet = actions.onOpenContextSheet,
+            onRemoveFromList = actions.onRemoveFromList,
         )
     }
 }
 
-private fun buildRankedRowContextTarget(
+internal fun buildRankedRowContextTarget(
     item: RankedCatalogEntry,
     activeList: CatalogListSummary,
     canModifySourceList: Boolean,

@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints, type InboxQueryParams } from '../lib/api/endpoints';
-  import type { ContentType, Feed, HomePayload, Item, Tag } from '../lib/api/types';
+  import type { ContentType, Feed, FeedType, HomePayload, Item, Tag } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
@@ -44,6 +44,19 @@
     videoExternalHref,
   } from '../lib/utils/video';
   import { YouTubeBackfillController } from '../lib/utils/youtubeBackfill.svelte';
+  import {
+    aspectForInboxStream,
+    canSwitchInboxView,
+    clearSavedViewMode,
+    defaultInboxViewMode,
+    inboxViewScopeKey,
+    parseViewMode,
+    readSavedViewMode,
+    resolveEmittedViewParam,
+    resolveViewMode,
+    writeSavedViewMode,
+    type ViewMode,
+  } from '../lib/utils/viewMode';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import HomeRail from '../components/HomeRail.svelte';
   import HomeSidebar, {
@@ -54,6 +67,8 @@
   } from '../components/HomeSidebar.svelte';
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
   import ItemRow from '../components/ItemRow.svelte';
+  import StreamVisualGrid from '../components/StreamVisualGrid.svelte';
+  import ViewModeSwitch from '../components/ViewModeSwitch.svelte';
 
   const PER_PAGE = 40;
 
@@ -92,6 +107,7 @@
   let selectedIdx = $state(-1);
   let batchBusy = $state(false);
   let feedInboxBusy = $state(false);
+  let savedViewOverrides = $state<Record<string, ViewMode | null>>({});
   const ytBackfill = new YouTubeBackfillController();
   const kbdActionBusy = new Set<string>();
 
@@ -109,16 +125,48 @@
   let feedParam = $derived(router.route.query.get('feed') ?? '');
   let tagParam = $derived(router.route.query.get('tag') ?? '');
   let qParam = $derived(router.route.query.get('q') ?? '');
+  let viewParam = $derived(parseViewMode(router.route.query.get('view')));
 
   let activeFeed = $derived(feeds.find((f) => f.id === feedParam) ?? null);
   let activeBackfillCursor = $derived(activeFeed ? ytBackfill.cursorFor(activeFeed.id) : null);
   let activeBackfillBusy = $derived(activeFeed ? ytBackfill.isBusy(activeFeed.id) : false);
   let activeTag = $derived(tags.find((t) => t.id === tagParam) ?? null);
 
+  let canSwitchView = $derived(canSwitchInboxView({ activeFeed, kindParam }));
+  let viewScopeKey = $derived(
+    inboxViewScopeKey({ feedId: activeFeed?.id ?? null, kindParam }),
+  );
+  let defaultViewMode = $derived(defaultInboxViewMode({ activeFeed, kindParam }));
+  let savedViewMode = $derived.by(() => {
+    if (!viewScopeKey) return null;
+    if (viewScopeKey in savedViewOverrides) {
+      return savedViewOverrides[viewScopeKey] ?? null;
+    }
+    return readSavedViewMode(viewScopeKey);
+  });
+  let activeViewMode = $derived<ViewMode>(
+    canSwitchView
+      ? resolveViewMode({
+          urlParam: viewParam,
+          savedMode: savedViewMode,
+          defaultMode: defaultViewMode,
+        })
+      : 'list',
+  );
+  let streamAspect = $derived(aspectForInboxStream({ activeFeed, kindParam }));
+
   let feedThumbnailById = $derived.by(() => {
     const map: Record<string, string | null> = {};
     for (const f of feeds) {
       map[f.id] = f.thumbnail_url ?? null;
+    }
+    return map;
+  });
+
+  let feedTypeById = $derived.by(() => {
+    const map: Record<string, FeedType> = {};
+    for (const f of feeds) {
+      map[f.id] = f.feed_type;
     }
     return map;
   });
@@ -247,7 +295,9 @@
     }),
   );
 
-  let waitingInitialPaint = $derived(!hasLoadedStreamOnce || (!metaLoaded && isDefaultView));
+  let waitingInitialPaint = $derived(
+    !hasLoadedStreamOnce || (!metaLoaded && (isDefaultView || Boolean(feedParam))),
+  );
 
   function buildHomeHref(overrides: HomeHrefOverrides): string {
     const nextStatus = overrides.status !== undefined ? overrides.status : statusParam;
@@ -255,14 +305,53 @@
     const nextFeed = overrides.feed !== undefined ? overrides.feed : feedParam;
     const nextTag = overrides.tag !== undefined ? overrides.tag : tagParam;
     const nextQ = overrides.q !== undefined ? overrides.q : qParam;
+    const nextScopeKey = inboxViewScopeKey({
+      feedId: nextFeed || null,
+      kindParam: nextKind || null,
+    });
+    const scopeChanged = nextScopeKey !== viewScopeKey;
+    const nextView =
+      overrides.view !== undefined
+        ? overrides.view
+        : !scopeChanged && canSwitchView
+          ? resolveEmittedViewParam({
+              mode: activeViewMode,
+              defaultMode: defaultViewMode,
+              savedMode: savedViewMode,
+            })
+          : undefined;
     const qs = buildQuery({
       status: nextStatus && nextStatus !== 'new' ? nextStatus : undefined,
       kind: nextKind || undefined,
       feed: nextFeed || undefined,
       tag: nextTag || undefined,
       q: nextQ || undefined,
+      view: nextView || undefined,
     });
     return `/${qs}`;
+  }
+
+  function handleViewModeChange(nextMode: ViewMode): void {
+    if (!viewScopeKey) return;
+    if (nextMode === defaultViewMode) {
+      clearSavedViewMode(viewScopeKey);
+      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: null };
+    } else {
+      writeSavedViewMode(viewScopeKey, nextMode);
+      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: nextMode };
+    }
+    const sp = new URLSearchParams(router.route.query);
+    const emitted = resolveEmittedViewParam({
+      mode: nextMode,
+      defaultMode: defaultViewMode,
+      savedMode: nextMode === defaultViewMode ? null : nextMode,
+    });
+    if (emitted) {
+      sp.set('view', emitted);
+    } else {
+      sp.delete('view');
+    }
+    router.replaceSearch(sp);
   }
 
   async function loadHomeWidgets(): Promise<void> {
@@ -1045,6 +1134,14 @@
       </div>
 
       <div class="inbox-toolbar-actions">
+        {#if canSwitchView}
+          <ViewModeSwitch
+            mode={activeViewMode}
+            onChange={handleViewModeChange}
+            ariaLabel="Stream view mode"
+          />
+        {/if}
+
         <form class="inbox-search-form search-kbd-wrap" onsubmit={handleSearchSubmit}>
           <label for="roche-inbox-search" class="sr-only">Search stream</label>
           <input
@@ -1201,7 +1298,7 @@
             {/if}
           </p>
         {/if}
-      {:else}
+      {:else if activeViewMode === 'list'}
         {#each dayGroups as group (group.key)}
           <h3 class="day-heading">{group.label}</h3>
           <ul class="inbox-list home-stream-list">
@@ -1223,6 +1320,25 @@
             {/each}
           </ul>
         {/each}
+      {:else}
+        <StreamVisualGrid
+          items={visibleStreamItems}
+          mode={activeViewMode}
+          aspect={streamAspect}
+          singleFeedMode={Boolean(activeFeed)}
+          activeFeedType={activeFeed?.feed_type ?? null}
+          selectedId={visibleStreamItems[selectedIdx]?.id ?? null}
+          titleHtml={streamTitleHtml}
+          titlePlain={streamTitlePlain}
+          faviconCandidates={streamFaviconCandidates}
+          {feedThumbnailById}
+          {feedTypeById}
+          returnTo={router.fullPath}
+          onStarChanged={handleStreamStarChanged}
+          onQueueChanged={handleStreamQueueChanged}
+          onTriageRemoved={handleStreamItemRemoved}
+          onTriageRestored={handleStreamItemRestored}
+        />
       {/if}
 
       {#if !waitingInitialPaint && !streamLoading && hasMore && visibleStreamItems.length > 0}
