@@ -13,7 +13,7 @@
   interface Props {
     title: string;
     candidates?: readonly string[];
-    size?: 'sm' | 'md' | 'lg';
+    size?: 'sm' | 'md' | 'lg' | 'xl';
   }
 
   let { title, candidates = [], size = 'md' }: Props = $props();
@@ -99,6 +99,7 @@
   class={isLoaded ? 'feed-favicon is-loaded' : `feed-favicon fav-tone-${tone}`}
   class:feed-favicon-sm={size === 'sm'}
   class:feed-favicon-lg={size === 'lg'}
+  class:feed-favicon-xl={size === 'xl'}
   aria-hidden="true"
 >
   {#if !isLoaded}

@@ -13,6 +13,8 @@ import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.withViewModeOverride
+import com.grayvines.roche.model.withoutViewModeOverride
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.SettingsNavKey
 import com.grayvines.roche.ui.shell.UndoActionEvent
@@ -54,18 +56,7 @@ internal class SettingsFeatureModel(
 ) {
     suspend fun execute(action: MainAction.SettingsServerAction) {
         when (action) {
-            is MainAction.SetThemeMode ->
-                settingsRepository.update { it.copy(themeMode = action.mode) }
-            is MainAction.SetHeadlineFont ->
-                settingsRepository.update { it.copy(headlineFont = action.font) }
-            is MainAction.SetUltraDenseRows ->
-                settingsRepository.update { it.copy(ultraDenseRows = action.enabled) }
-            is MainAction.SetReaderFontScale ->
-                settingsRepository.update { it.copy(readerFontScale = action.scale) }
-            is MainAction.SetSwipeToArchive ->
-                settingsRepository.update { it.copy(swipeToArchive = action.enabled) }
-            is MainAction.SetShowCollectionDrawsOnHome ->
-                settingsRepository.update { it.copy(showCollectionDrawsOnHome = action.enabled) }
+            is MainAction.DisplayPreferenceAction -> executeDisplayPreference(action)
             is MainAction.SetBottomNavSlot -> performSetBottomNavSlot(action.slotIndex, action.tab)
             MainAction.ResetBottomNavTabs -> performResetBottomNavTabs()
             is MainAction.UpdateServerConfig -> updateServerConfig(action)
@@ -73,6 +64,37 @@ internal class SettingsFeatureModel(
             is MainAction.PairWithServer -> performPairWithServer(action)
             MainAction.DiscoverServer -> performDiscoverServer()
         }
+    }
+
+    private suspend fun executeDisplayPreference(action: MainAction.DisplayPreferenceAction) {
+        settingsRepository.update { current ->
+            when (action) {
+                is MainAction.SetThemeMode -> current.copy(themeMode = action.mode)
+                is MainAction.SetHeadlineFont -> current.copy(headlineFont = action.font)
+                is MainAction.SetUltraDenseRows -> current.copy(ultraDenseRows = action.enabled)
+                is MainAction.SetReaderFontScale -> current.copy(readerFontScale = action.scale)
+                is MainAction.SetSwipeToArchive -> current.copy(swipeToArchive = action.enabled)
+                is MainAction.SetShowCollectionDrawsOnHome ->
+                    current.copy(showCollectionDrawsOnHome = action.enabled)
+                is MainAction.SetViewModeOverride -> applyViewModeOverride(current, action)
+            }
+        }
+    }
+
+    private fun applyViewModeOverride(
+        current: Settings,
+        action: MainAction.SetViewModeOverride,
+    ): Settings {
+        val nextOverrides =
+            if (action.mode == null) {
+                current.viewModeOverrides.withoutViewModeOverride(action.scopeKey)
+            } else {
+                current.viewModeOverrides.withViewModeOverride(
+                    scopeKey = action.scopeKey,
+                    mode = action.mode,
+                )
+            }
+        return current.copy(viewModeOverrides = nextOverrides)
     }
 
     internal suspend fun updateServerConfig(action: MainAction.UpdateServerConfig) {

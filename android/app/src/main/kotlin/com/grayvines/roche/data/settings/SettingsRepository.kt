@@ -3,6 +3,7 @@ package com.grayvines.roche.data.settings
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -18,6 +19,8 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.model.VolumeBoost
+import com.grayvines.roche.model.decodeViewModeOverrides
+import com.grayvines.roche.model.encodeViewModeOverrides
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -140,32 +143,45 @@ internal constructor(
                         transformed
                     })
                     .copy(hasUndecryptableToken = preserveUndecryptableToken)
-            prefs[KEY_SERVER_URL] = updated.serverUrl
-            if (!preserveUndecryptableToken) {
-                prefs[KEY_BEARER_TOKEN] = encodeBearerToken(updated.bearerToken)
-            }
-            prefs[KEY_PEER_ID] = updated.peerId
+            writeSettingsToPrefs(prefs, updated, preserveUndecryptableToken)
             peerIdPersistAttempted.set(true)
-            prefs[KEY_DEVICE_NAME] = updated.deviceName
-            prefs[KEY_SWIPE_TO_ARCHIVE] = updated.swipeToArchive
-            prefs[KEY_THEME_MODE] = updated.themeMode.name
-            prefs[KEY_HEADLINE_FONT] = updated.headlineFont.name
-            prefs[KEY_ULTRA_DENSE_ROWS] = updated.ultraDenseRows
-            prefs[KEY_READER_FONT_SCALE] = updated.readerFontScale
-            if (updated.bottomNavTabs == AppTab.defaultSideTabs) {
-                prefs.remove(KEY_BOTTOM_NAV_TABS)
-            } else {
-                prefs[KEY_BOTTOM_NAV_TABS] = updated.bottomNavTabs.joinToString(",") { it.name }
-            }
-            prefs[KEY_LAST_PEER_SYNC_CURSOR] = updated.lastPeerSyncCursor
-            prefs[KEY_DEFAULT_PLAYBACK_SPEED] = updated.defaultPlaybackSpeed
-            prefs[KEY_SKIP_SILENCE_ENABLED] = updated.skipSilenceEnabled
-            prefs[KEY_DEFAULT_VOLUME_BOOST] = updated.defaultVolumeBoost.wireValue
-            prefs[KEY_SMART_REWIND_ENABLED] = updated.smartRewindEnabled
-            prefs[KEY_SHOW_COLLECTION_DRAWS_ON_HOME] = updated.showCollectionDrawsOnHome
-            prefs[KEY_RANK_CLUSTER_SIZE] = updated.rankClusterSize
             persistedEditCount.incrementAndGet()
             latestSettings = updated
+        }
+    }
+
+    private fun writeSettingsToPrefs(
+        prefs: MutablePreferences,
+        updated: Settings,
+        preserveUndecryptableToken: Boolean,
+    ) {
+        prefs[KEY_SERVER_URL] = updated.serverUrl
+        if (!preserveUndecryptableToken) {
+            prefs[KEY_BEARER_TOKEN] = encodeBearerToken(updated.bearerToken)
+        }
+        prefs[KEY_PEER_ID] = updated.peerId
+        prefs[KEY_DEVICE_NAME] = updated.deviceName
+        prefs[KEY_SWIPE_TO_ARCHIVE] = updated.swipeToArchive
+        prefs[KEY_THEME_MODE] = updated.themeMode.name
+        prefs[KEY_HEADLINE_FONT] = updated.headlineFont.name
+        prefs[KEY_ULTRA_DENSE_ROWS] = updated.ultraDenseRows
+        prefs[KEY_READER_FONT_SCALE] = updated.readerFontScale
+        if (updated.bottomNavTabs == AppTab.defaultSideTabs) {
+            prefs.remove(KEY_BOTTOM_NAV_TABS)
+        } else {
+            prefs[KEY_BOTTOM_NAV_TABS] = updated.bottomNavTabs.joinToString(",") { it.name }
+        }
+        prefs[KEY_LAST_PEER_SYNC_CURSOR] = updated.lastPeerSyncCursor
+        prefs[KEY_DEFAULT_PLAYBACK_SPEED] = updated.defaultPlaybackSpeed
+        prefs[KEY_SKIP_SILENCE_ENABLED] = updated.skipSilenceEnabled
+        prefs[KEY_DEFAULT_VOLUME_BOOST] = updated.defaultVolumeBoost.wireValue
+        prefs[KEY_SMART_REWIND_ENABLED] = updated.smartRewindEnabled
+        prefs[KEY_SHOW_COLLECTION_DRAWS_ON_HOME] = updated.showCollectionDrawsOnHome
+        prefs[KEY_RANK_CLUSTER_SIZE] = updated.rankClusterSize
+        if (updated.viewModeOverrides.isEmpty()) {
+            prefs.remove(KEY_VIEW_MODE_OVERRIDES)
+        } else {
+            prefs[KEY_VIEW_MODE_OVERRIDES] = encodeViewModeOverrides(updated.viewModeOverrides)
         }
     }
 
@@ -260,6 +276,7 @@ internal constructor(
                 smartRewindEnabled = this[KEY_SMART_REWIND_ENABLED] ?: true,
                 showCollectionDrawsOnHome = this[KEY_SHOW_COLLECTION_DRAWS_ON_HOME] ?: true,
                 rankClusterSize = this[KEY_RANK_CLUSTER_SIZE] ?: Settings.DEFAULT_RANK_CLUSTER_SIZE,
+                viewModeOverrides = decodeViewModeOverrides(this[KEY_VIEW_MODE_OVERRIDES]),
                 hasUndecryptableToken = rawStoredToken.isNotEmpty() && decodedToken.isEmpty(),
             )
             .clamped()
@@ -285,6 +302,7 @@ internal constructor(
         internal val KEY_SHOW_COLLECTION_DRAWS_ON_HOME =
             booleanPreferencesKey("show_collection_draws_on_home")
         internal val KEY_RANK_CLUSTER_SIZE = intPreferencesKey("rank_cluster_size")
+        internal val KEY_VIEW_MODE_OVERRIDES = stringPreferencesKey("view_mode_overrides")
 
         fun create(context: Context): SettingsRepository {
             val appContext = context.applicationContext

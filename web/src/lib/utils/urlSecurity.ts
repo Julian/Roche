@@ -74,17 +74,38 @@ export function isSvgFaviconUrl(rawUrl: string | null | undefined): boolean {
   return lower.endsWith('.svg') || lower.endsWith('.svgz');
 }
 
-/** Returns true when a URL's path ends with a small favicon/vector icon extension (`.ico`, `.svg`, `.svgz`). */
+const FAVICON_FILENAME_RE =
+  /(?:^|\/)favicon(?:[._-][^/]*)?\.(?:png|jpe?g|webp|gif|bmp|avif|ico|svgz?)$/i;
+
+/**
+ * Returns true when a URL points to a small favicon/vector icon asset (`.ico`, `.svg`, `.svgz`,
+ * favicon proxy services such as DuckDuckGo/Google favicons, or `/favicon*.png` icon files).
+ */
 export function isIconAssetUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false;
   if (isSvgFaviconUrl(rawUrl)) return true;
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
+  let host = '';
   let pathPart: string;
   try {
-    pathPart = new URL(trimmed).pathname;
+    const parsed = new URL(trimmed);
+    host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    pathPart = parsed.pathname;
   } catch {
     pathPart = trimmed.split('#', 1)[0]?.split('?', 1)[0] ?? '';
   }
-  return pathPart.toLowerCase().endsWith('.ico');
+  const lowerPath = pathPart.toLowerCase();
+  if (lowerPath.endsWith('.ico')) return true;
+  if (host === 'icons.duckduckgo.com') return true;
+  if (
+    (host === 'google.com' || host === 'www.google.com') &&
+    lowerPath.startsWith('/s2/favicons')
+  ) {
+    return true;
+  }
+  if (host.endsWith('.gstatic.com') && lowerPath.startsWith('/faviconv2')) {
+    return true;
+  }
+  return FAVICON_FILENAME_RE.test(pathPart);
 }

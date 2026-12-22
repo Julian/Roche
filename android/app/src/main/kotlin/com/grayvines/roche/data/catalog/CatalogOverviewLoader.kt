@@ -378,6 +378,7 @@ private suspend fun buildSimpleKindSummary(
         role = role,
         entryCount = count,
         isPriorityScoped = isWant,
+        singleRuleKind = kind,
         previewThumbnails = previews,
     )
 }
@@ -494,6 +495,7 @@ private suspend fun buildCustomDynamicSummary(
         role = role,
         entryCount = ranked.size,
         isPriorityScoped = isWant,
+        singleRuleKind = parseSingleKindFromRuleJson(spec.ruleJson),
         previewThumbnails = previews,
     )
 }

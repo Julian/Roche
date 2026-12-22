@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -82,6 +84,7 @@ fun MediaCompanionScreen(
     state: ListsUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
+    gridState: LazyGridState = rememberLazyGridState(),
     overviewScrollState: ScrollState = rememberScrollState(),
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
@@ -95,8 +98,12 @@ fun MediaCompanionScreen(
             }
         }
     val activeCollection = resolveActiveCollectionState(activeList, state.activeCollection)
-    val effectiveDetailTotalCount = resolveDetailTotalCount(activeList, activeCollection)
-    val headerCount = resolveListsHeaderCount(state, activeList, activeCollection)
+    val activePresentation =
+        rememberCatalogListViewPresentation(
+            activeList = activeList,
+            activeCollection = activeCollection,
+            overrides = state.settings.viewModeOverrides,
+        )
 
     BackHandler(enabled = activeList != null) { onAction(MainAction.SelectCatalogCollection(null)) }
     RocheRefreshableTabScaffold(
@@ -105,17 +112,11 @@ fun MediaCompanionScreen(
         pullToRefreshTestTag = "lists_pull_to_refresh",
         modifier = Modifier.testTag("lists_companion_screen"),
         header = {
-            ListsTopHeaderBar(
+            MediaCompanionHeader(
+                state = state,
                 activeList = activeList,
-                countBadge = headerCount,
-                canRankActiveList = effectiveDetailTotalCount >= 2,
-                showBackToHome =
-                    activeList == null && state.settings.isUnpinnedDestination(AppTab.LISTS),
-                onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
-                onBackToOverview = { onAction(MainAction.SelectCatalogCollection(null)) },
-                onOpenCreateList = { overlays.showCreateListDialog = true },
-                onRenameList = { overlays.renameListId = it.collectionId },
-                onDeleteList = { overlays.deleteListId = it.collectionId },
+                activeCollection = activeCollection,
+                overlays = overlays,
                 onAction = onAction,
             )
         },
@@ -125,7 +126,9 @@ fun MediaCompanionScreen(
             lists = lists,
             activeList = activeList,
             activeCollection = activeCollection,
+            activePresentation = activePresentation,
             listState = listState,
+            gridState = gridState,
             overviewScrollState = overviewScrollState,
             onAction = onAction,
             onLongPressList = { overlays.contextListId = it.collectionId },
@@ -134,6 +137,28 @@ fun MediaCompanionScreen(
         )
     }
     ListsManagementOverlays(lists = lists, overlays = overlays, onAction = onAction)
+}
+
+@Composable
+private fun MediaCompanionHeader(
+    state: ListsUiState,
+    activeList: CatalogListSummary?,
+    activeCollection: CatalogCollectionUiState,
+    overlays: ListsOverlayState,
+    onAction: (MainAction) -> Unit,
+) {
+    ListsTopHeaderBar(
+        activeList = activeList,
+        countBadge = resolveListsHeaderCount(state, activeList, activeCollection),
+        canRankActiveList = resolveDetailTotalCount(activeList, activeCollection) >= 2,
+        showBackToHome = activeList == null && state.settings.isUnpinnedDestination(AppTab.LISTS),
+        onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
+        onBackToOverview = { onAction(MainAction.SelectCatalogCollection(null)) },
+        onOpenCreateList = { overlays.showCreateListDialog = true },
+        onRenameList = { overlays.renameListId = it.collectionId },
+        onDeleteList = { overlays.deleteListId = it.collectionId },
+        onAction = onAction,
+    )
 }
 
 private fun resolveListsHeaderCount(
@@ -183,7 +208,9 @@ private fun MediaCompanionBody(
     lists: List<CatalogListSummary>,
     activeList: CatalogListSummary?,
     activeCollection: CatalogCollectionUiState,
+    activePresentation: CatalogListViewPresentation?,
     listState: LazyListState,
+    gridState: LazyGridState,
     overviewScrollState: ScrollState,
     onAction: (MainAction) -> Unit,
     onLongPressList: (CatalogListSummary) -> Unit,
@@ -192,7 +219,7 @@ private fun MediaCompanionBody(
 ) {
     if (activeList == null && state.isInitialLoading && lists.isEmpty()) {
         RocheTabLoadingState(label = "Loading lists…", testTag = "lists_loading_state")
-    } else if (activeList == null) {
+    } else if (activeList == null || activePresentation == null) {
         ListsOverviewPane(
             lists = lists,
             overviewScrollState = overviewScrollState,
@@ -205,7 +232,9 @@ private fun MediaCompanionBody(
             state = state,
             activeList = activeList,
             collectionState = activeCollection,
+            presentation = activePresentation,
             listState = listState,
+            gridState = gridState,
             onAction = onAction,
             onOpenCollectionDraw = onOpenCollectionDraw,
             onOpenExternalUrl = onOpenExternalUrl,

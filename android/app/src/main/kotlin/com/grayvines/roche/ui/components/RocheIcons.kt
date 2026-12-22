@@ -218,6 +218,36 @@ fun SortArrowsIcon(
     RocheVectorIcon(R.drawable.ic_sort_arrows, tint = tint, modifier = modifier, size = size)
 }
 
+/** Editorial horizontal rows icon representing `List` view mode. */
+@Composable
+internal fun ListViewIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 16.dp,
+) {
+    RocheVectorIcon(R.drawable.ic_view_list, tint = tint, modifier = modifier, size = size)
+}
+
+/** 2×2 bookplate tiles icon representing `Grid` view mode. */
+@Composable
+internal fun GridViewIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 16.dp,
+) {
+    RocheVectorIcon(R.drawable.ic_view_grid, tint = tint, modifier = modifier, size = size)
+}
+
+/** 3×3 dense mosaic tiles icon representing borderless `Gallery` view mode. */
+@Composable
+internal fun GalleryViewIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 16.dp,
+) {
+    RocheVectorIcon(R.drawable.ic_view_gallery, tint = tint, modifier = modifier, size = size)
+}
+
 /** Crescent moon icon for the podcast player sleep timer. */
 @Composable
 fun MoonSleepIcon(

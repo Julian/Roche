@@ -97,6 +97,11 @@ internal fun matchesDynamicCollectionRule(
     return kindMatches && consumedMatches && statusMatches && yearMatches && creatorMatches
 }
 
+internal fun parseSingleKindFromRuleJson(rawJson: String?): EntryKind? {
+    val rule = parseDynamicCollectionRule(rawJson) ?: return null
+    return extractRuleTargetKinds(rule)?.singleOrNull()
+}
+
 internal fun extractRuleTargetKinds(rule: DynamicCollectionRuleDto): Set<EntryKind>? {
     val result = LinkedHashSet<EntryKind>()
     if (!rule.kind.isNullOrBlank()) {

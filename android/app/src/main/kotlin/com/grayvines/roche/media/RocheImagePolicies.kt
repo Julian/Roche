@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal const val MAX_BITMAP_DIMENSION_PX = 2_048
 internal const val TARGET_FAVICON_PX = 128
 internal const val TARGET_THUMBNAIL_PX = 256
+internal const val TARGET_GRID_COVER_PX = 512
 internal const val TARGET_INLINE_IMAGE_PX = 1_440
 internal const val MAX_CONCURRENT_IMAGE_LOADS = 4
 internal const val FAILED_RETRY_COOLDOWN_MS = 60_000L

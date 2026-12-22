@@ -1,10 +1,13 @@
 <script module lang="ts">
+  import type { ViewMode } from '../lib/utils/viewMode';
+
   export interface HomeHrefOverrides {
     status?: string | null;
     kind?: string | null;
     feed?: string | null;
     tag?: string | null;
     q?: string | null;
+    view?: ViewMode | null;
   }
 
   export const STATUS_TABS = [

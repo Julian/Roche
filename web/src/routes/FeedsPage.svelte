@@ -44,12 +44,29 @@
     buildPodcastUpdatePayload,
     createDefaultPodcastSettingsDraft,
     getPodcastFeedBadges,
-    podcastSettingsDraftFromFeed,
     type PodcastSettingsDraft,
   } from '../lib/utils/podcastSettings';
+  import {
+    clearSavedViewMode,
+    defaultFeedsViewMode,
+    feedsViewScopeKey,
+    parseViewMode,
+    readSavedViewMode,
+    resolveEmittedViewParam,
+    resolveViewMode,
+    writeSavedViewMode,
+    type ViewMode,
+  } from '../lib/utils/viewMode';
   import AntennaPodImportCard from '../components/AntennaPodImportCard.svelte';
+  import FeedEditForm, {
+    createFeedEditDraft,
+    type FeedEditDraft,
+  } from '../components/FeedEditForm.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
+  import FeedsVisualGrid from '../components/FeedsVisualGrid.svelte';
+  import ModalDialog from '../components/ModalDialog.svelte';
   import PodcastFeedSettingsFields from '../components/PodcastFeedSettingsFields.svelte';
+  import ViewModeSwitch from '../components/ViewModeSwitch.svelte';
 
   const feedsFetch = createRouteFetch({
     initialLoading: true,
@@ -62,11 +79,23 @@
   let loading = $derived(feedsFetch.loading);
   let errorMsg = $derived(feedsFetch.error);
 
-  // Filters and sort synced with URL
-  let statusFilter = $state<'all' | 'active' | 'errors' | 'paused'>('all');
-  let kindFilter = $state<'all' | FeedType>('all');
-  let sortOrder = $state<FeedSortKey>(DEFAULT_FEED_SORT);
-  let searchQuery = $state('');
+  function readStatusQuery(q: URLSearchParams): 'all' | 'active' | 'errors' | 'paused' {
+    const st = q.get('status');
+    return st === 'active' || st === 'errors' || st === 'paused' ? st : 'all';
+  }
+
+  function readKindQuery(q: URLSearchParams): 'all' | FeedType {
+    const kd = q.get('kind');
+    return kd === 'rss' || kd === 'podcast' || kd === 'youtube' || kd === 'arxiv' ? kd : 'all';
+  }
+
+  // Filters and sort initialized synchronously from URL (avoids initial List flash on ?kind=podcast|youtube)
+  let statusFilter = $state<'all' | 'active' | 'errors' | 'paused'>(
+    readStatusQuery(router.route.query),
+  );
+  let kindFilter = $state<'all' | FeedType>(readKindQuery(router.route.query));
+  let sortOrder = $state<FeedSortKey>(parseFeedSortKey(router.route.query.get('sort')));
+  let searchQuery = $state(router.route.query.get('q') ?? '');
 
   // Subscribe form
   let subUrl = $state('');
@@ -83,25 +112,38 @@
   let opmlText = $state('');
   let opmlBusy = $state(false);
 
-  // Per-feed inline edit drafts
-  let editDrafts = $state<
-    Record<
-      string,
-      {
-        url: string;
-        title: string;
-        poll_interval: string | number | null;
-        feed_type: FeedType;
-        include_shorts: boolean;
-        fetch_full_content: boolean;
-        show_in_inbox: boolean;
-        podcast: PodcastSettingsDraft;
-      }
-    >
-  >({});
+  // Per-feed inline/modal edit drafts
+  let editDrafts = $state<Record<string, FeedEditDraft>>({});
   let openEditIds = $state<Set<string>>(new Set());
+  let editingFeedId = $state<string | null>(null);
+  let editModalTriggerEl = $state<HTMLElement | null>(null);
+  let feedsHeadingEl = $state<HTMLHeadingElement | null>(null);
   let busyIds = $state<Set<string>>(new Set());
   const ytBackfill = new YouTubeBackfillController();
+
+  // Per-kind view mode state
+  let savedViewOverrides = $state<Record<string, ViewMode | null>>({});
+  let urlViewParam = $derived(parseViewMode(router.route.query.get('view')));
+  let defaultViewMode = $derived(defaultFeedsViewMode(kindFilter));
+  let viewScopeKey = $derived(feedsViewScopeKey(kindFilter));
+  let savedViewMode = $derived.by(() => {
+    if (viewScopeKey in savedViewOverrides) {
+      return savedViewOverrides[viewScopeKey] ?? null;
+    }
+    return readSavedViewMode(viewScopeKey);
+  });
+  let activeViewMode = $derived(
+    resolveViewMode({
+      urlParam: urlViewParam,
+      savedMode: savedViewMode,
+      defaultMode: defaultViewMode,
+    }),
+  );
+
+  let editingFeed = $derived(
+    editingFeedId ? (feeds.find((f) => f.id === editingFeedId) ?? null) : null,
+  );
+  let editingDraft = $derived(editingFeed ? (editDrafts[editingFeed.id] ?? null) : null);
 
   let activeCount = $derived(feeds.filter((f) => f.is_active).length);
   let pausedCount = $derived(feeds.filter((f) => !f.is_active).length);
@@ -114,7 +156,7 @@
     statusFilter = 'all';
     kindFilter = 'all';
     searchQuery = '';
-    syncUrl();
+    syncUrl({ resetViewForKind: true });
   }
 
   function displayFeedLabel(f: Feed): string {
@@ -135,13 +177,69 @@
     });
   });
 
-  function syncUrl(): void {
+  function syncUrl(opts?: { resetViewForKind?: boolean; explicitView?: ViewMode | null }): void {
     const sp = new URLSearchParams();
     if (statusFilter !== 'all') sp.set('status', statusFilter);
     if (kindFilter !== 'all') sp.set('kind', kindFilter);
     if (sortOrder !== DEFAULT_FEED_SORT) sp.set('sort', sortOrder);
     if (searchQuery.trim()) sp.set('q', searchQuery.trim());
+
+    const targetDefault = defaultFeedsViewMode(kindFilter);
+    const scope = feedsViewScopeKey(kindFilter);
+    const targetSaved =
+      scope in savedViewOverrides ? (savedViewOverrides[scope] ?? null) : readSavedViewMode(scope);
+    let targetView: ViewMode;
+    if (opts?.explicitView) {
+      targetView = opts.explicitView;
+    } else if (opts?.resetViewForKind) {
+      targetView = targetSaved ?? targetDefault;
+    } else {
+      targetView = activeViewMode;
+    }
+    const emittedView = resolveEmittedViewParam({
+      mode: targetView,
+      defaultMode: targetDefault,
+      savedMode: opts?.explicitView && opts.explicitView === targetDefault ? null : targetSaved,
+    });
+    if (emittedView) {
+      sp.set('view', emittedView);
+    }
     router.replaceSearch(sp);
+  }
+
+  function handleViewModeChange(nextMode: ViewMode): void {
+    if (nextMode === defaultViewMode) {
+      clearSavedViewMode(viewScopeKey);
+      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: null };
+    } else {
+      writeSavedViewMode(viewScopeKey, nextMode);
+      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: nextMode };
+    }
+    syncUrl({ explicitView: nextMode });
+  }
+
+  function openFeedEditModal(feed: Feed, triggerEl: HTMLElement | null): void {
+    editModalTriggerEl = triggerEl;
+    if (!openEditIds.has(feed.id) || !editDrafts[feed.id]) {
+      editDrafts = { ...editDrafts, [feed.id]: createFeedEditDraft(feed) };
+    }
+    editingFeedId = feed.id;
+  }
+
+  function closeFeedEditModal(): void {
+    const closedId = editingFeedId;
+    editingFeedId = null;
+    if (closedId && !openEditIds.has(closedId)) {
+      const current = feeds.find((f) => f.id === closedId);
+      if (current) {
+        editDrafts = { ...editDrafts, [closedId]: createFeedEditDraft(current) };
+      }
+    }
+    setTimeout(() => {
+      if (!editingFeedId) {
+        editModalTriggerEl = null;
+      }
+    }, 0);
   }
 
   function handleEditDetailsToggle(feedId: string, isOpen: boolean): void {
@@ -169,22 +267,13 @@
           const existing = editDrafts[f.id];
           if (
             opts?.preserveOpenDrafts &&
-            openEditIds.has(f.id) &&
+            (openEditIds.has(f.id) || editingFeedId === f.id) &&
             f.id !== opts.forceRefreshDraftId &&
             existing
           ) {
             drafts[f.id] = existing;
           } else {
-            drafts[f.id] = {
-              url: f.url,
-              title: f.title ?? '',
-              poll_interval: String(f.poll_interval),
-              feed_type: f.feed_type,
-              include_shorts: Boolean(f.include_shorts),
-              fetch_full_content: Boolean(f.fetch_full_content),
-              show_in_inbox: Boolean(f.show_in_inbox),
-              podcast: podcastSettingsDraftFromFeed(f),
-            };
+            drafts[f.id] = createFeedEditDraft(f);
           }
         }
         editDrafts = drafts;
@@ -194,12 +283,8 @@
 
   $effect(() => {
     const q = router.route.query;
-    const st = q.get('status');
-    statusFilter =
-      st === 'active' || st === 'errors' || st === 'paused' ? st : 'all';
-    const kd = q.get('kind');
-    kindFilter =
-      kd === 'rss' || kd === 'podcast' || kd === 'youtube' || kd === 'arxiv' ? kd : 'all';
+    statusFilter = readStatusQuery(q);
+    kindFilter = readKindQuery(q);
     sortOrder = parseFeedSortKey(q.get('sort'));
     const nextQ = q.get('q') ?? '';
     if (untrack(() => searchQuery).trim() !== nextQ) {
@@ -261,7 +346,7 @@
       subTypeTouched = false;
       toast.show(`Subscribed to '${feedLabel(created)}' (refreshing in background)`);
       refresh.startPolling();
-      await loadFeeds();
+      await loadFeeds({ preserveOpenDrafts: true });
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to subscribe to feed.', {
         isError: true,
@@ -271,7 +356,11 @@
     }
   }
 
-  async function handleSaveFeed(e: SubmitEvent, feed: Feed): Promise<void> {
+  async function handleSaveFeed(
+    e: SubmitEvent,
+    feed: Feed,
+    opts?: { closeModalOnSuccess?: boolean },
+  ): Promise<void> {
     e.preventDefault();
     if (busyIds.has(feed.id)) return;
     const draft = editDrafts[feed.id];
@@ -326,6 +415,12 @@
       }
       if (shouldRefresh) refresh.startPolling();
       await loadFeeds({ preserveOpenDrafts: true, forceRefreshDraftId: feed.id });
+      if (opts?.closeModalOnSuccess && editingFeedId === feed.id) {
+        editingFeedId = null;
+        setTimeout(() => {
+          if (!editingFeedId) editModalTriggerEl = null;
+        }, 0);
+      }
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update feed.', {
         isError: true,
@@ -347,7 +442,7 @@
           refresh.adjustUnread(unreadDelta);
         }
         if (addedToFeed > 0) {
-          await loadFeeds();
+          await loadFeeds({ preserveOpenDrafts: true });
         }
       },
     });
@@ -383,7 +478,7 @@
           ? `Paused '${displayFeedLabel(feed)}'`
           : `Resumed '${displayFeedLabel(feed)}'`,
       );
-      await loadFeeds();
+      await loadFeeds({ preserveOpenDrafts: true });
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update feed.', {
         isError: true,
@@ -409,6 +504,21 @@
     try {
       await endpoints.feeds.delete(feed.id);
       feeds = feeds.filter((f) => f.id !== feed.id);
+      if (editingFeedId === feed.id) {
+        editingFeedId = null;
+        setTimeout(() => {
+          if (!editingFeedId) editModalTriggerEl = null;
+        }, 0);
+      }
+      if (openEditIds.has(feed.id)) {
+        const nextOpen = new Set(openEditIds);
+        nextOpen.delete(feed.id);
+        openEditIds = nextOpen;
+      }
+      if (feed.id in editDrafts) {
+        const { [feed.id]: _removed, ...restDrafts } = editDrafts;
+        editDrafts = restDrafts;
+      }
       ytBackfill.clearFeed(feed.id);
       toast.show(`Deleted '${label}'`);
     } catch (err) {
@@ -442,7 +552,7 @@
       opmlText = '';
       toast.show(`Imported ${res.imported_count} feed${res.imported_count === 1 ? '' : 's'}`);
       if (res.imported_count > 0) refresh.startPolling();
-      await loadFeeds();
+      await loadFeeds({ preserveOpenDrafts: true });
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'OPML import failed.', { isError: true });
     } finally {
@@ -480,9 +590,14 @@
   <section class="feeds-main" aria-label="Subscribed feeds">
     <div class="list-detail-head">
       <div class="list-detail-title-group">
-        <h2>Feeds</h2>
+        <h2 bind:this={feedsHeadingEl} tabindex="-1">Feeds</h2>
         <span class="list-count-badge">{filteredFeeds.length}</span>
       </div>
+      <ViewModeSwitch
+        mode={activeViewMode}
+        onChange={handleViewModeChange}
+        ariaLabel="Feeds view mode"
+      />
     </div>
 
     <div class="feeds-toolbar">
@@ -513,7 +628,7 @@
         <select
           id="roche-feeds-sort"
           bind:value={sortOrder}
-          onchange={syncUrl}
+          onchange={() => syncUrl()}
         >
           {#each FEED_SORT_OPTIONS as opt (opt.key)}
             <option value={opt.key}>{opt.label}</option>
@@ -524,7 +639,7 @@
         <select
           id="roche-feeds-kind"
           bind:value={kindFilter}
-          onchange={syncUrl}
+          onchange={() => syncUrl({ resetViewForKind: true })}
         >
           <option value="all">All types</option>
           <option value="rss">RSS</option>
@@ -540,7 +655,7 @@
             type="search"
             placeholder="Filter feeds…"
             bind:value={searchQuery}
-            oninput={syncUrl}
+            oninput={() => syncUrl()}
             use:registerPageSearch
           />
           {#if !searchQuery}
@@ -569,7 +684,7 @@
           </button>
         {/if}
       </div>
-    {:else}
+    {:else if activeViewMode === 'list'}
       <ul class="feeds-list">
         {#each filteredFeeds as feed (feed.id)}
           {@const draft = editDrafts[feed.id]}
@@ -669,137 +784,36 @@
                 }
               >
                 <summary>Details &amp; Edit</summary>
-                <form class="rail-form mt-sm" onsubmit={(e) => void handleSaveFeed(e, feed)}>
-                  <div class="field">
-                    <label for={`feed-url-${feed.id}`}>Feed URL</label>
-                    <div class="flex-row">
-                      <input
-                        id={`feed-url-${feed.id}`}
-                        class="flex-1"
-                        type="text"
-                        inputmode="url"
-                        required
-                        bind:value={draft.url}
-                      />
-                      <button
-                        type="button"
-                        class="btn btn-small btn-ghost"
-                        onclick={() => void copyText(draft.url)}
-                      >
-                        Copy URL
-                      </button>
-                    </div>
-                  </div>
-                  <div class="form-grid">
-                    <div class="field">
-                      <label for={`feed-title-${feed.id}`}>Title</label>
-                      <input id={`feed-title-${feed.id}`} type="text" required bind:value={draft.title} />
-                    </div>
-                    <div class="field">
-                      <label for={`feed-poll-${feed.id}`}>Poll Interval (min)</label>
-                      <input
-                        id={`feed-poll-${feed.id}`}
-                        type="number"
-                        min="5"
-                        max="10080"
-                        bind:value={draft.poll_interval}
-                      />
-                    </div>
-                    {#if feed.feed_type === 'rss' || feed.feed_type === 'podcast'}
-                      <div class="field">
-                        <label for={`feed-type-${feed.id}`}>Feed Type</label>
-                        <select
-                          id={`feed-type-${feed.id}`}
-                          bind:value={draft.feed_type}
-                          onchange={() => {
-                            if (draft.feed_type !== 'rss') {
-                              draft.fetch_full_content = false;
-                            }
-                          }}
-                        >
-                          <option value="rss">RSS / Atom</option>
-                          <option value="podcast">Podcast</option>
-                        </select>
-                      </div>
-                    {/if}
-                  </div>
-                  {#if feed.feed_type === 'youtube' || draft.feed_type === 'youtube'}
-                    <div class="field field-check mb-sm">
-                      <input
-                        id={`feed-shorts-${feed.id}`}
-                        type="checkbox"
-                        bind:checked={draft.include_shorts}
-                      />
-                      <label for={`feed-shorts-${feed.id}`}>Include YouTube Shorts</label>
-                    </div>
-                  {:else if draft.feed_type === 'rss'}
-                    <div class="field field-check mb-sm">
-                      <input
-                        id={`feed-full-content-${feed.id}`}
-                        type="checkbox"
-                        bind:checked={draft.fetch_full_content}
-                      />
-                      <label for={`feed-full-content-${feed.id}`}>
-                        Fetch full articles from original web pages
-                      </label>
-                    </div>
-                  {:else if draft.feed_type === 'podcast'}
-                    <PodcastFeedSettingsFields
-                      idPrefix={`feed-${feed.id}`}
-                      bind:draft={draft.podcast}
-                    />
-                  {/if}
-                  <div class="field-check-block mb-sm">
-                    <div class="field field-check">
-                      <input
-                        id={`feed-show-in-inbox-${feed.id}`}
-                        type="checkbox"
-                        aria-describedby={`feed-show-in-inbox-hint-${feed.id}`}
-                        bind:checked={draft.show_in_inbox}
-                      />
-                      <label for={`feed-show-in-inbox-${feed.id}`}>Show in Inbox</label>
-                    </div>
-                    <p id={`feed-show-in-inbox-hint-${feed.id}`} class="field-hint">
-                      Show new items in the main Inbox stream. You can still read them directly from this feed.
-                    </p>
-                  </div>
-                  <div class="flex-row flex-center">
-                    <button
-                      type="submit"
-                      class="btn btn-small btn-primary"
-                      disabled={busy || backfilling}
-                      aria-busy={busy}
-                    >
-                      Save Changes
-                    </button>
-                    {#if feed.feed_type === 'youtube'}
-                      {#if backfillCursor?.loadedOnce && !backfillCursor.hasMore}
-                        <span class="feed-backfill-note" role="status">All available videos loaded</span>
-                      {:else}
-                        <button
-                          type="button"
-                          class="btn btn-small btn-ghost"
-                          disabled={busy || backfilling}
-                          aria-busy={backfilling}
-                          onclick={() => void handleBackfillFeed(feed)}
-                        >
-                          {#if backfilling}
-                            Loading older videos…
-                          {:else if backfillCursor?.failed}
-                            Retry loading older videos
-                          {:else}
-                            Load older videos
-                          {/if}
-                        </button>
-                      {/if}
-                    {/if}
-                  </div>
-                </form>
+                <FeedEditForm
+                  {feed}
+                  bind:draft={
+                    () => draft,
+                    (next) => {
+                      editDrafts[feed.id] = next;
+                    }
+                  }
+                  {title}
+                  idPrefix={`feed-${feed.id}`}
+                  {busy}
+                  {backfilling}
+                  {backfillCursor}
+                  onSubmit={(e) => void handleSaveFeed(e, feed)}
+                  onCopyUrl={(url) => void copyText(url)}
+                  onBackfill={() => void handleBackfillFeed(feed)}
+                />
               </details>
             {/if}
           </li>
         {/each}
       </ul>
+    {:else}
+      <FeedsVisualGrid
+        feeds={filteredFeeds}
+        mode={activeViewMode}
+        {feedFavicons}
+        displayLabel={displayFeedLabel}
+        onOpenEdit={openFeedEditModal}
+      />
     {/if}
   </section>
 
@@ -968,6 +982,45 @@
   </aside>
 </div>
 
+<ModalDialog
+  open={Boolean(editingFeed && editingDraft)}
+  id="roche-feed-edit-dialog"
+  titleId="roche-feed-edit-title"
+  title={editingFeed ? displayFeedLabel(editingFeed) : 'Edit Feed'}
+  closeLabel="Close feed settings"
+  returnFocusEl={editModalTriggerEl}
+  fallbackFocusEl={feedsHeadingEl}
+  onClose={closeFeedEditModal}
+>
+  {#if editingFeed && editingDraft}
+    {@const modalFeed = editingFeed}
+    {@const modalDraft = editingDraft}
+    {@const modalTitle = displayFeedLabel(modalFeed)}
+    <FeedEditForm
+      feed={modalFeed}
+      bind:draft={
+        () => modalDraft,
+        (next) => {
+          editDrafts[modalFeed.id] = next;
+        }
+      }
+      title={modalTitle}
+      idPrefix={`modal-feed-${modalFeed.id}`}
+      busy={busyIds.has(modalFeed.id)}
+      backfilling={ytBackfill.isBusy(modalFeed.id)}
+      backfillCursor={ytBackfill.cursorFor(modalFeed.id)}
+      showQuickActions={true}
+      statsLabel={formatFeedStatsLabel(modalFeed)}
+      onSubmit={(e) => void handleSaveFeed(e, modalFeed, { closeModalOnSuccess: true })}
+      onCopyUrl={(url) => void copyText(url)}
+      onRefresh={() => void handleRefreshFeed(modalFeed)}
+      onToggleActive={() => void handleToggleActive(modalFeed)}
+      onDelete={() => void handleDeleteFeed(modalFeed)}
+      onBackfill={() => void handleBackfillFeed(modalFeed)}
+    />
+  {/if}
+</ModalDialog>
+
 <style>
   .feeds-toolbar {
     display: flex;
@@ -1134,11 +1187,6 @@
     letter-spacing: 0.08em;
     color: var(--ink-faint);
     margin-top: 0.2rem;
-  }
-
-  .feed-backfill-note {
-    font-size: 0.8rem;
-    color: var(--ink-faint);
   }
 
   .field-check-block {

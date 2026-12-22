@@ -46,6 +46,7 @@ import coil3.size.Scale
 import com.grayvines.roche.media.RocheImageEngine
 import com.grayvines.roche.media.RocheImageModel
 import com.grayvines.roche.media.TARGET_FAVICON_PX
+import com.grayvines.roche.media.TARGET_GRID_COVER_PX
 import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
 import com.grayvines.roche.media.TARGET_THUMBNAIL_PX
 import com.grayvines.roche.media.buildEntryImageModels
@@ -384,6 +385,31 @@ internal fun rememberEntryThumbnailPainter(
     return rememberFallbackImagePainter(
         models = models,
         targetSizePx = TARGET_THUMBNAIL_PX,
+        contentScale = contentScale,
+        filterQuality = filterQuality,
+    )
+}
+
+@Composable
+internal fun rememberGridCoverPainter(
+    serverMediaId: String? = null,
+    thumbnailUrl: String? = null,
+    fallbackThumbnailUrl: String? = null,
+    offlineItemId: String? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+    filterQuality: FilterQuality = FilterQuality.Medium,
+): AsyncImagePainter? {
+    val models =
+        remember(serverMediaId, thumbnailUrl, fallbackThumbnailUrl, offlineItemId) {
+            buildEntryImageModels(
+                serverMediaId = serverMediaId,
+                fallbackPublicUrls = listOf(thumbnailUrl, fallbackThumbnailUrl),
+                offlineItemId = offlineItemId,
+            )
+        }
+    return rememberFallbackImagePainter(
+        models = models,
+        targetSizePx = TARGET_GRID_COVER_PX,
         contentScale = contentScale,
         filterQuality = filterQuality,
     )

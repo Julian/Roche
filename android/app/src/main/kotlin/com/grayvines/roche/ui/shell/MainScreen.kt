@@ -347,10 +347,12 @@ private fun ScopedInboxEntry(
     callbacks: MainScreenCallbacksEnv,
 ) {
     val inboxState by stateEnv.slicesProvider().inboxState.collectAsStateWithLifecycle()
+    val scrollKey = scopedInboxScrollKey(key)
     InboxTabContent(
         state = inboxState,
         onAction = callbacks.onAction,
-        listState = scrollStates.lazyListState(scopedInboxScrollKey(key)),
+        listState = scrollStates.lazyListState(scrollKey),
+        gridState = scrollStates.lazyGridState(scrollKey),
         activeAudioEntryId = stateEnv.activeAudioEntryIdProvider(),
         entries = inboxState.entriesForScope(key.feedId, key.tag),
         selectedFeedId = key.feedId,
@@ -678,6 +680,7 @@ private fun InboxTabSlot(
         state = state,
         onAction = onAction,
         listState = scrollStates.lazyListState(key),
+        gridState = scrollStates.lazyGridState(key),
         activeAudioEntryId = activeAudioEntryId,
         entries = state.unscopedInboxEntries,
         selectedFeedId = null,
@@ -735,6 +738,7 @@ private fun FeedsTabSlot(
         state = state,
         onAction = onAction,
         scrollState = scrollStates.scrollState("feeds"),
+        gridStateProvider = { filter -> scrollStates.lazyGridState(feedsGridScrollKey(filter)) },
     )
 }
 
@@ -777,10 +781,12 @@ private fun ListsTabSlot(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val state by stateFlow.collectAsStateWithLifecycle()
+    val detailScrollKey = listsDetailScrollKey(state)
     MediaCompanionScreen(
         state = state,
         onAction = onAction,
-        listState = scrollStates.lazyListState(listsDetailScrollKey(state)),
+        listState = scrollStates.lazyListState(detailScrollKey),
+        gridState = scrollStates.lazyGridState(detailScrollKey),
         overviewScrollState = scrollStates.scrollState("lists:overview"),
         onOpenCollectionDraw = onOpenCollectionDraw,
         onOpenExternalUrl = onOpenExternalUrl,

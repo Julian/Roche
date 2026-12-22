@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -29,6 +31,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -52,9 +55,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.TagItem
+import com.grayvines.roche.model.feedsViewModeScopeKey
+import com.grayvines.roche.model.resolveFeedsDefaultViewMode
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -62,6 +68,7 @@ import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PredictiveBackDrawerContainer
 import com.grayvines.roche.ui.components.RefreshIcon
 import com.grayvines.roche.ui.components.RocheDropdownMenu
+import com.grayvines.roche.ui.components.RocheFilterStripRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
@@ -73,6 +80,7 @@ import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.SortArrowsIcon
+import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.inbox.MAX_FILTER_DRAWER_HEIGHT
 import com.grayvines.roche.ui.shell.FeedsUiState
@@ -137,11 +145,39 @@ private fun rememberFeedsListDerived(
         )
     }
 
+private data class FeedsViewModePresentation(
+    val scopeKey: String,
+    val defaultMode: DisplayViewMode,
+    val currentMode: DisplayViewMode,
+    val hasOverride: Boolean,
+)
+
+@Composable
+private fun rememberFeedsViewModePresentation(
+    effectiveTypeFilter: FeedTypeFilter,
+    overrides: Map<String, DisplayViewMode>,
+): FeedsViewModePresentation =
+    remember(effectiveTypeFilter, overrides) {
+        val feedType = effectiveTypeFilter.toFeedTypeOrNull()
+        val scopeKey = feedsViewModeScopeKey(feedType)
+        val defaultMode = resolveFeedsDefaultViewMode(feedType)
+        val savedOverride = overrides[scopeKey]
+        FeedsViewModePresentation(
+            scopeKey = scopeKey,
+            defaultMode = defaultMode,
+            currentMode = savedOverride ?: defaultMode,
+            hasOverride = savedOverride != null,
+        )
+    }
+
 @Composable
 fun FeedsAndTagsTabContent(
     state: FeedsUiState,
     onAction: (MainAction) -> Unit,
     scrollState: ScrollState = rememberScrollState(),
+    gridStateProvider: @Composable (FeedTypeFilter) -> LazyGridState = { filter ->
+        key(filter) { rememberLazyGridState() }
+    },
 ) {
     var showFilterDrawer by rememberSaveable { mutableStateOf(false) }
     var sortOrder by rememberSaveable { mutableStateOf(FeedSortOrder.MOST_CONSUMED) }
@@ -159,18 +195,29 @@ fun FeedsAndTagsTabContent(
             sortOrder = sortOrder,
             showArchived = showArchived,
         )
+    val viewModePresentation =
+        rememberFeedsViewModePresentation(
+            effectiveTypeFilter = derived.effectiveTypeFilter,
+            overrides = state.settings.viewModeOverrides,
+        )
+    val activeGridState = gridStateProvider(derived.effectiveTypeFilter)
     val hasActiveDrawer =
         showFilterDrawer || showArchived || searchQuery.isNotBlank() || state.selectedTag != null
 
     FeedsTabScaffold(
         state = state,
         derived = derived,
+        viewModePresentation = viewModePresentation,
         sortOrder = sortOrder,
         showFilterDrawer = showFilterDrawer,
         hasActiveDrawer = hasActiveDrawer,
         showArchived = showArchived,
         searchQuery = searchQuery,
         scrollState = scrollState,
+        gridState = activeGridState,
+        onSelectViewMode = { nextMode ->
+            onAction(MainAction.SetViewModeOverride(viewModePresentation.scopeKey, nextMode))
+        },
         onSelectStatusFilter = { statusFilter = it },
         onSelectTypeFilter = { typeFilter = it },
         onSelectSortOrder = { sortOrder = it },
@@ -192,12 +239,15 @@ fun FeedsAndTagsTabContent(
 private fun FeedsTabScaffold(
     state: FeedsUiState,
     derived: FeedsListDerived,
+    viewModePresentation: FeedsViewModePresentation,
     sortOrder: FeedSortOrder,
     showFilterDrawer: Boolean,
     hasActiveDrawer: Boolean,
     showArchived: Boolean,
     searchQuery: String,
     scrollState: ScrollState,
+    gridState: LazyGridState,
+    onSelectViewMode: (DisplayViewMode?) -> Unit,
     onSelectStatusFilter: (FeedStatusFilter) -> Unit,
     onSelectTypeFilter: (FeedTypeFilter) -> Unit,
     onSelectSortOrder: (FeedSortOrder) -> Unit,
@@ -214,23 +264,15 @@ private fun FeedsTabScaffold(
         onRefresh = { onAction(MainAction.ManualRefresh) },
         pullToRefreshTestTag = "feeds_pull_to_refresh",
         header = {
-            val totalCount =
-                state.activeFeeds.size + if (showArchived) state.archivedFeeds.size else 0
-            val isFiltered =
-                derived.effectiveStatusFilter != FeedStatusFilter.ALL ||
-                    derived.effectiveTypeFilter != FeedTypeFilter.ALL ||
-                    searchQuery.isNotBlank()
             FeedsTabHeaderBlock(
                 state = state,
                 derived = derived,
                 headerCountText =
-                    if (state.isInitialLoading && state.feeds.isEmpty()) {
-                        null
-                    } else {
-                        formatFeedsHeaderCount(derived.visibleFeeds.size, totalCount, isFiltered)
-                    },
+                    resolveFeedsHeaderCountText(state, derived, showArchived, searchQuery),
+                viewModePresentation = viewModePresentation,
                 sortOrder = sortOrder,
                 hasActiveDrawer = hasActiveDrawer,
+                onSelectViewMode = onSelectViewMode,
                 onSelectStatusFilter = onSelectStatusFilter,
                 onSelectTypeFilter = onSelectTypeFilter,
                 onSelectSortOrder = onSelectSortOrder,
@@ -258,9 +300,11 @@ private fun FeedsTabScaffold(
         FeedsTabBodyContent(
             state = state,
             derived = derived,
+            viewMode = viewModePresentation.currentMode,
             showArchived = showArchived,
             searchQuery = searchQuery,
             scrollState = scrollState,
+            gridState = gridState,
             onShowArchived = onShowArchived,
             onClearFilters = onClearFilters,
             onAction = onAction,
@@ -272,30 +316,41 @@ private fun FeedsTabScaffold(
 private fun FeedsTabBodyContent(
     state: FeedsUiState,
     derived: FeedsListDerived,
+    viewMode: DisplayViewMode,
     showArchived: Boolean,
     searchQuery: String,
     scrollState: ScrollState,
+    gridState: LazyGridState,
     onShowArchived: () -> Unit,
     onClearFilters: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
-    if (state.isInitialLoading && derived.visibleFeeds.isEmpty()) {
-        RocheTabLoadingState(label = "Loading feeds…", testTag = "feeds_loading_state")
-    } else {
-        SubscribedFeedsCardList(
-            feeds = derived.visibleFeeds,
-            refreshingFeedIds = state.refreshingFeedIds,
-            hasActiveFeeds = state.activeFeeds.isNotEmpty(),
-            archivedCount = state.archivedFeeds.size,
-            showArchived = showArchived,
-            statusFilter = derived.effectiveStatusFilter,
-            typeFilter = derived.effectiveTypeFilter,
-            searchQuery = searchQuery,
-            onShowArchived = onShowArchived,
-            onClearFilters = onClearFilters,
-            onAction = onAction,
-            scrollState = scrollState,
-        )
+    when {
+        state.isInitialLoading && derived.visibleFeeds.isEmpty() ->
+            RocheTabLoadingState(label = "Loading feeds…", testTag = "feeds_loading_state")
+        derived.visibleFeeds.isEmpty() || viewMode == DisplayViewMode.LIST ->
+            SubscribedFeedsCardList(
+                feeds = derived.visibleFeeds,
+                refreshingFeedIds = state.refreshingFeedIds,
+                hasActiveFeeds = state.activeFeeds.isNotEmpty(),
+                archivedCount = state.archivedFeeds.size,
+                showArchived = showArchived,
+                statusFilter = derived.effectiveStatusFilter,
+                typeFilter = derived.effectiveTypeFilter,
+                searchQuery = searchQuery,
+                onShowArchived = onShowArchived,
+                onClearFilters = onClearFilters,
+                onAction = onAction,
+                scrollState = scrollState,
+            )
+        else ->
+            SubscribedFeedsCoverGrid(
+                feeds = derived.visibleFeeds,
+                refreshingFeedIds = state.refreshingFeedIds,
+                viewMode = viewMode,
+                gridState = gridState,
+                onAction = onAction,
+            )
     }
 }
 
@@ -304,8 +359,10 @@ private fun FeedsTabHeaderBlock(
     state: FeedsUiState,
     derived: FeedsListDerived,
     headerCountText: String?,
+    viewModePresentation: FeedsViewModePresentation,
     sortOrder: FeedSortOrder,
     hasActiveDrawer: Boolean,
+    onSelectViewMode: (DisplayViewMode?) -> Unit,
     onSelectStatusFilter: (FeedStatusFilter) -> Unit,
     onSelectTypeFilter: (FeedTypeFilter) -> Unit,
     onSelectSortOrder: (FeedSortOrder) -> Unit,
@@ -327,9 +384,26 @@ private fun FeedsTabHeaderBlock(
         failingCount = derived.failingCount,
         availableTypes = derived.availableTypeFilters,
         selectedType = derived.effectiveTypeFilter,
+        viewModePresentation = viewModePresentation,
+        onSelectViewMode = onSelectViewMode,
         onSelectStatus = onSelectStatusFilter,
         onSelectType = onSelectTypeFilter,
     )
+}
+
+private fun resolveFeedsHeaderCountText(
+    state: FeedsUiState,
+    derived: FeedsListDerived,
+    showArchived: Boolean,
+    searchQuery: String,
+): String? {
+    if (state.isInitialLoading && state.feeds.isEmpty()) return null
+    val totalCount = state.activeFeeds.size + if (showArchived) state.archivedFeeds.size else 0
+    val isFiltered =
+        derived.effectiveStatusFilter != FeedStatusFilter.ALL ||
+            derived.effectiveTypeFilter != FeedTypeFilter.ALL ||
+            searchQuery.isNotBlank()
+    return formatFeedsHeaderCount(derived.visibleFeeds.size, totalCount, isFiltered)
 }
 
 internal fun formatFeedsHeaderCount(
@@ -381,16 +455,23 @@ private fun FeedsFilterControlBar(
     failingCount: Int,
     availableTypes: List<FeedTypeFilter>,
     selectedType: FeedTypeFilter,
+    viewModePresentation: FeedsViewModePresentation,
+    onSelectViewMode: (DisplayViewMode?) -> Unit,
     onSelectStatus: (FeedStatusFilter) -> Unit,
     onSelectType: (FeedTypeFilter) -> Unit,
 ) {
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(start = 12.dp, end = 12.dp, bottom = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    RocheFilterStripRow(
+        topPadding = 0.dp,
+        bottomPadding = 2.dp,
+        trailingAction = {
+            ViewModeMenuButton(
+                currentMode = viewModePresentation.currentMode,
+                defaultMode = viewModePresentation.defaultMode,
+                hasOverride = viewModePresentation.hasOverride,
+                onSelectMode = onSelectViewMode,
+                testTagPrefix = "feeds_view_mode",
+            )
+        },
     ) {
         availableStatuses.forEach { filter ->
             val label =

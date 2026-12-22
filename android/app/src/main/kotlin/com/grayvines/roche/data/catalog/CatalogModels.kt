@@ -110,6 +110,7 @@ data class CatalogListSummary(
     val role: CollectionRole,
     val entryCount: Int,
     val isPriorityScoped: Boolean,
+    val singleRuleKind: EntryKind? = null,
     val hasGenerator: Boolean = false,
     val generatorEnabled: Boolean = false,
     val poolCompletedCount: Int = 0,

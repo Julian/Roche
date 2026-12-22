@@ -14,6 +14,7 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
@@ -172,6 +173,8 @@ sealed interface MainAction {
     sealed interface SyncTriggerAction : FeedSyncAction
 
     sealed interface SettingsServerAction : Mutation
+
+    sealed interface DisplayPreferenceAction : SettingsServerAction
 
     sealed interface CatalogMutation : Mutation
 
@@ -410,17 +413,22 @@ sealed interface MainAction {
 
     data object CancelSync : SyncTriggerAction
 
-    data class SetThemeMode(val mode: ThemeMode) : SettingsServerAction
+    data class SetThemeMode(val mode: ThemeMode) : DisplayPreferenceAction
 
-    data class SetHeadlineFont(val font: HeadlineFont) : SettingsServerAction
+    data class SetHeadlineFont(val font: HeadlineFont) : DisplayPreferenceAction
 
-    data class SetUltraDenseRows(val enabled: Boolean) : SettingsServerAction
+    data class SetUltraDenseRows(val enabled: Boolean) : DisplayPreferenceAction
 
-    data class SetReaderFontScale(val scale: Float) : SettingsServerAction
+    data class SetReaderFontScale(val scale: Float) : DisplayPreferenceAction
 
-    data class SetSwipeToArchive(val enabled: Boolean) : SettingsServerAction
+    data class SetSwipeToArchive(val enabled: Boolean) : DisplayPreferenceAction
 
-    data class SetShowCollectionDrawsOnHome(val enabled: Boolean) : SettingsServerAction
+    data class SetShowCollectionDrawsOnHome(val enabled: Boolean) : DisplayPreferenceAction
+
+    data class SetViewModeOverride(
+        val scopeKey: String,
+        val mode: DisplayViewMode?,
+    ) : DisplayPreferenceAction
 
     data class SetBottomNavSlot(val slotIndex: Int, val tab: AppTab) : SettingsServerAction
 

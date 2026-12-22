@@ -57,8 +57,15 @@ describe('urlSecurity utilities', () => {
 
     expect(isIconAssetUrl('https://example.com/favicon.ico')).toBe(true);
     expect(isIconAssetUrl('https://example.com/favicon.ICO?v=2')).toBe(true);
+    expect(isIconAssetUrl('https://example.com/favicon.png')).toBe(true);
+    expect(isIconAssetUrl('https://example.com/favicon-32x32.png?v=1')).toBe(true);
+    expect(isIconAssetUrl('https://icons.duckduckgo.com/ip3/example.com.ico')).toBe(true);
+    expect(isIconAssetUrl('https://icons.duckduckgo.com/ip3/example.com.png')).toBe(true);
+    expect(isIconAssetUrl('https://www.google.com/s2/favicons?domain=example.com&sz=64')).toBe(true);
+    expect(isIconAssetUrl('https://t2.gstatic.com/faviconV2?client=SOCIAL&url=https://example.com')).toBe(true);
     expect(isIconAssetUrl('https://example.com/assets/logo.svg#mark')).toBe(true);
     expect(isIconAssetUrl('https://example.com/assets/logo.svgz')).toBe(true);
+    expect(isIconAssetUrl('https://example.com/posts/why-favicons-matter/hero.jpg')).toBe(false);
     expect(isIconAssetUrl('https://example.svg')).toBe(false);
     expect(isIconAssetUrl('https://example.ico')).toBe(false);
     expect(isIconAssetUrl('https://cdn.example.com/podcast-cover.jpg')).toBe(false);

@@ -2,6 +2,7 @@ package com.grayvines.roche.ui.catalog
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.catalog.CatalogCollectionPageResult
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSearchPageResult
 import com.grayvines.roche.data.catalog.CatalogStore
@@ -9,6 +10,7 @@ import com.grayvines.roche.data.catalog.DEFAULT_COLLECTION_PAGE_SIZE
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ListStatusFilter
+import com.grayvines.roche.model.computeArtworkCoverage
 import com.grayvines.roche.ui.queue.resolveActiveWantQueue
 import com.grayvines.roche.ui.search.SearchFeatureState
 import com.grayvines.roche.ui.shell.MainAction
@@ -45,6 +47,7 @@ data class CatalogCollectionUiState(
     val hasMore: Boolean = false,
     val isLoadingMore: Boolean = false,
     val isLoaded: Boolean = false,
+    val baselineArtworkCoverage: Float? = null,
 )
 
 private const val DEFAULT_STARRED_FILTER_KEY = "all"
@@ -548,27 +551,72 @@ internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) 
             }
         lastActiveCacheKey = cacheKey
         _activeCollectionState.value =
-            CatalogCollectionUiState(
-                collectionId = loaded.collectionId,
-                entries = mergedEntries,
-                totalCount = loaded.totalCount,
-                allTotalCount = loaded.allTotalCount,
-                filteredTotalCount = loaded.filteredTotalCount,
-                selectedStatus = loaded.statusFilter,
-                defaultStatus = loaded.defaultStatusFilter,
-                tierCounts = loaded.tierCounts,
-                kindCounts = loaded.kindCounts,
-                selectedTier = params.tierFilter,
-                selectedKind = params.kindFilter,
-                hasMore = loaded.hasMore,
-                isLoadingMore = false,
-                isLoaded = true,
-            )
+            buildLoadedActiveCollectionState(loaded, prev, params, mergedEntries, canAppend)
     }
+
+    private fun buildLoadedActiveCollectionState(
+        loaded: CatalogCollectionPageResult,
+        prev: CatalogCollectionUiState,
+        params: ActiveCollectionQueryParams,
+        mergedEntries: List<RankedCatalogEntry>,
+        isAppend: Boolean,
+    ): CatalogCollectionUiState =
+        CatalogCollectionUiState(
+            collectionId = loaded.collectionId,
+            entries = mergedEntries,
+            totalCount = loaded.totalCount,
+            allTotalCount = loaded.allTotalCount,
+            filteredTotalCount = loaded.filteredTotalCount,
+            selectedStatus = loaded.statusFilter,
+            defaultStatus = loaded.defaultStatusFilter,
+            tierCounts = loaded.tierCounts,
+            kindCounts = loaded.kindCounts,
+            selectedTier = params.tierFilter,
+            selectedKind = params.kindFilter,
+            hasMore = loaded.hasMore,
+            isLoadingMore = false,
+            isLoaded = true,
+            baselineArtworkCoverage =
+                resolveNextBaselineArtworkCoverage(
+                    prev = prev,
+                    loadedCollectionId = loaded.collectionId,
+                    loadedStatus = loaded.statusFilter,
+                    defaultStatus = loaded.defaultStatusFilter,
+                    mergedEntries = mergedEntries,
+                    tierFilter = params.tierFilter,
+                    kindFilter = params.kindFilter,
+                    isAppend = isAppend,
+                ),
+        )
 
     private companion object {
         const val DEFAULT_BROWSE_CATALOG_LIMIT = 24
         const val WANT_QUEUE_FULL_LIMIT = 10_000
+    }
+}
+
+internal fun resolveNextBaselineArtworkCoverage(
+    prev: CatalogCollectionUiState,
+    loadedCollectionId: String,
+    loadedStatus: ListStatusFilter,
+    defaultStatus: ListStatusFilter,
+    mergedEntries: List<RankedCatalogEntry>,
+    tierFilter: Char?,
+    kindFilter: EntryKind?,
+    isAppend: Boolean = false,
+): Float? {
+    val sameCollection = prev.collectionId == loadedCollectionId
+    val isDefaultUnfiltered =
+        tierFilter == null && kindFilter == null && loadedStatus == defaultStatus
+    return when {
+        isAppend && sameCollection && prev.baselineArtworkCoverage != null ->
+            prev.baselineArtworkCoverage
+        isDefaultUnfiltered && mergedEntries.isNotEmpty() ->
+            computeArtworkCoverage(mergedEntries.map { it.entry.thumbnailUrl })
+        sameCollection && prev.baselineArtworkCoverage != null -> prev.baselineArtworkCoverage
+        mergedEntries.isNotEmpty() ->
+            computeArtworkCoverage(mergedEntries.map { it.entry.thumbnailUrl })
+        else -> null
     }
 }
 
