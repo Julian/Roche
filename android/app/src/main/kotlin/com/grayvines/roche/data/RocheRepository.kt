@@ -95,7 +95,7 @@ data class RepositorySnapshot(
         lazy(LazyThreadSafetyMode.PUBLICATION) {
             var count = 0
             for (entry in entries) {
-                if (entry.visibleInFeedInbox && entry.isNew) {
+                if (entry.visibleInFeedInbox && entry.isNew && !entry.isShadowedInGlobalInbox) {
                     count++
                 }
             }
@@ -113,6 +113,7 @@ internal constructor(
     val feeds: FeedRepository,
     val boards: BoardRepository,
     val audioQueue: AudioQueueStore,
+    val simulcast: SimulcastRepository,
     private val albumStreamingResolver: AlbumStreamingResolver? = null,
 ) {
     val snapshot: Flow<RepositorySnapshot>
@@ -292,6 +293,12 @@ internal constructor(
                     feedRepository = feeds,
                 )
             val audioQueue = AudioQueueStore(core.catalog, inputs.localPeerIdProvider, core.sync)
+            val simulcast =
+                SimulcastRepository(
+                    database = inputs.database,
+                    localPeerIdProvider = inputs.localPeerIdProvider,
+                    mutationNotifier = core.sync,
+                )
             return RocheRepository(
                 sync = core.sync,
                 catalog = core.catalog,
@@ -301,6 +308,7 @@ internal constructor(
                 feeds = feeds,
                 boards = boards,
                 audioQueue = audioQueue,
+                simulcast = simulcast,
                 albumStreamingResolver = inputs.albumStreamingResolver,
             )
         }

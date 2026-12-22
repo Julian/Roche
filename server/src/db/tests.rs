@@ -544,9 +544,10 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
     pre_pool.close().await;
     drop(pre_pool);
 
-    // 2. Connect via Db::connect and verify (a) all 24 remaining regular tables end with STRICT
-    //    and activity_log / maintenance_runs were dropped by 033, (b) wrong storage class is
-    //    rejected, and (c) FK check + FTS work end-to-end.
+    // 2. Connect via Db::connect and verify (a) all 26 remaining regular tables end with STRICT
+    //    (including `feed_links` and `entry_links` added in 041) and activity_log /
+    //    maintenance_runs were dropped by 033, (b) wrong storage class is rejected, and (c) FK
+    //    check + FTS work end-to-end.
     let db = Db::connect(&db_path).await.unwrap();
 
     let regular_tables: Vec<(String, String)> = sqlx::query_as(
@@ -561,7 +562,12 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
     .fetch_all(db.pool())
     .await
     .unwrap();
-    assert_eq!(regular_tables.len(), 24, "Expected all 24 regular tables in schema");
+    assert_eq!(regular_tables.len(), 26, "Expected all 26 regular tables in schema");
+    assert!(
+        regular_tables.iter().any(|(name, _)| name == "feed_links")
+            && regular_tables.iter().any(|(name, _)| name == "entry_links"),
+        "041 migration must create STRICT feed_links and entry_links tables"
+    );
     assert!(
         !regular_tables
             .iter()

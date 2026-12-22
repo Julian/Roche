@@ -7,7 +7,11 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use super::DbError;
 use super::{
     ActivityEntityType, DbResult as Result, EntryKind, HexColor, SyncRepo, WriteLock, WriteTx,
-    entries_core::{self, EntryInsertParams, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL},
+    entries_core::{
+        self, EntryInsertParams, IS_GROUP_CONSUMED_SQL_I, IS_GROUP_DISMISSED_SQL_I,
+        IS_IN_ANY_WANT_QUEUE_SQL_I, IS_IN_ANY_WANT_QUEUE_SQL_SIB, IS_LIVE_ITEM_SQL,
+        IS_LIVE_SIBLING_SQL, SIBLING_HIGHER_PRIORITY_SQL_I,
+    },
 };
 
 fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
@@ -25,9 +29,9 @@ fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
           AND i.merged_into_id IS NULL
           AND ",
     );
-    qb.push(IS_LIVE_ITEM_SQL);
-    qb.push(
-        "
+    qb.push(IS_LIVE_ITEM_SQL)
+        .push(
+            "
           AND (
               es.inbox_state = 'unread'
               OR (
@@ -35,13 +39,64 @@ fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
                   AND (
                       es.read_at IS NULL
                       OR ",
-    );
-    qb.push(IS_IN_ANY_WANT_QUEUE_SQL_I);
-    qb.push(
-        "
+        )
+        .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+        .push(
+            "
                   )
               )
-          )) AS unread_count
+          )
+          AND NOT ",
+        )
+        .push(IS_GROUP_DISMISSED_SQL_I)
+        .push(" AND NOT ")
+        .push(IS_GROUP_CONSUMED_SQL_I)
+        .push(" AND NOT (");
+    for arm in 0..2 {
+        if arm == 1 {
+            qb.push(" OR ");
+        }
+        if arm == 0 {
+            qb.push(
+                "EXISTS (
+                    SELECT 1
+                    FROM entry_links el_sa
+                    JOIN entries e_sib ON e_sib.id = el_sa.entry_b_id
+                    LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id
+                    LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id
+                    WHERE el_sa.entry_a_id = i.id
+                      AND el_sa.status = 'linked'",
+            );
+        } else {
+            qb.push(
+                "EXISTS (
+                    SELECT 1
+                    FROM entry_links el_sb
+                    JOIN entries e_sib ON e_sib.id = el_sb.entry_a_id
+                    LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id
+                    LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id
+                    WHERE el_sb.entry_b_id = i.id
+                      AND el_sb.status = 'linked'",
+            );
+        }
+        qb.push(" AND e_sib.merged_into_id IS NULL AND ")
+            .push(SIBLING_HIGHER_PRIORITY_SQL_I)
+            .push(" AND ")
+            .push(IS_LIVE_SIBLING_SQL)
+            .push(
+                " AND EXISTS (
+                      SELECT 1 FROM collection_entries ce_sib_t
+                      WHERE ce_sib_t.collection_id = e.id AND ce_sib_t.entry_id = e_sib.id
+                  )
+                  AND (
+                      es_sib.inbox_state = 'unread'
+                      OR (COALESCE(es_sib.inbox_state, 'none') = 'none' AND (es_sib.read_at IS NULL OR ",
+            )
+            .push(IS_IN_ANY_WANT_QUEUE_SQL_SIB)
+            .push("))))");
+    }
+    qb.push(
+        ")) AS unread_count
 FROM entries e
 JOIN collection_specs cs ON cs.collection_id = e.id ",
     );

@@ -348,6 +348,9 @@
     try {
       const res = await endpoints.catalog.completeWant(queueSlug, entryId, { rank_after: true });
       audioQueue.pruneLocal(entryId);
+      if (audioQueue.count > 0) {
+        void audioQueue.load(true);
+      }
       toast.show(`Finished '${title}' & logged to Diary`);
       if (res.rank_slug) {
         const focusId = res.logged.entry.id || entryId;

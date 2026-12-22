@@ -6,13 +6,20 @@ use sqlx::SqliteConnection;
 use sqlx::{QueryBuilder, Sqlite};
 
 use super::{
-    IS_ANY_FEED_ITEM_SQL, IS_FEED_INBOX_ITEM_SQL, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL,
-    Item, ItemContentProjection, ItemFilter, ItemPage, ItemRepo, item_select_query_builder,
-    push_item_select_projection,
+    HAS_AUDIO_SELF_SQL_I, HAS_LINKED_AUDIO_SQL_I, HAS_LINKED_PODCAST_SQL_I, IS_ANY_FEED_ITEM_SQL,
+    IS_FEED_INBOX_ITEM_SQL, IS_GROUP_CONSUMED_SQL_E, IS_GROUP_CONSUMED_SQL_I,
+    IS_GROUP_DISMISSED_SQL_E, IS_GROUP_DISMISSED_SQL_I, IS_IN_ANY_WANT_QUEUE_SQL_I,
+    IS_IN_ANY_WANT_QUEUE_SQL_SIB, IS_LIVE_ITEM_SQL, IS_LIVE_SIBLING_SQL,
+    IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E, IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I, Item,
+    ItemContentProjection, ItemFilter, ItemPage, ItemRepo, SIBLING_HIGHER_PRIORITY_SQL_I,
+    SIBLING_IS_FEED_INBOX_SQL, SIBLING_IS_HIDDEN_FEED_SQL, has_linked_content_type_sql_i,
+    item_select_query_builder, push_item_select_projection,
 };
+#[cfg(test)]
+use crate::db::InboxState;
 use crate::db::{
-    DbResult as Result, IN_PROGRESS_MIN_PROGRESS, InboxState, ItemSortField, ItemStatus,
-    ItemStatusFilter, READER_AUTO_READ_THRESHOLD, SortOrder,
+    DbResult as Result, IN_PROGRESS_MIN_PROGRESS, ItemSortField, ItemStatus, ItemStatusFilter,
+    READER_AUTO_READ_THRESHOLD, SortOrder,
 };
 
 impl ItemRepo<'_> {
@@ -207,6 +214,15 @@ impl ItemRepo<'_> {
             qb.push(IS_LIVE_ITEM_SQL);
         }
 
+        // Collapse linked simulcast groups to their deterministic primary representative in Global
+        // Inbox (`inbox_only = true, feed_id = None, collection_id = None`) and global item lists
+        // (`feed_id = None, collection_id = None`), while keeping per-feed and explicit collection
+        // views unshadowed.
+        let apply_global_shadowing = filter.feed_id.is_none() && filter.collection_id.is_none();
+        if apply_global_shadowing {
+            push_simulcast_shadow_clause(&mut qb, filter, fts_query.as_deref(), &search_terms);
+        }
+
         match filter.status {
             Some(ItemStatusFilter::Unread) => {
                 if filter.inbox_only == Some(true) {
@@ -218,38 +234,35 @@ impl ItemRepo<'_> {
                     .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
                     .push(")))");
                 }
-                qb.push(
-                    " AND NOT EXISTS (SELECT 1 FROM consumption_log cl_f WHERE cl_f.entry_id = i.id AND cl_f.status = 'consumed')",
-                );
+                qb.push(" AND NOT ")
+                    .push(IS_GROUP_DISMISSED_SQL_I)
+                    .push(" AND NOT ")
+                    .push(IS_GROUP_CONSUMED_SQL_I);
             }
             Some(ItemStatusFilter::Finished) => {
-                qb.push(
-                    " AND EXISTS (SELECT 1 FROM consumption_log cl_f WHERE cl_f.entry_id = i.id AND cl_f.status = 'consumed')",
-                );
+                qb.push(" AND ").push(IS_GROUP_CONSUMED_SQL_I);
             }
             Some(ItemStatusFilter::Dismissed) => {
                 if filter.inbox_only == Some(true) {
-                    qb.push(" AND es.inbox_state = 'dismissed'");
+                    qb.push(" AND ").push(IS_GROUP_DISMISSED_SQL_I);
                 } else {
-                    qb.push(
-                        " AND (es.inbox_state = 'dismissed' OR (COALESCE(es.inbox_state, 'none') = 'none' AND es.read_at IS NOT NULL AND NOT ",
-                    )
-                    .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
-                    .push("))");
+                    qb.push(" AND (")
+                        .push(IS_GROUP_DISMISSED_SQL_I)
+                        .push(" OR (COALESCE(es.inbox_state, 'none') = 'none' AND es.read_at IS NOT NULL AND NOT ")
+                        .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+                        .push("))");
                 }
-                qb.push(
-                    " AND NOT EXISTS (SELECT 1 FROM consumption_log cl_f WHERE cl_f.entry_id = i.id AND cl_f.status = 'consumed')",
-                );
+                qb.push(" AND NOT ").push(IS_GROUP_CONSUMED_SQL_I);
             }
             Some(ItemStatusFilter::Archived) => {
                 if filter.inbox_only == Some(true) {
-                    qb.push(" AND es.inbox_state = 'dismissed'");
+                    qb.push(" AND ").push(IS_GROUP_DISMISSED_SQL_I);
                 } else {
-                    qb.push(
-                        " AND (es.inbox_state = 'dismissed' OR (COALESCE(es.inbox_state, 'none') = 'none' AND es.read_at IS NOT NULL AND NOT ",
-                    )
-                    .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
-                    .push("))");
+                    qb.push(" AND (")
+                        .push(IS_GROUP_DISMISSED_SQL_I)
+                        .push(" OR (COALESCE(es.inbox_state, 'none') = 'none' AND es.read_at IS NOT NULL AND NOT ")
+                        .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+                        .push("))");
                 }
             }
             Some(ItemStatusFilter::All) | None => {}
@@ -276,24 +289,36 @@ impl ItemRepo<'_> {
             .push(")");
         }
         if let Some(ct) = filter.content_type {
-            qb.push(" AND ")
+            qb.push(" AND (")
                 .push(crate::db::entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL)
                 .push(" = ")
-                .push_bind(ct);
+                .push_bind(ct)
+                .push(" OR ")
+                .push(has_linked_content_type_sql_i(ct))
+                .push(")");
         }
         if let Some(podcast_only) = filter.podcast_only {
             if podcast_only {
-                qb.push(" AND i.kind = 'podcast_episode'");
+                qb.push(" AND (i.kind = 'podcast_episode' OR ")
+                    .push(HAS_LINKED_PODCAST_SQL_I)
+                    .push(")");
             } else {
-                qb.push(" AND i.kind != 'podcast_episode'");
+                qb.push(" AND i.kind != 'podcast_episode' AND NOT ").push(HAS_LINKED_PODCAST_SQL_I);
             }
         }
         if let Some(has_audio) = filter.has_audio {
-            let audio_expr = "(COALESCE(ec.content_type, CASE i.kind WHEN 'podcast_episode' THEN 'audio' ELSE 'article' END) = 'audio' OR EXISTS (SELECT 1 FROM entry_media m_aud WHERE m_aud.entry_id = i.id AND m_aud.media_type = 'audio' AND (m_aud.remote_url IS NOT NULL OR m_aud.local_path IS NOT NULL)))";
             if has_audio {
-                qb.push(" AND ").push(audio_expr);
+                qb.push(" AND (")
+                    .push(HAS_AUDIO_SELF_SQL_I)
+                    .push(" OR ")
+                    .push(HAS_LINKED_AUDIO_SQL_I)
+                    .push(")");
             } else {
-                qb.push(" AND NOT ").push(audio_expr);
+                qb.push(" AND NOT (")
+                    .push(HAS_AUDIO_SELF_SQL_I)
+                    .push(" OR ")
+                    .push(HAS_LINKED_AUDIO_SQL_I)
+                    .push(")");
             }
         }
         if let Some(fav) = filter.is_favorite {
@@ -374,39 +399,44 @@ impl ItemRepo<'_> {
     }
 
     pub async fn count_by_status(&self, status: ItemStatus) -> Result<i64> {
-        let inbox_state = InboxState::from(status);
-        let sql = match status {
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT COUNT(*)
+             FROM entry_state es
+             JOIN entries e ON e.id = es.entry_id
+             WHERE e.merged_into_id IS NULL",
+        );
+        match status {
             ItemStatus::Unread => {
-                "SELECT COUNT(*)
-                 FROM entry_state es
-                 JOIN entries e ON e.id = es.entry_id
-                 WHERE e.merged_into_id IS NULL
-                   AND es.inbox_state = ?
-                   AND NOT EXISTS (
-                       SELECT 1 FROM consumption_log cl_f
-                       WHERE cl_f.entry_id = e.id AND cl_f.status = 'consumed'
-                   )
-                   AND EXISTS (
-                       SELECT 1 FROM collection_entries ce_f
-                       JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
-                       WHERE ce_f.entry_id = e.id
-                         AND fs_f.show_in_inbox = 1
-                   )"
+                qb.push(" AND es.inbox_state = 'unread' AND NOT ")
+                    .push(IS_GROUP_DISMISSED_SQL_E)
+                    .push(" AND NOT ")
+                    .push(IS_GROUP_CONSUMED_SQL_E)
+                    .push(" AND NOT ")
+                    .push(IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E)
+                    .push(
+                        " AND EXISTS (
+                            SELECT 1 FROM collection_entries ce_f
+                            JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
+                            WHERE ce_f.entry_id = e.id
+                              AND fs_f.show_in_inbox = 1
+                        )",
+                    );
             }
             ItemStatus::Archived => {
-                "SELECT COUNT(*)
-                 FROM entry_state es
-                 JOIN entries e ON e.id = es.entry_id
-                 WHERE e.merged_into_id IS NULL
-                   AND es.inbox_state = ?
-                   AND EXISTS (
-                       SELECT 1 FROM collection_entries ce_f
-                       JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
-                       WHERE ce_f.entry_id = e.id
-                   )"
+                qb.push(" AND es.inbox_state IN ('unread', 'dismissed') AND ")
+                    .push(IS_GROUP_DISMISSED_SQL_E)
+                    .push(" AND NOT ")
+                    .push(IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E)
+                    .push(
+                        " AND EXISTS (
+                            SELECT 1 FROM collection_entries ce_f
+                            JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
+                            WHERE ce_f.entry_id = e.id
+                        )",
+                    );
             }
-        };
-        Ok(sqlx::query_scalar(sql).bind(inbox_state).fetch_one(self.pool).await?)
+        }
+        Ok(qb.build_query_scalar().fetch_one(self.pool).await?)
     }
 
     pub async fn count_unread(&self) -> Result<i64> {
@@ -489,4 +519,130 @@ const fn sort_order_sql(order: SortOrder) -> &'static str {
         SortOrder::Asc => "ASC",
         SortOrder::Desc => "DESC",
     }
+}
+
+fn push_sibling_orthogonal_filters(
+    qb: &mut QueryBuilder<Sqlite>,
+    filter: &ItemFilter,
+    fts_query: Option<&str>,
+    search_terms: &[super::fts::SearchTerm],
+) {
+    if let Some(is_read) = filter.is_read {
+        if is_read {
+            qb.push(" AND es_sib.read_at IS NOT NULL");
+        } else {
+            qb.push(" AND es_sib.read_at IS NULL");
+        }
+    }
+    if let Some(ref tag_id) = filter.tag_id {
+        qb.push(
+            " AND EXISTS (SELECT 1 FROM collection_entries ce_tf_s WHERE ce_tf_s.entry_id = e_sib.id AND ce_tf_s.collection_id = ",
+        )
+        .push_bind(tag_id.clone())
+        .push(")");
+    }
+    if let Some(fav) = filter.is_favorite {
+        if fav {
+            qb.push(" AND EXISTS (SELECT 1 FROM collection_entries ce_fav_s WHERE ce_fav_s.collection_id = ")
+                .push_bind(STARRED_COLLECTION_ID)
+                .push(" AND ce_fav_s.entry_id = e_sib.id)");
+        } else {
+            qb.push(" AND NOT EXISTS (SELECT 1 FROM collection_entries ce_fav_s WHERE ce_fav_s.collection_id = ")
+                .push_bind(STARRED_COLLECTION_ID)
+                .push(" AND ce_fav_s.entry_id = e_sib.id)");
+        }
+    }
+    if filter.in_progress_only == Some(true) {
+        qb.push(" AND COALESCE(es_sib.progress, 0.0) >= ")
+            .push_bind(IN_PROGRESS_MIN_PROGRESS)
+            .push(" AND COALESCE(es_sib.progress, 0.0) < ")
+            .push_bind(READER_AUTO_READ_THRESHOLD);
+    }
+    if filter.search.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        qb.push(" AND ");
+        ItemRepo::append_sibling_search_predicate(qb, fts_query, search_terms);
+    }
+}
+
+fn push_simulcast_shadow_clause(
+    qb: &mut QueryBuilder<Sqlite>,
+    filter: &ItemFilter,
+    fts_query: Option<&str>,
+    search_terms: &[super::fts::SearchTerm],
+) {
+    let has_orthogonal = filter.search.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || filter.tag_id.is_some()
+        || filter.is_favorite.is_some()
+        || filter.is_read.is_some()
+        || filter.in_progress_only == Some(true);
+
+    if filter.inbox_only == Some(true) && !has_orthogonal {
+        qb.push(" AND NOT ").push(IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I);
+        return;
+    }
+
+    qb.push(" AND NOT (");
+    for arm in 0..2 {
+        if arm == 1 {
+            qb.push(" OR ");
+        }
+        if arm == 0 {
+            qb.push(
+                "EXISTS (
+                    SELECT 1
+                    FROM entry_links el_sa
+                    JOIN entries e_sib ON e_sib.id = el_sa.entry_b_id
+                    LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id",
+            );
+        } else {
+            qb.push(
+                "EXISTS (
+                    SELECT 1
+                    FROM entry_links el_sb
+                    JOIN entries e_sib ON e_sib.id = el_sb.entry_a_id
+                    LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id",
+            );
+        }
+        if filter.inbox_only != Some(true) {
+            qb.push(" LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id");
+        }
+        if arm == 0 {
+            qb.push(" WHERE el_sa.entry_a_id = i.id AND el_sa.status = 'linked'");
+        } else {
+            qb.push(" WHERE el_sb.entry_b_id = i.id AND el_sb.status = 'linked'");
+        }
+        qb.push(" AND e_sib.merged_into_id IS NULL AND ").push(SIBLING_HIGHER_PRIORITY_SQL_I);
+
+        if filter.inbox_only == Some(true) {
+            qb.push(" AND ")
+                .push(SIBLING_IS_FEED_INBOX_SQL)
+                .push(" AND (")
+                .push(SIBLING_IS_HIDDEN_FEED_SQL)
+                .push(" OR (1 = 1");
+            push_sibling_orthogonal_filters(qb, filter, fts_query, search_terms);
+            qb.push("))");
+        } else {
+            qb.push(" AND ").push(IS_LIVE_SIBLING_SQL);
+            match filter.status {
+                Some(ItemStatusFilter::Unread) => {
+                    qb.push(
+                        " AND (es_sib.inbox_state = 'unread' OR (COALESCE(es_sib.inbox_state, 'none') = 'none' AND (es_sib.read_at IS NULL OR ",
+                    )
+                    .push(IS_IN_ANY_WANT_QUEUE_SQL_SIB)
+                    .push(")))");
+                }
+                Some(ItemStatusFilter::Dismissed | ItemStatusFilter::Archived) => {
+                    qb.push(" AND (es_sib.inbox_state = 'dismissed' OR ")
+                        .push(IS_GROUP_DISMISSED_SQL_I)
+                        .push(" OR (COALESCE(es_sib.inbox_state, 'none') = 'none' AND es_sib.read_at IS NOT NULL AND NOT ")
+                        .push(IS_IN_ANY_WANT_QUEUE_SQL_SIB)
+                        .push("))");
+                }
+                Some(ItemStatusFilter::Finished | ItemStatusFilter::All) | None => {}
+            }
+            push_sibling_orthogonal_filters(qb, filter, fts_query, search_terms);
+        }
+        qb.push(")");
+    }
+    qb.push(")");
 }

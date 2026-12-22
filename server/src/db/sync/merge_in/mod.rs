@@ -1,6 +1,7 @@
 mod boards;
 mod entries;
 mod graph;
+mod simulcast;
 mod tombstones;
 
 use std::collections::{HashMap, HashSet};
@@ -57,6 +58,10 @@ pub(in crate::db::sync) struct CleanEchoSkipSet {
     tainted_boards: HashSet<String>,
     board_item_states: HashSet<(String, String)>,
     tainted_board_item_states: HashSet<(String, String)>,
+    feed_links: HashSet<(String, String)>,
+    tainted_feed_links: HashSet<(String, String)>,
+    entry_links: HashSet<(String, String)>,
+    tainted_entry_links: HashSet<(String, String)>,
 }
 
 impl CleanEchoSkipSet {
@@ -97,6 +102,8 @@ impl CleanEchoSkipSet {
             && self.tombstones.is_empty()
             && self.boards.is_empty()
             && self.board_item_states.is_empty()
+            && self.feed_links.is_empty()
+            && self.entry_links.is_empty()
     }
 
     #[cfg(test)]
@@ -161,6 +168,29 @@ impl EchoSkipFilter {
         self.in_merge_window(sync_seq)
             && !self.clean.board_item_states.is_empty()
             && self.clean.board_item_states.contains(&(board_id.to_owned(), external_id.to_owned()))
+    }
+
+    pub fn skip_feed_link(&self, first_feed_id: &str, second_feed_id: &str, sync_seq: i64) -> bool {
+        self.in_merge_window(sync_seq)
+            && !self.clean.feed_links.is_empty()
+            && self
+                .clean
+                .feed_links
+                .contains(&(first_feed_id.to_owned(), second_feed_id.to_owned()))
+    }
+
+    pub fn skip_entry_link(
+        &self,
+        first_entry_id: &str,
+        second_entry_id: &str,
+        sync_seq: i64,
+    ) -> bool {
+        self.in_merge_window(sync_seq)
+            && !self.clean.entry_links.is_empty()
+            && self
+                .clean
+                .entry_links
+                .contains(&(first_entry_id.to_owned(), second_entry_id.to_owned()))
     }
 }
 
@@ -400,6 +430,58 @@ impl<'a> MergeContext<'a> {
                 &mut skip.tainted_board_item_states,
                 (board_id.to_owned(), external_id.to_owned()),
                 is_clean,
+            );
+        }
+    }
+
+    pub fn record_feed_link_echo(
+        &mut self,
+        first_feed_id: &str,
+        second_feed_id: &str,
+        is_clean: bool,
+    ) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::record_key(
+                &mut skip.feed_links,
+                &mut skip.tainted_feed_links,
+                (first_feed_id.to_owned(), second_feed_id.to_owned()),
+                is_clean,
+            );
+        }
+    }
+
+    pub fn taint_feed_link_echo(&mut self, first_feed_id: &str, second_feed_id: &str) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::taint_key(
+                &mut skip.feed_links,
+                &mut skip.tainted_feed_links,
+                (first_feed_id.to_owned(), second_feed_id.to_owned()),
+            );
+        }
+    }
+
+    pub fn record_entry_link_echo(
+        &mut self,
+        first_entry_id: &str,
+        second_entry_id: &str,
+        is_clean: bool,
+    ) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::record_key(
+                &mut skip.entry_links,
+                &mut skip.tainted_entry_links,
+                (first_entry_id.to_owned(), second_entry_id.to_owned()),
+                is_clean,
+            );
+        }
+    }
+
+    pub fn taint_entry_link_echo(&mut self, first_entry_id: &str, second_entry_id: &str) {
+        if let Some(ref mut skip) = self.echo_skip {
+            CleanEchoSkipSet::taint_key(
+                &mut skip.entry_links,
+                &mut skip.tainted_entry_links,
+                (first_entry_id.to_owned(), second_entry_id.to_owned()),
             );
         }
     }
@@ -1095,6 +1177,8 @@ const fn is_pure_pull_request(
         && req.tombstones.is_empty()
         && prepared_boards.is_empty()
         && req.board_item_states.is_empty()
+        && req.feed_links.is_empty()
+        && req.entry_links.is_empty()
 }
 
 fn client_hlc_within_clock(client_hlc: Option<&str>, last_hlc: &str) -> bool {
@@ -1325,6 +1409,14 @@ impl SyncRepo<'_> {
         if !req.collection_entries.is_empty() {
             Self::merge_incoming_collection_entries_in_tx(tx, &req.collection_entries, ctx).await?;
         }
+        // Merge simulcast links BEFORE `consumption_log` so same-batch `{entry_links, consumption_log}`
+        // requests cleanly prune older sibling Want and Audio Up Next memberships!
+        if !req.feed_links.is_empty() {
+            Self::merge_incoming_feed_links_in_tx(tx.conn(), &req.feed_links, ctx).await?;
+        }
+        if !req.entry_links.is_empty() {
+            Self::merge_incoming_entry_links_in_tx(tx.conn(), &req.entry_links, ctx).await?;
+        }
         if !req.consumption_log.is_empty() {
             Self::merge_incoming_consumption_log_in_tx(tx, &req.consumption_log, ctx).await?;
         }
@@ -1366,7 +1458,7 @@ impl SyncRepo<'_> {
         }))
     }
 
-    /// Lock-free read-snapshot fast path for pure-pull sync pages (when all 8 incoming arrays are
+    /// Lock-free read-snapshot fast path for pure-pull sync pages (when all 10 incoming arrays are
     /// empty). Falls back to `Ok(None)` — releasing the `ReadTx` before any write lock acquisition
     /// — whenever peer metadata, freshness, reset markers, HLC causality, or stale local
     /// generators require a write transaction.
@@ -1795,6 +1887,12 @@ fn find_max_request_hlc<'a>(
     }
     for st in &req.board_item_states {
         consider(&st.hlc);
+    }
+    for fl in &req.feed_links {
+        consider(&fl.hlc);
+    }
+    for el in &req.entry_links {
+        consider(&el.hlc);
     }
 
     best.map(|(_, raw)| raw)

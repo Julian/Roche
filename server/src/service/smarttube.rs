@@ -635,13 +635,9 @@ impl SmartTubeService<'_> {
             }
             let resolved_start = match (start_seconds, clean_item_id) {
                 (Some(s), _) => Some(s),
-                (None, Some(id)) => self
-                    .service
-                    .items()
-                    .get(id)
-                    .await
-                    .ok()
-                    .and_then(|detail| compute_item_resume_seconds(&detail.item)),
+                (None, Some(id)) => {
+                    self.resolve_group_resume_seconds_for_item(id, Some(raw_vid)).await
+                }
                 (None, None) => None,
             };
             return Ok((raw_vid.to_owned(), resolved_start));
@@ -652,17 +648,95 @@ impl SmartTubeService<'_> {
         };
 
         let detail = self.service.items().get(raw_item_id).await?;
-        let extracted_vid = extract_youtube_video_id(&detail.item.url)
-            .ok_or_else(|| AppError::bad_request("Item URL is not a supported YouTube video"))?;
-        let resolved_start = start_seconds.or_else(|| compute_item_resume_seconds(&detail.item));
+        let self_vid = extract_youtube_video_id(&detail.item.url);
+        let siblings = if self_vid.is_none() || start_seconds.is_none() {
+            self.service.simulcast().list_linked_entries(&detail.item.id).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let (extracted_vid, preferred_duration) = if let Some(vid) = self_vid {
+            (vid, detail.item.duration)
+        } else if let Some((sib_vid, sib_duration)) = find_linked_youtube_video_target(&siblings) {
+            (sib_vid, sib_duration.or(detail.item.duration))
+        } else {
+            return Err(AppError::bad_request("Item URL is not a supported YouTube video"));
+        };
+
+        let resolved_start = start_seconds.or_else(|| {
+            let progress = crate::db::compute_group_progress(&detail.item, &siblings);
+            let dur = preferred_duration.or_else(|| siblings.iter().find_map(|s| s.duration));
+            let seconds = compute_resume_start_seconds(progress, dur);
+            (seconds > 0.0).then_some(seconds)
+        });
 
         Ok((extracted_vid, resolved_start))
     }
+
+    async fn resolve_group_resume_seconds_for_item(
+        &self,
+        item_id: &str,
+        target_video_id: Option<&str>,
+    ) -> Option<f64> {
+        let detail = self.service.items().get(item_id).await.ok()?;
+        let siblings =
+            self.service.simulcast().list_linked_entries(&detail.item.id).await.unwrap_or_default();
+        let progress = crate::db::compute_group_progress(&detail.item, &siblings);
+        let self_matches_target = target_video_id
+            .is_some_and(|vid| extract_youtube_video_id(&detail.item.url).as_deref() == Some(vid));
+        let matching_sib_dur = target_video_id.and_then(|vid| {
+            siblings.iter().find_map(|sib| {
+                (extract_sibling_youtube_video_id(sib).as_deref() == Some(vid))
+                    .then_some(sib.duration)
+                    .flatten()
+            })
+        });
+        let dur = if self_matches_target {
+            detail
+                .item
+                .duration
+                .or(matching_sib_dur)
+                .or_else(|| siblings.iter().find_map(|s| s.duration))
+        } else {
+            matching_sib_dur
+                .or(detail.item.duration)
+                .or_else(|| siblings.iter().find_map(|s| s.duration))
+        };
+        let seconds = compute_resume_start_seconds(progress, dur);
+        (seconds > 0.0).then_some(seconds)
+    }
 }
 
-fn compute_item_resume_seconds(item: &crate::db::Item) -> Option<f64> {
-    let seconds = compute_resume_start_seconds(item.read_progress, item.duration);
-    (seconds > 0.0).then_some(seconds)
+fn extract_sibling_youtube_video_id(sib: &crate::db::LinkedEntrySummary) -> Option<String> {
+    for raw in [sib.url.as_deref(), sib.video_url.as_deref()].into_iter().flatten() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(parsed) = url::Url::parse(trimmed)
+            && roche_core::url_guard::validate_public_url(&parsed).is_ok()
+            && let Some(vid) = extract_youtube_video_id(&parsed)
+        {
+            return Some(vid);
+        }
+    }
+    None
+}
+
+fn find_linked_youtube_video_target(
+    siblings: &[crate::db::LinkedEntrySummary],
+) -> Option<(String, Option<i64>)> {
+    siblings
+        .iter()
+        .filter_map(|sib| {
+            let vid = extract_sibling_youtube_video_id(sib)?;
+            let pref = u8::from(sib.entry_kind != crate::db::EntryKind::Video);
+            Some((pref, sib.entry_id.as_str(), vid, sib.duration))
+        })
+        .min_by(|(pa, ida, _, _), (pb, idb, _, _)| {
+            pa.cmp(pb).then_with(|| ida.as_bytes().cmp(idb.as_bytes()))
+        })
+        .map(|(_, _, vid, dur)| (vid, dur))
 }
 
 fn validate_playback_seconds(field_name: &str, seconds: f64) -> Result<(), AppError> {
@@ -1315,5 +1389,161 @@ mod tests {
         assert!(matches!(err, Err(AppError::NotFound(_))));
         assert!(transport.recorded_calls().await.is_empty());
         assert!(!service.lounge_sessions.contains_key("tv-race"));
+    }
+
+    #[tokio::test]
+    async fn test_smarttube_play_falls_back_to_linked_youtube_and_group_progress() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let future_expiry_ms = now_utc().timestamp_millis() + 3_600_000;
+        db.tv_devices()
+            .upsert_paired(
+                "tv-sim",
+                Some("Living Room TV"),
+                "SmartTube TV",
+                "scr-sim",
+                "tok-sim",
+                future_expiry_ms,
+                "2026-12-06T00:00:00Z",
+            )
+            .await
+            .unwrap();
+
+        let pod_feed = db
+            .feeds()
+            .create(
+                crate::db::FeedType::Podcast,
+                &url::Url::parse("https://pod-tv.example.com/feed.xml").unwrap(),
+                Some("Pod TV"),
+                None,
+            )
+            .await
+            .unwrap();
+        let pod_item = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: Some(&pod_feed.id),
+                title: "Ep TV",
+                url: &url::Url::parse("https://pod-tv.example.com/ep1").unwrap(),
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: crate::db::ContentType::Audio,
+            })
+            .await
+            .unwrap();
+        let yt_feed = db
+            .feeds()
+            .create(
+                crate::db::FeedType::Youtube,
+                &url::Url::parse(
+                    "https://www.youtube.com/feeds/videos.xml?channel_id=UC9234567890123456789012",
+                )
+                .unwrap(),
+                Some("YT TV"),
+                None,
+            )
+            .await
+            .unwrap();
+        let yt_item = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: Some(&yt_feed.id),
+                title: "Ep TV Video",
+                url: &url::Url::parse("https://www.youtube.com/watch?v=9bZkp7q19f0").unwrap(),
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: crate::db::ContentType::Video,
+            })
+            .await
+            .unwrap();
+        // Set video duration = 2000s and set progress = 0.25 on the YouTube sibling (Podcast has 0.0).
+        sqlx::query(
+            "INSERT INTO entry_media (id, entry_id, media_type, remote_url, duration)
+             VALUES ('video-meta:yt-tv', ?, 'video', 'https://www.youtube.com/watch?v=9bZkp7q19f0', 2000)",
+        )
+        .bind(&yt_item.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        db.items()
+            .update(&yt_item.id, None, None, Some(0.25), crate::db::ReadAtPatch::Unchanged)
+            .await
+            .unwrap();
+        db.simulcast()
+            .link_entries(
+                &pod_item.id,
+                &yt_item.id,
+                roche_core::simulcast::EntryLinkOrigin::Manual,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let bind_body = frame_chunk(r#"[[0,["c","SID-SIM","",8]],[1,["S","GSID-SIM"]]]"#);
+        let play_body = frame_chunk(
+            r#"[[0,["nowPlaying",{"videoId":"9bZkp7q19f0","currentTime":"500","duration":"2000","state":"1"}]]]"#,
+        );
+        let play_body_newer = frame_chunk(
+            r#"[[0,["nowPlaying",{"videoId":"9bZkp7q19f0","currentTime":"1000","duration":"2000","state":"1"}]]]"#,
+        );
+        let transport = ScriptedLoungeTransport::new(vec![
+            Ok((200, bind_body)),
+            Ok((200, play_body)),
+            Ok((200, play_body_newer.clone())),
+            Ok((200, play_body_newer)),
+        ]);
+        let service = RocheService::new(db.clone(), NoopFetcher, Config::default())
+            .with_lounge_transport(transport.clone());
+
+        // 1. Casting with `item_id = pod_item.id` (no explicit video_id) resolves linked YouTube ID
+        //    AND resumes at 0.25 * 2000s = 500s!
+        let res = service.smarttube().play("tv-sim", None, Some(&pod_item.id), None).await.unwrap();
+        assert_eq!(res.video_id, "9bZkp7q19f0");
+
+        // 2. MAJOR-1: `yt_item` has older 0.10 progress (2000s) and linked `pod_item` has newer
+        //    0.50 progress (1800s). Casting from `yt_item` (with or without explicit video_id) must
+        //    NOT short-circuit on yt_item's older 0.10 progress — it resumes at 0.50 * 2000s = 1000s!
+        sqlx::query(
+            "INSERT INTO entry_media (id, entry_id, media_type, remote_url, duration)
+             VALUES ('enclosure:pod-tv', ?, 'audio', 'https://cdn.example.com/ep-tv.mp3', 1800)",
+        )
+        .bind(&pod_item.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE entry_state SET progress = 0.10, interaction_updated_at = '2026-12-01T10:00:00+00:00'
+             WHERE entry_id = ?",
+        )
+        .bind(&yt_item.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE entry_state SET progress = 0.50, interaction_updated_at = '2026-12-01T12:00:00+00:00'
+             WHERE entry_id = ?",
+        )
+        .bind(&pod_item.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let res_item_only =
+            service.smarttube().play("tv-sim", None, Some(&yt_item.id), None).await.unwrap();
+        assert_eq!(res_item_only.video_id, "9bZkp7q19f0");
+
+        let res_explicit_vid = service
+            .smarttube()
+            .play("tv-sim", Some("9bZkp7q19f0"), Some(&yt_item.id), None)
+            .await
+            .unwrap();
+        assert_eq!(res_explicit_vid.video_id, "9bZkp7q19f0");
+
+        let calls = transport.recorded_calls().await;
+        assert!(calls[1].form.contains(&("req0_videoId".to_owned(), "9bZkp7q19f0".to_owned())));
+        assert!(calls[1].form.contains(&("req0_currentTime".to_owned(), "500".to_owned())));
+        assert!(calls[2].form.contains(&("req0_currentTime".to_owned(), "1000".to_owned())));
+        assert!(calls[3].form.contains(&("req0_currentTime".to_owned(), "1000".to_owned())));
     }
 }

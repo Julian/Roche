@@ -10,7 +10,7 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use super::{
     ActivityEntityType, CatalogRepo, DbError, DbResult, Item, ItemStatus, SyncRepo, WriteLock,
     WriteTx,
-    entries_core::IS_IN_ANY_WANT_QUEUE_SQL_I,
+    entries_core::{IS_GROUP_CONSUMED_SQL_I, IS_GROUP_DISMISSED_SQL_I, IS_IN_ANY_WANT_QUEUE_SQL_I},
     items::{ItemContentProjection, push_item_select_projection},
 };
 use crate::util::clock::now_utc;
@@ -202,22 +202,19 @@ impl<'a> AudioQueueRepo<'a> {
         );
         qb.push(" WHERE ce_q.collection_id = ")
             .push_bind(UP_NEXT_COLLECTION_ID)
+            .push(" AND i.merged_into_id IS NULL AND NOT ")
+            .push(IS_GROUP_DISMISSED_SQL_I)
             .push(
-                " AND i.merged_into_id IS NULL
-                  AND COALESCE(es.inbox_state, 'none') != 'dismissed'
-                  AND NOT (
+                " AND NOT (
                       COALESCE(es.inbox_state, 'none') = 'none'
                       AND es.read_at IS NOT NULL
                       AND NOT ",
             )
             .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+            .push(") AND NOT ")
+            .push(IS_GROUP_CONSUMED_SQL_I)
             .push(
-                ")
-                  AND NOT EXISTS (
-                      SELECT 1 FROM consumption_log cl_q_fin
-                      WHERE cl_q_fin.entry_id = i.id AND cl_q_fin.status = 'consumed'
-                  )
-                  AND (
+                " AND (
                       EXISTS (
                           SELECT 1 FROM entry_media m_qa
                           WHERE m_qa.entry_id = i.id
@@ -337,6 +334,35 @@ impl<'a> AudioQueueRepo<'a> {
     pub async fn list_audio_queue(&self) -> DbResult<Vec<Item>> {
         let mut conn = self.pool.acquire().await?;
         Ok(Self::list_audio_queue_in_conn(&mut conn).await?)
+    }
+
+    /// Returns `true` if `entry_id` is currently active in [`UP_NEXT_COLLECTION_ID`] (matching
+    /// [`Self::list_audio_queue`]'s group-dismissed and group-consumed exclusion rules).
+    pub async fn is_entry_in_audio_queue(&self, entry_id: &str) -> DbResult<bool> {
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT 1
+             FROM collection_entries ce_q
+             JOIN entries i ON i.id = ce_q.entry_id
+             LEFT JOIN entry_state es ON es.entry_id = i.id
+             WHERE ce_q.collection_id = ",
+        );
+        qb.push_bind(UP_NEXT_COLLECTION_ID)
+            .push(" AND ce_q.entry_id = ")
+            .push_bind(entry_id)
+            .push(" AND i.merged_into_id IS NULL AND NOT ")
+            .push(IS_GROUP_DISMISSED_SQL_I)
+            .push(
+                " AND NOT (
+                      COALESCE(es.inbox_state, 'none') = 'none'
+                      AND es.read_at IS NOT NULL
+                      AND NOT ",
+            )
+            .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+            .push(") AND NOT ")
+            .push(IS_GROUP_CONSUMED_SQL_I)
+            .push(" LIMIT 1");
+        let found: Option<i64> = qb.build_query_scalar().fetch_optional(self.pool).await?;
+        Ok(found.is_some())
     }
 
     /// Adds (or repositions) a playable entry in the synced audio queue (`UP_NEXT_COLLECTION_ID`).

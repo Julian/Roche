@@ -4,6 +4,7 @@ import type {
   ItemReaderPayload,
   PdfMode,
   PodcastChapter,
+  ReaderLinkedSource,
 } from '../api/types';
 import type { CastableVideoTarget } from '../cast/smarttube.svelte';
 import type { FeedPlaybackPref } from '../stores/feedPrefs.svelte';
@@ -13,12 +14,14 @@ import {
   feedLabel,
   formatClockDuration,
   formatDuration,
+  isIconAssetUrl,
   resolveItemAudioArtworkUrl,
   safeHttpHref,
 } from './format';
 import { clampPlaybackSpeed } from './playbackTrim';
 import { resolveReaderFetchErrorNotice, type ReaderFetchErrorNotice } from './readerFetchError';
 import { READER_SHORT_PAGE_MAX_SCROLL } from './readerProgress';
+import { canLinkMoreSources as canLinkMoreSimulcastSources } from './simulcast';
 import {
   extractYouTubeVideoId,
   isVideoItem,
@@ -31,8 +34,10 @@ export interface ReaderItemMeta {
   isDismissed: boolean;
   isVideo: boolean;
   isYouTubeVideo: boolean;
+  isPrimaryTitleYouTube: boolean;
   youtubeVideoId: string | null;
   durationDisplay: string | null;
+  videoDurationDisplay: string | null;
   feedLabelText: string | null;
   feedPlainTitle: string;
   authorText: string;
@@ -43,8 +48,15 @@ export interface ReaderItemMeta {
   directVideoUrl: string | null;
   videoSrc: string | null;
   videoPoster: string | null;
+  videoHref: string | null;
+  videoThumbnailUrl: string | null;
+  hasVideoHero: boolean;
+  isStaticVideo: boolean;
   isVideoPodcast: boolean;
+  videoEntryId: string | null;
   videoFeedId: string | null;
+  audioEntryId: string | null;
+  audioFeedId: string | null;
   isPlayableAudio: boolean;
   hasAudio: boolean;
   itemHref: string | null;
@@ -54,6 +66,10 @@ export interface ReaderItemMeta {
   compareHref: string | null;
   fetchErrorNotice: ReaderFetchErrorNotice | null;
   canResumeScroll: boolean;
+  effectiveProgress: number;
+  linkedSources: ReaderLinkedSource[];
+  hasLinkedSources: boolean;
+  canLinkMoreSources: boolean;
 }
 
 export interface VideoPodcastPlaybackPrefs {
@@ -78,6 +94,16 @@ export interface ReaderAudioPlayPayload {
   triggerEl: HTMLElement;
 }
 
+function sanitizeDirectVideoHref(raw: string | null | undefined): string | null {
+  const href = safeHttpHref(raw);
+  return href && !isYouTubeUrl(href) ? href : null;
+}
+
+function sanitizeMediaImageHref(raw: string | null | undefined): string | null {
+  const href = safeHttpHref(raw);
+  return href && !isIconAssetUrl(href) ? href : null;
+}
+
 /**
  * Derives static per-payload presentation, media, and capability flags from an `ItemReaderPayload`.
  * Kept separate from ticking audio/video clocks so playback timeupdates do not recompute item metadata.
@@ -85,55 +111,139 @@ export interface ReaderAudioPlayPayload {
 export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItemMeta {
   const isFinished = data?.triage_state === 'finished';
   const isDismissed = data?.triage_state === 'dismissed';
+  const linkedSources = data?.linked_sources ?? [];
+  const hasLinkedSources = linkedSources.length > 1;
+  const canLinkMoreSources = canLinkMoreSimulcastSources(linkedSources.length);
+
+  const audioSource = data?.audio_source ?? null;
+  const videoSource = data?.video_source ?? null;
   const isVideo = isVideoItem(data?.detail);
-  const isYouTubeVideo = isYouTubeUrl(data?.detail.url);
-  const youtubeVideoId = extractYouTubeVideoId(data?.detail.url);
+  const itemHref = safeHttpHref(data?.detail.url);
+  const isPrimaryTitleYouTube = Boolean(extractYouTubeVideoId(data?.detail.url));
+
+  const youtubeVideoId =
+    videoSource?.youtube_video_id ??
+    extractYouTubeVideoId(videoSource?.url) ??
+    extractYouTubeVideoId(data?.detail.url);
+  const isYouTubeVideo = Boolean(
+    youtubeVideoId || isYouTubeUrl(videoSource?.url) || isYouTubeUrl(data?.detail.url),
+  );
+
   const durationDisplay = isVideo
-    ? formatClockDuration(data?.detail.duration)
-    : formatDuration(data?.detail.duration);
+    ? formatClockDuration(videoSource?.duration ?? data?.detail.duration)
+    : formatDuration(audioSource?.duration ?? data?.detail.duration);
+  const videoDurationDisplay = formatClockDuration(
+    videoSource?.duration ?? (isVideo ? data?.detail.duration : null),
+  );
+
   const feedLabelText = data?.feed ? feedLabel(data.feed, data.feed_title_plain) : null;
   const feedPlainTitle = (data?.feed_title_plain ?? data?.feed?.title ?? '').trim();
   const authorText = data?.detail.author?.trim() ?? '';
   const detailFeedTitle = data?.detail.feed_title?.trim() ?? '';
-  const videoChannelName = feedPlainTitle || detailFeedTitle || authorText || null;
+  const videoSourceFeedTitle = videoSource?.feed_title?.trim() ?? '';
+  const isVideoFromSibling = Boolean(videoSource && data && videoSource.entry_id !== data.detail.id);
+  const videoChannelName = isVideoFromSibling
+    ? videoSourceFeedTitle || feedPlainTitle || detailFeedTitle || authorText || null
+    : feedPlainTitle || videoSourceFeedTitle || detailFeedTitle || authorText || null;
 
   const showAuthor =
     Boolean(authorText) &&
     !(feedPlainTitle && authorText.toLowerCase() === feedPlainTitle.toLowerCase());
 
   let videoHeroChannelName: string | null = null;
-  const trimmedChannel = videoChannelName?.trim();
-  if (trimmedChannel) {
-    const lower = trimmedChannel.toLowerCase();
-    const duplicatesFeed = Boolean(feedLabelText && feedLabelText.toLowerCase() === lower);
-    const duplicatesAuthor = showAuthor && authorText.toLowerCase() === lower;
-    if (!duplicatesFeed && !duplicatesAuthor) {
-      videoHeroChannelName = trimmedChannel;
+  if (isVideoFromSibling && videoSourceFeedTitle) {
+    videoHeroChannelName = videoSourceFeedTitle;
+  } else {
+    const trimmedChannel = videoChannelName?.trim();
+    if (trimmedChannel) {
+      const lower = trimmedChannel.toLowerCase();
+      const duplicatesFeed = Boolean(feedLabelText && feedLabelText.toLowerCase() === lower);
+      const duplicatesAuthor = showAuthor && authorText.toLowerCase() === lower;
+      if (!duplicatesFeed && !duplicatesAuthor) {
+        videoHeroChannelName = trimmedChannel;
+      }
     }
   }
 
-  const directVideoUrl = resolveDirectVideoUrl(data);
-  const videoSrc = data?.video_media_id ? endpoints.media.url(data.video_media_id) : directVideoUrl;
-  const videoPoster = resolveItemAudioArtworkUrl(
-    data?.detail.thumbnail_url,
-    data?.feed?.thumbnail_url,
-    data?.detail.entry_kind,
-    data?.feed?.feed_type,
+  const selfDirectVideoUrl = resolveDirectVideoUrl(data);
+  const directVideoUrl =
+    sanitizeDirectVideoHref(videoSource?.direct_video_url) ?? selfDirectVideoUrl;
+  const videoSrc = videoSource?.video_media_id
+    ? endpoints.media.url(videoSource.video_media_id)
+    : data?.video_media_id
+      ? endpoints.media.url(data.video_media_id)
+      : directVideoUrl;
+  const videoHref = safeHttpHref(videoSource?.url) ?? (isVideo ? itemHref : null);
+  const videoThumbnailUrl =
+    safeHttpHref(videoSource?.thumbnail_url) ??
+    (isVideo ? safeHttpHref(data?.detail.thumbnail_url) : null);
+  const isStaticVideo = Boolean(videoSource?.is_static_video);
+  const hasVideoHero = Boolean(
+    !videoSrc &&
+      (videoSource ? Boolean(youtubeVideoId || videoHref || videoThumbnailUrl) : isVideo),
   );
-  const isVideoPodcast = Boolean(data && videoSrc && data.detail.entry_kind === 'podcast_episode');
-  const videoFeedId = data?.detail.feed_id ?? data?.feed?.id ?? null;
-  const isPlayableAudio = isPlayableAudioItem(data?.detail, data?.audio_media_id);
-  const hasAudio = Boolean(
+  const videoPoster =
+    sanitizeMediaImageHref(videoSource?.thumbnail_url) ??
+    resolveItemAudioArtworkUrl(
+      data?.detail.thumbnail_url,
+      data?.feed?.thumbnail_url,
+      data?.detail.entry_kind,
+      data?.feed?.feed_type,
+    );
+  const videoEntryId =
+    videoSource?.entry_id ?? (data && (isVideo || Boolean(videoSrc)) ? data.detail.id : null);
+  const videoFeedId = videoSource
+    ? (videoSource.feed_id ??
+      (data && videoSource.entry_id === data.detail.id
+        ? (data.detail.feed_id ?? data.feed?.id ?? null)
+        : null))
+    : (data?.detail.feed_id ?? data?.feed?.id ?? null);
+  const videoSourceLinkedEntry =
+    isVideoFromSibling && videoSource
+      ? (linkedSources.find((s) => s.entry_id === videoSource.entry_id) ?? null)
+      : null;
+  const isVideoPodcast = Boolean(
     data &&
-      isPlayableAudio &&
-      !(
-        videoSrc &&
-        !data.detail.audio_url &&
-        !data.audio_media_id &&
-        data.detail.content_type === 'video'
-      ),
+      videoSrc &&
+      (videoSourceLinkedEntry
+        ? videoSourceLinkedEntry.entry_kind === 'podcast_episode'
+        : data.detail.entry_kind === 'podcast_episode'),
   );
-  const itemHref = safeHttpHref(data?.detail.url);
+
+  const hasSelfPlayableAudio = isPlayableAudioItem(data?.detail, data?.audio_media_id);
+  const isPlayableAudio = Boolean(audioSource) || hasSelfPlayableAudio;
+  const audioEntryId =
+    audioSource?.entry_id ?? (data && hasSelfPlayableAudio ? data.detail.id : null);
+  const audioFeedId = audioSource
+    ? (audioSource.feed_id ??
+      (data && audioSource.entry_id === data.detail.id
+        ? (data.detail.feed_id ?? data.feed?.id ?? null)
+        : null))
+    : (data?.detail.feed_id ?? data?.feed?.id ?? null);
+
+  let hasAudio = false;
+  if (data) {
+    if (audioSource) {
+      const hasAudioStream = Boolean(audioSource.audio_url?.trim() || audioSource.audio_media_id);
+      const isSameEntryVideoOnly = Boolean(
+        videoSrc &&
+          !hasAudioStream &&
+          audioSource.entry_id === (videoSource?.entry_id ?? data.detail.id),
+      );
+      hasAudio = !isSameEntryVideoOnly;
+    } else {
+      hasAudio = Boolean(
+        hasSelfPlayableAudio &&
+          !(
+            videoSrc &&
+            !data.detail.audio_url &&
+            !data.audio_media_id &&
+            data.detail.content_type === 'video'
+          ),
+      );
+    }
+  }
+
   const chapters = data?.chapters ?? [];
   const isArticleOrPaper =
     data?.detail.content_type === 'article' || data?.detail.content_type === 'paper';
@@ -141,17 +251,18 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
     data &&
       itemHref &&
       !isVideo &&
-      !hasAudio &&
-      !directVideoUrl &&
+      !hasSelfPlayableAudio &&
+      !selfDirectVideoUrl &&
       !data.pdf_media_id &&
       isArticleOrPaper,
   );
   const canToggleFeedFullContent = Boolean(
     canFetchFullArticle && data?.feed && data.feed.feed_type === 'rss',
   );
+  const rankFocusId = data?.rank_entry_id ?? data?.detail.id ?? null;
   const compareHref =
-    data && data.rank_slug
-      ? `/rank/${encodeURIComponent(data.rank_slug)}?focus=${encodeURIComponent(data.detail.id)}`
+    data && data.rank_slug && rankFocusId
+      ? `/rank/${encodeURIComponent(data.rank_slug)}?focus=${encodeURIComponent(rankFocusId)}`
       : null;
   const fetchErrorNotice = resolveReaderFetchErrorNotice(data?.fetch_error);
   const canResumeScroll = Boolean(
@@ -160,14 +271,23 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
       data.detail.read_progress >= 0.05 &&
       data.detail.read_progress < 0.95,
   );
+  const effectiveProgress = data
+    ? typeof data.group_progress === 'number' &&
+      Number.isFinite(data.group_progress) &&
+      data.group_progress > 0
+      ? data.group_progress
+      : data.detail.read_progress
+    : 0;
 
   return {
     isFinished,
     isDismissed,
     isVideo,
     isYouTubeVideo,
+    isPrimaryTitleYouTube,
     youtubeVideoId,
     durationDisplay,
+    videoDurationDisplay,
     feedLabelText,
     feedPlainTitle,
     authorText,
@@ -178,8 +298,15 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
     directVideoUrl,
     videoSrc,
     videoPoster,
+    videoHref,
+    videoThumbnailUrl,
+    hasVideoHero,
+    isStaticVideo,
     isVideoPodcast,
+    videoEntryId,
     videoFeedId,
+    audioEntryId,
+    audioFeedId,
     isPlayableAudio,
     hasAudio,
     itemHref,
@@ -189,6 +316,10 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
     compareHref,
     fetchErrorNotice,
     canResumeScroll,
+    effectiveProgress,
+    linkedSources,
+    hasLinkedSources,
+    canLinkMoreSources,
   };
 }
 
@@ -211,6 +342,7 @@ export function markReaderPayloadFinished(current: ItemReaderPayload): ItemReade
     ...current,
     triage_state: 'finished',
     is_consumed: true,
+    group_progress: 1,
     detail: {
       ...current.detail,
       is_finished: true,
@@ -229,6 +361,7 @@ export function markReaderPayloadUnfinished(
     detail: mergeReaderDetail(current, updated),
     triage_state: 'new',
     is_consumed: false,
+    group_progress: updated.read_progress,
   };
 }
 
@@ -238,16 +371,29 @@ export function canAutoTrackReaderScroll(params: {
   directVideoUrl: string | null;
   pdfMode: PdfMode | null;
   isAudioPlaying: boolean;
+  isVideoPlaying?: boolean;
 }): boolean {
-  const { data, fetchingFull, directVideoUrl, pdfMode, isAudioPlaying } = params;
+  const {
+    data,
+    fetchingFull,
+    directVideoUrl,
+    pdfMode,
+    isAudioPlaying,
+    isVideoPlaying = false,
+  } = params;
   return Boolean(
     data &&
       !fetchingFull &&
       (data.detail.content_type === 'article' || data.detail.content_type === 'paper') &&
+      data.detail.entry_kind !== 'podcast_episode' &&
       !isVideoItem(data.detail) &&
       !directVideoUrl &&
+      !data.video_media_id &&
+      !data.video_source?.video_media_id &&
+      !sanitizeDirectVideoHref(data.video_source?.direct_video_url) &&
       pdfMode !== 'pdf' &&
-      !isAudioPlaying,
+      !isAudioPlaying &&
+      !isVideoPlaying,
   );
 }
 
@@ -306,13 +452,20 @@ export function buildSmartTubeVideoTarget(
   data: ItemReaderPayload,
   videoChannelName: string | null,
 ): CastableVideoTarget {
+  const videoSource = data.video_source;
+  const readProgress =
+    typeof data.group_progress === 'number' &&
+    Number.isFinite(data.group_progress) &&
+    data.group_progress > 0
+      ? data.group_progress
+      : data.detail.read_progress;
   return {
-    url: data.detail.url,
-    itemId: data.detail.id,
+    url: videoSource?.url ?? data.detail.url,
+    itemId: videoSource?.entry_id ?? data.detail.id,
     title: data.title_plain,
     channel: videoChannelName,
-    readProgress: data.detail.read_progress,
-    duration: data.detail.duration,
+    readProgress,
+    duration: videoSource?.duration ?? data.detail.duration,
   };
 }
 
@@ -323,21 +476,41 @@ export function buildAudioPlayPayload(params: {
   startTimeSeconds?: number;
 }): ReaderAudioPlayPayload {
   const { data, meta, triggerEl, startTimeSeconds } = params;
-  return {
-    itemId: data.detail.id,
-    feedId: data.detail.feed_id ?? data.feed?.id ?? null,
-    title: data.title_plain,
-    titleHtml: data.title_html,
-    feed: meta.feedLabelText ?? (meta.detailFeedTitle || null),
-    audioUrl: data.detail.audio_url,
-    artworkUrl: resolveItemAudioArtworkUrl(
+  const audioSource = data.audio_source;
+  const targetItemId = audioSource?.entry_id ?? data.detail.id;
+  const targetFeedId = audioSource
+    ? (audioSource.feed_id ??
+      (audioSource.entry_id === data.detail.id
+        ? (data.detail.feed_id ?? data.feed?.id ?? null)
+        : null))
+    : (data.detail.feed_id ?? data.feed?.id ?? null);
+  const targetFeed =
+    audioSource?.feed_title?.trim() || meta.feedLabelText || meta.detailFeedTitle || null;
+  const targetAudioUrl = audioSource ? audioSource.audio_url : data.detail.audio_url;
+  const targetArtworkUrl =
+    sanitizeMediaImageHref(audioSource?.artwork_url) ??
+    resolveItemAudioArtworkUrl(
       data.detail.thumbnail_url,
       data.feed?.thumbnail_url,
       data.detail.entry_kind,
       data.feed?.feed_type,
-    ),
-    progress: data.detail.read_progress,
-    durationSeconds: data.detail.duration,
+    );
+  const targetProgress =
+    meta.effectiveProgress > 0
+      ? meta.effectiveProgress
+      : (audioSource?.read_progress ?? data.detail.read_progress);
+  const targetDuration = audioSource?.duration ?? data.detail.duration;
+
+  return {
+    itemId: targetItemId,
+    feedId: targetFeedId,
+    title: data.title_plain,
+    titleHtml: data.title_html,
+    feed: targetFeed,
+    audioUrl: targetAudioUrl,
+    artworkUrl: targetArtworkUrl,
+    progress: targetProgress,
+    durationSeconds: targetDuration,
     isFinished: meta.isFinished,
     isArchived: meta.isDismissed || data.detail.status === 'archived',
     ...(startTimeSeconds !== undefined ? { startTimeSeconds } : {}),

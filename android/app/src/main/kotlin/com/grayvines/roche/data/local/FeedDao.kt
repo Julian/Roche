@@ -4,6 +4,8 @@ import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
+import androidx.room3.Transaction
+import androidx.room3.Update
 
 @Dao
 interface FeedDao {
@@ -20,11 +22,37 @@ interface FeedDao {
     @Query("SELECT * FROM feed_sources WHERE collectionId IN (:ids)")
     suspend fun getFeedSourcesByIds(ids: List<String>): List<FeedSourceEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertFeedSource(source: FeedSourceEntity)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertFeedSourceIgnore(source: FeedSourceEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertFeedSources(sources: List<FeedSourceEntity>)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertFeedSourcesIgnore(sources: List<FeedSourceEntity>): List<Long>
+
+    @Update suspend fun updateFeedSource(source: FeedSourceEntity)
+
+    @Update suspend fun updateFeedSources(sources: List<FeedSourceEntity>)
+
+    /**
+     * FK-safe upsert (`INSERT OR IGNORE` + `UPDATE`) so updating a `feed_sources` row never fires
+     * SQLite's `ON DELETE CASCADE` on child `feed_links` rows.
+     */
+    @Transaction
+    suspend fun upsertFeedSource(source: FeedSourceEntity) {
+        if (insertFeedSourceIgnore(source) == -1L) {
+            updateFeedSource(source)
+        }
+    }
+
+    @Transaction
+    suspend fun upsertFeedSources(sources: List<FeedSourceEntity>) {
+        if (sources.isEmpty()) return
+        val deduped = sources.associateBy { it.collectionId }.values.toList()
+        val rowIds = insertFeedSourcesIgnore(deduped)
+        val existing = deduped.filterIndexed { index, _ -> rowIds[index] == -1L }
+        if (existing.isNotEmpty()) {
+            updateFeedSources(existing)
+        }
+    }
 
     @Query("DELETE FROM feed_sources WHERE collectionId = :id")
     suspend fun deleteFeedSourceById(id: String)

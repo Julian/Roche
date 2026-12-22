@@ -250,6 +250,7 @@ internal data class InboxInputStamp(
     val statesStamp: Long,
     val contentsStamp: Long,
     val feedsStamp: Long,
+    val entryLinksStamp: Long = 0L,
 )
 
 internal data class BoardsInputStamp(
@@ -295,6 +296,7 @@ internal fun RepositoryStampRow.toInboxInputStamp(): InboxInputStamp =
         statesStamp = statesStamp,
         contentsStamp = contentsStamp,
         feedsStamp = feedsStamp,
+        entryLinksStamp = entryLinksStamp,
     )
 
 internal fun RepositoryStampRow.toBoardsInputStamp(): BoardsInputStamp =

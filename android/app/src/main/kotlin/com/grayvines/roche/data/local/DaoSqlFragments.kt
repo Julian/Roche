@@ -218,9 +218,175 @@ internal const val IS_FAVORITE_EXPR =
         "WHERE ce_fav.collectionId = '$STARRED_COLLECTION_ID' " +
         "AND ce_fav.entryId = e.id)"
 
+private const val ENTRY_E_SIMULCAST_RANK_SQL =
+    "CASE e.kind " +
+        "WHEN 'podcast_episode' THEN 0 " +
+        "WHEN 'article' THEN 1 " +
+        "WHEN 'paper' THEN 2 " +
+        "WHEN 'video' THEN 3 " +
+        "ELSE 4 END"
+
+internal const val ENTRY_SIB_SIMULCAST_RANK_SQL =
+    "CASE e_sib.kind " +
+        "WHEN 'podcast_episode' THEN 0 " +
+        "WHEN 'article' THEN 1 " +
+        "WHEN 'paper' THEN 2 " +
+        "WHEN 'video' THEN 3 " +
+        "ELSE 4 END"
+
+internal const val ENTRY_SIB_IS_FEED_INBOX_EMISSION_SQL =
+    "(COALESCE(es_sib.inboxState, 'none') IN ('unread', 'dismissed') " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_sfi " +
+        "INNER JOIN feed_sources fs_sfi ON fs_sfi.collectionId = ce_sfi.collectionId " +
+        "INNER JOIN entries fe_sfi ON fe_sfi.id = fs_sfi.collectionId " +
+        "WHERE ce_sfi.entryId = e_sib.id AND fe_sfi.mergedIntoId IS NULL))"
+
+private const val ENTRY_SIB_IS_VISIBLE_STARRED_EMISSION_SQL =
+    "(COALESCE(es_sib.inboxState, 'none') IN ('unread', 'dismissed') " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_sfi " +
+        "INNER JOIN feed_sources fs_sfi ON fs_sfi.collectionId = ce_sfi.collectionId " +
+        "INNER JOIN entries fe_sfi ON fe_sfi.id = fs_sfi.collectionId " +
+        "WHERE ce_sfi.entryId = e_sib.id AND fs_sfi.showInInbox = 1 " +
+        "AND fe_sfi.mergedIntoId IS NULL) " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_sst " +
+        "WHERE ce_sst.collectionId = '$STARRED_COLLECTION_ID' AND ce_sst.entryId = e_sib.id))"
+
+private const val LINKED_LIVE_SIBLING_A_JOIN =
+    "SELECT 1 FROM entry_links el_sa " +
+        "INNER JOIN entries e_sib ON e_sib.id = el_sa.entry_b_id " +
+        "LEFT JOIN entry_state es_sib ON es_sib.entryId = e_sib.id "
+
+private const val LINKED_LIVE_SIBLING_B_JOIN =
+    "SELECT 1 FROM entry_links el_sb " +
+        "INNER JOIN entries e_sib ON e_sib.id = el_sb.entry_a_id " +
+        "LEFT JOIN entry_state es_sib ON es_sib.entryId = e_sib.id "
+
+private const val LINKED_LIVE_SIBLING_A_WHERE =
+    "WHERE el_sa.entry_a_id = e.id AND el_sa.status = 'linked' " +
+        "AND e_sib.mergedIntoId IS NULL " +
+        "AND COALESCE(es_sib.inboxState, 'none') != 'deleted' "
+
+private const val LINKED_LIVE_SIBLING_B_WHERE =
+    "WHERE el_sb.entry_b_id = e.id AND el_sb.status = 'linked' " +
+        "AND e_sib.mergedIntoId IS NULL " +
+        "AND COALESCE(es_sib.inboxState, 'none') != 'deleted' "
+
+private const val SIB_OUTRANKS_E_SQL =
+    "($ENTRY_SIB_SIMULCAST_RANK_SQL < $ENTRY_E_SIMULCAST_RANK_SQL " +
+        "OR ($ENTRY_SIB_SIMULCAST_RANK_SQL = $ENTRY_E_SIMULCAST_RANK_SQL AND e_sib.id < e.id))"
+
+private const val SIB_CONTENT_TYPE_EXPR =
+    "COALESCE(ec_sib.contentType, CASE e_sib.kind " +
+        "WHEN 'video' THEN 'video' " +
+        "WHEN 'paper' THEN 'paper' " +
+        "WHEN 'podcast_episode' THEN 'audio' " +
+        "ELSE 'article' END)"
+
+internal const val ENTRY_SIB_HAS_AUDIO_EXPR =
+    "(LOWER($SIB_CONTENT_TYPE_EXPR) IN ('audio', 'podcast') " +
+        "OR (ec_sib.audioUrl IS NOT NULL AND TRIM(ec_sib.audioUrl) != '') " +
+        "OR (LOWER(e_sib.kind) = 'podcast_episode' " +
+        "AND ec_sib.videoUrl IS NOT NULL AND TRIM(ec_sib.videoUrl) != ''))"
+
+internal const val ENTRY_SIB_HAS_VIDEO_EXPR =
+    "(LOWER($SIB_CONTENT_TYPE_EXPR) = 'video' " +
+        "OR LOWER(e_sib.kind) = 'video' " +
+        "OR (ec_sib.videoUrl IS NOT NULL AND TRIM(ec_sib.videoUrl) != ''))"
+
+internal const val ENTRY_SIB_HAS_PODCAST_EXPR = "(LOWER(e_sib.kind) = 'podcast_episode')"
+
+internal const val ENTRY_SIB_HAS_ARTICLE_EXPR =
+    "(LOWER($SIB_CONTENT_TYPE_EXPR) NOT IN ('pdf', 'paper', 'video', 'audio', 'podcast'))"
+
+internal const val ENTRY_SIB_HAS_PAPER_EXPR = "(LOWER($SIB_CONTENT_TYPE_EXPR) IN ('pdf', 'paper'))"
+
+internal const val IS_SHADOWED_IN_GLOBAL_INBOX_EXPR =
+    "(EXISTS ($LINKED_LIVE_SIBLING_A_JOIN$LINKED_LIVE_SIBLING_A_WHERE" +
+        "AND $ENTRY_SIB_IS_FEED_INBOX_EMISSION_SQL AND $SIB_OUTRANKS_E_SQL) " +
+        "OR EXISTS ($LINKED_LIVE_SIBLING_B_JOIN$LINKED_LIVE_SIBLING_B_WHERE" +
+        "AND $ENTRY_SIB_IS_FEED_INBOX_EMISSION_SQL AND $SIB_OUTRANKS_E_SQL))"
+
+internal const val IS_SHADOWED_IN_STARRED_INBOX_EXPR =
+    "(EXISTS ($LINKED_LIVE_SIBLING_A_JOIN$LINKED_LIVE_SIBLING_A_WHERE" +
+        "AND $ENTRY_SIB_IS_VISIBLE_STARRED_EMISSION_SQL AND $SIB_OUTRANKS_E_SQL) " +
+        "OR EXISTS ($LINKED_LIVE_SIBLING_B_JOIN$LINKED_LIVE_SIBLING_B_WHERE" +
+        "AND $ENTRY_SIB_IS_VISIBLE_STARRED_EMISSION_SQL AND $SIB_OUTRANKS_E_SQL))"
+
+private const val E_PROGRESS_TS_SQL =
+    "COALESCE(es.interactionUpdatedAt, es.readAt, e.publishedAt, e.createdAt)"
+
+private const val SIB_PROGRESS_TS_SQL =
+    "COALESCE(es_sib.interactionUpdatedAt, es_sib.readAt, e_sib.publishedAt, e_sib.createdAt)"
+
+private const val SIB_OUTRANKS_E_IN_PROGRESS_SQL =
+    "(es_sib.progress >= 0.02 AND es_sib.progress < 0.98 " +
+        "AND ($SIB_PROGRESS_TS_SQL > $E_PROGRESS_TS_SQL " +
+        "OR ($SIB_PROGRESS_TS_SQL = $E_PROGRESS_TS_SQL AND $SIB_OUTRANKS_E_SQL)))"
+
+internal const val IS_SHADOWED_IN_PROGRESS_EXPR =
+    "(EXISTS ($LINKED_LIVE_SIBLING_A_JOIN$LINKED_LIVE_SIBLING_A_WHERE" +
+        "AND $SIB_OUTRANKS_E_IN_PROGRESS_SQL) " +
+        "OR EXISTS ($LINKED_LIVE_SIBLING_B_JOIN$LINKED_LIVE_SIBLING_B_WHERE" +
+        "AND $SIB_OUTRANKS_E_IN_PROGRESS_SQL))"
+
+internal const val HAS_LINKED_AUDIO_EXPR =
+    "(EXISTS (${LINKED_LIVE_SIBLING_A_JOIN}LEFT JOIN entry_content ec_sib ON ec_sib.entryId = e_sib.id " +
+        "$LINKED_LIVE_SIBLING_A_WHERE AND $ENTRY_SIB_HAS_AUDIO_EXPR) " +
+        "OR EXISTS (${LINKED_LIVE_SIBLING_B_JOIN}LEFT JOIN entry_content ec_sib ON ec_sib.entryId = e_sib.id " +
+        "$LINKED_LIVE_SIBLING_B_WHERE AND $ENTRY_SIB_HAS_AUDIO_EXPR))"
+
+internal const val HAS_LINKED_VIDEO_EXPR =
+    "(EXISTS (${LINKED_LIVE_SIBLING_A_JOIN}LEFT JOIN entry_content ec_sib ON ec_sib.entryId = e_sib.id " +
+        "$LINKED_LIVE_SIBLING_A_WHERE AND $ENTRY_SIB_HAS_VIDEO_EXPR) " +
+        "OR EXISTS (${LINKED_LIVE_SIBLING_B_JOIN}LEFT JOIN entry_content ec_sib ON ec_sib.entryId = e_sib.id " +
+        "$LINKED_LIVE_SIBLING_B_WHERE AND $ENTRY_SIB_HAS_VIDEO_EXPR))"
+
+internal const val HAS_LINKED_PODCAST_EXPR =
+    "(EXISTS ($LINKED_LIVE_SIBLING_A_JOIN$LINKED_LIVE_SIBLING_A_WHERE" +
+        "AND $ENTRY_SIB_HAS_PODCAST_EXPR) " +
+        "OR EXISTS ($LINKED_LIVE_SIBLING_B_JOIN$LINKED_LIVE_SIBLING_B_WHERE" +
+        "AND $ENTRY_SIB_HAS_PODCAST_EXPR))"
+
+internal const val HAS_LINKED_ARTICLE_EXPR =
+    "(EXISTS (${LINKED_LIVE_SIBLING_A_JOIN}LEFT JOIN entry_content ec_sib ON ec_sib.entryId = e_sib.id " +
+        "$LINKED_LIVE_SIBLING_A_WHERE AND $ENTRY_SIB_HAS_ARTICLE_EXPR) " +
+        "OR EXISTS (${LINKED_LIVE_SIBLING_B_JOIN}LEFT JOIN entry_content ec_sib ON ec_sib.entryId = e_sib.id " +
+        "$LINKED_LIVE_SIBLING_B_WHERE AND $ENTRY_SIB_HAS_ARTICLE_EXPR))"
+
+internal const val HAS_LINKED_PAPER_EXPR =
+    "(EXISTS (${LINKED_LIVE_SIBLING_A_JOIN}LEFT JOIN entry_content ec_sib ON ec_sib.entryId = e_sib.id " +
+        "$LINKED_LIVE_SIBLING_A_WHERE AND $ENTRY_SIB_HAS_PAPER_EXPR) " +
+        "OR EXISTS (${LINKED_LIVE_SIBLING_B_JOIN}LEFT JOIN entry_content ec_sib ON ec_sib.entryId = e_sib.id " +
+        "$LINKED_LIVE_SIBLING_B_WHERE AND $ENTRY_SIB_HAS_PAPER_EXPR))"
+
+internal const val LINKED_COUNT_EXPR =
+    "((SELECT COUNT(*) FROM entry_links el_ca " +
+        "INNER JOIN entries e_ca ON e_ca.id = el_ca.entry_b_id " +
+        "LEFT JOIN entry_state es_ca ON es_ca.entryId = e_ca.id " +
+        "WHERE el_ca.entry_a_id = e.id AND el_ca.status = 'linked' " +
+        "AND e_ca.mergedIntoId IS NULL AND COALESCE(es_ca.inboxState, 'none') != 'deleted') " +
+        "+ (SELECT COUNT(*) FROM entry_links el_cb " +
+        "INNER JOIN entries e_cb ON e_cb.id = el_cb.entry_a_id " +
+        "LEFT JOIN entry_state es_cb ON es_cb.entryId = e_cb.id " +
+        "WHERE el_cb.entry_b_id = e.id AND el_cb.status = 'linked' " +
+        "AND e_cb.mergedIntoId IS NULL AND COALESCE(es_cb.inboxState, 'none') != 'deleted'))"
+
+internal const val IS_GROUP_DISMISSED_ES_EXPR =
+    "(COALESCE(es.inboxState, 'none') = 'dismissed' " +
+        "OR EXISTS ($LINKED_LIVE_SIBLING_A_JOIN$LINKED_LIVE_SIBLING_A_WHERE" +
+        "AND es_sib.inboxState = 'dismissed') " +
+        "OR EXISTS ($LINKED_LIVE_SIBLING_B_JOIN$LINKED_LIVE_SIBLING_B_WHERE" +
+        "AND es_sib.inboxState = 'dismissed'))"
+
 internal const val IS_FINISHED_EXPR =
-    "EXISTS (SELECT 1 FROM consumption_log cl_fin " +
-        "WHERE cl_fin.entryId = e.id AND cl_fin.status = 'consumed')"
+    "(EXISTS (SELECT 1 FROM consumption_log cl_fin " +
+        "WHERE cl_fin.entryId = e.id AND cl_fin.status = 'consumed') " +
+        "OR EXISTS ($LINKED_LIVE_SIBLING_A_JOIN$LINKED_LIVE_SIBLING_A_WHERE" +
+        "AND EXISTS (SELECT 1 FROM consumption_log cl_fins " +
+        "WHERE cl_fins.entryId = e_sib.id AND cl_fins.status = 'consumed')) " +
+        "OR EXISTS ($LINKED_LIVE_SIBLING_B_JOIN$LINKED_LIVE_SIBLING_B_WHERE" +
+        "AND EXISTS (SELECT 1 FROM consumption_log cl_fins " +
+        "WHERE cl_fins.entryId = e_sib.id AND cl_fins.status = 'consumed')))"
 
 internal const val HACKER_NEWS_ID_SUBQUERY =
     "(SELECT ei_hn.value FROM entry_identifiers ei_hn " +
@@ -237,7 +403,7 @@ private const val DISMISSED_OR_READ_NON_WANT_ES_EXPR =
         "OR LOWER(COALESCE(cs_wtr.role, '')) = 'want'))))"
 
 internal const val IS_ARCHIVED_ES_EXPR =
-    "(COALESCE(es.inboxState, 'none') = 'dismissed' " +
+    "($IS_GROUP_DISMISSED_ES_EXPR " +
         "OR (COALESCE(es.inboxState, 'none') = 'none' AND es.readAt IS NOT NULL AND NOT EXISTS (" +
         "SELECT 1 FROM collection_entries ce_wtr " +
         "LEFT JOIN collection_specs cs_wtr ON cs_wtr.collectionId = ce_wtr.collectionId " +
@@ -252,8 +418,7 @@ internal const val VISIBLE_IN_FEED_INBOX_WHERE =
         "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
         "WHERE ce_fi.entryId = e.id AND fs_fi.showInInbox = 1 AND fe_fi.mergedIntoId IS NULL)"
 
-internal const val STATUS_EXPR =
-    "CASE WHEN $DISMISSED_OR_READ_NON_WANT_ES_EXPR THEN 'archived' ELSE 'unread' END"
+internal const val STATUS_EXPR = "CASE WHEN $IS_ARCHIVED_ES_EXPR THEN 'archived' ELSE 'unread' END"
 
 internal const val CONTENT_TYPE_EXPR =
     "COALESCE(ec.contentType, CASE e.kind " +
@@ -264,16 +429,21 @@ internal const val CONTENT_TYPE_EXPR =
 
 internal const val INBOX_FORMAT_FILTER_PREDICATE =
     "(:formatMode = 'all' " +
-        "OR (:formatMode = 'articles' AND LOWER($CONTENT_TYPE_EXPR) " +
-        "NOT IN ('pdf', 'paper', 'video', 'audio', 'podcast')) " +
-        "OR (:formatMode = 'papers' AND LOWER($CONTENT_TYPE_EXPR) IN ('pdf', 'paper')) " +
-        "OR (:formatMode = 'videos' AND LOWER($CONTENT_TYPE_EXPR) = 'video') " +
-        "OR (:formatMode = 'podcasts' AND LOWER(e.kind) = 'podcast_episode') " +
+        "OR (:formatMode = 'articles' AND (" +
+        "LOWER($CONTENT_TYPE_EXPR) NOT IN ('pdf', 'paper', 'video', 'audio', 'podcast') " +
+        "OR $HAS_LINKED_ARTICLE_EXPR)) " +
+        "OR (:formatMode = 'papers' AND (" +
+        "LOWER($CONTENT_TYPE_EXPR) IN ('pdf', 'paper') OR $HAS_LINKED_PAPER_EXPR)) " +
+        "OR (:formatMode = 'videos' AND (" +
+        "LOWER($CONTENT_TYPE_EXPR) = 'video' OR $HAS_LINKED_VIDEO_EXPR)) " +
+        "OR (:formatMode = 'podcasts' AND (" +
+        "LOWER(e.kind) = 'podcast_episode' OR $HAS_LINKED_PODCAST_EXPR)) " +
         "OR (:formatMode = 'audio' AND (" +
         "LOWER($CONTENT_TYPE_EXPR) IN ('audio', 'podcast') " +
         "OR (ec.audioUrl IS NOT NULL AND TRIM(ec.audioUrl) != '') " +
         "OR (LOWER(e.kind) = 'podcast_episode' " +
-        "AND ec.videoUrl IS NOT NULL AND TRIM(ec.videoUrl) != ''))))"
+        "AND ec.videoUrl IS NOT NULL AND TRIM(ec.videoUrl) != '') " +
+        "OR $HAS_LINKED_AUDIO_EXPR)))"
 
 internal const val INBOX_STATUS_FILTER_PREDICATE =
     "(:statusMode = 'all' " +
@@ -354,7 +524,14 @@ private const val INBOX_COMMON_TAIL_COLUMNS =
         "e.releaseYear AS releaseYear, " +
         "$FEED_THUMBNAIL_SUBQUERY AS feedThumbnailUrl, " +
         "$FEED_SITE_URL_SUBQUERY AS feedSiteUrl, " +
-        "$FEED_SHOWS_IN_INBOX_EXPR AS feedShowsInInbox "
+        "$FEED_SHOWS_IN_INBOX_EXPR AS feedShowsInInbox, " +
+        "$LINKED_COUNT_EXPR AS linkedCount, " +
+        "$HAS_LINKED_AUDIO_EXPR AS hasLinkedAudio, " +
+        "$HAS_LINKED_VIDEO_EXPR AS hasLinkedVideo, " +
+        "$HAS_LINKED_PODCAST_EXPR AS hasLinkedPodcast, " +
+        "$HAS_LINKED_ARTICLE_EXPR AS hasLinkedArticle, " +
+        "$HAS_LINKED_PAPER_EXPR AS hasLinkedPaper, " +
+        "$IS_SHADOWED_IN_GLOBAL_INBOX_EXPR AS isShadowedInGlobalInbox "
 
 internal const val INBOX_LIST_COLUMNS =
     INBOX_COMMON_LEAD_COLUMNS +
@@ -435,7 +612,9 @@ internal const val COUNT_VISIBLE_UNREAD_INBOX_SQL =
         "INNER JOIN entries e ON e.id = es.entryId " +
         "WHERE es.inboxState = 'unread' " +
         "AND e.mergedIntoId IS NULL " +
+        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
         "AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
         "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
         "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
         "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
@@ -447,7 +626,9 @@ internal const val VISIBLE_UNREAD_INBOX_IDS_SQL =
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE es.inboxState = 'unread' " +
         "AND e.mergedIntoId IS NULL " +
+        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
         "AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
         "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
         "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
         "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
@@ -461,6 +642,7 @@ internal const val VISIBLE_RECENT_INBOX_IDS_SQL =
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE es.inboxState IN ('unread', 'dismissed') " +
         "AND e.mergedIntoId IS NULL " +
+        "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
         "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
         "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
         "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
@@ -476,16 +658,54 @@ internal const val VISIBLE_STARRED_INBOX_IDS_SQL =
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE ce_st.collectionId = '$STARRED_COLLECTION_ID' " +
         "AND e.mergedIntoId IS NULL " +
+        "AND NOT $IS_SHADOWED_IN_STARRED_INBOX_EXPR " +
+        "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE " +
+        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+
+internal const val VISIBLE_STARRED_UNREAD_INBOX_IDS_SQL =
+    "SELECT e.id FROM collection_entries ce_st " +
+        "INNER JOIN entries e ON e.id = ce_st.entryId " +
+        "INNER JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE ce_st.collectionId = '$STARRED_COLLECTION_ID' " +
+        "AND e.mergedIntoId IS NULL " +
+        "AND es.inboxState = 'unread' " +
+        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
+        "AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT $IS_SHADOWED_IN_STARRED_INBOX_EXPR " +
         "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE " +
         "$INBOX_ORDER_BY_DESC LIMIT :limit"
 
 internal const val VISIBLE_FINISHED_INBOX_IDS_SQL =
-    "SELECT e.id FROM (SELECT DISTINCT entryId FROM consumption_log WHERE status = 'consumed') c " +
+    "WITH group_consumed_ids(entryId) AS (" +
+        "SELECT DISTINCT cl.entryId FROM consumption_log cl " +
+        "INNER JOIN entries e_src ON e_src.id = cl.entryId " +
+        "LEFT JOIN entry_state es_src ON es_src.entryId = e_src.id " +
+        "WHERE cl.status = 'consumed' AND e_src.mergedIntoId IS NULL " +
+        "AND COALESCE(es_src.inboxState, 'none') != 'deleted' " +
+        "UNION " +
+        "SELECT el.entry_b_id FROM consumption_log cl " +
+        "INNER JOIN entries e_src ON e_src.id = cl.entryId " +
+        "LEFT JOIN entry_state es_src ON es_src.entryId = e_src.id " +
+        "INNER JOIN entry_links el ON el.entry_a_id = cl.entryId AND el.status = 'linked' " +
+        "WHERE cl.status = 'consumed' AND e_src.mergedIntoId IS NULL " +
+        "AND COALESCE(es_src.inboxState, 'none') != 'deleted' " +
+        "UNION " +
+        "SELECT el.entry_a_id FROM consumption_log cl " +
+        "INNER JOIN entries e_src ON e_src.id = cl.entryId " +
+        "LEFT JOIN entry_state es_src ON es_src.entryId = e_src.id " +
+        "INNER JOIN entry_links el ON el.entry_b_id = cl.entryId AND el.status = 'linked' " +
+        "WHERE cl.status = 'consumed' AND e_src.mergedIntoId IS NULL " +
+        "AND COALESCE(es_src.inboxState, 'none') != 'deleted'" +
+        ") " +
+        "SELECT e.id FROM group_consumed_ids c " +
         "INNER JOIN entries e ON e.id = c.entryId " +
         "INNER JOIN entry_state es ON es.entryId = e.id " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE e.mergedIntoId IS NULL " +
+        "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
         "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE " +
         "$INBOX_ORDER_BY_DESC LIMIT :limit"
@@ -524,6 +744,7 @@ internal const val IN_PROGRESS_READER_ENTRY_IDS_SQL =
         "AND es.progress >= 0.02 AND es.progress < 0.98 " +
         "AND NOT $IS_ARCHIVED_ES_EXPR " +
         "AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT $IS_SHADOWED_IN_PROGRESS_EXPR " +
         "ORDER BY COALESCE(es.interactionUpdatedAt, es.readAt, e.publishedAt, e.createdAt) DESC, " +
         "e.id DESC LIMIT :limit"
 
@@ -622,7 +843,9 @@ internal const val REPOSITORY_STAMP_SELECT =
         "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'feed_sources'), 0) AS feedsStamp, " +
         "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'boards'), 0) AS boardsStamp, " +
         "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'board_items'), 0) AS boardItemsStamp, " +
-        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'board_item_states'), 0) AS boardItemStatesStamp"
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'board_item_states'), 0) AS boardItemStatesStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'feed_links'), 0) AS feedLinksStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'entry_links'), 0) AS entryLinksStamp"
 
 internal const val DIARY_ACTIVE_ENTRY_WHERE = "(e.mergedIntoId IS NULL OR e.mergedIntoId = '')"
 

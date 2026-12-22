@@ -11,6 +11,7 @@ private const val SCHEMA_VERSION_22 = 22
 private const val SCHEMA_VERSION_23 = 23
 private const val SCHEMA_VERSION_24 = 24
 private const val SCHEMA_VERSION_25 = 25
+private const val SCHEMA_VERSION_26 = 26
 private const val COL_IS_LOCAL_DIRTY = "isLocalDirty"
 private const val COL_HLC = "hlc"
 
@@ -100,6 +101,87 @@ internal val MIGRATION_24_25: Migration =
             reinstallSchemaTriggers(connection)
         }
     }
+
+internal val MIGRATION_25_26: Migration =
+    object : Migration(SCHEMA_VERSION_25, SCHEMA_VERSION_26) {
+        override suspend fun migrate(connection: SQLiteConnection) {
+            createSimulcastLinkTablesV26(connection)
+            reinstallSchemaTriggers(connection)
+        }
+    }
+
+internal fun createSimulcastLinkTablesV26(connection: SQLiteConnection) {
+    createFeedLinksTableV26(connection)
+    createEntryLinksTableV26(connection)
+}
+
+private fun createFeedLinksTableV26(connection: SQLiteConnection) {
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `feed_links` (" +
+            "`feed_a_id` TEXT NOT NULL, " +
+            "`feed_b_id` TEXT NOT NULL, " +
+            "`status` TEXT NOT NULL DEFAULT 'linked', " +
+            "`origin` TEXT NOT NULL DEFAULT 'manual', " +
+            "`static_video_feed_id` TEXT, " +
+            "`created_at` TEXT NOT NULL, " +
+            "`updated_at` TEXT NOT NULL, " +
+            "`hlc` TEXT NOT NULL DEFAULT '', " +
+            "`is_local_dirty` INTEGER NOT NULL DEFAULT 0, " +
+            "PRIMARY KEY(`feed_a_id`, `feed_b_id`), " +
+            "FOREIGN KEY(`feed_a_id`) REFERENCES `feed_sources`(`collectionId`) " +
+            "ON UPDATE NO ACTION ON DELETE CASCADE , " +
+            "FOREIGN KEY(`feed_b_id`) REFERENCES `feed_sources`(`collectionId`) " +
+            "ON UPDATE NO ACTION ON DELETE CASCADE , " +
+            "FOREIGN KEY(`static_video_feed_id`) REFERENCES `feed_sources`(`collectionId`) " +
+            "ON UPDATE NO ACTION ON DELETE SET NULL )"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_feed_links_feed_a_id` " + "ON `feed_links` (`feed_a_id`)"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_feed_links_feed_b_id` " + "ON `feed_links` (`feed_b_id`)"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_feed_links_static_video_feed_id` " +
+            "ON `feed_links` (`static_video_feed_id`)"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_feed_links_is_local_dirty` " +
+            "ON `feed_links` (`is_local_dirty`)"
+    )
+}
+
+private fun createEntryLinksTableV26(connection: SQLiteConnection) {
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `entry_links` (" +
+            "`entry_a_id` TEXT NOT NULL, " +
+            "`entry_b_id` TEXT NOT NULL, " +
+            "`status` TEXT NOT NULL DEFAULT 'linked', " +
+            "`origin` TEXT NOT NULL DEFAULT 'manual', " +
+            "`confidence` REAL, " +
+            "`created_at` TEXT NOT NULL, " +
+            "`updated_at` TEXT NOT NULL, " +
+            "`hlc` TEXT NOT NULL DEFAULT '', " +
+            "`is_local_dirty` INTEGER NOT NULL DEFAULT 0, " +
+            "PRIMARY KEY(`entry_a_id`, `entry_b_id`), " +
+            "FOREIGN KEY(`entry_a_id`) REFERENCES `entries`(`id`) " +
+            "ON UPDATE NO ACTION ON DELETE CASCADE , " +
+            "FOREIGN KEY(`entry_b_id`) REFERENCES `entries`(`id`) " +
+            "ON UPDATE NO ACTION ON DELETE CASCADE )"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_entry_links_entry_a_id` " +
+            "ON `entry_links` (`entry_a_id`)"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_entry_links_entry_b_id` " +
+            "ON `entry_links` (`entry_b_id`)"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_entry_links_is_local_dirty` " +
+            "ON `entry_links` (`is_local_dirty`)"
+    )
+}
 
 internal fun rebuildEntryContentTableV24(connection: SQLiteConnection) {
     connection.execSQL(

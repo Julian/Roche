@@ -1,0 +1,165 @@
+package com.grayvines.roche.model
+
+import uniffi.roche_core.EntryKind as CoreEntryKind
+import uniffi.roche_core.EntryLinkOrigin as CoreEntryLinkOrigin
+import uniffi.roche_core.FeedLinkOrigin as CoreFeedLinkOrigin
+import uniffi.roche_core.LinkStatus as CoreLinkStatus
+import uniffi.roche_core_ffi.simulcastPrimaryRank
+
+enum class LinkStatus(val wireValue: String) {
+    LINKED("linked"),
+    REJECTED("rejected");
+
+    internal fun toCore(): CoreLinkStatus =
+        when (this) {
+            LINKED -> CoreLinkStatus.LINKED
+            REJECTED -> CoreLinkStatus.REJECTED
+        }
+
+    companion object {
+        fun fromWireValue(raw: String?): LinkStatus =
+            if (raw?.trim()?.lowercase() == "rejected") REJECTED else LINKED
+
+        internal fun fromCore(core: CoreLinkStatus): LinkStatus =
+            when (core) {
+                CoreLinkStatus.LINKED -> LINKED
+                CoreLinkStatus.REJECTED -> REJECTED
+            }
+    }
+}
+
+enum class FeedLinkOrigin(val wireValue: String) {
+    AUTO("auto"),
+    MANUAL("manual");
+
+    internal fun toCore(): CoreFeedLinkOrigin =
+        when (this) {
+            AUTO -> CoreFeedLinkOrigin.AUTO
+            MANUAL -> CoreFeedLinkOrigin.MANUAL
+        }
+
+    companion object {
+        fun fromWireValue(raw: String?): FeedLinkOrigin =
+            if (raw?.trim()?.lowercase() == "auto") AUTO else MANUAL
+
+        internal fun fromCore(core: CoreFeedLinkOrigin): FeedLinkOrigin =
+            when (core) {
+                CoreFeedLinkOrigin.AUTO -> AUTO
+                CoreFeedLinkOrigin.MANUAL -> MANUAL
+            }
+    }
+}
+
+enum class EntryLinkOrigin(val wireValue: String) {
+    AUTO_URL("auto_url"),
+    AUTO_MATCH("auto_match"),
+    MANUAL("manual");
+
+    internal fun toCore(): CoreEntryLinkOrigin =
+        when (this) {
+            AUTO_URL -> CoreEntryLinkOrigin.AUTO_URL
+            AUTO_MATCH -> CoreEntryLinkOrigin.AUTO_MATCH
+            MANUAL -> CoreEntryLinkOrigin.MANUAL
+        }
+
+    companion object {
+        fun fromWireValue(raw: String?): EntryLinkOrigin =
+            when (raw?.trim()?.lowercase()?.replace('-', '_')) {
+                "auto_url" -> AUTO_URL
+                "auto_match" -> AUTO_MATCH
+                else -> MANUAL
+            }
+
+        internal fun fromCore(core: CoreEntryLinkOrigin): EntryLinkOrigin =
+            when (core) {
+                CoreEntryLinkOrigin.AUTO_URL -> AUTO_URL
+                CoreEntryLinkOrigin.AUTO_MATCH -> AUTO_MATCH
+                CoreEntryLinkOrigin.MANUAL -> MANUAL
+            }
+    }
+}
+
+private val ENTRY_KIND_TO_CORE_MAP: Map<EntryKind, CoreEntryKind> =
+    mapOf(
+        EntryKind.ARTICLE to CoreEntryKind.ARTICLE,
+        EntryKind.PAPER to CoreEntryKind.PAPER,
+        EntryKind.VIDEO to CoreEntryKind.VIDEO,
+        EntryKind.PODCAST_EPISODE to CoreEntryKind.PODCAST_EPISODE,
+        EntryKind.SONG to CoreEntryKind.SONG,
+        EntryKind.MOVIE to CoreEntryKind.MOVIE,
+        EntryKind.BOOK to CoreEntryKind.BOOK,
+        EntryKind.GAME to CoreEntryKind.GAME,
+        EntryKind.ALBUM to CoreEntryKind.ALBUM,
+        EntryKind.TV to CoreEntryKind.TV,
+        EntryKind.ARTIST to CoreEntryKind.ARTIST,
+        EntryKind.PODCAST to CoreEntryKind.PODCAST,
+        EntryKind.PUBLICATION to CoreEntryKind.PUBLICATION,
+        EntryKind.CHANNEL to CoreEntryKind.CHANNEL,
+        EntryKind.COLLECTION to CoreEntryKind.COLLECTION,
+    )
+
+internal fun EntryKind.toCoreKind(): CoreEntryKind =
+    ENTRY_KIND_TO_CORE_MAP[this] ?: CoreEntryKind.ARTICLE
+
+internal fun EntryKind.isSimulcastLinkable(): Boolean =
+    this == EntryKind.ARTICLE ||
+        this == EntryKind.PAPER ||
+        this == EntryKind.VIDEO ||
+        this == EntryKind.PODCAST_EPISODE
+
+internal fun EntryKind.simulcastRank(): Int = simulcastPrimaryRank(toCoreKind()).toInt()
+
+data class FeedLinkView(
+    val feedAId: String,
+    val feedATitle: String,
+    val feedAType: FeedType,
+    val feedBId: String,
+    val feedBTitle: String,
+    val feedBType: FeedType,
+    val status: LinkStatus,
+    val origin: FeedLinkOrigin,
+    val staticVideoFeedId: String?,
+    val updatedAt: String,
+)
+
+data class LinkCandidate(
+    val entryId: String,
+    val title: String,
+    val url: String?,
+    val feedId: String?,
+    val feedTitle: String?,
+    val feedType: FeedType?,
+    val entryKind: EntryKind,
+    val contentType: ContentType,
+    val publishedAt: String?,
+    val duration: String?,
+)
+
+data class ReaderLinkedSource(
+    val entryId: String,
+    val feedId: String?,
+    val feedTitle: String,
+    val feedType: FeedType?,
+    val url: String,
+    val title: String,
+    val entryKind: EntryKind,
+    val contentType: ContentType,
+    val duration: String?,
+    val isCurrent: Boolean,
+    val linkOrigin: EntryLinkOrigin?,
+)
+
+data class ReaderSimulcastBundle(
+    val entryId: String,
+    val linkedSources: List<ReaderLinkedSource> = emptyList(),
+    val audioEntry: InboxEntry? = null,
+    val videoEntry: InboxEntry? = null,
+    val isStaticVideo: Boolean = false,
+    val richerProseHtml: String? = null,
+    val richerProseBaseUrl: String? = null,
+    val richerProseEntryId: String? = null,
+    val groupProgress: Double = 0.0,
+) {
+    val hasLinkedSiblings: Boolean
+        get() = linkedSources.size > 1
+}

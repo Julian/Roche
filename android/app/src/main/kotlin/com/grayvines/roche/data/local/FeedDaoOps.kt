@@ -843,6 +843,7 @@ internal suspend fun RocheDao.deleteFeedPreservingHistory(
             }
         }
     }
+    deleteFeedLinksInvolvingFeed(feedId)
     deleteFeedSourceById(feedId)
     val hasRemainingChildren = countCollectionEntries(feedId) > 0
     if (hasRemainingChildren || entryHasCatalogHistory(feedId)) {

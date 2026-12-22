@@ -47,7 +47,8 @@ pub(super) use self::{
     rank::{RankSessionApiQuery, RankSessionPayload, RankSubmitRequest, RankSubmitResponse},
     reader::{
         FetchFullContentRequest, FinishItemRequest, FinishItemResponse, ItemReaderPayload,
-        ItemReaderQuery, PdfMode, ReaderDiscussionLink, UnfinishItemRequest,
+        ItemReaderQuery, PdfMode, ReaderAudioSource, ReaderDiscussionLink, ReaderVideoSource,
+        UnfinishItemRequest,
     },
 };
 pub(super) use self::{
@@ -63,8 +64,8 @@ pub(super) use self::{
     lists::{list_add_resolved_entry, list_detail_get, lists_overview_get},
     rank::{comparison_undo_post, rank_session_get, rank_session_submit},
     reader::{
-        item_audio_get, item_fetch_full_content_post, item_finish_post, item_reader_get,
-        item_unfinish_post,
+        ReaderLinkedSource, build_reader_linked_sources, item_audio_get,
+        item_fetch_full_content_post, item_finish_post, item_reader_get, item_unfinish_post,
     },
 };
 use super::error::ApiError;
@@ -403,10 +404,11 @@ async fn load_subscribed_feed_ids(service: &RocheService, ids: &[String]) -> Has
 }
 
 /// Shared reader-view lookup resolving an entry's consumption status, ranking eligibility,
-/// post-consumption rank slug, release year, and arXiv ID.
+/// post-consumption rank slug + consumed entry ID, release year, and arXiv ID.
 pub(super) struct EntryReaderRankInfo {
     pub(super) is_consumed: bool,
     pub(super) rank_slug: Option<String>,
+    pub(super) rank_entry_id: Option<String>,
     pub(super) can_rank: bool,
     pub(super) release_year: Option<i32>,
     pub(super) arxiv_id: Option<String>,
@@ -419,32 +421,45 @@ pub(super) async fn resolve_entry_reader_rank_info(
 ) -> EntryReaderRankInfo {
     let is_consumed = item.is_finished;
     let rank_fut = async {
-        if is_consumed {
-            service
-                .catalog()
-                .rank_target_for_kind_after_consumption(item.entry_kind)
-                .await
-                .ok()
-                .flatten()
-        } else {
-            None
+        if !is_consumed {
+            return (None, None, false);
         }
+        let consumed_member =
+            service.db().simulcast().find_consumed_group_member(&item.id).await.ok().flatten();
+        let Some((consumed_id, consumed_kind)) = consumed_member else {
+            return (None, None, false);
+        };
+        let self_is_consumed = consumed_id == item.id;
+        let slug = service
+            .catalog()
+            .rank_target_for_kind_after_consumption(consumed_kind)
+            .await
+            .ok()
+            .flatten();
+        let entry_id = slug.as_ref().map(|_| consumed_id);
+        (slug, entry_id, self_is_consumed)
     };
     let catalog = service.catalog();
-    let (rank_slug, meta_res) = tokio::join!(rank_fut, catalog.get_entry_reader_meta(&item.id));
+    let ((rank_slug, rank_entry_id, self_is_consumed), meta_res) =
+        tokio::join!(rank_fut, catalog.get_entry_reader_meta(&item.id));
     let has_default_list = item.entry_kind.default_list_slug().is_some();
+    let allow_self_rank = !is_consumed || self_is_consumed;
     match meta_res {
         Ok(Some(meta)) => EntryReaderRankInfo {
             is_consumed,
-            can_rank: rank_slug.is_some() || has_default_list || meta.has_parent_collection,
+            can_rank: rank_slug.is_some()
+                || (allow_self_rank && (has_default_list || meta.has_parent_collection)),
             rank_slug,
+            rank_entry_id,
             release_year: meta.release_year,
             arxiv_id: meta.arxiv_id,
         },
         _ => EntryReaderRankInfo {
             is_consumed,
-            can_rank: rank_slug.is_some() || has_default_list || default_can_rank,
+            can_rank: rank_slug.is_some()
+                || (allow_self_rank && (has_default_list || default_can_rank)),
             rank_slug,
+            rank_entry_id,
             release_year: None,
             arxiv_id: None,
         },

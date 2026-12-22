@@ -42,6 +42,7 @@ import com.grayvines.roche.ui.components.CastHeaderController
 import com.grayvines.roche.ui.components.LocalCastHeaderController
 import com.grayvines.roche.ui.components.LocalOnOpenVideo
 import com.grayvines.roche.ui.diary.DiaryScreen
+import com.grayvines.roche.ui.diary.diaryViewScopeKey
 import com.grayvines.roche.ui.feeds.FeedsAndTagsTabContent
 import com.grayvines.roche.ui.feeds.OfflineTabContent
 import com.grayvines.roche.ui.home.HomeTabContent
@@ -50,6 +51,7 @@ import com.grayvines.roche.ui.inbox.LocalIsAudioActuallyPlaying
 import com.grayvines.roche.ui.player.PlayerDestination
 import com.grayvines.roche.ui.queue.QueueTabContent
 import com.grayvines.roche.ui.queue.StarredTabContent
+import com.grayvines.roche.ui.queue.resolveActiveWantQueue
 import com.grayvines.roche.ui.ranking.RankSessionAction
 import com.grayvines.roche.ui.ranking.RankSessionOverlayHost
 import com.grayvines.roche.ui.reader.ReaderDestination
@@ -699,10 +701,14 @@ private fun QueueTabSlot(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val state by stateFlow.collectAsStateWithLifecycle()
+    val activeQueueId =
+        resolveActiveWantQueue(state.catalog.wantQueues, state.selectedWantCollectionId)
+            ?.collectionId
     QueueTabContent(
         state = state,
         onAction = onAction,
         listState = scrollStates.lazyListState("queue"),
+        gridState = scrollStates.lazyGridState(wantQueueGridScrollKey(activeQueueId)),
         activeAudioEntryId = activeAudioEntryId,
         isAudioPlaying = isAudioPlaying,
         onOpenExternalUrl = onOpenExternalUrl,
@@ -718,10 +724,13 @@ private fun StarredTabSlot(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val state by stateFlow.collectAsStateWithLifecycle()
+    val activeFilterKey =
+        state.starredCollection.requestedFilterKey ?: state.starredCollection.selectedFilterKey
     StarredTabContent(
         state = state,
         onAction = onAction,
         listState = scrollStates.lazyListState("starred"),
+        gridState = scrollStates.lazyGridState(starredGridScrollKey(activeFilterKey)),
         activeAudioEntryId = activeAudioEntryId,
         onOpenExternalUrl = onOpenExternalUrl,
     )
@@ -781,12 +790,13 @@ private fun ListsTabSlot(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val state by stateFlow.collectAsStateWithLifecycle()
-    val detailScrollKey = listsDetailScrollKey(state)
+    val listScrollKey = listsDetailScrollKey(state.selectedCatalogCollectionId)
+    val gridScrollKey = listsDetailScrollKey(state)
     MediaCompanionScreen(
         state = state,
         onAction = onAction,
-        listState = scrollStates.lazyListState(detailScrollKey),
-        gridState = scrollStates.lazyGridState(detailScrollKey),
+        listState = scrollStates.lazyListState(listScrollKey),
+        gridState = scrollStates.lazyGridState(gridScrollKey),
         overviewScrollState = scrollStates.scrollState("lists:overview"),
         onOpenCollectionDraw = onOpenCollectionDraw,
         onOpenExternalUrl = onOpenExternalUrl,
@@ -801,10 +811,12 @@ private fun DiaryTabSlot(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val state by stateFlow.collectAsStateWithLifecycle()
+    val diaryGridKey = diaryGridScrollKey(diaryViewScopeKey(state.diary.kindFilter))
     DiaryScreen(
         state = state,
         onAction = onAction,
         listState = scrollStates.lazyListState("diary"),
+        gridState = scrollStates.lazyGridState(diaryGridKey),
         onOpenExternalUrl = onOpenExternalUrl,
     )
 }

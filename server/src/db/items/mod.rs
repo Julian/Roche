@@ -16,7 +16,14 @@ mod queries;
 mod tests;
 
 pub use super::entries_core::{
-    IS_ANY_FEED_ITEM_SQL, IS_FEED_INBOX_ITEM_SQL, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL,
+    ENTRY_AUDIO_URL_SUBQUERY_SQL_I, ENTRY_DURATION_SUBQUERY_SQL_I, ENTRY_PRIMARY_FEED_JOIN_SQL_I,
+    ENTRY_VIDEO_URL_SUBQUERY_SQL_I, HAS_AUDIO_SELF_SQL_I, HAS_LINKED_AUDIO_SQL_I,
+    HAS_LINKED_PODCAST_SQL_I, HAS_LINKED_VIDEO_SQL_I, IS_ANY_FEED_ITEM_SQL, IS_FEED_INBOX_ITEM_SQL,
+    IS_GROUP_CONSUMED_SQL_E, IS_GROUP_CONSUMED_SQL_I, IS_GROUP_DISMISSED_SQL_E,
+    IS_GROUP_DISMISSED_SQL_I, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_IN_ANY_WANT_QUEUE_SQL_SIB,
+    IS_LIVE_ITEM_SQL, IS_LIVE_SIBLING_SQL, IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E,
+    IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I, LINKED_SIBLING_COUNT_SQL_I, SIBLING_HIGHER_PRIORITY_SQL_I,
+    SIBLING_IS_FEED_INBOX_SQL, SIBLING_IS_HIDDEN_FEED_SQL, has_linked_content_type_sql_i,
 };
 use super::{
     ContentType, EntryKind, EntryTriageState, InboxState, ItemSortField, ItemStatus,
@@ -25,6 +32,7 @@ use super::{
     entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL,
 };
 
+pub use fts::MAX_SEARCH_QUERY_CHARS;
 pub use mutations::{set_collection_flag_membership_in_tx, set_favorite_membership_in_tx};
 
 #[derive(Debug, Clone, Copy)]
@@ -69,31 +77,20 @@ pub fn push_item_select_projection(
        i.summary, ",
     )
     .push(content_html_expr)
-    .push(
-        " AS content_html,
-       i.thumbnail_url,
-       (SELECT m.remote_url
-        FROM entry_media m
-        WHERE m.entry_id = i.id AND m.media_type = 'audio' AND m.remote_url IS NOT NULL
-        ORDER BY m.created_at DESC
-        LIMIT 1) AS audio_url,
-       COALESCE(
-           (SELECT m.remote_url
-            FROM entry_media m
-            WHERE m.entry_id = i.id
-              AND m.media_type = 'video'
-              AND m.remote_url IS NOT NULL
-              AND m.id LIKE 'enclosure:%'
-            ORDER BY m.created_at DESC
-            LIMIT 1),
-           json_extract(i.metadata_json, '$.video_url')
-       ) AS video_url, ",
-    )
+    .push(" AS content_html, i.thumbnail_url, ")
+    .push(ENTRY_AUDIO_URL_SUBQUERY_SQL_I)
+    .push(" AS audio_url, ")
+    .push(ENTRY_VIDEO_URL_SUBQUERY_SQL_I)
+    .push(" AS video_url, ")
     .push(ENTRY_DEFAULT_CONTENT_TYPE_SQL)
     .push(
         " AS content_type,
        CASE
-           WHEN es.inbox_state = 'dismissed' THEN 'archived'
+           WHEN ",
+    )
+    .push(IS_GROUP_DISMISSED_SQL_I)
+    .push(
+        " THEN 'archived'
            WHEN COALESCE(es.inbox_state, 'none') = 'none'
                 AND es.read_at IS NOT NULL
                 AND NOT ",
@@ -108,11 +105,11 @@ pub fn push_item_select_projection(
     .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
     .push(
         " AS in_want_to_read,
-       (ce_fav.entry_id IS NOT NULL) AS is_favorite,
-       EXISTS (
-           SELECT 1 FROM consumption_log cl_fin
-           WHERE cl_fin.entry_id = i.id AND cl_fin.status = 'consumed'
-       ) AS is_finished,
+       (ce_fav.entry_id IS NOT NULL) AS is_favorite, ",
+    )
+    .push(IS_GROUP_CONSUMED_SQL_I)
+    .push(
+        " AS is_finished,
        es.read_at,
        COALESCE(es.progress, 0.0) AS read_progress,
        es.interaction_updated_at,
@@ -120,12 +117,11 @@ pub fn push_item_select_projection(
         FROM entry_media m
         WHERE m.entry_id = i.id AND m.local_path IS NOT NULL AND m.media_type = 'thumbnail'
         ORDER BY m.created_at DESC
-        LIMIT 1) AS thumbnail_media_id,
-       (SELECT m.duration
-        FROM entry_media m
-        WHERE m.entry_id = i.id AND m.duration IS NOT NULL
-        ORDER BY CASE WHEN m.local_path IS NOT NULL THEN 0 ELSE 1 END ASC, m.created_at DESC
-        LIMIT 1) AS duration,
+        LIMIT 1) AS thumbnail_media_id, ",
+    )
+    .push(ENTRY_DURATION_SUBQUERY_SQL_I)
+    .push(
+        " AS duration,
        COALESCE((
            SELECT json_group_array(name) FROM (
                SELECT e_t.title AS name
@@ -149,7 +145,15 @@ pub fn push_item_select_projection(
                FROM entry_identifiers ei_hn
                WHERE ei_hn.entry_id = i.id AND ei_hn.scheme = 'hacker_news'
            ), '[]')
-       ) AS discussions
+       ) AS discussions, ",
+    )
+    .push(LINKED_SIBLING_COUNT_SQL_I)
+    .push(" AS linked_count, ")
+    .push(HAS_LINKED_AUDIO_SQL_I)
+    .push(" AS has_linked_audio, ")
+    .push(HAS_LINKED_VIDEO_SQL_I)
+    .push(
+        " AS has_linked_video
 ",
     )
     .push(from_clause)
@@ -157,17 +161,10 @@ pub fn push_item_select_projection(
         "
 LEFT JOIN entry_state es ON es.entry_id = i.id
 LEFT JOIN entry_content ec ON ec.entry_id = i.id
-LEFT JOIN feed_sources fs_primary ON fs_primary.collection_id = (
-    SELECT ce_f.collection_id
-    FROM collection_entries ce_f
-    JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
-    WHERE ce_f.entry_id = i.id
-    ORDER BY ce_f.added_at ASC, ce_f.collection_id ASC
-    LIMIT 1
-)
-LEFT JOIN entries fe_primary ON fe_primary.id = fs_primary.collection_id
-LEFT JOIN collection_entries ce_fav ON ce_fav.collection_id = ",
+",
     )
+    .push(ENTRY_PRIMARY_FEED_JOIN_SQL_I)
+    .push(" LEFT JOIN collection_entries ce_fav ON ce_fav.collection_id = ")
     .push_bind(STARRED_COLLECTION_ID)
     .push(" AND ce_fav.entry_id = i.id");
 }
@@ -273,6 +270,12 @@ pub struct Item {
     #[serde(default)]
     #[sqlx(try_from = "RawDiscussionsJson")]
     pub discussions: Vec<DiscussionLink>,
+    #[serde(default)]
+    pub linked_count: i64,
+    #[serde(default)]
+    pub has_linked_audio: bool,
+    #[serde(default)]
+    pub has_linked_video: bool,
 }
 
 impl Item {

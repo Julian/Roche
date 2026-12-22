@@ -5,6 +5,33 @@ use sqlx::SqliteConnection;
 use super::{CatalogRepo, DbResult, tx::WriteTx};
 use crate::domain::{ContentType, EntryKind, InboxState};
 
+macro_rules! is_live_item_sql {
+    ($entry_alias:literal, $es_alias:literal, $ec_alias:literal) => {
+        concat!(
+            "(",
+            $es_alias,
+            ".inbox_state IN ('unread', 'dismissed')
+    OR ",
+            $ec_alias,
+            ".entry_id IS NOT NULL
+    OR (
+        ",
+            $entry_alias,
+            ".kind IN ('article', 'paper', 'video', 'podcast_episode')
+        AND EXISTS (
+            SELECT 1 FROM collection_entries ce_li
+            JOIN collection_specs cs_li ON cs_li.collection_id = ce_li.collection_id
+            WHERE ce_li.entry_id = ",
+            $entry_alias,
+            ".id
+              AND cs_li.collection_role IN ('want', 'list')
+        )
+    )
+)"
+        )
+    };
+}
+
 /// Canonical SQL predicate defining the read-only `Item` projection boundary over unified `entries`.
 ///
 /// `Item` (along with [`crate::db::Feed`]) is a read-only projection over `entries` plus its
@@ -19,19 +46,11 @@ use crate::domain::{ContentType, EntryKind, InboxState};
 ///
 /// Non-reader catalog works (such as `movie`, `book`, `album`, `game`, `artist`, or `collection`)
 /// without reader state/content are excluded from this projection.
-pub const IS_LIVE_ITEM_SQL: &str = "(
-    es.inbox_state IN ('unread', 'dismissed')
-    OR ec.entry_id IS NOT NULL
-    OR (
-        i.kind IN ('article', 'paper', 'video', 'podcast_episode')
-        AND EXISTS (
-            SELECT 1 FROM collection_entries ce_li
-            JOIN collection_specs cs_li ON cs_li.collection_id = ce_li.collection_id
-            WHERE ce_li.entry_id = i.id
-              AND cs_li.collection_role IN ('want', 'list')
-        )
-    )
-)";
+pub const IS_LIVE_ITEM_SQL: &str = is_live_item_sql!("i", "es", "ec");
+
+/// Same as [`IS_LIVE_ITEM_SQL`] for linked sibling alias `e_sib` (joined to `entry_state es_sib`
+/// and `entry_content ec_sib`).
+pub const IS_LIVE_SIBLING_SQL: &str = is_live_item_sql!("e_sib", "es_sib", "ec_sib");
 
 /// Stricter SQL predicate narrowing [`IS_LIVE_ITEM_SQL`] to Feed Inbox emissions belonging to at
 /// least one subscribed `feed_sources` collection regardless of `show_in_inbox` (used when viewing
@@ -58,14 +77,65 @@ pub const IS_FEED_INBOX_ITEM_SQL: &str = "(
     )
 )";
 
-/// Canonical SQL expression resolving an entry's effective reader `ContentType` (aliased as `i`
-/// with optional `entry_content ec`), mirroring [`EntryKind::default_reader_content_type`].
-pub const ENTRY_DEFAULT_CONTENT_TYPE_SQL: &str = "COALESCE(ec.content_type, CASE i.kind
+macro_rules! entry_content_type_sql {
+    ($entry_alias:literal, $ec_alias:literal) => {
+        concat!(
+            "COALESCE(",
+            $ec_alias,
+            ".content_type, CASE ",
+            $entry_alias,
+            ".kind
     WHEN 'video' THEN 'video'
     WHEN 'paper' THEN 'paper'
     WHEN 'podcast_episode' THEN 'audio'
     ELSE 'article'
-END)";
+END)"
+        )
+    };
+}
+
+/// Canonical SQL expression resolving an entry's effective reader `ContentType` (aliased as `i`
+/// with optional `entry_content ec`), mirroring [`EntryKind::default_reader_content_type`].
+pub const ENTRY_DEFAULT_CONTENT_TYPE_SQL: &str = entry_content_type_sql!("i", "ec");
+
+/// Shared `LEFT JOIN` resolving primary feed metadata (`fs_primary`, `fe_primary`) for entry alias `i`.
+pub const ENTRY_PRIMARY_FEED_JOIN_SQL_I: &str =
+    "LEFT JOIN feed_sources fs_primary ON fs_primary.collection_id = (
+    SELECT ce_f.collection_id
+    FROM collection_entries ce_f
+    JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
+    WHERE ce_f.entry_id = i.id
+    ORDER BY ce_f.added_at ASC, ce_f.collection_id ASC
+    LIMIT 1
+)
+LEFT JOIN entries fe_primary ON fe_primary.id = fs_primary.collection_id";
+
+/// Shared scalar subquery resolving primary remote `audio_url` for entry alias `i`.
+pub const ENTRY_AUDIO_URL_SUBQUERY_SQL_I: &str = "(SELECT m.remote_url
+ FROM entry_media m
+ WHERE m.entry_id = i.id AND m.media_type = 'audio' AND m.remote_url IS NOT NULL
+ ORDER BY m.created_at DESC
+ LIMIT 1)";
+
+/// Shared scalar expression resolving primary enclosure or metadata `video_url` for entry alias `i`.
+pub const ENTRY_VIDEO_URL_SUBQUERY_SQL_I: &str = "COALESCE(
+    (SELECT m.remote_url
+     FROM entry_media m
+     WHERE m.entry_id = i.id
+       AND m.media_type = 'video'
+       AND m.remote_url IS NOT NULL
+       AND m.id LIKE 'enclosure:%'
+     ORDER BY m.created_at DESC
+     LIMIT 1),
+    json_extract(i.metadata_json, '$.video_url')
+)";
+
+/// Shared scalar subquery resolving preferred media `duration` (local file first) for entry alias `i`.
+pub const ENTRY_DURATION_SUBQUERY_SQL_I: &str = "(SELECT m.duration
+ FROM entry_media m
+ WHERE m.entry_id = i.id AND m.duration IS NOT NULL
+ ORDER BY CASE WHEN m.local_path IS NOT NULL THEN 0 ELSE 1 END ASC, m.created_at DESC
+ LIMIT 1)";
 
 macro_rules! is_consumed_entry_sql {
     () => {
@@ -178,15 +248,332 @@ pub const IS_STARTED_ONLY_ENTRY_SQL: &str = concat!(
     "))"
 );
 
-/// Canonical SQL predicate matching unread, non-consumed inbox items (aliased as `e` joined to
-/// `entry_state es`).
-pub const IS_UNREAD_INBOX_ENTRY_SQL: &str = "(
-    es.inbox_state = 'unread'
-    AND NOT EXISTS (
-        SELECT 1 FROM consumption_log cl_f
-        WHERE cl_f.entry_id = e.id AND cl_f.status = 'consumed'
+/// Expands to an SQL expression checking whether `$entry_id_expr` has at least one live
+/// (`merged_into_id IS NULL`) 1-hop `'linked'` sibling `$sib_alias` satisfying `$sib_predicate`.
+///
+/// Split into two index-backed `EXISTS` arms (`idx_entry_links_a_linked` and
+/// `idx_entry_links_b_linked`) so SQLite always uses B-tree lookups rather than scanning
+/// `entry_links`.
+macro_rules! exists_linked_live_sibling_sql {
+    ($entry_id_expr:expr, $sib_alias:literal, $sib_extra_joins:literal, $sib_predicate:expr) => {
+        concat!(
+            "(EXISTS (
+                SELECT 1
+                FROM entry_links el_sa
+                JOIN entries ",
+            $sib_alias,
+            " ON ",
+            $sib_alias,
+            ".id = el_sa.entry_b_id ",
+            $sib_extra_joins,
+            " WHERE el_sa.entry_a_id = ",
+            $entry_id_expr,
+            "
+                  AND el_sa.status = 'linked'
+                  AND ",
+            $sib_alias,
+            ".merged_into_id IS NULL
+                  AND ",
+            $sib_predicate,
+            "
+            ) OR EXISTS (
+                SELECT 1
+                FROM entry_links el_sb
+                JOIN entries ",
+            $sib_alias,
+            " ON ",
+            $sib_alias,
+            ".id = el_sb.entry_a_id ",
+            $sib_extra_joins,
+            " WHERE el_sb.entry_b_id = ",
+            $entry_id_expr,
+            "
+                  AND el_sb.status = 'linked'
+                  AND ",
+            $sib_alias,
+            ".merged_into_id IS NULL
+                  AND ",
+            $sib_predicate,
+            "
+            ))"
+        )
+    };
+}
+
+/// Primary representative kind rank matching [`roche_core::simulcast::simulcast_primary_rank`]:
+/// `podcast_episode` (0) < `article` (1) < `paper` (2) < `video` (3) < other (4).
+macro_rules! entry_simulcast_rank_sql {
+    ($alias:literal) => {
+        concat!(
+            "CASE ",
+            $alias,
+            ".kind
+                WHEN 'podcast_episode' THEN 0
+                WHEN 'article' THEN 1
+                WHEN 'paper' THEN 2
+                WHEN 'video' THEN 3
+                ELSE 4
+            END"
+        )
+    };
+}
+
+macro_rules! is_group_consumed_sql {
+    ($entry_id:literal) => {
+        concat!(
+            "(EXISTS (
+                SELECT 1 FROM consumption_log cl_gc
+                WHERE cl_gc.entry_id = ",
+            $entry_id,
+            " AND cl_gc.status = 'consumed'
+            ) OR ",
+            exists_linked_live_sibling_sql!(
+                $entry_id,
+                "e_sib",
+                "",
+                "EXISTS (SELECT 1 FROM consumption_log cl_gcs WHERE cl_gcs.entry_id = e_sib.id AND cl_gcs.status = 'consumed')"
+            ),
+            ")"
+        )
+    };
+}
+
+macro_rules! is_group_dismissed_sql {
+    ($entry_id:literal) => {
+        concat!(
+            "(es.inbox_state = 'dismissed' OR ",
+            exists_linked_live_sibling_sql!(
+                $entry_id,
+                "e_sib",
+                "JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id",
+                "es_sib.inbox_state = 'dismissed'"
+            ),
+            ")"
+        )
+    };
+}
+
+macro_rules! sibling_higher_priority_sql {
+    ($alias:literal) => {
+        concat!(
+            "(",
+            entry_simulcast_rank_sql!("e_sib"),
+            " < ",
+            entry_simulcast_rank_sql!($alias),
+            " OR (",
+            entry_simulcast_rank_sql!("e_sib"),
+            " = ",
+            entry_simulcast_rank_sql!($alias),
+            " AND e_sib.id < ",
+            $alias,
+            ".id))"
+        )
+    };
+}
+
+/// Predicate checking whether sibling `e_sib` (joined to `entry_state es_sib`) is a Feed Inbox
+/// emission (regardless of `show_in_inbox`).
+pub const SIBLING_IS_FEED_INBOX_SQL: &str = "(
+    es_sib.inbox_state IN ('unread', 'dismissed')
+    AND EXISTS (
+        SELECT 1 FROM collection_entries ce_sib
+        JOIN feed_sources fs_sib ON fs_sib.collection_id = ce_sib.collection_id
+        WHERE ce_sib.entry_id = e_sib.id
     )
 )";
+
+/// Predicate checking whether feed sibling `e_sib` does NOT belong to any `show_in_inbox = 1`
+/// feed (so a hidden Podcast primary suppresses linked `YouTube` siblings in Global Inbox).
+pub const SIBLING_IS_HIDDEN_FEED_SQL: &str = "NOT EXISTS (
+    SELECT 1 FROM collection_entries ce_sib_v
+    JOIN feed_sources fs_sib_v ON fs_sib_v.collection_id = ce_sib_v.collection_id
+    WHERE ce_sib_v.entry_id = e_sib.id
+      AND fs_sib_v.show_in_inbox = 1
+)";
+
+/// Predicate checking whether sibling `e_sib` has strictly higher simulcast primary priority than
+/// entry alias `i`.
+pub const SIBLING_HIGHER_PRIORITY_SQL_I: &str = sibling_higher_priority_sql!("i");
+
+macro_rules! is_shadowed_in_global_inbox_sql {
+    ($alias:literal) => {
+        exists_linked_live_sibling_sql!(
+            concat!($alias, ".id"),
+            "e_sib",
+            "JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id",
+            concat!(
+                sibling_higher_priority_sql!($alias),
+                " AND es_sib.inbox_state IN ('unread', 'dismissed')
+                  AND EXISTS (
+                      SELECT 1 FROM collection_entries ce_sib
+                      JOIN feed_sources fs_sib ON fs_sib.collection_id = ce_sib.collection_id
+                      WHERE ce_sib.entry_id = e_sib.id
+                  )"
+            )
+        )
+    };
+}
+
+macro_rules! entry_has_audio_sql {
+    ($entry_alias:literal, $ec_alias:literal) => {
+        concat!(
+            "(COALESCE(",
+            $ec_alias,
+            ".content_type, CASE ",
+            $entry_alias,
+            ".kind WHEN 'podcast_episode' THEN 'audio' ELSE 'article' END) = 'audio'
+             OR EXISTS (
+                 SELECT 1 FROM entry_media m_saud
+                 WHERE m_saud.entry_id = ",
+            $entry_alias,
+            ".id
+                   AND m_saud.media_type = 'audio'
+                   AND (m_saud.remote_url IS NOT NULL OR m_saud.local_path IS NOT NULL)
+             ))"
+        )
+    };
+}
+
+macro_rules! entry_has_video_sql {
+    ($entry_alias:literal, $ec_alias:literal) => {
+        concat!(
+            "(COALESCE(",
+            $ec_alias,
+            ".content_type, CASE ",
+            $entry_alias,
+            ".kind
+                 WHEN 'video' THEN 'video'
+                 WHEN 'paper' THEN 'paper'
+                 WHEN 'podcast_episode' THEN 'audio'
+                 ELSE 'article'
+             END) = 'video'
+             OR ",
+            $entry_alias,
+            ".kind = 'video'
+             OR EXISTS (
+                 SELECT 1 FROM entry_media m_svid
+                 WHERE m_svid.entry_id = ",
+            $entry_alias,
+            ".id
+                   AND m_svid.media_type = 'video'
+                   AND (m_svid.remote_url IS NOT NULL OR m_svid.local_path IS NOT NULL)
+             )
+             OR TRIM(COALESCE(json_extract(",
+            $entry_alias,
+            ".metadata_json, '$.video_url'), '')) != '')"
+        )
+    };
+}
+
+/// Group-aware `'consumed'` predicate for entry alias `i`: true if `i` or any live 1-hop
+/// `'linked'` sibling has a `'consumed'` row in `consumption_log`.
+pub const IS_GROUP_CONSUMED_SQL_I: &str = is_group_consumed_sql!("i.id");
+/// Same as [`IS_GROUP_CONSUMED_SQL_I`] for entry alias `e`.
+pub const IS_GROUP_CONSUMED_SQL_E: &str = is_group_consumed_sql!("e.id");
+
+/// Group-aware `'dismissed'` predicate for entry alias `i` (joined to `entry_state es`): true if
+/// `i` or any live 1-hop `'linked'` sibling has `entry_state.inbox_state = 'dismissed'`.
+pub const IS_GROUP_DISMISSED_SQL_I: &str = is_group_dismissed_sql!("i.id");
+/// Same as [`IS_GROUP_DISMISSED_SQL_I`] for entry alias `e` (joined to `entry_state es`).
+pub const IS_GROUP_DISMISSED_SQL_E: &str = is_group_dismissed_sql!("e.id");
+
+/// Global Inbox shadowing predicate for entry alias `i`: true iff `i` has a live 1-hop `'linked'`
+/// Feed Inbox sibling (`es_sib.inbox_state IN ('unread', 'dismissed')` belonging to at least one
+/// `feed_sources` row) with strictly smaller `(simulcast_primary_rank(kind), id)`.
+///
+/// Intentionally does NOT require `show_in_inbox = 1` on `e_sib` so a hidden Podcast primary
+/// suppresses its linked `YouTube` sibling in Global Inbox while remaining browsable per-feed and
+/// in Audio Up Next; manually saved Want items (`inbox_state = 'none'`) can never shadow Feed Inbox
+/// emissions.
+pub const IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I: &str = is_shadowed_in_global_inbox_sql!("i");
+/// Same as [`IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I`] for entry alias `e`.
+pub const IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E: &str = is_shadowed_in_global_inbox_sql!("e");
+
+/// Single-entry audio capability predicate for entry alias `i` (joined to `entry_content ec`).
+pub const HAS_AUDIO_SELF_SQL_I: &str = entry_has_audio_sql!("i", "ec");
+
+/// Linked-sibling audio capability predicate for entry alias `i`.
+pub const HAS_LINKED_AUDIO_SQL_I: &str = exists_linked_live_sibling_sql!(
+    "i.id",
+    "e_sib",
+    "LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id",
+    entry_has_audio_sql!("e_sib", "ec_sib")
+);
+
+/// Linked-sibling video capability predicate for entry alias `i`.
+pub const HAS_LINKED_VIDEO_SQL_I: &str = exists_linked_live_sibling_sql!(
+    "i.id",
+    "e_sib",
+    "LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id",
+    entry_has_video_sql!("e_sib", "ec_sib")
+);
+
+/// Linked-sibling article content-type predicate for entry alias `i`.
+pub const HAS_LINKED_ARTICLE_SQL_I: &str = exists_linked_live_sibling_sql!(
+    "i.id",
+    "e_sib",
+    "LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id",
+    concat!(entry_content_type_sql!("e_sib", "ec_sib"), " = 'article'")
+);
+
+/// Linked-sibling paper content-type predicate for entry alias `i`.
+pub const HAS_LINKED_PAPER_SQL_I: &str = exists_linked_live_sibling_sql!(
+    "i.id",
+    "e_sib",
+    "LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id",
+    concat!(entry_content_type_sql!("e_sib", "ec_sib"), " = 'paper'")
+);
+
+/// Linked-sibling PDF content-type predicate for entry alias `i`.
+pub const HAS_LINKED_PDF_SQL_I: &str = exists_linked_live_sibling_sql!(
+    "i.id",
+    "e_sib",
+    "LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id",
+    concat!(entry_content_type_sql!("e_sib", "ec_sib"), " = 'pdf'")
+);
+
+/// Returns the linked-sibling SQL capability predicate for any [`ContentType`] on entry alias `i`.
+#[must_use]
+pub const fn has_linked_content_type_sql_i(ct: ContentType) -> &'static str {
+    match ct {
+        ContentType::Video => HAS_LINKED_VIDEO_SQL_I,
+        ContentType::Audio => HAS_LINKED_AUDIO_SQL_I,
+        ContentType::Article => HAS_LINKED_ARTICLE_SQL_I,
+        ContentType::Paper => HAS_LINKED_PAPER_SQL_I,
+        ContentType::Pdf => HAS_LINKED_PDF_SQL_I,
+    }
+}
+
+/// Linked-sibling podcast episode predicate for entry alias `i`.
+pub const HAS_LINKED_PODCAST_SQL_I: &str =
+    exists_linked_live_sibling_sql!("i.id", "e_sib", "", "e_sib.kind = 'podcast_episode'");
+
+/// Exact count of live 1-hop `'linked'` siblings for entry alias `i`.
+pub const LINKED_SIBLING_COUNT_SQL_I: &str = "(
+    (SELECT COUNT(*)
+     FROM entry_links el_ca
+     JOIN entries e_ca ON e_ca.id = el_ca.entry_b_id
+     WHERE el_ca.entry_a_id = i.id
+       AND el_ca.status = 'linked'
+       AND e_ca.merged_into_id IS NULL)
+    +
+    (SELECT COUNT(*)
+     FROM entry_links el_cb
+     JOIN entries e_cb ON e_cb.id = el_cb.entry_a_id
+     WHERE el_cb.entry_b_id = i.id
+       AND el_cb.status = 'linked'
+       AND e_cb.merged_into_id IS NULL)
+)";
+
+/// Canonical SQL predicate matching unread, non-dismissed, non-consumed inbox items (aliased as
+/// `e` joined to `entry_state es`), respecting simulcast group completion and dismissal.
+pub const IS_UNREAD_INBOX_ENTRY_SQL: &str = concat!(
+    "(es.inbox_state = 'unread' AND NOT ",
+    is_group_dismissed_sql!("e.id"),
+    " AND NOT ",
+    is_group_consumed_sql!("e.id"),
+    ")"
+);
 
 macro_rules! want_to_read_collection_id_literal {
     () => {
@@ -235,6 +622,8 @@ macro_rules! in_any_want_queue_sql {
 pub const IS_IN_ANY_WANT_QUEUE_SQL_I: &str = in_any_want_queue_sql!("i.id");
 /// Same as [`IS_IN_ANY_WANT_QUEUE_SQL_I`] for table alias `e`.
 pub const IS_IN_ANY_WANT_QUEUE_SQL_E: &str = in_any_want_queue_sql!("e.id");
+/// Same as [`IS_IN_ANY_WANT_QUEUE_SQL_I`] for linked sibling alias `e_sib`.
+pub const IS_IN_ANY_WANT_QUEUE_SQL_SIB: &str = in_any_want_queue_sql!("e_sib.id");
 
 /// Resolves the target Want queue collection ID for a reader entry, ensuring `"want:videos"`
 /// exists for `EntryKind::Video` and defaulting to `WANT_TO_READ_COLLECTION_ID` (`want:read`)

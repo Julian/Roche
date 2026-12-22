@@ -29,6 +29,8 @@ const fn peer_sync_response_is_non_trivial(res: &PeerSyncResponse) -> bool {
         || !res.tombstones.is_empty()
         || !res.boards.is_empty()
         || !res.board_item_states.is_empty()
+        || !res.feed_links.is_empty()
+        || !res.entry_links.is_empty()
 }
 
 const fn memberships_snapshot_is_non_trivial(snapshot: &SyncCollectionMembershipsSnapshot) -> bool {

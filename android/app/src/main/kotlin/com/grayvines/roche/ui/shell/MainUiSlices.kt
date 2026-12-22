@@ -19,6 +19,7 @@ import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
+import com.grayvines.roche.model.LinkCandidate
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.playback.findNextQueuedAudioEntry
@@ -206,6 +207,7 @@ data class ModalUiState(
     val catalogDetailLogs: EntryDiaryLogsResult? = null,
     val editingCatalogEntry: CatalogEntryItem? = null,
     val enrichingCatalogEntryIds: Set<String> = emptySet(),
+    val manualRefreshingCatalogEntryIds: Set<String> = emptySet(),
     val hasBearerToken: Boolean = false,
     val activeTab: AppTab = AppTab.HOME,
     val tags: List<TagItem> = emptyList(),
@@ -227,6 +229,9 @@ data class ModalUiState(
     val browseCatalogMatches: List<CatalogSearchEntryMatch> = emptyList(),
     val catalog: CatalogSnapshot = CatalogSnapshot(),
     val entryById: Map<String, InboxEntry> = emptyMap(),
+    val linkEntryCandidates: List<LinkCandidate> = emptyList(),
+    val isLinkEntrySearching: Boolean = false,
+    val linkEntryErrorMessage: String? = null,
     val settings: Settings = Settings(),
 ) {
     val readableEntryIds: Set<String>
@@ -370,7 +375,10 @@ private fun buildFallbackShellUiState(
         headlineFont = settingsState.settings.headlineFont,
         readerFontScale = settingsState.settings.readerFontScale,
         bottomNavTabs = settingsState.settings.bottomNavTabs,
-        inboxUnreadCount = inboxState.allEntries.count { it.visibleInFeedInbox && it.isNew },
+        inboxUnreadCount =
+            inboxState.allEntries.count {
+                it.visibleInFeedInbox && it.isNew && !it.isShadowedInGlobalInbox
+            },
     )
 
 internal fun Settings.isUnpinnedDestination(tab: AppTab): Boolean =

@@ -1,6 +1,7 @@
-import { hasOpenAutoPopover } from './popover';
+import { hasOpenAutoPopover, hasOpenModalDialog } from './popover';
 
-const INPUT_EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable="true"]';
+const INPUT_EDITABLE_SELECTOR =
+  'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 const EDITABLE_SELECTOR = `${INPUT_EDITABLE_SELECTOR}, dialog[open]`;
 const INTERACTIVE_ENTER_SELECTOR = 'a, button, summary';
 
@@ -22,6 +23,7 @@ export function shouldIgnoreGlobalShortcut(
   opts?: { allowInsideDialog?: boolean },
 ): boolean {
   if (modalOpen || hasOpenAutoPopover()) return true;
+  if (!opts?.allowInsideDialog && hasOpenModalDialog()) return true;
   if (e.metaKey || e.ctrlKey || e.altKey) return true;
   return isEditableTarget(e.target, opts?.allowInsideDialog);
 }

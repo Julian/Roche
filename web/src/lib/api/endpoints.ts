@@ -29,11 +29,13 @@ import type {
   ControlTvRequest,
   CreateBoardRequest,
   CreateCollectionRequest,
+  CreateFeedLinkRequest,
   CreateFeedRequest,
   DiaryPagePayload,
   DiaryPageQuery,
   EntryDetailRichPayload,
   EntryDetailView,
+  EntryLinksResponse,
   EntryLogRequest,
   EntryLogResponse,
   EntryQueueToggleOutcome,
@@ -41,6 +43,8 @@ import type {
   Feed,
   FeedBackfillRequest,
   FeedBackfillResponse,
+  FeedLinksResponse,
+  FeedLinkView,
   FeedsListResponse,
   FetchFullContentRequest,
   FinishItemRequest,
@@ -53,6 +57,8 @@ import type {
   ItemDetail,
   ItemFilter,
   ItemReaderPayload,
+  LinkCandidatesResponse,
+  LinkEntriesRequest,
   ListDetailPayload,
   ListDetailQuery,
   ListsOverviewPayload,
@@ -90,6 +96,7 @@ import type {
   UpdateBoardRequest,
   UpdateDiaryLogRequest,
   UpdateEntryRequest,
+  UpdateFeedLinkRequest,
   UpdateFeedRequest,
   UpdateItemRequest,
   UpsertEntryInput,
@@ -233,6 +240,45 @@ export const endpoints = {
     },
     removeTag(itemId: string, tagId: string): Promise<void> {
       return api.delete<void>(`/api/v1/items/${enc(itemId)}/tags/${enc(tagId)}`);
+    },
+  },
+
+  simulcast: {
+    linkEntries(entryId: string, targetEntryId: string): Promise<EntryLinksResponse> {
+      const body: LinkEntriesRequest = { target_entry_id: targetEntryId };
+      return api.post<EntryLinksResponse>(`/api/v1/entries/${enc(entryId)}/links`, body);
+    },
+    unlinkEntryPair(entryId: string, targetEntryId: string): Promise<EntryLinksResponse> {
+      return api.delete<EntryLinksResponse>(
+        `/api/v1/entries/${enc(entryId)}/links/${enc(targetEntryId)}`,
+      );
+    },
+    splitEntry(entryId: string): Promise<EntryLinksResponse> {
+      return api.post<EntryLinksResponse>(`/api/v1/entries/${enc(entryId)}/split`);
+    },
+    searchLinkCandidates(
+      entryId: string,
+      q?: string | null,
+      limit?: number | null,
+      signal?: AbortSignal,
+    ): Promise<LinkCandidatesResponse> {
+      const qs = buildQuery({ q, limit });
+      return getJson<LinkCandidatesResponse>(
+        `/api/v1/entries/${enc(entryId)}/link-candidates${qs}`,
+        signal,
+      );
+    },
+    listFeedLinks(signal?: AbortSignal): Promise<FeedLinksResponse> {
+      return getJson<FeedLinksResponse>('/api/v1/feed-links', signal);
+    },
+    createFeedLink(body: CreateFeedLinkRequest): Promise<FeedLinkView> {
+      return api.post<FeedLinkView>('/api/v1/feed-links', body);
+    },
+    updateFeedLink(body: UpdateFeedLinkRequest): Promise<FeedLinkView> {
+      return api.patch<FeedLinkView>('/api/v1/feed-links', body);
+    },
+    deleteFeedLink(feedAId: string, feedBId: string): Promise<void> {
+      return api.delete<void>(`/api/v1/feed-links/${enc(feedAId)}/${enc(feedBId)}`);
     },
   },
 

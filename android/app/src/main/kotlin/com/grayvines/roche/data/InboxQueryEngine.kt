@@ -60,11 +60,12 @@ internal fun matchesInboxFormatFilter(
 ): Boolean =
     when (formatFilter) {
         InboxFormatFilter.ALL -> true
-        InboxFormatFilter.ARTICLES -> entry.contentType == ContentType.ARTICLE
-        InboxFormatFilter.PAPERS -> entry.contentType == ContentType.PDF
-        InboxFormatFilter.VIDEOS -> entry.contentType == ContentType.VIDEO
-        InboxFormatFilter.PODCASTS -> entry.isPodcastEpisode
-        InboxFormatFilter.AUDIO -> entry.isPlayableAudio
+        InboxFormatFilter.ARTICLES ->
+            entry.contentType == ContentType.ARTICLE || entry.hasLinkedArticle
+        InboxFormatFilter.PAPERS -> entry.contentType == ContentType.PDF || entry.hasLinkedPaper
+        InboxFormatFilter.VIDEOS -> entry.contentType == ContentType.VIDEO || entry.hasLinkedVideo
+        InboxFormatFilter.PODCASTS -> entry.isPodcastEpisode || entry.hasLinkedPodcast
+        InboxFormatFilter.AUDIO -> entry.isPlayableAudio || entry.hasLinkedAudio
     }
 
 internal enum class SearchScopeFilter(val label: String) {
@@ -89,11 +90,11 @@ internal fun matchesSearchScopeFilter(entry: InboxEntry, scope: SearchScopeFilte
         SearchScopeFilter.DIARY -> false
         SearchScopeFilter.UNREAD -> entry.isNew
         SearchScopeFilter.STARRED -> entry.isFavorite
-        SearchScopeFilter.ARTICLES -> entry.contentType == ContentType.ARTICLE
-        SearchScopeFilter.PAPERS -> entry.contentType == ContentType.PDF
-        SearchScopeFilter.VIDEOS -> entry.contentType == ContentType.VIDEO
-        SearchScopeFilter.PODCASTS -> entry.isPodcastEpisode
-        SearchScopeFilter.AUDIO -> entry.isPlayableAudio
+        SearchScopeFilter.ARTICLES -> matchesInboxFormatFilter(entry, InboxFormatFilter.ARTICLES)
+        SearchScopeFilter.PAPERS -> matchesInboxFormatFilter(entry, InboxFormatFilter.PAPERS)
+        SearchScopeFilter.VIDEOS -> matchesInboxFormatFilter(entry, InboxFormatFilter.VIDEOS)
+        SearchScopeFilter.PODCASTS -> matchesInboxFormatFilter(entry, InboxFormatFilter.PODCASTS)
+        SearchScopeFilter.AUDIO -> matchesInboxFormatFilter(entry, InboxFormatFilter.AUDIO)
     }
 
 internal fun matchesSearchQuery(entry: InboxEntry, normalizedQuery: String): Boolean {

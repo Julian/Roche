@@ -932,8 +932,11 @@
     if (action === 'finish' || action === 'restore' || removed?.in_want_to_read || wasInProgress) {
       void loadHomeWidgets();
     }
-    if (action === 'restore') {
+    if (action === 'restore' || (removed?.linked_count ?? 0) > 0) {
       void loadFeedsAndTags();
+      if ((removed?.linked_count ?? 0) > 0) {
+        void refresh.syncUnread();
+      }
     }
   }
 

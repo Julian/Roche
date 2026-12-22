@@ -20,8 +20,8 @@ mod wire_opt_tests;
 pub use models::{
     MAX_REPAIR_GENERATORS, MAX_REPAIR_PAIRS, SyncBoardItemStateRecord, SyncCollectionEntryRecord,
     SyncCollectionGeneratorRecord, SyncCollectionSpec, SyncComparisonRecord,
-    SyncConsumptionLogRecord, SyncEntryContent, SyncEntryState, SyncMembershipRepairPair,
-    SyncResetReason,
+    SyncConsumptionLogRecord, SyncEntryContent, SyncEntryLinkRecord, SyncEntryState,
+    SyncFeedLinkRecord, SyncMembershipRepairPair, SyncResetReason,
 };
 pub use models::{
     PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,

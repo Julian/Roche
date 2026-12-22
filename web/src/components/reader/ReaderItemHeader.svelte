@@ -7,6 +7,7 @@
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
   import ReaderFeedPrefsControls from './ReaderFeedPrefsControls.svelte';
+  import ReaderLinkedSources from './ReaderLinkedSources.svelte';
   import ReaderTopBar from './ReaderTopBar.svelte';
 
   interface Props {
@@ -27,6 +28,7 @@
     fetchingFull: boolean;
     triageBusy: boolean;
     feedPrefBusy: boolean;
+    linkBusy: boolean;
     onAdjustFont: (delta: number) => void;
     onToggleStar: () => void | Promise<void>;
     onToggleQueue: () => void | Promise<void>;
@@ -38,6 +40,9 @@
     onFetchFullArticle: () => void | Promise<void>;
     onToggleFeedAutoFetch: () => void | Promise<void>;
     onToggleFeedShowInInbox: () => void | Promise<void>;
+    onOpenLinkModal: (triggerEl: HTMLElement | null) => void;
+    onUnlinkSource: (entryId: string, sourceLabel: string) => void | Promise<void>;
+    onSplitEntry: () => void | Promise<void>;
   }
 
   let {
@@ -58,6 +63,7 @@
     fetchingFull,
     triageBusy,
     feedPrefBusy,
+    linkBusy,
     onAdjustFont,
     onToggleStar,
     onToggleQueue,
@@ -69,10 +75,13 @@
     onFetchFullArticle,
     onToggleFeedAutoFetch,
     onToggleFeedShowInInbox,
+    onOpenLinkModal,
+    onUnlinkSource,
+    onSplitEntry,
   }: Props = $props();
 </script>
 
-{#snippet compactToolsFeedPrefs()}
+{#snippet compactToolsExtra()}
   {#if data.feed}
     <ReaderFeedPrefsControls
       feed={data.feed}
@@ -82,6 +91,16 @@
       onToggleAutoFetch={onToggleFeedAutoFetch}
       onToggleShowInInbox={onToggleFeedShowInInbox}
     />
+  {/if}
+  {#if meta.canLinkMoreSources}
+    <button
+      type="button"
+      class="btn btn-small btn-ghost"
+      disabled={linkBusy}
+      onclick={(e) => onOpenLinkModal(e.currentTarget as HTMLElement)}
+    >
+      {meta.hasLinkedSources ? 'Link another…' : 'Link counterpart…'}
+    </button>
   {/if}
 {/snippet}
 
@@ -109,7 +128,7 @@
   {onAdjustFont}
   {tocItems}
   {activeTocId}
-  compactToolsExtra={data.feed ? compactToolsFeedPrefs : undefined}
+  compactToolsExtra={data.feed || meta.canLinkMoreSources ? compactToolsExtra : undefined}
 >
   {#snippet crumbMeta()}
     {#if data.reading_minutes && !meta.isVideo}
@@ -143,11 +162,11 @@
       <a
         class="reader-title-link"
         href={meta.itemHref}
-        target={meta.isVideo && canCastYouTube ? undefined : '_blank'}
+        target={meta.isPrimaryTitleYouTube && canCastYouTube ? undefined : '_blank'}
         rel="noopener noreferrer"
-        onclick={meta.isVideo ? onVideoLinkClick : undefined}
+        onclick={meta.isPrimaryTitleYouTube ? onVideoLinkClick : undefined}
       >
-        <MathTitle html={data.title_html} text={data.title_plain} />{#if meta.isVideo && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
+        <MathTitle html={data.title_html} text={data.title_plain} />{#if meta.isPrimaryTitleYouTube && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
       </a>
     {:else}
       <MathTitle html={data.title_html} text={data.title_plain} />
@@ -155,7 +174,18 @@
   {/snippet}
 
   {#snippet metaItems()}
-    {#if data.feed && meta.feedLabelText}
+    {#if meta.hasLinkedSources}
+      <ReaderLinkedSources
+        sources={meta.linkedSources}
+        currentFeedId={data.feed?.id ?? data.detail.feed_id}
+        currentFaviconCandidates={data.favicon_candidates}
+        canLinkMore={meta.canLinkMoreSources}
+        busy={linkBusy}
+        {onUnlinkSource}
+        {onSplitEntry}
+        {onOpenLinkModal}
+      />
+    {:else if data.feed && meta.feedLabelText}
       <a
         class="feed-meta-link"
         href={`/?status=all&feed=${encodeURIComponent(data.feed.id)}`}

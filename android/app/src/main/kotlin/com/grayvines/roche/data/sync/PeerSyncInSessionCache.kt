@@ -342,6 +342,8 @@ private fun collectNonBlankResponseHlcs(response: PeerSyncResponseDto): List<Str
         addIfNotBlank(board.snapshotHlc)
     }
     response.boardItemStates.forEach { addIfNotBlank(it.hlc) }
+    response.feedLinks.forEach { addIfNotBlank(it.hlc) }
+    response.entryLinks.forEach { addIfNotBlank(it.hlc) }
 }
 
 private fun partitionIncomingTombstones(

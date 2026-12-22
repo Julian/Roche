@@ -55,6 +55,7 @@ import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.VolumeBoost
+import com.grayvines.roche.model.isSimulcastLinkable
 import com.grayvines.roche.model.podcastSettings
 import com.grayvines.roche.ui.boards.visibleExternalDiscussions
 import com.grayvines.roche.ui.components.CompactStarAndArchiveButtons
@@ -295,6 +296,7 @@ private fun buildEntrySecondaryActions(
             modifier = Modifier.testTag("context_edit_entry_btn"),
         )
     )
+    addSimulcastContextActions(entry = entry, onAction = onAction)
     addDocumentContentActions(entry = entry, onAction = onAction)
     if (entry.feedId != null) {
         add(
@@ -329,6 +331,33 @@ private fun buildEntrySecondaryActions(
             RocheSheetActionSpec(
                 label = "Open ${link.displayLabel} Discussion ↗",
                 onClick = { onOpenExternalUrl(link.url) },
+            )
+        )
+    }
+}
+
+private fun MutableList<RocheSheetActionSpec>.addSimulcastContextActions(
+    entry: InboxEntry,
+    onAction: (MainAction) -> Unit,
+) {
+    if (entry.entryKind.isSimulcastLinkable()) {
+        add(
+            RocheSheetActionSpec(
+                label = "Link counterpart…",
+                onClick = { onAction(MainAction.OpenLinkEntrySheet(entry.id)) },
+                modifier = Modifier.testTag("context_link_counterpart_btn"),
+            )
+        )
+    }
+    if (entry.linkedCount > 0) {
+        add(
+            RocheSheetActionSpec(
+                label = "Split from linked group",
+                onClick = {
+                    onAction(MainAction.CloseContextSheet)
+                    onAction(MainAction.SplitEntryFromGroup(entry.id))
+                },
+                modifier = Modifier.testTag("context_split_simulcast_btn"),
             )
         )
     }

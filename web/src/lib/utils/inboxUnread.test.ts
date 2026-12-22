@@ -43,6 +43,9 @@ function makeItem(overrides: Partial<Item> = {}): Item {
     duration: null,
     tag_names: [],
     discussions: [],
+    linked_count: 0,
+    has_linked_audio: false,
+    has_linked_video: false,
     ...overrides,
   };
 }

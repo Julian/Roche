@@ -102,14 +102,99 @@ pub(super) fn should_auto_finish_from_progress(
     }
 }
 
+async fn find_existing_consumed_log_for_entries_in_tx(
+    conn: &mut SqliteConnection,
+    entry_ids: &[String],
+) -> std::result::Result<Option<(String, String)>, sqlx::Error> {
+    if entry_ids.is_empty() {
+        return Ok(None);
+    }
+    let mut qb = QueryBuilder::<Sqlite>::new(
+        "SELECT id, entry_id FROM consumption_log WHERE status = 'consumed' AND entry_id IN (",
+    );
+    crate::db::query_util::push_bound_id_list(&mut qb, entry_ids);
+    qb.push(") ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', ts) DESC, id DESC LIMIT 1");
+    qb.build_query_as().fetch_optional(&mut *conn).await
+}
+
+async fn remove_entries_from_audio_and_want_queues_in_tx(
+    tx: &mut WriteTx<'_>,
+    entry_ids: &[String],
+    now: UtcDateTime,
+) -> std::result::Result<(), sqlx::Error> {
+    for eid in entry_ids {
+        let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, eid, now).await?;
+        crate::db::catalog::remove_from_want_queues_in_tx(tx, eid, now).await?;
+    }
+    Ok(())
+}
+
+async fn restore_dismissed_linked_siblings_in_tx(
+    tx: &mut WriteTx<'_>,
+    sibling_ids: &[String],
+    reset_progress_ids: &HashSet<String>,
+    now: UtcDateTime,
+) -> Result<()> {
+    for sib_id in sibling_ids {
+        let row: Option<(InboxState, f64, Option<UtcDateTime>)> = sqlx::query_as(
+            "SELECT inbox_state, progress, read_at FROM entry_state WHERE entry_id = ?",
+        )
+        .bind(sib_id)
+        .fetch_optional(tx.conn())
+        .await?;
+        let Some((cur_inbox, cur_progress, cur_read_at)) = row else {
+            continue;
+        };
+        let reset_prog = reset_progress_ids.contains(sib_id);
+        if cur_inbox == InboxState::Dismissed {
+            let next_progress = if reset_prog { 0.0 } else { cur_progress };
+            entries_core::upsert_entry_state_in_tx(
+                tx,
+                &EntryStateUpsert {
+                    entry_id: sib_id,
+                    inbox_state: InboxState::Unread,
+                    read_at: None,
+                    progress: next_progress,
+                    interaction_updated_at: Some(now),
+                    updated_at: now,
+                },
+            )
+            .await?;
+            BoardRepo::clear_board_dismissals_for_entry_in_tx(tx, sib_id, now).await?;
+        } else if reset_prog && (cur_progress > 0.0 || cur_read_at.is_some()) {
+            entries_core::upsert_entry_state_in_tx(
+                tx,
+                &EntryStateUpsert {
+                    entry_id: sib_id,
+                    inbox_state: cur_inbox,
+                    read_at: None,
+                    progress: 0.0,
+                    interaction_updated_at: Some(now),
+                    updated_at: now,
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn ensure_auto_finished_in_tx(
     tx: &mut WriteTx<'_>,
     entry_id: &str,
     ts: UtcDateTime,
 ) -> Result<()> {
-    let _ =
-        CatalogRepo::ensure_auto_consumed_with_parents_in_tx(tx, entry_id, None, ts, ts).await?;
+    let sibling_ids =
+        crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(tx.conn(), entry_id).await?;
+    let sibling_already_consumed =
+        find_existing_consumed_log_for_entries_in_tx(tx.conn(), &sibling_ids).await?.is_some();
+    if !sibling_already_consumed {
+        let _ = CatalogRepo::ensure_auto_consumed_with_parents_in_tx(tx, entry_id, None, ts, ts)
+            .await?;
+    }
     let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, entry_id, ts).await?;
+    crate::db::catalog::remove_from_want_queues_in_tx(tx, entry_id, ts).await?;
+    remove_entries_from_audio_and_want_queues_in_tx(tx, &sibling_ids, ts).await?;
     Ok(())
 }
 
@@ -432,6 +517,15 @@ impl ItemRepo<'_> {
         )
         .await?;
         if found {
+            if status == Some(ItemStatus::Unread) {
+                let sibling_ids =
+                    crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(tx.conn(), id).await?;
+                if !sibling_ids.is_empty() {
+                    let empty = HashSet::new();
+                    restore_dismissed_linked_siblings_in_tx(&mut tx, &sibling_ids, &empty, now)
+                        .await?;
+                }
+            }
             tx.commit().await?;
         }
         Ok(found)
@@ -439,6 +533,10 @@ impl ItemRepo<'_> {
 
     /// Atomically marks a live reader item finished (`Archived`, `read_progress = 1.0`, `read_at = now`)
     /// and logs a `'consumed'` diary entry inside a single SQLite write transaction.
+    ///
+    /// If a linked simulcast sibling already has a `'consumed'` log, keeps completion idempotent
+    /// (avoiding duplicate Diary rows) while still removing `id` and all live linked siblings from
+    /// Audio `Up Next` and Want queues.
     ///
     /// Returns `Ok(None)` if `id` is not a live reader item, or `Ok(Some((has_feed, logged)))`.
     pub async fn finish_reader_item(
@@ -475,15 +573,39 @@ impl ItemRepo<'_> {
             return Ok(None);
         }
 
-        let (log_id, canon_id) = CatalogRepo::log_consumption_in_tx(
-            &mut tx,
-            id,
-            ConsumptionStatus::Consumed,
-            notes,
-            now,
-            now,
-        )
-        .await?;
+        let sibling_ids =
+            crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(tx.conn(), id).await?;
+        let (log_id, canon_id) = if let Some((existing_log_id, existing_canon_id)) =
+            find_existing_consumed_log_for_entries_in_tx(tx.conn(), &sibling_ids).await?
+        {
+            if let Some(clean_notes) = clean_non_empty(notes) {
+                let next_hlc = tx.next_hlc().await?;
+                sqlx::query(
+                    "UPDATE consumption_log
+                     SET notes = ?, hlc = ?
+                     WHERE id = ? AND (notes IS NULL OR TRIM(notes) = '')",
+                )
+                .bind(clean_notes)
+                .bind(&next_hlc)
+                .bind(&existing_log_id)
+                .execute(tx.conn())
+                .await?;
+            }
+            let _ = crate::db::remove_entry_from_audio_queue_in_tx(&mut tx, id, now).await?;
+            crate::db::catalog::remove_from_want_queues_in_tx(&mut tx, id, now).await?;
+            (existing_log_id, existing_canon_id)
+        } else {
+            CatalogRepo::log_consumption_in_tx(
+                &mut tx,
+                id,
+                ConsumptionStatus::Consumed,
+                notes,
+                now,
+                now,
+            )
+            .await?
+        };
+        remove_entries_from_audio_and_want_queues_in_tx(&mut tx, &sibling_ids, now).await?;
         tx.commit().await?;
 
         let logged = CatalogRepo::new(self.pool, self.write_lock)
@@ -493,10 +615,11 @@ impl ItemRepo<'_> {
     }
 
     /// Atomically undoes reader completion in a single SQLite write transaction:
-    /// deletes `consumed` diary logs (recording sync tombstones) and resets `progress = 0.0` /
-    /// `read_at = NULL`.
+    /// deletes `consumed` diary logs on `id` AND any live linked siblings (recording sync
+    /// tombstones) and resets `progress = 0.0` / `read_at = NULL`.
     ///
-    /// When `requeue_non_feed` is `true`, non-feed items are re-attached to `Want to Read`.
+    /// When `requeue_non_feed` is `true`, non-feed items are re-attached to `Want to Read` and
+    /// any dismissed linked siblings are restored to `'unread'`.
     /// When `requeue_non_feed` is `false` (for example, unfinishing a promoted Board story),
     /// non-feed items keep `inbox_state = 'none'` and preserve their existing `Want to Read`
     /// membership without being forcibly added to the Queue.
@@ -537,6 +660,18 @@ impl ItemRepo<'_> {
         }
 
         let _ = CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, id, now).await?;
+        let sibling_ids =
+            crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(tx.conn(), id).await?;
+        let mut cleared_siblings = HashSet::new();
+        for sib_id in &sibling_ids {
+            if CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, sib_id, now).await? > 0 {
+                cleared_siblings.insert(sib_id.clone());
+            }
+        }
+        // Always restore dismissed feed siblings and reset progress/read_at on siblings whose
+        // consumed logs were cleared, regardless of `requeue_non_feed`.
+        restore_dismissed_linked_siblings_in_tx(&mut tx, &sibling_ids, &cleared_siblings, now)
+            .await?;
         if !has_feed && requeue_non_feed {
             let entry_kind: EntryKind = sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
                 .bind(id)
@@ -621,15 +756,27 @@ impl ItemRepo<'_> {
 
     /// Strictly dismisses a live reader item without ever logging `'consumed'`.
     ///
-    /// If the item was previously Finished, deletes its `'consumed'` diary logs (recording
-    /// sync tombstones) and resets `progress = 0.0` so it moves cleanly into **Dismissed**.
-    /// Feed items move to `inbox_state = 'dismissed'` with `read_at = NULL`; saved `Want to Read`
-    /// items are removed from `Want to Read`.
+    /// If the item (or a linked sibling) was previously Finished, deletes its `'consumed'` diary
+    /// logs (recording sync tombstones) and resets `progress = 0.0` so it moves cleanly into
+    /// **Dismissed**. Sets `inbox_state = 'dismissed'` on `id` ONLY (non-destructive to untouched
+    /// linked siblings, which inherit dismissed state via `IS_GROUP_DISMISSED_SQL` and recover
+    /// cleanly on Split).
     pub async fn dismiss(&self, id: &str) -> Result<bool> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let deleted_logs =
+        let mut deleted_logs =
             CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, id, now).await?;
+        let sibling_ids =
+            crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(tx.conn(), id).await?;
+        let mut cleared_siblings = Vec::new();
+        for sib_id in &sibling_ids {
+            let removed =
+                CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, sib_id, now).await?;
+            if removed > 0 {
+                deleted_logs = deleted_logs.saturating_add(removed);
+                cleared_siblings.push(sib_id.clone());
+            }
+        }
         let progress_patch = (deleted_logs > 0).then_some(0.0);
         let found = Self::update_in_tx(
             &mut tx,
@@ -645,6 +792,32 @@ impl ItemRepo<'_> {
         .await?;
         if !found {
             return Ok(false);
+        }
+        // Reset progress/read_at on linked siblings whose `'consumed'` logs were deleted during
+        // dismiss, while preserving their raw `inbox_state` so Split recovers cleanly.
+        for sib_id in &cleared_siblings {
+            let row: Option<(InboxState, f64, Option<UtcDateTime>)> = sqlx::query_as(
+                "SELECT inbox_state, progress, read_at FROM entry_state WHERE entry_id = ?",
+            )
+            .bind(sib_id)
+            .fetch_optional(tx.conn())
+            .await?;
+            if let Some((cur_inbox, cur_progress, cur_read_at)) = row
+                && (cur_progress > 0.0 || cur_read_at.is_some())
+            {
+                entries_core::upsert_entry_state_in_tx(
+                    &mut tx,
+                    &EntryStateUpsert {
+                        entry_id: sib_id,
+                        inbox_state: cur_inbox,
+                        read_at: None,
+                        progress: 0.0,
+                        interaction_updated_at: Some(now),
+                        updated_at: now,
+                    },
+                )
+                .await?;
+            }
         }
         tx.commit().await?;
         Ok(true)
@@ -857,7 +1030,15 @@ impl ItemRepo<'_> {
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let deleted_logs =
             CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, id, now).await?;
-        let progress_patch = (deleted_logs > 0).then_some(0.0);
+        let sibling_ids =
+            crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(tx.conn(), id).await?;
+        let mut cleared_siblings = HashSet::new();
+        for sib_id in &sibling_ids {
+            if CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, sib_id, now).await? > 0 {
+                cleared_siblings.insert(sib_id.clone());
+            }
+        }
+        let progress_patch = (deleted_logs > 0 || !cleared_siblings.is_empty()).then_some(0.0);
         let found = Self::update_in_tx(
             &mut tx,
             id,
@@ -873,6 +1054,8 @@ impl ItemRepo<'_> {
         if !found {
             return Ok(false);
         }
+        restore_dismissed_linked_siblings_in_tx(&mut tx, &sibling_ids, &cleared_siblings, now)
+            .await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -1613,6 +1796,9 @@ impl ItemRepo<'_> {
             duration: None,
             tag_names: TagNames::default(),
             discussions: Vec::new(),
+            linked_count: 0,
+            has_linked_audio: false,
+            has_linked_video: false,
         })
     }
 

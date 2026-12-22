@@ -22,6 +22,7 @@ internal class CastFeatureController(
     private val smartTubeController: SmartTubeController?,
     private val showStatusMessage: (String) -> Unit,
     private val onCloseContextSheet: () -> Unit,
+    private val onPauseLocalAudio: () -> Unit = {},
 ) {
     private val externalEffects = Channel<VideoLaunchEffect>(Channel.BUFFERED)
     val videoLaunchEffects: Flow<VideoLaunchEffect> = externalEffects.receiveAsFlow()
@@ -125,6 +126,7 @@ internal class CastFeatureController(
         val controller = smartTubeController
         when (resolveVideoTapDestination(controller?.isConnected == true, request)) {
             is VideoTapDestination.CastToSmartTube -> {
+                onPauseLocalAudio()
                 val tvName = controller?.state?.value?.connectedDevice?.name ?: DEFAULT_TV_LABEL
                 controller
                     ?.castVideo(request)

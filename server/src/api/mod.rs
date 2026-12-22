@@ -8,6 +8,7 @@ pub mod http_auth;
 mod http_media;
 mod items;
 mod media;
+mod simulcast;
 mod sync;
 mod tags;
 #[cfg(test)]
@@ -253,6 +254,24 @@ impl ApiRoutes {
             .route("/api/v1/feeds/{id}", patch(feeds::feeds_update).delete(feeds::feeds_delete))
             .route("/api/v1/feeds/{id}/archive", post(feeds::feeds_archive))
             .route("/api/v1/feeds/{id}/unarchive", post(feeds::feeds_unarchive))
+            // Simulcast Feed & Entry Links
+            .route(
+                "/api/v1/feed-links",
+                get(simulcast::feed_links_list)
+                    .post(simulcast::feed_links_create)
+                    .patch(simulcast::feed_links_update),
+            )
+            .route(
+                "/api/v1/feed-links/{feed_a_id}/{feed_b_id}",
+                delete(simulcast::feed_links_delete),
+            )
+            .route("/api/v1/entries/{id}/links", post(simulcast::entry_links_create))
+            .route("/api/v1/entries/{id}/links/{target_id}", delete(simulcast::entry_links_delete))
+            .route("/api/v1/entries/{id}/split", post(simulcast::entry_split_post))
+            .route(
+                "/api/v1/entries/{id}/link-candidates",
+                get(simulcast::entry_link_candidates_get),
+            )
             // Items
             .route("/api/v1/items/inbox", get(views::inbox_page_get))
             .route("/api/v1/items/save", post(items::items_save))

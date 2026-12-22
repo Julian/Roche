@@ -219,6 +219,8 @@ data class PeerSyncRequestDto(
     val tombstones: List<SyncTombstoneDto> = emptyList(),
     val boards: List<SyncBoardDto> = emptyList(),
     @SerialName("board_item_states") val boardItemStates: List<SyncBoardItemStateDto> = emptyList(),
+    @SerialName("feed_links") val feedLinks: List<SyncFeedLinkDto> = emptyList(),
+    @SerialName("entry_links") val entryLinks: List<SyncEntryLinkDto> = emptyList(),
     @SerialName("omit_unchanged_echo") val omitUnchangedEcho: Boolean = false,
 )
 
@@ -234,6 +236,8 @@ data class SyncEntityCountsDto(
     val tombstones: Long = 0L,
     val boards: Long = 0L,
     @SerialName("board_item_states") val boardItemStates: Long = 0L,
+    @SerialName("feed_links") val feedLinks: Long = 0L,
+    @SerialName("entry_links") val entryLinks: Long = 0L,
 )
 
 @Serializable
@@ -256,6 +260,8 @@ data class PeerSyncResponseDto(
     val tombstones: List<SyncTombstoneDto> = emptyList(),
     val boards: List<SyncBoardDto> = emptyList(),
     @SerialName("board_item_states") val boardItemStates: List<SyncBoardItemStateDto> = emptyList(),
+    @SerialName("feed_links") val feedLinks: List<SyncFeedLinkDto> = emptyList(),
+    @SerialName("entry_links") val entryLinks: List<SyncEntryLinkDto> = emptyList(),
     @SerialName("collection_memberships_digest") val collectionMembershipsDigest: String? = null,
     @SerialName("server_head_seq") val serverHeadSeq: Long? = null,
     @SerialName("remaining_counts") val remainingCounts: SyncEntityCountsDto? = null,

@@ -11,6 +11,7 @@ use roche_core::{
     identity::{
         CollectionMembershipsDigestHasher, UP_NEXT_COLLECTION_ID, collection_entry_natural_key,
     },
+    simulcast::{EntryLinkOrigin, FeedLinkOrigin, LinkStatus},
     url_guard::{is_syncable_item_url, is_syncable_public_url, is_syncable_tombstone},
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
@@ -23,9 +24,10 @@ use super::{
         SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
         SyncCollectionGeneratorRecord, SyncCollectionMembershipGroup,
         SyncCollectionMembershipsSnapshot, SyncCollectionSpec, SyncComparisonRecord,
-        SyncConsumptionLogRecord, SyncEntityCounts, SyncEntryContent, SyncEntryRecord,
-        SyncEntryState, SyncFeedSource, SyncMembershipRepairRequest, SyncMembershipRepairResponse,
-        SyncResetReason, format_sync_volume_boost,
+        SyncConsumptionLogRecord, SyncEntityCounts, SyncEntryContent, SyncEntryLinkRecord,
+        SyncEntryRecord, SyncEntryState, SyncFeedLinkRecord, SyncFeedSource,
+        SyncMembershipRepairRequest, SyncMembershipRepairResponse, SyncResetReason,
+        format_sync_volume_boost,
     },
     tombstones::SyncTombstone,
 };
@@ -181,6 +183,8 @@ struct RawRemainingCountsRow {
     tombstones: i64,
     boards: i64,
     board_item_states: i64,
+    feed_links: i64,
+    entry_links: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -303,6 +307,32 @@ struct RawSyncBoardItemStateRow {
     in_snapshot: bool,
 }
 
+#[derive(sqlx::FromRow)]
+struct RawOutgoingFeedLinkRow {
+    feed_a_id: String,
+    feed_b_id: String,
+    status: LinkStatus,
+    origin: FeedLinkOrigin,
+    static_video_feed_id: Option<String>,
+    created_at: UtcDateTime,
+    updated_at: UtcDateTime,
+    hlc: String,
+    sync_seq: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct RawOutgoingEntryLinkRow {
+    entry_a_id: String,
+    entry_b_id: String,
+    status: LinkStatus,
+    origin: EntryLinkOrigin,
+    confidence: Option<f64>,
+    created_at: UtcDateTime,
+    updated_at: UtcDateTime,
+    hlc: String,
+    sync_seq: i64,
+}
+
 struct SyncPageDelta {
     entries: Vec<SyncEntryRecord>,
     collection_entries: Vec<SyncCollectionEntryRecord>,
@@ -312,6 +342,8 @@ struct SyncPageDelta {
     tombstones: Vec<SyncTombstone>,
     boards: Vec<SyncBoardRecord>,
     board_item_states: Vec<SyncBoardItemStateRecord>,
+    feed_links: Vec<SyncFeedLinkRecord>,
+    entry_links: Vec<SyncEntryLinkRecord>,
 }
 
 impl SyncPageDelta {
@@ -324,6 +356,8 @@ impl SyncPageDelta {
             && self.tombstones.is_empty()
             && self.boards.is_empty()
             && self.board_item_states.is_empty()
+            && self.feed_links.is_empty()
+            && self.entry_links.is_empty()
     }
 }
 
@@ -390,6 +424,12 @@ pub(super) fn bind_probe_outgoing_candidates<O>(
         .bind(effective_since)
         .bind(probe_limit)
         // board_item_states
+        .bind(effective_since)
+        .bind(probe_limit)
+        // feed_links
+        .bind(effective_since)
+        .bind(probe_limit)
+        // entry_links
         .bind(effective_since)
         .bind(probe_limit)
         // outer limit
@@ -588,6 +628,8 @@ impl SyncRepo<'_> {
             tombstones: delta.tombstones,
             boards: delta.boards,
             board_item_states: delta.board_item_states,
+            feed_links: delta.feed_links,
+            entry_links: delta.entry_links,
             collection_memberships_digest,
             server_head_seq: Some(clock.current_seq),
             remaining_counts,
@@ -675,6 +717,8 @@ impl SyncRepo<'_> {
             tombstones: to_u64(row.tombstones),
             boards: to_u64(row.boards),
             board_item_states: to_u64(row.board_item_states),
+            feed_links: to_u64(row.feed_links),
+            entry_links: to_u64(row.entry_links),
         })
     }
 
@@ -914,6 +958,12 @@ impl SyncRepo<'_> {
         let tombstones =
             Self::load_outgoing_tombstones_in_tx(conn, effective_since, cutoff_seq, echo_filter)
                 .await?;
+        let mut feed_links =
+            Self::load_outgoing_feed_links_in_tx(conn, effective_since, cutoff_seq, echo_filter)
+                .await?;
+        let mut entry_links =
+            Self::load_outgoing_entry_links_in_tx(conn, effective_since, cutoff_seq, echo_filter)
+                .await?;
         let mut raw_entries =
             Self::load_outgoing_raw_entries_in_tx(conn, effective_since, cutoff_seq, echo_filter)
                 .await?;
@@ -923,23 +973,31 @@ impl SyncRepo<'_> {
             &mut collection_entries,
             &mut consumption_log,
             &mut comparisons,
+            &mut feed_links,
+            &mut entry_links,
             &mut raw_entries,
         );
-        let mut force_content_ids = Self::filter_pure_private_feed_entries_in_tx(
-            conn,
-            &mut raw_entries,
-            non_public_feed_ids,
-        )
-        .await?;
+        let (pure_private_drop_ids, mut force_content_ids) =
+            Self::filter_pure_private_feed_entries_and_links_in_tx(
+                conn,
+                &mut raw_entries,
+                &mut entry_links,
+                non_public_feed_ids,
+            )
+            .await?;
+        let mut excluded_for_refs: HashSet<String> = non_public_feed_ids.clone();
+        excluded_for_refs.extend(pure_private_drop_ids);
 
         let Some((future_ref_ids, gen_ref_ids)) = Self::append_referenced_entries_in_tx(
             conn,
             &mut raw_entries,
-            non_public_feed_ids,
+            &excluded_for_refs,
             &collection_entries,
             &collection_generators,
             &consumption_log,
             &comparisons,
+            &feed_links,
+            &entry_links,
             cutoff_seq,
             stub_budget,
         )
@@ -963,6 +1021,14 @@ impl SyncRepo<'_> {
                 !skipped_feed_ids.contains(&ce.collection_id)
                     && !skipped_feed_ids.contains(&ce.entry_id)
             });
+            feed_links.retain(|fl| {
+                !skipped_feed_ids.contains(&fl.feed_a_id)
+                    && !skipped_feed_ids.contains(&fl.feed_b_id)
+            });
+            entry_links.retain(|el| {
+                !skipped_feed_ids.contains(&el.entry_a_id)
+                    && !skipped_feed_ids.contains(&el.entry_b_id)
+            });
         }
         let (boards, board_item_states) = Self::load_outgoing_boards_and_states_in_tx(
             conn,
@@ -983,7 +1049,82 @@ impl SyncRepo<'_> {
             tombstones,
             boards,
             board_item_states,
+            feed_links,
+            entry_links,
         }))
+    }
+
+    async fn load_outgoing_feed_links_in_tx(
+        conn: &mut SqliteConnection,
+        effective_since: i64,
+        cutoff_seq: i64,
+        echo_filter: Option<&EchoSkipFilter>,
+    ) -> Result<Vec<SyncFeedLinkRecord>> {
+        let rows: Vec<RawOutgoingFeedLinkRow> = sqlx::query_as(
+            "SELECT feed_a_id, feed_b_id, status, origin, static_video_feed_id,
+                    created_at, updated_at, hlc, sync_seq
+             FROM feed_links
+             WHERE sync_seq > ? AND sync_seq <= ?
+             ORDER BY sync_seq ASC",
+        )
+        .bind(effective_since)
+        .bind(cutoff_seq)
+        .fetch_all(&mut *conn)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| {
+                !echo_filter
+                    .is_some_and(|f| f.skip_feed_link(&row.feed_a_id, &row.feed_b_id, row.sync_seq))
+            })
+            .map(|row| SyncFeedLinkRecord {
+                feed_a_id: row.feed_a_id,
+                feed_b_id: row.feed_b_id,
+                status: row.status,
+                origin: row.origin,
+                static_video_feed_id: row.static_video_feed_id,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+                hlc: row.hlc,
+            })
+            .collect())
+    }
+
+    async fn load_outgoing_entry_links_in_tx(
+        conn: &mut SqliteConnection,
+        effective_since: i64,
+        cutoff_seq: i64,
+        echo_filter: Option<&EchoSkipFilter>,
+    ) -> Result<Vec<SyncEntryLinkRecord>> {
+        let rows: Vec<RawOutgoingEntryLinkRow> = sqlx::query_as(
+            "SELECT entry_a_id, entry_b_id, status, origin, confidence,
+                    created_at, updated_at, hlc, sync_seq
+             FROM entry_links
+             WHERE sync_seq > ? AND sync_seq <= ?
+             ORDER BY sync_seq ASC",
+        )
+        .bind(effective_since)
+        .bind(cutoff_seq)
+        .fetch_all(&mut *conn)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| {
+                !echo_filter.is_some_and(|f| {
+                    f.skip_entry_link(&row.entry_a_id, &row.entry_b_id, row.sync_seq)
+                })
+            })
+            .map(|row| SyncEntryLinkRecord {
+                entry_a_id: row.entry_a_id,
+                entry_b_id: row.entry_b_id,
+                status: row.status,
+                origin: row.origin,
+                confidence: row.confidence,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+                hlc: row.hlc,
+            })
+            .collect())
     }
 
     async fn load_outgoing_collection_entries_in_tx(
@@ -1124,18 +1265,17 @@ impl SyncRepo<'_> {
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn filter_pure_private_feed_entries_in_tx(
+    async fn classify_private_feed_entries_in_tx(
         conn: &mut SqliteConnection,
-        raw_entries: &mut Vec<RawSyncEntryRow>,
+        candidate_ids: &[String],
         non_public_feed_ids: &HashSet<String>,
-    ) -> Result<HashSet<String>> {
-        if non_public_feed_ids.is_empty() || raw_entries.is_empty() {
-            return Ok(HashSet::new());
+    ) -> Result<(HashSet<String>, HashSet<String>)> {
+        if non_public_feed_ids.is_empty() || candidate_ids.is_empty() {
+            return Ok((HashSet::new(), HashSet::new()));
         }
-        let entry_ids: Vec<String> = raw_entries.iter().map(|r| r.id.clone()).collect();
         let memberships: Vec<(String, String)> = fetch_chunked_by_ids(
             conn,
-            &entry_ids,
+            candidate_ids,
             "SELECT ce.entry_id, ce.collection_id
              FROM collection_entries ce
              LEFT JOIN collection_specs cs ON cs.collection_id = ce.collection_id
@@ -1155,14 +1295,14 @@ impl SyncRepo<'_> {
             }
         }
         if in_private_feed.is_empty() {
-            return Ok(HashSet::new());
+            return Ok((HashSet::new(), HashSet::new()));
         }
 
         let mut surviving_private_members = in_private_feed.clone();
         let mut remaining: Vec<String> =
             in_private_feed.into_iter().filter(|id| !in_syncable_collection.contains(id)).collect();
         if remaining.is_empty() {
-            return Ok(surviving_private_members);
+            return Ok((HashSet::new(), surviving_private_members));
         }
 
         let retain_unmatched = |remaining: &mut Vec<String>, matched: Vec<String>| {
@@ -1181,7 +1321,7 @@ impl SyncRepo<'_> {
         .await?;
         retain_unmatched(&mut remaining, log_matches);
         if remaining.is_empty() {
-            return Ok(surviving_private_members);
+            return Ok((HashSet::new(), surviving_private_members));
         }
 
         let list_want_matches = fetch_chunked_scalar_by_ids::<String, _>(
@@ -1197,7 +1337,7 @@ impl SyncRepo<'_> {
         .await?;
         retain_unmatched(&mut remaining, list_want_matches);
         if remaining.is_empty() {
-            return Ok(surviving_private_members);
+            return Ok((HashSet::new(), surviving_private_members));
         }
 
         let generator_matches = fetch_chunked_scalar_by_ids::<String, _>(
@@ -1212,7 +1352,7 @@ impl SyncRepo<'_> {
         .await?;
         retain_unmatched(&mut remaining, generator_matches);
         if remaining.is_empty() {
-            return Ok(surviving_private_members);
+            return Ok((HashSet::new(), surviving_private_members));
         }
 
         let comparison_matches = fetch_chunked_scalar_by_ids::<String, _>(
@@ -1224,12 +1364,70 @@ impl SyncRepo<'_> {
         .await?;
         retain_unmatched(&mut remaining, comparison_matches);
 
-        if !remaining.is_empty() {
-            let drop_ids: HashSet<String> = remaining.into_iter().collect();
-            raw_entries.retain(|row| !drop_ids.contains(&row.id));
+        let drop_ids: HashSet<String> = remaining.into_iter().collect();
+        if !drop_ids.is_empty() {
             surviving_private_members.retain(|id| !drop_ids.contains(id));
         }
+        Ok((drop_ids, surviving_private_members))
+    }
+
+    async fn filter_pure_private_feed_entries_in_tx(
+        conn: &mut SqliteConnection,
+        raw_entries: &mut Vec<RawSyncEntryRow>,
+        non_public_feed_ids: &HashSet<String>,
+    ) -> Result<HashSet<String>> {
+        if non_public_feed_ids.is_empty() || raw_entries.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let entry_ids: Vec<String> = raw_entries.iter().map(|r| r.id.clone()).collect();
+        let (drop_ids, surviving_private_members) =
+            Self::classify_private_feed_entries_in_tx(conn, &entry_ids, non_public_feed_ids)
+                .await?;
+        if !drop_ids.is_empty() {
+            raw_entries.retain(|row| !drop_ids.contains(&row.id));
+        }
         Ok(surviving_private_members)
+    }
+
+    /// Drops pure private-feed entries from `raw_entries` AND drops any `entry_links` referencing
+    /// pure private-feed entries BEFORE `append_referenced_entries_in_tx`, ensuring private-feed
+    /// entries are never pulled back as stubs or emitted as dangling links.
+    async fn filter_pure_private_feed_entries_and_links_in_tx(
+        conn: &mut SqliteConnection,
+        raw_entries: &mut Vec<RawSyncEntryRow>,
+        entry_links: &mut Vec<SyncEntryLinkRecord>,
+        non_public_feed_ids: &HashSet<String>,
+    ) -> Result<(HashSet<String>, HashSet<String>)> {
+        if non_public_feed_ids.is_empty() || (raw_entries.is_empty() && entry_links.is_empty()) {
+            return Ok((HashSet::new(), HashSet::new()));
+        }
+        let mut seen: HashSet<String> =
+            HashSet::with_capacity(raw_entries.len() + entry_links.len() * 2);
+        let mut candidate_ids: Vec<String> =
+            Vec::with_capacity(raw_entries.len() + entry_links.len() * 2);
+        for row in raw_entries.iter() {
+            if seen.insert(row.id.clone()) {
+                candidate_ids.push(row.id.clone());
+            }
+        }
+        for link in entry_links.iter() {
+            if seen.insert(link.entry_a_id.clone()) {
+                candidate_ids.push(link.entry_a_id.clone());
+            }
+            if seen.insert(link.entry_b_id.clone()) {
+                candidate_ids.push(link.entry_b_id.clone());
+            }
+        }
+        let (drop_ids, surviving_private_members) =
+            Self::classify_private_feed_entries_in_tx(conn, &candidate_ids, non_public_feed_ids)
+                .await?;
+        if !drop_ids.is_empty() {
+            raw_entries.retain(|row| !drop_ids.contains(&row.id));
+            entry_links.retain(|el| {
+                !drop_ids.contains(&el.entry_a_id) && !drop_ids.contains(&el.entry_b_id)
+            });
+        }
+        Ok((drop_ids, surviving_private_members))
     }
 
     async fn load_outgoing_boards_and_states_in_tx(
@@ -1433,6 +1631,8 @@ impl SyncRepo<'_> {
         collection_generators: &[SyncCollectionGeneratorRecord],
         consumption_log: &[SyncConsumptionLogRecord],
         comparisons: &[SyncComparisonRecord],
+        feed_links: &[SyncFeedLinkRecord],
+        entry_links: &[SyncEntryLinkRecord],
         cutoff_seq: i64,
         stub_budget: Option<usize>,
     ) -> Result<Option<(HashSet<String>, HashSet<String>)>> {
@@ -1469,6 +1669,8 @@ impl SyncRepo<'_> {
             collection_generators,
             consumption_log,
             comparisons,
+            feed_links,
+            entry_links,
         );
         if !missing_refs.is_empty() {
             let Some((extra, used)) = Self::fetch_referenced_entries_in_tx(
@@ -2580,9 +2782,9 @@ async fn load_feed_source_map(
 const MEMBERSHIP_SCAN_CHUNK_SIZE: usize = 4_096;
 const MAX_SNAPSHOT_MEMBERSHIPS: usize = 250_000;
 
-const REMAINING_SYNC_COUNTS_BIND_COUNT: usize = 12;
+const REMAINING_SYNC_COUNTS_BIND_COUNT: usize = 14;
 
-/// Counts remaining syncable rows above `cutoff_seq` across all 8 sync tables using pure covering
+/// Counts remaining syncable rows above `cutoff_seq` across all 10 sync tables using pure covering
 /// `idx_*_sync_seq` index range scans on every large table.
 ///
 /// The tiny `feed_sources` and `collection_specs` metadata tables drive `CROSS JOIN` PK lookups
@@ -2627,7 +2829,9 @@ const REMAINING_SYNC_COUNTS_SQL: &str = "
         (SELECT COUNT(*) FROM comparisons WHERE sync_seq > ?) AS comparisons,
         (SELECT COUNT(*) FROM sync_tombstones WHERE sync_seq > ?) AS tombstones,
         (SELECT COUNT(*) FROM boards WHERE sync_seq > ?) AS boards,
-        (SELECT COUNT(*) FROM board_item_states WHERE sync_seq > ?) AS board_item_states
+        (SELECT COUNT(*) FROM board_item_states WHERE sync_seq > ?) AS board_item_states,
+        (SELECT COUNT(*) FROM feed_links WHERE sync_seq > ?) AS feed_links,
+        (SELECT COUNT(*) FROM entry_links WHERE sync_seq > ?) AS entry_links
 ";
 
 /// Pushes `ORDER BY sync_seq ASC LIMIT ?` into each `UNION ALL` arm so SQLite uses each table's
@@ -2716,6 +2920,22 @@ pub(super) const PROBE_OUTGOING_CANDIDATES_SQL: &str = concat!(
      SELECT sync_seq, est_bytes FROM (
          SELECT sync_seq, 128 AS est_bytes
          FROM board_item_states
+         WHERE sync_seq > ?
+         ORDER BY sync_seq ASC
+         LIMIT ?
+     )
+     UNION ALL
+     SELECT sync_seq, est_bytes FROM (
+         SELECT sync_seq, 192 AS est_bytes
+         FROM feed_links
+         WHERE sync_seq > ?
+         ORDER BY sync_seq ASC
+         LIMIT ?
+     )
+     UNION ALL
+     SELECT sync_seq, est_bytes FROM (
+         SELECT sync_seq, 192 AS est_bytes
+         FROM entry_links
          WHERE sync_seq > ?
          ORDER BY sync_seq ASC
          LIMIT ?
@@ -2811,6 +3031,8 @@ fn empty_peer_sync_response(
         tombstones: Vec::new(),
         boards: Vec::new(),
         board_item_states: Vec::new(),
+        feed_links: Vec::new(),
+        entry_links: Vec::new(),
         collection_memberships_digest,
         server_head_seq: Some(sync_seq),
         remaining_counts: None,
@@ -2922,6 +3144,8 @@ fn filter_non_public_feed_refs(
     collection_entries: &mut Vec<SyncCollectionEntryRecord>,
     consumption_log: &mut Vec<SyncConsumptionLogRecord>,
     comparisons: &mut Vec<SyncComparisonRecord>,
+    feed_links: &mut Vec<SyncFeedLinkRecord>,
+    entry_links: &mut Vec<SyncEntryLinkRecord>,
     raw_entries: &mut Vec<RawSyncEntryRow>,
 ) {
     if non_public_feed_ids.is_empty() {
@@ -2939,6 +3163,13 @@ fn filter_non_public_feed_refs(
             .map(str::trim)
             .is_some_and(|id| non_public_feed_ids.contains(id))
             && !comp.ordering.iter().flatten().any(|id| non_public_feed_ids.contains(id.trim()))
+    });
+    feed_links.retain(|fl| {
+        !non_public_feed_ids.contains(&fl.feed_a_id) && !non_public_feed_ids.contains(&fl.feed_b_id)
+    });
+    entry_links.retain(|el| {
+        !non_public_feed_ids.contains(&el.entry_a_id)
+            && !non_public_feed_ids.contains(&el.entry_b_id)
     });
     raw_entries.retain(|row| !non_public_feed_ids.contains(&row.id));
 }
@@ -3027,6 +3258,7 @@ fn collect_missing_merge_targets(
     missing.into_iter().collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_missing_referenced_entry_ids(
     state: &RefEntryBundleState<'_>,
     raw_entries: &[RawSyncEntryRow],
@@ -3034,6 +3266,8 @@ fn collect_missing_referenced_entry_ids(
     collection_generators: &[SyncCollectionGeneratorRecord],
     consumption_log: &[SyncConsumptionLogRecord],
     comparisons: &[SyncComparisonRecord],
+    feed_links: &[SyncFeedLinkRecord],
+    entry_links: &[SyncEntryLinkRecord],
 ) -> Vec<String> {
     let mut missing = HashSet::new();
     let mut push_ref = |id: &str| {
@@ -3069,6 +3303,14 @@ fn collect_missing_referenced_entry_ids(
                 push_ref(eid);
             }
         }
+    }
+    for fl in feed_links {
+        push_ref(&fl.feed_a_id);
+        push_ref(&fl.feed_b_id);
+    }
+    for el in entry_links {
+        push_ref(&el.entry_a_id);
+        push_ref(&el.entry_b_id);
     }
     missing.into_iter().collect()
 }
@@ -3181,6 +3423,8 @@ mod tests {
             "idx_sync_tombstones_sync_seq",
             "idx_boards_sync_seq",
             "idx_board_item_states_sync_seq",
+            "idx_feed_links_sync_seq",
+            "idx_entry_links_sync_seq",
         ] {
             assert!(
                 joined.contains(expected_idx),
@@ -3219,6 +3463,8 @@ mod tests {
             "idx_sync_tombstones_sync_seq",
             "idx_boards_sync_seq",
             "idx_board_item_states_sync_seq",
+            "idx_feed_links_sync_seq",
+            "idx_entry_links_sync_seq",
         ] {
             let covering = format!("USING COVERING INDEX {expected_idx}");
             assert!(

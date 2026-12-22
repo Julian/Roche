@@ -404,7 +404,7 @@ internal constructor(
         }
         if (action is MainAction.OpenReader && !action.forceArticleView) {
             val existing = peekCachedEntry(action.entryId)
-            if (existing?.contentType == ContentType.AUDIO) {
+            if (existing?.contentType == ContentType.AUDIO && !existing.hasLinkedVideo) {
                 viewModelScope.launch {
                     playbackController.playAudioEntry(
                         entryId = action.entryId,

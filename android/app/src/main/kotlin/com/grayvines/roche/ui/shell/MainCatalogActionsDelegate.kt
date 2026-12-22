@@ -374,7 +374,11 @@ internal class MainCatalogActionsDelegate(
         rankImmediately: Boolean,
     ) {
         val resolvedId = host.repository.inbox.markFeedItemFinished(entryId)
-        host.cleanupRemovedEntries(setOf(entryId))
+        val removedIds = buildSet {
+            add(entryId)
+            addAll(host.repository.simulcast.getLiveLinkedSiblingIds(entryId))
+        }
+        host.cleanupRemovedEntries(removedIds)
         if (resolvedId == null) {
             host.showStatusMessage("Entry not found")
             return

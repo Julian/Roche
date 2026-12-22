@@ -92,6 +92,16 @@ internal class MainInboxReaderDelegate(
 
     internal suspend fun executeEntryMutation(action: MainAction.EntryMutation) {
         when (action) {
+            is MainAction.LinkEntries -> performLinkEntries(action.entryId, action.targetEntryId)
+            is MainAction.UnlinkEntryPair ->
+                performUnlinkEntryPair(action.entryId, action.targetEntryId)
+            is MainAction.SplitEntryFromGroup -> performSplitEntryFromGroup(action.entryId)
+            else -> executeCoreEntryMutation(action)
+        }
+    }
+
+    private suspend fun executeCoreEntryMutation(action: MainAction.EntryMutation) {
+        when (action) {
             is MainAction.ToggleArchive -> performToggleArchive(action.entry)
             MainAction.UndoLastArchive -> performUndoArchive()
             MainAction.ArchiveVisibleEntries -> performArchiveVisibleEntries()
@@ -117,6 +127,9 @@ internal class MainInboxReaderDelegate(
                     showInInbox = action.showInInbox,
                 )
             is MainAction.DeleteEntry -> performDeleteEntry(action.entryId)
+            is MainAction.LinkEntries,
+            is MainAction.UnlinkEntryPair,
+            is MainAction.SplitEntryFromGroup -> Unit
         }
     }
 
@@ -283,7 +296,11 @@ internal class MainInboxReaderDelegate(
                 archived = targetDismiss,
             )
         if (targetDismiss) {
-            host.cleanupRemovedEntries(setOf(entry.id))
+            val removedIds = buildSet {
+                add(entry.id)
+                addAll(host.repository.simulcast.getLiveLinkedSiblingIds(entry.id))
+            }
+            host.cleanupRemovedEntries(removedIds)
         }
         val previousStatus = snapshot?.previousStatus ?: entry.status
         val previousReadAt = snapshot?.previousReadAt ?: entry.readAt
@@ -378,7 +395,12 @@ internal class MainInboxReaderDelegate(
                         effectiveFormatFilter == InboxFormatFilter.ALL,
             )
         if (snapshots.isEmpty()) return
-        val dismissedIds = snapshots.map { it.itemId }.toSet()
+        val dismissedIds = buildSet {
+            for (snap in snapshots) {
+                add(snap.itemId)
+                addAll(host.repository.simulcast.getLiveLinkedSiblingIds(snap.itemId))
+            }
+        }
         host.cleanupRemovedEntries(dismissedIds)
         val dismissedCount = snapshots.size
         val noun = entryCountNoun(dismissedCount)
@@ -493,6 +515,38 @@ internal class MainInboxReaderDelegate(
             }
             .onFailure { error ->
                 host.showStatusMessage("Delete failed (${error.message ?: "error"})")
+            }
+    }
+
+    private suspend fun performLinkEntries(entryId: String, targetEntryId: String) {
+        runSuspendCatching { host.repository.simulcast.linkEntries(entryId, targetEntryId) }
+            .onSuccess {
+                host.updateTransient { it.copy(activeModal = it.activeModal.clearLinkEntry()) }
+                host.showStatusMessage("Linked counterparts")
+            }
+            .onFailure { error ->
+                host.showStatusMessage("Could not link (${error.message ?: "error"})")
+            }
+    }
+
+    private suspend fun performUnlinkEntryPair(entryId: String, targetEntryId: String) {
+        runSuspendCatching { host.repository.simulcast.unlinkEntryPair(entryId, targetEntryId) }
+            .onSuccess { host.showStatusMessage("Unlinked pair") }
+            .onFailure { error ->
+                host.showStatusMessage("Could not unlink (${error.message ?: "error"})")
+            }
+    }
+
+    private suspend fun performSplitEntryFromGroup(entryId: String) {
+        runSuspendCatching { host.repository.simulcast.splitEntryFromGroup(entryId) }
+            .onSuccess { count ->
+                host.updateTransient { it.copy(activeModal = it.activeModal.clearEntryContext()) }
+                if (count > 0) {
+                    host.showStatusMessage("Split from linked group")
+                }
+            }
+            .onFailure { error ->
+                host.showStatusMessage("Could not split (${error.message ?: "error"})")
             }
     }
 

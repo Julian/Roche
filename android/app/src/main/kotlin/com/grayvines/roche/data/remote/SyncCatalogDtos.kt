@@ -142,3 +142,29 @@ data class SyncComparisonDto(
     @SerialName("created_at") val createdAt: String? = null,
     val hlc: String = "",
 )
+
+@Serializable
+@OptIn(ExperimentalSerializationApi::class)
+data class SyncFeedLinkDto(
+    @SerialName("feed_a_id") val feedAId: String,
+    @SerialName("feed_b_id") val feedBId: String,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val status: String = "linked",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val origin: String = "manual",
+    @SerialName("static_video_feed_id") val staticVideoFeedId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) @SerialName("created_at") val createdAt: String = "",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) @SerialName("updated_at") val updatedAt: String = "",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val hlc: String = "",
+)
+
+@Serializable
+@OptIn(ExperimentalSerializationApi::class)
+data class SyncEntryLinkDto(
+    @SerialName("entry_a_id") val entryAId: String,
+    @SerialName("entry_b_id") val entryBId: String,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val status: String = "linked",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val origin: String = "manual",
+    val confidence: Double? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) @SerialName("created_at") val createdAt: String = "",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) @SerialName("updated_at") val updatedAt: String = "",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val hlc: String = "",
+)

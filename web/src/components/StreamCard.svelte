@@ -28,6 +28,7 @@
     isVideoItem,
     videoExternalHref,
   } from '../lib/utils/video';
+  import { linkedFormatBadgeLabel } from '../lib/utils/simulcast';
   import type { ArtworkAspect } from '../lib/utils/viewMode';
   import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
@@ -88,6 +89,7 @@
   let opensExternally = $derived(Boolean(externalVideoHref));
   let primaryHref = $derived(externalVideoHref ?? readerHref);
   let hasAudio = $derived(isPlayableAudioItem(item));
+  let linkedBadge = $derived(linkedFormatBadgeLabel(item, { hasAudio, isVideo }));
   let durationText = $derived(
     isVideo ? formatClockDuration(item.duration) : formatDuration(item.duration),
   );
@@ -165,6 +167,7 @@
     if (!singleFeedMode && feedTitleText) parts.push(feedTitleText);
     if (dateLabel) parts.push(dateLabel);
     if (durationText) parts.push(durationText);
+    if (linkedBadge) parts.push(linkedBadge);
     if (canCastYouTube && smartTube.activeDevice?.name) {
       parts.push(`casts to ${smartTube.activeDevice.name}`);
     } else if (opensExternally) {
@@ -483,6 +486,16 @@
           {:else if isDismissed}
             <span class="badge badge-dismissed">Dismissed</span>
           {/if}
+          {#if linkedBadge}
+            <span
+              class="badge badge-linked"
+              title={item.linked_count > 0
+                ? `Linked across ${item.linked_count + 1} sources`
+                : undefined}
+            >
+              {linkedBadge}
+            </span>
+          {/if}
         </div>
 
         <div class="stream-card-actions">
@@ -554,6 +567,9 @@
           {/if}
           {#if durationText}
             <span>· {durationText}</span>
+          {/if}
+          {#if linkedBadge}
+            <span>· {linkedBadge}</span>
           {/if}
           {#if isFinished}
             <span>· {isVideo ? 'Watched' : 'Finished'}</span>
@@ -647,6 +663,12 @@
 
   .stream-meta-part {
     white-space: nowrap;
+  }
+
+  .badge-linked {
+    color: var(--ink-soft);
+    border-color: var(--control-border);
+    background: var(--badge-bg);
   }
 
   .stream-card-actions {

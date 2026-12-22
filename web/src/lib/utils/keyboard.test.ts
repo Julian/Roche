@@ -24,13 +24,35 @@ describe('keyboard shortcut guards', () => {
     ).toBe(true);
     expect(
       shouldIgnoreGlobalShortcut(
-        { ...baseEvent, target: fakeTarget(['[contenteditable="true"]']) },
+        { ...baseEvent, target: fakeTarget(['[contenteditable]:not([contenteditable="false"])']) },
         false,
       ),
     ).toBe(true);
     expect(
       shouldIgnoreGlobalShortcut({ ...baseEvent, target: fakeTarget(['dialog[open]']) }, false),
     ).toBe(true);
+  });
+
+  it('ignores shortcuts when a modal dialog is open via document.querySelector("dialog:modal") unless allowInsideDialog', () => {
+    const origDocument = globalThis.document;
+    try {
+      (globalThis as unknown as { document: Pick<Document, 'querySelector'> }).document = {
+        querySelector(selector: string) {
+          return selector === 'dialog:modal' ? ({} as Element) : null;
+        },
+      };
+      expect(shouldIgnoreGlobalShortcut(baseEvent, false)).toBe(true);
+      expect(shouldIgnoreGlobalShortcut(baseEvent, false, { allowInsideDialog: true })).toBe(false);
+      expect(
+        shouldIgnoreGlobalShortcut(
+          { ...baseEvent, target: fakeTarget(['input']) },
+          false,
+          { allowInsideDialog: true },
+        ),
+      ).toBe(true);
+    } finally {
+      (globalThis as unknown as { document: Document | undefined }).document = origDocument;
+    }
   });
 
   it('allows allowInsideDialog for shortcuts modal toggle while still ignoring editable inputs inside it', () => {

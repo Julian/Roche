@@ -26,6 +26,7 @@ import com.grayvines.roche.ui.inbox.EntryContextBottomSheet
 import com.grayvines.roche.ui.inbox.FeedContextBottomSheet
 import com.grayvines.roche.ui.player.CastPickerBottomSheet
 import com.grayvines.roche.ui.player.SmartTubeRemoteBottomSheet
+import com.grayvines.roche.ui.reader.LinkEntryBottomSheet
 import com.grayvines.roche.ui.settings.AntennaPodImportSheet
 import kotlinx.coroutines.flow.StateFlow
 
@@ -70,6 +71,7 @@ internal fun MainOverlaySheets(
         onShareEntry,
         onOpenExternalUrl,
     )
+    LinkEntrySheetSlot(state, onAction)
     FeedContextSheetSlot(state, onAction, onOpenExternalUrl)
     AddUrlOrFeedSheetSlot(state, onAction)
     PlayerOverlaySheetSlots(state, castState, smartTubeState, onAction)
@@ -100,6 +102,27 @@ private fun EntryContextSheetSlot(
         onAction = onAction,
         onShareEntry = onShareEntry,
         onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
+
+@Composable
+private fun LinkEntrySheetSlot(
+    state: ModalUiState,
+    onAction: (MainAction) -> Unit,
+) {
+    val linkModal = state.activeModal.linkEntry ?: return
+    val sourceEntry = state.entryById[linkModal.entryId]
+    LinkEntryBottomSheet(
+        sourceEntryTitle = sourceEntry?.title.orEmpty(),
+        query = linkModal.query,
+        candidates = state.linkEntryCandidates,
+        isLoading = state.isLinkEntrySearching,
+        errorMessage = state.linkEntryErrorMessage,
+        onQueryChange = { onAction(MainAction.UpdateLinkEntryQuery(it)) },
+        onLinkTarget = { targetId ->
+            onAction(MainAction.LinkEntries(entryId = linkModal.entryId, targetEntryId = targetId))
+        },
+        onDismiss = { onAction(MainAction.CloseLinkEntrySheet) },
     )
 }
 
@@ -252,6 +275,9 @@ private fun QuickLogSheetSlot(state: ModalUiState, onAction: (MainAction) -> Uni
         prefillCreators = quickLog.prefillCreators,
         prefillReleaseYear = quickLog.prefillReleaseYear,
         existingEntryId = quickLog.existingEntryId,
+        prefillThumbnailUrl = quickLog.prefillThumbnailUrl,
+        prefillAppleMusicId = quickLog.prefillAppleMusicId,
+        prefillReleaseType = quickLog.prefillReleaseType,
         onAction = onAction,
     )
 }

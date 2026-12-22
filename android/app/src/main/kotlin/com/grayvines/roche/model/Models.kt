@@ -283,9 +283,20 @@ data class InboxEntry(
     val feedUrl: String? = null,
     val feedSiteUrl: String? = null,
     val feedShowsInInbox: Boolean = inFeedInbox,
+    val linkedCount: Int = 0,
+    val hasLinkedAudio: Boolean = false,
+    val hasLinkedVideo: Boolean = false,
+    val hasLinkedPodcast: Boolean = false,
+    val hasLinkedArticle: Boolean = false,
+    val hasLinkedPaper: Boolean = false,
+    val isShadowedInGlobalInbox: Boolean = false,
 ) {
     val visibleInFeedInbox: Boolean
         get() = inFeedInbox && feedShowsInInbox
+
+    val hasDualAudioVideoFormat: Boolean
+        get() =
+            linkedCount > 0 && (isPlayableAudio || hasLinkedAudio) && (isVideo || hasLinkedVideo)
 
     val isPlayableAudio: Boolean
         get() =

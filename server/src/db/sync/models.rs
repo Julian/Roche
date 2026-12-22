@@ -3,6 +3,7 @@ use roche_core::{
     boards::{BoardOrderMode, BoardSourceSpec, BoardType},
     hrw::{NetworkTier, PeerNode},
     identity::canonicalize_sync_url,
+    simulcast::{EntryLinkOrigin, FeedLinkOrigin, LinkStatus},
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -417,6 +418,34 @@ pub struct SyncBoardItemStateRecord {
     pub hlc: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct SyncFeedLinkRecord {
+    pub feed_a_id: String,
+    pub feed_b_id: String,
+    pub status: LinkStatus,
+    pub origin: FeedLinkOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_video_feed_id: Option<String>,
+    pub created_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
+    #[serde(default)]
+    pub hlc: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct SyncEntryLinkRecord {
+    pub entry_a_id: String,
+    pub entry_b_id: String,
+    pub status: LinkStatus,
+    pub origin: EntryLinkOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    pub created_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
+    #[serde(default)]
+    pub hlc: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PeerSyncRequest {
     pub peer_id: String,
@@ -448,6 +477,10 @@ pub struct PeerSyncRequest {
     pub boards: Vec<SyncBoardRecord>,
     #[serde(default)]
     pub board_item_states: Vec<SyncBoardItemStateRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feed_links: Vec<SyncFeedLinkRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_links: Vec<SyncEntryLinkRecord>,
 }
 
 /// Machine-readable cause explaining why the server signaled `reset_required = true`.
@@ -481,6 +514,10 @@ pub struct SyncEntityCounts {
     pub boards: u64,
     #[serde(default)]
     pub board_item_states: u64,
+    #[serde(default)]
+    pub feed_links: u64,
+    #[serde(default)]
+    pub entry_links: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -512,6 +549,10 @@ pub struct PeerSyncResponse {
     pub boards: Vec<SyncBoardRecord>,
     #[serde(default)]
     pub board_item_states: Vec<SyncBoardItemStateRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feed_links: Vec<SyncFeedLinkRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_links: Vec<SyncEntryLinkRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection_memberships_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

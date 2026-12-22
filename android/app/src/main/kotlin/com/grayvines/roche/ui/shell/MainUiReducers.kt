@@ -84,6 +84,29 @@ private fun reduceOverlayUiAction(
         MainAction.CloseReader -> state
         MainAction.OpenSearch,
         is MainAction.OpenReader -> state.copy(activeModal = null)
+        MainAction.DismissMessages -> state.copy(undoEvent = null, statusBanner = null)
+        is MainAction.OpenLinkEntrySheet ->
+            state.copy(activeModal = ActiveModalSheet.LinkEntry(action.entryId))
+        MainAction.CloseLinkEntrySheet ->
+            state.copy(activeModal = state.activeModal.clearLinkEntry())
+        is MainAction.UpdateLinkEntryQuery -> reduceUpdateLinkEntryQuery(state, action.query)
+        else -> reduceCoreOverlayModalAction(state, action)
+    }
+
+private fun reduceUpdateLinkEntryQuery(state: TransientUiState, query: String): TransientUiState {
+    val current = state.activeModal as? ActiveModalSheet.LinkEntry
+    return if (current != null && current.query != query) {
+        state.copy(activeModal = current.copy(query = query))
+    } else {
+        state
+    }
+}
+
+private fun reduceCoreOverlayModalAction(
+    state: TransientUiState,
+    action: MainAction.OverlayUi,
+): TransientUiState =
+    when (action) {
         is MainAction.OpenContextSheet ->
             state.copy(activeModal = ActiveModalSheet.EntryContext(action.entryId))
         MainAction.CloseContextSheet ->
@@ -107,7 +130,7 @@ private fun reduceOverlayUiAction(
         MainAction.OpenSmartTubeRemote -> state.copy(activeModal = ActiveModalSheet.SmartTubeRemote)
         MainAction.CloseSmartTubeRemote ->
             state.copy(activeModal = state.activeModal.clearSmartTubeRemote())
-        MainAction.DismissMessages -> state.copy(undoEvent = null, statusBanner = null)
+        else -> state
     }
 
 private fun reducePlayerChromeUiAction(
@@ -210,6 +233,9 @@ private fun reduceCatalogSheetUiAction(
                         prefillCreators = action.prefillCreators,
                         prefillReleaseYear = action.prefillReleaseYear,
                         existingEntryId = action.existingEntryId,
+                        prefillThumbnailUrl = action.prefillThumbnailUrl,
+                        prefillAppleMusicId = action.prefillAppleMusicId,
+                        prefillReleaseType = action.prefillReleaseType,
                     )
             )
         MainAction.CloseQuickLogSheet -> state.copy(activeModal = state.activeModal.clearQuickLog())

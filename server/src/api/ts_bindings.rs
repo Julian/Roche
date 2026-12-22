@@ -17,6 +17,7 @@ use roche_core::{
     feeds::{AntennaPodImportReport, PodcastChapter, PodcastEpisodeMeta},
     fetch_error::{ArticleFetchError, ArticleFetchErrorKind},
     ranking::Score,
+    simulcast::{EntryLinkOrigin, FeedLinkOrigin, LinkStatus},
 };
 use ts_rs::{Config, TS};
 
@@ -38,6 +39,10 @@ use super::{
         AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, SaveItemRequest,
         SaveItemResponse, UpdateItemRequest,
     },
+    simulcast::{
+        CreateFeedLinkRequest, EntryLinksResponse, FeedLinksResponse, LinkCandidateItem,
+        LinkCandidatesQuery, LinkCandidatesResponse, LinkEntriesRequest, UpdateFeedLinkRequest,
+    },
     tags::TagsListResponse,
     tv::{
         ControlTvRequest, PairTvDeviceRequest, PlayTvRequest, QueueTvRequest, TvDevicesResponse,
@@ -52,9 +57,10 @@ use super::{
         HomePayload, HomeQuery, InboxPagePayload, ItemReaderPayload, ItemReaderQuery,
         ListDetailPayload, ListDetailQuery, ListsOverviewPayload, ListsOverviewQuery, PdfMode,
         QueuesPayload, QueuesQuery, QuickLogApiResponse, RankSessionApiQuery, RankSessionPayload,
-        RankSubmitRequest, RankSubmitResponse, ReaderDiscussionLink, RefreshAllResponse,
-        ResolveAddListEntryRequest, ResolveAddListEntryResponse, RichSearchPayload,
-        RichSearchQuery, UnfinishItemRequest, WantCompleteRequest, WantCompleteResponse,
+        RankSubmitRequest, RankSubmitResponse, ReaderAudioSource, ReaderDiscussionLink,
+        ReaderLinkedSource, ReaderVideoSource, RefreshAllResponse, ResolveAddListEntryRequest,
+        ResolveAddListEntryResponse, RichSearchPayload, RichSearchQuery, UnfinishItemRequest,
+        WantCompleteRequest, WantCompleteResponse,
         links::{WebExternalLink, WebLinkIcon},
     },
 };
@@ -62,8 +68,8 @@ use crate::{
     db::{
         Board, BoardItemState, BoardItemView, BoardPromoteAction, CatalogEntry,
         CollectionGeneratorState, CollectionSummary, ComparisonRecord, ConsumptionLogRow,
-        ConsumptionLogView, EntryDetailView, Feed, Item, ItemFilter, Media, Tag, TvDeviceSummary,
-        UpsertEntryInput, WantSearchMatch,
+        ConsumptionLogView, EntryDetailView, Feed, FeedLinkView, Item, ItemFilter, Media, Tag,
+        TvDeviceSummary, UpsertEntryInput, WantSearchMatch,
     },
     service::{
         BoardDismissOutcome, BoardPromoteResult, BoardReaderFallbackReason, BoardReaderView,
@@ -120,7 +126,8 @@ fn render_web_ts_bindings() -> GeneratedBundle {
          export const IN_PROGRESS_MIN_PROGRESS = {in_prog};\n\
          export const READER_AUTO_READ_THRESHOLD = {auto_read};\n\
          export const MIN_K = {min_k};\n\
-         export const MAX_K_DEFAULT = {max_k};\n",
+         export const MAX_K_DEFAULT = {max_k};\n\
+         export const MAX_SIMULCAST_GROUP_SIZE = {max_simulcast};\n",
         wtr_id = roche_core::identity::WANT_TO_READ_COLLECTION_ID,
         wtr_slug = roche_core::identity::WANT_TO_READ_SLUG,
         wtw_slug = want_to_watch_videos_slug,
@@ -128,6 +135,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
         auto_read = roche_core::domain::READER_AUTO_READ_THRESHOLD,
         min_k = roche_core::ranking::MIN_K,
         max_k = roche_core::ranking::MAX_K_DEFAULT,
+        max_simulcast = roche_core::simulcast::MAX_SIMULCAST_GROUP_SIZE,
     );
 
     // --- Domain Enums ---
@@ -156,6 +164,9 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<ArticleFetchErrorKind>(&cfg, &mut bundle);
     push_decl::<TvPlaybackStatus>(&cfg, &mut bundle);
     push_decl::<TvControlAction>(&cfg, &mut bundle);
+    push_decl::<LinkStatus>(&cfg, &mut bundle);
+    push_decl::<FeedLinkOrigin>(&cfg, &mut bundle);
+    push_decl::<EntryLinkOrigin>(&cfg, &mut bundle);
 
     // --- Core & Shared Wire Models ---
     push_decl::<HexColor>(&cfg, &mut bundle);
@@ -265,7 +276,19 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<WorkspaceSearchResults>(&cfg, &mut bundle);
     push_decl::<RichSearchPayload>(&cfg, &mut bundle);
     push_decl::<ReaderDiscussionLink>(&cfg, &mut bundle);
+    push_decl::<ReaderLinkedSource>(&cfg, &mut bundle);
+    push_decl::<ReaderAudioSource>(&cfg, &mut bundle);
+    push_decl::<ReaderVideoSource>(&cfg, &mut bundle);
     push_decl::<ItemReaderPayload>(&cfg, &mut bundle);
+    push_decl::<LinkEntriesRequest>(&cfg, &mut bundle);
+    push_decl::<EntryLinksResponse>(&cfg, &mut bundle);
+    push_decl::<LinkCandidatesQuery>(&cfg, &mut bundle);
+    push_decl::<LinkCandidateItem>(&cfg, &mut bundle);
+    push_decl::<LinkCandidatesResponse>(&cfg, &mut bundle);
+    push_decl::<FeedLinkView>(&cfg, &mut bundle);
+    push_decl::<FeedLinksResponse>(&cfg, &mut bundle);
+    push_decl::<CreateFeedLinkRequest>(&cfg, &mut bundle);
+    push_decl::<UpdateFeedLinkRequest>(&cfg, &mut bundle);
     push_decl::<FetchFullContentRequest>(&cfg, &mut bundle);
     push_decl::<FinishItemRequest>(&cfg, &mut bundle);
     push_decl::<FinishItemResponse>(&cfg, &mut bundle);

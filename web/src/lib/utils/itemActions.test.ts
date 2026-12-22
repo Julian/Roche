@@ -43,6 +43,9 @@ const SAMPLE_ITEM: Item = {
   created_at: '2026-10-01T00:00:00Z',
   tag_names: [],
   discussions: [],
+  linked_count: 0,
+  has_linked_audio: false,
+  has_linked_video: false,
 };
 
 describe('itemActions helpers', () => {
@@ -118,5 +121,38 @@ describe('itemActions helpers', () => {
       "Dismissed 'Nature — o(n) for Costs $5 and $10'",
       expect.any(Object),
     );
+  });
+
+  it('refreshes audioQueue and uses rank_entry_id when finishing or dismissing linked items', async () => {
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({});
+    const pruneSpy = vi.spyOn(audioQueue, 'pruneLocal').mockImplementation(() => {});
+    const loadQueueSpy = vi.spyOn(audioQueue, 'load').mockResolvedValue(undefined);
+    vi.spyOn(toast, 'show').mockReturnValue(1);
+
+    const linkedVideo: Item = {
+      ...SAMPLE_ITEM,
+      id: 'yt-1',
+      entry_kind: 'video',
+      content_type: 'video',
+      linked_count: 1,
+      has_linked_audio: true,
+    };
+
+    postSpy.mockResolvedValueOnce({
+      rank_slug: 'podcast_episodes',
+      rank_entry_id: 'pod-1',
+    });
+    const onFinishedRankTarget = vi.fn();
+    expect(await finishItem(linkedVideo, { queueMode: true, onFinishedRankTarget })).toBe(true);
+    expect(pruneSpy).toHaveBeenCalledWith('yt-1');
+    expect(loadQueueSpy).toHaveBeenCalledWith(true);
+    expect(onFinishedRankTarget).toHaveBeenCalledWith({
+      rankSlug: 'podcast_episodes',
+      focusId: 'pod-1',
+    });
+
+    loadQueueSpy.mockClear();
+    expect(await dismissItem(linkedVideo)).toBe(true);
+    expect(loadQueueSpy).toHaveBeenCalledWith(true);
   });
 });
