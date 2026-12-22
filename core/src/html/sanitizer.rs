@@ -10,7 +10,7 @@ use super::{
         configure_safe_mathml, filter_mathml_layout_attr, normalize_prose_id,
         resolve_public_canonical_url,
     },
-    semantic,
+    pre_prose, semantic,
 };
 use crate::{
     document_meta::{
@@ -461,6 +461,10 @@ impl HtmlSanitizer {
         base_url: Option<&Url>,
         options: ExtractSnapshotOptions,
     ) -> ExtractedSnapshot {
+        if pre_prose::is_raw_plain_text_document(raw_html) {
+            return Self::extract_plain_text_snapshot(raw_html, base_url, options);
+        }
+
         let doc = dom::parse_html_document(raw_html);
         let mut acc = Self::collect_title_and_meta(&doc, base_url);
         let mut jsonld = Self::extract_jsonld_metadata_from_dom(&doc);
@@ -539,6 +543,53 @@ impl HtmlSanitizer {
             thumbnail_url,
             canonical_url,
             duration_secs,
+        }
+    }
+
+    fn extract_plain_text_snapshot(
+        raw_text: &str,
+        base_url: Option<&Url>,
+        options: ExtractSnapshotOptions,
+    ) -> ExtractedSnapshot {
+        let doi = base_url.and_then(|u| {
+            normalize_doi(u.as_str())
+                .or_else(|| extract_doi_from_text(&decode_percent_utf8(u.path())))
+                .or_else(|| {
+                    u.query_pairs().find_map(|(k, v)| {
+                        k.eq_ignore_ascii_case("doi").then(|| normalize_doi(&v)).flatten()
+                    })
+                })
+        });
+        let nodes = pre_prose::raw_plain_text_to_dom(raw_text);
+        let title = pre_prose::leading_plain_text_heading_title(&nodes);
+        let summary = dom::extract_first_paragraph_from_nodes(&nodes)
+            .map(|p| Self::plain_text_truncate(&p, MAX_SUMMARY_CHARS))
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let excerpt = dom::extract_plain_text_excerpt(&nodes, MAX_SUMMARY_CHARS);
+                (!excerpt.is_empty()).then_some(excerpt)
+            });
+        let content_html = if options.include_body_html {
+            let mut serialized = String::with_capacity(raw_text.len().clamp(256, 8192));
+            dom::serialize_nodes(&nodes, &mut serialized);
+            let valid_base = base_url.filter(|base| validate_public_url(base).is_ok());
+            Self::sanitize_prepared_html_with_valid_base(&serialized, valid_base)
+        } else {
+            String::new()
+        };
+        ExtractedSnapshot {
+            title,
+            author: None,
+            authors: Vec::new(),
+            published_at: None,
+            release_year: None,
+            doi,
+            isbn: None,
+            summary,
+            content_html,
+            thumbnail_url: None,
+            canonical_url: None,
+            duration_secs: None,
         }
     }
 

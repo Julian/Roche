@@ -15,6 +15,7 @@ use super::{
     policy::{
         PROSE_CLEAN_CONTENT_TAGS, is_block_tag, is_void_tag, resolve_thumbnail_from_img_attrs,
     },
+    pre_prose,
 };
 #[cfg(any(feature = "uniffi", test))]
 use crate::url_guard::validate_public_url;
@@ -561,6 +562,7 @@ pub(super) fn preprocess_semantic_fragment(raw_html: &str, base_url: Option<&Url
         && !contains_ascii_case_insensitive(raw_html, b"<lite-youtube")
         && !contains_ascii_case_insensitive(raw_html, b"<lite-vimeo")
         && !contains_ascii_case_insensitive(raw_html, b"<annotation")
+        && !contains_ascii_case_insensitive(raw_html, b"<pre")
     {
         return raw_html.to_owned();
     }
@@ -578,12 +580,16 @@ pub(super) fn preprocess_semantic_fragment_nodes(
     if raw_html.is_empty() {
         return Vec::new();
     }
+    if let Some(reflowed) = pre_prose::try_reflow_raw_plain_text_fragment(raw_html) {
+        return reflowed;
+    }
     if !raw_html.contains(['<', '&']) {
         return vec![DomNode::Text(raw_html.to_owned())];
     }
     let mut root = parse_html_fragment(raw_html);
     strip_clean_content_tags(&mut root);
     rewrite_video_embeds(&mut root, base_url);
+    pre_prose::reflow_prose_pre_nodes(&mut root);
     let empty_rules = HashMap::new();
     let config = TransformConfig { css_rules: &empty_rules, preserve_img_class: false };
     let mut transformed = Vec::with_capacity(root.len());
@@ -611,6 +617,9 @@ pub(super) fn preprocess_reader_fragment_nodes(
     if raw_html.is_empty() {
         return Vec::new();
     }
+    if let Some(reflowed) = pre_prose::try_reflow_raw_plain_text_fragment(raw_html) {
+        return reflowed;
+    }
     if !raw_html.contains(['<', '&']) {
         return vec![DomNode::Text(raw_html.to_owned())];
     }
@@ -618,6 +627,7 @@ pub(super) fn preprocess_reader_fragment_nodes(
     let mut root = parse_html_fragment(raw_html);
     strip_clean_content_tags(&mut root);
     rewrite_video_embeds(&mut root, valid_base);
+    pre_prose::reflow_prose_pre_nodes(&mut root);
     let config = TransformConfig { css_rules: &HashMap::new(), preserve_img_class: true };
     let mut transformed = Vec::with_capacity(root.len());
     for node in root {
@@ -668,6 +678,7 @@ pub(super) fn preprocess_parsed_dom(
     if options.extract_article {
         root = select_primary_article_container(root);
     }
+    pre_prose::reflow_prose_pre_nodes(&mut root);
     let first_thumbnail =
         options.find_first_image.then(|| find_first_thumbnail_in_dom(&root, base_url)).flatten();
     let config = TransformConfig { css_rules, preserve_img_class: options.preserve_img_class };
