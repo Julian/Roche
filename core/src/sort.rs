@@ -1,8 +1,9 @@
 use std::cmp::Ordering;
 
-/// Strips a single leading English article (`"the "`, `"an "`, or `"a "`, case-insensitive) and
-/// any spaces immediately following it from a trimmed title, returning the trimmed original title
-/// unchanged when stripping would leave an empty string.
+/// Strips a single leading English article (`"the "`, `"an "`, or `"a "`) from a trimmed title.
+///
+/// Case-insensitive; trims any spaces immediately following the article and returns the trimmed
+/// original title unchanged when stripping would leave an empty string.
 #[must_use]
 pub fn strip_leading_sort_article(title: &str) -> &str {
     let trimmed = title.trim();
@@ -49,8 +50,9 @@ pub fn sort_title_key_sqlite(title: &str) -> String {
     strip_leading_sort_article_sqlite(title).to_ascii_lowercase()
 }
 
-/// Compares two titles ignoring a single leading English article (`"the "`, `"an "`, `"a "`),
-/// tie-breaking lexicographically on the full lowercased title (e.g. `"Beatles"` before
+/// Compares two titles ignoring a single leading English article (`"the "`, `"an "`, `"a "`).
+///
+/// Ties are broken lexicographically on the full lowercased title (e.g. `"Beatles"` before
 /// `"The Beatles"`, `"The Web"` before `"Web"`).
 #[must_use]
 pub fn cmp_title_ignoring_articles(a: &str, b: &str) -> Ordering {

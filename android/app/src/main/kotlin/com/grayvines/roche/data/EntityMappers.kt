@@ -97,7 +97,7 @@ private class FeedStatsAccumulator {
     }
 }
 
-private fun resolveValidTimestamp(raw: String?): Pair<String, Instant>? {
+internal fun resolveValidTimestamp(raw: String?): Pair<String, Instant>? {
     val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val instant = parseIsoInstant(clean) ?: return null
     return clean to instant

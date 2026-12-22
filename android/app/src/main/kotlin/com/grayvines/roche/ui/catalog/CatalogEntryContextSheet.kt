@@ -380,8 +380,7 @@ private fun buildPrimaryContextActions(
     add(
         RocheSheetActionSpec(
             label = "View Details",
-            textColor =
-                if (presentation.isReadable || hasPrimaryBeforeReader) null else accentBlue,
+            textColor = if (presentation.isReadable || hasPrimaryBeforeReader) null else accentBlue,
             onClick = { onAction(MainAction.OpenCatalogDetailSheet(entry.id)) },
             modifier = Modifier.testTag("catalog_ctx_view_details_btn"),
         )

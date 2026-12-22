@@ -360,7 +360,9 @@ private fun StarredEntriesList(
                                 durationSeconds = parseDurationToSecondsLong(inboxMatch?.duration),
                                 onOpenVideo = onOpenVideo,
                                 subscribedFeedIds = state.subscribedFeedIds,
-                                onOpenFeed = { feedId -> onAction(MainAction.FilterByFeed(feedId)) },
+                                onOpenFeed = { feedId ->
+                                    onAction(MainAction.FilterByFeed(feedId))
+                                },
                             )
                         StarredCatalogEntryRow(
                             item = catItem,

@@ -305,7 +305,7 @@ class VolumeBoostDspAndEngineTest {
                     PodcastFeedSettings(volumeBoost = VolumeBoost.LIGHT_REDUCTION),
                 )
                 assertEquals(VolumeBoost.LIGHT_REDUCTION, controller.state.value.volumeBoost)
-                assertEquals(VolumeBoost.LIGHT_REDUCTION, backend.volumeBoost)
+                assertEquals(VolumeBoost.LIGHT_REDUCTION, backend.appliedVolumeBoost)
 
                 // Clearing override back to Default (null) follows global default setting.
                 env.settings.update { it.copy(defaultVolumeBoost = VolumeBoost.MEDIUM_BOOST) }
@@ -316,7 +316,7 @@ class VolumeBoostDspAndEngineTest {
                 )
                 assertEquals(VolumeBoost.MEDIUM_BOOST, controller.state.value.globalVolumeBoost)
                 assertEquals(VolumeBoost.MEDIUM_BOOST, controller.state.value.volumeBoost)
-                assertEquals(VolumeBoost.MEDIUM_BOOST, backend.volumeBoost)
+                assertEquals(VolumeBoost.MEDIUM_BOOST, backend.appliedVolumeBoost)
                 assertNotNull(backend.lastLoaded)
 
                 controller.releaseController()
@@ -400,12 +400,12 @@ private class FakeLoudnessEnhancerHandle(val sessionId: Int) : LoudnessEnhancerH
 
 private class RecordingVolumeBoostBackend : AudioPlayerBackend {
     var lastLoaded: AudioLoadRequest? = null
-    var volumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST
+    var appliedVolumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST
     private var playing: Boolean = false
 
     override fun loadAndPlay(request: AudioLoadRequest) {
         lastLoaded = request
-        volumeBoost = request.volumeBoost
+        appliedVolumeBoost = request.volumeBoost
         playing = request.playWhenReady
     }
 
@@ -422,7 +422,7 @@ private class RecordingVolumeBoostBackend : AudioPlayerBackend {
     override fun setSpeed(speed: Float) = Unit
 
     override fun setVolumeBoost(boost: VolumeBoost) {
-        volumeBoost = boost
+        appliedVolumeBoost = boost
     }
 
     override fun currentPositionMs(): Long = 0L

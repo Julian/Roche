@@ -15,9 +15,9 @@ internal data class PlayerArtworkSpec(
  * Computes responsive square artwork bounds for [FullscreenPodcastPlayer] given the available
  * player body viewport between the top bar and bottom drawer bar.
  *
- * Portrait phones receive full edge-to-edge width (`size == maxWidth`, `isFullBleed = true`).
- * Short portrait viewports, landscape screens, and wide tablets cap the square so metadata and
- * transport controls remain comfortably reachable.
+ * Portrait phones receive full edge-to-edge width (`size == maxWidth`, `isFullBleed = true`). Short
+ * portrait viewports, landscape screens, and wide tablets cap the square so metadata and transport
+ * controls remain comfortably reachable.
  */
 internal fun computePlayerArtworkSpec(
     maxWidth: Dp,

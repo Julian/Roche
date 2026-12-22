@@ -821,7 +821,7 @@ private class Media3BackendPlayerListener(private val backend: Media3AudioBacken
     }
 }
 
-private fun buildPlaybackMediaItem(
+internal fun buildPlaybackMediaItem(
     entryId: String?,
     uri: Uri?,
     baseMetadata: MediaMetadata,

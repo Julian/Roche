@@ -669,6 +669,9 @@ mod tests {
 
         let unsub_json = fetch_detail_json(app, &auth, &manual_pod.id).await;
         assert_eq!(unsub_json["is_subscribed_feed"].as_bool(), Some(false));
-        assert!(unsub_json["child_reader_item_ids"].as_array().expect("empty array").is_empty());
+        assert_eq!(
+            unsub_json["child_reader_item_ids"].as_array().expect("empty array").as_slice(),
+            &[] as &[serde_json::Value]
+        );
     }
 }

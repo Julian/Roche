@@ -501,7 +501,7 @@ mod tests {
         let detail_ids = get_subscribed_feed_ids(
             app.clone(),
             &auth,
-            "/api/v1/catalog/lists/podcasts?status=all",
+            "/api/v1/catalog/lists/podcasts/detail?status=all",
         )
         .await;
         assert_eq!(detail_ids, expected);

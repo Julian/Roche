@@ -73,21 +73,21 @@ internal fun sortFeeds(feeds: List<FeedItem>, sortOrder: FeedSortOrder): List<Fe
 
 internal fun formatFeedRowSubtitle(feed: FeedItem, includeUnread: Boolean = false): String =
     buildList {
-            if (feed.displayDomain.isNotBlank()) {
-                add(feed.displayDomain)
-            }
-            if (includeUnread && feed.unreadCount > 0) {
-                add("${formatIntegerCount(feed.unreadCount)} new")
-            }
-            if (feed.consumedCount > 0) {
-                add("${formatIntegerCount(feed.consumedCount)} consumed")
-            }
-            if (feed.entryCount > 0) {
-                val noun = if (feed.entryCount == 1) "entry" else "entries"
-                add("${formatIntegerCount(feed.entryCount)} $noun")
-            }
+        if (feed.displayDomain.isNotBlank()) {
+            add(feed.displayDomain)
         }
-        .joinToString(SUBTITLE_SEPARATOR)
+        if (includeUnread && feed.unreadCount > 0) {
+            add("${formatIntegerCount(feed.unreadCount)} new")
+        }
+        if (feed.consumedCount > 0) {
+            add("${formatIntegerCount(feed.consumedCount)} consumed")
+        }
+        if (feed.entryCount > 0) {
+            val noun = if (feed.entryCount == 1) "entry" else "entries"
+            add("${formatIntegerCount(feed.entryCount)} $noun")
+        }
+    }
+    .joinToString(SUBTITLE_SEPARATOR)
 
 private fun feedSortComparator(sortOrder: FeedSortOrder): Comparator<FeedItem> {
     val alpha =

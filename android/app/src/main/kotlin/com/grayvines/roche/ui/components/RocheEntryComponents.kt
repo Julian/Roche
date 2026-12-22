@@ -298,8 +298,7 @@ internal fun PodcastArtworkBox(
 ) {
     val colors = LocalRocheColors.current
     val shape = if (cornerRadius > 0.dp) RoundedCornerShape(cornerRadius) else RectangleShape
-    val safeOverrideUrl =
-        remember(artworkOverrideUrl) { sanitizePublicHttpUrl(artworkOverrideUrl) }
+    val safeOverrideUrl = remember(artworkOverrideUrl) { sanitizePublicHttpUrl(artworkOverrideUrl) }
     val episodeFallbackUrl =
         remember(
             entry.thumbnailUrl,
@@ -326,10 +325,7 @@ internal fun PodcastArtworkBox(
             filterQuality = filterQuality,
         )
     val borderModifier = if (showBorder) Modifier.border(1.dp, colors.border, shape) else Modifier
-    Box(
-        modifier =
-            modifier.clip(shape).background(PodcastArtworkFallbackBg).then(borderModifier)
-    ) {
+    Box(modifier = modifier.clip(shape).background(PodcastArtworkFallbackBg).then(borderModifier)) {
         if (painter != null) {
             Image(
                 painter = painter,

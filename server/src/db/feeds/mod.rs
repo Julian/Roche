@@ -1031,11 +1031,13 @@ impl<'a> FeedRepo<'a> {
         .await?
         {
             SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &existing_id).await?;
-            let raw = sqlx::query_as::<_, RawFeedRow>(&FEED_SELECT_BY_ID_SQL)
-                .bind(&existing_id)
-                .bind(&existing_id)
-                .fetch_optional(tx.conn())
-                .await?;
+            let raw = sqlx::query_as::<_, RawFeedRow>(sqlx::AssertSqlSafe(
+                FEED_SELECT_BY_ID_SQL.as_str(),
+            ))
+            .bind(&existing_id)
+            .bind(&existing_id)
+            .fetch_optional(tx.conn())
+            .await?;
             return Ok(raw.map(Feed::try_from).transpose()?);
         }
 
@@ -1114,11 +1116,12 @@ impl<'a> FeedRepo<'a> {
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<Feed>> {
-        let raw = sqlx::query_as::<_, RawFeedRow>(&FEED_SELECT_BY_ID_SQL)
-            .bind(id)
-            .bind(id)
-            .fetch_optional(self.pool)
-            .await?;
+        let raw =
+            sqlx::query_as::<_, RawFeedRow>(sqlx::AssertSqlSafe(FEED_SELECT_BY_ID_SQL.as_str()))
+                .bind(id)
+                .bind(id)
+                .fetch_optional(self.pool)
+                .await?;
         Ok(raw.map(Feed::try_from).transpose()?)
     }
 
@@ -1182,7 +1185,10 @@ impl<'a> FeedRepo<'a> {
     }
 
     pub(crate) async fn list_in_tx(conn: &mut SqliteConnection) -> Result<Vec<Feed>> {
-        let rows = sqlx::query_as::<_, RawFeedRow>(&FEED_SELECT_ALL_SQL).fetch_all(conn).await?;
+        let rows =
+            sqlx::query_as::<_, RawFeedRow>(sqlx::AssertSqlSafe(FEED_SELECT_ALL_SQL.as_str()))
+                .fetch_all(conn)
+                .await?;
         Ok(rows.into_iter().map(Feed::try_from).collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
