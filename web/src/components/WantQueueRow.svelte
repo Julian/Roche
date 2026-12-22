@@ -16,6 +16,7 @@
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
+  import RowThumbnail from './RowThumbnail.svelte';
 
   interface Props {
     row: RankedEntryRow;
@@ -109,30 +110,23 @@
   );
 </script>
 
-<li class="queue-item-row" class:is-finished={Boolean(finishedTarget)}>
-  <div class="queue-item-left">
-    {#if showPriorityRank}
-      <span class="queue-rank-num">{row.rank > 0 ? row.rank : index + 1}</span>
-    {/if}
-    {#if opensExternally && row.entry.thumbnail_url}
-      <a
-        href={titleHref}
-        target={canCastTv ? undefined : '_blank'}
-        rel="noopener noreferrer"
-        class="queue-thumb-link"
-        tabindex="-1"
-        aria-hidden="true"
-        onclick={(e) => smartTube.handleYouTubeLinkClick(e, tvCastTarget)}
-      >
-        <img
-          class="queue-thumb"
-          src={row.entry.thumbnail_url}
-          alt=""
-          loading="lazy"
-          referrerpolicy="no-referrer"
-        />
-      </a>
-    {/if}
+<li
+  class="queue-item-row"
+  class:is-finished={Boolean(finishedTarget)}
+  class:has-rank={showPriorityRank}
+>
+  {#if showPriorityRank}
+    <span class="queue-rank-num">{row.rank > 0 ? row.rank : index + 1}</span>
+  {/if}
+  <RowThumbnail
+    src={row.entry.thumbnail_url}
+    title={plainTitle}
+    href={titleHref}
+    target={opensExternally && !canCastTv ? '_blank' : undefined}
+    rel={opensExternally ? 'noopener noreferrer' : undefined}
+    onclick={(e) => smartTube.handleYouTubeLinkClick(e, tvCastTarget)}
+  />
+  <div class="queue-item-content">
     <div class="queue-item-main">
       <div class="queue-item-title">
         <a
@@ -196,107 +190,97 @@
         {/if}
       </div>
     </div>
-  </div>
 
-  <div class="inbox-controls">
-    {#if canCastTv && ytVideoId && !finishedTarget}
+    <div class="inbox-controls">
+      {#if canCastTv && ytVideoId && !finishedTarget}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost"
+          title={`Queue on ${smartTube.activeDevice?.name ?? 'TV'}`}
+          onclick={() =>
+            void smartTube.queueVideo({
+              videoId: ytVideoId,
+              itemId: isReader ? row.entry.id : null,
+              title: plainTitle,
+              channel: row.entry.creators[0] ?? null,
+            })}
+        >
+          + TV Queue
+        </button>
+      {/if}
       <button
         type="button"
-        class="btn btn-small btn-ghost"
-        title={`Queue on ${smartTube.activeDevice?.name ?? 'TV'}`}
-        onclick={() =>
-          void smartTube.queueVideo({
-            videoId: ytVideoId,
-            itemId: isReader ? row.entry.id : null,
-            title: plainTitle,
-            channel: row.entry.creators[0] ?? null,
-          })}
+        class="btn btn-small"
+        class:btn-primary={Boolean(finishedTarget)}
+        class:btn-ghost={!finishedTarget}
+        data-queue-action={finishedTarget ? 'rank' : 'finish'}
+        title={finishedTarget
+          ? 'Rank now'
+          : opensExternally
+            ? 'Mark watched'
+            : 'Mark finished'}
+        aria-disabled={busy ? 'true' : undefined}
+        onclick={() => {
+          if (busy) return;
+          if (finishedTarget) {
+            router.navigate(
+              `/rank/${encodeURIComponent(finishedTarget.rankSlug)}?focus=${encodeURIComponent(finishedTarget.focusId)}`,
+            );
+          } else {
+            void onComplete(row.entry.id, plainTitle);
+          }
+        }}
       >
-        + TV Queue
+        {finishedTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {plainTitle}</span>
       </button>
-    {/if}
-    <button
-      type="button"
-      class="btn btn-small"
-      class:btn-primary={Boolean(finishedTarget)}
-      class:btn-ghost={!finishedTarget}
-      data-queue-action={finishedTarget ? 'rank' : 'finish'}
-      title={finishedTarget
-        ? 'Rank now'
-        : opensExternally
-          ? 'Mark watched'
-          : 'Mark finished'}
-      aria-disabled={busy ? 'true' : undefined}
-      onclick={() => {
-        if (busy) return;
-        if (finishedTarget) {
-          router.navigate(
-            `/rank/${encodeURIComponent(finishedTarget.rankSlug)}?focus=${encodeURIComponent(finishedTarget.focusId)}`,
-          );
-        } else {
-          void onComplete(row.entry.id, plainTitle);
-        }
-      }}
-    >
-      {finishedTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {plainTitle}</span>
-    </button>
-    <button
-      type="button"
-      class="btn btn-small btn-ghost btn-danger-quiet"
-      data-queue-action="dismiss"
-      aria-label={finishedTarget
-        ? `Dismiss ${plainTitle}`
-        : `Remove ${plainTitle} from queue`}
-      title={finishedTarget ? 'Dismiss from list' : 'Remove from queue'}
-      disabled={busy}
-      onclick={() => void onRemove(row.entry.id, plainTitle)}
-    >
-      <Icons name="dismiss" />
-    </button>
+      <button
+        type="button"
+        class="btn btn-small btn-ghost btn-danger-quiet"
+        data-queue-action="dismiss"
+        aria-label={finishedTarget
+          ? `Dismiss ${plainTitle}`
+          : `Remove ${plainTitle} from queue`}
+        title={finishedTarget ? 'Dismiss from list' : 'Remove from queue'}
+        disabled={busy}
+        onclick={() => void onRemove(row.entry.id, plainTitle)}
+      >
+        <Icons name="dismiss" />
+      </button>
+    </div>
   </div>
 </li>
 
 <style>
   li.queue-item-row {
+    --row-thumb-width: 9.5rem;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.6rem 1rem;
-    padding: 0.68rem 0;
+    align-items: stretch;
+    gap: 0.75rem;
+    padding: 0;
     border-bottom: 1px solid var(--rule-soft);
   }
 
-  .queue-item-left {
+  .queue-item-content {
     display: flex;
-    align-items: baseline;
-    gap: 0.65rem;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.45rem 1rem;
     flex: 1 1 0;
     min-width: 0;
-  }
-
-  .queue-thumb-link {
-    flex-shrink: 0;
-    align-self: center;
-    text-decoration: none;
-  }
-
-  .queue-thumb {
-    width: 4.8rem;
-    height: 2.7rem;
-    object-fit: cover;
-    border-radius: 2px;
-    border: 1px solid var(--rule);
-    display: block;
+    padding-block: 0.68rem;
   }
 
   .queue-item-main {
-    flex: 1 1 0;
+    flex: 1 1 12rem;
     min-width: 0;
   }
 
   .queue-rank-num {
     width: 1.6rem;
     flex-shrink: 0;
+    align-self: flex-start;
+    padding-top: 0.88rem;
     text-align: right;
     font-family: var(--mono);
     font-size: 0.8rem;
@@ -358,18 +342,41 @@
 
   .inbox-controls {
     gap: 0.35rem;
+    margin-left: auto;
   }
 
-  @media (max-width: 640px) {
+  @media (max-width: 600px) {
     li.queue-item-row {
-      flex-direction: column;
-      align-items: stretch;
-      gap: 0.5rem;
+      --row-thumb-width: 5.5rem;
+      --row-thumb-placeholder-size: 1.5rem;
+      display: grid;
+      grid-template-columns: var(--row-thumb-width) minmax(0, 1fr);
+      gap: 0 0.55rem;
+    }
+
+    li.queue-item-row.has-rank {
+      grid-template-columns: auto var(--row-thumb-width) minmax(0, 1fr);
+    }
+
+    .queue-item-content {
+      display: contents;
+    }
+
+    .queue-item-main {
+      padding-block: 0.6rem;
+    }
+
+    .queue-rank-num {
+      padding-top: 0.8rem;
     }
 
     .inbox-controls {
+      grid-column: 1 / -1;
       width: 100%;
+      margin-left: 0;
       justify-content: flex-start;
+      padding: 0.35rem 0 0.55rem;
+      border-top: 1px solid var(--rule-soft);
     }
   }
 </style>

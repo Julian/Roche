@@ -4,6 +4,7 @@
   import { entryKindLabel } from '../lib/utils/format';
   import CreatorLinks from './CreatorLinks.svelte';
   import MathTitle from './MathTitle.svelte';
+  import RowThumbnail from './RowThumbnail.svelte';
   import ScoreMark from './ScoreMark.svelte';
 
   interface Props {
@@ -75,15 +76,7 @@
         {/if}
         <td class="work-col">
           <div class="work-cell">
-            {#if row.entry.thumbnail_url}
-              <img
-                class="work-thumb"
-                src={row.entry.thumbnail_url}
-                alt=""
-                loading="lazy"
-                referrerpolicy="no-referrer"
-              />
-            {/if}
+            <RowThumbnail src={row.entry.thumbnail_url} title={plainTitle} href={primaryHref} />
             <div class="work-info">
               <div class="work-title-row">
                 <a class="work-title" href={primaryHref}>
@@ -165,10 +158,19 @@
     border-bottom: 1.5px solid var(--rule);
   }
 
+  table.ranked tbody tr {
+    height: 1px;
+  }
+
   table.ranked td {
     padding: 0.58rem 0.5rem;
     border-bottom: 1px solid var(--rule-soft);
     vertical-align: middle;
+  }
+
+  table.ranked td.work-col {
+    padding-block: 0;
+    height: 100%;
   }
 
   table.ranked tr.tier-break td {
@@ -198,23 +200,22 @@
   }
 
   .work-cell {
+    --row-thumb-width: 6rem;
+    --row-thumb-placeholder-size: 1.55rem;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     gap: 0.65rem;
     min-width: 0;
-  }
-
-  .work-thumb {
-    width: 2.4rem;
-    height: 2.4rem;
-    object-fit: cover;
-    border-radius: 2px;
-    border: 1px solid var(--rule);
-    flex-shrink: 0;
+    min-height: 100%;
   }
 
   .work-info {
+    flex: 1 1 0;
     min-width: 0;
+    padding-block: 0.58rem;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
   }
 
   .work-title-row {
@@ -229,6 +230,7 @@
     font-size: 0.99rem;
     color: var(--ink);
     text-decoration: none;
+    overflow-wrap: break-word;
   }
 
   .work-title:hover {
@@ -240,12 +242,41 @@
     font-size: 0.79rem;
     color: var(--ink-faint);
     margin-top: 0.1rem;
+    overflow-wrap: break-word;
   }
 
   @media (max-width: 600px) {
     th.score,
     td.score {
       display: none;
+    }
+
+    table.ranked th,
+    table.ranked td {
+      padding-inline: 0.3rem;
+    }
+
+    .rank-col {
+      width: 1.7rem;
+    }
+
+    .tier-col {
+      width: 2.2rem;
+    }
+
+    .action-col {
+      width: 2rem;
+    }
+
+    .work-cell {
+      --row-thumb-width: 3rem;
+      --row-thumb-placeholder-size: 1.15rem;
+      gap: 0.45rem;
+    }
+
+    .work-title,
+    .work-meta {
+      overflow-wrap: anywhere;
     }
   }
 </style>

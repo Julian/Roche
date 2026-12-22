@@ -12,12 +12,12 @@
     computeRemainingSeconds,
     formatDuration,
     formatRemainingListeningTime,
-    safeHttpHref,
   } from '../lib/utils/format';
   import { hitTestListDrop, startPointerReorder } from '../lib/utils/pointerReorder';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
+  import RowThumbnail from './RowThumbnail.svelte';
 
   interface Props {
     compact?: boolean;
@@ -40,7 +40,6 @@
   let busy = $state(false);
   let draggedItemId = $state<string | null>(null);
   let dropTargetIdx = $state<number | null>(null);
-  let failedThumbs = $state<Set<string>>(new Set());
   let listEl = $state<HTMLOListElement | null>(null);
   let reorderAnnouncement = $state('');
   let abortActiveDrag: (() => void) | null = null;
@@ -59,11 +58,6 @@
   let isQueuePlaying = $derived(
     Boolean(player.isPlaying && player.track && audioQueue.has(player.track.itemId)),
   );
-
-  function markThumbFailed(url: string): void {
-    if (failedThumbs.has(url)) return;
-    failedThumbs = new Set([...failedThumbs, url]);
-  }
 
   function itemDurationLabel(item: Item): string | null {
     if (!item.duration || item.duration <= 0) return null;
@@ -295,8 +289,6 @@
         {@const plainFeed = item.feed_title?.trim() ?? ''}
         {@const itemTitleHtml = resolveTitleHtml(item.id)}
         {@const durLabel = itemDurationLabel(item)}
-        {@const thumbUrl = safeHttpHref(item.thumbnail_url)}
-        {@const showThumb = Boolean(thumbUrl && !failedThumbs.has(thumbUrl))}
         {@const isDragging = draggedItemId === item.id}
         {@const isDropBefore =
           dropTargetIdx === idx && dragFromIdx >= 0 && dragFromIdx > idx}
@@ -335,16 +327,11 @@
               : `Play ${plainTitle}${plainFeed ? ` from ${plainFeed}` : ''}`}
             onclick={(e) => handlePlayEpisode(item, e.currentTarget as HTMLElement)}
           >
-            {#if showThumb && thumbUrl}
-              <img
-                class="aq-thumb"
-                src={thumbUrl}
-                alt=""
-                loading="lazy"
-                referrerpolicy="no-referrer"
-                onerror={() => markThumbFailed(thumbUrl)}
-              />
-            {/if}
+            <RowThumbnail
+              src={item.thumbnail_url}
+              title={plainTitle}
+              surface={compact ? (isLoaded ? 'paper' : 'deep') : isLoaded ? 'deep' : 'paper'}
+            />
             <span class="aq-episode-text">
               <span class="aq-episode-title">
                 <MathTitle html={itemTitleHtml} text={plainTitle} />
@@ -524,14 +511,21 @@
   }
 
   .aq-row {
+    --row-thumb-width: 3.6rem;
+    --row-thumb-placeholder-size: 1.25rem;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     gap: 0.4rem;
-    padding: 0.38rem 0.25rem;
+    padding: 0 0.25rem;
     border-bottom: 1px solid var(--rule-soft);
     border-left: 2px solid transparent;
     border-top: 2px solid transparent;
     transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+  }
+
+  .audio-queue-shell.is-compact .aq-row {
+    --row-thumb-width: 3rem;
+    --row-thumb-placeholder-size: 1.1rem;
   }
 
   .aq-row:last-child {
@@ -563,6 +557,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    align-self: center;
     color: var(--ink-faint);
     cursor: grab;
     touch-action: none;
@@ -575,6 +570,7 @@
   }
 
   .aq-pos {
+    align-self: center;
     width: 1.35rem;
     text-align: right;
     font-family: var(--mono);
@@ -593,9 +589,9 @@
     flex: 1 1 0;
     min-width: 0;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     gap: 0.55rem;
-    padding: 0.28rem 0.35rem;
+    padding: 0 0.35rem 0 0;
     background: transparent;
     border: none;
     border-radius: 2px;
@@ -622,27 +618,18 @@
     outline-offset: -2px;
   }
 
-  .aq-thumb {
-    width: 2.3rem;
-    height: 2.3rem;
-    border-radius: 2px;
-    border: 1px solid var(--rule);
-    object-fit: cover;
-    flex-shrink: 0;
-    display: block;
-  }
-
-  .audio-queue-shell.is-compact .aq-thumb {
-    width: 2rem;
-    height: 2rem;
-  }
-
   .aq-episode-text {
     display: flex;
     flex-direction: column;
+    justify-content: center;
     gap: 0.12rem;
     min-width: 0;
     flex: 1;
+    padding-block: 0.66rem;
+  }
+
+  .audio-queue-shell.is-compact .aq-episode-text {
+    padding-block: 0.5rem;
   }
 
   .aq-episode-title {
@@ -713,8 +700,10 @@
   .aq-row-actions {
     display: inline-flex;
     align-items: center;
+    align-self: center;
     gap: 0.15rem;
     flex-shrink: 0;
+    padding-block: 0.38rem;
   }
 
   .aq-action-btn {
@@ -748,13 +737,16 @@
       padding: 0.7rem 0.75rem;
     }
     .aq-row {
+      --row-thumb-width: 3rem;
+      --row-thumb-placeholder-size: 1.1rem;
       flex-wrap: wrap;
-      row-gap: 0.25rem;
+      row-gap: 0;
     }
     .aq-row-actions {
       width: 100%;
       justify-content: flex-end;
-      padding-left: 1.75rem;
+      padding: 0.3rem 0 0.38rem 1.75rem;
+      border-top: 1px solid var(--rule-soft);
     }
   }
 </style>

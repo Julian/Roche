@@ -36,6 +36,7 @@
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
+  import RowThumbnail from './RowThumbnail.svelte';
 
   export type ItemRowVariant = 'stream' | 'in-progress' | 'compact' | 'queue';
 
@@ -143,6 +144,14 @@
   let isFinished = $derived(item.is_finished);
   let effectivePrimary = $derived<'dismiss' | 'done'>(
     compact ? 'done' : item.feed_id ? 'dismiss' : 'done',
+  );
+  let hasControls = $derived(
+    hasAudio ||
+      (!compact && canCastYouTube && Boolean(youtubeVideoId) && !finishedRankTarget) ||
+      queueMode ||
+      opensExternally ||
+      isDismissed ||
+      !isFinished,
   );
   let plainTitle = $derived(titlePlain ?? item.title);
   let feedTitleText = $derived(item.feed_title?.trim() ?? '');
@@ -327,42 +336,34 @@
   data-item-id={item.id}
 >
   {#if !compact}
-    <button
-      type="button"
-      class="btn btn-small btn-ghost btn-icon inbox-star-btn"
-      class:is-starred={isFavorite}
-      aria-label={isFavorite ? `Unstar ${plainTitle}` : `Star ${plainTitle}`}
-      aria-pressed={isFavorite}
-      disabled={busyStar}
-      onclick={toggleStar}
-    >
-      {isFavorite ? '★' : '☆'}
-    </button>
-  {/if}
-
-  {#if !compact && item.thumbnail_url}
-    <a
+    <RowThumbnail
+      src={item.thumbnail_url}
+      title={plainTitle}
       href={primaryHref}
-      class="inbox-thumb-link"
       target={opensExternally && !canCastYouTube ? '_blank' : undefined}
       rel={opensExternally ? 'noopener noreferrer' : undefined}
-      tabindex="-1"
-      aria-hidden="true"
+      surface={selected ? 'paper' : 'deep'}
       onclick={handleVideoPrimaryClick}
-    >
-      <img
-        class="inbox-thumb"
-        class:inbox-thumb-video={isVideo}
-        src={item.thumbnail_url}
-        alt=""
-        loading="lazy"
-        referrerpolicy="no-referrer"
-      />
-    </a>
+    />
   {/if}
 
-  <div class="inbox-body">
-    <div class="inbox-title-line">
+  <div class="inbox-content">
+    <div class="inbox-body" class:has-star={!compact}>
+      {#if !compact}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost btn-icon inbox-star-btn"
+          class:is-starred={isFavorite}
+          aria-label={isFavorite ? `Unstar ${plainTitle}` : `Star ${plainTitle}`}
+          aria-pressed={isFavorite}
+          disabled={busyStar}
+          onclick={toggleStar}
+        >
+          {isFavorite ? '★' : '☆'}
+        </button>
+      {/if}
+
+      <div class="inbox-title-line">
       <a
         href={primaryHref}
         class="inbox-title"
@@ -484,9 +485,10 @@
     {#if excerptText}
       <p class="inbox-excerpt">{excerptText}</p>
     {/if}
-  </div>
+    </div>
 
-  <div class="inbox-controls" class:inbox-controls-subtle={!queueMode && !finishedRankTarget}>
+    {#if hasControls}
+      <div class="inbox-controls" class:inbox-controls-subtle={!queueMode && !finishedRankTarget}>
     {#if hasAudio}
       <button
         type="button"
@@ -651,16 +653,19 @@
         </button>
       {/if}
     {/if}
+      </div>
+    {/if}
   </div>
 </li>
 
 <style>
   li.inbox-row {
+    --row-thumb-width: 9.5rem;
+    position: relative;
     display: flex;
-    align-items: flex-start;
-    flex-wrap: wrap;
-    gap: 0.45rem 0.65rem;
-    padding: 0.72rem 0.5rem;
+    align-items: stretch;
+    gap: 0.75rem;
+    padding: 0 0.5rem 0 0;
     border-bottom: 1px solid var(--rule-soft);
     border-radius: 2px;
     transition: background 120ms ease;
@@ -671,12 +676,27 @@
   }
 
   li.inbox-row.is-compact {
-    gap: 0.35rem 0.55rem;
-    padding: 0.55rem 0.25rem;
+    gap: 0.55rem;
+    padding: 0 0.25rem;
   }
 
   li.inbox-row.is-compact:hover {
     background: transparent;
+  }
+
+  .inbox-content {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 0.45rem 0.65rem;
+    padding-block: 0.72rem;
+  }
+
+  li.inbox-row.is-compact .inbox-content {
+    gap: 0.35rem 0.55rem;
+    padding-block: 0.55rem;
   }
 
   li.inbox-row.is-compact .inbox-body {
@@ -685,7 +705,18 @@
 
   li.inbox-row.is-selected {
     background: var(--paper-deep);
-    box-shadow: inset 2.5px 0 0 var(--accent);
+  }
+
+  li.inbox-row.is-selected::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: var(--accent);
+    z-index: 2;
+    pointer-events: none;
   }
 
   @media (forced-colors: active) {
@@ -696,28 +727,8 @@
 
   .inbox-star-btn {
     flex-shrink: 0;
-    margin-top: 0.05rem;
     font-size: 1rem;
     color: var(--ink-faint);
-  }
-
-  .inbox-thumb-link {
-    flex-shrink: 0;
-    text-decoration: none;
-  }
-
-  .inbox-thumb {
-    width: 3.2rem;
-    height: 3.2rem;
-    object-fit: cover;
-    border-radius: 2px;
-    border: 1px solid var(--rule);
-    display: block;
-  }
-
-  .inbox-thumb-video {
-    width: 5rem;
-    height: 2.85rem;
   }
 
   .inbox-body {
@@ -725,9 +736,35 @@
     min-width: 0;
   }
 
+  .inbox-body.has-star {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 0.45rem;
+    align-items: start;
+  }
+
+  .inbox-body.has-star > .inbox-star-btn {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: center;
+  }
+
+  .inbox-body.has-star > .inbox-title-line {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: center;
+  }
+
+  .inbox-body.has-star > .item-byline,
+  .inbox-body.has-star > .item-progress-row,
+  .inbox-body.has-star > .inbox-excerpt {
+    grid-column: 2;
+  }
+
   .inbox-title-line {
     display: block;
     line-height: 1.5;
+    overflow-wrap: break-word;
   }
 
   .inbox-title-line .badge {
@@ -833,21 +870,33 @@
   }
 
   @media (max-width: 600px) {
-    li.inbox-row {
-      flex-wrap: wrap;
-      gap: 0.35rem 0.55rem;
+    li.inbox-row:not(.is-compact) {
+      --row-thumb-width: 5.5rem;
+      --row-thumb-placeholder-size: 1.5rem;
+      display: grid;
+      grid-template-columns: var(--row-thumb-width) minmax(0, 1fr);
+      gap: 0 0.5rem;
+      padding: 0 0.25rem 0 0;
     }
-    .inbox-body {
-      flex: 1 1 0;
+    li.inbox-row:not(.is-compact) .inbox-content {
+      display: contents;
+    }
+    li.inbox-row:not(.is-compact) .inbox-body {
+      padding-block: 0.6rem;
       min-width: 0;
     }
-    .inbox-controls {
-      flex-basis: 100%;
+    li.inbox-row:not(.is-compact) .inbox-body.has-star {
+      column-gap: 0.35rem;
+    }
+    li.inbox-row:not(.is-compact) .inbox-controls {
+      grid-column: 1 / -1;
       margin-left: 0;
-      padding-left: 1.75rem;
+      padding: 0.35rem 0 0.55rem 0.25rem;
+      border-top: 1px solid var(--rule-soft);
     }
     li.inbox-row.is-compact .inbox-controls {
-      padding-left: 0;
+      flex-basis: 100%;
+      margin-left: 0;
     }
   }
 </style>

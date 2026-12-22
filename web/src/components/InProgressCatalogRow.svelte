@@ -12,6 +12,7 @@
   import CreatorLinks from './CreatorLinks.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
+  import RowThumbnail from './RowThumbnail.svelte';
 
   interface Props {
     entry: CatalogEntry;
@@ -139,133 +140,123 @@
   class:is-finished={Boolean(finishedRankTarget)}
   data-entry-id={entry.id}
 >
-  {#if entry.thumbnail_url}
-    <a
-      {href}
-      class="catalog-thumb-link"
-      target={opensExternally && !canCastYouTube ? '_blank' : undefined}
-      rel={opensExternally ? 'noopener noreferrer' : undefined}
-      tabindex="-1"
-      aria-hidden="true"
-      onclick={handleVideoPrimaryClick}
-    >
-      <img
-        class="catalog-thumb"
-        class:catalog-thumb-video={isVideo}
-        src={entry.thumbnail_url}
-        alt=""
-        loading="lazy"
-        referrerpolicy="no-referrer"
-      />
-    </a>
-  {/if}
+  <RowThumbnail
+    src={entry.thumbnail_url}
+    title={plainTitle}
+    {href}
+    target={opensExternally && !canCastYouTube ? '_blank' : undefined}
+    rel={opensExternally ? 'noopener noreferrer' : undefined}
+    onclick={handleVideoPrimaryClick}
+  />
 
-  <div class="catalog-body">
-    <div class="catalog-title-line">
-      <a
-        {href}
-        class="catalog-title"
-        target={opensExternally && !canCastYouTube ? '_blank' : undefined}
-        rel={opensExternally ? 'noopener noreferrer' : undefined}
-        onclick={handleVideoPrimaryClick}
-      >
-        <MathTitle html={titleHtml} text={plainTitle} />{#if canCastYouTube}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
-      </a>
-      {#if finishedRankTarget}
-        <span class="badge badge-finished">{isVideo ? '✓ Watched' : '✓ Finished'}</span>
-      {:else}
-        <span class="badge badge-started">Started</span>
-      {/if}
-      {#if !isVideo}
-        <span class="badge badge-kind">{entryKindLabel(entry.kind)}</span>
-      {/if}
-    </div>
-
-    <div class="item-byline">
-      {#if entry.creators.length > 0}
-        <span class="byline-item">
-          <CreatorLinks creators={entry.creators} {artistLinks} />
-        </span>
-      {/if}
-      {#if entry.release_year}
-        <span class="byline-item">{entry.release_year}</span>
-      {/if}
-      <span class="byline-item">Started {formatShortDate(ts)}</span>
-      {#if opensExternally || isPodcastFeed}
+  <div class="catalog-content">
+    <div class="catalog-body">
+      <div class="catalog-title-line">
         <a
-          class="catalog-meta-link"
-          href={detailsHref}
-          aria-label={`Details for ${plainTitle}`}
+          {href}
+          class="catalog-title"
+          target={opensExternally && !canCastYouTube ? '_blank' : undefined}
+          rel={opensExternally ? 'noopener noreferrer' : undefined}
+          onclick={handleVideoPrimaryClick}
         >
-          Details
+          <MathTitle html={titleHtml} text={plainTitle} />{#if canCastYouTube}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
         </a>
+        {#if finishedRankTarget}
+          <span class="badge badge-finished">{isVideo ? '✓ Watched' : '✓ Finished'}</span>
+        {:else}
+          <span class="badge badge-started">Started</span>
+        {/if}
+        {#if !isVideo}
+          <span class="badge badge-kind">{entryKindLabel(entry.kind)}</span>
+        {/if}
+      </div>
+
+      <div class="item-byline">
+        {#if entry.creators.length > 0}
+          <span class="byline-item">
+            <CreatorLinks creators={entry.creators} {artistLinks} />
+          </span>
+        {/if}
+        {#if entry.release_year}
+          <span class="byline-item">{entry.release_year}</span>
+        {/if}
+        <span class="byline-item">Started {formatShortDate(ts)}</span>
+        {#if opensExternally || isPodcastFeed}
+          <a
+            class="catalog-meta-link"
+            href={detailsHref}
+            aria-label={`Details for ${plainTitle}`}
+          >
+            Details
+          </a>
+        {/if}
+      </div>
+
+      {#if notes}
+        <p class="catalog-notes">{notes}</p>
       {/if}
     </div>
 
-    {#if notes}
-      <p class="catalog-notes">{notes}</p>
-    {/if}
-  </div>
-
-  <div class="inbox-controls" class:inbox-controls-subtle={!queueMode && !finishedRankTarget}>
-    {#if canCastYouTube && youtubeVideoId && !finishedRankTarget}
+    <div class="inbox-controls" class:inbox-controls-subtle={!queueMode && !finishedRankTarget}>
+      {#if canCastYouTube && youtubeVideoId && !finishedRankTarget}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost"
+          title={`Queue on ${smartTube.activeDevice?.name ?? 'TV'}`}
+          onclick={() =>
+            void smartTube.queueVideo({
+              videoId: youtubeVideoId,
+              itemId: isReader ? entry.id : null,
+              title: plainTitle,
+              channel: entry.creators[0] ?? null,
+            })}
+        >
+          + TV Queue
+        </button>
+      {/if}
       <button
         type="button"
-        class="btn btn-small btn-ghost"
-        title={`Queue on ${smartTube.activeDevice?.name ?? 'TV'}`}
-        onclick={() =>
-          void smartTube.queueVideo({
-            videoId: youtubeVideoId,
-            itemId: isReader ? entry.id : null,
-            title: plainTitle,
-            channel: entry.creators[0] ?? null,
-          })}
+        class="btn btn-small"
+        class:btn-primary={Boolean(finishedRankTarget)}
+        class:btn-ghost={!finishedRankTarget}
+        data-queue-action={finishedRankTarget ? 'rank' : 'finish'}
+        title={finishedRankTarget ? 'Rank now' : isVideo ? 'Mark watched' : 'Mark finished'}
+        aria-disabled={busy ? 'true' : undefined}
+        onclick={() => {
+          if (busy) return;
+          if (finishedRankTarget) {
+            router.navigate(
+              `/rank/${encodeURIComponent(finishedRankTarget.rankSlug)}?focus=${encodeURIComponent(finishedRankTarget.focusId)}`,
+            );
+          } else {
+            void handleFinish();
+          }
+        }}
       >
-        + TV Queue
+        {finishedRankTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {plainTitle}</span>
       </button>
-    {/if}
-    <button
-      type="button"
-      class="btn btn-small"
-      class:btn-primary={Boolean(finishedRankTarget)}
-      class:btn-ghost={!finishedRankTarget}
-      data-queue-action={finishedRankTarget ? 'rank' : 'finish'}
-      title={finishedRankTarget ? 'Rank now' : isVideo ? 'Mark watched' : 'Mark finished'}
-      aria-disabled={busy ? 'true' : undefined}
-      onclick={() => {
-        if (busy) return;
-        if (finishedRankTarget) {
-          router.navigate(
-            `/rank/${encodeURIComponent(finishedRankTarget.rankSlug)}?focus=${encodeURIComponent(finishedRankTarget.focusId)}`,
-          );
-        } else {
-          void handleFinish();
-        }
-      }}
-    >
-      {finishedRankTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {plainTitle}</span>
-    </button>
-    <button
-      type="button"
-      class="btn btn-small btn-ghost btn-danger-quiet"
-      data-queue-action="dismiss"
-      title={finishedRankTarget ? 'Dismiss from list' : 'Skip and clear from In Progress'}
-      aria-label={finishedRankTarget ? `Dismiss ${plainTitle}` : `Skip ${plainTitle}`}
-      disabled={busy}
-      onclick={() => void handleDismiss()}
-    >
-      <Icons name="dismiss" />
-    </button>
+      <button
+        type="button"
+        class="btn btn-small btn-ghost btn-danger-quiet"
+        data-queue-action="dismiss"
+        title={finishedRankTarget ? 'Dismiss from list' : 'Skip and clear from In Progress'}
+        aria-label={finishedRankTarget ? `Dismiss ${plainTitle}` : `Skip ${plainTitle}`}
+        disabled={busy}
+        onclick={() => void handleDismiss()}
+      >
+        <Icons name="dismiss" />
+      </button>
+    </div>
   </div>
 </li>
 
 <style>
   li.catalog-progress-row {
+    --row-thumb-width: 9.5rem;
     display: flex;
-    align-items: flex-start;
-    flex-wrap: wrap;
-    gap: 0.45rem 0.65rem;
-    padding: 0.72rem 0.5rem;
+    align-items: stretch;
+    gap: 0.75rem;
+    padding: 0 0.5rem 0 0;
     border-bottom: 1px solid var(--rule-soft);
     border-radius: 2px;
     transition: background 120ms ease;
@@ -275,23 +266,14 @@
     background: color-mix(in srgb, var(--paper-deep) 55%, transparent);
   }
 
-  .catalog-thumb-link {
-    flex-shrink: 0;
-    text-decoration: none;
-  }
-
-  .catalog-thumb {
-    width: 3.2rem;
-    height: 3.2rem;
-    object-fit: cover;
-    border-radius: 2px;
-    border: 1px solid var(--rule);
-    display: block;
-  }
-
-  .catalog-thumb-video {
-    width: 5rem;
-    height: 2.85rem;
+  .catalog-content {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 0.45rem 0.65rem;
+    padding-block: 0.72rem;
   }
 
   .catalog-body {
@@ -348,16 +330,25 @@
 
   @media (max-width: 600px) {
     li.catalog-progress-row {
-      flex-wrap: wrap;
-      gap: 0.35rem 0.55rem;
+      --row-thumb-width: 5.5rem;
+      --row-thumb-placeholder-size: 1.5rem;
+      display: grid;
+      grid-template-columns: var(--row-thumb-width) minmax(0, 1fr);
+      gap: 0 0.55rem;
+      padding: 0 0.25rem 0 0;
+    }
+    .catalog-content {
+      display: contents;
     }
     .catalog-body {
-      flex: 1 1 0;
+      padding-block: 0.6rem;
       min-width: 0;
     }
     .inbox-controls {
-      flex-basis: 100%;
+      grid-column: 1 / -1;
       margin-left: 0;
+      padding: 0.35rem 0 0.55rem 0.25rem;
+      border-top: 1px solid var(--rule-soft);
     }
   }
 </style>

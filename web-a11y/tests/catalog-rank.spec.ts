@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { assertAccessible, gotoAndAssertOk } from './fixtures/axe';
+import { assertAccessible, assertNoHorizontalOverflow, gotoAndAssertOk } from './fixtures/axe';
 import { describeRocheA11y } from './fixtures/rocheTest';
 
 describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ctx) => {
@@ -71,6 +71,7 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await secondCardTieBtn.click();
     await expect(secondCardTieBtn).toHaveAttribute('aria-pressed', 'true');
     await expect(secondCardTieBtn).toHaveText('Untie');
+    await assertNoHorizontalOverflow(page, '/rank/design-classics (after move & tie)');
     await assertAccessible(page, '/rank/design-classics (after move & tie)');
 
     // Dynamically reduce cluster size from 4 -> 3, verify Skip button remains enabled and excluded tray appears,
@@ -122,6 +123,7 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     if (vpWidth > 600) {
       await expect(scoreCells.first()).toBeVisible();
     }
+    await assertNoHorizontalOverflow(page, '/lists/design-classics (ranked with ScoreMark)');
     await assertAccessible(page, '/lists/design-classics (ranked with ScoreMark)');
 
     // 4. Global search (/search), masthead + Log modal, unified Diary status labels
@@ -144,5 +146,10 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await expect(page.locator('.diary-toolbar-pills')).toContainText('Finished');
     await expect(page.locator('.diary-toolbar-pills')).toContainText('Skipped');
     await assertAccessible(page, '/diary (unified status labels)');
+    const firstDiaryEdit = page.locator('.diary-entry-row .log-edit-details summary').first();
+    await firstDiaryEdit.click();
+    await expect(page.locator('.diary-entry-row .log-edit-details[open]').first()).toBeVisible();
+    await assertNoHorizontalOverflow(page, '/diary (with edit drawer open)');
+    await assertAccessible(page, '/diary (with edit drawer open)');
   });
 });

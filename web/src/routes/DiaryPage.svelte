@@ -25,6 +25,7 @@
   import MathTitle from '../components/MathTitle.svelte';
   import Pagination from '../components/Pagination.svelte';
   import QuickLogForm from '../components/QuickLogForm.svelte';
+  import RowThumbnail from '../components/RowThumbnail.svelte';
 
   const diaryFetch = createRouteFetch({
     initialLoading: true,
@@ -274,27 +275,25 @@
             {#each group.entries as log (log.id)}
               {@const tier = data.diary_tiers[log.entry.id]}
               {@const plainTitle = data.title_plain[log.entry.id] ?? log.entry.title}
+              {@const entryHref = resolveCatalogEntryHref(log.entry, {
+                subscribedFeedIds,
+                returnTo: router.fullPath,
+              })}
               <li class="diary-entry-row">
                 <span class="diary-date">{formatMonthDay(log.ts)}</span>
 
-                {#if log.entry.thumbnail_url}
-                  <img
-                    class="diary-thumb"
-                    src={log.entry.thumbnail_url}
-                    alt=""
-                    loading="lazy"
-                    referrerpolicy="no-referrer"
-                  />
-                {/if}
+                <RowThumbnail
+                  src={log.entry.thumbnail_url}
+                  title={plainTitle}
+                  href={entryHref}
+                  class="diary-thumb-slot"
+                />
 
                 <div class="diary-body">
                   <div class="diary-title-line">
                     <a
                       class="diary-title"
-                      href={resolveCatalogEntryHref(log.entry, {
-                        subscribedFeedIds,
-                        returnTo: router.fullPath,
-                      })}
+                      href={entryHref}
                     >
                       <MathTitle html={data.title_html[log.entry.id]} text={plainTitle} />
                     </a>
@@ -328,7 +327,7 @@
 
                 <button
                   type="button"
-                  class="btn btn-small btn-ghost btn-danger-quiet"
+                  class="btn btn-small btn-ghost btn-danger-quiet diary-delete-btn"
                   aria-label={`Delete diary log for ${plainTitle}`}
                   onclick={() => void handleDeleteLog(log.id, plainTitle)}
                 >
@@ -437,10 +436,11 @@
   }
 
   li.diary-entry-row {
+    --row-thumb-width: 8.5rem;
     display: flex;
-    align-items: flex-start;
+    align-items: stretch;
     gap: 0.7rem;
-    padding: 0.62rem 0;
+    padding: 0;
     border-bottom: 1px solid var(--rule-soft);
   }
 
@@ -450,21 +450,64 @@
     font-family: var(--mono);
     font-size: 0.78rem;
     color: var(--ink-faint);
-    padding-top: 0.15rem;
+    padding-block: 0.77rem 0.62rem;
   }
 
-  .diary-thumb {
-    width: 2.4rem;
-    height: 2.4rem;
-    object-fit: cover;
-    border-radius: 2px;
-    border: 1px solid var(--rule);
-    flex-shrink: 0;
+  li.diary-entry-row:has(:global(.log-edit-details[open])) :global(.diary-thumb-slot) {
+    max-height: 8.5rem;
+  }
+
+  li.diary-entry-row:has(:global(.log-edit-details[open]))
+    :global(.diary-thumb-slot .row-thumb-placeholder) {
+    border-bottom: 1px solid var(--rule-soft);
   }
 
   .diary-body {
     flex: 1;
     min-width: 0;
+    padding-block: 0.62rem;
+  }
+
+  .diary-delete-btn {
+    align-self: flex-start;
+    margin-block: 0.62rem;
+  }
+
+  @media (max-width: 600px) {
+    li.diary-entry-row {
+      --row-thumb-width: 4.75rem;
+      --row-thumb-placeholder-size: 1.45rem;
+      display: grid;
+      grid-template-columns: var(--row-thumb-width) minmax(0, 1fr) auto;
+      grid-template-rows: auto 1fr;
+      gap: 0 0.55rem;
+    }
+
+    li.diary-entry-row :global(.diary-thumb-slot) {
+      grid-column: 1;
+      grid-row: 1 / span 2;
+    }
+
+    .diary-date {
+      grid-column: 2;
+      grid-row: 1;
+      width: auto;
+      padding: 0.55rem 0 0;
+      align-self: center;
+    }
+
+    .diary-delete-btn {
+      grid-column: 3;
+      grid-row: 1;
+      margin: 0.35rem 0 0;
+      align-self: center;
+    }
+
+    .diary-body {
+      grid-column: 2 / -1;
+      grid-row: 2;
+      padding: 0.15rem 0 0.62rem;
+    }
   }
 
   .diary-title-line {
@@ -479,6 +522,7 @@
     font-size: 1.02rem;
     color: var(--ink);
     text-decoration: none;
+    overflow-wrap: break-word;
   }
 
   .diary-title:hover {
