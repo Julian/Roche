@@ -312,19 +312,20 @@ class PodcastPlayerController(
         var nextState = _state.value
         _state.update { current ->
             buildPlayEntryState(
-                current = current,
-                entry = entry,
-                bounds = bounds,
-                resolvedArtworkUrl = resolvedArtworkUrl,
-                clampedSpeed = clampedSpeed,
-                skipSilenceEnabled = skipSilenceEnabled,
-                globalSkipSilenceEnabled = globalSkipSilenceEnabled,
-                hasNextQueuedAudio = hasNextQueuedAudio,
-                smartRewindEnabled = smartRewindEnabled,
-                parsedChapters = parsedChapters,
-                volumeBoost = volumeBoost,
-                globalVolumeBoost = globalVolumeBoost,
-            ).also { nextState = it }
+                    current = current,
+                    entry = entry,
+                    bounds = bounds,
+                    resolvedArtworkUrl = resolvedArtworkUrl,
+                    clampedSpeed = clampedSpeed,
+                    skipSilenceEnabled = skipSilenceEnabled,
+                    globalSkipSilenceEnabled = globalSkipSilenceEnabled,
+                    hasNextQueuedAudio = hasNextQueuedAudio,
+                    smartRewindEnabled = smartRewindEnabled,
+                    parsedChapters = parsedChapters,
+                    volumeBoost = volumeBoost,
+                    globalVolumeBoost = globalVolumeBoost,
+                )
+                .also { nextState = it }
         }
         if (announceIntroSkip && bounds.initialPositionMs > 0L && entry.readProgress < 0.01) {
             emitUiMessage(formatSkippedIntroMessage((bounds.initialPositionMs / 1_000L).toInt()))
@@ -765,7 +766,9 @@ class PodcastPlayerController(
                 runtime.skipEndingBypassed,
             )
         return when (action) {
-            TickEarlyStopAction.NONE -> false
+            TickEarlyStopAction.NONE -> {
+                false
+            }
             TickEarlyStopAction.SLEEP_COUNTDOWN,
             TickEarlyStopAction.SLEEP_END_OF_CHAPTER -> {
                 stopForSleepTimer(nextPos, updatedDuration)

@@ -2264,7 +2264,6 @@ async fn test_podcast_poll_shared_homepage_links_and_text_only_guids_never_colli
     assert_eq!(db.items().list(None, Some(&feed.id), None).await.unwrap().len(), 4);
 }
 
-<<<<<<< HEAD
 async fn create_feed_test_item(
     db: &Db,
     feed_id: &str,

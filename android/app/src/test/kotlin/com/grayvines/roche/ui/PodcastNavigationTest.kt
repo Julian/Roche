@@ -218,9 +218,10 @@ class PodcastNavigationTest {
         runTest {
             val feature = CollectionDrawLauncherFeatureModel(scope = this) { it }
             val emitted = mutableListOf<MusicLaunchEffect>()
-            val collector = launch(UnconfinedTestDispatcher()) {
-                feature.musicLaunchEffects.collect { emitted.add(it) }
-            }
+            val collector =
+                launch(UnconfinedTestDispatcher()) {
+                    feature.musicLaunchEffects.collect { emitted.add(it) }
+                }
             val podDraw =
                 CollectionDrawSnapshot(
                     collectionId = "col-pods",
@@ -528,6 +529,7 @@ class PodcastNavigationTest {
                 readProgress = 1.0,
                 thumbnailMediaId = null,
                 duration = "30:00",
+                audioUrl = "https://cdn.example.com/pod0/ep1.mp3",
                 feedShowsInInbox = true,
             )
         )
@@ -551,6 +553,7 @@ class PodcastNavigationTest {
                 readProgress = 0.0,
                 thumbnailMediaId = null,
                 duration = "25:00",
+                audioUrl = "https://cdn.example.com/pod1/ep1.mp3",
                 feedShowsInInbox = true,
             )
         )

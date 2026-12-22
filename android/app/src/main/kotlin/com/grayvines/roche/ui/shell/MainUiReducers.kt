@@ -63,8 +63,7 @@ private fun reduceNavigationUiAction(
             state.copy(
                 activeModal = null,
                 scopedFeedFilter = null,
-                scopedFeedFormatFilter =
-                    if (action.feedId != null) InboxFormatFilter.ALL else null,
+                scopedFeedFormatFilter = action.feedId?.let { InboxFormatFilter.ALL },
             )
         is MainAction.FilterByTag,
         MainAction.NavigateBackFromScope ->

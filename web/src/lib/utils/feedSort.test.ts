@@ -38,6 +38,7 @@ function makeFeed(id: string, title: string, overrides: Partial<Feed> = {}): Fee
     skip_intro_secs: 0,
     skip_ending_secs: 0,
     skip_silence: null,
+    volume_boost: null,
     new_episodes_action: 'inbox',
     include_filter: '',
     exclude_filter: '',

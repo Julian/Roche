@@ -257,36 +257,36 @@ class VolumeBoostSyncAndDbTest {
 
                 assertNull(
                     dao.getFeedSourceById(
-                        deterministicFeedId("https://ap-default.example.com/feed.xml")
-                    )!!
+                            deterministicFeedId("https://ap-default.example.com/feed.xml")
+                        )!!
                         .volumeBoost
                 )
                 assertEquals(
                     "light_reduction",
                     dao.getFeedSourceById(
-                        deterministicFeedId("https://ap-light-red.example.com/feed.xml")
-                    )!!
+                            deterministicFeedId("https://ap-light-red.example.com/feed.xml")
+                        )!!
                         .volumeBoost,
                 )
                 assertEquals(
                     "heavy_reduction",
                     dao.getFeedSourceById(
-                        deterministicFeedId("https://ap-heavy-red.example.com/feed.xml")
-                    )!!
+                            deterministicFeedId("https://ap-heavy-red.example.com/feed.xml")
+                        )!!
                         .volumeBoost,
                 )
                 assertEquals(
                     "light_boost",
                     dao.getFeedSourceById(
-                        deterministicFeedId("https://ap-light-boost.example.com/feed.xml")
-                    )!!
+                            deterministicFeedId("https://ap-light-boost.example.com/feed.xml")
+                        )!!
                         .volumeBoost,
                 )
                 assertEquals(
                     "heavy_boost",
                     dao.getFeedSourceById(
-                        deterministicFeedId("https://ap-heavy-boost.example.com/feed.xml")
-                    )!!
+                            deterministicFeedId("https://ap-heavy-boost.example.com/feed.xml")
+                        )!!
                         .volumeBoost,
                 )
                 // Existing user override (OFF) is NOT clobbered by incoming MEDIUM_BOOST (4).

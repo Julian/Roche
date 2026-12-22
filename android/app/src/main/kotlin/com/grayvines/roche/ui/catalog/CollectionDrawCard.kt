@@ -142,8 +142,7 @@ private fun CollectionDrawCardBody(
         when {
             draw.kind == EntryKind.PODCAST && draw.entryId in subscribedFeedIds ->
                 onAction(MainAction.FilterByFeed(draw.entryId))
-            draw.entryId.isNotBlank() ->
-                onAction(MainAction.OpenCatalogDetailSheet(draw.entryId))
+            draw.entryId.isNotBlank() -> onAction(MainAction.OpenCatalogDetailSheet(draw.entryId))
             else -> onOpenCollectionDraw(draw)
         }
     }

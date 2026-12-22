@@ -96,18 +96,17 @@ internal class VolumeBoostEngine(
         }
         val wasExisting = dynamicsProcessing != null
         dynamicsProcessing = handle
-        val applied =
-            runCatching {
-                    (!wasExisting || handle.applyProfile(profile)) && handle.setEnabled(true)
-                }
-                .onFailure {
-                    RocheLog.warn(
-                        VOLUME_BOOST_LOG_TAG,
-                        "DynamicsProcessing update failed; falling back to LoudnessEnhancer",
-                        it,
-                    )
-                }
-                .getOrDefault(false)
+        val applied = runCatching {
+            (!wasExisting || handle.applyProfile(profile)) && handle.setEnabled(true)
+        }
+            .onFailure {
+                RocheLog.warn(
+                    VOLUME_BOOST_LOG_TAG,
+                    "DynamicsProcessing update failed; falling back to LoudnessEnhancer",
+                    it,
+                )
+            }
+            .getOrDefault(false)
         if (!applied) {
             dynamicsFailedForSession = true
             releaseDynamicsProcessing()
@@ -129,16 +128,17 @@ internal class VolumeBoostEngine(
                     .getOrNull()
                 ?: return
         loudnessEnhancer = handle
-        val applied =
-            runCatching { handle.applyTargetGainMb(targetGainMb) && handle.setEnabled(true) }
-                .onFailure {
-                    RocheLog.warn(
-                        VOLUME_BOOST_LOG_TAG,
-                        "Failed to configure LoudnessEnhancer fallback",
-                        it,
-                    )
-                }
-                .getOrDefault(false)
+        val applied = runCatching {
+            handle.applyTargetGainMb(targetGainMb) && handle.setEnabled(true)
+        }
+            .onFailure {
+                RocheLog.warn(
+                    VOLUME_BOOST_LOG_TAG,
+                    "Failed to configure LoudnessEnhancer fallback",
+                    it,
+                )
+            }
+            .getOrDefault(false)
         if (!applied) {
             releaseLoudnessEnhancer()
         }
@@ -151,12 +151,13 @@ internal class VolumeBoostEngine(
 
     private fun disableOrReleaseDynamicsProcessing() {
         val handle = dynamicsProcessing ?: return
-        val disabled =
-            runCatching { handle.setEnabled(false) }
-                .onFailure {
-                    RocheLog.warn(VOLUME_BOOST_LOG_TAG, "Failed to disable DynamicsProcessing", it)
-                }
-                .getOrDefault(false)
+        val disabled = runCatching {
+            handle.setEnabled(false)
+        }
+            .onFailure {
+                RocheLog.warn(VOLUME_BOOST_LOG_TAG, "Failed to disable DynamicsProcessing", it)
+            }
+            .getOrDefault(false)
         if (!disabled) {
             releaseDynamicsProcessing()
         }
@@ -164,12 +165,13 @@ internal class VolumeBoostEngine(
 
     private fun disableOrReleaseLoudnessEnhancer() {
         val handle = loudnessEnhancer ?: return
-        val disabled =
-            runCatching { handle.applyTargetGainMb(0) && handle.setEnabled(false) }
-                .onFailure {
-                    RocheLog.warn(VOLUME_BOOST_LOG_TAG, "Failed to disable LoudnessEnhancer", it)
-                }
-                .getOrDefault(false)
+        val disabled = runCatching {
+            handle.applyTargetGainMb(0) && handle.setEnabled(false)
+        }
+            .onFailure {
+                RocheLog.warn(VOLUME_BOOST_LOG_TAG, "Failed to disable LoudnessEnhancer", it)
+            }
+            .getOrDefault(false)
         if (!disabled) {
             releaseLoudnessEnhancer()
         }
@@ -228,16 +230,16 @@ private fun buildDynamicsProcessingConfig(
         .setLimiterAllChannelsTo(buildDynamicsLimiter(profile.limiter))
         .build()
 
-private fun buildDynamicsPreEq(bands: List<PreEqBandSpec>): DynamicsProcessing.Eq {
-    val eq = DynamicsProcessing.Eq(/* inUse = */ true, /* enabled = */ true, bands.size)
+internal fun buildDynamicsPreEq(bands: List<PreEqBandSpec>): DynamicsProcessing.Eq {
+    val eq = DynamicsProcessing.Eq(/* inUse= */ true, /* enabled= */ true, bands.size)
     bands.forEachIndexed { index, band ->
         eq.setBand(index, DynamicsProcessing.EqBand(band.enabled, band.cutoffHz, band.gainDb))
     }
     return eq
 }
 
-private fun buildDynamicsMbc(bands: List<MbcBandSpec>): DynamicsProcessing.Mbc {
-    val mbc = DynamicsProcessing.Mbc(/* inUse = */ true, /* enabled = */ true, bands.size)
+internal fun buildDynamicsMbc(bands: List<MbcBandSpec>): DynamicsProcessing.Mbc {
+    val mbc = DynamicsProcessing.Mbc(/* inUse= */ true, /* enabled= */ true, bands.size)
     bands.forEachIndexed { index, band ->
         mbc.setBand(
             index,
@@ -259,7 +261,7 @@ private fun buildDynamicsMbc(bands: List<MbcBandSpec>): DynamicsProcessing.Mbc {
     return mbc
 }
 
-private fun buildDynamicsLimiter(limiter: LimiterSpec): DynamicsProcessing.Limiter =
+internal fun buildDynamicsLimiter(limiter: LimiterSpec): DynamicsProcessing.Limiter =
     DynamicsProcessing.Limiter(
         limiter.inUse,
         limiter.enabled,
@@ -271,9 +273,8 @@ private fun buildDynamicsLimiter(limiter: LimiterSpec): DynamicsProcessing.Limit
         limiter.postGainDb,
     )
 
-private class AndroidDynamicsProcessingHandle(
-    private val effect: DynamicsProcessing,
-) : DynamicsProcessingHandle {
+private class AndroidDynamicsProcessingHandle(private val effect: DynamicsProcessing) :
+    DynamicsProcessingHandle {
     override fun applyProfile(profile: VolumeBoostDspProfile): Boolean {
         effect.setInputGainAllChannelsTo(profile.inputGainDb)
         effect.setPreEqAllChannelsTo(buildDynamicsPreEq(profile.preEqBands))
@@ -293,9 +294,8 @@ private class AndroidDynamicsProcessingHandle(
 private fun createAndroidLoudnessEnhancerHandle(audioSessionId: Int): LoudnessEnhancerHandle =
     AndroidLoudnessEnhancerHandle(LoudnessEnhancer(audioSessionId))
 
-private class AndroidLoudnessEnhancerHandle(
-    private val effect: LoudnessEnhancer,
-) : LoudnessEnhancerHandle {
+private class AndroidLoudnessEnhancerHandle(private val effect: LoudnessEnhancer) :
+    LoudnessEnhancerHandle {
     override fun applyTargetGainMb(gainMb: Int): Boolean {
         effect.setTargetGain(gainMb)
         return true
