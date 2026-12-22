@@ -43,6 +43,7 @@
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
+  import RowThumbnail from '../components/RowThumbnail.svelte';
 
   const UNDO_EMPTY_SENTINEL = '__empty__';
   const UNDO_STORAGE_PREFIX = 'roche_rank_undo:';
@@ -818,99 +819,97 @@
 
                     <span class="rank-pos">{tied ? `=${rankNum}` : rankNum}</span>
 
-                    {#if entry.thumbnail_url}
-                      <img
-                        class="rank-thumb"
-                        src={entry.thumbnail_url}
-                        alt=""
-                        loading="lazy"
-                        referrerpolicy="no-referrer"
-                      />
-                    {/if}
+                    <RowThumbnail
+                      src={entry.thumbnail_url}
+                      title={plainTitle}
+                      surface="paper"
+                    />
 
-                    <div class="rank-card-body">
-                      <div class="rank-card-title">
-                        <a href={`/entries/${encodeURIComponent(entry.id)}`} target="_blank" rel="noopener">
-                          <MathTitle
-                            html={data.title_html[entry.id]}
-                            text={data.title_plain[entry.id] ?? entry.title}
-                          />
-                        </a>
-                        {#if cardId === board.focusId}
-                          <span class="badge">Focus</span>
-                        {/if}
+                    <div class="rank-card-content">
+                      <div class="rank-card-body">
+                        <div class="rank-card-title">
+                          <a href={`/entries/${encodeURIComponent(entry.id)}`} target="_blank" rel="noopener">
+                            <MathTitle
+                              html={data.title_html[entry.id]}
+                              text={data.title_plain[entry.id] ?? entry.title}
+                            />
+                          </a>
+                          {#if cardId === board.focusId}
+                            <span class="badge">Focus</span>
+                          {/if}
+                        </div>
+                        <div class="rank-card-meta">
+                          {#if entry.creators.length > 0}
+                            <CreatorLinks
+                              creators={entry.creators}
+                              artistLinks={data.artist_links}
+                              openNewTab
+                            />
+                          {/if}
+                          {#if entry.release_year}
+                            {#if entry.creators.length > 0} · {/if}{entry.release_year}
+                          {/if}
+                          {#if openUrl}
+                            · <a href={openUrl} target="_blank" rel="noopener noreferrer">Open ↗</a>
+                          {/if}
+                        </div>
                       </div>
-                      <div class="rank-card-meta">
-                        {#if entry.creators.length > 0}
-                          <CreatorLinks
-                            creators={entry.creators}
-                            artistLinks={data.artist_links}
-                            openNewTab
-                          />
-                        {/if}
-                        {#if entry.release_year}
-                          {#if entry.creators.length > 0} · {/if}{entry.release_year}
-                        {/if}
-                        {#if openUrl}
-                          · <a href={openUrl} target="_blank" rel="noopener noreferrer">Open ↗</a>
-                        {/if}
-                      </div>
-                    </div>
 
-                    <div class="rank-controls">
-                      <button
-                        type="button"
-                        class="btn btn-small btn-ghost js-card-up"
-                        aria-label={`Move ${plainTitle} up`}
-                        title="Move up (K)"
-                        disabled={busy || !upEnabled}
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          void handleMoveUp(cardId);
-                        }}
-                      >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-small btn-ghost js-card-down"
-                        aria-label={`Move ${plainTitle} down`}
-                        title="Move down (J)"
-                        disabled={busy || !downEnabled}
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          void handleMoveDown(cardId);
-                        }}
-                      >
-                        ↓
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-small btn-ghost js-card-tie"
-                        aria-label={tiedWithAbove ? `Untie ${plainTitle}` : `Tie ${plainTitle} with above`}
-                        aria-pressed={tiedWithAbove}
-                        disabled={busy || (!tiedWithAbove && bIdx === 0)}
-                        title={tiedWithAbove ? 'Untie (=)' : 'Tie with above (=)'}
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          void handleToggleTie(cardId);
-                        }}
-                      >
-                        {tiedWithAbove ? 'Untie' : 'Tie'}
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-small btn-ghost btn-danger-quiet js-card-exclude"
-                        aria-label={`Leave ${plainTitle} out of this comparison`}
-                        title="Leave out (x)"
-                        disabled={busy || excludeDisabled}
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          handleExclude(cardId);
-                        }}
-                      >
-                        ×
-                      </button>
+                      <div class="rank-controls">
+                        <button
+                          type="button"
+                          class="btn btn-small btn-ghost js-card-up"
+                          aria-label={`Move ${plainTitle} up`}
+                          title="Move up (K)"
+                          disabled={busy || !upEnabled}
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            void handleMoveUp(cardId);
+                          }}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-small btn-ghost js-card-down"
+                          aria-label={`Move ${plainTitle} down`}
+                          title="Move down (J)"
+                          disabled={busy || !downEnabled}
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            void handleMoveDown(cardId);
+                          }}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-small btn-ghost js-card-tie"
+                          aria-label={tiedWithAbove ? `Untie ${plainTitle}` : `Tie ${plainTitle} with above`}
+                          aria-pressed={tiedWithAbove}
+                          disabled={busy || (!tiedWithAbove && bIdx === 0)}
+                          title={tiedWithAbove ? 'Untie (=)' : 'Tie with above (=)'}
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            void handleToggleTie(cardId);
+                          }}
+                        >
+                          {tiedWithAbove ? 'Untie' : 'Tie'}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-small btn-ghost btn-danger-quiet js-card-exclude"
+                          aria-label={`Leave ${plainTitle} out of this comparison`}
+                          title="Leave out (x)"
+                          disabled={busy || excludeDisabled}
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            handleExclude(cardId);
+                          }}
+                        >
+                          ×
+                        </button>
+                      </div>
                     </div>
                   </div>
                 {/if}
@@ -1063,16 +1062,24 @@
   }
 
   .rank-card {
-    flex: 1 1 18rem;
+    --row-thumb-width: 6.5rem;
+    --row-thumb-placeholder-size: 1.55rem;
+    flex: 1 1 25rem;
+    min-width: 0;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     gap: 0.65rem;
-    padding: 0.7rem 0.85rem;
+    padding: 0 0.85rem;
     background: var(--paper-deep);
     border: 1px solid var(--rule);
     border-radius: 2px;
     cursor: grab;
     transition: border-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .rank-bucket.is-tied .rank-card {
+    --row-thumb-width: 4.5rem;
+    --row-thumb-placeholder-size: 1.35rem;
   }
 
   .rank-card.is-selected {
@@ -1105,6 +1112,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    align-self: center;
     cursor: grab;
     touch-action: none;
   }
@@ -1119,24 +1127,29 @@
   }
 
   .rank-pos {
+    align-self: center;
+    flex-shrink: 0;
+    width: 1.75rem;
+    text-align: right;
     font-family: var(--mono);
     font-weight: 600;
     font-size: 0.88rem;
     color: var(--ink-soft);
-    min-width: 1.5rem;
+    font-variant-numeric: tabular-nums;
   }
 
-  .rank-thumb {
-    width: 2.75rem;
-    height: 2.75rem;
-    object-fit: cover;
-    border-radius: 2px;
-    border: 1px solid var(--rule);
-    flex-shrink: 0;
+  .rank-card-content {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem 0.65rem;
+    padding-block: 0.7rem;
   }
 
   .rank-card-body {
-    flex: 1;
+    flex: 1 1 11rem;
     min-width: 0;
   }
 
@@ -1147,6 +1160,7 @@
     flex-wrap: wrap;
     font-family: var(--display);
     font-size: 1.04rem;
+    overflow-wrap: break-word;
   }
 
   .rank-card-title a {
@@ -1170,6 +1184,7 @@
     align-items: center;
     gap: 0.28rem;
     flex-shrink: 0;
+    margin-left: auto;
   }
 
   @media (pointer: coarse) {
@@ -1238,11 +1253,26 @@
 
   @media (max-width: 600px) {
     .rank-card {
-      flex-wrap: wrap;
+      --row-thumb-width: 4.5rem;
+      --row-thumb-placeholder-size: 1.3rem;
+      display: grid;
+      grid-template-columns: auto auto var(--row-thumb-width) minmax(0, 1fr);
+      gap: 0 0.55rem;
+      padding: 0 0.6rem;
+    }
+    .rank-card-content {
+      display: contents;
+    }
+    .rank-card-body {
+      padding-block: 0.6rem;
     }
     .rank-controls {
-      width: 100%;
+      grid-column: 1 / -1;
+      margin-left: 0;
       justify-content: flex-end;
+      padding: 0.42rem 0.6rem;
+      margin-inline: -0.6rem;
+      border-top: 1px solid var(--rule-soft);
     }
   }
 </style>

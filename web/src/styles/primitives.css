@@ -327,7 +327,7 @@ textarea {
 
 .form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
   gap: 0.75rem;
   margin-bottom: 0.75rem;
 }
@@ -593,7 +593,7 @@ details.editorial-panel[open] > summary {
 .fav-tone-4 { background: var(--fav-tone-4-bg); color: var(--fav-tone-4-fg); border-color: var(--fav-tone-4-bd); }
 
 /* Shared Stream List Reset & Row Primitives */
-ul.inbox-list {
+.inbox-list {
   list-style: none;
   padding: 0;
   margin: 0;

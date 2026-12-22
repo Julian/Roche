@@ -2,6 +2,7 @@
   import type { PodcastChapter } from '../lib/api/types';
   import { formatChapterTimestamp } from '../lib/utils/chapters';
   import { safeHttpHref } from '../lib/utils/format';
+  import RowThumbnail from './RowThumbnail.svelte';
 
   const COLLAPSED_LIMIT = 10;
 
@@ -22,7 +23,6 @@
   }: Props = $props();
 
   let expanded = $state(false);
-  let failedThumbs = $state<Set<string>>(new Set());
 
   let resetKey = $derived(
     itemId ?? chapters.map((c) => `${c.start_ms}:${c.title}`).join('|'),
@@ -31,17 +31,12 @@
   $effect(() => {
     void resetKey;
     expanded = false;
-    failedThumbs = new Set();
   });
-
-  function markThumbFailed(url: string): void {
-    if (failedThumbs.has(url)) return;
-    failedThumbs = new Set([...failedThumbs, url]);
-  }
 
   let hasOverflow = $derived(chapters.length > COLLAPSED_LIMIT);
   let showAll = $derived(expanded || !hasOverflow || activeIndex >= COLLAPSED_LIMIT);
   let visibleChapters = $derived(showAll ? chapters : chapters.slice(0, COLLAPSED_LIMIT));
+  let hasAnyChapterThumb = $derived(chapters.some((c) => Boolean(safeHttpHref(c.image_url))));
 </script>
 
 {#if chapters.length > 0}
@@ -70,13 +65,11 @@
         {@const isActive = idx === activeIndex}
         {@const cleanTitle = chapter.title}
         {@const timestamp = formatChapterTimestamp(chapter.start_ms)}
-        {@const thumbUrl = safeHttpHref(chapter.image_url)}
         {@const chapterHref = safeHttpHref(chapter.link)}
-        {@const showThumb = Boolean(thumbUrl && !failedThumbs.has(thumbUrl))}
         {@const buttonLabel = isActive
           ? `Jump to ${timestamp}, ${cleanTitle} (${isPlaying ? 'currently playing' : 'currently paused'})`
           : `Jump to ${timestamp}, ${cleanTitle}`}
-        <li class="chapter-row" class:is-active={isActive}>
+        <li class="chapter-row" class:is-active={isActive} class:has-thumb={hasAnyChapterThumb}>
           <button
             type="button"
             class="chapter-btn"
@@ -84,23 +77,22 @@
             aria-label={buttonLabel}
             onclick={(e) => onSelectChapter(chapter, idx, e.currentTarget as HTMLElement)}
           >
-            {#if showThumb && thumbUrl}
-              <img
-                class="chapter-thumb"
-                src={thumbUrl}
-                alt=""
-                loading="lazy"
-                referrerpolicy="no-referrer"
-                onerror={() => markThumbFailed(thumbUrl)}
+            {#if hasAnyChapterThumb}
+              <RowThumbnail
+                src={chapter.image_url}
+                title={cleanTitle}
+                surface={isActive ? 'deep' : 'paper'}
               />
             {/if}
-            <span class="chapter-time">{timestamp}</span>
-            <span class="chapter-title">{cleanTitle}</span>
-            {#if isActive}
-              <span class="chapter-status" aria-hidden="true">
-                {isPlaying ? '▶ Playing' : '❚❚ Paused'}
-              </span>
-            {/if}
+            <span class="chapter-text">
+              <span class="chapter-time">{timestamp}</span>
+              <span class="chapter-title">{cleanTitle}</span>
+              {#if isActive}
+                <span class="chapter-status" aria-hidden="true">
+                  {isPlaying ? '▶ Playing' : '❚❚ Paused'}
+                </span>
+              {/if}
+            </span>
           </button>
 
           {#if chapterHref}
@@ -180,13 +172,19 @@
   }
 
   .chapter-row {
+    --row-thumb-width: 2.5rem;
+    --row-thumb-placeholder-size: 1rem;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     gap: 0.35rem;
     border-bottom: 1px solid var(--rule-soft);
     border-left: 2px solid transparent;
     padding-left: 0.2rem;
     transition: background 120ms ease, border-color 120ms ease;
+  }
+
+  .chapter-row.has-thumb {
+    padding-left: 0;
   }
 
   .chapter-row:last-child {
@@ -202,9 +200,9 @@
     flex: 1;
     min-width: 0;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     gap: 0.65rem;
-    padding: 0.42rem 0.45rem;
+    padding: 0 0.45rem;
     min-height: 36px;
     background: transparent;
     border: none;
@@ -215,6 +213,10 @@
     text-align: left;
     cursor: pointer;
     border-radius: 2px;
+  }
+
+  .chapter-row.has-thumb .chapter-btn {
+    padding-left: 0;
   }
 
   .chapter-btn:hover {
@@ -230,13 +232,13 @@
     outline-offset: -2px;
   }
 
-  .chapter-thumb {
-    width: 1.85rem;
-    height: 1.85rem;
-    border-radius: 2px;
-    border: 1px solid var(--rule);
-    object-fit: cover;
-    flex-shrink: 0;
+  .chapter-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding-block: 0.42rem;
   }
 
   .chapter-time {
@@ -274,6 +276,7 @@
   }
 
   .chapter-ext-link {
+    align-self: center;
     flex-shrink: 0;
     color: var(--ink-soft);
     min-width: 28px;
@@ -302,10 +305,12 @@
       padding: 0.7rem 0.75rem;
     }
     .chapter-btn {
+      font-size: 0.86rem;
+    }
+    .chapter-text {
       flex-wrap: wrap;
       row-gap: 0.2rem;
       column-gap: 0.5rem;
-      font-size: 0.86rem;
     }
     .chapter-time {
       min-width: 3rem;
