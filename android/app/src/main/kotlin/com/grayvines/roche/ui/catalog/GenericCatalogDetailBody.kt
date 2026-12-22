@@ -6,11 +6,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -21,10 +24,16 @@ import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.toMusicTrackLaunchRequest
+import com.grayvines.roche.model.CoverAspectBucket
+import com.grayvines.roche.model.aspectBucketForKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
+import com.grayvines.roche.ui.components.CoverArtworkFrame
+import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.rememberGridCoverPainter
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import java.time.ZoneOffset
 
 @Composable
@@ -133,6 +142,8 @@ private fun GenericCatalogDetailHero(
     ) {
         if (onPlaySong != null) {
             AlbumHeroCoverButton(entry = entry, onClick = onPlaySong)
+        } else if (aspectBucketForKind(entry.kind) == CoverAspectBucket.PORTRAIT) {
+            GenericPortraitHeroCover(entry = entry)
         } else {
             CatalogCoverThumbnail(
                 thumbnailUrl = entry.thumbnailUrl,
@@ -152,6 +163,23 @@ private fun GenericCatalogDetailHero(
             onClick = { startFocusedRank(model.primaryAppearance, entry.id, onAction) },
         )
     }
+}
+
+@Composable
+private fun GenericPortraitHeroCover(entry: CatalogEntryItem) {
+    val painter =
+        rememberGridCoverPainter(
+            thumbnailUrl = entry.thumbnailUrl,
+            contentScale = ContentScale.Crop,
+        )
+    CoverArtworkFrame(
+        aspectRatio = CoverAspectBucket.PORTRAIT.ratio,
+        painter = painter,
+        shape = RocheShapes.Card,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.width(64.dp).testTag("catalog_detail_portrait_cover"),
+        fallbackContent = { GridMonogramArtworkFallback(title = entry.title, kind = entry.kind) },
+    )
 }
 
 @Composable

@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.components
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -63,23 +64,27 @@ internal fun RocheFilterStripRow(
     modifier: Modifier = Modifier,
     topPadding: Dp = 2.dp,
     bottomPadding: Dp = 2.dp,
+    startPadding: Dp = 12.dp,
+    endPadding: Dp? = null,
+    scrollState: ScrollState = rememberScrollState(),
     trailingAction: (@Composable () -> Unit)? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
+    val resolvedEndPadding = endPadding ?: if (trailingAction != null) 4.dp else 12.dp
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
                 .padding(
-                    start = 12.dp,
-                    end = if (trailingAction != null) 4.dp else 12.dp,
+                    start = startPadding,
+                    end = resolvedEndPadding,
                     top = topPadding,
                     bottom = bottomPadding,
                 ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            modifier = Modifier.weight(1f).horizontalScroll(scrollState),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
             content = content,

@@ -13,6 +13,7 @@
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
+  import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
@@ -52,6 +53,7 @@
     feedsViewScopeKey,
     parseViewMode,
     readSavedViewMode,
+    registerViewModeShortcut,
     resolveEmittedViewParam,
     resolveViewMode,
     writeSavedViewMode,
@@ -64,6 +66,7 @@
   } from '../components/FeedEditForm.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import FeedsVisualGrid from '../components/FeedsVisualGrid.svelte';
+  import GalleryDensitySwitch from '../components/GalleryDensitySwitch.svelte';
   import ModalDialog from '../components/ModalDialog.svelte';
   import PodcastFeedSettingsFields from '../components/PodcastFeedSettingsFields.svelte';
   import ViewModeSwitch from '../components/ViewModeSwitch.svelte';
@@ -301,7 +304,16 @@
   onMount(() => {
     router.setTitle('Feeds');
     void loadFeeds();
-    return refresh.onRefreshComplete(reloadInPlace);
+    const unsubRefresh = refresh.onRefreshComplete(reloadInPlace);
+    const unsubViewShortcut = registerViewModeShortcut({
+      getCurrentMode: () => activeViewMode,
+      onCycle: handleViewModeChange,
+      isModalOpen: () => modals.anyOpen || editingFeedId !== null,
+    });
+    return () => {
+      unsubRefresh();
+      unsubViewShortcut();
+    };
   });
 
   function handleSubUrlInput(): void {
@@ -593,11 +605,16 @@
         <h2 bind:this={feedsHeadingEl} tabindex="-1">Feeds</h2>
         <span class="list-count-badge">{filteredFeeds.length}</span>
       </div>
-      <ViewModeSwitch
-        mode={activeViewMode}
-        onChange={handleViewModeChange}
-        ariaLabel="Feeds view mode"
-      />
+      <div class="view-mode-controls">
+        {#if activeViewMode === 'gallery'}
+          <GalleryDensitySwitch />
+        {/if}
+        <ViewModeSwitch
+          mode={activeViewMode}
+          onChange={handleViewModeChange}
+          ariaLabel="Feeds view mode"
+        />
+      </div>
     </div>
 
     <div class="feeds-toolbar">

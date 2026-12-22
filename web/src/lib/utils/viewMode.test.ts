@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import type { EntryKind, FeedType, TierLetter } from '../api/types';
 import {
+  GALLERY_DENSITY_STORAGE_KEY,
   VIEW_MODE_STORAGE_PREFIX,
   aspectForEntryKind,
   aspectForInboxStream,
   canSwitchInboxView,
   clearSavedViewMode,
   computeArtworkCoverage,
+  countRowKinds,
   defaultFeedsViewMode,
   defaultInboxViewMode,
   defaultListViewMode,
+  defaultWantQueueViewMode,
+  diaryViewScopeKey,
   feedsViewScopeKey,
   formatUnreadBadgeCount,
   groupRowsByTier,
@@ -19,16 +23,23 @@ import {
   inferKindForCollectionMeta,
   isPortraitFocalKind,
   listViewScopeKey,
+  nextViewMode,
   parseEntryKind,
+  parseGalleryDensity,
   parseSingleKindFromRuleJson,
   parseViewMode,
+  readGalleryDensity,
   readSavedViewMode,
+  registerViewModeShortcut,
   resolveCollectionAspect,
   resolveDominantListKind,
   resolveEmittedViewParam,
   resolveViewMode,
   safeArtworkUrl,
+  wantQueueViewScopeKey,
+  writeGalleryDensity,
   writeSavedViewMode,
+  type ViewMode,
 } from './viewMode';
 
 function createMemoryStorage(): Storage {
@@ -69,6 +80,8 @@ describe('viewMode URL parsing & localStorage persistence', () => {
 
   it('builds consistent scope keys for lists, feeds, and inbox streams', () => {
     expect(listViewScopeKey('col-123')).toBe('list:col-123');
+    expect(listViewScopeKey('col-123', null)).toBe('list:col-123');
+    expect(listViewScopeKey('col-123', 'album')).toBe('list:col-123:album');
     expect(feedsViewScopeKey('all')).toBe('feeds:all');
     expect(feedsViewScopeKey('podcast')).toBe('feeds:podcast');
     expect(feedsViewScopeKey('youtube')).toBe('feeds:youtube');
@@ -258,17 +271,44 @@ describe('rule_json, collection metadata inference, and dominant kind resolution
 });
 
 describe('artwork coverage & Catalog List default view modes', () => {
-  it('validates usable artwork URLs and rejects blank, unsafe, and icon/favicon URLs', () => {
+  it('validates usable artwork URLs against cross-stack HTTPS, public-host, icon, emoji, and tracker rules', () => {
     expect(safeArtworkUrl('https://covers.example/album.jpg')).toBe('https://covers.example/album.jpg');
     expect(hasUsableArtworkUrl('https://covers.example/album.jpg')).toBe(true);
-    expect(hasUsableArtworkUrl('http://img.example/poster')).toBe(true);
+    expect(hasUsableArtworkUrl('https://covers.example/pixel-art-album.jpg')).toBe(true);
+
+    // Rejects non-HTTPS, credentialed, synthetic, loopback, and private hosts
+    expect(hasUsableArtworkUrl('http://img.example/poster.jpg')).toBe(false);
+    expect(hasUsableArtworkUrl('https://user:pass@covers.example/album.jpg')).toBe(false);
+    expect(hasUsableArtworkUrl('https://roche.local/placeholder.png')).toBe(false);
+    expect(hasUsableArtworkUrl('https://127.0.0.1/cover.png')).toBe(false);
+    expect(hasUsableArtworkUrl('https://localhost/cover.png')).toBe(false);
+    expect(hasUsableArtworkUrl('https://[::1]/cover.png')).toBe(false);
+    expect(hasUsableArtworkUrl('https://10.0.0.5/cover.png')).toBe(false);
+    expect(hasUsableArtworkUrl('https://192.168.1.2/cover.png')).toBe(false);
+
+    // Rejects favicons, touch/pinned/ms-tile icons, favicon proxies, and percent-encoded icon paths
     expect(hasUsableArtworkUrl('https://blog.example/favicon.ico')).toBe(false);
     expect(hasUsableArtworkUrl('https://blog.example/favicon.png')).toBe(false);
+    expect(hasUsableArtworkUrl('https://blog.example/%66avicon.png')).toBe(false);
+    expect(hasUsableArtworkUrl('https://blog.example/apple-touch-icon.png')).toBe(false);
+    expect(hasUsableArtworkUrl('https://blog.example/apple-touch-icon-180x180.png')).toBe(false);
+    expect(hasUsableArtworkUrl('https://blog.example/safari-pinned-tab.svg')).toBe(false);
+    expect(hasUsableArtworkUrl('https://blog.example/mstile-150x150.png')).toBe(false);
     expect(hasUsableArtworkUrl('https://icons.duckduckgo.com/ip3/blog.example.ico')).toBe(false);
     expect(hasUsableArtworkUrl('https://www.google.com/s2/favicons?domain=blog.example')).toBe(false);
+    expect(
+      hasUsableArtworkUrl('https://t2.gstatic.com/faviconV2?client=SOCIAL&url=https://blog.example'),
+    ).toBe(false);
+
+    // Rejects SVG/ICO, emojis, tracking pixels, unsafe schemes, and empty values
     expect(hasUsableArtworkUrl('https://blog.example/logo.svg')).toBe(false);
+    expect(hasUsableArtworkUrl('https://s.w.org/images/core/emoji/14.0.0/72x72/1f600.png')).toBe(false);
+    expect(hasUsableArtworkUrl('https://twemoji.maxcdn.com/v/latest/72x72/1f600.png')).toBe(false);
+    expect(hasUsableArtworkUrl('https://cdn.example/spacer.gif')).toBe(false);
+    expect(hasUsableArtworkUrl('https://cdn.example/1x1.gif')).toBe(false);
+    expect(hasUsableArtworkUrl('https://cdn.example/pixel.png')).toBe(false);
+    expect(hasUsableArtworkUrl('https://pixel.example/beacon.png')).toBe(false);
     expect(hasUsableArtworkUrl('javascript:alert(1)')).toBe(false);
-    expect(hasUsableArtworkUrl('https://roche.local/placeholder.png')).toBe(false);
     expect(hasUsableArtworkUrl('')).toBe(false);
     expect(hasUsableArtworkUrl(null)).toBe(false);
     expect(safeArtworkUrl(null)).toBeNull();
@@ -464,5 +504,311 @@ describe('aspect ratio mapping, focal framing, and tier grouping', () => {
       ['D', 'D', ['5']],
       ['unranked', null, ['4', '6']],
     ]);
+  });
+});
+
+describe('nextViewMode cycling and v keyboard shortcut helper', () => {
+  function createFakeEventTarget() {
+    const listeners = new Map<string, Set<(event: Event) => void>>();
+    return {
+      addEventListener(type: string, listener: (event: Event) => void) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(listener);
+      },
+      removeEventListener(type: string, listener: (event: Event) => void) {
+        listeners.get(type)?.delete(listener);
+      },
+      dispatch(type: string, event: unknown) {
+        for (const fn of listeners.get(type) ?? []) {
+          fn(event as Event);
+        }
+      },
+    };
+  }
+
+  function makeKeyEvent(overrides: {
+    key?: string;
+    shiftKey?: boolean;
+    repeat?: boolean;
+    metaKey?: boolean;
+    ctrlKey?: boolean;
+    altKey?: boolean;
+    matchedSelectors?: readonly string[];
+  } = {}) {
+    let prevented = false;
+    const matched = overrides.matchedSelectors ?? [];
+    return {
+      key: overrides.key ?? 'v',
+      shiftKey: overrides.shiftKey ?? false,
+      repeat: overrides.repeat ?? false,
+      metaKey: overrides.metaKey ?? false,
+      ctrlKey: overrides.ctrlKey ?? false,
+      altKey: overrides.altKey ?? false,
+      target: {
+        closest(selector: string) {
+          const parts = selector.split(',').map((s) => s.trim());
+          return parts.some((p) => matched.includes(p)) ? ({} as Element) : null;
+        },
+      } as unknown as EventTarget,
+      preventDefault() {
+        prevented = true;
+      },
+      get defaultPrevented() {
+        return prevented;
+      },
+    };
+  }
+
+  it('cycles List -> Grid -> Gallery -> List cleanly', () => {
+    expect(nextViewMode('list')).toBe('grid');
+    expect(nextViewMode('grid')).toBe('gallery');
+    expect(nextViewMode('gallery')).toBe('list');
+  });
+
+  it('registers v shortcut, guards inputs/modals/modifiers/disabled, and unsubscribes cleanly', () => {
+    const bus = createFakeEventTarget();
+    let current: ViewMode = 'list';
+    let enabled = true;
+    let modalOpen = false;
+    const calls: ViewMode[] = [];
+
+    const unsub = registerViewModeShortcut({
+      getCurrentMode: () => current,
+      onCycle: (next) => {
+        current = next;
+        calls.push(next);
+      },
+      isEnabled: () => enabled,
+      isModalOpen: () => modalOpen,
+      target: bus,
+    });
+
+    // Basic cycle: list -> grid -> gallery -> list
+    const e1 = makeKeyEvent();
+    bus.dispatch('keydown', e1);
+    expect(e1.defaultPrevented).toBe(true);
+    expect(current).toBe('grid');
+
+    bus.dispatch('keydown', makeKeyEvent());
+    expect(current).toBe('gallery');
+
+    bus.dispatch('keydown', makeKeyEvent());
+    expect(current).toBe('list');
+
+    // Ignored cases: wrong key, CapsLock 'V', shift, repeat, modifiers, editable target, dialog, modalOpen, disabled
+    const ignoredEvents = [
+      makeKeyEvent({ key: 'g' }),
+      makeKeyEvent({ key: 'V', shiftKey: false }),
+      makeKeyEvent({ key: 'V', shiftKey: true }),
+      makeKeyEvent({ shiftKey: true }),
+      makeKeyEvent({ repeat: true }),
+      makeKeyEvent({ metaKey: true }),
+      makeKeyEvent({ ctrlKey: true }),
+      makeKeyEvent({ altKey: true }),
+      makeKeyEvent({ matchedSelectors: ['input'] }),
+      makeKeyEvent({ matchedSelectors: ['textarea'] }),
+      makeKeyEvent({ matchedSelectors: ['select'] }),
+      makeKeyEvent({ matchedSelectors: ['[contenteditable]:not([contenteditable="false"])'] }),
+      makeKeyEvent({ matchedSelectors: ['dialog[open]'] }),
+    ];
+    for (const ev of ignoredEvents) {
+      bus.dispatch('keydown', ev);
+      expect(ev.defaultPrevented).toBe(false);
+    }
+    expect(calls).toEqual(['grid', 'gallery', 'list']);
+
+    modalOpen = true;
+    const modalEv = makeKeyEvent();
+    bus.dispatch('keydown', modalEv);
+    expect(modalEv.defaultPrevented).toBe(false);
+    modalOpen = false;
+
+    enabled = false;
+    const disabledEv = makeKeyEvent();
+    bus.dispatch('keydown', disabledEv);
+    expect(disabledEv.defaultPrevented).toBe(false);
+    enabled = true;
+
+    unsub();
+    const afterUnsub = makeKeyEvent();
+    bus.dispatch('keydown', afterUnsub);
+    expect(afterUnsub.defaultPrevented).toBe(false);
+    expect(calls).toEqual(['grid', 'gallery', 'list']);
+  });
+});
+
+describe('GalleryDensity persistence and defaults', () => {
+  it('parses valid density tokens and falls back to standard on missing or invalid storage', () => {
+    expect(parseGalleryDensity('compact')).toBe('compact');
+    expect(parseGalleryDensity('  STANDARD  ')).toBe('standard');
+    expect(parseGalleryDensity('LARGE')).toBe('large');
+    expect(parseGalleryDensity('tiny')).toBeNull();
+    expect(parseGalleryDensity('')).toBeNull();
+    expect(parseGalleryDensity(null)).toBeNull();
+
+    const storage = createMemoryStorage();
+    expect(readGalleryDensity(storage)).toBe('standard');
+    expect(readGalleryDensity(null)).toBe('standard');
+
+    writeGalleryDensity('compact', storage);
+    expect(storage.getItem(GALLERY_DENSITY_STORAGE_KEY)).toBe('compact');
+    expect(readGalleryDensity(storage)).toBe('compact');
+
+    writeGalleryDensity('large', storage);
+    expect(readGalleryDensity(storage)).toBe('large');
+
+    storage.setItem(GALLERY_DENSITY_STORAGE_KEY, 'corrupted');
+    expect(readGalleryDensity(storage)).toBe('standard');
+
+    const broken: Storage = {
+      length: 0,
+      clear() {
+        throw new Error('blocked');
+      },
+      getItem() {
+        throw new Error('blocked');
+      },
+      key() {
+        return null;
+      },
+      removeItem() {
+        throw new Error('blocked');
+      },
+      setItem() {
+        throw new Error('blocked');
+      },
+    };
+    expect(readGalleryDensity(broken)).toBe('standard');
+    expect(() => writeGalleryDensity('compact', broken)).not.toThrow();
+  });
+});
+
+describe('Want Queue & Diary view mode scope keys and defaults', () => {
+  it('builds consistent Want Queue and Diary scope keys without colliding default vs all', () => {
+    expect(wantQueueViewScopeKey('queue-abc')).toBe('queue:queue-abc');
+    expect(diaryViewScopeKey()).toBe('diary:default');
+    expect(diaryViewScopeKey('')).toBe('diary:default');
+    expect(diaryViewScopeKey(null)).toBe('diary:default');
+    expect(diaryViewScopeKey('all')).toBe('diary:all');
+    expect(diaryViewScopeKey('  ALL ')).toBe('diary:all');
+    expect(diaryViewScopeKey('')).not.toBe(diaryViewScopeKey('all'));
+    expect(diaryViewScopeKey('album')).toBe('diary:album');
+    expect(diaryViewScopeKey('  BOOK ')).toBe('diary:book');
+    expect(diaryViewScopeKey('bogus')).toBe('diary:default');
+  });
+
+  it('tallies row entry kinds cleanly', () => {
+    expect(countRowKinds([])).toEqual([]);
+    expect(
+      countRowKinds([
+        { entry: { kind: 'book' } },
+        { entry: { kind: 'book' } },
+        { entry: { kind: 'album' } },
+      ]),
+    ).toEqual([
+      ['book', 2],
+      ['album', 1],
+    ]);
+  });
+
+  it('computes exact default Want Queue view modes across slugs, dominant kinds, and coverage', () => {
+    // want:read always stays list even if rows contain visual items
+    expect(
+      defaultWantQueueViewMode(
+        { slug: 'want:read', title: 'Want to Read', rule_json: null },
+        [{ entry: { kind: 'album' } }],
+        1,
+      ),
+    ).toBe('list');
+
+    // Albums & podcasts default to gallery regardless of coverage
+    expect(
+      defaultWantQueueViewMode(
+        { slug: 'want:listen', title: 'Want to Listen', rule_json: null },
+        [{ entry: { kind: 'album' } }],
+        0,
+      ),
+    ).toBe('gallery');
+    expect(
+      defaultWantQueueViewMode(
+        { slug: 'want:podcast', title: 'Podcasts', rule_json: null },
+        [{ entry: { kind: 'podcast' } }],
+        0,
+      ),
+    ).toBe('gallery');
+
+    // Videos, artists, channels default to grid
+    expect(
+      defaultWantQueueViewMode(
+        { slug: 'want:videos', title: 'Watch Later', rule_json: null },
+        [{ entry: { kind: 'video' } }],
+        0,
+      ),
+    ).toBe('grid');
+    expect(
+      defaultWantQueueViewMode(
+        { slug: null, title: 'Artists to Explore', rule_json: null },
+        [{ entry: { kind: 'artist' } }],
+        0,
+      ),
+    ).toBe('grid');
+
+    // Books, movies, tv, games require >= 50% baseline coverage for grid, else list
+    for (const [slug, title, kind] of [
+      ['want:book', 'Want to Read (Books)', 'book'],
+      ['want:watch', 'Want to Watch', 'movie'],
+      ['want:tv', 'TV Shows', 'tv'],
+      ['want:play', 'Games Backlog', 'game'],
+    ] as const) {
+      expect(
+        defaultWantQueueViewMode({ slug, title, rule_json: null }, [{ entry: { kind } }], 0),
+      ).toBe('list');
+      expect(
+        defaultWantQueueViewMode({ slug, title, rule_json: null }, [{ entry: { kind } }], 0.49),
+      ).toBe('list');
+      expect(
+        defaultWantQueueViewMode({ slug, title, rule_json: null }, [{ entry: { kind } }], 0.5),
+      ).toBe('grid');
+      expect(
+        defaultWantQueueViewMode({ slug, title, rule_json: null }, [{ entry: { kind } }], 1),
+      ).toBe('grid');
+    }
+
+    // Mixed queue (< 80% single kind) defaults to list
+    expect(
+      defaultWantQueueViewMode(
+        { slug: 'want:mixed', title: 'Backlog', rule_json: null },
+        [
+          { entry: { kind: 'book' } },
+          { entry: { kind: 'movie' } },
+          { entry: { kind: 'album' } },
+        ],
+        1,
+      ),
+    ).toBe('list');
+
+    // Articles/papers default to list
+    expect(
+      defaultWantQueueViewMode(
+        { slug: 'want:papers', title: 'Papers', rule_json: null },
+        [{ entry: { kind: 'paper' } }],
+        1,
+      ),
+    ).toBe('list');
+
+    // Empty queues infer kind from slug/title
+    expect(
+      defaultWantQueueViewMode({ slug: 'want:listen', title: 'Listen', rule_json: null }, [], 0),
+    ).toBe('gallery');
+    expect(
+      defaultWantQueueViewMode({ slug: 'want:videos', title: 'Videos', rule_json: null }, [], 0),
+    ).toBe('grid');
+    expect(
+      defaultWantQueueViewMode({ slug: 'want:book', title: 'Books', rule_json: null }, [], 0),
+    ).toBe('list');
   });
 });

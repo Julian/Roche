@@ -1,8 +1,11 @@
 package com.grayvines.roche.model
 
-import com.grayvines.roche.core.isHttpsUrl
+import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.isNonThumbnailUrl
+import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import java.net.URLDecoder
 import java.util.Locale
 
 enum class DisplayViewMode(
@@ -52,14 +55,29 @@ private const val GALLERY_COLS_LANDSCAPE_TABLET = 3
 private const val GALLERY_COLS_LANDSCAPE_WIDE = 4
 private const val OVERRIDE_ENTRY_SEPARATOR = "\n"
 private const val OVERRIDE_KV_SEPARATOR = '='
-private val FAVICON_SERVICE_HOSTS = listOf("icons.duckduckgo.com", "google.com/s2/favicons")
+private const val DEFAULT_DIARY_SCOPE_SUFFIX = "default"
+private val FAVICON_PATH_MARKERS =
+    listOf("favicon", "apple-touch-icon", "safari-pinned-tab", "mstile-")
+private val FAVICON_SERVICE_HOSTS =
+    listOf("icons.duckduckgo.com", "google.com/s2/favicons", ".gstatic.com/faviconv2")
 
-internal fun listViewModeScopeKey(collectionId: String): String = "list:${collectionId.trim()}"
+internal fun listViewModeScopeKey(collectionId: String, kind: EntryKind? = null): String {
+    val cleanId = collectionId.trim()
+    return if (kind != null) "list:$cleanId:${kind.wireValue}" else "list:$cleanId"
+}
 
 internal fun feedsViewModeScopeKey(feedType: FeedType?): String =
     "feeds:${feedType?.wireValue ?: "all"}"
 
 internal fun inboxFeedViewModeScopeKey(feedId: String): String = "inbox:feed:${feedId.trim()}"
+
+internal fun starredViewScopeKey(filterKey: String): String =
+    "starred:${filterKey.trim().ifEmpty { "all" }}"
+
+internal fun wantQueueViewScopeKey(collectionId: String): String = "queue:${collectionId.trim()}"
+
+internal fun diaryViewScopeKey(filterKey: String): String =
+    "diary:${filterKey.trim().ifEmpty { DEFAULT_DIARY_SCOPE_SUFFIX }}"
 
 internal fun resolveInboxViewModeScopeKey(
     selectedFeedId: String?,
@@ -192,8 +210,8 @@ internal fun resolveCatalogDominantKind(
 }
 
 internal fun hasValidArtworkUrl(url: String?): Boolean {
-    val clean = url?.trim().orEmpty()
-    return isHttpsUrl(clean) && !isLikelySmallFaviconUrl(clean)
+    val clean = sanitizePublicHttpUrl(url) ?: return false
+    return clean.startsWith("https://", ignoreCase = true) && !isLikelySmallFaviconUrl(clean)
 }
 
 internal fun computeArtworkCoverage(thumbnailUrls: List<String?>): Float {
@@ -235,9 +253,118 @@ internal fun resolveCatalogViewMode(
     dominantKind: EntryKind?,
     artworkCoverage: Float,
     overrides: Map<String, DisplayViewMode>,
+    kind: EntryKind? = null,
 ): DisplayViewMode =
-    overrides[listViewModeScopeKey(collectionId)]
+    overrides[listViewModeScopeKey(collectionId, kind)]
         ?: resolveCatalogDefaultViewMode(dominantKind, artworkCoverage)
+
+internal fun resolveStarredDominantKind(
+    sqlKinds: List<EntryKind>,
+    entries: List<EntryKind>,
+    kindCounts: List<Pair<EntryKind, Int>> = emptyList(),
+): EntryKind? {
+    if (sqlKinds.size == 1) return sqlKinds.first()
+    val effectiveCounts =
+        kindCounts
+            .filter { it.second > 0 }
+            .ifEmpty {
+                entries.groupingBy { it }.eachCount().toList()
+            }
+    return if (effectiveCounts.isEmpty()) {
+        null
+    } else {
+        val total = effectiveCounts.sumOf { it.second }
+        val top = effectiveCounts.maxBy { it.second }
+        val isDominant = top.second * DOMINANT_KIND_DENOMINATOR >= total * DOMINANT_KIND_NUMERATOR
+        top.first.takeIf { isDominant }
+    }
+}
+
+internal fun defaultStarredViewMode(
+    dominantKind: EntryKind?,
+    artworkCoverage: Float,
+    sqlKinds: List<EntryKind> = emptyList(),
+): DisplayViewMode {
+    if (dominantKind != null) {
+        return resolveCatalogDefaultViewMode(dominantKind, artworkCoverage)
+    }
+    return resolveSharedNonListVisualMode(sqlKinds, artworkCoverage) ?: DisplayViewMode.LIST
+}
+
+private fun resolveSharedNonListVisualMode(
+    sqlKinds: List<EntryKind>,
+    artworkCoverage: Float,
+): DisplayViewMode? {
+    if (sqlKinds.size <= 1) return null
+    val distinctModes =
+        sqlKinds.map { kind -> resolveCatalogDefaultViewMode(kind, artworkCoverage) }.toSet()
+    return distinctModes.singleOrNull()?.takeIf { it != DisplayViewMode.LIST }
+}
+
+internal fun resolveStarredAspectBucket(
+    sqlKinds: List<EntryKind>,
+    kindCounts: List<Pair<EntryKind, Int>>,
+    dominantKind: EntryKind?,
+): CoverAspectBucket =
+    when {
+        dominantKind != null -> aspectBucketForKind(dominantKind)
+        kindCounts.any { it.second > 0 } ->
+            resolveCatalogAspectBucket(kindCounts, dominantKind = null)
+        sqlKinds.isNotEmpty() -> aspectBucketForKind(sqlKinds.first())
+        else -> CoverAspectBucket.SQUARE
+    }
+
+internal fun isWantToReadCollection(collectionId: String, slug: String): Boolean =
+    collectionId == WANT_TO_READ_COLLECTION_ID ||
+        slug.trim().equals(WANT_TO_READ_SLUG, ignoreCase = true)
+
+internal fun resolveWantQueueDominantKind(
+    collectionId: String,
+    slug: String,
+    title: String,
+    isDynamic: Boolean,
+    kindCounts: List<Pair<EntryKind, Int>>,
+    singleRuleKind: EntryKind? = null,
+): EntryKind? {
+    val inferredEmpty =
+        if (isWantToReadCollection(collectionId, slug)) {
+            null
+        } else {
+            EntryKind.inferForCollectionMeta(slug, title)
+        }
+    return resolveCatalogDominantKind(
+        slug = slug,
+        title = title,
+        isDynamic = isDynamic,
+        kindCounts = kindCounts,
+        singleRuleKind = singleRuleKind,
+        inferredEmptyKind = inferredEmpty,
+    )
+}
+
+internal fun defaultWantQueueViewMode(
+    collectionId: String,
+    slug: String,
+    title: String,
+    isDynamic: Boolean,
+    kindCounts: List<Pair<EntryKind, Int>>,
+    artworkCoverage: Float,
+    singleRuleKind: EntryKind? = null,
+): DisplayViewMode {
+    if (isWantToReadCollection(collectionId, slug)) return DisplayViewMode.LIST
+    val dominantKind =
+        resolveWantQueueDominantKind(
+            collectionId = collectionId,
+            slug = slug,
+            title = title,
+            isDynamic = isDynamic,
+            kindCounts = kindCounts,
+            singleRuleKind = singleRuleKind,
+        )
+    return resolveCatalogDefaultViewMode(dominantKind, artworkCoverage)
+}
+
+internal fun defaultDiaryViewMode(): DisplayViewMode = DisplayViewMode.LIST
 
 internal fun resolveFeedsDefaultViewMode(feedType: FeedType?): DisplayViewMode =
     when (feedType) {
@@ -257,16 +384,20 @@ internal fun resolveFeedsViewMode(
 
 internal fun isLikelySmallFaviconUrl(url: String): Boolean {
     val lower = url.trim().lowercase(Locale.ROOT)
-    val pathOnly = lower.substringBefore('#').substringBefore('?')
+    val rawPath = lower.substringBefore('#').substringBefore('?')
+    val decodedPath = runCatching {
+        URLDecoder.decode(rawPath.replace("+", "%2B"), "UTF-8")
+    }
+        .getOrDefault(rawPath)
+        .lowercase(Locale.ROOT)
     return isNonThumbnailUrl(url) ||
-        "favicon" in pathOnly ||
+        FAVICON_PATH_MARKERS.any { marker -> marker in rawPath || marker in decodedPath } ||
         FAVICON_SERVICE_HOSTS.any { host -> host in lower }
 }
 
 internal fun resolveFeedFullCoverUrl(feed: FeedItem): String? {
     if (feed.feedType != FeedType.PODCAST && feed.feedType != FeedType.YOUTUBE) return null
-    val candidate = feed.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return candidate.takeIf { isHttpsUrl(it) && !isLikelySmallFaviconUrl(it) }
+    return feed.thumbnailUrl?.trim()?.takeIf(::hasValidArtworkUrl)
 }
 
 internal fun resolveInboxDefaultViewMode(

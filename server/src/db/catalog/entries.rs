@@ -28,6 +28,24 @@ use crate::{
     domain::{CollectionRole, ContentType, EntryKind},
 };
 
+/// Controls how [`CatalogRepo::apply_media_art_enrichment_with_policy`] interacts with user-edited
+/// entries (`metadata_json.edited_hlc`) and existing usable artwork URLs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaArtWritePolicy {
+    /// Automatic media-art enrichment (`Book`/`Movie`/`Tv`/`Game`): skips user-edited entries
+    /// completely and never stamps `edited_hlc` on unedited entries.
+    AutoSkipUserEdited,
+    /// Automatic cover/identifier backfill (e.g. `Album` cover repair): never skips user-edited
+    /// entries, only writes `thumbnail_url` when missing/unusable, attaches missing identifiers,
+    /// never stamps `edited_hlc` on unedited entries, and advances `edited_hlc` when filling
+    /// fields on an already-edited entry so CRDT peers converge.
+    FillMissingOnly,
+    /// Explicit user-triggered refresh: replaces an existing cover on unedited entries without
+    /// stamping `edited_hlc`, while on user-edited entries only fills missing/unusable fields and
+    /// advances `edited_hlc` when bibliographic fields change.
+    ForceRefresh,
+}
+
 impl CatalogRepo<'_> {
     pub async fn get_entry(&self, id: &str) -> DbResult<Option<CatalogEntry>> {
         let mut tx = crate::db::begin_read(self.pool).await?;
@@ -919,6 +937,201 @@ impl CatalogRepo<'_> {
         .bind(&merged_json)
         .bind(now)
         .bind(&meta_hlc)
+        .bind(&canon_id)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    #[must_use]
+    pub(crate) fn is_usable_media_art_url(raw: &str) -> bool {
+        let Some(clean) = roche_core::url_guard::sanitize_public_http_href(raw) else {
+            return false;
+        };
+        if !clean.to_ascii_lowercase().starts_with("https://")
+            || roche_core::media_urls::is_non_thumbnail_url(clean)
+        {
+            return false;
+        }
+        let Ok(parsed) = url::Url::parse(clean) else {
+            return false;
+        };
+        let lower_host =
+            parsed.host_str().map_or_default(|h| h.trim_end_matches('.').to_ascii_lowercase());
+        let lower_path =
+            roche_core::url_guard::decode_percent_utf8(parsed.path()).to_ascii_lowercase();
+        let is_favicon_proxy = lower_host == "icons.duckduckgo.com"
+            || lower_host.ends_with(".icons.duckduckgo.com")
+            || ((lower_host == "google.com" || lower_host.ends_with(".google.com"))
+                && lower_path.starts_with("/s2/favicons"))
+            || ((lower_host == "gstatic.com" || lower_host.ends_with(".gstatic.com"))
+                && lower_path.contains("/faviconv2"));
+        !is_favicon_proxy
+            && !lower_path.contains("favicon")
+            && !lower_path.contains("apple-touch-icon")
+            && !lower_path.contains("safari-pinned-tab")
+            && !lower_path.contains("mstile-")
+    }
+
+    /// Atomically persists media art enrichment (`thumbnail_url`, `summary`, external identifiers
+    /// such as `wikipedia` / `openlibrary`, and optional `metadata.media_art_attempted_at`) inside
+    /// a single [`WriteTx`].
+    ///
+    /// When `force_refresh` is `false`, returns `Ok(false)` if the live row already has
+    /// `edited_hlc`; never stamps `edited_hlc` on unedited entries.
+    pub async fn apply_media_art_enrichment(
+        &self,
+        id: &str,
+        thumbnail_url: Option<&str>,
+        summary: Option<&str>,
+        identifiers: &[EntryIdentifier],
+        attempted_at: Option<&str>,
+        force_refresh: bool,
+    ) -> DbResult<bool> {
+        let policy = if force_refresh {
+            MediaArtWritePolicy::ForceRefresh
+        } else {
+            MediaArtWritePolicy::AutoSkipUserEdited
+        };
+        self.apply_media_art_enrichment_with_policy(
+            id,
+            thumbnail_url,
+            summary,
+            identifiers,
+            attempted_at,
+            policy,
+        )
+        .await
+    }
+
+    /// Atomically persists artwork cover backfill and discovered identifiers (e.g. `Album` cover
+    /// repair and `apple_music` IDs) inside a single [`WriteTx`].
+    ///
+    /// When `force_refresh` is `false`, fills missing/unusable `thumbnail_url` and missing
+    /// identifiers even on user-edited entries without overwriting a usable cover; never stamps
+    /// `edited_hlc` on unedited entries, and advances `edited_hlc` when filling fields on an
+    /// already-edited row so CRDT peers converge.
+    pub async fn apply_artwork_enrichment(
+        &self,
+        id: &str,
+        thumbnail_url: Option<&str>,
+        identifiers: &[EntryIdentifier],
+        force_refresh: bool,
+    ) -> DbResult<bool> {
+        let policy = if force_refresh {
+            MediaArtWritePolicy::ForceRefresh
+        } else {
+            MediaArtWritePolicy::FillMissingOnly
+        };
+        self.apply_media_art_enrichment_with_policy(
+            id,
+            thumbnail_url,
+            None,
+            identifiers,
+            None,
+            policy,
+        )
+        .await
+    }
+
+    async fn apply_media_art_enrichment_with_policy(
+        &self,
+        id: &str,
+        thumbnail_url: Option<&str>,
+        summary: Option<&str>,
+        identifiers: &[EntryIdentifier],
+        attempted_at: Option<&str>,
+        policy: MediaArtWritePolicy,
+    ) -> DbResult<bool> {
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let Some(canon_id) = Self::follow_merged_id_in_tx(tx.conn(), id).await? else {
+            return Ok(false);
+        };
+        if roche_core::identity::is_protected_system_collection_id(&canon_id) {
+            return Ok(false);
+        }
+        let Some((kind, existing_summary, existing_thumb, existing_meta_json)): Option<(
+            EntryKind,
+            Option<String>,
+            Option<String>,
+            String,
+        )> = sqlx::query_as(
+            "SELECT kind, summary, thumbnail_url, metadata_json
+             FROM entries
+             WHERE id = ? AND merged_into_id IS NULL",
+        )
+        .bind(&canon_id)
+        .fetch_optional(tx.conn())
+        .await?
+        else {
+            return Ok(false);
+        };
+        if kind == EntryKind::Collection {
+            return Ok(false);
+        }
+
+        let user_edited = roche_core::crdt::is_entry_user_edited(&existing_meta_json);
+        if policy == MediaArtWritePolicy::AutoSkipUserEdited && user_edited {
+            return Ok(false);
+        }
+
+        let existing_thumb_usable =
+            existing_thumb.as_deref().is_some_and(Self::is_usable_media_art_url);
+        let allow_thumb_write =
+            !existing_thumb_usable || (policy == MediaArtWritePolicy::ForceRefresh && !user_edited);
+        let clean_thumb = thumbnail_url.map(str::trim).filter(|s| Self::is_usable_media_art_url(s));
+        let next_thumb = if allow_thumb_write && clean_thumb.is_some() {
+            clean_thumb.map(str::to_owned)
+        } else {
+            existing_thumb.clone()
+        };
+
+        let existing_summary_blank =
+            existing_summary.as_deref().map(str::trim).is_none_or(str::is_empty);
+        let clean_summary = summary.map(str::trim).filter(|s| !s.is_empty());
+        let next_summary = if existing_summary_blank && clean_summary.is_some() {
+            clean_summary.map(str::to_owned)
+        } else {
+            existing_summary.clone()
+        };
+
+        let biblio_changed = next_thumb != existing_thumb || next_summary != existing_summary;
+        let ident_changed =
+            attach_missing_identifiers_in_tx(tx.conn(), &canon_id, kind, identifiers).await?;
+
+        let already_stamped = has_media_art_attempt_stamp_json(&existing_meta_json);
+        let inc_newer = biblio_changed || ident_changed || !already_stamped;
+        let merged_meta_json =
+            merge_media_art_attempt_stamp(&existing_meta_json, attempted_at, inc_newer);
+        let meta_changed = merged_meta_json != existing_meta_json;
+
+        if !biblio_changed && !ident_changed && !meta_changed {
+            return Ok(false);
+        }
+
+        let now = crate::util::clock::now_utc();
+        let entry_hlc = tx.next_hlc().await?;
+        let final_meta_json = if user_edited && biblio_changed {
+            roche_core::crdt::stamp_entry_edited_hlc(&merged_meta_json, &entry_hlc)
+        } else {
+            merged_meta_json
+        };
+
+        sqlx::query(
+            "UPDATE entries
+             SET summary = ?,
+                 thumbnail_url = ?,
+                 metadata_json = ?,
+                 updated_at = ?,
+                 hlc = ?
+             WHERE id = ?",
+        )
+        .bind(next_summary.as_deref())
+        .bind(next_thumb.as_deref())
+        .bind(&final_meta_json)
+        .bind(now)
+        .bind(&entry_hlc)
         .bind(&canon_id)
         .execute(tx.conn())
         .await?;
@@ -1823,4 +2036,73 @@ fn harmonize_updated_publication_dates(
             Patch::Unchanged => (existing_published_at, existing_release_year),
         },
     }
+}
+
+async fn attach_missing_identifiers_in_tx(
+    conn: &mut SqliteConnection,
+    entry_id: &str,
+    kind: EntryKind,
+    identifiers: &[EntryIdentifier],
+) -> DbResult<bool> {
+    let mut ident_changed = false;
+    for ident in identifiers {
+        let scheme = normalize_identifier_scheme(&ident.scheme);
+        if scheme.is_empty() || matches!(scheme.as_str(), "slug" | "tag" | "feed_url") {
+            continue;
+        }
+        let val = normalize_identifier_value(kind, &scheme, &ident.value);
+        if val.is_empty() {
+            continue;
+        }
+        let already_has_scheme: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM entry_identifiers WHERE entry_id = ? AND scheme = ? LIMIT 1",
+        )
+        .bind(entry_id)
+        .bind(&scheme)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if already_has_scheme.is_some() {
+            continue;
+        }
+        if entries_core::upsert_entry_identifier_changed_in_tx(&mut *conn, entry_id, &scheme, &val)
+            .await?
+        {
+            ident_changed = true;
+        }
+    }
+    Ok(ident_changed)
+}
+
+fn has_media_art_attempt_stamp_json(raw_meta_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw_meta_json)
+        .ok()
+        .and_then(|v| {
+            v.get("media_art_attempted_at")
+                .and_then(serde_json::Value::as_str)
+                .map(|s| !s.trim().is_empty())
+        })
+        .unwrap_or(false)
+}
+
+fn merge_media_art_attempt_stamp(
+    existing_meta_json: &str,
+    attempted_at: Option<&str>,
+    inc_newer: bool,
+) -> String {
+    attempted_at.map(str::trim).filter(|s| !s.is_empty()).map_or_else(
+        || existing_meta_json.to_owned(),
+        |stamp| {
+            let mut patch = serde_json::Map::new();
+            patch.insert(
+                "media_art_attempted_at".to_owned(),
+                serde_json::Value::String(stamp.to_owned()),
+            );
+            let patch_val = serde_json::Value::Object(patch);
+            roche_core::crdt::merge_entry_metadata_json(
+                existing_meta_json,
+                Some(&patch_val),
+                inc_newer,
+            )
+        },
+    )
 }

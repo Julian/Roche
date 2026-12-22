@@ -1,5 +1,6 @@
 mod document;
 mod itunes;
+mod media_art;
 pub mod musicbrainz;
 mod spotify;
 mod wikipedia;
@@ -44,7 +45,7 @@ pub use self::{
 use super::{AppError, RocheService};
 use crate::{
     content::{SafeHttpClient, TextFetcher},
-    db::{CatalogEntry, EntryDetailView, EntryIdentifier, UpdateEntryInput, UpsertEntryInput},
+    db::{CatalogEntry, EntryDetailView, EntryIdentifier, UpsertEntryInput},
     domain::EntryKind,
     util::url_guard::sanitize_public_http_href,
 };
@@ -182,31 +183,62 @@ pub struct EnrichService<'a> {
 
 impl EnrichService<'_> {
     /// Returns `true` when on-demand auto-enrichment should run on page open (`Artist`, `Album`,
-    /// or a `Paper` with a placeholder title / missing bibliographic metadata).
+    /// `Book`, `Movie`, `Tv`, `Game`, or a `Paper` with a placeholder title / missing bibliographic
+    /// metadata).
     #[must_use]
     pub fn needs_enrichment(&self, detail: &EntryDetailView) -> bool {
         let enricher = &self.service.artist_enricher;
-        let key = match detail.entry.kind {
+        let now = Instant::now();
+        match detail.entry.kind {
             EntryKind::Artist
                 if enricher.active_http_client().is_some() && should_attempt_enrichment(detail) =>
             {
-                format!("on-demand|artist|{}", detail.entry.id)
+                let key = format!("on-demand|artist|{}", detail.entry.id);
+                !enricher.has_recent_attempt(&key, now, ON_DEMAND_ENRICH_COOLDOWN)
             }
             EntryKind::Album
                 if enricher.active_http_client().is_some()
                     && should_attempt_album_enrichment(detail) =>
             {
-                format!("on-demand|album|{}", detail.entry.id)
+                let key = format!("on-demand|album|{}", detail.entry.id);
+                !enricher.has_recent_attempt(&key, now, ON_DEMAND_ENRICH_COOLDOWN)
+            }
+            EntryKind::Book => {
+                let needs_media_art = enricher.active_http_client().is_some()
+                    && should_attempt_media_art_enrichment(detail)
+                    && !enricher.has_recent_attempt(
+                        &format!("on-demand|media_art|{}", detail.entry.id),
+                        now,
+                        ON_DEMAND_ENRICH_COOLDOWN,
+                    );
+                let missing_summary =
+                    detail.entry.summary.as_deref().map(str::trim).is_none_or(str::is_empty);
+                let needs_doc = enricher.active_doc_http_client().is_some()
+                    && book_should_auto_run_document_enrichment(detail)
+                    && (missing_summary || detail.entry.creators.is_empty())
+                    && !enricher.has_recent_attempt(
+                        &format!("on-demand|document|{}", detail.entry.id),
+                        now,
+                        ON_DEMAND_ENRICH_COOLDOWN,
+                    );
+                needs_media_art || needs_doc
+            }
+            EntryKind::Movie | EntryKind::Tv | EntryKind::Game
+                if enricher.active_http_client().is_some()
+                    && should_attempt_media_art_enrichment(detail) =>
+            {
+                let key = format!("on-demand|media_art|{}", detail.entry.id);
+                !enricher.has_recent_attempt(&key, now, ON_DEMAND_ENRICH_COOLDOWN)
             }
             EntryKind::Paper
                 if enricher.active_doc_http_client().is_some()
                     && should_auto_enrich_document(detail) =>
             {
-                format!("on-demand|document|{}", detail.entry.id)
+                let key = format!("on-demand|document|{}", detail.entry.id);
+                !enricher.has_recent_attempt(&key, now, ON_DEMAND_ENRICH_COOLDOWN)
             }
-            _ => return false,
-        };
-        !enricher.has_recent_attempt(&key, Instant::now(), ON_DEMAND_ENRICH_COOLDOWN)
+            _ => false,
+        }
     }
 
     /// Returns `true` when the entry supports an explicit user-triggered "Refresh Metadata" action.
@@ -215,15 +247,19 @@ impl EnrichService<'_> {
         match detail.entry.kind {
             EntryKind::Artist => has_artist_enrichment_source(detail),
             EntryKind::Album => has_album_enrichment_source(detail),
-            EntryKind::Paper | EntryKind::Article | EntryKind::Book => {
-                can_refresh_document_metadata(detail)
+            EntryKind::Paper | EntryKind::Article => can_refresh_document_metadata(detail),
+            EntryKind::Book => {
+                can_refresh_document_metadata(detail) || has_media_art_enrichment_source(detail)
+            }
+            EntryKind::Movie | EntryKind::Tv | EntryKind::Game => {
+                has_media_art_enrichment_source(detail)
             }
             _ => false,
         }
     }
 
-    /// Triggers bounded on-demand metadata enrichment for an `Artist`, `Album`, `Paper`, `Article`,
-    /// or `Book` and returns the refreshed [`EntryDetailView`].
+    /// Triggers bounded on-demand metadata enrichment for an `Artist`, `Album`, `Book`, `Movie`,
+    /// `Tv`, `Game`, `Paper`, or `Article` and returns the refreshed [`EntryDetailView`].
     pub async fn enrich_entry_now(&self, id: &str) -> Result<EntryDetailView, AppError> {
         self.enrich_entry_with_options(id, false).await
     }
@@ -340,30 +376,94 @@ impl EnrichService<'_> {
                     }
                 }
             }
-            EntryKind::Paper | EntryKind::Article | EntryKind::Book => {
-                if force_refresh {
-                    enricher.clear_attempt_key(&format!("pdf-reflow|{}", detail.entry.id));
-                }
-                let doc_client_opt = enricher.active_doc_http_client();
-                let attempt_key = format!("on-demand|document|{}", detail.entry.id);
-                let ttl = if force_refresh { Duration::ZERO } else { ON_DEMAND_ENRICH_COOLDOWN };
-                if let Some(_permit) = enricher.try_reserve_slot(attempt_key, Instant::now(), ttl) {
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(20),
-                        enrich_document_detail_with_fetcher(
-                            self.service,
-                            &mut detail,
-                            doc_client_opt,
-                            force_refresh,
-                        ),
-                    )
-                    .await;
-                }
+            EntryKind::Paper | EntryKind::Article => {
+                self.run_document_enrichment(&mut detail, force_refresh).await;
+            }
+            EntryKind::Book => {
+                self.run_book_enrichment(&mut detail, force_refresh).await;
+            }
+            EntryKind::Movie | EntryKind::Tv | EntryKind::Game
+                if has_media_art_enrichment_source(&detail)
+                    && (force_refresh || should_attempt_media_art_enrichment(&detail)) =>
+            {
+                self.run_media_art_enrichment(&mut detail, force_refresh).await;
             }
             _ => {}
         }
 
         Ok(detail)
+    }
+
+    async fn run_book_enrichment(&self, detail: &mut EntryDetailView, force_refresh: bool) {
+        if force_refresh {
+            if has_media_art_enrichment_source(detail) {
+                self.run_media_art_enrichment(detail, true).await;
+            }
+            if can_refresh_document_metadata(detail) {
+                self.run_document_enrichment(detail, true).await;
+            }
+            return;
+        }
+
+        let ran_doc_enrich = if book_should_auto_run_document_enrichment(detail) {
+            self.run_document_enrichment(detail, false).await
+        } else {
+            false
+        };
+        let still_missing_summary =
+            detail.entry.summary.as_deref().map(str::trim).is_none_or(str::is_empty);
+        let should_run_media_art = has_media_art_enrichment_source(detail)
+            && (should_attempt_media_art_enrichment(detail)
+                || (ran_doc_enrich
+                    && still_missing_summary
+                    && is_auto_media_art_eligible(&detail.entry)));
+        if should_run_media_art {
+            self.run_media_art_enrichment(detail, false).await;
+        }
+    }
+
+    async fn run_document_enrichment(
+        &self,
+        detail: &mut EntryDetailView,
+        force_refresh: bool,
+    ) -> bool {
+        let enricher = &self.service.artist_enricher;
+        if force_refresh {
+            enricher.clear_attempt_key(&format!("pdf-reflow|{}", detail.entry.id));
+        }
+        let doc_client_opt = enricher.active_doc_http_client();
+        let attempt_key = format!("on-demand|document|{}", detail.entry.id);
+        let ttl = if force_refresh { Duration::ZERO } else { ON_DEMAND_ENRICH_COOLDOWN };
+        let Some(_permit) = enricher.try_reserve_slot(attempt_key, Instant::now(), ttl) else {
+            return false;
+        };
+        let _ = tokio::time::timeout(
+            Duration::from_secs(20),
+            enrich_document_detail_with_fetcher(
+                self.service,
+                detail,
+                doc_client_opt,
+                force_refresh,
+            ),
+        )
+        .await;
+        true
+    }
+
+    async fn run_media_art_enrichment(&self, detail: &mut EntryDetailView, force_refresh: bool) {
+        let enricher = &self.service.artist_enricher;
+        let Some(client) = enricher.active_http_client() else {
+            return;
+        };
+        let attempt_key = format!("on-demand|media_art|{}", detail.entry.id);
+        let ttl = if force_refresh { Duration::ZERO } else { ON_DEMAND_ENRICH_COOLDOWN };
+        if let Some(_permit) = enricher.try_reserve_slot(attempt_key, Instant::now(), ttl) {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(10),
+                enrich_media_art_detail_with_fetcher(self.service, detail, client, force_refresh),
+            )
+            .await;
+        }
     }
 }
 
@@ -387,8 +487,7 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
 
     let missing_wiki = detail.entry.identifier("wikipedia").is_none();
     let missing_spotify = detail.entry.identifier("spotify").is_none();
-    let missing_thumb =
-        detail.entry.thumbnail_url.as_deref().and_then(sanitize_public_http_href).is_none();
+    let missing_thumb = !has_usable_artwork_url(detail.entry.thumbnail_url.as_deref());
     let missing_summary = detail.entry.summary.as_deref().map(str::trim).is_none_or(str::is_empty);
     let missing_subtitle = detail
         .entry
@@ -611,30 +710,12 @@ async fn persist_album_artwork_backfill(
         .into_iter()
         .map(|value| EntryIdentifier { scheme: "apple_music".to_owned(), value })
         .collect();
-    let mut updated = false;
-    if album.thumbnail_url.is_none() || !new_identifiers.is_empty() {
-        let input = UpsertEntryInput {
-            id: Some(album.id.clone()),
-            kind: Some(EntryKind::Album),
-            title: album.title.clone(),
-            thumbnail_url: album.thumbnail_url.is_none().then(|| new_thumb.clone()),
-            identifiers: new_identifiers,
-            ..UpsertEntryInput::default()
-        };
-        if service.db().catalog().upsert_entry(&input).await.is_ok() {
-            updated = true;
-        }
-    }
-    if album.thumbnail_url.is_some() {
-        let patch = UpdateEntryInput {
-            thumbnail_url: crate::util::Patch::Set(new_thumb),
-            ..UpdateEntryInput::default()
-        };
-        if service.db().catalog().update_entry(&album.id, &patch).await.is_ok() {
-            updated = true;
-        }
-    }
-    updated
+    service
+        .db()
+        .catalog()
+        .apply_artwork_enrichment(&album.id, Some(&new_thumb), &new_identifiers, false)
+        .await
+        .unwrap_or(false)
 }
 
 struct AlbumEnrichmentOutcome {
@@ -736,8 +817,7 @@ pub async fn enrich_album_detail_with_fetcher<M>(
         return;
     }
 
-    let missing_thumb =
-        detail.entry.thumbnail_url.as_deref().and_then(sanitize_public_http_href).is_none();
+    let missing_thumb = !has_usable_artwork_url(detail.entry.thumbnail_url.as_deref());
     let missing_tracks = itunes::extract_album_tracks(detail).is_empty();
     let need_thumb = missing_thumb || force_refresh;
     let need_tracks = missing_tracks;
@@ -774,22 +854,12 @@ pub async fn enrich_album_detail_with_fetcher<M>(
 
     let entry_id = detail.entry.id.clone();
     let mut updated_any = false;
-    let needs_upsert = new_metadata.is_some()
-        || !new_identifiers.is_empty()
-        || (persist_thumb.is_some() && detail.entry.thumbnail_url.is_none());
-    if needs_upsert {
+    if let Some(metadata) = new_metadata {
         let input = UpsertEntryInput {
             id: Some(entry_id.clone()),
             kind: Some(EntryKind::Album),
             title: detail.entry.title.clone(),
-            thumbnail_url: detail
-                .entry
-                .thumbnail_url
-                .is_none()
-                .then(|| persist_thumb.clone())
-                .flatten(),
-            metadata: new_metadata,
-            identifiers: new_identifiers,
+            metadata: Some(metadata),
             ..UpsertEntryInput::default()
         };
         if service.db().catalog().upsert_entry(&input).await.is_ok() {
@@ -797,19 +867,92 @@ pub async fn enrich_album_detail_with_fetcher<M>(
         }
     }
 
-    if let Some(new_thumb) = persist_thumb
-        && detail.entry.thumbnail_url.is_some()
+    if (persist_thumb.is_some() || !new_identifiers.is_empty())
+        && service
+            .db()
+            .catalog()
+            .apply_artwork_enrichment(
+                &entry_id,
+                persist_thumb.as_deref(),
+                &new_identifiers,
+                force_refresh,
+            )
+            .await
+            .unwrap_or(false)
     {
-        let patch = UpdateEntryInput {
-            thumbnail_url: crate::util::Patch::Set(new_thumb),
-            ..UpdateEntryInput::default()
-        };
-        if service.db().catalog().update_entry(&entry_id, &patch).await.is_ok() {
-            updated_any = true;
-        }
+        updated_any = true;
     }
 
     if updated_any
+        && let Ok(Some(refreshed)) = service.db().catalog().get_entry_detail(&entry_id).await
+    {
+        *detail = refreshed;
+    }
+}
+
+pub async fn enrich_media_art_detail_with_fetcher<M>(
+    service: &RocheService,
+    detail: &mut EntryDetailView,
+    fetcher: &M,
+    force_refresh: bool,
+) where
+    M: TextFetcher,
+{
+    if !has_media_art_enrichment_source(detail) {
+        return;
+    }
+    let is_manually_edited =
+        roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata))
+            .is_some();
+    if !force_refresh && (is_manually_edited || has_media_art_attempt_stamp(&detail.entry)) {
+        return;
+    }
+
+    let missing_thumb = !has_usable_artwork_url(detail.entry.thumbnail_url.as_deref());
+    let missing_summary = detail.entry.summary.as_deref().map(str::trim).is_none_or(str::is_empty);
+    let allow_thumb_write = missing_thumb || (force_refresh && !is_manually_edited);
+    let need_thumb = allow_thumb_write;
+    let need_summary = missing_summary;
+    if !need_thumb && !need_summary {
+        return;
+    }
+
+    let outcome =
+        media_art::resolve_media_art_bundle(detail, fetcher, need_thumb, need_summary).await;
+
+    let persist_thumb = outcome
+        .thumbnail_url
+        .filter(|u| allow_thumb_write && detail.entry.thumbnail_url.as_deref() != Some(u.as_str()));
+    let persist_summary = outcome.summary.filter(|s| missing_summary && !s.trim().is_empty());
+
+    let mut new_identifiers = Vec::new();
+    if let Some(slug) = outcome.wikipedia_slug
+        && detail.entry.identifier("wikipedia").is_none()
+    {
+        new_identifiers.push(EntryIdentifier { scheme: "wikipedia".to_owned(), value: slug });
+    }
+    if let Some(ol_key) = outcome.openlibrary_key
+        && detail.entry.identifier("openlibrary").is_none()
+    {
+        new_identifiers.push(EntryIdentifier { scheme: "openlibrary".to_owned(), value: ol_key });
+    }
+
+    let attempted_at =
+        outcome.completed_attempt.then(|| crate::util::clock::now_utc().to_rfc3339_secs());
+    let entry_id = detail.entry.id.clone();
+    if service
+        .db()
+        .catalog()
+        .apply_media_art_enrichment(
+            &entry_id,
+            persist_thumb.as_deref(),
+            persist_summary.as_deref(),
+            &new_identifiers,
+            attempted_at.as_deref(),
+            force_refresh,
+        )
+        .await
+        .unwrap_or(false)
         && let Ok(Some(refreshed)) = service.db().catalog().get_entry_detail(&entry_id).await
     {
         *detail = refreshed;
@@ -845,10 +988,14 @@ fn album_entry_has_enrichment_source(entry: &CatalogEntry) -> bool {
             || itunes::has_searchable_album_identity(entry))
 }
 
+fn has_usable_artwork_url(url: Option<&str>) -> bool {
+    url.is_some_and(crate::db::CatalogRepo::is_usable_media_art_url)
+}
+
 fn album_entry_needs_artwork_backfill(entry: &CatalogEntry) -> bool {
     entry.kind == EntryKind::Album
         && !entry.title.trim().is_empty()
-        && entry.thumbnail_url.as_deref().and_then(sanitize_public_http_href).is_none()
+        && !has_usable_artwork_url(entry.thumbnail_url.as_deref())
 }
 
 fn has_artist_enrichment_source(detail: &EntryDetailView) -> bool {
@@ -874,8 +1021,7 @@ fn should_attempt_enrichment(detail: &EntryDetailView) -> bool {
     let missing_wiki = entry.identifier("wikipedia").is_none();
     let missing_spotify = entry.identifier("spotify").is_none()
         && detail.children.iter().any(|c| spotify::child_spotify_web_url(c).is_some());
-    let missing_thumb =
-        entry.thumbnail_url.as_deref().and_then(sanitize_public_http_href).is_none();
+    let missing_thumb = !has_usable_artwork_url(entry.thumbnail_url.as_deref());
     let missing_summary = entry.summary.as_deref().map(str::trim).is_none_or(str::is_empty);
     let missing_discog = artist_needs_discography_refresh(entry);
     let missing_child_album_thumbs = detail.children.iter().any(album_entry_needs_artwork_backfill);
@@ -895,10 +1041,47 @@ fn should_attempt_album_enrichment(detail: &EntryDetailView) -> bool {
     if !has_album_enrichment_source(detail) {
         return false;
     }
-    let missing_thumb =
-        detail.entry.thumbnail_url.as_deref().and_then(sanitize_public_http_href).is_none();
+    let missing_thumb = !has_usable_artwork_url(detail.entry.thumbnail_url.as_deref());
     let missing_tracks = itunes::extract_album_tracks(detail).is_empty();
     missing_thumb || missing_tracks
+}
+
+fn has_media_art_attempt_stamp(entry: &CatalogEntry) -> bool {
+    entry
+        .metadata
+        .get("media_art_attempted_at")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn is_auto_media_art_eligible(entry: &CatalogEntry) -> bool {
+    roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&entry.metadata)).is_none()
+        && !has_media_art_attempt_stamp(entry)
+}
+
+fn book_should_auto_run_document_enrichment(detail: &EntryDetailView) -> bool {
+    detail.entry.kind == EntryKind::Book
+        && is_auto_media_art_eligible(&detail.entry)
+        && (detail.entry.identifier("doi").is_some() || detail.entry.identifier("arxiv").is_some())
+}
+
+fn has_media_art_enrichment_source(detail: &EntryDetailView) -> bool {
+    let entry = &detail.entry;
+    if !matches!(entry.kind, EntryKind::Book | EntryKind::Movie | EntryKind::Tv | EntryKind::Game) {
+        return false;
+    }
+    !entry.title.trim().is_empty()
+        || entry
+            .identifier("isbn")
+            .is_some_and(|s| roche_core::document_meta::normalize_isbn(s).is_some())
+        || wikipedia::existing_wikipedia_slug(entry).is_some()
+}
+
+fn should_attempt_media_art_enrichment(detail: &EntryDetailView) -> bool {
+    if !has_media_art_enrichment_source(detail) || !is_auto_media_art_eligible(&detail.entry) {
+        return false;
+    }
+    !has_usable_artwork_url(detail.entry.thumbnail_url.as_deref())
 }
 
 pub(super) fn normalize_artist_tokens(raw: &str) -> String {
@@ -938,7 +1121,10 @@ mod tests {
     use std::{collections::HashMap, future::Future, pin::Pin};
 
     use super::*;
-    use crate::{config::Config, db::Db};
+    use crate::{
+        config::Config,
+        db::{Db, UpdateEntryInput},
+    };
 
     struct NoopFetcher;
 
@@ -1717,5 +1903,1107 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(seq_final, seq_after);
+    }
+
+    struct RetryableErrorFetcher;
+
+    impl TextFetcher for RetryableErrorFetcher {
+        fn fetch_text_classified<'a>(
+            &'a self,
+            _url: &'a Url,
+            _max_bytes: usize,
+        ) -> Pin<Box<dyn Future<Output = Result<String, crate::content::TextFetchError>> + Send + 'a>>
+        {
+            Box::pin(async { Err(crate::content::TextFetchError::Retryable) })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_enrich_media_art_book_persists_cover_summary_identifiers_and_attempt_stamp() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db, NoopFetcher, Config::default());
+
+        let book = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "Dune".to_owned(),
+                creators: vec!["Frank Herbert".to_owned()],
+                release_year: Some(1965),
+                identifiers: vec![EntryIdentifier {
+                    scheme: "isbn".to_owned(),
+                    value: "978-0-441-17271-9".to_owned(),
+                }],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let mut detail = service.db().catalog().get_entry_detail(&book.id).await.unwrap().unwrap();
+        assert!(should_attempt_media_art_enrichment(&detail));
+        assert!(EnrichService::can_manual_refresh(&detail));
+
+        let (_, ol_isbn_url) =
+            media_art::build_openlibrary_isbn_search_url("978-0-441-17271-9").unwrap();
+        let wiki_search_url = media_art::build_wikipedia_media_search_url(
+            EntryKind::Book,
+            "Dune",
+            &["Frank Herbert".to_owned()],
+            Some(1965),
+        )
+        .unwrap();
+        let ol_json = r#"{"docs":[
+            {"title":"Dune","author_name":["Frank Herbert"],"first_publish_year":1965,"cover_i":8231990,"key":"/works/OL893415W","isbn":["9780441172719"]}
+        ]}"#;
+        let wiki_search_json = r#"{"query":{"search":[
+            {"title":"Dune (2021 film)","snippet":"Dune is a 2021 science fiction film directed by Denis Villeneuve."},
+            {"title":"Dune (novel)","snippet":"Dune is a 1965 epic science fiction novel by American author Frank Herbert."}
+        ]}}"#;
+        let wiki_summary_json = r#"{
+            "type":"standard",
+            "description":"1965 science fiction novel by Frank Herbert",
+            "extract":"Dune is a 1965 epic science fiction novel by American author Frank Herbert.",
+            "thumbnail":{"source":"https://upload.wikimedia.org/thumb/220px-DuneBook.jpg","width":220}
+        }"#;
+
+        let fetcher = MapTextFetcher::new([
+            (ol_isbn_url.as_str(), ol_json),
+            (wiki_search_url.as_str(), wiki_search_json),
+            ("https://en.wikipedia.org/api/rest_v1/page/summary/Dune_(novel)", wiki_summary_json),
+        ]);
+
+        enrich_media_art_detail_with_fetcher(&service, &mut detail, &fetcher, false).await;
+
+        assert_eq!(
+            detail.entry.thumbnail_url.as_deref(),
+            Some("https://covers.openlibrary.org/b/id/8231990-L.jpg?default=false")
+        );
+        assert_eq!(
+            detail.entry.summary.as_deref(),
+            Some("Dune is a 1965 epic science fiction novel by American author Frank Herbert.")
+        );
+        assert_eq!(detail.entry.identifier("openlibrary"), Some("OL893415W"));
+        assert_eq!(detail.entry.identifier("wikipedia"), Some("Dune_(novel)"));
+        assert!(has_media_art_attempt_stamp(&detail.entry));
+        assert!(
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata))
+                .is_none(),
+            "auto-enrichment must not stamp edited_hlc"
+        );
+        assert!(!should_attempt_media_art_enrichment(&detail));
+    }
+
+    #[tokio::test]
+    async fn test_enrich_media_art_movie_itunes_fallback_attempt_stamp_and_force_refresh() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db, NoopFetcher, Config::default());
+
+        let movie = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Movie),
+                title: "Inception".to_owned(),
+                creators: vec!["Christopher Nolan".to_owned()],
+                release_year: Some(2010),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let mut detail = service.db().catalog().get_entry_detail(&movie.id).await.unwrap().unwrap();
+        assert!(should_attempt_media_art_enrichment(&detail));
+        assert!(EnrichService::can_manual_refresh(&detail));
+
+        // 1. Transient Retryable error must NOT stamp media_art_attempted_at.
+        enrich_media_art_detail_with_fetcher(&service, &mut detail, &RetryableErrorFetcher, false)
+            .await;
+        assert!(!has_media_art_attempt_stamp(&detail.entry));
+        assert!(should_attempt_media_art_enrichment(&detail));
+
+        // 2. Genuine no-match stamps media_art_attempted_at and prevents repeated auto-enrichment.
+        let empty_fetcher = MapTextFetcher::new([]);
+        enrich_media_art_detail_with_fetcher(&service, &mut detail, &empty_fetcher, false).await;
+        assert!(detail.entry.thumbnail_url.is_none());
+        assert!(has_media_art_attempt_stamp(&detail.entry));
+        assert!(!should_attempt_media_art_enrichment(&detail));
+
+        let wiki_search_url = media_art::build_wikipedia_media_search_url(
+            EntryKind::Movie,
+            "Inception",
+            &["Christopher Nolan".to_owned()],
+            Some(2010),
+        )
+        .unwrap();
+        let itunes_url =
+            media_art::build_itunes_media_search_url(EntryKind::Movie, "Inception").unwrap();
+        let wiki_search_json = r#"{"query":{"search":[
+            {"title":"Inception","snippet":"Inception is a 2010 science fiction action film written and directed by Christopher Nolan."}
+        ]}}"#;
+        // Wikipedia summary has no usable poster (placeholder SVG), so iTunes supplies the cover
+        // while Wikipedia still supplies the summary and slug!
+        let wiki_summary_no_art = r#"{
+            "type":"standard",
+            "description":"2010 science fiction action film by Christopher Nolan",
+            "extract":"Inception is a 2010 science fiction action film written and directed by Christopher Nolan.",
+            "thumbnail":{"source":"https://upload.wikimedia.org/wikipedia/commons/4/4a/Commons-logo.svg","width":220}
+        }"#;
+        let itunes_json = r#"{"resultCount":1,"results":[
+            {"wrapperType":"track","kind":"feature-movie","trackName":"Inception","artistName":"Christopher Nolan","releaseDate":"2010-07-16T07:00:00Z","artworkUrl100":"https://is1-ssl.mzstatic.com/inception/100x100bb.jpg"}
+        ]}"#;
+        let rich_fetcher = MapTextFetcher::new([
+            (wiki_search_url.as_str(), wiki_search_json),
+            ("https://en.wikipedia.org/api/rest_v1/page/summary/Inception", wiki_summary_no_art),
+            (itunes_url.as_str(), itunes_json),
+        ]);
+
+        // 3. Auto-enrichment stays suppressed because media_art_attempted_at is already stamped.
+        enrich_media_art_detail_with_fetcher(&service, &mut detail, &rich_fetcher, false).await;
+        assert!(detail.entry.thumbnail_url.is_none());
+
+        // 4. force_refresh = true bypasses attempt stamp and populates cover, summary, and wiki ID.
+        enrich_media_art_detail_with_fetcher(&service, &mut detail, &rich_fetcher, true).await;
+        assert_eq!(
+            detail.entry.thumbnail_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/inception/600x600bb.jpg")
+        );
+        assert_eq!(
+            detail.entry.summary.as_deref(),
+            Some(
+                "Inception is a 2010 science fiction action film written and directed by Christopher Nolan."
+            )
+        );
+        assert_eq!(detail.entry.identifier("wikipedia"), Some("Inception"));
+    }
+
+    fn test_online_enrich_service(db: Db) -> RocheService {
+        let online_client = SafeHttpClient::new(Duration::from_secs(2)).unwrap();
+        let config = Config::default();
+        let media_store = crate::media::MediaStore::new(&config.storage.media_dir);
+        let video_downloader =
+            crate::service::DynVideoDownloader::online(config.media.clone(), media_store.clone());
+        RocheService::with_parts(
+            db,
+            config,
+            crate::service::ServiceRuntimeParts {
+                media_store,
+                fetcher: crate::ingest::DynFeedFetcher::new(NoopFetcher),
+                video_downloader,
+                artist_enricher: ArtistEnricher::online_with_client(&online_client),
+                lounge_transport: crate::service::smarttube::DynLoungeTransport::offline(),
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn test_enrich_media_art_respects_edited_hlc_and_needs_enrichment_guards() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let disabled_service = RocheService::new(db.clone(), NoopFetcher, Config::default());
+
+        let game = disabled_service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Game),
+                title: "Hades".to_owned(),
+                creators: vec!["Supergiant Games".to_owned()],
+                release_year: Some(2020),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let online_service = test_online_enrich_service(db.clone());
+
+        let mut detail = db.catalog().get_entry_detail(&game.id).await.unwrap().unwrap();
+        assert!(!disabled_service.enrich().needs_enrichment(&detail));
+        assert!(online_service.enrich().needs_enrichment(&detail));
+        assert!(EnrichService::can_manual_refresh(&detail));
+
+        // Manually editing the entry stamps edited_hlc -> auto-enrichment must skip it!
+        detail = db
+            .catalog()
+            .update_entry(
+                &game.id,
+                &UpdateEntryInput {
+                    thumbnail_url: crate::util::Patch::Set(
+                        "https://custom.example/user-hades.jpg".to_owned(),
+                    ),
+                    ..UpdateEntryInput::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!should_attempt_media_art_enrichment(&detail));
+        assert!(!online_service.enrich().needs_enrichment(&detail));
+
+        let wiki_search_url = media_art::build_wikipedia_media_search_url(
+            EntryKind::Game,
+            "Hades",
+            &["Supergiant Games".to_owned()],
+            Some(2020),
+        )
+        .unwrap();
+        let wiki_search_json = r#"{"query":{"search":[
+            {"title":"Hades","snippet":"Hades is the ancient Greek god of the dead."},
+            {"title":"Hades (video game)","snippet":"Hades is a 2020 roguelike action role-playing video game developed by Supergiant Games."}
+        ]}}"#;
+        let wiki_summary_json = r#"{
+            "type":"standard",
+            "description":"2020 roguelike video game",
+            "extract":"Hades is a 2020 roguelike video game developed and published by Supergiant Games.",
+            "originalimage":{"source":"https://upload.wikimedia.org/orig/Hades_cover.jpg","width":300}
+        }"#;
+        let fetcher = MapTextFetcher::new([
+            (wiki_search_url.as_str(), wiki_search_json),
+            (
+                "https://en.wikipedia.org/api/rest_v1/page/summary/Hades_(video_game)",
+                wiki_summary_json,
+            ),
+        ]);
+
+        // Auto-enrichment must not touch the manually edited entry.
+        enrich_media_art_detail_with_fetcher(&disabled_service, &mut detail, &fetcher, false).await;
+        assert_eq!(
+            detail.entry.thumbnail_url.as_deref(),
+            Some("https://custom.example/user-hades.jpg")
+        );
+        assert!(detail.entry.summary.is_none());
+
+        // Manual force_refresh preserves the user's edited thumbnail while populating missing
+        // summary & wiki ID, AND advances `edited_hlc` to the new transaction HLC!
+        let prev_edited_hlc =
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata))
+                .unwrap()
+                .to_owned();
+        enrich_media_art_detail_with_fetcher(&disabled_service, &mut detail, &fetcher, true).await;
+        assert_eq!(
+            detail.entry.thumbnail_url.as_deref(),
+            Some("https://custom.example/user-hades.jpg")
+        );
+        assert_eq!(
+            detail.entry.summary.as_deref(),
+            Some(
+                "Hades is a 2020 roguelike video game developed and published by Supergiant Games."
+            )
+        );
+        assert_eq!(detail.entry.identifier("wikipedia"), Some("Hades_(video_game)"));
+        let next_edited_hlc =
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata))
+                .unwrap()
+                .to_owned();
+        assert!(
+            next_edited_hlc > prev_edited_hlc,
+            "filling summary on an already-edited entry must advance edited_hlc for peer sync"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_enrich_media_art_book_wiki_fallback_and_force_refresh_replace() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), NoopFetcher, Config::default());
+
+        // Book without ISBN: OpenLibrary title search returns no cover, Wikipedia fallback supplies cover + summary.
+        let book = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "The Left Hand of Darkness".to_owned(),
+                creators: vec!["Ursula K. Le Guin".to_owned()],
+                release_year: Some(1969),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let mut book_detail = db.catalog().get_entry_detail(&book.id).await.unwrap().unwrap();
+        let ol_title_url = media_art::build_openlibrary_title_search_url(
+            "The Left Hand of Darkness",
+            Some("Ursula K. Le Guin"),
+        )
+        .unwrap();
+        let wiki_book_search = media_art::build_wikipedia_media_search_url(
+            EntryKind::Book,
+            "The Left Hand of Darkness",
+            &["Ursula K. Le Guin".to_owned()],
+            Some(1969),
+        )
+        .unwrap();
+        let book_fetcher_v1 = MapTextFetcher::new([
+            (
+                ol_title_url.as_str(),
+                r#"{"docs":[{"title":"The Left Hand of Darkness","author_name":["Ursula K. Le Guin"],"first_publish_year":1969,"key":"/works/OL59863W"}]}"#,
+            ),
+            (
+                wiki_book_search.as_str(),
+                r#"{"query":{"search":[{"title":"The Left Hand of Darkness","snippet":"The Left Hand of Darkness is a science fiction novel by U.S. writer Ursula K. Le Guin, published in 1969."}]}}"#,
+            ),
+            (
+                "https://en.wikipedia.org/api/rest_v1/page/summary/The_Left_Hand_of_Darkness",
+                r#"{"type":"standard","description":"1969 novel by Ursula K. Le Guin","extract":"The Left Hand of Darkness is a science fiction novel by Ursula K. Le Guin.","originalimage":{"source":"https://upload.wikimedia.org/orig/LHoD_v1.jpg","width":310}}"#,
+            ),
+        ]);
+        enrich_media_art_detail_with_fetcher(&service, &mut book_detail, &book_fetcher_v1, false)
+            .await;
+        assert_eq!(
+            book_detail.entry.thumbnail_url.as_deref(),
+            Some("https://upload.wikimedia.org/orig/LHoD_v1.jpg")
+        );
+        assert_eq!(book_detail.entry.identifier("openlibrary"), Some("OL59863W"));
+        assert_eq!(book_detail.entry.identifier("wikipedia"), Some("The_Left_Hand_of_Darkness"));
+
+        // Non-edited Book with existing cover: double force_refresh replaces cover v1 -> v2 -> v3
+        // while keeping `edited_hlc` absent!
+        let book_fetcher_v2 = MapTextFetcher::new([(
+            ol_title_url.as_str(),
+            r#"{"docs":[{"title":"The Left Hand of Darkness","author_name":["Ursula K. Le Guin"],"first_publish_year":1969,"cover_i":987654,"key":"/works/OL59863W"}]}"#,
+        )]);
+        enrich_media_art_detail_with_fetcher(&service, &mut book_detail, &book_fetcher_v2, true)
+            .await;
+        assert_eq!(
+            book_detail.entry.thumbnail_url.as_deref(),
+            Some("https://covers.openlibrary.org/b/id/987654-L.jpg?default=false")
+        );
+        assert!(
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(
+                &book_detail.entry.metadata
+            ))
+            .is_none(),
+            "force_refresh on unedited entry must NEVER stamp edited_hlc"
+        );
+
+        let book_fetcher_v3 = MapTextFetcher::new([(
+            ol_title_url.as_str(),
+            r#"{"docs":[{"title":"The Left Hand of Darkness","author_name":["Ursula K. Le Guin"],"first_publish_year":1969,"cover_i":555111,"key":"/works/OL59863W"}]}"#,
+        )]);
+        enrich_media_art_detail_with_fetcher(&service, &mut book_detail, &book_fetcher_v3, true)
+            .await;
+        assert_eq!(
+            book_detail.entry.thumbnail_url.as_deref(),
+            Some("https://covers.openlibrary.org/b/id/555111-L.jpg?default=false")
+        );
+        assert!(
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(
+                &book_detail.entry.metadata
+            ))
+            .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_enrich_media_art_tv_edited_missing_thumb_refresh() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), NoopFetcher, Config::default());
+
+        // TV entry manually edited (edited_hlc set) with missing thumbnail:
+        // auto-enrichment skips, force_refresh populates missing cover + summary!
+        let tv = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Tv),
+                title: "The Last of Us".to_owned(),
+                release_year: Some(2023),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let mut tv_detail = db
+            .catalog()
+            .update_entry(
+                &tv.id,
+                &UpdateEntryInput {
+                    release_year: crate::util::Patch::Set(2023),
+                    ..UpdateEntryInput::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!should_attempt_media_art_enrichment(&tv_detail));
+
+        let tv_search_url = media_art::build_wikipedia_media_search_url(
+            EntryKind::Tv,
+            "The Last of Us",
+            &[],
+            Some(2023),
+        )
+        .unwrap();
+        let tv_fetcher = MapTextFetcher::new([
+            (
+                tv_search_url.as_str(),
+                r#"{"query":{"search":[
+                    {"title":"The Last of Us","snippet":"The Last of Us is a 2013 action-adventure video game developed by Naughty Dog."},
+                    {"title":"The Last of Us (TV series)","snippet":"The Last of Us is an American post-apocalyptic drama television series created by Craig Mazin."}
+                ]}}"#,
+            ),
+            (
+                "https://en.wikipedia.org/api/rest_v1/page/summary/The_Last_of_Us_(TV_series)",
+                r#"{"type":"standard","description":"American drama television series","extract":"The Last of Us is an American post-apocalyptic drama television series.","originalimage":{"source":"https://upload.wikimedia.org/orig/TLOU_TV.jpg","width":350}}"#,
+            ),
+        ]);
+
+        enrich_media_art_detail_with_fetcher(&service, &mut tv_detail, &tv_fetcher, false).await;
+        assert!(tv_detail.entry.thumbnail_url.is_none());
+
+        enrich_media_art_detail_with_fetcher(&service, &mut tv_detail, &tv_fetcher, true).await;
+        assert_eq!(
+            tv_detail.entry.thumbnail_url.as_deref(),
+            Some("https://upload.wikimedia.org/orig/TLOU_TV.jpg")
+        );
+        assert_eq!(tv_detail.entry.identifier("wikipedia"), Some("The_Last_of_Us_(TV_series)"));
+        assert!(tv_detail.entry.summary.as_deref().unwrap().contains("television series"));
+    }
+
+    struct PartialRetryableFetcher {
+        ok_responses: HashMap<String, String>,
+        retryable_urls: Vec<String>,
+    }
+
+    impl TextFetcher for PartialRetryableFetcher {
+        fn fetch_text_classified<'a>(
+            &'a self,
+            url: &'a Url,
+            _max_bytes: usize,
+        ) -> Pin<Box<dyn Future<Output = Result<String, crate::content::TextFetchError>> + Send + 'a>>
+        {
+            let key = url.as_str();
+            let res = if self.retryable_urls.iter().any(|u| u == key) {
+                Err(crate::content::TextFetchError::Retryable)
+            } else {
+                self.ok_responses.get(key).cloned().ok_or(crate::content::TextFetchError::NotFound)
+            };
+            Box::pin(async move { res })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_partial_retryable_outage_does_not_stamp_media_art_attempted_at() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), NoopFetcher, Config::default());
+
+        let movie = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Movie),
+                title: "Blade Runner".to_owned(),
+                release_year: Some(1982),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let mut detail = db.catalog().get_entry_detail(&movie.id).await.unwrap().unwrap();
+        let itunes_url =
+            media_art::build_itunes_media_search_url(EntryKind::Movie, "Blade Runner").unwrap();
+
+        // Wikipedia returns NotFound while iTunes fails with Retryable -> must NOT stamp attempt!
+        let fetcher = PartialRetryableFetcher {
+            ok_responses: HashMap::new(),
+            retryable_urls: vec![itunes_url.to_string()],
+        };
+        enrich_media_art_detail_with_fetcher(&service, &mut detail, &fetcher, false).await;
+        assert!(!has_media_art_attempt_stamp(&detail.entry));
+        assert!(should_attempt_media_art_enrichment(&detail));
+    }
+
+    #[tokio::test]
+    async fn test_unusable_artwork_repair_book_url_vs_doi_gating_and_wiki_slug_hygiene() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), NoopFetcher, Config::default());
+
+        // Favicon/SVG/HTTP artwork URLs are treated as unusable so auto-enrichment repairs them
+        // without stamping edited_hlc!
+        for bad_thumb in [
+            "https://example.com/favicon.ico",
+            "https://example.com/apple-touch-icon.png",
+            "https://example.com/logo.svg",
+            "http://example.com/cover.jpg",
+        ] {
+            assert!(!has_usable_artwork_url(Some(bad_thumb)));
+        }
+        assert!(has_usable_artwork_url(Some(
+            "https://covers.openlibrary.org/b/id/8231990-L.jpg?default=false"
+        )));
+
+        // Book with only a URL skips auto document scraping; Book with DOI enables it.
+        let url_book = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "Dune".to_owned(),
+                url: Some("https://bookstore.example/dune".to_owned()),
+                thumbnail_url: Some("https://bookstore.example/favicon.ico".to_owned()),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let mut url_detail = db.catalog().get_entry_detail(&url_book.id).await.unwrap().unwrap();
+        assert!(!book_should_auto_run_document_enrichment(&url_detail));
+        assert!(should_attempt_media_art_enrichment(&url_detail));
+        assert!(EnrichService::can_manual_refresh(&url_detail));
+
+        // Repairing the favicon thumbnail via auto-enrichment replaces it without stamping edited_hlc!
+        let ol_dune_url = media_art::build_openlibrary_title_search_url("Dune", None).unwrap();
+        let repair_fetcher = MapTextFetcher::new([(
+            ol_dune_url.as_str(),
+            r#"{"docs":[{"title":"Dune","author_name":["Frank Herbert"],"first_publish_year":1965,"cover_i":8231990,"key":"/works/OL893415W"}]}"#,
+        )]);
+        enrich_media_art_detail_with_fetcher(&service, &mut url_detail, &repair_fetcher, false)
+            .await;
+        assert_eq!(
+            url_detail.entry.thumbnail_url.as_deref(),
+            Some("https://covers.openlibrary.org/b/id/8231990-L.jpg?default=false")
+        );
+        assert!(
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&url_detail.entry.metadata))
+                .is_none(),
+            "repairing unusable favicon must not stamp edited_hlc"
+        );
+
+        let doi_book = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "Deep Learning".to_owned(),
+                identifiers: vec![EntryIdentifier {
+                    scheme: "doi".to_owned(),
+                    value: "10.1000/test-book".to_owned(),
+                }],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let doi_detail = db.catalog().get_entry_detail(&doi_book.id).await.unwrap().unwrap();
+        assert!(book_should_auto_run_document_enrichment(&doi_detail));
+
+        // existing_wikipedia_slug preserves `#Alive` & `Who_Framed_Roger_Rabbit?`, strips fragment
+        // on real Wikipedia URLs, and rejects non-Wikipedia URLs!
+        let mut entry = doi_detail.entry;
+        entry.identifiers =
+            vec![EntryIdentifier { scheme: "wikipedia".to_owned(), value: "#Alive".to_owned() }];
+        assert_eq!(wikipedia::existing_wikipedia_slug(&entry).as_deref(), Some("#Alive"));
+        entry.identifiers = vec![EntryIdentifier {
+            scheme: "wikipedia".to_owned(),
+            value: "Who_Framed_Roger_Rabbit?".to_owned(),
+        }];
+        assert_eq!(
+            wikipedia::existing_wikipedia_slug(&entry).as_deref(),
+            Some("Who_Framed_Roger_Rabbit?")
+        );
+        entry.identifiers = vec![EntryIdentifier {
+            scheme: "wikipedia".to_owned(),
+            value: "https://en.wikipedia.org/wiki/Who_Framed_Roger_Rabbit%3F?oldid=1#Plot"
+                .to_owned(),
+        }];
+        assert_eq!(
+            wikipedia::existing_wikipedia_slug(&entry).as_deref(),
+            Some("Who_Framed_Roger_Rabbit?")
+        );
+        entry.identifiers = vec![EntryIdentifier {
+            scheme: "wikipedia".to_owned(),
+            value: "https://evil.example/wiki/Dune".to_owned(),
+        }];
+        assert_eq!(wikipedia::existing_wikipedia_slug(&entry), None);
+        drop(service);
+    }
+
+    #[tokio::test]
+    async fn test_book_skips_wikipedia_when_summary_present_and_openlibrary_returns_cover() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingFetcher {
+            responses: HashMap<String, String>,
+            wiki_calls: AtomicUsize,
+        }
+
+        impl TextFetcher for CountingFetcher {
+            fn fetch_text_classified<'a>(
+                &'a self,
+                url: &'a Url,
+                _max_bytes: usize,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = Result<String, crate::content::TextFetchError>> + Send + 'a,
+                >,
+            > {
+                if url.host_str().is_some_and(|h| h.ends_with("wikipedia.org")) {
+                    self.wiki_calls.fetch_add(1, Ordering::SeqCst);
+                }
+                let res = self
+                    .responses
+                    .get(url.as_str())
+                    .cloned()
+                    .ok_or(crate::content::TextFetchError::NotFound);
+                Box::pin(async move { res })
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), NoopFetcher, Config::default());
+        let book = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "Dune".to_owned(),
+                creators: vec!["Frank Herbert".to_owned()],
+                summary: Some("Already has a summary.".to_owned()),
+                identifiers: vec![
+                    EntryIdentifier {
+                        scheme: "isbn".to_owned(),
+                        value: "9780441172719".to_owned(),
+                    },
+                    EntryIdentifier {
+                        scheme: "wikipedia".to_owned(),
+                        value: "Dune_(novel)".to_owned(),
+                    },
+                ],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let mut detail = db.catalog().get_entry_detail(&book.id).await.unwrap().unwrap();
+        let (_, ol_url) = media_art::build_openlibrary_isbn_search_url("9780441172719").unwrap();
+        let fetcher = CountingFetcher {
+            responses: HashMap::from([(
+                ol_url.to_string(),
+                r#"{"docs":[{"title":"Dune","cover_i":8231990,"key":"/works/OL893415W","isbn":["9780441172719"]}]}"#
+                    .to_owned(),
+            )]),
+            wiki_calls: AtomicUsize::new(0),
+        };
+
+        enrich_media_art_detail_with_fetcher(&service, &mut detail, &fetcher, false).await;
+        assert_eq!(
+            detail.entry.thumbnail_url.as_deref(),
+            Some("https://covers.openlibrary.org/b/id/8231990-L.jpg?default=false")
+        );
+        assert_eq!(
+            fetcher.wiki_calls.load(Ordering::SeqCst),
+            0,
+            "must not waste a Wikipedia fetch when summary is present and OpenLibrary found a cover"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_apply_media_art_enrichment_merges_rejects_unusable_preserves_meta_and_skips_noop()
+    {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+
+        let canonical = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "Deep Learning".to_owned(),
+                metadata: Some(serde_json::json!({"custom_note": "keep"})),
+                identifiers: vec![EntryIdentifier {
+                    scheme: "doi".to_owned(),
+                    value: "10.1000/dl-book".to_owned(),
+                }],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let dup = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "Deep Learning Duplicate".to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        db.catalog().merge_entries(&dup.id, &canonical.id).await.unwrap();
+
+        // Protected system collection ID is rejected safely.
+        assert!(
+            !db.catalog()
+                .apply_media_art_enrichment(
+                    roche_core::identity::WANT_TO_READ_COLLECTION_ID,
+                    Some("https://covers.openlibrary.org/b/id/1-L.jpg?default=false"),
+                    Some("Ignored"),
+                    &[],
+                    Some("2026-12-22T00:00:00Z"),
+                    true,
+                )
+                .await
+                .unwrap()
+        );
+
+        // Unusable thumbnail URLs are rejected while valid summary, identifiers, and stamp apply
+        // via merged duplicate ID and preserve unrelated metadata.
+        let mutated = db
+            .catalog()
+            .apply_media_art_enrichment(
+                &dup.id,
+                Some("http://insecure.example/favicon.ico"),
+                Some("A foundational deep learning textbook."),
+                &[EntryIdentifier { scheme: "openlibrary".to_owned(), value: "OL123W".to_owned() }],
+                Some("2026-12-22T00:00:00Z"),
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(mutated);
+
+        let updated = db.catalog().get_entry_detail(&canonical.id).await.unwrap().unwrap();
+        assert!(updated.entry.thumbnail_url.is_none(), "unusable URL must be ignored");
+        assert_eq!(
+            updated.entry.summary.as_deref(),
+            Some("A foundational deep learning textbook.")
+        );
+        assert_eq!(updated.entry.identifier("openlibrary"), Some("OL123W"));
+        assert_eq!(updated.entry.metadata.get("custom_note"), Some(&Value::from("keep")));
+        assert!(has_media_art_attempt_stamp(&updated.entry));
+        // Already-attempted DOI book must not auto-run document enrichment.
+        assert!(!book_should_auto_run_document_enrichment(&updated));
+
+        // Now attach a usable cover and record sync_seq; repeated no-op force_refresh must NOT
+        // bump sync_seq or overwrite the existing attempt stamp!
+        assert!(
+            db.catalog()
+                .apply_media_art_enrichment(
+                    &canonical.id,
+                    Some("https://covers.openlibrary.org/b/id/999-L.jpg?default=false"),
+                    None,
+                    &[],
+                    Some("2026-12-22T00:01:00Z"),
+                    true,
+                )
+                .await
+                .unwrap()
+        );
+        let seq_before: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+            .bind(&canonical.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+
+        let noop_changed = db
+            .catalog()
+            .apply_media_art_enrichment(
+                &canonical.id,
+                Some("https://covers.openlibrary.org/b/id/999-L.jpg?default=false"),
+                Some("Ignored because summary already exists"),
+                &[EntryIdentifier { scheme: "openlibrary".to_owned(), value: "OL123W".to_owned() }],
+                Some("2026-12-22T00:02:00Z"),
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(!noop_changed, "identical force_refresh must be a no-op");
+        let seq_after: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+            .bind(&canonical.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(seq_after, seq_before, "no-op force_refresh must not bump sync_seq");
+    }
+
+    #[tokio::test]
+    async fn test_needs_enrichment_for_doi_book_with_cover_and_missing_summary_or_creators() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let online_service = test_online_enrich_service(db.clone());
+
+        let doi_book = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "Deep Learning".to_owned(),
+                thumbnail_url: Some(
+                    "https://covers.openlibrary.org/b/id/8231990-L.jpg?default=false".to_owned(),
+                ),
+                identifiers: vec![EntryIdentifier {
+                    scheme: "doi".to_owned(),
+                    value: "10.1000/dl-book".to_owned(),
+                }],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let detail = db.catalog().get_entry_detail(&doi_book.id).await.unwrap().unwrap();
+        assert!(!should_attempt_media_art_enrichment(&detail));
+        assert!(
+            online_service.enrich().needs_enrichment(&detail),
+            "DOI book with existing cover but missing summary/creators must trigger auto-enrichment"
+        );
+
+        // Once media_art_attempted_at is stamped, needs_enrichment becomes false.
+        db.catalog()
+            .apply_media_art_enrichment(
+                &doi_book.id,
+                None,
+                None,
+                &[],
+                Some("2026-12-22T00:00:00Z"),
+                false,
+            )
+            .await
+            .unwrap();
+        let attempted = db.catalog().get_entry_detail(&doi_book.id).await.unwrap().unwrap();
+        assert!(!online_service.enrich().needs_enrichment(&attempted));
+
+        // Manually edited (edited_hlc set) arXiv book also skips auto-enrichment.
+        let arxiv_book = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "Attention Book".to_owned(),
+                thumbnail_url: Some("https://covers.openlibrary.org/b/id/42-L.jpg".to_owned()),
+                identifiers: vec![EntryIdentifier {
+                    scheme: "arxiv".to_owned(),
+                    value: "1706.03762".to_owned(),
+                }],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let edited = db
+            .catalog()
+            .update_entry(
+                &arxiv_book.id,
+                &UpdateEntryInput {
+                    title: Some("Attention Book (Edited)".to_owned()),
+                    ..UpdateEntryInput::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!online_service.enrich().needs_enrichment(&edited));
+    }
+
+    #[tokio::test]
+    async fn test_automatic_album_cover_repair_never_stamps_edited_hlc() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), NoopFetcher, Config::default());
+
+        let album = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "Kind of Blue".to_owned(),
+                creators: vec!["Miles Davis".to_owned()],
+                thumbnail_url: Some("https://example.com/favicon.ico".to_owned()),
+                identifiers: vec![EntryIdentifier {
+                    scheme: "spotify".to_owned(),
+                    value: "spotify:album:1weenld61qoidwYuZ1GESA".to_owned(),
+                }],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let mut detail = db.catalog().get_entry_detail(&album.id).await.unwrap().unwrap();
+        let embed_html = r#"<script id="__NEXT_DATA__">{
+            "props":{"pageProps":{"state":{"data":{"entity":{
+                "visualIdentity":{"image":[
+                    {"url":"https://image-cdn-fa.spotifycdn.com/image/kob-640","maxWidth":640,"maxHeight":640}
+                ]}
+            }}}}}
+        }</script>"#;
+        let fetcher = MapTextFetcher::new([(
+            "https://open.spotify.com/embed/album/1weenld61qoidwYuZ1GESA",
+            embed_html,
+        )]);
+
+        enrich_album_detail_with_fetcher(&service, &mut detail, &fetcher, false).await;
+        assert_eq!(
+            detail.entry.thumbnail_url.as_deref(),
+            Some("https://image-cdn-fa.spotifycdn.com/image/kob-640")
+        );
+        assert!(
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata))
+                .is_none(),
+            "automatic album cover repair must NOT stamp edited_hlc"
+        );
+
+        // Artist-child backfill path also replaces an unusable HTTP thumbnail without stamping edited_hlc.
+        let child_album = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "Bitches Brew".to_owned(),
+                creators: vec!["Miles Davis".to_owned()],
+                thumbnail_url: Some("http://insecure.example/old.jpg".to_owned()),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            persist_album_artwork_backfill(
+                &service,
+                &child_album,
+                "https://is1-ssl.mzstatic.com/bb/600x600bb.jpg".to_owned(),
+                Some("123456".to_owned()),
+            )
+            .await
+        );
+        let repaired = db.catalog().get_entry_detail(&child_album.id).await.unwrap().unwrap();
+        assert_eq!(
+            repaired.entry.thumbnail_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/bb/600x600bb.jpg")
+        );
+        assert_eq!(repaired.entry.identifier("apple_music"), Some("123456"));
+        assert!(
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&repaired.entry.metadata))
+                .is_none(),
+            "persist_album_artwork_backfill must NOT stamp edited_hlc"
+        );
+    }
+
+    #[test]
+    fn test_is_usable_media_art_url_rejects_favicon_proxies_touch_icons_and_unsafe_hosts() {
+        for bad in [
+            "http://covers.openlibrary.org/b/id/1-L.jpg",
+            "https://user:pass@covers.openlibrary.org/b/id/1-L.jpg",
+            "https://127.0.0.1/cover.jpg",
+            "https://roche.local/cover.jpg",
+            "https://example.com/favicon.ico",
+            "https://example.com/favicon-32x32.png",
+            "https://example.com/apple-touch-icon-180x180.png",
+            "https://example.com/safari-pinned-tab.png",
+            "https://example.com/mstile-150x150.png",
+            "https://example.com/logo.svg",
+            "https://icons.duckduckgo.com/ip3/example.com.ico",
+            "https://icons.duckduckgo.com/ip3/example.com",
+            "https://www.google.com/s2/favicons?domain=example.com&sz=128",
+            "https://t2.gstatic.com/faviconV2?client=SOCIAL&url=https://example.com",
+        ] {
+            assert!(
+                !crate::db::CatalogRepo::is_usable_media_art_url(bad),
+                "expected URL to be rejected as unusable artwork: {bad}"
+            );
+        }
+        for good in [
+            "https://covers.openlibrary.org/b/id/8231990-L.jpg?default=false",
+            "https://upload.wikimedia.org/wikipedia/en/d/de/Dune-Frank_Herbert.jpg",
+            "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg",
+            "https://image-cdn-fa.spotifycdn.com/image/ab67616d0000b2731234",
+        ] {
+            assert!(
+                crate::db::CatalogRepo::is_usable_media_art_url(good),
+                "expected URL to be accepted as usable artwork: {good}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_media_art_write_policy_fill_missing_only_on_user_edited_album_and_skip_on_book() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), NoopFetcher, Config::default());
+
+        // 1. User-edited coverless album: FillMissingOnly fills cover + apple_music ID and advances
+        //    edited_hlc, while refusing to overwrite an existing usable cover.
+        let album = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "In Rainbows".to_owned(),
+                creators: vec!["Radiohead".to_owned()],
+                release_year: Some(2007),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let mut detail = db
+            .catalog()
+            .update_entry(
+                &album.id,
+                &UpdateEntryInput {
+                    release_year: crate::util::Patch::Set(2007),
+                    ..UpdateEntryInput::default()
+                },
+            )
+            .await
+            .unwrap();
+        let prev_hlc =
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata))
+                .unwrap()
+                .to_owned();
+
+        let fetcher = MapTextFetcher::new([
+            (
+                "https://itunes.apple.com/search?term=Radiohead+In+Rainbows&entity=album&limit=15",
+                r#"{"resultCount":1,"results":[{"wrapperType":"collection","collectionType":"Album","collectionId":1109714933,"collectionName":"In Rainbows","artistName":"Radiohead","releaseDate":"2007-10-10T07:00:00Z","artworkUrl100":"https://is1-ssl.mzstatic.com/inrainbows/100x100bb.jpg"}]}"#,
+            ),
+            (
+                "https://itunes.apple.com/lookup?id=1109714933&entity=song",
+                r#"{"resultCount":1,"results":[{"wrapperType":"collection","collectionId":1109714933,"collectionName":"In Rainbows","artworkUrl100":"https://is1-ssl.mzstatic.com/inrainbows/100x100bb.jpg"}]}"#,
+            ),
+        ]);
+        enrich_album_detail_with_fetcher(&service, &mut detail, &fetcher, false).await;
+        assert_eq!(
+            detail.entry.thumbnail_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/inrainbows/600x600bb.jpg")
+        );
+        assert_eq!(detail.entry.identifier("apple_music"), Some("1109714933"));
+        let next_hlc =
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata))
+                .unwrap()
+                .to_owned();
+        assert!(next_hlc > prev_hlc, "edited_hlc must advance on edited album cover fill");
+
+        assert!(
+            !db.catalog()
+                .apply_artwork_enrichment(
+                    &album.id,
+                    Some("https://other.example/overwrite.jpg"),
+                    &[],
+                    false,
+                )
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            db.catalog()
+                .get_entry_detail(&album.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .entry
+                .thumbnail_url
+                .as_deref(),
+            Some("https://is1-ssl.mzstatic.com/inrainbows/600x600bb.jpg")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_auto_skip_user_edited_policy_skips_edited_book() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let book = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "Dune".to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        db.catalog()
+            .update_entry(
+                &book.id,
+                &UpdateEntryInput {
+                    release_year: crate::util::Patch::Set(1965),
+                    ..UpdateEntryInput::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !db.catalog()
+                .apply_media_art_enrichment(
+                    &book.id,
+                    Some("https://covers.openlibrary.org/b/id/8231990-L.jpg?default=false"),
+                    Some("Summary"),
+                    &[EntryIdentifier {
+                        scheme: "openlibrary".to_owned(),
+                        value: "OL893415W".to_owned()
+                    }],
+                    Some("2026-12-22T00:00:00Z"),
+                    false,
+                )
+                .await
+                .unwrap()
+        );
+        let skipped = db.catalog().get_entry_detail(&book.id).await.unwrap().unwrap();
+        assert!(skipped.entry.thumbnail_url.is_none());
+        assert!(skipped.entry.identifier("openlibrary").is_none());
     }
 }

@@ -95,7 +95,7 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
             },
             state: {
               inbox_state: 'unread',
-              progress: 0.25,
+              progress: 0.0,
               interaction_updated_at: nowIso,
               hlc: `${hlcMs}-0002-a11y-view`,
             },
@@ -543,6 +543,592 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
       } finally {
         await page.setViewportSize(origViewport);
       }
+    }
+  });
+
+  test('Artist Discography bookplate tiles, v shortcut, ShortcutsModal, and GalleryDensitySwitch pass WCAG AA & persist', async ({
+    page,
+  }) => {
+    await ctx.authenticatePage(page);
+    const { baseUrl } = ctx.server;
+    const vpWidth = page.viewportSize()?.width ?? 1280;
+
+    // 1. v keyboard shortcut on /lists/albums (gallery -> list -> grid -> gallery), ignored in search
+    await gotoAndAssertOk(page, baseUrl, '/lists/albums', '/lists/albums');
+    const listSwitch = page.locator('[aria-label="List view mode"]');
+    await expect(listSwitch).toHaveAttribute('data-view-mode', 'gallery');
+
+    await page.keyboard.press('v');
+    await expect(listSwitch).toHaveAttribute('data-view-mode', 'list');
+    await page.keyboard.press('v');
+    await expect(listSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await page.keyboard.press('v');
+    await expect(listSwitch).toHaveAttribute('data-view-mode', 'gallery');
+
+    const searchInput = page.locator('#roche-list-search');
+    await searchInput.focus();
+    await page.keyboard.type('v');
+    await expect(listSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await searchInput.fill('');
+    await searchInput.blur();
+
+    // 2. ShortcutsModal documents <kbd>v</kbd>, ignores v while open, and passes axe
+    await page.keyboard.press('?');
+    const shortcutsDialog = page.locator('#roche-shortcuts-dialog');
+    await expect(shortcutsDialog).toBeVisible();
+    await expect(shortcutsDialog).toContainText('Cycle List / Grid / Gallery view (visual views)');
+    await page.keyboard.press('v');
+    await assertNoHorizontalOverflow(page, 'ShortcutsModal (light)');
+    await assertAccessible(page, 'ShortcutsModal (light)');
+    await shortcutsDialog.locator('.js-modal-close').click();
+    await expect(shortcutsDialog).not.toBeVisible();
+    await expect(listSwitch).toHaveAttribute('data-view-mode', 'gallery');
+
+    // 3. GalleryDensitySwitch: visible on desktop Gallery only, changes tile width, persists across reload & SPA routes
+    const densitySwitch = page.locator('[aria-label="Gallery cover size"]');
+    const catalogGallery = page.locator('[data-catalog-view="gallery"]');
+    if (vpWidth > 600) {
+      await expect(densitySwitch).toBeVisible();
+      await expect(catalogGallery).toHaveAttribute('data-gallery-density', 'standard');
+      const firstTile = page.locator('.catalog-tile.is-gallery').first();
+      const standardWidth = (await firstTile.boundingBox())?.width ?? 0;
+
+      await densitySwitch.locator('[data-density-option="compact"]').click();
+      await expect(catalogGallery).toHaveAttribute('data-gallery-density', 'compact');
+      await expect(densitySwitch.locator('[data-density-option="compact"]')).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      const compactWidth = (await firstTile.boundingBox())?.width ?? 0;
+      expect(compactWidth).toBeGreaterThan(0);
+      expect(compactWidth).toBeLessThan(standardWidth);
+      await assertAccessible(page, '/lists/albums (gallery compact density)');
+
+      await densitySwitch.locator('[data-density-option="large"]').click();
+      await expect(catalogGallery).toHaveAttribute('data-gallery-density', 'large');
+      const largeWidth = (await firstTile.boundingBox())?.width ?? 0;
+      expect(largeWidth).toBeGreaterThan(standardWidth);
+
+      // Persists across page reload
+      await gotoAndAssertOk(page, baseUrl, '/lists/albums', '/lists/albums');
+      await expect(page.locator('[data-catalog-view="gallery"]')).toHaveAttribute(
+        'data-gallery-density',
+        'large',
+      );
+
+      // Syncs reactively across SPA route transitions without reload
+      await page.locator('#roche-nav a[href="/diary"]').click();
+      await expect(page).toHaveURL(/\/diary/);
+      await page.locator('[aria-label="Diary view mode"] [data-view-option="gallery"]').click();
+      await expect(page.locator('[data-diary-view="gallery"]')).toHaveAttribute(
+        'data-gallery-density',
+        'large',
+      );
+
+      // Reset density to standard & diary back to list
+      await page.locator('[aria-label="Gallery cover size"] [data-density-option="standard"]').click();
+      await expect(page.locator('[data-diary-view="gallery"]')).toHaveAttribute(
+        'data-gallery-density',
+        'standard',
+      );
+      await page.locator('[aria-label="Diary view mode"] [data-view-option="list"]').click();
+    } else {
+      await expect(densitySwitch).not.toBeVisible();
+    }
+
+    // 3b. v shortcut is disabled on mixed Home Inbox (/) where switcher is hidden
+    await gotoAndAssertOk(page, baseUrl, '/', '/');
+    await expect(page.locator('[aria-label="Stream view mode"]')).toHaveCount(0);
+    await page.keyboard.press('v');
+    await expect(page.locator('[aria-label="Stream view mode"]')).toHaveCount(0);
+
+    // 4. Unified frameless editorial bookplate discography on Artist entry detail page
+    await gotoAndAssertOk(page, baseUrl, '/lists/albums?view=grid', '/lists/albums');
+    const artistLink = page.locator('.catalog-meta-text a', { hasText: 'Miles Davis' }).first();
+    await expect(artistLink).toBeVisible();
+    await artistLink.click();
+    await expect(page).toHaveURL(/\/entries\//);
+    await expect(page.locator('#heading-discography')).toBeVisible();
+    await expect(page.locator('.disco-tile .art-frame').first()).toBeVisible();
+    await expect(page.locator('.disco-card')).toHaveCount(0);
+    const kindOfBlueLink = page.locator('.disco-tile a[data-disco-entry-id]').first();
+    await expect(kindOfBlueLink).toContainText('Kind of Blue');
+    await assertNoHorizontalOverflow(page, 'Artist Entry discography (light)');
+    await assertAccessible(page, 'Artist Entry discography (light)');
+
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await flushCssTransitions(page);
+    await assertNoHorizontalOverflow(page, 'Artist Entry discography (dark)');
+    await assertAccessible(page, 'Artist Entry discography (dark)');
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await flushCssTransitions(page);
+
+    // 5. /lists/starred kind-scoped defaults: ?kind=album (Gallery 1:1), ?kind=podcast (image-only Gallery),
+    //    ?kind=artist (circular Grid), without leaking overrides back to /lists/starred
+    const starBtnArtist = page.locator('.entry-actions button', { hasText: /\bStar(red)?\b/ });
+    await expect(starBtnArtist).toBeVisible();
+    if ((await starBtnArtist.getAttribute('aria-pressed')) !== 'true') {
+      await Promise.all([
+        page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/starred/')),
+        starBtnArtist.click(),
+      ]);
+    }
+
+    await kindOfBlueLink.click();
+    await expect(page).toHaveURL(/\/entries\//);
+    const starBtnAlbum = page.locator('.entry-actions button', { hasText: /\bStar(red)?\b/ });
+    await expect(starBtnAlbum).toBeVisible();
+    if ((await starBtnAlbum.getAttribute('aria-pressed')) !== 'true') {
+      await Promise.all([
+        page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/starred/')),
+        starBtnAlbum.click(),
+      ]);
+    }
+
+    const { serverBin, dataDir } = ctx.server;
+    const starToken = await pairSyncToken(serverBin, dataDir, baseUrl, 'a11y-starred-parity');
+    const podEntryRes = await fetch(`${baseUrl}/api/v1/catalog/entries`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${starToken}`,
+      },
+      body: JSON.stringify({
+        kind: 'podcast',
+        title: 'Starred Design Show',
+      }),
+    });
+    expect([200, 201]).toContain(podEntryRes.status);
+    const createdStarPodcast = (await podEntryRes.json()) as { id: string };
+    const starPodRes = await fetch(`${baseUrl}/api/v1/catalog/lists/starred/entries`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${starToken}`,
+      },
+      body: JSON.stringify({ entry_id: createdStarPodcast.id }),
+    });
+    expect([200, 201, 204]).toContain(starPodRes.status);
+
+    await gotoAndAssertOk(page, baseUrl, '/lists/design-classics?view=list', '/lists/design-classics');
+    await page.locator('table.ranked a', { hasText: 'The Design of Everyday Things' }).first().click();
+    await expect(page).toHaveURL(/\/entries\//);
+    const starBtnBook = page.locator('.entry-actions button', { hasText: /\bStar(red)?\b/ });
+    await expect(starBtnBook).toBeVisible();
+    if ((await starBtnBook.getAttribute('aria-pressed')) !== 'true') {
+      await Promise.all([
+        page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/starred/')),
+        starBtnBook.click(),
+      ]);
+    }
+
+    await gotoAndAssertOk(page, baseUrl, '/lists/starred', '/lists/starred');
+    const starredSwitch = page.locator('[aria-label="List view mode"]');
+    await expect(starredSwitch).toHaveAttribute('data-view-mode', 'list');
+    await page.locator('[aria-label="Filter by media type"] a', { hasText: /^Album/ }).click();
+    await expect(page).toHaveURL(/kind=album/);
+    await expect(starredSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(
+      page
+        .locator(
+          '[data-catalog-view="gallery"].visual-grid-list, [data-catalog-view="gallery"] .visual-grid-list',
+        )
+        .first(),
+    ).toHaveClass(/is-aspect-square/);
+    await flushCssTransitions(page);
+    await assertAccessible(page, '/lists/starred?kind=album (default gallery)');
+
+    // Override /lists/starred?kind=album to grid and verify it does NOT leak to /lists/starred
+    await starredSwitch.locator('[data-view-option="grid"]').click();
+    await expect(starredSwitch).toHaveAttribute('data-view-mode', 'grid');
+
+    // /lists/starred?kind=podcast -> image-only Gallery default (zero .catalog-caption underneath)
+    await page.locator('[aria-label="Filter by media type"] a', { hasText: /^Podcast Show/ }).click();
+    await expect(page).toHaveURL(/kind=podcast/);
+    await expect(starredSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(page.locator('[data-catalog-view="gallery"]')).toHaveCount(1);
+    await expect(page.locator('.catalog-caption')).toHaveCount(0);
+    await flushCssTransitions(page);
+    await assertAccessible(page, '/lists/starred?kind=podcast (image-only gallery)');
+
+    // /lists/starred?kind=artist -> Grid default with circular artist portrait frame
+    await page.locator('[aria-label="Filter by media type"] a', { hasText: /^Artist/ }).click();
+    await expect(page).toHaveURL(/kind=artist/);
+    await expect(starredSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(
+      page.locator('.catalog-tile.is-circular-artist .art-frame.is-circular').first(),
+    ).toBeVisible();
+    await flushCssTransitions(page);
+    await assertAccessible(page, '/lists/starred?kind=artist (circular grid)');
+
+    await page.locator('[aria-label="Filter by media type"] a', { hasText: 'All types' }).click();
+    await expect(page).not.toHaveURL(/kind=/);
+    await expect(page).not.toHaveURL(/view=/);
+    await expect(starredSwitch).toHaveAttribute('data-view-mode', 'list');
+  });
+
+  test('QueuePage Want queues support List · Grid · Gallery with Finish/Remove, touch-safe Gallery actions, & zero overflow', async ({
+    page,
+  }) => {
+    await ctx.authenticatePage(page);
+    const { baseUrl } = ctx.server;
+    const stamp = Date.now();
+    const tempBookTitle = `Visual Queue Temp Book ${stamp}`;
+    const tempGalleryBookTitle = `Visual Gallery Temp Book ${stamp}`;
+
+    await gotoAndAssertOk(page, baseUrl, '/queue', '/queue');
+
+    // want:book has 0% artwork coverage -> defaults to List (preserving existing tests)
+    const wantSwitch = page.locator('[aria-label="Want to Read (Books) view mode"]');
+    await expect(wantSwitch).toHaveAttribute('data-view-mode', 'list');
+    await expect(page.locator('.queue-item-row').first()).toBeVisible();
+
+    // v shortcut cycles the visible Want queue (list -> grid -> gallery -> list) and ignores search input
+    await page.keyboard.press('v');
+    await expect(wantSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await page.keyboard.press('v');
+    await expect(wantSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await page.keyboard.press('v');
+    await expect(wantSwitch).toHaveAttribute('data-view-mode', 'list');
+
+    const queueSearch = page.locator('#queue-filter-input');
+    await queueSearch.focus();
+    await page.keyboard.type('v');
+    await expect(queueSearch).toHaveValue('v');
+    await queueSearch.fill('');
+    await queueSearch.blur();
+    await expect(wantSwitch).toHaveAttribute('data-view-mode', 'list');
+
+    // Add disposable books to test Finish -> Rank & Remove inside Grid and Gallery modes
+    for (const title of [tempBookTitle, tempGalleryBookTitle]) {
+      await page.locator('#queue-add-title').fill(title);
+      await page.locator('#queue-add-kind').selectOption('book');
+      await page.locator('#queue-add-action').selectOption('want');
+      await Promise.all([
+        page.waitForResponse(
+          (r) => r.request().method() === 'POST' && r.url().includes('/api/v1/catalog/quick-log'),
+        ),
+        page.locator('aside.queue-rail details form button[type="submit"]').click(),
+      ]);
+    }
+
+    // Switch both Want queues to Grid -> check accessibility, zero overflow, Finish -> Rank, Remove
+    const tempQueueSwitch = page.locator('[aria-label="Want: Book view mode"]');
+    await wantSwitch.locator('[data-view-option="grid"]').click();
+    await tempQueueSwitch.locator('[data-view-option="grid"]').click();
+    await expect(page.locator('[data-queue-view="grid"]').first()).toBeVisible();
+    await assertNoHorizontalOverflow(page, '/queue (want grid, light)');
+    await assertAccessible(page, '/queue (want grid, light)');
+
+    const tempTile = page.locator('.want-tile.is-grid', { hasText: tempBookTitle });
+    await expect(tempTile).toBeVisible();
+    await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.request().method() === 'POST' &&
+          r.url().includes('/api/v1/catalog/want/') &&
+          r.url().includes('/complete/'),
+      ),
+      tempTile.locator('button[data-queue-action="finish"]').click(),
+    ]);
+    await expect(tempTile.locator('button[data-queue-action="rank"]')).toBeVisible();
+    await tempTile.locator('button[data-queue-action="dismiss"]').click();
+    await expect(tempTile).toHaveCount(0);
+
+    // Dark mode Grid check
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await flushCssTransitions(page);
+    await assertNoHorizontalOverflow(page, '/queue (want grid, dark)');
+    await assertAccessible(page, '/queue (want grid, dark)');
+
+    // Switch both Want queues to Gallery -> verify touch-safe pointer-events: none until focused
+    await wantSwitch.locator('[data-view-option="gallery"]').click();
+    await tempQueueSwitch.locator('[data-view-option="gallery"]').click();
+    await expect(page.locator('[data-queue-view="gallery"]').first()).toBeVisible();
+    const galleryActions = page.locator('.want-gallery-actions').first();
+    await expect(galleryActions).toHaveCSS('pointer-events', 'none');
+    await assertNoHorizontalOverflow(page, '/queue (want gallery, dark)');
+    await assertAccessible(page, '/queue (want gallery, dark)');
+
+    await page.locator('.want-gallery-cover-link').first().focus();
+    await flushCssTransitions(page);
+    await expect(galleryActions).toHaveCSS('pointer-events', 'auto');
+    await assertAccessible(page, '/queue (want gallery focused, dark)');
+
+    // Finish -> Rank focus retention + visible finished scrim in Gallery mode
+    const tempGalleryTile = page.locator('.want-tile.is-gallery', {
+      hasText: tempGalleryBookTitle,
+    });
+    const galleryFinishBtn = tempGalleryTile.locator('button[data-queue-action="finish"]');
+    await galleryFinishBtn.focus();
+    await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.request().method() === 'POST' &&
+          r.url().includes('/api/v1/catalog/want/') &&
+          r.url().includes('/complete/'),
+      ),
+      page.keyboard.press('Enter'),
+    ]);
+    const galleryRankBtn = tempGalleryTile.locator('button[data-queue-action="rank"]');
+    await expect(galleryRankBtn).toBeVisible();
+    await expect(galleryRankBtn).toBeFocused();
+    await galleryRankBtn.blur();
+    await flushCssTransitions(page);
+    await expect(tempGalleryTile.locator('.visual-gallery-scrim')).toHaveCSS('opacity', '1');
+    await expect(tempGalleryTile.locator('.visual-gallery-scrim')).toContainText('Finished');
+    await expect(tempGalleryTile.locator('.want-gallery-actions')).toHaveCSS(
+      'pointer-events',
+      'auto',
+    );
+    await assertAccessible(page, '/queue (want gallery finished state, dark)');
+    await tempGalleryTile.locator('button[data-queue-action="dismiss"]').click();
+    await expect(tempGalleryTile).toHaveCount(0);
+
+    // Light mode Gallery check
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await flushCssTransitions(page);
+    await assertNoHorizontalOverflow(page, '/queue (want gallery, light)');
+    await assertAccessible(page, '/queue (want gallery, light)');
+
+    // Return Want queue to default List
+    await wantSwitch.locator('[data-view-option="list"]').click();
+    await expect(page.locator('.queue-item-row').first()).toBeVisible();
+  });
+
+  test('DiaryPage supports Month-grouped Grid & Gallery walls with kind-aware aspect ratios & zero overflow', async ({
+    page,
+  }) => {
+    await ctx.authenticatePage(page);
+    const { baseUrl } = ctx.server;
+
+    await gotoAndAssertOk(page, baseUrl, '/diary', '/diary');
+    const diarySwitch = page.locator('[aria-label="Diary view mode"]');
+    await expect(diarySwitch).toHaveAttribute('data-view-mode', 'list');
+    await expect(page.locator('.diary-entry-row').first()).toBeVisible();
+
+    // v shortcut cycles Diary views and ignores search input
+    await page.keyboard.press('v');
+    await expect(diarySwitch).toHaveAttribute('data-view-mode', 'grid');
+    await page.keyboard.press('v');
+    await expect(diarySwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await page.keyboard.press('v');
+    await expect(diarySwitch).toHaveAttribute('data-view-mode', 'list');
+
+    const diarySearch = page.locator('#roche-diary-search');
+    await diarySearch.focus();
+    await page.keyboard.type('v');
+    await expect(diarySwitch).toHaveAttribute('data-view-mode', 'list');
+    await diarySearch.fill('');
+    await diarySearch.blur();
+
+    // Switch status to All so Books, Started Album, and Skipped Movie all render across months
+    await page.locator('[aria-label="Filter by status"] a', { hasText: 'All' }).click();
+    await expect(page).toHaveURL(/status=all/);
+    await flushCssTransitions(page);
+
+    // Grid mode: month <h3> headings + bookplate tiles + status/tier badges
+    await diarySwitch.locator('[data-view-option="grid"]').click();
+    const diaryGrid = page.locator('[data-diary-view="grid"]');
+    await expect(diaryGrid).toBeVisible();
+    await expect(page.locator('h3.diary-month-head').first()).toBeVisible();
+    await flushCssTransitions(page);
+    await assertNoHorizontalOverflow(page, '/diary (grid, light)');
+    await assertAccessible(page, '/diary (grid, light)');
+
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await flushCssTransitions(page);
+    await assertNoHorizontalOverflow(page, '/diary (grid, dark)');
+    await assertAccessible(page, '/diary (grid, dark)');
+
+    // Gallery mode: month-grouped borderless cover wall + sleeve fallback + dark scrim contrast
+    await diarySwitch.locator('[data-view-option="gallery"]').click();
+    const diaryGallery = page.locator('[data-diary-view="gallery"]');
+    await expect(diaryGallery).toBeVisible();
+    await expect(page.locator('.diary-month-head').first()).toBeVisible();
+    await expect(page.locator('.art-sleeve').first()).toBeVisible();
+    await page.locator('.diary-gallery-cover-link').first().focus();
+    await flushCssTransitions(page);
+    await assertNoHorizontalOverflow(page, '/diary (gallery, dark)');
+    await assertAccessible(page, '/diary (gallery, dark)');
+
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await flushCssTransitions(page);
+    await assertNoHorizontalOverflow(page, '/diary (gallery, light)');
+    await assertAccessible(page, '/diary (gallery, light)');
+
+    // Filter Diary to Albums -> resets ?view= to diary:album default (list), then Gallery gives 1:1 square wall
+    await page.locator('[aria-label="Filter by media type"] a', { hasText: /^Album/ }).click();
+    await expect(page).toHaveURL(/kind=album/);
+    await expect(diarySwitch).toHaveAttribute('data-view-mode', 'list');
+    await diarySwitch.locator('[data-view-option="gallery"]').click();
+    const albumWall = page.locator('[data-diary-view="gallery"]');
+    await expect(albumWall).toHaveAttribute('data-diary-aspect', 'square');
+    await expect(page.locator('.art-sleeve')).toContainText('Kind of Blue');
+    await flushCssTransitions(page);
+    await assertNoHorizontalOverflow(page, '/diary?status=all&kind=album (1:1 gallery, light)');
+    await assertAccessible(page, '/diary?status=all&kind=album (1:1 gallery, light)');
+
+    // Reset back to list
+    await diarySwitch.locator('[data-view-option="list"]').click();
+    expect(new URL(page.url()).searchParams.get('view')).toBeNull();
+  });
+
+  test('Multi-queue v shortcut preserves focused-queue targeting across presses & Movie/Book hero uses true 2:3 poster aspect', async ({
+    page,
+  }) => {
+    await ctx.authenticatePage(page);
+    const { baseUrl, serverBin, dataDir } = ctx.server;
+    const token = await pairSyncToken(serverBin, dataDir, baseUrl, 'a11y-phase3-regression');
+
+    // 1. Seed want:podcasts, want:albums (Gallery default), and want:artists (circular Grid default)
+    //    alongside want:book (List default) via catalog quick-log API
+    for (const [title, kind] of [
+      ['Architecture FM', 'podcast'],
+      ['In a Silent Way', 'album'],
+      ['Bill Evans', 'artist'],
+    ] as const) {
+      const queueRes = await fetch(`${baseUrl}/api/v1/catalog/quick-log`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ title, kind, action: 'want' }),
+      });
+      expect(queueRes.status).toBe(201);
+    }
+
+    await gotoAndAssertOk(page, baseUrl, '/queue', '/queue');
+    const booksSection = page.locator('section.queue-section[data-want-queue-id]', {
+      hasText: 'Want to Read (Books)',
+    });
+    const podcastsSection = page.locator('section.queue-section[data-want-queue-id]', {
+      hasText: 'Architecture FM',
+    });
+    const albumsSection = page.locator('section.queue-section[data-want-queue-id]', {
+      hasText: 'In a Silent Way',
+    });
+    const artistsSection = page.locator('section.queue-section[data-want-queue-id]', {
+      hasText: 'Bill Evans',
+    });
+    await expect(booksSection).toBeVisible();
+    await expect(podcastsSection).toBeVisible();
+    await expect(albumsSection).toBeVisible();
+    await expect(artistsSection).toBeVisible();
+
+    const booksSwitch = booksSection.locator('.view-mode-switch');
+    const podcastsSwitch = podcastsSection.locator('.view-mode-switch');
+    const albumsSwitch = albumsSection.locator('.view-mode-switch');
+    const artistsSwitch = artistsSection.locator('.view-mode-switch');
+
+    // Cross-stack defaults: want:book -> List; want:podcasts & want:albums -> Gallery (zero caption);
+    // want:artists -> Grid with circular artist portrait
+    await expect(booksSwitch).toHaveAttribute('data-view-mode', 'list');
+    await expect(podcastsSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(podcastsSection.locator('[data-queue-view="gallery"]')).toBeVisible();
+    await expect(podcastsSection.locator('.want-caption')).toHaveCount(0);
+    await expect(albumsSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(albumsSection.locator('[data-queue-view="gallery"]')).toBeVisible();
+    await expect(albumsSection.locator('.want-caption')).toHaveCount(0);
+    await expect(artistsSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(
+      artistsSection.locator('.want-tile.is-circular-artist .art-frame.is-circular').first(),
+    ).toBeVisible();
+    await assertNoHorizontalOverflow(page, '/queue (multi-queue defaults, light)');
+    await assertAccessible(page, '/queue (multi-queue defaults, light)');
+
+    // Focus an item inside want:podcasts and press v TWICE:
+    // ONLY want:podcasts cycles gallery -> list -> grid while sibling queues stay untouched & focus stays inside it
+    await podcastsSection.locator('.want-gallery-cover-link').first().focus();
+    await page.keyboard.press('v');
+    await expect(podcastsSwitch).toHaveAttribute('data-view-mode', 'list');
+    await expect(booksSwitch).toHaveAttribute('data-view-mode', 'list');
+    await expect(albumsSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(artistsSwitch).toHaveAttribute('data-view-mode', 'grid');
+
+    const activeQueueIdAfterFirst = await page.evaluate(
+      () =>
+        document.activeElement?.closest<HTMLElement>('[data-want-queue-id]')?.dataset.wantQueueId ??
+        null,
+    );
+    const podcastsQueueId = await podcastsSection.getAttribute('data-want-queue-id');
+    expect(activeQueueIdAfterFirst).toBe(podcastsQueueId);
+
+    await page.keyboard.press('v');
+    await expect(podcastsSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(booksSwitch).toHaveAttribute('data-view-mode', 'list');
+    await expect(albumsSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(artistsSwitch).toHaveAttribute('data-view-mode', 'grid');
+
+    const activeQueueIdAfterSecond = await page.evaluate(
+      () =>
+        document.activeElement?.closest<HTMLElement>('[data-want-queue-id]')?.dataset.wantQueueId ??
+        null,
+    );
+    expect(activeQueueIdAfterSecond).toBe(podcastsQueueId);
+
+    // Restore podcasts queue back to default gallery
+    await page.keyboard.press('v');
+    await expect(podcastsSwitch).toHaveAttribute('data-view-mode', 'gallery');
+
+    // 2. Movie/Book/TV/Game EntryHero renders portrait poster artwork at true 2:3 aspect (height/width ≈ 1.5)
+    const posterUrl = `${baseUrl}/__test-poster-ratio.png`;
+    const movieRes = await fetch(`${baseUrl}/api/v1/catalog/entries`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        kind: 'movie',
+        title: 'Poster Ratio Test Film',
+        creators: ['Andrei Tarkovsky'],
+        release_year: 1979,
+        thumbnail_url: posterUrl,
+      }),
+    });
+    expect([200, 201]).toContain(movieRes.status);
+    const createdMovie = (await movieRes.json()) as { id: string };
+    expect(createdMovie.id).toBeTruthy();
+
+    // Fulfill posterUrl with a 1x1 square PNG so aspect ratio 2:3 comes strictly from CSS `.entry-art.is-poster`
+    const png1x1 = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=',
+      'base64',
+    );
+    await page.route(posterUrl, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: png1x1,
+      });
+    });
+
+    try {
+      await gotoAndAssertOk(
+        page,
+        baseUrl,
+        `/entries/${encodeURIComponent(createdMovie.id)}`,
+        `/entries/${encodeURIComponent(createdMovie.id)}`,
+      );
+      const posterImg = page.locator('img.entry-art.is-poster');
+      await expect(posterImg).toBeVisible();
+      const box = await posterImg.boundingBox();
+      expect(box).not.toBeNull();
+      const aspectRatio = (box?.height ?? 0) / (box?.width ?? 1);
+      expect(aspectRatio).toBeGreaterThan(1.48);
+      expect(aspectRatio).toBeLessThan(1.52);
+      await assertNoHorizontalOverflow(page, 'Movie Entry 2:3 poster hero (light)');
+      await assertAccessible(page, 'Movie Entry 2:3 poster hero (light)');
+    } finally {
+      await page.unroute(posterUrl);
     }
   });
 });

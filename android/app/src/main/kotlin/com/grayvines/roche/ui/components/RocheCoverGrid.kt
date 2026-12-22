@@ -1,8 +1,10 @@
 package com.grayvines.roche.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -27,6 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -34,15 +37,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -169,11 +175,19 @@ internal fun CoverArtworkFrame(
     alignment: Alignment = Alignment.Center,
     showBorderWhenLoaded: Boolean = true,
     showBorderWhenFallback: Boolean = true,
+    artworkAlpha: Float = 1f,
     overlayContent: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
-    val shouldDrawBorder = if (painter != null) showBorderWhenLoaded else showBorderWhenFallback
+    val isPainterLoaded =
+        if (painter != null) {
+            painter.state.collectAsState().value is AsyncImagePainter.State.Success
+        } else {
+            false
+        }
+    val shouldDrawBorder = if (isPainterLoaded) showBorderWhenLoaded else showBorderWhenFallback
     val borderMod = if (shouldDrawBorder) Modifier.border(1.dp, colors.border, shape) else Modifier
+    val contentAlphaMod = if (artworkAlpha < 1f) Modifier.alpha(artworkAlpha) else Modifier
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -184,13 +198,19 @@ internal fun CoverArtworkFrame(
                 .background(colors.surfaceElevated)
                 .then(borderMod),
     ) {
-        if (painter != null) {
+        if (painter != null && isPainterLoaded) {
             Image(
                 painter = painter,
                 contentDescription = null,
                 contentScale = contentScale,
                 alignment = alignment,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(contentAlphaMod),
+            )
+        } else if (artworkAlpha < 1f) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxSize().alpha(artworkAlpha),
+                content = fallbackContent,
             )
         } else {
             fallbackContent()
@@ -198,6 +218,27 @@ internal fun CoverArtworkFrame(
         overlayContent?.invoke(this)
     }
 }
+
+private const val DEFAULT_COVER_LONG_CLICK_LABEL = "More entry actions"
+
+@OptIn(ExperimentalFoundationApi::class)
+internal fun Modifier.coverTileInteraction(
+    testTag: String,
+    accessibilityLabel: String,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onLongClickLabel: String = DEFAULT_COVER_LONG_CLICK_LABEL,
+): Modifier =
+    combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick,
+            onLongClickLabel = onLongClickLabel,
+        )
+        .semantics {
+            role = Role.Button
+            contentDescription = accessibilityLabel
+        }
+        .testTag(testTag)
 
 /**
  * Archival typographic sleeve rendered inside `GALLERY` tiles when cover artwork is absent or fails
@@ -209,6 +250,7 @@ internal fun ArchivalTypographicSleeve(
     title: String,
     creator: String,
     modifier: Modifier = Modifier,
+    topPadding: Dp = 8.dp,
     bottomPadding: Dp = 8.dp,
     topEndPadding: Dp = 0.dp,
 ) {
@@ -219,7 +261,7 @@ internal fun ArchivalTypographicSleeve(
                 .fillMaxSize()
                 .padding(
                     start = 8.dp,
-                    top = 8.dp,
+                    top = topPadding,
                     end = 8.dp + topEndPadding,
                     bottom = bottomPadding,
                 )

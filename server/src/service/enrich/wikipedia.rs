@@ -11,8 +11,34 @@ use crate::{
     util::url_guard::{decode_percent_utf8, sanitize_public_http_href},
 };
 
-const MAX_WIKIPEDIA_BYTES: usize = 128 * 1024;
+pub(super) const MAX_WIKIPEDIA_BYTES: usize = 128 * 1024;
 const MAX_LEAD_SENTENCE_CHARS: usize = 180;
+const WIKI_ORIG_IMAGE_MIN_WIDTH: u64 = 200;
+const WIKI_ORIG_IMAGE_MAX_WIDTH: u64 = 1_400;
+const WIKI_THUMB_IMAGE_MIN_WIDTH: u64 = 120;
+
+const ALLOWED_WIKI_RASTER_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "avif", "gif"];
+
+const DISALLOWED_WIKI_IMAGE_SUBSTRINGS: &[&str] = &[
+    "question_book",
+    "wiki_letter",
+    "flag_of_",
+    "commons-logo",
+    "commons_logo",
+    "symbol_",
+    "no_image",
+    "noimage",
+    "replace_this_image",
+    "ambox_",
+    "edit-clear",
+    "disambig_gray",
+    "wikipedia-logo",
+    "stub_icon",
+    "nuvola_",
+    "crystal_clear_",
+    "folder_hexagonal",
+    "text_document_with_shapes",
+];
 
 const ARTIST_DISAMBIG_WORDS: &[&str] = &[
     "band",
@@ -181,23 +207,58 @@ pub(super) async fn resolve_wikipedia_artist_bundle<M: TextFetcher>(
         .map_or((None, None), |summary| (Some(candidate_slug), Some(summary)))
 }
 
-fn existing_wikipedia_slug(entry: &CatalogEntry) -> Option<String> {
-    let raw = entry.identifier("wikipedia")?.trim();
+fn is_wikipedia_host(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    lower == "wikipedia.org" || lower.ends_with(".wikipedia.org")
+}
+
+pub(super) fn existing_wikipedia_slug(entry: &CatalogEntry) -> Option<String> {
+    parse_wikipedia_slug_from_identifier(entry.identifier("wikipedia")?)
+}
+
+fn parse_wikipedia_slug_from_identifier(raw: &str) -> Option<String> {
+    let raw = raw.trim();
     if raw.is_empty() {
         return None;
     }
-    let without_origin = Url::parse(raw).map_or_else(
-        |_| raw.split('#').next().unwrap_or(raw).split('?').next().unwrap_or(raw).to_owned(),
-        |parsed| parsed.path().strip_prefix("/wiki/").unwrap_or("").to_owned(),
-    );
-    let decoded = decode_percent_utf8(without_origin.trim_matches('/')).replace(' ', "_");
-    (!decoded.is_empty()).then_some(decoded)
+    if raw.contains("://") {
+        let parsed = Url::parse(raw).ok()?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return None;
+        }
+        let host = parsed.host_str()?;
+        if !is_wikipedia_host(host) {
+            return None;
+        }
+        let page_path = parsed.path().strip_prefix("/wiki/")?;
+        let decoded = decode_percent_utf8(page_path.trim_matches('/')).replace(' ', "_");
+        return (!decoded.is_empty() && !matches!(decoded.as_str(), "." | "..")).then_some(decoded);
+    }
+    let normalized = raw.trim_matches('/').replace(' ', "_");
+    (!normalized.is_empty() && !matches!(normalized.as_str(), "." | "..")).then_some(normalized)
+}
+
+pub(super) fn clean_wiki_search_phrase(raw: &str, max_chars: usize) -> String {
+    let cleaned: String =
+        raw.chars().map(|c| if matches!(c, '"' | '(' | ')' | '\\') { ' ' } else { c }).collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(max_chars).collect::<String>().trim().to_owned()
+}
+
+pub(super) fn build_wikipedia_summary_url(slug: &str) -> Option<Url> {
+    let canonical = slug.trim().replace(' ', "_");
+    if canonical.is_empty() || matches!(canonical.as_str(), "." | "..") {
+        return None;
+    }
+    let encoded_slug = encode_wiki_path_segment(&canonical);
+    if encoded_slug.is_empty() || matches!(encoded_slug.as_str(), "." | "..") {
+        return None;
+    }
+    Url::parse(&format!("https://en.wikipedia.org/api/rest_v1/page/summary/{encoded_slug}")).ok()
 }
 
 fn build_wikipedia_artist_search_url(artist_name: &str) -> Option<Url> {
-    let clean_name: String =
-        artist_name.chars().map(|c| if matches!(c, '"' | '(' | ')') { ' ' } else { c }).collect();
-    let trimmed = clean_name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = clean_wiki_search_phrase(artist_name, 160);
     if trimmed.is_empty() {
         return None;
     }
@@ -223,14 +284,7 @@ async fn fetch_wikipedia_artist_summary<M: TextFetcher>(
     require_music_context: bool,
     fetcher: &M,
 ) -> Option<WikipediaArtistSummary> {
-    let canonical = decode_percent_utf8(slug.split('#').next().unwrap_or(slug)).replace(' ', "_");
-    let encoded_slug = encode_wiki_path_segment(&canonical);
-    if encoded_slug.is_empty() || matches!(encoded_slug.as_str(), "." | "..") {
-        return None;
-    }
-    let url =
-        Url::parse(&format!("https://en.wikipedia.org/api/rest_v1/page/summary/{encoded_slug}"))
-            .ok()?;
+    let url = build_wikipedia_summary_url(slug)?;
     let raw_json = fetcher.fetch_text(&url, MAX_WIKIPEDIA_BYTES).await?;
     parse_wikipedia_artist_summary_json(&raw_json, require_music_context)
 }
@@ -386,25 +440,88 @@ fn score_artist_wikipedia_hit(
     score
 }
 
-#[must_use]
-pub fn parse_wikipedia_artist_summary_json(
-    raw_json: &str,
-    require_music_context: bool,
-) -> Option<WikipediaArtistSummary> {
+pub(super) struct WikipediaBaseSummary {
+    pub root: Value,
+    pub description: String,
+    pub extract_raw: String,
+}
+
+pub(super) fn parse_wikipedia_base_summary(raw_json: &str) -> Option<WikipediaBaseSummary> {
     let root = serde_json::from_str::<Value>(raw_json).ok()?;
     let page_type = root.get("type").and_then(Value::as_str).unwrap_or("standard");
     if matches!(page_type, "disambiguation" | "no-extract") {
         return None;
     }
+    let description = root.get("description").and_then(Value::as_str).unwrap_or("").to_owned();
+    let extract_raw = root.get("extract").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+    Some(WikipediaBaseSummary { root, description, extract_raw })
+}
 
-    let description = root.get("description").and_then(Value::as_str).unwrap_or("");
-    let extract_raw = root.get("extract").and_then(Value::as_str).unwrap_or("").trim();
+pub(super) fn clean_wikipedia_description(raw: &str, max_chars: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    let valid = !trimmed.is_empty()
+        && trimmed.chars().count() <= max_chars
+        && !trimmed.to_ascii_lowercase().contains("disambiguation");
+    valid.then(|| trimmed.to_owned())
+}
 
-    if require_music_context {
-        if is_work_opening_clause(description, extract_raw) {
+#[must_use]
+pub fn sanitize_wikipedia_media_image_url(raw: &str) -> Option<String> {
+    let clean = sanitize_public_http_href(raw)
+        .filter(|u| u.to_ascii_lowercase().starts_with("https://"))?
+        .to_owned();
+    let parsed = Url::parse(&clean).ok()?;
+    let decoded_path = decode_percent_utf8(parsed.path()).to_ascii_lowercase();
+    let has_allowed_raster_ext = std::path::Path::new(&decoded_path)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|ext| ALLOWED_WIKI_RASTER_EXTS.contains(&ext));
+    if !has_allowed_raster_ext
+        || decoded_path.contains(".svg/")
+        || decoded_path.ends_with(".svg.png")
+    {
+        return None;
+    }
+    if DISALLOWED_WIKI_IMAGE_SUBSTRINGS.iter().any(|needle| decoded_path.contains(needle)) {
+        return None;
+    }
+    Some(clean)
+}
+
+pub(super) fn select_wikipedia_media_image(root: &Value) -> Option<String> {
+    if let Some(orig) = root.get("originalimage")
+        && let Some(orig_width) = orig.get("width").and_then(Value::as_u64)
+    {
+        if orig_width < WIKI_ORIG_IMAGE_MIN_WIDTH {
             return None;
         }
-        let norm_lead = normalize_artist_tokens(&format!("{description} {extract_raw}"));
+        if orig_width <= WIKI_ORIG_IMAGE_MAX_WIDTH
+            && let Some(src) = orig.get("source").and_then(Value::as_str)
+            && let Some(clean) = sanitize_wikipedia_media_image_url(src)
+        {
+            return Some(clean);
+        }
+    }
+    let thumb = root.get("thumbnail")?;
+    if thumb.get("width").and_then(Value::as_u64).is_some_and(|w| w < WIKI_THUMB_IMAGE_MIN_WIDTH) {
+        return None;
+    }
+    thumb.get("source").and_then(Value::as_str).and_then(sanitize_wikipedia_media_image_url)
+}
+
+#[must_use]
+pub fn parse_wikipedia_artist_summary_json(
+    raw_json: &str,
+    require_music_context: bool,
+) -> Option<WikipediaArtistSummary> {
+    let base = parse_wikipedia_base_summary(raw_json)?;
+
+    if require_music_context {
+        if is_work_opening_clause(&base.description, &base.extract_raw) {
+            return None;
+        }
+        let norm_lead =
+            normalize_artist_tokens(&format!("{} {}", base.description, base.extract_raw));
         let is_music_bio = MUSIC_BIO_WORDS.iter().any(|w| contains_word(&norm_lead, w))
             || norm_lead.contains("hip hop")
             || norm_lead.contains("multi instrumentalist");
@@ -413,21 +530,14 @@ pub fn parse_wikipedia_artist_summary_json(
         }
     }
 
-    let thumbnail_url = root
+    let thumbnail_url = base
+        .root
         .get("thumbnail")
         .and_then(|t| t.get("source"))
         .and_then(Value::as_str)
-        .and_then(sanitize_public_http_href)
-        .filter(|u| u.to_ascii_lowercase().starts_with("https://"))
-        .map(ToOwned::to_owned);
-    let extract = (!extract_raw.is_empty()).then(|| truncate_summary(extract_raw));
-    let clean_description = {
-        let trimmed = description.trim();
-        let valid = !trimmed.is_empty()
-            && trimmed.chars().count() <= 120
-            && !trimmed.to_ascii_lowercase().contains("disambiguation");
-        valid.then(|| trimmed.to_owned())
-    };
+        .and_then(sanitize_wikipedia_media_image_url);
+    let extract = (!base.extract_raw.is_empty()).then(|| truncate_summary(&base.extract_raw));
+    let clean_description = clean_wikipedia_description(&base.description, 120);
     Some(WikipediaArtistSummary { thumbnail_url, extract, description: clean_description })
 }
 
@@ -452,7 +562,7 @@ fn is_work_opening_clause(description: &str, extract: &str) -> bool {
     WORK_OPENING_PHRASES.iter().any(|phrase| contains_word_sequence(&open_words, phrase))
 }
 
-fn split_wikipedia_disambiguator(raw_title: &str) -> (&str, &str) {
+pub(super) fn split_wikipedia_disambiguator(raw_title: &str) -> (&str, &str) {
     let trimmed = raw_title.trim();
     if let Some(without_close) = trimmed.strip_suffix(')')
         && let Some((base, disambig)) = without_close.rsplit_once(" (")
@@ -463,11 +573,11 @@ fn split_wikipedia_disambiguator(raw_title: &str) -> (&str, &str) {
     (trimmed, "")
 }
 
-fn contains_word(haystack: &str, word: &str) -> bool {
+pub(super) fn contains_word(haystack: &str, word: &str) -> bool {
     haystack.split_whitespace().any(|tok| tok == word)
 }
 
-fn contains_word_sequence(haystack: &[&str], needle: &[&str]) -> bool {
+pub(super) fn contains_word_sequence(haystack: &[&str], needle: &[&str]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|win| win == needle)
 }
 
@@ -489,5 +599,24 @@ mod tests {
         assert_eq!(encode_wiki_path_segment("Simon_&_Garfunkel"), "Simon_%26_Garfunkel");
         assert_eq!(encode_wiki_path_segment("Guns_N'_Roses"), "Guns_N%27_Roses");
         assert_eq!(encode_wiki_path_segment("A+B"), "A%2BB");
+    }
+
+    #[test]
+    fn existing_wikipedia_slug_rejects_dot_segments_and_non_wikipedia_hosts() {
+        for bad in [
+            ".",
+            "..",
+            "https://en.wikipedia.org/wiki/.",
+            "https://en.wikipedia.org/wiki/..",
+            "https://en.wikipedia.org/wiki/%2E%2E",
+            "https://evil.example/wiki/Dune",
+        ] {
+            assert_eq!(parse_wikipedia_slug_from_identifier(bad), None, "expected None for {bad}");
+        }
+        assert_eq!(parse_wikipedia_slug_from_identifier("#Alive").as_deref(), Some("#Alive"));
+        assert_eq!(
+            parse_wikipedia_slug_from_identifier("Who_Framed_Roger_Rabbit?").as_deref(),
+            Some("Who_Framed_Roger_Rabbit?")
+        );
     }
 }

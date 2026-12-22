@@ -16,9 +16,22 @@ internal const val RELEASE_TYPE_LIVE = "live"
 internal const val RELEASE_TYPE_COMPILATION = "compilation"
 
 private const val KEY_RELEASE_TYPE = "release_type"
+private const val KEY_SUBTITLE = "subtitle"
 
 internal fun parseCanonicalReleaseType(raw: String?): String? =
     raw?.let(::catalogCanonicalReleaseType)
+
+internal fun buildReleaseTypeMetadataJson(releaseType: String?): String {
+    val canonical = parseCanonicalReleaseType(releaseType) ?: return "{}"
+    return JsonObject(mapOf(KEY_RELEASE_TYPE to JsonPrimitive(canonical))).toString()
+}
+
+internal fun extractArtistSubtitle(metadataJson: String): String? {
+    val obj = runCatching { coreJson.parseToJsonElement(metadataJson) as? JsonObject }.getOrNull()
+    return (obj?.get(KEY_SUBTITLE) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf {
+        it.isNotEmpty()
+    }
+}
 
 internal fun extractReleaseType(metadataJson: String, title: String = ""): String {
     val obj = runCatching { coreJson.parseToJsonElement(metadataJson) as? JsonObject }.getOrNull()

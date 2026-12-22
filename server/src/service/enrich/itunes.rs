@@ -174,18 +174,30 @@ fn parse_apple_music_album_id_from_url(raw: &str) -> Option<String> {
     parse_numeric_apple_music_id(digits)
 }
 
-fn upgrade_itunes_artwork_url(item: &Value) -> Option<String> {
-    if let Some(u100) = item.get("artworkUrl100").and_then(Value::as_str) {
-        let upgraded = u100.replace("100x100bb", "600x600bb");
-        if let Some(clean) = sanitize_public_http_href(&upgraded) {
-            return Some(clean.to_owned());
+fn upgrade_itunes_artwork_segment(raw_url: &str, from_dim: &str, to_dim: &str) -> Option<String> {
+    let mut parsed = Url::parse(raw_url.trim()).ok()?;
+    let path = parsed.path().to_owned();
+    let (prefix, last_seg) = path.rsplit_once('/')?;
+    for suffix in ["bb", "mv", "sr"] {
+        let needle = format!("{from_dim}{suffix}");
+        if let Some(rest) = last_seg.strip_prefix(&needle) {
+            parsed.set_path(&format!("{prefix}/{to_dim}{suffix}{rest}"));
+            break;
         }
     }
-    if let Some(u60) = item.get("artworkUrl60").and_then(Value::as_str) {
-        let upgraded = u60.replace("60x60bb", "600x600bb");
-        if let Some(clean) = sanitize_public_http_href(&upgraded) {
-            return Some(clean.to_owned());
-        }
+    sanitize_public_http_href(parsed.as_str()).map(ToOwned::to_owned)
+}
+
+pub(super) fn upgrade_itunes_artwork_url(item: &Value) -> Option<String> {
+    if let Some(u100) = item.get("artworkUrl100").and_then(Value::as_str)
+        && let Some(clean) = upgrade_itunes_artwork_segment(u100, "100x100", "600x600")
+    {
+        return Some(clean);
+    }
+    if let Some(u60) = item.get("artworkUrl60").and_then(Value::as_str)
+        && let Some(clean) = upgrade_itunes_artwork_segment(u60, "60x60", "600x600")
+    {
+        return Some(clean);
     }
     None
 }

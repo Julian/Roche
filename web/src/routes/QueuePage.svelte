@@ -1,10 +1,16 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
-  import type { EntryKind, QueuesPayload } from '../lib/api/types';
+  import type {
+    CollectionSummary,
+    EntryKind,
+    QueuesPayload,
+    RankedEntryRow,
+  } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
+  import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -26,12 +32,34 @@
     pruneQueuePayload,
   } from '../lib/utils/queueState';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
+  import {
+    aspectForEntryKind,
+    clearSavedViewMode,
+    computeArtworkCoverage,
+    countRowKinds,
+    defaultWantQueueViewMode,
+    parseEntryKind,
+    parseViewMode,
+    readSavedViewMode,
+    registerViewModeShortcut,
+    resolveCollectionAspect,
+    resolveDominantListKind,
+    resolveEmittedViewParam,
+    resolveViewMode,
+    wantQueueViewScopeKey,
+    writeSavedViewMode,
+    type ArtworkAspect,
+    type ViewMode,
+  } from '../lib/utils/viewMode';
   import AudioQueueList from '../components/AudioQueueList.svelte';
+  import GalleryDensitySwitch from '../components/GalleryDensitySwitch.svelte';
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
   import ItemRow from '../components/ItemRow.svelte';
   import QuickLogForm from '../components/QuickLogForm.svelte';
   import QuickSaveUrlForm from '../components/QuickSaveUrlForm.svelte';
+  import ViewModeSwitch from '../components/ViewModeSwitch.svelte';
   import WantQueueRow from '../components/WantQueueRow.svelte';
+  import WantQueueVisualGrid from '../components/WantQueueVisualGrid.svelte';
 
   const queuesFetch = createRouteFetch({
     initialLoading: true,
@@ -44,6 +72,10 @@
   let busyEntryIds = $state<Record<string, boolean>>({});
   let finishedRows = $state<Record<string, FinishedRowTarget>>({});
   let queueHeadingEl = $state<HTMLHeadingElement | null>(null);
+  let baselineQueueMeta = $state<
+    Record<string, { coverage: number; rows: RankedEntryRow[] }>
+  >({});
+  let savedViewOverrides = $state<Record<string, ViewMode | null>>({});
 
   function parseSortParam(raw: string | null): QueueSortOption {
     if (
@@ -65,14 +97,122 @@
   let filterQuery = $state(initialQuery.get('q') ?? '');
   let selectedQueue = $state<string>(initialQuery.get('queue') || 'all');
   let selectedKind = $state<string>(initialQuery.get('kind') || 'all');
+  let urlViewParam = $derived(parseViewMode(router.route.query.get('view')));
 
-  function syncUrl(): void {
+  function defaultModeForQueue(q: {
+    collection: CollectionSummary;
+    rows: RankedEntryRow[];
+  }): ViewMode {
+    const base = baselineQueueMeta[q.collection.id];
+    const baseRows = base?.rows ?? q.rows;
+    const baseCoverage = base?.coverage ?? computeArtworkCoverage(baseRows);
+    return defaultWantQueueViewMode(q.collection, baseRows, baseCoverage);
+  }
+
+  function savedModeForQueue(collectionId: string): ViewMode | null {
+    const scopeKey = wantQueueViewScopeKey(collectionId);
+    if (scopeKey in savedViewOverrides) {
+      return savedViewOverrides[scopeKey] ?? null;
+    }
+    return readSavedViewMode(scopeKey);
+  }
+
+  function viewModeForQueue(q: {
+    collection: CollectionSummary;
+    rows: RankedEntryRow[];
+  }): ViewMode {
+    const defaultMode = defaultModeForQueue(q);
+    const savedMode = savedModeForQueue(q.collection.id);
+    const effectiveUrlParam = selectedQueue === q.collection.id ? urlViewParam : null;
+    return resolveViewMode({
+      urlParam: effectiveUrlParam,
+      savedMode,
+      defaultMode,
+    });
+  }
+
+  function dominantKindForQueue(q: {
+    collection: CollectionSummary;
+    rows: RankedEntryRow[];
+  }): EntryKind | null {
+    if (selectedKind !== 'all') {
+      return parseEntryKind(selectedKind);
+    }
+    const baseRows = baselineQueueMeta[q.collection.id]?.rows ?? q.rows;
+    return resolveDominantListKind({
+      ruleJson: q.collection.rule_json,
+      kindCounts: countRowKinds(baseRows),
+      slug: q.collection.slug,
+      title: q.collection.title,
+    });
+  }
+
+  function aspectForQueue(q: {
+    collection: CollectionSummary;
+    rows: RankedEntryRow[];
+  }): ArtworkAspect {
+    const dominantKind = dominantKindForQueue(q);
+    if (dominantKind) return aspectForEntryKind(dominantKind);
+    const baseRows = baselineQueueMeta[q.collection.id]?.rows ?? q.rows;
+    return resolveCollectionAspect(null, countRowKinds(baseRows));
+  }
+
+  function syncUrl(opts?: {
+    resetViewForQueue?: boolean;
+    explicitView?: ViewMode | null;
+  }): void {
     const sp = new URLSearchParams();
     if (sort !== 'added_desc') sp.set('sort', sort);
     if (filterQuery.trim()) sp.set('q', filterQuery.trim());
     if (selectedQueue !== 'all') sp.set('queue', selectedQueue);
     if (selectedKind !== 'all') sp.set('kind', selectedKind);
+
+    if (selectedQueue !== 'all' && data) {
+      const targetQueue = data.queues.find((q) => q.collection.id === selectedQueue);
+      if (targetQueue) {
+        const targetDefault = defaultModeForQueue(targetQueue);
+        const targetSaved = savedModeForQueue(targetQueue.collection.id);
+        let targetView: ViewMode;
+        if (opts?.explicitView) {
+          targetView = opts.explicitView;
+        } else if (opts?.resetViewForQueue) {
+          targetView = targetSaved ?? targetDefault;
+        } else {
+          targetView = viewModeForQueue(targetQueue);
+        }
+        const emittedView = resolveEmittedViewParam({
+          mode: targetView,
+          defaultMode: targetDefault,
+          savedMode:
+            opts?.explicitView && opts.explicitView === targetDefault ? null : targetSaved,
+        });
+        if (emittedView) {
+          sp.set('view', emittedView);
+        }
+      }
+    }
+
     router.replaceSearch(sp);
+  }
+
+  function handleQueueViewModeChange(
+    q: { collection: CollectionSummary; rows: RankedEntryRow[] },
+    nextMode: ViewMode,
+  ): void {
+    const scopeKey = wantQueueViewScopeKey(q.collection.id);
+    const defaultMode = defaultModeForQueue(q);
+    if (nextMode === defaultMode) {
+      clearSavedViewMode(scopeKey);
+      savedViewOverrides = { ...savedViewOverrides, [scopeKey]: null };
+    } else {
+      writeSavedViewMode(scopeKey, nextMode);
+      savedViewOverrides = { ...savedViewOverrides, [scopeKey]: nextMode };
+    }
+    if (selectedQueue === q.collection.id) {
+      syncUrl({ explicitView: nextMode });
+    } else if (router.route.query.has('view')) {
+      syncUrl();
+    }
   }
 
   let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
@@ -157,6 +297,26 @@
       })
       .filter((qview) => qview.rows.length > 0);
   });
+
+  function resolveShortcutContext(): {
+    targets: typeof visibleQueues;
+    focusedQueueId: string | null;
+  } {
+    if (visibleQueues.length === 0) return { targets: [], focusedQueueId: null };
+    if (typeof document !== 'undefined') {
+      const activeSection = document.activeElement?.closest<HTMLElement>('[data-want-queue-id]');
+      const focusedQueueId = activeSection?.dataset.wantQueueId ?? null;
+      if (focusedQueueId) {
+        const focusedQueue = visibleQueues.find((q) => q.collection.id === focusedQueueId);
+        if (focusedQueue) return { targets: [focusedQueue], focusedQueueId };
+      }
+    }
+    if (selectedQueue !== 'all') {
+      const selected = visibleQueues.find((q) => q.collection.id === selectedQueue);
+      return { targets: selected ? [selected] : [], focusedQueueId: null };
+    }
+    return { targets: visibleQueues, focusedQueueId: null };
+  }
 
   let matchingUniqueCount = $derived.by(() => {
     const ids = new Set<string>();
@@ -255,6 +415,14 @@
       background,
       preserveError: Boolean(data),
       onSuccess: (payload) => {
+        const nextBaseline: Record<string, { coverage: number; rows: RankedEntryRow[] }> = {};
+        for (const q of payload.queues) {
+          nextBaseline[q.collection.id] = {
+            coverage: computeArtworkCoverage(q.rows),
+            rows: q.rows,
+          };
+        }
+        baselineQueueMeta = nextBaseline;
         data = payload;
         finishedRows = {};
         loadedSort = sortMode;
@@ -290,7 +458,36 @@
         void loadQueues(sort, true);
       }
     });
-    return unsub;
+    const unsubViewShortcut = registerViewModeShortcut({
+      getCurrentMode: () => {
+        const { targets } = resolveShortcutContext();
+        return targets[0] ? viewModeForQueue(targets[0]) : 'list';
+      },
+      onCycle: (nextMode) => {
+        const { targets, focusedQueueId } = resolveShortcutContext();
+        for (const q of targets) {
+          handleQueueViewModeChange(q, nextMode);
+        }
+        if (focusedQueueId && typeof document !== 'undefined') {
+          const targetId = focusedQueueId;
+          void tick().then(() => {
+            const activeInside =
+              document.activeElement?.closest<HTMLElement>('[data-want-queue-id]');
+            if (activeInside?.dataset.wantQueueId === targetId) return;
+            const fallbackBtn = document.querySelector<HTMLButtonElement>(
+              `[data-want-queue-id="${CSS.escape(targetId)}"] .view-mode-switch [aria-pressed="true"]`,
+            );
+            fallbackBtn?.focus();
+          });
+        }
+      },
+      isEnabled: () => resolveShortcutContext().targets.length > 0,
+      isModalOpen: () => modals.anyOpen,
+    });
+    return () => {
+      unsub();
+      unsubViewShortcut();
+    };
   });
 
   function hasPendingRankRows(): boolean {
@@ -457,7 +654,7 @@
                 type="search"
                 placeholder="Filter queue by title, author, or site…"
                 bind:value={filterQuery}
-                oninput={syncUrl}
+                oninput={() => syncUrl()}
                 use:registerPageSearch
               />
               {#if !filterQuery}
@@ -522,7 +719,7 @@
                 aria-pressed={selectedQueue === qview.collection.id}
                 onclick={() => {
                   selectedQueue = selectedQueue === qview.collection.id ? 'all' : qview.collection.id;
-                  syncUrl();
+                  syncUrl({ resetViewForQueue: true });
                 }}
               >
                 {qview.collection.title} ({qview.rows.length})
@@ -661,8 +858,10 @@
         {#each visibleQueues as qview (qview.collection.id)}
           {@const qSlug = qview.collection.slug ?? qview.collection.id}
           {@const baseSlug = qSlug.startsWith('want:') ? qSlug.slice(5) : qSlug}
-          <section class="queue-section">
-            <div class="section-head">
+          {@const queueViewMode = viewModeForQueue(qview)}
+          {@const queueAspect = aspectForQueue(qview)}
+          <section class="queue-section" data-want-queue-id={qview.collection.id}>
+            <div class="section-head queue-section-head">
               <h3>
                 {qview.collection.title}
                 <span class="list-count-badge">
@@ -673,42 +872,80 @@
                   {/if}
                 </span>
               </h3>
-              {#if qview.totalCount >= 2}
-                <a
-                  class="section-action"
-                  href={`/rank/${encodeURIComponent(baseSlug)}?want=true`}
-                >
-                  Rank Queue →
-                </a>
-              {/if}
+              <div class="queue-section-actions">
+                <div class="view-mode-controls">
+                  {#if queueViewMode === 'gallery'}
+                    <GalleryDensitySwitch />
+                  {/if}
+                  <ViewModeSwitch
+                    mode={queueViewMode}
+                    onChange={(next) => handleQueueViewModeChange(qview, next)}
+                    ariaLabel={`${qview.collection.title} view mode`}
+                  />
+                </div>
+                {#if qview.totalCount >= 2}
+                  <a
+                    class="section-action"
+                    href={`/rank/${encodeURIComponent(baseSlug)}?want=true`}
+                  >
+                    Rank Queue →
+                  </a>
+                {/if}
+              </div>
             </div>
 
-            <ol class="queue-list">
-              {#each qview.rows as row, idx (row.entry.id)}
-                <WantQueueRow
-                  {row}
-                  index={idx}
-                  {sort}
-                  showPriorityRank={sort === 'priority' && loadedSort === 'priority'}
-                  titleHtml={data.title_html[row.entry.id]}
-                  titlePlain={data.title_plain[row.entry.id]}
-                  faviconCandidates={data.favicon_candidates[row.entry.id] ?? []}
-                  artistLinks={data.artist_links}
-                  isReader={readerIds.has(row.entry.id)}
-                  isSubscribedFeed={subscribedFeedIds.has(row.entry.id)}
-                  returnTo={router.fullPath}
-                  durationSeconds={data.entry_durations?.[row.entry.id] ?? null}
-                  inProgressFraction={inProgressFractionById[row.entry.id] ?? 0}
-                  inProgressBadge={inProgressBadgeById[row.entry.id]}
-                  finishedTarget={finishedRows[row.entry.id] ?? null}
-                  busy={Boolean(busyEntryIds[row.entry.id])}
-                  onComplete={(entryId, plainTitle) =>
-                    handleComplete(qview.collection.id, qSlug, entryId, plainTitle)}
-                  onRemove={(entryId, plainTitle) =>
-                    handleRemove(qview.collection.id, qSlug, entryId, plainTitle)}
-                />
-              {/each}
-            </ol>
+            {#if queueViewMode === 'list'}
+              <ol class="queue-list">
+                {#each qview.rows as row, idx (row.entry.id)}
+                  <WantQueueRow
+                    {row}
+                    index={idx}
+                    {sort}
+                    showPriorityRank={sort === 'priority' && loadedSort === 'priority'}
+                    titleHtml={data.title_html[row.entry.id]}
+                    titlePlain={data.title_plain[row.entry.id]}
+                    faviconCandidates={data.favicon_candidates[row.entry.id] ?? []}
+                    artistLinks={data.artist_links}
+                    isReader={readerIds.has(row.entry.id)}
+                    isSubscribedFeed={subscribedFeedIds.has(row.entry.id)}
+                    returnTo={router.fullPath}
+                    durationSeconds={data.entry_durations?.[row.entry.id] ?? null}
+                    inProgressFraction={inProgressFractionById[row.entry.id] ?? 0}
+                    inProgressBadge={inProgressBadgeById[row.entry.id]}
+                    finishedTarget={finishedRows[row.entry.id] ?? null}
+                    busy={Boolean(busyEntryIds[row.entry.id])}
+                    onComplete={(entryId, plainTitle) =>
+                      handleComplete(qview.collection.id, qSlug, entryId, plainTitle)}
+                    onRemove={(entryId, plainTitle) =>
+                      handleRemove(qview.collection.id, qSlug, entryId, plainTitle)}
+                  />
+                {/each}
+              </ol>
+            {:else}
+              <WantQueueVisualGrid
+                rows={qview.rows}
+                mode={queueViewMode}
+                aspect={queueAspect}
+                circularArtist={dominantKindForQueue(qview) === 'artist'}
+                {sort}
+                showPriorityRank={sort === 'priority' && loadedSort === 'priority'}
+                titleHtml={data.title_html}
+                titlePlain={data.title_plain}
+                artistLinks={data.artist_links}
+                readerItemIds={readerIds}
+                {subscribedFeedIds}
+                returnTo={router.fullPath}
+                entryDurations={data.entry_durations}
+                {inProgressFractionById}
+                {inProgressBadgeById}
+                {finishedRows}
+                {busyEntryIds}
+                onComplete={(entryId, plainTitle) =>
+                  handleComplete(qview.collection.id, qSlug, entryId, plainTitle)}
+                onRemove={(entryId, plainTitle) =>
+                  handleRemove(qview.collection.id, qSlug, entryId, plainTitle)}
+              />
+            {/if}
           </section>
         {/each}
       {/if}
@@ -822,6 +1059,18 @@
 
   .queue-section {
     margin-bottom: 1.75rem;
+  }
+
+  .queue-section-head {
+    align-items: center;
+  }
+
+  .queue-section-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+    max-width: 100%;
   }
 
   ol.queue-list {

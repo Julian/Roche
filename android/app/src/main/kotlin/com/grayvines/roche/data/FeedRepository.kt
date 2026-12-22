@@ -407,12 +407,15 @@ internal constructor(
             }
         }
 
-    internal suspend fun enrichCatalogEntryOnline(entryId: String): Result<Boolean> =
+    internal suspend fun enrichCatalogEntryDetailed(
+        entryId: String,
+        forceRefresh: Boolean = false,
+    ): Result<CatalogEnrichOutcome> =
         withContext(Dispatchers.Default) {
             runSuspendCatching {
                 val cleanId = entryId.trim()
                 if (cleanId.isEmpty()) {
-                    false
+                    CatalogEnrichOutcome(enriched = false)
                 } else {
                     enrichCatalogEntryOnlineCore(
                         dao = dao,
@@ -424,10 +427,16 @@ internal constructor(
                         writeLock = database.writeLock,
                         cacheDir = cacheDir,
                         cleanId = cleanId,
+                        forceRefresh = forceRefresh,
                     )
                 }
             }
         }
+
+    internal suspend fun enrichCatalogEntryOnline(
+        entryId: String,
+        forceRefresh: Boolean = false,
+    ): Result<Boolean> = enrichCatalogEntryDetailed(entryId, forceRefresh).map { it.enriched }
 
     suspend fun addUrlToWantToRead(
         inputUrl: String,

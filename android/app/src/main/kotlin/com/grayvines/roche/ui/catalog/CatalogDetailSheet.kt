@@ -96,6 +96,13 @@ internal fun CatalogDetailBottomSheet(
     val previousEntryId = state.catalogDetailStack.dropLast(1).lastOrNull()
     val previousTitle = rememberPreviousDetailTitle(entryId, previousEntryId, state)
     val isEnriching = entryId in state.enrichingCatalogEntryIds
+    val refreshState =
+        CatalogMetaRefreshState(
+            canRefreshOnline = state.hasBearerToken,
+            isEnriching = isEnriching,
+            isManualRefresh = entryId in state.manualRefreshingCatalogEntryIds,
+        )
+    val loadedDetailEntry = state.catalogDetail?.entry?.takeIf { it.id == entryId }
     var editingLogId by rememberSaveable(entryId) { mutableStateOf<String?>(null) }
     val editingLog =
         remember(editingLogId, model.diaryLogs) {
@@ -103,6 +110,12 @@ internal fun CatalogDetailBottomSheet(
         }
 
     LaunchedEffect(entryId) { scrollState.scrollTo(0) }
+    CatalogDetailAutoEnrichEffect(
+        loadedDetailEntry = loadedDetailEntry,
+        hasBearerToken = state.hasBearerToken,
+        isEnriching = isEnriching,
+        onAction = onAction,
+    )
 
     RocheModalBottomSheet(
         onDismissRequest = { onAction(MainAction.CloseCatalogDetailSheet) },
@@ -112,7 +125,7 @@ internal fun CatalogDetailBottomSheet(
             model = model,
             state = state,
             previousTitle = previousTitle,
-            isEnriching = isEnriching,
+            refreshState = refreshState,
             scrollState = scrollState,
             onAction = onAction,
             onEditDiaryLog = { editingLogId = it.id },
@@ -126,6 +139,29 @@ internal fun CatalogDetailBottomSheet(
             onDismiss = { editingLogId = null },
             onAction = onAction,
         )
+    }
+}
+
+@Composable
+private fun CatalogDetailAutoEnrichEffect(
+    loadedDetailEntry: CatalogEntryItem?,
+    hasBearerToken: Boolean,
+    isEnriching: Boolean,
+    onAction: (MainAction) -> Unit,
+) {
+    LaunchedEffect(loadedDetailEntry?.id, hasBearerToken) {
+        if (
+            loadedDetailEntry != null &&
+                !isEnriching &&
+                shouldAutoEnrichCatalogEntry(loadedDetailEntry, hasBearerToken = hasBearerToken)
+        ) {
+            onAction(
+                MainAction.RefreshCatalogEntryMetadata(
+                    entryId = loadedDetailEntry.id,
+                    forceRefresh = false,
+                )
+            )
+        }
     }
 }
 
@@ -176,7 +212,7 @@ private fun CatalogDetailModalBody(
     model: CatalogDetailModel,
     state: ModalUiState,
     previousTitle: String?,
-    isEnriching: Boolean,
+    refreshState: CatalogMetaRefreshState,
     scrollState: androidx.compose.foundation.ScrollState,
     onAction: (MainAction) -> Unit,
     onEditDiaryLog: (DiaryEntryItem) -> Unit,
@@ -217,8 +253,7 @@ private fun CatalogDetailModalBody(
             CatalogDetailSheetContent(
                 model = model,
                 isWide = isWide,
-                canRefreshOnline = state.hasBearerToken,
-                isEnriching = isEnriching,
+                refreshState = refreshState,
                 onAction = onAction,
                 onEditDiaryLog = onEditDiaryLog,
                 onOpenCollectionDraw = onOpenCollectionDraw,
@@ -248,20 +283,19 @@ private fun CatalogDetailBackChip(
 internal data class CatalogMetaRefreshState(
     val canRefreshOnline: Boolean,
     val isEnriching: Boolean,
+    val isManualRefresh: Boolean = false,
 )
 
 @Composable
 private fun CatalogDetailSheetContent(
     model: CatalogDetailModel,
     isWide: Boolean,
-    canRefreshOnline: Boolean,
-    isEnriching: Boolean,
+    refreshState: CatalogMetaRefreshState,
     onAction: (MainAction) -> Unit,
     onEditDiaryLog: (DiaryEntryItem) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val refreshState = CatalogMetaRefreshState(canRefreshOnline, isEnriching)
     when (model.entry.kind) {
         EntryKind.ALBUM ->
             AlbumDetailSheetBody(
@@ -316,46 +350,66 @@ internal fun CatalogDetailActionStrip(
     val colors = LocalRocheColors.current
     val entry = model.entry
     val playMusicAction = remember(entry) { resolveEntryMusicLaunchAction(entry) }
-    Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        DetailPrimaryActionChips(
-            entryId = entry.id,
-            entryKind = entry.kind,
-            isSubscribedFeed = model.isSubscribedFeed,
-            playMusicAction = playMusicAction,
-            onAction = onAction,
-        )
-        FilterChipPill(
-            label = if (model.isStarred) "★ Starred" else "☆ Star",
-            selected = model.isStarred,
-            onClick = { onAction(MainAction.ToggleCatalogStar(entry.id)) },
-            modifier = Modifier.testTag("catalog_detail_star_btn"),
-        )
-        if (entry.kind != EntryKind.ARTIST) {
-            FilterChipPill(
-                label = if (model.isInWantQueue) "✓ In Queue" else "+ Queue",
-                selected = model.isInWantQueue,
-                onClick = { onAction(MainAction.ToggleCatalogWant(entry.id)) },
-                modifier = Modifier.testTag("catalog_detail_queue_btn"),
-            )
-        }
-        if (model.addableManualLists.isNotEmpty()) {
-            AddToManualListChip(
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DetailPrimaryActionChips(
                 entryId = entry.id,
-                lists = model.addableManualLists,
-                onSelectList = { colId ->
-                    onAction(MainAction.AddCatalogEntryToList(colId, entry.id))
-                },
+                entryKind = entry.kind,
+                isSubscribedFeed = model.isSubscribedFeed,
+                playMusicAction = playMusicAction,
+                onAction = onAction,
+            )
+            DetailLibraryActionChips(model = model, onAction = onAction)
+            DetailEditAndRefreshChips(
+                entry = entry,
+                refreshState = refreshState,
+                accentColor = colors.accentBlue,
+                onAction = onAction,
             )
         }
-        DetailEditAndRefreshChips(
-            entry = entry,
-            refreshState = refreshState,
-            accentColor = colors.accentBlue,
-            onAction = onAction,
+        if (refreshState.isEnriching) {
+            CatalogEnrichingStatusBanner(
+                kind = entry.kind,
+                isManualRefresh = refreshState.isManualRefresh,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailLibraryActionChips(
+    model: CatalogDetailModel,
+    onAction: (MainAction) -> Unit,
+) {
+    val entry = model.entry
+    FilterChipPill(
+        label = if (model.isStarred) "★ Starred" else "☆ Star",
+        selected = model.isStarred,
+        onClick = { onAction(MainAction.ToggleCatalogStar(entry.id)) },
+        modifier = Modifier.testTag("catalog_detail_star_btn"),
+    )
+    if (entry.kind != EntryKind.ARTIST) {
+        FilterChipPill(
+            label = if (model.isInWantQueue) "✓ In Queue" else "+ Queue",
+            selected = model.isInWantQueue,
+            onClick = { onAction(MainAction.ToggleCatalogWant(entry.id)) },
+            modifier = Modifier.testTag("catalog_detail_queue_btn"),
+        )
+    }
+    if (model.addableManualLists.isNotEmpty()) {
+        AddToManualListChip(
+            entryId = entry.id,
+            lists = model.addableManualLists,
+            onSelectList = { colId ->
+                onAction(MainAction.AddCatalogEntryToList(colId, entry.id))
+            },
         )
     }
 }
@@ -403,11 +457,7 @@ private fun DetailEditAndRefreshChips(
             modifier = Modifier.testTag("catalog_detail_edit_btn"),
         )
     }
-    val supportsDeviceRefresh =
-        entry.kind == EntryKind.PAPER ||
-            entry.kind == EntryKind.ARTICLE ||
-            entry.kind == EntryKind.BOOK
-    if (refreshState.canRefreshOnline || supportsDeviceRefresh) {
+    if (canRefreshCatalogMetadata(entry, hasBearerToken = refreshState.canRefreshOnline)) {
         RefreshMetadataChip(
             isEnriching = refreshState.isEnriching,
             accentColor = accentColor,

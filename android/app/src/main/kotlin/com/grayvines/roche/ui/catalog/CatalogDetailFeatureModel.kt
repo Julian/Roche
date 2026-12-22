@@ -53,6 +53,7 @@ data class CatalogEntryContextTarget(
     val sourceCollectionTitle: String? = null,
     val canModifySourceList: Boolean = false,
     val canRankInSourceList: Boolean = false,
+    val isWantQueueSource: Boolean = false,
     val rank: Int? = null,
     val tier: Char? = null,
 )

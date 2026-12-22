@@ -17,10 +17,18 @@
     type UnifiedDiscogItem,
   } from '../../lib/utils/entryDetail';
   import {
-    faviconInitial,
     releaseTypeLabel,
     releaseTypePluralLabel,
   } from '../../lib/utils/format';
+  import {
+    aspectForEntryKind,
+    countRowKinds,
+    isPortraitFocalKind,
+    resolveCollectionAspect,
+    resolveDominantListKind,
+    type ArtworkAspect,
+  } from '../../lib/utils/viewMode';
+  import ArtworkTileFrame from '../ArtworkTileFrame.svelte';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
 
@@ -66,7 +74,6 @@
     }
   }
 
-  let entry = $derived(data.detail.entry);
   let childReaderIds = $derived(new Set(data.child_reader_item_ids ?? []));
   let hasMultiDisc = $derived(new Set(albumTracks.map((t) => t.disc)).size > 1);
   let discogTypeCounts = $derived(computeDiscogTypeCounts(unifiedDiscography));
@@ -75,6 +82,16 @@
       ? unifiedDiscography
       : unifiedDiscography.filter((item) => item.release_type === discogTypeFilter),
   );
+
+  function computeSectionAspect(children: readonly CatalogEntry[]): ArtworkAspect {
+    const kindCounts = countRowKinds(children.map((entry) => ({ entry })));
+    const dominantKind = resolveDominantListKind({ kindCounts });
+    return resolveCollectionAspect(dominantKind, kindCounts);
+  }
+
+  let otherWorksAspect = $derived(computeSectionAspect(artistOtherWorks));
+  let visibleContains = $derived(data.detail.children.slice(0, 100));
+  let containsAspect = $derived(computeSectionAspect(visibleContains));
 
   let entryId = $derived(data.detail.entry.id);
   let lastEntryId = untrack(() => data.detail.entry.id);
@@ -93,56 +110,44 @@
       discogTypeFilter = 'all';
     }
   });
-
-  function hasValidImage(url: string | null | undefined): url is string {
-    return Boolean(url && !failedImages[url]);
-  }
 </script>
-
-{#snippet discoArt(thumbnailUrl: string | null | undefined, cardTitle: string)}
-  {#if hasValidImage(thumbnailUrl)}
-    <img
-      class="disco-art"
-      src={thumbnailUrl}
-      alt=""
-      loading="lazy"
-      referrerpolicy="no-referrer"
-      onerror={() => onImageFailed(thumbnailUrl)}
-    />
-  {:else}
-    <div class="disco-art disco-art-placeholder" aria-hidden="true">
-      {faviconInitial(cardTitle)}
-    </div>
-  {/if}
-{/snippet}
 
 {#snippet libraryDiscoCard(
   child: CatalogEntry,
   releaseType: string,
   tier: TierLetter | undefined,
+  sectionAspect: ArtworkAspect = 'square',
   includeDataAttr = false,
   customHref?: string,
 )}
-  <li class="disco-card">
+  {@const plainTitle = data.child_title_plain[child.id] ?? child.title}
+  {@const useContain = aspectForEntryKind(child.kind) !== sectionAspect}
+  <li class="disco-tile">
     <a
       class="disco-link"
       href={customHref ?? buildEntryReturnHref(child.id, returnPathname)}
       data-disco-entry-id={includeDataAttr ? child.id : undefined}
     >
-      {@render discoArt(child.thumbnail_url, data.child_title_plain[child.id] ?? child.title)}
+      <ArtworkTileFrame
+        src={child.thumbnail_url}
+        forceFallback={Boolean(child.thumbnail_url && failedImages[child.thumbnail_url])}
+        mode="grid"
+        aspect={sectionAspect}
+        fit={useContain ? 'contain' : 'cover'}
+        focalTop={isPortraitFocalKind(child.kind)}
+        title={plainTitle}
+        onError={() => onImageFailed(child.thumbnail_url)}
+      />
       <div class="disco-body">
         <div class="disco-title">
-          <MathTitle
-            html={data.child_title_html[child.id]}
-            text={data.child_title_plain[child.id] ?? child.title}
-          />
+          <MathTitle html={data.child_title_html[child.id]} text={plainTitle} />
         </div>
         <div class="disco-sub byline-tabular">
           {formatReleaseMeta(releaseType, child.release_year, child.kind)}
         </div>
         <div class="disco-footer">
           {#if tier}
-            <span class="tier-pill tier-{tier}">
+            <span class="tier-pill tier-pill-compact tier-{tier}">
               <span class="sr-only">Tier </span>{tier}
             </span>
           {:else}
@@ -245,25 +250,33 @@
         </div>
       {/if}
 
-      <ul class="discography-grid">
+      <ul class="visual-grid-list discography-grid is-grid is-aspect-square">
         {#each visibleDiscography as item (item.key)}
           {#if item.source === 'library' && item.child}
-            {@render libraryDiscoCard(item.child, item.release_type, item.tier, true)}
+            {@render libraryDiscoCard(item.child, item.release_type, item.tier, 'square', true)}
           {:else if item.external}
             {@const album = item.external}
             {@const cleanAlbumTitle = item.displayTitle}
             {@const isAdding = Boolean(addingKeys[item.key])}
             {@const typeLbl = releaseTypeLabel(item.release_type)}
-            <li class="disco-card is-external">
+            <li class="disco-tile is-external">
               <button
                 type="button"
                 class="disco-add-card"
                 disabled={isAdding}
                 aria-busy={isAdding}
-                aria-label={`Add ${cleanAlbumTitle} (${typeLbl}${album.release_year ? `, ${album.release_year}` : ''}) to library`}
+                aria-label={`Add to library: ${cleanAlbumTitle} (${typeLbl}${album.release_year ? `, ${album.release_year}` : ''})`}
                 onclick={() => onAddExternalAlbum(album, item.key)}
               >
-                {@render discoArt(album.thumbnail_url, cleanAlbumTitle)}
+                <ArtworkTileFrame
+                  class="disco-external-frame"
+                  src={album.thumbnail_url}
+                  forceFallback={Boolean(album.thumbnail_url && failedImages[album.thumbnail_url])}
+                  mode="grid"
+                  aspect="square"
+                  title={cleanAlbumTitle}
+                  onError={() => onImageFailed(album.thumbnail_url)}
+                />
                 <div class="disco-body">
                   <div class="disco-title">{cleanAlbumTitle}</div>
                   <div class="disco-sub byline-tabular">
@@ -293,9 +306,14 @@
         <h3 id="heading-other-works">Other Works</h3>
         <span class="section-meta byline-tabular">{artistOtherWorks.length}</span>
       </div>
-      <ul class="discography-grid">
+      <ul class={`visual-grid-list discography-grid is-grid is-aspect-${otherWorksAspect}`}>
         {#each artistOtherWorks as child (child.id)}
-          {@render libraryDiscoCard(child, child.kind, data.child_tiers[child.id])}
+          {@render libraryDiscoCard(
+            child,
+            child.kind,
+            data.child_tiers[child.id],
+            otherWorksAspect,
+          )}
         {/each}
       </ul>
     </section>
@@ -306,12 +324,13 @@
       <h3 id="heading-contains">Contains</h3>
       <span class="section-meta byline-tabular">{data.detail.children.length}</span>
     </div>
-    <ul class="discography-grid">
-      {#each data.detail.children.slice(0, 100) as child (child.id)}
+    <ul class={`visual-grid-list discography-grid is-grid is-aspect-${containsAspect}`}>
+      {#each visibleContains as child (child.id)}
         {@render libraryDiscoCard(
           child,
           child.kind,
           data.child_tiers[child.id],
+          containsAspect,
           false,
           resolveEntryChildHref(child, {
             childReaderItemIds: childReaderIds,
@@ -405,38 +424,12 @@
   }
 
   ul.discography-grid {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
-    gap: 0.9rem;
+    margin-top: 0.65rem;
+    align-items: start;
   }
 
-  .disco-card {
-    background: var(--paper-deep);
-    border: 1px solid var(--rule);
-    border-radius: 3px;
-    display: flex;
-    flex-direction: column;
-    transition: border-color 0.15s ease, background-color 0.15s ease;
-  }
-
-  .disco-card:hover,
-  .disco-card:focus-within {
-    border-color: var(--ink-soft);
-  }
-
-  .disco-card.is-external {
-    background: transparent;
-    border-style: dashed;
-    border-color: var(--rule);
-  }
-
-  .disco-card.is-external:hover,
-  .disco-card.is-external:focus-within {
-    background: var(--paper-deep);
-    border-color: var(--ink-soft);
+  .disco-tile {
+    min-width: 0;
   }
 
   .disco-link,
@@ -445,16 +438,15 @@
     color: inherit;
     display: flex;
     flex-direction: column;
-    flex: 1;
-    padding: 0.55rem;
-    gap: 0.45rem;
+    padding: 0;
+    gap: 0.42rem;
     background: transparent;
     border: none;
     text-align: left;
     font: inherit;
     cursor: pointer;
     width: 100%;
-    border-radius: 2px;
+    border-radius: 3px;
   }
 
   .disco-add-card:disabled {
@@ -468,52 +460,49 @@
     text-decoration: underline;
   }
 
-  .disco-art {
-    width: 100%;
-    aspect-ratio: 1;
-    object-fit: cover;
-    border-radius: 2px;
-    border: 1px solid var(--rule-soft);
-    display: block;
-    transition: opacity 0.15s ease;
+  .disco-link:hover :global(.art-mode-grid),
+  .disco-link:focus-visible :global(.art-mode-grid) {
+    border-color: var(--control-border);
+    box-shadow: 0 4px 12px var(--shadow-art);
   }
 
-  .disco-card.is-external .disco-art {
+  .disco-add-card:not(:disabled):hover .disco-title,
+  .disco-add-card:not(:disabled):focus-visible .disco-title {
+    color: var(--accent);
+  }
+
+  .disco-tile.is-external :global(.disco-external-frame) {
+    border-style: dashed;
+    border-color: var(--rule);
     opacity: 0.88;
+    transition: opacity 150ms ease, border-color 140ms ease, box-shadow 140ms ease;
   }
 
-  .disco-card.is-external:hover .disco-art,
-  .disco-card.is-external:focus-within .disco-art {
+  .disco-add-card:not(:disabled):hover :global(.disco-external-frame),
+  .disco-add-card:not(:disabled):focus-visible :global(.disco-external-frame) {
     opacity: 1;
-  }
-
-  .disco-art-placeholder {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--paper);
-    color: var(--ink-faint);
-    font-family: var(--display);
-    font-style: italic;
-    font-size: 2.35rem;
+    border-color: var(--ink-soft);
+    box-shadow: 0 4px 12px var(--shadow-art);
   }
 
   .disco-body {
     display: flex;
     flex-direction: column;
-    flex: 1;
-    gap: 0.22rem;
+    gap: 0.14rem;
+    min-width: 0;
   }
 
   .disco-title {
     font-family: var(--display);
     font-size: 0.92rem;
-    line-height: 1.25;
+    line-height: 1.28;
+    color: var(--ink);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+    overflow-wrap: break-word;
   }
 
   .disco-sub {
@@ -523,13 +512,12 @@
   }
 
   .disco-footer {
-    margin-top: auto;
-    padding-top: 0.35rem;
+    padding-top: 0.16rem;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.35rem;
-    min-height: 1.5rem;
+    min-height: 1.3rem;
   }
 
   .disco-status {
@@ -539,21 +527,14 @@
   }
 
   .disco-add-cue {
-    font-size: 0.76rem;
+    font-size: 0.74rem;
     font-weight: 500;
     color: var(--ink-soft);
-    transition: color 0.15s ease;
+    transition: color 140ms ease;
   }
 
-  .disco-card.is-external:hover .disco-add-cue,
-  .disco-card.is-external:focus-within .disco-add-cue {
+  .disco-add-card:not(:disabled):hover .disco-add-cue,
+  .disco-add-card:not(:disabled):focus-visible .disco-add-cue {
     color: var(--accent);
-  }
-
-  @media (max-width: 600px) {
-    ul.discography-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.65rem;
-    }
   }
 </style>

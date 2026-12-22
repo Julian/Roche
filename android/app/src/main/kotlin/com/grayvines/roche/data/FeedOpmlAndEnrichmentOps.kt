@@ -16,12 +16,38 @@ import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
+import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.flow.first
 
 private const val HTTP_NOT_FOUND = 404
 private const val HTTP_METHOD_NOT_ALLOWED = 405
+
+internal data class CatalogEnrichOutcome(
+    val enriched: Boolean,
+    val shouldRetryAutoEnrich: Boolean = false,
+)
+
+private enum class ServerEnrichAttempt {
+    COMPLETED,
+    SKIPPED_LOCAL_ONLY,
+    UNREACHABLE_OR_BACKOFF,
+}
+
+private data class ServerEnrichResult(
+    val enriched: Boolean,
+    val attempt: ServerEnrichAttempt,
+    val failure: Throwable? = null,
+)
+
+private fun isHttpNotFound(error: Throwable): Boolean =
+    when (error) {
+        is ProblemDetailsException -> error.statusCode == HTTP_NOT_FOUND
+        is HttpStatusException -> error.statusCode == HTTP_NOT_FOUND
+        else -> false
+    }
 
 private fun isMissingEndpointFailure(error: Throwable): Boolean =
     when (error) {
@@ -153,25 +179,28 @@ internal suspend fun enrichCatalogEntryOnlineCore(
     writeLock: DbWriteLock,
     cacheDir: File?,
     cleanId: String,
-): Boolean {
+    forceRefresh: Boolean = false,
+): CatalogEnrichOutcome {
     val currentSettings = settings.settings.first()
     val localEntry = dao.getEntryById(cleanId)
     val isLocalOnlyPdf = localEntry?.url?.let(::isLocalPdfUrl) == true
-    val endpoint =
-        if (!isLocalOnlyPdf && syncManager.canAttemptServerAutoRequest(currentSettings)) {
-            syncManager.resolveAuthorizedServer(currentSettings)
-        } else {
-            null
-        }
-    var enriched =
-        endpoint != null && tryServerCatalogEnrichment(syncManager, serverApi, endpoint, cleanId)
+    val serverResult =
+        runServerCatalogEnrichmentStep(
+            currentSettings = currentSettings,
+            isLocalOnlyPdf = isLocalOnlyPdf,
+            syncManager = syncManager,
+            serverApi = serverApi,
+            cleanId = cleanId,
+            forceRefresh = forceRefresh,
+        )
+    var enriched = serverResult.enriched
     val deviceEnriched =
         enrichDocumentEntryOnDevice(
             dao = dao,
             publicWebFetcher = publicWebFetcher,
             entryId = cleanId,
             cacheDir = cacheDir,
-            forceRefresh = true,
+            forceRefresh = forceRefresh,
             nodeId = syncManager.currentLocalPeerId(),
             writeLock = writeLock,
         )
@@ -179,7 +208,59 @@ internal suspend fun enrichCatalogEntryOnlineCore(
         enriched = true
         mutationNotifier.notifyLocalMutation()
     }
-    return enriched
+    if (forceRefresh && !enriched && serverResult.failure != null) {
+        throw serverResult.failure
+    }
+    val shouldRetryAuto =
+        !forceRefresh &&
+            !enriched &&
+            serverResult.attempt == ServerEnrichAttempt.UNREACHABLE_OR_BACKOFF
+    return CatalogEnrichOutcome(enriched = enriched, shouldRetryAutoEnrich = shouldRetryAuto)
+}
+
+private suspend fun runServerCatalogEnrichmentStep(
+    currentSettings: Settings,
+    isLocalOnlyPdf: Boolean,
+    syncManager: SyncManager,
+    serverApi: RocheServerApi,
+    cleanId: String,
+    forceRefresh: Boolean,
+): ServerEnrichResult {
+    if (isLocalOnlyPdf) {
+        return ServerEnrichResult(
+            enriched = false,
+            attempt = ServerEnrichAttempt.SKIPPED_LOCAL_ONLY,
+        )
+    }
+    if (forceRefresh) {
+        syncManager.resetServerBackoff()
+    }
+    val canCallServer = forceRefresh || syncManager.canAttemptServerAutoRequest(currentSettings)
+    val endpoint = if (canCallServer) syncManager.resolveAuthorizedServer(currentSettings) else null
+    val configuredButUnreachable =
+        forceRefresh &&
+            currentSettings.serverUrl.isNotBlank() &&
+            currentSettings.bearerToken.isNotBlank()
+    return if (endpoint != null) {
+        tryServerCatalogEnrichment(
+            syncManager = syncManager,
+            serverApi = serverApi,
+            endpoint = endpoint,
+            cleanId = cleanId,
+            forceRefresh = forceRefresh,
+        )
+    } else {
+        ServerEnrichResult(
+            enriched = false,
+            attempt = ServerEnrichAttempt.UNREACHABLE_OR_BACKOFF,
+            failure =
+                if (configuredButUnreachable) {
+                    IOException("Server unreachable (VPN required)")
+                } else {
+                    null
+                },
+        )
+    }
 }
 
 private suspend fun tryServerCatalogEnrichment(
@@ -187,21 +268,94 @@ private suspend fun tryServerCatalogEnrichment(
     serverApi: RocheServerApi,
     endpoint: AuthorizedServerEndpoint,
     cleanId: String,
-): Boolean = runSuspendCatching {
-    serverApi.enrichCatalogEntry(
-        serverUrl = endpoint.serverUrl,
-        token = endpoint.bearerToken,
-        entryId = cleanId,
+    forceRefresh: Boolean,
+): ServerEnrichResult =
+    executeServerEnrichmentWithRecovery(
+            syncManager = syncManager,
+            serverApi = serverApi,
+            endpoint = endpoint,
+            cleanId = cleanId,
+            forceRefresh = forceRefresh,
+        )
+        .fold(
+            onSuccess = {
+                val syncResult = syncManager.syncWithServer()
+                ServerEnrichResult(
+                    enriched = syncResult.isSuccess,
+                    attempt =
+                        if (syncResult.isSuccess) {
+                            ServerEnrichAttempt.COMPLETED
+                        } else {
+                            ServerEnrichAttempt.UNREACHABLE_OR_BACKOFF
+                        },
+                    failure = syncResult.exceptionOrNull(),
+                )
+            },
+            onFailure = { err -> handleServerEnrichmentFailure(syncManager, err) },
+        )
+
+private suspend fun executeServerEnrichmentWithRecovery(
+    syncManager: SyncManager,
+    serverApi: RocheServerApi,
+    endpoint: AuthorizedServerEndpoint,
+    cleanId: String,
+    forceRefresh: Boolean,
+): Result<Unit> {
+    var attempt = invokeServerEnrichment(serverApi, endpoint, cleanId, forceRefresh)
+    val firstError = attempt.exceptionOrNull()
+    if (firstError != null && isHttpNotFound(firstError)) {
+        val pushed = syncManager.syncWithServer()
+        if (pushed.isSuccess) {
+            attempt = invokeServerEnrichment(serverApi, endpoint, cleanId, forceRefresh)
+        }
+    }
+    val recoveredError = attempt.exceptionOrNull()
+    if (forceRefresh && recoveredError != null && isMissingEndpointFailure(recoveredError)) {
+        attempt = invokeServerEnrichment(serverApi, endpoint, cleanId, forceRefresh = false)
+    }
+    return attempt
+}
+
+private suspend fun invokeServerEnrichment(
+    serverApi: RocheServerApi,
+    endpoint: AuthorizedServerEndpoint,
+    cleanId: String,
+    forceRefresh: Boolean,
+): Result<Unit> = runSuspendCatching {
+    if (forceRefresh) {
+        serverApi.refreshCatalogEntryMetadata(
+            serverUrl = endpoint.serverUrl,
+            token = endpoint.bearerToken,
+            entryId = cleanId,
+        )
+    } else {
+        serverApi.enrichCatalogEntry(
+            serverUrl = endpoint.serverUrl,
+            token = endpoint.bearerToken,
+            entryId = cleanId,
+        )
+    }
+}
+
+private suspend fun handleServerEnrichmentFailure(
+    syncManager: SyncManager,
+    err: Throwable,
+): ServerEnrichResult {
+    val authFailed = isAuthFailure(err)
+    val unreachable = isServerUnreachableFailure(err)
+    if (authFailed) {
+        syncManager.recordServerAuthFailure(err)
+    } else if (unreachable) {
+        syncManager.recordServerTransportFailure()
+    }
+    return ServerEnrichResult(
+        enriched = false,
+        attempt =
+            if (authFailed || unreachable) {
+                ServerEnrichAttempt.UNREACHABLE_OR_BACKOFF
+            } else {
+                ServerEnrichAttempt.COMPLETED
+            },
+        failure = err,
     )
 }
-    .fold(
-        onSuccess = { syncManager.syncWithServer().isSuccess },
-        onFailure = { err ->
-            if (isAuthFailure(err)) {
-                syncManager.recordServerAuthFailure(err)
-            } else if (isServerUnreachableFailure(err)) {
-                syncManager.recordServerTransportFailure()
-            }
-            false
-        },
-    )

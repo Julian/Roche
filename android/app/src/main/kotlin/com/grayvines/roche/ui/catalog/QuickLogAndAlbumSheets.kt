@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
@@ -161,6 +162,9 @@ internal fun QuickLogBottomSheet(
     prefillCreators: String = "",
     prefillReleaseYear: Int? = null,
     existingEntryId: String? = null,
+    prefillThumbnailUrl: String? = null,
+    prefillAppleMusicId: String? = null,
+    prefillReleaseType: String? = null,
     onAction: (MainAction) -> Unit,
 ) {
     RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseQuickLogSheet) }) {
@@ -173,6 +177,9 @@ internal fun QuickLogBottomSheet(
             prefillCreators = prefillCreators,
             prefillReleaseYear = prefillReleaseYear,
             existingEntryId = existingEntryId,
+            prefillThumbnailUrl = prefillThumbnailUrl,
+            prefillAppleMusicId = prefillAppleMusicId,
+            prefillReleaseType = prefillReleaseType,
             onAction = onAction,
         )
     }
@@ -194,6 +201,9 @@ private fun QuickLogSheetBody(
     prefillCreators: String,
     prefillReleaseYear: Int?,
     existingEntryId: String?,
+    prefillThumbnailUrl: String?,
+    prefillAppleMusicId: String?,
+    prefillReleaseType: String?,
     onAction: (MainAction) -> Unit,
 ) {
     val hasTargetList = !targetCollectionId.isNullOrBlank()
@@ -269,6 +279,9 @@ private fun QuickLogSheetBody(
                 rankAfterLog = rankAfterLog,
                 targetCollectionId = targetCollectionId,
                 existingEntryId = existingEntryId,
+                prefillThumbnailUrl = prefillThumbnailUrl,
+                prefillAppleMusicId = prefillAppleMusicId,
+                prefillReleaseType = prefillReleaseType,
             )
         val submitLabel =
             when {
@@ -287,7 +300,7 @@ private fun QuickLogSheetBody(
     }
 }
 
-private fun buildQuickLogAction(
+internal fun buildQuickLogAction(
     kind: EntryKind,
     title: String,
     creators: String,
@@ -297,10 +310,20 @@ private fun buildQuickLogAction(
     addToWant: Boolean,
     addToListOnly: Boolean,
     rankAfterLog: Boolean,
-    targetCollectionId: String?,
-    existingEntryId: String?,
-): MainAction =
-    MainAction.SubmitQuickLog(
+    targetCollectionId: String? = null,
+    existingEntryId: String? = null,
+    prefillThumbnailUrl: String? = null,
+    prefillAppleMusicId: String? = null,
+    prefillReleaseType: String? = null,
+): MainAction.SubmitQuickLog {
+    val appleId = prefillAppleMusicId?.trim()?.takeIf { it.isNotEmpty() && kind == EntryKind.ALBUM }
+    val identifiers =
+        if (appleId != null) {
+            listOf(EntryIdentifierDto(scheme = "apple_music", value = appleId))
+        } else {
+            emptyList()
+        }
+    return MainAction.SubmitQuickLog(
         kind = kind,
         title = title,
         creatorsCsv = creators,
@@ -312,7 +335,12 @@ private fun buildQuickLogAction(
         targetCollectionId = targetCollectionId,
         addToListOnly = addToListOnly,
         existingEntryId = existingEntryId,
+        thumbnailUrl = prefillThumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
+        identifiers = identifiers,
+        releaseType =
+            prefillReleaseType?.trim()?.takeIf { it.isNotEmpty() && kind == EntryKind.ALBUM },
     )
+}
 
 @Composable
 private fun QuickLogSelectorsSection(

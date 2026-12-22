@@ -1,9 +1,7 @@
 package com.grayvines.roche.ui.feeds
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -28,11 +26,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -56,6 +50,7 @@ import com.grayvines.roche.ui.components.PORTRAIT_FOCAL_ALIGNMENT
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
+import com.grayvines.roche.ui.components.coverTileInteraction
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
 import com.grayvines.roche.ui.components.rememberGridCoverPainter
@@ -65,6 +60,7 @@ import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 private const val ARCHIVED_TILE_ALPHA = 0.78f
+private const val FEED_TILE_LONG_CLICK_LABEL = "More feed actions"
 
 @Composable
 internal fun SubscribedFeedsCoverGrid(
@@ -143,7 +139,6 @@ private fun LazyGridScope.feedCoverGridItems(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FeedBookplateGridTile(
     feed: FeedItem,
@@ -167,16 +162,13 @@ private fun FeedBookplateGridTile(
         modifier =
             Modifier.fillMaxWidth()
                 .clip(RocheShapes.Card)
-                .combinedClickable(
+                .coverTileInteraction(
+                    testTag = testTag,
+                    accessibilityLabel = accessibilityLabel,
                     onClick = onClick,
                     onLongClick = onLongClick,
-                    onLongClickLabel = "More feed actions",
-                )
-                .semantics {
-                    role = Role.Button
-                    contentDescription = accessibilityLabel
-                }
-                .testTag(testTag),
+                    onLongClickLabel = FEED_TILE_LONG_CLICK_LABEL,
+                ),
     ) {
         CoverArtworkFrame(
             aspectRatio = CoverAspectBucket.SQUARE.ratio,
@@ -272,7 +264,6 @@ internal fun buildFeedGridMetaText(feed: FeedItem, isArchived: Boolean): String 
 }
     .joinToString(" · ")
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FeedGalleryTile(
     feed: FeedItem,
@@ -300,17 +291,14 @@ private fun FeedGalleryTile(
         showBorderWhenLoaded = false,
         showBorderWhenFallback = true,
         modifier =
-            Modifier.combinedClickable(
+            Modifier.coverTileInteraction(
+                    testTag = testTag,
+                    accessibilityLabel = accessibilityLabel,
                     onClick = onClick,
                     onLongClick = onLongClick,
-                    onLongClickLabel = "More feed actions",
+                    onLongClickLabel = FEED_TILE_LONG_CLICK_LABEL,
                 )
-                .semantics {
-                    role = Role.Button
-                    contentDescription = accessibilityLabel
-                }
-                .then(if (isArchived) Modifier.alpha(ARCHIVED_TILE_ALPHA) else Modifier)
-                .testTag(testTag),
+                .then(if (isArchived) Modifier.alpha(ARCHIVED_TILE_ALPHA) else Modifier),
         fallbackContent = { FeedGalleryArchivalPlate(feed = feed, cleanTitle = cleanTitle) },
         overlayContent = {
             FeedGalleryStatusOverlays(

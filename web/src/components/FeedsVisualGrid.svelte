@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Feed } from '../lib/api/types';
+  import { galleryDensity } from '../lib/stores/galleryDensity.svelte';
   import { formatFeedStatsLabel } from '../lib/utils/feedSort';
   import { extractDisplayHost, feedTypeLabel, formatRelativeAge } from '../lib/utils/format';
   import { formatUnreadBadgeCount, hasFeedCoverArt } from '../lib/utils/viewMode';
@@ -48,7 +49,11 @@
   }
 </script>
 
-<ul class={`feeds-visual-grid is-${mode}`} data-feeds-view={mode}>
+<ul
+  class={`visual-grid-list feeds-visual-grid is-${mode} is-aspect-square`}
+  data-feeds-view={mode}
+  data-gallery-density={mode === 'gallery' ? galleryDensity.value : undefined}
+>
   {#each feeds as feed (feed.id)}
     {@const title = displayLabel(feed)}
     {@const href = streamHref(feed)}
@@ -136,7 +141,11 @@
             {title}
           >
             {#snippet fallback()}
-              <div class="feed-emblem-plate is-gallery-plate" aria-hidden="true">
+              <div
+                class="feed-emblem-plate is-gallery-plate"
+                class:has-top-overlay={!feed.is_active || Boolean(unreadPillText) || hasError}
+                aria-hidden="true"
+              >
                 <span class="feed-emblem-kicker">{feedTypeLabel(feed.feed_type)}</span>
                 <div class="feed-emblem-center">
                   <FeedFavicon {title} {candidates} size="xl" />
@@ -210,21 +219,10 @@
 </ul>
 
 <style>
-  ul.feeds-visual-grid {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    display: grid;
-  }
-
-  ul.feeds-visual-grid.is-grid {
-    gap: 1.05rem 0.95rem;
-    grid-template-columns: repeat(auto-fill, minmax(9.75rem, 1fr));
-  }
-
-  ul.feeds-visual-grid.is-gallery {
-    gap: 3px;
-    grid-template-columns: repeat(auto-fill, minmax(9.25rem, 1fr));
+  @media (min-width: 601px) {
+    ul.feeds-visual-grid.is-grid {
+      grid-template-columns: repeat(auto-fill, minmax(9.75rem, 1fr));
+    }
   }
 
   .feed-tile {
@@ -262,6 +260,10 @@
   .feed-emblem-plate.is-gallery-plate {
     justify-content: space-between;
     gap: 0.35rem;
+  }
+
+  .feed-emblem-plate.is-gallery-plate.has-top-overlay {
+    padding-top: 1.85rem;
   }
 
   .feed-emblem-kicker {
@@ -452,15 +454,6 @@
   }
 
   @media (max-width: 600px) {
-    ul.feeds-visual-grid.is-grid {
-      gap: 0.85rem 0.72rem;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    ul.feeds-visual-grid.is-gallery {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-
     .feed-emblem-plate {
       padding: 0.5rem;
     }
@@ -470,18 +463,16 @@
       padding-top: 1.45rem;
     }
 
+    .feed-emblem-plate.is-gallery-plate.has-top-overlay {
+      padding-top: 1.85rem;
+    }
+
     .feed-emblem-kicker {
       display: none;
     }
 
     .feed-emblem-title {
       font-size: 0.8rem;
-    }
-  }
-
-  @media (max-width: 360px) {
-    ul.feeds-visual-grid.is-gallery {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 </style>

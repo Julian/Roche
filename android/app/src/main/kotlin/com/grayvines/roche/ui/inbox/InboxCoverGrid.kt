@@ -1,10 +1,8 @@
 package com.grayvines.roche.ui.inbox
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -28,11 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +56,7 @@ import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.StarIcon
+import com.grayvines.roche.ui.components.coverTileInteraction
 import com.grayvines.roche.ui.components.drawPodcastArtworkCanvas
 import com.grayvines.roche.ui.components.rememberGridCoverPainter
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
@@ -197,7 +192,6 @@ private fun InboxCoverGridTileHost(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun InboxBookplateGridTile(
     entry: InboxEntry,
@@ -230,16 +224,12 @@ private fun InboxBookplateGridTile(
         modifier =
             Modifier.fillMaxWidth()
                 .clip(RocheShapes.Card)
-                .combinedClickable(
+                .coverTileInteraction(
+                    testTag = "entry_tile_${entry.id}",
+                    accessibilityLabel = accessibilityLabel,
                     onClick = onClick,
                     onLongClick = onLongClick,
-                    onLongClickLabel = "More entry actions",
-                )
-                .semantics {
-                    role = Role.Button
-                    contentDescription = accessibilityLabel
-                }
-                .testTag("entry_tile_${entry.id}"),
+                ),
     ) {
         CoverArtworkFrame(
             aspectRatio = aspectRatio,
@@ -258,7 +248,6 @@ private fun InboxBookplateGridTile(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun InboxGalleryTile(
     entry: InboxEntry,
@@ -296,16 +285,12 @@ private fun InboxGalleryTile(
         showBorderWhenLoaded = false,
         showBorderWhenFallback = true,
         modifier =
-            Modifier.combinedClickable(
-                    onClick = onClick,
-                    onLongClick = onLongClick,
-                    onLongClickLabel = "More entry actions",
-                )
-                .semantics {
-                    role = Role.Button
-                    contentDescription = accessibilityLabel
-                }
-                .testTag("entry_tile_${entry.id}"),
+            Modifier.coverTileInteraction(
+                testTag = "entry_tile_${entry.id}",
+                accessibilityLabel = accessibilityLabel,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
         fallbackContent = {
             ArchivalTypographicSleeve(
                 kicker = sleeveKicker,
@@ -325,10 +310,10 @@ private fun InboxGalleryTile(
     )
 }
 
-private fun hasInboxGalleryBottomOverlay(entry: InboxEntry): Boolean =
+internal fun hasInboxGalleryBottomOverlay(entry: InboxEntry): Boolean =
     entry.isPlayableAudio || resolveInboxCoverDurationLabel(entry) != null || entry.isInProgress
 
-private fun buildInboxSleeveKicker(entry: InboxEntry): String {
+internal fun buildInboxSleeveKicker(entry: InboxEntry): String {
     val cleanFeed = stripInlineMathDelimiters(entry.feedTitle)
     return if (cleanFeed.isNotBlank()) {
         "$cleanFeed · ${entry.formattedPublishedLabel}"
@@ -354,7 +339,7 @@ internal fun resolveInboxCoverThumbnailUrls(entry: InboxEntry): Pair<String?, St
 }
 
 @Composable
-private fun rememberInboxCoverThumbnailUrls(entry: InboxEntry): Pair<String?, String?> =
+internal fun rememberInboxCoverThumbnailUrls(entry: InboxEntry): Pair<String?, String?> =
     remember(
         entry.thumbnailUrl,
         entry.contentHtml,
@@ -367,7 +352,7 @@ private fun rememberInboxCoverThumbnailUrls(entry: InboxEntry): Pair<String?, St
     }
 
 @Composable
-private fun InboxGridArtworkFallback(entry: InboxEntry) {
+internal fun InboxGridArtworkFallback(entry: InboxEntry) {
     val colors = LocalRocheColors.current
     if (entry.isPlayableAudio) {
         Canvas(modifier = Modifier.fillMaxSize().clearAndSetSemantics {}) {
@@ -379,7 +364,7 @@ private fun InboxGridArtworkFallback(entry: InboxEntry) {
 }
 
 @Composable
-private fun BoxScope.InboxCoverOverlays(
+internal fun BoxScope.InboxCoverOverlays(
     entry: InboxEntry,
     isPlayingAudio: Boolean,
     showUnreadCornerDot: Boolean,
@@ -446,7 +431,7 @@ private fun InboxAudioPlayBadge(
     }
 }
 
-private fun resolveInboxCoverDurationLabel(entry: InboxEntry): String? {
+internal fun resolveInboxCoverDurationLabel(entry: InboxEntry): String? {
     val raw = entry.duration?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return when {
         entry.isVideo -> raw

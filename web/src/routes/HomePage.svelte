@@ -52,12 +52,14 @@
     inboxViewScopeKey,
     parseViewMode,
     readSavedViewMode,
+    registerViewModeShortcut,
     resolveEmittedViewParam,
     resolveViewMode,
     writeSavedViewMode,
     type ViewMode,
   } from '../lib/utils/viewMode';
   import FeedFavicon from '../components/FeedFavicon.svelte';
+  import GalleryDensitySwitch from '../components/GalleryDensitySwitch.svelte';
   import HomeRail from '../components/HomeRail.svelte';
   import HomeSidebar, {
     FORMAT_OPTIONS,
@@ -712,8 +714,15 @@
       });
     };
     window.addEventListener('keydown', onKeyDown);
+    const unsubViewShortcut = registerViewModeShortcut({
+      getCurrentMode: () => activeViewMode,
+      onCycle: handleViewModeChange,
+      isEnabled: () => canSwitchView,
+      isModalOpen: () => modals.anyOpen,
+    });
     return () => {
       unsub();
+      unsubViewShortcut();
       window.removeEventListener('keydown', onKeyDown);
     };
   });
@@ -1138,11 +1147,16 @@
 
       <div class="inbox-toolbar-actions">
         {#if canSwitchView}
-          <ViewModeSwitch
-            mode={activeViewMode}
-            onChange={handleViewModeChange}
-            ariaLabel="Stream view mode"
-          />
+          <div class="view-mode-controls">
+            {#if activeViewMode === 'gallery'}
+              <GalleryDensitySwitch />
+            {/if}
+            <ViewModeSwitch
+              mode={activeViewMode}
+              onChange={handleViewModeChange}
+              ariaLabel="Stream view mode"
+            />
+          </div>
         {/if}
 
         <form class="inbox-search-form search-kbd-wrap" onsubmit={handleSearchSubmit}>

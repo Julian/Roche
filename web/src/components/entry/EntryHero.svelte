@@ -8,6 +8,7 @@
     faviconInitial,
     isIconAssetUrl,
   } from '../../lib/utils/format';
+  import { aspectForEntryKind } from '../../lib/utils/viewMode';
   import CreatorLinks from '../CreatorLinks.svelte';
   import ExternalLinks from '../ExternalLinks.svelte';
   import FeedFavicon from '../FeedFavicon.svelte';
@@ -86,6 +87,7 @@
   let isPublicationIconArt = $derived(
     entry.kind === 'publication' && isIconAssetUrl(entry.thumbnail_url),
   );
+  let isPosterHero = $derived(aspectForEntryKind(entry.kind) === 'portrait');
   let showHeroArt = $derived(
     isArtist || (hasValidImage(entry.thumbnail_url) && !isPublicationIconArt),
   );
@@ -133,8 +135,8 @@
       <button
         type="button"
         class="btn btn-small btn-ghost btn-quiet"
-        disabled={refreshing}
-        aria-busy={refreshing}
+        disabled={refreshing || enriching}
+        aria-busy={refreshing || enriching}
         onclick={onRefreshMetadata}
       >
         <span class="refresh-icon-wrap" class:is-spinning={refreshing}>
@@ -168,6 +170,12 @@
       Fetching album artwork & tracklist…
     {:else if entry.kind === 'paper'}
       Discovering paper metadata…
+    {:else if entry.kind === 'book'}
+      Fetching book cover & metadata…
+    {:else if entry.kind === 'movie' || entry.kind === 'tv'}
+      Fetching poster & metadata…
+    {:else if entry.kind === 'game'}
+      Fetching cover art & metadata…
     {:else}
       Refreshing metadata…
     {/if}
@@ -196,6 +204,7 @@
   {:else if hasValidImage(entry.thumbnail_url) && !isPublicationIconArt}
     <img
       class="entry-art"
+      class:is-poster={isPosterHero}
       src={entry.thumbnail_url}
       alt=""
       referrerpolicy="no-referrer"
@@ -429,6 +438,11 @@
     border-radius: 3px;
     border: 1px solid var(--rule);
     box-shadow: 0 6px 18px var(--shadow-art);
+  }
+
+  .entry-art.is-poster {
+    aspect-ratio: 2 / 3;
+    max-height: none;
   }
 
   .entry-art.is-portrait {

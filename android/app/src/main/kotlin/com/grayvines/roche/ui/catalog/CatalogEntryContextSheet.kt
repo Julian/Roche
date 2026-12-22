@@ -61,6 +61,7 @@ internal data class CatalogEntryContextState(
     val sourceCollectionTitle: String?,
     val canModifySourceList: Boolean,
     val canRankInSourceList: Boolean,
+    val isWantQueueSource: Boolean = false,
     val rank: Int?,
     val tier: Char?,
     val isReadable: Boolean,
@@ -166,10 +167,6 @@ internal fun buildEntryContextState(
     val addTargets = moveTargets.filter { it.collectionId !in memberIds }
     val readableEntry = state.entryById[entry.id]
     val (liveRank, liveTier) = resolveLiveRankAndTier(target, entry.id, state)
-    val supportsDeviceRefresh =
-        entry.kind == EntryKind.PAPER ||
-            entry.kind == EntryKind.ARTICLE ||
-            entry.kind == EntryKind.BOOK
     return CatalogEntryContextState(
         entry = entry,
         sourceCollectionId = sourceId,
@@ -177,6 +174,7 @@ internal fun buildEntryContextState(
         canModifySourceList =
             sourceList?.let(::isManualMutableUserList) ?: target.canModifySourceList,
         canRankInSourceList = resolveLiveCanRank(target, sourceList, state),
+        isWantQueueSource = target.isWantQueueSource,
         rank = liveRank,
         tier = liveTier,
         isReadable = entry.id in state.readableEntryIds,
@@ -184,7 +182,7 @@ internal fun buildEntryContextState(
         isStarred = readableEntry?.isFavorite ?: (entry.id in state.catalog.starredEntryIds),
         isInWantQueue = entry.id in state.catalog.wantEntryIds,
         isEnriching = entry.id in state.enrichingCatalogEntryIds,
-        canRefreshMetadata = state.hasBearerToken || supportsDeviceRefresh,
+        canRefreshMetadata = canRefreshCatalogMetadata(entry, state.hasBearerToken),
         wikiUrl = entry.resolveWikipediaUrl(),
         memberCollectionIds = memberIds,
         moveTargetLists = moveTargets,
@@ -198,11 +196,28 @@ private fun resolveLiveCanRank(
     state: ModalUiState,
 ): Boolean =
     when {
+        target.isWantQueueSource -> resolveWantQueueCanRank(target, state)
         sourceList != null -> resolveSourceListCount(sourceList, state) >= 2
         target.sourceCollectionId == STARRED_COLLECTION_ID ->
             resolveStarredRankCount(target, state) >= 2
         else -> target.canRankInSourceList
     }
+
+private fun resolveWantQueueCanRank(
+    target: CatalogEntryContextTarget,
+    state: ModalUiState,
+): Boolean {
+    val activeWant = state.activeWantQueue
+    val isActiveLoaded =
+        target.sourceCollectionId != null &&
+            activeWant.collectionId == target.sourceCollectionId &&
+            activeWant.isLoaded
+    return if (isActiveLoaded) {
+        activeWant.totalCount >= 2 || activeWant.entries.size >= 2
+    } else {
+        target.canRankInSourceList
+    }
+}
 
 private fun resolveSourceListCount(
     sourceList: CatalogListSummary,
@@ -358,7 +373,7 @@ private fun CatalogEntryContextRankBadge(rank: Int?, tier: Char?) {
     }
 }
 
-private fun buildPrimaryContextActions(
+internal fun buildPrimaryContextActions(
     presentation: CatalogEntryContextState,
     accentBlue: Color,
     onAction: (MainAction) -> Unit,
@@ -385,7 +400,36 @@ private fun buildPrimaryContextActions(
             modifier = Modifier.testTag("catalog_ctx_view_details_btn"),
         )
     )
+    addWantQueueCompletionActions(presentation, onAction)
     addPrimaryRankAction(presentation, onAction)
+}
+
+private fun MutableList<RocheSheetActionSpec>.addWantQueueCompletionActions(
+    presentation: CatalogEntryContextState,
+    onAction: (MainAction) -> Unit,
+) {
+    if (!presentation.isWantQueueSource) return
+    val entryId = presentation.entry.id
+    add(
+        RocheSheetActionSpec(
+            label = "✓ Mark Finished",
+            onClick = {
+                onAction(MainAction.CloseCatalogEntryContextSheet)
+                onAction(MainAction.CompleteWantEntry(entryId, rankImmediately = false))
+            },
+            modifier = Modifier.testTag("catalog_ctx_want_finish_btn"),
+        )
+    )
+    add(
+        RocheSheetActionSpec(
+            label = "Finish & Rank",
+            onClick = {
+                onAction(MainAction.CloseCatalogEntryContextSheet)
+                onAction(MainAction.CompleteWantEntry(entryId, rankImmediately = true))
+            },
+            modifier = Modifier.testTag("catalog_ctx_want_finish_rank_btn"),
+        )
+    )
 }
 
 private fun MutableList<RocheSheetActionSpec>.addPrimaryLaunchActions(
@@ -440,7 +484,7 @@ private fun MutableList<RocheSheetActionSpec>.addPrimaryRankAction(
     }
 }
 
-private fun buildLibraryContextActions(
+internal fun buildLibraryContextActions(
     presentation: CatalogEntryContextState,
     accentBlue: Color,
     onAction: (MainAction) -> Unit,
@@ -464,7 +508,11 @@ private fun MutableList<RocheSheetActionSpec>.addLibraryToggleActions(
             )
         )
     }
-    if (entry.kind != EntryKind.ARTIST && entry.kind != EntryKind.COLLECTION) {
+    if (
+        !presentation.isWantQueueSource &&
+            entry.kind != EntryKind.ARTIST &&
+            entry.kind != EntryKind.COLLECTION
+    ) {
         add(
             RocheSheetActionSpec(
                 label = if (presentation.isInWantQueue) "Remove from Queue" else "Add to Queue",
@@ -543,13 +591,17 @@ private fun MutableList<RocheSheetActionSpec>.addLibraryMetaAndReaderActions(
     }
 }
 
-private fun buildListContextActions(
+internal fun buildListContextActions(
     presentation: CatalogEntryContextState,
     onOpenPicker: (CatalogListPickerMode) -> Unit,
 ): List<RocheSheetActionSpec> {
     if (presentation.entry.kind == EntryKind.COLLECTION) return emptyList()
     return buildList {
-        if (presentation.canModifySourceList && presentation.sourceCollectionId != null) {
+        if (
+            presentation.canModifySourceList &&
+                !presentation.isWantQueueSource &&
+                presentation.sourceCollectionId != null
+        ) {
             add(
                 RocheSheetActionSpec(
                     label = "Move to List…",
@@ -621,13 +673,15 @@ private fun resolveRemoveFromSourceLabel(
     sourceId: String,
 ): String? =
     when {
+        presentation.isWantQueueSource ->
+            "Remove from ${presentation.sourceCollectionTitle?.takeIf { it.isNotBlank() } ?: "Queue"}"
         presentation.canModifySourceList ->
             "Remove from ${presentation.sourceCollectionTitle?.takeIf { it.isNotBlank() } ?: "List"}"
         sourceId == STARRED_COLLECTION_ID && presentation.isStarred -> "Remove from Starred"
         else -> null
     }
 
-private fun buildRemoveContextActions(
+internal fun buildRemoveContextActions(
     presentation: CatalogEntryContextState,
     accentRed: Color,
     onAction: (MainAction) -> Unit,

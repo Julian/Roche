@@ -1,7 +1,5 @@
 package com.grayvines.roche.ui.catalog
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,11 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -33,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
-import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
@@ -59,7 +52,11 @@ import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
+import com.grayvines.roche.ui.components.coverTileInteraction
 import com.grayvines.roche.ui.components.rememberGridCoverPainter
+import com.grayvines.roche.ui.components.resolveCatalogBookplateArtworkStyle
+import com.grayvines.roche.ui.components.usesPortraitFocalAlignment
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -84,6 +81,7 @@ internal val RankedCatalogEntry.effectiveTier: Char?
     get() = tier?.uppercaseChar()?.takeUnless { isUnranked }
 
 internal data class CatalogListViewPresentation(
+    val scopeKey: String,
     val dominantKind: EntryKind?,
     val aspectBucket: CoverAspectBucket,
     val defaultMode: DisplayViewMode,
@@ -112,8 +110,9 @@ internal fun resolveCatalogListViewPresentation(
     collectionState: CatalogCollectionUiState,
     overrides: Map<String, DisplayViewMode>,
 ): CatalogListViewPresentation {
+    val selectedKind = collectionState.selectedKind
     val kindCounts = resolveEffectiveKindCounts(collectionState)
-    val dominantKind =
+    val baseDominantKind =
         resolveCatalogDominantKind(
             slug = activeList.slug,
             title = activeList.title,
@@ -122,7 +121,10 @@ internal fun resolveCatalogListViewPresentation(
             singleRuleKind = activeList.singleRuleKind,
             inferredEmptyKind = EntryKind.inferForCollection(activeList),
         )
-    val aspectBucket = resolveCatalogAspectBucket(kindCounts, dominantKind)
+    val effectiveDominantKind = selectedKind ?: baseDominantKind
+    val aspectBucket =
+        selectedKind?.let(::aspectBucketForKind)
+            ?: resolveCatalogAspectBucket(kindCounts, effectiveDominantKind)
     val artworkCoverage =
         collectionState.baselineArtworkCoverage
             ?: if (collectionState.isLoaded && collectionState.entries.isNotEmpty()) {
@@ -130,10 +132,12 @@ internal fun resolveCatalogListViewPresentation(
             } else {
                 0f
             }
-    val defaultMode = resolveCatalogDefaultViewMode(dominantKind, artworkCoverage)
-    val savedOverride = overrides[listViewModeScopeKey(activeList.collectionId)]
+    val defaultMode = resolveCatalogDefaultViewMode(effectiveDominantKind, artworkCoverage)
+    val scopeKey = listViewModeScopeKey(activeList.collectionId, selectedKind)
+    val savedOverride = overrides[scopeKey]
     return CatalogListViewPresentation(
-        dominantKind = dominantKind,
+        scopeKey = scopeKey,
+        dominantKind = effectiveDominantKind,
         aspectBucket = aspectBucket,
         defaultMode = defaultMode,
         viewMode = savedOverride ?: defaultMode,
@@ -379,36 +383,6 @@ private fun RankedCoverGridTileHost(
     }
 }
 
-private data class BookplateArtworkStyle(
-    val isCircularArtist: Boolean,
-    val contentScale: ContentScale,
-    val alignment: Alignment,
-)
-
-private fun usesPortraitFocalAlignment(kind: EntryKind): Boolean =
-    kind == EntryKind.ARTIST || kind == EntryKind.CHANNEL
-
-private fun resolveBookplateArtworkStyle(
-    entry: CatalogEntryItem,
-    presentation: CatalogListViewPresentation,
-): BookplateArtworkStyle {
-    val isCircularArtist =
-        presentation.dominantKind == EntryKind.ARTIST && entry.kind == EntryKind.ARTIST
-    val needsMatteFit =
-        !isCircularArtist && aspectBucketForKind(entry.kind) != presentation.aspectBucket
-    return BookplateArtworkStyle(
-        isCircularArtist = isCircularArtist,
-        contentScale = if (needsMatteFit) ContentScale.Fit else ContentScale.Crop,
-        alignment =
-            if (!needsMatteFit && usesPortraitFocalAlignment(entry.kind)) {
-                PORTRAIT_FOCAL_ALIGNMENT
-            } else {
-                Alignment.Center
-            },
-    )
-}
-
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RankedBookplateGridTile(
     item: RankedCatalogEntry,
@@ -418,7 +392,12 @@ private fun RankedBookplateGridTile(
     onLongClick: () -> Unit,
 ) {
     val entry = item.entry
-    val style = resolveBookplateArtworkStyle(entry, presentation)
+    val style =
+        resolveCatalogBookplateArtworkStyle(
+            kind = entry.kind,
+            dominantKind = presentation.dominantKind,
+            aspectBucket = presentation.aspectBucket,
+        )
     val painter =
         rememberGridCoverPainter(
             thumbnailUrl = entry.thumbnailUrl,
@@ -436,16 +415,12 @@ private fun RankedBookplateGridTile(
         modifier =
             Modifier.fillMaxWidth()
                 .clip(RocheShapes.Card)
-                .combinedClickable(
+                .coverTileInteraction(
+                    testTag = "ranked_entry_tile_${entry.id}",
+                    accessibilityLabel = accessibilityLabel,
                     onClick = onClick,
                     onLongClick = onLongClick,
-                    onLongClickLabel = "More entry actions",
-                )
-                .semantics {
-                    role = Role.Button
-                    contentDescription = accessibilityLabel
-                }
-                .testTag("ranked_entry_tile_${entry.id}"),
+                ),
     ) {
         CoverArtworkFrame(
             aspectRatio = presentation.aspectBucket.ratio,
@@ -537,7 +512,6 @@ private fun RankedBookplateMetaRow(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RankedGalleryTile(
     item: RankedCatalogEntry,
@@ -558,7 +532,10 @@ private fun RankedGalleryTile(
         remember(item, showQualityMeta) {
             buildCatalogTileContentDescription(item, showQualityMeta)
         }
-    val sleeveKicker = remember(entry.kind, entry.releaseYear) { buildCatalogSleeveKicker(entry) }
+    val sleeveKicker =
+        remember(entry.kind, entry.releaseYear) {
+            buildCatalogSleeveKicker(entry.kind, entry.releaseYear)
+        }
 
     CoverArtworkFrame(
         aspectRatio = aspectRatio,
@@ -569,16 +546,12 @@ private fun RankedGalleryTile(
         showBorderWhenLoaded = false,
         showBorderWhenFallback = true,
         modifier =
-            Modifier.combinedClickable(
-                    onClick = onClick,
-                    onLongClick = onLongClick,
-                    onLongClickLabel = "More entry actions",
-                )
-                .semantics {
-                    role = Role.Button
-                    contentDescription = accessibilityLabel
-                }
-                .testTag("ranked_entry_tile_${entry.id}"),
+            Modifier.coverTileInteraction(
+                testTag = "ranked_entry_tile_${entry.id}",
+                accessibilityLabel = accessibilityLabel,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
         fallbackContent = {
             ArchivalTypographicSleeve(
                 kicker = sleeveKicker,
@@ -587,13 +560,4 @@ private fun RankedGalleryTile(
             )
         },
     )
-}
-
-private fun buildCatalogSleeveKicker(entry: CatalogEntryItem): String {
-    val year = entry.releaseYear?.takeIf { it > 0 }?.toString()
-    return if (year != null) {
-        "${entry.kind.displayLabel} · $year"
-    } else {
-        entry.kind.displayLabel
-    }
 }

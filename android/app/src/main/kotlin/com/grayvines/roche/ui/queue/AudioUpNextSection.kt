@@ -161,7 +161,7 @@ private fun AudioUpNextGroupedRow(
 }
 
 @Composable
-private fun AudioUpNextSectionHeader(
+internal fun AudioUpNextSectionHeader(
     count: Int,
     remainingLabel: String?,
     onPlay: () -> Unit,
