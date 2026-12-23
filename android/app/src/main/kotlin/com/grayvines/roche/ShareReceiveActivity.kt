@@ -222,7 +222,6 @@ class ShareReceiveActivity : ComponentActivity() {
     companion object {
         private const val SHARE_DISCOVERY_TIMEOUT_MS = 15_000L
         private const val TOAST_TITLE_MAX = 48
-        internal const val WANT_TO_READ_ALIAS_SUFFIX = ".ShareWantToReadAlias"
         internal const val SUBSCRIBE_FEED_ALIAS_SUFFIX = ".ShareSubscribeFeedAlias"
     }
 }

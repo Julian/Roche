@@ -9,12 +9,6 @@ import uniffi.roche_core_ffi.catalogClassifyAndCleanReleaseTitle
 import uniffi.roche_core_ffi.catalogNormalizeAlbumMatchKey
 import uniffi.roche_core_ffi.catalogReleaseTypeSortRank
 
-internal const val RELEASE_TYPE_ALBUM = "album"
-internal const val RELEASE_TYPE_EP = "ep"
-internal const val RELEASE_TYPE_SINGLE = "single"
-internal const val RELEASE_TYPE_LIVE = "live"
-internal const val RELEASE_TYPE_COMPILATION = "compilation"
-
 private const val KEY_RELEASE_TYPE = "release_type"
 private const val KEY_SUBTITLE = "subtitle"
 

@@ -180,12 +180,6 @@ internal class FaviconWinnerCache(maxEntries: Int = MAX_FAVICON_WINNERS) {
     private val lock = Any()
     private val winners = LruCache<List<String>, String>(maxEntries)
 
-    fun getWinner(candidates: List<String>): String? {
-        val clean = normalizeFaviconCandidates(candidates)
-        if (clean.isEmpty()) return null
-        return synchronized(lock) { winners[clean] }
-    }
-
     fun rememberWinner(candidates: List<String>, winnerUrl: String) {
         val clean = normalizeFaviconCandidates(candidates)
         val cleanWinner = winnerUrl.trim()
@@ -216,26 +210,5 @@ internal class FaviconWinnerCache(maxEntries: Int = MAX_FAVICON_WINNERS) {
         } else {
             clean
         }
-    }
-
-    suspend fun <T : Any> resolveFirstWorking(
-        candidates: List<String>,
-        load: suspend (String) -> T?,
-    ): T? {
-        val clean = normalizeFaviconCandidates(candidates)
-        if (clean.isEmpty()) return null
-        val ordered = orderedCandidates(clean)
-        val previousWinner = synchronized(lock) { winners[clean] }
-        for (candidate in ordered) {
-            val loaded = load(candidate)
-            if (loaded != null) {
-                rememberWinner(clean, candidate)
-                return loaded
-            }
-            if (candidate == previousWinner) {
-                clearIfMatches(clean, candidate)
-            }
-        }
-        return null
     }
 }

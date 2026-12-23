@@ -5,6 +5,9 @@ import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.local.ComparisonEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.DiaryDao
+import com.grayvines.roche.data.local.EntryHackerNewsIdRow
+import com.grayvines.roche.data.local.EntrySimulcastProjectionRow
+import com.grayvines.roche.data.local.FeedEntryLinkRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
@@ -49,8 +52,46 @@ fun tailnetNetworkTierProvider(
 fun tailnetServerApi(transport: HttpTransport): RocheServerApi =
     RocheServerApi(vpnCheck = VpnTransportCheck { true }, transport = transport)
 
-internal suspend fun RocheDao.loadAllPreviewItemsForTest(): List<InboxItemRow> =
-    loadBulkPreviewItems(this, getAllFeeds())
+internal suspend fun RocheDao.loadAllPreviewItemsForTest(): List<InboxItemRow> {
+    val ids = getRecentLiveInboxEntryIds(Int.MAX_VALUE)
+    if (ids.isEmpty()) return emptyList()
+    val feedsById = getAllFeeds().associateBy { it.id }
+    val rawRows = ids.chunked(450).flatMap { getRawPreviewRowsByIds(it) }
+    if (rawRows.isEmpty()) return emptyList()
+    val foundIds = rawRows.map { it.id }
+    val sourceLinks = ArrayList<FeedEntryLinkRow>()
+    val legacyLinks = ArrayList<FeedEntryLinkRow>()
+    val starredIds = HashSet<String>()
+    val wantIds = HashSet<String>()
+    val consumedIds = HashSet<String>()
+    val hnRows = ArrayList<EntryHackerNewsIdRow>()
+    val simulcastRows = ArrayList<EntrySimulcastProjectionRow>()
+    for (chunk in foundIds.chunked(450)) {
+        sourceLinks.addAll(getFeedSourceLinksForEntries(chunk))
+        legacyLinks.addAll(getLegacyFeedLinksForEntries(chunk))
+        starredIds.addAll(getStarredEntryIdsIn(chunk))
+        wantIds.addAll(getWantEntryIdsIn(chunk))
+        consumedIds.addAll(getConsumedEntryIdsIn(chunk))
+        hnRows.addAll(getHackerNewsIdsForEntries(chunk))
+        simulcastRows.addAll(getEntrySimulcastProjections(chunk))
+    }
+    val lookups =
+        BulkPreviewLookups(
+            feedIndex = buildFeedMembershipIndexFromLinks(sourceLinks, legacyLinks, feedsById),
+            starredIds = starredIds,
+            wantIds = wantIds,
+            consumedIds = consumedIds,
+            hackerNewsByEntryId = hnRows.associate { it.entryId to it.hackerNewsId },
+            simulcastByEntryId = simulcastRows.associateBy { it.entryId },
+        )
+    val authorPool = HashMap<String, String>()
+    return rawRows
+        .map { assemblePreviewRow(it, lookups, authorPool) }
+        .sortedWith(
+            compareByDescending<InboxItemRow> { it.publishedAt ?: it.createdAt }
+                .thenByDescending { it.id }
+        )
+}
 
 fun mockRepository(
     database: RocheDatabase,
@@ -61,7 +102,7 @@ fun mockRepository(
     backgroundScope: CoroutineScope? = null,
     albumStreamingResolver: AlbumStreamingResolver? = null,
     maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
-    beforeSnapshotLoad: (suspend () -> Unit)? = null,
+    beforeDomainLoad: (suspend () -> Unit)? = null,
 ): RocheRepository =
     RocheRepository.create(
         database = database,
@@ -73,7 +114,7 @@ fun mockRepository(
         backgroundScope = backgroundScope,
         albumStreamingResolver = albumStreamingResolver,
         maxOfflineCacheBytes = maxOfflineCacheBytes,
-        beforeSnapshotLoad = beforeSnapshotLoad,
+        beforeDomainLoad = beforeDomainLoad,
     )
 
 @OptIn(ExperimentalCoroutinesApi::class)

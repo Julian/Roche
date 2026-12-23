@@ -77,9 +77,6 @@ data class SmartTubeUiState(
     val isConnected: Boolean
         get() = connectedDevice != null
 
-    val hasActivePlayback: Boolean
-        get() = playback.isActive
-
     val isCastingVideo: Boolean
         get() = isConnected && playback.isActive
 }

@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -37,6 +38,8 @@ private const val HTTP_GONE = 410
 private const val INITIAL_RID = 10_000
 private const val MIN_VOLUME = 0
 private const val MAX_VOLUME = 100
+private const val MAX_PLAYBACK_SECONDS = 1_000_000.0
+private const val LOUNGE_SECONDS_INT_EPSILON = 1e-6
 private const val MAX_LOUNGE_RESPONSE_BYTES = 256 * 1024
 
 internal class SmartTubeUserException(
@@ -269,10 +272,7 @@ internal class SmartTubeLoungeClient(
         internal const val CMD_PAUSE = "pause"
         internal const val CMD_SEEK_TO = "seekTo"
         internal const val CMD_STOP_VIDEO = "stopVideo"
-        internal const val CMD_NEXT = "next"
-        internal const val CMD_PREVIOUS = "previous"
         internal const val CMD_SET_VOLUME = "setVolume"
-        internal const val CMD_GET_NOW_PLAYING = "getNowPlaying"
 
         private val RETRYABLE_AUTH_STATUS_CODES =
             setOf(HTTP_BAD_REQUEST, HTTP_UNAUTHORIZED, HTTP_GONE)
@@ -292,8 +292,18 @@ internal class SmartTubeLoungeClient(
             mapOf("volume" to volume.coerceIn(MIN_VOLUME, MAX_VOLUME).toString())
 
         internal fun formatLoungeSeconds(seconds: Double): String {
-            val safe = if (seconds.isFinite()) seconds.coerceAtLeast(0.0) else 0.0
-            return String.format(Locale.US, "%d", safe.roundToLong())
+            val clamped =
+                if (seconds.isFinite() && seconds > 0.0) {
+                    seconds.coerceAtMost(MAX_PLAYBACK_SECONDS)
+                } else {
+                    0.0
+                }
+            val roundedLong = clamped.roundToLong()
+            return if (abs(clamped - roundedLong.toDouble()) < LOUNGE_SECONDS_INT_EPSILON) {
+                roundedLong.toString()
+            } else {
+                String.format(Locale.US, "%.2f", clamped).trimEnd('0').trimEnd('.')
+            }
         }
     }
 }

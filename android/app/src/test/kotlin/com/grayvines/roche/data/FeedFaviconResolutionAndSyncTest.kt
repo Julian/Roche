@@ -145,14 +145,7 @@ class FeedFaviconResolutionAndSyncTest {
                 assertEquals("https://systems.example.com/", row.feedSiteUrl)
                 assertEquals("https://systems.example.com/favicon.ico", row.feedThumbnailUrl)
 
-                val snap =
-                    buildSnapshot(
-                        items = listOf(row),
-                        feeds = dao.getAllFeeds(),
-                        tags = emptyList(),
-                        itemTags = emptyList(),
-                    )
-                val entry = snap.entries.single()
+                val entry = toInboxEntry(row, emptyList())
                 assertEquals("https://systems.example.com/", entry.feedSiteUrl)
                 assertEquals("https://feeds.feedburner.com/SystemsNotes", entry.feedUrl)
                 assertEquals(

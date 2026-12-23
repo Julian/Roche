@@ -1,6 +1,5 @@
 package com.grayvines.roche.ui.diary
 
-import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.ui.shell.DestinationUiEnv
 import com.grayvines.roche.ui.shell.DiaryScreenUiState
@@ -67,7 +66,6 @@ internal class DiaryDestinationController(
         return DiaryScreenUiState(
             isInitialLoading = !diary.isLoaded,
             diary = diary,
-            catalog = CatalogSnapshot(),
             readableEntryIds = readableIds,
             subscribedFeedIds = subscribedFeedIds,
             isManualRefreshing = isManualRefreshing,

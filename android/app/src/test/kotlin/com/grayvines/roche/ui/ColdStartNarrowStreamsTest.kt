@@ -94,11 +94,6 @@ class ColdStartNarrowStreamsTest {
 
                 assertEquals(
                     0,
-                    env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount,
-                    "Monolithic UnifiedSnapshotLoader must never run on cold start",
-                )
-                assertEquals(
-                    0,
                     env.repository.domainStreams.boardsProjectionLoadCount.get(),
                     "BoardSnapshotProjector must never run while on Home",
                 )
@@ -138,7 +133,6 @@ class ColdStartNarrowStreamsTest {
                 assertEquals(7, primaryFeed.unreadCount)
                 assertEquals(0, videoFeed.unreadCount)
 
-                assertEquals(0, env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount)
                 assertEquals(0, env.repository.domainStreams.boardsProjectionLoadCount.get())
                 assertEquals(0, env.repository.domainStreams.catalogOverviewLoadCount.get())
                 assertEquals(0, vm.diaryFeature.diaryLoadCount.get())
@@ -163,7 +157,6 @@ class ColdStartNarrowStreamsTest {
             assertEquals(1, boards.boards.size)
             assertEquals(1, boards.boardItemsByBoardId["board-hn-cold"]?.size)
             assertTrue(env.repository.domainStreams.boardsProjectionLoadCount.get() >= 1)
-            assertEquals(0, env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount)
         } finally {
             boardsJob.cancel()
             homeJob.cancel()
@@ -182,7 +175,6 @@ class ColdStartNarrowStreamsTest {
                 val unread = vm.inboxState.first { !it.isInitialLoading }
                 assertEquals(4, unread.visibleEntries.size)
                 assertFalse(unread.hasMore)
-                assertEquals(0, env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount)
                 assertEquals(0, env.repository.domainStreams.boardsProjectionLoadCount.get())
                 assertEquals(0, env.repository.domainStreams.catalogOverviewLoadCount.get())
 

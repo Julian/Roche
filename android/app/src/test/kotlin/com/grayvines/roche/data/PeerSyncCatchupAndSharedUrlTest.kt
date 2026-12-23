@@ -217,49 +217,48 @@ class PeerSyncCatchupAndSharedUrlTest {
     }
 
     @Test
-    fun `WorkspaceSnapshotStream still emits initial snapshot during active multi-page pull`() =
-        runTest {
-            configureTestServer(cursor = "0")
-            val page2Entered = CompletableDeferred<Unit>()
-            val releasePage2 = CompletableDeferred<Unit>()
-            var calls = 0
-            val repo =
-                mockRepository(
-                    database = env.database,
-                    settings = env.settings,
-                    transport = {
-                        calls += 1
-                        if (calls == 1) {
-                            HttpResponse(
-                                statusCode = 200,
-                                body =
-                                    """{"server_peer_id":"server","sync_seq":1,"server_hlc":"001795100000001-0000-server","sync_timestamp":"2026-12-16T10:00:00Z","has_more":true,"active_peers":[],"entries":[{"id":"ep-page-1","kind":"podcast_episode","title":"Page 1","created_at":"2026-12-16T10:00:00Z","hlc":"001795100000001-0000-server","state":{"inbox_state":"unread","hlc":"001795100000001-0000-server"}}]}""",
-                            )
-                        } else {
-                            page2Entered.complete(Unit)
-                            releasePage2.await()
-                            HttpResponse(
-                                statusCode = 200,
-                                body =
-                                    """{"server_peer_id":"server","sync_seq":2,"server_hlc":"001795100000002-0000-server","sync_timestamp":"2026-12-16T10:00:00Z","has_more":false,"active_peers":[],"entries":[{"id":"ep-page-2","kind":"podcast_episode","title":"Page 2","created_at":"2026-12-16T10:00:00Z","hlc":"001795100000002-0000-server","state":{"inbox_state":"unread","hlc":"001795100000002-0000-server"}}]}""",
-                            )
-                        }
-                    },
-                )
+    fun `DomainStreams still emits initial slice during active multi-page pull`() = runTest {
+        configureTestServer(cursor = "0")
+        val page2Entered = CompletableDeferred<Unit>()
+        val releasePage2 = CompletableDeferred<Unit>()
+        var calls = 0
+        val repo =
+            mockRepository(
+                database = env.database,
+                settings = env.settings,
+                transport = {
+                    calls += 1
+                    if (calls == 1) {
+                        HttpResponse(
+                            statusCode = 200,
+                            body =
+                                """{"server_peer_id":"server","sync_seq":1,"server_hlc":"001795100000001-0000-server","sync_timestamp":"2026-12-16T10:00:00Z","has_more":true,"active_peers":[],"entries":[{"id":"ep-page-1","kind":"podcast_episode","title":"Page 1","created_at":"2026-12-16T10:00:00Z","hlc":"001795100000001-0000-server","state":{"inbox_state":"unread","hlc":"001795100000001-0000-server"}}]}""",
+                        )
+                    } else {
+                        page2Entered.complete(Unit)
+                        releasePage2.await()
+                        HttpResponse(
+                            statusCode = 200,
+                            body =
+                                """{"server_peer_id":"server","sync_seq":2,"server_hlc":"001795100000002-0000-server","sync_timestamp":"2026-12-16T10:00:00Z","has_more":false,"active_peers":[],"entries":[{"id":"ep-page-2","kind":"podcast_episode","title":"Page 2","created_at":"2026-12-16T10:00:00Z","hlc":"001795100000002-0000-server","state":{"inbox_state":"unread","hlc":"001795100000002-0000-server"}}]}""",
+                        )
+                    }
+                },
+            )
 
-            val syncJob = async { repo.sync.syncWithServer() }
-            page2Entered.await()
-            assertTrue(repo.sync.isMultiPagePullActive.value)
+        val syncJob = async { repo.sync.syncWithServer() }
+        page2Entered.await()
+        assertTrue(repo.sync.isMultiPagePullActive.value)
 
-            // Cold-start collector must NOT suspend waiting for page 2.
-            val coldSnap = repo.snapshotStream.snapshot.first()
-            assertNotNull(coldSnap)
+        // Cold-start collector must NOT suspend waiting for page 2.
+        val coldSearch = repo.domainStreams.search.first()
+        assertNotNull(coldSearch)
 
-            releasePage2.complete(Unit)
-            assertTrue(syncJob.await().isSuccess)
-            assertFalse(repo.sync.isMultiPagePullActive.value)
-            assertEquals(2, repo.snapshotStream.snapshot.first().entries.size)
-        }
+        releasePage2.complete(Unit)
+        assertTrue(syncJob.await().isSuccess)
+        assertFalse(repo.sync.isMultiPagePullActive.value)
+        assertEquals(2, repo.domainStreams.search.first().totalLiveEntryCount)
+    }
 
     @Test
     fun `reconcilePeerSyncResponse keeps shared-URL podcast episodes distinct by feed_guid`() =

@@ -18,7 +18,6 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
-import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -48,7 +47,7 @@ class SlimBulkPreviewAndHydrationTest {
             val dao = env.database.dao()
             seedSlimPreviewMatrix(dao)
 
-            val snap = env.repository.prewarm()
+            val snap = env.repository.loadTestWorkspaceSnapshot()
             val byId = snap.entries.associateBy { it.id }
 
             // 1. Podcast episode with 200 chapters, long show notes, and 1,200-char summary:
@@ -155,14 +154,13 @@ class SlimBulkPreviewAndHydrationTest {
         }
 
     @Test
-    fun `bulk loader interns repeated strings and InboxEntryCache preserves identity without holding rows`() =
+    fun `bulk loader interns repeated strings without duplicating feed and author metadata`() =
         runTest {
             env.repository.catalog.ensureSystemSeeded()
             val dao = env.database.dao()
             seedSlimPreviewMatrix(dao)
 
-            val feeds = dao.getAllFeeds()
-            val rows = loadBulkPreviewItems(dao, feeds)
+            val rows = dao.loadAllPreviewItemsForTest()
             val pod1 = rows.single { it.id == "pod-chapters-unread" }
             val pod2 = rows.single { it.id == "pod-chapters-dismissed" }
             assertSame(pod1.feedId, pod2.feedId)
@@ -170,26 +168,6 @@ class SlimBulkPreviewAndHydrationTest {
             assertSame(pod1.contentType, pod2.contentType)
             assertSame(pod1.entryKind, pod2.entryKind)
             assertSame(pod1.metadataJson, pod2.metadataJson)
-
-            val cache = InboxEntryCache()
-            val firstMapped = cache.mapEntries(rows, emptyMap())
-            val secondMapped = cache.mapEntries(rows, emptyMap())
-            for (i in firstMapped.indices) {
-                assertSame(firstMapped[i], secondMapped[i])
-            }
-
-            val modifiedRows = rows.map { row ->
-                if (row.id == "pod-chapters-unread") row.copy(isFavorite = true) else row
-            }
-            val thirdMapped = cache.mapEntries(modifiedRows, emptyMap())
-            for (i in firstMapped.indices) {
-                if (firstMapped[i].id == "pod-chapters-unread") {
-                    assertNotSame(firstMapped[i], thirdMapped[i])
-                    assertTrue(thirdMapped[i].isFavorite)
-                } else {
-                    assertSame(firstMapped[i], thirdMapped[i])
-                }
-            }
         }
 
     @Test
@@ -199,7 +177,7 @@ class SlimBulkPreviewAndHydrationTest {
             val dao = env.database.dao()
             seedLargeMixedLibrary(dao, feedCount = 25, entriesPerFeed = 200)
 
-            val snap = env.repository.prewarm()
+            val snap = env.repository.loadTestWorkspaceSnapshot()
             assertEquals(5_000, snap.entries.size)
             assertEquals(25, snap.feeds.size)
 

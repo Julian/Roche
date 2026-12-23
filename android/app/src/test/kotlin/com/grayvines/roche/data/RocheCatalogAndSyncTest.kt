@@ -4,15 +4,12 @@ import com.grayvines.roche.core.MAX_CONSECUTIVE_FAILURES
 import com.grayvines.roche.core.deterministicAutoLogId
 import com.grayvines.roche.core.deterministicComparisonId
 import com.grayvines.roche.core.deterministicFeedId
-import com.grayvines.roche.core.isLocalPollNewer
 import com.grayvines.roche.core.systemCollectionUuid
 import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.feeds.LocalFeedPoller
-import com.grayvines.roche.data.feeds.decodeHtmlText
-import com.grayvines.roche.data.feeds.resolveRelativeUrl
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
@@ -135,7 +132,7 @@ class RocheCatalogAndSyncTest {
 
             // Global quality comparison ranks Stalker > Solaris
             catalog.recordComparison(listOf(listOf(movieB), listOf(movieA)), null)
-            repository.snapshot.first()
+            repository.domainStreams.catalogOverview.first()
             val rankedMovies = catalog.loadCollectionPage(moviesSpec.collectionId).entries
             assertEquals(listOf(movieB, movieA), rankedMovies.map { it.entry.id })
 
@@ -163,7 +160,7 @@ class RocheCatalogAndSyncTest {
                 ordering = listOf(listOf(wantD), listOf(wantC)),
                 scopeCollectionId = wantMoviesSpec.collectionId,
             )
-            repository.snapshot.first()
+            repository.domainStreams.catalogOverview.first()
             val wantRanked =
                 catalog.loadCollectionPage(wantMoviesSpec.collectionId).entries.sortedBy { it.rank }
             assertEquals(listOf(wantD, wantC), wantRanked.map { it.entry.id })
@@ -171,7 +168,7 @@ class RocheCatalogAndSyncTest {
 
             // Completing a Want item promotes it out of Want Queue into global Movies list
             catalog.logExistingEntry(wantD, ConsumptionStatus.CONSUMED, "Watched tonight")
-            repository.snapshot.first()
+            repository.domainStreams.catalogOverview.first()
             assertEquals(
                 listOf(wantC),
                 catalog.loadCollectionPage(wantMoviesSpec.collectionId).entries.map { it.entry.id },
@@ -1126,11 +1123,10 @@ class RocheCatalogAndSyncTest {
         )
         assertTrue(secItem.contentHtml.orEmpty().contains("Example payload:"))
         assertFalse(secItem.contentHtml.orEmpty().contains("<!ENTITY"))
-        assertEquals("&lt;tag&gt; <ok>", decodeHtmlText("&amp;lt;tag&amp;gt;&nbsp;&lt;ok&gt;"))
     }
 
     @Test
-    fun `parseFeedXml supports RSS media_group YouTube videoId fallback and strict resolveRelativeUrl`() {
+    fun `parseFeedXml supports RSS media_group YouTube videoId fallback and strict link URL filtering`() {
         val mrssXml =
             listOf(
                     """<?xml version="1.0"?>""",
@@ -1169,22 +1165,18 @@ class RocheCatalogAndSyncTest {
                 .items
         assertEquals(listOf("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), ytItems.map { it.url })
 
-        assertEquals(
-            null,
-            resolveRelativeUrl("https://example.com/a", "https://"),
-        )
-        assertEquals(
-            null,
-            resolveRelativeUrl("https://example.com/a", "http:///missing-host"),
-        )
-        assertEquals(
-            null,
-            resolveRelativeUrl("https://example.com/a", "https://bad host/x"),
-        )
-        assertEquals(
-            "https://example.com/ok",
-            resolveRelativeUrl("https://example.com/a", "https://example.com/ok"),
-        )
+        val badLinksXml =
+            listOf(
+                    """<rss version="2.0"><channel><title>Bad Links</title>""",
+                    """<item><title>Empty host</title><link>https://</link></item>""",
+                    """<item><title>Missing host</title><link>http:///missing-host</link></item>""",
+                    """<item><title>Bad host</title><link>https://bad host/x</link></item>""",
+                    """<item><title>Good</title><link>https://example.com/ok</link></item>""",
+                    """</channel></rss>""",
+                )
+                .joinToString("\n")
+        val validItems = LocalFeedPoller.parseFeedXml(badLinksXml, "https://example.com/a").items
+        assertEquals(listOf("https://example.com/ok"), validItems.map { it.url })
     }
 
     @Test
@@ -1533,14 +1525,8 @@ class RocheCatalogAndSyncTest {
         }
 
     @Test
-    fun `isLocalPollNewer handles fractional seconds and PeerSyncIn syncs and normalizes consecutiveFailures`() =
+    fun `PeerSyncIn handles fractional second timestamps and normalizes consecutiveFailures`() =
         runTest {
-            assertFalse(isLocalPollNewer("2026-06-01T12:00:00Z", "2026-06-01T12:00:00.500Z"))
-            assertTrue(isLocalPollNewer("2026-06-01T12:00:00.500Z", "2026-06-01T12:00:00Z"))
-            assertFalse(isLocalPollNewer("2026-06-01T12:00:00Z", "2026-06-01T12:00:00+00:00"))
-            assertTrue(isLocalPollNewer("2026-06-01T12:00:00Z", null))
-            assertFalse(isLocalPollNewer(null, "2026-06-01T12:00:00Z"))
-
             val dao = database.dao()
             val feedId = deterministicFeedId("https://frac.example.com/rss.xml")
             dao.upsertFeed(
@@ -1805,7 +1791,7 @@ class RocheCatalogAndSyncTest {
             val emissions = Channel<CatalogSnapshot>(Channel.UNLIMITED)
             val collectJob =
                 launch(Dispatchers.Default) {
-                    repository.snapshot.collect { emissions.send(it.catalog) }
+                    repository.domainStreams.catalogOverview.collect { emissions.send(it) }
                 }
             try {
                 awaitCatalogSnapshot(emissions) { snap ->

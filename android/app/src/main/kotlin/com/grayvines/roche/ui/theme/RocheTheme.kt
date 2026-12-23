@@ -27,16 +27,14 @@ import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
 
 /**
- * Roche signature 5-color palette (`https://coolors.co/4281a4-48a9a6-e4dfda-d4b483-c1666b`) paired
- * with neutral warm charcoal dark mode and Timberwolf editorial paper light mode so blue/teal stays
- * a sparse highlight rather than saturating surfaces.
+ * Core neutral and highlight color tokens from the Roche editorial palette (Verdigris, Timberwolf,
+ * Ecru), paired with warm charcoal dark mode and Timberwolf paper light mode so accent hues stay
+ * sparse rather than saturating surfaces.
  */
 object RochePalette {
-    val SteelBlue = Color(0xFF4281A4)
     val Verdigris = Color(0xFF48A9A6)
     val Timberwolf = Color(0xFFE4DFDA)
     val Ecru = Color(0xFFD4B483)
-    val IndianRed = Color(0xFFC1666B)
 }
 
 @Immutable

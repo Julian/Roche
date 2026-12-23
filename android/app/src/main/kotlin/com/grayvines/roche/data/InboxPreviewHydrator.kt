@@ -39,11 +39,6 @@ internal class RecentEntryCache(private val maxSize: Int = MAX_RECENT_ENTRY_CACH
         }
     }
 
-    @Synchronized
-    fun recordOne(entry: InboxEntry) {
-        map[entry.id] = entry
-    }
-
     @Synchronized fun get(entryId: String): InboxEntry? = map[entryId]
 
     @Synchronized

@@ -132,19 +132,6 @@ internal const val ENTRY_ORDER_BY_TITLE_DESC = "$ENTRY_SORT_TITLE_EXPR DESC, LOW
 
 internal const val BOARD_ORDER_BY_TITLE_ASC = "$BOARD_SORT_TITLE_EXPR ASC, LOWER(title) ASC"
 
-internal fun sqlSortTitleExpr(col: String): String =
-    "CASE " +
-        "WHEN SUBSTR(LOWER(TRIM($col)), 1, 4) = 'the ' " +
-        "AND LENGTH(LTRIM(SUBSTR(TRIM($col), 5))) > 0 " +
-        "THEN LOWER(LTRIM(SUBSTR(TRIM($col), 5))) " +
-        "WHEN SUBSTR(LOWER(TRIM($col)), 1, 3) = 'an ' " +
-        "AND LENGTH(LTRIM(SUBSTR(TRIM($col), 4))) > 0 " +
-        "THEN LOWER(LTRIM(SUBSTR(TRIM($col), 4))) " +
-        "WHEN SUBSTR(LOWER(TRIM($col)), 1, 2) = 'a ' " +
-        "AND LENGTH(LTRIM(SUBSTR(TRIM($col), 3))) > 0 " +
-        "THEN LOWER(LTRIM(SUBSTR(TRIM($col), 3))) " +
-        "ELSE LOWER(TRIM($col)) END"
-
 internal const val TITLE_ID_BEFORE_PREDICATE =
     "($ENTRY_SORT_TITLE_EXPR < $PARAM_SORT_TITLE_EXPR " +
         "OR ($ENTRY_SORT_TITLE_EXPR = $PARAM_SORT_TITLE_EXPR " +
@@ -601,9 +588,6 @@ private const val LIVE_INBOX_RAW_PREVIEW_COLUMNS =
         "e.releaseYear AS releaseYear, " +
         "ec.fallbackFeedTitle AS fallbackFeedTitle "
 
-internal const val LIVE_INBOX_RAW_PREVIEW_SQL =
-    "$LIVE_INBOX_IDS_CTE$LIVE_INBOX_RAW_PREVIEW_COLUMNS$INBOX_CTE_FROM_WHERE"
-
 internal const val LIVE_RAW_PREVIEW_BY_IDS_SQL =
     "$LIVE_INBOX_RAW_PREVIEW_COLUMNS$INBOX_FROM_WHERE AND e.id IN (:ids)"
 
@@ -804,7 +788,7 @@ internal const val TAG_UNREAD_COUNTS_SQL =
         "AND NOT $IS_FINISHED_EXPR " +
         "GROUP BY ce.collectionId"
 
-internal const val LEGACY_FEED_LINKS_SQL =
+internal const val LEGACY_FEED_LINKS_FOR_ENTRIES_SQL =
     "SELECT ce.entryId AS entryId, ce.collectionId AS collectionId, ce.addedAt AS addedAt " +
         "FROM (" +
         "SELECT cs.collectionId AS collectionId " +
@@ -821,10 +805,8 @@ internal const val LEGACY_FEED_LINKS_SQL =
         "AND e_f.id NOT IN ($SYSTEM_COLLECTION_IDS_SQL) " +
         "AND NOT EXISTS (SELECT 1 FROM feed_sources fs WHERE fs.collectionId = e_f.id)" +
         ") legacy_feeds " +
-        "INNER JOIN collection_entries ce ON ce.collectionId = legacy_feeds.collectionId"
-
-internal const val LEGACY_FEED_LINKS_FOR_ENTRIES_SQL =
-    "$LEGACY_FEED_LINKS_SQL WHERE ce.entryId IN (:entryIds)"
+        "INNER JOIN collection_entries ce ON ce.collectionId = legacy_feeds.collectionId " +
+        "WHERE ce.entryId IN (:entryIds)"
 
 internal const val CATALOG_STAMP_SELECT =
     "SELECT " +

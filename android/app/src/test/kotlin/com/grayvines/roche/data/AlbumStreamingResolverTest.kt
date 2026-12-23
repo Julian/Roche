@@ -199,13 +199,13 @@ class AlbumStreamingResolverTest {
                 repo.prewarmCollectionDraw(drawn)
 
                 val updated =
-                    repo.snapshot.first {
-                        val cur = it.catalog.generatorFor(listId)?.currentDraw
+                    repo.domainStreams.catalogOverview.first {
+                        val cur = it.generatorFor(listId)?.currentDraw
                         cur?.youtubeMusicId == "MPREb_persisted_1" &&
                             cur.wikipediaUrl ==
                                 "https://en.wikipedia.org/wiki/In_the_Wee_Small_Hours"
                     }
-                val active = checkNotNull(updated.catalog.generatorFor(listId)?.currentDraw)
+                val active = checkNotNull(updated.generatorFor(listId)?.currentDraw)
                 assertResolvedSyncAndIdempotency(db, repo, active)
             } finally {
                 dataStoreScope.coroutineContext[Job]?.cancelAndJoin()

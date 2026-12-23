@@ -57,7 +57,6 @@ internal constructor(
     private val offlineCacheManager: OfflineCacheManager,
     private val localPeerIdProvider: suspend () -> String,
     private val mutationNotifier: LocalMutationNotifier,
-    private val latestSnapshotProvider: () -> RepositorySnapshot?,
     private val cacheDir: File? = null,
 ) {
     private val database: RocheDatabase = catalog.database

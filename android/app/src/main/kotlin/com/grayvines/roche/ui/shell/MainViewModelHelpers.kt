@@ -5,7 +5,6 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.savedstate.serialization.decodeFromSavedState
 import com.grayvines.roche.data.DomainStreams
-import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.toSqlFormatMode
 import com.grayvines.roche.data.toSqlStatusMode
@@ -233,33 +232,6 @@ internal suspend fun findMissingRestoredSelectionNarrow(
             restored.selectedBoardId?.takeIf { targetBoardId -> !dao.boardExists(targetBoardId) },
         boardReaderId =
             boardReader?.boardId?.takeIf { targetBoardId -> !dao.boardExists(targetBoardId) },
-    )
-}
-
-internal fun findMissingRestoredSelection(
-    restored: SavedNavigationUiState,
-    snapshot: RepositorySnapshot,
-): MissingRestoredSelection {
-    val stack = restored.resolveInitialBackStack()
-    val boardReader = stack.selectedBoardReader
-    return MissingRestoredSelection(
-        readerId =
-            stack.selectedReaderEntryId?.takeIf { targetId ->
-                snapshot.entries.none { it.id == targetId }
-            },
-        feedId =
-            stack.selectedFeedId?.takeIf { targetFeedId ->
-                snapshot.feeds.none { it.id == targetFeedId } &&
-                    snapshot.entries.none { it.feedId == targetFeedId }
-            },
-        boardId =
-            restored.selectedBoardId?.takeIf { targetBoardId ->
-                snapshot.boards.none { it.id == targetBoardId }
-            },
-        boardReaderId =
-            boardReader?.boardId?.takeIf { targetBoardId ->
-                snapshot.boards.none { it.id == targetBoardId }
-            },
     )
 }
 

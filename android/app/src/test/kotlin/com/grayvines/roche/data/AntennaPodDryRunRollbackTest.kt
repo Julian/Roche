@@ -73,7 +73,12 @@ class AntennaPodDryRunRollbackTest {
             entryIdentifiers = identifiers,
             entryStates = dao.getAllEntryStates().sortedBy { it.entryId },
             entryContents = dao.getAllEntryContentPreviews().sortedBy { it.entryId },
-            consumedEntryIds = dao.getAllConsumedEntryIds().sorted(),
+            consumedEntryIds =
+                if (entryIds.isEmpty()) {
+                    emptyList()
+                } else {
+                    dao.getConsumedEntryIdsIn(entryIds).sorted()
+                },
             collectionSpecs = dao.getAllCollectionSpecs().sortedBy { it.collectionId },
             collectionEntries =
                 dao.getAllCollectionEntries()
@@ -210,18 +215,18 @@ class AntennaPodDryRunRollbackTest {
         }
 
     @Test
-    fun `preview does not emit spurious Room stamp or snapshot invalidations`() = runTest {
+    fun `preview does not emit spurious Room stamp or domain stream invalidations`() = runTest {
         val env = TestRocheEnv(tempDir)
         val stampChannel = Channel<RepositoryStampRow>(Channel.UNLIMITED)
-        val snapChannel = Channel<RepositorySnapshot>(Channel.UNLIMITED)
+        val feedsChannel = Channel<FeedsDomainData>(Channel.UNLIMITED)
         env.repository.catalog.ensureSystemSeeded()
         val stampJob =
             launch(Dispatchers.Default) {
                 env.database.dao().observeRepositoryStamp().collect { stampChannel.send(it) }
             }
-        val snapJob =
+        val feedsJob =
             launch(Dispatchers.Default) {
-                env.repository.snapshot.collect { snapChannel.send(it) }
+                env.repository.domainStreams.feeds.collect { feedsChannel.send(it) }
             }
         try {
             val backup = buildFullRichAntennaPodFixture(File(tempDir, "invalidation-check.db"))
@@ -229,11 +234,11 @@ class AntennaPodDryRunRollbackTest {
                 withContext(Dispatchers.Default) {
                     withTimeout(ASYNC_TIMEOUT_MS) { stampChannel.receive() }
                 }
-            val initialSnap =
+            val initialFeeds =
                 withContext(Dispatchers.Default) {
-                    withTimeout(ASYNC_TIMEOUT_MS) { snapChannel.receive() }
+                    withTimeout(ASYNC_TIMEOUT_MS) { feedsChannel.receive() }
                 }
-            assertEquals(1, env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount)
+            assertEquals(1, env.repository.domainStreams.feedsLoadCount.get())
 
             val preview = previewAntennaPodBackup(env.database, backup, nowMs = FIXED_NOW_MS)
             assertTrue(preview.dryRun)
@@ -251,13 +256,13 @@ class AntennaPodDryRunRollbackTest {
                 withContext(Dispatchers.Default) {
                     withTimeoutOrNull(NO_EMISSION_WINDOW_MS) { stampChannel.receive() }
                 }
-            val spuriousSnap =
+            val spuriousFeeds =
                 withContext(Dispatchers.Default) {
-                    withTimeoutOrNull(NO_EMISSION_WINDOW_MS) { snapChannel.receive() }
+                    withTimeoutOrNull(NO_EMISSION_WINDOW_MS) { feedsChannel.receive() }
                 }
             assertNull(spuriousStamp)
-            assertNull(spuriousSnap)
-            assertEquals(1, env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount)
+            assertNull(spuriousFeeds)
+            assertEquals(1, env.repository.domainStreams.feedsLoadCount.get())
 
             // Confirm the live collectors DO receive invalidation immediately on real commit.
             val committed = commitAntennaPodBackup(env.database, backup, nowMs = FIXED_NOW_MS)
@@ -266,15 +271,15 @@ class AntennaPodDryRunRollbackTest {
                 withContext(Dispatchers.Default) {
                     withTimeout(ASYNC_TIMEOUT_MS) { stampChannel.receive() }
                 }
-            val committedSnap =
+            val committedFeeds =
                 withContext(Dispatchers.Default) {
-                    withTimeout(ASYNC_TIMEOUT_MS) { snapChannel.receive() }
+                    withTimeout(ASYNC_TIMEOUT_MS) { feedsChannel.receive() }
                 }
             assertNotEquals(initialStamp, committedStamp)
-            assertTrue(committedSnap.feeds.size > initialSnap.feeds.size)
+            assertTrue(committedFeeds.feeds.size > initialFeeds.feeds.size)
         } finally {
             stampJob.cancelAndJoin()
-            snapJob.cancelAndJoin()
+            feedsJob.cancelAndJoin()
             env.close()
         }
     }

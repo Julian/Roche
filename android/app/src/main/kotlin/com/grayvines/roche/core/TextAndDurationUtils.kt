@@ -5,7 +5,6 @@ import com.grayvines.roche.model.toCore
 import java.util.Locale
 import kotlinx.serialization.json.Json
 import uniffi.roche_core_ffi.feedCleanNonPlaceholderTitle
-import uniffi.roche_core_ffi.feedDecodeHtmlEntities
 import uniffi.roche_core_ffi.feedIsPlaceholderTitle
 import uniffi.roche_core_ffi.feedIsUrlPlaceholderTitle
 import uniffi.roche_core_ffi.feedParseDurationSecs
@@ -45,8 +44,6 @@ internal fun decodeCreatorsJson(raw: String?): List<String> =
         ?.map { it.trim() }
         ?.filter { it.isNotEmpty() }
         .orEmpty()
-
-internal fun decodeHtmlEntities(raw: String): String = feedDecodeHtmlEntities(raw)
 
 internal fun extractPlainTextFromHtml(rawHtml: String): String = htmlPlainText(rawHtml)
 

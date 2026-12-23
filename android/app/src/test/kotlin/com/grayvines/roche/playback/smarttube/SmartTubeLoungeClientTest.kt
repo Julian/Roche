@@ -184,6 +184,24 @@ class SmartTubeLoungeClientTest {
         assertEquals("Invalid pairing code", sanitizeSmartTubeError(userErr, fallback = "Fallback"))
     }
 
+    @Test
+    fun `formatLoungeSeconds matches core lounge formatting and bounds`() {
+        assertEquals("0", SmartTubeLoungeClient.formatLoungeSeconds(0.0))
+        assertEquals("0", SmartTubeLoungeClient.formatLoungeSeconds(-0.0))
+        assertEquals("0", SmartTubeLoungeClient.formatLoungeSeconds(-12.5))
+        assertEquals("0", SmartTubeLoungeClient.formatLoungeSeconds(Double.NaN))
+        assertEquals("0", SmartTubeLoungeClient.formatLoungeSeconds(Double.POSITIVE_INFINITY))
+        assertEquals("0", SmartTubeLoungeClient.formatLoungeSeconds(Double.NEGATIVE_INFINITY))
+        assertEquals("0", SmartTubeLoungeClient.formatLoungeSeconds(0.001))
+        assertEquals("1.1", SmartTubeLoungeClient.formatLoungeSeconds(1.10))
+        assertEquals("42", SmartTubeLoungeClient.formatLoungeSeconds(42.0))
+        assertEquals("42", SmartTubeLoungeClient.formatLoungeSeconds(42.0000001))
+        assertEquals("12.5", SmartTubeLoungeClient.formatLoungeSeconds(12.5))
+        assertEquals("12.25", SmartTubeLoungeClient.formatLoungeSeconds(12.25))
+        assertEquals("13", SmartTubeLoungeClient.formatLoungeSeconds(12.999))
+        assertEquals("1000000", SmartTubeLoungeClient.formatLoungeSeconds(2_000_000.0))
+    }
+
     internal fun sampleDevice(loungeToken: String = "valid-tok"): PairedSmartTubeDevice =
         PairedSmartTubeDevice(
             id = "st-scr-1",

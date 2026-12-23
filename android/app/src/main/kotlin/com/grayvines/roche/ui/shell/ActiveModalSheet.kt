@@ -148,12 +148,6 @@ internal val ActiveModalSheet?.isSmartTubeRemoteOpen: Boolean
 internal val ActiveModalSheet?.antennaPodImport: ActiveModalSheet.AntennaPodImport?
     get() = this as? ActiveModalSheet.AntennaPodImport
 
-internal val ActiveModalSheet?.isCatalogOverlayModal: Boolean
-    get() =
-        this is ActiveModalSheet.CatalogDetail ||
-            this is ActiveModalSheet.CatalogEntryContext ||
-            this is ActiveModalSheet.EditCatalogEntry
-
 internal fun ActiveModalSheet?.openCatalogDetail(entryId: String): ActiveModalSheet? {
     val nextStack = pushCatalogDetailEntry(catalogDetailStack, entryId)
     return if (nextStack.isEmpty()) {

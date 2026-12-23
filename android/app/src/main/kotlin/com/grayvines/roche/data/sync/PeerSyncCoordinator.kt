@@ -129,10 +129,7 @@ internal data class SinglePeerSyncResult(
     val acceptedSplitBudgetBytes: Int? = null,
     val acceptedSplitMaxEntries: Int? = null,
     val hasAutoDownloadChanges: Boolean = false,
-) {
-    val droppedEntriesOn413: Boolean
-        get() = droppedEntryIdsOn413.isNotEmpty()
-}
+)
 
 internal data class SyncAndPollResult(
     val itemCount: Int = 0,

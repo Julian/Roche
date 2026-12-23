@@ -154,7 +154,7 @@ internal constructor(
     internal val diaryFeature =
         DiaryFeatureModel(
             catalog = repository.catalog,
-            beforeDiaryLoad = repository.snapshotStream.beforeSnapshotLoad,
+            beforeDiaryLoad = repository.domainStreams.beforeDomainLoad,
         )
     private val catalogCollectionFeature = CatalogCollectionFeatureModel(repository.catalog)
     private val catalogDetailFeature = CatalogDetailFeatureModel(repository.catalog)
@@ -571,7 +571,6 @@ internal constructor(
 
     internal fun peekCachedEntry(entryId: String): InboxEntry? =
         repository.domainStreams.recentEntries.get(entryId)
-            ?: repository.latestSnapshot?.entries?.firstOrNull { it.id == entryId }
 
     internal suspend fun cleanupRemovedEntries(removedIds: Set<String>) {
         repository.domainStreams.recentEntries.removeAll(removedIds)

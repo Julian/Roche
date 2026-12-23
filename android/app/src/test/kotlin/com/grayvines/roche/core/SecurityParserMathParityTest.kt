@@ -3,7 +3,6 @@ package com.grayvines.roche.core
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.MAX_PARSED_FEED_ENTRIES
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
-import com.grayvines.roche.data.feeds.resolveRelativeUrl
 import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.reader.sanitizeRocheHtml
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -51,16 +50,23 @@ class SecurityParserMathParityTest {
 
     @Test
     fun `LocalFeedPoller enforces SSRF checks and multi-author Atom parsing`() {
-        assertNull(resolveRelativeUrl("https://example.com/", "http://127.0.0.1/secret"))
-        assertNull(resolveRelativeUrl("https://example.com/", "http://169.254.169.254/meta"))
-        assertNull(resolveRelativeUrl("https://example.com/", "https://nas.local/feed"))
-        assertNull(resolveRelativeUrl("https://example.com/", "https://user:pass@example.com/a"))
-
         val atomXml =
             listOf(
                     """<?xml version="1.0" encoding="utf-8"?>""",
                     """<feed xmlns="http://www.w3.org/2005/Atom">""",
                     "<title>Multi Author Paper Feed</title>",
+                    "<entry><title>Blocked Loopback</title>",
+                    """<link rel="alternate" href="http://127.0.0.1/secret"/>""",
+                    "</entry>",
+                    "<entry><title>Blocked Metadata</title>",
+                    """<link rel="alternate" href="http://169.254.169.254/meta"/>""",
+                    "</entry>",
+                    "<entry><title>Blocked Local</title>",
+                    """<link rel="alternate" href="https://nas.local/feed"/>""",
+                    "</entry>",
+                    "<entry><title>Blocked Credentialed</title>",
+                    """<link rel="alternate" href="https://user:pass@example.com/a"/>""",
+                    "</entry>",
                     "<entry><title>Joint Work</title>",
                     """<link rel="alternate" href="http://127.0.0.1/private-link"/>""",
                     """<link rel="alternate" href="https://example.org/paper/1"/>""",

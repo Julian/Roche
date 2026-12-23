@@ -189,7 +189,7 @@ class FeedLinkDiscoveryTest {
             val a = minOf(FEED_ABOUT_POD, FEED_ABOUT_YT)
             val b = maxOf(FEED_ABOUT_POD, FEED_ABOUT_YT)
             val initialRow = requireNotNull(db.dao().getFeedLink(a, b))
-            db.dao().markFeedLinksClean(a, b, initialRow.hlc)
+            db.dao().markFeedLinksCleanByCompositeKeys(listOf("$a\u001F$b\u001F${initialRow.hlc}"))
             assertFalse(requireNotNull(db.dao().getFeedLink(a, b)).isLocalDirty)
 
             val enabledView =
@@ -201,7 +201,7 @@ class FeedLinkDiscoveryTest {
             assertTrue(afterEnable.hlc > initialRow.hlc)
             assertTrue(repo.loadFeedLinksOverview(feeds).links.single().isStaticVideoEnabled)
 
-            db.dao().markFeedLinksClean(a, b, afterEnable.hlc)
+            db.dao().markFeedLinksCleanByCompositeKeys(listOf("$a\u001F$b\u001F${afterEnable.hlc}"))
             val clearedView = repo.updateFeedLinkStaticVideo(FEED_ABOUT_POD, FEED_ABOUT_YT, null)
             assertNull(clearedView.staticVideoFeedId)
             val afterClear = requireNotNull(db.dao().getFeedLink(a, b))

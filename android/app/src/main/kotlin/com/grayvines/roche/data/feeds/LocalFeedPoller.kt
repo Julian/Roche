@@ -6,7 +6,6 @@ import com.grayvines.roche.core.buildYoutubeChannelFeedUrl
 import com.grayvines.roche.core.buildYoutubePlaylistFeedUrl
 import com.grayvines.roche.core.canonicalArxivAbstractUrl
 import com.grayvines.roche.core.canonicalYoutubeWatchUrl
-import com.grayvines.roche.core.decodeHtmlEntities
 import com.grayvines.roche.core.extractYoutubeChannelId
 import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.extractYoutubeVideoId
@@ -18,7 +17,6 @@ import com.grayvines.roche.core.isArxivUrl
 import com.grayvines.roche.core.isDirectAudioUrl
 import com.grayvines.roche.core.isDirectVideoUrl
 import com.grayvines.roche.core.isEntryUserEdited
-import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isSyncablePublicUrl
@@ -47,7 +45,6 @@ import com.grayvines.roche.media.fetchFullArticleOnDevice
 import com.grayvines.roche.playback.PodcastEpisodeMetadataPatch
 import com.grayvines.roche.playback.toDomainChapters
 import com.grayvines.roche.reader.sanitizeRocheHtml
-import java.net.URI
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -759,29 +756,6 @@ internal fun resolveHealedLegacyFeedTitle(existingTitle: String, batchTitle: Str
 
 internal fun plainTextExcerpt(rawHtml: String, maxChars: Int = MAX_SUMMARY_EXCERPT_CHARS): String =
     truncatePlainTextByCodePoints(normalizePlainText(rawHtml), maxChars)
-
-internal fun decodeHtmlText(raw: String): String =
-    decodeHtmlEntities(raw).replace('\u00A0', ' ').replace("\u0000", "")
-
-internal fun resolveRelativeUrl(baseUrl: String, candidate: String): String? = runCatching {
-    val trimmed = candidate.trim()
-    if (trimmed.isEmpty() || trimmed.startsWith("data:", ignoreCase = true)) return null
-    val resolved =
-        if (isHttpOrHttpsUrl(trimmed)) {
-            trimmed
-        } else if (trimmed.startsWith("//")) {
-            val scheme = URI(baseUrl.trim()).scheme ?: "https"
-            "$scheme:$trimmed"
-        } else {
-            URI(baseUrl.trim()).resolve(trimmed).toString()
-        }
-    val parsed = URI(resolved)
-    val validScheme =
-        parsed.scheme.equals("http", ignoreCase = true) ||
-            parsed.scheme.equals("https", ignoreCase = true)
-    resolved.takeIf { validScheme && !parsed.host.isNullOrBlank() && isSyncablePublicUrl(it) }
-}
-    .getOrNull()
 
 internal fun stripLeadingBom(text: String): String = text.removePrefix("\uFEFF")
 

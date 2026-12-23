@@ -209,8 +209,8 @@ class RocheApiClientTest {
             assertEquals(true, loopbackFeedErr is java.io.IOException)
 
             assertEquals(
-                null,
-                publicWebFetcher.fetchImageBytes("http://100.64.0.9:8080/private.png"),
+                false,
+                publicWebFetcher.probeRasterFavicon("http://100.64.0.9:8080/private.png"),
             )
         }
 

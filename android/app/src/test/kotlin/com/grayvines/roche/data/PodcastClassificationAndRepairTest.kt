@@ -106,7 +106,7 @@ class PodcastClassificationAndRepairTest {
         }
 
     @Test
-    fun `buildSnapshot never overrides rss feed type to podcast based on audio entries`() {
+    fun `domain mappers never override rss feed type to podcast based on audio entries`() {
         val feed =
             FeedRow(
                 id = "f-blog",
@@ -136,15 +136,8 @@ class PodcastClassificationAndRepairTest {
                 duration = null,
                 audioUrl = "https://cdn.example.com/interview.mp3",
             )
-        val snap =
-            buildSnapshot(
-                items = listOf(audioEntry),
-                feeds = listOf(feed),
-                tags = emptyList(),
-                itemTags = emptyList(),
-            )
-        assertEquals(FeedType.RSS, snap.feeds.single().feedType)
-        assertEquals(ContentType.AUDIO, snap.entries.single().contentType)
+        assertEquals(FeedType.RSS, feed.toDomainFeedItem(unreadCount = 0).feedType)
+        assertEquals(ContentType.AUDIO, toInboxEntry(audioEntry, emptyList()).contentType)
     }
 
     @Test

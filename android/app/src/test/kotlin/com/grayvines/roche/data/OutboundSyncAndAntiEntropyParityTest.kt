@@ -28,6 +28,10 @@ import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.PullResyncResult
 import com.grayvines.roche.data.sync.ReconcileContext
 import com.grayvines.roche.data.sync.ReconcileHooks
+import com.grayvines.roche.data.sync.SentBoardVersion
+import com.grayvines.roche.data.sync.SentFeedSourceVersion
+import com.grayvines.roche.data.sync.TrackedOutgoingSyncBatch
+import com.grayvines.roche.data.sync.acknowledgeSentAndDeferredRows
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.computeMembershipsDigest
 import com.grayvines.roche.data.sync.isSyncableDigestRow
@@ -186,15 +190,14 @@ class OutboundSyncAndAntiEntropyParityTest {
         }
 
     @Test
-    fun `clearFeedSourceDirtyIfSameHlc and clearBoardDirtyIfSameHlc guard poll telemetry fields`() =
-        runTest {
-            ManagedTestDatabase().use { managed ->
-                val dao = managed.database.dao()
-                seedDirtyFeedAndBoardForTelemetryRace(dao)
-                assertFeedDirtyClearGuardedByTelemetry(dao)
-                assertBoardDirtyClearGuardedByTelemetry(dao)
-            }
+    fun `batch outbound dirty clearing guards feed and board poll telemetry fields`() = runTest {
+        ManagedTestDatabase().use { managed ->
+            val dao = managed.database.dao()
+            seedDirtyFeedAndBoardForTelemetryRace(dao)
+            assertFeedDirtyClearGuardedByTelemetry(dao)
+            assertBoardDirtyClearGuardedByTelemetry(dao)
         }
+    }
 
     @Test
     fun `delta sync bundles clean mergedIntoId canonical target before dirty stub`() = runTest {
@@ -732,72 +735,92 @@ private fun digestRow(entryId: String, entryUrl: String?): SyncCollectionMembers
         isCollectionDirty = false,
     )
 
+private fun emptyAckRequest(): PeerSyncRequestDto =
+    PeerSyncRequestDto(peerId = PARITY_PEER_ID, deviceName = "Pixel", sinceSeq = 0L)
+
 private suspend fun assertFeedDirtyClearGuardedByTelemetry(dao: RocheDao) {
-    dao.clearFeedSourceDirtyIfSameHlc(
-        id = "feed-race",
-        expectedHlc = PARITY_HLC,
-        expectedLastPolledAt = PARITY_TS_OLD,
-        expectedLastError = "timeout",
-        expectedConsecutiveFailures = 2,
+    val wrongPolled =
+        SentFeedSourceVersion(
+            hlc = PARITY_HLC,
+            lastPolledAt = PARITY_TS_OLD,
+            lastError = "timeout",
+            consecutiveFailures = 2,
+        )
+    acknowledgeSentAndDeferredRows(
+        dao,
+        TrackedOutgoingSyncBatch(
+            request = emptyAckRequest(),
+            sentFeedSourceVersionById = mapOf("feed-race" to wrongPolled),
+        ),
     )
     assertEquals(true, dao.getFeedSourceById("feed-race")?.isLocalDirty)
 
-    dao.clearFeedSourceDirtyIfSameHlc(
-        id = "feed-race",
-        expectedHlc = PARITY_HLC,
-        expectedLastPolledAt = PARITY_TS,
-        expectedLastError = "",
-        expectedConsecutiveFailures = 2,
+    val wrongError = wrongPolled.copy(lastPolledAt = PARITY_TS, lastError = "")
+    acknowledgeSentAndDeferredRows(
+        dao,
+        TrackedOutgoingSyncBatch(
+            request = emptyAckRequest(),
+            sentFeedSourceVersionById = mapOf("feed-race" to wrongError),
+        ),
     )
     assertEquals(true, dao.getFeedSourceById("feed-race")?.isLocalDirty)
 
-    dao.clearFeedSourceDirtyIfSameHlc(
-        id = "feed-race",
-        expectedHlc = PARITY_HLC,
-        expectedLastPolledAt = PARITY_TS,
-        expectedLastError = "timeout",
-        expectedConsecutiveFailures = 1,
+    val wrongFailures = wrongError.copy(lastError = "timeout", consecutiveFailures = 1)
+    acknowledgeSentAndDeferredRows(
+        dao,
+        TrackedOutgoingSyncBatch(
+            request = emptyAckRequest(),
+            sentFeedSourceVersionById = mapOf("feed-race" to wrongFailures),
+        ),
     )
     assertEquals(true, dao.getFeedSourceById("feed-race")?.isLocalDirty)
 
-    dao.clearFeedSourceDirtyIfSameHlc(
-        id = "feed-race",
-        expectedHlc = PARITY_HLC,
-        expectedLastPolledAt = PARITY_TS,
-        expectedLastError = "timeout",
-        expectedConsecutiveFailures = 2,
+    val matching = wrongFailures.copy(consecutiveFailures = 2)
+    acknowledgeSentAndDeferredRows(
+        dao,
+        TrackedOutgoingSyncBatch(
+            request = emptyAckRequest(),
+            sentFeedSourceVersionById = mapOf("feed-race" to matching),
+        ),
     )
     assertEquals(false, dao.getFeedSourceById("feed-race")?.isLocalDirty)
 }
 
 private suspend fun assertBoardDirtyClearGuardedByTelemetry(dao: RocheDao) {
-    dao.clearBoardDirtyIfSameHlc(
-        id = "board-race",
-        expectedHlc = PARITY_HLC,
-        expectedSnapshotHlc = PARITY_SNAP_HLC,
-        expectedLastPolledAt = PARITY_TS,
-        expectedLastError = "",
-        expectedConsecutiveFailures = 3,
+    val wrongError =
+        SentBoardVersion(
+            hlc = PARITY_HLC,
+            snapshotHlc = PARITY_SNAP_HLC,
+            lastPolledAt = PARITY_TS,
+            lastError = "",
+            consecutiveFailures = 3,
+        )
+    acknowledgeSentAndDeferredRows(
+        dao,
+        TrackedOutgoingSyncBatch(
+            request = emptyAckRequest(),
+            sentBoardVersionById = mapOf("board-race" to wrongError),
+        ),
     )
     assertEquals(true, dao.getBoardById("board-race")?.isLocalDirty)
 
-    dao.clearBoardDirtyIfSameHlc(
-        id = "board-race",
-        expectedHlc = PARITY_HLC,
-        expectedSnapshotHlc = PARITY_SNAP_HLC,
-        expectedLastPolledAt = PARITY_TS,
-        expectedLastError = "http 503",
-        expectedConsecutiveFailures = 2,
+    val wrongFailures = wrongError.copy(lastError = "http 503", consecutiveFailures = 2)
+    acknowledgeSentAndDeferredRows(
+        dao,
+        TrackedOutgoingSyncBatch(
+            request = emptyAckRequest(),
+            sentBoardVersionById = mapOf("board-race" to wrongFailures),
+        ),
     )
     assertEquals(true, dao.getBoardById("board-race")?.isLocalDirty)
 
-    dao.clearBoardDirtyIfSameHlc(
-        id = "board-race",
-        expectedHlc = PARITY_HLC,
-        expectedSnapshotHlc = PARITY_SNAP_HLC,
-        expectedLastPolledAt = PARITY_TS,
-        expectedLastError = "http 503",
-        expectedConsecutiveFailures = 3,
+    val matching = wrongFailures.copy(consecutiveFailures = 3)
+    acknowledgeSentAndDeferredRows(
+        dao,
+        TrackedOutgoingSyncBatch(
+            request = emptyAckRequest(),
+            sentBoardVersionById = mapOf("board-race" to matching),
+        ),
     )
     assertEquals(false, dao.getBoardById("board-race")?.isLocalDirty)
 }

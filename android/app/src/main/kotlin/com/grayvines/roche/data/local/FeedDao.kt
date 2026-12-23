@@ -59,21 +59,6 @@ interface FeedDao {
 
     @Query(
         "UPDATE feed_sources SET isLocalDirty = 0 " +
-            "WHERE collectionId = :id AND hlc = :expectedHlc " +
-            "AND COALESCE(lastPolledAt, '') = :expectedLastPolledAt " +
-            "AND COALESCE(lastError, '') = :expectedLastError " +
-            "AND consecutiveFailures = :expectedConsecutiveFailures"
-    )
-    suspend fun clearFeedSourceDirtyIfSameHlc(
-        id: String,
-        expectedHlc: String,
-        expectedLastPolledAt: String,
-        expectedLastError: String,
-        expectedConsecutiveFailures: Int,
-    )
-
-    @Query(
-        "UPDATE feed_sources SET isLocalDirty = 0 " +
             "WHERE isLocalDirty = 1 AND collectionId IN (:ids)"
     )
     suspend fun clearFeedSourcesDirtyByIds(ids: List<String>)

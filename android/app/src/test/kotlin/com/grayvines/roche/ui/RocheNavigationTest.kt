@@ -2,10 +2,10 @@ package com.grayvines.roche.ui
 
 import androidx.lifecycle.viewModelScope
 import com.grayvines.roche.core.coreJson
-import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
+import com.grayvines.roche.data.boards.ProjectedBoardsSnapshot
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.FeedRow
@@ -18,7 +18,6 @@ import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.ui.boards.BoardReaderUiState
 import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.boards.applyOpenBoardReaderSelection
-import com.grayvines.roche.ui.boards.toProjectedBoardsSnapshot
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainChromeFlags
 import com.grayvines.roche.ui.shell.MainViewModel
@@ -221,11 +220,8 @@ class RocheNavigationTest {
                 initialItem = itemA,
                 isLoading = false,
             )
-        val snapshot =
-            RepositorySnapshot(
-                entries = emptyList(),
-                feeds = emptyList(),
-                tags = emptyList(),
+        val projected =
+            ProjectedBoardsSnapshot(
                 boards = listOf(board),
                 boardItems = mapOf("board-hn" to listOf(itemA, itemB)),
             )
@@ -237,7 +233,6 @@ class RocheNavigationTest {
                 readerState = readerA,
             )
 
-        val projected = snapshot.toProjectedBoardsSnapshot()
         val switchedToB = applyOpenBoardReaderSelection(stateA, projected, "board-hn", "story-b")
         assertNotNull(switchedToB.retainedBoardReader)
         assertEquals(

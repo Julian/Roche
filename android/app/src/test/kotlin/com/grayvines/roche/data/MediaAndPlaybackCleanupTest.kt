@@ -22,6 +22,7 @@ import com.grayvines.roche.media.PdfDocumentSession
 import com.grayvines.roche.media.PdfPageBackend
 import com.grayvines.roche.media.RenderedPage
 import com.grayvines.roche.media.resolveCachedAudioFile
+import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.AudioBackendListener
 import com.grayvines.roche.playback.AudioLoadRequest
 import com.grayvines.roche.playback.AudioPlayerBackend
@@ -41,6 +42,7 @@ import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -181,7 +183,6 @@ class MediaAndPlaybackCleanupTest {
                     bodyBytes = "<html>error</html>".toByteArray(),
                 )
             }
-            assertNull(htmlFetcher.fetchImageBytes("https://example.com/thumb.png"))
 
             val leadingJunkPdf = ByteArray(16) { 0x20 }
             "%PDF-".toByteArray().copyInto(leadingJunkPdf, destinationOffset = 8)
@@ -305,10 +306,9 @@ class MediaAndPlaybackCleanupTest {
                 )
             )
             dao.upsertItem(audioTestItem("ep-1", feedId = "pod-feed-1"))
-            env.repository.prewarm()
-            val txAfterPrewarm = env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount
+            env.repository.prewarmColdStart()
 
-            // Mutate DB directly after prewarm so latestSnapshot lags behind SQLite.
+            // Mutate DB directly after prewarm so playback must always read fresh SQLite rows.
             env.repository.feeds.setFeedPlaybackSpeed("pod-feed-1", null)
             env.repository.inbox.updateReadProgress("ep-1", progress = 0.5, syncRemote = false)
             dao.upsertItem(audioTestItem("ep-2", feedId = null))
@@ -338,16 +338,104 @@ class MediaAndPlaybackCleanupTest {
 
             assertTrue(orchestrator.performSkipToNextQueuedAudio(controller))
             assertEquals("ep-2", controller.state.value.currentEntryId)
-            assertEquals(
-                txAfterPrewarm,
-                env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount,
-            )
 
             val releasesBefore = backend.releaseCalls.get()
             controller.clearStateAfterExternalStop()
             assertNull(controller.state.value.currentEntryId)
             assertEquals(releasesBefore, backend.releaseCalls.get())
             assertEquals(1, backend.detachCalls.get())
+        }
+
+    @Test
+    fun `syncPlayerFromLatestSettings and syncActivePlayerQueueState preserve per-feed overrides`() =
+        runTest {
+            val dao = env.database.dao()
+            dao.upsertFeed(
+                FeedRow(
+                    id = "pod-override",
+                    title = "Override Pod",
+                    url = "https://example.com/override.xml",
+                    siteUrl = "https://example.com",
+                    feedType = "podcast",
+                    lastPolled = null,
+                    skipSilence = true,
+                    volumeBoost = VolumeBoost.HEAVY_BOOST.wireValue,
+                )
+            )
+            dao.upsertFeed(
+                FeedRow(
+                    id = "pod-follow-global",
+                    title = "Follow Global Pod",
+                    url = "https://example.com/global.xml",
+                    siteUrl = "https://example.com",
+                    feedType = "podcast",
+                    lastPolled = null,
+                    skipSilence = null,
+                    volumeBoost = null,
+                )
+            )
+            // Archived episode: playAudioEntry does NOT enqueue it, exercising non-queued playback.
+            dao.upsertItem(
+                audioTestItem("ep-override-archived", feedId = "pod-override")
+                    .copy(status = "archived", inboxState = "dismissed")
+            )
+            dao.upsertItem(audioTestItem("ep-queued-other", feedId = "pod-follow-global"))
+            env.repository.audioQueue.enqueue("ep-queued-other")
+            env.settings.update {
+                it.copy(
+                    skipSilenceEnabled = false,
+                    defaultVolumeBoost = VolumeBoost.OFF,
+                    smartRewindEnabled = false,
+                )
+            }
+            env.settings.prewarm()
+
+            val backend = CountingAudioBackend()
+            val controller = PodcastPlayerController(scope = backgroundScope, backend = backend)
+            val orchestrator = PodcastPlaybackOrchestrator(env.repository, env.settings)
+
+            assertTrue(orchestrator.playAudioEntry(controller, "ep-override-archived"))
+            assertTrue(controller.state.value.skipSilenceEnabled)
+            assertEquals(VolumeBoost.HEAVY_BOOST, controller.state.value.volumeBoost)
+
+            // 1. Cold cache (latestPlaybackAudio == null): config-change / settings sync with null
+            // fallbacks must NOT clobber per-feed skipSilence or volumeBoost overrides.
+            assertNull(env.repository.domainStreams.latestPlaybackAudio)
+            orchestrator.syncPlayerFromLatestSettings(
+                playerController = controller,
+                fallbackSmartRewind = true,
+                fallbackSkipSilence = false,
+                fallbackVolumeBoost = VolumeBoost.LIGHT_BOOST,
+            )
+            assertTrue(controller.state.value.skipSilenceEnabled)
+            assertEquals(VolumeBoost.HEAVY_BOOST, controller.state.value.volumeBoost)
+
+            // 2. Queue sync while active episode is NOT in the queue and cache is cold preserves
+            // overrides and still updates hasNextQueuedAudio.
+            orchestrator.syncActivePlayerQueueState(controller)
+            assertTrue(controller.state.value.hasNextQueuedAudio)
+            assertTrue(controller.state.value.skipSilenceEnabled)
+            assertEquals(VolumeBoost.HEAVY_BOOST, controller.state.value.volumeBoost)
+
+            // 3. Warm cache (latestPlaybackAudio populated): sync with null fallbacks and queue
+            // sync continue resolving the active feed override from latestPlaybackAudio.
+            env.repository.domainStreams.playbackAudio(flowOf("ep-override-archived")).first()
+            assertNotNull(env.repository.domainStreams.latestPlaybackAudio)
+            orchestrator.syncPlayerFromLatestSettings(controller)
+            orchestrator.syncActivePlayerQueueState(controller)
+            assertTrue(controller.state.value.skipSilenceEnabled)
+            assertEquals(VolumeBoost.HEAVY_BOOST, controller.state.value.volumeBoost)
+
+            // 4. For a feed following global defaults, toggling global settings updates effective
+            // playback settings once latestPlaybackAudio is warm.
+            assertTrue(orchestrator.playAudioEntry(controller, "ep-queued-other"))
+            env.repository.domainStreams.playbackAudio(flowOf("ep-queued-other")).first()
+            env.settings.update {
+                it.copy(skipSilenceEnabled = true, defaultVolumeBoost = VolumeBoost.MEDIUM_BOOST)
+            }
+            orchestrator.syncPlayerFromLatestSettings(controller)
+            assertTrue(controller.state.value.skipSilenceEnabled)
+            assertEquals(VolumeBoost.MEDIUM_BOOST, controller.state.value.volumeBoost)
         }
 
     @Test

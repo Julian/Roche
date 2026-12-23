@@ -19,14 +19,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-internal data class EntryProjections(
-    val entries: List<InboxEntry> = emptyList(),
-    val entryById: Map<String, InboxEntry> = emptyMap(),
-    val readableEntryIds: Set<String> = emptySet(),
-    val starredEntries: List<InboxEntry> = emptyList(),
-    val offlineEntries: List<InboxEntry> = emptyList(),
-)
-
 internal data class InboxScopeBuckets(
     val unscopedEntries: List<InboxEntry> = emptyList(),
     val entriesByFeedId: Map<String, List<InboxEntry>> = emptyMap(),
@@ -101,25 +93,6 @@ internal class InboxFeedsFeatureModel(
             _offlineSizes.value = OfflineCacheSizes(bytesByEntryId = byId, totalBytes = total)
         }
     }
-}
-
-internal fun buildEntryProjections(effectiveEntries: List<InboxEntry>): EntryProjections {
-    if (effectiveEntries.isEmpty()) return EntryProjections()
-    val byId = LinkedHashMap<String, InboxEntry>(effectiveEntries.size)
-    val starred = ArrayList<InboxEntry>()
-    val offline = ArrayList<InboxEntry>()
-    for (entry in effectiveEntries) {
-        byId[entry.id] = entry
-        if (entry.isFavorite) starred.add(entry)
-        if (entry.isCachedOffline) offline.add(entry)
-    }
-    return EntryProjections(
-        entries = effectiveEntries,
-        entryById = byId,
-        readableEntryIds = byId.keys,
-        starredEntries = starred,
-        offlineEntries = offline,
-    )
 }
 
 internal fun buildInboxScopeBuckets(

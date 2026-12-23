@@ -1,7 +1,6 @@
 package com.grayvines.roche.ui
 
 import com.grayvines.roche.data.TestRocheEnv
-import com.grayvines.roche.data.buildSnapshot
 import com.grayvines.roche.data.loadFeedsAndTagsDomainData
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
@@ -9,7 +8,6 @@ import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedRow
-import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.model.FeedItem
@@ -191,65 +189,6 @@ class FeedSortingAndStatsTest {
     }
 
     @Test
-    fun `buildSnapshot hydrates consumedCount entryCount and latestEntryAt accurately`() {
-        val feeds =
-            listOf(
-                FeedRow(id = "f1", title = "Feed 1", url = "https://f1.example/rss"),
-                FeedRow(id = "f-empty", title = "Empty Feed", url = "https://empty.example/rss"),
-            )
-        val rows =
-            listOf(
-                sampleInboxRow(
-                    id = "i1",
-                    feedId = "f1",
-                    status = "archived",
-                    inboxState = "dismissed",
-                    isFinished = true,
-                    publishedAt = "2026-04-01T10:00:00Z",
-                    createdAt = "2026-04-01T10:00:00Z",
-                ),
-                sampleInboxRow(
-                    id = "i2",
-                    feedId = "f1",
-                    status = "archived",
-                    inboxState = "dismissed",
-                    isFinished = false,
-                    publishedAt = "2026-04-03T10:00:00Z",
-                    createdAt = "2026-04-02T10:00:00Z",
-                ),
-                sampleInboxRow(
-                    id = "i3",
-                    feedId = "f1",
-                    status = "unread",
-                    inboxState = "unread",
-                    isFinished = false,
-                    publishedAt = null,
-                    createdAt = "2026-04-05T08:00:00Z",
-                ),
-            )
-
-        val snapshot =
-            buildSnapshot(
-                items = rows,
-                feeds = feeds,
-                tags = emptyList(),
-                itemTags = emptyList(),
-            )
-        val f1 = snapshot.feeds.first { it.id == "f1" }
-        val fEmpty = snapshot.feeds.first { it.id == "f-empty" }
-
-        assertEquals(1, f1.unreadCount)
-        assertEquals(1, f1.consumedCount)
-        assertEquals(3, f1.entryCount)
-        assertEquals("2026-04-05T08:00:00Z", f1.latestEntryAt)
-
-        assertEquals(0, fEmpty.unreadCount)
-        assertEquals(0, fEmpty.consumedCount)
-        assertEquals(0, fEmpty.entryCount)
-        assertNull(fEmpty.latestEntryAt)
-    }
-
-    @Test
     fun `getFeedStats and loadFeedsAndTagsDomainData count distinct consumed live entries accurately`() =
         runTest {
             val env = TestRocheEnv(tempDir, "feed_stats_test.preferences_pb")
@@ -360,62 +299,6 @@ class FeedSortingAndStatsTest {
                 env.close()
             }
         }
-
-    @Test
-    fun `buildSnapshot ignores blank and malformed publishedAt without poisoning latestEntryAt`() {
-        val feeds = listOf(FeedRow(id = "f1", title = "Feed 1", url = "https://f1.example/rss"))
-        val rows =
-            listOf(
-                sampleInboxRow(
-                    id = "i-valid",
-                    feedId = "f1",
-                    status = "unread",
-                    inboxState = "unread",
-                    isFinished = false,
-                    publishedAt = "2026-04-05T10:00:00Z",
-                    createdAt = "2026-04-01T00:00:00Z",
-                ),
-                sampleInboxRow(
-                    id = "i-malformed-pub",
-                    feedId = "f1",
-                    status = "unread",
-                    inboxState = "unread",
-                    isFinished = false,
-                    publishedAt = "not-a-date",
-                    createdAt = "2026-04-08T12:00:00Z",
-                ),
-                sampleInboxRow(
-                    id = "i-blank-pub",
-                    feedId = "f1",
-                    status = "unread",
-                    inboxState = "unread",
-                    isFinished = false,
-                    publishedAt = "   ",
-                    createdAt = "2026-04-02T00:00:00Z",
-                ),
-                sampleInboxRow(
-                    id = "i-both-invalid",
-                    feedId = "f1",
-                    status = "unread",
-                    inboxState = "unread",
-                    isFinished = false,
-                    publishedAt = "Wed, bad date",
-                    createdAt = "also-not-a-date",
-                ),
-            )
-
-        val snapshot =
-            buildSnapshot(
-                items = rows,
-                feeds = feeds,
-                tags = emptyList(),
-                itemTags = emptyList(),
-            )
-        val f1 = snapshot.feeds.first { it.id == "f1" }
-
-        assertEquals(4, f1.entryCount)
-        assertEquals("2026-04-08T12:00:00Z", f1.latestEntryAt)
-    }
 
     @Test
     fun `getFeedStats ignores blank and malformed publishedAt and falls back to createdAt`() =
@@ -530,37 +413,5 @@ class FeedSortingAndStatsTest {
             consumedCount = consumedCount,
             entryCount = entryCount,
             latestEntryAt = latestEntryAt,
-        )
-
-    private fun sampleInboxRow(
-        id: String,
-        feedId: String?,
-        status: String,
-        inboxState: String,
-        isFinished: Boolean,
-        publishedAt: String?,
-        createdAt: String,
-    ): InboxItemRow =
-        InboxItemRow(
-            id = id,
-            feedId = feedId,
-            feedTitle = "Feed 1",
-            title = "Item $id",
-            url = "https://f1.example/$id",
-            author = null,
-            summary = null,
-            contentText = null,
-            contentHtml = null,
-            contentType = "article",
-            status = status,
-            isFavorite = false,
-            isCachedOffline = false,
-            publishedAt = publishedAt,
-            createdAt = createdAt,
-            readProgress = 0.0,
-            thumbnailMediaId = null,
-            duration = null,
-            inboxState = inboxState,
-            isFinished = isFinished,
         )
 }

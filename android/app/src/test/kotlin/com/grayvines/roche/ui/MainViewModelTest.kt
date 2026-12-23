@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import coil3.disk.DiskCache
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.resolveFaviconCandidates
+import com.grayvines.roche.data.InboxWindowQuery
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.catalog.generatorFor
 import com.grayvines.roche.data.collectInBackground
@@ -20,6 +21,7 @@ import com.grayvines.roche.data.local.upsertItem
 import com.grayvines.roche.data.local.upsertItems
 import com.grayvines.roche.data.local.upsertTags
 import com.grayvines.roche.data.mockRepository
+import com.grayvines.roche.data.observeTestWorkspaceSnapshot
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.remote.NetworkTier
@@ -82,6 +84,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -206,7 +209,8 @@ class MainViewModelTest {
             assertNull(viewModel.readerState.value.selectedReaderEntryId)
 
             val savedEntry =
-                repository.snapshot
+                repository
+                    .observeTestWorkspaceSnapshot()
                     .first { snap ->
                         snap.entries.any {
                             it.url == "https://example.com/shared-article" && it.tags.isNotEmpty()
@@ -230,7 +234,8 @@ class MainViewModelTest {
         viewModel.dispatch(MainAction.UpdateReadProgress(entryId = "item-1", progress = 0.65))
 
         val updated =
-            repository.snapshot
+            repository
+                .observeTestWorkspaceSnapshot()
                 .first { snap ->
                     snap.entries.any { it.id == "item-1" && abs(it.readProgress - 0.65) < 1e-6 }
                 }
@@ -241,7 +246,8 @@ class MainViewModelTest {
         viewModel.dispatch(MainAction.UpdateReadProgress(entryId = "item-1", progress = 1.4))
 
         val clamped =
-            repository.snapshot
+            repository
+                .observeTestWorkspaceSnapshot()
                 .first { snap ->
                     snap.entries.any { it.id == "item-1" && abs(it.readProgress - 1.0) < 1e-6 }
                 }
@@ -765,7 +771,7 @@ class MainViewModelTest {
                     database = database,
                     settings = settings,
                     transport = { HttpResponse(statusCode = 200, body = "{}") },
-                    beforeSnapshotLoad = { snapshotGate.await() },
+                    beforeDomainLoad = { snapshotGate.await() },
                 )
             val coldViewModel =
                 MainViewModel(
@@ -1047,23 +1053,23 @@ class MainViewModelTest {
         viewModel.playerController.state.first { it.currentEntryId == "ep-b" && !it.isBuffering }
         assertEquals("Episode B", playerBackend.lastMetadata?.episodeTitle)
         assertTrue(playerBackend.lastHasNextQueuedAudio)
-        assertFalse(repository.snapshot.first().entries.first { it.id == "ep-a" }.isArchived)
+        assertFalse(repository.inbox.loadInboxEntry("ep-a")!!.isArchived)
 
         // Changing playback speed from MediaSession respects podcast customPlaybackSpeed
         viewModel.dispatch(MainAction.SetRememberPodcastSpeed("f-pod", true))
-        repository.snapshot.first { snap ->
-            snap.feeds.firstOrNull { it.id == "f-pod" }?.customPlaybackSpeed != null
+        repository.domainStreams.feeds.first { feeds ->
+            feeds.feeds.firstOrNull { it.id == "f-pod" }?.customPlaybackSpeed != null
         }
         playerBackend.emitExternalSpeed(1.75f)
-        val updatedSnap =
-            repository.snapshot.first { snap ->
-                val spd = snap.feeds.firstOrNull { it.id == "f-pod" }?.customPlaybackSpeed ?: 0f
+        val updatedFeeds =
+            repository.domainStreams.feeds.first { feeds ->
+                val spd = feeds.feeds.firstOrNull { it.id == "f-pod" }?.customPlaybackSpeed ?: 0f
                 abs(spd - 1.75f) < 1e-3f
             }
         assertEquals(1.75f, viewModel.playerController.state.value.playbackSpeed, 1e-3f)
         assertEquals(
             1.75f,
-            updatedSnap.feeds.first { it.id == "f-pod" }.customPlaybackSpeed ?: 0f,
+            updatedFeeds.feeds.first { it.id == "f-pod" }.customPlaybackSpeed ?: 0f,
             1e-3f,
         )
         viewModel.playerController.stopAndClear()
@@ -1787,12 +1793,13 @@ class MainViewModelTest {
         }
 
     @Test
-    internal fun `prewarmed repository initializes MainViewModel with instant non-loading inbox`() =
+    internal fun `prewarmed repository initializes MainViewModel with instant non-loading home and inbox`() =
         runTest {
             database.dao().upsertFeeds(SeedData.feeds)
             database.dao().upsertItems(SeedData.items)
             settings.prewarm()
-            repository.prewarm()
+            repository.prewarmColdStart()
+            repository.domainStreams.inbox(flowOf(InboxWindowQuery())).first()
 
             val warmViewModel =
                 MainViewModel(
@@ -1801,10 +1808,12 @@ class MainViewModelTest {
                     playerBackend = playerBackend,
                 )
             try {
-                // Before even starting a collector, shellState and inboxState initial values
-                // already have cached prewarmed entries without a loading spinner.
+                // Before even starting a collector, shellState, homeState, and inboxState initial
+                // values already have cached prewarmed entries without a loading spinner.
                 assertFalse(warmViewModel.shellState.value.isInitialLoading)
                 assertTrue(warmViewModel.shellState.value.inboxUnreadCount > 0)
+                assertFalse(warmViewModel.homeState.value.isInitialLoading)
+                assertTrue(warmViewModel.homeState.value.allEntries.isNotEmpty())
                 assertFalse(warmViewModel.inboxState.value.isInitialLoading)
                 assertTrue(warmViewModel.inboxState.value.visibleEntries.isNotEmpty())
             } finally {

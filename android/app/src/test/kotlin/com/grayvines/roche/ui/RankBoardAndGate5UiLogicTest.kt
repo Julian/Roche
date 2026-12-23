@@ -711,7 +711,7 @@ class RankBoardAndGate5UiLogicTest {
                 database = database,
                 settings = settings,
                 transport = { HttpResponse(statusCode = 200, body = "{}") },
-                beforeSnapshotLoad = { snapshotGate.await() },
+                beforeDomainLoad = { snapshotGate.await() },
             )
         val recreatedVm =
             MainViewModel(

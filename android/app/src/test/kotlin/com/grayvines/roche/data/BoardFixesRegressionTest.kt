@@ -253,14 +253,7 @@ class BoardFixesRegressionTest {
 
                 val dao = env.database.dao()
                 val beforeOffline = dao.getBoardById(created.id)!!
-                dao.clearBoardDirtyIfSameHlc(
-                    id = beforeOffline.id,
-                    expectedHlc = beforeOffline.hlc,
-                    expectedSnapshotHlc = beforeOffline.snapshotHlc,
-                    expectedLastPolledAt = beforeOffline.lastPolledAt.orEmpty(),
-                    expectedLastError = beforeOffline.lastError.orEmpty(),
-                    expectedConsecutiveFailures = beforeOffline.consecutiveFailures,
-                )
+                dao.clearBoardsDirtyByIds(listOf(beforeOffline.id))
                 currentTier = NetworkTier.OFFLINE
 
                 assertTrue(repo.boards.refreshBoard(created.id).isFailure)

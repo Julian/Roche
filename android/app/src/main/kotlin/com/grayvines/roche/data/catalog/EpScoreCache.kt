@@ -75,8 +75,6 @@ internal class EpScopeCacheSlot {
     val hasEntry: Boolean
         get() = entry != null
 
-    fun peek(): CachedEpScores? = entry?.result
-
     fun validEntryForStamp(stamp: EpScopeStamp): CachedEpScores? {
         val curScope = scope ?: return null
         val curEntry = entry ?: return null
@@ -248,13 +246,8 @@ internal class EpScoreCache(
                 )
             }
 
-    fun peekCachedGlobal(): CachedEpScores? = synchronized(lock) { globalSlot.peek() }
-
     fun peekCachedGlobalForStamp(stamp: EpScopeStamp): CachedEpScores? =
         synchronized(lock) { globalSlot.peekForStamp(stamp) }
-
-    fun peekCachedLocal(scopeCollectionId: String): CachedEpScores? =
-        synchronized(lock) { localSlots[scopeCollectionId]?.peek() }
 
     fun peekCachedLocalForStamp(
         scopeCollectionId: String,

@@ -140,7 +140,7 @@ class FeedShowInInboxTest {
                 val dao = env.database.dao()
                 seedVisibleHiddenAndMultiFeedGraph(dao)
 
-                val initialSnap = env.repository.snapshot.first()
+                val initialSnap = env.repository.loadTestWorkspaceSnapshot()
                 assertProjectionForHiddenFeed(initialSnap)
 
                 val hiddenFeed = initialSnap.feeds.single { it.id == FEED_HIDDEN_ID }
@@ -149,10 +149,10 @@ class FeedShowInInboxTest {
                 assertTrue(hasEntriesInCurrentInboxScope(onlyHiddenEntries, hiddenFeed, null))
                 assertTrue(hasEntriesInCurrentInboxScope(onlyHiddenEntries, null, "tech"))
 
-                // Toggling showInInbox immediately invalidates InboxEntryCache via feedsStamp.
+                // Toggling showInInbox immediately propagates via feedsStamp.
                 assertTrue(env.repository.feeds.setFeedShowInInbox(FEED_HIDDEN_ID, true).isSuccess)
                 val shownSnap =
-                    env.repository.snapshot.first { snap ->
+                    env.repository.observeTestWorkspaceSnapshot().first { snap ->
                         snap.feeds.single { it.id == FEED_HIDDEN_ID }.showInInbox
                     }
                 val unhiddenEntry = shownSnap.entries.single { it.id == ITEM_HIDDEN_ID }
@@ -162,7 +162,7 @@ class FeedShowInInboxTest {
 
                 assertTrue(env.repository.feeds.setFeedShowInInbox(FEED_HIDDEN_ID, false).isSuccess)
                 val rehiddenSnap =
-                    env.repository.snapshot.first { snap ->
+                    env.repository.observeTestWorkspaceSnapshot().first { snap ->
                         !snap.feeds.single { it.id == FEED_HIDDEN_ID }.showInInbox
                     }
                 val rehiddenEntry = rehiddenSnap.entries.single { it.id == ITEM_HIDDEN_ID }
@@ -532,7 +532,7 @@ class FeedShowInInboxTest {
             }
         }
 
-    private fun assertProjectionForHiddenFeed(snap: RepositorySnapshot) {
+    private fun assertProjectionForHiddenFeed(snap: TestWorkspaceSnapshot) {
         val visibleFeed = snap.feeds.single { it.id == FEED_VISIBLE_ID }
         val hiddenFeed = snap.feeds.single { it.id == FEED_HIDDEN_ID }
         assertTrue(visibleFeed.showInInbox)

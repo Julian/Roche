@@ -59,23 +59,6 @@ interface BoardDao {
 
     @Query("DELETE FROM boards WHERE id = :id") suspend fun deleteBoardById(id: String)
 
-    @Query(
-        "UPDATE boards SET isLocalDirty = 0 " +
-            "WHERE id = :id AND hlc = :expectedHlc " +
-            "AND snapshotHlc = :expectedSnapshotHlc " +
-            "AND COALESCE(lastPolledAt, '') = :expectedLastPolledAt " +
-            "AND COALESCE(lastError, '') = :expectedLastError " +
-            "AND consecutiveFailures = :expectedConsecutiveFailures"
-    )
-    suspend fun clearBoardDirtyIfSameHlc(
-        id: String,
-        expectedHlc: String,
-        expectedSnapshotHlc: String,
-        expectedLastPolledAt: String,
-        expectedLastError: String,
-        expectedConsecutiveFailures: Int,
-    )
-
     @Query("UPDATE boards SET isLocalDirty = 0 WHERE isLocalDirty = 1 AND id IN (:ids)")
     suspend fun clearBoardsDirtyByIds(ids: List<String>)
 

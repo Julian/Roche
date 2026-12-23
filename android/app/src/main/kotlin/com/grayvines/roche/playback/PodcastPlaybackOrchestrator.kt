@@ -1,9 +1,9 @@
 package com.grayvines.roche.playback
 
 import com.grayvines.roche.core.stripInlineMathDelimiters
-import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.local.AudioQueuePlacement
+import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.FeedItem
@@ -12,7 +12,6 @@ import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.model.VolumeBoost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -33,49 +32,78 @@ class PodcastPlaybackOrchestrator(
         fallbackSmartRewind: Boolean? = null,
         fallbackSkipSilence: Boolean? = null,
         fallbackVolumeBoost: VolumeBoost? = null,
-        preferFallbackEntries: Boolean = false,
     ) {
         synchronized(playerController.settingsSyncLock) {
             val latestSettings = settingsRepository.latestSettings
-            val latestEntries = resolveSyncEntries(fallbackEntries, preferFallbackEntries)
-            val latestFeeds = resolveSyncFeeds(fallbackFeeds, preferFallbackEntries)
-            val effectiveQueueIds = resolveSyncQueueIds(fallbackQueueIds, preferFallbackEntries)
+            val cachedAudio = repository.domainStreams.latestPlaybackAudio
+            val effectiveEntries = fallbackEntries ?: cachedAudio?.entries
+            val effectiveFeeds = fallbackFeeds ?: cachedAudio?.feeds
+            val effectiveQueueIds = fallbackQueueIds ?: cachedAudio?.audioQueueEntryIds
             val currentEntryId = playerController.state.value.currentEntryId
-            if (latestEntries != null && effectiveQueueIds != null) {
+            if (effectiveEntries != null && effectiveQueueIds != null) {
                 val hasNext =
                     hasNextQueuedAudio(
-                        latestEntries,
+                        effectiveEntries,
                         effectiveQueueIds,
                         excludeEntryId = currentEntryId,
                     )
                 playerController.updateHasNextQueuedAudio(hasNext)
             }
+            val activeEntry = currentEntryId?.let { id ->
+                fallbackEntries?.firstOrNull { it.id == id }
+                    ?: cachedAudio?.entries?.firstOrNull { it.id == id }
+            }
             val activeFeed =
-                currentEntryId
-                    ?.let { id -> latestEntries?.firstOrNull { it.id == id } }
-                    ?.feedId
-                    ?.let { fid -> latestFeeds?.firstOrNull { it.id == fid } }
-            (latestSettings?.smartRewindEnabled ?: fallbackSmartRewind)?.let(
-                playerController::updateSmartRewindEnabled
+                activeEntry?.feedId?.let { fid -> effectiveFeeds?.firstOrNull { it.id == fid } }
+            val canSyncOverrides =
+                currentEntryId == null ||
+                    activeEntry != null &&
+                        (activeEntry.feedId == null || activeFeed != null || fallbackFeeds != null)
+            applySyncedSettingsToController(
+                playerController = playerController,
+                latestSettings = latestSettings,
+                activeFeed = activeFeed,
+                canSyncOverrides = canSyncOverrides,
+                fallbackSmartRewind = fallbackSmartRewind,
+                fallbackSkipSilence = fallbackSkipSilence,
+                fallbackVolumeBoost = fallbackVolumeBoost,
             )
-            (latestSettings?.skipSilenceEnabled ?: fallbackSkipSilence)?.let { globalSkipSilence ->
-                playerController.updateGlobalSkipSilenceEnabled(globalSkipSilence)
+        }
+    }
+
+    private fun applySyncedSettingsToController(
+        playerController: PodcastPlayerController,
+        latestSettings: Settings?,
+        activeFeed: FeedItem?,
+        canSyncOverrides: Boolean,
+        fallbackSmartRewind: Boolean?,
+        fallbackSkipSilence: Boolean?,
+        fallbackVolumeBoost: VolumeBoost?,
+    ) {
+        (latestSettings?.smartRewindEnabled ?: fallbackSmartRewind)?.let(
+            playerController::updateSmartRewindEnabled
+        )
+        (latestSettings?.skipSilenceEnabled ?: fallbackSkipSilence)?.let { globalSkipSilence ->
+            playerController.updateGlobalSkipSilenceEnabled(globalSkipSilence)
+            if (canSyncOverrides) {
                 playerController.syncSkipSilenceFromSettings(
                     resolveEffectiveSkipSilence(activeFeed?.skipSilence, globalSkipSilence)
                 )
             }
-            (latestSettings?.defaultVolumeBoost ?: fallbackVolumeBoost)?.let { globalVolumeBoost ->
-                playerController.updateGlobalVolumeBoost(globalVolumeBoost)
+        }
+        (latestSettings?.defaultVolumeBoost ?: fallbackVolumeBoost)?.let { globalVolumeBoost ->
+            playerController.updateGlobalVolumeBoost(globalVolumeBoost)
+            if (canSyncOverrides) {
                 playerController.syncVolumeBoostFromSettings(
                     resolveEffectiveVolumeBoost(activeFeed?.volumeBoost, globalVolumeBoost)
                 )
             }
-            if (activeFeed != null) {
-                playerController.updateSkipTrimSettings(
-                    skipIntroSecs = activeFeed.skipIntroSecs,
-                    skipEndingSecs = activeFeed.skipEndingSecs,
-                )
-            }
+        }
+        if (activeFeed != null) {
+            playerController.updateSkipTrimSettings(
+                skipIntroSecs = activeFeed.skipIntroSecs,
+                skipEndingSecs = activeFeed.skipEndingSecs,
+            )
         }
     }
 
@@ -85,10 +113,7 @@ class PodcastPlaybackOrchestrator(
         settings: PodcastFeedSettings,
     ) {
         val currentEntryId = playerController.state.value.currentEntryId ?: return
-        val activeEntry =
-            repository.latestSnapshot?.entries?.firstOrNull { it.id == currentEntryId }
-                ?: repository.inbox.loadInboxEntry(currentEntryId)
-                ?: return
+        val activeEntry = repository.inbox.loadInboxEntry(currentEntryId) ?: return
         if (activeEntry.feedId != feedId) return
         val latestSettings =
             settingsRepository.latestSettings ?: settingsRepository.settings.first()
@@ -109,36 +134,6 @@ class PodcastPlaybackOrchestrator(
             )
         }
     }
-
-    private fun resolveSyncEntries(
-        fallbackEntries: List<InboxEntry>?,
-        preferFallback: Boolean,
-    ): List<InboxEntry>? =
-        if (preferFallback && fallbackEntries != null) {
-            fallbackEntries
-        } else {
-            repository.latestSnapshot?.entries ?: fallbackEntries
-        }
-
-    private fun resolveSyncFeeds(
-        fallbackFeeds: List<FeedItem>?,
-        preferFallback: Boolean,
-    ): List<FeedItem>? =
-        if (preferFallback && fallbackFeeds != null) {
-            fallbackFeeds
-        } else {
-            repository.latestSnapshot?.feeds ?: fallbackFeeds
-        }
-
-    private fun resolveSyncQueueIds(
-        fallbackQueueIds: List<String>?,
-        preferFallback: Boolean,
-    ): List<String>? =
-        if (preferFallback && fallbackQueueIds != null) {
-            fallbackQueueIds
-        } else {
-            repository.latestSnapshot?.audioQueueEntryIds ?: fallbackQueueIds
-        }
 
     suspend fun playAudioEntry(
         playerController: PodcastPlayerController,
@@ -203,29 +198,21 @@ class PodcastPlaybackOrchestrator(
             fallbackSmartRewind = currentSettings.smartRewindEnabled,
             fallbackSkipSilence = currentSettings.skipSilenceEnabled,
             fallbackVolumeBoost = currentSettings.defaultVolumeBoost,
-            preferFallbackEntries = true,
         )
     }
 
     fun startBackgroundObservers(
         scope: CoroutineScope,
         playerController: PodcastPlayerController,
-        snapshotFlow: Flow<RepositorySnapshot>? = null,
     ): Job {
         playerController.hasBackgroundObserver = true
         val currentEntryIdFlow =
             playerController.state.map { it.currentEntryId }.distinctUntilChanged()
         val audioSourceFlow =
-            if (snapshotFlow != null) {
-                snapshotFlow
-                    .map { Triple(it.entries, it.feeds, it.audioQueueEntryIds) }
-                    .distinctUntilChanged()
-            } else {
-                repository.domainStreams
-                    .playbackAudio(currentEntryIdFlow)
-                    .map { Triple(it.entries, it.feeds, it.audioQueueEntryIds) }
-                    .distinctUntilChanged()
-            }
+            repository.domainStreams
+                .playbackAudio(currentEntryIdFlow)
+                .map { Triple(it.entries, it.feeds, it.audioQueueEntryIds) }
+                .distinctUntilChanged()
         return scope.launch {
             combine(
                     audioSourceFlow,
@@ -252,7 +239,6 @@ class PodcastPlaybackOrchestrator(
                         fallbackSmartRewind = settingsTriple.first,
                         fallbackSkipSilence = settingsTriple.second,
                         fallbackVolumeBoost = settingsTriple.third,
-                        preferFallbackEntries = snapshotFlow == null,
                     )
                     if (currentEntryId != null) {
                         val activeEntry =

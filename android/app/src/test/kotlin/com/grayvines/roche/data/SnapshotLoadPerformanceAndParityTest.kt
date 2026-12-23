@@ -50,8 +50,7 @@ class SnapshotLoadPerformanceAndParityTest {
             seedParityFeedsAndCollections(dao)
             seedParityEntries(dao)
 
-            val feeds = dao.getAllFeeds()
-            val bulk = loadBulkPreviewItems(dao, feeds)
+            val bulk = dao.loadAllPreviewItemsForTest()
             assertEquals(dao.countItems(), bulk.size)
             assertEquals(
                 listOf("ep-pod", "art-multi", "saved-archived", "saved-want", "orphan-linked"),
@@ -280,8 +279,7 @@ class SnapshotLoadPerformanceAndParityTest {
                 )
             )
 
-            val feeds = dao.getAllFeeds()
-            val item = loadBulkPreviewItems(dao, feeds).single { it.id == "item-merged-feed-link" }
+            val item = dao.loadAllPreviewItemsForTest().single { it.id == "item-merged-feed-link" }
             assertEquals("feed-live", item.feedId)
             assertEquals("Live Feed", item.feedTitle)
             assertEquals("https://live.example/rss", item.feedUrl)
@@ -324,7 +322,7 @@ class SnapshotLoadPerformanceAndParityTest {
         val dao = env.database.dao()
         seedLargePodcastLibrary(dao, feedCount = 25, episodesPerFeed = 120)
 
-        val snap = env.repository.prewarm()
+        val snap = env.repository.loadTestWorkspaceSnapshot()
         assertEquals(3_000, snap.entries.size)
         assertEquals(25, snap.feeds.size)
         assertEquals(3_000 - 250, snap.visibleInboxUnreadCount)

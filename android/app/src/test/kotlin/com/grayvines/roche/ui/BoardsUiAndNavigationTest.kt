@@ -3,7 +3,7 @@ package com.grayvines.roche.ui
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.grayvines.roche.core.DiscussionLink
-import com.grayvines.roche.data.RepositorySnapshot
+import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.boards.BOARD_DEFAULT_PAGE_SIZE
@@ -12,12 +12,12 @@ import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.boards.HackerNewsSection
 import com.grayvines.roche.data.catalog.CatalogEntryItem
-import com.grayvines.roche.data.catalog.CatalogSnapshot
-import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.collectInBackground
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
+import com.grayvines.roche.data.local.ConsumptionLogEntity
+import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.mockRepository
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
@@ -41,7 +41,7 @@ import com.grayvines.roche.ui.boards.formatBoardCompactComments
 import com.grayvines.roche.ui.boards.formatBoardFreshnessLabel
 import com.grayvines.roche.ui.boards.formatBoardStoryMetadata
 import com.grayvines.roche.ui.boards.hasReadableBoardReaderBody
-import com.grayvines.roche.ui.boards.reconcileBoardPaginationMap
+import com.grayvines.roche.ui.boards.reconcileBoardPaginationFromDao
 import com.grayvines.roche.ui.boards.resolveBoardEmptyCopy
 import com.grayvines.roche.ui.boards.resolveBoardFallbackModel
 import com.grayvines.roche.ui.boards.resolveBoardStoryKindBadge
@@ -167,7 +167,7 @@ class BoardsUiAndNavigationTest {
                     scope = backgroundScope,
                     boardRepository = env.repository.boards,
                     catalog = env.repository.catalog,
-                    latestSnapshot = { env.repository.latestSnapshot },
+                    latestBoards = { env.repository.domainStreams.latestBoards },
                 )
             val item = sampleBoardItem(boardId = "b-1", externalId = "101", rank = 1)
             var state = reduceUiAction(TransientUiState(), MainAction.SelectTab(AppTab.BOARDS))
@@ -238,7 +238,7 @@ class BoardsUiAndNavigationTest {
                     scope = backgroundScope,
                     boardRepository = env.repository.boards,
                     catalog = env.repository.catalog,
-                    latestSnapshot = { env.repository.latestSnapshot },
+                    latestBoards = { env.repository.domainStreams.latestBoards },
                     initialState = restoredBoards,
                 )
             restoredFeature.pruneMissingBoardSelection(
@@ -575,36 +575,57 @@ class BoardsUiAndNavigationTest {
     }
 
     @Test
-    fun `reconcileBoardPaginationMap links ephemeral items by canonical URL`() {
-        val extEntry = sampleInboxEntry(id = "e-ext", url = "https://example.com/deep-dive")
-        val ephemeral =
-            sampleBoardItem(
-                boardId = "b-hn",
-                externalId = "901",
-                rank = 91,
-                url = "HTTPS://EXAMPLE.COM:443/deep-dive",
+    fun `reconcileBoardPaginationFromDao links ephemeral items by canonical URL`(
+        @TempDir tempDir: File
+    ) = runTest {
+        val env = TestRocheEnv(tempDir, "reconcile_ephemeral_canon.preferences_pb")
+        try {
+            env.repository.catalog.ensureSystemSeeded()
+            val dao = env.database.dao()
+            seedBoardWithStories(env, boardId = "b-hn", count = 0)
+            dao.upsertEntry(
+                EntryEntity(
+                    id = "e-ext",
+                    kind = EntryKind.ARTICLE.wireValue,
+                    title = "Deep Dive",
+                    url = "https://example.com/deep-dive",
+                    urlMatchKey = "example.com/deep-dive",
+                    createdAt = "2026-11-23T19:00:00Z",
+                    updatedAt = "2026-11-23T19:00:00Z",
+                )
             )
-        val snapshot =
-            RepositorySnapshot(
-                entries = listOf(extEntry),
-                feeds = emptyList(),
-                tags = emptyList(),
-                catalog =
-                    CatalogSnapshot(
-                        starredEntryIds = setOf("e-ext"),
-                        recentDiaryEntries = listOf(sampleConsumedDiaryItem("e-ext")),
-                    ),
+            env.repository.catalog.addCollectionEntry(STARRED_COLLECTION_ID, "e-ext")
+            dao.insertConsumptionLogIgnore(
+                ConsumptionLogEntity(
+                    id = "log-e-ext",
+                    entryId = "e-ext",
+                    ts = "2026-11-23T19:00:00Z",
+                    status = ConsumptionStatus.CONSUMED.wireValue,
+                    createdAt = "2026-11-23T19:00:00Z",
+                )
             )
-        val reconciled =
-            reconcileBoardPaginationMap(
-                paginationByBoardId =
-                    mapOf("b-hn" to BoardPaginationState(ephemeralItems = listOf(ephemeral))),
-                snapshot = snapshot,
-            )
-        val syncedItem = reconciled["b-hn"]!!.ephemeralItems.single()
-        assertEquals("e-ext", syncedItem.linkedEntryId)
-        assertTrue(syncedItem.isStarred)
-        assertTrue(syncedItem.isFinished)
+            val ephemeral =
+                sampleBoardItem(
+                    boardId = "b-hn",
+                    externalId = "901",
+                    rank = 91,
+                    url = "HTTPS://EXAMPLE.COM:443/deep-dive",
+                )
+            val boardsSnapshot = env.repository.domainStreams.boards.first()
+            val reconciled =
+                reconcileBoardPaginationFromDao(
+                    paginationByBoardId =
+                        mapOf("b-hn" to BoardPaginationState(ephemeralItems = listOf(ephemeral))),
+                    boardsSnapshot = boardsSnapshot,
+                    dao = dao,
+                )
+            val syncedItem = reconciled["b-hn"]!!.ephemeralItems.single()
+            assertEquals("e-ext", syncedItem.linkedEntryId)
+            assertTrue(syncedItem.isStarred)
+            assertTrue(syncedItem.isFinished)
+        } finally {
+            env.close()
+        }
     }
 }
 
@@ -961,22 +982,6 @@ private fun sampleRankedCatalogEntry(entryId: String): RankedCatalogEntry =
         mean = 0.0,
         variance = 1.0,
         scoreOutOfTen = 5.0,
-        tier = null,
-    )
-
-private fun sampleConsumedDiaryItem(entryId: String): DiaryEntryItem =
-    DiaryEntryItem(
-        id = "log-$entryId",
-        entryId = entryId,
-        kind = EntryKind.ARTICLE,
-        title = "Promoted Story",
-        creators = emptyList(),
-        releaseYear = null,
-        ts = "2026-11-23T19:00:00Z",
-        monthKey = "2026-11",
-        dateLabel = "Nov 23",
-        status = ConsumptionStatus.CONSUMED,
-        notes = null,
         tier = null,
     )
 
