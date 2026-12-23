@@ -79,7 +79,7 @@ moka = { version = "0.12", default-features = false, features = ["sync"] }
 percent-encoding = "2"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
-walkdir = "2"
+walkdir = "3"
 jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
