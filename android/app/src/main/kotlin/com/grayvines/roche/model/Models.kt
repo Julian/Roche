@@ -128,13 +128,11 @@ enum class AppTab(val label: String) {
 
     companion object {
         const val BOTTOM_TAB_COUNT = 5
-        const val SIDE_TAB_COUNT = BOTTOM_TAB_COUNT
         private const val LEGACY_OUTER_SLOT_COUNT = 4
         private const val CENTER_SLOT_INDEX = 2
 
         val bottomTabCandidates: List<AppTab> =
             listOf(HOME, INBOX, BOARDS, LISTS, FEEDS, STARRED, DIARY, QUEUE, OFFLINE, SETTINGS)
-        val sideTabCandidates: List<AppTab> = bottomTabCandidates
 
         val defaultBottomTabs: List<AppTab> = listOf(HOME, INBOX, LISTS, FEEDS, BOARDS)
         val defaultSideTabs: List<AppTab> = defaultBottomTabs

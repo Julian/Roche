@@ -25,7 +25,7 @@ import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.boards.BoardPaginationState
-import com.grayvines.roche.ui.boards.reconcileBoardPaginationMap
+import com.grayvines.roche.ui.boards.reconcileBoardPaginationFromDao
 import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -419,9 +419,9 @@ class BoardFeedSyncEdgeCasesTest {
                 ),
                 markDirty = false,
             )
-            val snap = repo.snapshot.first()
+            val boardsSnapshot = repo.domainStreams.boards.first()
             val reconciled =
-                reconcileBoardPaginationMap(
+                reconcileBoardPaginationFromDao(
                     paginationByBoardId =
                         mapOf(
                             BOARD_HN_ID to
@@ -430,7 +430,8 @@ class BoardFeedSyncEdgeCasesTest {
                                         listOf(sampleEphemeralItem(feedEntryId, dualUrl))
                                 )
                         ),
-                    snapshot = snap,
+                    boardsSnapshot = boardsSnapshot,
+                    dao = dao,
                 )
             assertFalse(reconciled.getValue(BOARD_HN_ID).ephemeralItems.single().isFinished)
         } finally {

@@ -2,7 +2,7 @@ package com.grayvines.roche.core
 
 import com.grayvines.roche.data.local.BOARD_SORT_TITLE_EXPR
 import com.grayvines.roche.data.local.ENTRY_SORT_TITLE_EXPR
-import com.grayvines.roche.data.local.sqlSortTitleExpr
+import com.grayvines.roche.data.local.TITLE_ID_BEFORE_PREDICATE
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -90,8 +90,22 @@ class SortUtilsTest {
     }
 
     @Test
-    fun `DAO SQL sort constants stay in lockstep with sqlSortTitleExpr helper`() {
-        assertEquals(sqlSortTitleExpr("e.title"), ENTRY_SORT_TITLE_EXPR)
-        assertEquals(sqlSortTitleExpr("title"), BOARD_SORT_TITLE_EXPR)
+    fun `DAO SQL sort constants stay in lockstep across entry board and param expressions`() {
+        assertEquals(expectedSortTitleSql("e.title"), ENTRY_SORT_TITLE_EXPR)
+        assertEquals(expectedSortTitleSql("title"), BOARD_SORT_TITLE_EXPR)
+        assertTrue(TITLE_ID_BEFORE_PREDICATE.contains(expectedSortTitleSql(":title")))
     }
+
+    private fun expectedSortTitleSql(col: String): String =
+        "CASE " +
+            "WHEN SUBSTR(LOWER(TRIM($col)), 1, 4) = 'the ' " +
+            "AND LENGTH(LTRIM(SUBSTR(TRIM($col), 5))) > 0 " +
+            "THEN LOWER(LTRIM(SUBSTR(TRIM($col), 5))) " +
+            "WHEN SUBSTR(LOWER(TRIM($col)), 1, 3) = 'an ' " +
+            "AND LENGTH(LTRIM(SUBSTR(TRIM($col), 4))) > 0 " +
+            "THEN LOWER(LTRIM(SUBSTR(TRIM($col), 4))) " +
+            "WHEN SUBSTR(LOWER(TRIM($col)), 1, 2) = 'a ' " +
+            "AND LENGTH(LTRIM(SUBSTR(TRIM($col), 3))) > 0 " +
+            "THEN LOWER(LTRIM(SUBSTR(TRIM($col), 3))) " +
+            "ELSE LOWER(TRIM($col)) END"
 }

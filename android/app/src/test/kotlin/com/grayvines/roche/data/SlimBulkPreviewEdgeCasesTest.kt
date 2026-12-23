@@ -44,7 +44,7 @@ class SlimBulkPreviewEdgeCasesTest {
             val dao = env.database.dao()
             seedMetadataEdgeCases(dao)
 
-            val snap = env.repository.prewarm()
+            val snap = env.repository.loadTestWorkspaceSnapshot()
             val byId = snap.entries.associateBy { it.id }
 
             // Chapters containing \u2014, \u2019, and literal "discussions" must NOT leak.
@@ -83,7 +83,7 @@ class SlimBulkPreviewEdgeCasesTest {
             val dao = env.database.dao()
             seedWantToReadAndHtmlEdgeCases(dao)
 
-            val snap = env.repository.prewarm()
+            val snap = env.repository.loadTestWorkspaceSnapshot()
             val byId = snap.entries.associateBy { it.id }
 
             val wtrActive = requireNotNull(byId["wtr-active-img"])
@@ -161,7 +161,7 @@ class SlimBulkPreviewEdgeCasesTest {
                 )
             )
         }
-        val rows = loadBulkPreviewItems(dao, dao.getAllFeeds())
+        val rows = dao.loadAllPreviewItemsForTest()
         assertEquals(listOf("tie-c", "tie-b", "tie-a"), rows.map { it.id })
     }
 

@@ -355,7 +355,6 @@ class AccessibilityTest {
             diaryState =
                 DiaryScreenUiState(
                     isInitialLoading = false,
-                    catalog = fx.catalog,
                     readableEntryIds = fx.entryById.keys,
                     settings = fx.settings,
                 ),

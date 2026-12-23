@@ -15,6 +15,7 @@ import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.ItemStatus
 import java.io.File
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -64,8 +65,8 @@ class BoardFeedSyncTest {
                 repo.boards
                     .createBoard(BoardAdapterType.HACKER_NEWS, "https://news.ycombinator.com/")
                     .getOrThrow()
-            val snap = repo.snapshot.first()
-            val items = snap.boardItems[board.id].orEmpty()
+            val boardsSnap = repo.domainStreams.boards.first()
+            val items = boardsSnap.boardItems[board.id].orEmpty()
             assertEquals(2, items.size)
 
             val item1 = items.first { it.externalId == "7001" }
@@ -81,18 +82,28 @@ class BoardFeedSyncTest {
             assertTrue(item2.isFinished)
             assertFalse(item2.isDismissed)
 
-            val readerEntry = snap.entries.first { it.id == deepId }
+            val loadedEntry = requireNotNull(repo.inbox.loadInboxEntry(deepId))
+            assertEquals(1, loadedEntry.discussions.size)
+            assertEquals(
+                "Hacker News (142 comments)",
+                loadedEntry.discussions.first().displayLabel,
+            )
+            assertEquals(
+                "https://news.ycombinator.com/item?id=7001",
+                loadedEntry.discussions.first().url,
+            )
+
+            val readerDomain =
+                repo.domainStreams.reader(flowOf(setOf(deepId)), flowOf(null)).first()
+            val readerEntry = requireNotNull(readerDomain.entryById[deepId])
             assertEquals(1, readerEntry.discussions.size)
-            assertEquals("Hacker News (142 comments)", readerEntry.discussions.first().displayLabel)
+            assertEquals(
+                "Hacker News (142 comments)",
+                readerEntry.discussions.first().displayLabel,
+            )
             assertEquals(
                 "https://news.ycombinator.com/item?id=7001",
                 readerEntry.discussions.first().url,
-            )
-            val loadedEntry = repo.inbox.loadInboxEntry(deepId)
-            assertNotNull(loadedEntry)
-            assertEquals(
-                "Hacker News (142 comments)",
-                loadedEntry?.discussions?.firstOrNull()?.displayLabel,
             )
         } finally {
             env.close()
@@ -115,7 +126,7 @@ class BoardFeedSyncTest {
 
                 repo.inbox.setArchiveStateWithSnapshot(deepId, archived = true)
                 val dismissed1 =
-                    repo.snapshot.first().boardItems[board.id].orEmpty().first {
+                    repo.domainStreams.boards.first().boardItems[board.id].orEmpty().first {
                         it.externalId == "7001"
                     }
                 assertTrue(dismissed1.isDismissedInFeed)
@@ -124,19 +135,19 @@ class BoardFeedSyncTest {
                 assertTrue(repo.boards.undismissBoardItem(board.id, "7001"))
                 assertEquals(
                     ItemStatus.UNREAD,
-                    repo.snapshot.first().entries.first { it.id == deepId }.status,
+                    repo.inbox.loadInboxEntry(deepId)?.status,
                 )
 
                 assertTrue(repo.boards.dismissBoardItem(board.id, "7001"))
                 assertEquals(
                     ItemStatus.ARCHIVED,
-                    repo.snapshot.first().entries.first { it.id == deepId }.status,
+                    repo.inbox.loadInboxEntry(deepId)?.status,
                 )
 
                 repo.inbox.setArchiveStateWithSnapshot(deepId, archived = false)
                 assertNull(dao.getBoardItemState(board.id, "7001")?.dismissedAt)
                 assertFalse(
-                    repo.snapshot
+                    repo.domainStreams.boards
                         .first()
                         .boardItems[board.id]
                         .orEmpty()
@@ -145,7 +156,7 @@ class BoardFeedSyncTest {
                 )
 
                 assertTrue(repo.boards.dismissBoardItem(board.id, "7002"))
-                assertTrue(repo.snapshot.first().entries.first { it.id == doneId }.isFinished)
+                assertTrue(repo.inbox.loadInboxEntry(doneId)?.isFinished == true)
             } finally {
                 env.close()
             }
@@ -172,7 +183,7 @@ class BoardFeedSyncTest {
                 repo.feeds
                     .discoverAndSubscribeFeed(TEST_FEED_URL, titleOverride = "Example Blog")
                     .throwIfFailure()
-                val snap = repo.snapshot.first()
+                val snap = repo.loadTestWorkspaceSnapshot()
                 val feed = snap.feeds.single()
 
                 val finishedEntry = snap.entries.first { it.id == promoted.entryId }

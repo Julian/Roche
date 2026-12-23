@@ -137,7 +137,7 @@ class RocheRssWorkflowTest {
             assertEquals(2, archivedCount)
             assertEquals("dismissed", database.dao().getEntryStateById("item-1")?.inboxState)
             assertTrue(database.dao().getEntryStateById("item-1")?.isLocalDirty == true)
-            val afterBatch = batchRepo.snapshot.first().entries.associateBy { it.id }
+            val afterBatch = batchRepo.loadTestWorkspaceSnapshot().entries.associateBy { it.id }
             assertTrue(afterBatch.getValue("item-1").isArchived)
             assertTrue(afterBatch.getValue("item-2").isArchived)
 
@@ -443,7 +443,7 @@ class RocheRssWorkflowTest {
             assertTrue(subResult.isFeed)
             assertEquals("Systems Engineering Blog", subResult.title)
 
-            val offlineEntries = peerRepo.snapshot.first().entries
+            val offlineEntries = peerRepo.loadTestWorkspaceSnapshot().entries
             assertEquals(2, offlineEntries.size)
             val post1 = offlineEntries.first { it.url == "https://blog.example.com/post-1" }
             val post2 = offlineEntries.first { it.url == "https://blog.example.com/post-2" }
@@ -458,7 +458,7 @@ class RocheRssWorkflowTest {
             // Re-polling while offline must NOT resurrect deleted Post 2 (tombstone suppression)
             val feedId = deterministicFeedId("https://blog.example.com/rss.xml")
             peerRepo.feeds.refreshFeed(feedId).throwIfFailure()
-            assertEquals(1, peerRepo.snapshot.first().entries.size)
+            assertEquals(1, peerRepo.loadTestWorkspaceSnapshot().entries.size)
 
             // 3. Connect to peer server: syncWithServer() exchanges state via /api/v1/sync/peer,
             // receives a server-blocked feed (last_error_by = "server"), rescues it on-device,
@@ -476,7 +476,7 @@ class RocheRssWorkflowTest {
                 "Follow-up peer sync must share the item rescued on-device with the server",
             )
 
-            val finalEntries = peerRepo.snapshot.first().entries
+            val finalEntries = peerRepo.loadTestWorkspaceSnapshot().entries
             assertEquals(2, finalEntries.size)
             assertTrue(
                 finalEntries.any { it.url == "https://blog.example.com/post-1" && it.isFavorite }
@@ -511,7 +511,7 @@ class RocheRssWorkflowTest {
             // then reports the smoothed per-feed EWMA weight on the follow-up round after polling
             val bgSynced = peerRepo.sync.runBackgroundPeerSyncAndPoll().getOrThrow()
             assertEquals(3, bgSynced)
-            assertEquals(2, peerRepo.snapshot.first().activePeers.size)
+            assertEquals(2, peerRepo.loadTestWorkspaceSnapshot().activePeers.size)
             assertTrue(peerSyncBodies.first().contains(""""network_tier":"cellular""""))
             assertFalse(peerSyncBodies.first().contains(""""weight":"""))
             val postPollJson =
@@ -555,7 +555,7 @@ class RocheRssWorkflowTest {
                 peerSyncBodies[0].contains("https://blog.example.com/post-1"),
                 "Unchanged item must not be re-uploaded during delta sync",
             )
-            val deltaEntries = peerRepo.snapshot.first().entries
+            val deltaEntries = peerRepo.loadTestWorkspaceSnapshot().entries
             assertEquals(3, deltaEntries.size)
             val preservedPost1 = deltaEntries.first { it.url == "https://blog.example.com/post-1" }
             assertTrue(preservedPost1.isFavorite)
@@ -736,7 +736,7 @@ class RocheRssWorkflowTest {
                 )
             val storedEntity = database.dao().getItemById(essayId)
             assertNull(storedEntity?.contentText)
-            val entry = pollRepo.snapshot.first().entries.first { it.id == essayId }
+            val entry = pollRepo.loadTestWorkspaceSnapshot().entries.first { it.id == essayId }
             assertNull(entry.contentText)
             assertEquals("9m", entry.readEstimateLabel)
         }
@@ -837,7 +837,7 @@ class RocheRssWorkflowTest {
                 testScheduler.advanceUntilIdle()
 
                 val snap =
-                    wantRepo.snapshot.first { s ->
+                    wantRepo.observeTestWorkspaceSnapshot().first { s ->
                         s.entries.size == 2 &&
                             s.entries.any {
                                 it.url == "https://essays.example.com/storage" &&
@@ -885,7 +885,7 @@ class RocheRssWorkflowTest {
                 assertEquals(false, starredList.isDynamic)
                 wantRepo.catalog.addCollectionEntry(STARRED_COLLECTION_ID, enrichedArticle.id)
                 val afterListStar =
-                    wantRepo.snapshot.first { s ->
+                    wantRepo.observeTestWorkspaceSnapshot().first { s ->
                         s.entries.first { it.id == enrichedArticle.id }.isFavorite
                     }
                 assertEquals(
@@ -896,7 +896,7 @@ class RocheRssWorkflowTest {
                 )
                 wantRepo.catalog.removeCollectionEntry(STARRED_COLLECTION_ID, enrichedArticle.id)
                 val afterListUnstar =
-                    wantRepo.snapshot.first { s ->
+                    wantRepo.observeTestWorkspaceSnapshot().first { s ->
                         !s.entries.first { it.id == enrichedArticle.id }.isFavorite
                     }
                 assertEquals(
@@ -915,7 +915,7 @@ class RocheRssWorkflowTest {
                 )
                 testScheduler.advanceUntilIdle()
                 val afterResave =
-                    wantRepo.snapshot.first { s ->
+                    wantRepo.observeTestWorkspaceSnapshot().first { s ->
                         "consensus" in s.entries.first { it.id == enrichedArticle.id }.tags
                     }
                 val resavedArticle = afterResave.entries.first { it.id == enrichedArticle.id }
@@ -926,7 +926,7 @@ class RocheRssWorkflowTest {
                 // re-adds
                 wantRepo.inbox.setArchiveStateWithSnapshot(enrichedArticle.id, archived = true)
                 val afterArchive =
-                    wantRepo.snapshot.first { s ->
+                    wantRepo.observeTestWorkspaceSnapshot().first { s ->
                         s.entries.first { it.id == enrichedArticle.id }.isArchived
                     }
                 assertEquals(
@@ -937,7 +937,7 @@ class RocheRssWorkflowTest {
                 )
                 wantRepo.inbox.setArchiveStateWithSnapshot(enrichedArticle.id, archived = false)
                 val afterRestore =
-                    wantRepo.snapshot.first { s ->
+                    wantRepo.observeTestWorkspaceSnapshot().first { s ->
                         !s.entries.first { it.id == enrichedArticle.id }.isArchived
                     }
                 assertEquals(
@@ -956,7 +956,8 @@ class RocheRssWorkflowTest {
                 )
                 testScheduler.advanceUntilIdle()
                 val localPdfItem =
-                    wantRepo.snapshot
+                    wantRepo
+                        .observeTestWorkspaceSnapshot()
                         .first { s -> s.entries.any { it.title == "Private Local PDF" } }
                         .entries
                         .first { it.title == "Private Local PDF" }
@@ -1036,7 +1037,7 @@ class RocheRssWorkflowTest {
             assertEquals("Systems Notes", result.title)
             assertEquals(1, rssFetches)
 
-            val snap = discRepo.snapshot.first { it.entries.isNotEmpty() }
+            val snap = discRepo.observeTestWorkspaceSnapshot().first { it.entries.isNotEmpty() }
             assertEquals(1, snap.entries.size)
             assertTrue(snap.entries.single().inFeedInbox)
 

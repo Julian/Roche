@@ -127,7 +127,7 @@ class PeerIndependenceEdgeCasesTest {
                 val reloaded =
                     createPeerTestRepository(env = env, serverBehavior = serverMode::get)
                         .sync
-                        .loadPersistedSyncStatus()
+                        .ensureSyncStatusLoaded()
                 assertNull(reloaded.lastSyncedAtIso)
                 assertNull(reloaded.lastError)
                 assertFalse(reloaded.isAuthError)

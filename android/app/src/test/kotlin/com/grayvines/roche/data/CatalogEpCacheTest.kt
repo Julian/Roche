@@ -1,6 +1,7 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
@@ -11,6 +12,7 @@ import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.toCatalogStamp
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
@@ -20,8 +22,16 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ranking.EpRankingEngine
 import java.io.File
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -308,7 +318,7 @@ class CatalogEpCacheTest {
         assertEquals(expectedIds.size, dao.countItems())
         assertEquals(expectedIds, dao.loadAllPreviewItemsForTest().map { it.id }.toSet())
 
-        val repoSnap = repository.snapshot.first()
+        val repoSnap = repository.loadTestWorkspaceSnapshot()
         val entriesById = repoSnap.entries.associateBy { it.id }
         assertEquals(expectedIds, entriesById.keys)
         assertEquals(ContentType.ARTICLE, entriesById.getValue(STATELESS_ART_ID).contentType)
@@ -328,63 +338,110 @@ class CatalogEpCacheTest {
             progress = PROGRESS_HALF,
             syncRemote = false,
         )
-        val afterProgress = repository.snapshot.first().entries.first { it.id == STATELESS_ART_ID }
+        val afterProgress = requireNotNull(repository.inbox.loadInboxEntry(STATELESS_ART_ID))
         assertEquals(PROGRESS_HALF, afterProgress.readProgress, EP_PARITY_TOLERANCE)
         assertEquals("none", dao.getEntryStateById(STATELESS_ART_ID)?.inboxState)
     }
 
     @Test
-    fun `unified pipeline shares loaded tables avoids redundant rebuilds and matches DAO queries`() =
+    fun `domain streams isolate invalidations and avoid redundant catalog and EP rebuilds`() =
         runTest {
             testEnv.seedDefaultData()
             val fixture = seedEpCacheFixture(catalog)
-            val snap1 = repository.snapshot.first()
+            val inboxLatest = MutableStateFlow<InboxWindowData?>(null)
+            val catalogLatest = MutableStateFlow<Pair<Int, CatalogSnapshot>?>(null)
+            val inboxJob =
+                launch(Dispatchers.Default) {
+                    repository.domainStreams.inbox(flowOf(InboxWindowQuery())).collect { (_, data)
+                        ->
+                        inboxLatest.value = data
+                    }
+                }
+            val catalogJob =
+                launch(Dispatchers.Default) {
+                    var emission = 0
+                    repository.domainStreams.catalogOverview.collect { snap ->
+                        emission += 1
+                        catalogLatest.value = emission to snap
+                    }
+                }
+            try {
+                val (catalogEmission1, catalogSnap1) =
+                    withContext(Dispatchers.Default) {
+                        withTimeout(5_000L) { catalogLatest.filterNotNull().first() }
+                    }
+                val inbox1 =
+                    withContext(Dispatchers.Default) {
+                        withTimeout(5_000L) { inboxLatest.filterNotNull().first() }
+                    }
+                val inboxLoads1 = repository.domainStreams.inboxLoadCount.get()
+                val inboxStampBeforeComp = dao.getRepositoryStamp().toInboxInputStamp()
 
-            val expectedBase =
-                buildSnapshot(
-                    items = dao.loadAllPreviewItemsForTest(),
-                    feeds = dao.getAllFeeds(),
-                    tags = dao.getAllTags(),
-                    itemTags = dao.getAllItemTags(),
+                // 1. Comparison-only write updates active catalog collector without rebuilding
+                // active inbox collector
+                catalog.recordComparison(listOf(listOf(fixture.movie2), listOf(fixture.movie3)))
+                val (catalogEmission2, catalogSnap2) =
+                    withContext(Dispatchers.Default) {
+                        withTimeout(5_000L) {
+                            catalogLatest.filterNotNull().first { (count, snap) ->
+                                count > catalogEmission1 &&
+                                    snap.comparisonCount == catalogSnap1.comparisonCount + 1
+                            }
+                        }
+                    }
+                assertEquals(catalogSnap1.comparisonCount + 1, catalogSnap2.comparisonCount)
+                assertEquals(inboxStampBeforeComp, dao.getRepositoryStamp().toInboxInputStamp())
+                assertEquals(inboxLoads1, repository.domainStreams.inboxLoadCount.get())
+
+                // 2. Entry-state-only write updates live inbox collector and skips catalog/EP
+                val catalogBuildsBeforeState = catalog.catalogSnapshotBuilds
+                val catalogLoadsBeforeState =
+                    repository.domainStreams.catalogOverviewLoadCount.get()
+                val epGlobalBeforeState = catalog.epCacheStats.globalRecomputes
+                val catalogStampBeforeState = dao.getRepositoryStamp().toCatalogStamp()
+                val targetItemId = inbox1.visibleEntries.first().id
+                repository.inbox.updateReadProgress(
+                    itemId = targetItemId,
+                    progress = PROGRESS_SAMPLE,
+                    syncRemote = false,
                 )
-            assertEquals(expectedBase.entries, snap1.entries)
-            assertEquals(expectedBase.feeds, snap1.feeds)
-            assertEquals(expectedBase.tags, snap1.tags)
+                val inbox2 =
+                    withContext(Dispatchers.Default) {
+                        withTimeout(5_000L) {
+                            inboxLatest.filterNotNull().first { data ->
+                                val entry =
+                                    data.visibleEntries.firstOrNull { it.id == targetItemId }
+                                entry != null &&
+                                    abs(entry.readProgress - PROGRESS_SAMPLE) < EP_PARITY_TOLERANCE
+                            }
+                        }
+                    }
+                val updatedEntry = inbox2.visibleEntries.first { it.id == targetItemId }
+                assertEquals(PROGRESS_SAMPLE, updatedEntry.readProgress, EP_PARITY_TOLERANCE)
+                assertEquals(catalogStampBeforeState, dao.getRepositoryStamp().toCatalogStamp())
+                assertEquals(catalogBuildsBeforeState, catalog.catalogSnapshotBuilds)
+                assertEquals(
+                    catalogLoadsBeforeState,
+                    repository.domainStreams.catalogOverviewLoadCount.get(),
+                )
+                assertEquals(epGlobalBeforeState, catalog.epCacheStats.globalRecomputes)
 
-            val loader = repository.snapshotStream.unifiedSnapshotLoader
-            val inboxRebuilds1 = loader.inboxProjectionRebuilds
-            val txCount1 = loader.unifiedTxCount
-
-            // 1. Comparison-only write skips inbox rebuild and still takes one unified tx
-            catalog.recordComparison(listOf(listOf(fixture.movie2), listOf(fixture.movie3)))
-            val snap2 = repository.snapshot.first()
-            assertEquals(snap1.catalog.comparisonCount + 1, snap2.catalog.comparisonCount)
-            assertEquals(inboxRebuilds1, loader.inboxProjectionRebuilds)
-            assertEquals(txCount1 + 1, loader.unifiedTxCount)
-
-            // 2. Entry-state-only write skips catalog rebuild and EP recompute
-            val catalogBuildsBeforeState = catalog.catalogSnapshotBuilds
-            val epGlobalBeforeState = catalog.epCacheStats.globalRecomputes
-            val targetItemId = snap2.entries.first().id
-            repository.inbox.updateReadProgress(
-                itemId = targetItemId,
-                progress = PROGRESS_SAMPLE,
-                syncRemote = false,
-            )
-            val snap3 = repository.snapshot.first()
-            val updatedEntry = snap3.entries.first { it.id == targetItemId }
-            assertEquals(PROGRESS_SAMPLE, updatedEntry.readProgress, EP_PARITY_TOLERANCE)
-            assertEquals(catalogBuildsBeforeState, catalog.catalogSnapshotBuilds)
-            assertEquals(epGlobalBeforeState, catalog.epCacheStats.globalRecomputes)
-            assertEquals(txCount1 + 2, loader.unifiedTxCount)
-
-            // 3. Entry write does 0 EP recomputation and updates in a single unified tx
-            catalog.upsertEntry(
-                UpsertCatalogEntryInput(kind = EntryKind.MOVIE, title = "Andrei Rublev")
-            )
-            repository.snapshot.first()
-            assertEquals(txCount1 + 3, loader.unifiedTxCount)
-            assertEquals(epGlobalBeforeState, catalog.epCacheStats.globalRecomputes)
+                // 3. Entry write updates live catalog collector with 0 EP recomputation
+                catalog.upsertEntry(
+                    UpsertCatalogEntryInput(kind = EntryKind.MOVIE, title = "Andrei Rublev")
+                )
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) {
+                        catalogLatest.filterNotNull().first { (count, _) ->
+                            count > catalogEmission2
+                        }
+                    }
+                }
+                assertEquals(epGlobalBeforeState, catalog.epCacheStats.globalRecomputes)
+            } finally {
+                inboxJob.cancelAndJoin()
+                catalogJob.cancelAndJoin()
+            }
         }
 }
 

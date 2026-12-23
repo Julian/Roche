@@ -159,9 +159,6 @@ interface InboxDao {
     @Query("$INBOX_SELECT_FULL_PREFIX AND e.id = :id LIMIT 1")
     suspend fun getItemById(id: String): InboxItemRow?
 
-    @Query(LIVE_INBOX_RAW_PREVIEW_SQL)
-    suspend fun getAllLiveRawPreviewRows(): List<RawInboxPreviewRow>
-
     @Query(LIVE_RAW_PREVIEW_BY_IDS_SQL)
     suspend fun getRawPreviewRowsByIds(ids: List<String>): List<RawInboxPreviewRow>
 
@@ -276,15 +273,6 @@ interface InboxDao {
 
     @Query(
         "SELECT ce.entryId AS entryId, ce.collectionId AS collectionId, ce.addedAt AS addedAt " +
-            "FROM feed_sources fs " +
-            "INNER JOIN entries fe ON fe.id = fs.collectionId " +
-            "INNER JOIN collection_entries ce ON ce.collectionId = fs.collectionId " +
-            "WHERE fe.mergedIntoId IS NULL"
-    )
-    suspend fun getAllFeedSourceMemberships(): List<FeedEntryLinkRow>
-
-    @Query(
-        "SELECT ce.entryId AS entryId, ce.collectionId AS collectionId, ce.addedAt AS addedAt " +
             "FROM collection_entries ce " +
             "INNER JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
             "INNER JOIN entries fe ON fe.id = fs.collectionId " +
@@ -292,21 +280,8 @@ interface InboxDao {
     )
     suspend fun getFeedSourceLinksForEntries(entryIds: List<String>): List<FeedEntryLinkRow>
 
-    @Query(LEGACY_FEED_LINKS_SQL) suspend fun getAllNonFeedSourceFeedLinks(): List<FeedEntryLinkRow>
-
     @Query(LEGACY_FEED_LINKS_FOR_ENTRIES_SQL)
     suspend fun getLegacyFeedLinksForEntries(entryIds: List<String>): List<FeedEntryLinkRow>
-
-    @Query("SELECT DISTINCT entryId FROM consumption_log WHERE status = 'consumed'")
-    suspend fun getAllConsumedEntryIds(): List<String>
-
-    @Query(
-        "SELECT entryId AS entryId, MIN(value) AS hackerNewsId " +
-            "FROM entry_identifiers " +
-            "WHERE scheme = 'hacker_news' " +
-            "GROUP BY entryId"
-    )
-    suspend fun getAllHackerNewsIds(): List<EntryHackerNewsIdRow>
 
     @Query(
         "SELECT entryId AS entryId, MIN(value) AS hackerNewsId " +

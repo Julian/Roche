@@ -5,7 +5,6 @@ import com.grayvines.roche.core.deterministicBoardId
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.BoardRepository
-import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.boards.BOARD_DEFAULT_PAGE_SIZE
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardPageResult
@@ -45,10 +44,7 @@ internal class BoardsFeatureModel(
     private val scope: CoroutineScope,
     private val boardRepository: BoardRepository,
     private val catalog: CatalogStore,
-    private val latestSnapshot: () -> RepositorySnapshot? = { null },
-    private val latestBoards: () -> ProjectedBoardsSnapshot? = {
-        latestSnapshot()?.toProjectedBoardsSnapshot()
-    },
+    private val latestBoards: () -> ProjectedBoardsSnapshot? = { null },
     private val onCloseBoardContext: (boardId: String, externalId: String) -> Unit = { _, _ -> },
     private val onCloseDeletedBoardModals: (boardId: String) -> Unit = {},
     private val onCloseAddBoardSheet: () -> Unit = {},
@@ -663,13 +659,6 @@ internal fun applyBoardReaderLoadResult(
         )
     return current.copy(readerState = nextState)
 }
-
-internal fun RepositorySnapshot.toProjectedBoardsSnapshot(): ProjectedBoardsSnapshot =
-    ProjectedBoardsSnapshot(
-        boards = boards,
-        boardItems = boardItems,
-        boardItemStates = boardItemStates,
-    )
 
 internal fun applyOpenBoardReaderSelection(
     current: BoardsFeatureState,

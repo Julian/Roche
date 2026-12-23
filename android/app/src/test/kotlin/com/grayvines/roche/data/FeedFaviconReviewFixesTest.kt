@@ -540,16 +540,28 @@ class FeedFaviconReviewFixesTest {
                 return source.use { "bmp:${it.source().readByteArray().size}" }
             }
 
+            suspend fun resolveFirst(candidates: List<String>): String? {
+                for (candidate in winnerCache.orderedCandidates(candidates)) {
+                    val loaded = loadFromDiskOrNetwork(candidate)
+                    if (loaded != null) {
+                        winnerCache.rememberWinner(candidates, candidate)
+                        return loaded
+                    }
+                    winnerCache.clearIfMatches(candidates, candidate)
+                }
+                return null
+            }
+
             try {
                 val candidates = listOf(badUrl, goodUrl)
-                val first = winnerCache.resolveFirstWorking(candidates, ::loadFromDiskOrNetwork)
+                val first = resolveFirst(candidates)
                 assertNotNull(first)
                 assertEquals(1, badHits.get())
                 assertEquals(1, goodHits.get())
 
                 // Simulating RAM eviction: reloading candidates hits goodUrl directly from Coil's
                 // DiskCache with ZERO network calls to badUrl or goodUrl
-                val reloaded = winnerCache.resolveFirstWorking(candidates, ::loadFromDiskOrNetwork)
+                val reloaded = resolveFirst(candidates)
                 assertEquals(first, reloaded)
                 assertEquals(1, badHits.get())
                 assertEquals(1, goodHits.get())

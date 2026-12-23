@@ -1,11 +1,8 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.data.boards.BoardAdapterRegistry
-import com.grayvines.roche.data.boards.BoardItemView
-import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
 import com.grayvines.roche.data.catalog.CatalogSeeder
-import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.DiaryEntryItem
@@ -13,10 +10,8 @@ import com.grayvines.roche.data.catalog.attachEntryIdentifiers
 import com.grayvines.roche.data.catalog.hasYoutubeAlbumBrowseId
 import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.enrichment.withResolvedStreamingIds
-import com.grayvines.roche.data.local.BoardItemStateEntity
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.remote.NetworkTier
-import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.settings.SettingsRepository
@@ -25,14 +20,11 @@ import com.grayvines.roche.data.sync.ServerConnectivityState
 import com.grayvines.roche.media.DEFAULT_MAX_OFFLINE_CACHE_BYTES
 import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.model.EntryKind
-import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
-import com.grayvines.roche.model.TagItem
 import java.io.File
 import java.util.Collections
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.Flow
 
 enum class SavedResourceKind {
     ITEM,
@@ -78,36 +70,10 @@ data class WorkspaceSearchResult(
     val catalogTotalCount: Int = 0,
 )
 
-data class RepositorySnapshot(
-    val entries: List<InboxEntry>,
-    val feeds: List<FeedItem>,
-    val tags: List<TagItem>,
-    val activePeers: List<PeerNodeDto> = emptyList(),
-    val catalog: CatalogSnapshot = CatalogSnapshot(),
-    val boards: List<BoardSummary> = emptyList(),
-    val boardItems: Map<String, List<BoardItemView>> = emptyMap(),
-    val boardItemStates: Map<Pair<String, String>, BoardItemStateEntity> = emptyMap(),
-    val diaryRevisionStamp: String = "",
-    val catalogRevisionStamp: String = "",
-    val audioQueueEntryIds: List<String> = emptyList(),
-) {
-    val visibleInboxUnreadCount: Int by
-        lazy(LazyThreadSafetyMode.PUBLICATION) {
-            var count = 0
-            for (entry in entries) {
-                if (entry.visibleInFeedInbox && entry.isNew && !entry.isShadowedInGlobalInbox) {
-                    count++
-                }
-            }
-            count
-        }
-}
-
 class RocheRepository
 internal constructor(
     val sync: SyncManager,
     val catalog: CatalogStore,
-    val snapshotStream: WorkspaceSnapshotStream,
     val domainStreams: DomainStreams,
     val inbox: InboxRepository,
     val feeds: FeedRepository,
@@ -116,20 +82,11 @@ internal constructor(
     val simulcast: SimulcastRepository,
     private val albumStreamingResolver: AlbumStreamingResolver? = null,
 ) {
-    val snapshot: Flow<RepositorySnapshot>
-        get() = snapshotStream.snapshot
-
-    internal val latestSnapshot: RepositorySnapshot?
-        get() = snapshotStream.latestSnapshot
-
     private val prewarmedAlbumKeys: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
     suspend fun prewarmColdStart() {
         domainStreams.prewarmColdStart()
     }
-
-    suspend fun prewarm(): RepositorySnapshot =
-        snapshotStream.prewarm().also(domainStreams::seedFromLegacySnapshot)
 
     suspend fun resolveCollectionDrawStreaming(
         draw: CollectionDrawSnapshot,
@@ -165,7 +122,7 @@ internal constructor(
         val clockMs: () -> Long,
         val serverConnectivity: ServerConnectivityState,
         val localPeerIdProvider: suspend () -> String,
-        val beforeSnapshotLoad: (suspend () -> Unit)? = null,
+        val beforeDomainLoad: (suspend () -> Unit)? = null,
     )
 
     private class CoreGraph(
@@ -196,7 +153,7 @@ internal constructor(
                     isVpnActive = networkTierProvider::isVpnTransportActive,
                     clockMs = clockMs,
                 ),
-            beforeSnapshotLoad: (suspend () -> Unit)? = null,
+            beforeDomainLoad: (suspend () -> Unit)? = null,
         ): RocheRepository {
             val inputs =
                 GraphInputs(
@@ -212,7 +169,7 @@ internal constructor(
                     clockMs = clockMs,
                     serverConnectivity = serverConnectivity,
                     localPeerIdProvider = settings::currentLocalPeerId,
-                    beforeSnapshotLoad = beforeSnapshotLoad,
+                    beforeDomainLoad = beforeDomainLoad,
                 )
             return assembleRepositories(inputs, createCoreGraph(inputs))
         }
@@ -259,16 +216,13 @@ internal constructor(
         }
 
         private fun assembleRepositories(inputs: GraphInputs, core: CoreGraph): RocheRepository {
-            val snapshotStream =
-                WorkspaceSnapshotStream(core.catalog, core.sync, inputs.beforeSnapshotLoad)
-            val domainStreams = DomainStreams(core.catalog, core.sync, inputs.beforeSnapshotLoad)
+            val domainStreams = DomainStreams(core.catalog, core.sync, inputs.beforeDomainLoad)
             val inbox =
                 InboxRepository(
                     catalog = core.catalog,
                     offlineCacheManager = core.offlineCache,
                     localPeerIdProvider = inputs.localPeerIdProvider,
                     mutationNotifier = core.sync,
-                    latestSnapshotProvider = { snapshotStream.latestSnapshot },
                     cacheDir = inputs.cacheDir,
                 )
             val feeds =
@@ -305,7 +259,6 @@ internal constructor(
             return RocheRepository(
                 sync = core.sync,
                 catalog = core.catalog,
-                snapshotStream = snapshotStream,
                 domainStreams = domainStreams,
                 inbox = inbox,
                 feeds = feeds,

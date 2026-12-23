@@ -100,7 +100,8 @@ class RocheDatabaseV24MigrationTest {
     }
 
     private suspend fun assertMigratedPreviewRows(dao: com.grayvines.roche.data.local.RocheDao) {
-        val previewsById = dao.getAllLiveRawPreviewRows().associateBy { it.id }
+        val liveIds = dao.getRecentLiveInboxEntryIds(Int.MAX_VALUE)
+        val previewsById = dao.getRawPreviewRowsByIds(liveIds).associateBy { it.id }
         assertTrue(previewsById["e-disc"]?.metadataJson?.contains("news.ycombinator.com") == true)
         assertTrue(
             previewsById["e-unicode-disc"]?.metadataJson?.contains("lobste.rs") == true,

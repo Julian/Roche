@@ -189,8 +189,6 @@ internal constructor(
     internal suspend fun <T> withSyncIndicator(block: suspend () -> T): T =
         indicator.withSyncIndicator(block)
 
-    internal suspend fun loadPersistedSyncStatus(): SyncStatusState = statusStore.ensureLoaded()
-
     internal suspend fun ensureSyncStatusLoaded(): SyncStatusState = statusStore.ensureLoaded()
 
     internal suspend fun discoverServer(

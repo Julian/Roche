@@ -18,10 +18,7 @@ data class PodcastChapter(
     val startMs: Long,
     val link: String? = null,
     val imageUrl: String? = null,
-) {
-    val formattedStart: String
-        get() = formatPlaybackClock(startMs)
-}
+)
 
 internal fun extractBestChaptersFromEntry(entry: InboxEntry): List<PodcastChapter> {
     val structured = parseMetadataJsonChapters(entry.metadataJson)

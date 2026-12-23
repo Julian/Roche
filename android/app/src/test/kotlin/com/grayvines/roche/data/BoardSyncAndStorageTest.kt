@@ -132,11 +132,11 @@ class BoardSyncAndStorageTest {
             assertTrue(askReader.contentHtml.orEmpty().contains("favorite pragmas"))
 
             assertTrue(repo.boards.dismissBoardItem(created.id, "1001"))
-            val snapDismissed = repo.snapshot.first()
+            val snapDismissed = repo.domainStreams.boards.first()
             assertEquals(3, snapDismissed.boards.single().visibleItemCount)
             assertEquals(1, snapDismissed.boards.single().dismissedItemCount)
             assertTrue(repo.boards.undismissBoardItem(created.id, "1001"))
-            assertEquals(4, repo.snapshot.first().boards.single().visibleItemCount)
+            assertEquals(4, repo.domainStreams.boards.first().boards.single().visibleItemCount)
 
             val livePage =
                 repo.boards.fetchLiveBoardPage(created.id, offset = 3, limit = 2).getOrThrow()
@@ -173,15 +173,16 @@ class BoardSyncAndStorageTest {
                     queuePromote.entryId,
                     dao.getEntryIdByIdentifier(SCHEME_HACKER_NEWS, "1001"),
                 )
-                val snapQueued = repo.snapshot.first()
-                val entry = snapQueued.entries.first { it.id == queuePromote.entryId }
+                val entry = requireNotNull(repo.inbox.loadInboxEntry(queuePromote.entryId))
                 assertFalse(entry.inFeedInbox)
                 assertEquals(
                     listOf("https://news.ycombinator.com/item?id=1001"),
                     entry.discussions.map { it.url },
                 )
                 val itemView =
-                    snapQueued.boardItems.getValue(created.id).first { it.externalId == "1001" }
+                    repo.domainStreams.boards.first().boardItems.getValue(created.id).first {
+                        it.externalId == "1001"
+                    }
                 assertEquals(queuePromote.entryId, itemView.linkedEntryId)
                 assertTrue(itemView.isInQueue && !itemView.isStarred)
 
@@ -207,7 +208,9 @@ class BoardSyncAndStorageTest {
             titleOverride = "Attention Is All You Need",
         )
         val arxivView =
-            repo.snapshot.first().boardItems.getValue(boardId).first { it.externalId == "1003" }
+            repo.domainStreams.boards.first().boardItems.getValue(boardId).first {
+                it.externalId == "1003"
+            }
         assertNotNull(arxivView.linkedEntryId)
         assertTrue(arxivView.isInQueue)
         val finishArxiv =
@@ -222,7 +225,9 @@ class BoardSyncAndStorageTest {
         assertTrue(finishArxiv.wasExistingEntry)
         assertEquals(arxivView.linkedEntryId, finishArxiv.entryId)
         val finishedView =
-            repo.snapshot.first().boardItems.getValue(boardId).first { it.externalId == "1003" }
+            repo.domainStreams.boards.first().boardItems.getValue(boardId).first {
+                it.externalId == "1003"
+            }
         assertTrue(finishedView.isFinished)
         assertFalse(finishedView.isInQueue)
         assertNotNull(
@@ -234,7 +239,9 @@ class BoardSyncAndStorageTest {
 
         repo.boards.unfinishBoardItem(boardId, "1003", finishArxiv.entryId).getOrThrow()
         val unfinishedView =
-            repo.snapshot.first().boardItems.getValue(boardId).first { it.externalId == "1003" }
+            repo.domainStreams.boards.first().boardItems.getValue(boardId).first {
+                it.externalId == "1003"
+            }
         assertFalse(unfinishedView.isFinished)
         assertFalse(unfinishedView.isInQueue)
         assertNull(dao.getEntryStateById(finishArxiv.entryId)?.readAt)

@@ -383,29 +383,35 @@ class FeedFaviconDiscoveryAndLoaderTest {
                 return src.use { "bmp:${it.source().readByteArray().size}" }
             }
 
+            suspend fun resolveFirst(candidates: List<String>): String? {
+                for (candidate in winnerCache.orderedCandidates(candidates)) {
+                    val loaded = loadFaviconCandidate(candidate)
+                    if (loaded != null) {
+                        winnerCache.rememberWinner(candidates, candidate)
+                        return loaded
+                    }
+                    winnerCache.clearIfMatches(candidates, candidate)
+                }
+                return null
+            }
+
             try {
                 val candidates = listOf(badUrl, goodUrl, ddgUrl)
-                val first = winnerCache.resolveFirstWorking(candidates, ::loadFaviconCandidate)
+                val first = resolveFirst(candidates)
                 assertNotNull(first)
                 assertEquals(1, badHits.get())
                 assertEquals(1, goodHits.get())
-                assertEquals(goodUrl, winnerCache.getWinner(candidates))
+                assertEquals(goodUrl, winnerCache.orderedCandidates(candidates).first())
 
                 // Immediate cache hit reloads winner without re-probing 404
-                assertEquals(
-                    first,
-                    winnerCache.resolveFirstWorking(candidates, ::loadFaviconCandidate),
-                )
+                assertEquals(first, resolveFirst(candidates))
                 assertEquals(1, badHits.get())
                 assertEquals(1, goodHits.get())
 
                 // Even after FAILED_RETRY_COOLDOWN_MS elapses, winner stays memorized -> ZERO 404
                 // retry storm
                 nowMs += FAILED_RETRY_COOLDOWN_MS + 10_000L
-                assertEquals(
-                    first,
-                    winnerCache.resolveFirstWorking(candidates, ::loadFaviconCandidate),
-                )
+                assertEquals(first, resolveFirst(candidates))
                 assertEquals(
                     1,
                     badHits.get(),
@@ -415,12 +421,10 @@ class FeedFaviconDiscoveryAndLoaderTest {
 
                 // Prepending a newly discovered stored icon tries it once without re-hitting badUrl
                 val upgradedCandidates = listOf(upgradedUrl, badUrl, goodUrl, ddgUrl)
-                assertNotNull(
-                    winnerCache.resolveFirstWorking(upgradedCandidates, ::loadFaviconCandidate)
-                )
+                assertNotNull(resolveFirst(upgradedCandidates))
                 assertEquals(1, upgradedHits.get())
                 assertEquals(1, badHits.get())
-                assertEquals(upgradedUrl, winnerCache.getWinner(upgradedCandidates))
+                assertEquals(upgradedUrl, winnerCache.orderedCandidates(upgradedCandidates).first())
             } finally {
                 diskCache.shutdown()
                 env.close()

@@ -126,7 +126,7 @@ class InitialLoadingStatesTest {
                 database = env.database,
                 settings = env.settings,
                 transport = { HttpResponse(statusCode = 200, body = "{}") },
-                beforeSnapshotLoad = { releaseGate.await() },
+                beforeDomainLoad = { releaseGate.await() },
             )
         return MainViewModel(repository = gatedRepo, settingsRepository = env.settings)
             .also(createdViewModels::add)

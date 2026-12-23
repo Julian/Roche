@@ -238,13 +238,6 @@ interface SimulcastDao {
 
     @Query(
         "UPDATE feed_links SET is_local_dirty = 0 " +
-            "WHERE is_local_dirty = 1 AND feed_a_id = :feedAId AND feed_b_id = :feedBId " +
-            "AND hlc = :expectedHlc"
-    )
-    suspend fun markFeedLinksClean(feedAId: String, feedBId: String, expectedHlc: String)
-
-    @Query(
-        "UPDATE feed_links SET is_local_dirty = 0 " +
             "WHERE is_local_dirty = 1 " +
             "AND (feed_a_id || char(31) || feed_b_id || char(31) || hlc) IN (:compositeKeys)"
     )
@@ -255,12 +248,6 @@ interface SimulcastDao {
             "WHERE is_local_dirty = 0 AND (feed_a_id || char(31) || feed_b_id) IN (:pairKeys)"
     )
     suspend fun markFeedLinksDirtyByPairKeys(pairKeys: List<String>)
-
-    @Query(
-        "UPDATE feed_links SET is_local_dirty = 1 " +
-            "WHERE is_local_dirty = 0 AND feed_a_id = :feedAId AND feed_b_id = :feedBId"
-    )
-    suspend fun markFeedLinkDirty(feedAId: String, feedBId: String)
 
     @Query(
         "UPDATE feed_links SET is_local_dirty = 1 " +
@@ -290,23 +277,6 @@ interface SimulcastDao {
             "ORDER BY entry_a_id ASC, entry_b_id ASC"
     )
     suspend fun getActiveEntryLinksInvolvingEntry(entryId: String): List<EntryLinkEntity>
-
-    @Query(
-        "SELECT siblingId FROM (" +
-            "SELECT el.entry_b_id AS siblingId FROM entry_links el " +
-            "INNER JOIN entries e ON e.id = el.entry_b_id " +
-            "LEFT JOIN entry_state es ON es.entryId = e.id " +
-            "WHERE el.entry_a_id = :entryId AND el.status = 'linked' " +
-            "AND e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted' " +
-            "UNION " +
-            "SELECT el.entry_a_id AS siblingId FROM entry_links el " +
-            "INNER JOIN entries e ON e.id = el.entry_a_id " +
-            "LEFT JOIN entry_state es ON es.entryId = e.id " +
-            "WHERE el.entry_b_id = :entryId AND el.status = 'linked' " +
-            "AND e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted'" +
-            ") ORDER BY siblingId ASC"
-    )
-    suspend fun getLinkedSiblingIdsForEntry(entryId: String): List<String>
 
     @Query(
         "SELECT el.* FROM entry_links el " +
@@ -353,17 +323,6 @@ interface SimulcastDao {
         entryIds: List<String>
     ): List<EntrySimulcastProjectionRow>
 
-    @Query(
-        "$ENTRY_SIMULCAST_PROJECTION_COLUMNS FROM (" +
-            "SELECT el.entry_a_id AS srcId, el.entry_b_id AS sibId FROM entry_links el " +
-            "WHERE el.status = 'linked' " +
-            "UNION ALL " +
-            "SELECT el.entry_b_id AS srcId, el.entry_a_id AS sibId FROM entry_links el " +
-            "WHERE el.status = 'linked'" +
-            ") pairs $ENTRY_SIMULCAST_PROJECTION_TAIL"
-    )
-    suspend fun getAllEntrySimulcastProjections(): List<EntrySimulcastProjectionRow>
-
     @Query(OBSERVED_CROSS_FEED_LINKS_QUERY)
     suspend fun countObservedCrossFeedEntryLinks(): List<CrossFeedEntryLinkCountRow>
 
@@ -387,13 +346,6 @@ interface SimulcastDao {
 
     @Query(
         "UPDATE entry_links SET is_local_dirty = 0 " +
-            "WHERE is_local_dirty = 1 AND entry_a_id = :entryAId AND entry_b_id = :entryBId " +
-            "AND hlc = :expectedHlc"
-    )
-    suspend fun markEntryLinksClean(entryAId: String, entryBId: String, expectedHlc: String)
-
-    @Query(
-        "UPDATE entry_links SET is_local_dirty = 0 " +
             "WHERE is_local_dirty = 1 " +
             "AND (entry_a_id || char(31) || entry_b_id || char(31) || hlc) IN (:compositeKeys)"
     )
@@ -404,12 +356,6 @@ interface SimulcastDao {
             "WHERE is_local_dirty = 0 AND (entry_a_id || char(31) || entry_b_id) IN (:pairKeys)"
     )
     suspend fun markEntryLinksDirtyByPairKeys(pairKeys: List<String>)
-
-    @Query(
-        "UPDATE entry_links SET is_local_dirty = 1 " +
-            "WHERE is_local_dirty = 0 AND entry_a_id = :entryAId AND entry_b_id = :entryBId"
-    )
-    suspend fun markEntryLinkDirty(entryAId: String, entryBId: String)
 
     @Query(
         "UPDATE entry_links SET is_local_dirty = 1 " +

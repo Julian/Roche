@@ -17,7 +17,6 @@ import uniffi.roche_core_ffi.rankingSolveEpComponent
 import uniffi.roche_core_ffi.rankingValidateOrdering
 
 object EpRankingEngine {
-    const val EP_SOLVER_VERSION: Int = 1
     const val PRIOR_ALPHA: Double = 1.0
     const val COLD_START_VARIANCE: Double = 1.0 / PRIOR_ALPHA
     const val MIN_K: Int = 2

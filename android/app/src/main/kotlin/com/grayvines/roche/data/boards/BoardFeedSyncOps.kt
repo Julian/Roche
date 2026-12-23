@@ -7,14 +7,12 @@ import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.extractHackerNewsItemId
 import com.grayvines.roche.core.isSyncableItemUrl
-import com.grayvines.roche.core.mergeDiscussionLinkLists
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.model.BoardAdapterType
-import com.grayvines.roche.model.InboxEntry
 
 private const val INBOX_STATE_UNREAD = "unread"
 private const val INBOX_STATE_DISMISSED = "dismissed"
@@ -170,67 +168,6 @@ private data class RankedLiveDiscussion(
     val externalId: String,
     val link: DiscussionLink,
 )
-
-internal fun liveBoardDiscussionsByEntry(
-    boardsProjection: ProjectedBoardsSnapshot
-): Map<String, List<DiscussionLink>> {
-    if (boardsProjection.boards.isEmpty() || boardsProjection.boardItems.isEmpty()) {
-        return emptyMap()
-    }
-    val activeBoardsById = boardsProjection.boards.filter { it.isActive }.associateBy { it.id }
-    if (activeBoardsById.isEmpty()) return emptyMap()
-
-    val grouped = HashMap<String, MutableList<RankedLiveDiscussion>>()
-    for ((boardId, items) in boardsProjection.boardItems) {
-        val board = activeBoardsById[boardId] ?: continue
-        for (item in items) {
-            val pair = toEntryRankedDiscussion(board.adapterType, item)
-            if (pair != null) {
-                grouped.getOrPut(pair.first) { ArrayList() }.add(pair.second)
-            }
-        }
-    }
-    return grouped.mapValues { (_, list) -> sortAndDedupeLiveDiscussions(list) }
-}
-
-private fun toEntryRankedDiscussion(
-    adapterType: BoardAdapterType,
-    item: BoardItemView,
-): Pair<String, RankedLiveDiscussion>? {
-    val entryId = item.linkedEntryId ?: return null
-    val discUrl =
-        resolveLiveDiscussionUrl(adapterType, item.discussionUrl, item.externalId) ?: return null
-    val link =
-        DiscussionLink(
-            source = adapterType.wireValue,
-            url = discUrl,
-            externalId = item.externalId,
-            label = formatLiveDiscussionLabel(adapterType, item.commentCount),
-        )
-    return entryId to
-        RankedLiveDiscussion(
-            commentCount = item.commentCount ?: -1,
-            rank = item.rank,
-            externalId = item.externalId,
-            link = link,
-        )
-}
-
-internal fun mergeLiveBoardDiscussions(
-    entries: List<InboxEntry>,
-    boardsProjection: ProjectedBoardsSnapshot,
-): List<InboxEntry> {
-    val liveByEntryId = liveBoardDiscussionsByEntry(boardsProjection)
-    if (liveByEntryId.isEmpty()) return entries
-    return entries.map { entry ->
-        val liveLinks = liveByEntryId[entry.id]
-        if (liveLinks.isNullOrEmpty()) {
-            entry
-        } else {
-            entry.copy(discussions = mergeDiscussionLinkLists(liveLinks, entry.discussions))
-        }
-    }
-}
 
 internal suspend fun findLiveBoardDiscussions(
     dao: RocheDao,

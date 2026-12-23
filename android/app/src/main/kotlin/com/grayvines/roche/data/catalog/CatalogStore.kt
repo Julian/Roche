@@ -1510,22 +1510,7 @@ internal constructor(
         return snap.generatorFor(collectionId)?.currentDraw?.takeIf { it.entryId == entryId }
     }
 
-    internal suspend fun <T> withSnapshotCacheLock(block: suspend () -> T): T =
-        snapshotCacheMutex.withLock {
-            block()
-        }
-
-    internal fun hitCachedOverviewLocked(observedStamp: CatalogStampRow): CatalogSnapshot? {
-        val existing = cachedState
-        return if (existing != null && existing.stamp == observedStamp) {
-            catalogSnapshotCacheHits += 1
-            existing.snapshot
-        } else {
-            null
-        }
-    }
-
-    internal suspend fun resolveOverviewInTxLocked(
+    private suspend fun resolveOverviewInTxLocked(
         currentStamp: CatalogStampRow
     ): ResolvedOverviewSnapshot {
         val existing = cachedState
@@ -1544,7 +1529,7 @@ internal constructor(
         }
     }
 
-    internal fun commitOverviewSnapshotLocked(resolved: ResolvedOverviewSnapshot): CatalogSnapshot {
+    private fun commitOverviewSnapshotLocked(resolved: ResolvedOverviewSnapshot): CatalogSnapshot {
         if (resolved.rebuilt) {
             catalogTableReloads += 1
             catalogSnapshotBuilds += 1
@@ -1724,7 +1709,7 @@ internal constructor(
         return tiers
     }
 
-    internal suspend fun prewarmGlobalEpIfNeededLocked() {
+    private suspend fun prewarmGlobalEpIfNeededLocked() {
         val currentStamp = dao.getCatalogStamp()
         val existing = cachedState
         if (existing != null && existing.stamp == currentStamp) return
@@ -1753,7 +1738,7 @@ private data class MoveCollectionSpecs(
     val toTitle: String,
 )
 
-internal data class ResolvedOverviewSnapshot(
+private data class ResolvedOverviewSnapshot(
     val stamp: CatalogStampRow,
     val snapshot: CatalogSnapshot,
     val rebuilt: Boolean,

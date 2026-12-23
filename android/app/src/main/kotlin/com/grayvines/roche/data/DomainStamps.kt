@@ -1,6 +1,93 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.data.boards.ProjectedBoardsSnapshot
+import com.grayvines.roche.data.boards.RawBoardTables
 import com.grayvines.roche.data.local.RepositoryStampRow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+
+internal data class InboxInputStamp(
+    val entriesStamp: Long,
+    val identsStamp: Long,
+    val specsStamp: Long,
+    val membersStamp: Long,
+    val logsStamp: Long,
+    val statesStamp: Long,
+    val contentsStamp: Long,
+    val feedsStamp: Long,
+    val entryLinksStamp: Long = 0L,
+)
+
+internal data class BoardsInputStamp(
+    val boardsStamp: Long,
+    val boardItemsStamp: Long,
+    val boardItemStatesStamp: Long,
+    val entriesStamp: Long,
+    val identsStamp: Long,
+    val specsStamp: Long,
+    val membersStamp: Long,
+    val logsStamp: Long,
+    val statesStamp: Long,
+    val feedsStamp: Long,
+)
+
+internal data class CachedBoardTablesState(
+    val stamp: RepositoryStampRow,
+    val tables: RawBoardTables,
+)
+
+internal data class CachedBoardsBase(
+    val stamp: BoardsInputStamp,
+    val projected: ProjectedBoardsSnapshot,
+)
+
+internal fun formatCatalogRevisionStamp(stamp: RepositoryStampRow): String =
+    "${stamp.entriesStamp}|${stamp.identsStamp}|${stamp.specsStamp}|" +
+        "${stamp.membersStamp}|${stamp.generatorsStamp}|${stamp.logsStamp}|${stamp.comparisonsStamp}"
+
+internal fun RepositoryStampRow.toInboxInputStamp(): InboxInputStamp =
+    InboxInputStamp(
+        entriesStamp = entriesStamp,
+        identsStamp = identsStamp,
+        specsStamp = specsStamp,
+        membersStamp = membersStamp,
+        logsStamp = logsStamp,
+        statesStamp = statesStamp,
+        contentsStamp = contentsStamp,
+        feedsStamp = feedsStamp,
+        entryLinksStamp = entryLinksStamp,
+    )
+
+internal fun RepositoryStampRow.toBoardsInputStamp(): BoardsInputStamp =
+    BoardsInputStamp(
+        boardsStamp = boardsStamp,
+        boardItemsStamp = boardItemsStamp,
+        boardItemStatesStamp = boardItemStatesStamp,
+        entriesStamp = entriesStamp,
+        identsStamp = identsStamp,
+        specsStamp = specsStamp,
+        membersStamp = membersStamp,
+        logsStamp = logsStamp,
+        statesStamp = statesStamp,
+        feedsStamp = feedsStamp,
+    )
+
+private class PendingEmission<T>(val value: T)
+
+internal fun <T> Flow<Pair<T, Boolean>>.throttleDuringMultiPagePull(): Flow<T> = flow {
+    var hasEmittedInitial = false
+    var pending: PendingEmission<T>? = null
+    collect { (value, multiPagePullActive) ->
+        if (!hasEmittedInitial || !multiPagePullActive) {
+            hasEmittedInitial = true
+            pending = null
+            emit(value)
+        } else {
+            pending = PendingEmission(value)
+        }
+    }
+    pending?.let { emit(it.value) }
+}
 
 internal data class ShellStamp(
     val entriesStamp: Long,
@@ -158,8 +245,6 @@ internal fun RepositoryStampRow.toFeedsStamp(): FeedsStamp =
         feedLinksStamp = feedLinksStamp,
         entryLinksStamp = entryLinksStamp,
     )
-
-internal fun RepositoryStampRow.toInboxStamp(): InboxInputStamp = toInboxInputStamp()
 
 internal fun RepositoryStampRow.toQueueStamp(): QueueStamp =
     QueueStamp(

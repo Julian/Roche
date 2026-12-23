@@ -32,7 +32,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-private const val RECENT_CACHE_SEED_LIMIT = 256
 private const val SLICE_KEY_HOME = "home"
 private const val SLICE_KEY_INBOX = "inbox"
 private const val SLICE_KEY_QUEUE = "queue"
@@ -101,7 +100,7 @@ class DomainStreams
 internal constructor(
     private val catalog: CatalogStore,
     private val syncManager: SyncManager,
-    private val beforeDomainLoad: (suspend () -> Unit)? = null,
+    internal val beforeDomainLoad: (suspend () -> Unit)? = null,
 ) {
     internal val dao: RocheDao = catalog.database.dao()
     internal val recentEntries = RecentEntryCache()
@@ -369,7 +368,7 @@ internal constructor(
         queryFlow: Flow<InboxWindowQuery>
     ): Flow<Pair<InboxWindowQuery, InboxWindowData>> =
         combine(
-                throttledStampFlow.map { it.toInboxStamp() }.distinctUntilChanged(),
+                throttledStampFlow.map { it.toInboxInputStamp() }.distinctUntilChanged(),
                 queryFlow.distinctUntilChanged(),
             ) { stamp, query ->
                 stamp to query
@@ -496,44 +495,11 @@ internal constructor(
     }
 
     internal suspend fun prewarmColdStart() {
-        syncManager.loadPersistedSyncStatus()
+        syncManager.ensureSyncStatusLoaded()
         catalog.ensureSystemSeeded()
         val homeData = loadHomeDomainData(dao, catalog, recentEntries)
         latestHome = homeData
         latestShellUnreadCount = homeData.inboxUnreadCount
-    }
-
-    internal fun seedFromLegacySnapshot(snapshot: RepositorySnapshot) {
-        recentEntries.record(snapshot.entries.take(RECENT_CACHE_SEED_LIMIT))
-        latestShellUnreadCount = snapshot.visibleInboxUnreadCount
-        latestFeeds = FeedsDomainData(feeds = snapshot.feeds, tags = snapshot.tags)
-        latestBoards =
-            ProjectedBoardsSnapshot(
-                boards = snapshot.boards,
-                boardItems = snapshot.boardItems,
-                boardItemStates = snapshot.boardItemStates,
-            )
-        latestCatalogOverview = snapshot.catalog
-        val defaultQuery = InboxWindowQuery()
-        val unreadVisible = snapshot.entries.filter { it.visibleInFeedInbox && it.isNew }
-        latestInbox =
-            defaultQuery to
-                InboxWindowData(
-                    visibleEntries = unreadVisible,
-                    entryById = snapshot.entries.associateBy { it.id },
-                    hasMore = false,
-                    hasAnyInScope = snapshot.entries.any { it.visibleInFeedInbox },
-                    feeds = snapshot.feeds,
-                    tags = snapshot.tags,
-                    audioQueueEntryIds = snapshot.audioQueueEntryIds,
-                )
-        latestHome =
-            HomeDomainData(
-                entries = snapshot.entries.take(HOME_UNREAD_PREVIEW_LIMIT * 2),
-                inboxUnreadCount = snapshot.visibleInboxUnreadCount,
-                offlineEntryCount = snapshot.entries.count { it.isCachedOffline },
-                catalog = snapshot.catalog,
-            )
     }
 
     internal suspend fun loadBoardsProjected(

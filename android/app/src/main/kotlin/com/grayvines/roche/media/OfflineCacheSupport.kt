@@ -41,10 +41,7 @@ internal data class FailureBackoff(
     val consecutiveFailures: Int,
     val failedAtMs: Long,
     val delayMs: Long,
-) {
-    val retryAfterMs: Long
-        get() = failedAtMs + delayMs
-}
+)
 
 /**
  * In-memory exponential backoff tracker for `autoDownloadNewEpisodes()` failures (5m -> 15m -> 1h

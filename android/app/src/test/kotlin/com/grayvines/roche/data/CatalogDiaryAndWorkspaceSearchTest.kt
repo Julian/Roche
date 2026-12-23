@@ -443,7 +443,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
                             com.grayvines.roche.data.remote.NetworkTier.OFFLINE
                         },
                 )
-            restartedRepo.prewarm()
+            restartedRepo.prewarmColdStart()
             assertEquals(
                 statusAfterOk.lastSyncedAtIso,
                 restartedRepo.sync.syncStatus.value.lastSyncedAtIso,

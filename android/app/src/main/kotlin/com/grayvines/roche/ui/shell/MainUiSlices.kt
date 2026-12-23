@@ -139,7 +139,6 @@ data class ListsUiState(
 data class DiaryScreenUiState(
     val isInitialLoading: Boolean = true,
     val diary: DiaryUiState = DiaryUiState(),
-    val catalog: CatalogSnapshot = CatalogSnapshot(),
     val readableEntryIds: Set<String> = emptySet(),
     val subscribedFeedIds: Set<String> = emptySet(),
     val isManualRefreshing: Boolean = false,

@@ -100,15 +100,8 @@ class YoutubeChannelAvatarTest {
         val itemRow =
             sampleInboxRow(id = "vid-1", feedId = "feed-1", feedThumbnailUrl = SAMPLE_AVATAR_URL)
 
-        val snapshot =
-            buildSnapshot(
-                items = listOf(itemRow),
-                feeds = listOf(feedRow),
-                tags = emptyList(),
-                itemTags = emptyList(),
-            )
-        val mappedFeed = snapshot.feeds.single()
-        val mappedEntry = snapshot.entries.single()
+        val mappedFeed = feedRow.toDomainFeedItem(unreadCount = 0)
+        val mappedEntry = toInboxEntry(itemRow, emptyList())
 
         assertEquals(SAMPLE_AVATAR_URL, mappedFeed.thumbnailUrl)
         assertEquals(SAMPLE_AVATAR_URL, mappedFeed.faviconUrl)
@@ -240,15 +233,10 @@ class YoutubeChannelAvatarTest {
                 val previewItem = dao.loadAllPreviewItemsForTest().single()
                 assertEquals(SAMPLE_AVATAR_URL, previewItem.feedThumbnailUrl)
 
-                val snapshot =
-                    buildSnapshot(
-                        items = dao.loadAllPreviewItemsForTest(),
-                        feeds = dao.getAllFeeds(),
-                        tags = emptyList(),
-                        itemTags = emptyList(),
-                    )
-                assertEquals(SAMPLE_AVATAR_URL, snapshot.feeds.single().faviconUrl)
-                assertEquals(SAMPLE_AVATAR_URL, snapshot.entries.single().faviconUrl)
+                val mappedFeed = dao.getAllFeeds().single().toDomainFeedItem(unreadCount = 0)
+                val mappedEntry = toInboxEntry(previewItem, emptyList())
+                assertEquals(SAMPLE_AVATAR_URL, mappedFeed.faviconUrl)
+                assertEquals(SAMPLE_AVATAR_URL, mappedEntry.faviconUrl)
             } finally {
                 env.close()
             }

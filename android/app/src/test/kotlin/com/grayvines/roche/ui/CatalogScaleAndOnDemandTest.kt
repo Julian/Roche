@@ -27,7 +27,7 @@ import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ui.boards.BoardPaginationState
-import com.grayvines.roche.ui.boards.reconcileBoardPaginationMap
+import com.grayvines.roche.ui.boards.reconcileBoardPaginationFromDao
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainViewModel
 import java.io.File
@@ -109,15 +109,12 @@ class CatalogScaleAndOnDemandTest {
             val songsSpec = env.database.dao().getCollectionSpecBySlug("songs")!!
             val songsId = songsSpec.collectionId
 
-            val snap = env.repository.snapshot.first()
-            val txAfterSnap = env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount
-            assertTrue(txAfterSnap >= 1)
-            env.repository.snapshot.first()
-            assertEquals(
-                txAfterSnap,
-                env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount,
-            )
-            val songsSummary = snap.catalog.lists.first { it.collectionId == songsId }
+            val catalogSnap = env.repository.domainStreams.catalogOverview.first()
+            val buildsAfterSnap = catalog.catalogSnapshotBuilds
+            assertTrue(buildsAfterSnap >= 1)
+            env.repository.domainStreams.catalogOverview.first()
+            assertEquals(buildsAfterSnap, catalog.catalogSnapshotBuilds)
+            val songsSummary = catalogSnap.lists.first { it.collectionId == songsId }
             assertEquals(620, songsSummary.entryCount)
             assertTrue(songsSummary.previewThumbnails.size <= 4)
             assertTrue(songsSummary.previewThumbnails.isNotEmpty())
@@ -346,7 +343,7 @@ class CatalogScaleAndOnDemandTest {
                 )
             assertFalse(canonId in afterLegacyOnly.inQueueEntryIds)
 
-            val snapshot = env.repository.snapshot.first()
+            val boardsSnapshot = env.repository.domainStreams.boards.first()
             val ephemeral =
                 BoardItemView(
                     boardId = "board-hn",
@@ -367,9 +364,10 @@ class CatalogScaleAndOnDemandTest {
                     isFinished = true,
                 )
             val reconciled =
-                reconcileBoardPaginationMap(
+                reconcileBoardPaginationFromDao(
                     mapOf("board-hn" to BoardPaginationState(ephemeralItems = listOf(ephemeral))),
-                    snapshot,
+                    boardsSnapshot,
+                    env.database.dao(),
                 )
             assertTrue(reconciled["board-hn"]!!.ephemeralItems.single().isFinished)
         }
@@ -475,8 +473,7 @@ class CatalogScaleAndOnDemandTest {
             assertTrue(story.isStarred)
             val starred = viewModel.starredState.first { articleId in it.entryById }
             assertEquals(2026, starred.entryById[articleId]?.releaseYear)
-            val txBeforeOnDemand =
-                env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount
+            assertEquals(0, env.repository.domainStreams.catalogOverviewLoadCount.get())
 
             viewModel.dispatch(MainAction.OpenCatalogDetailSheet(albumId))
             val albumDetail =
@@ -486,6 +483,7 @@ class CatalogScaleAndOnDemandTest {
             assertTrue(albumDetail.isStarred)
             assertEquals(artistId, albumDetail.matchingArtistId)
             assertTrue(albumDetail.appearances.any { it.title == "Albums" })
+            val catalogBuildsAfterFirstDetail = env.repository.catalog.catalogSnapshotBuilds
 
             viewModel.dispatch(MainAction.OpenCatalogDetailSheet(artistId))
             val artistDetail =
@@ -506,9 +504,11 @@ class CatalogScaleAndOnDemandTest {
             assertTrue(searchRes.matchedCatalogEntries.any { it.entry.id == albumId })
             assertTrue(searchRes.catalogTotalCount >= 2)
             assertEquals(
-                txBeforeOnDemand,
-                env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount,
+                catalogBuildsAfterFirstDetail,
+                env.repository.catalog.catalogSnapshotBuilds,
             )
+            assertEquals(0, env.repository.domainStreams.inboxLoadCount.get())
+            assertEquals(0, env.repository.domainStreams.feedsLoadCount.get())
 
             boardsJob.cancel()
             starredJob.cancel()

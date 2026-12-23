@@ -136,36 +136,6 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
         return response.body
     }
 
-    internal suspend fun fetchImageBytes(
-        imageUrl: String,
-        maxBytes: Int = MAX_MEDIA_BYTES,
-    ): ByteArray? = runSuspendCatching {
-        val trimmed = imageUrl.trim()
-        PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
-        val boundedMax = maxBytes.coerceIn(1, MAX_MEDIA_BYTES)
-        val response =
-            transport.execute(
-                HttpRequest(
-                    method = METHOD_GET_PUBLIC,
-                    url = trimmed,
-                    headers =
-                        mapOf(
-                            HEADER_USER_AGENT to EXTERNAL_BROWSER_USER_AGENT,
-                            HEADER_ACCEPT to PUBLIC_IMAGE_ACCEPT,
-                        ),
-                    expectBinary = true,
-                    requirePublicIp = true,
-                    maxResponseBytes = boundedMax,
-                )
-            )
-        if (response.statusCode !in HTTP_OK_START..HTTP_OK_END) return null
-        val contentType = response.headerValue(HEADER_CONTENT_TYPE_PUBLIC)
-        if (!isAllowedImageContentType(contentType)) return null
-        val bytes = response.bodyBytes ?: response.body.toByteArray(Charsets.UTF_8)
-        bytes.takeIf { it.size in 1..boundedMax && !looksLikeMarkupPayload(it) }
-    }
-        .getOrNull()
-
     internal suspend fun probeRasterFavicon(faviconUrl: String): Boolean = runSuspendCatching {
         val trimmed = faviconUrl.trim()
         PublicUrlValidator.ensurePublicUrlSyntax(trimmed)

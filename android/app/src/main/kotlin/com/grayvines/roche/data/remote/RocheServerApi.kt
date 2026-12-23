@@ -85,7 +85,7 @@ internal constructor(
         return response.body
     }
 
-    internal suspend fun probeServerHealth(candidateUrl: String): DiscoveredServerDto? =
+    private suspend fun probeServerHealth(candidateUrl: String): DiscoveredServerDto? =
         runSuspendCatching {
             val base = candidateUrl.trim().trimEnd('/')
             if (base.isBlank()) return null

@@ -67,15 +67,3 @@ private fun pickNewerIso(a: String, b: String): String {
         b
     }
 }
-
-internal fun isLocalPollNewer(localIso: String?, remoteIso: String?): Boolean {
-    val cleanLocal = localIso?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-    val cleanRemote = remoteIso?.trim()?.takeIf { it.isNotEmpty() } ?: return true
-    val localInst = parseIsoInstant(cleanLocal)
-    val remoteInst = parseIsoInstant(cleanRemote)
-    return if (localInst != null && remoteInst != null) {
-        localInst.isAfter(remoteInst)
-    } else {
-        cleanLocal > cleanRemote
-    }
-}

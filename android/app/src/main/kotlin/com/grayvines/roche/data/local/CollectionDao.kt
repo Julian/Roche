@@ -320,8 +320,6 @@ interface CollectionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCollectionEntries(entries: List<CollectionEntryEntity>)
 
-    @Update suspend fun updateCollectionEntries(entries: List<CollectionEntryEntity>)
-
     @Query(
         "DELETE FROM collection_entries " +
             "WHERE collectionId = :collectionId AND entryId = :entryId"

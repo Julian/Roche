@@ -471,10 +471,26 @@ class RocheImagePipelineTest {
             // Non-HTTPS and duplicate candidates are stripped
             assertEquals(listOf(urlA, urlB, urlC), normalizeFaviconCandidates(candidates))
 
+            suspend fun <T : Any> resolveWithCache(
+                urls: List<String>,
+                load: suspend (String) -> T?,
+            ): T? {
+                val ordered = cache.orderedCandidates(urls)
+                for (candidate in ordered) {
+                    val loaded = load(candidate)
+                    if (loaded != null) {
+                        cache.rememberWinner(urls, candidate)
+                        return loaded
+                    }
+                    cache.clearIfMatches(urls, candidate)
+                }
+                return null
+            }
+
             var bWorks = true
             val probed = mutableListOf<String>()
             val first =
-                cache.resolveFirstWorking(candidates) { url ->
+                resolveWithCache(candidates) { url ->
                     probed += url
                     when {
                         url == urlB && bWorks -> "icon-B"
@@ -484,7 +500,6 @@ class RocheImagePipelineTest {
                 }
             assertEquals("icon-B", first)
             assertEquals(listOf(urlA, urlB), probed)
-            assertEquals(urlB, cache.getWinner(candidates))
             assertEquals(listOf(urlB, urlA, urlC), cache.orderedCandidates(candidates))
 
             // If previously winning urlB later fails, winner is evicted and urlC becomes the new
@@ -492,18 +507,18 @@ class RocheImagePipelineTest {
             probed.clear()
             bWorks = false
             val recovered =
-                cache.resolveFirstWorking(candidates) { url ->
+                resolveWithCache(candidates) { url ->
                     probed += url
                     if (url == urlC) "icon-C" else null
                 }
             assertEquals("icon-C", recovered)
-            assertEquals(urlC, cache.getWinner(candidates))
+            assertEquals(listOf(urlC, urlA, urlB), cache.orderedCandidates(candidates))
 
             // When all candidates fail, returns null so SiteFaviconBadge renders brand/monogram
             // glyph
-            val exhausted = cache.resolveFirstWorking(listOf(urlA, urlB)) { null }
+            val exhausted = resolveWithCache(listOf(urlA, urlB)) { null }
             assertNull(exhausted)
-            assertNull(cache.getWinner(listOf(urlA, urlB)))
+            assertEquals(listOf(urlA, urlB), cache.orderedCandidates(listOf(urlA, urlB)))
         }
 
     @Test

@@ -8,7 +8,6 @@ import com.grayvines.roche.data.local.FeedEntryLinkRow
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.RawInboxPreviewRow
-import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import kotlinx.serialization.json.Json
@@ -64,99 +63,6 @@ internal class BulkPreviewLookups(
     val hackerNewsByEntryId: Map<String, String>,
     val simulcastByEntryId: Map<String, EntrySimulcastProjectionRow> = emptyMap(),
 )
-
-/**
- * Loads all live inbox preview items using zero correlated SQLite subqueries, assembling feed
- * metadata, membership flags, and author labels in memory from bulk covering-index reads.
- */
-internal suspend fun loadBulkPreviewItems(
-    dao: RocheDao,
-    feeds: List<FeedRow>,
-): List<InboxItemRow> {
-    // Load compact membership/flag indexes FIRST so intermediate link lists become GC-eligible
-    // before the bulk raw preview rows are materialized from SQLite.
-    val lookups = loadBulkPreviewLookups(dao, feeds)
-    val rawRows = dao.getAllLiveRawPreviewRows()
-    if (rawRows.isEmpty()) return emptyList()
-    return convertRawRowsToPreviewItems(rawRows, lookups)
-}
-
-private suspend fun loadBulkPreviewLookups(
-    dao: RocheDao,
-    feeds: List<FeedRow>,
-): BulkPreviewLookups {
-    val feedsById = HashMap<String, FeedRow>(hashCollectionCapacity(feeds.size))
-    for (feed in feeds) {
-        feedsById[feed.id] = feed
-    }
-    return BulkPreviewLookups(
-        feedIndex = buildFeedMembershipIndex(dao, feedsById),
-        starredIds = dao.getAllStarredEntryIds().toHashSet(),
-        wantIds = dao.getAllWantEntryIds().toHashSet(),
-        consumedIds = dao.getAllConsumedEntryIds().toHashSet(),
-        hackerNewsByEntryId = loadHackerNewsMap(dao),
-        simulcastByEntryId = loadSimulcastProjectionMap(dao),
-    )
-}
-
-private suspend fun loadSimulcastProjectionMap(
-    dao: RocheDao
-): Map<String, EntrySimulcastProjectionRow> {
-    val rows = dao.getAllEntrySimulcastProjections()
-    if (rows.isEmpty()) return emptyMap()
-    val map = HashMap<String, EntrySimulcastProjectionRow>(hashCollectionCapacity(rows.size))
-    for (row in rows) {
-        map[row.entryId] = row
-    }
-    return map
-}
-
-private fun convertRawRowsToPreviewItems(
-    rawRows: List<RawInboxPreviewRow>,
-    lookups: BulkPreviewLookups,
-): ArrayList<InboxItemRow> {
-    val authorPool = HashMap<String, String>()
-    val result = ArrayList<InboxItemRow>(rawRows.size)
-    val typedRows = rawRows
-    if (rawRows is ArrayList<*>) {
-        // Drain from the tail in O(1) so processed RawInboxPreviewRow wrappers become GC-eligible
-        // while InboxItemRow instances are allocated.
-        for (i in typedRows.lastIndex downTo 0) {
-            val raw = typedRows[i]
-            rawRows.removeAt(i)
-            result.add(assemblePreviewRow(raw, lookups, authorPool))
-        }
-    } else {
-        for (raw in rawRows) {
-            result.add(assemblePreviewRow(raw, lookups, authorPool))
-        }
-    }
-    result.sortWith(
-        compareByDescending<InboxItemRow> { it.publishedAt ?: it.createdAt }
-            .thenByDescending { it.id }
-    )
-    return result
-}
-
-private suspend fun loadHackerNewsMap(dao: RocheDao): Map<String, String> {
-    val rows = dao.getAllHackerNewsIds()
-    if (rows.isEmpty()) return emptyMap()
-    val map = HashMap<String, String>(hashCollectionCapacity(rows.size))
-    for (row in rows) {
-        map[row.entryId] = row.hackerNewsId
-    }
-    return map
-}
-
-private suspend fun buildFeedMembershipIndex(
-    dao: RocheDao,
-    feedsById: Map<String, FeedRow>,
-): FeedMembershipIndex =
-    buildFeedMembershipIndexFromLinks(
-        feedSourceLinks = dao.getAllFeedSourceMemberships(),
-        legacyFeedLinks = dao.getAllNonFeedSourceFeedLinks(),
-        feedsById = feedsById,
-    )
 
 internal fun buildFeedMembershipIndexFromLinks(
     feedSourceLinks: List<FeedEntryLinkRow>,

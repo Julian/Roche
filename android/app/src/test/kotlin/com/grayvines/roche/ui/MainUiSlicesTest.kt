@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui
 
 import androidx.lifecycle.viewModelScope
+import com.grayvines.roche.data.InboxWindowQuery
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardReaderContent
@@ -43,6 +44,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
@@ -278,7 +280,7 @@ class MainUiSlicesTest {
         }
 
     @Test
-    fun `prewarmed repository populates initial BoardsUiState and InboxUiState while cold start stays loading`() =
+    fun `prewarmed repository populates initial Home, BoardsUiState, and InboxUiState while cold start stays loading`() =
         runTest {
             val gate = CompletableDeferred<Unit>()
             val gatedRepo =
@@ -286,11 +288,13 @@ class MainUiSlicesTest {
                     database = env.database,
                     settings = env.settings,
                     transport = { HttpResponse(statusCode = 200, body = "{}") },
-                    beforeSnapshotLoad = { gate.await() },
+                    beforeDomainLoad = { gate.await() },
                 )
             val coldVm =
                 MainViewModel(repository = gatedRepo, settingsRepository = env.settings)
                     .also(createdViewModels::add)
+            assertTrue(coldVm.shellState.value.isInitialLoading)
+            assertTrue(coldVm.homeState.value.isInitialLoading)
             assertTrue(coldVm.boardsState.value.isInitialLoading)
             assertTrue(coldVm.inboxState.value.isInitialLoading)
             gate.complete(Unit)
@@ -311,8 +315,12 @@ class MainUiSlicesTest {
                         )
                     )
                 )
-            env.repository.prewarm()
+            env.repository.prewarmColdStart()
+            env.repository.domainStreams.boards.first()
+            env.repository.domainStreams.inbox(flowOf(InboxWindowQuery())).first()
             val warmVm = createViewModel()
+            assertFalse(warmVm.shellState.value.isInitialLoading)
+            assertFalse(warmVm.homeState.value.isInitialLoading)
             assertFalse(warmVm.boardsState.value.isInitialLoading)
             assertEquals(listOf("board-prewarm"), warmVm.boardsState.value.boards.map { it.id })
             assertEquals(1, warmVm.boardsState.value.boardItemsByBoardId["board-prewarm"]?.size)
@@ -360,7 +368,7 @@ class MainUiSlicesTest {
                     database = env.database,
                     settings = env.settings,
                     transport = { HttpResponse(statusCode = 200, body = "{}") },
-                    beforeSnapshotLoad = { gate.await() },
+                    beforeDomainLoad = { gate.await() },
                 )
             val vm =
                 MainViewModel(

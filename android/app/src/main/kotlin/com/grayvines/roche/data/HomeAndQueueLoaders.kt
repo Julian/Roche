@@ -167,13 +167,6 @@ internal suspend fun loadHomeDomainDataWithStatus(
     HomeDomainLoadResult(data = homeData, needsOutOfTxEpRefresh = warmEp.needsOutOfTxRefresh)
 }
 
-/** Narrow Queue loader reading strictly audio queue, in-progress items, and want queues. */
-internal suspend fun loadQueueDomainData(
-    dao: RocheDao,
-    catalog: CatalogStore,
-    recentCache: RecentEntryCache,
-): QueueDomainData = loadQueueDomainDataWithStatus(dao, catalog, recentCache).data
-
 internal suspend fun loadQueueWithWarmEpAlignment(
     dao: RocheDao,
     catalog: CatalogStore,

@@ -144,8 +144,6 @@ class RepositoryDecompositionTest {
 
     @Test
     fun `unfinishBoardItem atomically marks seen and emits one post-lock notification`() = runTest {
-        assertSame(env.repository.snapshotStream.snapshot, env.repository.snapshot)
-
         val probe = MutationLockProbe(env.database.writeLock)
         val boards = buildTestBoardRepository(env, probe.notifier)
         val created = boards.createBoard(BoardAdapterType.HACKER_NEWS, "top").getOrThrow()
@@ -266,7 +264,6 @@ private fun buildTestInboxRepository(
         offlineCacheManager = offlineCache,
         localPeerIdProvider = { "peer-test" },
         mutationNotifier = notifier,
-        latestSnapshotProvider = { null },
     )
 }
 

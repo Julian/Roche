@@ -1,7 +1,6 @@
 package com.grayvines.roche.ui.catalog
 
 import com.grayvines.roche.core.runSuspendCatching
-import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
 import com.grayvines.roche.model.EntryKind
@@ -30,8 +29,6 @@ sealed interface MusicLaunchEffect {
 internal fun CollectionDrawSnapshot.musicResolveKey(): String = entryId.ifBlank {
     "$creator|$title"
 }
-
-internal data class CatalogProjections(val catalog: CatalogSnapshot = CatalogSnapshot())
 
 internal class CollectionDrawLauncherFeatureModel(
     private val scope: CoroutineScope,
@@ -116,6 +113,3 @@ internal class CollectionDrawLauncherFeatureModel(
         private const val EFFECT_BUFFER_CAPACITY = 16
     }
 }
-
-internal fun buildCatalogProjections(catalog: CatalogSnapshot): CatalogProjections =
-    CatalogProjections(catalog = catalog)

@@ -88,7 +88,9 @@ class SimulcastDaoAndRepositoryTest {
                 assertTrue(stampAfterFeedInsert.feedLinksStamp > stampBefore.feedLinksStamp)
 
                 // Clearing only is_local_dirty must NOT bump table_revisions.
-                dao.markFeedLinksClean(FEED_POD, FEED_YT, "1000-0-n1")
+                dao.markFeedLinksCleanByCompositeKeys(
+                    listOf("$FEED_POD\u001F$FEED_YT\u001F1000-0-n1")
+                )
                 assertEquals(
                     stampAfterFeedInsert.feedLinksStamp,
                     dao.getRepositoryStamp().feedLinksStamp,
@@ -110,7 +112,9 @@ class SimulcastDaoAndRepositoryTest {
                 val stampAfterEntryInsert = dao.getRepositoryStamp()
                 assertTrue(stampAfterEntryInsert.entryLinksStamp > stampBefore.entryLinksStamp)
 
-                dao.markEntryLinksClean(ENTRY_POD, ENTRY_YT, "1001-0-n1")
+                dao.markEntryLinksCleanByCompositeKeys(
+                    listOf("$ENTRY_POD\u001F$ENTRY_YT\u001F1001-0-n1")
+                )
                 assertEquals(
                     stampAfterEntryInsert.entryLinksStamp,
                     dao.getRepositoryStamp().entryLinksStamp,
@@ -134,15 +138,20 @@ class SimulcastDaoAndRepositoryTest {
                 env.repository.simulcast.linkEntries(ENTRY_POD, ENTRY_YT)
                 env.repository.simulcast.linkEntries(ENTRY_YT, ENTRY_ART)
 
-                val podSiblings = dao.getLinkedSiblingIdsForEntry(ENTRY_POD).toSet()
+                val podSiblings =
+                    dao.getLinkedSiblingsForEntry(ENTRY_POD).mapTo(HashSet()) { it.siblingId }
                 assertEquals(setOf(ENTRY_YT, ENTRY_ART), podSiblings)
-                val artSiblings = dao.getLinkedSiblingIdsForEntry(ENTRY_ART).toSet()
+                val artSiblings =
+                    dao.getLinkedSiblingsForEntry(ENTRY_ART).mapTo(HashSet()) { it.siblingId }
                 assertEquals(setOf(ENTRY_POD, ENTRY_YT), artSiblings)
 
                 // M4: Unlinking YT from POD in a 3-node clique cleanly removes YT from ALL peers.
                 assertTrue(env.repository.simulcast.unlinkEntryPair(ENTRY_POD, ENTRY_YT))
-                assertTrue(dao.getLinkedSiblingIdsForEntry(ENTRY_YT).isEmpty())
-                assertEquals(listOf(ENTRY_ART), dao.getLinkedSiblingIdsForEntry(ENTRY_POD))
+                assertTrue(dao.getLinkedSiblingsForEntry(ENTRY_YT).isEmpty())
+                assertEquals(
+                    listOf(ENTRY_ART),
+                    dao.getLinkedSiblingsForEntry(ENTRY_POD).map { it.siblingId },
+                )
                 assertEquals(
                     LinkStatus.REJECTED.wireValue,
                     dao.getEntryLink(ENTRY_POD, ENTRY_YT)?.status,
@@ -173,7 +182,7 @@ class SimulcastDaoAndRepositoryTest {
 
                 // Split YT from group cleanly rejects incident active edges.
                 assertEquals(1, env.repository.simulcast.splitEntryFromGroup(ENTRY_YT))
-                assertTrue(dao.getLinkedSiblingIdsForEntry(ENTRY_YT).isEmpty())
+                assertTrue(dao.getLinkedSiblingsForEntry(ENTRY_YT).isEmpty())
 
                 // B8: Bounded connected-component BFS cap rejects joining 2-hop chains beyond 6.
                 seedExtraArticles(dao, count = 5)
@@ -280,7 +289,7 @@ class SimulcastDaoAndRepositoryTest {
                 assertEquals(listOf(ENTRY_YT), dao.getVisibleUnreadInboxIds("all", 50))
                 assertEquals(1, dao.countVisibleUnreadInboxItems())
                 assertEquals(0, dao.getItemById(ENTRY_YT)!!.linkedCount)
-                assertTrue(dao.getLinkedSiblingIdsForEntry(ENTRY_YT).isEmpty())
+                assertTrue(dao.getLinkedSiblingsForEntry(ENTRY_YT).isEmpty())
 
                 // B3: Manually saved Want article (inboxState = 'none', no feed source) linked to
                 // YT
