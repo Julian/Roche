@@ -84,6 +84,8 @@ import type {
   SaveItemRequest,
   SaveItemResponse,
   SessionStatus,
+  SimulcastScanReport,
+  SimulcastScanRequest,
   SyncStatus,
   TagsListResponse,
   TvControlResponse,
@@ -279,6 +281,9 @@ export const endpoints = {
     },
     deleteFeedLink(feedAId: string, feedBId: string): Promise<void> {
       return api.delete<void>(`/api/v1/feed-links/${enc(feedAId)}/${enc(feedBId)}`);
+    },
+    scanSimulcasts(body?: SimulcastScanRequest): Promise<SimulcastScanReport> {
+      return postJson<SimulcastScanReport>('/api/v1/simulcast/scan', body);
     },
   },
 

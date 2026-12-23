@@ -13,6 +13,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.redactedForUi
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.FeedLinksOverviewState
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.LinkCandidate
 import com.grayvines.roche.model.TagItem
@@ -62,6 +63,9 @@ private data class ModalDataPayload(
     val linkEntryCandidates: List<LinkCandidate> = emptyList(),
     val isLinkEntrySearching: Boolean = false,
     val linkEntryErrorMessage: String? = null,
+    val feedLinksOverview: FeedLinksOverviewState = FeedLinksOverviewState(),
+    val isFeedLinksLoading: Boolean = false,
+    val feedLinksErrorMessage: String? = null,
     val fallback: ModalCatalogFallback = ModalCatalogFallback(),
 )
 
@@ -79,6 +83,8 @@ private data class ModalSignals(
     val manualRefreshingCatalogEntryIds: Set<String>,
     val refreshingBoardIds: Set<String>,
     val inFlightOfflineEntryIds: Set<String>,
+    val isScanningSimulcasts: Boolean = false,
+    val isMutatingFeedLinks: Boolean = false,
 )
 
 /**
@@ -105,8 +111,19 @@ internal class ShellModalController(
                     .distinctUntilChanged(),
                 boardsFeature.state.map { it.refreshingBoardIds }.distinctUntilChanged(),
                 env.inboxFeedsFeature.inFlightOfflineEntryIds,
-                ::ModalSignals,
-            )
+                env.transientState
+                    .map { it.isScanningSimulcasts to it.isMutatingFeedLinks }
+                    .distinctUntilChanged(),
+            ) { enriching, manualRefreshing, refreshingBoards, offlineInFlight, feedLinksBusy ->
+                ModalSignals(
+                    enrichingCatalogEntryIds = enriching,
+                    manualRefreshingCatalogEntryIds = manualRefreshing,
+                    refreshingBoardIds = refreshingBoards,
+                    inFlightOfflineEntryIds = offlineInFlight,
+                    isScanningSimulcasts = feedLinksBusy.first,
+                    isMutatingFeedLinks = feedLinksBusy.second,
+                )
+            }
             .distinctUntilChanged()
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -139,6 +156,8 @@ internal class ShellModalController(
                             refreshingBoardIds = boardsFeature.state.value.refreshingBoardIds,
                             inFlightOfflineEntryIds =
                                 env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                            isScanningSimulcasts = env.transientState.value.isScanningSimulcasts,
+                            isMutatingFeedLinks = env.transientState.value.isMutatingFeedLinks,
                         ),
                 )
             }
@@ -157,6 +176,7 @@ internal class ShellModalController(
             is ActiveModalSheet.EntryContext -> buildEntryContextFlow(modal.entryId)
             is ActiveModalSheet.LinkEntry -> buildLinkEntryFlow(modal.entryId, modal.query)
             is ActiveModalSheet.FeedContext -> buildFeedContextFlow(modal.feedId)
+            is ActiveModalSheet.FeedLinks -> buildFeedLinksFlow()
             is ActiveModalSheet.AddBoard,
             is ActiveModalSheet.EditBoard -> buildBoardsOnlyModalFlow()
             is ActiveModalSheet.BoardStoryContext -> buildBoardContextModalFlow()
@@ -233,6 +253,29 @@ internal class ShellModalController(
                 tags = data.tags,
                 backfillingFeedId = backfillingId,
                 feedBackfillCursors = cursors,
+            )
+        }
+
+    private fun buildFeedLinksFlow(): Flow<ModalDataPayload> =
+        env.domainStreams.feeds
+            .conflate()
+            .map { feedsData -> loadFeedLinksModalPayload(feedsData.feeds) }
+            .onStart { emit(ModalDataPayload(isFeedLinksLoading = true)) }
+
+    private suspend fun loadFeedLinksModalPayload(feeds: List<FeedItem>): ModalDataPayload =
+        runSuspendCatching {
+            val overview = env.repository.simulcast.loadFeedLinksOverview(feeds)
+            ModalDataPayload(
+                feeds = feeds,
+                feedLinksOverview = overview,
+                isFeedLinksLoading = false,
+            )
+        }
+        .getOrElse { err ->
+            ModalDataPayload(
+                feeds = feeds,
+                isFeedLinksLoading = false,
+                feedLinksErrorMessage = err.message ?: "Could not load linked feeds",
             )
         }
 
@@ -436,6 +479,11 @@ internal class ShellModalController(
             linkEntryCandidates = payload.linkEntryCandidates,
             isLinkEntrySearching = payload.isLinkEntrySearching,
             linkEntryErrorMessage = payload.linkEntryErrorMessage,
+            feedLinksOverview = payload.feedLinksOverview,
+            isFeedLinksLoading = payload.isFeedLinksLoading,
+            feedLinksErrorMessage = payload.feedLinksErrorMessage,
+            isScanningSimulcasts = signals.isScanningSimulcasts,
+            isMutatingFeedLinks = signals.isMutatingFeedLinks,
             settings = rawSettings.redactedForUi(),
         )
     }

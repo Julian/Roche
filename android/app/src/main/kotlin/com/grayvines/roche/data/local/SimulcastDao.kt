@@ -52,6 +52,38 @@ data class LinkCandidateRow(
     val duration: String?,
 )
 
+data class CrossFeedEntryLinkCountRow(
+    val feedAId: String,
+    val feedBId: String,
+    val linkCount: Int,
+)
+
+private const val OBSERVED_CROSS_FEED_LINKS_QUERY =
+    "SELECT CASE WHEN feedA < feedB THEN feedA ELSE feedB END AS feedAId, " +
+        "CASE WHEN feedA < feedB THEN feedB ELSE feedA END AS feedBId, " +
+        "COUNT(*) AS linkCount FROM (" +
+        "SELECT " +
+        "(SELECT ce_a.collectionId FROM collection_entries ce_a " +
+        "INNER JOIN feed_sources fs_a ON fs_a.collectionId = ce_a.collectionId " +
+        "INNER JOIN entries fe_a ON fe_a.id = fs_a.collectionId AND fe_a.mergedIntoId IS NULL " +
+        "WHERE ce_a.entryId = el.entry_a_id " +
+        "ORDER BY ce_a.addedAt ASC, ce_a.collectionId ASC LIMIT 1) AS feedA, " +
+        "(SELECT ce_b.collectionId FROM collection_entries ce_b " +
+        "INNER JOIN feed_sources fs_b ON fs_b.collectionId = ce_b.collectionId " +
+        "INNER JOIN entries fe_b ON fe_b.id = fs_b.collectionId AND fe_b.mergedIntoId IS NULL " +
+        "WHERE ce_b.entryId = el.entry_b_id " +
+        "ORDER BY ce_b.addedAt ASC, ce_b.collectionId ASC LIMIT 1) AS feedB " +
+        "FROM entry_links el " +
+        "INNER JOIN entries ea ON ea.id = el.entry_a_id " +
+        "LEFT JOIN entry_state esa ON esa.entryId = ea.id " +
+        "INNER JOIN entries eb ON eb.id = el.entry_b_id " +
+        "LEFT JOIN entry_state esb ON esb.entryId = eb.id " +
+        "WHERE el.status = 'linked' " +
+        "AND ea.mergedIntoId IS NULL AND COALESCE(esa.inboxState, 'none') != 'deleted' " +
+        "AND eb.mergedIntoId IS NULL AND COALESCE(esb.inboxState, 'none') != 'deleted'" +
+        ") WHERE feedA IS NOT NULL AND feedB IS NOT NULL AND feedA != feedB " +
+        "GROUP BY feedAId, feedBId"
+
 private const val FEED_LINK_VIEW_SELECT =
     "SELECT fl.feed_a_id AS feedAId, " +
         "COALESCE(NULLIF(TRIM(fs_a.feedTitle), ''), NULLIF(TRIM(e_a.title), ''), fs_a.feedUrl) " +
@@ -331,6 +363,9 @@ interface SimulcastDao {
             ") pairs $ENTRY_SIMULCAST_PROJECTION_TAIL"
     )
     suspend fun getAllEntrySimulcastProjections(): List<EntrySimulcastProjectionRow>
+
+    @Query(OBSERVED_CROSS_FEED_LINKS_QUERY)
+    suspend fun countObservedCrossFeedEntryLinks(): List<CrossFeedEntryLinkCountRow>
 
     @Query(LINK_CANDIDATE_QUERY)
     suspend fun searchLinkCandidates(

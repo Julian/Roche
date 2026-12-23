@@ -20,6 +20,11 @@ sealed interface ActiveModalSheet {
 
     data class FeedContext(val feedId: String) : ActiveModalSheet
 
+    data class FeedLinks(
+        val preselectedFeedId: String? = null,
+        val retryToken: Int = 0,
+    ) : ActiveModalSheet
+
     data class AddUrlOrFeed(
         val prefilledUrl: String = "",
         val prefilledTitle: String = "",
@@ -86,6 +91,9 @@ internal val ActiveModalSheet?.linkEntry: ActiveModalSheet.LinkEntry?
 
 internal val ActiveModalSheet?.feedContextId: String?
     get() = (this as? ActiveModalSheet.FeedContext)?.feedId
+
+internal val ActiveModalSheet?.feedLinks: ActiveModalSheet.FeedLinks?
+    get() = this as? ActiveModalSheet.FeedLinks
 
 internal val ActiveModalSheet?.addUrlOrFeed: ActiveModalSheet.AddUrlOrFeed?
     get() = this as? ActiveModalSheet.AddUrlOrFeed
@@ -227,7 +235,12 @@ internal fun ActiveModalSheet?.clearBoardContextIfMatching(
     }
 
 internal fun ActiveModalSheet?.clearFeedContextIfMatching(feedId: String): ActiveModalSheet? =
-    if (this is ActiveModalSheet.FeedContext && this.feedId == feedId) null else this
+    when (this) {
+        is ActiveModalSheet.FeedContext -> if (this.feedId == feedId) null else this
+        is ActiveModalSheet.FeedLinks ->
+            if (preselectedFeedId == feedId) copy(preselectedFeedId = null) else this
+        else -> this
+    }
 
 internal fun ActiveModalSheet?.clearEntryContext(): ActiveModalSheet? =
     if (this is ActiveModalSheet.EntryContext) null else this
@@ -237,6 +250,9 @@ internal fun ActiveModalSheet?.clearLinkEntry(): ActiveModalSheet? =
 
 internal fun ActiveModalSheet?.clearFeedContext(): ActiveModalSheet? =
     if (this is ActiveModalSheet.FeedContext) null else this
+
+internal fun ActiveModalSheet?.clearFeedLinks(): ActiveModalSheet? =
+    if (this is ActiveModalSheet.FeedLinks) null else this
 
 internal fun ActiveModalSheet?.clearAddSheet(): ActiveModalSheet? =
     if (this is ActiveModalSheet.AddUrlOrFeed) null else this

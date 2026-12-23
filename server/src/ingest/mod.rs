@@ -556,6 +556,7 @@ pub struct MediaIngestContext<'a, F> {
 }
 
 pub struct PollOutcome {
+    pub feed_id: String,
     pub inserted: Vec<(String, PollItemCandidate)>,
     pub feed_title: Option<String>,
     pub parsed_entries: usize,
@@ -1220,6 +1221,7 @@ impl FeedIngester {
                 )
                 .await;
                 return Ok(PollOutcome {
+                    feed_id: feed.id.clone(),
                     inserted: Vec::new(),
                     feed_title: prev.feed_title,
                     parsed_entries: prev.parsed_entries,
@@ -1257,6 +1259,7 @@ impl FeedIngester {
             Self::maybe_discover_and_store_feed_icon(repo, feed, None, fetcher, favicon_cooldown)
                 .await;
             return Ok(PollOutcome {
+                feed_id: feed.id.clone(),
                 inserted: Vec::new(),
                 feed_title: prev.feed_title.clone(),
                 parsed_entries: prev.parsed_entries,
@@ -1317,6 +1320,7 @@ impl FeedIngester {
         }
 
         Ok(PollOutcome {
+            feed_id: feed.id.clone(),
             inserted,
             feed_title,
             parsed_entries,

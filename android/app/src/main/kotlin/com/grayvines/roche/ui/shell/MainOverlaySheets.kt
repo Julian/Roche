@@ -21,6 +21,7 @@ import com.grayvines.roche.ui.catalog.CollectionDrawNoteModalSheet
 import com.grayvines.roche.ui.catalog.EditEntryBottomSheet
 import com.grayvines.roche.ui.catalog.QuickLogBottomSheet
 import com.grayvines.roche.ui.catalog.isEditableManualUserList
+import com.grayvines.roche.ui.feeds.FeedLinksBottomSheet
 import com.grayvines.roche.ui.inbox.AddUrlOrFeedBottomSheet
 import com.grayvines.roche.ui.inbox.EntryContextBottomSheet
 import com.grayvines.roche.ui.inbox.FeedContextBottomSheet
@@ -73,6 +74,7 @@ internal fun MainOverlaySheets(
     )
     LinkEntrySheetSlot(state, onAction)
     FeedContextSheetSlot(state, onAction, onOpenExternalUrl)
+    FeedLinksSheetSlot(state, onAction)
     AddUrlOrFeedSheetSlot(state, onAction)
     PlayerOverlaySheetSlots(state, castState, smartTubeState, onAction)
     AntennaPodImportSheetSlot(state, onImportAntennaPod, onAction)
@@ -143,6 +145,52 @@ private fun FeedContextSheetSlot(
         isBackfillEnabled = state.backfillingFeedId == null && hasMoreBackfill,
         onAction = onAction,
         onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
+
+@Composable
+private fun FeedLinksSheetSlot(
+    state: ModalUiState,
+    onAction: (MainAction) -> Unit,
+) {
+    val feedLinksModal = state.activeModal.feedLinks ?: return
+    FeedLinksBottomSheet(
+        overview = state.feedLinksOverview,
+        preselectedFeedId = feedLinksModal.preselectedFeedId,
+        isLoading = state.isFeedLinksLoading,
+        isScanning = state.isScanningSimulcasts,
+        isBusy = state.isFeedLinksBusy,
+        errorMessage = state.feedLinksErrorMessage,
+        onLinkFeeds = { feedAId, feedBId, staticVideoFeedId ->
+            onAction(
+                MainAction.LinkFeeds(
+                    feedAId = feedAId,
+                    feedBId = feedBId,
+                    staticVideoFeedId = staticVideoFeedId,
+                )
+            )
+        },
+        onUpdateStaticVideo = { feedAId, feedBId, staticVideoFeedId ->
+            onAction(
+                MainAction.UpdateFeedLinkStaticVideo(
+                    feedAId = feedAId,
+                    feedBId = feedBId,
+                    staticVideoFeedId = staticVideoFeedId,
+                )
+            )
+        },
+        onUnlinkFeeds = { feedAId, feedBId, isDismissingSuggestion ->
+            onAction(
+                MainAction.UnlinkFeeds(
+                    feedAId = feedAId,
+                    feedBId = feedBId,
+                    isDismissingSuggestion = isDismissingSuggestion,
+                )
+            )
+        },
+        onScanSimulcasts = { onAction(MainAction.ScanSimulcasts) },
+        onRetryLoad = { onAction(MainAction.RetryLoadFeedLinks) },
+        onDismiss = { onAction(MainAction.CloseFeedLinksSheet) },
     )
 }
 

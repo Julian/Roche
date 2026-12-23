@@ -71,6 +71,8 @@ export type FeedLinkOrigin = "auto" | "manual";
 
 export type EntryLinkOrigin = "auto_url" | "auto_match" | "manual";
 
+export type FeedMatchReason = "site_url_youtube_match" | "exact_normalized_title" | "observed_cross_links" | "shared_domain_and_title" | "partial_title_overlap";
+
 export type HexColor = string;
 
 export type PodcastChapter = { title: string, start_ms: number, link?: string | null, image_url?: string | null, };
@@ -284,13 +286,23 @@ export type LinkCandidateItem = { entry_id: string, title: string, url: string |
 
 export type LinkCandidatesResponse = { candidates: Array<LinkCandidateItem>, };
 
-export type FeedLinkView = { feed_a_id: string, feed_a_title: string | null, feed_a_type: FeedType, feed_b_id: string, feed_b_title: string | null, feed_b_type: FeedType, status: LinkStatus, origin: FeedLinkOrigin, static_video_feed_id: string | null, updated_at: string, };
+export type FeedLinkView = { feed_a_id: string, feed_a_title: string | null, feed_a_type: FeedType, feed_b_id: string, feed_b_title: string | null, feed_b_type: FeedType, status: LinkStatus, origin: FeedLinkOrigin, static_video_feed_id: string | null, updated_at: string, newly_linked_entries?: number | null, };
 
-export type FeedLinksResponse = { links: Array<FeedLinkView>, };
+export type FeedLinkSuggestionView = { feed_a_id: string, feed_a_title: string, feed_a_type: FeedType, feed_b_id: string, feed_b_title: string, feed_b_type: FeedType, reason: FeedMatchReason, confidence: number, observed_cross_links: number, };
+
+export type FeedLinksResponse = { links: Array<FeedLinkView>, suggestions: Array<FeedLinkSuggestionView>, };
 
 export type CreateFeedLinkRequest = { feed_a_id: string, feed_b_id: string, static_video_feed_id?: string | null, };
 
 export type UpdateFeedLinkRequest = { feed_a_id: string, feed_b_id: string, static_video_feed_id?: string | null, };
+
+export type SimulcastScanRequest = { dry_run: boolean, feed_id?: string | null, };
+
+export type DiscoveredFeedLinkView = { feed_a_id: string, feed_a_title: string, feed_a_type: FeedType, feed_b_id: string, feed_b_title: string, feed_b_type: FeedType, reason: FeedMatchReason, confidence: number, observed_cross_links: number, };
+
+export type DiscoveredEntryLinkView = { entry_a_id: string, entry_a_title: string, entry_a_feed_id: string, entry_a_feed_title: string, entry_a_duration: number | null, entry_b_id: string, entry_b_title: string, entry_b_feed_id: string, entry_b_feed_title: string, entry_b_duration: number | null, origin: EntryLinkOrigin, confidence: number, reason: string, };
+
+export type SimulcastScanReport = { dry_run: boolean, feeds_scanned: number, feed_links_created: number, entry_links_created: number, proposed_feed_links: Array<DiscoveredFeedLinkView>, suggested_feed_links: Array<FeedLinkSuggestionView>, proposed_entry_links: Array<DiscoveredEntryLinkView>, };
 
 export type FetchFullContentRequest = { undo_auto_finish?: boolean, requeue_non_feed?: boolean, };
 

@@ -4,7 +4,6 @@ import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.data.local.EntryLinkEntity
 import com.grayvines.roche.data.local.FeedLinkEntity
-import com.grayvines.roche.data.local.FeedLinkViewRow
 import com.grayvines.roche.data.local.LinkCandidateRow
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
@@ -13,16 +12,21 @@ import com.grayvines.roche.data.local.buildSqlContainsPattern
 import com.grayvines.roche.data.local.collectLiveLinkedComponentIds
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.getLiveLinkedComponentSiblingIds
+import com.grayvines.roche.data.remote.RocheServerApi
+import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.EntryLinkOrigin
+import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedLinkOrigin
 import com.grayvines.roche.model.FeedLinkView
+import com.grayvines.roche.model.FeedLinksOverviewState
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.LinkCandidate
 import com.grayvines.roche.model.LinkStatus
 import com.grayvines.roche.model.ReaderSimulcastBundle
+import com.grayvines.roche.model.SimulcastScanOutcome
 import com.grayvines.roche.model.isSimulcastLinkable
 import uniffi.roche_core_ffi.simulcastCanonicalLinkPair
 import uniffi.roche_core_ffi.simulcastMaxGroupSize
@@ -35,6 +39,9 @@ internal constructor(
     private val database: RocheDatabase,
     private val localPeerIdProvider: suspend () -> String,
     private val mutationNotifier: LocalMutationNotifier,
+    private val serverApi: RocheServerApi? = null,
+    private val settings: SettingsRepository? = null,
+    private val syncManager: SyncManager? = null,
 ) {
     private val dao: RocheDao = database.dao()
 
@@ -105,10 +112,13 @@ internal constructor(
         staticVideoFeedId: String? = null,
     ): FeedLinkView {
         val nodeId = localPeerIdProvider()
-        val view = database.inWriteTx {
-            linkFeedsInTx(feedAId, feedBId, origin, staticVideoFeedId, nodeId)
+        val (view, didWrite) =
+            database.inWriteTx {
+                linkFeedsInTx(feedAId, feedBId, origin, staticVideoFeedId, nodeId)
+            }
+        if (didWrite) {
+            mutationNotifier.notifyLocalMutation()
         }
-        mutationNotifier.notifyLocalMutation()
         return view
     }
 
@@ -125,6 +135,12 @@ internal constructor(
         return view
     }
 
+    suspend fun updateFeedLinkStaticVideo(
+        feedAId: String,
+        feedBId: String,
+        staticVideoFeedId: String?,
+    ): FeedLinkView = updateFeedLink(feedAId, feedBId, staticVideoFeedId)
+
     suspend fun unlinkFeeds(feedAId: String, feedBId: String): Boolean {
         val nodeId = localPeerIdProvider()
         val updated = database.inWriteTx { unlinkFeedsInTx(feedAId, feedBId, nodeId) }
@@ -135,7 +151,52 @@ internal constructor(
     }
 
     suspend fun listFeedLinks(): List<FeedLinkView> = database.inReadTx {
-        dao.listActiveFeedLinkViews().map(::toFeedLinkView)
+        dao.listActiveFeedLinkViews().map(::toFeedLinkViewFromRow)
+    }
+
+    suspend fun loadFeedLinksOverview(feeds: List<FeedItem>): FeedLinksOverviewState =
+        database.inReadTx {
+            loadFeedLinksOverviewFromDao(dao, feeds)
+        }
+
+    suspend fun loadFeedLinksOverview(): FeedLinksOverviewState = database.inReadTx {
+        val feeds = dao.getAllFeeds().map { it.toDomainFeedItem(unreadCount = 0) }
+        loadFeedLinksOverviewFromDao(dao, feeds)
+    }
+
+    suspend fun applyDiscoveredAutoFeedLinks(feeds: List<FeedItem>): Int =
+        applyDiscoveredAutoFeedLinksDetailed(feeds).createdCount
+
+    private suspend fun applyDiscoveredAutoFeedLinksDetailed(
+        feeds: List<FeedItem>
+    ): LocalAutoFeedLinkResult {
+        val nodeId = localPeerIdProvider()
+        val result = database.inWriteTx {
+            applyDiscoveredAutoFeedLinksDetailedInTx(dao, feeds, nodeId)
+        }
+        if (result.createdCount > 0) {
+            mutationNotifier.notifyLocalMutation()
+        }
+        return result
+    }
+
+    suspend fun scanSimulcasts(feeds: List<FeedItem>? = null): SimulcastScanOutcome {
+        val resolvedFeeds =
+            feeds
+                ?: database.inReadTx {
+                    dao.getAllFeeds().map { it.toDomainFeedItem(unreadCount = 0) }
+                }
+        val bridge =
+            if (serverApi != null && settings != null && syncManager != null) {
+                createSimulcastScanServerBridge(serverApi, settings, syncManager)
+            } else {
+                null
+            }
+        return runSimulcastScanWithFallback(
+            feeds = resolvedFeeds,
+            serverBridge = bridge,
+            applyLocalAutoLinks = ::applyDiscoveredAutoFeedLinksDetailed,
+        )
     }
 
     suspend fun loadReaderSimulcastBundle(
@@ -325,17 +386,13 @@ internal constructor(
         origin: FeedLinkOrigin,
         staticVideoFeedId: String?,
         nodeId: String,
-    ): FeedLinkView {
+    ): Pair<FeedLinkView, Boolean> {
         val pair = resolveCanonicalLiveFeedPair(rawA, rawB)
-        val cleanStatic = validateStaticVideoFeedIdInTx(staticVideoFeedId, pair.first, pair.second)
         val existing = dao.getFeedLink(pair.first, pair.second)
-        if (
-            origin == FeedLinkOrigin.AUTO &&
-                existing != null &&
-                LinkStatus.fromWireValue(existing.status) == LinkStatus.REJECTED
-        ) {
-            error("This feed pair was explicitly unlinked")
+        if (origin == FeedLinkOrigin.AUTO && existing != null) {
+            return handleExistingAutoFeedLinkInTx(pair.first, pair.second, existing) to false
         }
+        val cleanStatic = validateStaticVideoFeedIdInTx(staticVideoFeedId, pair.first, pair.second)
         val nowIso = nowUtcIso()
         val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
         dao.upsertFeedLink(
@@ -351,9 +408,23 @@ internal constructor(
                 isLocalDirty = true,
             )
         )
-        return dao.getFeedLinkView(pair.first, pair.second)?.let(::toFeedLinkView)
-            ?: error("Feed link disappeared after upsert")
+        val view =
+            dao.getFeedLinkView(pair.first, pair.second)?.let(::toFeedLinkViewFromRow)
+                ?: error("Feed link disappeared after upsert")
+        return view to true
     }
+
+    private suspend fun handleExistingAutoFeedLinkInTx(
+        firstFeedId: String,
+        secondFeedId: String,
+        existing: FeedLinkEntity,
+    ): FeedLinkView =
+        when (LinkStatus.fromWireValue(existing.status)) {
+            LinkStatus.REJECTED -> error("This feed pair was explicitly unlinked")
+            LinkStatus.LINKED ->
+                dao.getFeedLinkView(firstFeedId, secondFeedId)?.let(::toFeedLinkViewFromRow)
+                    ?: error("Feed link disappeared")
+        }
 
     private suspend fun updateFeedLinkInTx(
         rawA: String,
@@ -377,7 +448,7 @@ internal constructor(
                 isLocalDirty = true,
             )
         )
-        return dao.getFeedLinkView(pair.first, pair.second)?.let(::toFeedLinkView)
+        return dao.getFeedLinkView(pair.first, pair.second)?.let(::toFeedLinkViewFromRow)
             ?: error("Feed link disappeared after update")
     }
 
@@ -448,20 +519,6 @@ internal constructor(
         return resolved
     }
 }
-
-private fun toFeedLinkView(row: FeedLinkViewRow): FeedLinkView =
-    FeedLinkView(
-        feedAId = row.feedAId,
-        feedATitle = row.feedATitle,
-        feedAType = FeedType.fromWireValue(row.feedAType),
-        feedBId = row.feedBId,
-        feedBTitle = row.feedBTitle,
-        feedBType = FeedType.fromWireValue(row.feedBType),
-        status = LinkStatus.fromWireValue(row.status),
-        origin = FeedLinkOrigin.fromWireValue(row.origin),
-        staticVideoFeedId = row.staticVideoFeedId,
-        updatedAt = row.updatedAt,
-    )
 
 private fun toLinkCandidate(row: LinkCandidateRow): LinkCandidate =
     LinkCandidate(

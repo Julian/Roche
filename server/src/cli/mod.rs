@@ -5,6 +5,7 @@ mod db;
 mod feeds;
 mod format;
 mod rank;
+mod simulcast;
 #[cfg(test)]
 mod tests;
 
@@ -14,7 +15,7 @@ use clap::Parser;
 
 pub use self::args::{
     BackupCommand, BackupRunArgs, CatalogCommand, CliFeedType, CliOverrides, Command, DbCommand,
-    DeviceCommand, DrawCommand, FeedCommand, MediaEntryArgs, RankArgs,
+    DeviceCommand, DrawCommand, FeedCommand, MediaEntryArgs, RankArgs, SimulcastCommand,
 };
 use self::{
     backup::run_backup_cmd,
@@ -22,6 +23,7 @@ use self::{
     db::run_db_cmd,
     feeds::run_feeds_cmd,
     rank::{run_draw_cmd, run_rank_cmd},
+    simulcast::run_simulcast_cmd,
 };
 use crate::{
     config::Config, domain::ConsumptionStatus, service::CatalogService,
@@ -243,6 +245,7 @@ impl Cli {
                 run_draw_cmd(&db, action.unwrap_or(DrawCommand::Status { collection: None })).await
             }
             Some(Command::Catalog { action }) => run_catalog_cmd(&cfg, action).await,
+            Some(Command::Simulcast { action }) => run_simulcast_cmd(&cfg, action).await,
         }
     }
 }

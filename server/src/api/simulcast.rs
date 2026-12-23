@@ -5,7 +5,7 @@ use roche_core::{UtcDateTime, math::strip_inline_math_delimiters};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    error::{ApiError, ProblemJson, ProblemPath, ProblemQuery},
+    error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery},
     views::{
         ReaderLinkedSource, build_reader_linked_sources, links::sanitize_non_local_href,
         sanitize_opt_plain,
@@ -14,7 +14,7 @@ use super::{
 use crate::{
     db::{FeedLinkView, LinkCandidateRow},
     domain::{ContentType, EntryKind, FeedType},
-    service::RocheService,
+    service::{FeedLinkSuggestionView, RocheService, SimulcastScanOptions, SimulcastScanReport},
 };
 
 #[derive(Debug, Deserialize)]
@@ -87,6 +87,18 @@ pub(super) struct LinkCandidatesResponse {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct FeedLinksResponse {
     links: Vec<FeedLinkView>,
+    #[serde(default)]
+    suggestions: Vec<FeedLinkSuggestionView>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct SimulcastScanRequest {
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    feed_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -173,7 +185,19 @@ pub(super) async fn feed_links_list(
     for link in &mut links {
         sanitize_feed_link_view(link);
     }
-    Ok(Json(FeedLinksResponse { links }))
+    let suggestions = service.simulcast().list_feed_link_suggestions().await?;
+    Ok(Json(FeedLinksResponse { links, suggestions }))
+}
+
+pub(super) async fn simulcast_scan_post(
+    State(service): State<Arc<RocheService>>,
+    OptionalProblemJson(req): OptionalProblemJson<SimulcastScanRequest>,
+) -> Result<Json<SimulcastScanReport>, ApiError> {
+    let report = service
+        .simulcast()
+        .scan(SimulcastScanOptions { dry_run: req.dry_run, feed_id: req.feed_id })
+        .await?;
+    Ok(Json(report))
 }
 
 pub(super) async fn feed_links_create(
@@ -224,7 +248,7 @@ mod tests {
 
     use crate::{
         api::ApiRoutes,
-        db::{ContentType, Db, FeedType, NewItem},
+        db::{ContentType, CreateFeedParams, Db, FeedType, NewItem},
         ingest::OfflineFeedFetcher,
         service::create_device_token,
     };
@@ -873,5 +897,206 @@ mod tests {
             priv_reader["video_source"].is_null(),
             "video item with no public/local playable video source must not emit an empty ReaderVideoSource"
         );
+    }
+
+    #[tokio::test]
+    async fn feed_link_suggestions_manual_link_auto_match_and_simulcast_scan_endpoint() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let token = create_device_token(db.auth(), "simulcast-stage2-api", 32).await.unwrap();
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, OfflineFeedFetcher);
+        let now = UtcDateTime::now();
+
+        // 1. Suggestion pair: partial title containment across RSS + YouTube
+        let blog_feed = db
+            .feeds()
+            .create_with_params(
+                FeedType::Rss,
+                &Url::parse("https://lucumr.example.com/feed.atom").unwrap(),
+                CreateFeedParams {
+                    title: Some("Armin Ronacher's Dark Thoughts"),
+                    site_url: Some("https://lucumr.example.com/"),
+                    poll_interval: 30,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let yt_feed = db
+            .feeds()
+            .create_with_params(
+                FeedType::Youtube,
+                &Url::parse(
+                    "https://www.youtube.com/feeds/videos.xml?channel_id=UC8888888888888888888888",
+                )
+                .unwrap(),
+                CreateFeedParams {
+                    title: Some("Armin Ronacher"),
+                    site_url: Some("https://www.youtube.com/channel/UC8888888888888888888888"),
+                    poll_interval: 30,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let _blog_entry = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&blog_feed.id),
+                title: "Building Reliable Async Rust Servers in Production",
+                url: &Url::parse("https://lucumr.example.com/async-rust").unwrap(),
+                author: Some("Armin Ronacher"),
+                published_at: Some(now),
+                summary: Some("Deep dive into reliable async Rust servers."),
+                content_type: ContentType::Article,
+            })
+            .await
+            .unwrap();
+        let _yt_entry = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&yt_feed.id),
+                title: "Building Reliable Async Rust Servers in Production",
+                url: &Url::parse("https://www.youtube.com/watch?v=99999999999").unwrap(),
+                author: Some("Armin Ronacher"),
+                published_at: Some(now + SignedDuration::from_hours(6)),
+                summary: Some("Deep dive into reliable async Rust servers."),
+                content_type: ContentType::Video,
+            })
+            .await
+            .unwrap();
+
+        // 2. Auto-discoverable exact-title pair: Podcast + YouTube
+        let al_pod = db
+            .feeds()
+            .create_with_params(
+                FeedType::Podcast,
+                &Url::parse("https://aboutlogic.example.com/rss.xml").unwrap(),
+                CreateFeedParams {
+                    title: Some("aboutlogic"),
+                    site_url: Some("https://www.youtube.com/@aboutlogic"),
+                    poll_interval: 30,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let al_yt = db
+            .feeds()
+            .create_with_params(
+                FeedType::Youtube,
+                &Url::parse(
+                    "https://www.youtube.com/feeds/videos.xml?channel_id=UC7777777777777777777777",
+                )
+                .unwrap(),
+                CreateFeedParams {
+                    title: Some("aboutlogic"),
+                    site_url: Some("https://www.youtube.com/channel/UC7777777777777777777777"),
+                    poll_interval: 30,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let _al_ep_pod = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&al_pod.id),
+                title: "al#27 | Modal Logic and Possible Worlds",
+                url: &Url::parse("https://aboutlogic.example.com/27").unwrap(),
+                author: None,
+                published_at: Some(now),
+                summary: None,
+                content_type: ContentType::Audio,
+            })
+            .await
+            .unwrap();
+        let _al_ep_yt = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&al_yt.id),
+                title: "Modal Logic and Possible Worlds | aboutlogic #27",
+                url: &Url::parse("https://www.youtube.com/watch?v=77777777777").unwrap(),
+                author: None,
+                published_at: Some(now + SignedDuration::from_hours(3)),
+                summary: None,
+                content_type: ContentType::Video,
+            })
+            .await
+            .unwrap();
+
+        // GET /api/v1/feed-links surfaces suggestions (Armin Ronacher)
+        let listed = call_json(&app, "GET", "/api/v1/feed-links", &auth, None).await;
+        assert_eq!(listed["links"].as_array().unwrap().len(), 0);
+        let suggestions = listed["suggestions"].as_array().unwrap();
+        assert!(
+            suggestions.iter().any(|s| {
+                let a = s["feed_a_id"].as_str().unwrap();
+                let b = s["feed_b_id"].as_str().unwrap();
+                (a == blog_feed.id && b == yt_feed.id) || (a == yt_feed.id && b == blog_feed.id)
+            }),
+            "expected Armin Ronacher suggestion, got {suggestions:?}"
+        );
+
+        // POST /api/v1/feed-links immediately runs Tier-2 matching for the newly linked pair
+        let created = call_json(
+            &app,
+            "POST",
+            "/api/v1/feed-links",
+            &auth,
+            Some(
+                &serde_json::json!({
+                    "feed_a_id": blog_feed.id,
+                    "feed_b_id": yt_feed.id
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(created["newly_linked_entries"], 1);
+
+        // POST /api/v1/simulcast/scan dry_run=true previews aboutlogic without mutating DB
+        let dry_scan =
+            call_json(&app, "POST", "/api/v1/simulcast/scan", &auth, Some(r#"{"dry_run":true}"#))
+                .await;
+        assert_eq!(dry_scan["dry_run"], true);
+        assert_eq!(dry_scan["feed_links_created"], 0);
+        assert_eq!(dry_scan["entry_links_created"], 0);
+        assert_eq!(dry_scan["proposed_feed_links"].as_array().unwrap().len(), 1);
+        assert_eq!(dry_scan["proposed_entry_links"].as_array().unwrap().len(), 1);
+
+        // POST /api/v1/simulcast/scan with empty body applies changes (dry_run defaults to false)
+        let live_scan = call_json(&app, "POST", "/api/v1/simulcast/scan", &auth, None).await;
+        assert_eq!(live_scan["dry_run"], false);
+        assert_eq!(live_scan["feed_links_created"], 1);
+        assert_eq!(live_scan["entry_links_created"], 1);
+
+        // Re-running scan is idempotent
+        let second_scan = call_json(&app, "POST", "/api/v1/simulcast/scan", &auth, None).await;
+        assert_eq!(second_scan["feed_links_created"], 0);
+        assert_eq!(second_scan["entry_links_created"], 0);
+
+        // M8: Blank feed_id -> 400 Bad Request; ambiguous feed title (`aboutlogic`) -> 409 with candidates!
+        let (blank_status, _) = call_api(
+            &app,
+            "POST",
+            "/api/v1/simulcast/scan",
+            &auth,
+            Some(r#"{"dry_run":true,"feed_id":"   "}"#),
+        )
+        .await;
+        assert_eq!(blank_status, StatusCode::BAD_REQUEST);
+
+        let (ambig_status, ambig_bytes) = call_api(
+            &app,
+            "POST",
+            "/api/v1/simulcast/scan",
+            &auth,
+            Some(r#"{"dry_run":true,"feed_id":"aboutlogic"}"#),
+        )
+        .await;
+        assert_eq!(ambig_status, StatusCode::CONFLICT);
+        let ambig_json: Value = serde_json::from_slice(&ambig_bytes).unwrap();
+        assert_eq!(ambig_json["candidates"].as_array().unwrap().len(), 2);
     }
 }

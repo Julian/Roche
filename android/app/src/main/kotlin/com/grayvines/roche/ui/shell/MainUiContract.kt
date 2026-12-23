@@ -170,6 +170,8 @@ sealed interface MainAction {
 
     sealed interface FeedSettingsAction : FeedManagementAction
 
+    sealed interface SimulcastFeedAction : FeedSyncAction
+
     sealed interface SyncTriggerAction : FeedSyncAction
 
     sealed interface SettingsServerAction : Mutation
@@ -228,6 +230,12 @@ sealed interface MainAction {
     data class OpenFeedContextSheet(val feedId: String) : OverlayUi
 
     data object CloseFeedContextSheet : OverlayUi
+
+    data class OpenFeedLinksSheet(val preselectedFeedId: String? = null) : OverlayUi
+
+    data object CloseFeedLinksSheet : OverlayUi
+
+    data object RetryLoadFeedLinks : OverlayUi
 
     data class OpenAddSheet(
         val prefilledUrl: String = "",
@@ -401,6 +409,26 @@ sealed interface MainAction {
     data class ToggleFeedArchive(val feedId: String) : FeedManagementAction
 
     data class DeleteFeed(val feedId: String) : FeedManagementAction
+
+    data class LinkFeeds(
+        val feedAId: String,
+        val feedBId: String,
+        val staticVideoFeedId: String? = null,
+    ) : SimulcastFeedAction
+
+    data class UpdateFeedLinkStaticVideo(
+        val feedAId: String,
+        val feedBId: String,
+        val staticVideoFeedId: String?,
+    ) : SimulcastFeedAction
+
+    data class UnlinkFeeds(
+        val feedAId: String,
+        val feedBId: String,
+        val isDismissingSuggestion: Boolean = false,
+    ) : SimulcastFeedAction
+
+    data object ScanSimulcasts : SimulcastFeedAction
 
     data class DeleteEntry(val entryId: String) : EntryMutation
 
@@ -827,6 +855,8 @@ internal data class TransientUiState(
     val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),
     val enrichingCatalogEntryIds: Set<String> = emptySet(),
     val manualRefreshingCatalogEntryIds: Set<String> = emptySet(),
+    val isScanningSimulcasts: Boolean = false,
+    val isMutatingFeedLinks: Boolean = false,
     val isSyncing: Boolean = false,
     val selectedCatalogCollectionId: String? = null,
     val selectedWantCollectionId: String? = null,
@@ -847,6 +877,9 @@ internal data class TransientUiState(
 
     val catalogEntryContextEntryId: String?
         get() = activeModal.catalogEntryContextEntryId
+
+    val isFeedLinksBusy: Boolean
+        get() = isScanningSimulcasts || isMutatingFeedLinks
 
     fun effectiveInboxFilter(selectedFeedId: String?): InboxFilter =
         resolveEffectiveInboxFilter(activeFilter, scopedFeedFilter, selectedFeedId)

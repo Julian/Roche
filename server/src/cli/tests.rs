@@ -145,6 +145,28 @@ fn test_cli_parses_media_catalog_ranking_and_draw_commands() {
             },
         })
     );
+
+    let simulcast_cmd = Cli::try_parse_from([
+        "roche",
+        "simulcast",
+        "scan",
+        "--dry-run",
+        "--feed",
+        "aboutlogic",
+        "--json",
+    ])
+    .unwrap();
+    assert!(!simulcast_cmd.is_server_daemon());
+    assert_eq!(
+        simulcast_cmd.command,
+        Some(Command::Simulcast {
+            action: SimulcastCommand::Scan {
+                dry_run: true,
+                feed: Some("aboutlogic".to_owned()),
+                json: true,
+            },
+        })
+    );
 }
 
 #[test]

@@ -328,23 +328,29 @@ impl<F: FeedFetcher> PollScheduler<F> {
             // (e.g. yt-dlp) so subsequent polls or manual refreshes are not blocked.
             drop(poll_guard);
 
-            if let Ok(outcome) = poll_res
-                && let Some(ref store) = media_store
-            {
-                let ctx = MediaIngestContext {
-                    db: &db,
-                    media_store: store,
-                    video_downloader: video_downloader.as_ref(),
-                    download_semaphore: Some(&download_semaphore),
-                    fetcher: fetcher.as_ref(),
-                    auto_download_videos,
-                };
-                FeedIngester::ingest_items_concurrently_for_feed(
-                    &ctx,
-                    &outcome.inserted,
-                    outcome.fetch_full_content,
-                )
-                .await;
+            if let Ok(outcome) = poll_res {
+                if let Some(ref store) = media_store {
+                    let ctx = MediaIngestContext {
+                        db: &db,
+                        media_store: store,
+                        video_downloader: video_downloader.as_ref(),
+                        download_semaphore: Some(&download_semaphore),
+                        fetcher: fetcher.as_ref(),
+                        auto_download_videos,
+                    };
+                    FeedIngester::ingest_items_concurrently_for_feed(
+                        &ctx,
+                        &outcome.inserted,
+                        outcome.fetch_full_content,
+                    )
+                    .await;
+                }
+                if !outcome.inserted.is_empty() {
+                    let inserted_ids: Vec<String> =
+                        outcome.inserted.iter().map(|(eid, _)| eid.clone()).collect();
+                    crate::service::auto_link_after_feed_poll(&db, &outcome.feed_id, &inserted_ids)
+                        .await;
+                }
             }
         });
     }

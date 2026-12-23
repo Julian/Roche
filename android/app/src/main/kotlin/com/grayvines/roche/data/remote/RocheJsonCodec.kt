@@ -48,6 +48,21 @@ internal data class ImportOpmlWireResponse(
 )
 
 @Serializable
+internal data class SimulcastScanWireRequest(
+    @SerialName("dry_run") val dryRun: Boolean = false,
+    @SerialName("feed_id") val feedId: String? = null,
+)
+
+@Serializable
+internal data class SimulcastScanReportDto(
+    @SerialName("dry_run") val dryRun: Boolean = false,
+    @SerialName("feeds_scanned") val feedsScanned: Int = 0,
+    @SerialName("feed_links_created") val feedLinksCreated: Int = 0,
+    @SerialName("entry_links_created") val entryLinksCreated: Int = 0,
+    @SerialName("suggested_feed_links") val suggestedFeedLinks: List<JsonElement> = emptyList(),
+)
+
+@Serializable
 internal data class WireItemDto(
     val id: String = "",
     @SerialName("feed_id") val feedId: String? = null,
@@ -191,6 +206,15 @@ internal fun parseImportedCountJson(raw: String): Int {
     val parsed = rocheJson.decodeFromString(ImportOpmlWireResponse.serializer(), raw)
     return parsed.importedCount ?: parsed.imported
 }
+
+internal fun buildSimulcastScanPayload(dryRun: Boolean = false, feedId: String? = null): String =
+    rocheJson.encodeToString(
+        SimulcastScanWireRequest.serializer(),
+        SimulcastScanWireRequest(dryRun = dryRun, feedId = feedId.nullIfBlank()),
+    )
+
+internal fun parseSimulcastScanReportJson(raw: String): SimulcastScanReportDto =
+    rocheJson.decodeFromString(SimulcastScanReportDto.serializer(), raw)
 
 internal fun parseItemJson(raw: String): RemoteItemDto =
     rocheJson.decodeFromString(WireItemDto.serializer(), raw).toRemoteItemDto()

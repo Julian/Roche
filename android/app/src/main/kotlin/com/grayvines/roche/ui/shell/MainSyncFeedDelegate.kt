@@ -62,6 +62,7 @@ internal class MainSyncFeedDelegate(
     internal suspend fun execute(action: MainAction.FeedSyncAction) {
         when (action) {
             is MainAction.FeedManagementAction -> executeFeedManagementAction(action)
+            is MainAction.SimulcastFeedAction -> executeSimulcastFeedAction(host, action)
             is MainAction.SyncTriggerAction -> executeSyncTriggerAction(action)
         }
     }

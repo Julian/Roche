@@ -213,6 +213,7 @@ impl ApiRoutes {
                 .route("/api/v1/feeds/{id}/refresh", post(feeds::feeds_refresh))
                 .route("/api/v1/feeds/{id}/backfill", post(feeds::feeds_backfill))
                 .route("/api/v1/boards/{id}/refresh", post(boards::boards_refresh))
+                .route("/api/v1/simulcast/scan", post(simulcast::simulcast_scan_post))
                 // Exports & sync snapshots
                 .route("/api/v1/export/feeds", get(feeds::export_feeds_opml))
                 .route(

@@ -433,6 +433,16 @@ impl FeedService<'_> {
                         outcome.fetch_full_content,
                     )
                     .await;
+                    if !outcome.inserted.is_empty() {
+                        let inserted_ids: Vec<String> =
+                            outcome.inserted.iter().map(|(eid, _)| eid.clone()).collect();
+                        crate::service::auto_link_after_feed_poll(
+                            ctx.db,
+                            &outcome.feed_id,
+                            &inserted_ids,
+                        )
+                        .await;
+                    }
                 },
             )
             .await?;
@@ -462,6 +472,12 @@ impl FeedService<'_> {
             outcome.fetch_full_content,
         )
         .await;
+        if !outcome.inserted.is_empty() {
+            let inserted_ids: Vec<String> =
+                outcome.inserted.iter().map(|(eid, _)| eid.clone()).collect();
+            crate::service::auto_link_after_feed_poll(ctx.db, &outcome.feed_id, &inserted_ids)
+                .await;
+        }
     }
 
     /// Spawns a tracked, deduplicated, semaphore-throttled background job to fetch full article

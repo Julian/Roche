@@ -605,6 +605,7 @@ fun SettingToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = LocalRocheColors.current
     Row(
@@ -615,6 +616,7 @@ fun SettingToggleRow(
                 .clip(RocheShapes.Control)
                 .toggleable(
                     value = checked,
+                    enabled = enabled,
                     role = Role.Switch,
                     onValueChange = onCheckedChange,
                 )
@@ -623,10 +625,14 @@ fun SettingToggleRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(text = title, color = colors.textPrimary, fontSize = 14.sp)
+            Text(
+                text = title,
+                color = if (enabled) colors.textPrimary else colors.textMuted,
+                fontSize = 14.sp,
+            )
             Text(text = subtitle, color = colors.textMuted, fontSize = 11.5.sp)
         }
-        Switch(checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

@@ -82,8 +82,8 @@ pub use maintenance::{
 pub use maintenance::{DbStorageStats, flush_fts_pending, verify_and_heal_fts_index};
 pub use media::{Media, MediaRepo, NewMediaSpec};
 pub use simulcast::{
-    FeedLinkView, LinkCandidateRow, LinkEntriesOutcome, LinkedEntrySummary, SimulcastRepo,
-    SplitEntryOutcome, compute_group_progress,
+    FeedLinkView, LinkCandidateRow, LinkEntriesOutcome, LinkedEntrySummary, ScanEntryRow,
+    SimulcastRepo, SplitEntryOutcome, compute_group_progress,
 };
 #[cfg(test)]
 pub use sync::{
