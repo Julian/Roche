@@ -2,11 +2,9 @@ package com.grayvines.roche.ui.queue
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,7 +13,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,19 +26,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImagePainter
 import com.grayvines.roche.core.formatDurationSecondsLabel
-import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
@@ -61,27 +52,24 @@ import com.grayvines.roche.model.resolveCatalogAspectBucket
 import com.grayvines.roche.model.resolveViewModeConfig
 import com.grayvines.roche.model.resolveWantQueueDominantKind
 import com.grayvines.roche.model.wantQueueViewScopeKey
-import com.grayvines.roche.ui.components.ArchivalTypographicSleeve
-import com.grayvines.roche.ui.components.CoverArtworkFrame
+import com.grayvines.roche.ui.components.BookplateCaptionTypography
+import com.grayvines.roche.ui.components.CatalogBookplateRankText
+import com.grayvines.roche.ui.components.CatalogCoverBookplateTile
+import com.grayvines.roche.ui.components.CatalogCoverGalleryTile
+import com.grayvines.roche.ui.components.CatalogCoverTileSpec
+import com.grayvines.roche.ui.components.CatalogGallerySleeveSpec
 import com.grayvines.roche.ui.components.CoverDurationBadge
 import com.grayvines.roche.ui.components.CoverProgressHairline
 import com.grayvines.roche.ui.components.CoverStatusDot
-import com.grayvines.roche.ui.components.GALLERY_TILE_SHAPE
-import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
+import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.LocalGridTileMetrics
-import com.grayvines.roche.ui.components.PORTRAIT_FOCAL_ALIGNMENT
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
-import com.grayvines.roche.ui.components.coverTileInteraction
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
-import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
-import com.grayvines.roche.ui.components.rememberGridCoverPainter
-import com.grayvines.roche.ui.components.resolveCatalogBookplateArtworkStyle
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
-import com.grayvines.roche.ui.components.usesPortraitFocalAlignment
 import com.grayvines.roche.ui.home.InProgressRowDispatcher
 import com.grayvines.roche.ui.inbox.resolveInboxCoverThumbnailUrls
 import com.grayvines.roche.ui.shell.InProgressItem
@@ -89,7 +77,6 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.QueueUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
-import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
@@ -99,29 +86,11 @@ private val WANT_GALLERY_SECTION_BOTTOM_PADDING = 12.dp
 private val WANT_GALLERY_CHROME_BOTTOM_PADDING = 6.dp
 private val WANT_PROGRESS_SCRIM = Color(0xD91E3A5F)
 
-internal data class WantQueueViewPresentation(
-    val scopeKey: String,
-    val dominantKind: EntryKind?,
-    val aspectBucket: CoverAspectBucket,
-    val defaultConfig: ViewModeConfig,
-    val config: ViewModeConfig,
-    val savedOverride: ViewModeOverride?,
-) {
-    val viewMode: DisplayViewMode
-        get() = config.mode
-
-    val showLabels: Boolean
-        get() = config.showLabels
-
-    val hasOverride: Boolean
-        get() = savedOverride != null
-}
-
 internal data class WantQueueGridParams(
     val state: QueueUiState,
     val queues: List<CatalogListSummary>,
     val activeQueue: CatalogListSummary,
-    val presentation: WantQueueViewPresentation,
+    val presentation: CoverViewPresentation,
     val viewModeMenuExpanded: Boolean,
     val pickerScrollState: ScrollState,
     val totalLoadedCount: Int,
@@ -165,7 +134,7 @@ internal fun resolveWantQueueViewPresentation(
     unfilteredArtworkCoverage: Float,
     overrides: Map<String, ViewModeOverride>,
     selectedKind: EntryKind? = null,
-): WantQueueViewPresentation? {
+): CoverViewPresentation? {
     if (queue == null) return null
     val scopeKey = wantQueueViewScopeKey(queue.collectionId)
     val dominantKind =
@@ -186,7 +155,7 @@ internal fun resolveWantQueueViewPresentation(
         }
     val defaultConfig = defaultWantQueueViewConfig(queue, kindCounts, unfilteredArtworkCoverage)
     val savedOverride = overrides[scopeKey]
-    return WantQueueViewPresentation(
+    return CoverViewPresentation(
         scopeKey = scopeKey,
         dominantKind = framingDominantKind,
         aspectBucket = aspectBucket,
@@ -252,7 +221,7 @@ internal fun buildWantQueueTileContentDescription(
 
 @Composable
 internal fun WantQueueViewModeButton(
-    presentation: WantQueueViewPresentation,
+    presentation: CoverViewPresentation,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onSelectViewMode: (ViewModeChange) -> Unit,
@@ -642,25 +611,6 @@ private fun resolveWantTileThumbnailUrls(
 }
 
 @Composable
-private fun rememberWantTileCoverPainter(
-    entry: CatalogEntryItem,
-    matchedEntry: InboxEntry?,
-    contentScale: ContentScale,
-): AsyncImagePainter? {
-    val (primaryThumb, fallbackThumb) =
-        remember(entry.thumbnailUrl, matchedEntry) {
-            resolveWantTileThumbnailUrls(entry, matchedEntry)
-        }
-    return rememberGridCoverPainter(
-        serverMediaId = matchedEntry?.thumbnailMediaId,
-        thumbnailUrl = primaryThumb,
-        fallbackThumbnailUrl = fallbackThumb,
-        offlineItemId = matchedEntry?.id,
-        contentScale = contentScale,
-    )
-}
-
-@Composable
 private fun WantQueueCoverTileHost(item: RankedCatalogEntry, params: WantQueueGridParams) {
     val matchedEntry = params.state.entryById[item.entry.id]
     val duration =
@@ -697,19 +647,62 @@ private fun WantQueueCoverTileHost(item: RankedCatalogEntry, params: WantQueueGr
             duration = duration,
             progressFraction = matchedEntry?.takeIf { it.isInProgress }?.readProgress?.toFloat(),
         )
-    if (params.presentation.config.isCoverWall) {
+    WantQueueCoverTile(
+        spec = spec,
+        presentation = params.presentation,
+        onClick = onOpen,
+        onLongClick = onOpenContextSheet,
+    )
+}
+
+@Composable
+private fun WantQueueCoverTile(
+    spec: WantTileSpec,
+    presentation: CoverViewPresentation,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val entry = spec.item.entry
+    val (primaryThumb, fallbackThumb) =
+        remember(entry.thumbnailUrl, spec.matchedEntry) {
+            resolveWantTileThumbnailUrls(entry, spec.matchedEntry)
+        }
+    val accessibilityLabel =
+        remember(spec) {
+            buildWantQueueTileContentDescription(
+                item = spec.item,
+                showRankNumber = spec.showRankNumber,
+                inProgressBadge = spec.inProgressBadge,
+                duration = spec.duration,
+            )
+        }
+    val tileSpec =
+        CatalogCoverTileSpec(
+            testTag = "want_tile_${entry.id}",
+            title = entry.title,
+            kind = entry.kind,
+            thumbnailUrl = primaryThumb,
+            fallbackThumbnailUrl = fallbackThumb,
+            serverMediaId = spec.matchedEntry?.thumbnailMediaId,
+            offlineItemId = spec.matchedEntry?.id,
+            accessibilityLabel = accessibilityLabel,
+        )
+    if (presentation.config.isCoverWall) {
         WantQueueGalleryTile(
             spec = spec,
-            aspectRatio = params.presentation.aspectBucket.ratio,
-            onClick = onOpen,
-            onLongClick = onOpenContextSheet,
+            tileSpec = tileSpec,
+            aspectRatio = presentation.aspectBucket.ratio,
+            onClick = onClick,
+            onLongClick = onLongClick,
         )
     } else {
         WantQueueBookplateTile(
             spec = spec,
-            presentation = params.presentation,
-            onClick = onOpen,
-            onLongClick = onOpenContextSheet,
+            tileSpec = tileSpec,
+            dominantKind = presentation.dominantKind,
+            aspectBucket = presentation.aspectBucket,
+            onClick = onClick,
+            onLongClick = onLongClick,
         )
     }
 }
@@ -717,195 +710,100 @@ private fun WantQueueCoverTileHost(item: RankedCatalogEntry, params: WantQueueGr
 @Composable
 private fun WantQueueBookplateTile(
     spec: WantTileSpec,
-    presentation: WantQueueViewPresentation,
+    tileSpec: CatalogCoverTileSpec,
+    dominantKind: EntryKind?,
+    aspectBucket: CoverAspectBucket,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val entry = spec.item.entry
-    val style =
-        resolveCatalogBookplateArtworkStyle(
-            kind = entry.kind,
-            dominantKind = presentation.dominantKind,
-            aspectBucket = presentation.aspectBucket,
-        )
-    val painter = rememberWantTileCoverPainter(entry, spec.matchedEntry, style.contentScale)
-    val accessibilityLabel =
-        remember(spec) {
-            buildWantQueueTileContentDescription(
-                item = spec.item,
-                showRankNumber = spec.showRankNumber,
-                inProgressBadge = spec.inProgressBadge,
-                duration = spec.duration,
-            )
-        }
-    Column(
-        horizontalAlignment =
-            if (style.isCircularArtist) Alignment.CenterHorizontally else Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-        modifier =
-            Modifier.fillMaxWidth()
-                .clip(RocheShapes.Card)
-                .coverTileInteraction(
-                    testTag = "want_tile_${entry.id}",
-                    accessibilityLabel = accessibilityLabel,
-                    onClick = onClick,
-                    onLongClick = onLongClick,
-                ),
-    ) {
-        CoverArtworkFrame(
-            aspectRatio = presentation.aspectBucket.ratio,
-            painter = painter,
-            shape = if (style.isCircularArtist) CircleShape else RocheShapes.Card,
-            contentScale = style.contentScale,
-            alignment = style.alignment,
-            fallbackContent = { GridMonogramArtworkFallback(entry.title, kind = entry.kind) },
-            overlayContent = {
-                WantQueueCoverOverlays(
-                    rankBadge = null,
-                    inProgressBadge = null,
-                    duration = spec.duration,
-                    progressFraction = spec.progressFraction,
-                )
-            },
-        )
-        WantQueueBookplateCaptionBlock(spec = spec, centered = style.isCircularArtist)
-    }
-}
-
-@Composable
-private fun WantQueueBookplateCaptionBlock(spec: WantTileSpec, centered: Boolean) {
-    val colors = LocalRocheColors.current
-    val captionType = rememberBookplateCaptionTypography()
-    val formattedTitle =
-        remember(spec.item.entry.title) { formatInlineMathAnnotated(spec.item.entry.title) }
-    Column(
-        horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-        modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
-    ) {
-        Text(
-            text = formattedTitle,
-            color = colors.textPrimary,
-            fontFamily = currentHeadlineFontFamily(),
-            fontSize = captionType.titleFontSize,
-            lineHeight = captionType.titleLineHeight,
-            fontWeight = FontWeight.Normal,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = if (centered) TextAlign.Center else TextAlign.Start,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        WantQueueBookplateMetaRow(
-            spec = spec,
-            centered = centered,
-            metaFontSize = captionType.metaFontSize,
-            isMicroWidth = captionType.isMicroWidth,
-        )
-    }
-}
-
-@Composable
-private fun WantQueueBookplateMetaRow(
-    spec: WantTileSpec,
-    centered: Boolean,
-    metaFontSize: TextUnit,
-    isMicroWidth: Boolean,
-) {
-    val colors = LocalRocheColors.current
-    val subtitle = spec.item.entry.subtitleLine.ifBlank { spec.item.entry.kind.displayLabel }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement =
-            if (centered) {
-                Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+    val hasOverlay = spec.duration != null || spec.progressFraction != null
+    val hasLeadingMeta = spec.showRankNumber || spec.inProgressBadge != null
+    CatalogCoverBookplateTile(
+        spec = tileSpec,
+        subtitle = entry.subtitleLine.ifBlank { entry.kind.displayLabel },
+        dominantKind = dominantKind,
+        aspectBucket = aspectBucket,
+        onClick = onClick,
+        onLongClick = onLongClick,
+        overlayContent =
+            if (hasOverlay) {
+                {
+                    WantQueueCoverOverlays(
+                        rankBadge = null,
+                        inProgressBadge = null,
+                        duration = spec.duration,
+                        progressFraction = spec.progressFraction,
+                    )
+                }
             } else {
-                Arrangement.spacedBy(5.dp, Alignment.Start)
+                null
             },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (spec.showRankNumber && !isMicroWidth) {
-            Text(
-                text = "#${spec.item.rank}",
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = metaFontSize,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-        if (spec.inProgressBadge != null && !isMicroWidth) {
-            RocheMetaPill(text = spec.inProgressBadge, textColor = colors.accentBlue)
-        }
-        Text(
-            text = subtitle,
-            color = colors.textMuted,
-            fontSize = metaFontSize,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
+        leadingMeta =
+            if (hasLeadingMeta) {
+                { captionType -> WantQueueBookplateLeadingMeta(spec, captionType) }
+            } else {
+                null
+            },
+    )
+}
+
+@Composable
+private fun WantQueueBookplateLeadingMeta(
+    spec: WantTileSpec,
+    captionType: BookplateCaptionTypography,
+) {
+    if (captionType.isMicroWidth) return
+    val colors = LocalRocheColors.current
+    if (spec.showRankNumber) {
+        CatalogBookplateRankText(rank = spec.item.rank, fontSize = captionType.metaFontSize)
+    }
+    if (spec.inProgressBadge != null) {
+        RocheMetaPill(text = spec.inProgressBadge, textColor = colors.accentBlue)
     }
 }
 
 @Composable
 private fun WantQueueGalleryTile(
     spec: WantTileSpec,
+    tileSpec: CatalogCoverTileSpec,
     aspectRatio: Float,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val entry = spec.item.entry
-    val alignment =
-        if (usesPortraitFocalAlignment(entry.kind)) PORTRAIT_FOCAL_ALIGNMENT else Alignment.Center
-    val painter = rememberWantTileCoverPainter(entry, spec.matchedEntry, ContentScale.Crop)
-    val accessibilityLabel =
-        remember(spec) {
-            buildWantQueueTileContentDescription(
-                item = spec.item,
-                showRankNumber = spec.showRankNumber,
-                inProgressBadge = spec.inProgressBadge,
-                duration = spec.duration,
-            )
-        }
     val sleeveKicker =
         remember(entry.kind, entry.releaseYear) {
             buildCatalogSleeveKicker(entry.kind, entry.releaseYear)
         }
-    val topClearance = if (spec.showRankNumber || spec.inProgressBadge != null) 26.dp else 8.dp
-    val bottomClearance =
-        if (spec.duration != null || spec.progressFraction != null) 28.dp else 8.dp
-    CoverArtworkFrame(
-        aspectRatio = aspectRatio,
-        painter = painter,
-        shape = GALLERY_TILE_SHAPE,
-        contentScale = ContentScale.Crop,
-        alignment = alignment,
-        showBorderWhenLoaded = false,
-        showBorderWhenFallback = true,
-        modifier =
-            Modifier.coverTileInteraction(
-                testTag = "want_tile_${entry.id}",
-                accessibilityLabel = accessibilityLabel,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            ),
-        fallbackContent = {
-            ArchivalTypographicSleeve(
+    val hasTopOverlay = spec.showRankNumber || spec.inProgressBadge != null
+    val hasBottomOverlay = spec.duration != null || spec.progressFraction != null
+    val hasOverlay = hasTopOverlay || hasBottomOverlay
+    CatalogCoverGalleryTile(
+        spec = tileSpec,
+        sleeve =
+            CatalogGallerySleeveSpec(
                 kicker = sleeveKicker,
-                title = entry.title,
                 creator = entry.primaryCreator,
-                topPadding = topClearance,
-                bottomPadding = bottomClearance,
-            )
-        },
-        overlayContent = {
-            WantQueueCoverOverlays(
-                rankBadge = if (spec.showRankNumber) "#${spec.item.rank}" else null,
-                inProgressBadge = spec.inProgressBadge,
-                duration = spec.duration,
-                progressFraction = spec.progressFraction,
-            )
-        },
+                topPadding = if (hasTopOverlay) 26.dp else 8.dp,
+                bottomPadding = if (hasBottomOverlay) 28.dp else 8.dp,
+            ),
+        aspectRatio = aspectRatio,
+        onClick = onClick,
+        onLongClick = onLongClick,
+        content =
+            if (hasOverlay) {
+                {
+                    WantQueueCoverOverlays(
+                        rankBadge = if (spec.showRankNumber) "#${spec.item.rank}" else null,
+                        inProgressBadge = spec.inProgressBadge,
+                        duration = spec.duration,
+                        progressFraction = spec.progressFraction,
+                    )
+                }
+            } else {
+                null
+            },
     )
 }
 

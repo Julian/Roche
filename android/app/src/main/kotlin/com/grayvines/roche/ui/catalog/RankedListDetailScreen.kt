@@ -50,6 +50,7 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
+import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
@@ -79,7 +80,7 @@ internal fun RankedListDetailPane(
     state: ListsUiState,
     activeList: CatalogListSummary,
     collectionState: CatalogCollectionUiState,
-    presentation: CatalogListViewPresentation,
+    presentation: CoverViewPresentation,
     listState: LazyListState,
     gridState: LazyGridState = rememberLazyGridState(),
     onAction: (MainAction) -> Unit,
@@ -128,7 +129,7 @@ private fun RankedListFilterStrips(
     activeList: CatalogListSummary,
     collectionState: CatalogCollectionUiState,
     tierCounts: List<Pair<Char, Int>>,
-    presentation: CatalogListViewPresentation,
+    presentation: CoverViewPresentation,
     onAction: (MainAction) -> Unit,
 ) {
     val showStatusStrip = !activeList.isPriorityScoped && collectionState.isLoaded
@@ -179,7 +180,7 @@ private fun RankedListFilterStrips(
 
 @Composable
 private fun ListViewModeButton(
-    presentation: CatalogListViewPresentation,
+    presentation: CoverViewPresentation,
     onAction: (MainAction) -> Unit,
 ) {
     ViewModeMenuButton(
@@ -445,7 +446,7 @@ private fun RankedDetailBody(
     canEditManualList: Boolean,
     canRankInList: Boolean,
     collectionState: CatalogCollectionUiState,
-    presentation: CatalogListViewPresentation,
+    presentation: CoverViewPresentation,
     readableIds: Set<String>,
     subscribedFeedIds: Set<String>,
     listState: LazyListState,

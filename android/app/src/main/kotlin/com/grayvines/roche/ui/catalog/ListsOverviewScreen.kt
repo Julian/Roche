@@ -58,6 +58,7 @@ import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
+import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheIconActionButton
@@ -208,7 +209,7 @@ private fun MediaCompanionBody(
     lists: List<CatalogListSummary>,
     activeList: CatalogListSummary?,
     activeCollection: CatalogCollectionUiState,
-    activePresentation: CatalogListViewPresentation?,
+    activePresentation: CoverViewPresentation?,
     listState: LazyListState,
     gridState: LazyGridState,
     overviewScrollState: ScrollState,

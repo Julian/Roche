@@ -50,6 +50,7 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ViewModeChange
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
+import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheAlertDialog
@@ -148,7 +149,7 @@ fun DiaryScreen(
 private fun DiaryScreenBody(
     state: DiaryScreenUiState,
     diary: DiaryUiState,
-    viewPresentation: DiaryViewPresentation,
+    viewPresentation: CoverViewPresentation,
     isDiaryLoading: Boolean,
     listState: LazyListState,
     gridState: LazyGridState,
@@ -234,7 +235,7 @@ internal fun DiaryEditLogDialogHost(
 @Composable
 private fun DiaryHeaderSection(
     diary: DiaryUiState,
-    viewPresentation: DiaryViewPresentation,
+    viewPresentation: CoverViewPresentation,
     hideEmptyBadge: Boolean,
     showBackToHome: Boolean,
     onAction: (MainAction) -> Unit,
@@ -337,7 +338,7 @@ private fun DiaryStatusFilterStrip(
     nonSongKindCounts: List<Pair<EntryKind, Int>>,
     hasSongLogs: Boolean,
     onSelectKindFilter: (DiaryKindFilter) -> Unit,
-    viewPresentation: DiaryViewPresentation,
+    viewPresentation: CoverViewPresentation,
     onSelectViewMode: (ViewModeChange) -> Unit,
 ) {
     RocheFilterStripRow(

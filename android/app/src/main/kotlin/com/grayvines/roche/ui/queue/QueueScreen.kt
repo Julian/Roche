@@ -63,6 +63,7 @@ import com.grayvines.roche.model.computeArtworkCoverage
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
+import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
@@ -101,7 +102,7 @@ private data class QueuePaneModel(
     val totalLoadedCount: Int,
     val visibleEntries: List<RankedCatalogEntry>,
     val kindCounts: List<Pair<EntryKind, Int>>,
-    val viewPresentation: WantQueueViewPresentation?,
+    val viewPresentation: CoverViewPresentation?,
     val viewModeMenuExpanded: Boolean,
     val selectedKind: EntryKind?,
     val selectedSort: WantQueueSort,
@@ -546,7 +547,7 @@ private fun KeepWantQueueMenuInViewEffect(
 
 private fun QueuePaneModel.toGridParams(
     activeQueue: CatalogListSummary,
-    presentation: WantQueueViewPresentation,
+    presentation: CoverViewPresentation,
     isLoadingQueue: Boolean,
     inProgressBadges: Map<String, String>,
 ): WantQueueGridParams =
@@ -938,7 +939,7 @@ internal fun resolveActiveWantQueue(
 internal fun WantQueuePickerRow(
     queues: List<CatalogListSummary>,
     activeCollectionId: String?,
-    viewPresentation: WantQueueViewPresentation?,
+    viewPresentation: CoverViewPresentation?,
     viewModeMenuExpanded: Boolean,
     scrollState: ScrollState,
     onSelect: (String) -> Unit,
@@ -1178,7 +1179,7 @@ internal fun WantQueueSectionHeader(
     queue: CatalogListSummary,
     hasEntries: Boolean,
     prioritizeCollectionId: String?,
-    viewPresentation: WantQueueViewPresentation?,
+    viewPresentation: CoverViewPresentation?,
     viewModeMenuExpanded: Boolean,
     showViewModeButton: Boolean,
     onAction: (MainAction) -> Unit,
