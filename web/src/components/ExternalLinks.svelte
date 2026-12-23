@@ -4,14 +4,13 @@
 
   interface Props {
     links: WebExternalLink[];
-    compact?: boolean;
   }
 
-  let { links, compact = false }: Props = $props();
+  let { links }: Props = $props();
 </script>
 
 {#if links.length > 0}
-  <ul class="external-links" class:is-compact={compact}>
+  <ul class="external-links">
     {#each links as link (link.href)}
       <li>
         <a
@@ -36,10 +35,6 @@
     margin: 0;
     display: flex;
     flex-wrap: wrap;
-    gap: 0.4rem;
-  }
-
-  ul.external-links.is-compact {
     gap: 0.3rem;
   }
 </style>

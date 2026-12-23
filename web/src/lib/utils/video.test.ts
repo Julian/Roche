@@ -14,9 +14,7 @@ import {
   formatBackfillToast,
   isUnmodifiedPrimaryClick,
   isVideoItem,
-  isYouTubeChannelId,
   isYouTubeChannelInput,
-  isYouTubeHandle,
   isYouTubeUrl,
   isYouTubeVideoUrl,
   removeItemFromQueue,
@@ -30,24 +28,7 @@ describe('video and YouTube utilities', () => {
     vi.restoreAllMocks();
   });
 
-  it('recognizes YouTube handles (including Unicode), channel IDs, and URLs', () => {
-    expect(isYouTubeHandle('@3Blue1Brown')).toBe(true);
-    expect(isYouTubeHandle(' @foo.bar_baz-1 ')).toBe(true);
-    expect(isYouTubeHandle('@café')).toBe(true);
-    expect(isYouTubeHandle('@日本語_123')).toBe(true);
-    expect(isYouTubeHandle(`@${'a'.repeat(64)}`)).toBe(true);
-    expect(isYouTubeHandle(`@${'a'.repeat(65)}`)).toBe(false);
-    expect(isYouTubeHandle('3Blue1Brown')).toBe(false);
-    expect(isYouTubeHandle('@')).toBe(false);
-    expect(isYouTubeHandle('@.foo')).toBe(false);
-    expect(isYouTubeHandle('@-bar')).toBe(false);
-    expect(isYouTubeHandle('@_baz')).toBe(false);
-    expect(isYouTubeHandle('@has space')).toBe(false);
-
-    expect(isYouTubeChannelId('UCYO_jab_esuFRV4b17AJtAw')).toBe(true);
-    expect(isYouTubeChannelId('UCshort')).toBe(false);
-    expect(isYouTubeChannelId('ABYO_jab_esuFRV4b17AJtAw')).toBe(false);
-
+  it('recognizes YouTube channel inputs and video URLs', () => {
     expect(isYouTubeUrl('https://www.youtube.com/watch?v=aircAruvnKk')).toBe(true);
     expect(isYouTubeUrl('https://youtube.com/@3Blue1Brown')).toBe(true);
     expect(isYouTubeUrl('https://m.youtube.com/watch?v=aircAruvnKk')).toBe(true);

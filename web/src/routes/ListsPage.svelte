@@ -218,10 +218,10 @@
   <section class="lists-main" id="roche-lists-main" data-lists-view={viewMode} aria-label="Lists">
     <div class="lists-top-bar">
       <h2>Lists</h2>
-      <div class="view-mode-switch" role="group" aria-label="Display density">
+      <div class="segmented-switch view-mode-switch" role="group" aria-label="Display density">
         <button
           type="button"
-          class="view-mode-btn"
+          class="segmented-btn view-mode-btn"
           class:is-active={viewMode === 'previews'}
           aria-pressed={viewMode === 'previews'}
           onclick={() => setDensity('previews')}
@@ -231,7 +231,7 @@
         </button>
         <button
           type="button"
-          class="view-mode-btn"
+          class="segmented-btn view-mode-btn"
           class:is-active={viewMode === 'compact'}
           aria-pressed={viewMode === 'compact'}
           onclick={() => setDensity('compact')}
@@ -445,31 +445,6 @@
 
   .lists-top-bar h2 {
     margin: 0;
-  }
-
-  .view-mode-switch {
-    display: inline-flex;
-    border: 1px solid var(--control-border);
-    border-radius: 2px;
-    overflow: hidden;
-  }
-
-  .view-mode-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    padding: 0.25rem 0.6rem;
-    border: none;
-    background: transparent;
-    color: var(--ink-soft);
-    font-family: var(--serif);
-    font-size: 0.76rem;
-    cursor: pointer;
-  }
-
-  .view-mode-btn.is-active {
-    background: var(--ink);
-    color: var(--paper);
   }
 
   .new-list-form {

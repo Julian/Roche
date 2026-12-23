@@ -21,18 +21,14 @@
 
   interface Props {
     compact?: boolean;
-    showHeader?: boolean;
     heading?: string;
-    titleHtml?: Record<string, string>;
     fallbackFocusEl?: HTMLElement | null;
     onClose?: () => void;
   }
 
   let {
     compact = false,
-    showHeader = true,
     heading = 'Audio Up Next',
-    titleHtml,
     fallbackFocusEl = null,
     onClose,
   }: Props = $props();
@@ -73,12 +69,8 @@
     return formatDuration(item.duration);
   }
 
-  function resolveTitleHtml(itemId: string): string | null {
-    return titleHtml?.[itemId] ?? audioQueue.titleHtml[itemId] ?? null;
-  }
-
   function handlePlayEpisode(item: Item, triggerEl: HTMLElement): void {
-    player.playItem(item, { triggerEl, titleHtml: resolveTitleHtml(item.id) });
+    player.playItem(item, { triggerEl, titleHtml: audioQueue.titleHtml[item.id] ?? null });
   }
 
   function handlePlayQueue(triggerEl: HTMLElement): void {
@@ -89,7 +81,7 @@
       : undefined;
     const target = activeInQueue ?? audioQueue.items[0];
     if (!target) return;
-    player.playItem(target, { triggerEl, titleHtml: resolveTitleHtml(target.id) });
+    player.playItem(target, { triggerEl, titleHtml: audioQueue.titleHtml[target.id] ?? null });
   }
 
   async function handleMove(fromIdx: number, toIdx: number): Promise<void> {
@@ -217,50 +209,48 @@
 </script>
 
 <div class="audio-queue-shell" class:is-compact={compact}>
-  {#if showHeader}
-    <div class="aq-header">
-      <div class="aq-header-left">
-        <h3 class="aq-heading">{heading}</h3>
-        <span class="list-count-badge">{audioQueue.count}</span>
-        {#if remainingSummary}
-          <span class="aq-remaining">{remainingSummary}</span>
-        {/if}
-      </div>
-
-      <div class="aq-header-actions">
-        {#if audioQueue.count > 0}
-          <button
-            type="button"
-            class="btn btn-small btn-primary"
-            onclick={(e) => handlePlayQueue(e.currentTarget as HTMLElement)}
-          >
-            <span aria-hidden="true">{isQueuePlaying ? '❚❚' : '▶'}</span>
-            {isQueuePlaying ? 'Pause' : 'Play'}
-          </button>
-          <button
-            type="button"
-            class="btn btn-small btn-ghost btn-danger-quiet"
-            disabled={busy}
-            onclick={() => void handleClearQueue()}
-          >
-            Clear
-          </button>
-        {/if}
-
-        {#if onClose}
-          <button
-            type="button"
-            class="btn btn-small btn-ghost aq-close-btn"
-            aria-label="Close Up Next"
-            title="Close Up Next"
-            onclick={onClose}
-          >
-            ×
-          </button>
-        {/if}
-      </div>
+  <div class="aq-header">
+    <div class="aq-header-left">
+      <h3 class="aq-heading">{heading}</h3>
+      <span class="list-count-badge">{audioQueue.count}</span>
+      {#if remainingSummary}
+        <span class="aq-remaining">{remainingSummary}</span>
+      {/if}
     </div>
-  {/if}
+
+    <div class="aq-header-actions">
+      {#if audioQueue.count > 0}
+        <button
+          type="button"
+          class="btn btn-small btn-primary"
+          onclick={(e) => handlePlayQueue(e.currentTarget as HTMLElement)}
+        >
+          <span aria-hidden="true">{isQueuePlaying ? '❚❚' : '▶'}</span>
+          {isQueuePlaying ? 'Pause' : 'Play'}
+        </button>
+        <button
+          type="button"
+          class="btn btn-small btn-ghost btn-danger-quiet"
+          disabled={busy}
+          onclick={() => void handleClearQueue()}
+        >
+          Clear
+        </button>
+      {/if}
+
+      {#if onClose}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost aq-close-btn"
+          aria-label="Close Up Next"
+          title="Close Up Next"
+          onclick={onClose}
+        >
+          ×
+        </button>
+      {/if}
+    </div>
+  </div>
 
   {#if audioQueue.error}
     <div class="notice notice-error aq-notice" role="alert">
@@ -287,7 +277,7 @@
         {@const isPlaying = player.isItemPlaying(item.id)}
         {@const plainTitle = audioQueue.titlePlain[item.id] ?? item.title}
         {@const plainFeed = item.feed_title?.trim() ?? ''}
-        {@const itemTitleHtml = resolveTitleHtml(item.id)}
+        {@const itemTitleHtml = audioQueue.titleHtml[item.id] ?? null}
         {@const durLabel = itemDurationLabel(item)}
         {@const isDragging = draggedItemId === item.id}
         {@const isDropBefore =

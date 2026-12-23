@@ -32,8 +32,6 @@
     refreshing: boolean;
     editOpen: boolean;
     busy: boolean;
-    failedImages: Record<string, boolean>;
-    onImageFailed: (url: string | null | undefined) => void;
     onRefreshMetadata: () => void;
     onToggleEdit: () => void;
     onStarToggle: () => void;
@@ -57,8 +55,6 @@
     refreshing,
     editOpen,
     busy,
-    failedImages,
-    onImageFailed,
     onRefreshMetadata,
     onToggleEdit,
     onStarToggle,
@@ -69,9 +65,14 @@
   let bioEl = $state<HTMLDivElement | null>(null);
   let bioExpanded = $state(false);
   let bioOverflows = $state(false);
+  let failedHeroSrc = $state<string | null>(null);
 
   export function focusEditButton(): void {
     editTriggerBtn?.focus();
+  }
+
+  export function resetFailedImage(): void {
+    failedHeroSrc = null;
   }
 
   let entry = $derived(data.detail.entry);
@@ -80,16 +81,16 @@
   let arxivVal = $derived(entry.identifiers.find((i) => i.scheme === 'arxiv')?.value);
   let isbnVal = $derived(entry.identifiers.find((i) => i.scheme === 'isbn')?.value);
 
-  function hasValidImage(url: string | null | undefined): url is string {
-    return Boolean(url && !failedImages[url]);
-  }
+  let hasHeroImage = $derived(
+    Boolean(entry.thumbnail_url && failedHeroSrc !== entry.thumbnail_url),
+  );
 
   let isPublicationIconArt = $derived(
     entry.kind === 'publication' && isIconAssetUrl(entry.thumbnail_url),
   );
   let isPosterHero = $derived(aspectForEntryKind(entry.kind) === 'portrait');
   let showHeroArt = $derived(
-    isArtist || (hasValidImage(entry.thumbnail_url) && !isPublicationIconArt),
+    isArtist || (hasHeroImage && !isPublicationIconArt),
   );
   let hasByline = $derived(
     isArtist
@@ -104,6 +105,7 @@
       lastEntryId = entryId;
       bioExpanded = false;
       bioOverflows = false;
+      failedHeroSrc = null;
     }
   });
 
@@ -188,28 +190,38 @@
   class:is-artist-hero={isArtist}
 >
   {#if isArtist}
-    {#if hasValidImage(entry.thumbnail_url)}
-      <img
-        class="entry-art is-portrait"
-        src={entry.thumbnail_url}
-        alt=""
-        referrerpolicy="no-referrer"
-        onerror={() => onImageFailed(entry.thumbnail_url)}
-      />
+    {#if hasHeroImage && entry.thumbnail_url}
+      {#key entry.thumbnail_url}
+        {@const expectedSrc = entry.thumbnail_url}
+        <img
+          class="entry-art is-portrait"
+          src={expectedSrc}
+          alt=""
+          referrerpolicy="no-referrer"
+          onerror={() => {
+            if (entry.thumbnail_url === expectedSrc) failedHeroSrc = expectedSrc;
+          }}
+        />
+      {/key}
     {:else}
       <div class="entry-art is-portrait entry-art-monogram" aria-hidden="true">
         {faviconInitial(data.title_plain)}
       </div>
     {/if}
-  {:else if hasValidImage(entry.thumbnail_url) && !isPublicationIconArt}
-    <img
-      class="entry-art"
-      class:is-poster={isPosterHero}
-      src={entry.thumbnail_url}
-      alt=""
-      referrerpolicy="no-referrer"
-      onerror={() => onImageFailed(entry.thumbnail_url)}
-    />
+  {:else if hasHeroImage && entry.thumbnail_url && !isPublicationIconArt}
+    {#key entry.thumbnail_url}
+      {@const expectedSrc = entry.thumbnail_url}
+      <img
+        class="entry-art"
+        class:is-poster={isPosterHero}
+        src={expectedSrc}
+        alt=""
+        referrerpolicy="no-referrer"
+        onerror={() => {
+          if (entry.thumbnail_url === expectedSrc) failedHeroSrc = expectedSrc;
+        }}
+      />
+    {/key}
   {/if}
 
   <div class="entry-hero-main">
@@ -345,7 +357,7 @@
         {/if}
         {#if actionExternalLinks.length > 0}
           <span class="controls-sep" aria-hidden="true"></span>
-          <ExternalLinks links={actionExternalLinks} compact />
+          <ExternalLinks links={actionExternalLinks} />
         {/if}
       </div>
     </div>

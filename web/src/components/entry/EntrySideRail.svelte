@@ -191,7 +191,7 @@
                   <span class="inline-confirm ml-auto">
                     <button
                       type="button"
-                      class="btn btn-small btn-danger"
+                      class="btn btn-small btn-primary"
                       disabled={busy}
                       onclick={() => void handleDeleteConfirm(log.id)}
                     >
@@ -348,7 +348,7 @@
             <div class="flex-row">
               <button
                 type="button"
-                class="btn btn-danger btn-small"
+                class="btn btn-primary btn-small"
                 disabled={busy}
                 onclick={() => void handleMergeConfirmClick(target.entry.id, targetPlainTitle)}
               >

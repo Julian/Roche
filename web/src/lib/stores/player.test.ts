@@ -793,7 +793,7 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     player.bindAudioElement(audio as unknown as HTMLAudioElement);
     player.restore();
 
-    // Wait for async hydrateRestoredOutroBypass -> feedPrefs.ensureLoaded()
+    // Wait for async hydrateRestoredOutroBypass -> feedPrefs.load()
     await Promise.resolve();
     await Promise.resolve();
 

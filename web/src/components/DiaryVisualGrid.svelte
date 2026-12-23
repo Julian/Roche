@@ -166,7 +166,7 @@
                 />
               </a>
 
-              <div class="diary-grid-caption">
+              <div class="visual-grid-caption diary-grid-caption">
                 <a class="visual-grid-title diary-grid-title" href={entryHref}>
                   <MathTitle html={titleHtml[log.entry.id]} text={plainTitle} />
                 </a>
@@ -235,7 +235,7 @@
                         {tier}
                       </span>
                     {/if}
-                    <span class="diary-scrim-sub">
+                    <span class="visual-scrim-sub">
                       {creatorText || entryKindLabel(log.entry.kind)}
                     </span>
                   </span>
@@ -258,22 +258,6 @@
     min-width: 0;
   }
 
-  .diary-grid-caption {
-    display: flex;
-    flex-direction: column;
-    gap: 0.14rem;
-    min-width: 0;
-  }
-
-  .diary-tile.is-circular-artist .diary-grid-caption {
-    text-align: center;
-    align-items: center;
-  }
-
-  .diary-tile.is-circular-artist .diary-grid-meta {
-    justify-content: center;
-  }
-
   .diary-grid-date {
     font-family: var(--mono);
     font-size: 0.72rem;
@@ -290,12 +274,5 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     flex-shrink: 0;
-  }
-
-  .diary-scrim-sub {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 </style>

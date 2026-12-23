@@ -22,26 +22,19 @@
   } from '../lib/utils/format';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import {
-    clearSavedViewMode,
     countRowKinds,
     diaryViewScopeKey,
-    parseViewMode,
-    readSavedViewMode,
-    registerViewModeShortcut,
-    resolveEmittedViewParam,
-    resolveViewMode,
-    writeSavedViewMode,
     type ViewMode,
   } from '../lib/utils/viewMode';
+  import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import DiaryLogEditForm from '../components/DiaryLogEditForm.svelte';
   import DiaryVisualGrid from '../components/DiaryVisualGrid.svelte';
-  import GalleryDensitySwitch from '../components/GalleryDensitySwitch.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import Pagination from '../components/Pagination.svelte';
   import QuickLogForm from '../components/QuickLogForm.svelte';
   import RowThumbnail from '../components/RowThumbnail.svelte';
-  import ViewModeSwitch from '../components/ViewModeSwitch.svelte';
+  import ViewModeControls from '../components/ViewModeControls.svelte';
 
   const diaryFetch = createRouteFetch({
     initialLoading: true,
@@ -53,7 +46,6 @@
   let errorMsg = $derived(diaryFetch.error);
   let localFilter = $state('');
   let busy = $state(false);
-  let savedViewOverrides = $state<Record<string, ViewMode | null>>({});
 
   let yearParam = $derived(router.route.query.get('year') ?? '');
   let statusParam = $derived.by(() => {
@@ -65,23 +57,11 @@
   let kindParam = $derived(router.route.query.get('kind') ?? '');
   let normalizedKindParam = $derived(kindParam.trim().toLowerCase());
   let pageParam = $derived(Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1));
-  let viewParam = $derived(parseViewMode(router.route.query.get('view')));
 
-  const defaultViewMode: ViewMode = 'list';
-  let viewScopeKey = $derived(diaryViewScopeKey(normalizedKindParam));
-  let savedViewMode = $derived.by(() => {
-    if (viewScopeKey in savedViewOverrides) {
-      return savedViewOverrides[viewScopeKey] ?? null;
-    }
-    return readSavedViewMode(viewScopeKey);
+  const viewMode = createScopedViewMode({
+    getScopeKey: () => diaryViewScopeKey(normalizedKindParam),
+    getDefaultMode: () => 'list',
   });
-  let activeViewMode = $derived(
-    resolveViewMode({
-      urlParam: viewParam,
-      savedMode: savedViewMode,
-      defaultMode: defaultViewMode,
-    }),
-  );
 
   let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
   let hasActiveFilters = $derived(
@@ -142,11 +122,7 @@
         ? overrides.view || undefined
         : kindChanged
           ? undefined
-          : resolveEmittedViewParam({
-              mode: activeViewMode,
-              defaultMode: defaultViewMode,
-              savedMode: savedViewMode,
-            });
+          : viewMode.emittedViewParam;
     const qs = buildQuery({
       year: nextYear || undefined,
       status: nextStatus && nextStatus !== 'consumed' ? nextStatus : undefined,
@@ -155,28 +131,6 @@
       view: emittedView,
     });
     return `/diary${qs}`;
-  }
-
-  function handleViewModeChange(nextMode: ViewMode): void {
-    if (nextMode === defaultViewMode) {
-      clearSavedViewMode(viewScopeKey);
-      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: null };
-    } else {
-      writeSavedViewMode(viewScopeKey, nextMode);
-      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: nextMode };
-    }
-    const sp = new URLSearchParams(router.route.query);
-    const emitted = resolveEmittedViewParam({
-      mode: nextMode,
-      defaultMode: defaultViewMode,
-      savedMode: nextMode === defaultViewMode ? null : nextMode,
-    });
-    if (emitted) {
-      sp.set('view', emitted);
-    } else {
-      sp.delete('view');
-    }
-    router.replaceSearch(sp);
   }
 
   async function loadDiary(): Promise<void> {
@@ -214,9 +168,7 @@
   });
 
   onMount(() =>
-    registerViewModeShortcut({
-      getCurrentMode: () => activeViewMode,
-      onCycle: handleViewModeChange,
+    viewMode.registerShortcut({
       isEnabled: () => Boolean(data),
       isModalOpen: () => modals.anyOpen,
     }),
@@ -254,16 +206,11 @@
         {/if}
       </div>
 
-      <div class="view-mode-controls">
-        {#if activeViewMode === 'gallery'}
-          <GalleryDensitySwitch />
-        {/if}
-        <ViewModeSwitch
-          mode={activeViewMode}
-          onChange={handleViewModeChange}
-          ariaLabel="Diary view mode"
-        />
-      </div>
+      <ViewModeControls
+        mode={viewMode.mode}
+        onChange={viewMode.setMode}
+        ariaLabel="Diary view mode"
+      />
     </div>
 
     <div class="diary-toolbar">
@@ -362,7 +309,7 @@
             </button>
           {/if}
         </div>
-      {:else if activeViewMode === 'list'}
+      {:else if viewMode.mode === 'list'}
         {#each monthGroups as group, idx (`${idx}-${group.label}`)}
           <h3>{group.label}</h3>
           <ul class="diary-list">
@@ -434,9 +381,9 @@
       {:else}
         <DiaryVisualGrid
           {monthGroups}
-          mode={activeViewMode}
+          mode={viewMode.mode}
           kindParam={normalizedKindParam}
-          circularArtist={normalizedKindParam === 'artist' && activeViewMode === 'grid'}
+          circularArtist={normalizedKindParam === 'artist' && viewMode.mode === 'grid'}
           pageKindCounts={countRowKinds(data.entries)}
           diaryTiers={data.diary_tiers}
           artistLinks={data.artist_links}

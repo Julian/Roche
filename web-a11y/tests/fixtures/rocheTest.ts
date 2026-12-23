@@ -6,7 +6,7 @@ import {
   type RunningRocheServer,
 } from './serverHarness';
 
-export interface RocheSuiteHandle {
+interface RocheSuiteHandle {
   readonly server: RunningRocheServer;
   authenticatePage: (page: Page) => Promise<void>;
 }

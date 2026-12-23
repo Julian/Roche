@@ -18,13 +18,11 @@
   } from '../lib/utils/format';
   import { compareTitlesIgnoringArticles } from '../lib/utils/sort';
   import {
-    advancePaginationState,
-    computeNextInboxPage,
     computeReloadWindowPerPage,
     mergeAppendItems,
     observeIntersection,
-    shouldAutoLoadMore,
   } from '../lib/utils/infiniteScroll';
+  import { createInfinitePager } from '../lib/utils/infinitePager.svelte';
   import {
     computeBackfillUnreadDelta,
     computeUnreadRemovalEffect,
@@ -47,19 +45,11 @@
   import {
     aspectForInboxStream,
     canSwitchInboxView,
-    clearSavedViewMode,
     defaultInboxViewMode,
     inboxViewScopeKey,
-    parseViewMode,
-    readSavedViewMode,
-    registerViewModeShortcut,
-    resolveEmittedViewParam,
-    resolveViewMode,
-    writeSavedViewMode,
-    type ViewMode,
   } from '../lib/utils/viewMode';
+  import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
-  import GalleryDensitySwitch from '../components/GalleryDensitySwitch.svelte';
   import HomeRail from '../components/HomeRail.svelte';
   import HomeSidebar, {
     FORMAT_OPTIONS,
@@ -69,8 +59,9 @@
   } from '../components/HomeSidebar.svelte';
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
   import ItemRow from '../components/ItemRow.svelte';
+  import LoadMoreFooter from '../components/LoadMoreFooter.svelte';
   import StreamVisualGrid from '../components/StreamVisualGrid.svelte';
-  import ViewModeSwitch from '../components/ViewModeSwitch.svelte';
+  import ViewModeControls from '../components/ViewModeControls.svelte';
 
   const PER_PAGE = 40;
 
@@ -80,7 +71,13 @@
     initialLoading: true,
     fallbackError: 'Unable to load stream.',
   });
-  const loadMoreFetch = createRouteFetch({ fallbackError: 'Unable to load more items.' });
+  const pager = createInfinitePager({
+    perPage: PER_PAGE,
+    fallbackError: 'Unable to load more items.',
+    itemLabelSingular: 'item',
+    itemLabelPlural: 'items',
+    endLabel: 'End of stream.',
+  });
 
   let homeData = $state<HomePayload | null>(null);
   let metaLoaded = $state(false);
@@ -97,11 +94,6 @@
   let tags = $state<Tag[]>([]);
   let totalUnread = $state(refresh.unreadCount);
   let streamLoading = $derived(streamFetch.loading);
-  let loadingMore = $derived(loadMoreFetch.loading);
-  let loadMoreFailed = $state(false);
-  let minNextPage = $state(1);
-  let consecutiveZeroFresh = $state(0);
-  let streamStatusAnnouncement = $state('');
   let streamError = $derived(streamFetch.error);
   let hasLoadedStreamOnce = $state(false);
 
@@ -109,13 +101,8 @@
   let selectedIdx = $state(-1);
   let batchBusy = $state(false);
   let feedInboxBusy = $state(false);
-  let savedViewOverrides = $state<Record<string, ViewMode | null>>({});
   const ytBackfill = new YouTubeBackfillController();
   const kbdActionBusy = new Set<string>();
-
-  let streamEpoch = 0;
-  let removalVersion = 0;
-  let locallyRemovedIds = new Set<string>();
 
   let statusParam = $derived.by(() => {
     const raw = (router.route.query.get('status') ?? 'new').toLowerCase();
@@ -127,7 +114,6 @@
   let feedParam = $derived(router.route.query.get('feed') ?? '');
   let tagParam = $derived(router.route.query.get('tag') ?? '');
   let qParam = $derived(router.route.query.get('q') ?? '');
-  let viewParam = $derived(parseViewMode(router.route.query.get('view')));
 
   let activeFeed = $derived(feeds.find((f) => f.id === feedParam) ?? null);
   let activeBackfillCursor = $derived(activeFeed ? ytBackfill.cursorFor(activeFeed.id) : null);
@@ -135,26 +121,11 @@
   let activeTag = $derived(tags.find((t) => t.id === tagParam) ?? null);
 
   let canSwitchView = $derived(canSwitchInboxView({ activeFeed, kindParam }));
-  let viewScopeKey = $derived(
-    inboxViewScopeKey({ feedId: activeFeed?.id ?? null, kindParam }),
-  );
-  let defaultViewMode = $derived(defaultInboxViewMode({ activeFeed, kindParam }));
-  let savedViewMode = $derived.by(() => {
-    if (!viewScopeKey) return null;
-    if (viewScopeKey in savedViewOverrides) {
-      return savedViewOverrides[viewScopeKey] ?? null;
-    }
-    return readSavedViewMode(viewScopeKey);
+  const viewMode = createScopedViewMode({
+    getScopeKey: () => inboxViewScopeKey({ feedId: activeFeed?.id ?? null, kindParam }),
+    getDefaultMode: () => defaultInboxViewMode({ activeFeed, kindParam }),
+    isEnabled: () => canSwitchView,
   });
-  let activeViewMode = $derived<ViewMode>(
-    canSwitchView
-      ? resolveViewMode({
-          urlParam: viewParam,
-          savedMode: savedViewMode,
-          defaultMode: defaultViewMode,
-        })
-      : 'list',
-  );
   let streamAspect = $derived(aspectForInboxStream({ activeFeed, kindParam }));
 
   let feedThumbnailById = $derived.by(() => {
@@ -275,20 +246,14 @@
   );
 
   let canAutoLoadMore = $derived(
-    shouldAutoLoadMore({
-      hasMore,
-      loading: streamLoading,
-      loadingMore,
-      failed: loadMoreFailed,
-      consecutiveZeroFresh,
-    }),
+    pager.canAutoLoad({ hasMore, loading: streamLoading }),
   );
 
   let canAutoBackfill = $derived(
     shouldAutoBackfillYouTube({
       isYouTubeFeed: activeFeed?.feed_type === 'youtube',
       hasMoreDbPages: hasMore,
-      loading: streamLoading || loadingMore,
+      loading: streamLoading || pager.loadingMore,
       isBackfilling: activeBackfillBusy,
       itemCount: items.length,
       hasNarrowingFilters,
@@ -311,16 +276,12 @@
       feedId: nextFeed || null,
       kindParam: nextKind || null,
     });
-    const scopeChanged = nextScopeKey !== viewScopeKey;
+    const scopeChanged = nextScopeKey !== viewMode.scopeKey;
     const nextView =
       overrides.view !== undefined
         ? overrides.view
         : !scopeChanged && canSwitchView
-          ? resolveEmittedViewParam({
-              mode: activeViewMode,
-              defaultMode: defaultViewMode,
-              savedMode: savedViewMode,
-            })
+          ? viewMode.emittedViewParam
           : undefined;
     const qs = buildQuery({
       status: nextStatus && nextStatus !== 'new' ? nextStatus : undefined,
@@ -331,29 +292,6 @@
       view: nextView || undefined,
     });
     return `/${qs}`;
-  }
-
-  function handleViewModeChange(nextMode: ViewMode): void {
-    if (!viewScopeKey) return;
-    if (nextMode === defaultViewMode) {
-      clearSavedViewMode(viewScopeKey);
-      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: null };
-    } else {
-      writeSavedViewMode(viewScopeKey, nextMode);
-      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: nextMode };
-    }
-    const sp = new URLSearchParams(router.route.query);
-    const emitted = resolveEmittedViewParam({
-      mode: nextMode,
-      defaultMode: defaultViewMode,
-      savedMode: nextMode === defaultViewMode ? null : nextMode,
-    });
-    if (emitted) {
-      sp.set('view', emitted);
-    } else {
-      sp.delete('view');
-    }
-    router.replaceSearch(sp);
   }
 
   async function loadHomeWidgets(): Promise<void> {
@@ -436,14 +374,7 @@
       clearOnError = false,
     } = options;
 
-    loadMoreFetch.reset();
-    loadMoreFailed = false;
-    minNextPage = 1;
-    consecutiveZeroFresh = 0;
-    streamStatusAnnouncement = '';
-    locallyRemovedIds.clear();
-    streamEpoch += 1;
-    const expectedEpoch = streamEpoch;
+    const expectedEpoch = pager.reset();
 
     const perPage = preserveLoadedWindow
       ? computeReloadWindowPerPage(items.length, PER_PAGE)
@@ -453,10 +384,10 @@
       (signal) => endpoints.items.inbox(buildStreamParams(1, perPage), signal),
       {
         onSuccess: (pageData) => {
-          if (streamEpoch !== expectedEpoch) return;
+          if (pager.isStale(expectedEpoch)) return;
           items =
-            locallyRemovedIds.size > 0
-              ? pageData.items.filter((item) => !locallyRemovedIds.has(item.id))
+            pager.excludedIds.size > 0
+              ? pageData.items.filter((item) => !pager.excludedIds.has(item.id))
               : pageData.items;
           streamTitleHtml = pageData.title_html ?? {};
           streamTitlePlain = pageData.title_plain ?? {};
@@ -468,7 +399,7 @@
           }
         },
         onError: () => {
-          if (streamEpoch !== expectedEpoch) return false;
+          if (pager.isStale(expectedEpoch)) return false;
           if (clearOnError) {
             items = [];
             hasMore = false;
@@ -482,74 +413,45 @@
   async function loadMoreStream(
     options: { manual?: boolean } = {},
   ): Promise<{ freshCount: number; completed: boolean }> {
-    const manual = Boolean(options.manual);
-    if (streamLoading || loadingMore) return { freshCount: 0, completed: false };
-    if (!hasMore && !manual) return { freshCount: 0, completed: false };
-    if (manual) {
-      loadMoreFailed = false;
-      consecutiveZeroFresh = 0;
-    }
-    const expectedEpoch = streamEpoch;
-    const removalsAtStart = removalVersion;
-    const requestedPage = computeNextInboxPage({
+    return pager.loadMore({
+      manual: options.manual,
+      allowWhenNoMore: true,
+      hasMore,
+      loading: streamLoading,
       loadedCount: items.length,
-      perPage: PER_PAGE,
-      minNextPage,
-    });
-
-    let result = { freshCount: 0, completed: false };
-    await loadMoreFetch.run(
-      (signal) => endpoints.items.inbox(buildStreamParams(requestedPage, PER_PAGE), signal),
-      {
-        onSuccess: (pageData) => {
-          if (streamEpoch !== expectedEpoch) return;
-          const merged = mergeAppendItems(
-            items,
-            pageData.items,
-            (item) => item.id,
-            locallyRemovedIds,
-          );
-          items = merged.items;
-          if (pageData.title_html) {
-            streamTitleHtml = { ...streamTitleHtml, ...pageData.title_html };
-          }
-          if (pageData.title_plain) {
-            streamTitlePlain = { ...streamTitlePlain, ...pageData.title_plain };
-          }
-          if (pageData.favicon_candidates) {
-            streamFaviconCandidates = { ...streamFaviconCandidates, ...pageData.favicon_candidates };
-          }
-          hasMore = pageData.has_more;
-          loadMoreFailed = false;
-          const hadConcurrentRemoval = removalVersion > removalsAtStart;
-          const nextPageState = advancePaginationState({
-            freshCount: merged.fresh.length,
-            hasMore: pageData.has_more,
-            requestedPage,
-            minNextPage,
-            consecutiveZeroFresh,
-            hadConcurrentRemoval,
-          });
-          minNextPage = nextPageState.minNextPage;
-          consecutiveZeroFresh = nextPageState.consecutiveZeroFresh;
-          if (merged.fresh.length > 0) {
-            streamStatusAnnouncement = pageData.has_more
-              ? `Loaded ${merged.fresh.length} more item${merged.fresh.length === 1 ? '' : 's'}.`
-              : `Loaded ${merged.fresh.length} more item${merged.fresh.length === 1 ? '' : 's'}. End of stream.`;
-          } else if (!pageData.has_more) {
-            streamStatusAnnouncement = 'End of stream.';
-          }
-          result = { freshCount: merged.fresh.length, completed: true };
-        },
-        onError: (_err, msg) => {
-          if (streamEpoch !== expectedEpoch) return false;
-          loadMoreFailed = true;
-          toast.show(msg, { isError: true });
-          return false;
-        },
+      run: async ({ requestedPage, signal, isStale }) => {
+        const pageData = await endpoints.items.inbox(
+          buildStreamParams(requestedPage, PER_PAGE),
+          signal,
+        );
+        if (signal.aborted || isStale()) return null;
+        const merged = mergeAppendItems(
+          items,
+          pageData.items,
+          (item) => item.id,
+          pager.excludedIds,
+        );
+        items = merged.items;
+        if (pageData.title_html) {
+          streamTitleHtml = { ...streamTitleHtml, ...pageData.title_html };
+        }
+        if (pageData.title_plain) {
+          streamTitlePlain = { ...streamTitlePlain, ...pageData.title_plain };
+        }
+        if (pageData.favicon_candidates) {
+          streamFaviconCandidates = {
+            ...streamFaviconCandidates,
+            ...pageData.favicon_candidates,
+          };
+        }
+        hasMore = pageData.has_more;
+        return {
+          freshCount: merged.fresh.length,
+          hasMore: pageData.has_more,
+          requestedPage,
+        };
       },
-    );
-    return result;
+    });
   }
 
   $effect(() => {
@@ -714,10 +616,7 @@
       });
     };
     window.addEventListener('keydown', onKeyDown);
-    const unsubViewShortcut = registerViewModeShortcut({
-      getCurrentMode: () => activeViewMode,
-      onCycle: handleViewModeChange,
-      isEnabled: () => canSwitchView,
+    const unsubViewShortcut = viewMode.registerShortcut({
       isModalOpen: () => modals.anyOpen,
     });
     return () => {
@@ -823,7 +722,7 @@
           (statusParam === 'new' || statusParam === 'all');
         if (viewingBackfilledStream) {
           const refreshStreamAfterBackfill = async (): Promise<void> => {
-            if (!streamLoading && !loadingMore && items.length >= PER_PAGE) {
+            if (!streamLoading && !pager.loadingMore && items.length >= PER_PAGE) {
               const appendResult = await loadMoreStream({ manual: true });
               if (appendResult.completed && appendResult.freshCount > 0) {
                 return;
@@ -921,9 +820,7 @@
       return;
     }
 
-    locallyRemovedIds.add(id);
-    removalVersion += 1;
-    minNextPage = 1;
+    pager.markExcluded(id);
     items = items.filter((i) => i.id !== id);
     if (statusParam === 'new') {
       const removalEffect = computeUnreadRemovalEffect(removed);
@@ -950,7 +847,7 @@
   }
 
   function handleStreamItemRestored(): void {
-    locallyRemovedIds.clear();
+    pager.clearExcluded();
     void Promise.all([
       loadStream({ preserveSelection: true, preserveLoadedWindow: true }),
       loadHomeWidgets(),
@@ -1105,6 +1002,7 @@
               titlePlain={homeData.title_plain[row.item.id]}
               faviconCandidates={homeData.favicon_candidates[row.item.id] ?? []}
               feedThumbnailUrl={row.item.feed_id ? (feedThumbnailById[row.item.feed_id] ?? null) : null}
+              feedType={row.item.feed_id ? (feedTypeById[row.item.feed_id] ?? null) : null}
               {tagIdByLowerName}
               returnTo={router.fullPath}
               onTriageRemoved={handleInProgressTriageRemoved}
@@ -1147,16 +1045,11 @@
 
       <div class="inbox-toolbar-actions">
         {#if canSwitchView}
-          <div class="view-mode-controls">
-            {#if activeViewMode === 'gallery'}
-              <GalleryDensitySwitch />
-            {/if}
-            <ViewModeSwitch
-              mode={activeViewMode}
-              onChange={handleViewModeChange}
-              ariaLabel="Stream view mode"
-            />
-          </div>
+          <ViewModeControls
+            mode={viewMode.mode}
+            onChange={viewMode.setMode}
+            ariaLabel="Stream view mode"
+          />
         {/if}
 
         <form class="inbox-search-form search-kbd-wrap" onsubmit={handleSearchSubmit}>
@@ -1259,41 +1152,23 @@
         {#if showInProgress && !hasMore && items.length > 0 && totalUnread > 0}
           <p class="empty">All unread items are currently in progress above.</p>
         {:else if hasMore}
-          <div
-            class="inbox-empty-load-more"
-            use:observeIntersection={{
-              enabled: canAutoLoadMore,
-              rootMargin: '360px 0px',
-              reobserveKey: consecutiveZeroFresh,
-              onIntersect: () => void loadMoreStream(),
-            }}
-          >
-            {#if loadingMore}
-              <p class="empty" role="status">Loading more…</p>
-            {:else if loadMoreFailed}
-              <p class="empty">
-                Unable to load more items.
-                <button
-                  type="button"
-                  class="btn btn-small btn-ghost ml-xs"
-                  onclick={() => void loadMoreStream({ manual: true })}
-                >
-                  Retry
-                </button>
-              </p>
-            {:else}
-              <p class="empty">
-                All shown items are cleared.
-                <button
-                  type="button"
-                  class="btn btn-small btn-ghost ml-xs"
-                  onclick={() => void loadMoreStream({ manual: true })}
-                >
-                  Load next batch
-                </button>
-              </p>
-            {/if}
-          </div>
+          <LoadMoreFooter
+            variant="empty"
+            {hasMore}
+            loading={streamLoading}
+            loadingMore={pager.loadingMore}
+            failed={pager.failed}
+            canAutoLoad={canAutoLoadMore}
+            reobserveKey={pager.consecutiveZeroFresh}
+            rootMargin="360px 0px"
+            footerClass="inbox-empty-load-more"
+            idleLabel="Load next batch"
+            loadingLabel="Loading more…"
+            emptyClearedText="All shown items are cleared."
+            emptyErrorText="Unable to load more items."
+            onAutoLoad={() => void loadMoreStream()}
+            onManualLoad={() => void loadMoreStream({ manual: true })}
+          />
         {:else if statusParam === 'new' && activeFeed && !hasMore}
           <p class="empty">
             No unread items in {displayFeedLabel(activeFeed)}.
@@ -1315,7 +1190,7 @@
             {/if}
           </p>
         {/if}
-      {:else if activeViewMode === 'list'}
+      {:else if viewMode.mode === 'list'}
         {#each dayGroups as group (group.key)}
           <h3 class="day-heading">{group.label}</h3>
           <ul class="inbox-list home-stream-list">
@@ -1326,6 +1201,7 @@
                 titlePlain={streamTitlePlain[item.id]}
                 faviconCandidates={streamFaviconCandidates[item.id] ?? []}
                 feedThumbnailUrl={item.feed_id ? (feedThumbnailById[item.feed_id] ?? null) : null}
+                feedType={activeFeed?.feed_type ?? (item.feed_id ? (feedTypeById[item.feed_id] ?? null) : null)}
                 returnTo={router.fullPath}
                 selected={visibleStreamItems[selectedIdx]?.id === item.id}
                 {tagIdByLowerName}
@@ -1340,7 +1216,7 @@
       {:else}
         <StreamVisualGrid
           items={visibleStreamItems}
-          mode={activeViewMode}
+          mode={viewMode.mode}
           aspect={streamAspect}
           singleFeedMode={Boolean(activeFeed)}
           activeFeedType={activeFeed?.feed_type ?? null}
@@ -1359,37 +1235,25 @@
       {/if}
 
       {#if !waitingInitialPaint && !streamLoading && hasMore && visibleStreamItems.length > 0}
-        <div
-          class="inbox-load-more-footer"
-          use:observeIntersection={{
-            enabled: canAutoLoadMore,
-            rootMargin: '360px 0px',
-            reobserveKey: consecutiveZeroFresh,
-            onIntersect: () => void loadMoreStream(),
-          }}
-        >
-          <button
-            type="button"
-            class="btn btn-ghost inbox-load-more-btn"
-            aria-disabled={loadingMore || streamLoading}
-            aria-busy={loadingMore}
-            onclick={() => {
-              if (loadingMore || streamLoading) return;
-              void loadMoreStream({ manual: true });
-            }}
-          >
-            {#if loadingMore}
-              Loading more…
-            {:else if loadMoreFailed}
-              Retry loading more
-            {:else}
-              Load more
-            {/if}
-          </button>
-        </div>
+        <LoadMoreFooter
+          {hasMore}
+          loading={streamLoading}
+          loadingMore={pager.loadingMore}
+          failed={pager.failed}
+          canAutoLoad={canAutoLoadMore}
+          reobserveKey={pager.consecutiveZeroFresh}
+          rootMargin="360px 0px"
+          footerClass="inbox-load-more-footer"
+          buttonClass="inbox-load-more-btn"
+          idleLabel="Load more"
+          loadingLabel="Loading more…"
+          retryLabel="Retry loading more"
+          onAutoLoad={() => void loadMoreStream()}
+          onManualLoad={() => void loadMoreStream({ manual: true })}
+        />
       {/if}
 
-      <p class="sr-only" role="status" aria-live="polite">{streamStatusAnnouncement}</p>
+      <p class="sr-only" role="status" aria-live="polite">{pager.statusAnnouncement}</p>
     </div>
 
     {#if activeFeed?.feed_type === 'youtube' && !hasMore && !hasNarrowingFilters && (statusParam === 'new' || statusParam === 'all') && (!streamLoading || activeBackfillBusy)}
@@ -1409,10 +1273,10 @@
           <button
             type="button"
             class="btn btn-ghost inbox-backfill-btn"
-            aria-disabled={activeBackfillBusy || streamLoading || loadingMore}
+            aria-disabled={activeBackfillBusy || streamLoading || pager.loadingMore}
             aria-busy={activeBackfillBusy}
             onclick={() => {
-              if (activeBackfillBusy || streamLoading || loadingMore) return;
+              if (activeBackfillBusy || streamLoading || pager.loadingMore) return;
               void handleBackfillYouTube(youtubeFeed);
             }}
           >
@@ -1433,6 +1297,7 @@
     <HomeRail
       data={homeData}
       {feedThumbnailById}
+      {feedTypeById}
       {tagIdByLowerName}
       returnTo={router.fullPath}
       onWidgetsChanged={loadHomeWidgets}
@@ -1520,7 +1385,6 @@
     margin-top: 0.85rem;
   }
 
-  .inbox-load-more-footer,
   .inbox-backfill-footer {
     display: flex;
     justify-content: center;
@@ -1534,7 +1398,6 @@
   }
 
   @media (pointer: coarse) {
-    .inbox-load-more-btn,
     .inbox-backfill-btn {
       min-height: 44px;
     }

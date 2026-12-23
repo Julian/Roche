@@ -195,7 +195,7 @@
                   text={data.title_plain[item.entry.id] ?? item.entry.title}
                 />
               </a>
-              <span class="badge badge-queue">{item.queue_title}</span>
+              <span class="badge badge-started">{item.queue_title}</span>
               {#if item.entry.creators.length > 0}
                 <div class="result-meta">
                   <CreatorLinks creators={item.entry.creators} artistLinks={data.artist_links} />

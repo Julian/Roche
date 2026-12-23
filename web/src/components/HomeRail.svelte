@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { HomePayload } from '../lib/api/types';
+  import type { FeedType, HomePayload } from '../lib/api/types';
   import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
   import {
     consumptionStatusLabel,
@@ -16,6 +16,7 @@
   interface Props {
     data: HomePayload;
     feedThumbnailById?: Record<string, string | null>;
+    feedTypeById?: Record<string, FeedType>;
     tagIdByLowerName?: Record<string, string>;
     returnTo?: string;
     onWidgetsChanged?: () => void | Promise<void>;
@@ -26,6 +27,7 @@
   let {
     data,
     feedThumbnailById = {},
+    feedTypeById = {},
     tagIdByLowerName = {},
     returnTo = '/',
     onWidgetsChanged,
@@ -94,6 +96,7 @@
             titlePlain={data.title_plain[item.id]}
             faviconCandidates={data.favicon_candidates[item.id] ?? []}
             feedThumbnailUrl={item.feed_id ? (feedThumbnailById[item.feed_id] ?? null) : null}
+            feedType={item.feed_id ? (feedTypeById[item.feed_id] ?? null) : null}
             {tagIdByLowerName}
             {returnTo}
             onTriageRemoved={(id) => void onWtrItemCompleted?.(id)}

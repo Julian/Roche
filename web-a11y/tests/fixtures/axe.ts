@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
-export const WCAG_TAGS = [
+const WCAG_TAGS = [
   'wcag2a',
   'wcag2aa',
   'wcag21a',

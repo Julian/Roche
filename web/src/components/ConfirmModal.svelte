@@ -53,7 +53,7 @@
     <button
       bind:this={confirmBtnEl}
       type="button"
-      class={confirmDialog.options?.destructive ? 'btn btn-danger' : 'btn btn-primary'}
+      class="btn btn-primary"
       onclick={() => confirmDialog.accept()}
     >
       {confirmDialog.options?.confirmLabel ?? 'Confirm'}

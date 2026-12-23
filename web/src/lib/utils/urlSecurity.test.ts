@@ -20,14 +20,21 @@ describe('urlSecurity utilities', () => {
     expect(extractDisplayHost(null)).toBeNull();
 
     expect(isYouTubeHandle('@3Blue1Brown')).toBe(true);
+    expect(isYouTubeHandle(' @foo.bar_baz-1 ')).toBe(true);
     expect(isYouTubeHandle('@café')).toBe(true);
+    expect(isYouTubeHandle('@日本語_123')).toBe(true);
+    expect(isYouTubeHandle(`@${'a'.repeat(64)}`)).toBe(true);
+    expect(isYouTubeHandle(`@${'a'.repeat(65)}`)).toBe(false);
     expect(isYouTubeHandle('3Blue1Brown')).toBe(false);
+    expect(isYouTubeHandle('@')).toBe(false);
     expect(isYouTubeHandle('@.leadingdot')).toBe(false);
     expect(isYouTubeHandle('@-leadingdash')).toBe(false);
     expect(isYouTubeHandle('@_leadingunder')).toBe(false);
     expect(isYouTubeHandle('@...')).toBe(false);
+    expect(isYouTubeHandle('@has space')).toBe(false);
     expect(isYouTubeChannelId('UCYO_jab_esuFRV4b17AJtAw')).toBe(true);
     expect(isYouTubeChannelId('UCshort')).toBe(false);
+    expect(isYouTubeChannelId('ABYO_jab_esuFRV4b17AJtAw')).toBe(false);
   });
 
   it('normalizes bare host inputs and validates defense-in-depth safeHttpHref', () => {
@@ -89,10 +96,20 @@ describe('urlSecurity utilities', () => {
       'https://cdn.example.com/cover.jpg',
     );
     expect(isUsableArtworkUrl('https://cdn.example.com/cover.jpg')).toBe(true);
+    expect(isUsableArtworkUrl('https://cdn.example.com/pixel-art-album.jpg')).toBe(true);
     expect(isUsableArtworkUrl('http://cdn.example.com/cover.jpg')).toBe(false);
+    expect(isUsableArtworkUrl('https://user:pass@cdn.example.com/cover.jpg')).toBe(false);
+    expect(isUsableArtworkUrl('https://roche.local/placeholder.png')).toBe(false);
     expect(isUsableArtworkUrl('https://127.0.0.1/cover.jpg')).toBe(false);
     expect(isUsableArtworkUrl('https://localhost/cover.jpg')).toBe(false);
     expect(isUsableArtworkUrl('https://[::1]/cover.jpg')).toBe(false);
+    expect(isUsableArtworkUrl('https://10.0.0.5/cover.jpg')).toBe(false);
     expect(isUsableArtworkUrl('https://192.168.1.5/cover.jpg')).toBe(false);
+    expect(isUsableArtworkUrl('https://blog.example/%66avicon.png')).toBe(false);
+    expect(isUsableArtworkUrl('https://blog.example/apple-touch-icon-180x180.png')).toBe(false);
+    expect(isUsableArtworkUrl('https://icons.duckduckgo.com/ip3/blog.example.ico')).toBe(false);
+    expect(isUsableArtworkUrl('https://www.google.com/s2/favicons?domain=blog.example')).toBe(false);
+    expect(isUsableArtworkUrl('javascript:alert(1)')).toBe(false);
+    expect(safeUsableArtworkUrl(null)).toBeNull();
   });
 });

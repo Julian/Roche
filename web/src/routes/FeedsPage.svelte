@@ -48,17 +48,11 @@
     type PodcastSettingsDraft,
   } from '../lib/utils/podcastSettings';
   import {
-    clearSavedViewMode,
     defaultFeedsViewMode,
     feedsViewScopeKey,
-    parseViewMode,
-    readSavedViewMode,
-    registerViewModeShortcut,
-    resolveEmittedViewParam,
-    resolveViewMode,
-    writeSavedViewMode,
     type ViewMode,
   } from '../lib/utils/viewMode';
+  import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import AntennaPodImportCard from '../components/AntennaPodImportCard.svelte';
   import FeedEditForm, {
     createFeedEditDraft,
@@ -67,10 +61,9 @@
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import FeedLinksPanel from '../components/FeedLinksPanel.svelte';
   import FeedsVisualGrid from '../components/FeedsVisualGrid.svelte';
-  import GalleryDensitySwitch from '../components/GalleryDensitySwitch.svelte';
+  import FeedTypeSettingsFields from '../components/FeedTypeSettingsFields.svelte';
   import ModalDialog from '../components/ModalDialog.svelte';
-  import PodcastFeedSettingsFields from '../components/PodcastFeedSettingsFields.svelte';
-  import ViewModeSwitch from '../components/ViewModeSwitch.svelte';
+  import ViewModeControls from '../components/ViewModeControls.svelte';
 
   const feedsFetch = createRouteFetch({
     initialLoading: true,
@@ -126,23 +119,11 @@
   const ytBackfill = new YouTubeBackfillController();
 
   // Per-kind view mode state
-  let savedViewOverrides = $state<Record<string, ViewMode | null>>({});
-  let urlViewParam = $derived(parseViewMode(router.route.query.get('view')));
-  let defaultViewMode = $derived(defaultFeedsViewMode(kindFilter));
-  let viewScopeKey = $derived(feedsViewScopeKey(kindFilter));
-  let savedViewMode = $derived.by(() => {
-    if (viewScopeKey in savedViewOverrides) {
-      return savedViewOverrides[viewScopeKey] ?? null;
-    }
-    return readSavedViewMode(viewScopeKey);
+  const viewMode = createScopedViewMode({
+    getScopeKey: () => feedsViewScopeKey(kindFilter),
+    getDefaultMode: () => defaultFeedsViewMode(kindFilter),
+    onSyncUrl: (nextMode) => syncUrl({ explicitView: nextMode }),
   });
-  let activeViewMode = $derived(
-    resolveViewMode({
-      urlParam: urlViewParam,
-      savedMode: savedViewMode,
-      defaultMode: defaultViewMode,
-    }),
-  );
 
   let editingFeed = $derived(
     editingFeedId ? (feeds.find((f) => f.id === editingFeedId) ?? null) : null,
@@ -188,38 +169,17 @@
     if (sortOrder !== DEFAULT_FEED_SORT) sp.set('sort', sortOrder);
     if (searchQuery.trim()) sp.set('q', searchQuery.trim());
 
-    const targetDefault = defaultFeedsViewMode(kindFilter);
-    const scope = feedsViewScopeKey(kindFilter);
-    const targetSaved =
-      scope in savedViewOverrides ? (savedViewOverrides[scope] ?? null) : readSavedViewMode(scope);
-    let targetView: ViewMode;
-    if (opts?.explicitView) {
-      targetView = opts.explicitView;
-    } else if (opts?.resetViewForKind) {
-      targetView = targetSaved ?? targetDefault;
-    } else {
-      targetView = activeViewMode;
-    }
-    const emittedView = resolveEmittedViewParam({
-      mode: targetView,
-      defaultMode: targetDefault,
-      savedMode: opts?.explicitView && opts.explicitView === targetDefault ? null : targetSaved,
+    const emittedView = viewMode.emittedParamFor({
+      scopeKey: feedsViewScopeKey(kindFilter),
+      defaultMode: defaultFeedsViewMode(kindFilter),
+      explicitView: opts?.explicitView,
+      reset: opts?.resetViewForKind,
+      fallbackMode: viewMode.mode,
     });
     if (emittedView) {
       sp.set('view', emittedView);
     }
     router.replaceSearch(sp);
-  }
-
-  function handleViewModeChange(nextMode: ViewMode): void {
-    if (nextMode === defaultViewMode) {
-      clearSavedViewMode(viewScopeKey);
-      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: null };
-    } else {
-      writeSavedViewMode(viewScopeKey, nextMode);
-      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: nextMode };
-    }
-    syncUrl({ explicitView: nextMode });
   }
 
   function openFeedEditModal(feed: Feed, triggerEl: HTMLElement | null): void {
@@ -230,10 +190,10 @@
     editingFeedId = feed.id;
   }
 
-  function closeFeedEditModal(): void {
+  function closeFeedEditModal(opts?: { resetDraft?: boolean }): void {
     const closedId = editingFeedId;
     editingFeedId = null;
-    if (closedId && !openEditIds.has(closedId)) {
+    if (opts?.resetDraft !== false && closedId && !openEditIds.has(closedId)) {
       const current = feeds.find((f) => f.id === closedId);
       if (current) {
         editDrafts = { ...editDrafts, [closedId]: createFeedEditDraft(current) };
@@ -306,9 +266,7 @@
     router.setTitle('Feeds');
     void loadFeeds();
     const unsubRefresh = refresh.onRefreshComplete(reloadInPlace);
-    const unsubViewShortcut = registerViewModeShortcut({
-      getCurrentMode: () => activeViewMode,
-      onCycle: handleViewModeChange,
+    const unsubViewShortcut = viewMode.registerShortcut({
       isModalOpen: () => modals.anyOpen || editingFeedId !== null,
     });
     return () => {
@@ -429,10 +387,7 @@
       if (shouldRefresh) refresh.startPolling();
       await loadFeeds({ preserveOpenDrafts: true, forceRefreshDraftId: feed.id });
       if (opts?.closeModalOnSuccess && editingFeedId === feed.id) {
-        editingFeedId = null;
-        setTimeout(() => {
-          if (!editingFeedId) editModalTriggerEl = null;
-        }, 0);
+        closeFeedEditModal({ resetDraft: false });
       }
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update feed.', {
@@ -518,10 +473,7 @@
       await endpoints.feeds.delete(feed.id);
       feeds = feeds.filter((f) => f.id !== feed.id);
       if (editingFeedId === feed.id) {
-        editingFeedId = null;
-        setTimeout(() => {
-          if (!editingFeedId) editModalTriggerEl = null;
-        }, 0);
+        closeFeedEditModal({ resetDraft: false });
       }
       if (openEditIds.has(feed.id)) {
         const nextOpen = new Set(openEditIds);
@@ -606,16 +558,11 @@
         <h2 bind:this={feedsHeadingEl} tabindex="-1">Feeds</h2>
         <span class="list-count-badge">{filteredFeeds.length}</span>
       </div>
-      <div class="view-mode-controls">
-        {#if activeViewMode === 'gallery'}
-          <GalleryDensitySwitch />
-        {/if}
-        <ViewModeSwitch
-          mode={activeViewMode}
-          onChange={handleViewModeChange}
-          ariaLabel="Feeds view mode"
-        />
-      </div>
+      <ViewModeControls
+        mode={viewMode.mode}
+        onChange={viewMode.setMode}
+        ariaLabel="Feeds view mode"
+      />
     </div>
 
     <div class="feeds-toolbar">
@@ -704,7 +651,7 @@
           </button>
         {/if}
       </div>
-    {:else if activeViewMode === 'list'}
+    {:else if viewMode.mode === 'list'}
       <ul class="feeds-list">
         {#each filteredFeeds as feed (feed.id)}
           {@const draft = editDrafts[feed.id]}
@@ -829,7 +776,7 @@
     {:else}
       <FeedsVisualGrid
         feeds={filteredFeeds}
-        mode={activeViewMode}
+        mode={viewMode.mode}
         {feedFavicons}
         displayLabel={displayFeedLabel}
         onOpenEdit={openFeedEditModal}
@@ -872,50 +819,15 @@
             <option value="arxiv">arXiv</option>
           </select>
         </div>
-        {#if subType === 'youtube'}
-          <div class="field field-check">
-            <input
-              id="sub-include-shorts"
-              type="checkbox"
-              bind:checked={subIncludeShorts}
-            />
-            <label for="sub-include-shorts">Include YouTube Shorts</label>
-          </div>
-        {:else if subType === 'rss'}
-          <div class="field field-check">
-            <input
-              id="sub-fetch-full-content"
-              type="checkbox"
-              bind:checked={subFetchFullContent}
-            />
-            <label for="sub-fetch-full-content">Fetch full articles from original web pages</label>
-          </div>
-        {:else if subType === 'podcast'}
-          <details class="editorial-panel rail-editorial-panel">
-            <summary>Podcast Settings (optional)</summary>
-            <div class="mt-sm">
-              <PodcastFeedSettingsFields
-                idPrefix="sub-podcast"
-                bind:draft={subPodcast}
-                compact
-              />
-            </div>
-          </details>
-        {/if}
-        <div class="field-check-block">
-          <div class="field field-check">
-            <input
-              id="sub-show-in-inbox"
-              type="checkbox"
-              aria-describedby="sub-show-in-inbox-hint"
-              bind:checked={subShowInInbox}
-            />
-            <label for="sub-show-in-inbox">Show in Inbox</label>
-          </div>
-          <p id="sub-show-in-inbox-hint" class="field-hint">
-            Show new items in the main Inbox stream. You can still read them directly from this feed.
-          </p>
-        </div>
+        <FeedTypeSettingsFields
+          idPrefix="sub"
+          feedType={subType}
+          bind:includeShorts={subIncludeShorts}
+          bind:fetchFullContent={subFetchFullContent}
+          bind:showInInbox={subShowInInbox}
+          bind:podcast={subPodcast}
+          podcastCollapsible
+        />
         <div class="field">
           <label for="sub-title">Title (optional)</label>
           <input id="sub-title" type="text" placeholder="Auto-detected if blank" bind:value={subTitle} />
@@ -1010,7 +922,7 @@
   closeLabel="Close feed settings"
   returnFocusEl={editModalTriggerEl}
   fallbackFocusEl={feedsHeadingEl}
-  onClose={closeFeedEditModal}
+  onClose={() => closeFeedEditModal()}
 >
   {#if editingFeed && editingDraft}
     {@const modalFeed = editingFeed}
@@ -1207,12 +1119,6 @@
     letter-spacing: 0.08em;
     color: var(--ink-faint);
     margin-top: 0.2rem;
-  }
-
-  .field-check-block {
-    display: flex;
-    flex-direction: column;
-    gap: 0.15rem;
   }
 
   .field-hint {

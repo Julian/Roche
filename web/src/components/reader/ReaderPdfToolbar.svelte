@@ -18,11 +18,11 @@
 </script>
 
 <div class="reader-pdf-toolbar">
-  <div class="view-mode-switch" role="group" aria-label="PDF view mode">
+  <div class="segmented-switch view-mode-switch" role="group" aria-label="PDF view mode">
     {#each PDF_VIEW_MODES as opt (opt.mode)}
       <button
         type="button"
-        class="btn btn-small btn-ghost"
+        class="segmented-btn"
         class:is-active={pdfMode === opt.mode}
         aria-pressed={pdfMode === opt.mode}
         onclick={() => void onSwitchMode(opt.mode)}
@@ -51,16 +51,5 @@
     margin: 0 0 1.25rem;
     padding-bottom: 0.7rem;
     border-bottom: 1px solid var(--rule-soft);
-  }
-
-  .view-mode-switch {
-    display: inline-flex;
-    gap: 0.3rem;
-  }
-
-  .view-mode-switch button.is-active {
-    background: var(--ink);
-    border-color: var(--ink);
-    color: var(--paper);
   }
 </style>

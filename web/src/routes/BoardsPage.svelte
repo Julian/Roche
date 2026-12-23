@@ -13,17 +13,13 @@
     formatRelativeAge,
     safeHttpHref,
   } from '../lib/utils/format';
-  import {
-    advancePaginationState,
-    computeNextInboxPage,
-    mergeAppendItems,
-    observeIntersection,
-    shouldAutoLoadMore,
-  } from '../lib/utils/infiniteScroll';
+  import { mergeAppendItems } from '../lib/utils/infiniteScroll';
+  import { createInfinitePager } from '../lib/utils/infinitePager.svelte';
   import { handleListKeyDown } from '../lib/utils/listNav';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
   import Icons from '../components/Icons.svelte';
+  import LoadMoreFooter from '../components/LoadMoreFooter.svelte';
   import BoardAddForm, { QUICK_HN_BOARDS } from '../components/boards/BoardAddForm.svelte';
   import BoardSettingsPopover from '../components/boards/BoardSettingsPopover.svelte';
   import BoardStoryRow from '../components/boards/BoardStoryRow.svelte';
@@ -39,8 +35,12 @@
     initialLoading: true,
     fallbackError: 'Unable to load boards.',
   });
-  const loadMoreFetch = createRouteFetch({
+  const pager = createInfinitePager({
+    perPage: 30,
     fallbackError: 'Unable to load more stories.',
+    itemLabelSingular: 'story',
+    itemLabelPlural: 'stories',
+    endLabel: 'End of board.',
   });
 
   let boards = $state<Board[]>([]);
@@ -56,15 +56,10 @@
   let hiddenIds = $state<Set<string>>(new Set());
   let liveIds = $state<Set<string>>(new Set());
   let busyStoryIds = $state<Set<string>>(new Set());
-  let minNextBufferedPage = $state(1);
   let hasMoreBuffered = $state(false);
   let hasMoreLive = $state(false);
   let nextLiveOffset = $state<number | null>(null);
   let loading = $derived(boardsFetch.loading);
-  let loadingMore = $derived(loadMoreFetch.loading);
-  let loadMoreFailed = $state(false);
-  let consecutiveZeroFresh = $state(0);
-  let boardStatusAnnouncement = $state('');
   let errorMsg = $derived(boardsFetch.error);
 
   let searchQuery = $state('');
@@ -73,9 +68,7 @@
 
   let pendingBackfills = 0;
   let loadMoreEpoch = 0;
-  let boardEpoch = 0;
   let dismissQueue: Promise<void> = Promise.resolve();
-  let locallyRestoredIds = new Set<string>();
 
   let viewMode = $derived<'active' | 'dismissed'>(
     router.route.query.get('view') === 'dismissed' ? 'dismissed' : 'active',
@@ -101,12 +94,9 @@
   );
   let hasMoreStories = $derived(hasMoreBuffered || (viewMode === 'active' && hasMoreLive));
   let canAutoLoadMore = $derived(
-    shouldAutoLoadMore({
+    pager.canAutoLoad({
       hasMore: hasMoreStories,
       loading,
-      loadingMore,
-      failed: loadMoreFailed,
-      consecutiveZeroFresh,
       disabled: !selectedBoard || Boolean(searchQuery.trim()),
     }),
   );
@@ -167,19 +157,13 @@
   }
 
   async function loadBoardsAndItems(): Promise<void> {
-    loadMoreFetch.reset();
-    loadMoreFailed = false;
-    minNextBufferedPage = 1;
-    consecutiveZeroFresh = 0;
-    boardStatusAnnouncement = '';
-    locallyRestoredIds.clear();
+    pager.reset();
     hiddenIds = new Set();
     liveIds = new Set();
     busyStoryIds = new Set();
     pendingBackfills = 0;
     dismissQueue = Promise.resolve();
     loadMoreEpoch += 1;
-    boardEpoch += 1;
 
     await boardsFetch.run(
       async (signal) => {
@@ -374,7 +358,7 @@
     if (!selectedBoard) return;
     const bId = selectedBoard.id;
     const extId = story.external_id;
-    const expectedEpoch = boardEpoch;
+    const expectedEpoch = pager.epoch;
     if (hiddenIds.has(extId)) return;
 
     const isLiveStory = liveIds.has(extId);
@@ -393,7 +377,7 @@
     const runDismiss = async (): Promise<void> => {
       let backfilledExtId: string | null = null;
       try {
-        if (boardEpoch !== expectedEpoch || selectedBoard?.id !== bId) {
+        if (pager.isStale(expectedEpoch) || selectedBoard?.id !== bId) {
           return;
         }
         const remainingBuffered = items.filter(
@@ -410,7 +394,7 @@
             : { url: story.url },
         );
         updateBoardCounts(bId, res.visible_count, res.dismissed_count);
-        if (boardEpoch !== expectedEpoch || selectedBoard?.id !== bId) {
+        if (pager.isStale(expectedEpoch) || selectedBoard?.id !== bId) {
           return;
         }
         const rep = res.outcome.replacement_item;
@@ -434,7 +418,7 @@
           }
         }
       } catch (err) {
-        if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+        if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
           const revert = new Set(hiddenIds);
           revert.delete(extId);
           hiddenIds = revert;
@@ -444,7 +428,7 @@
         });
         return;
       } finally {
-        if (!isLiveStory && boardEpoch === expectedEpoch) {
+        if (!isLiveStory && !pager.isStale(expectedEpoch)) {
           pendingBackfills = Math.max(0, pendingBackfills - 1);
         }
       }
@@ -456,7 +440,7 @@
             try {
               const res = await endpoints.boards.undismissView(bId, extId, { url: story.url });
               updateBoardCounts(bId, res.visible_count, res.dismissed_count);
-              if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+              if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
                 const restored = new Set(hiddenIds);
                 restored.delete(extId);
                 hiddenIds = restored;
@@ -483,13 +467,12 @@
   async function handleRestore(story: BoardItemView): Promise<void> {
     if (!selectedBoard) return;
     const bId = selectedBoard.id;
-    const expectedEpoch = boardEpoch;
+    const expectedEpoch = pager.epoch;
     try {
       const res = await endpoints.boards.undismissView(bId, story.external_id, { url: story.url });
       updateBoardCounts(bId, res.visible_count, res.dismissed_count);
-      if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
-        locallyRestoredIds.add(story.external_id);
-        minNextBufferedPage = 1;
+      if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
+        pager.markExcluded(story.external_id);
         items = items.filter((i) => i.external_id !== story.external_id);
       }
       toast.show('Restored to board');
@@ -505,7 +488,7 @@
     const bId = selectedBoard.id;
     const extId = story.external_id;
     if (busyStoryIds.has(extId)) return;
-    const expectedEpoch = boardEpoch;
+    const expectedEpoch = pager.epoch;
     const prev = story.is_favorite;
     const next = !prev;
     busyStoryIds = new Set([...busyStoryIds, extId]);
@@ -515,7 +498,7 @@
         await endpoints.items.update(story.linked_entry_id, { is_favorite: next });
       } else {
         const res = await endpoints.boards.promoteView(bId, extId, { action: 'star' });
-        if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+        if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
           if (res.board_item_title_plain) {
             storyTitlePlain = { ...storyTitlePlain, [extId]: res.board_item_title_plain };
           }
@@ -534,12 +517,12 @@
         }
       }
     } catch (err) {
-      if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+      if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
         items = items.map((i) => (i.external_id === extId ? { ...i, is_favorite: prev } : i));
       }
       toast.show(err instanceof ApiError ? err.message : 'Unable to update star.', { isError: true });
     } finally {
-      if (boardEpoch === expectedEpoch) {
+      if (!pager.isStale(expectedEpoch)) {
         const nextBusy = new Set(busyStoryIds);
         nextBusy.delete(extId);
         busyStoryIds = nextBusy;
@@ -552,7 +535,7 @@
     const bId = selectedBoard.id;
     const extId = story.external_id;
     if (busyStoryIds.has(extId)) return;
-    const expectedEpoch = boardEpoch;
+    const expectedEpoch = pager.epoch;
     const prev = story.in_want_to_read;
     const next = !prev;
     busyStoryIds = new Set([...busyStoryIds, extId]);
@@ -564,7 +547,7 @@
         toast.show(`Removed '${shortTitle}' from Queue`, {
           onUndo: async () => {
             await endpoints.boards.promoteView(bId, extId, { action: 'queue' });
-            if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+            if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
               items = items.map((i) =>
                 i.external_id === extId ? { ...i, in_want_to_read: true } : i,
               );
@@ -575,7 +558,7 @@
         const res = await endpoints.boards.promoteView(bId, extId, { action: 'queue' });
         const entryId = res.result.entry_id;
         const promotedItem = res.result.item;
-        if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+        if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
           if (res.board_item_title_plain) {
             storyTitlePlain = { ...storyTitlePlain, [extId]: res.board_item_title_plain };
           }
@@ -598,7 +581,7 @@
           {
           onUndo: async () => {
             await removeItemFromQueue(entryId, promotedItem ?? { url: story.url });
-            if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+            if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
               items = items.map((i) =>
                 i.external_id === extId ? { ...i, in_want_to_read: false } : i,
               );
@@ -607,14 +590,14 @@
         });
       }
     } catch (err) {
-      if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+      if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
         items = items.map((i) => (i.external_id === extId ? { ...i, in_want_to_read: prev } : i));
       }
       toast.show(err instanceof ApiError ? err.message : 'Unable to update queue.', {
         isError: true,
       });
     } finally {
-      if (boardEpoch === expectedEpoch) {
+      if (!pager.isStale(expectedEpoch)) {
         const nextBusy = new Set(busyStoryIds);
         nextBusy.delete(extId);
         busyStoryIds = nextBusy;
@@ -623,46 +606,30 @@
   }
 
   async function handleLoadMore(options: { manual?: boolean } = {}): Promise<void> {
-    if (!selectedBoard || loading || loadingMore) return;
-    const isDismissedView = viewMode === 'dismissed';
-    if (isDismissedView && !hasMoreBuffered) return;
-    if (!isDismissedView && !hasMoreBuffered && !hasMoreLive) return;
-    if (options.manual) {
-      loadMoreFailed = false;
-      consecutiveZeroFresh = 0;
-    }
+    if (!selectedBoard) return;
     const bId = selectedBoard.id;
-    const expectedEpoch = boardEpoch;
-    loadMoreEpoch += 1;
+    const isDismissedView = viewMode === 'dismissed';
+    const canLoad = isDismissedView ? hasMoreBuffered : hasMoreBuffered || hasMoreLive;
 
-    let requestedBufferedPage = 1;
-    let useBuffered = false;
-    let fellThroughToLive = false;
-
-    await loadMoreFetch.run(
-      async (signal) => {
+    await pager.loadMore({
+      manual: options.manual,
+      hasMore: canLoad,
+      loading,
+      isStaleExtra: () => selectedBoard?.id !== bId,
+      run: async ({ signal, isStale }) => {
+        loadMoreEpoch += 1;
         // Wait for queued buffered dismiss/backfill operations to settle so pagination offsets match the DB.
         if (!isDismissedView && hasMoreBuffered) {
           await dismissQueue;
-          if (signal.aborted || boardEpoch !== expectedEpoch || selectedBoard?.id !== bId) {
-            return null;
-          }
-          if (!hasMoreBuffered && !hasMoreLive) {
-            return null;
-          }
+          if (signal.aborted || isStale()) return null;
+          if (!hasMoreBuffered && !hasMoreLive) return null;
         }
 
-        useBuffered = hasMoreBuffered;
+        const useBuffered = hasMoreBuffered;
         const bufferedCount = items.filter(
           (i) => !liveIds.has(i.external_id) && !hiddenIds.has(i.external_id),
         ).length;
-        requestedBufferedPage = useBuffered
-          ? computeNextInboxPage({
-              loadedCount: bufferedCount,
-              perPage: 30,
-              minNextPage: minNextBufferedPage,
-            })
-          : 1;
+        const requestedBufferedPage = useBuffered ? pager.nextPage(bufferedCount) : 1;
 
         let pageRes = await endpoints.boards.items(
           bId,
@@ -677,10 +644,10 @@
               },
           signal,
         );
-        if (signal.aborted || boardEpoch !== expectedEpoch || selectedBoard?.id !== bId) {
-          return null;
-        }
+        if (signal.aborted || isStale()) return null;
+
         // Fall through buffered -> live if buffered page was empty
+        let fellThroughToLive = false;
         if (!isDismissedView && useBuffered && pageRes.items.length === 0 && pageRes.has_more_live) {
           fellThroughToLive = true;
           pageRes = await endpoints.boards.items(
@@ -692,65 +659,39 @@
             },
             signal,
           );
-          if (signal.aborted || boardEpoch !== expectedEpoch || selectedBoard?.id !== bId) {
-            return null;
-          }
+          if (signal.aborted || isStale()) return null;
         }
-        return pageRes;
+
+        const excluded = isDismissedView ? pager.excludedIds : hiddenIds;
+        const merged = mergeAppendItems(items, pageRes.items, (i) => i.external_id, excluded);
+        items = merged.items;
+        if (pageRes.title_plain) {
+          storyTitlePlain = { ...storyTitlePlain, ...pageRes.title_plain };
+        }
+        if (pageRes.favicon_candidates) {
+          storyFavicons = { ...storyFavicons, ...pageRes.favicon_candidates };
+        }
+        if (pageRes.is_live_page) {
+          const nextLive = new Set(liveIds);
+          for (const item of merged.fresh) nextLive.add(item.external_id);
+          liveIds = nextLive;
+        }
+        hasMoreBuffered = pageRes.has_more_buffered;
+        hasMoreLive = pageRes.has_more_live;
+        nextLiveOffset = pageRes.next_live_offset;
+        const stillHasMore =
+          pageRes.has_more_buffered || (!isDismissedView && pageRes.has_more_live);
+        return {
+          freshCount: merged.fresh.length,
+          hasMore: stillHasMore,
+          requestedPage: requestedBufferedPage,
+          advanceMinNextPage:
+            useBuffered &&
+            !fellThroughToLive &&
+            (merged.fresh.length > 0 || pageRes.has_more_buffered),
+        };
       },
-      {
-        onSuccess: (pageRes) => {
-          if (!pageRes || boardEpoch !== expectedEpoch || selectedBoard?.id !== bId) return;
-          const excluded = isDismissedView ? locallyRestoredIds : hiddenIds;
-          const merged = mergeAppendItems(items, pageRes.items, (i) => i.external_id, excluded);
-          items = merged.items;
-          if (pageRes.title_plain) {
-            storyTitlePlain = { ...storyTitlePlain, ...pageRes.title_plain };
-          }
-          if (pageRes.favicon_candidates) {
-            storyFavicons = { ...storyFavicons, ...pageRes.favicon_candidates };
-          }
-          if (pageRes.is_live_page) {
-            const nextLive = new Set(liveIds);
-            for (const item of merged.fresh) nextLive.add(item.external_id);
-            liveIds = nextLive;
-          }
-          hasMoreBuffered = pageRes.has_more_buffered;
-          hasMoreLive = pageRes.has_more_live;
-          nextLiveOffset = pageRes.next_live_offset;
-          loadMoreFailed = false;
-          const stillHasMore =
-            pageRes.has_more_buffered || (!isDismissedView && pageRes.has_more_live);
-          const nextPageState = advancePaginationState({
-            freshCount: merged.fresh.length,
-            hasMore: stillHasMore,
-            requestedPage: requestedBufferedPage,
-            minNextPage: minNextBufferedPage,
-            consecutiveZeroFresh,
-            advanceMinNextPage:
-              useBuffered &&
-              !fellThroughToLive &&
-              (merged.fresh.length > 0 || pageRes.has_more_buffered),
-          });
-          minNextBufferedPage = nextPageState.minNextPage;
-          consecutiveZeroFresh = nextPageState.consecutiveZeroFresh;
-          if (merged.fresh.length > 0) {
-            boardStatusAnnouncement = stillHasMore
-              ? `Loaded ${merged.fresh.length} more stor${merged.fresh.length === 1 ? 'y' : 'ies'}.`
-              : `Loaded ${merged.fresh.length} more stor${merged.fresh.length === 1 ? 'y' : 'ies'}. End of board.`;
-          } else if (!stillHasMore) {
-            boardStatusAnnouncement = 'End of board.';
-          }
-        },
-        onError: (_err, msg) => {
-          if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
-            loadMoreFailed = true;
-            toast.show(msg, { isError: true });
-          }
-          return false;
-        },
-      },
-    );
+    });
   }
 </script>
 
@@ -910,41 +851,23 @@
       <div class:is-reloading={loading && boards.length > 0} aria-busy={loading}>
       {#if visibleItems.length === 0}
         {#if !loading && !searchQuery.trim() && hasMoreStories}
-          <div
-            class="board-empty-load-more"
-            use:observeIntersection={{
-              enabled: canAutoLoadMore,
-              rootMargin: '320px 0px',
-              reobserveKey: consecutiveZeroFresh,
-              onIntersect: () => void handleLoadMore(),
-            }}
-          >
-            {#if loadingMore}
-              <p class="empty" role="status">Loading more stories…</p>
-            {:else if loadMoreFailed}
-              <p class="empty">
-                Unable to load more stories.
-                <button
-                  type="button"
-                  class="btn btn-small btn-ghost ml-xs"
-                  onclick={() => void handleLoadMore({ manual: true })}
-                >
-                  Retry
-                </button>
-              </p>
-            {:else}
-              <p class="empty">
-                All shown stories are cleared.
-                <button
-                  type="button"
-                  class="btn btn-small btn-ghost ml-xs"
-                  onclick={() => void handleLoadMore({ manual: true })}
-                >
-                  {hasMoreBuffered ? 'Load More Stories' : 'Load More Live'}
-                </button>
-              </p>
-            {/if}
-          </div>
+          <LoadMoreFooter
+            variant="empty"
+            hasMore={hasMoreStories}
+            {loading}
+            loadingMore={pager.loadingMore}
+            failed={pager.failed}
+            canAutoLoad={canAutoLoadMore}
+            reobserveKey={pager.consecutiveZeroFresh}
+            rootMargin="320px 0px"
+            footerClass="board-empty-load-more"
+            idleLabel={hasMoreBuffered ? 'Load More Stories' : 'Load More Live'}
+            loadingLabel="Loading more stories…"
+            emptyClearedText="All shown stories are cleared."
+            emptyErrorText="Unable to load more stories."
+            onAutoLoad={() => void handleLoadMore()}
+            onManualLoad={() => void handleLoadMore({ manual: true })}
+          />
         {:else if viewMode === 'dismissed'}
           <p id="roche-board-dismissed-empty" class="empty">
             No dismissed stories on this board.
@@ -978,43 +901,27 @@
         </ol>
 
         {#if !loading && (viewMode === 'active' || hasMoreBuffered)}
-          <div
-            class="board-load-more"
-            use:observeIntersection={{
-              enabled: canAutoLoadMore,
-              rootMargin: '320px 0px',
-              reobserveKey: consecutiveZeroFresh,
-              onIntersect: () => void handleLoadMore(),
-            }}
-          >
-            {#if hasMoreStories}
-              <button
-                type="button"
-                class="btn btn-ghost js-board-load-more"
-                aria-disabled={loading || loadingMore}
-                aria-busy={loadingMore}
-                onclick={() => {
-                  if (loading || loadingMore) return;
-                  void handleLoadMore({ manual: true });
-                }}
-              >
-                {#if loadingMore}
-                  Loading…
-                {:else if loadMoreFailed}
-                  Retry Loading More
-                {:else if hasMoreBuffered}
-                  Load More Stories
-                {:else}
-                  Load More Live
-                {/if}
-              </button>
-            {:else if viewMode === 'active'}
-              <p class="board-end-note" role="status">End of board</p>
-            {/if}
-          </div>
+          <LoadMoreFooter
+            hasMore={hasMoreStories}
+            {loading}
+            loadingMore={pager.loadingMore}
+            failed={pager.failed}
+            canAutoLoad={canAutoLoadMore}
+            reobserveKey={pager.consecutiveZeroFresh}
+            rootMargin="320px 0px"
+            footerClass="board-load-more"
+            buttonClass="js-board-load-more"
+            idleLabel={hasMoreBuffered ? 'Load More Stories' : 'Load More Live'}
+            loadingLabel="Loading…"
+            retryLabel="Retry Loading More"
+            endNote={viewMode === 'active' ? 'End of board' : null}
+            endNoteClass="board-end-note"
+            onAutoLoad={() => void handleLoadMore()}
+            onManualLoad={() => void handleLoadMore({ manual: true })}
+          />
         {/if}
       {/if}
-      <p class="sr-only" role="status" aria-live="polite">{boardStatusAnnouncement}</p>
+      <p class="sr-only" role="status" aria-live="polite">{pager.statusAnnouncement}</p>
       </div>
     </section>
   </div>
@@ -1069,24 +976,6 @@
     list-style: none;
     padding: 0;
     margin: 0;
-  }
-
-  .board-load-more {
-    display: flex;
-    justify-content: center;
-    margin: 1.35rem 0 0.5rem;
-  }
-
-  @media (pointer: coarse) {
-    .js-board-load-more {
-      min-height: 44px;
-    }
-  }
-
-  .board-end-note {
-    margin: 0;
-    font-size: 0.84rem;
-    color: var(--ink-faint);
   }
 
   .board-empty-onboarding {

@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { faviconInitial } from '../lib/utils/format';
-  import { safeArtworkUrl, type ArtworkAspect } from '../lib/utils/viewMode';
+  import { safeUsableArtworkUrl } from '../lib/utils/urlSecurity';
+  import type { ArtworkAspect } from '../lib/utils/viewMode';
   import MathTitle from './MathTitle.svelte';
 
   interface Props {
@@ -20,7 +21,6 @@
     subtitle?: string;
     fallback?: Snippet;
     overlay?: Snippet;
-    onError?: () => void;
     class?: string;
   }
 
@@ -40,12 +40,11 @@
     subtitle = '',
     fallback,
     overlay,
-    onError,
     class: className = '',
   }: Props = $props();
 
   let failedSrc = $state<string | null>(null);
-  let safeSrc = $derived(!forceFallback ? safeArtworkUrl(src) : null);
+  let safeSrc = $derived(!forceFallback ? safeUsableArtworkUrl(src) : null);
   let hasImage = $derived(Boolean(safeSrc && failedSrc !== safeSrc));
   let initial = $derived(faviconInitial(title));
 
@@ -76,7 +75,6 @@
         onerror={() => {
           if (safeSrc === expectedSrc) {
             failedSrc = expectedSrc;
-            onError?.();
           }
         }}
       />

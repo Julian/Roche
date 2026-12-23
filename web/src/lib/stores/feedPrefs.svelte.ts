@@ -71,10 +71,6 @@ class FeedPrefsStore {
     };
   }
 
-  async ensureLoaded(): Promise<void> {
-    return this.load(false);
-  }
-
   async load(force = false): Promise<void> {
     if (this.loaded && !force) return;
     if (this.#inFlightLoad && !force) {

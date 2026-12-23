@@ -2,16 +2,15 @@
   import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { CatalogEntry } from '../lib/api/types';
-  import { router } from '../lib/router.svelte';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { podcastEpisodesHref } from '../lib/utils/entryDetail';
   import { entryKindLabel, formatShortDate } from '../lib/utils/format';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
-  import { extractYouTubeVideoId, isVideoItem, videoExternalHref } from '../lib/utils/video';
+  import { deriveWantEntryMeta } from '../lib/utils/wantEntry';
   import CreatorLinks from './CreatorLinks.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
+  import QueueEntryActions from './QueueEntryActions.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
 
   interface Props {
@@ -50,41 +49,20 @@
 
   let busy = $state(false);
 
-  let isPodcastFeed = $derived(isSubscribedFeed && entry.kind === 'podcast');
-  let detailsHref = $derived(
-    isReader && !isPodcastFeed
-      ? returnTo
-        ? `/reader/${encodeURIComponent(entry.id)}?return_to=${encodeURIComponent(returnTo)}`
-        : `/reader/${encodeURIComponent(entry.id)}`
-      : returnTo
-        ? `/entries/${encodeURIComponent(entry.id)}?return_to=${encodeURIComponent(returnTo)}`
-        : `/entries/${encodeURIComponent(entry.id)}`,
-  );
-  let plainTitle = $derived(titlePlain ?? entry.title);
-  let isVideo = $derived(isVideoItem(entry));
-  let externalVideoHref = $derived(videoExternalHref(entry));
-  let youtubeVideoId = $derived(extractYouTubeVideoId(entry.url));
-  let canCastYouTube = $derived(Boolean(smartTube.activeDevice && youtubeVideoId));
-  let durationSeconds = $derived(
-    typeof entry.metadata?.duration === 'number'
-      ? entry.metadata.duration
-      : typeof entry.metadata?.duration_seconds === 'number'
-        ? entry.metadata.duration_seconds
-        : null,
-  );
-  let opensExternally = $derived(Boolean(externalVideoHref));
-  let href = $derived(
-    isPodcastFeed ? podcastEpisodesHref(entry.id) : (externalVideoHref ?? detailsHref),
+  let meta = $derived(
+    deriveWantEntryMeta({
+      entry,
+      titlePlain,
+      isReader,
+      isSubscribedFeed,
+      returnTo,
+      isFinished: Boolean(finishedRankTarget),
+      hasActiveTvDevice: Boolean(smartTube.activeDevice),
+    }),
   );
 
   function handleVideoPrimaryClick(e: MouseEvent): void {
-    smartTube.handleYouTubeLinkClick(e, {
-      url: entry.url,
-      itemId: isReader ? entry.id : null,
-      title: plainTitle,
-      channel: entry.creators[0] ?? null,
-      duration: durationSeconds,
-    });
+    smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget);
   }
 
   async function handleFinish(): Promise<void> {
@@ -95,7 +73,7 @@
         status: 'consumed',
         rank_after: queueMode,
       });
-      toast.show(`Finished '${plainTitle}' & logged to Diary`);
+      toast.show(`Finished '${meta.plainTitle}' & logged to Diary`);
       if (queueMode && res.rank_slug) {
         const focusId = res.logged.entry.id || entry.id;
         onFinishedRankTarget?.(entry.id, { rankSlug: res.rank_slug, focusId });
@@ -123,7 +101,7 @@
         status: 'abandoned',
         rank_after: false,
       });
-      toast.show(`Skipped '${plainTitle}'`);
+      toast.show(`Skipped '${meta.plainTitle}'`);
       await onResolved?.(entry.id, 'abandoned');
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update entry.', {
@@ -142,10 +120,10 @@
 >
   <RowThumbnail
     src={entry.thumbnail_url}
-    title={plainTitle}
-    {href}
-    target={opensExternally && !canCastYouTube ? '_blank' : undefined}
-    rel={opensExternally ? 'noopener noreferrer' : undefined}
+    title={meta.plainTitle}
+    href={meta.primaryHref}
+    target={meta.opensExternally && !meta.canCastTv ? '_blank' : undefined}
+    rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
     onclick={handleVideoPrimaryClick}
   />
 
@@ -153,20 +131,20 @@
     <div class="catalog-body">
       <div class="catalog-title-line">
         <a
-          {href}
+          href={meta.primaryHref}
           class="catalog-title"
-          target={opensExternally && !canCastYouTube ? '_blank' : undefined}
-          rel={opensExternally ? 'noopener noreferrer' : undefined}
+          target={meta.opensExternally && !meta.canCastTv ? '_blank' : undefined}
+          rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
           onclick={handleVideoPrimaryClick}
         >
-          <MathTitle html={titleHtml} text={plainTitle} />{#if canCastYouTube}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+          <MathTitle html={titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if meta.opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
         </a>
         {#if finishedRankTarget}
-          <span class="badge badge-finished">{isVideo ? '✓ Watched' : '✓ Finished'}</span>
+          <span class="badge badge-finished">{meta.isVideo ? '✓ Watched' : '✓ Finished'}</span>
         {:else}
           <span class="badge badge-started">Started</span>
         {/if}
-        {#if !isVideo}
+        {#if !meta.isVideo}
           <span class="badge badge-kind">{entryKindLabel(entry.kind)}</span>
         {/if}
       </div>
@@ -181,11 +159,11 @@
           <span class="byline-item">{entry.release_year}</span>
         {/if}
         <span class="byline-item">Started {formatShortDate(ts)}</span>
-        {#if opensExternally || isPodcastFeed}
+        {#if meta.opensExternally || meta.isPodcastFeed}
           <a
             class="catalog-meta-link"
-            href={detailsHref}
-            aria-label={`Details for ${plainTitle}`}
+            href={meta.detailsHref}
+            aria-label={`Details for ${meta.plainTitle}`}
           >
             Details
           </a>
@@ -198,54 +176,22 @@
     </div>
 
     <div class="inbox-controls" class:inbox-controls-subtle={!queueMode && !finishedRankTarget}>
-      {#if canCastYouTube && youtubeVideoId && !finishedRankTarget}
-        <button
-          type="button"
-          class="btn btn-small btn-ghost"
-          title={`Queue on ${smartTube.activeDevice?.name ?? 'TV'}`}
-          onclick={() =>
-            void smartTube.queueVideo({
-              videoId: youtubeVideoId,
-              itemId: isReader ? entry.id : null,
-              title: plainTitle,
-              channel: entry.creators[0] ?? null,
-            })}
-        >
-          + TV Queue
-        </button>
-      {/if}
-      <button
-        type="button"
-        class="btn btn-small"
-        class:btn-primary={Boolean(finishedRankTarget)}
-        class:btn-ghost={!finishedRankTarget}
-        data-queue-action={finishedRankTarget ? 'rank' : 'finish'}
-        title={finishedRankTarget ? 'Rank now' : isVideo ? 'Mark watched' : 'Mark finished'}
-        aria-disabled={busy ? 'true' : undefined}
-        onclick={() => {
-          if (busy) return;
-          if (finishedRankTarget) {
-            router.navigate(
-              `/rank/${encodeURIComponent(finishedRankTarget.rankSlug)}?focus=${encodeURIComponent(finishedRankTarget.focusId)}`,
-            );
-          } else {
-            void handleFinish();
-          }
-        }}
-      >
-        {finishedRankTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {plainTitle}</span>
-      </button>
-      <button
-        type="button"
-        class="btn btn-small btn-ghost btn-danger-quiet"
-        data-queue-action="dismiss"
-        title={finishedRankTarget ? 'Dismiss from list' : 'Skip and clear from In Progress'}
-        aria-label={finishedRankTarget ? `Dismiss ${plainTitle}` : `Skip ${plainTitle}`}
-        disabled={busy}
-        onclick={() => void handleDismiss()}
-      >
-        <Icons name="dismiss" />
-      </button>
+      <QueueEntryActions
+        layout="row"
+        entryId={entry.id}
+        plainTitle={meta.plainTitle}
+        channel={entry.creators[0] ?? null}
+        {isReader}
+        ytVideoId={meta.ytVideoId}
+        canCastTv={meta.canCastTv}
+        finishAsWatched={meta.isVideo}
+        finishedTarget={finishedRankTarget}
+        {busy}
+        removeTitle="Skip and clear from In Progress"
+        removeAriaLabel={`Skip ${meta.plainTitle}`}
+        onComplete={handleFinish}
+        onRemove={handleDismiss}
+      />
     </div>
   </div>
 </li>

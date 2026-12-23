@@ -1,34 +1,8 @@
 <script lang="ts">
-  import {
-    IN_PROGRESS_MIN_PROGRESS,
-    READER_AUTO_READ_THRESHOLD,
-    type FeedType,
-    type Item,
-  } from '../lib/api/types';
-  import { player } from '../lib/stores/player.svelte';
+  import type { FeedType, Item } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
-  import { isPlayableAudioItem } from '../lib/utils/audio';
-  import {
-    computeRemainingSeconds,
-    formatClockDuration,
-    formatDuration,
-    formatRelativeAge,
-    formatRemainingListeningTime,
-    resolveItemAudioArtworkUrl,
-  } from '../lib/utils/format';
-  import {
-    dismissItem,
-    finishItem,
-    restoreItem,
-    toggleItemQueue,
-    toggleItemStar,
-  } from '../lib/utils/itemActions';
-  import {
-    extractYouTubeVideoId,
-    isVideoItem,
-    videoExternalHref,
-  } from '../lib/utils/video';
-  import { linkedFormatBadgeLabel } from '../lib/utils/simulcast';
+  import { formatRelativeAge } from '../lib/utils/format';
+  import { createStreamItemController } from '../lib/utils/streamItem.svelte';
   import type { ArtworkAspect } from '../lib/utils/viewMode';
   import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
@@ -71,221 +45,65 @@
     onTriageRestored,
   }: Props = $props();
 
-  let busyStar = $state(false);
-  let busyQueue = $state(false);
-  let busyTriage = $state(false);
-  let isFavorite = $derived(item.is_favorite);
-  let inQueue = $derived(item.in_want_to_read);
-
-  let readerHref = $derived(
-    returnTo
-      ? `/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(returnTo)}`
-      : `/reader/${encodeURIComponent(item.id)}`,
-  );
-  let isVideo = $derived(isVideoItem(item));
-  let externalVideoHref = $derived(videoExternalHref(item));
-  let youtubeVideoId = $derived(extractYouTubeVideoId(item.url));
-  let canCastYouTube = $derived(Boolean(smartTube.activeDevice && youtubeVideoId));
-  let opensExternally = $derived(Boolean(externalVideoHref));
-  let primaryHref = $derived(externalVideoHref ?? readerHref);
-  let hasAudio = $derived(isPlayableAudioItem(item));
-  let linkedBadge = $derived(linkedFormatBadgeLabel(item, { hasAudio, isVideo }));
-  let durationText = $derived(
-    isVideo ? formatClockDuration(item.duration) : formatDuration(item.duration),
-  );
-  let isPlayingThis = $derived(player.isItemPlaying(item.id));
-  let isDismissed = $derived(item.status === 'archived' && !item.is_finished);
-  let isFinished = $derived(item.is_finished);
-  let plainTitle = $derived(titlePlain ?? item.title);
-  let feedTitleText = $derived(item.feed_title?.trim() ?? '');
-  let effectiveFeedThumbnailUrl = $derived(item.feed_thumbnail_url || feedThumbnailUrl);
-  // Only fall back to feed-level artwork for 1:1 podcast show art (avoid cropping square YouTube avatars into 16:9 frames).
-  let tileArtworkFeedType = $derived<FeedType | null>(
-    feedType === 'podcast' ? 'podcast' : null,
-  );
-  let artworkUrl = $derived(
-    resolveItemAudioArtworkUrl(
-      item.thumbnail_url,
-      effectiveFeedThumbnailUrl,
-      item.entry_kind,
-      tileArtworkFeedType,
-    ),
-  );
-  let dateLabel = $derived(formatRelativeAge(item.published_at ?? item.created_at));
-  let feedLinkHref = $derived(
-    item.feed_id
-      ? item.status !== 'unread'
-        ? `/?status=all&feed=${encodeURIComponent(item.feed_id)}`
-        : `/?feed=${encodeURIComponent(item.feed_id)}`
-      : null,
-  );
-
-  let hasProgressBar = $derived(
-    !isFinished &&
-      item.status !== 'archived' &&
-      item.read_progress >= IN_PROGRESS_MIN_PROGRESS &&
-      item.read_progress < READER_AUTO_READ_THRESHOLD,
-  );
-  let progressPct = $derived(hasProgressBar ? Math.round(item.read_progress * 100) : 0);
-  let remainingText = $derived.by(() => {
-    if (!hasProgressBar || !item.duration) return null;
-    const rem = computeRemainingSeconds(item.duration, item.read_progress, item.is_finished);
-    return formatRemainingListeningTime(rem);
+  const ctrl = createStreamItemController({
+    get item() {
+      return item;
+    },
+    get titleHtml() {
+      return titleHtml;
+    },
+    get titlePlain() {
+      return titlePlain;
+    },
+    get feedThumbnailUrl() {
+      return feedThumbnailUrl;
+    },
+    get feedType() {
+      return feedType;
+    },
+    get returnTo() {
+      return returnTo;
+    },
+    get onStarChanged() {
+      return onStarChanged;
+    },
+    get onQueueChanged() {
+      return onQueueChanged;
+    },
+    get onTriageRemoved() {
+      return onTriageRemoved;
+    },
+    get onTriageRestored() {
+      return onTriageRestored;
+    },
   });
 
+  let dateLabel = $derived(formatRelativeAge(item.published_at ?? item.created_at));
   let sleeveKicker = $derived(
-    [feedTitleText, dateLabel].filter(Boolean).join(' · ') || 'Item',
+    [ctrl.feedTitleText, dateLabel].filter(Boolean).join(' · ') || 'Item',
   );
   let sleeveSubtitle = $derived.by(() => {
     const rawAuthor = item.author?.trim() ?? '';
     if (!rawAuthor) return '';
-    if (feedTitleText && rawAuthor.toLowerCase() === feedTitleText.toLowerCase()) return '';
+    if (ctrl.feedTitleText && rawAuthor.toLowerCase() === ctrl.feedTitleText.toLowerCase()) {
+      return '';
+    }
     return rawAuthor;
   });
 
-  let queueBtnTitle = $derived(
-    hasAudio
-      ? inQueue
-        ? 'In Want queue (click to remove)'
-        : 'Add to Want queue (reading/media backlog)'
-      : inQueue
-        ? 'In Queue (click to remove)'
-        : 'Add to Queue',
-  );
-  let queueBtnAriaLabel = $derived(
-    hasAudio
-      ? inQueue
-        ? `Remove ${plainTitle} from Want queue`
-        : `Add ${plainTitle} to Want queue`
-      : inQueue
-        ? `Remove ${plainTitle} from Queue`
-        : `Add ${plainTitle} to Queue`,
-  );
-
   let galleryAriaLabel = $derived.by(() => {
-    const parts: string[] = [plainTitle];
-    if (!singleFeedMode && feedTitleText) parts.push(feedTitleText);
+    const parts: string[] = [ctrl.plainTitle];
+    if (!singleFeedMode && ctrl.feedTitleText) parts.push(ctrl.feedTitleText);
     if (dateLabel) parts.push(dateLabel);
-    if (durationText) parts.push(durationText);
-    if (linkedBadge) parts.push(linkedBadge);
-    if (canCastYouTube && smartTube.activeDevice?.name) {
+    if (ctrl.durationText) parts.push(ctrl.durationText);
+    if (ctrl.linkedBadge) parts.push(ctrl.linkedBadge);
+    if (ctrl.canCastYouTube && smartTube.activeDevice?.name) {
       parts.push(`casts to ${smartTube.activeDevice.name}`);
-    } else if (opensExternally) {
+    } else if (ctrl.opensExternally) {
       parts.push('opens in new tab');
     }
     return parts.join(' — ');
   });
-
-  async function toggleStar(): Promise<void> {
-    if (busyStar) return;
-    busyStar = true;
-    try {
-      await toggleItemStar(
-        { id: item.id, is_favorite: isFavorite },
-        {
-          onOptimistic: (next) => {
-            isFavorite = next;
-          },
-          onSuccess: (next) => onStarChanged?.(item.id, next),
-          onRevert: (prev) => {
-            isFavorite = prev;
-          },
-        },
-      );
-    } finally {
-      busyStar = false;
-    }
-  }
-
-  async function toggleQueue(): Promise<void> {
-    if (busyQueue) return;
-    busyQueue = true;
-    try {
-      await toggleItemQueue(
-        { ...item, in_want_to_read: inQueue },
-        {
-          titlePlain: plainTitle,
-          onOptimistic: (next) => {
-            inQueue = next;
-          },
-          onChanged: (next) => onQueueChanged?.(item.id, next),
-          onRevert: (prev) => {
-            inQueue = prev;
-          },
-        },
-      );
-    } finally {
-      busyQueue = false;
-    }
-  }
-
-  async function handleDismiss(): Promise<void> {
-    if (busyTriage) return;
-    busyTriage = true;
-    try {
-      await dismissItem(item, {
-        titlePlain: plainTitle,
-        onRemoved: () => onTriageRemoved?.(item.id, 'dismiss'),
-        onRestored: () => onTriageRestored?.(),
-      });
-    } finally {
-      busyTriage = false;
-    }
-  }
-
-  async function handleMarkNew(): Promise<void> {
-    if (busyTriage) return;
-    busyTriage = true;
-    try {
-      await restoreItem(item, {
-        onRestored: () => onTriageRemoved?.(item.id, 'restore'),
-      });
-    } finally {
-      busyTriage = false;
-    }
-  }
-
-  async function handleFinish(): Promise<void> {
-    if (busyTriage) return;
-    busyTriage = true;
-    try {
-      await finishItem(item, {
-        titlePlain: plainTitle,
-        onRemoved: () => onTriageRemoved?.(item.id, 'finish'),
-        onRestored: () => onTriageRestored?.(),
-      });
-    } finally {
-      busyTriage = false;
-    }
-  }
-
-  function handlePlay(e: MouseEvent): void {
-    player.playOrToggle({
-      itemId: item.id,
-      feedId: item.feed_id,
-      title: plainTitle,
-      titleHtml: titleHtml ?? null,
-      feed: feedTitleText || null,
-      audioUrl: item.audio_url,
-      artworkUrl,
-      progress: item.read_progress,
-      durationSeconds: item.duration,
-      isFinished,
-      isArchived: item.status === 'archived',
-      triggerEl: e.currentTarget as HTMLElement,
-    });
-  }
-
-  function handleVideoPrimaryClick(e: MouseEvent): void {
-    smartTube.handleYouTubeLinkClick(e, {
-      url: item.url,
-      itemId: item.id,
-      title: plainTitle,
-      channel: feedTitleText || (item.author?.trim() || null),
-      readProgress: item.read_progress,
-      duration: item.duration,
-    });
-  }
 </script>
 
 {#snippet itemActions(variant: 'grid' | 'gallery')}
@@ -295,105 +113,99 @@
     variant === 'gallery'
       ? 'art-overlay-btn'
       : 'btn btn-small btn-ghost btn-quiet stream-details-link'}
-  {#if hasAudio}
+  {#if ctrl.hasAudio}
     <button
       type="button"
       class={btnClass}
-      aria-label={isPlayingThis ? `Pause ${plainTitle}` : `Play ${plainTitle}`}
-      aria-pressed={isPlayingThis}
-      title={isPlayingThis ? 'Pause' : 'Play'}
-      onclick={handlePlay}
+      aria-label={ctrl.isPlayingThis ? `Pause ${ctrl.plainTitle}` : `Play ${ctrl.plainTitle}`}
+      aria-pressed={ctrl.isPlayingThis}
+      title={ctrl.isPlayingThis ? 'Pause' : 'Play'}
+      onclick={ctrl.handlePlay}
     >
-      <span aria-hidden="true">{isPlayingThis ? '❚❚' : '▶'}</span>
+      <span aria-hidden="true">{ctrl.isPlayingThis ? '❚❚' : '▶'}</span>
     </button>
   {/if}
   <button
     type="button"
     class={btnClass}
-    class:is-starred={isFavorite}
-    aria-label={isFavorite ? `Unstar ${plainTitle}` : `Star ${plainTitle}`}
-    aria-pressed={isFavorite}
-    disabled={busyStar}
-    onclick={toggleStar}
+    class:is-starred={ctrl.isFavorite}
+    aria-label={ctrl.isFavorite ? `Unstar ${ctrl.plainTitle}` : `Star ${ctrl.plainTitle}`}
+    aria-pressed={ctrl.isFavorite}
+    disabled={ctrl.busyStar}
+    onclick={ctrl.toggleStar}
   >
-    {isFavorite ? '★' : '☆'}
+    {ctrl.isFavorite ? '★' : '☆'}
   </button>
   {#if item.feed_id}
     <button
       type="button"
       class={btnClass}
-      class:is-in-queue={inQueue}
+      class:is-in-queue={ctrl.inQueue}
       data-item-action="queue"
-      title={queueBtnTitle}
-      aria-label={queueBtnAriaLabel}
-      aria-pressed={inQueue}
-      disabled={busyQueue}
-      onclick={toggleQueue}
+      title={ctrl.queueBtnTitle}
+      aria-label={ctrl.queueBtnAriaLabel}
+      aria-pressed={ctrl.inQueue}
+      disabled={ctrl.busyQueue}
+      onclick={ctrl.toggleQueue}
     >
-      <span aria-hidden="true">{inQueue ? '✓' : '+'}</span>
+      <span aria-hidden="true">{ctrl.inQueue ? '✓' : '+'}</span>
     </button>
   {/if}
-  {#if canCastYouTube && youtubeVideoId}
+  {#if ctrl.canCastYouTube && ctrl.youtubeVideoId}
     <button
       type="button"
       class={btnClass}
       title={`Queue on ${smartTube.activeDevice?.name ?? 'TV'}`}
-      aria-label={`Queue ${plainTitle} on TV`}
-      onclick={() =>
-        void smartTube.queueVideo({
-          videoId: youtubeVideoId,
-          itemId: item.id,
-          title: plainTitle,
-          channel: feedTitleText || (item.author?.trim() || null),
-        })}
+      aria-label={`Queue ${ctrl.plainTitle} on TV`}
+      onclick={ctrl.handleQueueOnTv}
     >
       <Icons name="tv" size={13} />
     </button>
   {/if}
-  {#if opensExternally}
+  {#if ctrl.opensExternally}
     <a
       class={detailsClass}
-      href={readerHref}
+      href={ctrl.readerHref}
       data-item-action="details"
-      aria-label={`Details for ${plainTitle}`}
+      aria-label={`Details for ${ctrl.plainTitle}`}
     >
       Details
     </a>
   {/if}
-  {#if isDismissed}
+  {#if ctrl.isDismissed}
     <button
       type="button"
       class={btnClass}
       data-item-action="restore"
       title="Put back to Inbox"
-      aria-label={`Put ${plainTitle} back to Inbox`}
-      disabled={busyTriage}
-      onclick={handleMarkNew}
+      aria-label={`Put ${ctrl.plainTitle} back to Inbox`}
+      disabled={ctrl.busyTriage}
+      onclick={ctrl.handleMarkNew}
     >
       <Icons name="restore" size={14} />
     </button>
-  {:else if !isFinished && !item.feed_id}
+  {:else if !ctrl.isFinished && !item.feed_id}
     <button
       type="button"
       class={btnClass}
       data-item-action="done"
-      title={isVideo ? 'Mark watched' : 'Mark finished'}
-      aria-label={isVideo ? `Mark ${plainTitle} watched` : `Mark ${plainTitle} finished`}
-      disabled={busyTriage}
-      onclick={handleFinish}
+      title={ctrl.isVideo ? 'Mark watched' : 'Mark finished'}
+      aria-label={ctrl.isVideo ? `Mark ${ctrl.plainTitle} watched` : `Mark ${ctrl.plainTitle} finished`}
+      disabled={ctrl.busyTriage}
+      onclick={ctrl.handleFinish}
     >
       <span aria-hidden="true">✓</span>
     </button>
-  {:else if !isFinished}
-    {#if opensExternally}
+  {:else if !ctrl.isFinished}
+    {#if ctrl.opensExternally}
       <button
         type="button"
         class={btnClass}
         data-item-action="done"
         title="Mark watched"
-        aria-label={`Mark ${plainTitle} watched`}
-        disabled={busyTriage}
-        onclick={handleFinish}
+        aria-label={`Mark ${ctrl.plainTitle} watched`}
+        disabled={ctrl.busyTriage}
+        onclick={ctrl.handleFinish}
       >
         <span aria-hidden="true">✓</span>
       </button>
@@ -403,9 +215,9 @@
       class={btnClass}
       data-item-action="dismiss"
       title="Dismiss from Inbox"
-      aria-label={`Dismiss ${plainTitle}`}
-      disabled={busyTriage}
-      onclick={handleDismiss}
+      aria-label={`Dismiss ${ctrl.plainTitle}`}
+      disabled={ctrl.busyTriage}
+      onclick={ctrl.handleDismiss}
     >
       <Icons name="dismiss" size={14} />
     </button>
@@ -416,84 +228,84 @@
   <li
     class="stream-tile visual-grid-tile is-grid"
     class:is-selected={selected}
-    class:is-finished={isFinished}
+    class:is-finished={ctrl.isFinished}
     data-item-id={item.id}
   >
     <a
       class="visual-grid-art-link"
-      href={primaryHref}
-      target={opensExternally && !canCastYouTube ? '_blank' : undefined}
-      rel={opensExternally ? 'noopener noreferrer' : undefined}
+      href={ctrl.primaryHref}
+      target={ctrl.opensExternally && !ctrl.canCastYouTube ? '_blank' : undefined}
+      rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
       tabindex="-1"
       aria-hidden="true"
-      onclick={handleVideoPrimaryClick}
+      onclick={ctrl.handleVideoPrimaryClick}
     >
       <ArtworkTileFrame
-        src={artworkUrl}
+        src={ctrl.tileArtworkUrl}
         mode="grid"
         {aspect}
-        title={plainTitle}
+        title={ctrl.plainTitle}
       >
         {#snippet overlay()}
-          {#if durationText}
+          {#if ctrl.durationText}
             <span class="art-overlay-pill stream-duration-pill" aria-hidden="true">
-              {durationText}
+              {ctrl.durationText}
             </span>
           {/if}
-          {#if hasProgressBar}
+          {#if ctrl.hasInProgress}
             <div class="art-progress-track" aria-hidden="true">
-              <div class="art-progress-fill" style:width={`${progressPct}%`}></div>
+              <div class="art-progress-fill" style:width={`${ctrl.progressPct}%`}></div>
             </div>
           {/if}
         {/snippet}
       </ArtworkTileFrame>
     </a>
 
-    <div class="stream-caption">
+    <div class="visual-grid-caption stream-caption">
       <a
         class="visual-grid-title stream-title-link"
-        href={primaryHref}
-        target={opensExternally && !canCastYouTube ? '_blank' : undefined}
-        rel={opensExternally ? 'noopener noreferrer' : undefined}
-        onclick={handleVideoPrimaryClick}
+        href={ctrl.primaryHref}
+        target={ctrl.opensExternally && !ctrl.canCastYouTube ? '_blank' : undefined}
+        rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
+        onclick={ctrl.handleVideoPrimaryClick}
       >
-        <MathTitle html={titleHtml} text={plainTitle} />
-        {#if canCastYouTube}
+        <MathTitle html={titleHtml} text={ctrl.plainTitle} />
+        {#if ctrl.canCastYouTube}
           <span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>
-        {:else if opensExternally}
+        {:else if ctrl.opensExternally}
           <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
         {/if}
       </a>
 
       <div class="stream-meta-row">
         <div class="stream-meta-info">
-          {#if !singleFeedMode && feedTitleText && feedLinkHref}
-            <a class="stream-feed-link" href={feedLinkHref}>
-              <FeedFavicon title={feedTitleText} candidates={faviconCandidates} size="sm" />
-              <span class="stream-feed-name">{feedTitleText}</span>
+          {#if !singleFeedMode && ctrl.feedTitleText && ctrl.feedLinkHref}
+            <a class="stream-feed-link" href={ctrl.feedLinkHref}>
+              <FeedFavicon title={ctrl.feedTitleText} candidates={faviconCandidates} size="sm" />
+              <span class="stream-feed-name">{ctrl.feedTitleText}</span>
             </a>
           {/if}
           {#if dateLabel}
             <span class="stream-meta-part">{dateLabel}</span>
           {/if}
-          {#if remainingText}
-            <span class="stream-meta-part">{remainingText}</span>
-          {:else if hasProgressBar}
-            <span class="stream-meta-part">{progressPct}%</span>
+          {#if ctrl.remainingText}
+            <span class="stream-meta-part">{ctrl.remainingText}</span>
+          {:else if ctrl.hasInProgress}
+            <span class="stream-meta-part">{ctrl.progressPct}%</span>
           {/if}
-          {#if isFinished}
-            <span class="badge badge-finished">{isVideo ? '✓ Watched' : '✓ Finished'}</span>
-          {:else if isDismissed}
+          {#if ctrl.isFinished}
+            <span class="badge badge-finished">{ctrl.isVideo ? '✓ Watched' : '✓ Finished'}</span>
+          {:else if ctrl.isDismissed}
             <span class="badge badge-dismissed">Dismissed</span>
           {/if}
-          {#if linkedBadge}
+          {#if ctrl.linkedBadge}
             <span
               class="badge badge-linked"
               title={item.linked_count > 0
                 ? `Linked across ${item.linked_count + 1} sources`
                 : undefined}
             >
-              {linkedBadge}
+              {ctrl.linkedBadge}
             </span>
           {/if}
         </div>
@@ -508,29 +320,29 @@
   <li
     class="stream-tile is-gallery"
     class:is-selected={selected}
-    class:is-finished={isFinished}
+    class:is-finished={ctrl.isFinished}
     data-item-id={item.id}
   >
     <div class="visual-gallery-surface stream-gallery-surface">
       <ArtworkTileFrame
-        src={artworkUrl}
+        src={ctrl.tileArtworkUrl}
         mode="gallery"
         {aspect}
-        hasBottomOverlay={Boolean(durationText)}
-        title={plainTitle}
+        hasBottomOverlay={Boolean(ctrl.durationText)}
+        title={ctrl.plainTitle}
         {titleHtml}
         kicker={sleeveKicker}
         subtitle={sleeveSubtitle}
       >
         {#snippet overlay()}
-          {#if durationText}
+          {#if ctrl.durationText}
             <span class="art-overlay-pill stream-gallery-duration" aria-hidden="true">
-              {durationText}
+              {ctrl.durationText}
             </span>
           {/if}
-          {#if hasProgressBar}
+          {#if ctrl.hasInProgress}
             <div class="art-progress-track" aria-hidden="true">
-              <div class="art-progress-fill" style:width={`${progressPct}%`}></div>
+              <div class="art-progress-fill" style:width={`${ctrl.progressPct}%`}></div>
             </div>
           {/if}
         {/snippet}
@@ -538,45 +350,45 @@
 
       <a
         class="visual-gallery-cover-link stream-gallery-cover-link"
-        href={primaryHref}
-        target={opensExternally && !canCastYouTube ? '_blank' : undefined}
-        rel={opensExternally ? 'noopener noreferrer' : undefined}
+        href={ctrl.primaryHref}
+        target={ctrl.opensExternally && !ctrl.canCastYouTube ? '_blank' : undefined}
+        rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
         aria-label={galleryAriaLabel}
-        onclick={handleVideoPrimaryClick}
+        onclick={ctrl.handleVideoPrimaryClick}
       >
-        <span class="sr-only">{plainTitle}</span>
+        <span class="sr-only">{ctrl.plainTitle}</span>
       </a>
 
-      <div class="stream-gallery-actions">
+      <div class="visual-gallery-actions stream-gallery-actions">
         {@render itemActions('gallery')}
       </div>
 
       <div class="visual-gallery-scrim stream-gallery-scrim" aria-hidden="true">
         <span class="visual-scrim-title">
-          <MathTitle html={titleHtml} text={plainTitle} />
-          {#if canCastYouTube}
+          <MathTitle html={titleHtml} text={ctrl.plainTitle} />
+          {#if ctrl.canCastYouTube}
             <span class="scrim-tv-mark"><Icons name="tv" size={13} /></span>
           {/if}
         </span>
         <span class="visual-scrim-meta">
-          {#if !singleFeedMode && feedTitleText}
-            <span class="stream-scrim-part">{feedTitleText}</span>
+          {#if !singleFeedMode && ctrl.feedTitleText}
+            <span class="visual-scrim-sub">{ctrl.feedTitleText}</span>
           {/if}
           {#if dateLabel}
-            <span>{#if !singleFeedMode && feedTitleText}· {/if}{dateLabel}</span>
+            <span>{#if !singleFeedMode && ctrl.feedTitleText}· {/if}{dateLabel}</span>
           {/if}
-          {#if durationText}
-            <span>· {durationText}</span>
+          {#if ctrl.durationText}
+            <span>· {ctrl.durationText}</span>
           {/if}
-          {#if linkedBadge}
-            <span>· {linkedBadge}</span>
+          {#if ctrl.linkedBadge}
+            <span>· {ctrl.linkedBadge}</span>
           {/if}
-          {#if isFinished}
-            <span>· {isVideo ? 'Watched' : 'Finished'}</span>
-          {:else if isDismissed}
+          {#if ctrl.isFinished}
+            <span>· {ctrl.isVideo ? 'Watched' : 'Finished'}</span>
+          {:else if ctrl.isDismissed}
             <span>· Dismissed</span>
-          {:else if remainingText}
-            <span>· {remainingText}</span>
+          {:else if ctrl.remainingText}
+            <span>· {ctrl.remainingText}</span>
           {/if}
         </span>
       </div>
@@ -604,10 +416,7 @@
   }
 
   .stream-caption {
-    display: flex;
-    flex-direction: column;
     gap: 0.18rem;
-    min-width: 0;
   }
 
   .stream-title-link {
@@ -701,27 +510,10 @@
     z-index: 2;
   }
 
-  .stream-gallery-actions {
-    position: absolute;
-    top: 0.35rem;
-    right: 0.35rem;
-    z-index: 3;
-    display: inline-flex;
-    align-items: center;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 0.22rem;
-    max-width: calc(100% - 0.7rem);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 140ms ease;
-  }
-
   .stream-tile.is-gallery.is-selected .stream-gallery-scrim {
     opacity: 1;
   }
 
-  .stream-gallery-surface:focus-within .stream-gallery-actions,
   .stream-tile.is-gallery.is-selected .stream-gallery-actions {
     opacity: 1;
     pointer-events: auto;
@@ -734,22 +526,10 @@
   }
 
   @media (hover: hover) {
-    .stream-gallery-surface:hover .stream-gallery-actions {
-      opacity: 1;
-      pointer-events: auto;
-    }
-
     .stream-gallery-surface:hover .stream-gallery-duration {
       opacity: 0;
       visibility: hidden;
     }
-  }
-
-  .stream-scrim-part {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .scrim-tv-mark {
