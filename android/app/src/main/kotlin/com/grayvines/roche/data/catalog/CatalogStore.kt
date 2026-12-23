@@ -26,6 +26,7 @@ import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
+import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
@@ -63,6 +64,7 @@ internal constructor(
         get() = database.writeLock
 
     private val snapshotCacheMutex = Mutex()
+    private val globalTiersLock = Any()
     internal val epScoreCache = EpScoreCache(writeLock = database.writeLock)
     @Volatile private var cachedState: CachedCatalogState? = null
     @Volatile private var cachedGlobalTiers: CachedGlobalTiersState? = null
@@ -1547,11 +1549,10 @@ internal constructor(
             catalogTableReloads += 1
             catalogSnapshotBuilds += 1
             cachedState = CachedCatalogState(resolved.stamp, resolved.snapshot)
-            cachedGlobalTiers =
-                CachedGlobalTiersState(
-                    stamp = resolved.stamp.toGlobalTiersStamp(),
-                    tiers = resolved.snapshot.globalTiers,
-                )
+            commitGlobalTiersMonotonic(
+                resolved.stamp.toGlobalTiersStamp(),
+                resolved.snapshot.globalTiers,
+            )
         } else {
             catalogSnapshotCacheHits += 1
         }
@@ -1591,7 +1592,7 @@ internal constructor(
         }
         val tiersUpdated =
             if (peekCachedGlobalTiers(stamp) == null) {
-                resolveAndCacheGlobalTiers(stamp)
+                resolveAndCacheGlobalTiers()
                 true
             } else {
                 false
@@ -1618,30 +1619,107 @@ internal constructor(
             }
         val postStamp = dao.getCatalogStamp()
         if (peekCachedGlobalTiers(postStamp) == null) {
-            resolveAndCacheGlobalTiers(postStamp)
+            resolveAndCacheGlobalTiers()
         }
         if (globalSolved || wantSolved) {
             _epWarmupRevision.update { it + 1L }
         }
     }
 
-    internal suspend fun loadGlobalTiersFast(): GlobalTierIndex {
-        val currentStamp = dao.getCatalogStamp()
-        return peekCachedGlobalTiers(currentStamp) ?: resolveAndCacheGlobalTiers(currentStamp)
+    internal suspend fun resolveWarmEpInTx(
+        dao: RocheDao,
+        catalogStamp: CatalogStampRow,
+        includeWtr: Boolean,
+    ): WarmEpTxResolution {
+        val initialTiers = peekCachedGlobalTiers(catalogStamp)
+        val initialWtr =
+            if (includeWtr) peekCachedLocalEp(WANT_TO_READ_COLLECTION_ID, catalogStamp) else null
+        val missingTiers = initialTiers == null
+        val missingWtr = includeWtr && initialWtr == null
+        if (!missingTiers && !missingWtr || !hasWarmEpCache()) {
+            return WarmEpTxResolution(
+                globalTiers = initialTiers ?: GlobalTierIndex(),
+                wtrEp = initialWtr,
+                needsOutOfTxRefresh = false,
+            )
+        }
+        val epStamp =
+            EpScopeStamp(
+                comparisonsStamp = catalogStamp.comparisonsStamp,
+                entriesStamp = catalogStamp.entriesStamp,
+            )
+        val mergeKeys = canonicalMergeKeys(MergeRedirectIndex.load(dao))
+        val wtrEp =
+            if (missingWtr) {
+                epScoreCache.tryAdvanceWarmLocalStamp(
+                    WANT_TO_READ_COLLECTION_ID,
+                    epStamp,
+                    mergeKeys,
+                )
+            } else {
+                initialWtr
+            }
+        val tiers =
+            if (missingTiers) {
+                resolveWarmGlobalTiersInTx(dao, catalogStamp, epStamp, mergeKeys)
+            } else {
+                initialTiers
+            }
+        val stillMissing = tiers == null || includeWtr && wtrEp == null
+        return WarmEpTxResolution(
+            globalTiers = tiers ?: GlobalTierIndex(),
+            wtrEp = wtrEp,
+            needsOutOfTxRefresh = stillMissing,
+        )
     }
 
-    private suspend fun resolveAndCacheGlobalTiers(initialStamp: CatalogStampRow): GlobalTierIndex {
-        val resolved = epScoreCache.resolveGlobalFromDao(dao, persistToSqlite = true)
-        val (txStamp, tiers) =
-            dao.executeInReadTransaction {
-                dao.getCatalogStamp() to computeGlobalTiersFromScores(dao, resolved)
+    private suspend fun resolveWarmGlobalTiersInTx(
+        dao: RocheDao,
+        catalogStamp: CatalogStampRow,
+        epStamp: EpScopeStamp,
+        mergeKeys: List<Pair<String, String>>,
+    ): GlobalTierIndex? {
+        val globalScores = epScoreCache.tryAdvanceWarmGlobalStamp(epStamp, mergeKeys) ?: return null
+        val computed = computeGlobalTiersFromScores(dao, globalScores)
+        commitGlobalTiersMonotonic(catalogStamp.toGlobalTiersStamp(), computed)
+        return computed
+    }
+
+    internal fun commitGlobalTiersMonotonic(stamp: GlobalTiersStamp, tiers: GlobalTierIndex) {
+        synchronized(globalTiersLock) {
+            val existing = cachedGlobalTiers?.stamp
+            if (isGlobalTiersStampAtLeast(stamp, existing)) {
+                cachedGlobalTiers = CachedGlobalTiersState(stamp, tiers)
             }
-        val stampsAligned =
-            txStamp.comparisonsStamp == initialStamp.comparisonsStamp &&
-                txStamp.entriesStamp == initialStamp.entriesStamp &&
-                txStamp.membersStamp == initialStamp.membersStamp
-        if (stampsAligned) {
-            cachedGlobalTiers = CachedGlobalTiersState(txStamp.toGlobalTiersStamp(), tiers)
+        }
+    }
+
+    internal suspend fun loadGlobalTiersFast(): GlobalTierIndex {
+        val currentStamp = dao.getCatalogStamp()
+        return peekCachedGlobalTiers(currentStamp) ?: resolveAndCacheGlobalTiers()
+    }
+
+    private suspend fun resolveAndCacheGlobalTiers(): GlobalTierIndex {
+        val resolved = epScoreCache.resolveGlobalFromDao(dao, persistToSqlite = true)
+        val (txStamp, tiers, aligned) =
+            dao.executeInReadTransaction {
+                val txStamp = dao.getCatalogStamp()
+                val txEpStamp =
+                    EpScopeStamp(
+                        comparisonsStamp = txStamp.comparisonsStamp,
+                        entriesStamp = txStamp.entriesStamp,
+                    )
+                val validScores =
+                    epScoreCache.peekCachedGlobalForStamp(txEpStamp)
+                        ?: epScoreCache.tryAdvanceWarmGlobalStamp(
+                            txEpStamp,
+                            canonicalMergeKeys(MergeRedirectIndex.load(dao)),
+                        )
+                val computed = computeGlobalTiersFromScores(dao, validScores ?: resolved)
+                Triple(txStamp, computed, validScores != null)
+            }
+        if (aligned) {
+            commitGlobalTiersMonotonic(txStamp.toGlobalTiersStamp(), tiers)
         }
         return tiers
     }
@@ -1703,10 +1781,26 @@ internal data class GlobalTiersStamp(
     val comparisonsStamp: Long,
 )
 
+internal data class WarmEpTxResolution(
+    val globalTiers: GlobalTierIndex,
+    val wtrEp: CachedEpScores?,
+    val needsOutOfTxRefresh: Boolean,
+)
+
 internal data class CachedGlobalTiersState(
     val stamp: GlobalTiersStamp,
     val tiers: GlobalTierIndex,
 )
+
+internal fun isGlobalTiersStampAtLeast(
+    candidate: GlobalTiersStamp,
+    existing: GlobalTiersStamp?,
+): Boolean =
+    existing == null ||
+        candidate.entriesStamp >= existing.entriesStamp &&
+            candidate.logsStamp >= existing.logsStamp &&
+            candidate.membersStamp >= existing.membersStamp &&
+            candidate.comparisonsStamp >= existing.comparisonsStamp
 
 internal fun CatalogStampRow.toGlobalTiersStamp(): GlobalTiersStamp =
     GlobalTiersStamp(

@@ -213,7 +213,7 @@ internal constructor(
                 }
                 prevCompStamp = stamp.comparisonsStamp
                 homeLoadCount.incrementAndGet()
-                val loaded = loadHomeDomainData(dao, catalog, recentEntries)
+                val loaded = loadHomeWithWarmEpAlignment(dao, catalog, recentEntries)
                 latestHome = loaded
                 notifySliceHydrated()
                 emit(loaded)
@@ -286,7 +286,7 @@ internal constructor(
                     catalog.refreshWarmEpIfStale(includeWtr = false)
                 }
                 prevCompStamp = stamp.comparisonsStamp
-                val loaded = loadQueueDomainData(dao, catalog, recentEntries)
+                val loaded = loadQueueWithWarmEpAlignment(dao, catalog, recentEntries)
                 latestQueue = loaded
                 notifySliceHydrated()
                 emit(loaded)

@@ -3,10 +3,14 @@ package com.grayvines.roche.ui
 import androidx.lifecycle.viewModelScope
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
+import com.grayvines.roche.data.RecentEntryCache
 import com.grayvines.roche.data.SearchScopeFilter
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.catalog.CatalogSeeder
+import com.grayvines.roche.data.catalog.GlobalTierIndex
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
+import com.grayvines.roche.data.catalog.toGlobalTiersStamp
+import com.grayvines.roche.data.loadHomeDomainDataWithStatus
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.CollectionEntryEntity
@@ -487,6 +491,51 @@ class DomainStreamsReviewFixesTest {
                 homeJob.cancel()
                 queueJob.cancel()
             }
+        }
+
+    @Test
+    fun `loadHomeDomainData aligns warm EP and global tiers in-tx across concurrent non-comparison write`() =
+        runTest {
+            val (wtr1, wtr2, bookIds) = seedComparisonFixture()
+            val catalog = env.repository.catalog
+            catalog.recordComparison(
+                listOf(listOf(wtr2), listOf(wtr1)),
+                scopeCollectionId = WANT_TO_READ_COLLECTION_ID,
+            )
+            catalog.recordComparison(bookIds.map(::listOf))
+            catalog.prewarmEpInBackgroundIfNeeded()
+
+            val dao = env.database.dao()
+            val stampBeforePoll = dao.getCatalogStamp()
+            val solvesBeforePoll = catalog.epCacheStats.componentSolves
+
+            // Advance entriesStamp and membersStamp directly without invoking refreshWarmEpIfStale,
+            // reproducing a feed-item commit landing right before loadHomeDomainData opens its tx.
+            dao.upsertFeed(FeedRow("feed-race", "Race Feed", "https://race.example/rss"))
+            dao.upsertItem(samplePolledItem("race-1", "feed-race", "Concurrent Story"))
+
+            val loaded = loadHomeDomainDataWithStatus(dao, catalog, RecentEntryCache())
+            assertEquals(false, loaded.needsOutOfTxEpRefresh)
+            assertEquals(1, loaded.data.inboxUnreadCount)
+            assertEquals(wtr2, loaded.data.catalog.wantToReadPreview.first().entry.id)
+            assertTrue(
+                loaded.data.catalog.wantToReadPreview[0].mean >
+                    loaded.data.catalog.wantToReadPreview[1].mean
+            )
+            val stampAfterPoll = dao.getCatalogStamp()
+            val cachedTiers = catalog.peekCachedGlobalTiers(stampAfterPoll)
+            assertNotNull(cachedTiers)
+            assertNotNull(cachedTiers!!.tierForConsumed(bookIds[0], EntryKind.BOOK))
+            assertEquals(solvesBeforePoll, catalog.epCacheStats.componentSolves)
+
+            // An older concurrent computation must not regress cachedGlobalTiers backwards.
+            catalog.commitGlobalTiersMonotonic(
+                stampBeforePoll.toGlobalTiersStamp(),
+                GlobalTierIndex(),
+            )
+            val stillFreshTiers = catalog.peekCachedGlobalTiers(stampAfterPoll)
+            assertNotNull(stillFreshTiers)
+            assertNotNull(stillFreshTiers!!.tierForConsumed(bookIds[0], EntryKind.BOOK))
         }
 
     @Test

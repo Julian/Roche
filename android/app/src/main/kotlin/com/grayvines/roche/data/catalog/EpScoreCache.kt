@@ -124,11 +124,17 @@ internal class EpScopeCacheSlot {
         return true
     }
 
+    fun peekOrAdvanceWarm(
+        stamp: EpScopeStamp,
+        mergeKeys: List<Pair<String, String>>,
+    ): CachedEpScores? =
+        validEntryForCompStamp(stamp, mergeKeys)?.result
+            ?: if (matchesAndAdvanceEmpty(stamp, mergeKeys)) EMPTY_CACHED_EP_SCORES else null
+
     fun refreshWarmStamp(
         stamp: EpScopeStamp,
         mergeKeys: List<Pair<String, String>>,
-    ): Boolean =
-        validEntryForCompStamp(stamp, mergeKeys) != null || matchesAndAdvanceEmpty(stamp, mergeKeys)
+    ): Boolean = peekOrAdvanceWarm(stamp, mergeKeys) != null
 
     fun updateScopeStamp(expected: CachedScopeSnapshot, stamp: EpScopeStamp) {
         if (scope === expected && isStampAtLeast(stamp, expected.stamp)) {
@@ -254,6 +260,18 @@ internal class EpScoreCache(
         scopeCollectionId: String,
         stamp: EpScopeStamp,
     ): CachedEpScores? = synchronized(lock) { localSlots[scopeCollectionId]?.peekForStamp(stamp) }
+
+    fun tryAdvanceWarmGlobalStamp(
+        stamp: EpScopeStamp,
+        mergeKeys: List<Pair<String, String>>,
+    ): CachedEpScores? = synchronized(lock) { globalSlot.peekOrAdvanceWarm(stamp, mergeKeys) }
+
+    fun tryAdvanceWarmLocalStamp(
+        scopeCollectionId: String,
+        stamp: EpScopeStamp,
+        mergeKeys: List<Pair<String, String>>,
+    ): CachedEpScores? =
+        synchronized(lock) { localSlots[scopeCollectionId]?.peekOrAdvanceWarm(stamp, mergeKeys) }
 
     /**
      * Pre-warms global EP scores outside any open Room transaction so cold launches solve on
