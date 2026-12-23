@@ -781,7 +781,9 @@ class BoardsViewModelIntegrationTest {
 
         vm.dispatch(MainAction.ToggleBoardItemQueue("board-hn", story1.externalId, story1))
         waitForStoryFlag(vm, story1.externalId) { it.isInQueue }
+        vm.shellState.first { it.statusBanner != null }
         vm.dispatch(MainAction.DismissMessages)
+        vm.shellState.first { it.statusBanner == null }
 
         vm.dispatch(
             MainAction.FinishBoardItem("board-hn", story1.externalId, story1, silent = true)

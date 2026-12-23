@@ -11,7 +11,6 @@ import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
-import com.grayvines.roche.data.catalog.GlobalTierIndex
 import com.grayvines.roche.data.catalog.HOME_WANT_TO_READ_PREVIEW_LIMIT
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.hydrateDomainEntriesFromDao
@@ -80,14 +79,42 @@ internal data class SettingsDomainData(
  * Zero Boards projection, zero full `CatalogOverviewLoader`, zero full-history entry scan, and zero
  * cold EP solving on the critical path.
  */
+internal data class HomeDomainLoadResult(
+    val data: HomeDomainData,
+    val needsOutOfTxEpRefresh: Boolean,
+)
+
+internal data class QueueDomainLoadResult(
+    val data: QueueDomainData,
+    val needsOutOfTxEpRefresh: Boolean,
+)
+
 internal suspend fun loadHomeDomainData(
     dao: RocheDao,
     catalog: CatalogStore,
     recentCache: RecentEntryCache,
-): HomeDomainData = dao.executeInReadTransaction {
+): HomeDomainData = loadHomeDomainDataWithStatus(dao, catalog, recentCache).data
+
+internal suspend fun loadHomeWithWarmEpAlignment(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    recentCache: RecentEntryCache,
+): HomeDomainData {
+    var loaded = loadHomeDomainDataWithStatus(dao, catalog, recentCache)
+    if (loaded.needsOutOfTxEpRefresh && catalog.hasWarmEpCache()) {
+        catalog.refreshWarmEpIfStale(includeWtr = true)
+        loaded = loadHomeDomainDataWithStatus(dao, catalog, recentCache)
+    }
+    return loaded.data
+}
+
+internal suspend fun loadHomeDomainDataWithStatus(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    recentCache: RecentEntryCache,
+): HomeDomainLoadResult = dao.executeInReadTransaction {
     val catalogStamp = dao.getCatalogStamp()
-    val cachedTiers = catalog.peekCachedGlobalTiers(catalogStamp) ?: GlobalTierIndex()
-    val cachedWtrEp = catalog.peekCachedLocalEp(WANT_TO_READ_COLLECTION_ID, catalogStamp)
+    val warmEp = catalog.resolveWarmEpInTx(dao, catalogStamp, includeWtr = true)
     val unreadCount = dao.countVisibleUnreadInboxItems()
     val unreadPreviewIds = dao.getVisibleUnreadInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
     val recentFallbackIds =
@@ -100,18 +127,18 @@ internal suspend fun loadHomeDomainData(
     val offlineCount = dao.countOfflineCachedEntries()
     val activeStarted =
         dao.getActiveStartedEntries(limit = HOME_IN_PROGRESS_LIMIT).map {
-            toDiaryEntryItem(it, cachedTiers)
+            toDiaryEntryItem(it, warmEp.globalTiers)
         }
     val wantQueues = loadWantQueueSummaries(dao)
-    val wantToReadPreview = loadWantToReadPreviewFast(dao, cachedWtrEp)
+    val wantToReadPreview = loadWantToReadPreviewFast(dao, warmEp.wtrEp)
     val enabledGenerators = loadEnabledGeneratorStates(dao)
     val wantPreviewIds = wantToReadPreview.map { it.entry.id }
     val idsToHydrate =
         (inProgressIds + unreadPreviewIds + recentFallbackIds + wantPreviewIds).distinct()
     val hydratedEntries =
         hydratePreviewEntriesByIds(
-            dao = dao,
-            entryIds = idsToHydrate,
+            dao,
+            idsToHydrate,
             preserveOrder = false,
             recentCache = recentCache,
         )
@@ -121,22 +148,23 @@ internal suspend fun loadHomeDomainData(
         } else {
             emptySet()
         }
-    val subscribedFeedIds = dao.getAllSubscribedFeedIds().toHashSet()
-    HomeDomainData(
-        entries = hydratedEntries,
-        inboxUnreadCount = unreadCount,
-        offlineEntryCount = offlineCount,
-        catalog =
-            CatalogSnapshot(
-                wantQueues = wantQueues,
-                activeStartedEntries = activeStarted,
-                generators = enabledGenerators,
-                wantToReadPreview = wantToReadPreview,
-                wantToReadEntryIds = wantPreviewIds.toHashSet(),
-                wantEntryIds = wantEntryIds,
-            ),
-        subscribedFeedIds = subscribedFeedIds,
-    )
+    val homeData =
+        HomeDomainData(
+            entries = hydratedEntries,
+            inboxUnreadCount = unreadCount,
+            offlineEntryCount = offlineCount,
+            catalog =
+                CatalogSnapshot(
+                    wantQueues = wantQueues,
+                    activeStartedEntries = activeStarted,
+                    generators = enabledGenerators,
+                    wantToReadPreview = wantToReadPreview,
+                    wantToReadEntryIds = wantPreviewIds.toHashSet(),
+                    wantEntryIds = wantEntryIds,
+                ),
+            subscribedFeedIds = dao.getAllSubscribedFeedIds().toHashSet(),
+        )
+    HomeDomainLoadResult(data = homeData, needsOutOfTxEpRefresh = warmEp.needsOutOfTxRefresh)
 }
 
 /** Narrow Queue loader reading strictly audio queue, in-progress items, and want queues. */
@@ -144,9 +172,29 @@ internal suspend fun loadQueueDomainData(
     dao: RocheDao,
     catalog: CatalogStore,
     recentCache: RecentEntryCache,
-): QueueDomainData = dao.executeInReadTransaction {
+): QueueDomainData = loadQueueDomainDataWithStatus(dao, catalog, recentCache).data
+
+internal suspend fun loadQueueWithWarmEpAlignment(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    recentCache: RecentEntryCache,
+): QueueDomainData {
+    var loaded = loadQueueDomainDataWithStatus(dao, catalog, recentCache)
+    if (loaded.needsOutOfTxEpRefresh && catalog.hasWarmEpCache()) {
+        catalog.refreshWarmEpIfStale(includeWtr = false)
+        loaded = loadQueueDomainDataWithStatus(dao, catalog, recentCache)
+    }
+    return loaded.data
+}
+
+internal suspend fun loadQueueDomainDataWithStatus(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    recentCache: RecentEntryCache,
+): QueueDomainLoadResult = dao.executeInReadTransaction {
     val catalogStamp = dao.getCatalogStamp()
-    val cachedTiers = catalog.peekCachedGlobalTiers(catalogStamp) ?: GlobalTierIndex()
+    val warmEp = catalog.resolveWarmEpInTx(dao, catalogStamp, includeWtr = false)
+    val cachedTiers = warmEp.globalTiers
     val audioQueueIds = dao.getAudioQueueEntryIds()
     val inProgressIds = dao.getInProgressReaderEntryIds(limit = QUEUE_IN_PROGRESS_LIMIT)
     val wantQueues = loadWantQueueSummaries(dao)
@@ -175,19 +223,23 @@ internal suspend fun loadQueueDomainData(
     }
     val inProgressReaderEntries = inProgressIds.mapNotNull { byId[it] }
     val subscribedFeedIds = dao.getAllSubscribedFeedIds().toHashSet()
-    QueueDomainData(
-        entryById = byId,
-        audioQueueEntryIds = audioQueueIds,
-        queueEntries = queueEntries,
-        inProgressReaderEntries = inProgressReaderEntries,
-        catalog =
-            CatalogSnapshot(
-                wantQueues = wantQueues,
-                activeStartedEntries = activeStarted,
-                wantToReadEntryIds = wantToReadIds,
-                wantEntryIds = wantEntryIds,
+    QueueDomainLoadResult(
+        data =
+            QueueDomainData(
+                entryById = byId,
+                audioQueueEntryIds = audioQueueIds,
+                queueEntries = queueEntries,
+                inProgressReaderEntries = inProgressReaderEntries,
+                catalog =
+                    CatalogSnapshot(
+                        wantQueues = wantQueues,
+                        activeStartedEntries = activeStarted,
+                        wantToReadEntryIds = wantToReadIds,
+                        wantEntryIds = wantEntryIds,
+                    ),
+                subscribedFeedIds = subscribedFeedIds,
             ),
-        subscribedFeedIds = subscribedFeedIds,
+        needsOutOfTxEpRefresh = warmEp.needsOutOfTxRefresh,
     )
 }
 

@@ -56,6 +56,7 @@ import com.grayvines.roche.ui.feeds.FeedStatusFilter
 import com.grayvines.roche.ui.feeds.FeedTypeFilter
 import com.grayvines.roche.ui.feeds.filterAndSortFeeds
 import com.grayvines.roche.ui.ranking.RankSessionAction
+import com.grayvines.roche.ui.reader.ReaderUiState
 import com.grayvines.roche.ui.reader.resolveActivePlayerEntry
 import com.grayvines.roche.ui.reader.resolveActivePlayerFeed
 import com.grayvines.roche.ui.reader.resolveNextQueuedAudioEntry
@@ -1364,6 +1365,7 @@ class MainViewModelTest {
                 viewModel.searchState.first {
                     it.searchQuery == "Systems" &&
                         it.searchResults.size == 3 &&
+                        it.totalLiveEntryCount != null &&
                         !it.searchResults.first { e -> e.id == "ep-stage-1" }.readAt.isNullOrBlank()
                 }
             val beforeQueue =
@@ -1371,8 +1373,8 @@ class MainViewModelTest {
                     it.queueEntries.size == 2 &&
                         !it.queueEntries.first { e -> e.id == "ep-stage-1" }.readAt.isNullOrBlank()
                 }
-            viewModel.readerState.first { it.activePlayerNotesContent != null }
-            viewModel.shellState.first { it.isPlayerFullscreenOpen }
+            viewModel.readerState.first(::isStageReaderSettled)
+            viewModel.shellState.first { !it.isInitialLoading && it.isPlayerFullscreenOpen }
             viewModel.playerController.cancelAutoTickerForTest()
             assertEquals(3, beforeInbox.visibleEntries.size)
             assertEquals(3, beforeSearch.searchResults.size)
@@ -1454,19 +1456,7 @@ class MainViewModelTest {
                     collectInBackground(seekVm.readerState),
                 )
             try {
-                seekVm.dispatch(MainAction.UpdateSearchQuery("Systems"))
-                seekVm.awaitBackgroundUiWorkForTest()
-                val initialSeekInbox = seekVm.inboxState.first { !it.isInitialLoading }
-                seekVm.searchState.first { it.searchQuery == "Systems" }
-                seekController.playEntry(
-                    entry = initialSeekInbox.allEntries.first { it.id == "ep-stage-1" },
-                    sourceUriOrPath = "https://example.com/stage-1.mp3",
-                    speed = 1.0f,
-                    skipSilenceEnabled = false,
-                )
-                seekController.cancelAutoTickerForTest()
-                seekVm.playerState.first { it.currentEntryId == "ep-stage-1" && !it.isBuffering }
-                seekVm.readerState.first { it.activePlayerNotesContent != null }
+                awaitDecoupledSeekSlicesSettled(seekVm, seekController)
                 val seekBeforeInbox = seekVm.inboxState.value
                 val seekBeforeSearch = seekVm.searchState.value
                 var seekUiEmissions = 0
@@ -1482,6 +1472,7 @@ class MainViewModelTest {
                                 slice.collect { seekUiEmissions++ }
                             }
                         }
+                assertEquals(4, seekUiEmissions)
                 seekVm.dispatch(MainAction.SeekPlayerToMs(42_000L))
                 val afterSeek = seekVm.playerState.first { it.positionMs == 42_000L }
                 assertEquals(42_000L, afterSeek.positionMs)
@@ -1498,6 +1489,36 @@ class MainViewModelTest {
             viewModel.playerController.stopAndClear()
             sliceJobs.forEach { it.cancel() }
         }
+
+    private suspend fun awaitDecoupledSeekSlicesSettled(
+        seekVm: MainViewModel,
+        seekController: PodcastPlayerController,
+    ) {
+        seekVm.dispatch(MainAction.UpdateSearchQuery("Systems"))
+        seekVm.awaitBackgroundUiWorkForTest()
+        seekVm.shellState.first { !it.isInitialLoading }
+        val initialSeekInbox = seekVm.inboxState.first { !it.isInitialLoading }
+        seekVm.searchState.first {
+            it.searchQuery == "Systems" &&
+                it.searchResults.size == 3 &&
+                it.totalLiveEntryCount != null
+        }
+        seekController.playEntry(
+            entry = initialSeekInbox.allEntries.first { it.id == "ep-stage-1" },
+            sourceUriOrPath = "https://example.com/stage-1.mp3",
+            speed = 1.0f,
+            skipSilenceEnabled = false,
+        )
+        seekController.cancelAutoTickerForTest()
+        seekVm.playerState.first { it.currentEntryId == "ep-stage-1" && !it.isBuffering }
+        seekVm.readerState.first(::isStageReaderSettled)
+    }
+
+    private fun isStageReaderSettled(state: ReaderUiState): Boolean =
+        state.activePlayerNotesContent != null &&
+            state.feeds.size == 1 &&
+            state.queueEntries.size == 2 &&
+            "ep-stage-1" in state.simulcastBundlesByEntryId
 
     @Test
     internal fun `observePlayerControllerSync propagates queue and settings changes with shared orchestrator`() =
