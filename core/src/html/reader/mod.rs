@@ -12,10 +12,11 @@ use url::Url;
 
 #[cfg(any(feature = "uniffi", test))]
 pub use ast::{ArticleBlock, ParsedArticleDocument, parse_html_article_document};
-pub use harden::{
-    CodeHighlightHook, harden_reader_prose_html_with_context, sanitize_and_harden_reader_html,
-    sanitize_and_harden_reader_html_with_highlighter,
-};
+#[cfg(test)]
+use harden::harden_reader_prose_html_with_context;
+#[cfg(test)]
+pub(in crate::html) use harden::sanitize_and_harden_reader_html;
+pub use harden::{CodeHighlightHook, sanitize_and_harden_reader_html_with_highlighter};
 #[cfg(any(feature = "uniffi", test))]
 pub use preprocess::{
     apply_mark_background_hex, prepare_inline_html_for_compose, strip_inline_html_to_plain_text,

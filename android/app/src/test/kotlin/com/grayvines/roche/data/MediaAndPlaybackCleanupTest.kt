@@ -3,7 +3,7 @@ package com.grayvines.roche.data
 import androidx.media3.common.Player
 import com.google.common.util.concurrent.Futures
 import com.grayvines.roche.core.hasPdfMagicHeader
-import com.grayvines.roche.core.isEmojiImageUrl
+import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.data.feeds.writeSharedPdfToItemDir
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
@@ -188,7 +188,7 @@ class MediaAndPlaybackCleanupTest {
             assertFalse(hasPdfMagicHeader(leadingJunkPdf))
             assertFalse(hasPdfMagicHeader(leadingJunkPdf, length = Int.MIN_VALUE))
             assertTrue(hasPdfMagicHeader(leadingJunkPdf, maxLeadingOffset = 32))
-            assertTrue(isEmojiImageUrl("https://s.w.org/images/core/emoji/15/72x72/1f600.png"))
+            assertTrue(isNonThumbnailUrl("https://s.w.org/images/core/emoji/15/72x72/1f600.png"))
 
             val bomHtml =
                 byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +

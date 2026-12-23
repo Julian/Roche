@@ -197,7 +197,7 @@ pub fn clear_fetch_error_in_metadata_json(metadata_json: &str) -> (String, bool)
 
 /// Sanitizes `fetch_error` in place inside a mutable `entries.metadata_json` object, dropping
 /// malformed or null entries while leaving unrelated keys untouched.
-pub fn sanitize_entry_metadata_fetch_error(val: &mut Value) {
+pub(crate) fn sanitize_entry_metadata_fetch_error(val: &mut Value) {
     let Some(obj) = val.as_object_mut() else {
         return;
     };

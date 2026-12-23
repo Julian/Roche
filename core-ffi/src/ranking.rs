@@ -10,8 +10,7 @@ use roche_core::ranking::{
     encode_ep_component_scores, ep_component_digest, extract_ep_components, infer_scores,
     partition_ep_lpt_buckets, rescale_to_quantiles, rescale_to_quantiles_with_uncompared,
     select_cluster_with_seed, should_offload_ep_components, solve_ep_component,
-    sort_item_indices_by_score_and_title, split_compared_band_indices, tier_label,
-    validate_ordering,
+    sort_item_indices_by_score_and_title, split_compared_band_indices, validate_ordering,
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -79,13 +78,6 @@ fn to_u32_saturating(value: usize) -> u32 {
 
 fn to_usize(value: u32) -> Option<usize> {
     usize::try_from(value).ok()
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn ranking_tier_label(quantile: u32) -> String {
-    let label = to_usize(quantile).map_or('S', tier_label);
-    label.to_string()
 }
 
 #[uniffi::export]
@@ -350,10 +342,6 @@ mod tests {
 
     #[test]
     fn ffi_ranking_roundtrip_and_board_ops() {
-        assert_eq!(ranking_tier_label(0), "D");
-        assert_eq!(ranking_tier_label(4), "S");
-        assert_eq!(ranking_tier_label(99), "S");
-
         assert!(ranking_validate_ordering(vec![vec![s("a")], vec![s("b")]]).is_ok());
         assert!(ranking_validate_ordering(vec![vec![s("a")]]).is_err());
 

@@ -62,18 +62,6 @@ impl UtcDateTime {
         Self(Timestamp::now())
     }
 
-    /// Wraps a [`jiff::Timestamp`] directly.
-    #[must_use]
-    pub const fn from_timestamp(ts: Timestamp) -> Self {
-        Self(ts)
-    }
-
-    /// Unwraps the inner [`jiff::Timestamp`].
-    #[must_use]
-    pub const fn into_timestamp(self) -> Timestamp {
-        self.0
-    }
-
     /// Constructs a UTC timestamp from whole seconds since the Unix epoch.
     #[must_use]
     pub fn from_unix_secs(secs: i64) -> Option<Self> {

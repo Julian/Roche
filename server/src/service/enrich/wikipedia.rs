@@ -1,6 +1,6 @@
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
-use roche_core::html::HtmlSanitizer;
+use roche_core::{html::HtmlSanitizer, identity_norm::is_wikipedia_host};
 use serde_json::Value;
 use url::Url;
 
@@ -205,11 +205,6 @@ pub(super) async fn resolve_wikipedia_artist_bundle<M: TextFetcher>(
     fetch_wikipedia_artist_summary(&candidate_slug, true, fetcher)
         .await
         .map_or((None, None), |summary| (Some(candidate_slug), Some(summary)))
-}
-
-fn is_wikipedia_host(host: &str) -> bool {
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    lower == "wikipedia.org" || lower.ends_with(".wikipedia.org")
 }
 
 pub(super) fn existing_wikipedia_slug(entry: &CatalogEntry) -> Option<String> {

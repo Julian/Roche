@@ -130,7 +130,7 @@ impl fmt::Debug for ParsedLoungeBindState {
 
 /// Strips Unicode whitespace (including NBSP) and hyphens from a raw pairing code string.
 #[must_use]
-pub fn normalize_pairing_code(raw: &str) -> String {
+fn normalize_pairing_code(raw: &str) -> String {
     raw.chars().filter(|ch| !ch.is_whitespace() && *ch != '-').collect()
 }
 

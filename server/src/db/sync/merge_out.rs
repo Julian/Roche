@@ -2997,15 +2997,6 @@ const fn resolve_sync_reset_reason(
     None
 }
 
-/// Computes the canonical SHA-256 hex digest over sorted `(collection_id, entry_id)` pairs.
-///
-/// Delegates to [`roche_core::identity::compute_collection_memberships_digest`].
-#[cfg(test)]
-#[must_use]
-pub(super) fn compute_collection_memberships_digest(pairs: &[(String, String)]) -> String {
-    roche_core::identity::compute_collection_memberships_digest(pairs)
-}
-
 fn empty_peer_sync_response(
     sync_seq: i64,
     server_hlc: String,

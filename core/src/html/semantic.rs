@@ -643,23 +643,6 @@ pub(super) fn preprocess_reader_fragment_nodes(
     transformed
 }
 
-/// Full fragment preprocessor for reader DOM pipelines that are not followed by `ammonia`: always
-/// strips clean-content container tags (`<script>`, `<style>`, `<noscript>`, `<template>`, `<svg>`,
-/// `<object>`, `<embed>`, `<annotation-xml>`, etc.), rewrites recognized video embeds, removes
-/// unrecognized `<iframe>` elements, preserves `<img>` `class` attributes for downstream inline
-/// LaTeX/emoji detection, and lifts semantic styles/classes.
-#[cfg(any(feature = "uniffi", test))]
-#[must_use]
-pub(super) fn preprocess_reader_fragment(raw_html: &str, base_url: Option<&Url>) -> String {
-    if !raw_html.contains('<') {
-        return raw_html.to_owned();
-    }
-    let transformed = preprocess_reader_fragment_nodes(raw_html, base_url);
-    let mut out = String::with_capacity(raw_html.len().clamp(256, 4096));
-    serialize_nodes(&transformed, &mut out);
-    out
-}
-
 /// Runs semantic HTML rewriting, optional readability extraction, thumbnail discovery, and
 /// fallback summary extraction directly on an already-parsed `html5ever` DOM tree — eliminating
 /// intermediate `ammonia` / `quick_xml` round-trips.

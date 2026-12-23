@@ -236,6 +236,49 @@ class IdentityUrlHlcParityTest {
     }
 
     @Test
+    fun `HlcClock witness normalizes directly constructed HlcTimestamp and compareTo matches Rust`() {
+        val maxAllowed = BASE_NOW_MS + MAX_CLOCK_DRIFT_MS
+
+        // Unvalidated HlcTimestamp with overflow wallMs (> MAX_HLC_WALL_MS) and dirty nodeId must
+        // normalize and advance causally to maxAllowed instead of being dropped as unparseable.
+        val overflowClock = HlcClock("android")
+        val overflowRemote = HlcTimestamp(MAX_HLC_WALL_MS + 10_000L, 99_999, "bad node!")
+        val witnessedOverflow = overflowClock.witness(overflowRemote, BASE_NOW_MS)
+        assertEquals(maxAllowed, witnessedOverflow.wallMs)
+        assertEquals(1, witnessedOverflow.counter)
+
+        // Ahead remote with dirty/blank nodeId still advances wallMs & counter causally.
+        val aheadMs = BASE_NOW_MS + 5_000L
+        val dirtyNodeClock = HlcClock("android")
+        val dirtyRemote = HlcTimestamp(aheadMs, 7, "   ")
+        val witnessedDirty = dirtyNodeClock.witness(dirtyRemote, BASE_NOW_MS)
+        assertEquals(aheadMs, witnessedDirty.wallMs)
+        assertEquals(8, witnessedDirty.counter)
+
+        // Negative wallMs/counter and empty nodeId normalize cleanly without failing.
+        val negClock = HlcClock("android")
+        val witnessedNeg = negClock.witness(HlcTimestamp(-500L, -3, ""), BASE_NOW_MS)
+        assertEquals(BASE_NOW_MS, witnessedNeg.wallMs)
+        assertEquals(0, witnessedNeg.counter)
+
+        // HlcTimestamp.compareTo clamps counter like Rust u16 and compares nodeId in UTF-8 byte
+        // order.
+        assertEquals(
+            0,
+            HlcTimestamp(BASE_NOW_MS, -5, "a").compareTo(HlcTimestamp(BASE_NOW_MS, 0, "a")),
+        )
+        assertEquals(
+            0,
+            HlcTimestamp(BASE_NOW_MS, MAX_HLC_COUNTER + 50, "a")
+                .compareTo(HlcTimestamp(BASE_NOW_MS, MAX_HLC_COUNTER, "a")),
+        )
+        // UTF-8 byte order puts U+E000 (0xEE..) before U+10000 (0xF0..), unlike UTF-16 code units.
+        assertTrue(
+            HlcTimestamp(BASE_NOW_MS, 0, "\uE000") < HlcTimestamp(BASE_NOW_MS, 0, "\uD800\uDC00")
+        )
+    }
+
+    @Test
     fun `extreme Instant MAX and MIN do not overflow across FFI timestamp clamping`() {
         val sampleIso = "2026-06-15T11:05:00Z"
         assertEquals(sampleIso, clampIncomingTimestampIso(sampleIso, Instant.MAX))

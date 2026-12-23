@@ -158,9 +158,6 @@ pub enum VolumeBoost {
 }
 
 impl VolumeBoost {
-    /// Default volume boost preset applied to podcast feeds when no per-podcast override is set.
-    pub const DEFAULT_FOR_PODCAST: Self = Self::HeavyBoost;
-
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -170,19 +167,6 @@ impl VolumeBoost {
             Self::LightBoost => "light_boost",
             Self::MediumBoost => "medium_boost",
             Self::HeavyBoost => "heavy_boost",
-        }
-    }
-
-    /// AntennaPod-compatible linear amplitude adaption factor.
-    #[must_use]
-    pub const fn adaption_factor(self) -> f64 {
-        match self {
-            Self::Off => 1.0,
-            Self::LightReduction => 0.5,
-            Self::HeavyReduction => 0.2,
-            Self::LightBoost => 1.6,
-            Self::MediumBoost => 2.4,
-            Self::HeavyBoost => 3.6,
         }
     }
 }
@@ -578,7 +562,6 @@ pub enum ItemStatusFilter {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "lowercase"))]
 pub enum ContentType {
@@ -856,7 +839,6 @@ impl EntryKind {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "lowercase"))]
 pub enum InboxState {
@@ -1444,18 +1426,16 @@ mod tests {
         assert!("bogus".parse::<NewEpisodesAction>().is_err());
 
         assert_eq!(VolumeBoost::default(), VolumeBoost::HeavyBoost);
-        assert_eq!(VolumeBoost::DEFAULT_FOR_PODCAST, VolumeBoost::HeavyBoost);
-        for (raw, expected, factor) in [
-            ("off", VolumeBoost::Off, 1.0),
-            ("light_reduction", VolumeBoost::LightReduction, 0.5),
-            ("heavy-reduction", VolumeBoost::HeavyReduction, 0.2),
-            ("light_boost", VolumeBoost::LightBoost, 1.6),
-            ("medium-boost", VolumeBoost::MediumBoost, 2.4),
-            ("heavy_boost", VolumeBoost::HeavyBoost, 3.6),
+        for (raw, expected) in [
+            ("off", VolumeBoost::Off),
+            ("light_reduction", VolumeBoost::LightReduction),
+            ("heavy-reduction", VolumeBoost::HeavyReduction),
+            ("light_boost", VolumeBoost::LightBoost),
+            ("medium-boost", VolumeBoost::MediumBoost),
+            ("heavy_boost", VolumeBoost::HeavyBoost),
         ] {
             let parsed: VolumeBoost = raw.parse().unwrap();
             assert_eq!(parsed, expected);
-            assert!((parsed.adaption_factor() - factor).abs() < 1e-9);
             assert_eq!(parsed.as_str().parse::<VolumeBoost>().unwrap(), expected);
             let serialized = serde_json::to_string(&expected).unwrap();
             assert_eq!(serialized, format!("\"{}\"", expected.as_str()));

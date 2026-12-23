@@ -1,6 +1,6 @@
 use std::{cmp::Ordering, collections::HashMap, hash::BuildHasher};
 
-use super::{MEAN_TIE_EPSILON, Score};
+use super::{MEAN_TIE_EPSILON, Score, bands::sort_slice_by_mean_with_ties};
 
 /// Quantile bucket result separating compared items from uncompared items (which all share `mean = 0.0`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -121,26 +121,12 @@ pub fn sort_by_score_with_ties<T, S, IdFn, TieCmp>(
     items: &mut [T],
     scores: &HashMap<String, Score, S>,
     id_of: IdFn,
-    mut tie_cmp: TieCmp,
+    tie_cmp: TieCmp,
 ) where
     S: BuildHasher,
     IdFn: Fn(&T) -> &str,
     TieCmp: FnMut(&T, &T) -> Ordering,
 {
     let mean_of = |item: &T| scores.get(id_of(item)).copied().unwrap_or_default().mean;
-    items.sort_by(|a, b| mean_of(b).total_cmp(&mean_of(a)).then_with(|| tie_cmp(a, b)));
-    let mut tie_start = 0usize;
-    while tie_start < items.len() {
-        let base_mean = mean_of(&items[tie_start]);
-        let mut tie_end = tie_start + 1;
-        while tie_end < items.len()
-            && (mean_of(&items[tie_end]) - base_mean).abs() <= MEAN_TIE_EPSILON
-        {
-            tie_end += 1;
-        }
-        if tie_end - tie_start > 1 {
-            items[tie_start..tie_end].sort_by(&mut tie_cmp);
-        }
-        tie_start = tie_end;
-    }
+    sort_slice_by_mean_with_ties(items, mean_of, tie_cmp);
 }

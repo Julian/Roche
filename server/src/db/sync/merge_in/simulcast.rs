@@ -2,10 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use roche_core::{
     UtcDateTime,
+    crdt::opt_f64_bits_eq,
     hlc::{clamp_incoming_timestamp, resolve_or_synthesize_hlc},
     simulcast::{
         EntryLinkMergeSnapshot, EntryLinkOrigin, FeedLinkMergeSnapshot, FeedLinkOrigin, LinkStatus,
-        canonical_link_pair, opt_f64_bits_eq, resolve_merged_entry_link, resolve_merged_feed_link,
+        canonical_link_pair, resolve_merged_entry_link, resolve_merged_feed_link,
         sanitize_link_confidence, sanitize_static_video_feed_id,
     },
 };

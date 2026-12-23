@@ -28,9 +28,9 @@ import com.grayvines.roche.model.toCoreOrNull
 import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.flow.first
-import uniffi.roche_core_ffi.FfiDiscoveredFeedLink
-import uniffi.roche_core_ffi.FfiFeedLinkDiscovery
-import uniffi.roche_core_ffi.FfiFeedMatchCandidate
+import uniffi.roche_core.DiscoveredFeedLink
+import uniffi.roche_core.FeedLinkDiscovery
+import uniffi.roche_core.FeedMatchCandidate
 import uniffi.roche_core_ffi.FfiLinkPair
 import uniffi.roche_core_ffi.FfiObservedCrossLinkCount
 import uniffi.roche_core_ffi.simulcastCanonicalLinkPair
@@ -163,7 +163,7 @@ internal suspend fun applyDiscoveredAutoFeedLinksDetailedInTx(
 
 private suspend fun tryInsertAutoFeedLinkInTx(
     dao: RocheDao,
-    link: FfiDiscoveredFeedLink,
+    link: DiscoveredFeedLink,
     nowIso: String,
     nodeId: String,
 ): Boolean {
@@ -254,8 +254,8 @@ private suspend fun invokeServerSimulcastScan(
 private suspend fun discoverFeedLinksInDao(
     dao: RocheDao,
     linkableFeeds: List<FeedItem>,
-): FfiFeedLinkDiscovery {
-    val candidates = linkableFeeds.mapNotNull(::toFfiFeedMatchCandidate)
+): FeedLinkDiscovery {
+    val candidates = linkableFeeds.mapNotNull(::toFeedMatchCandidate)
     val existingPairs =
         dao.getAllFeedLinks().map { link ->
             FfiLinkPair(firstId = link.feedAId, secondId = link.feedBId)
@@ -275,9 +275,9 @@ private suspend fun discoverFeedLinksInDao(
     )
 }
 
-private fun toFfiFeedMatchCandidate(feed: FeedItem): FfiFeedMatchCandidate? {
+private fun toFeedMatchCandidate(feed: FeedItem): FeedMatchCandidate? {
     val coreType = feed.feedType.toCoreOrNull() ?: return null
-    return FfiFeedMatchCandidate(
+    return FeedMatchCandidate(
         id = feed.id,
         title = stripInlineMathDelimiters(feed.title),
         sourceType = coreType,
@@ -287,7 +287,7 @@ private fun toFfiFeedMatchCandidate(feed: FeedItem): FfiFeedMatchCandidate? {
 }
 
 private fun toSuggestionModel(
-    link: FfiDiscoveredFeedLink,
+    link: DiscoveredFeedLink,
     feedById: Map<String, FeedItem>,
     isAutoCandidate: Boolean,
 ): FeedLinkSuggestionModel? {

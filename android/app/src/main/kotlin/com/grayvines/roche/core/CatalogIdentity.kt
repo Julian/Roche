@@ -4,7 +4,6 @@ import uniffi.roche_core.EntryIdentifier
 import uniffi.roche_core_ffi.catalogChooseDeterministicEntryId
 import uniffi.roche_core_ffi.catalogDeriveCollectionIdentity
 import uniffi.roche_core_ffi.catalogFeedGuidIdentifierValue
-import uniffi.roche_core_ffi.catalogFoldLatinDiacriticsLowercase
 import uniffi.roche_core_ffi.catalogNormalizeIdentifierScheme
 import uniffi.roche_core_ffi.catalogNormalizeIdentifierValue
 import uniffi.roche_core_ffi.catalogStripAlbumEditionSuffix
@@ -106,9 +105,6 @@ internal fun externalIdentifierLabel(scheme: String): String =
 
 internal fun stripAlbumEditionSuffix(rawTitle: String): String =
     catalogStripAlbumEditionSuffix(rawTitle)
-
-internal fun foldLatinDiacriticsLowercase(raw: String): String =
-    catalogFoldLatinDiacriticsLowercase(raw)
 
 internal fun chooseDeterministicEntryIdRaw(
     explicitId: String?,

@@ -19,7 +19,6 @@ pub const BOARD_STATE_GRACE_HOURS: i64 = 48;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "snake_case"))]
 pub enum BoardType {
@@ -62,7 +61,6 @@ impl FromStr for BoardType {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "lowercase"))]
 pub enum BoardOrderMode {
@@ -291,15 +289,6 @@ fn apply_default_discussion_source(links: &mut [DiscussionLink]) {
     }
 }
 
-/// Extracts sanitized, deduplicated `discussions` links from an entry's `metadata_json`.
-#[must_use]
-pub fn extract_discussions_from_metadata_json(metadata_json: &str) -> Vec<DiscussionLink> {
-    let parsed = parse_raw_discussions_from_metadata_json(metadata_json);
-    let mut merged = merge_discussion_lists(&[], &parsed);
-    apply_default_discussion_source(&mut merged);
-    merged
-}
-
 /// Extracts `discussions` from `metadata_json` and unions in any `hacker_news` entry identifiers.
 #[must_use]
 pub fn extract_discussions_with_hn_ids(
@@ -519,7 +508,7 @@ mod tests {
         // Blocking #4: blank/missing source in metadata must not block upgrade to `hacker_news`.
         let blank_meta =
             r#"{"discussions":[{"source":"","url":"https://news.ycombinator.com/item?id=100"}]}"#;
-        let extracted_only = extract_discussions_from_metadata_json(blank_meta);
+        let extracted_only = extract_discussions_with_hn_ids(blank_meta, &[]);
         assert_eq!(extracted_only.len(), 1);
         assert_eq!(extracted_only[0].source, "discussion");
 
@@ -531,7 +520,7 @@ mod tests {
 
         let hn_link = DiscussionLink::hacker_news("100").unwrap();
         let merged_meta = merge_discussions_into_metadata_json(blank_meta, &[hn_link]);
-        let merged_links = extract_discussions_from_metadata_json(&merged_meta);
+        let merged_links = extract_discussions_with_hn_ids(&merged_meta, &[]);
         assert_eq!(merged_links.len(), 1);
         assert_eq!(merged_links[0].source, "hacker_news");
 

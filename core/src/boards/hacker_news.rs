@@ -271,6 +271,7 @@ pub fn parse_hn_story_ids_lenient(json: &str) -> Vec<u64> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ParsedHnItem {
     pub external_id: String,
     pub title: String,

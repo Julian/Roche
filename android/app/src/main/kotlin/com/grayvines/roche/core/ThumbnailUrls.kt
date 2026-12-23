@@ -4,14 +4,11 @@ import uniffi.roche_core_ffi.feedExtractHtmlFaviconUrls
 import uniffi.roche_core_ffi.urlExtractAllImagesFromHtml
 import uniffi.roche_core_ffi.urlExtractCleanDomain
 import uniffi.roche_core_ffi.urlExtractFirstImageFromHtml
-import uniffi.roche_core_ffi.urlIsEmojiImage
-import uniffi.roche_core_ffi.urlIsFeedProxyHost
 import uniffi.roche_core_ffi.urlIsNonThumbnail
 import uniffi.roche_core_ffi.urlIsSvgFavicon
 import uniffi.roche_core_ffi.urlIsValidRasterFaviconResponse
 import uniffi.roche_core_ffi.urlResolveAndValidateFavicon
 import uniffi.roche_core_ffi.urlResolveFaviconCandidates
-import uniffi.roche_core_ffi.urlUpgradeHttpDefaultPortToHttps
 
 internal fun extractCleanDomain(rawUrl: String): String = urlExtractCleanDomain(rawUrl)
 
@@ -20,13 +17,8 @@ internal fun resolveAndValidateFaviconUrl(rawUrl: String, baseUrl: String? = nul
 
 internal fun isSvgFaviconUrl(url: String): Boolean = urlIsSvgFavicon(url)
 
-internal fun isFeedProxyHost(host: String): Boolean = urlIsFeedProxyHost(host)
-
 internal fun isValidRasterFaviconResponse(contentType: String?, bytes: ByteArray): Boolean =
     urlIsValidRasterFaviconResponse(contentType, bytes)
-
-internal fun upgradeHttpDefaultPortToHttps(rawUrl: String): String? =
-    urlUpgradeHttpDefaultPortToHttps(rawUrl)
 
 internal fun resolveFaviconCandidates(
     storedIconUrl: String? = null,
@@ -52,8 +44,6 @@ internal fun selectRasterHttpsFaviconUrl(rawUrl: String?, baseUrl: String? = nul
     rawUrl
         ?.let { resolveAndValidateFaviconUrl(it, baseUrl) }
         ?.takeIf { isHttpsUrl(it) && !isSvgFaviconUrl(it) }
-
-internal fun isEmojiImageUrl(url: String): Boolean = urlIsEmojiImage(url)
 
 internal fun isNonThumbnailUrl(url: String): Boolean = urlIsNonThumbnail(url)
 

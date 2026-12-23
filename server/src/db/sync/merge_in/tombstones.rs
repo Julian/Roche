@@ -5,8 +5,9 @@ use roche_core::{
     hlc::{clamp_incoming_timestamp, compare_hlc, max_hlc, resolve_or_synthesize_hlc},
     identity::{
         board_natural_key, canonicalize_sync_url, canonicalize_url_match_key,
-        collection_entry_natural_key, deterministic_feed_id, deterministic_item_id,
-        feed_natural_key, is_protected_system_collection_id, item_natural_key, tag_natural_key,
+        collection_entry_natural_key, deterministic_entity_uuid, deterministic_feed_id,
+        feed_natural_key, is_protected_system_collection_id, item_natural_key,
+        parse_item_tombstone_natural_key, tag_natural_key,
     },
 };
 use sqlx::SqliteConnection;
@@ -444,29 +445,22 @@ impl SyncRepo<'_> {
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         let key = norm.key;
-        let (canon_key, det_id, canon_feed_opt, canon_item) =
-            if let Some(item_url) = key.strip_prefix("manual\0") {
-                let ci = canonicalize_sync_url(item_url);
-                let ck = item_natural_key(None, &ci);
-                let did = deterministic_item_id(None, &ci);
-                (ck, did, None, ci)
-            } else if let Some((feed_url, item_url)) = key.split_once('\0') {
-                let cf = canonicalize_sync_url(feed_url);
-                let ci = canonicalize_sync_url(item_url);
-                let ck = item_natural_key(Some(&cf), &ci);
-                let did = deterministic_item_id(Some(&cf), &ci);
-                (ck, did, Some(cf), ci)
-            } else {
-                Self::record_incoming_tombstone_in_tx(
-                    tx.conn(),
-                    ActivityEntityType::Item,
-                    key,
-                    norm,
-                    ctx,
-                )
-                .await?;
-                return Ok(());
-            };
+        let Some(parsed) = parse_item_tombstone_natural_key(key) else {
+            Self::record_incoming_tombstone_in_tx(
+                tx.conn(),
+                ActivityEntityType::Item,
+                key,
+                norm,
+                ctx,
+            )
+            .await?;
+            return Ok(());
+        };
+        let det_id = parsed
+            .deterministic_id
+            .unwrap_or_else(|| deterministic_entity_uuid("item", &parsed.canonical_key));
+        let (canon_key, canon_feed_opt, canon_item) =
+            (parsed.canonical_key, parsed.feed_url, parsed.item_url);
 
         let candidates = Self::find_item_tombstone_candidates_in_tx(
             tx.conn(),

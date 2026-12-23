@@ -183,7 +183,7 @@ fn non_empty_trimmed(opt: Option<&str>) -> Option<&str> {
 /// Returns the canonical public origin root URL (`scheme://host[:port]/`) for `url`, or `None` if
 /// `url` fails public SSRF validation.
 #[must_use]
-pub fn origin_root_url(url: &Url) -> Option<Url> {
+fn origin_root_url(url: &Url) -> Option<Url> {
     if validate_public_url(url).is_err() {
         return None;
     }

@@ -35,6 +35,16 @@ pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes { s } else { &s[..s.floor_char_boundary(max_bytes)] }
 }
 
+/// Exact bitwise equality for optional `f64` values (used for CRDT float comparisons).
+#[must_use]
+pub const fn opt_f64_bits_eq(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x.to_bits() == y.to_bits(),
+        _ => false,
+    }
+}
+
 /// Standard strict Last-Write-Wins (LWW) HLC comparison.
 ///
 /// Returns `true` iff `incoming_hlc` strictly supersedes `existing_hlc`

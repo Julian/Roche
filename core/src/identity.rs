@@ -219,6 +219,47 @@ pub fn item_natural_key(feed_url: Option<&str>, item_url: &str) -> String {
     )
 }
 
+/// Parsed representation of an item tombstone `natural_key` (`"<feed_url>\0<item_url>"` or
+/// `"manual\0<item_url>"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedItemTombstoneKey {
+    /// Canonicalized feed URL (`None` for `"manual\0..."` tombstones).
+    pub feed_url: Option<String>,
+    /// Canonicalized item URL (everything after the first `\0`).
+    pub item_url: String,
+    /// Whether the raw item suffix after the first `\0` was non-empty.
+    pub has_non_empty_item: bool,
+    /// Canonicalized `item_natural_key(feed_url, item_url)`.
+    pub canonical_key: String,
+    /// Deterministic item UUID when the key has an exact two-part `<prefix>\0<item>` shape
+    /// (i.e. no extra `\0` bytes in the item portion).
+    pub deterministic_id: Option<String>,
+}
+
+/// Parses an item tombstone `natural_key` (`"manual\0<url>"` or `"<feed_url>\0<url>"`) into its
+/// canonical feed/item URLs, canonical key, and deterministic item UUID.
+///
+/// Returns `None` when `natural_key` does not contain a `\0` delimiter (e.g. legacy bare UUIDs).
+#[must_use]
+pub fn parse_item_tombstone_natural_key(natural_key: &str) -> Option<ParsedItemTombstoneKey> {
+    let (feed_part, raw_item) = natural_key.split_once('\0')?;
+    let feed_url = (feed_part != "manual").then(|| canonicalize_sync_url(feed_part));
+    let item_url = canonicalize_sync_url(raw_item);
+    let canonical_key = feed_url
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| format!("manual\0{item_url}"), |f| format!("{f}\0{item_url}"));
+    let deterministic_id =
+        (!raw_item.contains('\0')).then(|| deterministic_entity_uuid("item", &canonical_key));
+    Some(ParsedItemTombstoneKey {
+        feed_url,
+        item_url,
+        has_non_empty_item: !raw_item.is_empty(),
+        canonical_key,
+        deterministic_id,
+    })
+}
+
 #[must_use]
 pub fn tag_natural_key(name: &str) -> String {
     name.trim().to_lowercase()
@@ -405,8 +446,9 @@ impl CollectionMembershipsDigestHasher {
 
 /// Computes the canonical lowercase SHA-256 hex digest over `(collection_id, entry_id)` pairs
 /// ordered in UTF-8 binary order, matching the server anti-entropy snapshot digest byte-for-byte.
+#[cfg(test)]
 #[must_use]
-pub fn compute_collection_memberships_digest(pairs: &[(String, String)]) -> String {
+fn compute_collection_memberships_digest(pairs: &[(String, String)]) -> String {
     let mut hasher = CollectionMembershipsDigestHasher::new();
     for (collection_id, entry_id) in pairs {
         hasher.update(collection_id, entry_id);
@@ -730,5 +772,80 @@ mod tests {
         streaming.update("col-\u{E000}", "entry-pua");
         streaming.update("col-\u{10000}", "entry-astral");
         assert_eq!(streaming.finalize(), utf8_ordered);
+    }
+
+    #[test]
+    fn test_parse_item_tombstone_natural_key_covers_manual_feed_edge_cases_and_legacy_uuids() {
+        let manual = parse_item_tombstone_natural_key("manual\0HTTPS://Example.COM:443/post")
+            .expect("manual key parses");
+        assert_eq!(manual.feed_url, None);
+        assert_eq!(manual.item_url, "https://example.com/post");
+        assert!(manual.has_non_empty_item);
+        assert_eq!(manual.canonical_key, "manual\0https://example.com/post");
+        assert_eq!(
+            manual.deterministic_id.as_deref(),
+            Some(deterministic_item_id(None, "https://example.com/post").as_str())
+        );
+
+        let feed = parse_item_tombstone_natural_key(
+            "HTTPS://Feed.Example.COM:443/rss.xml\0HTTPS://Example.COM/a/../b",
+        )
+        .expect("feed key parses");
+        assert_eq!(feed.feed_url.as_deref(), Some("https://feed.example.com/rss.xml"));
+        assert_eq!(feed.item_url, "https://example.com/b");
+        assert!(feed.has_non_empty_item);
+        assert_eq!(feed.canonical_key, "https://feed.example.com/rss.xml\0https://example.com/b");
+        assert_eq!(
+            feed.deterministic_id.as_deref(),
+            Some(
+                deterministic_item_id(
+                    Some("https://feed.example.com/rss.xml"),
+                    "https://example.com/b",
+                )
+                .as_str()
+            )
+        );
+
+        let empty_item =
+            parse_item_tombstone_natural_key("manual\0").expect("trailing NUL key parses");
+        assert_eq!(empty_item.feed_url, None);
+        assert_eq!(empty_item.item_url, "");
+        assert!(!empty_item.has_non_empty_item);
+        assert_eq!(empty_item.canonical_key, "manual\0");
+        assert_eq!(
+            empty_item.deterministic_id.as_deref(),
+            Some(deterministic_item_id(None, "").as_str())
+        );
+
+        let blank_item =
+            parse_item_tombstone_natural_key("manual\0   ").expect("blank suffix key parses");
+        assert_eq!(blank_item.feed_url, None);
+        assert_eq!(blank_item.item_url, "");
+        assert!(blank_item.has_non_empty_item);
+        assert_eq!(blank_item.canonical_key, "manual\0");
+        assert_eq!(blank_item.deterministic_id, empty_item.deterministic_id);
+
+        let empty_feed = parse_item_tombstone_natural_key("\0https://example.com/empty-feed")
+            .expect("empty feed key parses");
+        assert_eq!(empty_feed.feed_url.as_deref(), Some(""));
+        assert_eq!(empty_feed.item_url, "https://example.com/empty-feed");
+        assert!(empty_feed.has_non_empty_item);
+        assert_eq!(empty_feed.canonical_key, "manual\0https://example.com/empty-feed");
+        assert_eq!(
+            empty_feed.deterministic_id.as_deref(),
+            Some(deterministic_item_id(None, "https://example.com/empty-feed").as_str())
+        );
+
+        let embedded_nul = parse_item_tombstone_natural_key(
+            "https://feed.example.com/rss\0https://example.com/extra\0tail",
+        )
+        .expect("embedded NUL key parses");
+        assert_eq!(embedded_nul.feed_url.as_deref(), Some("https://feed.example.com/rss"));
+        assert_eq!(embedded_nul.item_url, "https://example.com/extra%00tail");
+        assert!(embedded_nul.has_non_empty_item);
+        assert_eq!(embedded_nul.deterministic_id, None);
+
+        assert_eq!(parse_item_tombstone_natural_key("550e8400-e29b-41d4-a716-446655440000"), None);
+        assert_eq!(parse_item_tombstone_natural_key(""), None);
     }
 }

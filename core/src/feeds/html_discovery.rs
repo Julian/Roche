@@ -470,18 +470,7 @@ fn handle_anchor_element(el: &DomElement, base: Option<&Url>, out: &mut Discover
     };
     let resolved_str = resolved.as_str();
     let path = resolved.path().to_ascii_lowercase();
-    let trimmed_path = path.trim_end_matches('/');
-    let has_rss_ext =
-        std::path::Path::new(&path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rss"));
-    let looks_like_feed = is_direct_feed_url(resolved_str)
-        || has_rss_ext
-        || path.ends_with("/rss.xml")
-        || path.ends_with("/atom.xml")
-        || path.ends_with("/feed.xml")
-        || path.ends_with("/index.xml")
-        || trimmed_path.ends_with("/feed")
-        || trimmed_path.ends_with("/rss")
-        || trimmed_path.ends_with("/atom");
+    let looks_like_feed = is_direct_feed_url(resolved_str);
     let is_comments = path.contains("/comments/feed")
         || path.contains("/feeds/comments/")
         || resolved_str.to_ascii_lowercase().contains("comments-rss");
@@ -582,52 +571,6 @@ fn split_blank_line_paragraphs(normalized: &str) -> Vec<String> {
     paragraphs
 }
 
-fn trim_trailing_url_punctuation(raw: &str) -> &str {
-    // Pre-compute excess unmatched closing delimiters in one O(N) pass so stripping trailing
-    // `)` / `]` / `}` runs in O(N) total time (open delimiters are never stripped from the right).
-    let mut excess_paren: isize = 0;
-    let mut excess_bracket: isize = 0;
-    let mut excess_brace: isize = 0;
-    for &b in raw.as_bytes() {
-        match b {
-            b'(' => excess_paren -= 1,
-            b')' => excess_paren += 1,
-            b'[' => excess_bracket -= 1,
-            b']' => excess_bracket += 1,
-            b'{' => excess_brace -= 1,
-            b'}' => excess_brace += 1,
-            _ => {}
-        }
-    }
-
-    let mut end = raw.len();
-    while end > 0 {
-        let ch = raw[..end].chars().next_back().unwrap_or(' ');
-        let should_strip = match ch {
-            '.' | ',' | ';' | ':' | '!' | '?' => true,
-            ')' if excess_paren > 0 => {
-                excess_paren -= 1;
-                true
-            }
-            ']' if excess_bracket > 0 => {
-                excess_bracket -= 1;
-                true
-            }
-            '}' if excess_brace > 0 => {
-                excess_brace -= 1;
-                true
-            }
-            _ => false,
-        };
-        if should_strip {
-            end -= ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    &raw[..end]
-}
-
 fn find_next_http_url_offset(slice: &str) -> Option<usize> {
     let bytes = slice.as_bytes();
     let mut pos = 0usize;
@@ -659,7 +602,7 @@ fn push_escaped_and_linkified_line(out: &mut String, line: &str) {
             .find(|ch: char| ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '\''))
             .unwrap_or(url_slice.len());
         let raw_url = &url_slice[..raw_len];
-        let clean_url = trim_trailing_url_punctuation(raw_url);
+        let clean_url = crate::url_guard::trim_trailing_url_punctuation(raw_url);
         let suffix = &raw_url[clean_url.len()..];
 
         if !clean_url.is_empty() && parse_public_url(clean_url).is_ok() {
@@ -682,7 +625,7 @@ fn push_escaped_and_linkified_line(out: &mut String, line: &str) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::xml_util::decode_html_entities;
+    use crate::{url_guard::trim_trailing_url_punctuation, xml_util::decode_html_entities};
 
     #[test]
     fn test_decode_html_entities_basic_and_numeric() {

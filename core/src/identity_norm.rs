@@ -45,8 +45,12 @@ pub const PREFERRED_IDENTIFIER_SCHEMES: [&str; 15] = [
     "url",
 ];
 
-pub(crate) fn is_wikipedia_host(host: &str) -> bool {
-    host == "wikipedia.org" || host.ends_with(".wikipedia.org")
+/// Returns `true` when `host` is `wikipedia.org` or a subdomain (case-insensitive, optional
+/// trailing dot).
+#[must_use]
+pub fn is_wikipedia_host(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    lower == "wikipedia.org" || lower.ends_with(".wikipedia.org")
 }
 
 /// Returns `true` for canonical `MusicBrainz` web hosts (`musicbrainz.org` and
@@ -305,9 +309,7 @@ pub fn normalize_musicbrainz_id(raw: &str, entity_segment: &str) -> Option<Strin
 #[must_use]
 fn normalize_wikipedia_identifier(raw: &str) -> String {
     if let Ok(parsed) = url::Url::parse(raw)
-        && parsed
-            .host_str()
-            .is_some_and(|h| is_wikipedia_host(&h.trim_end_matches('.').to_ascii_lowercase()))
+        && parsed.host_str().is_some_and(is_wikipedia_host)
         && let Some(wiki_part) = parsed.path().strip_prefix("/wiki/")
     {
         let decoded = decode_percent_utf8(wiki_part.trim_matches('/'));

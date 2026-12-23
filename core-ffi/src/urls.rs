@@ -17,18 +17,17 @@ use roche_core::{
         strip_youtube_playlist_prefix, validate_branded_https_url_for_scheme,
     },
     feeds::{
-        build_favicon_probe_candidates, is_feed_proxy_host, is_svg_favicon_url,
-        is_valid_favicon_response, resolve_and_validate_favicon_url, resolve_favicon_candidates,
-        resolve_favicon_homepage_url, upgrade_http_default_port_to_https,
+        build_favicon_probe_candidates, is_svg_favicon_url, is_valid_favicon_response,
+        resolve_and_validate_favicon_url, resolve_favicon_candidates, resolve_favicon_homepage_url,
     },
     identity::{canonicalize_sync_url, canonicalize_url_match_key},
     media_urls::{
         canonical_arxiv_abstract_url, canonicalize_youtube_web_url,
         extract_all_image_urls_from_html, extract_arxiv_id, extract_first_image_url_from_html,
         extract_youtube_channel_path_id, extract_youtube_feed_channel_id,
-        extract_youtube_playlist_id_lenient, extract_youtube_video_id, is_emoji_image_url,
-        is_non_thumbnail_url, is_valid_arxiv_id, is_valid_youtube_channel_id,
-        is_valid_youtube_handle, is_youtube_channel_or_feed,
+        extract_youtube_playlist_id_lenient, extract_youtube_video_id, is_non_thumbnail_url,
+        is_valid_arxiv_id, is_valid_youtube_channel_id, is_valid_youtube_handle,
+        is_youtube_channel_or_feed,
     },
     url_guard::{
         extract_clean_domain, extract_query_param, is_allowed_public_port,
@@ -335,12 +334,6 @@ pub fn url_is_svg_favicon(url: String) -> bool {
 
 #[uniffi::export]
 #[must_use]
-pub fn url_is_feed_proxy_host(host: String) -> bool {
-    is_feed_proxy_host(&host)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn url_resolve_favicon_candidates(
     stored_icon_url: Option<String>,
     site_url: Option<String>,
@@ -363,12 +356,6 @@ pub fn url_resolve_favicon_candidates(
 #[must_use]
 pub fn url_is_valid_raster_favicon_response(content_type: Option<String>, bytes: Vec<u8>) -> bool {
     is_valid_favicon_response(content_type.as_deref(), &bytes, false)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn url_upgrade_http_default_port_to_https(raw: String) -> Option<String> {
-    upgrade_http_default_port_to_https(&raw)
 }
 
 #[uniffi::export]
@@ -402,12 +389,6 @@ pub fn url_build_favicon_probe_candidates(
         https_only,
         allow_svg,
     )
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn url_is_emoji_image(raw_url: String) -> bool {
-    is_emoji_image_url(&raw_url)
 }
 
 #[uniffi::export]
@@ -624,7 +605,7 @@ mod tests {
 
         assert!(url_is_svg_favicon(s("https://example.com/mark.svg?v=1")));
         assert!(!url_is_svg_favicon(s("https://example.com/mark.ico")));
-        assert!(url_is_feed_proxy_host(s("feeds.feedburner.com")));
+        assert!(url_is_non_thumbnail(s("https://s.w.org/images/core/emoji/15/72x72/1f600.png")));
         assert_eq!(
             url_resolve_and_validate_favicon(
                 s("/favicon.ico"),
@@ -656,14 +637,6 @@ mod tests {
             Some(s("image/svg+xml")),
             b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec()
         ));
-        assert_eq!(
-            url_upgrade_http_default_port_to_https(s("http://example.com/favicon.ico")).as_deref(),
-            Some("https://example.com/favicon.ico")
-        );
-        assert_eq!(
-            url_upgrade_http_default_port_to_https(s("http://example.com:8080/favicon.ico")),
-            None
-        );
         assert_eq!(
             url_resolve_favicon_homepage(
                 FeedType::Arxiv,

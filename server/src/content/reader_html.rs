@@ -56,15 +56,13 @@ pub fn sanitize_and_harden_reader_html(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use roche_core::html::reader::harden_reader_prose_html_with_context;
-
     use super::*;
 
     #[test]
     fn harden_reader_prose_demotes_headings_and_adds_a11y_attrs() {
         let html =
             "<h1>Top</h1><h2>Sub</h2><pre><code>x</code></pre><img src=\"https://a.test/1.png\">";
-        let out = harden_reader_prose_html_with_context(html, None, None);
+        let out = sanitize_and_harden_reader_html(html, None, None);
         assert!(out.contains("<h3>Top</h3>"));
         assert!(out.contains("<h4>Sub</h4>"));
         assert!(out.contains("<pre tabindex=\"0\"><code>x</code></pre>"));
@@ -74,12 +72,12 @@ mod tests {
     #[test]
     fn harden_reader_prose_strips_duplicate_h1_and_tracking_pixels() {
         let html = "<h1>Same &amp;&nbsp;Title<br>Subtitle</h1><p id=\"sec1\"></p><p>&nbsp;</p><h2 id=\"sec1\">Body</h2><img src=\"https://feeds.feedburner.com/~r/x\" width=\"1\" height=\"1\">";
-        let out = harden_reader_prose_html_with_context(html, None, Some("Same & Title Subtitle"));
+        let out = sanitize_and_harden_reader_html(html, None, Some("Same & Title Subtitle"));
         assert!(!out.contains("Same"), "duplicate h1 with <br>/&nbsp; was not stripped: {out}");
         assert!(!out.contains("<p"), "empty paragraphs remained: {out}");
         assert!(!out.contains("feedburner"), "tracking pixel remained: {out}");
         assert!(
-            out.contains("<h3 id=\"sec1\">Body</h3>"),
+            out.contains("<h3 id=\"prose-sec1\">Body</h3>"),
             "dropped empty <p id> poisoned subsequent element id: {out}"
         );
     }
@@ -123,7 +121,7 @@ mod tests {
         );
 
         let direct = r##"<p><a href="#top"><img src="https://s.w.org/images/core/emoji/21a9.png" alt="↩">&#xFE0F;&#65039;</a>&#xfe0f; tail</p>"##;
-        let direct_out = harden_reader_prose_html_with_context(direct, None, None);
+        let direct_out = sanitize_and_harden_reader_html(direct, None, None);
         assert!(direct_out.contains("↩\u{FE0E}</a> tail"), "got: {direct_out}");
         assert!(
             !direct_out.contains('\u{FE0F}')

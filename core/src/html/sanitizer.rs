@@ -8,7 +8,6 @@ use super::{
     policy::{
         META_CLEAN_CONTENT_TAGS, MathMlAttrFilter, PLAIN_TEXT_SKIP_TAGS, PROSE_CLEAN_CONTENT_TAGS,
         configure_safe_mathml, filter_mathml_layout_attr, normalize_prose_id,
-        resolve_public_canonical_url,
     },
     pre_prose, semantic,
 };
@@ -21,12 +20,10 @@ use crate::{
     feeds::youtube_html::{extract_json_duration_fallbacks, parse_meta_duration_secs},
     html_escape::push_escaped_html,
     math::{normalize_plain_text, normalize_title_text},
-    media_urls::{
-        extract_first_image_url_with_base, is_youtube_any_host, resolve_and_validate_thumbnail_url,
-    },
+    media_urls::{is_youtube_any_host, resolve_and_validate_thumbnail_url},
     url_guard::{
-        decode_percent_utf8, resolve_url_against_base, sanitize_public_http_href,
-        validate_public_url,
+        decode_percent_utf8, resolve_public_url, resolve_url_against_base,
+        sanitize_public_http_href, validate_public_url,
     },
 };
 
@@ -256,17 +253,6 @@ impl HtmlSanitizer {
             },
         );
         Self::sanitize_prepared_html_with_valid_base(&preprocessed.html, valid_base)
-    }
-
-    /// Preprocesses an HTML fragment for reader rendering without running `ammonia`.
-    ///
-    /// Strips clean-content container tags, rewrites recognized video embeds, removes unrecognized
-    /// `<iframe>` elements, and lifts inline typographic styles and semantic classes.
-    #[cfg(any(feature = "uniffi", test))]
-    #[must_use]
-    pub fn preprocess_reader_fragment(raw_html: &str, base_url: Option<&Url>) -> String {
-        let valid_base = base_url.filter(|base| validate_public_url(base).is_ok());
-        semantic::preprocess_reader_fragment(raw_html, valid_base)
     }
 
     fn sanitize_prepared_html_with_valid_base(html: &str, valid_base: Option<&Url>) -> String {
@@ -508,7 +494,7 @@ impl HtmlSanitizer {
         let meta_image = acc
             .raw_meta_images
             .iter()
-            .find_map(|raw| Self::resolve_and_validate_thumbnail_url(raw, effective_base));
+            .find_map(|raw| resolve_and_validate_thumbnail_url(raw, effective_base));
         let meta_summary = acc
             .citation_abstract
             .take()
@@ -627,77 +613,6 @@ impl HtmlSanitizer {
         (sanitized, thumb, sum)
     }
 
-    /// Extracts a public canonical URL from `<link rel="canonical" href="...">` or
-    /// `<meta property="og:url" content="...">`, resolving relative `href`s against
-    /// `fallback_base`.
-    #[must_use]
-    pub fn extract_canonical_url_with_base(
-        raw_html: &str,
-        fallback_base: Option<&Url>,
-    ) -> Option<Url> {
-        let head_slice = &raw_html[..raw_html.floor_char_boundary(256 * 1024)];
-        let doc = dom::parse_html_document(head_slice);
-
-        let mut canonical: Option<Url> = None;
-        let mut og_url: Option<Url> = None;
-        let mut visited = 0usize;
-        dom::walk_elements(&doc.nodes, &META_CLEAN_CONTENT_TAGS, &mut |el| {
-            visited += 1;
-            if visited > 1024 {
-                return false;
-            }
-            if el.tag == "link" {
-                if let Some(found) = Self::inspect_canonical_link_element(el, fallback_base) {
-                    canonical = Some(found);
-                    return false;
-                }
-            } else if el.tag == "meta"
-                && og_url.is_none()
-                && let Some(found) = Self::inspect_og_url_meta_element(el, fallback_base)
-            {
-                og_url = Some(found);
-            }
-            true
-        });
-        canonical.or(og_url)
-    }
-
-    /// Scans HTML for the first valid raster `<img src="...">` URL (resolving relative URLs against
-    /// `base_url`), skipping tracking pixels, inline emojis, footnote icons, `.svg` images, and
-    /// `<script>` / `<style>` / `<noscript>` / `<template>` / `<svg>` / `<math>` subtrees.
-    #[must_use]
-    pub fn extract_first_image_url_with_base(html: &str, base_url: Option<&Url>) -> Option<String> {
-        extract_first_image_url_with_base(html, base_url)
-    }
-
-    #[must_use]
-    pub fn resolve_and_validate_thumbnail_url(raw: &str, base_url: Option<&Url>) -> Option<String> {
-        resolve_and_validate_thumbnail_url(raw, base_url)
-    }
-
-    fn inspect_canonical_link_element(el: &DomElement, fallback_base: Option<&Url>) -> Option<Url> {
-        let is_canonical = el
-            .attr("rel")
-            .is_some_and(|v| v.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("canonical")));
-        if is_canonical {
-            el.attr("href").and_then(|raw| resolve_public_canonical_url(raw, fallback_base))
-        } else {
-            None
-        }
-    }
-
-    fn inspect_og_url_meta_element(el: &DomElement, fallback_base: Option<&Url>) -> Option<Url> {
-        let is_og_url = el.attrs.iter().any(|(k, v)| {
-            (k.eq_ignore_ascii_case("property") || k.eq_ignore_ascii_case("name"))
-                && v.trim().eq_ignore_ascii_case("og:url")
-        });
-        if is_og_url {
-            el.attr("content").and_then(|raw| resolve_public_canonical_url(raw, fallback_base))
-        } else {
-            None
-        }
-    }
-
     fn collect_title_and_meta(
         doc: &ParsedHtmlDocument,
         base_url: Option<&Url>,
@@ -754,8 +669,12 @@ impl HtmlSanitizer {
         base_url: Option<&Url>,
         acc: &mut HtmlMetaAccumulator,
     ) {
-        if acc.canonical_link.is_none() {
-            acc.canonical_link = Self::inspect_canonical_link_element(el, base_url);
+        if acc.canonical_link.is_none()
+            && el.attr("rel").is_some_and(|v| {
+                v.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("canonical"))
+            })
+        {
+            acc.canonical_link = el.attr("href").and_then(|raw| resolve_public_url(raw, base_url));
         }
         if inside_author
             && el
@@ -990,7 +909,7 @@ impl HtmlSanitizer {
                 acc.raw_meta_images.push(content.to_owned());
             }
             "og:url" if acc.og_url.is_none() => {
-                acc.og_url = resolve_public_canonical_url(content, base_url);
+                acc.og_url = resolve_public_url(content, base_url);
             }
             _ => {}
         }
@@ -1229,7 +1148,7 @@ mod tests {
             vector <img src="/diagram.svg"> and
             real <img src="img/quantifier-breakdown.png"></p>
         "#;
-        let extracted = HtmlSanitizer::extract_first_image_url_with_base(html, Some(&base));
+        let extracted = crate::media_urls::extract_first_image_url_with_base(html, Some(&base));
         assert_eq!(
             extracted.as_deref(),
             Some(
@@ -1237,7 +1156,7 @@ mod tests {
             )
         );
 
-        let root_rel = HtmlSanitizer::extract_first_image_url_with_base(
+        let root_rel = crate::media_urls::extract_first_image_url_with_base(
             r#"<img src="/static/hero.webp">"#,
             Some(&base),
         );
@@ -1253,24 +1172,24 @@ mod tests {
             <p><img src="https://blog.example.com/real-hero.jpg" width="800" height="600"></p>
         "#;
         let extracted_safe =
-            HtmlSanitizer::extract_first_image_url_with_base(tricky_html, Some(&base));
+            crate::media_urls::extract_first_image_url_with_base(tricky_html, Some(&base));
         assert_eq!(extracted_safe.as_deref(), Some("https://blog.example.com/real-hero.jpg"));
     }
 
     #[test]
     fn test_extract_first_image_url_handles_mixed_case_and_image_free_html() {
         let base = Url::parse("https://blog.example.com/posts/demo/").unwrap();
-        assert!(HtmlSanitizer::extract_first_image_url_with_base("", Some(&base)).is_none());
-        assert!(HtmlSanitizer::extract_first_image_url_with_base("<p>", Some(&base)).is_none());
+        assert!(crate::media_urls::extract_first_image_url_with_base("", Some(&base)).is_none());
+        assert!(crate::media_urls::extract_first_image_url_with_base("<p>", Some(&base)).is_none());
         assert!(
-            HtmlSanitizer::extract_first_image_url_with_base(
+            crate::media_urls::extract_first_image_url_with_base(
                 "<article><p>No images in this article at all.</p></article>",
                 Some(&base),
             )
             .is_none()
         );
         assert_eq!(
-            HtmlSanitizer::extract_first_image_url_with_base(
+            crate::media_urls::extract_first_image_url_with_base(
                 r#"<p><Img src="https://cdn.example.com/mixed.jpg" width="640"></p>"#,
                 Some(&base),
             )
@@ -1278,7 +1197,7 @@ mod tests {
             Some("https://cdn.example.com/mixed.jpg")
         );
         assert_eq!(
-            HtmlSanitizer::extract_first_image_url_with_base(
+            crate::media_urls::extract_first_image_url_with_base(
                 r#"<p><iMg SRC="/hero.webp"></p>"#,
                 Some(&base),
             )
@@ -1837,6 +1756,13 @@ mod tests {
         }
     }
 
+    fn serialize_reader_fragment_nodes(raw: &str, base: Option<&Url>) -> String {
+        let nodes = semantic::preprocess_reader_fragment_nodes(raw, base);
+        let mut out = String::new();
+        dom::serialize_nodes(&nodes, &mut out);
+        out
+    }
+
     #[test]
     fn test_preprocess_reader_fragment_strips_dangerous_containers_and_lifts_semantics() {
         let raw = concat!(
@@ -1850,7 +1776,7 @@ mod tests {
             r#"<iframe src="https://evil.example/embed">bad_iframe</iframe>"#,
         );
         let base = Url::parse("https://example.org/post").unwrap();
-        let out = HtmlSanitizer::preprocess_reader_fragment(raw, Some(&base));
+        let out = serialize_reader_fragment_nodes(raw, Some(&base));
         assert!(out.contains(r#"<p><em><a href="https://example.org/a">Author</a></em></p>"#));
         assert!(out.contains("<p>Visible</p>"));
         assert!(out.contains(r#"<figure class="video-embed">"#));
@@ -1877,7 +1803,7 @@ mod tests {
             r#"<img style="display:none" src="https://blog.example.org/secret2.png" alt="h2"></p>"#,
         );
         let base = Url::parse("https://blog.example.org/post").unwrap();
-        let reader_out = HtmlSanitizer::preprocess_reader_fragment(raw, Some(&base));
+        let reader_out = serialize_reader_fragment_nodes(raw, Some(&base));
         assert!(reader_out.contains(r#"class="latex""#), "latex img class lost: {reader_out}");
         assert!(
             reader_out.contains(r#"class="wp-smiley""#),

@@ -11,5 +11,12 @@ pub mod simulcast;
 pub mod sync;
 pub mod urls;
 
+use roche_core::UtcDateTime;
+
+pub(crate) fn epoch_millis_to_utc(ms: i64) -> UtcDateTime {
+    let fallback = if ms < 0 { UtcDateTime::MIN } else { UtcDateTime::MAX };
+    UtcDateTime::from_unix_millis(ms).unwrap_or(fallback)
+}
+
 uniffi::setup_scaffolding!();
 roche_core::uniffi_reexport_scaffolding!();

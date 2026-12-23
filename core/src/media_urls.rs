@@ -583,14 +583,12 @@ pub fn is_non_thumbnail_url(raw_url: &str) -> bool {
     is_emoji_image_url(raw_url) || is_tracking_image_url(raw_url)
 }
 
-/// Resolves and validates a candidate thumbnail image URL against an optional `base_url`,
-/// rejecting SSRF targets, non-HTTP(S) schemes, embedded credentials, non-canonical IPv4 literals,
+/// Resolves and validates a candidate thumbnail image URL against an optional `base_url`.
+///
+/// Rejects SSRF targets, non-HTTP(S) schemes, embedded credentials, non-canonical IPv4 literals,
 /// emojis, tracking pixels, and `.svg`/`.ico` assets.
 #[must_use]
-pub(crate) fn resolve_and_validate_thumbnail_url(
-    raw: &str,
-    base_url: Option<&Url>,
-) -> Option<String> {
+pub fn resolve_and_validate_thumbnail_url(raw: &str, base_url: Option<&Url>) -> Option<String> {
     let candidate = raw.trim();
     if candidate.is_empty()
         || has_ascii_control_byte(candidate)
@@ -660,14 +658,12 @@ fn scan_html_article_images(
     });
 }
 
-/// Scans HTML for the first valid raster `<img src="...">` URL (resolving relative URLs against
-/// `base_url`), enforcing public-URL SSRF validation and skipping tracking pixels (`<= 32px`),
-/// inline emojis, footnote icons, `.svg`/`.ico` images, and non-prose subtrees.
+/// Scans HTML for the first valid raster `<img src="...">` URL resolved against `base_url`.
+///
+/// Enforces public-URL SSRF validation and skips tracking pixels (`<= 32px`), inline emojis,
+/// footnote icons, `.svg`/`.ico` images, and non-prose subtrees.
 #[must_use]
-pub(crate) fn extract_first_image_url_with_base(
-    html: &str,
-    base_url: Option<&Url>,
-) -> Option<String> {
+pub fn extract_first_image_url_with_base(html: &str, base_url: Option<&Url>) -> Option<String> {
     if html.trim().is_empty() {
         return None;
     }

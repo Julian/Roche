@@ -1945,31 +1945,15 @@ impl CatalogRepo<'_> {
     }
 }
 
-fn infer_album_release_type_from_raw(
-    title: &str,
-    metadata: Option<&serde_json::Value>,
-) -> &'static str {
-    if let Some(rt) =
-        metadata.and_then(|m| m.get("release_type")).and_then(serde_json::Value::as_str)
-    {
-        match rt.trim().to_ascii_lowercase().as_str() {
-            "album" => return "album",
-            "ep" => return "ep",
-            "single" => return "single",
-            "live" => return "live",
-            "compilation" => return "compilation",
-            _ => {}
-        }
-    }
-    let lower = title.trim().to_ascii_lowercase();
-    if lower.ends_with(" - single") || lower.ends_with(" (single)") || lower.ends_with(" [single]")
-    {
-        return "single";
-    }
-    if lower.ends_with(" - ep") || lower.ends_with(" (ep)") || lower.ends_with(" [ep]") {
-        return "ep";
-    }
-    "album"
+fn infer_album_release_type_from_raw(title: &str, metadata: Option<&serde_json::Value>) -> String {
+    metadata
+        .and_then(|m| m.get("release_type"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(roche_core::discography::canonical_release_type)
+        .map_or_else(
+            || roche_core::discography::classify_and_clean_release_title(title).release_type,
+            str::to_owned,
+        )
 }
 
 fn ascii_prefix_upper_bound(prefix: &str) -> Option<String> {
