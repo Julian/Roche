@@ -4,6 +4,7 @@
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { smartTube } from '../lib/cast/smarttube.svelte';
+  import { isCastPairingDraftDirty } from '../lib/utils/unsavedChanges';
   import Icons from './Icons.svelte';
   import ModalDialog from './ModalDialog.svelte';
 
@@ -13,6 +14,13 @@
   let removingId = $state<string | null>(null);
   let statusMsg = $state<string | null>(null);
   let errorMsg = $state<string | null>(null);
+  let dirty = $derived(isCastPairingDraftDirty({ pairingCode, deviceName }));
+
+  function handleClose(): void {
+    pairingCode = '';
+    deviceName = '';
+    modals.closeCastModal();
+  }
 
   function handleOpen(): void {
     errorMsg = null;
@@ -85,8 +93,10 @@
   title="Cast & TV"
   closeLabel="Close Cast & TV settings"
   bodyClass="cast-modal-body"
+  {dirty}
+  busy={pairing}
   onOpen={handleOpen}
-  onClose={() => modals.closeCastModal()}
+  onClose={handleClose}
 >
     {#if errorMsg}
       <div class="notice notice-error cast-modal-notice" role="alert">{errorMsg}</div>

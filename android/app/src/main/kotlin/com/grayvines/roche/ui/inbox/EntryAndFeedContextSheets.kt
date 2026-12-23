@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,14 +64,16 @@ import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
-import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
 import com.grayvines.roche.ui.components.RocheSheetActionSpec
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SettingToggleRow
+import com.grayvines.roche.ui.components.SheetUnsavedGuardScope
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.TagChipsEditor
+import com.grayvines.roche.ui.components.TrackUnsavedChanges
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
 import com.grayvines.roche.ui.shell.AddSheetMode
 import com.grayvines.roche.ui.shell.MainAction
@@ -96,42 +99,106 @@ fun EntryContextBottomSheet(
 ) {
     val allTags = remember(availableTags, entry.tags) { (availableTags + entry.tags).distinct() }
 
-    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseContextSheet) }) {
-        Column(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-                    .testTag("context_bottom_sheet"),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            ContextSheetHeaderAndTags(
-                entry = entry,
-                allTags = allTags,
-                onAction = onAction,
-            )
-            ContextSheetActionsList(
-                entry = entry,
-                isInQueue = isInQueue,
-                isInAudioUpNext = isInAudioUpNext,
-                isDownloadingOffline = isDownloadingOffline,
-                isSmartTubeConnected = isSmartTubeConnected,
-                hasFeedSettings = hasFeedSettings,
-                onAction = onAction,
-                onShare = {
-                    onAction(MainAction.CloseContextSheet)
-                    onShareEntry(entry)
-                },
-                onOpenExternalUrl = { url ->
-                    onAction(MainAction.CloseContextSheet)
-                    onOpenExternalUrl(url)
-                },
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-        }
+    RocheFormModalBottomSheet(
+        hasUnsavedChanges = false,
+        guardKey = entry.id,
+        onDismiss = { onAction(MainAction.CloseContextSheet) },
+    ) { guard ->
+        EntryContextSheetBody(
+            entry = entry,
+            allTags = allTags,
+            guard = guard,
+            onAction = onAction,
+            onShareEntry = onShareEntry,
+            onOpenExternalUrl = onOpenExternalUrl,
+            isInQueue = isInQueue,
+            isInAudioUpNext = isInAudioUpNext,
+            isDownloadingOffline = isDownloadingOffline,
+            isSmartTubeConnected = isSmartTubeConnected,
+            hasFeedSettings = hasFeedSettings,
+        )
     }
 }
+
+@Composable
+private fun EntryContextSheetBody(
+    entry: InboxEntry,
+    allTags: List<String>,
+    guard: SheetUnsavedGuardScope,
+    onAction: (MainAction) -> Unit,
+    onShareEntry: (InboxEntry) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    isInQueue: Boolean,
+    isInAudioUpNext: Boolean,
+    isDownloadingOffline: Boolean,
+    isSmartTubeConnected: Boolean,
+    hasFeedSettings: Boolean,
+) {
+    val guardedAction: (MainAction) -> Unit = { action ->
+        if (closesEntryContextSheet(action)) {
+            guard.confirmDiscardBefore { onAction(action) }
+        } else {
+            onAction(action)
+        }
+    }
+    val dismissAndAction: (MainAction) -> Unit = { action ->
+        guard.confirmDiscardBefore {
+            onAction(MainAction.CloseContextSheet)
+            onAction(action)
+        }
+    }
+    Column(
+        modifier =
+            Modifier.fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .testTag("context_bottom_sheet"),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        ContextSheetHeaderAndTags(
+            entry = entry,
+            allTags = allTags,
+            onAction = guardedAction,
+        )
+        ContextSheetActionsList(
+            entry = entry,
+            isInQueue = isInQueue,
+            isInAudioUpNext = isInAudioUpNext,
+            isDownloadingOffline = isDownloadingOffline,
+            isSmartTubeConnected = isSmartTubeConnected,
+            hasFeedSettings = hasFeedSettings,
+            onAction = guardedAction,
+            onDismissAndAction = dismissAndAction,
+            onShare = {
+                guard.confirmDiscardBefore {
+                    onAction(MainAction.CloseContextSheet)
+                    onShareEntry(entry)
+                }
+            },
+            onOpenExternalUrl = { url ->
+                guard.confirmDiscardBefore {
+                    onAction(MainAction.CloseContextSheet)
+                    onOpenExternalUrl(url)
+                }
+            },
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+private fun closesEntryContextSheet(action: MainAction): Boolean =
+    action is MainAction.OpenEditEntrySheet ||
+        action is MainAction.OpenFeedContextSheet ||
+        action is MainAction.OpenLinkEntrySheet ||
+        action is MainAction.FilterByFeed ||
+        action is MainAction.OpenReader ||
+        action is MainAction.PlayAudioEntry ||
+        action is MainAction.ToggleArchive ||
+        action is MainAction.ToggleWantToRead ||
+        action is MainAction.MarkFeedEntryFinished ||
+        action is MainAction.UnfinishFeedEntry ||
+        action is MainAction.CloseContextSheet
 
 @Composable
 private fun ContextSheetHeaderAndTags(
@@ -209,6 +276,8 @@ internal fun ContextSheetTagsEditor(
         isChipSelected = { tag -> entry.tags.any { it.equals(tag, ignoreCase = true) } },
         onChipClick = { tag -> onAction(MainAction.ToggleTagOnEntry(entry.id, tag)) },
         onSubmitCustomTag = { tag -> onAction(MainAction.ToggleTagOnEntry(entry.id, tag)) },
+        inputTestTag = "entry_tag_input",
+        submitTestTag = "entry_tag_add_btn",
     )
 }
 
@@ -221,6 +290,7 @@ private fun ContextSheetActionsList(
     isSmartTubeConnected: Boolean,
     hasFeedSettings: Boolean,
     onAction: (MainAction) -> Unit,
+    onDismissAndAction: (MainAction) -> Unit,
     onShare: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -242,6 +312,7 @@ private fun ContextSheetActionsList(
             accentBlue = colors.accentBlue,
             accentVerdigris = colors.accentVerdigris,
             onAction = onAction,
+            onDismissAndAction = onDismissAndAction,
         )
     val secondaryGroup =
         buildEntrySecondaryActions(
@@ -249,6 +320,7 @@ private fun ContextSheetActionsList(
             isLocalPdf = isLocalPdf,
             hasFeedSettings = hasFeedSettings,
             onAction = onAction,
+            onDismissAndAction = onDismissAndAction,
             onShare = onShare,
             onOpenExternalUrl = onOpenExternalUrl,
         )
@@ -286,6 +358,7 @@ private fun buildEntrySecondaryActions(
     isLocalPdf: Boolean,
     hasFeedSettings: Boolean,
     onAction: (MainAction) -> Unit,
+    onDismissAndAction: (MainAction) -> Unit,
     onShare: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
@@ -296,8 +369,12 @@ private fun buildEntrySecondaryActions(
             modifier = Modifier.testTag("context_edit_entry_btn"),
         )
     )
-    addSimulcastContextActions(entry = entry, onAction = onAction)
-    addDocumentContentActions(entry = entry, onAction = onAction)
+    addSimulcastContextActions(
+        entry = entry,
+        onAction = onAction,
+        onDismissAndAction = onDismissAndAction,
+    )
+    addDocumentContentActions(entry = entry, onDismissAndAction = onDismissAndAction)
     if (entry.feedId != null) {
         add(
             RocheSheetActionSpec(
@@ -339,6 +416,7 @@ private fun buildEntrySecondaryActions(
 private fun MutableList<RocheSheetActionSpec>.addSimulcastContextActions(
     entry: InboxEntry,
     onAction: (MainAction) -> Unit,
+    onDismissAndAction: (MainAction) -> Unit,
 ) {
     if (entry.entryKind.isSimulcastLinkable()) {
         add(
@@ -353,10 +431,7 @@ private fun MutableList<RocheSheetActionSpec>.addSimulcastContextActions(
         add(
             RocheSheetActionSpec(
                 label = "Split from linked group",
-                onClick = {
-                    onAction(MainAction.CloseContextSheet)
-                    onAction(MainAction.SplitEntryFromGroup(entry.id))
-                },
+                onClick = { onDismissAndAction(MainAction.SplitEntryFromGroup(entry.id)) },
                 modifier = Modifier.testTag("context_split_simulcast_btn"),
             )
         )
@@ -365,16 +440,13 @@ private fun MutableList<RocheSheetActionSpec>.addSimulcastContextActions(
 
 private fun MutableList<RocheSheetActionSpec>.addDocumentContentActions(
     entry: InboxEntry,
-    onAction: (MainAction) -> Unit,
+    onDismissAndAction: (MainAction) -> Unit,
 ) {
     if (isExtractableArticleUrl(entry.url, entry.contentType.wireValue)) {
         add(
             RocheSheetActionSpec(
                 label = "Fetch Full Article",
-                onClick = {
-                    onAction(MainAction.CloseContextSheet)
-                    onAction(MainAction.FetchFullArticle(entry.id))
-                },
+                onClick = { onDismissAndAction(MainAction.FetchFullArticle(entry.id)) },
                 modifier = Modifier.testTag("context_fetch_full_article_btn"),
             )
         )
@@ -387,10 +459,7 @@ private fun MutableList<RocheSheetActionSpec>.addDocumentContentActions(
         add(
             RocheSheetActionSpec(
                 label = "↻ Refresh Metadata",
-                onClick = {
-                    onAction(MainAction.CloseContextSheet)
-                    onAction(MainAction.RefreshCatalogEntryMetadata(entry.id))
-                },
+                onClick = { onDismissAndAction(MainAction.RefreshCatalogEntryMetadata(entry.id)) },
                 modifier = Modifier.testTag("context_refresh_meta_btn"),
             )
         )
@@ -408,6 +477,7 @@ private fun buildEntryPrimaryActions(
     accentBlue: Color,
     accentVerdigris: Color,
     onAction: (MainAction) -> Unit,
+    onDismissAndAction: (MainAction) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
     val isVideo = entry.isVideo
     addEntryPlaybackActions(
@@ -437,7 +507,7 @@ private fun buildEntryPrimaryActions(
                 isAudio = isPlayableAudio,
                 isDownloadingOffline = isDownloadingOffline,
                 accentBlue = accentBlue,
-                onAction = onAction,
+                onDismissAndAction = onDismissAndAction,
             )
         )
     }
@@ -562,7 +632,7 @@ private fun buildOfflineActionSpec(
     isAudio: Boolean,
     isDownloadingOffline: Boolean,
     accentBlue: Color,
-    onAction: (MainAction) -> Unit,
+    onDismissAndAction: (MainAction) -> Unit,
 ): RocheSheetActionSpec {
     val label =
         if (isDownloadingOffline) {
@@ -574,8 +644,7 @@ private fun buildOfflineActionSpec(
         label = label,
         onClick = {
             if (!isDownloadingOffline) {
-                onAction(MainAction.CloseContextSheet)
-                onAction(MainAction.ToggleOfflineCache(entry.id))
+                onDismissAndAction(MainAction.ToggleOfflineCache(entry.id))
             }
         },
         textColor = if (isDownloadingOffline) accentBlue else null,
@@ -603,44 +672,117 @@ fun FeedContextBottomSheet(
     hasMoreBackfill: Boolean = true,
     isBackfillEnabled: Boolean = !isBackfilling && hasMoreBackfill,
 ) {
-    val colors = LocalRocheColors.current
-    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseFeedContextSheet) }) {
-        Column(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-                    .testTag("feed_context_bottom_sheet"),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            FeedContextHeaderRow(feed = feed)
-            FeedHealthDetailsCard(feed = feed, onAction = onAction)
-            FeedRenameRow(feed = feed, onAction = onAction)
-            FeedUrlEditorSection(feed = feed, onAction = onAction)
-            FeedTypeSelectorSection(feed = feed, onAction = onAction)
-            FeedInboxVisibilitySection(feed = feed, onAction = onAction)
-            FeedPodcastSettingsSection(
-                feed = feed,
-                onAction = onAction,
-                defaultVolumeBoost = defaultVolumeBoost,
-            )
-            FeedRssSettingsSection(feed = feed, onAction = onAction)
-            FeedYoutubeSettingsSection(feed = feed, onAction = onAction)
-            FeedBulkTagRow(feed = feed, availableTags = availableTags, onAction = onAction)
-            HorizontalDivider(color = colors.border, thickness = 1.dp)
-            FeedContextActionsList(
-                feed = feed,
-                isBackfilling = isBackfilling,
-                hasMoreBackfill = hasMoreBackfill,
-                isBackfillEnabled = isBackfillEnabled,
-                onAction = onAction,
-                onOpenExternalUrl = onOpenExternalUrl,
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-        }
+    RocheFormModalBottomSheet(
+        hasUnsavedChanges = false,
+        guardKey = feed.id,
+        onDismiss = { onAction(MainAction.CloseFeedContextSheet) },
+    ) { guard ->
+        FeedContextSheetBody(
+            feed = feed,
+            guard = guard,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+            availableTags = availableTags,
+            defaultVolumeBoost = defaultVolumeBoost,
+            isBackfilling = isBackfilling,
+            hasMoreBackfill = hasMoreBackfill,
+            isBackfillEnabled = isBackfillEnabled,
+        )
     }
 }
+
+@Composable
+private fun FeedContextSheetBody(
+    feed: FeedItem,
+    guard: SheetUnsavedGuardScope,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    availableTags: List<String>,
+    defaultVolumeBoost: VolumeBoost,
+    isBackfilling: Boolean,
+    hasMoreBackfill: Boolean,
+    isBackfillEnabled: Boolean,
+) {
+    val colors = LocalRocheColors.current
+    val guardedAction: (MainAction) -> Unit = { action ->
+        if (closesFeedContextSheet(action)) {
+            guard.confirmDiscardBefore { onAction(action) }
+        } else {
+            onAction(action)
+        }
+    }
+    val dismissAndAction: (MainAction) -> Unit = { action ->
+        guard.confirmDiscardBefore {
+            onAction(MainAction.CloseFeedContextSheet)
+            onAction(action)
+        }
+    }
+    Column(
+        modifier =
+            Modifier.fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .testTag("feed_context_bottom_sheet"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        FeedContextHeaderRow(feed = feed)
+        FeedHealthDetailsCard(
+            feed = feed,
+            onRetryRefresh = { dismissAndAction(MainAction.RefreshFeed(feed.id)) },
+        )
+        FeedContextConfigSections(
+            feed = feed,
+            availableTags = availableTags,
+            defaultVolumeBoost = defaultVolumeBoost,
+            onAction = onAction,
+        )
+        HorizontalDivider(color = colors.border, thickness = 1.dp)
+        FeedContextActionsList(
+            feed = feed,
+            isBackfilling = isBackfilling,
+            hasMoreBackfill = hasMoreBackfill,
+            isBackfillEnabled = isBackfillEnabled,
+            onAction = guardedAction,
+            onDismissAndAction = dismissAndAction,
+            onOpenExternalUrl = { url ->
+                guard.confirmDiscardBefore {
+                    onAction(MainAction.CloseFeedContextSheet)
+                    onOpenExternalUrl(url)
+                }
+            },
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+    }
+}
+
+@Composable
+private fun FeedContextConfigSections(
+    feed: FeedItem,
+    availableTags: List<String>,
+    defaultVolumeBoost: VolumeBoost,
+    onAction: (MainAction) -> Unit,
+) {
+    FeedRenameRow(feed = feed, onAction = onAction)
+    FeedUrlEditorSection(feed = feed, onAction = onAction)
+    FeedTypeSelectorSection(feed = feed, onAction = onAction)
+    FeedInboxVisibilitySection(feed = feed, onAction = onAction)
+    FeedPodcastSettingsSection(
+        feed = feed,
+        onAction = onAction,
+        defaultVolumeBoost = defaultVolumeBoost,
+    )
+    FeedRssSettingsSection(feed = feed, onAction = onAction)
+    FeedYoutubeSettingsSection(feed = feed, onAction = onAction)
+    FeedBulkTagRow(feed = feed, availableTags = availableTags, onAction = onAction)
+}
+
+private fun closesFeedContextSheet(action: MainAction): Boolean =
+    action is MainAction.FilterByFeed ||
+        action is MainAction.OpenFeedLinksSheet ||
+        action is MainAction.ToggleFeedArchive ||
+        action is MainAction.ArchiveFeedUnread ||
+        action is MainAction.CloseFeedContextSheet
 
 @Composable
 internal fun FeedContextHeaderRow(feed: FeedItem) {
@@ -684,7 +826,18 @@ internal fun FeedRenameRow(
     feed: FeedItem,
     onAction: (MainAction) -> Unit,
 ) {
+    var syncedTitle by rememberSaveable(feed.id) { mutableStateOf(feed.title) }
     var titleDraft by rememberSaveable(feed.id) { mutableStateOf(feed.title) }
+    LaunchedEffect(feed.id, feed.title) {
+        if (titleDraft.trim() == syncedTitle.trim()) {
+            titleDraft = feed.title
+        }
+        syncedTitle = feed.title
+    }
+    val trimmed = titleDraft.trim()
+    val hasTitleChanges = trimmed != feed.title.trim()
+    val canRename = trimmed.isNotBlank() && hasTitleChanges
+    TrackUnsavedChanges(key = "feed_rename_${feed.id}", isDirty = hasTitleChanges)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -699,9 +852,11 @@ internal fun FeedRenameRow(
         )
         HeaderActionButton(
             label = "Rename",
+            style = if (canRename) RocheButtonStyle.PRIMARY else RocheButtonStyle.SECONDARY,
+            enabled = canRename,
             onClick = {
-                val trimmed = titleDraft.trim()
-                if (trimmed.isNotBlank()) {
+                if (canRename) {
+                    syncedTitle = trimmed
                     onAction(MainAction.RenameFeed(feedId = feed.id, newTitle = trimmed))
                 }
             },
@@ -717,7 +872,14 @@ internal fun FeedUrlEditorSection(
 ) {
     val clipboard = LocalClipboard.current
     val coroutineScope = rememberCoroutineScope()
-    var urlDraft by rememberSaveable(feed.id, feed.url) { mutableStateOf(feed.url) }
+    var syncedUrl by rememberSaveable(feed.id) { mutableStateOf(feed.url) }
+    var urlDraft by rememberSaveable(feed.id) { mutableStateOf(feed.url) }
+    LaunchedEffect(feed.id, feed.url) {
+        if (urlDraft.trim() == syncedUrl.trim()) {
+            urlDraft = feed.url
+        }
+        syncedUrl = feed.url
+    }
     var copiedTick by remember(feed.id) { mutableIntStateOf(0) }
     var isCopied by remember(feed.id) { mutableStateOf(false) }
 
@@ -731,6 +893,8 @@ internal fun FeedUrlEditorSection(
 
     val trimmedDraft = urlDraft.trim()
     val hasUrlChanges = trimmedDraft.isNotEmpty() && trimmedDraft != feed.url
+    val hasUnsavedUrlDraft = trimmedDraft != feed.url.trim()
+    TrackUnsavedChanges(key = "feed_url_${feed.id}", isDirty = hasUnsavedUrlDraft)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FeedUrlHeaderRow(
             isCopied = isCopied,
@@ -754,6 +918,7 @@ internal fun FeedUrlEditorSection(
             onUrlChange = { urlDraft = it.replace("\n", "").replace("\r", "") },
             onSave = {
                 if (hasUrlChanges) {
+                    syncedUrl = trimmedDraft
                     onAction(MainAction.UpdateFeedUrl(feedId = feed.id, newUrl = trimmedDraft))
                 }
             },
@@ -971,6 +1136,10 @@ internal fun FeedContextActionsList(
     isBackfilling: Boolean = false,
     hasMoreBackfill: Boolean = true,
     isBackfillEnabled: Boolean = !isBackfilling && hasMoreBackfill,
+    onDismissAndAction: (MainAction) -> Unit = { next ->
+        onAction(MainAction.CloseFeedContextSheet)
+        onAction(next)
+    },
 ) {
     val colors = LocalRocheColors.current
     var confirmDeleteFeed by rememberSaveable(feed.id) { mutableStateOf(false) }
@@ -985,6 +1154,7 @@ internal fun FeedContextActionsList(
             onRequestArchiveUnread = { confirmArchiveUnread = true },
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
+            onDismissAndAction = onDismissAndAction,
         )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         RocheSheetActionCardGroup(feedActions)
@@ -999,33 +1169,51 @@ internal fun FeedContextActionsList(
             )
         )
     }
+    FeedContextConfirmDialogs(
+        feed = feed,
+        confirmArchiveUnread = confirmArchiveUnread,
+        confirmDeleteFeed = confirmDeleteFeed,
+        onDismissArchiveUnread = { confirmArchiveUnread = false },
+        onDismissDeleteFeed = { confirmDeleteFeed = false },
+        onAction = onAction,
+    )
+}
+
+@Composable
+private fun FeedContextConfirmDialogs(
+    feed: FeedItem,
+    confirmArchiveUnread: Boolean,
+    confirmDeleteFeed: Boolean,
+    onDismissArchiveUnread: () -> Unit,
+    onDismissDeleteFeed: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    val cleanFeedTitle = stripInlineMathDelimiters(feed.title)
     if (confirmArchiveUnread) {
         val noun = if (feed.unreadCount == 1) "entry" else "entries"
-        val cleanFeedTitle = stripInlineMathDelimiters(feed.title)
         DestructiveConfirmDialog(
             title = "Dismiss ${feed.unreadCount} new $noun?",
             message =
                 "This clears ${feed.unreadCount} new $noun in \"$cleanFeedTitle\" from New without logging them as Finished.",
             confirmLabel = "Dismiss All",
             confirmTestTag = "confirm_archive_feed_unread_${feed.id}",
-            onDismiss = { confirmArchiveUnread = false },
+            onDismiss = onDismissArchiveUnread,
             onConfirm = {
-                confirmArchiveUnread = false
+                onDismissArchiveUnread()
                 onAction(MainAction.ArchiveFeedUnread(feed.id))
             },
         )
     }
     if (confirmDeleteFeed) {
-        val cleanFeedTitle = stripInlineMathDelimiters(feed.title)
         DestructiveConfirmDialog(
             title = "Unsubscribe from feed?",
             message =
                 "Unsubscribe from \"$cleanFeedTitle\" and remove its entries from your Inbox?",
             confirmLabel = "Unsubscribe",
             confirmTestTag = "confirm_delete_feed_${feed.id}",
-            onDismiss = { confirmDeleteFeed = false },
+            onDismiss = onDismissDeleteFeed,
             onConfirm = {
-                confirmDeleteFeed = false
+                onDismissDeleteFeed()
                 onAction(MainAction.DeleteFeed(feed.id))
             },
         )
@@ -1041,6 +1229,7 @@ private fun buildFeedPrimaryActions(
     onRequestArchiveUnread: () -> Unit,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onDismissAndAction: (MainAction) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
     add(
         RocheSheetActionSpec(
@@ -1061,10 +1250,8 @@ private fun buildFeedPrimaryActions(
         add(
             RocheSheetActionSpec(
                 label = "Refresh Feed Now",
-                onClick = {
-                    onAction(MainAction.CloseFeedContextSheet)
-                    onAction(MainAction.RefreshFeed(feed.id))
-                },
+                onClick = { onDismissAndAction(MainAction.RefreshFeed(feed.id)) },
+                modifier = Modifier.testTag("feed_refresh_now_btn"),
             )
         )
     }
@@ -1076,7 +1263,7 @@ private fun buildFeedPrimaryActions(
                 hasMoreBackfill = hasMoreBackfill,
                 isBackfillEnabled = isBackfillEnabled,
                 disabledTextColor = disabledTextColor,
-                onAction = onAction,
+                onDismissAndAction = onDismissAndAction,
             )
         )
     }
@@ -1100,10 +1287,7 @@ private fun MutableList<RocheSheetActionSpec>.addFeedUtilityActions(
     add(
         RocheSheetActionSpec(
             label = "Open Feed / Site URL ↗",
-            onClick = {
-                onAction(MainAction.CloseFeedContextSheet)
-                onOpenExternalUrl(feed.siteUrl ?: feed.url)
-            },
+            onClick = { onOpenExternalUrl(feed.siteUrl ?: feed.url) },
         )
     )
     add(
@@ -1121,7 +1305,7 @@ private fun buildYoutubeBackfillFeedAction(
     hasMoreBackfill: Boolean,
     isBackfillEnabled: Boolean,
     disabledTextColor: Color,
-    onAction: (MainAction) -> Unit,
+    onDismissAndAction: (MainAction) -> Unit,
 ): RocheSheetActionSpec {
     val effectiveEnabled = isBackfillEnabled && !isBackfilling && hasMoreBackfill
     val label =
@@ -1134,8 +1318,7 @@ private fun buildYoutubeBackfillFeedAction(
         label = label,
         onClick = {
             if (effectiveEnabled) {
-                onAction(MainAction.CloseFeedContextSheet)
-                onAction(MainAction.BackfillYoutubeFeed(feed.id))
+                onDismissAndAction(MainAction.BackfillYoutubeFeed(feed.id))
             }
         },
         textColor = if (effectiveEnabled) null else disabledTextColor,
@@ -1174,7 +1357,7 @@ private fun DestructiveConfirmDialog(
 @Composable
 private fun FeedHealthDetailsCard(
     feed: FeedItem,
-    onAction: (MainAction) -> Unit,
+    onRetryRefresh: () -> Unit,
 ) {
     val lastPolledLabel = remember(feed.lastPolled) { formatFeedPolledLabel(feed.lastPolled) }
     val errorText = feed.lastError?.trim()?.takeIf { it.isNotEmpty() }
@@ -1193,7 +1376,11 @@ private fun FeedHealthDetailsCard(
                 consecutiveFailures = feed.consecutiveFailures,
             )
             if (errorText != null) {
-                FeedHealthErrorBlock(feed = feed, errorText = errorText, onAction = onAction)
+                FeedHealthErrorBlock(
+                    feed = feed,
+                    errorText = errorText,
+                    onRetryRefresh = onRetryRefresh,
+                )
             }
         }
     }
@@ -1232,7 +1419,7 @@ private fun FeedHealthHeaderRow(
 private fun FeedHealthErrorBlock(
     feed: FeedItem,
     errorText: String,
-    onAction: (MainAction) -> Unit,
+    onRetryRefresh: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     Text(
@@ -1246,10 +1433,7 @@ private fun FeedHealthErrorBlock(
         HeaderActionButton(
             label = "Retry Now",
             style = RocheButtonStyle.PRIMARY,
-            onClick = {
-                onAction(MainAction.CloseFeedContextSheet)
-                onAction(MainAction.RefreshFeed(feed.id))
-            },
+            onClick = onRetryRefresh,
             modifier = Modifier.testTag("feed_retry_now_btn"),
         )
     }
@@ -1257,6 +1441,78 @@ private fun FeedHealthErrorBlock(
 
 private fun formatFeedPolledLabel(lastPolledIso: String?): String =
     formatRelativeTimeAgo(isoTimestamp = lastPolledIso, fallback = "Never")
+
+internal fun hasAddUrlSheetUnsavedChanges(
+    url: String,
+    title: String,
+    tags: String,
+    initialUrl: String,
+    initialTitle: String,
+    mode: AddSheetMode = AddSheetMode.WANT_TO_READ,
+    initialMode: AddSheetMode = mode,
+    feedType: FeedType = FeedType.RSS,
+    initialFeedType: FeedType = feedType,
+    showInInbox: Boolean = true,
+): Boolean {
+    val isFeedMode = mode == AddSheetMode.SUBSCRIBE_FEED
+    val tagsDirty = !isFeedMode && tags.trim().isNotEmpty()
+    val feedOptionsDirty = isFeedMode && (feedType != initialFeedType || !showInInbox)
+    return url.trim() != initialUrl.trim() ||
+        title.trim() != initialTitle.trim() ||
+        tagsDirty ||
+        mode != initialMode ||
+        feedOptionsDirty
+}
+
+private class AddSheetDraftState(
+    val url: MutableState<String>,
+    val title: MutableState<String>,
+    val tags: MutableState<String>,
+    val mode: MutableState<AddSheetMode>,
+    val feedType: MutableState<FeedType>,
+    val feedTypeManuallyPicked: MutableState<Boolean>,
+    val showInInbox: MutableState<Boolean>,
+) {
+    fun updateUrl(next: String) {
+        url.value = next
+        val updated =
+            resolveAddSheetUrlChange(
+                nextUrl = next,
+                current =
+                    AddSheetSelectionState(
+                        mode = mode.value,
+                        feedType = feedType.value,
+                        feedTypeManuallyPicked = feedTypeManuallyPicked.value,
+                    ),
+            )
+        mode.value = updated.mode
+        feedType.value = updated.feedType
+        feedTypeManuallyPicked.value = updated.feedTypeManuallyPicked
+    }
+}
+
+@Composable
+private fun rememberAddSheetDraftState(
+    initialUrl: String,
+    initialTitle: String,
+    defaultMode: AddSheetMode,
+): AddSheetDraftState =
+    AddSheetDraftState(
+        url = rememberSaveable(initialUrl, initialTitle) { mutableStateOf(initialUrl) },
+        title = rememberSaveable(initialUrl, initialTitle) { mutableStateOf(initialTitle) },
+        tags = rememberSaveable(initialUrl, initialTitle) { mutableStateOf("") },
+        mode =
+            rememberSaveable(initialUrl, defaultMode) {
+                mutableStateOf(resolveInitialAddMode(initialUrl, defaultMode))
+            },
+        feedType =
+            rememberSaveable(initialUrl, defaultMode) {
+                mutableStateOf(resolveInitialAddFeedType(initialUrl))
+            },
+        feedTypeManuallyPicked =
+            rememberSaveable(initialUrl, defaultMode) { mutableStateOf(false) },
+        showInInbox = rememberSaveable(initialUrl, defaultMode) { mutableStateOf(true) },
+    )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1267,61 +1523,54 @@ fun AddUrlOrFeedBottomSheet(
     onDismiss: () -> Unit,
     onSave: (String, String?, String, AddSheetMode, FeedType?, Boolean) -> Unit,
 ) {
-    var url by rememberSaveable(initialUrl, initialTitle) { mutableStateOf(initialUrl) }
-    var title by rememberSaveable(initialUrl, initialTitle) { mutableStateOf(initialTitle) }
-    var tags by rememberSaveable(initialUrl, initialTitle) { mutableStateOf("") }
-    var mode by
-        rememberSaveable(initialUrl, defaultMode) {
-            mutableStateOf(resolveInitialAddMode(initialUrl, defaultMode))
-        }
-    var feedType by
-        rememberSaveable(initialUrl, defaultMode) {
-            mutableStateOf(resolveInitialAddFeedType(initialUrl))
-        }
-    var feedTypeManuallyPicked by
-        rememberSaveable(initialUrl, defaultMode) { mutableStateOf(false) }
-    var showInInbox by rememberSaveable(initialUrl, defaultMode) { mutableStateOf(true) }
+    val draft = rememberAddSheetDraftState(initialUrl, initialTitle, defaultMode)
+    val initialMode =
+        remember(initialUrl, defaultMode) { resolveInitialAddMode(initialUrl, defaultMode) }
+    val initialFeedType = remember(initialUrl) { resolveInitialAddFeedType(initialUrl) }
+    val hasUnsavedChanges =
+        hasAddUrlSheetUnsavedChanges(
+            url = draft.url.value,
+            title = draft.title.value,
+            tags = draft.tags.value,
+            initialUrl = initialUrl,
+            initialTitle = initialTitle,
+            mode = draft.mode.value,
+            initialMode = initialMode,
+            feedType = draft.feedType.value,
+            initialFeedType = initialFeedType,
+            showInInbox = draft.showInInbox.value,
+        )
 
-    RocheModalBottomSheet(onDismissRequest = onDismiss) {
+    RocheFormModalBottomSheet(
+        hasUnsavedChanges = hasUnsavedChanges,
+        guardKey = listOf(initialUrl, initialTitle, defaultMode),
+        onDismiss = onDismiss,
+    ) { _ ->
         AddSheetFormBody(
-            mode = mode,
-            feedType = feedType,
-            url = url,
-            title = title,
-            tags = tags,
-            showInInbox = showInInbox,
-            onModeChange = { mode = it },
+            mode = draft.mode.value,
+            feedType = draft.feedType.value,
+            url = draft.url.value,
+            title = draft.title.value,
+            tags = draft.tags.value,
+            showInInbox = draft.showInInbox.value,
+            onModeChange = { draft.mode.value = it },
             onFeedTypeChange = { nextType ->
-                feedType = nextType
-                feedTypeManuallyPicked = true
+                draft.feedType.value = nextType
+                draft.feedTypeManuallyPicked.value = true
             },
-            onUrlChange = { next ->
-                url = next
-                val updated =
-                    resolveAddSheetUrlChange(
-                        nextUrl = next,
-                        current =
-                            AddSheetSelectionState(
-                                mode = mode,
-                                feedType = feedType,
-                                feedTypeManuallyPicked = feedTypeManuallyPicked,
-                            ),
-                    )
-                mode = updated.mode
-                feedType = updated.feedType
-                feedTypeManuallyPicked = updated.feedTypeManuallyPicked
-            },
-            onTitleChange = { title = it },
-            onTagsChange = { tags = it },
-            onShowInInboxChange = { showInInbox = it },
+            onUrlChange = draft::updateUrl,
+            onTitleChange = { draft.title.value = it },
+            onTagsChange = { draft.tags.value = it },
+            onShowInInboxChange = { draft.showInInbox.value = it },
             onSubmit = {
+                val isFeed = draft.mode.value == AddSheetMode.SUBSCRIBE_FEED
                 onSave(
-                    url,
-                    title.takeIf { it.isNotBlank() },
-                    tags,
-                    mode,
-                    if (mode == AddSheetMode.SUBSCRIBE_FEED) feedType else null,
-                    if (mode == AddSheetMode.SUBSCRIBE_FEED) showInInbox else true,
+                    draft.url.value,
+                    draft.title.value.takeIf { it.isNotBlank() },
+                    draft.tags.value,
+                    draft.mode.value,
+                    if (isFeed) draft.feedType.value else null,
+                    if (isFeed) draft.showInInbox.value else true,
                 )
             },
         )

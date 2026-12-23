@@ -15,13 +15,18 @@
   import { modals } from '../lib/stores/modals.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
+    createDiscardGuard,
+    registerUnsavedSurface,
+    shouldIgnoreEscapeKey,
+  } from '../lib/utils/unsavedChanges';
+  import {
     buildEntryActionExternalLinks,
     buildEntryReturnHref,
     buildUnifiedDiscography,
     formatDiscogSummaryCount,
   } from '../lib/utils/entryDetail';
   import { entryKindDefaultListSlug, entryKindListTitle } from '../lib/utils/format';
-  import { hasOpenAutoPopover } from '../lib/utils/popover';
+  import { hasOpenAutoPopover, hasOpenModalDialog } from '../lib/utils/popover';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import { safeHttpHref } from '../lib/utils/urlSecurity';
   import EntryEditDrawer from '../components/entry/EntryEditDrawer.svelte';
@@ -47,6 +52,7 @@
   let enrichingGeneration = 0;
   let refreshing = $state(false);
   let editOpen = $state(false);
+  let editDirty = $state(false);
   let pendingEnrichReload = $state(false);
   let busy = $state(false);
   let addingKeys = $state<Record<string, boolean>>({});
@@ -128,6 +134,7 @@
 
   function closeEditDrawer(restoreFocus = true): void {
     editOpen = false;
+    editDirty = false;
     if (editQueryParam) {
       const nextParams = new URLSearchParams(router.route.query);
       nextParams.delete('edit');
@@ -141,6 +148,17 @@
     if (restoreFocus) {
       void tick().then(() => heroRef?.focusEditButton());
     }
+  }
+
+  const editDiscardGuard = createDiscardGuard({
+    isOpen: () => editOpen,
+    isDirty: () => editDirty,
+    isBusy: () => busy,
+    onConfirmDiscard: () => closeEditDrawer(true),
+  });
+
+  async function requestCloseEditDrawer(): Promise<void> {
+    await editDiscardGuard.requestClose();
   }
 
   async function loadEntry(allowAutoEnrich = true): Promise<void> {
@@ -189,16 +207,29 @@
 
   $effect(() => {
     void id;
-    void mergePreviewParam;
     enrichingGeneration += 1;
     enrichingEntryId = null;
     refreshing = false;
     pendingEnrichReload = false;
     editOpen = false;
+    editDirty = false;
+  });
+
+  $effect(() => {
+    void id;
+    void mergePreviewParam;
     untrack(() => {
       void loadEntry(true);
     });
     return () => entryFetch.abort();
+  });
+
+  $effect(() => {
+    if (!editOpen || !editDirty) return;
+    return registerUnsavedSurface(
+      () => editOpen && editDirty,
+      () => closeEditDrawer(false),
+    );
   });
 
   $effect(() => {
@@ -217,9 +248,15 @@
 
   onMount(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && editOpen && !modals.anyOpen && !hasOpenAutoPopover()) {
+      if (
+        !shouldIgnoreEscapeKey(e) &&
+        editOpen &&
+        !modals.anyOpen &&
+        !hasOpenModalDialog() &&
+        !hasOpenAutoPopover()
+      ) {
         e.preventDefault();
-        closeEditDrawer(true);
+        void requestCloseEditDrawer();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -532,7 +569,7 @@
         onRefreshMetadata={() => void handleRefreshMetadata()}
         onToggleEdit={() => {
           if (editOpen) {
-            closeEditDrawer(false);
+            void requestCloseEditDrawer();
           } else {
             editOpen = true;
           }
@@ -545,8 +582,11 @@
         <EntryEditDrawer
           entry={data.detail.entry}
           {busy}
+          onDirtyChange={(next) => {
+            editDirty = next;
+          }}
           onSave={handleSaveEdit}
-          onCancel={() => closeEditDrawer(true)}
+          onCancel={() => void requestCloseEditDrawer()}
         />
       {/if}
 

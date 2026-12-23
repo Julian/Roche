@@ -58,6 +58,7 @@ import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheFilterStripRow
+import com.grayvines.roche.ui.components.RocheFormAlertDialog
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
@@ -667,6 +668,18 @@ private fun DiaryLogSubtitle(meta: String, notes: String?) {
     }
 }
 
+internal fun hasDiaryEditUnsavedChanges(
+    initialStatus: ConsumptionStatus,
+    initialDate: String,
+    initialNotes: String,
+    status: ConsumptionStatus,
+    dateText: String,
+    notesText: String,
+): Boolean =
+    status != initialStatus ||
+        dateText.trim() != initialDate.trim() ||
+        notesText.trim() != initialNotes.trim()
+
 @Composable
 internal fun EditDiaryLogDialog(
     log: DiaryEntryItem,
@@ -674,11 +687,12 @@ internal fun EditDiaryLogDialog(
     onSave: (status: ConsumptionStatus, notes: String, tsIso: String?) -> Unit,
     onDelete: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    val initialDate = remember(log.ts) { log.ts.take(10) }
-    var status by rememberSaveable(log.id) { mutableStateOf(log.status) }
+    val initialStatus = rememberSaveable(log.id) { log.status }
+    val initialDate = rememberSaveable(log.id) { log.ts.take(10) }
+    val initialNotes = rememberSaveable(log.id) { log.notes.orEmpty() }
+    var status by rememberSaveable(log.id) { mutableStateOf(initialStatus) }
     var dateText by rememberSaveable(log.id) { mutableStateOf(initialDate) }
-    var notesText by rememberSaveable(log.id) { mutableStateOf(log.notes.orEmpty()) }
+    var notesText by rememberSaveable(log.id) { mutableStateOf(initialNotes) }
     var confirmingDelete by rememberSaveable(log.id) { mutableStateOf(false) }
 
     if (confirmingDelete) {
@@ -692,9 +706,20 @@ internal fun EditDiaryLogDialog(
 
     val cleanDate = dateText.trim()
     val isDateValid = remember(cleanDate) { parseIsoDateOrNull(cleanDate) != null }
-    RocheAlertDialog(
+    val hasUnsavedChanges =
+        hasDiaryEditUnsavedChanges(
+            initialStatus = initialStatus,
+            initialDate = initialDate,
+            initialNotes = initialNotes,
+            status = status,
+            dateText = dateText,
+            notesText = notesText,
+        )
+    RocheFormAlertDialog(
         title = "Edit Diary Entry",
-        onDismissRequest = onDismiss,
+        hasUnsavedChanges = hasUnsavedChanges,
+        guardKey = log.id,
+        onDismiss = onDismiss,
         text = {
             EditDiaryDialogFields(
                 title = log.title,
@@ -719,9 +744,6 @@ internal fun EditDiaryLogDialog(
             ) {
                 Text("Save")
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = colors.textSecondary) }
         },
     )
 }

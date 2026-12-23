@@ -1,6 +1,5 @@
 package com.grayvines.roche.ui.catalog
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,7 +39,7 @@ import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.resolveWikipediaUrl
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
-import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
 import com.grayvines.roche.ui.components.RocheSheetActionSpec
 import com.grayvines.roche.ui.components.TierBadgePill
@@ -94,17 +92,23 @@ internal fun CatalogEntryContextBottomSheet(
         it != CatalogListPickerMode.MOVE || presentation.canModifySourceList
     }
 
-    RocheModalBottomSheet(
-        onDismissRequest = { onAction(MainAction.CloseCatalogEntryContextSheet) },
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = effectivePicker == null),
-    ) {
-        BackHandler(enabled = effectivePicker != null) { pickerMode = null }
+    RocheFormModalBottomSheet(
+        hasUnsavedChanges = false,
+        guardKey = listOf(target.entry.id, target.sourceCollectionId),
+        onDismiss = { onAction(MainAction.CloseCatalogEntryContextSheet) },
+        additionalBackHandlerEnabled = effectivePicker != null,
+        onAdditionalBack = { guard ->
+            guard.confirmDiscardBefore(closesSheet = false) { pickerMode = null }
+        },
+    ) { guard ->
         if (effectivePicker != null) {
             CatalogContextListPickerBody(
                 mode = effectivePicker,
                 presentation = presentation,
                 allLists = state.catalog.lists,
-                onBack = { pickerMode = null },
+                onBack = {
+                    guard.confirmDiscardBefore(closesSheet = false) { pickerMode = null }
+                },
                 onAction = onAction,
             )
         } else {

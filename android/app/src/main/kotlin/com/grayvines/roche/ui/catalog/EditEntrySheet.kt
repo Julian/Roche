@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,7 +45,7 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
-import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.digitsOnlyInputTransformation
 import com.grayvines.roche.ui.shell.MainAction
@@ -60,63 +61,156 @@ fun EditEntryBottomSheet(
     onAction: (MainAction) -> Unit,
 ) {
     val entry = remember(entryId, state) { resolveEditableEntry(entryId, state) } ?: return
-    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseEditEntrySheet) }) {
+    val form = rememberEditEntryFormState(entry)
+    RocheFormModalBottomSheet(
+        hasUnsavedChanges = form.hasUnsavedChanges(),
+        guardKey = entry.id,
+        onDismiss = { onAction(MainAction.CloseEditEntrySheet) },
+    ) { guard ->
         EditEntrySheetBody(
-            entry = entry,
-            onDismiss = { onAction(MainAction.CloseEditEntrySheet) },
+            form = form,
+            onDismiss = guard.requestDismiss,
             onSubmit = { input -> onAction(MainAction.UpdateCatalogEntry(entry.id, input)) },
         )
     }
 }
 
+internal data class EditEntryInitialValues(
+    val title: String,
+    val kindWire: String,
+    val creators: String,
+    val date: String,
+    val year: String,
+    val url: String,
+    val summary: String,
+    val doi: String,
+    val arxiv: String,
+    val isbn: String,
+)
+
+internal fun hasEditEntryUnsavedChanges(
+    initial: EditEntryInitialValues,
+    current: EditEntryInitialValues,
+): Boolean =
+    current.title.trim() != initial.title.trim() ||
+        current.kindWire != initial.kindWire ||
+        current.creators.trim() != initial.creators.trim() ||
+        current.date.trim() != initial.date.trim() ||
+        current.year.trim() != initial.year.trim() ||
+        current.url.trim() != initial.url.trim() ||
+        current.summary.trim() != initial.summary.trim() ||
+        current.doi.trim() != initial.doi.trim() ||
+        current.arxiv.trim() != initial.arxiv.trim() ||
+        current.isbn.trim() != initial.isbn.trim()
+
 private class EditEntryFormState(
+    val initial: EditEntryInitialValues,
     val title: MutableState<String>,
     val kindWire: MutableState<String>,
     val creators: MutableState<String>,
     val date: MutableState<String>,
     val year: MutableState<String>,
-    val initialYear: String,
     val url: MutableState<String>,
     val summary: MutableState<String>,
     val doi: MutableState<String>,
     val arxiv: MutableState<String>,
     val isbn: MutableState<String>,
     val error: MutableState<String?>,
-)
+) {
+    val initialYear: String
+        get() = initial.year
+
+    fun hasUnsavedChanges(): Boolean =
+        hasEditEntryUnsavedChanges(
+            initial = initial,
+            current =
+                EditEntryInitialValues(
+                    title = title.value,
+                    kindWire = kindWire.value,
+                    creators = creators.value,
+                    date = date.value,
+                    year = year.value,
+                    url = url.value,
+                    summary = summary.value,
+                    doi = doi.value,
+                    arxiv = arxiv.value,
+                    isbn = isbn.value,
+                ),
+        )
+}
+
+private val EditEntryInitialSaver =
+    listSaver<EditEntryInitialValues, String>(
+        save = { v ->
+            listOf(
+                v.title,
+                v.kindWire,
+                v.creators,
+                v.date,
+                v.year,
+                v.url,
+                v.summary,
+                v.doi,
+                v.arxiv,
+                v.isbn,
+            )
+        },
+        restore = { s ->
+            EditEntryInitialValues(
+                title = s[0],
+                kindWire = s[1],
+                creators = s[2],
+                date = s[3],
+                year = s[4],
+                url = s[5],
+                summary = s[6],
+                doi = s[7],
+                arxiv = s[8],
+                isbn = s[9],
+            )
+        },
+    )
 
 @Composable
 private fun rememberEditEntryFormState(entry: CatalogEntryItem): EditEntryFormState {
-    val initialDate =
-        remember(entry.id, entry.publishedAt) { extractIsoDatePrefix(entry.publishedAt) }
-    val initialYear =
-        remember(entry.id, entry.releaseYear) { entry.releaseYear?.toString().orEmpty() }
-    val initialDoi = remember(entry.id, entry.identifiers) { findIdentVal(entry, SCHEME_DOI) }
-    val initialArxiv = remember(entry.id, entry.identifiers) { findIdentVal(entry, SCHEME_ARXIV) }
-    val initialIsbn = remember(entry.id, entry.identifiers) { findIdentVal(entry, SCHEME_ISBN) }
+    val initial =
+        rememberSaveable(entry.id, saver = EditEntryInitialSaver) {
+            EditEntryInitialValues(
+                title = entry.title,
+                kindWire = entry.kind.wireValue,
+                creators = entry.creators.joinToString(", "),
+                date = extractIsoDatePrefix(entry.publishedAt),
+                year = entry.releaseYear?.toString().orEmpty(),
+                url = entry.url.orEmpty(),
+                summary = entry.summary.orEmpty(),
+                doi = findIdentVal(entry, SCHEME_DOI),
+                arxiv = findIdentVal(entry, SCHEME_ARXIV),
+                isbn = findIdentVal(entry, SCHEME_ISBN),
+            )
+        }
     return EditEntryFormState(
-        title = rememberSaveable(entry.id) { mutableStateOf(entry.title) },
-        kindWire = rememberSaveable(entry.id) { mutableStateOf(entry.kind.wireValue) },
-        creators = rememberSaveable(entry.id) { mutableStateOf(entry.creators.joinToString(", ")) },
-        date = rememberSaveable(entry.id) { mutableStateOf(initialDate) },
-        year = rememberSaveable(entry.id) { mutableStateOf(initialYear) },
-        initialYear = initialYear,
-        url = rememberSaveable(entry.id) { mutableStateOf(entry.url.orEmpty()) },
-        summary = rememberSaveable(entry.id) { mutableStateOf(entry.summary.orEmpty()) },
-        doi = rememberSaveable(entry.id) { mutableStateOf(initialDoi) },
-        arxiv = rememberSaveable(entry.id) { mutableStateOf(initialArxiv) },
-        isbn = rememberSaveable(entry.id) { mutableStateOf(initialIsbn) },
+        initial = initial,
+        title = rememberSaveable(entry.id) { mutableStateOf(initial.title) },
+        kindWire = rememberSaveable(entry.id) { mutableStateOf(initial.kindWire) },
+        creators = rememberSaveable(entry.id) { mutableStateOf(initial.creators) },
+        date = rememberSaveable(entry.id) { mutableStateOf(initial.date) },
+        year = rememberSaveable(entry.id) { mutableStateOf(initial.year) },
+        url = rememberSaveable(entry.id) { mutableStateOf(initial.url) },
+        summary = rememberSaveable(entry.id) { mutableStateOf(initial.summary) },
+        doi = rememberSaveable(entry.id) { mutableStateOf(initial.doi) },
+        arxiv = rememberSaveable(entry.id) { mutableStateOf(initial.arxiv) },
+        isbn = rememberSaveable(entry.id) { mutableStateOf(initial.isbn) },
         error = rememberSaveable(entry.id) { mutableStateOf<String?>(null) },
     )
 }
 
 @Composable
 private fun EditEntrySheetBody(
-    entry: CatalogEntryItem,
+    form: EditEntryFormState,
     onDismiss: () -> Unit,
     onSubmit: (UpdateCatalogEntryInput) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val form = rememberEditEntryFormState(entry)
     Column(
         modifier =
             Modifier.fillMaxWidth()

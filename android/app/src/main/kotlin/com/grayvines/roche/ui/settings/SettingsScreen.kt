@@ -65,6 +65,7 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.ServerRackIcon
 import com.grayvines.roche.ui.components.SettingToggleRow
+import com.grayvines.roche.ui.components.UnsavedChangesBackGuard
 import com.grayvines.roche.ui.components.VolumeBoostStrip
 import com.grayvines.roche.ui.player.CastDevicesPanel
 import com.grayvines.roche.ui.shell.MainAction
@@ -389,21 +390,26 @@ internal fun SettingsCastPage(
     onAction: (MainAction) -> Unit,
     onBack: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize().testTag("settings_cast_page")) {
-        SettingsSubPageHeader(title = "Casting & TVs", onBack = onBack)
-        Column(
-            modifier =
-                Modifier.fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            CastDevicesPanel(
-                castState = castState,
-                smartTubeState = smartTubeState,
-                onAction = onAction,
-            )
-            Spacer(modifier = Modifier.height(24.dp))
+    UnsavedChangesBackGuard(
+        hasUnsavedChanges = false,
+        onNavigateBack = onBack,
+    ) { requestBack ->
+        Column(modifier = Modifier.fillMaxSize().testTag("settings_cast_page")) {
+            SettingsSubPageHeader(title = "Casting & TVs", onBack = requestBack)
+            Column(
+                modifier =
+                    Modifier.fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                CastDevicesPanel(
+                    castState = castState,
+                    smartTubeState = smartTubeState,
+                    onAction = onAction,
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+            }
         }
     }
 }

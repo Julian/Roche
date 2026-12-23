@@ -43,6 +43,7 @@ import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SettingToggleRow
+import com.grayvines.roche.ui.components.TrackUnsavedChanges
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import uniffi.roche_core_ffi.simulcastCanonicalLinkPair
@@ -126,6 +127,13 @@ private fun rememberManualFeedPickerSelection(
         ManualFeedPickerSelection(feedA, candidates, feedB, youtube)
     }
 
+internal fun hasManualFeedLinkUnsavedChanges(
+    baselineFeedAId: String?,
+    selectedFeedAId: String?,
+    selectedFeedBId: String?,
+    staticVideoChecked: Boolean,
+): Boolean = selectedFeedAId != baselineFeedAId || selectedFeedBId != null || staticVideoChecked
+
 @Composable
 private fun ManualFeedLinkPickerCard(
     overview: FeedLinksOverviewState,
@@ -133,10 +141,19 @@ private fun ManualFeedLinkPickerCard(
     isBusy: Boolean,
     onLinkFeeds: (feedAId: String, feedBId: String, staticVideoFeedId: String?) -> Unit,
 ) {
+    var baselineFeedAId by rememberSaveable(preselectedFeedId) { mutableStateOf(preselectedFeedId) }
     var selectedFeedAId by rememberSaveable(preselectedFeedId) { mutableStateOf(preselectedFeedId) }
     var selectedFeedBId by rememberSaveable(preselectedFeedId) { mutableStateOf<String?>(null) }
     var staticVideoChecked by rememberSaveable(preselectedFeedId) { mutableStateOf(false) }
     val selection = rememberManualFeedPickerSelection(selectedFeedAId, selectedFeedBId, overview)
+    val isDirty =
+        hasManualFeedLinkUnsavedChanges(
+            baselineFeedAId,
+            selectedFeedAId,
+            selectedFeedBId,
+            staticVideoChecked,
+        )
+    TrackUnsavedChanges("manual_feed_link_${preselectedFeedId.orEmpty()}", isDirty)
 
     RocheSurfaceCard(modifier = Modifier.fillMaxWidth().testTag("manual_feed_link_card")) {
         Column(
@@ -174,6 +191,7 @@ private fun ManualFeedLinkPickerCard(
                     if (feedA != null && feedB != null) {
                         val staticId = if (staticVideoChecked) selection.youtubeFeed?.id else null
                         onLinkFeeds(feedA.id, feedB.id, staticId)
+                        baselineFeedAId = selectedFeedAId
                         selectedFeedBId = null
                         staticVideoChecked = false
                     }

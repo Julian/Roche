@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { CollectionGeneratorState, WebExternalLink } from '../lib/api/types';
@@ -6,6 +7,7 @@
   import { toast } from '../lib/stores/toast.svelte';
   import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
   import { entryKindLabel } from '../lib/utils/format';
+  import { createDiscardGuard, registerUnsavedSurface } from '../lib/utils/unsavedChanges';
   import CreatorLinks from './CreatorLinks.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
@@ -36,10 +38,69 @@
   let finishNotes = $state('');
   let skipNotes = $state('');
   let busy = $state(false);
+  let pendingNextDrawer: 'finish' | 'skip' | null = null;
+
+  let activeDrawerDirty = $derived(
+    (openDrawer === 'finish' && finishNotes.trim().length > 0) ||
+      (openDrawer === 'skip' && skipNotes.trim().length > 0),
+  );
+  let anyNotesDirty = $derived(finishNotes.trim().length > 0 || skipNotes.trim().length > 0);
+
+  const drawerDiscardGuard = createDiscardGuard({
+    isOpen: () => openDrawer !== null,
+    isDirty: () => activeDrawerDirty,
+    isBusy: () => busy,
+    onConfirmDiscard: () => {
+      finishNotes = '';
+      skipNotes = '';
+      openDrawer = pendingNextDrawer;
+      pendingNextDrawer = null;
+    },
+    onKeepEditing: () => {
+      pendingNextDrawer = null;
+    },
+  });
+
+  function requestToggleDrawer(target: 'finish' | 'skip'): void {
+    if (openDrawer === target) {
+      pendingNextDrawer = null;
+      void drawerDiscardGuard.requestClose();
+    } else if (openDrawer !== null) {
+      pendingNextDrawer = target;
+      void drawerDiscardGuard.requestClose();
+    } else {
+      openDrawer = target;
+    }
+  }
+
+  $effect(() => {
+    if (!anyNotesDirty) return;
+    return registerUnsavedSurface(
+      () => anyNotesDirty,
+      () => {
+        finishNotes = '';
+        skipNotes = '';
+        pendingNextDrawer = null;
+        openDrawer = null;
+      },
+    );
+  });
 
   let listSlug = $derived(generator.collection_slug ?? generator.collection_id);
   let collectionTitle = $derived(generator.collection_title);
   let drawn = $derived(generator.current_entry);
+  let lastDrawnId = untrack(() => generator.current_entry?.id ?? null);
+  $effect(() => {
+    const nextId = drawn?.id ?? null;
+    if (nextId === lastDrawnId) return;
+    lastDrawnId = nextId;
+    untrack(() => {
+      finishNotes = '';
+      skipNotes = '';
+      pendingNextDrawer = null;
+      openDrawer = null;
+    });
+  });
   let drawnHref = $derived(
     drawn ? resolveCatalogEntryHref(drawn, { subscribedFeedIds }) : '',
   );
@@ -61,6 +122,8 @@
         notes: finishNotes.trim() || null,
       });
       finishNotes = '';
+      skipNotes = '';
+      pendingNextDrawer = null;
       openDrawer = null;
       toast.show(`Finished '${res.completed_title_plain || res.completed_entry.title}' — ready to rank`);
       router.navigate(
@@ -83,7 +146,9 @@
       const res = await endpoints.catalog.abandonGenerator(listSlug, {
         notes: skipNotes.trim() || null,
       });
+      finishNotes = '';
       skipNotes = '';
+      pendingNextDrawer = null;
       openDrawer = null;
       toast.show(`Skipped '${res.completed_title_plain || drawnPlainTitle}' & drew next work`);
       await onUpdated?.();
@@ -213,9 +278,7 @@
           type="button"
           class="btn btn-small btn-primary"
           aria-expanded={openDrawer === 'finish'}
-          onclick={() => {
-            openDrawer = openDrawer === 'finish' ? null : 'finish';
-          }}
+          onclick={() => requestToggleDrawer('finish')}
         >
           Finish &amp; Rank
         </button>
@@ -223,9 +286,7 @@
           type="button"
           class="btn btn-small btn-ghost"
           aria-expanded={openDrawer === 'skip'}
-          onclick={() => {
-            openDrawer = openDrawer === 'skip' ? null : 'skip';
-          }}
+          onclick={() => requestToggleDrawer('skip')}
         >
           Skip
         </button>
@@ -249,9 +310,7 @@
             <button
               type="button"
               class="btn btn-small btn-ghost"
-              onclick={() => {
-                openDrawer = null;
-              }}
+              onclick={() => void drawerDiscardGuard.requestClose()}
             >
               Cancel
             </button>
@@ -275,9 +334,7 @@
             <button
               type="button"
               class="btn btn-small btn-ghost"
-              onclick={() => {
-                openDrawer = null;
-              }}
+              onclick={() => void drawerDiscardGuard.requestClose()}
             >
               Cancel
             </button>

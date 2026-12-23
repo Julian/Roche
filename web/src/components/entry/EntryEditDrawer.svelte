@@ -1,55 +1,94 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import type { CatalogEntry, EntryKind, UpdateEntryRequest } from '../../lib/api/types';
-  import { formatIsoDateInput } from '../../lib/utils/dates';
   import { ALL_SEARCHABLE_KINDS, parseCsvList } from '../../lib/utils/format';
+  import {
+    createEntryEditDraft,
+    isEntryEditDraftDirty,
+    type EntryEditDraft,
+  } from '../../lib/utils/unsavedChanges';
   import { normalizeUrlInput } from '../../lib/utils/urlSecurity';
 
   interface Props {
     entry: CatalogEntry;
     busy: boolean;
+    onDirtyChange?: (dirty: boolean) => void;
     onSave: (body: UpdateEntryRequest) => Promise<void> | void;
     onCancel: () => void;
   }
 
-  let { entry, busy, onSave, onCancel }: Props = $props();
+  let { entry, busy, onDirtyChange, onSave, onCancel }: Props = $props();
 
   let editTitleInput = $state<HTMLInputElement | null>(null);
 
-  let editKind = $state<EntryKind>(untrack(() => entry.kind));
-  let editTitle = $state(untrack(() => entry.title));
-  let editCreators = $state(untrack(() => entry.creators.join(', ')));
-  let editPublishedDate = $state(untrack(() => formatIsoDateInput(entry.published_at)));
-  let editReleaseYear = $state<string | number | null>(
-    untrack(() => (entry.release_year ? String(entry.release_year) : '')),
-  );
-  let editSummary = $state(untrack(() => entry.summary ?? ''));
-  let editUrl = $state(untrack(() => entry.url ?? ''));
-  let editDoi = $state(untrack(() => entry.identifiers.find((i) => i.scheme === 'doi')?.value ?? ''));
-  let editArxiv = $state(untrack(() => entry.identifiers.find((i) => i.scheme === 'arxiv')?.value ?? ''));
-  let editIsbn = $state(untrack(() => entry.identifiers.find((i) => i.scheme === 'isbn')?.value ?? ''));
+  let initialDraft = $state<EntryEditDraft>(untrack(() => createEntryEditDraft(entry)));
+  let editKind = $state<EntryKind>(untrack(() => initialDraft.kind));
+  let editTitle = $state(untrack(() => initialDraft.title));
+  let editCreators = $state(untrack(() => initialDraft.creators));
+  let editPublishedDate = $state(untrack(() => initialDraft.publishedDate));
+  let editReleaseYear = $state<string | number | null>(untrack(() => initialDraft.releaseYear));
+  let editSummary = $state(untrack(() => initialDraft.summary));
+  let editUrl = $state(untrack(() => initialDraft.url));
+  let editDoi = $state(untrack(() => initialDraft.doi));
+  let editArxiv = $state(untrack(() => initialDraft.arxiv));
+  let editIsbn = $state(untrack(() => initialDraft.isbn));
 
-  let entryId = $derived(entry.id);
+  function applyDraftSnapshot(next: EntryEditDraft): void {
+    initialDraft = next;
+    editKind = next.kind;
+    editTitle = next.title;
+    editCreators = next.creators;
+    editPublishedDate = next.publishedDate;
+    editReleaseYear = next.releaseYear;
+    editSummary = next.summary;
+    editUrl = next.url;
+    editDoi = next.doi;
+    editArxiv = next.arxiv;
+    editIsbn = next.isbn;
+  }
+
+  let currentDraft = $derived<EntryEditDraft>({
+    kind: editKind,
+    title: editTitle,
+    creators: editCreators,
+    publishedDate: editPublishedDate,
+    releaseYear: editReleaseYear,
+    summary: editSummary,
+    url: editUrl,
+    doi: editDoi,
+    arxiv: editArxiv,
+    isbn: editIsbn,
+  });
+
+  let dirty = $derived(isEntryEditDraftDirty(initialDraft, currentDraft));
+
   let lastEntryId = untrack(() => entry.id);
   $effect(() => {
-    if (entryId !== lastEntryId) {
-      lastEntryId = entryId;
-      const e = untrack(() => entry);
-      editKind = e.kind;
-      editTitle = e.title;
-      editCreators = e.creators.join(', ');
-      editPublishedDate = formatIsoDateInput(e.published_at);
-      editReleaseYear = e.release_year ? String(e.release_year) : '';
-      editSummary = e.summary ?? '';
-      editUrl = e.url ?? '';
-      editDoi = e.identifiers.find((i) => i.scheme === 'doi')?.value ?? '';
-      editArxiv = e.identifiers.find((i) => i.scheme === 'arxiv')?.value ?? '';
-      editIsbn = e.identifiers.find((i) => i.scheme === 'isbn')?.value ?? '';
+    const incoming = createEntryEditDraft(entry);
+    const sameEntry = entry.id === lastEntryId;
+    if (!sameEntry) {
+      lastEntryId = entry.id;
+      untrack(() => applyDraftSnapshot(incoming));
+      return;
     }
+    // If metadata refreshed in place while the drawer is still untouched, sync silently
+    // so clean drawers don't flip dirty or overwrite freshly fetched fields on save.
+    const currentlyDirty = untrack(() => dirty);
+    if (!currentlyDirty && isEntryEditDraftDirty(untrack(() => initialDraft), incoming)) {
+      untrack(() => applyDraftSnapshot(incoming));
+    }
+  });
+
+  $effect(() => {
+    onDirtyChange?.(dirty);
   });
 
   onMount(() => {
     editTitleInput?.focus();
+  });
+
+  onDestroy(() => {
+    onDirtyChange?.(false);
   });
 
   function handleSubmit(e: SubmitEvent): void {

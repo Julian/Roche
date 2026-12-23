@@ -67,6 +67,7 @@ import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSecureOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SettingsSyncProgressCard
+import com.grayvines.roche.ui.components.UnsavedChangesBackGuard
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
 import com.grayvines.roche.ui.components.formatSyncHeadline
 import com.grayvines.roche.ui.components.formatSyncHealthHubSubtitle
@@ -80,6 +81,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+internal fun hasServerPageUnsavedChanges(
+    serverUrl: String,
+    savedServerUrl: String,
+    tokenEdited: Boolean,
+    bearerTokenDraft: String,
+    pairingCode: String,
+): Boolean =
+    normalizeServerUrl(serverUrl) != normalizeServerUrl(savedServerUrl) ||
+        tokenEdited && bearerTokenDraft.isNotBlank() ||
+        pairingCode.trim().isNotEmpty()
+
 @Composable
 internal fun SettingsServerPage(
     state: SettingsUiState,
@@ -90,9 +102,54 @@ internal fun SettingsServerPage(
     val isConfigured = state.settings.serverUrl.isNotBlank() && state.hasBearerToken
     val pageState = rememberServerPageFormState(state, isConfigured)
     val scope = rememberCoroutineScope()
+    val hasUnsavedChanges =
+        hasServerPageUnsavedChanges(
+            serverUrl = pageState.serverUrl,
+            savedServerUrl = state.settings.serverUrl,
+            tokenEdited = pageState.tokenEdited,
+            bearerTokenDraft = pageState.bearerTokenDraft,
+            pairingCode = pageState.pairingCode,
+        )
 
     ServerPageEffects(state = state, form = pageState)
 
+    UnsavedChangesBackGuard(
+        hasUnsavedChanges = hasUnsavedChanges,
+        onNavigateBack = onBack,
+    ) { requestBack ->
+        ServerPageGuardedContent(
+            state = state,
+            pageState = pageState,
+            isConfigured = isConfigured,
+            scope = scope,
+            onBack = requestBack,
+            onRevealSavedBearerToken = onRevealSavedBearerToken,
+            onAction = onAction,
+        )
+    }
+
+    if (pageState.showDisconnectConfirm) {
+        DisconnectServerConfirmDialog(
+            serverUrl = state.settings.serverUrl,
+            onDismiss = { pageState.showDisconnectConfirm = false },
+            onConfirm = {
+                pageState.confirmDisconnect()
+                onAction(MainAction.DisconnectServer)
+            },
+        )
+    }
+}
+
+@Composable
+private fun ServerPageGuardedContent(
+    state: SettingsUiState,
+    pageState: ServerPageFormState,
+    isConfigured: Boolean,
+    scope: CoroutineScope,
+    onBack: () -> Unit,
+    onRevealSavedBearerToken: suspend () -> String,
+    onAction: (MainAction) -> Unit,
+) {
     Column(modifier = Modifier.fillMaxSize()) {
         SettingsSubPageHeader(title = "Server & Pairing", onBack = onBack)
         ServerPageScrollBody(
@@ -134,17 +191,6 @@ internal fun SettingsServerPage(
                 }
             },
             onAction = onAction,
-        )
-    }
-
-    if (pageState.showDisconnectConfirm) {
-        DisconnectServerConfirmDialog(
-            serverUrl = state.settings.serverUrl,
-            onDismiss = { pageState.showDisconnectConfirm = false },
-            onConfirm = {
-                pageState.confirmDisconnect()
-                onAction(MainAction.DisconnectServer)
-            },
         )
     }
 }
