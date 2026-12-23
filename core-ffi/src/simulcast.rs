@@ -1,14 +1,19 @@
 // UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
 #![allow(clippy::needless_pass_by_value)]
 
+use std::collections::{HashMap, HashSet};
+
 use roche_core::{
     UtcDateTime,
-    domain::EntryKind,
+    domain::{EntryKind, FeedType},
     simulcast::{
         EntryLinkMergeSnapshot, EntryLinkOrigin, FeedLinkMergeSnapshot, FeedLinkOrigin, LinkStatus,
         MAX_SIMULCAST_GROUP_SIZE, canonical_link_pair, pick_simulcast_primary_entry_id,
         resolve_merged_entry_link, resolve_merged_feed_link, resolve_merged_link_hlc,
         simulcast_primary_rank as core_simulcast_primary_rank,
+    },
+    simulcast_match::{
+        DiscoveredFeedLink, FeedMatchCandidate, FeedMatchReason, discover_feed_links,
     },
 };
 
@@ -193,6 +198,88 @@ pub fn simulcast_resolve_merged_entry_link(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiFeedMatchCandidate {
+    pub id: String,
+    pub title: String,
+    pub source_type: FeedType,
+    pub feed_url: String,
+    pub site_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiObservedCrossLinkCount {
+    pub first_feed_id: String,
+    pub second_feed_id: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiDiscoveredFeedLink {
+    pub feed_a_id: String,
+    pub feed_b_id: String,
+    pub reason: FeedMatchReason,
+    pub confidence: f64,
+    pub observed_cross_links: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiFeedLinkDiscovery {
+    pub auto_links: Vec<FfiDiscoveredFeedLink>,
+    pub suggestions: Vec<FfiDiscoveredFeedLink>,
+}
+
+fn from_core_discovered_feed_link(link: DiscoveredFeedLink) -> FfiDiscoveredFeedLink {
+    FfiDiscoveredFeedLink {
+        feed_a_id: link.feed_a_id,
+        feed_b_id: link.feed_b_id,
+        reason: link.reason,
+        confidence: link.confidence,
+        observed_cross_links: link.observed_cross_links,
+    }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn simulcast_discover_feed_links(
+    feeds: Vec<FfiFeedMatchCandidate>,
+    observed_cross_links: Vec<FfiObservedCrossLinkCount>,
+    existing_pairs: Vec<FfiLinkPair>,
+) -> FfiFeedLinkDiscovery {
+    let core_feeds: Vec<FeedMatchCandidate> = feeds
+        .into_iter()
+        .map(|f| FeedMatchCandidate {
+            id: f.id,
+            title: f.title,
+            source_type: f.source_type,
+            feed_url: f.feed_url,
+            site_url: f.site_url,
+        })
+        .collect();
+    let mut observed_map: HashMap<(String, String), usize> = HashMap::new();
+    for item in observed_cross_links {
+        if let Some(pair) = canonical_link_pair(&item.first_feed_id, &item.second_feed_id) {
+            let entry = observed_map.entry(pair).or_insert(0);
+            *entry = entry.saturating_add(item.count as usize);
+        }
+    }
+    let mut existing_set: HashSet<(String, String)> = HashSet::new();
+    for pair in existing_pairs {
+        if let Some(canon) = canonical_link_pair(&pair.first_id, &pair.second_id) {
+            existing_set.insert(canon);
+        }
+    }
+    let discovery = discover_feed_links(&core_feeds, &observed_map, &existing_set);
+    FfiFeedLinkDiscovery {
+        auto_links: discovery.auto_links.into_iter().map(from_core_discovered_feed_link).collect(),
+        suggestions: discovery
+            .suggestions
+            .into_iter()
+            .map(from_core_discovered_feed_link)
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -228,5 +315,31 @@ mod tests {
         );
         assert!(out.incoming_won && out.changed);
         assert_eq!(out.state.status, LinkStatus::Linked);
+
+        let discovery = simulcast_discover_feed_links(
+            vec![
+                FfiFeedMatchCandidate {
+                    id: "pod-1".to_owned(),
+                    title: "aboutlogic".to_owned(),
+                    source_type: FeedType::Podcast,
+                    feed_url: "https://example.org/pod.xml".to_owned(),
+                    site_url: Some("https://www.youtube.com/@aboutlogic".to_owned()),
+                },
+                FfiFeedMatchCandidate {
+                    id: "yt-1".to_owned(),
+                    title: "aboutlogic".to_owned(),
+                    source_type: FeedType::Youtube,
+                    feed_url:
+                        "https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890123456789012"
+                            .to_owned(),
+                    site_url: None,
+                },
+            ],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(discovery.auto_links.len(), 1);
+        assert_eq!(discovery.auto_links[0].reason, FeedMatchReason::SiteUrlYoutubeMatch);
+        assert_eq!(discovery.suggestions.len(), 0);
     }
 }

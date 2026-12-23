@@ -65,6 +65,7 @@
     type FeedEditDraft,
   } from '../components/FeedEditForm.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
+  import FeedLinksPanel from '../components/FeedLinksPanel.svelte';
   import FeedsVisualGrid from '../components/FeedsVisualGrid.svelte';
   import GalleryDensitySwitch from '../components/GalleryDensitySwitch.svelte';
   import ModalDialog from '../components/ModalDialog.svelte';
@@ -681,6 +682,8 @@
         </div>
       </div>
     </div>
+
+    <FeedLinksPanel {feeds} {feedTitlePlain} />
 
     {#if errorMsg}
       <div class="notice notice-error" role="alert">{errorMsg}</div>

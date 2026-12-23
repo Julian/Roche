@@ -9,6 +9,7 @@ mod items;
 mod media;
 mod refresh;
 mod simulcast;
+pub mod simulcast_scan;
 pub mod smarttube;
 mod sync;
 
@@ -49,6 +50,10 @@ pub use self::{
     },
     items::ItemDetail,
     media::unlink_and_delete_media_rows,
+    simulcast_scan::{
+        FeedLinkSuggestionView, SimulcastScanOptions, SimulcastScanReport,
+        auto_link_after_feed_poll, scan_simulcasts,
+    },
     smarttube::{
         DynLoungeTransport, SmartTubeService, TvControlAction, TvControlResult, TvDeviceStatus,
         TvPlayResult, TvQueueResult,
@@ -60,6 +65,8 @@ pub use self::{
 pub use self::auth::{create_device_token, create_pairing_code};
 #[cfg(test)]
 pub use self::boards::BoardReaderFallbackReason;
+#[cfg(test)]
+pub use self::simulcast_scan::{DiscoveredEntryLinkView, DiscoveredFeedLinkView};
 use self::{
     audio_queue::AudioQueueService,
     auth::{
@@ -207,6 +214,7 @@ pub struct RocheService {
     video_downloader: DynVideoDownloader,
     download_semaphore: Arc<Semaphore>,
     poll_semaphore: Arc<Semaphore>,
+    simulcast_scan_semaphore: Arc<Semaphore>,
     active_refreshes: Arc<AtomicUsize>,
     feed_poll_locks: FeedPollLocks,
     favicon_cooldown: FaviconDiscoveryCooldown,
@@ -235,6 +243,7 @@ impl RocheService {
             video_downloader: parts.video_downloader,
             download_semaphore,
             poll_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_POLLS)),
+            simulcast_scan_semaphore: Arc::new(Semaphore::new(1)),
             active_refreshes: Arc::new(AtomicUsize::new(0)),
             feed_poll_locks: FeedPollLocks::new(),
             favicon_cooldown: FaviconDiscoveryCooldown::new(),

@@ -90,6 +90,11 @@ private fun reduceOverlayUiAction(
         MainAction.CloseLinkEntrySheet ->
             state.copy(activeModal = state.activeModal.clearLinkEntry())
         is MainAction.UpdateLinkEntryQuery -> reduceUpdateLinkEntryQuery(state, action.query)
+        is MainAction.OpenFeedLinksSheet ->
+            state.copy(activeModal = ActiveModalSheet.FeedLinks(action.preselectedFeedId))
+        MainAction.CloseFeedLinksSheet ->
+            state.copy(activeModal = state.activeModal.clearFeedLinks())
+        MainAction.RetryLoadFeedLinks -> reduceRetryLoadFeedLinks(state)
         else -> reduceCoreOverlayModalAction(state, action)
     }
 
@@ -97,6 +102,15 @@ private fun reduceUpdateLinkEntryQuery(state: TransientUiState, query: String): 
     val current = state.activeModal as? ActiveModalSheet.LinkEntry
     return if (current != null && current.query != query) {
         state.copy(activeModal = current.copy(query = query))
+    } else {
+        state
+    }
+}
+
+private fun reduceRetryLoadFeedLinks(state: TransientUiState): TransientUiState {
+    val current = state.activeModal as? ActiveModalSheet.FeedLinks
+    return if (current != null) {
+        state.copy(activeModal = current.copy(retryToken = current.retryToken + 1))
     } else {
         state
     }

@@ -298,6 +298,9 @@ internal constructor(
                     database = inputs.database,
                     localPeerIdProvider = inputs.localPeerIdProvider,
                     mutationNotifier = core.sync,
+                    serverApi = inputs.serverApi,
+                    settings = inputs.settings,
+                    syncManager = core.sync,
                 )
             return RocheRepository(
                 sync = core.sync,

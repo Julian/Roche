@@ -377,6 +377,7 @@ private fun FeedsTabHeaderBlock(
         onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
         onSelectSortOrder = onSelectSortOrder,
         onToggleFilterDrawer = onToggleFilterDrawer,
+        onOpenFeedLinks = { onAction(MainAction.OpenFeedLinksSheet()) },
     )
     FeedsFilterControlBar(
         availableStatuses = derived.availableStatusFilters,
@@ -426,6 +427,7 @@ internal fun FeedsTopHeaderBar(
     onBackToHome: () -> Unit = {},
     onSelectSortOrder: (FeedSortOrder) -> Unit,
     onToggleFilterDrawer: () -> Unit,
+    onOpenFeedLinks: () -> Unit = {},
 ) {
     val colors = LocalRocheColors.current
     RocheTabTopHeader(
@@ -443,6 +445,41 @@ internal fun FeedsTopHeaderBar(
             FilterFunnelIcon(
                 tint = if (hasActiveDrawerFilter) colors.accentBlue else colors.textSecondary,
                 size = 16.dp,
+            )
+        }
+        FeedsOverflowMenuButton(onOpenFeedLinks = onOpenFeedLinks)
+    }
+}
+
+@Composable
+private fun FeedsOverflowMenuButton(onOpenFeedLinks: () -> Unit) {
+    val colors = LocalRocheColors.current
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Box {
+        FeedsBarToolButton(
+            contentDescription = "More feed options",
+            active = expanded,
+            onClick = { expanded = true },
+            modifier = Modifier.testTag("feeds_overflow_btn"),
+        ) {
+            MoreDotsIcon(
+                tint = if (expanded) colors.accentBlue else colors.textSecondary,
+                size = 16.dp,
+            )
+        }
+        RocheDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            RocheSelectMenuItem(
+                label = "Linked Feeds",
+                selected = false,
+                fontSize = 13.sp,
+                onClick = {
+                    expanded = false
+                    onOpenFeedLinks()
+                },
+                modifier = Modifier.testTag("feeds_linked_feeds_menu_item"),
             )
         }
     }

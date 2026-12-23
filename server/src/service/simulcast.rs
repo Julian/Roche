@@ -1,6 +1,9 @@
 use roche_core::simulcast::{EntryLinkOrigin, FeedLinkOrigin};
 
-use super::{AppError, RocheService};
+use super::{
+    AppError, FeedLinkSuggestionView, RocheService, SimulcastScanOptions, SimulcastScanReport,
+    simulcast_scan::{list_feed_link_suggestions, match_entries_for_feed_pair, scan_simulcasts},
+};
 use crate::db::{
     FeedLinkView, LinkCandidateRow, LinkEntriesOutcome, LinkedEntrySummary, SplitEntryOutcome,
 };
@@ -65,6 +68,19 @@ impl SimulcastService<'_> {
         Ok(self.service.db.simulcast().list_feed_links().await?)
     }
 
+    pub async fn list_feed_link_suggestions(
+        &self,
+    ) -> Result<Vec<FeedLinkSuggestionView>, AppError> {
+        Ok(list_feed_link_suggestions(&self.service.db).await?)
+    }
+
+    pub async fn scan(&self, opts: SimulcastScanOptions) -> Result<SimulcastScanReport, AppError> {
+        let _permit = self.service.simulcast_scan_semaphore.try_acquire().map_err(|_| {
+            AppError::Conflict("A simulcast scan is already in progress".to_owned())
+        })?;
+        Ok(scan_simulcasts(&self.service.db, opts).await?)
+    }
+
     pub async fn create_feed_link(
         &self,
         first_feed_id: &str,
@@ -76,12 +92,29 @@ impl SimulcastService<'_> {
         if first.is_empty() || second.is_empty() {
             return Err(AppError::bad_request("Feed IDs must be non-empty"));
         }
-        Ok(self
+        let mut view = self
             .service
             .db
             .simulcast()
             .link_feeds(first, second, FeedLinkOrigin::Manual, static_video_feed_id)
-            .await?)
+            .await?;
+        let matched =
+            match match_entries_for_feed_pair(&self.service.db, &view.feed_a_id, &view.feed_b_id)
+                .await
+            {
+                Ok(count) => count,
+                Err(err) => {
+                    tracing::warn!(
+                        feed_a_id = %view.feed_a_id,
+                        feed_b_id = %view.feed_b_id,
+                        error = %err,
+                        "Failed to run initial Tier-2 simulcast matching for newly linked feed pair"
+                    );
+                    0
+                }
+            };
+        view.newly_linked_entries = Some(matched);
+        Ok(view)
     }
 
     pub async fn update_feed_link(

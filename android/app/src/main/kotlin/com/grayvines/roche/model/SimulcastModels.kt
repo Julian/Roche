@@ -3,6 +3,8 @@ package com.grayvines.roche.model
 import uniffi.roche_core.EntryKind as CoreEntryKind
 import uniffi.roche_core.EntryLinkOrigin as CoreEntryLinkOrigin
 import uniffi.roche_core.FeedLinkOrigin as CoreFeedLinkOrigin
+import uniffi.roche_core.FeedMatchReason as CoreFeedMatchReason
+import uniffi.roche_core.FeedType as CoreFeedType
 import uniffi.roche_core.LinkStatus as CoreLinkStatus
 import uniffi.roche_core_ffi.simulcastPrimaryRank
 
@@ -109,6 +111,38 @@ internal fun EntryKind.isSimulcastLinkable(): Boolean =
 
 internal fun EntryKind.simulcastRank(): Int = simulcastPrimaryRank(toCoreKind()).toInt()
 
+internal fun FeedType.toCoreOrNull(): CoreFeedType? =
+    when (this) {
+        FeedType.RSS -> CoreFeedType.RSS
+        FeedType.PODCAST -> CoreFeedType.PODCAST
+        FeedType.YOUTUBE -> CoreFeedType.YOUTUBE
+        FeedType.ARXIV -> CoreFeedType.ARXIV
+        FeedType.SAVED -> null
+    }
+
+internal fun FeedType.simulcastTypeLabel(): String =
+    when (this) {
+        FeedType.PODCAST -> "Podcast"
+        FeedType.YOUTUBE -> "YouTube"
+        FeedType.RSS -> "RSS"
+        FeedType.ARXIV -> "arXiv"
+        FeedType.SAVED -> "Saved"
+    }
+
+internal fun CoreFeedMatchReason.displayLabel(observedCrossLinks: Int = 0): String =
+    when (this) {
+        CoreFeedMatchReason.SITE_URL_YOUTUBE_MATCH -> "Channel URL match"
+        CoreFeedMatchReason.EXACT_NORMALIZED_TITLE -> "Matching title"
+        CoreFeedMatchReason.OBSERVED_CROSS_LINKS ->
+            when {
+                observedCrossLinks == 1 -> "1 cross-link"
+                observedCrossLinks > 1 -> "$observedCrossLinks cross-links"
+                else -> "Cross-linked episodes"
+            }
+        CoreFeedMatchReason.SHARED_DOMAIN_AND_TITLE -> "Shared site"
+        CoreFeedMatchReason.PARTIAL_TITLE_OVERLAP -> "Similar title"
+    }
+
 data class FeedLinkView(
     val feedAId: String,
     val feedATitle: String,
@@ -120,6 +154,70 @@ data class FeedLinkView(
     val origin: FeedLinkOrigin,
     val staticVideoFeedId: String?,
     val updatedAt: String,
+) {
+    fun toViewModel(): FeedLinkViewModel {
+        val hasSingleYoutube = (feedAType == FeedType.YOUTUBE) xor (feedBType == FeedType.YOUTUBE)
+        return FeedLinkViewModel(
+            feedAId = feedAId,
+            feedATitle = feedATitle,
+            feedAType = feedAType,
+            feedBId = feedBId,
+            feedBTitle = feedBTitle,
+            feedBType = feedBType,
+            origin = origin,
+            staticVideoFeedId = staticVideoFeedId,
+            youtubeFeedId =
+                when {
+                    !hasSingleYoutube -> null
+                    feedAType == FeedType.YOUTUBE -> feedAId
+                    else -> feedBId
+                },
+            updatedAt = updatedAt,
+        )
+    }
+}
+
+data class FeedLinkViewModel(
+    val feedAId: String,
+    val feedATitle: String,
+    val feedAType: FeedType,
+    val feedBId: String,
+    val feedBTitle: String,
+    val feedBType: FeedType,
+    val origin: FeedLinkOrigin,
+    val staticVideoFeedId: String?,
+    val youtubeFeedId: String?,
+    val updatedAt: String,
+) {
+    val isStaticVideoEnabled: Boolean
+        get() = youtubeFeedId != null && staticVideoFeedId == youtubeFeedId
+}
+
+data class FeedLinkSuggestionModel(
+    val feedAId: String,
+    val feedATitle: String,
+    val feedAType: FeedType,
+    val feedBId: String,
+    val feedBTitle: String,
+    val feedBType: FeedType,
+    val reasonLabel: String,
+    val confidence: Double,
+    val isAutoCandidate: Boolean,
+    val observedCrossLinks: Int = 0,
+)
+
+data class FeedLinksOverviewState(
+    val links: List<FeedLinkViewModel> = emptyList(),
+    val suggestions: List<FeedLinkSuggestionModel> = emptyList(),
+    val availableFeeds: List<FeedItem> = emptyList(),
+)
+
+data class SimulcastScanOutcome(
+    val usedServer: Boolean,
+    val feedLinksCreated: Int,
+    val entryLinksCreated: Int,
+    val suggestedCount: Int,
+    val syncWarning: String? = null,
 )
 
 data class LinkCandidate(

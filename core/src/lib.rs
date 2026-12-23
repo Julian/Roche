@@ -25,6 +25,7 @@ pub mod media_urls;
 pub mod pdf_fonts;
 pub mod ranking;
 pub mod simulcast;
+pub mod simulcast_match;
 pub mod sort;
 pub mod time;
 pub mod url_guard;

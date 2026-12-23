@@ -18,6 +18,7 @@ use roche_core::{
     fetch_error::{ArticleFetchError, ArticleFetchErrorKind},
     ranking::Score,
     simulcast::{EntryLinkOrigin, FeedLinkOrigin, LinkStatus},
+    simulcast_match::FeedMatchReason,
 };
 use ts_rs::{Config, TS};
 
@@ -41,7 +42,8 @@ use super::{
     },
     simulcast::{
         CreateFeedLinkRequest, EntryLinksResponse, FeedLinksResponse, LinkCandidateItem,
-        LinkCandidatesQuery, LinkCandidatesResponse, LinkEntriesRequest, UpdateFeedLinkRequest,
+        LinkCandidatesQuery, LinkCandidatesResponse, LinkEntriesRequest, SimulcastScanRequest,
+        UpdateFeedLinkRequest,
     },
     tags::TagsListResponse,
     tv::{
@@ -73,9 +75,10 @@ use crate::{
     },
     service::{
         BoardDismissOutcome, BoardPromoteResult, BoardReaderFallbackReason, BoardReaderView,
-        CreateBoardInput, EntryListAppearance, EntryQueueToggleOutcome, FeedBackfillResult,
-        InProgressRow, ItemDetail, QuickLogInput, RankedCollectionView, RankedEntryRow, SyncStatus,
-        TvControlAction, TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult,
+        CreateBoardInput, DiscoveredEntryLinkView, DiscoveredFeedLinkView, EntryListAppearance,
+        EntryQueueToggleOutcome, FeedBackfillResult, FeedLinkSuggestionView, InProgressRow,
+        ItemDetail, QuickLogInput, RankedCollectionView, RankedEntryRow, SimulcastScanReport,
+        SyncStatus, TvControlAction, TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult,
         UpdateEntryPatch, UpdateFeedInput, WorkspaceSearchResults,
         enrich::{AlbumTrack, DiscographyAlbum},
         smarttube::{TvPlaybackState, TvPlaybackStatus},
@@ -167,6 +170,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<LinkStatus>(&cfg, &mut bundle);
     push_decl::<FeedLinkOrigin>(&cfg, &mut bundle);
     push_decl::<EntryLinkOrigin>(&cfg, &mut bundle);
+    push_decl::<FeedMatchReason>(&cfg, &mut bundle);
 
     // --- Core & Shared Wire Models ---
     push_decl::<HexColor>(&cfg, &mut bundle);
@@ -286,9 +290,14 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<LinkCandidateItem>(&cfg, &mut bundle);
     push_decl::<LinkCandidatesResponse>(&cfg, &mut bundle);
     push_decl::<FeedLinkView>(&cfg, &mut bundle);
+    push_decl::<FeedLinkSuggestionView>(&cfg, &mut bundle);
     push_decl::<FeedLinksResponse>(&cfg, &mut bundle);
     push_decl::<CreateFeedLinkRequest>(&cfg, &mut bundle);
     push_decl::<UpdateFeedLinkRequest>(&cfg, &mut bundle);
+    push_decl::<SimulcastScanRequest>(&cfg, &mut bundle);
+    push_decl::<DiscoveredFeedLinkView>(&cfg, &mut bundle);
+    push_decl::<DiscoveredEntryLinkView>(&cfg, &mut bundle);
+    push_decl::<SimulcastScanReport>(&cfg, &mut bundle);
     push_decl::<FetchFullContentRequest>(&cfg, &mut bundle);
     push_decl::<FinishItemRequest>(&cfg, &mut bundle);
     push_decl::<FinishItemResponse>(&cfg, &mut bundle);

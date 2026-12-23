@@ -1080,6 +1080,23 @@ private fun buildFeedPrimaryActions(
             )
         )
     }
+    addFeedUtilityActions(feed = feed, onAction = onAction, onOpenExternalUrl = onOpenExternalUrl)
+}
+
+private fun MutableList<RocheSheetActionSpec>.addFeedUtilityActions(
+    feed: FeedItem,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    if (feed.feedType != FeedType.SAVED) {
+        add(
+            RocheSheetActionSpec(
+                label = "Manage linked feeds…",
+                onClick = { onAction(MainAction.OpenFeedLinksSheet(preselectedFeedId = feed.id)) },
+                modifier = Modifier.testTag("feed_manage_linked_feeds_btn"),
+            )
+        )
+    }
     add(
         RocheSheetActionSpec(
             label = "Open Feed / Site URL ↗",

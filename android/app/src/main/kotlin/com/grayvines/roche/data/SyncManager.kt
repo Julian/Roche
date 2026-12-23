@@ -253,6 +253,17 @@ internal constructor(
             allowActiveFeedSweepOnWifi = true,
         )
 
+    /**
+     * Fast peer-state-only sync that exchanges local/server delta rows without triggering
+     * cooperative RSS/Podcast/YouTube feed polling sweeps.
+     */
+    internal suspend fun syncPeerStateOnly(): Result<Int> =
+        syncWithServerInternal(
+            includeCooperativePoll = false,
+            includeItemCount = false,
+            allowActiveFeedSweepOnWifi = false,
+        )
+
     private suspend fun syncWithServerInternal(
         includeCooperativePoll: Boolean,
         includeItemCount: Boolean,

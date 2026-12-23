@@ -16,6 +16,7 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use super::{
     CatalogRepo, ContentType, DbError, DbResult, EntryKind, FeedType, Item, ItemFilter, WriteLock,
     WriteTx,
+    content_codec::{CONTENT_HTML_VALUE_SQL, DecodedContentHtml},
     entries_core::{
         ENTRY_AUDIO_URL_SUBQUERY_SQL_I, ENTRY_DEFAULT_CONTENT_TYPE_SQL,
         ENTRY_DURATION_SUBQUERY_SQL_I, ENTRY_PRIMARY_FEED_JOIN_SQL_I,
@@ -24,7 +25,7 @@ use super::{
     },
     escape_like_literal,
     items::MAX_SEARCH_QUERY_CHARS,
-    query_util::push_bound_id_list,
+    query_util::{SQLITE_BIND_CHUNK, push_bound_id_list},
 };
 use crate::util::clock::now_utc;
 
@@ -55,6 +56,10 @@ pub struct FeedLinkView {
     pub origin: FeedLinkOrigin,
     pub static_video_feed_id: Option<String>,
     pub updated_at: UtcDateTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    #[sqlx(skip)]
+    pub newly_linked_entries: Option<usize>,
 }
 
 /// Raw row from `entry_links`.
@@ -115,6 +120,39 @@ pub struct LinkedEntrySummary {
     pub link_origin: EntryLinkOrigin,
     #[allow(dead_code)]
     pub link_confidence: Option<f64>,
+}
+
+/// Feed snapshot row loaded for simulcast discovery and matching scans.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ScanFeedRow {
+    pub id: String,
+    pub title: String,
+    pub source_type: FeedType,
+    pub feed_url: String,
+    pub site_url: Option<String>,
+}
+
+/// Entry snapshot row loaded for Tier-1 / Tier-2 simulcast matching scans.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ScanEntryRow {
+    pub id: String,
+    pub kind: EntryKind,
+    pub title: String,
+    pub summary: Option<String>,
+    pub url: Option<String>,
+    pub url_match_key: Option<String>,
+    pub published_at: Option<UtcDateTime>,
+    pub created_at: UtcDateTime,
+    pub duration: Option<i64>,
+    pub feed_id: String,
+    pub has_link_source: bool,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ScanEntryHtmlRow {
+    entry_id: String,
+    #[sqlx(try_from = "DecodedContentHtml")]
+    content_html: Option<String>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -504,8 +542,22 @@ impl<'a> SimulcastRepo<'a> {
             )));
         }
 
-        // Reject automatic linking over any explicitly rejected pair between the two components.
+        // Reject automatic linking over any already-linked or explicitly rejected pair.
         if origin != EntryLinkOrigin::Manual {
+            let direct_status: Option<LinkStatus> = sqlx::query_scalar(
+                "SELECT status FROM entry_links WHERE entry_a_id = ? AND entry_b_id = ?",
+            )
+            .bind(&min_id)
+            .bind(&max_id)
+            .fetch_optional(tx.conn())
+            .await?;
+            if let Some(status) = direct_status {
+                let msg = match status {
+                    LinkStatus::Linked => "This entry pair is already linked",
+                    LinkStatus::Rejected => "This entry pair was explicitly unlinked",
+                };
+                return Err(DbError::Conflict(msg.to_owned()));
+            }
             for x in &comp_first {
                 for y in &comp_second {
                     let Some((ca, cb)) = canonical_link_pair(x, y) else {
@@ -1075,8 +1127,12 @@ impl<'a> SimulcastRepo<'a> {
             .bind(&max_id)
             .fetch_optional(tx.conn())
             .await?;
-            if existing_status == Some(LinkStatus::Rejected) {
-                return Err(DbError::Conflict("This feed pair was explicitly unlinked".to_owned()));
+            if let Some(status) = existing_status {
+                let msg = match status {
+                    LinkStatus::Linked => "This feed pair is already linked",
+                    LinkStatus::Rejected => "This feed pair was explicitly unlinked",
+                };
+                return Err(DbError::Conflict(msg.to_owned()));
             }
         }
 
@@ -1625,6 +1681,351 @@ impl<'a> SimulcastRepo<'a> {
         }
 
         Ok(())
+    }
+
+    // --- Stage 2: Simulcast Discovery & Matching Read Queries ---
+
+    /// Lists all live subscribed feeds with title, source type, feed URL, and site URL.
+    pub async fn list_scan_feeds(&self) -> DbResult<Vec<ScanFeedRow>> {
+        let rows: Vec<ScanFeedRow> = sqlx::query_as(
+            "SELECT fs.collection_id AS id,
+                    COALESCE(NULLIF(TRIM(fs.feed_title), ''), NULLIF(TRIM(e.title), ''), fs.feed_url) AS title,
+                    fs.source_type,
+                    fs.feed_url,
+                    fs.site_url
+             FROM feed_sources fs
+             JOIN entries e ON e.id = fs.collection_id
+             WHERE e.merged_into_id IS NULL
+             ORDER BY fs.collection_id ASC",
+        )
+        .fetch_all(self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Returns `(all_existing_pairs, active_linked_pairs)` from `feed_links` (canonical `(a < b)`).
+    pub async fn list_existing_feed_link_pairs(
+        &self,
+    ) -> DbResult<(HashSet<(String, String)>, HashSet<(String, String)>)> {
+        let rows: Vec<(String, String, LinkStatus)> =
+            sqlx::query_as("SELECT feed_a_id, feed_b_id, status FROM feed_links")
+                .fetch_all(self.pool)
+                .await?;
+        let mut all_pairs = HashSet::with_capacity(rows.len());
+        let mut active_pairs = HashSet::new();
+        for (first, second, status) in rows {
+            if let Some(pair) = canonical_link_pair(&first, &second) {
+                if status == LinkStatus::Linked {
+                    active_pairs.insert(pair.clone());
+                }
+                all_pairs.insert(pair);
+            }
+        }
+        Ok((all_pairs, active_pairs))
+    }
+
+    /// Returns `(all_existing_pairs, active_linked_pairs)` from `entry_links` (canonical `(a < b)`).
+    pub async fn list_existing_entry_link_pairs(
+        &self,
+    ) -> DbResult<(HashSet<(String, String)>, HashSet<(String, String)>)> {
+        let rows: Vec<(String, String, LinkStatus)> =
+            sqlx::query_as("SELECT entry_a_id, entry_b_id, status FROM entry_links")
+                .fetch_all(self.pool)
+                .await?;
+        let mut all_pairs = HashSet::with_capacity(rows.len());
+        let mut active_pairs = HashSet::new();
+        for (first, second, status) in rows {
+            if let Some(pair) = canonical_link_pair(&first, &second) {
+                if status == LinkStatus::Linked {
+                    active_pairs.insert(pair.clone());
+                }
+                all_pairs.insert(pair);
+            }
+        }
+        Ok((all_pairs, active_pairs))
+    }
+
+    /// Returns `(paired_in_first, paired_in_second)` containing entry IDs that ALREADY have an
+    /// active `'linked'` partner between `first_feed_id` and `second_feed_id`.
+    pub async fn list_entry_ids_with_active_partner_in_feed(
+        &self,
+        first_feed_id: &str,
+        second_feed_id: &str,
+    ) -> DbResult<(HashSet<String>, HashSet<String>)> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT ce1.entry_id AS first_entry_id, ce2.entry_id AS second_entry_id
+             FROM collection_entries ce1
+             JOIN entry_links el ON el.entry_a_id = ce1.entry_id AND el.status = 'linked'
+             JOIN collection_entries ce2 ON ce2.collection_id = ? AND ce2.entry_id = el.entry_b_id
+             JOIN entries e1 ON e1.id = ce1.entry_id AND e1.merged_into_id IS NULL
+             JOIN entries e2 ON e2.id = ce2.entry_id AND e2.merged_into_id IS NULL
+             WHERE ce1.collection_id = ?
+             UNION ALL
+             SELECT ce1.entry_id AS first_entry_id, ce2.entry_id AS second_entry_id
+             FROM collection_entries ce1
+             JOIN entry_links el ON el.entry_b_id = ce1.entry_id AND el.status = 'linked'
+             JOIN collection_entries ce2 ON ce2.collection_id = ? AND ce2.entry_id = el.entry_a_id
+             JOIN entries e1 ON e1.id = ce1.entry_id AND e1.merged_into_id IS NULL
+             JOIN entries e2 ON e2.id = ce2.entry_id AND e2.merged_into_id IS NULL
+             WHERE ce1.collection_id = ?",
+        )
+        .bind(second_feed_id)
+        .bind(first_feed_id)
+        .bind(second_feed_id)
+        .bind(first_feed_id)
+        .fetch_all(self.pool)
+        .await?;
+
+        let mut paired_first = HashSet::with_capacity(rows.len());
+        let mut paired_second = HashSet::with_capacity(rows.len());
+        for (e1, e2) in rows {
+            paired_first.insert(e1);
+            paired_second.insert(e2);
+        }
+        Ok((paired_first, paired_second))
+    }
+
+    /// Counts live active cross-feed `entry_links` grouped by canonical `(feed_a_id, feed_b_id)`.
+    pub async fn count_existing_cross_feed_entry_links(
+        &self,
+    ) -> DbResult<HashMap<(String, String), usize>> {
+        let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT
+                 (SELECT ce_a.collection_id
+                  FROM collection_entries ce_a
+                  JOIN feed_sources fs_a ON fs_a.collection_id = ce_a.collection_id
+                  WHERE ce_a.entry_id = el.entry_a_id
+                  ORDER BY ce_a.added_at ASC, ce_a.collection_id ASC
+                  LIMIT 1) AS feed_a,
+                 (SELECT ce_b.collection_id
+                  FROM collection_entries ce_b
+                  JOIN feed_sources fs_b ON fs_b.collection_id = ce_b.collection_id
+                  WHERE ce_b.entry_id = el.entry_b_id
+                  ORDER BY ce_b.added_at ASC, ce_b.collection_id ASC
+                  LIMIT 1) AS feed_b
+             FROM entry_links el
+             JOIN entries ea ON ea.id = el.entry_a_id
+             JOIN entries eb ON eb.id = el.entry_b_id
+             WHERE el.status = 'linked'
+               AND ea.merged_into_id IS NULL
+               AND eb.merged_into_id IS NULL",
+        )
+        .fetch_all(self.pool)
+        .await?;
+
+        let mut counts: HashMap<(String, String), usize> = HashMap::new();
+        for (fa, fb) in rows {
+            if let (Some(fa), Some(fb)) = (fa, fb)
+                && let Some(pair) = canonical_link_pair(&fa, &fb)
+            {
+                *counts.entry(pair).or_insert(0) += 1;
+            }
+        }
+        Ok(counts)
+    }
+
+    fn new_scan_entry_select_qb() -> QueryBuilder<Sqlite> {
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT i.id,
+                    i.kind,
+                    i.title,
+                    i.summary,
+                    i.url,
+                    i.url_match_key,
+                    i.published_at,
+                    i.created_at, ",
+        );
+        qb.push(ENTRY_DURATION_SUBQUERY_SQL_I).push(" AS duration, ");
+        qb
+    }
+
+    /// Lists live reader-openable feed entries (optionally restricted by feed IDs and/or date range).
+    pub async fn list_scan_entries_for_feeds(
+        &self,
+        restrict_feed_ids: Option<&[String]>,
+        min_published: Option<UtcDateTime>,
+        max_published: Option<UtcDateTime>,
+    ) -> DbResult<Vec<ScanEntryRow>> {
+        const NORM_TS_SQL: &str = "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.published_at), '')), strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.created_at), '')))";
+
+        let mut qb = Self::new_scan_entry_select_qb();
+        qb.push(
+            "ce.collection_id AS feed_id,
+                    (ec.content_html_zstd IS NOT NULL
+                     OR instr(COALESCE(ec.content_html, ''), 'http') > 0
+                     OR instr(COALESCE(i.summary, ''), 'http') > 0) AS has_link_source
+             FROM collection_entries ce
+             JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+             JOIN entries i ON i.id = ce.entry_id
+             LEFT JOIN entry_state es ON es.entry_id = i.id
+             LEFT JOIN entry_content ec ON ec.entry_id = i.id
+             WHERE i.merged_into_id IS NULL
+               AND i.kind IN ('article', 'paper', 'video', 'podcast_episode')
+               AND ",
+        )
+        .push(IS_LIVE_ITEM_SQL);
+        if let Some(fids) = restrict_feed_ids {
+            if fids.is_empty() {
+                return Ok(Vec::new());
+            }
+            qb.push(" AND ce.collection_id IN (");
+            push_bound_id_list(&mut qb, fids);
+            qb.push(")");
+        }
+        if let Some(min_ts) = min_published {
+            qb.push(" AND ")
+                .push(NORM_TS_SQL)
+                .push(" >= strftime('%Y-%m-%dT%H:%M:%fZ', ")
+                .push_bind(min_ts)
+                .push(")");
+        }
+        if let Some(max_ts) = max_published {
+            qb.push(" AND ")
+                .push(NORM_TS_SQL)
+                .push(" <= strftime('%Y-%m-%dT%H:%M:%fZ', ")
+                .push_bind(max_ts)
+                .push(")");
+        }
+        qb.push(" ORDER BY ce.collection_id ASC, ce.added_at ASC, i.id ASC");
+
+        Ok(qb.build_query_as::<ScanEntryRow>().fetch_all(self.pool).await?)
+    }
+
+    /// Loads decoded `content_html` for a batch of entry IDs (chunked safely for SQLite limits).
+    pub async fn load_scan_content_html_map(
+        &self,
+        entry_ids: &[String],
+    ) -> DbResult<HashMap<String, Option<String>>> {
+        if entry_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut out = HashMap::with_capacity(entry_ids.len());
+        for chunk in entry_ids.chunks(SQLITE_BIND_CHUNK) {
+            let mut qb = QueryBuilder::<Sqlite>::new("SELECT ec.entry_id, ");
+            qb.push(CONTENT_HTML_VALUE_SQL)
+                .push(" AS content_html FROM entry_content ec WHERE ec.entry_id IN (");
+            push_bound_id_list(&mut qb, chunk);
+            qb.push(")");
+            let rows: Vec<ScanEntryHtmlRow> = qb.build_query_as().fetch_all(self.pool).await?;
+            for row in rows {
+                out.insert(row.entry_id, row.content_html);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Loads specific live reader-openable entries by ID attributed to `feed_id`.
+    pub async fn list_scan_entries_by_ids(
+        &self,
+        entry_ids: &[String],
+        feed_id: &str,
+    ) -> DbResult<Vec<ScanEntryRow>> {
+        let mut out = Vec::new();
+        for chunk in entry_ids.chunks(SQLITE_BIND_CHUNK) {
+            let mut qb = Self::new_scan_entry_select_qb();
+            qb.push_bind(feed_id)
+                .push(
+                    " AS feed_id,
+                        1 AS has_link_source
+                 FROM entries i
+                 LEFT JOIN entry_state es ON es.entry_id = i.id
+                 LEFT JOIN entry_content ec ON ec.entry_id = i.id
+                 WHERE i.merged_into_id IS NULL
+                   AND i.kind IN ('article', 'paper', 'video', 'podcast_episode')
+                   AND ",
+                )
+                .push(IS_LIVE_ITEM_SQL)
+                .push(" AND i.id IN (");
+            push_bound_id_list(&mut qb, chunk);
+            qb.push(") ORDER BY i.id ASC");
+            let rows: Vec<ScanEntryRow> = qb.build_query_as().fetch_all(self.pool).await?;
+            out.extend(rows);
+        }
+        Ok(out)
+    }
+
+    /// Indexed lookup of live feed entries in other feeds matching any of `keys` on
+    /// `entries.url_match_key`.
+    pub async fn list_scan_entries_by_url_match_keys(
+        &self,
+        keys: &[String],
+        exclude_feed_id: &str,
+    ) -> DbResult<Vec<ScanEntryRow>> {
+        let mut out = Vec::new();
+        for chunk in keys.chunks(SQLITE_BIND_CHUNK) {
+            let mut qb = Self::new_scan_entry_select_qb();
+            qb.push(
+                "ce.collection_id AS feed_id,
+                        0 AS has_link_source
+                 FROM entries i
+                 JOIN collection_entries ce ON ce.entry_id = i.id
+                 JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+                 LEFT JOIN entry_state es ON es.entry_id = i.id
+                 LEFT JOIN entry_content ec ON ec.entry_id = i.id
+                 WHERE i.merged_into_id IS NULL
+                   AND i.kind IN ('article', 'paper', 'video', 'podcast_episode')
+                   AND ",
+            )
+            .push(IS_LIVE_ITEM_SQL)
+            .push(" AND ce.collection_id != ")
+            .push_bind(exclude_feed_id)
+            .push(" AND i.url_match_key IN (");
+            push_bound_id_list(&mut qb, chunk);
+            qb.push(") ORDER BY ce.collection_id ASC, ce.added_at ASC, i.id ASC");
+            let rows: Vec<ScanEntryRow> = qb.build_query_as().fetch_all(self.pool).await?;
+            out.extend(rows);
+        }
+        Ok(out)
+    }
+
+    /// Lists bounded recent cross-type entries from other feeds that contain HTTP links in HTML
+    /// or summary, ordered deterministically by normalized UTC timestamp descending.
+    pub async fn list_recent_link_source_entries(
+        &self,
+        exclude_feed_id: &str,
+        exclude_source_type: FeedType,
+        win_start: UtcDateTime,
+        win_end: UtcDateTime,
+        limit: i64,
+    ) -> DbResult<Vec<ScanEntryRow>> {
+        const NORM_TS_SQL: &str = "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.published_at), '')), strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.created_at), '')))";
+
+        let mut qb = Self::new_scan_entry_select_qb();
+        qb.push(
+            "ce.collection_id AS feed_id,
+                    1 AS has_link_source
+             FROM collection_entries ce
+             JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+             JOIN entries i ON i.id = ce.entry_id
+             LEFT JOIN entry_state es ON es.entry_id = i.id
+             LEFT JOIN entry_content ec ON ec.entry_id = i.id
+             WHERE i.merged_into_id IS NULL
+               AND i.kind IN ('article', 'paper', 'video', 'podcast_episode')
+               AND ",
+        )
+        .push(IS_LIVE_ITEM_SQL)
+        .push(" AND ce.collection_id != ")
+        .push_bind(exclude_feed_id)
+        .push(" AND fs.source_type != ")
+        .push_bind(exclude_source_type)
+        .push(
+            " AND (ec.content_html_zstd IS NOT NULL
+                   OR instr(COALESCE(ec.content_html, ''), 'http') > 0
+                   OR instr(COALESCE(i.summary, ''), 'http') > 0)
+              AND ",
+        )
+        .push(NORM_TS_SQL)
+        .push(" >= strftime('%Y-%m-%dT%H:%M:%fZ', ")
+        .push_bind(win_start)
+        .push(") AND ")
+        .push(NORM_TS_SQL)
+        .push(" <= strftime('%Y-%m-%dT%H:%M:%fZ', ")
+        .push_bind(win_end)
+        .push(") ORDER BY ")
+        .push(NORM_TS_SQL)
+        .push(" DESC, ce.collection_id ASC, i.id DESC LIMIT ")
+        .push_bind(limit);
+        Ok(qb.build_query_as::<ScanEntryRow>().fetch_all(self.pool).await?)
     }
 }
 

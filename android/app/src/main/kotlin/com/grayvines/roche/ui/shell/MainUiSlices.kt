@@ -15,6 +15,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.FeedLinksOverviewState
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
@@ -232,6 +233,11 @@ data class ModalUiState(
     val linkEntryCandidates: List<LinkCandidate> = emptyList(),
     val isLinkEntrySearching: Boolean = false,
     val linkEntryErrorMessage: String? = null,
+    val feedLinksOverview: FeedLinksOverviewState = FeedLinksOverviewState(),
+    val isFeedLinksLoading: Boolean = false,
+    val feedLinksErrorMessage: String? = null,
+    val isScanningSimulcasts: Boolean = false,
+    val isMutatingFeedLinks: Boolean = false,
     val settings: Settings = Settings(),
 ) {
     val readableEntryIds: Set<String>
@@ -254,6 +260,9 @@ data class ModalUiState(
 
     val editingCatalogEntryId: String?
         get() = activeModal.editingCatalogEntryId
+
+    val isFeedLinksBusy: Boolean
+        get() = isScanningSimulcasts || isMutatingFeedLinks
 }
 
 @Stable

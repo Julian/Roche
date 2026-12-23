@@ -492,6 +492,32 @@ internal constructor(
     internal suspend fun exportOpml(serverUrl: String, token: String): String =
         serverJson(serverUrl, METHOD_GET, "/api/v1/export/feeds", token)
 
+    internal suspend fun scanSimulcasts(
+        serverUrl: String,
+        token: String,
+        dryRun: Boolean = false,
+        feedId: String? = null,
+    ): SimulcastScanReportDto? {
+        val base = serverUrl.trimEnd('/')
+        val response =
+            executeServerRequest(
+                serverUrl = base,
+                request =
+                    HttpRequest(
+                        method = METHOD_POST,
+                        url = "$base/api/v1/simulcast/scan",
+                        headers = authHeaders(token),
+                        body = buildSimulcastScanPayload(dryRun = dryRun, feedId = feedId),
+                        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
+                        writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
+                        callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
+                    ),
+            )
+        if (isSyncEndpointUnsupported(response.statusCode)) return null
+        ensureSuccess(response)
+        return parseSimulcastScanReportJson(response.body)
+    }
+
     private fun buildSyncPeerHttpRequest(
         serverUrl: String,
         token: String,

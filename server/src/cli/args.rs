@@ -196,6 +196,27 @@ pub enum Command {
         #[command(subcommand)]
         action: CatalogCommand,
     },
+    /// Discover and manage cross-feed simulcast feed and entry links
+    Simulcast {
+        #[command(subcommand)]
+        action: SimulcastCommand,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum SimulcastCommand {
+    /// Scan subscribed feeds for cross-feed simulcast feed pairs and matching episodes/entries
+    Scan {
+        /// Preview discovered feed links, suggestions, and entry links without modifying the database
+        #[arg(long)]
+        dry_run: bool,
+        /// Restrict the scan to pairs involving a specific feed (UUID or exact title)
+        #[arg(long, value_name = "FEED")]
+        feed: Option<String>,
+        /// Emit machine-readable JSON report to stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
